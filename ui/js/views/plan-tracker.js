@@ -78,8 +78,8 @@ const PlanTrackerView = {
     const note = line.state === "done"
       ? "the quotation request is out; nothing waits on a person"
       : line.state === "blocked"
-        ? `stopped at ${line.stage_name.toLowerCase()}`
-        : `${line.stage_name.toLowerCase()}${line.waiting_on ? ` · waiting for ${line.waiting_on}` : ""}`;
+        ? `stopped at ${line.stage_name}`
+        : `${line.stage_name}${line.waiting_on ? ` · waiting for ${line.waiting_on}` : ""}`;
     const badge = `<span class="badge badge-${state === "done" ? "approved" : state === "blocked" ? "rejected" : "waiting"}">${state === "done" ? "complete" : state === "blocked" ? "blocked" : "in progress"}</span>`;
     return `
       <div class="panel" style="padding:0;margin-bottom:12px;">

@@ -67,9 +67,8 @@ const Trace = {
       const rows = (chain.rows || []).map((r) => {
         const state = String(r.status || "todo");
         const mark = state === "done" ? "✓" : state === "blocked" ? "✕" : state === "waiting" ? "•" : "";
-        const when = [r.who ? `waiting for ${r.who}` : "", r.at ? formatDate(r.at) : "", PLAN_STATE_WORDS[state] || ""]
-          .filter(Boolean)
-          .join(" · ");
+        const who = state === "done" ? (r.who ? `by ${r.who}` : "") : r.who ? `waiting for ${r.who}` : "";
+        const when = [who, r.at ? formatDate(r.at) : "", PLAN_STATE_WORDS[state] || ""].filter(Boolean).join(" · ");
         return `<a class="trace-row${r.current ? " is-current" : ""}" href="${escapeHtml(r.href || "#")}">
           <span class="pfs-${escapeHtml(state)}" style="display:flex;"><span class="pfs-dot" aria-hidden="true">${mark}</span></span>
           <span style="flex:1;min-width:0;">

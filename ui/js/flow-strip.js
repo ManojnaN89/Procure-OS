@@ -149,7 +149,8 @@ const FlowStrip = {
     const key = String(st.key || "");
     const name = st.name || planStageName(key);
     const no = st.no ? String(st.no) : "";
-    const meta = [no, st.who || ""].filter(Boolean).join(" · ");
+    // a stage waiting on a person leads with the person's name (the record number is in the tooltip and the link)
+    const meta = (state === "waiting" ? [st.who, no] : [no, st.who]).filter(Boolean).join(" · ");
     const mark = state === "done" ? "✓" : state === "blocked" ? "✕" : String(index + 1);
     const href = st.href || (PLAN_STAGES.find((s) => s.key === key) || {}).screen || "#/plan-tracker";
     const title = `${name}${st.detail ? `: ${st.detail}` : ""}${st.at ? ` · ${formatDate(st.at)}` : ""}`;

@@ -938,10 +938,7 @@ def _sentence(line: dict[str, Any], stage: dict[str, Any]) -> str:
         return f"{plan}: the next step is {stage['name'].lower()} — {action}."
     if stage["key"] == "mrp":
         if stage["no"]:
-            return (
-                f"{stage['label']} done: {stage['detail'].replace('; ', '; ')}."
-                + (f" Next: {action}." if action else "")
-            )
+            return f"{stage['label']} done: {stage['detail']}." + (f" Next: {action}." if action else "")
         return f"Plan line {plan} is in. Next: {action}."
     if stage["key"] == "check":
         if stage["no"]:
