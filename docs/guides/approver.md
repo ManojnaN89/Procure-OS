@@ -26,10 +26,13 @@ A buyer's proposed award of a period RFQ comes to the person who approves orders
 Once the supplier has accepted the contract's terms, a second person activates it (**My work** → **Contracts to activate**, then **Activate this contract**): never its maker and never whoever approved its award.
 
 ## Decide the rest
-Payment runs, supplier changes, held orders and goods received without an order (also on **Receive without order**) are under **Admin** → **Approvals**. Click **Approve** or **Reject**. Nothing runs until you do.
+Payment runs, releasing a blocked invoice, supplier changes, held orders, advances and goods received without an order (also on **Receive without order**) are under **Admin** → **Approvals**. Click **Approve** or **Reject**. Nothing runs until you do.
 
 ## Accepting a price variance
 A blocked invoice whose only problem is a price above the order comes to the person the price rule names for that value (Apex: the purchase manager; Brightwave: the CFO), under **My work** → **Price variances to accept**. The card shows the variance and the lines. **Approve** accepts the price and pays the invoice; **Reject** needs a reason. You may not accept the price of an order you made, an invoice you entered, or one you received the goods for, and nobody else may accept it: Finance still releases a tax or arithmetic block, but never a price. If the goods were invoiced by someone else while it waited, the release fails with the reason and AP matches the invoice again.
+
+## A payment run (the person PAY-01 names) and an advance
+Only the person the rule names (the director at Apex, the CFO at Brightwave), or their deputy for the date, decides a run, and only on its own page: **Admin** → **Approvals** links to it. Open the run, check the totals, the MSME deadlines, the discounts and what was left out, press **Email me a code**, then type the code and **Approve**. A code works once and expires in ten minutes; a run whose total changed needs a new one. Reject with a reason if something is wrong: the run is cancelled and its invoices are due again. An **advance** on an order is its own approval: open it from **My work**, approve or reject with a reason. It carries no code; the run that pays it does. You cannot approve an advance you asked for or an order you made.
 
 ## Suppliers, contracts, prospects and market prices
 **Vendors** → open a vendor → **Verify** a document after you compare it with the original. **Contracts** → open a draft → **Activate this contract**. A prospect's identity is checked on its vendor page (**Identity check**: method, the PAN or GST certificate scan, a note) by someone other than the buyer who registered or invited it. A flag (a contact, address or mail domain shared with another supplier) is cleared with a reason only after you have looked into it. Checking identity does not activate the supplier: activation is still its own approval. **Approved for** on a vendor page shows where a supplier may supply each category; a change asked by someone else waits for you in **Approvals**. Under **Contracts** → **Market prices**, verify or reject the benchmarks others entered (never your own).
@@ -38,9 +41,7 @@ A blocked invoice whose only problem is a price above the order comes to the per
 You cannot decide what you asked for, entered or proposed. You cannot verify a document you added. The buttons are not shown, and the server refuses.
 
 ## If you are stuck
-If you will be away, open **Settings** (the gear at the top) → **Away? Name a deputy**, pick an approver and the days, and click **Name deputy**. Approvals that come up meanwhile go to them. To change who approves for good, ask the Admin (**Company setup** → **Approvers**).
-
-**Exceptions** lists everything stuck that needs a person, oldest first, with the reason, who must act, the next step and the age in working days; tick **Only mine** for what waits on you. Approvals you were reminded about, goods that came with no order and other decisions show there.
+If you will be away, open **Settings** (the gear at the top) → **Away? Name a deputy**, pick an approver and the days, and click **Name deputy**. Approvals that come up meanwhile go to them. To change who approves for good, ask the Admin (**Company setup** → **Approvers**). **Exceptions** lists everything stuck that needs a person, oldest first, with the reason, who must act, the next step and the age in working days; tick **Only mine** for what waits on you. Approvals you were reminded about, goods that came with no order and other decisions show there.
 
 ## Approving a forward buy
 A forward buy the buyer accepted comes to the person the forward-buy rule names (the purchase manager). Open the request from your task: **Approve the extra quantity** makes a new request for it, which goes through its own approval and budget check; **Decline** needs a reason. The figures are worked out again first; if anything changed you see the new recommendation instead.

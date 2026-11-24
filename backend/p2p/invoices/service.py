@@ -519,12 +519,11 @@ def enter_invoice(
             if commit:
                 db.commit()
             return Entered(no, "blocked", "blocked", [problem], kind=data.kind)
-        db.execute(
-            text("update invoice set status = 'approved', approved_by = :b where no = :n"), {"b": str(user_id), "n": no}
-        )
+        # a clean note waits for a second person to approve it (block 12, 12.7.1)
+        db.execute(text("update invoice set status = 'received' where no = :n"), {"n": no})
         if commit:
             db.commit()
-        return Entered(no, "approved", None, kind=data.kind)
+        return Entered(no, "received", None, kind=data.kind)
     if bill:
         return _match_bill(db, no, actor, commit=commit)
     return match_invoice(db, no, actor, commit=commit)

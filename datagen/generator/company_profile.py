@@ -43,6 +43,7 @@ from confirmation_scenarios import check as check_confirmation  # noqa: E402
 from confirmation_scenarios import write_confirmation  # noqa: E402
 from invoice_scenarios import check as check_invoice  # noqa: E402
 from invoice_scenarios import write_invoice  # noqa: E402
+from payment_scenarios import write as write_payment  # noqa: E402
 from version_scenarios import check as check_versions  # noqa: E402
 from version_scenarios import write_versions  # noqa: E402
 from receipt_scenarios import write_receipts  # noqa: E402
@@ -661,6 +662,7 @@ def build(profile: CompanyProfile, out: Path) -> dict[str, dict[str, int]]:
     write_confirmation(profile.data, out)  # block 8: the supplier confirmation figures and dates
     write_receipts(profile.data, out)  # block 9: the receipt figures of its scenarios, worked out here
     write_invoice(profile, out)  # block 10: bills without an order, their tax and due dates
+    write_payment(profile.data, out)  # block 12: the payment figures (Y1-Y10) from the spec's own arithmetic
     manifest = {
         "dataset": profile.dataset,
         "profile": profile.name,

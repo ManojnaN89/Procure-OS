@@ -1,4 +1,4 @@
-"""Tenant and permission isolation for receiving and invoices. Block 9 (9.10.11): company A's receipts, goods above an
+"""Tenant and permission isolation for receiving, invoices and payments. Block 9 (9.10.11): company A's receipts, goods above an
 order, returns and claims are not company B's. Block 10: a bill is seen only by those who may see invoices or are named
 on it, and one company never reads another's bill, rule or key.
 """
@@ -11,8 +11,10 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import text
 from sqlalchemy.orm import Session
+from test_invoices import ledger  # noqa: F401 - fixtures
 from test_non_po_invoices import _enter, bills  # noqa: F401 - fixtures
 from test_orders import shop  # noqa: F401 - fixtures
+from test_payments import _people, _propose, _two_suppliers
 from test_receiving import TODAY, _receive, _sent, store  # noqa: F401 - fixtures
 from test_sourcing import PASSWORD, Outbox, _headers, db, outbox  # noqa: F401 - fixtures
 
@@ -114,6 +116,36 @@ def test_t1_another_company_has_no_apex_bill_and_no_apex_rule(bills: Session) ->
                 )
             assert other.execute(text("select count(*) from non_po_rule")).scalar_one() == 0
             assert other.execute(text("select count(*) from invoice")).scalar_one() == 0
+    finally:
+        routing.clear_engine_cache()
+        tenants.drop_tenant(slug)
+
+
+def test_a_run_of_one_company_is_404_in_another_and_no_rows_are_shared(
+    ledger: Session, outbox: Outbox, control_db: str
+) -> None:  # noqa: F811
+    # given a run in the first company, when a person of a second company asks for it,
+    # then it is not there, and the second company has no payment, tax or advance row
+    finance, _, _ = _people(ledger)
+    _, inv_no = _two_suppliers(ledger)
+    ledger.execute(
+        text("update invoice set due_date = '2026-11-12', pay_by = '2026-11-12' where no = :n"), {"n": inv_no}
+    )
+    ledger.commit()
+    run_no = _propose(ledger, finance, date(2026, 11, 12))
+    slug = "b" + uuid.uuid4().hex[:8]
+    assert tenants.create_tenant(slug, load_reference=False).ok
+    other = users.create_user(slug, f"fin{slug}@x.example", PASSWORD, "Other Finance", "Finance")
+    try:
+        headers = _headers(slug, other, "Finance")
+        assert client.get(f"/api/payment-runs/{run_no}", headers=headers).status_code == 404
+        session = Session(routing.engine_for(slug))
+        try:
+            for table in ("payment_run", "payment", "payment_allocation", "tds_entry", "advance_request", "advance"):
+                assert session.execute(text(f"select count(*) from {table}")).scalar_one() == 0  # noqa: S608 - fixed names
+        finally:
+            session.close()
+        assert ledger.execute(text("select count(*) from payment_run where no = :r"), {"r": run_no}).scalar_one() == 1
     finally:
         routing.clear_engine_cache()
         tenants.drop_tenant(slug)

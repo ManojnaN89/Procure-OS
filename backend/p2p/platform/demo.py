@@ -14,6 +14,7 @@ and one set of logins.
 import importlib.util
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -254,6 +255,9 @@ def reset_company(
         from p2p.platform import exception_cases  # noqa: PLC0415 - cases build on the platform
 
         exception_cases.schedule(slug)
+        from p2p.invoices import payment_jobs  # noqa: PLC0415 - block 12 schedules the daily run lapse
+
+        payment_jobs.schedule(slug, payment_jobs.next_run(datetime.now(UTC)))
         people = db.execute(text("select code, name, designation, email from org_user order by code")).all()
         held: dict[str, set[str]] = {}
         for code, role in db.execute(text("select user_code, role from org_user_role")):

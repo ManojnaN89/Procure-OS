@@ -88,8 +88,6 @@ def ready_to_invoice(db: Db, ctx: Ctx, supplier: str | None = None) -> list[dict
     ]
 
 
-
-
 @router.get("/invoices")
 def list_invoices(db: Db, ctx: Ctx, status: str | None = None, kind: str | None = None) -> list[dict[str, Any]]:
     if not invoices.can_read(db, ctx.user_id):
