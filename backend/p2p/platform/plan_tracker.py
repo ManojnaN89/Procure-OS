@@ -448,7 +448,7 @@ class _Chain:
                     detail=(
                         "proposed for the storekeeper to confirm"
                         if run is not None and run["status"] == "released"
-                        else "starts after the MRP run is released"
+                        else "proposed after the MRP run is released"
                     ),
                     action=(
                         f"{(store or {}).get('name') or 'the storekeeper'} confirms the store check"
@@ -861,6 +861,8 @@ def next_step(db: Session, kind: str, no: str) -> dict[str, Any]:
     line = rows[0]
     current = next((s for s in line["stages"] if s["state"] in {"waiting", "blocked"}), None)
     if current is None:
+        current = next((s for s in line["stages"] if s["state"] == "todo"), None)  # the next step nobody started
+    if current is None:
         return {
             "message": f"{line['item_name']} ({line['no']}): the flow is complete, the quotation request is out.",
             "screen": "#/plan-tracker",
@@ -893,9 +895,11 @@ def _sentence(line: dict[str, Any], stage: dict[str, Any]) -> str:
     """One plain sentence: what just happened, and who acts next (the stage says it in words already)."""
     plan = f"{line['qty']} {line['uom']} of {line['item_code']} ({line['no']}, needed by {line['need_by'] or '—'})"
     who = stage.get("who")
-    action = stage.get("action")
+    action = stage.get("action") or stage.get("detail")
     if stage["state"] == "blocked":
         return f"{stage['label']} stopped: {stage['detail']}. Nothing more happens for this plan line."
+    if stage["state"] == "todo":
+        return f"{plan}: the next step is {stage['name'].lower()} — {action}."
     if stage["key"] == "mrp":
         if stage["no"]:
             return (

@@ -17,6 +17,7 @@ const WorkspaceView = {
   // What to suggest when nothing is waiting: the usual first move of each role.
   NEXT: {
     Requester: { text: "raise a request for something you need", label: "New request", link: "#/requisitions/new" },
+    Planner: { text: "see where every plan line stands, from the ERP sync to the RFQ", label: "Open plan to RFQ", link: "#/plan-tracker" },
     Buyer: { text: "check which stock is at its reorder point", label: "Check stock levels", link: "#/requisitions" },
     Store: { text: "receive goods when an order arrives", label: "Open goods receipt", link: "#/receiving" },
     AP: { text: "enter a supplier invoice", label: "Open invoices", link: "#/invoices" },
@@ -65,15 +66,17 @@ const WorkspaceView = {
         </a>`).join("");
       const viewing = (w.roles || []).join() === "Admin" && !!w.flow; // the administrator only watches
       const sections = (w.sections || []).filter((s) => s.count > 0).map((s) => {
-        const verb = viewing ? "View" : this.VERBS[s.key] || "Open";
+        const verb = viewing ? "View" : "Next";
+        // the stage this work belongs to, in the one vocabulary the tracker and the strips use
+        const stage = PLAN_STAGE_OF_SECTION[s.key];
         return `
         <div class="todo-group">
           <div class="todo-head">
-            <h2>${this.esc(s.title)} <span class="todo-count">${this.esc(s.count)}</span></h2>
+            <h2>${this.esc(s.title)} <span class="todo-count">${this.esc(s.count)}</span>${stage ? ` ${planStageBadge(stage, "waiting")}` : ""}</h2>
             <a class="btn btn-sm" href="${this.href(s.link)}">See all</a>
           </div>
           ${s.rows.map((r) => `<a class="todo-row" href="${this.href(r.link)}">
-              <span>${this.esc(r.label)}${r.sub ? `<span class="sub"> · ${this.esc(this.money(r.sub))}</span>` : ""}</span>
+              <span>${stage ? `${planStageBadge(stage, "waiting")} ` : ""}${this.esc(r.label)}${r.sub ? `<span class="sub"> · ${this.esc(this.money(r.sub))}</span>` : ""}</span>
               <span class="go">${this.esc(verb)} ›</span></a>`).join("")}
           ${s.count > s.rows.length ? `<div class="todo-more">and ${this.esc(s.count - s.rows.length)} more</div>` : ""}
         </div>`;

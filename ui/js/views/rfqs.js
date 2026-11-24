@@ -88,13 +88,18 @@ const RfqsView = {
         button.style.display = picked().length ? "" : "none";
       }));
       button.addEventListener("click", async () => {
-        const res = await API.postJSON("/api/rfqs/confirm-send", { rfqs: picked() });
+        const chosen = picked();
+        const res = await API.postJSON("/api/rfqs/confirm-send", { rfqs: chosen });
         const note = document.getElementById("confirmNote");
         if (!res.ok) { if (note) note.textContent = res.data.detail || "Not sent."; return; }
         const refused = res.data.results.filter((x) => x.status !== "sent");
         await this.renderList(container);
         const after = document.getElementById("confirmNote");
-        if (after && refused.length) after.textContent = refused.map((x) => `${x.rfq_no}: ${x.reason}`).join("; ");
+        // one request sent: the sentence of what happens next goes in the same line
+        if (after) {
+          if (refused.length) after.textContent = refused.map((x) => `${x.rfq_no}: ${x.reason}`).join("; ");
+          else if (chosen.length === 1) UIFlow.next("rfq", chosen[0], after);
+        }
       });
     } catch {
       const gone = document.getElementById("tableWrap");
@@ -495,7 +500,11 @@ const RfqsView = {
     on("confirmOne", async () => {
       const res = await API.postJSON("/api/rfqs/confirm-send", { rfqs: [r.id] });
       const one = res.ok ? res.data.results[0] : null;
-      if (one && one.status === "sent") return this.renderDetail(document.getElementById("appContent"), r.id);
+      if (one && one.status === "sent") {
+        await this.renderDetail(document.getElementById("appContent"), r.id);
+        // sent: the next thing is the suppliers' quotations, said in the server's words
+        return UIFlow.next("rfq", r.id, document.getElementById("rfqNext"));
+      }
       const msg = document.getElementById("confirmOneNote");
       if (msg) msg.textContent = (one && one.reason) || res.data.detail || "Not sent.";
     });
@@ -523,6 +532,8 @@ const RfqsView = {
              ${r.delivery_location_name ? ` · deliver to ${this.esc(r.delivery_location_name)}` : ""}${r.min_quotes ? ` · minimum quotes ${this.esc(r.min_quotes)}${r.min_quotes_rule ? ` (rule: ${this.esc(r.min_quotes_rule)})` : ""}` : ""}</p>
         </div>
         ${FlowStrip.forRfq(r)}
+        <div id="rfqPlan"></div>
+        <div id="rfqNext"></div>
         ${r.status === "draft" && r.proposal_id ? this.notePanel("Why these suppliers", (r.recommendations || {}).rfq_draft) : ""}
         ${this.noResponsePanel(r)}
         ${this.extendPanel(r)}
@@ -572,6 +583,7 @@ const RfqsView = {
         ${this.quoteForm(r)}
       `;
       this.wire(r);
+      FlowStrip.planFor("rfq", r.id, "rfqPlan"); // where this RFQ sits on its plan line
       SupplierMessages.mount(document.getElementById("supplierMessagesBox"), "rfqs", r.id);
     } catch {
       container.innerHTML = `<div class="empty-state">Couldn't load this RFQ.</div>`;
