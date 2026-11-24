@@ -169,9 +169,9 @@ def _run(out: Outcome, company: flow_mrp.Company) -> None:
     for row in rows:
         flow_mrp.check(
             out,
-            row["stage"] == "rfq" and row["state"] == "waiting",
+            row["stage"] == "rfq" and row["state"] in {"todo", "waiting"},
             f"{row['no']}: with only the RFQ left the row says stage {row['stage']} ({row['stage_name']}) and state "
-            f"{row['state']}, not the RFQ waiting",
+            f"{row['state']}, not the RFQ as the next step",
             "medium",
         )
         flow_mrp.check(

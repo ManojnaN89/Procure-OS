@@ -29,7 +29,7 @@ LOGINS = [
     "buyer",
     "director",
     "finance",
-    "planner",  # U11, added for the ERP→MRP flow; he is a requester login until demo.login_role knows 'planner'
+    "planner",  # U11, added for the ERP→MRP flow; demo.login_role knows the Planner role
     "planthead",
     "production",
     "purchasemanager",
@@ -90,7 +90,7 @@ def test_each_of_the_ten_people_signs_in_with_the_role_the_script_names(apex: Ap
         "Approver",
         "Buyer",
         "Finance",
-        "Requester",
+        "Planner",
         "Requester",
         "Store",
     ]

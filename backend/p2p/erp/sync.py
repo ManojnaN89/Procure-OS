@@ -71,8 +71,11 @@ def _default_dataset() -> Path | None:
         return None
 
 
-def ensure_connection(db: Session, actor: Actor, *, slug: str | None = None, dataset: Path | None = None) -> int:
-    """The company's ERP connection, made once. Nothing passed: the demo dataset's folder, as the demo resolves it."""
+def ensure_connection(
+    db: Session, actor: Actor, *, slug: str | None = None, dataset: Path | None = None, name: str | None = None
+) -> int:
+    """The company's ERP connection, made once. Nothing passed: the demo dataset's folder, as the demo resolves it.
+    `name` labels the demo company's own ERP (the default is the main demo company's)."""
     found = db.execute(text("select id, kind, config from erp_connection order by id limit 1")).mappings().first()
     folder = Path(dataset) if dataset is not None else _default_dataset()
     if found is not None:
@@ -95,11 +98,11 @@ def ensure_connection(db: Session, actor: Actor, *, slug: str | None = None, dat
             "insert into erp_connection (name, system, kind, schedule, status, config) "
             "values (:n, :s, 'simulated', 'daily 05:00', 'connected', cast(:c as jsonb)) returning id"
         ),
-        {"n": NAME, "s": SYSTEM, "c": json.dumps(config)},
+        {"n": name or NAME, "s": SYSTEM, "c": json.dumps(config)},
     ).scalar_one()
     audit.record(
         db, actor, "erp.connection", "erp_connection", made,
-        after={"name": NAME, "system": SYSTEM, "kind": "simulated", "schedule": "daily 05:00", **config},
+        after={"name": name or NAME, "system": SYSTEM, "kind": "simulated", "schedule": "daily 05:00", **config},
         reason=f"the ERP connection for {slug}" if slug else "the ERP connection",
     )  # fmt: skip
     db.commit()

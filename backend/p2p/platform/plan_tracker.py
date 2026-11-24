@@ -317,15 +317,22 @@ class _Chain:
     def name(self, code_or_email: str | None) -> str | None:
         if not code_or_email:
             return None
-        if str(code_or_email) in self._org_names:
-            return self._org_names[str(code_or_email)]
-        if "@" in str(code_or_email):
+        text_value = str(code_or_email)
+        if text_value.startswith("user:") and text_value[5:].isdigit():  # an audit identity, not a person's code
+            return self.user_name(int(text_value[5:]))
+        if text_value in self._org_names:
+            return self._org_names[text_value]
+        if "@" in text_value:
             row = self.db.execute(
-                text("select name from org_user where lower(email) = :e"), {"e": str(code_or_email).lower()}
+                text("select name from org_user where lower(email) = :e"), {"e": text_value.lower()}
             ).first()
             if row:
                 return str(row[0])
-        return str(code_or_email)
+        row = self.db.execute(text("select name from org_user where code = :c"), {"c": text_value}).first()
+        if row:  # an organisation code the chain has not read yet (the buyer on the RFQ, say)
+            self._org_names[text_value] = str(row[0])
+            return str(row[0])
+        return text_value
 
     def user_name(self, user_id: int | None) -> str | None:
         if not user_id:
@@ -620,8 +627,8 @@ class _Chain:
         else:
             status = str(rfq["status"])
             suppliers = count(int(rfq["suppliers"]), "supplier")
-            if status == "draft":
-                buyer_name = self.user_name(int(rfq["buyer"])) if str(rfq["buyer"] or "").isdigit() else None
+            if status in ("draft", "waiting_to_send"):  # a prepared RFQ is the buyer's to confirm, whichever state it sits in
+                buyer_name = self.name(str(rfq["buyer"])) if rfq["buyer"] else None
                 out.append(
                     _stage(
                         "rfq",
@@ -701,6 +708,8 @@ class _Chain:
         for order in self.orders:
             stages = self.stages(order)
             current = next((s for s in stages if s["state"] in {"waiting", "blocked"}), None)
+            if current is None:  # nothing is waiting on a person, but a step is still not started
+                current = next((s for s in stages if s["state"] == "todo"), None)
             done = all(s["state"] == "done" for s in stages)
             out.append(
                 {
@@ -713,7 +722,15 @@ class _Chain:
                     "uom": str(order["uom"]),
                     "need_by": order["need_by"].isoformat() if order["need_by"] else None,
                     "location_code": str(order["location_code"]),
-                    "state": "done" if done else ("blocked" if current and current["state"] == "blocked" else "waiting"),
+                    "state": (
+                        "done"
+                        if done
+                        else "blocked"
+                        if current and current["state"] == "blocked"
+                        else "waiting"
+                        if current and current["state"] == "waiting"
+                        else "todo"
+                    ),
                     "stage": current["key"] if current else "done",
                     "stage_name": current["name"] if current else "Done",
                     "waiting_on": (current or {}).get("who"),
