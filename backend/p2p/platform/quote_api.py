@@ -1,11 +1,12 @@
 """Quotes and supplier selection (block 6): extending an RFQ's closing date, the buyer's choice of path A or B, the buyer's
-mark on a negotiation brief, and what the RFQ and request screens show of them. Services in sourcing/closing.py,
-sourcing/service.py (`decide_path`) and sourcing/notes.py."""
+mark on a negotiation brief, the request's own document and the mail the buyer previews before Send, and what the RFQ and
+request screens show of them. Services in sourcing/closing.py, sourcing/service.py (`decide_path`, `preview_mail`) and
+sourcing/notes.py."""
 
 from datetime import date
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
@@ -13,13 +14,40 @@ from p2p.agents import recommendations
 from p2p.formulas.calendar import business_today
 from p2p.platform import routing
 from p2p.platform.permissions import PermissionDenied, require
-from p2p.sourcing import closing, notes
+from p2p.sourcing import closing, notes, rfq_document
 from p2p.sourcing import service as sourcing
 
 router = APIRouter(prefix="/api", tags=["quotes"])
 Db = Annotated[Session, Depends(routing.tenant_session)]
 Sender = Annotated[routing.TenantContext, Depends(require("rfq.send"))]
 Buyer = Annotated[routing.TenantContext, Depends(require("rfq.create"))]
+
+
+# ---- the request as the supplier gets it, and the mail before it goes (D42) ----------------------------------------
+
+
+@router.get("/rfqs/{no}/document/{supplier_code}")
+def rfq_supplier_document(no: str, supplier_code: str, db: Db, ctx: Sender) -> Response:
+    """One supplier's copy of the request as a PDF: the bytes it was sent once it was sent, else drawn now (the Preview)."""
+    try:
+        data = rfq_document.document_bytes(db, no, supplier_code)
+    except rfq_document.RfqDocumentError:
+        raise HTTPException(404, "Not found") from None
+    return Response(
+        data,
+        media_type=rfq_document.PDF_CONTENT_TYPE,
+        headers={"Content-Disposition": f'inline; filename="{rfq_document.filename(no, supplier_code)}"'},
+    )
+
+
+@router.get("/rfqs/{no}/preview/{supplier_code}")
+def rfq_preview(no: str, supplier_code: str, db: Db, ctx: Sender) -> dict[str, Any]:
+    """What the buyer sees before confirming Send: the subject, the body and the files, as the sending will use them.
+    Read only: nothing is written, nothing is mailed."""
+    try:
+        return sourcing.preview_mail(db, no, supplier_code).as_json()
+    except sourcing.SourcingError:
+        raise HTTPException(404, "Not found") from None
 
 
 @router.post("/rfqs/{no}/extend")

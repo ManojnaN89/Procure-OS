@@ -104,8 +104,10 @@ def test_every_request_carries_an_excel_form_with_the_items_that_reads_back_as_a
     mails = [m for m in outbox.sent if m["subject"].startswith("Request for quotation")]
     assert len(mails) == 3
     for mail in mails:
-        ((name, kind, data),) = mail["attachments"]
-        assert name == "RFQ-2627-00001-quotation-form.xlsx" and kind == service.quote_sheet.CONTENT_TYPE
+        names = [a[0] for a in mail["attachments"]]
+        assert names[0].startswith("RFQ-2627-00001-") and names[0].endswith(".pdf")  # this supplier's own page
+        assert names[1] == "RFQ-2627-00001-quotation-form.xlsx"  # then the form it fills in
+        ((name, kind, data),) = [a for a in mail["attachments"] if a[1] == service.quote_sheet.CONTENT_TYPE]
     ws = openpyxl.load_workbook(io.BytesIO(data)).active
     assert ws is not None
     rows = [[c.value for c in r] for r in ws.iter_rows()]

@@ -14,6 +14,7 @@ to automatic (agents/autonomy.py LOCKED); the reminders on a confirmed RFQ run b
 """
 
 import json
+import logging
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import date
@@ -34,8 +35,10 @@ from p2p.masters import regions
 from p2p.orders import contracts as contract_usage
 from p2p.platform import audit, email_layout, emails, numbering, outbox, permissions, proposals, reference, worker
 from p2p.platform.sod import Actor
-from p2p.sourcing import documents, notes, quote_sheet, route, templates
+from p2p.sourcing import documents, notes, quote_sheet, rfq_document, route, templates
 from p2p.suppliers import scoring
+
+log = logging.getLogger(__name__)
 
 D = Decimal
 DECISION_TYPE = "rfq.send"
@@ -1124,8 +1127,9 @@ def rfq_template(db: Session) -> str:
 
 
 def _body(
-    template: str, rfq: dict[str, Any], lines: list[dict[str, Any]], contact: str | None, company: str, deliver_to: str
-) -> str:
+    template: str, rfq: dict[str, Any], lines: list[dict[str, Any]], contact: str | None, company: str,
+    deliver_to: str, validity: str,
+) -> str:  # fmt: skip
     return templates.render(
         template,
         {
@@ -1135,8 +1139,126 @@ def _body(
             "due_date": f"{rfq['due_date']:%d %b %Y}",
             "deliver_to": deliver_to,
             "items": items_text(rfq, lines),
+            "validity": validity,
         },
     )
+
+
+def form_name(rfq_no: str) -> str:
+    """The Excel form's file name: the RFQ number first, so a saved file says which request it answers."""
+    return f"{rfq_no}-quotation-form.xlsx"
+
+
+@dataclass(frozen=True)
+class Attachment:
+    """A file the supplier will find on the mail, as the Preview lists it."""
+
+    filename: str
+    content_type: str
+    size: int
+
+    def as_json(self) -> dict[str, Any]:
+        return {"filename": self.filename, "content_type": self.content_type, "size": self.size}
+
+
+@dataclass(frozen=True)
+class Preview:
+    """What the buyer sees before confirming Send: the words and the files, exactly as they will go (D42)."""
+
+    subject: str
+    body: str
+    attachments: list[Attachment]
+
+    def as_json(self) -> dict[str, Any]:
+        return {"subject": self.subject, "body": self.body, "attachments": [a.as_json() for a in self.attachments]}
+
+
+@dataclass(frozen=True)
+class Mail:
+    """The mail one supplier gets: the template's words, that supplier's own copy of the request and the form."""
+
+    rfq_no: str
+    supplier_code: str
+    subject: str
+    body: str
+    form: bytes
+    pdf: bytes | None  # None when the page could not be made: the supplier still gets the form and the text
+
+    def attachments(self) -> list[tuple[str, str, bytes]]:
+        """The files in the order the mail carries them: this supplier's page, then the Excel form."""
+        files: list[tuple[str, str, bytes]] = []
+        if self.pdf:
+            files.append(
+                (rfq_document.filename(self.rfq_no, self.supplier_code), rfq_document.PDF_CONTENT_TYPE, self.pdf)
+            )
+        return [*files, (form_name(self.rfq_no), quote_sheet.CONTENT_TYPE, self.form)]
+
+    def preview(self) -> Preview:
+        return Preview(self.subject, self.body, [Attachment(n, c, len(b)) for n, c, b in self.attachments()])
+
+
+def _mail(
+    db: Session, rfq: dict[str, Any], lines: list[dict[str, Any]], supplier_code: str, contact: str | None,
+    *, company: str, place: str, category: str | None,
+) -> Mail:  # fmt: skip
+    """One supplier's mail: the same words for every supplier, each one's own page (the supplier block differs) and the
+    shared Excel form. The words come from sourcing/templates.py and the form from sourcing/quote_sheet.py."""
+    try:
+        pdf: bytes | None = rfq_document.rfq_document(db, str(rfq["no"]), supplier_code)
+    except Exception:  # noqa: BLE001 - a fault in the page must not stop the request reaching the supplier
+        log.warning("the request for %s with %s could not be drawn", rfq["no"], supplier_code, exc_info=True)
+        pdf = None
+    return Mail(
+        rfq_no=str(rfq["no"]),
+        supplier_code=supplier_code,
+        subject=templates.request_subject(str(rfq["no"]), category),
+        body=_body(
+            rfq_template(db), rfq, lines, contact, company, place,
+            _org_setting(db, "rfq_quote_validity_days", "30"),
+        ),
+        form=quote_sheet.build(rfq, lines, company, {"code": supplier_code, "name": _supplier_name(db, supplier_code)}),
+        pdf=pdf,
+    )  # fmt: skip
+
+
+def _due_on_send(db: Session, rfq: dict[str, Any], *, pending: bool) -> date:
+    """The reply-by date the mail asks for: a supplier invited on the first sending gets the full reply time (OP-6)."""
+    if not pending or rfq["sent_at"] is not None:
+        asked: date = rfq["due_date"]
+        return asked
+    days = int(_org_setting(db, "default_rfq_response_days", "5"))
+    return first_send_due(
+        rfq["due_date"], business_today(), days, reference.calendar_for_location(db, rfq["delivery_location"])
+    )
+
+
+def preview_mail(db: Session, rfq_no: str, supplier_code: str) -> Preview:
+    """The subject, the body and the attachments the mail to one supplier will carry. Nothing is written or sent, and the
+    reply-by date is the one the sending will ask for."""
+    found = db.execute(text("select * from rfq where no = :n"), {"n": rfq_no}).mappings().first()
+    if found is None:
+        raise SourcingError(f"{rfq_no} does not exist")
+    rfq: dict[str, Any] = dict(found)
+    invited = (
+        db.execute(
+            text(
+                "select rs.invited_at, (select c.name from supplier_contact c where c.supplier_code = rs.supplier_code "
+                "and c.email = rs.email order by c.is_primary desc nulls last, c.id limit 1) as contact "
+                "from rfq_supplier rs where rs.rfq_no = :n and rs.supplier_code = :s"
+            ),
+            {"n": rfq_no, "s": supplier_code},
+        )
+        .mappings()
+        .first()
+    )
+    if invited is None:
+        raise SourcingError(f"{supplier_code} was not asked to quote on {rfq_no}")
+    rfq["due_date"] = _due_on_send(db, rfq, pending=invited["invited_at"] is None)
+    category = db.execute(text("select name from item_category where code = :c"), {"c": rfq["category_code"]}).scalar()
+    return _mail(
+        db, rfq, rfq_document.lines(db, rfq_no, business_today()), supplier_code, invited["contact"],
+        company=company_name(db), place=deliver_to(db, rfq), category=str(category) if category else None,
+    ).preview()  # fmt: skip
 
 
 def send_rfq(db: Session, rfq_no: str, actor: Actor = SERVICE) -> int:
@@ -1157,7 +1279,7 @@ def send_rfq(db: Session, rfq_no: str, actor: Actor = SERVICE) -> int:
     if rfq["confirmed_at"] is None:
         db.rollback()
         raise SourcingError(f"{rfq_no} has no buyer's confirmation: it is not sent (D42)")
-    lines = rfq_lines(db, rfq_no)
+    lines = rfq_document.lines(db, rfq_no, business_today())
     due_before = rfq["due_date"]
     today = business_today()
     company = company_name(db)
@@ -1178,26 +1300,28 @@ def send_rfq(db: Session, rfq_no: str, actor: Actor = SERVICE) -> int:
             {"e": f"not sent: {why}", "n": rfq_no, "s": code},
         )
     pending = [p for p in pending if str(p[0]) not in refused]
-    if pending and rfq["sent_at"] is None:  # the first sending: suppliers get the full reply time (OP-6)
-        days = int(_org_setting(db, "default_rfq_response_days", "5"))
-        rfq["due_date"] = first_send_due(
-            rfq["due_date"], today, days, reference.calendar_for_location(db, rfq["delivery_location"])
-        )
+    if pending:  # the first sending: suppliers get the full reply time (OP-6)
+        rfq["due_date"] = _due_on_send(db, rfq, pending=True)
         db.execute(text("update rfq set due_date = :d where no = :n"), {"d": rfq["due_date"], "n": rfq_no})
-    subject = f"Request for quotation {rfq_no}" + (f": {category}" if category else "")
-    template = rfq_template(db)
-    sheet = quote_sheet.build(rfq, lines, str(company))
     queued: list[str] = []
+    kept = 0
     for code, email, contact in pending:
+        mail = _mail(
+            db, rfq, lines, str(code), contact,
+            company=str(company), place=str(place), category=str(category) if category else None,
+        )  # fmt: skip
+        pdf_id = rfq_document.keep(db, rfq_no, str(code), mail.pdf)  # kept, so a reprint is what the supplier got
+        kept += 1 if pdf_id else 0
         message_id = outbox.queue_email(
             db,
             to=email,
-            subject=subject,
-            body=(body := _body(template, rfq, lines, contact, str(company), str(place))),
-            html=email_layout.text_email(subject, body),
+            subject=mail.subject,
+            body=mail.body,
+            html=email_layout.text_email(mail.subject, mail.body),
             linked_type="rfq",
             linked_ref=rfq_no,
-            attachments=[(f"{rfq_no}-quotation-form.xlsx", quote_sheet.CONTENT_TYPE, sheet)],
+            attachments=[(form_name(rfq_no), quote_sheet.CONTENT_TYPE, mail.form)],
+            document_ids=[pdf_id] if pdf_id else [],
             reply_to=emails.plus_address("rfq", rfq_no),
         )
         db.execute(
@@ -1216,7 +1340,7 @@ def send_rfq(db: Session, rfq_no: str, actor: Actor = SERVICE) -> int:
         audit.record(
             db, actor, "rfq.send", "rfq", rfq_no,
             before={"due_date": due_before},
-            after={"queued": len(queued), "due_date": rfq["due_date"], "not_sent": refused},
+            after={"queued": len(queued), "documents": kept, "due_date": rfq["due_date"], "not_sent": refused},
         )  # fmt: skip
     db.commit()  # one transaction: the RFQ stays locked until every invitation is queued
     outbox.send_now(outbox.tenant_of(db), queued, engine=db.get_bind().engine)  # then they leave
