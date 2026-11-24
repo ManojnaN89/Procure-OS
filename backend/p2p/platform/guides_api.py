@@ -29,6 +29,7 @@ ROLE_GUIDE = {
     "AP": "ap-clerk",
     "Finance": "finance",
     "Admin": "admin",
+    "Planner": "planner",
 }
 FIRST = ("overview",)  # shown to everyone, before the role guides
 
