@@ -541,3 +541,48 @@ month = max(open material requirements due then, 12-month average use)). The rul
 app (`/api/setup/forward-buy`, answered 202 with a proposal a second administrator approves, D-22; audit
 `forward_buy_rule.change`); the approver of the extra quantity is the `forward_buy` row of `approval_rule`.
 
+## ERP to MRP (the feed from the client's system to the store)
+
+An item now says how it is supplied: `item.make_or_buy` (`make` or `buy`), `item.low_level_code` (the level at which MRP
+nets it; a component's code is higher than its parent's) and `item.lot_size_min` (the smallest quantity it is bought in).
+The lead time is the item's `default_lead_days`, or `item_location.lead_days_override` at a place.
+
+A bill of materials is versioned per parent: `bom` (parent_item_code, version, effective_from, effective_to, status
+`draft`/`active`/`obsolete`, source), and `bom_line` (line_no, component_item_code, qty_per, uom, scrap_pct). The one in
+force is the active version effective on the day, highest version wins. Quantities are Decimal(18,4); nothing about a
+bill is money.
+
+`erp_connection` is the link: name, system, `kind` (`simulated`, `sftp`, `api`), the schedule (e.g. `daily 05:00`),
+status, `last_sync_at`, and a `config` JSON that holds what the connector needs (the demo's dataset folder, a client's
+drop folder, or an endpoint and field map per entity — never a secret). `erp_sync_run` is one pull (connection, trigger
+`manual`/`schedule`/`retry`/`demo reset`, started_at, finished_at, status `running`/`done`/`failed`, ran_by, note).
+`erp_sync_record` is one row the ERP sent: entity (item_master, bom, stock, open_po, production_plan), its key, the
+outcome (`loaded`, `updated`, `rejected`) and, for a refused row, the reason. The counts on the screen are read from these
+records, never typed. What a sync writes, per entity: items through the master upsert, bills through `masters/bom.py`,
+stock as a count (`receiving/stock.post_count`, reason "ERP stock on hand, synced"), open orders as acknowledged orders
+(`erp/open_orders.py`, tax and totals from `formulas/orders.py`), and the plan as one demand import plus
+`production_order` rows. A second sync changes nothing and says so. Audit actions: `erp.connection`, `erp.item`,
+`bom.import`, `erp.open_order`, `erp.production_order`, `erp.plan_change`, plus `stock.adjust` and `demand.import` where
+the existing services write.
+
+`mrp_run` keeps one run of the plan through the bills: its number, plan_no, when, who, the parameters it used (the plan,
+the day, the place, the orders, the bill versions, the working week) and its status (`done`, `superseded` by a later run,
+`released`). `mrp_line` is one line per item of that run: level, make_or_buy, the parent it is pegged to and the plan order
+it belongs to, the date it is needed, the figures the netting used (gross, usable `on_hand`, acknowledged `incoming` that
+arrives by that date, `safety`), what came out (`net`, `planned_qty`, `order_by`, `lead_days`) and the unit.
+
+The arithmetic (`formulas/mrp.py`, pure): `net = max(0, gross + safety − usable on hand − incoming in time)`; quarantine
+and blocked stock never cover; lot for lot but never below the minimum lot; the order date is the need date less the lead
+time in the place's working days (its working week and its state's holidays); a MAKE item's planned quantity becomes its
+components' demand at the parent's order date, and a component shared by several parents is netted once, at the earliest
+date. Planned MAKE lines are production orders on the screen, not shop-floor work.
+
+Release (`mrp/service.py:release`) writes one `material_requirement` per short buy line — `source_kind='mrp'`, the run's
+number as `source_doc_no`, `mrp_run_id`, `need_by` the line's need date, and **`basis='net'`**: the ERP has already
+counted the stock, so the store check takes none in place of buying. Then the existing path runs unchanged:
+`requests/material.make_requests` makes the material request and `requests/stock_check.propose` leaves the storekeeper a
+proposal. Nothing is reserved by a release.
+
+Who may do what: `master.view` (Admin, Buyer, Store, Approver, Planner) opens Items, BOMs and Locations; `mrp.run` and
+`mrp.release` (Admin, Planner) run the plan and hand the buy lines to the store; `erp.manage` (Admin) owns the link. The
+Planner is a login role of its own (`users.ROLES`), and a person holding the planner job gets it.
