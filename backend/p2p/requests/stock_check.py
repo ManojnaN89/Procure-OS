@@ -326,6 +326,8 @@ def confirm(
         places=places,
         only_mr=mr_no,
         caps=caps or None,
+        # a check the system proposed does not buy again what a person rejected; a person who pressed the button may
+        automatic=head["trigger"] != "manual",
     )
     taken = {ln.item_code: ln.reserved_now for ln in (result.requests[0].lines if result.requests else [])}
     requests_made = [checked.request.no for checked in result.requests if checked.request is not None]

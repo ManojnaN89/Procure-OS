@@ -97,11 +97,15 @@ def department_head(db: Session, department: str | None) -> str | None:
 
 
 def cost_centre(db: Session, department: str | None, location: str | None) -> str | None:
-    """The cost centre of one department at one location, when the masters name it."""
+    """The cost centre of one department at one location, when the masters name it. A department can have more than one
+    there (production and maintenance share a plant): its own cost centre (CC-PRD for PRD) wins, else the first by code."""
     if not department or not location:
         return None
     found = db.execute(
-        text("select code from cost_centre where department_code = :d and location_code = :l and active"),
+        text(
+            "select code from cost_centre where department_code = :d and location_code = :l and active "
+            "order by (code like 'CC-' || cast(:d as text) || '%') desc, code limit 1"
+        ),
         {"d": department, "l": location},
     ).scalar()
     return str(found) if found else None

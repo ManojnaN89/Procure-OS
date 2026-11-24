@@ -19,10 +19,7 @@ machine. Running it twice leaves one company and one set of logins.
 """
 
 import importlib.util
-import shutil
-import tempfile
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal
@@ -297,8 +294,7 @@ def reset_company(
             result.order = start_order(db, demo, slug)
         if not with_order and any((folder / "inputs" / f"{kind}.csv").is_file() for kind in DEMAND_KINDS):
             # the walk-through's company starts with the files to upload, not the demand already loaded
-            with demand_folder(demo, folder) as source:
-                result.demand = import_demand(db, source, tenant=slug)
+            result.demand = import_demand(db, folder, tenant=slug)
             if result.demand.rejected:
                 first = result.demand.rejected[0]
                 raise DemoError(
@@ -311,21 +307,6 @@ def reset_company(
     if state == "live":
         go_live(slug)
     return result
-
-
-@contextmanager
-def demand_folder(demo: DemoCompany, folder: Path) -> Iterator[Path]:
-    """The ERP input files a reset loads: the dataset's own inputs, the demo's own two files in place of its own when the
-    catalogue has them (`demo_inputs/`: the brief's components, no paint, no double bearings)."""
-    if demo.demo_inputs is None or not (folder / "inputs").is_dir():
-        yield folder
-        return
-    with tempfile.TemporaryDirectory(prefix="p2p-demo-inputs-") as scratch:
-        target = Path(scratch) / "inputs"
-        shutil.copytree(folder / "inputs", target)
-        for path in sorted(demo.demo_inputs.glob("*.csv")):
-            shutil.copyfile(path, target / path.name)
-        yield Path(scratch)
 
 
 def _person(db: Session, slug: str, role: str) -> int:
