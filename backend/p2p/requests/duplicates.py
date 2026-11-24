@@ -198,7 +198,8 @@ def find_duplicates(db: Session, request_no: str) -> list[Duplicate]:
             "select o.no, o.status, o.source_ref, ol.line_no, ol.item_code, coalesce(i.name, ol.free_text) as name, ol.qty, "
             "coalesce(ol.need_by, o.need_by) as need_by, coalesce(ol.delivery_location, o.ship_to_location) as loc "
             "from request o join request_line ol on ol.request_no = o.no left join item i on i.code = ol.item_code "
-            "where o.no <> :n and o.status not in ('cancelled', 'rejected') and ol.status <> 'cancelled' "
+            "where o.no <> :n and o.status in ('draft', 'submitted', 'approved', 'returned') "
+            "and ol.status <> 'cancelled' "
             "and abs((o.created_at at time zone 'Asia/Kolkata')::date - :d) <= :w "
             "and coalesce(ol.delivery_location, o.ship_to_location) = any(:locs) order by o.no, ol.line_no"
         ),
