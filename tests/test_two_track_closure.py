@@ -7,14 +7,30 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 from test_invoices import _goods, _invoice, ledger  # noqa: F401 - fixtures
 from test_orders import shop  # noqa: F401 - fixture
-from test_payments import _paid_run, _people
+from test_payments import _file, _people, _propose, _statement_for
 from test_receiving import store  # noqa: F401 - fixture
-from test_sourcing import db, outbox  # noqa: F401 - fixtures
+from test_sourcing import Outbox, db, outbox  # noqa: F401 - fixtures
 
-from p2p.invoices import payment
+from p2p.formulas.calendar import pin_today
+from p2p.invoices import bank_statement
 from p2p.orders import closure
 
 D = Decimal
+
+
+def _settled(ledger_: Session, outbox_: Outbox, finance: int, approver: int) -> str:
+    """Pay what is due the way the bank does it (block 12): a run approved with a code and filed, then the bank's
+    statement settles each payment. Marking a run paid by hand is gone (12.4)."""
+    ledger_.execute(text("update invoice set due_date = '2026-11-12', pay_by = '2026-11-12' where type = 'invoice'"))
+    ledger_.commit()
+    pin_today(date(2026, 11, 12))
+    run = _propose(ledger_, finance, date(2026, 11, 12))
+    _file(ledger_, outbox_, run, finance, approver)
+    pin_today(date(2026, 11, 13))
+    bank_statement.import_statement(
+        ledger_, _statement_for(ledger_, run), finance, today=date(2026, 11, 13), tenant=ledger_.info["slug"]
+    )
+    return run
 
 
 def _status(db: Session, po_no: str) -> tuple[str, list[str]]:
@@ -25,14 +41,12 @@ def _status(db: Session, po_no: str) -> tuple[str, list[str]]:
 
 
 def test_given_supply_complete_and_an_invoice_paid_when_the_bank_settles_it_then_the_order_closes_once(
-    ledger: Session, outbox: object
+    ledger: Session, outbox: Outbox
 ) -> None:  # noqa: F811
     finance, owner, _ = _people(ledger)
     po_no, _ = _goods(ledger, qty="10", price="100")
     _invoice(ledger, po_no, "10", "100")
-    run = _paid_run(ledger, finance, owner)
-
-    payment.mark_paid(ledger, run, finance, paid_on=date(2026, 11, 12), tenant=ledger.info["slug"])
+    _settled(ledger, outbox, finance, owner)
 
     assert _status(ledger, po_no) == ("closed", ["closed"])
     assert ledger.execute(text("select count(*) from audit_event where action = 'po.close'")).scalar_one() == 1
@@ -42,13 +56,12 @@ def test_given_supply_complete_and_an_invoice_paid_when_the_bank_settles_it_then
 
 
 def test_given_an_order_closed_then_a_credit_note_when_booked_then_it_reopens_and_closes_again(
-    ledger: Session,
-) -> None:
+    ledger: Session, outbox: Outbox
+) -> None:  # noqa: F811
     finance, owner, _ = _people(ledger)
     po_no, _ = _goods(ledger, qty="10", price="100")
     _invoice(ledger, po_no, "10", "100")
-    run = _paid_run(ledger, finance, owner)
-    payment.mark_paid(ledger, run, finance, paid_on=date(2026, 11, 12), tenant=ledger.info["slug"])
+    _settled(ledger, outbox, finance, owner)
     assert _status(ledger, po_no)[0] == "closed"
 
     ledger.execute(
@@ -80,14 +93,12 @@ def test_given_an_order_closed_then_a_credit_note_when_booked_then_it_reopens_an
 
 
 def test_given_goods_still_to_come_when_the_invoiced_part_is_paid_then_the_order_never_closes(
-    ledger: Session,
-) -> None:
+    ledger: Session, outbox: Outbox
+) -> None:  # noqa: F811
     finance, owner, _ = _people(ledger)
     po_no, _ = _goods(ledger, qty="10", price="100", received="6")
     _invoice(ledger, po_no, "6", "100")
-    run = _paid_run(ledger, finance, owner)
-
-    payment.mark_paid(ledger, run, finance, paid_on=date(2026, 11, 12), tenant=ledger.info["slug"])
+    _settled(ledger, outbox, finance, owner)
 
     assert _status(ledger, po_no) == ("part_received", ["part_received"])
     seen = closure.state(ledger, po_no)

@@ -606,7 +606,7 @@ def _match_bill(db: Session, no: str, actor: Actor, *, commit: bool = True) -> E
         words = (
             rules.header_words(header, _state_names(db))
             if reason == rules.TAX_HEAD
-            else _explain(reason, lines, [], arithmetic.problems)
+            else _explain(reason, [], [], [], arithmetic.problems, problem)  # a bill has no order lines to compare
         )
         db.execute(
             text("update invoice set status = 'blocked', payment_block = :k, block_reason = :w where no = :n"),
