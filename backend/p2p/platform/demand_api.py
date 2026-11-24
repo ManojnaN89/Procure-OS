@@ -81,14 +81,18 @@ async def import_file(kind: str, file: UploadFile, db: Db, ctx: Importer, dry_ru
     data = await file.read(files.MAX_BYTES + 1)
     if len(data) > files.MAX_BYTES:
         raise HTTPException(413, "File is too large")
+    uploaded = (file.filename or "").replace("\\", "/").rsplit("/", 1)[-1].strip()[:200] or f"{kind}{suffix}"
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder) / f"{kind}{suffix}"
         path.write_bytes(data)
-        report = demand.import_demand(db, path, actor=user(ctx.user_id), dry_run=dry_run, kind=kind, tenant=ctx.slug)
+        report = demand.import_demand(
+            db, path, actor=user(ctx.user_id), dry_run=dry_run, kind=kind, tenant=ctx.slug, source_name=uploaded
+        )
     return {
         "summary": demand.summary(report),
         "dry_run": report.dry_run,
         "import_id": report.import_id,
+        "file_name": uploaded,
         "loaded": report.rows_loaded,
         "changed": report.rows_changed,
         "already_loaded": report.already_loaded,
@@ -125,10 +129,35 @@ def close_case(task_id: int, payload: dict[str, Any], db: Db, ctx: Ctx) -> dict[
 
 @router.get("/imports")
 def imports(db: Db, ctx: Importer) -> list[dict[str, Any]]:
+    """Every import so far, newest first: where it came from, the file, when, what it loaded, and the orders it made."""
     rows = db.execute(
         text(
             "select id, source, files, loaded, changed, already_loaded, rejected, imported_by, imported_at "
             "from demand_import order by id desc limit 50"
         )
     ).mappings()
-    return [{**r, "imported_at": r["imported_at"].isoformat()} for r in rows]
+    out = [{**r, "imported_at": r["imported_at"].isoformat(), "orders": []} for r in rows]
+    if out:
+        orders = db.execute(
+            text(
+                "select o.import_id, o.order_no, o.product_code, o.qty, o.need_by, o.status, "
+                "(select count(*) from material_requirement m where m.production_order_id = o.id) as lines "
+                "from production_order o where o.import_id = any(:ids) order by o.order_no"
+            ),
+            {"ids": [r["id"] for r in out]},
+        ).mappings()
+        by_import: dict[int, list[dict[str, Any]]] = {}
+        for o in orders:
+            by_import.setdefault(o["import_id"], []).append(
+                {
+                    "order_no": o["order_no"],
+                    "product_code": o["product_code"],
+                    "qty": str(o["qty"]),
+                    "need_by": o["need_by"].isoformat(),
+                    "status": o["status"],
+                    "lines": o["lines"],
+                }
+            )
+        for r in out:
+            r["orders"] = by_import.get(r["id"], [])
+    return out

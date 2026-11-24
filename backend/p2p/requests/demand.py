@@ -217,8 +217,12 @@ def import_demand(
     dry_run: bool = False,
     kind: str | None = None,
     tenant: str | None = None,
+    source_name: str | None = None,
 ) -> DemandReport:
-    """Load the ERP demand in `source` (one file, or a dataset folder with an inputs/ folder) and report what happened."""
+    """Load the ERP demand in `source` (one file, or a dataset folder with an inputs/ folder) and report what happened.
+
+    `source_name` is what the import is called for a person: the file they uploaded, else the file's or folder's name.
+    """
     company_state.require_state(db, "demand")
     started = time.monotonic()
     report = DemandReport(dry_run=dry_run)
@@ -236,7 +240,7 @@ def import_demand(
                 "insert into demand_import (source, files, loaded, already_loaded, rejected, imported_by) "
                 "values (:s, '{}', 0, 0, 0, :by) returning id"
             ),
-            {"s": source.name, "by": actor.identity},
+            {"s": source_name or source.name, "by": actor.identity},
         ).scalar_one()
     ref = Reference.load(db)
     applier = Applier(db, tenant, actor, import_id) if import_id is not None else None
@@ -286,7 +290,14 @@ def import_demand(
             ),
             {"f": json.dumps(per_file), "i": import_id, **counts},
         )
-        audit.record(db, actor, "demand.import", "demand_import", import_id, after={"source": source.name, **counts})
+        audit.record(
+            db,
+            actor,
+            "demand.import",
+            "demand_import",
+            import_id,
+            after={"source": source_name or source.name, **counts},
+        )
         db.commit()
         report.import_id = import_id
         applier.finish()
