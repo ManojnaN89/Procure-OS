@@ -115,7 +115,8 @@ NOT_CARRIED = (
     "payment_allocation", "payment_run", "planning_note", "po", "po_approval_step", "po_change", "po_charge",
     "po_commitment", "po_line", "po_revision", "product_demand", "production_order", "proposal", "purchase_case", "quote",
     "quote_draft", "quote_line", "request", "request_check", "request_line", "rfq", "rfq_line", "rfq_supplier",
-    "rule_evaluation", "serial_number", "service_entry", "setup_change", "sourcing_decision", "stock_hold",
+    "rule_evaluation", "serial_number", "service_entry", "setup_change", "sourcing_decision", "stock_check",
+    "stock_check_line", "stock_hold",
     "supplier_chase", "supplier_link", "supplier_message", "supply_risk", "task", "tds_entry", "unordered_receipt",
     "vendor_statement", "vendor_statement_line",
     # blocks 3 and 4 and the AI foundation: transactions and their records
