@@ -5,6 +5,8 @@
  */
 const Router = {
   routes: {
+    "my-work": WorkspacePage, // the home: what waits on this person
+    decisions: DecisionsView, // the one inbox of everything waiting for their decision
     dashboard: Dashboard,
     "control-tower": ControlTowerView,
     exceptions: ExceptionsView,
@@ -50,9 +52,10 @@ const Router = {
   },
 
   handle() {
-    const hash = window.location.hash.replace(/^#\//, "") || "dashboard";
+    // the app opens on the person's own work; #/dashboard is still there for the figures
+    const hash = window.location.hash.replace(/^#\//, "") || "my-work";
     const [route, id] = hash.split("/");
-    const view = this.routes[route] || Dashboard;
+    const view = this.routes[route] || WorkspacePage;
 
     if (this.currentView && this.currentView.unmount) this.currentView.unmount();
     this.currentView = view;
@@ -60,6 +63,7 @@ const Router = {
     document.querySelectorAll(".nav-item").forEach((el) => {
       el.classList.toggle("active", el.dataset.route === route);
     });
+    if (typeof Nav !== "undefined") Nav.reveal(route); // a page under More shows where it is
 
     const container = document.getElementById("appContent");
     Promise.resolve(view.render(container, id ? { id } : {}))

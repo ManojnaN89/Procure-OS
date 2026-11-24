@@ -184,8 +184,15 @@ const FlowStrip = {
     const box = typeof mount === "string" ? document.getElementById(mount) : mount;
     if (!box) return;
     try {
-      const chain = await API.getJSON(`/api/trace/chain/${encodeURIComponent(kind)}/${encodeURIComponent(no)}`);
+      // "soft": a record off the plan line is the ordinary case, so it is answered with an empty chain, not a 404
+      const chain = await API.getJSON(
+        `/api/trace/chain/${encodeURIComponent(kind)}/${encodeURIComponent(no)}?soft=true`,
+      );
       if (!document.body.contains(box)) return;
+      if (!(chain.rows || []).length) {
+        box.innerHTML = ""; // not on a plan line (an ordinary request): the request strip is the whole story
+        return;
+      }
       const current = (chain.rows || []).find((r) => r.current);
       box.innerHTML = this.plan({
         stages: chain.rows || [],
@@ -205,8 +212,13 @@ const FlowStrip = {
     const box = typeof mount === "string" ? document.getElementById(mount) : mount;
     if (!box) return;
     try {
-      const n = await API.getJSON(`/api/trace/next/${encodeURIComponent(kind)}/${encodeURIComponent(no)}`);
+      // "soft": most records are not on a plan line, and that is not a failure (see planFor)
+      const n = await API.getJSON(`/api/trace/next/${encodeURIComponent(kind)}/${encodeURIComponent(no)}?soft=true`);
       if (!document.body.contains(box)) return;
+      if (!n || !n.message) {
+        box.innerHTML = ""; // nothing follows a record that is not on a plan
+        return;
+      }
       box.innerHTML = `<div class="next-up" role="status"><strong>Next:</strong> ${escapeHtml(n.message)}
         <div style="margin-top:8px;"><a class="btn btn-primary btn-sm" href="${escapeHtml(n.screen)}">${escapeHtml(n.label)}<i class="ti ti-arrow-right" aria-hidden="true"></i></a></div></div>`;
     } catch {

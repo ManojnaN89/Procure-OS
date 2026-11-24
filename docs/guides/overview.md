@@ -16,7 +16,7 @@ From a stock shortage to a paid invoice. Each step has one person's name on it, 
 
 ## Your start page
 
-Everyone starts at **Dashboard**. The **My work** panel lists what needs you, by name. If it says nothing needs you, nothing does.
+Everyone starts at **My work**, which lists what needs them by name, each with the step it is at. If it says nothing is waiting, nothing is. **Decisions** is the same work in one list, oldest first, with what each decision is worth; **Dashboard** (under More) holds the company's figures.
 
 ## Lists in a spreadsheet
 

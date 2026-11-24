@@ -36,6 +36,23 @@
 .sidebar-brand .name { font-weight: var(--weight-semibold); font-size: var(--text-md); color: var(--color-text); letter-spacing: -0.01em; }
 
 .nav-list { display: flex; flex-direction: column; gap: 1px; }
+.nav-group { display: flex; flex-direction: column; gap: 1px; }
+.nav-group[hidden], .nav-more[hidden] { display: none; } /* a group with nothing in it is not shown */
+/* the catalog every item is declared in (index.html): js/nav.js moves each allowed item into its group */
+#navCatalog { display: none; }
+/* everything past the first seven, behind one disclosure: a nav row itself, with a chevron */
+.nav-more > summary { list-style: none; user-select: none; }
+.nav-more > summary::-webkit-details-marker { display: none; }
+.nav-more > summary::after {
+  content: ""; margin-left: auto; width: 6px; height: 6px;
+  border-right: 2px solid currentColor; border-bottom: 2px solid currentColor;
+  transform: rotate(45deg); transition: transform 0.12s ease;
+}
+.nav-more[open] > summary::after { transform: rotate(225deg); }
+.nav-more-list { padding-left: var(--space-2); }
+/* the admin area and the development Emails link: the foot of the menu, outside the seven */
+.nav-foot { margin-top: auto; padding-top: var(--space-3); display: flex; flex-direction: column; gap: 1px; }
+
 .sidebar-label {
   color: var(--color-text-muted);
   font-size: 11px;

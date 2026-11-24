@@ -2,7 +2,8 @@
 
 Three reads, no writes, open to any signed-in person of the company: the plan-to-RFQ tracker, the trace of one record
 (back to its plan line and forward to the RFQ), and what happens next. The service itself is `plan_tracker`; these
-routes only shape it, and answer a missing record with a plain sentence.
+routes only shape it, and answer a missing record with a plain sentence (or, for the strip on a record page, with an
+empty chain: a record raised by hand is not on a plan line, and that is not a failure).
 """
 
 from typing import Annotated, Any
@@ -26,18 +27,29 @@ def plan_tracker_lines(db: Db, ctx: Ctx, plan_no: str | None = None) -> dict[str
 
 
 @router.get("/chain/{kind}/{no}")
-def trace_chain(db: Db, ctx: Ctx, kind: str, no: str) -> dict[str, Any]:
-    """One record's trace: the plan line it came from, every stage it reached, and where it stands."""
+def trace_chain(db: Db, ctx: Ctx, kind: str, no: str, soft: bool = False) -> dict[str, Any]:
+    """One record's trace: the plan line it came from, every stage it reached, and where it stands.
+
+    `soft` answers a record that is not on a plan line with an empty chain instead of a 404. The strip on every record
+    page asks this question, and most records (a request raised by hand) are not on a plan: the strip then shows nothing
+    and the page loads with nothing failed in it."""
     try:
         return plan_tracker.chain(db, kind, no)
     except plan_tracker.NotInChain as exc:
+        if soft:
+            return {"rows": [], "title": None, "on_plan": False, "as_of": business_today().isoformat()}
         raise HTTPException(404, str(exc)) from None
 
 
 @router.get("/next/{kind}/{no}")
-def trace_next(db: Db, ctx: Ctx, kind: str, no: str) -> dict[str, Any]:
-    """What happens next for that record, in one plain sentence, and the screen the person opens."""
+def trace_next(db: Db, ctx: Ctx, kind: str, no: str, soft: bool = False) -> dict[str, Any]:
+    """What happens next for that record, in one plain sentence, and the screen the person opens.
+
+    `soft` answers a record that is not on a plan line with an empty answer instead of a 404: the strip shows what to do
+    next after an action, on every record, and most records are not on a plan at all."""
     try:
         return plan_tracker.next_step(db, kind, no)
     except plan_tracker.NotInChain as exc:
+        if soft:
+            return {"on_plan": False, "message": "", "screen": None, "label": "", "stage": None, "state": None}
         raise HTTPException(404, str(exc)) from None

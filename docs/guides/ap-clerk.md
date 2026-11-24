@@ -4,7 +4,7 @@ You enter supplier invoices and work the ones that do not match.
 
 ## What you see when you log in
 
-**Dashboard** → **My work**: **Goods received, waiting for an invoice** and **Blocked invoices to work**.
+**My work** is where you land: **Goods received, waiting for an invoice** and **Blocked invoices to work**. **Decisions** lists the blocked invoices that wait for your release.
 
 ## Enter an invoice
 

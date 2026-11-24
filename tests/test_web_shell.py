@@ -78,7 +78,7 @@ class Company:
         self.db = Session(routing.engine_for(self.slug))
         self.emails: dict[str, str] = {}
         self.ids: dict[str, int] = {}
-        for role in ("Admin", "Finance", "Requester", "Buyer", "Approver", "Store"):
+        for role in ("Admin", "Finance", "Requester", "Buyer", "Approver", "Store", "Planner"):
             self.emails[role] = f"{role.lower()}{uuid.uuid4().hex[:5]}@example.com"
             uid = users.create_user(self.slug, self.emails[role], PASSWORD, f"{role} Person", role)
             self.ids[role] = uid

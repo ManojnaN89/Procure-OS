@@ -6,6 +6,7 @@
 (async function () {
   await Auth.ensure(); // nobody gets past here without a valid login
   DevSwitch.mount(); // development only: the super admin's company and user switcher
+  if (typeof Nav !== "undefined") Nav.build(); // the switcher may have shown one more item (Emails)
   document.getElementById("signOutBtn").addEventListener("click", () => Auth.signOut());
   await AppConfig.load(); // currency symbol + launch preference must be known before the first render
 
@@ -24,7 +25,7 @@
   Router.init();
 
   const rawHash = window.location.hash.replace(/^#\//, "");
-  const isDefaultRoute = !rawHash || rawHash === "dashboard";
+  const isDefaultRoute = !rawHash || rawHash === "my-work" || rawHash === "dashboard";
 
   if (AppConfig.launchInFocusMode && isDefaultRoute) {
     FocusMode.enter({ instant: true });
