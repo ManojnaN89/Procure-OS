@@ -221,6 +221,9 @@ def main(argv: list[str] | None = None) -> int:
     reset.add_argument("name", help="a company with a profile in datagen/catalog (apex, brightwave)")
     reset.add_argument("--dataset")
     reset.add_argument("--state", choices=("setup", "live"), default="live", help="setup: for a go-live rehearsal")
+    reset.add_argument(
+        "--with-order", action="store_true", help="also make the order the profile's demo_order describes"
+    )
     fill = demo.add_parser("populate")
     fill.add_argument("name", nargs="?", default="apex")
     fill.add_argument("--reset", action="store_true")
@@ -288,7 +291,12 @@ def main(argv: list[str] | None = None) -> int:
                 return 1
             return 0
         try:
-            built = reset_company(company(args.name), Path(args.dataset) if args.dataset else None, state=args.state)
+            built = reset_company(
+                company(args.name),
+                Path(args.dataset) if args.dataset else None,
+                state=args.state,
+                with_order=args.with_order,
+            )
         except DemoError as exc:
             print(f"not built: {exc}")
             return 1
@@ -299,6 +307,8 @@ def main(argv: list[str] | None = None) -> int:
                 f", {built.demand.rows_loaded} demand rows ({len(built.demand.material_requests)} material requests)"
             )
         print(f"company '{built.slug}' made ({args.state}): {loaded} master rows{moves}, {len(built.logins)} logins")
+        if built.order:
+            print(f"with the order {built.order} (acknowledged)")
         for email, role, designation in built.logins:
             print(f"  {email}  {role}  ({designation})")
         print(f"passwords are in {built.credentials_file}")
@@ -331,7 +341,7 @@ def main(argv: list[str] | None = None) -> int:
                 for ln in got.lines or got.facts:
                     print(f"  {json.dumps(ln, default=str)}")
                 return 0
-            checked = material.store_check(db, tenant=args.tenant, submit=not args.no_submit)
+            checked = material.store_check(db, tenant=args.tenant, submit=False if args.no_submit else None)
         for c in checked.checks:
             print(
                 f"  {c['mr_no']} ({c['order_no']}): {count(int(c['short']), 'line')} short — "

@@ -57,6 +57,8 @@ def test_confirming_sets_the_stock_aside_and_raises_the_draft_request(apex: Apex
     assert len(done["requests"]) == 1
     total = apex.db.execute(text("select total_value from request where no = :n"), {"n": done["requests"][0]}).scalar()
     assert D(total) == D("72930.00")
+    # nothing is submitted for the owner: the request waits for them
+    assert apex.db.execute(text("select status from request where no = :n"), {"n": done["requests"][0]}).scalar() == "draft"
     assert stock_check.pending(apex.db) == []
     audited = set(apex.db.execute(text("select action from audit_event")).scalars())
     assert {"stock_check.propose", "stock_check.confirm"} <= audited
@@ -123,6 +125,18 @@ def test_another_company_never_sees_these_checks(apex: Apex) -> None:
 
 def stocks_of(apex: Apex) -> list[dict[str, object]]:
     return stock_check.pending(apex.db)
+
+
+def test_a_check_may_ask_for_the_request_to_go_for_approval(apex: Apex) -> None:
+    # a manual check can say "send what is short for approval"; the proposal remembers it for the confirmation
+    _orders(apex, {"MO-1": ("2026-12-05", MO1)})
+    material.store_check(apex.db, user(apex.uid("store")), tenant=apex.slug, submit=True)
+    (check,) = stock_check.pending(apex.db)
+
+    done = stock_check.confirm(apex.db, user(apex.uid("store")), _id(apex, str(check["no"])), tenant=apex.slug)
+
+    (no,) = done["requests"]
+    assert apex.db.execute(text("select status from request where no = :n"), {"n": no}).scalar() == "submitted"
 
 
 def _id(apex: Apex, no: str) -> int:

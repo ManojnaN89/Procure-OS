@@ -407,7 +407,7 @@ def store_check(
     tenant: str | None = None,
     location: str | None = None,
     today: date | None = None,
-    submit: bool = True,  # noqa: ARG001 - kept for the callers: a confirmed check submits its request
+    submit: bool | None = None,  # None: the company setting decides when the check is confirmed
     places: list[reservation.Place] | None = None,
     automatic: bool = False,
     trigger: str | None = None,
@@ -427,6 +427,7 @@ def store_check(
         location=location,
         today=as_of,
         trigger=trigger or ("change" if places else ("job" if automatic else "manual")),
+        submit=submit,
     )
     if tenant:
         _after_check(db, tenant, result, places, as_of)

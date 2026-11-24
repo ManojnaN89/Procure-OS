@@ -142,7 +142,7 @@ def _open_rows(
     ]
 
 
-def _store(db: Session, mr_no: str, planned: list[Planned], *, as_of: date, trigger: str) -> str:
+def _store(db: Session, mr_no: str, planned: list[Planned], *, as_of: date, trigger: str, submit: bool | None) -> str:
     """Write one proposal for a material request, superseding the one it replaces. Returns its number."""
     db.execute(
         text("update stock_check set status = 'superseded' where mr_no = :m and status = 'proposed'"), {"m": mr_no}
@@ -150,10 +150,10 @@ def _store(db: Session, mr_no: str, planned: list[Planned], *, as_of: date, trig
     check_id = int(
         db.execute(
             text(
-                "insert into stock_check (no, mr_no, as_of, trigger, rule_version) "
-                "values ('SC-' || lpad(nextval('stock_check_no')::text, 6, '0'), :m, :d, :t, :v) returning id"
+                "insert into stock_check (no, mr_no, as_of, trigger, rule_version, submit_after) "
+                "values ('SC-' || lpad(nextval('stock_check_no')::text, 6, '0'), :m, :d, :t, :v, :s) returning id"
             ),
-            {"m": mr_no, "d": as_of, "t": trigger, "v": RULE_VERSION},
+            {"m": mr_no, "d": as_of, "t": trigger, "v": RULE_VERSION, "s": submit},
         ).scalar_one()
     )
     no = str(db.execute(text("select no from stock_check where id = :i"), {"i": check_id}).scalar_one())
@@ -199,6 +199,7 @@ def propose(
     today: date | None = None,
     trigger: str = "check",
     only_mr: str | None = None,
+    submit: bool | None = None,
 ) -> material.CheckResult:
     """Propose a check for every open material request line (or only those places, or one material request). Nothing is
     reserved and nothing is bought. Commits. Returns the proposals in the shape the screens already read."""
@@ -214,7 +215,7 @@ def propose(
     for p in planned:
         by_mr.setdefault(p.row["mr_no"], []).append(p)
     for mr_no, lines in by_mr.items():
-        no = _store(db, mr_no, lines, as_of=as_of, trigger=trigger)
+        no = _store(db, mr_no, lines, as_of=as_of, trigger=trigger, submit=submit)
         checked = material.Checked(mr_no, lines[0].row["order_no"], department=lines[0].row.get("department_code"))
         for p in lines:
             checked.lines.append(
@@ -265,7 +266,13 @@ def _load(db: Session, check_id: int) -> tuple[dict[str, Any], list[dict[str, An
 
 
 def confirm(
-    db: Session, actor: Actor, check_id: int, *, tenant: str | None = None, today: date | None = None
+    db: Session,
+    actor: Actor,
+    check_id: int,
+    *,
+    tenant: str | None = None,
+    today: date | None = None,
+    submit: bool | None = None,
 ) -> dict[str, Any]:
     """Confirm a proposal: revalidate it, set the stock aside, raise the draft purchase request for what is still short
     and tell its owner. A proposal whose figures moved is superseded and replaced; it is not confirmed."""
@@ -305,12 +312,17 @@ def confirm(
             f"{fresh.checks[0]['no'] if fresh.checks else 'a fresh check'} is ready to look at"
         )
     places = sorted({(r["item_code"], r["location_code"]) for r in rows})
+    submit_setting = (
+        submit
+        if submit is not None
+        else (bool(head["submit_after"]) if head["submit_after"] is not None else material.submit_setting(db))
+    )
     result = material._reserve_and_buy(  # noqa: SLF001 - the one service that sets stock aside and buys
         db,
         actor,
         tenant=tenant,
         today=as_of,
-        submit=material.submit_setting(db),
+        submit=submit_setting,
         places=places,
         only_mr=mr_no,
         caps=caps or None,

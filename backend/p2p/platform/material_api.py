@@ -86,7 +86,7 @@ def check(db: Db, ctx: Store, payload: dict[str, Any] | None = None) -> dict[str
         user(ctx.user_id),
         tenant=ctx.slug,
         location=str(payload.get("location") or "") or None,
-        submit=payload.get("submit", True) is not False,
+        submit=payload.get("submit") if "submit" in payload else None,
     )
     return {
         "cases": [
