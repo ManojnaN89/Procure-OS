@@ -16,6 +16,7 @@ FIELDS = {
     "due_date": "the date to reply by",
     "deliver_to": "where the goods go",
     "items": "the list of items and quantities",
+    "validity": "how many days the prices must stay valid",
 }
 REQUIRED = ("items", "reference")  # without them the supplier would not know what to quote or which RFQ it is
 MAX_LENGTH = 4000
@@ -29,7 +30,9 @@ DEFAULT_RFQ_TEMPLATE = (
     "{items}\n\n"
     "Please reply to this email, keeping the subject line, with for each item: the unit price, the GST rate, "
     "the delivery time in days, how long your price is valid, and your payment terms. "
-    "An Excel form is attached: fill it in and send it back, or attach your own quotation.\n\n"
+    "An Excel form is attached: fill it in and send it back, or attach your own quotation. "
+    "The same request is attached as a PDF, with the terms and the conditions. "
+    "Prices must stay valid for at least {validity} days.\n\n"
     "Regards,\nProcurement, {company}\n"
 )
 
@@ -68,6 +71,11 @@ def problems(template: str) -> list[str]:
 def render(template: str, values: Mapping[str, str]) -> str:
     """The template with each field replaced by its value (a field with no value is left empty)."""
     return _FIELD.sub(lambda m: values.get(m.group(1), ""), template)
+
+
+def request_subject(rfq_no: str, category: str | None = None) -> str:
+    """The subject of the invitation mail: the RFQ number, and the category asked about when there is one."""
+    return f"Request for quotation {rfq_no}" + (f": {category}" if category else "")
 
 
 # ---- strategic sourcing: fixed words (D20, D45); nothing here is written by a model -------------------------------
