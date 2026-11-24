@@ -1,0 +1,421 @@
+"""MRP runs on a small pump, three levels deep: the plan explodes through the bill of materials, a shared component is one
+line, the netting counts usable stock only and an acknowledged order only when it is promised in time, and the release
+hands the buy lines to the store check as net requirements (a second release is refused)."""
+
+import uuid
+from collections.abc import Iterator
+from dataclasses import dataclass
+from datetime import date
+from decimal import Decimal
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import text
+from sqlalchemy.orm import Session
+
+from p2p.formulas.calendar import business_today
+from p2p.main import app
+from p2p.mrp import service
+from p2p.platform import demo, routing, tenants, users
+from p2p.platform.sod import Actor, user
+from p2p.platform.tokens import create_access_token
+from p2p.receiving.stock import post_count
+
+ROOT = Path(__file__).resolve().parents[1]
+APEX = ROOT / "data" / "datasets" / "apex-v1"
+LOC = "PLT-CKN"  # the pump plant the demo company already has
+D = Decimal
+
+# the plan: ten pumps by Monday 14 December (the tests run around Friday 6 November 2026)
+PUMP, SUBS, PART_A, PART_B, SHARED = "PUMP-T1", "SMA-T1", "PART-A1", "PART-B1", "PART-C1"
+ORDER = "MO-T1"
+
+
+@dataclass
+class World:
+    slug: str
+    db: Session
+
+    def uid(self, login: str) -> int:
+        found = users.user_id_by_email(self.slug, f"{login}@apexpumps.example")
+        assert found is not None
+        return found
+
+    @property
+    def actor(self) -> Actor:
+        return user(self.uid("buyer"))
+
+
+@pytest.fixture(scope="module")
+def company(control_db: str) -> Iterator[World]:
+    slug = "mrp" + uuid.uuid4().hex[:8]
+    # made in setup: MRP does not depend on the company having gone live, and go-live readiness is another step's business
+    demo.reset_company(demo.company("apex"), APEX, credentials=None, slug=slug, state="setup")
+    with Session(routing.engine_for(slug)) as session:
+        yield World(slug, session)
+    routing.clear_engine_cache()
+    tenants.drop_tenant(slug)
+
+
+def _clear(db: Session) -> None:
+    """The demo company's own demand, orders, runs and this test's items: each test starts from the plan below alone."""
+    db.rollback()
+    for sql in (
+        "delete from demand_change_case",
+        "delete from demand_change",
+        "delete from stock_check",
+        "delete from material_request_buy",
+        "delete from material_request_line",
+        "delete from material_request",
+        "delete from material_requirement",
+        "delete from production_order",
+        "delete from product_demand",
+        "delete from demand_import",
+        "delete from po_line",
+        "delete from po",
+        "delete from request",
+        "delete from mrp_line",
+        "delete from mrp_run",
+        "delete from bom_line",
+        "delete from bom",
+        "delete from stock_movement where source = 'platform'",
+        "delete from item_location where item_code like 'PART-%' or item_code like 'PUMP-T%' "
+        "or item_code like 'SMA-T%'",
+        "delete from item where code like 'PART-%' or code like 'PUMP-T%' or code like 'SMA-T%'",
+        "delete from number_counter where document_type in ('request', 'material_request')",
+    ):
+        db.execute(text(sql))
+    db.commit()
+
+
+def _items(db: Session) -> None:
+    """A pump made from a sub-assembly and a shared part; the sub-assembly from two bought parts and the same shared one."""
+    for code, name, kind, level, lead, lot in (
+        (PUMP, "Test pump", "make", 0, 2, "0"),
+        (SUBS, "Test sub-assembly", "make", 1, 3, "0"),
+        (PART_A, "Bought part A", "buy", 2, 5, "0"),
+        (PART_B, "Bought part B", "buy", 2, 4, "0"),
+        (SHARED, "Shared bought part C", "buy", 2, 3, "0"),
+    ):
+        db.execute(
+            text(
+                "insert into item (code, name, base_uom, purchase_uom, moq, standard_price, default_lead_days, "
+                "make_or_buy, lot_size_min, low_level_code, active) values (:c, :n, 'NOS', 'NOS', 1, 100, :l, :k, :lot, "
+                ":level, true)"
+            ),
+            {"c": code, "n": name, "l": lead, "k": kind, "lot": D(lot), "level": level},
+        )
+        db.execute(
+            text("insert into item_location (item_code, location_code, safety_stock) values (:c, :loc, :s)"),
+            {"c": code, "loc": LOC, "s": D("5") if code == SHARED else D(0)},
+        )
+
+
+def _boms(db: Session) -> None:
+    for parent, lines in (
+        (PUMP, ((SUBS, "1"), (SHARED, "2"))),
+        (SUBS, ((PART_A, "4"), (PART_B, "2"), (SHARED, "1"))),
+    ):
+        bom_id = db.execute(
+            text(
+                "insert into bom (parent_item_code, version, effective_from, status) "
+                "values (:p, 1, '2026-01-01', 'active') returning id"
+            ),
+            {"p": parent},
+        ).scalar_one()
+        for n, (component, qty) in enumerate(lines, start=1):
+            db.execute(
+                text(
+                    "insert into bom_line (bom_id, line_no, component_item_code, qty_per, uom, scrap_pct) "
+                    "values (:b, :n, :c, :q, 'NOS', 0)"
+                ),
+                {"b": bom_id, "n": n, "c": component, "q": D(qty)},
+            )
+
+
+def _plan(db: Session) -> None:
+    import_id = db.execute(
+        text(
+            "insert into demand_import (source, files, loaded, already_loaded, rejected, imported_by) "
+            "values ('test plan', '{}', 1, 0, 0, 'test') returning id"
+        )
+    ).scalar_one()
+    db.execute(
+        text(
+            "insert into production_order (order_no, product_code, qty, need_by, location_code, status, import_id) "
+            "values (:no, :p, 10, '2026-12-14', :loc, 'open', :i)"
+        ),
+        {"no": ORDER, "p": PUMP, "loc": LOC, "i": import_id},
+    )
+
+
+def _stock(world: World) -> None:
+    """Six usable and four quarantined of the shared part: only the six can cover a need."""
+    post_count(world.db, world.uid("store"), SHARED, LOC, D(6), "opening count for the MRP test")
+    world.db.execute(
+        text(
+            "insert into stock_movement (id, item_code, location_code, date, type, qty, quality, source, ref_doc) "
+            "values ('SM-TEST-QUAR', :c, :loc, :d, 'receipt', 4, 'quarantine', 'platform', 'mrp test')"
+        ),
+        {"c": SHARED, "loc": LOC, "d": business_today()},
+    )
+    world.db.commit()
+
+
+def _orders(db: Session) -> None:
+    """Two acknowledged orders: PART-A's arrives after its need date (not counted), PART-B's in time (counted)."""
+    supplier = db.execute(text("select code from supplier where status = 'active' order by code limit 1")).scalar_one()
+    for item, qty, promised, need_by in (
+        (PART_A, "12", "2026-12-09", "2026-12-07"),
+        (PART_B, "8", "2026-12-04", "2026-12-07"),
+    ):
+        no = f"PO-T-{item}"
+        db.execute(
+            text(
+                "insert into po (no, supplier_code, ship_to_location, status, taxable, total) "
+                "values (:no, :s, :loc, 'acknowledged', 1200, 1416)"
+            ),
+            {"no": no, "s": supplier, "loc": LOC},
+        )
+        db.execute(
+            text(
+                "insert into po_line (po_no, line_no, request_no, request_line_no, item_code, description, qty, uom, "
+                "base_qty, unit_price, gst_rate, taxable, need_by, promised_date, source, status) "
+                "values (:no, 1, 'REQ-T', 1, :item, 'test', :q, 'NOS', :q, 100, 18, 1200, :need, :promised, "
+                "'contract', 'open')"
+            ),
+            {
+                "no": no,
+                "item": item,
+                "q": D(qty),
+                "need": date.fromisoformat(need_by),
+                "promised": date.fromisoformat(promised),
+            },
+        )
+    db.commit()
+
+
+@pytest.fixture
+def world(company: World) -> World:
+    db = company.db
+    _clear(db)
+    _items(db)
+    _boms(db)
+    _plan(db)
+    db.commit()
+    _stock(company)
+    _orders(db)
+    return company
+
+
+def _run(world: World) -> dict[str, object]:
+    return service.run(world.db, world.actor)
+
+
+def _line(lines: list[dict[str, object]], item: str) -> dict[str, object]:
+    return next(ln for ln in lines if ln["item_code"] == item)
+
+
+def test_the_run_stores_its_lines_and_the_next_run_supersedes_it(world: World) -> None:
+    # when the planner runs MRP twice
+    first = _run(world)
+    second = _run(world)
+
+    # then each run is stored with the plan it covered, and the first is superseded (never edited)
+    assert (first["no"], second["no"]) == ("MRP-2627-0001", "MRP-2627-0002")
+    statuses = dict(world.db.execute(text("select no, status from mrp_run")).all())
+    assert statuses == {"MRP-2627-0001": "superseded", "MRP-2627-0002": "done"}
+    assert len(second["lines"]) == 5  # the pump, its sub-assembly and three bought parts
+
+    stored = service.run_detail(world.db, str(second["no"]))
+    assert stored["parameters"]["orders"] == [  # type: ignore[index]
+        {"order_no": ORDER, "product_code": PUMP, "qty": "10.0000", "uom": "NOS", "need_by": "2026-12-14"}
+    ]
+    assert stored["parameters"]["location"] == LOC  # type: ignore[index]
+    assert stored["by"] is not None and stored["released_at"] is None
+    assert len(stored["lines"]) == 5  # type: ignore[arg-type]
+    assert world.db.execute(text("select count(*) from audit_event where action = 'mrp.run'")).scalar_one() == 2
+    assert service.runs(world.db)[0]["short"] == 5  # type: ignore[index]
+
+
+def test_a_shared_component_is_one_line_netted_on_usable_stock(world: World) -> None:
+    lines = _run(world)["lines"]
+
+    shared = [ln for ln in lines if ln["item_code"] == SHARED]  # type: ignore[union-attr]
+    assert len(shared) == 1  # claimed by the pump and by the sub-assembly, netted once
+    line = shared[0]
+    assert D(str(line["gross"])) == D(30)  # 2 per pump and 1 per sub-assembly, ten of each
+    assert D(str(line["on_hand"])) == D(6)  # the four in quarantine are not stock that covers a need
+    assert D(str(line["safety"])) == D(5)
+    assert D(str(line["net"])) == D(29)  # 30 + 5 - 6
+    assert D(str(line["planned_qty"])) == D(29)
+    assert line["level"] == 2 and line["pegged_parent"] == PUMP and line["make_or_buy"] == "buy"
+
+
+def test_an_acknowledged_order_counts_only_when_it_is_promised_in_time(world: World) -> None:
+    lines = _run(world)["lines"]
+
+    late = _line(lines, PART_A)  # promised 9 December, needed 7 December
+    in_time = _line(lines, PART_B)  # promised 4 December, needed 7 December
+    assert (D(str(late["gross"])), D(str(late["incoming"])), D(str(late["net"]))) == (D(40), D(0), D(40))
+    assert (D(str(in_time["gross"])), D(str(in_time["incoming"])), D(str(in_time["net"]))) == (D(20), D(8), D(12))
+
+
+def test_the_explosion_walks_the_working_calendar_back(world: World) -> None:
+    lines = _run(world)["lines"]
+
+    pump, sub, shared = _line(lines, PUMP), _line(lines, SUBS), _line(lines, SHARED)
+    # the plant works Monday to Saturday: two working days before Monday 14 December is Friday the 11th
+    assert (pump["need_date"], pump["lead_days"], pump["order_by"]) == ("2026-12-14", 2, "2026-12-11")
+    assert (sub["need_date"], sub["order_by"]) == ("2026-12-11", "2026-12-08")  # three more working days
+    assert shared["need_date"] == "2026-12-08"  # the earliest of its two claims
+    assert _line(lines, PART_A)["order_by"] == "2026-12-02"  # five working days before, over the Sunday
+    assert pump["make_or_buy"] == "make" and sub["make_or_buy"] == "make"
+
+
+def test_release_writes_net_requirements_asks_for_the_request_and_proposes_the_check(world: World) -> None:
+    run = _run(world)
+
+    out = service.release(world.db, str(run["no"]), world.actor)
+
+    requirements = {
+        r["item_code"]: (r["basis"], D(r["qty"]), r["need_by"].isoformat(), r["location_code"], r["source_doc_no"])
+        for r in world.db.execute(
+            text(
+                "select item_code, basis, qty, need_by, location_code, source_doc_no, mrp_run_id "
+                "from material_requirement order by item_code"
+            )
+        ).mappings()
+    }
+    # every buy line with something to buy is a requirement, net of the stock the plan already counted
+    assert requirements == {
+        PART_A: ("net", D(40), "2026-12-08", LOC, run["no"]),
+        PART_B: ("net", D(12), "2026-12-08", LOC, run["no"]),
+        SHARED: ("net", D(29), "2026-12-08", LOC, run["no"]),
+    }
+    # the make lines stay planned and are reported, never requested
+    assert {m["item_code"] for m in out["make"]} == {PUMP, SUBS}  # type: ignore[union-attr]
+    # the material request is the one the flow already knows, and the storekeeper has a proposal to look at
+    (mr,) = out["material_requests"]  # type: ignore[misc]
+    head = (
+        world.db.execute(text("select order_no, source_kind, status from material_request where no = :n"), {"n": mr})
+        .mappings()
+        .one()
+    )
+    assert (head["order_no"], head["source_kind"], head["status"]) == (f"{run['no']}/{LOC}", "mrp", "open")
+    assert len(out["checks"]) == 1  # type: ignore[arg-type]
+    check = world.db.execute(text("select no, mr_no, status from stock_check")).mappings().one()
+    assert (check["no"], check["mr_no"], check["status"]) == (out["checks"][0], mr, "proposed")  # type: ignore[index]
+    # a net line sets no free stock aside in place of buying: the store check shows the full quantity to buy
+    assert {
+        ln["item_code"]: D(ln["from_stock"])
+        for ln in world.db.execute(text("select item_code, from_stock from stock_check_line")).mappings()
+    } == {PART_A: D(0), PART_B: D(0), SHARED: D(0)}
+    # and the run says it was released
+    released = world.db.execute(text("select status, released_at from mrp_run where no = :n"), {"n": run["no"]}).one()
+    assert released[0] == "released" and released[1] is not None
+    # the detail keeps what the release made, and each line names its request and its check
+    detail = service.run_detail(world.db, str(run["no"]))
+    assert detail["material_requests"] == out["material_requests"]
+    assert detail["checks"] == out["checks"] and detail["released_at"] is not None
+    per_line = {ln["item_code"]: (ln["request_no"], ln["check_no"]) for ln in detail["lines"]}  # type: ignore[index,union-attr]
+    assert per_line[PART_A] == (mr, out["checks"][0])  # type: ignore[index]
+    assert per_line[PUMP] == (None, None)  # a make line became nothing
+
+
+def test_that_run_cannot_be_released_twice(world: World) -> None:
+    run = _run(world)
+    service.release(world.db, str(run["no"]), world.actor)
+
+    with pytest.raises(service.MrpError, match="already with the store"):
+        service.release(world.db, str(run["no"]), world.actor)
+
+    # and the second attempt added nothing
+    assert world.db.execute(text("select count(*) from material_requirement")).scalar_one() == 3
+    assert world.db.execute(text("select count(*) from material_request")).scalar_one() == 1
+
+
+def test_a_superseded_run_cannot_be_released(world: World) -> None:
+    first = _run(world)
+    _run(world)
+
+    with pytest.raises(service.MrpError, match="superseded"):
+        service.release(world.db, str(first["no"]), world.actor)
+    assert world.db.execute(text("select count(*) from material_requirement")).scalar_one() == 0
+
+
+def test_release_says_so_when_nothing_is_short(world: World) -> None:
+    # given a plan for a bought part the shelf already covers
+    db = world.db
+    db.execute(text("delete from production_order"))
+    db.execute(
+        text(
+            "insert into production_order (order_no, product_code, qty, need_by, location_code, status, import_id) "
+            "select 'MO-T2', :item, 10, '2026-12-14', :loc, 'open', min(id) from demand_import"
+        ),
+        {"item": PART_A, "loc": LOC},
+    )
+    db.commit()
+    post_count(db, world.uid("store"), PART_A, LOC, D(100), "plenty for the refusal test")
+    run = _run(world)
+
+    # when the planner releases it
+    with pytest.raises(service.MrpError, match="nothing is short"):
+        service.release(db, str(run["no"]), world.actor)
+
+    # then nothing was written and the run still waits
+    assert db.execute(text("select count(*) from material_requirement")).scalar_one() == 0
+    assert db.execute(text("select status from mrp_run where no = :n"), {"n": run["no"]}).scalar_one() == "done"
+
+
+def test_the_api_takes_an_empty_body_and_shows_what_the_release_made(world: World) -> None:
+    client = TestClient(app)
+    admin = {"Authorization": f"Bearer {create_access_token(world.uid('admin'), world.slug, 'Admin')}"}
+    store = {"Authorization": f"Bearer {create_access_token(world.uid('store'), world.slug, 'Store')}"}
+
+    # no body at all, then an empty object: both run the plan
+    first = client.post("/api/mrp/run", headers=admin)
+    assert first.status_code == 200, first.text
+    second = client.post("/api/mrp/run", headers=admin, json={})
+    assert second.status_code == 200, second.text
+    assert first.json()["no"] == "MRP-2627-0001" and second.json()["no"] == "MRP-2627-0002"
+    empty = client.post("/api/mrp/run", headers={**admin, "Content-Type": "application/json"}, content=b"")
+    assert empty.status_code == 200, empty.text  # an empty body with JSON said, as a browser fetch sends it
+    assert empty.json()["no"] == "MRP-2627-0003"
+
+    # one production order by name, and a plan that is not there refused in plain words
+    third = client.post("/api/mrp/run", headers=admin, json={"plan": ORDER})
+    assert third.status_code == 200, third.text
+    no = third.json()["no"]
+    missing = client.post("/api/mrp/run", headers=admin, json={"plan": "MO-NOPE"})
+    assert missing.status_code == 422 and "no open production order MO-NOPE" in missing.json()["detail"]
+    assert (
+        client.post("/api/mrp/run", headers=store).status_code == 403
+    )  # the store reads the master data, never runs MRP
+
+    # before the release the detail says nothing was made, and the run before it is superseded
+    before = client.get(f"/api/mrp/runs/{no}", headers=admin).json()
+    assert before["material_requests"] == [] and before["checks"] == [] and before["released_at"] is None
+    assert {ln["request_no"] for ln in before["lines"]} == {None}
+    assert client.get("/api/mrp/runs/MRP-2627-0002", headers=admin).json()["status"] == "superseded"
+
+    released = client.post(f"/api/mrp/runs/{no}/release", headers=admin).json()
+    assert set(released) == {"material_requests", "checks", "make"}
+
+    # and after it the panel survives a reload
+    after = client.get(f"/api/mrp/runs/{no}", headers=admin).json()
+    assert after["by"] and after["released_at"]
+    assert after["material_requests"] == released["material_requests"]
+    assert after["checks"] == released["checks"]
+    bought = [ln for ln in after["lines"] if ln["make_or_buy"] == "buy"]
+    assert {ln["request_no"] for ln in bought} == set(released["material_requests"])
+    assert {ln["check_no"] for ln in bought} == set(released["checks"])
+    assert after["parameters"]["orders"][0]["order_no"] == ORDER
+
+    runs = client.get("/api/mrp/runs", headers=admin).json()
+    assert runs[0]["no"] == no and runs[0]["status"] == "released" and runs[0]["lines"] == 5
+    assert client.get("/api/mrp/items/PART-A1", headers=admin).json()["make_or_buy"] == "buy"
+    assert {b["parent_item_code"] for b in client.get("/api/mrp/boms", headers=admin).json()} == {PUMP, SUBS}
+    assert client.get("/api/mrp/runs/NOPE", headers=admin).status_code == 404
+    assert client.get("/api/mrp/items/NOPE", headers=admin).status_code == 404
