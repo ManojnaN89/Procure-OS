@@ -22,9 +22,7 @@ def _plan(apex: Apex) -> dict[str, Any]:
     apex.db.commit()
     _orders(apex, {"MO-1": ("2026-12-05", MO1)})
     run_id = apex.db.execute(
-        text(
-            "insert into mrp_run (no, status, parameters) values ('MRP-T1', 'released', '{}'::jsonb) returning id"
-        )
+        text("insert into mrp_run (no, status, parameters) values ('MRP-T1', 'released', '{}'::jsonb) returning id")
     ).scalar_one()
     for line_no, (item, make_or_buy, qty) in enumerate((("FG-01", "make", "50"), ("RM-06", "buy", "60")), start=1):
         apex.db.execute(
@@ -141,5 +139,3 @@ def test_another_company_is_never_in_this_chain(apex: Apex) -> None:
 
 def _id(apex: Apex, no: str) -> int:
     return int(apex.db.execute(text("select id from stock_check where no = :n"), {"n": no}).scalar_one())
-
-

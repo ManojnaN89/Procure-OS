@@ -139,10 +139,12 @@ def test_the_form_reads_back_as_the_request_lines_in_the_page_s_order(db: Sessio
 
     rows = _table(sheet, service.form_name(rfq_no))
 
-    heading = next(i for i, row in enumerate(rows) if row[:len(quote_sheet.HEADERS)] == quote_sheet.HEADERS)
+    heading = next(i for i, row in enumerate(rows) if row[: len(quote_sheet.HEADERS)] == quote_sheet.HEADERS)
     asked = [RfqLine(ln["line_no"], ln["item_code"], ln["description"], ln["qty"]) for ln in lines]
     for row, line in zip(rows[heading + 1 : heading + 1 + len(lines)], lines, strict=True):
-        assert match_line(row[1], asked) == RfqLine(line["line_no"], line["item_code"], line["description"], line["qty"])
+        assert match_line(row[1], asked) == RfqLine(
+            line["line_no"], line["item_code"], line["description"], line["qty"]
+        )
         assert row[1].startswith(line["description"]) and line["item_code"] in row[1]
         assert row[2] == format_qty(line["qty"])
         assert row[4] == f"{line['need_by']:%d %b %Y}"
@@ -154,7 +156,7 @@ def test_a_filled_in_form_becomes_the_right_quote_lines_through_the_reader(db: S
     filled = _fill(sheet, {1: "1850.5", 2: "96", 3: "42"})
 
     rows = _table(filled, service.form_name(rfq_no))
-    heading = next(i for i, row in enumerate(rows) if row[:len(quote_sheet.HEADERS)] == quote_sheet.HEADERS)
+    heading = next(i for i, row in enumerate(rows) if row[: len(quote_sheet.HEADERS)] == quote_sheet.HEADERS)
     asked = [RfqLine(ln["line_no"], ln["item_code"], ln["description"], ln["qty"]) for ln in lines]
     reading = QuoteReading(
         intent="quote",
@@ -187,6 +189,9 @@ def test_the_sheet_carries_no_formula_and_no_macro(db: Session) -> None:
     wb = openpyxl.load_workbook(io.BytesIO(quote_sheet.build(rfq, lines, "CBC")))
 
     assert not any(
-        isinstance(cell.value, str) and cell.value.startswith("=") for ws in wb.worksheets for row in ws.iter_rows() for cell in row
+        isinstance(cell.value, str) and cell.value.startswith("=")
+        for ws in wb.worksheets
+        for row in ws.iter_rows()
+        for cell in row
     )
     assert not wb.vba_archive  # a plain workbook, as the reply reader expects

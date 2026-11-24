@@ -7,12 +7,12 @@ from decimal import Decimal
 import pytest
 from sqlalchemy import text
 from sqlalchemy.orm import Session
+from test_material_requests import APEX, MO1, Apex, _orders, apex, company  # noqa: F401 - fixtures
 
-from p2p.platform import demo, routing, tenants, users, workspace_api
+from p2p.platform import demo, routing, tenants, workspace_api
 from p2p.platform.sod import user
 from p2p.receiving.stock import post_count
 from p2p.requests import material, stock_check
-from test_material_requests import APEX, MO1, Apex, _orders, apex, company  # noqa: F401 - fixtures
 
 D = Decimal
 
@@ -58,7 +58,10 @@ def test_confirming_sets_the_stock_aside_and_raises_the_draft_request(apex: Apex
     total = apex.db.execute(text("select total_value from request where no = :n"), {"n": done["requests"][0]}).scalar()
     assert D(total) == D("72930.00")
     # nothing is submitted for the owner: the request waits for them
-    assert apex.db.execute(text("select status from request where no = :n"), {"n": done["requests"][0]}).scalar() == "draft"
+    assert (
+        apex.db.execute(text("select status from request where no = :n"), {"n": done["requests"][0]}).scalar()
+        == "draft"
+    )
     assert stock_check.pending(apex.db) == []
     audited = set(apex.db.execute(text("select action from audit_event")).scalars())
     assert {"stock_check.propose", "stock_check.confirm"} <= audited
@@ -85,12 +88,26 @@ def test_a_correction_lowers_the_line_and_can_never_raise_it(apex: Apex) -> None
     line = _line(check, "RM-06")
 
     with pytest.raises(stock_check.StockCheckError):
-        stock_check.correct(apex.db, user(apex.uid("store")), _id(apex, str(check["no"])), int(line["mr_line_id"]), D(45), "")
+        stock_check.correct(
+            apex.db, user(apex.uid("store")), _id(apex, str(check["no"])), int(line["mr_line_id"]), D(45), ""
+        )
     with pytest.raises(stock_check.StockCheckError, match="only lower"):
-        stock_check.correct(apex.db, user(apex.uid("store")), _id(apex, str(check["no"])), int(line["mr_line_id"]), D(45), "more on the shelf")
+        stock_check.correct(
+            apex.db,
+            user(apex.uid("store")),
+            _id(apex, str(check["no"])),
+            int(line["mr_line_id"]),
+            D(45),
+            "more on the shelf",
+        )
 
     done = stock_check.correct(
-        apex.db, user(apex.uid("store")), _id(apex, str(check["no"])), int(line["mr_line_id"]), D(30), "physical count shows 30"
+        apex.db,
+        user(apex.uid("store")),
+        _id(apex, str(check["no"])),
+        int(line["mr_line_id"]),
+        D(30),
+        "physical count shows 30",
     )
 
     assert D(done["from_stock"]) == D(30) and D(done["uncovered"]) == D(70)
@@ -100,9 +117,7 @@ def test_a_correction_lowers_the_line_and_can_never_raise_it(apex: Apex) -> None
         text("select reserved_qty from material_request_line where item_code = 'RM-06'"), {}
     ).scalar()
     assert D(reserved) == D(30)
-    bought = apex.db.execute(
-        text("select qty from request_line where item_code = 'RM-06'"), {}
-    ).scalar()
+    bought = apex.db.execute(text("select qty from request_line where item_code = 'RM-06'"), {}).scalar()
     assert D(bought) == D(70)
 
 

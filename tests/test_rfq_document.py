@@ -57,7 +57,10 @@ def _world(db: Session) -> None:
             "('C1', 'CBC Private Limited', 'CBC', 'Plot 7, MIDC Chakan, Pune 410501')"
         )
     )
-    x(text("insert into gst_registration (gstin, state_code, is_default) values (:g, '27', true)"), {"g": COMPANY_GSTIN})
+    x(
+        text("insert into gst_registration (gstin, state_code, is_default) values (:g, '27', true)"),
+        {"g": COMPANY_GSTIN},
+    )
     x(
         text(
             "insert into location (code, name, is_stock_location, address, city, pincode, gstin) values "
@@ -71,17 +74,13 @@ def _world(db: Session) -> None:
             "('U8', 'Kavita Rao', 'kavita.rao@cbcpl.example', '+91 00000 12345')"
         )
     )
-    x(
-        text(
-            "insert into payment_terms (code, name, days) values ('NET30', 'Net 30', 30), ('NET45', 'Net 45', 45)"
-        )
-    )
+    x(text("insert into payment_terms (code, name, days) values ('NET30', 'Net 30', 30), ('NET45', 'Net 45', 45)"))
     x(
         text(
             "insert into item (code, name, description, category_code, base_uom, purchase_uom, gst_rate_before, "
             "attributes, active, stocked) values "
             "('RM-06', 'Bearing', 'Deep groove ball bearing 6206, C3 clearance', 'C1', 'NOS', 'NOS', 18, "
-            "'{\"drawing_no\": \"DRG-RM-06-A\"}', true, true), "
+            '\'{"drawing_no": "DRG-RM-06-A"}\', true, true), '
             "('RM-08', 'Shaft steel', null, 'C1', 'KG', 'KG', 18, '{}', true, true), "
             "('SEAL-1', 'Oil seal', null, 'C1', 'NOS', 'NOS', 18, '{}', true, true)"
         )
