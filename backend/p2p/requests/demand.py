@@ -304,8 +304,11 @@ def import_demand(
         report.material_requests = material.make_requests(db, actor)
         why = f"the ERP's demand changed (import {import_id})"
         reservation.stock_rose(db, tenant, sorted(applier.released), why=why)
-        if applier.to_check:
-            material.store_check(db, audit.SYSTEM, tenant=tenant, places=sorted(applier.to_check))
+        if report.material_requests or applier.to_check:
+            # the check runs by itself on new demand (D-3); it is a proposal the storekeeper confirms (D-4)
+            material.store_check(
+                db, audit.SYSTEM, tenant=tenant, places=sorted(applier.to_check) or None, trigger="import"
+            )
     report.seconds = round(time.monotonic() - started, 2)
     return report
 

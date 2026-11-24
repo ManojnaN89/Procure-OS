@@ -410,6 +410,7 @@ def store_check(
     submit: bool = True,  # noqa: ARG001 - kept for the callers: a confirmed check submits its request
     places: list[reservation.Place] | None = None,
     automatic: bool = False,
+    trigger: str | None = None,
 ) -> CheckResult:
     """Propose a stock check for the open lines: what the stock can cover, what is held in quarantine or blocked, what
     comes in time and what comes late, what would be set aside and what would still be short. **Nothing is reserved and
@@ -425,7 +426,7 @@ def store_check(
         places=places,
         location=location,
         today=as_of,
-        trigger="change" if places else ("job" if automatic else "manual"),
+        trigger=trigger or ("change" if places else ("job" if automatic else "manual")),
     )
     if tenant:
         _after_check(db, tenant, result, places, as_of)

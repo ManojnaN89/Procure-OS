@@ -29,7 +29,7 @@ APEX = ROOT / "data" / "datasets" / "apex-v1"
 BRIGHTWAVE = ROOT / "data" / "datasets" / "brightwave-v1"
 DEMAND_TABLES = (
     *("demand_change_case", "demand_change"),  # what changes the ERP sent did
-    *("material_request_buy", "material_request_line", "material_request"),  # made from the demand
+    *("material_request_buy", "stock_check", "material_request_line", "material_request"),  # made from the demand
     *("material_requirement", "production_order", "product_demand", "joiner_kit", "demand_import", "erp_column_map"),
 )
 client = TestClient(app)

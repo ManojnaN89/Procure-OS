@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 APEX = ROOT / "data" / "datasets" / "apex-v1"
 DEMAND_TABLES = (
     *("demand_change_case", "demand_change"),
-    *("material_request_buy", "material_request_line", "material_request"),
+    *("material_request_buy", "stock_check", "material_request_line", "material_request"),
     *("material_requirement", "production_order", "product_demand", "joiner_kit", "demand_import", "erp_column_map"),
 )
 client = TestClient(app)
