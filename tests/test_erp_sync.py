@@ -1,0 +1,300 @@
+"""The ERP connection: testing it, syncing the five things it sends, the run log, a retry and the plan-change event.
+
+Given a tiny folder that stands in for the ERP (four items, a three-line bill of materials, stock, one open order and one
+production order), when the administrator syncs, then every row is in the company's own tables, every row it sent has a
+record, and syncing the same rows again changes nothing but reports them as updated.
+"""
+
+import csv
+import uuid
+from collections.abc import Iterator
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import text
+from sqlalchemy.orm import Session
+
+from p2p.erp import sync
+from p2p.erp.simulated import SimulatedErp
+from p2p.main import app
+from p2p.platform import routing, tenants, users
+from p2p.platform.sod import user
+from p2p.platform.tokens import create_access_token
+
+client = TestClient(app)
+PASSWORD = "correct horse battery"
+
+ITEMS = [
+    {"code": "PMP-100", "name": "5 HP centrifugal pump", "description": "", "category_code": "RAW", "kind": "goods",
+     "base_uom": "NOS", "purchase_uom": "NOS", "moq": "", "standard_price": "18000.0000",
+     "default_lead_days": "", "make_or_buy": "make", "lot_size_min": "1", "low_level_code": "0"},  # fmt: skip
+    {"code": "SMA-MOT", "name": "Motor assembly", "description": "", "category_code": "RAW", "kind": "goods",
+     "base_uom": "NOS", "purchase_uom": "NOS", "moq": "", "standard_price": "9000.0000",
+     "default_lead_days": "5", "make_or_buy": "make", "lot_size_min": "1", "low_level_code": "1"},  # fmt: skip
+    {"code": "RM-06", "name": "Bearing 6206", "description": "Deep groove ball bearing", "category_code": "RAW",
+     "kind": "goods", "base_uom": "NOS", "purchase_uom": "NOS", "moq": "50", "standard_price": "38.0000",
+     "default_lead_days": "14", "make_or_buy": "buy", "lot_size_min": "50", "low_level_code": "2"},  # fmt: skip
+    {"code": "RM-07", "name": "Oil seal 25x40", "description": "", "category_code": "RAW", "kind": "goods",
+     "base_uom": "NOS", "purchase_uom": "NOS", "moq": "10", "standard_price": "12.5000",
+     "default_lead_days": "10", "make_or_buy": "buy", "lot_size_min": "", "low_level_code": "2"},  # fmt: skip
+]
+BAD_ITEM = {
+    "code": "RM-BAD", "name": "Bad category", "description": "", "category_code": "NOPE", "kind": "goods",
+    "base_uom": "NOS", "purchase_uom": "NOS", "moq": "", "standard_price": "1.0000",
+    "default_lead_days": "", "make_or_buy": "buy", "lot_size_min": "", "low_level_code": "",
+}  # fmt: skip
+BOM = [
+    {"parent_item_code": "PMP-100", "version": "1", "effective_from": "2026-01-01", "status": "active",
+     "line_no": "10", "component_item_code": "SMA-MOT", "qty_per": "1.0000", "uom": "NOS", "scrap_pct": "0"},
+    {"parent_item_code": "PMP-100", "version": "1", "effective_from": "2026-01-01", "status": "active",
+     "line_no": "20", "component_item_code": "RM-06", "qty_per": "4.0000", "uom": "NOS", "scrap_pct": "2"},
+    {"parent_item_code": "SMA-MOT", "version": "1", "effective_from": "2026-01-01", "status": "active",
+     "line_no": "10", "component_item_code": "RM-07", "qty_per": "2.0000", "uom": "NOS", "scrap_pct": "0"},
+]  # fmt: skip
+BAD_BOM = {"parent_item_code": "PMP-100", "version": "1", "effective_from": "2026-01-01", "status": "active",
+           "line_no": "30", "component_item_code": "RM-NOPE", "qty_per": "1.0000", "uom": "NOS", "scrap_pct": "0"}  # fmt: skip
+STOCK = [
+    {"item_code": "RM-06", "location_code": "PLT", "qty": "85.0000"},
+    {"item_code": "RM-07", "location_code": "PLT", "qty": "10.0000"},
+]
+BAD_STOCK = {"item_code": "RM-NOPE", "location_code": "PLT", "qty": "5.0000"}
+OPEN_POS = [
+    {"po_no": "PO-9001", "supplier_code": "SUP-001", "location_code": "PLT", "item_code": "RM-06", "qty": "100",
+     "uom": "NOS", "price": "38.0000", "promised_date": "2026-12-01", "status": "acknowledged"},
+]  # fmt: skip
+PLAN = [
+    {"order_no": "MO-9001", "product_code": "PMP-100", "qty": "50.0000", "need_by": "2026-12-10",
+     "location_code": "PLT", "reason": "monthly plan"},
+]  # fmt: skip
+COLUMNS = {
+    "items.csv": ("code,name,description,category_code,kind,base_uom,purchase_uom,moq,standard_price,"
+                  "default_lead_days,make_or_buy,lot_size_min,low_level_code"),
+    "bom.csv": ("parent_item_code,version,effective_from,status,line_no,component_item_code,qty_per,uom,scrap_pct"),
+    "stock_on_hand.csv": "item_code,location_code,qty",
+    "open_pos.csv": "po_no,supplier_code,location_code,item_code,qty,uom,price,promised_date,status",
+    "production_plan.csv": "order_no,product_code,qty,need_by,location_code,reason",
+}  # fmt: skip
+
+
+def _write(
+    folder: Path,
+    *,
+    items: list[dict[str, Any]] | None = None,
+    bom: list[dict[str, Any]] | None = None,
+    stock: list[dict[str, Any]] | None = None,
+    plan: list[dict[str, Any]] | None = None,
+) -> Path:
+    """The five files the simulated ERP reads, in `<folder>/erp/`."""
+    erp = folder / "erp"
+    erp.mkdir(parents=True, exist_ok=True)
+    files = {
+        "items.csv": items if items is not None else ITEMS,
+        "bom.csv": bom if bom is not None else BOM,
+        "stock_on_hand.csv": stock if stock is not None else STOCK,
+        "open_pos.csv": OPEN_POS,
+        "production_plan.csv": plan if plan is not None else PLAN,
+    }
+    for name, rows in files.items():
+        with (erp / name).open("w", encoding="utf-8", newline="") as f:
+            writer = csv.DictWriter(f, fieldnames=COLUMNS[name].split(","))
+            writer.writeheader()
+            writer.writerows(rows)
+    return folder
+
+
+class Shop:
+    """A company set up enough to sync into: a stock location, a category and an administrator."""
+
+    def __init__(self, folder: Path) -> None:
+        self.slug = "e" + uuid.uuid4().hex[:8]
+        assert tenants.create_tenant(self.slug, load_reference=False).ok
+        self.db = Session(routing.engine_for(self.slug))
+        self.db.execute(text("insert into location (code, name, is_stock_location) values ('PLT', 'Plant', true)"))
+        self.db.execute(text("insert into item_category (code, name) values ('RAW', 'Raw materials')"))
+        self.db.commit()
+        self.admin = users.create_user(
+            self.slug, f"admin{uuid.uuid4().hex[:6]}@example.com", PASSWORD, "Admin Person", "Admin"
+        )
+        self.folder = _write(folder)
+        self.connection = sync.ensure_connection(self.db, user(self.admin), dataset=self.folder)
+
+    def sync(self, **kwargs: Any) -> dict[str, Any]:
+        return sync.sync(self.db, user(self.admin), **kwargs)
+
+    def records(self, run_id: int) -> list[dict[str, Any]]:
+        return sync.run_detail(self.db, run_id)["records"]
+
+    def headers(self, uid: int, role: str) -> dict[str, str]:
+        return {"Authorization": f"Bearer {create_access_token(uid, self.slug, role)}"}
+
+
+@pytest.fixture
+def shop(control_db: str, tmp_path: Path) -> Iterator[Shop]:
+    made = Shop(tmp_path)
+    yield made
+    made.db.close()
+    routing.clear_engine_cache()
+
+
+def test_a_sync_loads_the_five_things_the_erp_sends(shop: Shop) -> None:
+    result = shop.sync()
+    assert result["status"] == "done"
+    assert result["counts"] == {
+        "item_master": {"loaded": 4, "updated": 0, "rejected": 0},
+        "bom": {"loaded": 3, "updated": 0, "rejected": 0},
+        "stock": {"loaded": 0, "updated": 2, "rejected": 0},
+        "open_po": {"loaded": 1, "updated": 0, "rejected": 0},
+        "production_plan": {"loaded": 1, "updated": 0, "rejected": 0},
+    }
+    assert result["last_sync_at"] is not None
+    # the four fields MRP needs, on the item itself
+    made = shop.db.execute(
+        text("select make_or_buy, default_lead_days, lot_size_min, low_level_code from item where code = 'RM-06'")
+    ).one()
+    assert [str(v) for v in made] == ["buy", "14", "50.0000", "2"]
+    # the bill of materials, with its scrap
+    lines = shop.db.execute(
+        text(
+            "select l.component_item_code, l.qty_per, l.scrap_pct from bom_line l "
+            "join bom b on b.id = l.bom_id where b.parent_item_code = 'PMP-100' order by l.line_no"
+        )
+    ).all()
+    assert [(r[0], str(r[1]), str(r[2])) for r in lines] == [("SMA-MOT", "1.0000", "0.0000"), ("RM-06", "4.0000", "2.0000")]
+    # stock, as the store's own count posts it
+    on_hand = shop.db.execute(
+        text("select on_hand from stock_level where item_code = 'RM-06' and location_code = 'PLT'")
+    ).scalar()
+    assert Decimal(on_hand) == Decimal("85")
+    movements = shop.db.execute(
+        text("select type, qty, ref_doc, source from stock_movement where item_code = 'RM-06'")
+    ).all()
+    assert [str(m[1]) for m in movements] == ["85.0000"]
+    assert movements[0][0] == "adjust" and movements[0][3] == "platform"
+    # the production plan, from one demand import
+    order = shop.db.execute(
+        text("select order_no, product_code, qty, need_by, status from production_order")
+    ).one()
+    assert [str(v) for v in order] == ["MO-9001", "PMP-100", "50.0000", "2026-12-10", "open"]
+    assert shop.db.execute(text("select count(*) from demand_import")).scalar() == 1
+    # and every row the ERP sent left a record
+    assert len(shop.records(result["run_id"])) == 11
+
+
+def test_a_row_the_erp_sends_badly_is_kept_with_its_reason(shop: Shop) -> None:
+    _write(shop.folder, items=[*ITEMS, BAD_ITEM], bom=[*BOM, BAD_BOM], stock=[*STOCK, BAD_STOCK])
+    result = shop.sync()
+    assert result["counts"]["item_master"] == {"loaded": 4, "updated": 0, "rejected": 1}
+    assert result["counts"]["bom"] == {"loaded": 3, "updated": 0, "rejected": 1}
+    assert result["counts"]["stock"] == {"loaded": 0, "updated": 2, "rejected": 1}
+    rejected = {r["entity"]: r for r in shop.records(result["run_id"]) if r["outcome"] == "rejected"}
+    assert rejected["item_master"]["key"] == "RM-BAD"
+    assert rejected["item_master"]["reason"] == "category NOPE is not an item category"
+    assert rejected["bom"]["reason"] == "component RM-NOPE is not an item"
+    assert rejected["stock"]["key"] == "RM-NOPE@PLT"
+    assert rejected["stock"]["reason"] == "RM-NOPE is not an item"
+    # what was good is still in the company
+    assert shop.db.execute(text("select count(*) from item")).scalar() == 4
+    assert shop.db.execute(text("select count(*) from bom_line")).scalar() == 3
+
+
+def test_a_second_sync_updates_and_adds_nothing(shop: Shop) -> None:
+    shop.sync()
+    counts_before = {
+        table: shop.db.execute(text(f"select count(*) from {table}")).scalar()  # noqa: S608 - a fixed table name
+        for table in ("item", "bom", "bom_line", "stock_movement", "production_order", "demand_import")
+    }
+    again = shop.sync()
+    assert again["counts"]["item_master"] == {"loaded": 0, "updated": 4, "rejected": 0}
+    assert again["counts"]["bom"] == {"loaded": 0, "updated": 3, "rejected": 0}
+    assert again["counts"]["stock"] == {"loaded": 2, "updated": 0, "rejected": 0}
+    assert again["counts"]["production_plan"] == {"loaded": 0, "updated": 1, "rejected": 0}
+    after = {
+        table: shop.db.execute(text(f"select count(*) from {table}")).scalar()  # noqa: S608
+        for table in ("item", "bom", "bom_line", "stock_movement", "production_order")
+    }
+    assert after == {table: rows for table, rows in counts_before.items() if table != "demand_import"}
+    assert shop.db.execute(text("select count(*) from demand_import")).scalar() == counts_before["demand_import"] + 1
+    # a changed quantity from the ERP is applied as an update, not a second order
+    _write(
+        shop.folder,
+        plan=[{**PLAN[0], "qty": "60.0000"}],
+    )
+    changed = shop.sync(entities=["production_plan"])
+    assert changed["counts"]["production_plan"] == {"loaded": 0, "updated": 1, "rejected": 0}
+    assert str(shop.db.execute(text("select qty from production_order where order_no = 'MO-9001'")).scalar()) == "60.0000"
+    assert shop.db.execute(text("select count(*) from production_order")).scalar() == 1
+
+
+def test_the_connection_answers_or_says_why_it_cannot(shop: Shop) -> None:
+    assert SimulatedErp(shop.folder / "erp").test()["ok"] is True
+    missing = SimulatedErp(shop.folder / "not-there")
+    answer = missing.test()
+    assert answer["ok"] is False
+    assert "there is no folder" in answer["message"]
+    # a connection whose folder is gone says so instead of failing the request
+    other = shop.db.execute(
+        text(
+            "insert into erp_connection (name, system, kind, config) values "
+            "('Gone', 'Other ERP', 'simulated', cast(:c as jsonb)) returning id"
+        ),
+        {"c": '{"dataset": "C:/no/such/place"}'},
+    ).scalar_one()
+    shop.db.commit()
+    gone = sync.test_connection(shop.db, int(other))
+    assert gone["ok"] is False and "there is no folder" in gone["message"]
+    assert sync.test_connection(shop.db, shop.connection)["ok"] is True
+    assert sync.test_connection(shop.db, shop.connection)["system"] == "SAP S/4HANA (simulated)"
+
+
+def test_the_plan_change_event_raises_the_open_order(shop: Shop) -> None:
+    shop.sync()
+    moved = sync.plan_change(shop.db, user(shop.admin), product_code="PMP-100", qty_delta=Decimal("25"))
+    assert moved["order_no"] == "MO-9001"
+    assert moved["qty"] == "75"
+    assert "75" in moved["message"]
+    assert str(shop.db.execute(text("select qty from production_order where order_no = 'MO-9001'")).scalar()) == "75.0000"
+    assert (
+        shop.db.execute(text("select count(*) from audit_event where action = 'erp.plan_change'")).scalar() == 1
+    )
+    with pytest.raises(sync.ErpError, match="no open production order"):
+        sync.plan_change(shop.db, user(shop.admin), product_code="PMP-200", qty_delta=Decimal("5"))
+
+
+def test_a_retry_pulls_again_only_what_was_left_out(shop: Shop) -> None:
+    _write(shop.folder, stock=[*STOCK, BAD_STOCK])
+    first = shop.sync()
+    assert first["counts"]["stock"]["rejected"] == 1
+    _write(shop.folder)  # the ERP is fixed
+    second = sync.retry(shop.db, user(shop.admin), first["run_id"])
+    assert second["run_id"] != first["run_id"]
+    assert set(second["counts"]) == {"stock"}
+    assert second["counts"]["stock"] == {"loaded": 2, "updated": 0, "rejected": 0}
+    with pytest.raises(sync.ErpError, match="nothing to retry"):
+        sync.retry(shop.db, user(shop.admin), second["run_id"])
+
+
+def test_the_endpoints_the_screens_call_need_the_erp_permission(shop: Shop) -> None:
+    buyer = users.create_user(shop.slug, f"buyer{uuid.uuid4().hex[:6]}@example.com", PASSWORD, "Buyer", "Buyer")
+    assert client.get("/api/erp/connections", headers=shop.headers(buyer, "Buyer")).status_code == 403
+    admin = shop.headers(shop.admin, "Admin")
+    listed = client.get("/api/erp/connections", headers=admin)
+    assert listed.status_code == 200
+    assert [c["id"] for c in listed.json()] == [shop.connection]
+    assert listed.json()[0]["simulated"] is True
+    tested = client.post(f"/api/erp/connections/{shop.connection}/test", headers=admin).json()
+    assert tested["ok"] is True and tested["system"] == "SAP S/4HANA (simulated)"
+    synced = client.post("/api/erp/sync", json={}, headers=admin)
+    assert synced.status_code == 200
+    assert synced.json()["counts"]["item_master"] == {"loaded": 4, "updated": 0, "rejected": 0}
+    run_id = synced.json()["run_id"]
+    detail = client.get(f"/api/erp/runs/{run_id}", headers=admin).json()
+    assert len(detail["records"]) == 11
+    assert client.get("/api/erp/runs", headers=admin).json()[0]["id"] == run_id
+    moved = client.post(
+        "/api/erp/events/plan-change", json={"product_code": "PMP-100", "qty_delta": "10"}, headers=admin
+    ).json()
+    assert moved["qty"] == "60"
+    assert client.post("/api/erp/sync", json={"entities": ["nonsense"]}, headers=admin).status_code == 422

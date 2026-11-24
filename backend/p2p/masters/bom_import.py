@@ -1,0 +1,217 @@
+"""Bills of materials as the ERP pushes them.
+
+One row per component line, the way SAP's BOM tables read (`parent_item_code,version,effective_from,status,line_no,
+component_item_code,qty_per,uom,scrap_pct`). The header is the (parent, version) pair; the lines under it are upserted by
+line number, so sending the same BOM again changes nothing and a corrected quantity is an update.
+
+A line whose component is not an item of the company is refused with the reason, never half-written: a BOM that points
+at something the store cannot hold would make MRP plan a purchase nobody can place.
+"""
+
+from dataclasses import dataclass, field
+from datetime import date
+from decimal import Decimal, InvalidOperation
+from typing import Any
+
+from sqlalchemy import text
+from sqlalchemy.orm import Session
+
+from p2p.platform import audit
+from p2p.platform.sod import Actor
+
+STATUSES = ("draft", "active", "obsolete")
+SOURCE = "erp"
+QTY = Decimal("0.0001")
+
+
+@dataclass
+class BomCounts:
+    """What one import did: every row the ERP sent, in order, with loaded/updated/rejected and the reason."""
+
+    rows: list[tuple[str, str, str | None]] = field(default_factory=list)
+
+    @property
+    def loaded(self) -> int:
+        return sum(1 for _, outcome, _ in self.rows if outcome == "loaded")
+
+    @property
+    def updated(self) -> int:
+        return sum(1 for _, outcome, _ in self.rows if outcome == "updated")
+
+    @property
+    def rejected(self) -> list[tuple[str, str]]:
+        return [(key, reason or "") for key, outcome, reason in self.rows if outcome == "rejected"]
+
+    @property
+    def counts(self) -> dict[str, int]:
+        return {"loaded": self.loaded, "updated": self.updated, "rejected": len(self.rejected)}
+
+
+def _text(row: dict[str, Any], name: str) -> str:
+    return str(row.get(name) or "").strip()
+
+
+def _number(value: str, *, name: str, scale: Decimal = QTY) -> Decimal:
+    try:
+        number = Decimal(value)
+    except (InvalidOperation, ValueError):
+        raise ValueError(f"{name} '{value}' is not a number") from None
+    if not number.is_finite():
+        raise ValueError(f"{name} '{value}' is not a number")
+    return number.quantize(scale)
+
+
+@dataclass
+class _Line:
+    key: str
+    row: dict[str, Any]
+    line_no: int
+    component: str
+    qty_per: Decimal
+    scrap_pct: Decimal
+    uom: str | None
+
+
+@dataclass
+class _Header:
+    parent: str
+    version: int
+    effective_from: date
+    status: str
+    lines: list[_Line] = field(default_factory=list)
+
+
+def _header(row: dict[str, Any]) -> tuple[str, int, date, str]:
+    parent, version = _text(row, "parent_item_code"), _text(row, "version")
+    if not parent:
+        raise ValueError("parent_item_code is missing")
+    try:
+        number = int(version)
+    except ValueError:
+        raise ValueError(f"version '{version}' is not a whole number") from None
+    if number < 1:
+        raise ValueError("version must be 1 or more")
+    try:
+        starts = date.fromisoformat(_text(row, "effective_from"))
+    except ValueError:
+        raise ValueError(f"effective_from '{_text(row, 'effective_from')}' is not a date") from None
+    status = _text(row, "status") or "active"
+    if status not in STATUSES:
+        raise ValueError(f"status '{status}' must be draft, active or obsolete")
+    return parent, number, starts, status
+
+
+def _line(row: dict[str, Any], index: int) -> _Line:
+    component = _text(row, "component_item_code")
+    key = f"{_text(row, 'parent_item_code')} v{_text(row, 'version')} line {_text(row, 'line_no') or index}"
+    if not component:
+        raise ValueError("component_item_code is missing")
+    try:
+        line_no = int(_text(row, "line_no"))
+    except ValueError:
+        raise ValueError(f"line_no '{_text(row, 'line_no')}' is not a whole number") from None
+    if line_no < 1:
+        raise ValueError("line_no must be 1 or more")
+    qty_per = _number(_text(row, "qty_per"), name="qty_per")
+    if qty_per <= 0:
+        raise ValueError("qty_per must be above zero")
+    scrap = _number(_text(row, "scrap_pct") or "0", name="scrap_pct")
+    if scrap < 0 or scrap >= 100:
+        raise ValueError("scrap_pct must be from 0 to below 100")
+    return _Line(key, row, line_no, component, qty_per, scrap, _text(row, "uom") or None)
+
+
+def import_bom(db: Session, actor: Actor, rows: list[dict[str, Any]]) -> BomCounts:
+    """Upsert these BOM rows by (parent, version) and line number. Commits; returns what it did."""
+    counts = BomCounts()
+    headers: dict[tuple[str, int], _Header] = {}
+    items = set(db.execute(text("select code from item")).scalars())
+    for index, row in enumerate(rows, start=2):
+        try:
+            parent, version, starts, status = _header(row)
+            line = _line(row, index)
+            if parent not in items:
+                raise ValueError(f"parent {parent} is not an item")
+            if line.component not in items:
+                raise ValueError(f"component {line.component} is not an item")
+        except ValueError as exc:
+            counts.rows.append((_text(row, "parent_item_code") or f"row {index}", "rejected", str(exc)))
+            continue
+        header = headers.setdefault((parent, version), _Header(parent, version, starts, status))
+        header.lines.append(line)
+
+    for (parent, version), header in sorted(headers.items()):
+        bom_id = _upsert_header(db, header)
+        for line in header.lines:
+            outcome = "loaded" if _upsert_line(db, bom_id, line) else "updated"
+            counts.rows.append((line.key, outcome, None))
+        audit.record(
+            db,
+            actor,
+            "bom.import",
+            "bom",
+            f"{parent} v{version}",
+            after={"status": header.status, "effective_from": header.effective_from.isoformat(),
+                   "lines": len(header.lines), "source": SOURCE},
+            reason="the ERP sent this bill of materials",
+        )  # fmt: skip
+    db.commit()
+    return counts
+
+
+def _upsert_header(db: Session, header: _Header) -> int:
+    """The BOM row for this parent and version, made or updated."""
+    found = db.execute(
+        text("select id from bom where parent_item_code = :p and version = :v"),
+        {"p": header.parent, "v": header.version},
+    ).scalar()
+    if found is None:
+        return int(
+            db.execute(
+                text(
+                    "insert into bom (parent_item_code, version, effective_from, status, source) "
+                    "values (:p, :v, :f, :s, :src) returning id"
+                ),
+                {
+                    "p": header.parent,
+                    "v": header.version,
+                    "f": header.effective_from,
+                    "s": header.status,
+                    "src": SOURCE,
+                },
+            ).scalar_one()
+        )
+    db.execute(
+        text("update bom set effective_from = :f, status = :s, source = :src, updated_at = now() where id = :id"),
+        {"f": header.effective_from, "s": header.status, "src": SOURCE, "id": found},
+    )
+    return int(found)
+
+
+def _upsert_line(db: Session, bom_id: int, line: _Line) -> bool:
+    """The line under this BOM; True when it was made now."""
+    found = db.execute(
+        text("select id from bom_line where bom_id = :b and line_no = :n"), {"b": bom_id, "n": line.line_no}
+    ).scalar()
+    values = {
+        "b": bom_id,
+        "n": line.line_no,
+        "c": line.component,
+        "q": line.qty_per,
+        "u": line.uom,
+        "s": line.scrap_pct,
+    }
+    if found is None:
+        db.execute(
+            text(
+                "insert into bom_line (bom_id, line_no, component_item_code, qty_per, uom, scrap_pct) "
+                "values (:b, :n, :c, :q, :u, :s)"
+            ),
+            values,
+        )
+        return True
+    db.execute(
+        text("update bom_line set component_item_code = :c, qty_per = :q, uom = :u, scrap_pct = :s where id = :id"),
+        {**values, "id": found},
+    )
+    return False
