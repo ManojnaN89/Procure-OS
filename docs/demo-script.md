@@ -1,4 +1,4 @@
-# Demo script: Apex Pumps
+﻿# Demo script: Apex Pumps
 
 Apex Pumps is the main demo company: one pump plant at Chakan, eleven people (two administrators and a planner), the
 sixteen bought items plus the pumps and sub-assemblies the ERP sends, six suppliers, and twelve months of stock history.
@@ -47,7 +47,7 @@ Verified in a real browser on this data; the figures below are what the screens 
 | 1 | admin2@ (ERP administrator) | **ERP connection** (`#/erp`) | "SAP S/4HANA (simulated)" with a **Simulated** badge, **Connected**, schedule **daily 05:00**, the last sync, and the five entities: **18 items, 22 BOM lines, 13 stock rows, 2 open orders, 2 plan orders** |
 | 2 | admin2@ | **Test connection**, then **Sync now** | A sentence that it answered, then a new run in the sync log with per-entity counts; a second sync changes nothing and says so |
 | 3 | admin2@ | **Master data → Items**, then **BOMs** | MAKE/BUY, lead time, minimum lot, low-level code, usable stock and safety per item, with `Source: ERP (simulated) · synced <time>`; the BOM tree pump → sub-assembly → bought part with qty per, scrap % and level |
-| 4 | planner@ | **MRP** (`#/mrp`) → **Run MRP** | `MRP-2627-0001`: 2 pumps, 3 sub-assemblies at 130 each, 13 bought parts — **18 items, 5 make, 13 buy**. The summary reads **13 short to buy, 5 planned production orders** and planned quantity **1668.45 NOS · 281.36 KGS · 35 LTR · 148.9 MTR** |
+| 4 | planner@ | **MRP** (`#/mrp`) → **Run MRP** | `MRP-2627-0001`: 2 pumps, 3 sub-assemblies at 130 each, 13 bought parts — **18 items, 5 make, 13 buy**. The summary reads **13 short to buy, 5 planned production orders** and planned quantity **1618.45 NOS · 281.36 KGS · 35 LTR · 148.9 MTR** |
 | 5 | planner@ | Read the netting | **RM-06**: 392.6 needed, 60 usable, 20 quarantine, 5 blocked, 20 safety → **352.6 to buy**. **RM-01**: 131.3 needed, 30 on the shelf, **50 arriving 25 Nov** → only **51.3 to buy**. **RM-06 on `PO-…00052`** promised 15 Dec: not counted for a 30 Nov need. Order-by: pumps **4 Dec** and **15 Dec** (the plant works Mon–Sat) |
 | 6 | planner@ | **Release buy items to the store check** → confirm | Material request **MR-CKN-2627-00001** and stock check **SC-000001**; the 5 MAKE lines stay planned production orders |
 | 7 | store@ | **My work → Stock check to confirm**, open **SC-000001** | 13 lines, each with usable / quarantine / blocked / safety / free / incoming in time, and what stays short |

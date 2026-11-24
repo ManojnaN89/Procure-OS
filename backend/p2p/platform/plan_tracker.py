@@ -275,10 +275,11 @@ class _Chain:
             text(
                 "select f.no, f.request_no, f.status, f.created_at, f.sent_at, f.due_date, f.buyer, "
                 "(select count(*) from rfq_supplier s where s.rfq_no = f.no) as suppliers, "
+                "(select count(*) from rfq_line l where l.rfq_no = f.no) as item_lines, "
                 "(select count(*) from quote q where q.rfq_no = f.no) as quotes "
                 "from rfq f where f.request_no = any(:nos) "
                 "or exists (select 1 from rfq_line l where l.rfq_no = f.no and l.request_no = any(:nos)) "
-                "order by f.created_at desc, f.no desc"
+                "order by (select count(*) from rfq_line l where l.rfq_no = f.no) desc, f.created_at, f.no"
             ),
             {"nos": request_nos},
         ).mappings()
