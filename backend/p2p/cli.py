@@ -65,6 +65,16 @@ python -m p2p.cli budget close-year <tenant> <FY> --as <person code> [--note TEX
 python -m p2p.cli forward-buy <tenant> [--item CODE] [--location LOC] [--dry-run]
         works out forward-buy recommendations for items with a live request (one item, or every item); --dry-run writes
         nothing and prints what the engine finds
+python -m p2p.cli erp connect <tenant> --kind sftp --folder DIR
+python -m p2p.cli erp connect <tenant> --kind api --config config.json
+python -m p2p.cli erp connect <tenant> --kind simulated --dataset DIR
+        points the company's one ERP connection at a folder the client's export is dropped in, at their API (the
+        config names the token's setting; the token itself is never in the row), or back at the simulated dataset;
+        a folder or API connection gets its 05:00 daily run queued
+python -m p2p.cli erp schedule <tenant>
+        queues the daily sync of every folder-drop and API connection (one job per connection)
+python -m p2p.cli erp sync <tenant> [--entity NAME]
+        pulls the ERP now, as the system, with the same run log and Retry as the screen's Sync now
 python -m p2p.cli worker      runs the job worker (timers, escalations, email, mailbox polling) until stopped
 """
 
@@ -74,6 +84,7 @@ import json
 import os
 import sys
 from pathlib import Path
+from typing import Any
 
 from p2p.formulas.calendar import business_today
 from p2p.formulas.money import format_inr
@@ -134,6 +145,68 @@ def _forward_buy(args: argparse.Namespace) -> int:
         what = f"recommend {r.qty} {r.uom} more, net saving {format_inr(r.net_saving)}" if r.recommended else r.reason
         print(f"  {r.item_code}@{r.location_code}: {what}" + (f" ({r.outcome})" if r.outcome else ""))
     print(f"{count(len(results), 'item')} evaluated")
+    return 0
+
+
+def _erp(args: argparse.Namespace) -> int:
+    """The ERP connection: point it at a folder drop or an API, sync it now, or queue its morning run."""
+    from sqlalchemy import text
+    from sqlalchemy.orm import Session
+
+    from p2p.erp import jobs, sync
+    from p2p.erp.sync import ErpError
+    from p2p.platform.sod import Actor
+
+    with Session(routing.engine_for(args.tenant)) as db:
+        try:
+            if args.cmd == "connect":
+                config: dict[str, Any] = {}
+                if args.config:
+                    source = Path(args.config)
+                    text_ = source.read_text(encoding="utf-8") if source.is_file() else args.config
+                    config = json.loads(text_)
+                if args.folder:
+                    config["folder"] = args.folder
+                if args.dataset:
+                    config["dataset"] = args.dataset
+                made = sync.set_connection(
+                    db, Actor("service", "cli"), tenant=args.tenant, kind=args.kind,
+                    name=args.name, system=args.system, config=config,
+                )  # fmt: skip
+                kind = db.execute(text("select kind from erp_connection where id = :i"), {"i": made}).scalar()
+                print(f"connection {made} is now a {kind} ERP one: {json.dumps(config, default=str)}")
+                if kind == "simulated":
+                    print("a simulated connection syncs only when someone presses Sync now")
+                else:
+                    print("its first run is queued for 05:00 India time; it runs when the worker is running")
+                return 0
+            if args.cmd == "schedule":
+                ids = list(db.execute(text("select id from erp_connection order by id")).scalars())
+                if not ids:
+                    print("no ERP connection yet: make one with `erp connect`")
+                    return 1
+                for connection_id in ids:
+                    queued = jobs.schedule(db, args.tenant, int(connection_id))
+                    print(
+                        f"connection {connection_id}: "
+                        + (
+                            f"queued as job {queued}"
+                            if queued
+                            else "nothing to queue: one already waits, or this is the simulated ERP"
+                        )
+                    )
+                return 0
+            got = sync.sync(
+                db, Actor("service", "cli"), entities=args.entity, trigger="cli"
+            )  # fmt: skip
+        except (ErpError, json.JSONDecodeError, OSError) as exc:
+            print(f"not done: {exc}")
+            return 1
+    counts = ", ".join(
+        f"{entity} {c['loaded']} loaded, {c['updated']} updated, {c['rejected']} rejected"
+        for entity, c in got["counts"].items()
+    )
+    print(f"run {got['run_id']} {got['status']}: {counts}")
     return 0
 
 
@@ -255,6 +328,22 @@ def main(argv: list[str] | None = None) -> int:
     fwd.add_argument("--location")
     fwd.add_argument("--dry-run", action="store_true")
     sub.add_parser("worker")
+    erp = sub.add_parser("erp").add_subparsers(dest="cmd", required=True)
+    econn = erp.add_parser("connect", help="point the company's connection at a folder drop or an API")
+    econn.add_argument("tenant")
+    econn.add_argument("--kind", required=True, choices=("simulated", "sftp", "api"))
+    econn.add_argument("--name", help="what people see on the ERP screen")
+    econn.add_argument("--system", help="the system behind it, as its supplier calls it")
+    econn.add_argument("--folder", help="sftp: the folder the ERP's five export files are dropped in")
+    econn.add_argument("--dataset", help="simulated: the dataset folder whose erp/ the connector reads")
+    econn.add_argument(
+        "--config", help="the connection's config JSON, or a file holding it (api: base_url, auth, entities)"
+    )
+    esched = erp.add_parser("schedule", help="queue the daily sync a folder-drop or API connection needs")
+    esched.add_argument("tenant")
+    enow = erp.add_parser("sync", help="pull the ERP now, as the system (what Sync now does on the screen)")
+    enow.add_argument("tenant")
+    enow.add_argument("--entity", action="append", help="pull only this entity (repeat for more)")
     capab = sub.add_parser("capability").add_subparsers(dest="cmd", required=True)
     capab.add_parser("list").add_argument("tenant")
     off = capab.add_parser("off", help="switch an AI capability off now (switching on needs two administrators)")
@@ -269,6 +358,8 @@ def main(argv: list[str] | None = None) -> int:
         return _budget(args)
     if args.group == "forward-buy":
         return _forward_buy(args)
+    if args.group == "erp":
+        return _erp(args)
 
     if args.group == "worker":
         print("worker running; stop with Ctrl-C")

@@ -21,6 +21,17 @@ FILES = {
 }
 
 
+def read_rows(path: Path) -> list[dict[str, Any]]:
+    """One export file as rows, every value left the text it arrived as (the sync decides what it means)."""
+    with path.open(encoding="utf-8-sig", newline="") as f:
+        return [dict(r) for r in csv.DictReader(f)]
+
+
+def files_held(folder: Path) -> list[str]:
+    """Of the five files the ERP export has, the ones this folder holds."""
+    return [FILES[e] for e in ENTITIES if (folder / FILES[e]).is_file()]
+
+
 class SimulatedErp(ErpConnector):
     """The five files of one dataset's `erp/` folder."""
 
@@ -31,7 +42,7 @@ class SimulatedErp(ErpConnector):
         self.name = name
 
     def _readable(self) -> list[str]:
-        return [FILES[e] for e in ENTITIES if (self.folder / FILES[e]).is_file()]
+        return files_held(self.folder)
 
     def test(self) -> dict[str, Any]:
         if not self.folder.is_dir():
@@ -59,6 +70,5 @@ class SimulatedErp(ErpConnector):
         path = self.folder / FILES[entity]
         if not path.is_file():
             return PullResult(entity, [], f"missing: {FILES[entity]} is not in {self.folder.name}")
-        with path.open(encoding="utf-8-sig", newline="") as f:
-            rows: list[dict[str, Any]] = [dict(r) for r in csv.DictReader(f)]
+        rows = read_rows(path)
         return PullResult(entity, rows, f"{len(rows)} rows from {FILES[entity]}")
