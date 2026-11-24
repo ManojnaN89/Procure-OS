@@ -15,6 +15,7 @@ const Router = {
     "material-requests": MaterialRequestsView,
     erp: ErpView,
     mrp: MrpView,
+    "plan-tracker": PlanTrackerView,
     items: ItemsView,
     boms: BomsView,
     locations: LocationsView,

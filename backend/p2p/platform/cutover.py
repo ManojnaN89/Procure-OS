@@ -94,6 +94,9 @@ CARRIED: dict[str, str | None] = {
             "budget_period_lock",  # block 3: locks of the loaded history months
             "forward_buy_rule",  # block 3
             "ai_capability",  # AI foundation: the capability switches
+            "bom",  # the ERP's bills of materials: master data
+            "bom_line",
+            "erp_connection",  # the link itself; its runs are history
         )
     },  # fmt: skip
     "stock_movement": "source = 'import'",  # the loaded history; what the platform posted in setup is test data
@@ -108,10 +111,12 @@ NOT_CARRIED = (
     "advance", "advance_adjustment", "agent_run", "agent_step", "alert", "approval_step", "audit_event",
     "autonomy_outcome", "award", "bank_statement_line", "budget_actual", "case_event", "checkpoint_blobs",
     "checkpoint_migrations", "checkpoint_writes", "checkpoints", "cutover_import", "cutover_supplier_ytd",
-    "delivery_reminder", "demand_change", "demand_change_case", "dispatch_note", "dispatch_note_line", "email_message",
+    "delivery_reminder", "demand_change", "demand_change_case", "dispatch_note", "dispatch_note_line",
+    "email_message", "erp_sync_record", "erp_sync_run",
     "goods_receipt", "gr_line", "intake_pending", "invoice", "invoice_charge", "invoice_diagnosis", "invoice_draft",
     "invoice_line", "match_result", "material_request", "material_request_buy", "material_request_line",
-    "material_requirement", "model_cache", "model_call", "notification", "number_counter", "one_time_code", "payment",
+    "material_requirement", "model_cache", "model_call", "mrp_line", "mrp_run", "notification",
+    "number_counter", "one_time_code", "payment",
     "payment_allocation", "payment_run", "planning_note", "po", "po_approval_step", "po_change", "po_charge",
     "po_commitment", "po_line", "po_revision", "product_demand", "production_order", "proposal", "purchase_case", "quote",
     "quote_draft", "quote_line", "request", "request_check", "request_line", "rfq", "rfq_line", "rfq_supplier",
