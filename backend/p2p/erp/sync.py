@@ -24,10 +24,12 @@ from sqlalchemy.orm import Session
 
 from p2p.erp import master_sync, open_orders
 from p2p.erp.base import ENTITIES, ErpConnector, checked_at
+from p2p.erp.folder import FolderErp
+from p2p.erp.rest import RestErp
 from p2p.erp.simulated import SimulatedErp
 from p2p.formulas.money import to_decimal
 from p2p.masters import bom_import
-from p2p.platform import audit
+from p2p.platform import audit, settings
 from p2p.platform.sod import Actor
 from p2p.receiving import stock as stock_service
 
@@ -63,10 +65,11 @@ def _default_dataset() -> Path | None:
 
 def ensure_connection(db: Session, actor: Actor, *, slug: str | None = None, dataset: Path | None = None) -> int:
     """The company's ERP connection, made once. Nothing passed: the demo dataset's folder, as the demo resolves it."""
-    found = db.execute(text("select id, config from erp_connection order by id limit 1")).mappings().first()
+    found = db.execute(text("select id, kind, config from erp_connection order by id limit 1")).mappings().first()
     folder = Path(dataset) if dataset is not None else _default_dataset()
     if found is not None:
-        if folder is not None and not (found["config"] or {}).get("dataset"):
+        # the dataset is the simulated ERP's folder; a real connection's own config is never overwritten by it
+        if folder is not None and found["kind"] == "simulated" and not (found["config"] or {}).get("dataset"):
             db.execute(
                 text("update erp_connection set config = cast(:c as jsonb) where id = :i"),
                 {"c": json.dumps({"dataset": str(folder)}), "i": found["id"]},
@@ -76,6 +79,7 @@ def ensure_connection(db: Session, actor: Actor, *, slug: str | None = None, dat
                 after={"dataset": str(folder)}, reason="the folder the simulated ERP reads",
             )  # fmt: skip
             db.commit()
+        _schedule(db, slug, int(found["id"]))
         return int(found["id"])
     config = {"dataset": str(folder)} if folder is not None else {}
     made = db.execute(
@@ -91,7 +95,68 @@ def ensure_connection(db: Session, actor: Actor, *, slug: str | None = None, dat
         reason=f"the ERP connection for {slug}" if slug else "the ERP connection",
     )  # fmt: skip
     db.commit()
+    _schedule(db, slug, int(made))
     return int(made)
+
+
+def _schedule(db: Session, slug: str | None, connection_id: int) -> None:
+    """A folder-drop or API connection is pulled every morning; the simulated ERP is left to Sync now."""
+    if slug is None:
+        return
+    from p2p.erp import jobs  # noqa: PLC0415 - jobs pulls this module for the sync itself
+
+    jobs.schedule(db, slug, connection_id)
+
+
+def set_connection(
+    db: Session,
+    actor: Actor,
+    *,
+    tenant: str,
+    kind: str,
+    name: str | None = None,
+    system: str | None = None,
+    config: dict[str, Any] | None = None,
+) -> int:
+    """Point the company's one connection at another system (a folder drop or an API), audited. A change of kind is
+    the platform team's act, so the kinds are checked here rather than left to the table's constraint alone."""
+    if kind not in ("simulated", "sftp", "api"):
+        raise ErpError(f"there is no connector for a {kind} ERP; it is simulated, sftp or api")
+    values = config if config is not None else {}
+    if kind == "sftp" and not str(values.get("folder") or "").strip():
+        raise ErpError('a folder connection needs the folder the ERP\'s export is dropped in (config: {"folder": ...})')
+    row = db.execute(text("select id from erp_connection order by id limit 1")).scalar()
+    shown = {"kind": kind, "name": name or NAME, "system": system or SYSTEM, "config": values}
+    if row is None:
+        row = db.execute(
+            text(
+                "insert into erp_connection (name, system, kind, schedule, status, config) "
+                "values (:n, :s, :k, 'daily 05:00', 'connected', cast(:c as jsonb)) returning id"
+            ),
+            {"n": shown["name"], "s": shown["system"], "k": kind, "c": json.dumps(values)},
+        ).scalar_one()
+        action, before = "erp.connection", None
+    else:
+        before = (
+            db.execute(text("select name, system, kind, config from erp_connection where id = :i"), {"i": row})
+            .mappings()
+            .one()
+        )
+        db.execute(
+            text(
+                "update erp_connection set name = :n, system = :s, kind = :k, config = cast(:c as jsonb) where id = :i"
+            ),
+            {"n": shown["name"], "s": shown["system"], "k": kind, "c": json.dumps(values), "i": row},
+        )
+        action = "erp.connection.change"
+    audit.record(
+        db, actor, action, "erp_connection", row,
+        before=dict(before) if before is not None else None, after=shown,
+        reason=f"the ERP connection is now a {kind} one",
+    )  # fmt: skip
+    db.commit()
+    _schedule(db, tenant, int(row))
+    return int(row)
 
 
 def _connection(db: Session, connection_id: int | None) -> dict[str, Any]:
@@ -112,19 +177,41 @@ def _folder(connection: dict[str, Any]) -> Path:
     return Path(str(dataset)) / "erp"
 
 
-def _connector(connection: dict[str, Any]) -> ErpConnector:
-    if connection["kind"] != "simulated":
-        raise ErpError(f"no connector is written for a {connection['kind']} ERP yet")
-    return SimulatedErp(_folder(connection), name=str(connection["name"]))
+def _token(db: Session, connection: dict[str, Any]) -> str | None:
+    """The API token, read from the company setting the config names; the connection row never holds it."""
+    auth = (connection["config"] or {}).get("auth")
+    setting = str(auth.get("token_setting") or "").strip() if isinstance(auth, dict) else ""
+    if not setting:
+        return None
+    return settings.value(db, setting, "") or None
+
+
+def _connector(db: Session, connection: dict[str, Any]) -> ErpConnector:
+    """The reader for the connection's kind; an unknown kind says so in plain words instead of pretending."""
+    kind = str(connection["kind"])
+    name, system = str(connection["name"]), str(connection["system"])
+    if kind == "simulated":
+        return SimulatedErp(_folder(connection), name=name)
+    if kind == "sftp":
+        drop = (connection["config"] or {}).get("folder")
+        if not drop:
+            raise ErpError("this folder connection has no folder yet; set one when the connection is made")
+        return FolderErp(Path(str(drop)), name=name, system=system)
+    if kind == "api":
+        return RestErp(dict(connection["config"] or {}), token=_token(db, connection), name=name, system=system)
+    raise ErpError(f"no connector is written for a {kind} ERP yet")
 
 
 def test_connection(db: Session, connection_id: int | None = None) -> dict[str, Any]:
     """Ask the connector whether it answers; never raises for a connection that cannot be reached."""
     try:
         connection = _connection(db, connection_id)
-        result = _connector(connection).test()
     except ErpError as exc:
-        return {"ok": False, "message": str(exc), "checked_at": checked_at(), "system": SYSTEM}
+        return {"ok": False, "message": str(exc), "checked_at": checked_at(), "system": ""}
+    try:
+        result = _connector(db, connection).test()
+    except ErpError as exc:
+        result = {"ok": False, "message": str(exc), "checked_at": checked_at()}
     return {**result, "system": connection["system"]}
 
 
@@ -171,12 +258,12 @@ def sync(
     if connection_id is None:
         connection_id = ensure_connection(db, actor)
     connection = _connection(db, connection_id)
-    connector = _connector(connection)  # a connection that cannot be read leaves no half-run behind
+    connector = _connector(db, connection)  # a connection that cannot be read leaves no half-run behind
     run_id = _start_run(db, actor, connection_id, trigger, wanted)
     records: list[Outcome] = []
     for entity in wanted:
         try:
-            got = _apply(db, entity, connector, actor)
+            got = _apply(db, entity, connector, actor, source=f"ERP ({connection['kind']})")
             db.commit()
         except Exception as exc:  # noqa: BLE001 - one entity's trouble is recorded and the rest still run
             db.rollback()
@@ -231,7 +318,7 @@ def _counts(wanted: list[str], records: list[Outcome]) -> dict[str, dict[str, in
     return counts
 
 
-def _apply(db: Session, entity: str, connector: ErpConnector, actor: Actor) -> list[Outcome]:
+def _apply(db: Session, entity: str, connector: ErpConnector, actor: Actor, *, source: str) -> list[Outcome]:
     pulled = connector.pull(entity)
     if not pulled.rows:
         # a file the ERP does not send is a problem; a file with no rows in it is simply nothing to do
@@ -250,7 +337,7 @@ def _apply(db: Session, entity: str, connector: ErpConnector, actor: Actor) -> l
         ordered = open_orders.record(db, actor, pulled.rows)
         return [Outcome(entity, *row) for row in ordered.rows]
     if entity == "production_plan":
-        return _plan(db, actor, pulled.rows)
+        return _plan(db, actor, pulled.rows, source=source)
     raise ErpError(f"nothing writes the entity {entity}")
 
 
@@ -365,14 +452,14 @@ def _plan_values(db: Session, row: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _plan(db: Session, actor: Actor, rows: list[dict[str, Any]]) -> list[Outcome]:
+def _plan(db: Session, actor: Actor, rows: list[dict[str, Any]], *, source: str) -> list[Outcome]:
     """The production plan as demand: one demand_import row for the run, then the orders by their number."""
     import_id = db.execute(
         text(
             "insert into demand_import (source, files, loaded, already_loaded, rejected, imported_by) "
             "values (:s, cast(:f as jsonb), 0, 0, 0, :by) returning id"
         ),
-        {"s": "ERP (simulated)", "f": json.dumps({"production_plan.csv": len(rows)}), "by": actor.identity},
+        {"s": source, "f": json.dumps({"production_plan.csv": len(rows)}), "by": actor.identity},
     ).scalar_one()
     out: list[Outcome] = []
     for row in rows:
