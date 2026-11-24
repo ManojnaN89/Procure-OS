@@ -10,6 +10,8 @@ You receive the goods and say what is wrong with them.
 
 After the ERP's demand is loaded, **Store check** (and **Stock check to confirm** on My work) shows what the shelf covers for each material request, read that day. Nothing is set aside and no draft request is raised until you press **Confirm: set this aside**. **Correct** lowers a line with a reason; a higher figure is a stock count, not this screen. A check nobody confirms leaves its order short with nothing bought.
 
+When the planner releases an **MRP** run, the platform raises the material request and the stock check for you. It is the same confirmation as any other: look at the figures, then **Confirm: set this aside**. Nothing is set aside or bought before you do.
+
 ## Receive goods
 
 1. Open **Goods receipt**. The orders waiting for goods are listed, the one whose first line is due soonest first. Each line shows its due date: the date the supplier promised, else the date it is needed ("needed"); a line past its date and not all received is marked late.
