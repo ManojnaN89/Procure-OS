@@ -5,6 +5,7 @@ A sync reads what the connector sends and writes it through the services that al
 * items — `erp/master_sync.py`, a small audited upsert of the fields the ERP owns;
 * bills of materials — `masters/bom_import.py`;
 * stock — `receiving/stock.py:post_count`, so a synced quantity is a count with a reason, never an insert;
+* open orders — `erp/open_orders.py`, written as the acknowledged orders they are, so MRP counts them as incoming supply;
 * the production plan — one `demand_import` row for the run, then `production_order` upserted by order number.
 
 Every row the ERP sent leaves one `erp_sync_record` (loaded, updated or rejected with the reason), the counts on the
@@ -21,7 +22,7 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from p2p.erp import master_sync
+from p2p.erp import master_sync, open_orders
 from p2p.erp.base import ENTITIES, ErpConnector, checked_at
 from p2p.erp.simulated import SimulatedErp
 from p2p.formulas.money import to_decimal
@@ -233,7 +234,10 @@ def _counts(wanted: list[str], records: list[Outcome]) -> dict[str, dict[str, in
 def _apply(db: Session, entity: str, connector: ErpConnector, actor: Actor) -> list[Outcome]:
     pulled = connector.pull(entity)
     if not pulled.rows:
-        return [Outcome(entity, "(nothing sent)", "rejected", pulled.note or "the ERP sent no rows")]
+        # a file the ERP does not send is a problem; a file with no rows in it is simply nothing to do
+        if not pulled.note.startswith("missing:"):
+            return []
+        return [Outcome(entity, "(nothing sent)", "rejected", pulled.note.removeprefix("missing: "))]
     if entity == "item_master":
         got = master_sync.sync_items(db, actor, pulled.rows)
         return [Outcome(entity, *row) for row in got.rows]
@@ -243,7 +247,8 @@ def _apply(db: Session, entity: str, connector: ErpConnector, actor: Actor) -> l
     if entity == "stock":
         return _stock(db, actor, pulled.rows)
     if entity == "open_po":
-        return _open_po(pulled.rows)
+        ordered = open_orders.record(db, actor, pulled.rows)
+        return [Outcome(entity, *row) for row in ordered.rows]
     if entity == "production_plan":
         return _plan(db, actor, pulled.rows)
     raise ErpError(f"nothing writes the entity {entity}")
@@ -329,22 +334,6 @@ def _stock(db: Session, actor: Actor, rows: list[dict[str, Any]]) -> list[Outcom
             out.append(Outcome("stock", key, "updated", f"{_shown(have)} on the books, {_shown(qty)} at the ERP"))
         except (ValueError, stock_service.StockError) as exc:
             out.append(Outcome("stock", key or "a stock row", "rejected", str(exc)))
-    return out
-
-
-def _open_po(rows: list[dict[str, Any]]) -> list[Outcome]:
-    """The ERP's open orders are incoming supply it already holds; they are not made again here.
-
-    Gap: no service records an acknowledged order from an outside system, and inserting `po`/`po_line` directly is not
-    allowed (every write goes through a service). Until one exists the rows are taken in and named as already there.
-    """
-    out: list[Outcome] = []
-    for row in rows:
-        po_no = _text(row, "po_no")
-        if not po_no:
-            out.append(Outcome("open_po", "a purchase order without a number", "rejected", "po_no is missing"))
-            continue
-        out.append(Outcome("open_po", po_no, "loaded", "already in the system: the order is not made again"))
     return out
 
 
