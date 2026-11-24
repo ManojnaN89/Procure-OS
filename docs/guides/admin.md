@@ -1,10 +1,6 @@
 # Admin guide: rules and automation controls
 
-The Admin sets the company up. An Admin cannot take part in purchases: no approving, entering invoices or paying.
-
-## Where
-
-**Admin** in the menu opens the admin area. Every change asks for a reason (the box at the top) and is recorded: **Audit**, or **Company setup** → **History**.
+The Admin sets the company up. An Admin cannot take part in purchases: no approving, entering invoices or paying. **Admin** in the menu opens the admin area: every change asks for a reason (the box at the top) and is recorded, under **Audit** or **Company setup** → **History**.
 
 ## Two administrators
 
@@ -23,6 +19,10 @@ A change to roles, limits, approvers, approval chains, the buying rules, policie
 ## Loading master data again
 
 The first import of a company's master files (no import before, no supplier or item yet) loads everything as given. Any later import matches each row by its key: new rows are added, changed rows are updated where that is allowed, and nothing is ever deleted (a row the files leave out stays). It never changes a supplier's status or bank accounts, policies, approval rules, tolerances, number series, roles, deputies, approvers, people's managers and limits, opening stock or a price or contract version: those change on the screens, with a second person. New suppliers arrive as drafts, their bank accounts and documents unverified, new contracts and contract prices as drafts. Each of these is a warning in the import's report; run it with `--dry-run` first to see them.
+
+## Demand from ERP
+
+**Demand from ERP** is the ERP administrator's file import, not a live connector: production orders, MRP results, the demand plan and joiner plans arrive as CSV or Excel files. Choose the kind of file, see how its columns are mapped (our names, or the client's saved mapping), then **Check the file** — a dry run that saves nothing and returns every row left out with its line and reason — and **Load the file**. Rows loaded before are skipped; a row sent again with other values is applied as a change. **Imports so far** shows what each file loaded and the orders it made.
 
 ## Go-live
 

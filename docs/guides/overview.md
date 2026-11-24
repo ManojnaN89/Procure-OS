@@ -1,6 +1,6 @@
 # How a purchase flows
 
-From a stock shortage to a paid invoice. Each step has one person's name on it, and nobody can do two steps of the same case.
+From a stock shortage to a paid invoice. Each step has one person's name on it, and nobody can do two steps of the same case. When the ERP's demand is loaded the storekeeper confirms the store check first: stock is not set aside and no request is raised until they do.
 
 | # | What happens | Who | Where |
 |---|---|---|---|

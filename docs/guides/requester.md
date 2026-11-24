@@ -14,6 +14,8 @@ You ask for things. You see your own requests only.
 
 You can also type what you need into the **Assistant**, and it drafts the request for you.
 
+A draft the store raises from an ERP order waits in **My drafts**: **Raised for** names whose order it is, and each line shows its cost centre. Check it and submit it.
+
 The system picks the approvers from the company's rules. You do not choose them.
 
 ## Follow it
