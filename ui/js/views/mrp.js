@@ -32,9 +32,7 @@ const MrpView = {
 
   // A stored quantity reads as people write it: 50.0000 -> 50, 2.5000 -> 2.5
   qtyText(value) {
-    const s = String(value ?? "").trim();
-    if (s === "" || s === "null" || s === "undefined") return "—";
-    return s.replace(/,/g, "").replace(/(\.\d*?)0+$/, "$1").replace(/\.$/, "");
+    return formatQty(value);
   },
 
   // Quantities are summed on their digits, never as floating point: a total the table shows must be exact.

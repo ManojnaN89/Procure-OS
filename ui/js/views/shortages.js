@@ -83,15 +83,15 @@ const ShortagesView = {
     const order = r.source_kind === "mrp" ? "MRP plan" : r.source_kind === "joiner" ? "Joiner plan" : "";
     const request = r.request_no
       ? `<a href="#/requisitions/${encodeURIComponent(r.request_no)}">${this.esc(r.request_no)}</a>
-         <span class="cell-muted">line ${this.esc(r.request_line_no)} · ${this.esc(r.request_qty)} ${this.esc(r.uom)}</span>`
+         <span class="cell-muted">line ${this.esc(r.request_line_no)} · ${this.esc(formatQty(r.request_qty))} ${this.esc(r.uom)}</span>`
       : `<span class="cell-muted">not raised</span>`;
     const mrNo = this.esc(r.mr_no);
     return `<tr>
       <td><a href="#/shortages/${encodeURIComponent(r.mr_no)}" style="color:inherit;">${this.esc(r.order_no)}</a><div class="cell-muted" style="font-size:11px;">${mrNo}${order ? ` · ${this.esc(order)}` : ""}${r.department_code ? ` · ${this.esc(r.department_code)}` : ""}</div></td>
       <td>${this.esc(r.item_name)}<div class="cell-muted" style="font-size:11px;">${this.esc(r.item_code)}</div></td>
-      <td>${this.esc(r.need_qty)} <span class="cell-muted">${this.esc(r.uom)}</span></td>
-      <td>${this.esc(r.from_stock)}</td>
-      <td><strong>${this.esc(r.short_qty)}</strong></td>
+      <td>${this.esc(formatQty(r.need_qty))} <span class="cell-muted">${this.esc(r.uom)}</span></td>
+      <td>${this.esc(formatQty(r.from_stock))}</td>
+      <td><strong>${this.esc(formatQty(r.short_qty))}</strong></td>
       <td>${formatDate(r.need_by)}</td>
       <td>${this.esc(r.cost_centre_code || "—")}</td>
       <td>${request}</td>

@@ -121,6 +121,14 @@ function formatDate(iso) {
   return new Date(iso).toLocaleDateString(AppConfig.currencyLocale, { day: "numeric", month: "short", year: "numeric" });
 }
 
+// A stored quantity as people read it: four decimal places are kept in the database, not on the screen (60.0000 is 60)
+function formatQty(value) {
+  if (value === null || value === undefined) return "\u2014";
+  const s = String(value).trim();
+  if (s === "") return "\u2014";
+  return s.replace(/,/g, "").replace(/(\.\d*?)0+$/, "$1").replace(/\.$/, "");
+}
+
 // "3 lines", "1 line": a count with its noun in the right number (never "line(s)")
 function plural(n, noun, many) {
   return `${n} ${Number(n) === 1 ? noun : many || noun + "s"}`;

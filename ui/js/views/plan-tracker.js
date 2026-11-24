@@ -87,7 +87,7 @@ const PlanTrackerView = {
           <div>
             <strong style="font-size:14px;">${this.esc(line.item_code)}</strong>
             <span class="cell-muted">${this.esc(line.item_name)}</span>
-            <span class="cell-muted" style="font-size:12px;">· plan line ${this.esc(line.plan_no)} · ${this.esc(line.qty)} ${this.esc(line.uom)} · due ${formatDate(line.need_by)} · ${this.esc(line.location_code)}</span>
+            <span class="cell-muted" style="font-size:12px;">· plan line ${this.esc(line.plan_no)} · ${this.esc(formatQty(line.qty))} ${this.esc(line.uom)} · due ${formatDate(line.need_by)} · ${this.esc(line.location_code)}</span>
           </div>
           <div style="display:flex;gap:8px;align-items:center;">${badge}
             ${typeof Trace !== "undefined" ? Trace.link("plan", line.plan_no, "Trace") : ""}</div>

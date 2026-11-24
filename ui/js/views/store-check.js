@@ -74,14 +74,14 @@ const StoreCheckView = {
       .map(
         (ln) => `<tr>
           <td>${this.esc(ln.item_code)}<div class="cell-muted" style="font-size:11px;">${this.esc(ln.item_name)}</div></td>
-          <td>${this.esc(ln.need_qty)} ${this.esc(ln.uom)}</td>
+          <td>${this.esc(formatQty(ln.need_qty))} ${this.esc(ln.uom)}</td>
           <td>${formatDate(ln.need_by)}</td>
-          <td>${this.esc(ln.usable)}${ln.quarantine > 0 ? `<div class="cell-muted" style="font-size:11px;">${this.esc(ln.quarantine)} in quarantine</div>` : ""}${ln.blocked > 0 ? `<div class="cell-muted" style="font-size:11px;">${this.esc(ln.blocked)} blocked</div>` : ""}</td>
-          <td>${this.esc(ln.safety)}</td>
-          <td>${this.esc(ln.free)}</td>
-          <td>${this.esc(ln.timely)}${ln.late > 0 ? `<div class="cell-muted" style="font-size:11px;">${this.esc(ln.late)} late</div>` : ""}</td>
-          <td><strong>${this.esc(ln.counted_qty ?? ln.from_stock)}</strong>${ln.counted_qty !== null ? `<div class="cell-muted" style="font-size:11px;">counted</div>` : ""}</td>
-          <td>${ln.uncovered > 0 ? `<span class="badge badge-waiting">${this.esc(ln.uncovered)}</span>` : "0"}</td>
+          <td>${this.esc(formatQty(ln.usable))}${ln.quarantine > 0 ? `<div class="cell-muted" style="font-size:11px;">${this.esc(formatQty(ln.quarantine))} in quarantine</div>` : ""}${ln.blocked > 0 ? `<div class="cell-muted" style="font-size:11px;">${this.esc(formatQty(ln.blocked))} blocked</div>` : ""}</td>
+          <td>${this.esc(formatQty(ln.safety))}</td>
+          <td>${this.esc(formatQty(ln.free))}</td>
+          <td>${this.esc(formatQty(ln.timely))}${ln.late > 0 ? `<div class="cell-muted" style="font-size:11px;">${this.esc(formatQty(ln.late))} late</div>` : ""}</td>
+          <td><strong>${this.esc(formatQty(ln.counted_qty ?? ln.from_stock))}</strong>${ln.counted_qty !== null ? `<div class="cell-muted" style="font-size:11px;">counted</div>` : ""}</td>
+          <td>${ln.uncovered > 0 ? `<span class="badge badge-waiting">${this.esc(formatQty(ln.uncovered))}</span>` : "0"}</td>
           <td>${ln.counted_qty === null ? `<span class="btn btn-sm" data-correct="${this.esc(ln.mr_line_id)}">Correct</span>` : `<span class="cell-muted" style="font-size:11px;">${this.esc(ln.correction_reason || "")}</span>`}</td>
         </tr>`,
       )
