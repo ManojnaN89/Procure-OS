@@ -84,7 +84,7 @@ def test_a_payment_settles_on_its_own_line_while_the_rest_of_the_run_waits(ledge
         ledger,
         invoices.InvoiceIn(
             "S1", "S1-2", TODAY, [invoices.InvLine(second_po, 1, D("7"), D("100"))],
-            supplier_gstin="27AAAAA0000A1Z5", buyer_gstin=BUYER_GSTIN,
+            supplier_gstin="27AAAAA0000A1Z2", buyer_gstin=BUYER_GSTIN,
         ),
         1, as_of=TODAY,
     )  # fmt: skip

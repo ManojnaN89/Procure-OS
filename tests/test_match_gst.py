@@ -8,7 +8,6 @@ and SGST) is block 10's header check; until it lands those cases are marked.
 from datetime import date
 from decimal import Decimal
 
-import pytest
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 from test_invoices import _goods, ledger  # noqa: F401 - fixtures
@@ -20,7 +19,7 @@ from p2p.invoices import service as invoices
 
 D = Decimal
 TODAY = date(2026, 11, 6)
-BUYER_MH = "27BBBBB0000B1Z5"
+BUYER_MH = "27BBBBB0000B1ZT"  # a valid check digit (block 10 checks GSTINs)
 
 
 def test_judge_gst_compares_the_rate_and_each_head_with_the_tolerance_inclusive() -> None:
@@ -104,7 +103,7 @@ def _enter(
     taxable = (q * D(price)).quantize(D("0.01"))
     tax = D(cgst) + D(sgst) + D(igst)
     data = invoices.InvoiceIn(
-        supplier_code="S1", supplier_invoice_no=number, invoice_date=TODAY, supplier_gstin="27AAAAA0000A1Z5",
+        supplier_code="S1", supplier_invoice_no=number, invoice_date=TODAY, supplier_gstin="27AAAAA0000A1Z2",
         buyer_gstin=BUYER_MH, reverse_charge=reverse_charge, taxable=taxable, cgst=D(cgst), sgst=D(sgst), igst=D(igst),
         total=(taxable + tax).quantize(D("1")),
         lines=[
@@ -212,9 +211,6 @@ def test_a_composition_supplier_stays_the_header_tax_rule_without_a_line_reason(
     assert done.reasons == ["tax_not_allowed"] and done.status == "blocked"
 
 
-@pytest.mark.xfail(
-    reason="NEEDS block 10: header_problem's tax_head check (IGST against CGST plus SGST) lands with block 10"
-)
 def test_igst_on_an_intra_state_supply_is_the_headers_tax_head_and_not_a_line_amount(
     ledger: Session,
 ) -> None:  # noqa: F811

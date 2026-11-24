@@ -15,7 +15,6 @@ each.
 """
 
 import csv
-import inspect
 import io
 from datetime import timedelta
 from decimal import Decimal
@@ -56,7 +55,7 @@ def masked(number: str) -> str:
 
 
 def run(ctx: lib.Ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
-    from p2p.invoices import payment
+    from p2p.invoices import runs  # block 12 moved the run service here (its spec 7.3: E52 keeps passing)
     from p2p.main import app
     from p2p.masters import suppliers
     from p2p.platform import proposals, sod, tenants, users
@@ -157,8 +156,8 @@ def run(ctx: lib.Ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
         {"a": by_buyer, "b": removed_later, "loc": lib.location()},
     )
     db.commit()
-    advanced = {a["supplier_code"] for a in payment.due_advances(db)}
-    named = {a["supplier_code"] for a in payment.due_advances(db, ["E52-ADV-1"])}
+    advanced = {a["supplier_code"] for a in runs.due_advances(db)}
+    named = {a["supplier_code"] for a in runs.due_advances(db, ["E52-ADV-1"])}
     out.metrics["advances due (unverified supplier / verified supplier)"] = (
         f"{by_buyer in advanced or bool(named)} / {removed_later in advanced}"
     )
@@ -167,11 +166,11 @@ def run(ctx: lib.Ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
     db.execute(text("delete from po where no like 'E52-ADV-%'"))
     db.commit()
 
-    due = {d["supplier_code"] for d in payment.due_invoices(db, lib.TODAY)}
+    due = {d["supplier_code"] for d in runs.due_invoices(db, lib.TODAY)}
     want_due = {c for c in suppliers_all if dataset_bank[c]["verified"] == "true"} - unverified
     if due != want_due:
         out.find("high", f"planned for payment: {sorted(due)}, the oracle {sorted(want_due)}")
-    run1 = payment.propose_run(db, lib.TODAY, finance, include_advances=False)
+    run1 = str(runs.propose_run(db, lib.TODAY, finance, include_advances=False)["run"])
     paid = dict(db.execute(text("select supplier_code, amount from payment where run_no = :r"), {"r": run1}).all())
     want_paid = {c: planted[c][1] for c in want_due}
     run_total = D(db.execute(text("select total from payment_run where no = :r"), {"r": run1}).scalar_one())
@@ -180,10 +179,8 @@ def run(ctx: lib.Ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
     )
     if paid != want_paid or run_total != sum(want_paid.values()):
         out.find("high", f"run {run1}: paid {paid}, total {run_total}; the oracle {want_paid}")
-    proposals.approve(
-        db, db.execute(text("select proposal_id from payment_run where no = :r"), {"r": run1}).scalar_one(), approver
-    )
-    file1 = payment.generate_file(db, run1, finance)
+    lib.approve_run(world, run1)  # each step by the person PAY-01 names (block 12)
+    file1 = runs.generate_file(db, run1, finance)
     lines = list(csv.DictReader(io.StringIO(file1)))
     in_file = {ln["account_no"] for ln in lines}
     want_file = {dataset_bank[c]["account_no"] for c in want_due}
@@ -282,7 +279,7 @@ def run(ctx: lib.Ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
     out.metrics["verified by Finance with method and proof"] = f"{sum(done.values())} of {len(done)}"
 
     # once verified, they are planned (the others are already in run 1)
-    run2 = payment.propose_run(db, lib.TODAY, finance, include_advances=False)
+    run2 = str(runs.propose_run(db, lib.TODAY, finance, include_advances=False)["run"])
     paid2 = dict(db.execute(text("select supplier_code, amount from payment where run_no = :r"), {"r": run2}).all())
     want2 = {c: planted[c][1] for c in unverified}
     if paid2 != want2:
@@ -311,11 +308,11 @@ def run(ctx: lib.Ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
     ):  # fmt: skip
         out.find("high", f"run {run1} after {removed_later}'s bank changed: {status}, {total}, {left}, file "
                          f"{'kept' if file_text else 'void'}, audit {voided}; the oracle {want_left}")  # fmt: skip
-    file1b = payment.generate_file(db, run1, finance)
+    file1b = runs.generate_file(db, run1, finance)
     accounts_b = {ln["account_no"] for ln in csv.DictReader(io.StringIO(file1b))}
     if accounts_b != {dataset_bank[c]["account_no"] for c in want_left}:
         out.find("high", f"the new file of {run1} pays {sorted(accounts_b)}")
-    if removed_later in {d["supplier_code"] for d in payment.due_invoices(db, lib.TODAY)}:
+    if removed_later in {d["supplier_code"] for d in runs.due_invoices(db, lib.TODAY)}:
         out.find("high", f"{removed_later} is planned again before its new account is verified")
 
     # 5. lists and profiles show four digits; the audit never holds a whole number
@@ -351,7 +348,7 @@ def run(ctx: lib.Ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
         out.find("high", f"missing audit rows: {trail_rows}")
 
     out.metrics["mutation checks (rule broken on purpose: caught?)"] = _mutations(
-        db, slug, client, hdr, run2, change_bank, account_of, (finance, finance2, approver), out
+        db, slug, client, hdr, run2, change_bank, account_of, (finance, finance2, approver), out, world
     )
     return out
 
@@ -371,11 +368,10 @@ def _shown(client: Any, hdr: dict, code: str, number: str) -> list[str]:
 
 def _mutations(
     db: Any, slug: str, client: Any, hdr: dict, run2: str, change_bank: Any, account_of: Any, people: tuple,
-    out: Outcome,
+    out: Outcome, world: Any,
 ) -> dict[str, str]:  # fmt: skip
-    from p2p.invoices import payment
+    from p2p.invoices import runs  # block 12 moved the run service here (its spec 7.3: E52 keeps passing)
     from p2p.masters import suppliers
-    from p2p.platform import proposals
 
     finance, finance2, approver = people
     results: dict[str, str] = {}
@@ -407,16 +403,14 @@ def _mutations(
     results["the asker verifies their own account"] = "caught" if got.status_code != 403 else "NOT caught"
 
     # a bank change after approval leaves the supplier in the run and the file as it was
-    proposals.approve(
-        db, db.execute(text("select proposal_id from payment_run where no = :r"), {"r": run2}).scalar_one(), approver
-    )
-    payment.generate_file(db, run2, finance)
-    saved_take = payment.take_out_supplier
-    payment.take_out_supplier = lambda *a, **k: []
+    lib.approve_run(world, run2)
+    runs.generate_file(db, run2, finance)
+    saved_take = runs.take_out_supplier
+    runs.take_out_supplier = lambda *a, **k: []
     try:
         change_bank("SUP-005", 5, finance2, api=False)
     finally:
-        payment.take_out_supplier = saved_take
+        runs.take_out_supplier = saved_take
     db.rollback()
     still = db.execute(
         text("select count(*) from payment where run_no = :r and supplier_code = 'SUP-005'"), {"r": run2}
@@ -425,24 +419,15 @@ def _mutations(
     results["a bank change leaves the run and its file alone"] = "caught" if still or kept else "NOT caught"
 
     # an unverified supplier is planned: the verified test taken out of the plan
-    source = inspect.getsource(payment.due_invoices)
-    clause = (
-        '"and exists (select 1 from supplier_bank_account b where b.supplier_code = i.supplier_code and b.verified) "'
-    )
-    if clause in source:
-        space: dict[str, Any] = {}
-        exec(compile(inspect.cleandoc("\n" + source).replace(clause, '""'), "mutant", "exec"), payment.__dict__, space)  # noqa: S102
-        saved_due = payment.due_invoices
-        payment.due_invoices = space["due_invoices"]
-        try:
-            db.execute(text("delete from payment_allocation where invoice_no = 'E52-SUP-005'"))  # rolled back below
-            planned = {d["supplier_code"] for d in payment.due_invoices(db, lib.TODAY)}
-            results["an unverified account is planned"] = "caught" if "SUP-005" in planned else "NOT caught"
-        finally:
-            payment.due_invoices = saved_due
-            db.rollback()
-    else:
-        results["an unverified account is planned"] = "could not mutate (the query changed)"
+    saved_ok = runs._bank_ok  # the verified test taken out: every account passes
+    runs._bank_ok = lambda *a, **k: (True, None)
+    try:
+        db.execute(text("delete from payment_allocation where invoice_no = 'E52-SUP-005'"))  # rolled back below
+        planned = {d["supplier_code"] for d in runs.due_invoices(db, lib.TODAY)}
+        results["an unverified account is planned"] = "caught" if "SUP-005" in planned else "NOT caught"
+    finally:
+        runs._bank_ok = saved_ok
+        db.rollback()
     for name, verdict in results.items():
         if verdict != "caught":
             out.find("high", f"mutation '{name}' was not caught: {verdict}")

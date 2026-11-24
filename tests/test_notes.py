@@ -34,7 +34,7 @@ def _credit_note(ledger_: Session, ref: str, qty: str, price: str, *, number: st
         invoices.InvoiceIn(
             supplier_code="S1", supplier_invoice_no=number, invoice_date=TODAY, type="credit_note",
             ref_invoice_no=ref, lines=[invoices.InvLine(_po_of(ledger_, ref), 1, D(qty), D(price))],
-            supplier_gstin="27AAAAA0000A1Z5", buyer_gstin="29BBBBB0000B1Z5",
+            supplier_gstin="27AAAAA0000A1Z2", buyer_gstin="29BBBBB0000B1ZP",
         ),
         1, as_of=TODAY,
     )  # fmt: skip
@@ -71,10 +71,49 @@ def test_a_credit_note_waits_for_a_second_person_and_is_netted_in_the_next_run(l
 
 
 def test_a_debit_note_from_a_recovery_claim_is_named_on_the_claim_and_settles_it_when_paid(
-    ledger: Session, outbox: Outbox, owner_session
+    store: Session, outbox: Outbox
 ) -> None:  # noqa: F811
-    # NEEDS block 9: recovery_claim and receiving/returns.py raise it; this test waits for that table
-    pytest.skip("NEEDS block 9: the recovery claim record and its debit note call")
+    # given goods invoiced in full and two sent back counted with no replacement, when the buyer decides, then the
+    # claim carries our debit note for its taxable and its own tax head (IGST here); when the note is used in full,
+    # then the claim is settled (Y10b, 12.7.4)
+    from test_supplier_returns import TODAY as RETURNED_ON
+    from test_supplier_returns import _blocked, _receive, _return
+    from test_supplier_returns import _invoice as _booked
+
+    from p2p.receiving import goods, quality, returns
+
+    po_no, logins, _hold = _blocked(store)
+    _booked(store, po_no)
+    _receive(store, po_no, "2")  # the replacement for the two rejected arrives and is accepted
+    replacement = store.execute(
+        text(
+            "select no from goods_receipt where po_no = :p and inspection_status = 'pending' order by no desc limit 1"
+        ),
+        {"p": po_no},
+    ).scalar_one()
+    goods.inspect(store, str(replacement), [goods.Decision(1, D("2"), D("0"))], logins["cfo"], as_of=RETURNED_ON)
+    gr = store.execute(
+        text("select gr_no from gr_line where po_no = :p order by gr_no limit 1"), {"p": po_no}
+    ).scalar_one()
+    held = quality.hold(store, store.info["slug"], 1, "A", "WH-BLR", D("2"), "blocked", "Rusty")
+    no = _return(store, held.hold_id, "2", gr_no=gr, line=1)
+    returns.dispatch(store, store.info["slug"], no, 1, "RDC-12", "MH 14 XX 0000", as_of=RETURNED_ON)
+
+    (claim_no,) = returns.outcome(
+        store, store.info["slug"], no, logins["procurement"], {1: "no_replacement"}, as_of=RETURNED_ON
+    )
+
+    note = store.execute(text("select debit_note_no from recovery_claim where no = :n"), {"n": claim_no}).scalar_one()
+    assert store.execute(text("select type, total from invoice where no = :n"), {"n": note}).one() == (
+        "debit_note",
+        D("236.00"),
+    )
+    store.execute(text("update invoice set status = 'approved', offset_used = total where no = :n"), {"n": note})
+    notes.settle_note(store, note, 1)
+    store.commit()
+    assert store.execute(text("select status from recovery_claim where no = :n"), {"n": claim_no}).scalar_one() == (
+        "settled"
+    )
 
 
 # ---- the API and its reads --------------------------------------------------------------------

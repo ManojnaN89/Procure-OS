@@ -30,8 +30,8 @@ def test_given_a_standard_and_an_invoice_at_a_higher_price_when_recorded_then_pp
 ) -> None:  # noqa: F811
     po_no, _ = _goods(ledger, qty="10", price="100")
     ledger.execute(text("insert into item_standard_price (item_code, price, version, effective_from, status, created_by) "
-                        "values ('A', 100, 1, '2000-01-01', 'active', 'test')"))  # fmt: skip
-    _invoice(ledger, po_no, "10", "110")
+                        "values ('A', 90, 1, '2000-01-01', 'active', 'test')"))  # fmt: skip
+    _invoice(ledger, po_no, "10", "100")  # at the order price: block 11 blocks a price above both limits
     ledger.commit()
 
     done = price_measures.record(ledger, date(2026, 12, 31))
@@ -40,7 +40,7 @@ def test_given_a_standard_and_an_invoice_at_a_higher_price_when_recorded_then_pp
     assert done["added"]["ppv"] == 1
     row = ledger.execute(text("select amount, unit_price, reference_price, reference from price_measure "
                               "where measure = 'ppv'")).one()  # fmt: skip
-    assert (D(row[0]), D(row[1]), D(row[2])) == (D("100.00"), D("110.0000"), D("100.0000"))
+    assert (D(row[0]), D(row[1]), D(row[2])) == (D("100.00"), D("100.0000"), D("90.0000"))
     assert row[3] == "standard v1"
     assert again["added"]["ppv"] == 0
 

@@ -523,6 +523,10 @@ def enter_invoice(
         db.execute(text("update invoice set status = 'received' where no = :n"), {"n": no})
         if commit:
             db.commit()
+            from p2p.orders import closure  # noqa: PLC0415 - closure reads invoices
+
+            noted = {ln.po_no for ln in data.lines if ln.po_no}
+            closure.recheck(db, sorted(noted), f"{data.type.replace('_', ' ')} {no}", actor)
         return Entered(no, "received", None, kind=data.kind)
     if bill:
         return _match_bill(db, no, actor, commit=commit)
@@ -817,9 +821,8 @@ def match_invoice(
             tol,
             service=ln["po_line_no"] in services[ln["po_no"]],
         )
-        # The tax head (IGST against CGST and SGST) is block 10's header check; when it blocks, the amounts are not
-        # compared again per line. A composition supplier stays its header reason. (Block 10 adds the header check.)
-        # NEEDS block 10: `header_problem` returning `tax_head` (its 10.7.3); until then a line's amount reason stands.
+        # The tax head (IGST against CGST and SGST) is the header check; when it blocks, the amounts are not compared
+        # again per line. A composition supplier stays its header reason.
         gst_messages: list[str] = []
         if problem not in (rules.TAX, rules.TAX_HEAD):
             gst_messages, _ = _line_gst(ln, inv, sup, tol)

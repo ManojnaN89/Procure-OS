@@ -128,8 +128,8 @@ def preview(db: Session, period: str, today: date | None = None) -> dict[str, An
 def _grni(db: Session, end: date) -> tuple[list[dict[str, Any]], Decimal]:
     """Received and not invoiced at the month end, with each line's GL account (R7.3)."""
     found = reconciliation.received_vs_invoiced(db, end)
-    # NEEDS block 9: `received_vs_invoiced` already applies block 9's reversal (up to `reversed_on`) and counted-return
-    # filters (H9-4); the owner connects them in that reader, so this snapshot freezes the same figures the screen shows.
+    # `received_vs_invoiced` applies the receipt reversals (up to `reversed_on`) and counted returns (H9-4), so this
+    # snapshot freezes the same figures the screen shows.
     fallback = db.execute(
         text("select gl_code from ledger_map where purpose = 'grni' order by version desc limit 1")
     ).scalar()

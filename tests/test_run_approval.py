@@ -60,12 +60,9 @@ def test_the_person_the_rule_names_approves_with_a_code_and_nobody_else_does(led
 def test_a_run_leaves_out_an_invoice_its_approver_would_pay(ledger: Session, outbox: Outbox) -> None:  # noqa: F811
     # given an invoice whose approved_by is the run approver's own login, when a run is planned,
     # then the item is left out (a payer never pays an invoice they approved) and the invoice is free again
-    if not ledger.execute(
-        text("select 1 from information_schema.columns where table_name = 'invoice' and column_name = 'approved_by'")
-    ).first():
-        pytest.skip("NEEDS block 10: invoice.approved_by is added by 0170")
     finance, approver, _ = _people(ledger)
     _, inv_no = _two_suppliers(ledger)
+    _due_on(ledger, inv_no, date(2026, 11, 12))
     ledger.execute(text("update invoice set approved_by = :u where no = :n"), {"u": str(approver), "n": inv_no})
     ledger.commit()
     with pytest.raises(InvoiceError, match="every item waits"):

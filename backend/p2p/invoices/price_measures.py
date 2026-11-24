@@ -103,6 +103,49 @@ def _receipt_lines(db: Session, through: date) -> list[dict[str, Any]]:
     ]
 
 
+def _receipt_reversals(db: Session, through: date) -> int:
+    """A reversed receipt or a counted return takes back the PPV its receipt booked, at that row's prices (R6.1).
+    Receiving calls `record` after its own commit; a receipt whose PPV was never booked has nothing to take back."""
+    added = 0
+    for r in db.execute(
+        text(
+            "select 'gr_reversal' as kind, g.no as ref, l.po_line_no as ref_line, g.no as gr_no, l.po_line_no, "
+            "g.reversed_on as on_date, l.qty_accepted as qty from gr_line l join goods_receipt g on g.no = l.gr_no "
+            "where g.status = 'reversed' and g.reversed_on <= :d and l.qty_accepted > 0 "
+            "union all "
+            "select 'return_line', r.no, rl.line_no, rl.gr_no, rl.po_line_no, r.dispatched_on, rl.qty "
+            "from supplier_return_line rl join supplier_return r on r.no = rl.return_no "
+            "where rl.counted and r.status = 'dispatched' and r.dispatched_on <= :d and rl.gr_no is not null "
+            "order by 4, 5, 1"
+        ),
+        {"d": through},
+    ).mappings():
+        kept = (
+            db.execute(
+                text(
+                    "select item_code, supplier_code, po_no, unit_price, reference_price, reference from price_measure "
+                    "where measure = 'ppv' and part = 'receipt' and source_type = 'gr_line' and source_ref = :g "
+                    "and source_line = :l"
+                ),
+                {"g": r["gr_no"], "l": r["po_line_no"]},
+            )
+            .mappings()
+            .first()
+        )
+        if kept is None:
+            continue
+        qty, actual, standard = Decimal(r["qty"]), Decimal(kept["unit_price"]), Decimal(kept["reference_price"])
+        added += _keep(
+            db, measure="ppv", part="receipt", source_type=r["kind"], source_ref=str(r["ref"]),
+            source_line=int(r["ref_line"]), item_code=kept["item_code"], supplier_code=kept["supplier_code"],
+            po_no=kept["po_no"], po_line_no=int(r["po_line_no"]), on_date=r["on_date"], period=_period(r["on_date"]),
+            qty=-qty, unit_price=actual, reference_price=standard, reference=kept["reference"],
+            amount=-rules.ppv(qty, actual, standard), pct=None,
+            basis={"recognition": "receipt", "reversal": r["kind"], "receipt": r["gr_no"]},
+        )  # fmt: skip
+    return added
+
+
 def _compatible(db: Session, item: str | None, uom: str | None) -> bool:
     """A quantity in another unit than the item's own has no measure unless a conversion is on file (R6 boundary)."""
     if not item:
@@ -129,8 +172,6 @@ def record(db: Session, through_date: date, actor: Actor | None = None, *, commi
     mode = settings.value(db, "ppv_recognition", "invoice")
     added = {name: 0 for name in LABELS}
     skipped: list[str] = []
-    # NEEDS block 9: a receipt reversal or a counted return reverses that receipt's PPV with a negative row (R6.1).
-    # Block 9 calls this service after its own commit; its reversal/return rows are read here at merge.
     for r in _receipt_lines(db, through_date):
         if mode not in ("receipt", "both"):
             continue
@@ -151,6 +192,8 @@ def record(db: Session, through_date: date, actor: Actor | None = None, *, commi
             amount=rules.ppv(qty, actual, standard), pct=None,
             basis={"recognition": "receipt", "standard_version": _version(db, item, r["on_date"])},
         )  # fmt: skip
+    if mode in ("receipt", "both"):
+        added["ppv"] += _receipt_reversals(db, through_date)
     for r in _invoice_lines(db, through_date):
         qty = Decimal(r["qty"])
         unit = _unit(qty, Decimal(r["taxable"]))

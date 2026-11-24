@@ -38,15 +38,6 @@ FILE_HEADER = ["payment_no", "beneficiary", "account_no", "ifsc", "amount", "mod
 PAYER_WORDS = "segregation of duties: {who} approved this run"
 
 
-def _has_column(db: Session, table: str, column: str) -> bool:
-    return bool(
-        db.execute(
-            text("select 1 from information_schema.columns where table_name = :t and column_name = :c"),
-            {"t": table, "c": column},
-        ).first()
-    )
-
-
 def _bad_date_words(db: Session, day: date) -> str:
     holiday = db.execute(
         text("select name from ref_holiday where holiday_date = :d and kind = 'closed' order by scope limit 1"),
@@ -260,12 +251,11 @@ def _item_people(db: Session, *, invoice_no: str | None = None, request_id: int 
                 {"n": invoice_no},
             )
         )
-        # NEEDS block 10: invoice.approved_by (0170) is who released its block or approved the bill, stored as a user id
-        if _has_column(db, "invoice", "approved_by"):
-            code = db.execute(text("select approved_by from invoice where no = :n"), {"n": invoice_no}).scalar()
-            if code:
-                text_code = str(code)
-                out["invoice"].add(org_code_of(db, int(text_code)) or text_code if text_code.isdigit() else text_code)
+        # invoice.approved_by is who released its block or approved the bill, stored as a user id
+        code = db.execute(text("select approved_by from invoice where no = :n"), {"n": invoice_no}).scalar()
+        if code:
+            text_code = str(code)
+            out["invoice"].add(org_code_of(db, int(text_code)) or text_code if text_code.isdigit() else text_code)
     if request_id is not None:
         code = db.execute(text("select requested_by from advance_request where id = :i"), {"i": request_id}).scalar()
         if code:
@@ -1147,17 +1137,11 @@ def run_page(db: Session, run_no: str) -> dict[str, Any]:
     return {"steps": steps, "current": _current_step(db, run_no)}
 
 
-# NEEDS block 9: platform/proposals.closer(action) is block 9's hook, run when a proposal ends rejected or expired.
-# Block 12 registers the payment run here so that a proposal ended outside the run page still cancels its run.
-_closer = getattr(proposals, "closer", None)
-
-
-if _closer is not None:  # pragma: no cover - the hook arrives with block 9
-
-    @_closer("payment_run.approve")  # type: ignore[untyped-decorator]
-    def _end_run(db: Session, proposal_id: int, payload: dict[str, Any], actor: Actor) -> None:
-        run_no = str(payload.get("run_no"))
-        row = db.execute(text("select status from payment_run where no = :r"), {"r": run_no}).first()
-        if row is not None and row[0] in ("proposed", "approved"):
-            cancel(db, run_no, None, f"the proposal ended: {actor.kind}", _system=True)
-            db.commit()
+# A proposal ended outside the run page (rejected or expired) still cancels its run (block 9's closer hook).
+@proposals.closer("payment_run.approve")
+def _end_run(db: Session, proposal_id: int, payload: dict[str, Any], actor: Actor) -> None:
+    run_no = str(payload.get("run_no"))
+    row = db.execute(text("select status from payment_run where no = :r"), {"r": run_no}).first()
+    if row is not None and row[0] in ("proposed", "approved"):
+        cancel(db, run_no, None, f"the proposal ended: {actor.kind}", _system=True)
+        db.commit()

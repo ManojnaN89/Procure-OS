@@ -1,12 +1,9 @@
 """Matching a quantity or service hold again when the accepted quantity rises (block 11, 3.5).
 
-Block 9 promises no call of its own: this block adds every call to the paths that raise an order line's accepted
-quantity (a receipt, an inspection, a service confirmation, an accepted excess, an ERP receipt import). The waiting
-invoices are taken oldest received first, then by number (OP-6), each in its own transaction. Only a quantity or a
-service hold waits for goods: a price block is never cleared by an arrival.
-
-# NEEDS block 9: `receiving/excess.py` (the `receipt.excess_accept` executor, after its commit) and
-# `receiving/erp_receipts.import_receipts` (each receipt) must call `after_accepted` here (H-1).
+Every path that raises an order line's accepted quantity calls `after_accepted` after its own commit: a receipt and
+an inspection (`receiving/goods.py`, which an ERP receipt import goes through), a service confirmation and an accepted
+excess (H-1). The waiting invoices are taken oldest received first, then by number (OP-6), each in its own
+transaction. Only a quantity or a service hold waits for goods: a price block is never cleared by an arrival.
 """
 
 from collections.abc import Iterable

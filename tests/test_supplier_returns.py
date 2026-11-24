@@ -51,7 +51,14 @@ def _return(store: Session, hold_id: int, qty: str, *, gr_no: str | None = None,
 
 
 def _invoice(store: Session, po_no: str) -> None:
-    """A booked invoice for the whole order line, as the match would leave it (the claim reads the booked quantity)."""
+    """A booked invoice for the whole order line, as the match would leave it (the claim reads the booked quantity).
+    The claim's debit note takes its number from the invoice series."""
+    store.execute(
+        text(
+            "insert into number_series (document_type, prefix, scope, format, reset) values "
+            "('invoice_booking', 'PI', 'company', '{prefix}-{fy4}-{seq:06d}', 'fy') on conflict do nothing"
+        )
+    )
     store.execute(
         text(
             "insert into invoice (no, supplier_code, supplier_invoice_no, dedupe_key, invoice_date, fy, received_on, "
@@ -142,7 +149,12 @@ def test_given_a_counted_return_with_no_replacement_and_an_invoice_beyond_the_go
     assert (D(claim["qty"]), D(claim["taxable"]), claim["status"]) == (D("2"), D("200.00"), "open")
     assert D(claim["total"]) == D("236.00")  # 200 + 18% IGST
     assert (D(claim["cgst"]), D(claim["sgst"]), D(claim["igst"])) == (D("0.00"), D("0.00"), D("36.00"))
-    assert list(claim["invoices"]) == ["INV-T-1"] and claim["debit_note_no"] is None
+    assert list(claim["invoices"]) == ["INV-T-1"] and claim["debit_note_no"]
+    note = store.execute(
+        text("select type, status, taxable, igst, total, source_ref from invoice where no = :n"),
+        {"n": claim["debit_note_no"]},
+    ).one()
+    assert note == ("debit_note", "received", D("200.00"), D("36.00"), D("236.00"), f"claim:{claims[0]}")
     store.expire_all()
     assert D(store.execute(text("select received_qty from po_line where po_no = :p"), {"p": po_no}).scalar_one()) == D(
         "8"

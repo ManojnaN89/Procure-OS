@@ -275,6 +275,11 @@ def _accept(db: Session, payload: dict[str, Any], actor: Actor) -> dict[str, Any
     tenant = outbox.tenant_of(db)
     goods.reserve_arrived(db, tenant, row["gr_no"])
     changes.mail_version(db, tenant, made["po"], made["version"], reason)
+    from p2p.invoices import rematch  # noqa: PLC0415 - invoices build on receiving
+    from p2p.orders import closure  # noqa: PLC0415 - closure reads receiving
+
+    rematch.after_accepted(db, row["po_no"], [int(row["po_line_no"])], grn=row["gr_no"])
+    closure.recheck(db, [row["po_no"]], actor=actor, tenant=tenant)
     return {"excess": row["id"], "version": made["version"], "new_total": made["total"]}
 
 
@@ -338,4 +343,7 @@ def send_back(db: Session, tenant: str, excess_id: int, user_id: int, reason: st
         after={"return": made.no}, reason=why,
     )  # fmt: skip
     db.commit()
+    from p2p.orders import closure  # noqa: PLC0415 - closure reads receiving
+
+    closure.recheck(db, [row["po_no"]], tenant=tenant)
     return {"return_no": made.no}

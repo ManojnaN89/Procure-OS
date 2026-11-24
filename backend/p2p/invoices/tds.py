@@ -58,23 +58,12 @@ class Row:
 # ---- which section a line takes ----------------------------------------------------------------
 
 
-def _has_column(db: Session, table: str, column: str) -> bool:
-    return bool(
-        db.execute(
-            text("select 1 from information_schema.columns where table_name = :t and column_name = :c"),
-            {"t": table, "c": column},
-        ).first()
-    )
-
-
 def _lines(db: Session, invoice_no: str) -> list[dict[str, Any]]:
     """The invoice's lines with the section their item category names and the supplier's default."""
-    # NEEDS block 10: invoice_line.category_code and gl_code for a bill line without an order (0170)
-    category = "il.category_code" if _has_column(db, "invoice_line", "category_code") else "NULL::text"
     rows = db.execute(
-        text(  # noqa: S608 - the only inserted text is one of two fixed column names
-            "select il.line_no, il.taxable, "  # noqa: S608 - fixed column name below
-            f"{category} as line_category, coalesce(ic.default_tds_section, ic2.default_tds_section) as category_tds, "
+        text(
+            "select il.line_no, il.taxable, "
+            "il.category_code as line_category, coalesce(ic.default_tds_section, ic2.default_tds_section) as category_tds, "
             "coalesce(ic.code, ic2.code) as category_code, s.tds_section_default as supplier_tds_default, "
             "coalesce(ic.kind, ic2.kind) as category_kind, i.kind as item_kind "
             "from invoice_line il join invoice v on v.no = il.invoice_no "
@@ -82,7 +71,7 @@ def _lines(db: Session, invoice_no: str) -> list[dict[str, Any]]:
             "left join po_line pl on pl.po_no = il.po_no and pl.line_no = il.po_line_no "
             "left join item i on i.code = pl.item_code "
             "left join item_category ic on ic.code = i.category_code "
-            f"left join item_category ic2 on ic2.code = {category} "  # noqa: S608 - the same fixed column
+            "left join item_category ic2 on ic2.code = il.category_code "
             "where il.invoice_no = :n order by il.line_no"
         ),
         {"n": invoice_no},

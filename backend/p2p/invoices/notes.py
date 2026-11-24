@@ -23,10 +23,6 @@ from p2p.platform.sod import user
 D = Decimal
 
 
-def _table_exists(db: Session, name: str) -> bool:
-    return bool(db.execute(text("select to_regclass(:n)"), {"n": name}).scalar())
-
-
 def raise_debit_note(
     *,
     db: Session,
@@ -37,15 +33,21 @@ def raise_debit_note(
     source_ref: str,
     user_id: int,
     ref_invoice_no: str | None = None,
+    heads: tuple[Decimal, Decimal, Decimal] | None = None,
 ) -> str:
     """Our debit note for money owed back: the taxable value and GST, entered `received` for a second person.
 
-    # NEEDS block 9: `receiving/returns.py` calls this when it raises a recovery claim (same transaction), and the
-    # claim keeps the note's number in `recovery_claim.debit_note_no`; `settle_note` sets the claim to `settled`.
+    A recovery claim (`receiving/returns.py`, same transaction) passes its own CGST, SGST and IGST as `heads`, so an
+    interstate claim carries IGST and the note's total is the claim's to the paisa; the claim keeps the note's number
+    in `recovery_claim.debit_note_no` and `settle_note` settles it.
     """
-    cgst = (taxable * gst_pct / 200).quantize(D("0.01"))
-    sgst = cgst
-    total = (taxable + cgst + sgst).quantize(D("1"))
+    if heads is not None:
+        cgst, sgst, igst = heads
+        total = taxable + cgst + sgst + igst
+    else:
+        cgst = (taxable * gst_pct / 200).quantize(D("0.01"))
+        sgst, igst = cgst, D(0)
+        total = (taxable + cgst + sgst).quantize(D("1"))
     data = invoices.InvoiceIn(
         supplier_code=supplier,
         supplier_invoice_no=f"DN-{source_ref.replace(':', '-')}",
@@ -55,7 +57,7 @@ def raise_debit_note(
         taxable=taxable,
         cgst=cgst,
         sgst=sgst,
-        igst=D(0),
+        igst=igst,
         total=total,
         ref_invoice_no=ref_invoice_no,
         channel="manual",
@@ -153,13 +155,11 @@ def settle_note(db: Session, note_no: str, user_id: int) -> None:
     row = db.execute(text("select total, offset_used from invoice where no = :n"), {"n": note_no}).mappings().first()
     if row is None or D(row["offset_used"]) < D(row["total"]):
         return
-    # NEEDS block 9: recovery_claim.debit_note_no and claim.settle (receiving/returns.py raises the claim)
-    if _table_exists(db, "recovery_claim"):
-        db.execute(
-            text("update recovery_claim set status = 'settled' where debit_note_no = :n and status = 'open'"),
-            {"n": note_no},
-        )
-        audit.record(db, user(user_id), "claim.settle", "recovery_claim", note_no, after={"status": "settled"})
+    db.execute(
+        text("update recovery_claim set status = 'settled' where debit_note_no = :n and status = 'open'"),
+        {"n": note_no},
+    )
+    audit.record(db, user(user_id), "claim.settle", "recovery_claim", note_no, after={"status": "settled"})
     db.execute(
         text("update advance_request set status = 'recovered' where recovery_note = :n and status = 'recovering'"),
         {"n": note_no},

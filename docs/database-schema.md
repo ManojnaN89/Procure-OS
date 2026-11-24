@@ -31,7 +31,11 @@ Reading a line: `name*` is part of the primary key, `name?` may be empty, then t
 
 ## Tenant database (one per company)
 
-166 tables.
+180 tables.
+
+**accounting_export** · id* bigint, period text, format text, vouchers int, debit num, credit num, content text, file_hash text, made_by text, made_at timestamptz
+
+**accounting_export_doc** · export_id bigint, doc_type* text, doc_no* text, event_date? date
 
 **advance** · payment_no* text, po_no text, gross num, taxable num, used_gross num, used_taxable num, paid_on? date, request_id? bigint, settled_on? date
 
@@ -149,7 +153,7 @@ Reading a line: `name*` is part of the primary key, `name?` may be empty, then t
 
 **intake_pending** · id* bigint, user_id int, channel text, source_text text, question text, asked text, attempts int, status text, created_at timestamptz, updated_at timestamptz
 
-**invoice** · no* text, type text, supplier_code text, supplier_gstin? text, buyer_gstin? text, place_of_supply? text, supplier_invoice_no text, dedupe_key text, invoice_date date, fy text, irn? text, ack_no? text, ack_date? date, eway_bill_no? text, reverse_charge bool, received_at timestamptz, received_on date, channel text, taxable num, cgst num, sgst num, igst num, cess num, round_off num, total num, ref_invoice_no? text, due_date? date, payment_block text, status text, duplicate_of? text, block_reason? text, cancel_reason? text, document_ref? text, entered_by? text, created_at timestamptz, tds_amount num, paid_on? date, booked_at? timestamptz, advance_used num, advance_taxable_used num, discount_taken num, tolerance_version? int, kind text, category_code? text, cost_centre_code? text, non_po_rule_id? bigint, authoriser? text, authorised_by? text, authorised_at? timestamptz, authorised_on? date, approval_rule_code? text, approval_rule_version? int, suspect_of? text, not_duplicate_reason? text, over_budget_reason? text, approved_by? text
+**invoice** · no* text, type text, supplier_code text, supplier_gstin? text, buyer_gstin? text, place_of_supply? text, supplier_invoice_no text, dedupe_key text, invoice_date date, fy text, irn? text, ack_no? text, ack_date? date, eway_bill_no? text, reverse_charge bool, received_at timestamptz, received_on date, channel text, taxable num, cgst num, sgst num, igst num, cess num, round_off num, total num, ref_invoice_no? text, due_date? date, payment_block text, status text, duplicate_of? text, block_reason? text, cancel_reason? text, document_ref? text, entered_by? text, created_at timestamptz, tds_amount num, paid_on? date, booked_at? timestamptz, advance_used num, advance_taxable_used num, discount_taken num, tolerance_version? int, kind text, category_code? text, cost_centre_code? text, non_po_rule_id? bigint, authoriser? text, authorised_by? text, authorised_at? timestamptz, authorised_on? date, approval_rule_code? text, approval_rule_version? int, suspect_of? text, not_duplicate_reason? text, over_budget_reason? text, approved_by? text, variance_accepted num, match_rules? smallint, in_run? text, pay_by? date, offset_used num, reason? text, source_ref? text
 
 **invoice_approval_step** · id* bigint, invoice_no text, step int, role text, approver text, delegate? text, status text, acted_by? text, acted_at? timestamptz, comment? text, task_id? bigint, rule_id? bigint, rule_code? text, rule_version? int
 

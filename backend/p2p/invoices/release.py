@@ -279,7 +279,10 @@ def request_release(db: Session, no: str, reason: str, user_id: int, *, tenant: 
     ).first()
     if pending:
         raise invoices.InvoiceError("a release for this invoice is already waiting for approval")
-    # NEEDS block 10: a bill without an order (non-PO) is never three-way matched and its block is never released here
+    if db.execute(text("select kind from invoice where no = :n"), {"n": no}).scalar() == "non_po":
+        raise invoices.InvoiceError(
+            "a bill without an order is never released by a proposal: correct it and match it again, or cancel it"
+        )
     reasons = [r for row in _open_rows(db, no) for r in _reasons(row)]
     if rules.QTY in reasons or rules.SERVICE in reasons:
         raise invoices.InvoiceError(
@@ -339,26 +342,15 @@ def request_release(db: Session, no: str, reason: str, user_id: int, *, tenant: 
 def _receipt_person(db: Session, no: str, user_id: int) -> bool:
     """Whether this login received (or inspected) the goods on any line of the invoice (rule 7)."""
     me = org_code_of(db, user_id)
-    if (
+    return bool(
         me
         and db.execute(
             text(
                 "select 1 from invoice_line il join gr_line gl on gl.po_no = il.po_no and gl.po_line_no = il.po_line_no "
-                "join goods_receipt g on g.no = gl.gr_no where il.invoice_no = :n and g.received_by = :me limit 1"
+                "join goods_receipt g on g.no = gl.gr_no where il.invoice_no = :n "
+                "and (g.received_by = :me or g.inspected_by = :me) limit 1"
             ),
             {"n": no, "me": me},
-        ).first()
-    ):
-        return True
-    # NEEDS block 9: inspection by another person records the inspector; the audit row is the honest record until then
-    return bool(
-        db.execute(
-            text(
-                "select 1 from audit_event a join goods_receipt g on g.no = a.entity_id "
-                "join gr_line gl on gl.gr_no = g.no join invoice_line il on il.po_no = gl.po_no and il.po_line_no = gl.po_line_no "
-                "where a.action = 'grn.inspect' and a.actor_type = 'user' and a.actor_id = :u and il.invoice_no = :n limit 1"
-            ),
-            {"n": no, "u": str(user_id)},
         ).first()
     )
 
@@ -408,17 +400,6 @@ def _guard(db: Session, payload: dict[str, Any], actor: Actor) -> None:
                 )
         if me not in {str(payload.get("approver") or ""), str(payload.get("delegate") or "")}:
             raise permissions.PermissionDenied("only the person the price variance rule names may accept this price")
-
-
-def _has_approved_by(db: Session) -> bool:
-    """Whether block 10's `invoice.approved_by` column is in this database (it arrives with block 10's migration)."""
-    return bool(
-        db.execute(
-            text(
-                "select 1 from information_schema.columns where table_name = 'invoice' and column_name = 'approved_by'"
-            )
-        ).first()
-    )
 
 
 def _took_goods(db: Session, po_no: str, line_no: int, no: str) -> str | None:
@@ -481,8 +462,7 @@ def _release(db: Session, payload: dict[str, Any], actor: Actor) -> dict[str, An
         ),
         {"v": variance, "n": no},
     )
-    if _has_approved_by(db):  # NEEDS block 10: invoice.approved_by (block 10's 0170 column)
-        db.execute(text("update invoice set approved_by = :a where no = :n"), {"a": actor.id, "n": no})
+    db.execute(text("update invoice set approved_by = :a where no = :n"), {"a": actor.id, "n": no})
     rows = db.execute(
         text(
             "update match_result set resolved_by = :u, resolved_at = now(), resolution = :r, "

@@ -17,7 +17,7 @@ MEASURES = "'ppv', 'contract_variance', 'market_gap', 'saving_potential', 'savin
 OUTCOMES = "'matched', 'differs', 'gstin_differs', 'only_2b', 'only_books', 'duplicate'"
 
 # R2.7: a short-closed line keeps its commitment until the order closes, so the order part no longer subtracts
-# short_closed_qty (the view is otherwise unchanged from 0090)
+# short_closed_qty (the view is otherwise 0170's, with the bills held without an order)
 BUDGET_VIEW = """
 create or replace view budget_use as
 select 'request'::text as part, l.request_no, l.line_no as request_line_no, null::text as po_no, null::int as po_line_no,
@@ -40,6 +40,13 @@ left join request_line l on l.request_no = pl.request_no and l.line_no = pl.requ
 left join request r on r.no = pl.request_no
 where pl.status not in ('cancelled', 'closed') and p.status not in ('cancelled', 'rejected', 'closed')
   and coalesce(l.gl_code, pl.gl_code) is not null
+union all
+select 'order', null::text, null::int, null::text, null::int, il.gl_code::text, il.cost_centre_code,
+       cc.department_code, il.location_code, il.location_code, null::text, il.taxable
+from invoice_line il join invoice i on i.no = il.invoice_no
+left join cost_centre cc on cc.code = il.cost_centre_code
+where i.kind = 'non_po' and il.po_no is null and il.gl_code is not null
+  and i.status in ('awaiting_approval', 'approved', 'part_paid')
 union all
 select 'spent', a.request_no, a.request_line_no, a.po_no, a.po_line_no, a.gl_code::text,
        coalesce(l.cost_centre_code, a.cost_centre_code), r.department_code,

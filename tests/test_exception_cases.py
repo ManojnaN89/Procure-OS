@@ -188,7 +188,7 @@ def test_reassigning_a_case_needs_someone_who_may_act_and_the_right_person(ledge
         ledger,
         invoices.InvoiceIn(
             supplier_code="S1", supplier_invoice_no="SW-5", invoice_date=TODAY,
-            supplier_gstin="27AAAAA0000A1Z5", buyer_gstin="29BBBBB0000B1Z5",
+            supplier_gstin="27AAAAA0000A1Z2", buyer_gstin="29BBBBB0000B1ZP",
             lines=[invoices.InvLine(po_no, 1, D("10"), D("1000"))], total=D("2000"),
         ),
         ap, as_of=TODAY,

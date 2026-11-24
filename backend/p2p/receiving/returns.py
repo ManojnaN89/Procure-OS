@@ -5,7 +5,8 @@ order the buyer sends back), a gate rejection (made with the receipt, already di
 Dispatch takes the stock out of its quality, reduces the hold, frees the serials, counts a manual hold's goods back off
 the order line and its budget, and mails the supplier one plain message. The buyer then decides per line whether the
 quantity will be replaced or not. A counted return with no replacement raises a recovery claim when the line was
-invoiced beyond what remains received; the claim is a record, the debit note and its settlement are block 12's.
+invoiced beyond what remains received; the claim raises our debit note in the same transaction (block 12 approves,
+nets and settles it, and settles the claim with it).
 
 Every write is audited; the numbers are RTN-<loc>-<fy>-<seq> and RCL-<loc>-<fy>-<seq>.
 """
@@ -421,6 +422,14 @@ def dispatch(db: Session, tenant: str, no: str, user_id: int, challan: str, vehi
     )  # fmt: skip
     db.commit()
     _mail_supplier(db, tenant, no, as_of)
+    from p2p.invoices import price_measures  # noqa: PLC0415 - invoices build on receiving
+    from p2p.orders import closure  # noqa: PLC0415 - closure reads receiving
+
+    if counted_lines:
+        price_measures.record(db, as_of, actor)  # a counted return takes back its receipt's PPV (R6.1)
+    closure.recheck(
+        db, [str(x["po_no"]) for x in counted_lines if x["po_no"]], f"counted return {no}", actor, tenant=tenant
+    )
     return Dispatched(no, [])
 
 
@@ -603,6 +612,10 @@ def outcome(db: Session, tenant: str, no: str, user_id: int, outcomes: dict[int,
     if not remaining and h["task_id"]:
         tasks.complete_task(db, int(h["task_id"]), user_id)
     db.commit()
+    from p2p.orders import closure  # noqa: PLC0415 - closure reads receiving
+
+    decided = [str(lines[int(n)]["po_no"]) for n in outcomes if lines[int(n)]["po_no"]]
+    closure.recheck(db, decided, actor=user(user_id), tenant=tenant)
     return claims
 
 
@@ -667,6 +680,14 @@ def _raise_claim(
         text("update supplier_return_line set claim_no = :c where return_no = :n and line_no = :l"),
         {"c": no, "n": header["no"], "l": line["line_no"]},
     )
+    from p2p.invoices import notes  # noqa: PLC0415 - invoices build on receiving
+
+    note = notes.raise_debit_note(
+        db=db, supplier=po["supplier_code"], taxable=amounts.taxable, gst_pct=Decimal(order_line["gst_rate"] or 0),
+        reason=f"Recovery claim {no}: {header['reason']}", source_ref=f"claim:{no}", user_id=user_id,
+        ref_invoice_no=invoices[0] if invoices else None, heads=(amounts.cgst, amounts.sgst, amounts.igst),
+    )  # fmt: skip
+    db.execute(text("update recovery_claim set debit_note_no = :d where no = :n"), {"d": note, "n": no})
     audit.record(
         db, user(user_id), "claim.raise", "recovery_claim", no,
         after={"supplier": po["supplier_code"], "po": line["po_no"], "line": line["po_line_no"], "qty": str(qty),
@@ -708,7 +729,7 @@ def _raise_claim(
             f"Recovery claim {no}: {amounts.total} from {supplier_name}",
             f"Recovery claim {no} on {line['po_no']} line {line['po_line_no']} for {format_qty(qty)} returned "
             f"with no replacement.",
-            link="#/purchase-orders/{line['po_no']}",
+            link=f"#/purchase-orders/{line['po_no']}",
         )
     return no
 

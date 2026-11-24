@@ -4,13 +4,8 @@ The service reads receipts, invoices, notes, advances, payments, returns, excess
 `formulas/closure.py` whether anything is left. Every order closure in the product goes through `check`; a note, a
 failed or reversed payment, or a counted return that names a closed order goes through `reopen` first.
 
-Some of the rows this reads belong to blocks 9 and 12 (returns, excesses, claims, payment states). Until their
-migrations are on the branch the reads are skipped, never guessed.
-
-# NEEDS block 9: after a receipt reversal, a return dispatch or outcome, or an excess accept/return, block 9 calls
-# `closure.check` (H9-1); a `short_closed` line refuses a `replace` outcome.
-# NEEDS block 12: `invoices/settlement.py` calls `closure.check` on settlement and `closure.reopen` on a reversal, in
-# place of `payment.close_case` (H12-5); a failed or reversed payment is read from `payment.status`.
+Receiving calls `recheck` after a receipt reversal, a return dispatch or outcome and an excess accepted or returned
+(H9-1); the bank settlement calls `check` in its own transaction and `recheck` after a reversed payment (H12-5).
 """
 
 import logging
@@ -31,22 +26,6 @@ JOB = "order_closure"
 RUN_AT = time(6, 30)
 
 
-def _has_table(db: Session, name: str) -> bool:
-    return db.execute(text("select to_regclass(:n)"), {"n": f"public.{name}"}).scalar() is not None
-
-
-def _has_column(db: Session, table: str, column: str) -> bool:
-    return bool(
-        db.execute(
-            text(
-                "select 1 from information_schema.columns where table_schema = 'public' "
-                "and table_name = :t and column_name = :c"
-            ),
-            {"t": table, "c": column},
-        ).first()
-    )
-
-
 def _order(db: Session, po_no: str) -> dict[str, Any]:
     row = db.execute(text("select * from po where no = :n"), {"n": po_no}).mappings().first()
     if row is None:
@@ -55,21 +34,16 @@ def _order(db: Session, po_no: str) -> dict[str, Any]:
 
 
 def _line_states(db: Session, po_no: str) -> list[rules.LineState]:
-    claims: dict[int, Decimal] = {}
-    if _has_table(db, "recovery_claim"):
-        try:
-            claims = {
-                int(r[0]): Decimal(r[1])
-                for r in db.execute(
-                    text(
-                        "select po_line_no, coalesce(sum(qty), 0) from recovery_claim "
-                        "where po_no = :p and status <> 'cancelled' group by po_line_no"
-                    ),
-                    {"p": po_no},
-                )
-            }
-        except Exception:  # noqa: BLE001 - block 9's shape; its owner connects this at merge
-            db.rollback()
+    claims = {
+        int(r[0]): Decimal(r[1])
+        for r in db.execute(
+            text(
+                "select po_line_no, coalesce(sum(qty), 0) from recovery_claim "
+                "where po_no = :p and status <> 'cancelled' group by po_line_no"
+            ),
+            {"p": po_no},
+        )
+    }
     out = []
     for r in db.execute(
         text(
@@ -103,9 +77,6 @@ def _open_invoices(db: Session, po_no: str) -> list[rules.OpenInvoice]:
 
 
 def _failed_payments(db: Session, po_no: str) -> list[rules.FailedPayment]:
-    # NEEDS block 12: payment.status and its failed/reversed values (Q18). A recorded payment is not settled either.
-    if not _has_column(db, "payment", "status"):
-        return []
     rows = db.execute(
         text(
             "select distinct p.no, coalesce(p.paid_on, r.run_date) from payment p "
@@ -142,10 +113,7 @@ def _open_notes(db: Session, po_no: str) -> list[rules.OpenNote]:
 
 
 def _open_returns(db: Session, po_no: str) -> list[rules.OpenReturn]:
-    # NEEDS block 9: supplier_return is block 9's table. Its header carries no order; the order line is on
-    # supplier_return_line (`return_no`, `po_no`, `po_line_no`, `outcome`).
-    if not _has_table(db, "supplier_return"):
-        return []
+    # the return's header carries no order: the order line is on supplier_return_line
     rows = db.execute(
         text(
             "select distinct r.no from supplier_return r join supplier_return_line l on l.return_no = r.no "
@@ -158,9 +126,6 @@ def _open_returns(db: Session, po_no: str) -> list[rules.OpenReturn]:
 
 
 def _open_excesses(db: Session, po_no: str) -> list[rules.OpenExcess]:
-    # NEEDS block 9: receipt_excess waiting, proposed or returning.
-    if not _has_table(db, "receipt_excess"):
-        return []
     rows = db.execute(
         text(
             "select qty, gr_no from receipt_excess where po_no = :p "
@@ -172,10 +137,7 @@ def _open_excesses(db: Session, po_no: str) -> list[rules.OpenExcess]:
 
 
 def _open_claims(db: Session, po_no: str) -> list[rules.OpenClaim]:
-    # NEEDS block 9: recovery_claim and its open rows are block 9's; block 12 adds the debit note and moves a claim to
-    # `settled` (and a cancelled one stays cancelled), so only those two statuses are not in this blocker.
-    if not _has_table(db, "recovery_claim"):
-        return []
+    # a claim is settled when its debit note is paid (block 12); a settled or cancelled claim blocks nothing
     rows = db.execute(
         text("select no from recovery_claim where po_no = :p and status = 'open' order by no"),
         {"p": po_no},
@@ -347,6 +309,20 @@ def reopen(
     audit.record(db, actor, "po.reopen", "po", po_no, before={"status": "closed"}, after={"status": back}, reason=cause)
     db.commit()
     return {"po_no": po_no, "reopened": True, "status": back}
+
+
+def recheck(
+    db: Session, po_nos: list[str], cause: str | None = None, actor: Actor | None = None, *, tenant: str | None = None
+) -> None:
+    """After a committed change to an order's goods or money: a closed order opens again when `cause` says what took
+    goods or money back (a counted return, a reversed payment, a note); any other order is checked for closing. One
+    transaction per order."""
+    for po_no in sorted({p for p in po_nos if p}):
+        status = db.execute(text("select status from po where no = :n"), {"n": po_no}).scalar()
+        if status == "closed" and cause:
+            reopen(db, po_no, cause, actor, tenant=tenant)
+        elif status not in (None, "closed", "cancelled"):
+            check(db, po_no, actor, tenant=tenant)
 
 
 # ---- the daily catch-up job --------------------------------------------------------------------

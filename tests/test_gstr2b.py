@@ -15,10 +15,10 @@ from p2p.formulas import gstr2b as rules
 from p2p.invoices import gstr2b
 
 D = Decimal
-OURS = "29BBBBB0000B1Z5"
+OURS = "29BBBBB0000B1ZP"
 
 
-def doc(number: str = "SWAE/2526/0019", *, gstin: str = "27AAAAA0000A1Z5", taxable: str = "1000.00",
+def doc(number: str = "SWAE/2526/0019", *, gstin: str = "27AAAAA0000A1Z2", taxable: str = "1000.00",
         cgst: str = "90.00", sgst: str = "90.00", igst: str = "0.00", on: date = date(2026, 10, 5)) -> rules.Doc:  # fmt: skip
     return rules.Doc(gstin, "invoice", number, on, D(taxable), D(igst), D(cgst), D(sgst))
 
@@ -62,7 +62,7 @@ def test_given_the_same_document_twice_in_the_file_when_compared_then_the_second
 
 
 def test_given_credit_not_available_when_compared_then_the_reason_is_flagged_without_changing_the_outcome() -> None:
-    theirs = rules.Doc("27AAAAA0000A1Z5", "invoice", "SWAE/2526/0019", date(2026, 10, 5), D("1000.00"),
+    theirs = rules.Doc("27AAAAA0000A1Z2", "invoice", "SWAE/2526/0019", date(2026, 10, 5), D("1000.00"),
                        D(0), D("90.00"), D("90.00"), D(0), itc_available=False, itc_reason="P")  # fmt: skip
 
     got = rules.compare([doc()], [theirs], tolerance=D("1.00"), period="2026-10")
@@ -79,7 +79,7 @@ def test_json_numbers_are_read_as_exact_decimals_and_an_amendment_uses_its_new_n
             "docdata": {
                 "b2b": [
                     {
-                        "ctin": "27AAAAA0000A1Z5",
+                        "ctin": "27AAAAA0000A1Z2",
                         "inv": [
                             {
                                 "inum": "A/1",
@@ -96,7 +96,7 @@ def test_json_numbers_are_read_as_exact_decimals_and_an_amendment_uses_its_new_n
                 ],  # fmt: skip
                 "b2ba": [
                     {
-                        "ctin": "27AAAAA0000A1Z5",
+                        "ctin": "27AAAAA0000A1Z2",
                         "inv": [
                             {
                                 "oinum": "A/0",
@@ -127,7 +127,7 @@ def test_json_numbers_are_read_as_exact_decimals_and_an_amendment_uses_its_new_n
 def test_csv_template_is_read_with_its_columns() -> None:
     data = (
         b"supplier_gstin,type,doc_no,doc_date,taxable,igst,cgst,sgst,cess,reverse_charge,itc_available,reason\n"
-        b"27AAAAA0000A1Z5,invoice,C/1,05-10-2026,1000.00,0,90,90,0,false,Y,\n"
+        b"27AAAAA0000A1Z2,invoice,C/1,05-10-2026,1000.00,0,90,90,0,false,Y,\n"
     )
 
     parsed = gstr2b.parse_csv(data)
@@ -149,13 +149,13 @@ def test_given_a_matching_2b_file_when_imported_then_nothing_about_the_invoice_c
             "insert into invoice (no, type, supplier_code, supplier_gstin, buyer_gstin, supplier_invoice_no, dedupe_key, "
             "invoice_date, fy, received_at, received_on, channel, taxable, cgst, sgst, igst, cess, round_off, total, "
             "payment_block, status, tds_amount, advance_used, advance_taxable_used, discount_taken, reverse_charge) "
-            "values ('PI-1', 'invoice', 'S1', '27AAAAA0000A1Z5', :g, 'G/1', 'G/1', '2026-10-05', '2026-27', now(), "
+            "values ('PI-1', 'invoice', 'S1', '27AAAAA0000A1Z2', :g, 'G/1', 'G/1', '2026-10-05', '2026-27', now(), "
             "'2026-10-05', 'manual', 1000, 90, 90, 0, 0, 0, 1180, 'none', 'approved', 0, 0, 0, 0, false)"
         ),
         {"g": OURS},
     )
     ledger.commit()
-    body = {"data": {"gstin": OURS, "rtnprd": "102026", "gendt": "14-11-2026", "docdata": {"b2b": [{"ctin": "27AAAAA0000A1Z5",
+    body = {"data": {"gstin": OURS, "rtnprd": "102026", "gendt": "14-11-2026", "docdata": {"b2b": [{"ctin": "27AAAAA0000A1Z2",
             "inv": [{"inum": "G/1", "dt": "05-10-2026", "txval": "1000.00", "cgst": "90.00", "sgst": "90.00",
                      "igst": "0", "cess": "0", "itcavl": "Y"}]}]}}}  # fmt: skip
     data = json.dumps(body).encode()

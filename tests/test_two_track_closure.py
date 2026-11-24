@@ -116,26 +116,24 @@ def test_given_a_received_but_uninvoiced_line_when_checked_then_money_is_not_set
 
 
 def test_given_a_draft_return_on_the_order_line_when_the_money_is_checked_then_it_blocks_until_closed(
-    ledger: Session, owner_session: object
+    ledger: Session,
 ) -> None:
     """Block 9's return header has no order; the order link is its line (the interface H9-2)."""
     po_no, _ = _goods(ledger, qty="10", price="100", received="6")
-    from p2p.platform import db_logins  # noqa: PLC0415 - the test makes block 9's tables
-
-    with owner_session(ledger.info["slug"]) as own:  # type: ignore[operator]
-        own.execute(text("create table supplier_return (no text primary key, status text not null)"))
-        own.execute(text("create table supplier_return_line (id bigserial primary key, return_no text not null, "
-                         "po_no text, po_line_no integer, outcome text)"))  # fmt: skip
-        own.execute(
-            text(
-                "grant select, insert, update, delete on supplier_return, supplier_return_line "
-                f"to {db_logins.app_role_name()}"
-            )
-        )  # noqa: S608 - our own role name
-        own.commit()
-    ledger.execute(text("insert into supplier_return (no, status) values ('RTN-1', 'draft')"))
-    ledger.execute(text("insert into supplier_return_line (return_no, po_no, po_line_no) values ('RTN-1', :p, 1)"),
-                  {"p": po_no})  # fmt: skip
+    ledger.execute(
+        text(
+            "insert into supplier_return (no, supplier_code, location_code, status, source, reason, created_by) "
+            "select 'RTN-1', supplier_code, ship_to_location, 'draft', 'store', 'Cracked', 'U1' from po where no = :p"
+        ),
+        {"p": po_no},
+    )
+    ledger.execute(
+        text(
+            "insert into supplier_return_line (return_no, line_no, qty, quality, po_no, po_line_no) "
+            "values ('RTN-1', 1, 1, 'blocked', :p, 1)"
+        ),
+        {"p": po_no},
+    )
     ledger.commit()
 
     assert [b["code"] for b in closure.state(ledger, po_no)["blockers"] if b["code"] == "return_open"] == [
@@ -152,19 +150,25 @@ def test_given_a_draft_return_on_the_order_line_when_the_money_is_checked_then_i
 
 
 def test_given_an_open_recovery_claim_on_the_order_when_the_money_is_checked_then_it_blocks(
-    ledger: Session, owner_session: object
+    ledger: Session,
 ) -> None:
     """Block 9 owns recovery_claim; block 12 settles it (H12-4)."""
     po_no, _ = _goods(ledger, qty="10", price="100", received="6")
-    from p2p.platform import db_logins  # noqa: PLC0415
-
-    with owner_session(ledger.info["slug"]) as own:  # type: ignore[operator]
-        own.execute(text("create table recovery_claim (no text primary key, po_no text, po_line_no integer, "
-                         "status text not null, qty numeric(18,4))"))  # fmt: skip
-        own.execute(text(f"grant select, insert, update, delete on recovery_claim to {db_logins.app_role_name()}"))
-        own.commit()
-    ledger.execute(text("insert into recovery_claim (no, po_no, po_line_no, status, qty) "
-                        "values ('RCL-1', :p, 1, 'open', 1)"), {"p": po_no})  # fmt: skip
+    ledger.execute(
+        text(
+            "insert into supplier_return (no, supplier_code, location_code, status, source, reason, created_by) "
+            "select 'RTN-2', supplier_code, ship_to_location, 'dispatched', 'store', 'Cracked', 'U1' from po where no = :p"
+        ),
+        {"p": po_no},
+    )
+    ledger.execute(
+        text(
+            "insert into recovery_claim (no, supplier_code, po_no, po_line_no, return_no, return_line_no, qty, unit_price, "
+            "taxable, cgst, sgst, igst, total, invoices, reason, status, raised_by) select 'RCL-1', supplier_code, no, 1, "
+            "'RTN-2', 1, 1, 100, 100, 9, 9, 0, 118, '{}', 'Cracked', 'open', 'U1' from po where no = :p"
+        ),
+        {"p": po_no},
+    )
     ledger.commit()
 
     assert [b["code"] for b in closure.state(ledger, po_no)["blockers"] if b["code"] == "claim_open"] == ["claim_open"]

@@ -20,8 +20,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from p2p.formulas import payment as rules
-from p2p.platform import audit, notifications, reference
-from p2p.platform.sod import user
+from p2p.platform import notifications, reference
 
 log = logging.getLogger(__name__)
 D = Decimal
@@ -74,28 +73,6 @@ def accepted_on(db: Session, invoice: dict[str, Any]) -> date:
         {"n": invoice["no"], "d": invoice["received_on"]},
     ).scalar()
     return day or invoice["received_on"]  # type: ignore[no-any-return]
-
-
-def _goods_only(db: Session, lines_of: str, key: str) -> bool:
-    """Whether every line is goods (no service). Kept for block 10's bill path, which block 12 replaces with TDS per
-    line (12.5.1); it no longer decides the tax this module books.
-
-    # NEEDS block 10: remove this call from the bill path when its TDS is worked out per line by invoices/tds.py
-    """
-    sql = (
-        "select count(*) from invoice_line il join po_line pl on pl.po_no = il.po_no and pl.line_no = il.po_line_no "
-        "join item i on i.code = pl.item_code where il.invoice_no = :k and i.kind = 'service'"
-        if lines_of == "invoice"
-        else "select count(*) from po_line pl join item i on i.code = pl.item_code where pl.po_no = :k and i.kind = 'service'"
-    )
-    if (
-        lines_of == "invoice"
-        and db.execute(
-            text("select 1 from invoice_line where invoice_no = :k and po_no is null limit 1"), {"k": key}
-        ).first()
-    ):
-        return False
-    return int(db.execute(text(sql), {"k": key}).scalar_one()) == 0
 
 
 def _use_advances(db: Session, inv: dict[str, Any]) -> tuple[Decimal, Decimal]:
@@ -261,48 +238,6 @@ def payable(db: Session, no: str, on: date) -> Payable:
 
 
 # ---- closing a paid case ----------------------------------------------------------------------
-
-
-def close_case(db: Session, invoice_no: str, user_id: int) -> list[str]:
-    """When an order line has been received, invoiced and paid in full its line is closed, and the order and request with it.
-
-    # NEEDS block 13: orders/closure.check replaces this call (and this function) on settlement
-    """
-    closed: list[str] = []
-    for po_no, line_no in db.execute(
-        text("select distinct po_no, po_line_no from invoice_line where invoice_no = :n"), {"n": invoice_no}
-    ).all():
-        line = db.execute(
-            text(
-                "select qty, received_qty, invoiced_qty, status from po_line where po_no = :p and line_no = :l for update"
-            ),
-            {"p": po_no, "l": line_no},
-        ).first()
-        if line is None or line[3] in ("closed", "cancelled"):
-            continue
-        unpaid = db.execute(
-            text(
-                "select count(*) from invoice_line l join invoice i on i.no = l.invoice_no "
-                "where l.po_no = :p and l.po_line_no = :l and i.type = 'invoice' and i.status in ('approved', 'blocked', 'received')"
-            ),
-            {"p": po_no, "l": line_no},
-        ).scalar_one()
-        if D(line[1]) >= D(line[0]) and D(line[2]) >= D(line[1]) and unpaid == 0:
-            db.execute(
-                text("update po_line set status = 'closed' where po_no = :p and line_no = :l"),
-                {"p": po_no, "l": line_no},
-            )
-        else:
-            continue
-        open_lines = db.execute(
-            text("select count(*) from po_line where po_no = :p and status not in ('closed', 'cancelled')"),
-            {"p": po_no},
-        ).scalar_one()
-        if open_lines == 0:
-            db.execute(text("update po set status = 'closed' where no = :p"), {"p": po_no})
-            closed.append(po_no)
-            audit.record(db, user(user_id), "po.close", "po", po_no, after={"status": "closed"})
-    return closed
 
 
 def _login_of(db: Session, tenant: str, org_code: str | None) -> int | None:

@@ -329,6 +329,7 @@ def reverse_receipt(
     }
     _reverse(db, tenant, gr, po, actor, why, as_of, stock=not erp)
     db.commit()
+    _after_reversal(db, tenant, po["no"], as_of, actor)
     if tenant:
         goods.tell_reversed(db, tenant, no, why)
         from p2p.requests import material  # noqa: PLC0415 - the store check runs for the place
@@ -355,7 +356,17 @@ def _reverse_by_proposal(db: Session, payload: dict[str, Any], actor: Actor) -> 
     reason = str(payload.get("reason") or "").strip()
     _reverse(db, outbox.tenant_of(db), gr, po, actor, reason, business_today())
     db.commit()
+    _after_reversal(db, outbox.tenant_of(db), po["no"], business_today(), actor)
     return {"status": "reversed", "receipt": no}
+
+
+def _after_reversal(db: Session, tenant: str | None, po_no: str, as_of: date, actor: Actor) -> None:
+    """After the reversal's commit: its receipt's PPV is taken back (R6.1) and the order is checked (H9-1)."""
+    from p2p.invoices import price_measures  # noqa: PLC0415 - invoices build on receiving
+    from p2p.orders import closure  # noqa: PLC0415 - closure reads receiving
+
+    price_measures.record(db, as_of, actor)
+    closure.recheck(db, [po_no], actor=actor, tenant=tenant)
 
 
 @proposals.executor(ACTION)
@@ -418,6 +429,7 @@ def reverse_service_entry(
         return {"proposal_id": pid}
     _reverse_service(db, e, po, line, user(user_id), why, as_of)
     db.commit()
+    _after_reversal(db, outbox.tenant_of(db), po["no"], as_of, user(user_id))
     return {"status": "reversed"}
 
 
@@ -475,4 +487,5 @@ def _reverse_service_by_proposal(db: Session, payload: dict[str, Any], actor: Ac
         )
     _reverse_service(db, e, po, line, actor, str(payload.get("reason") or ""), business_today())
     db.commit()
+    _after_reversal(db, outbox.tenant_of(db), po["no"], business_today(), actor)
     return {"status": "reversed", "entry": no}

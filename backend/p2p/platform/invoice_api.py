@@ -419,9 +419,16 @@ def authorise(no: str, payload: dict[str, Any], db: Db, ctx: Ctx) -> dict[str, A
 
 @router.post("/invoices/{no}/approve")
 def approve(no: str, payload: dict[str, Any], db: Db, ctx: Ctx) -> dict[str, Any]:
-    # NEEDS block 12: a clean credit or debit note waits `received` for a second person and is approved through this
-    # same endpoint (block 10's interim: a clean note is approved at entry).
+    """A bill's approval step (10.6), or a credit or debit note approved by a second person (12.7.1)."""
+
     def go() -> dict[str, Any]:
+        kind = db.execute(text("select type from invoice where no = :n"), {"n": no}).scalar()
+        if kind in ("credit_note", "debit_note"):
+            if not can_anywhere(db, ctx.user_id, "invoice.approve"):
+                raise HTTPException(403, "Not allowed: invoice.approve")
+            from p2p.invoices import notes  # noqa: PLC0415 - notes builds on the invoice service
+
+            return notes.approve(db, no, ctx.user_id)
         return non_po.approve(
             db,
             ctx.slug,

@@ -235,6 +235,7 @@ def _on_settle(db: Session, payment_no: str, user_id: int | None, on: date, how:
     pay = db.execute(text("select * from payment where no = :n"), {"n": payment_no}).mappings().one()
     actor = user(user_id) if user_id else audit.SYSTEM
     closed: list[str] = []
+    orders: list[str] = []
     for a in db.execute(
         text("select a.invoice_no, a.amount, a.discount, i.type, i.total, i.offset_used from payment_allocation a "
              "join invoice i on i.no = a.invoice_no where a.payment_no = :p order by a.invoice_no"),
@@ -248,7 +249,7 @@ def _on_settle(db: Session, payment_no: str, user_id: int | None, on: date, how:
                 {"d": on, "x": a["discount"], "i": a["invoice_no"]},
             )
             budget_ledger.post_payment(db, str(a["invoice_no"]), actor, on)
-            closed += payment.close_case(db, str(a["invoice_no"]), user_id or 0)
+            orders += _orders_of(db, str(a["invoice_no"]))
         else:
             used = D(a["offset_used"]) + (-D(a["amount"]))
             full = used >= D(a["total"])
@@ -273,6 +274,11 @@ def _on_settle(db: Session, payment_no: str, user_id: int | None, on: date, how:
         from p2p.invoices import advances  # noqa: PLC0415 - advances builds on this module
 
         advances.use_against_invoices(db, payment_no)
+    from p2p.orders import closure  # noqa: PLC0415 - closure reads payments
+
+    for po_no in sorted(set(orders)):  # supply complete and money settled: the order closes (D-12, H12-5)
+        if closure.check(db, po_no, actor, tenant=tenant, as_of=on, commit=False)["closed"]:
+            closed.append(po_no)
     audit.record(
         db, actor, "payment.settle", "payment", payment_no,
         after={"how": how, "value_date": on, "utr": pay["utr"]},
@@ -363,7 +369,6 @@ def failed(
         db, user(user_id), "payment.fail", "payment", payment_no,
         after={"reason": reason.strip(), "value_date": value_date, "invoices": invoices, "line": bank_line_id},
     )  # fmt: skip
-    _return_notice(db, payment_no, reason.strip())
     if tenant:
         tasks.create_task(
             db, tenant, kind="payment_failed",
@@ -455,12 +460,13 @@ def reversed(
     )
     invoices = _reopen(db, payment_no)
     actor = user(user_id)
+    orders: list[str] = []
     for a in db.execute(
         text("select a.invoice_no, i.type from payment_allocation a join invoice i on i.no = a.invoice_no "
              "where a.payment_no = :p and i.type = 'invoice'"), {"p": payment_no}
     ):  # fmt: skip
         budget_ledger.reverse_payment(db, str(a[0]), actor, business_today())
-        _reopen_order(db, str(a[0]), actor)
+        orders += _orders_of(db, str(a[0]))
     if pay["type"] == "advance":
         request_id = db.execute(
             text("select request_id from advance where payment_no = :p"), {"p": payment_no}
@@ -474,34 +480,20 @@ def reversed(
         db, actor, "payment.reverse", "payment", payment_no, after={"reason": reason.strip(), "invoices": invoices}
     )
     db.commit()
+    from p2p.orders import closure  # noqa: PLC0415 - closure reads payments
+
+    closure.recheck(db, orders, f"payment {payment_no} reversed", actor)
     return {"status": "reversed", "payment": payment_no, "invoices": invoices}
 
 
-def _reopen_order(db: Session, invoice_no: str, actor: Actor) -> None:
-    """The order lines this invoice closed are open again at what was received.
-
-    # NEEDS block 13: orders/closure.reopen replaces this on reversal
-    """
-    for po_no, line_no in db.execute(
-        text("select distinct po_no, po_line_no from invoice_line where invoice_no = :n"), {"n": invoice_no}
-    ).all():
-        line = db.execute(
-            text("select qty, received_qty, status from po_line where po_no = :p and line_no = :l for update"),
-            {"p": po_no, "l": line_no},
-        ).first()
-        if line is None or line[2] != "closed":
-            continue
-        status = "received" if D(line[1]) >= D(line[0]) else ("part_received" if D(line[1]) > 0 else "open")
-        db.execute(
-            text("update po_line set status = :s where po_no = :p and line_no = :l"),
-            {"s": status, "p": po_no, "l": line_no},
+def _orders_of(db: Session, invoice_no: str) -> list[str]:
+    return [
+        str(r[0])
+        for r in db.execute(
+            text("select distinct po_no from invoice_line where invoice_no = :n and po_no is not null"),
+            {"n": invoice_no},
         )
-        still = db.execute(
-            text("select count(*) from po_line where po_no = :p and status = 'closed'"), {"p": po_no}
-        ).scalar_one()
-        if int(still) == 0:
-            db.execute(text("update po set status = 'received' where no = :p and status = 'closed'"), {"p": po_no})
-            audit.record(db, actor, "po.reopen", "po", str(po_no), after={"status": "received"})
+    ]
 
 
 # ---- the supplier is told ---------------------------------------------------------------------

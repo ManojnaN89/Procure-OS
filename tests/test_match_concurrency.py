@@ -2,7 +2,7 @@
 
 Two matches for the last goods run one after the other on the order line's lock, so exactly one is approved. Two
 price-blocked invoices for the same goods cannot both be released: the second release's re-check fails and leaves the
-invoice blocked. A match racing a receipt reversal is block 9's test and is marked until that branch lands.
+invoice blocked. A match racing a receipt reversal runs one after the other on the same lock.
 """
 
 import threading
@@ -10,20 +10,21 @@ import uuid
 from datetime import date
 from decimal import Decimal
 
-import pytest
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 from test_invoices import _goods, _invoice, ledger  # noqa: F401 - fixtures
 from test_orders import shop  # noqa: F401 - fixtures
+from test_receiving import TODAY as RECEIVED_ON
 from test_receiving import _receive, store  # noqa: F401 - fixtures
 from test_sourcing import PASSWORD, Outbox  # noqa: F401 - fixtures
 
 from p2p.invoices import service as invoices
 from p2p.platform import proposals, routing, tenants, users
+from p2p.receiving import reversal
 
 D = Decimal
 TODAY = date(2026, 11, 6)
-S1_GSTIN, BUYER_GSTIN = "27AAAAA0000A1Z5", "29BBBBB0000B1Z5"
+S1_GSTIN, BUYER_GSTIN = "27AAAAA0000A1Z2", "29BBBBB0000B1ZP"
 
 
 def _ap(world: Session) -> int:
@@ -153,13 +154,44 @@ def test_the_invoiced_quantity_never_exceeds_accepted_after_each_step_of_a_parti
     )
 
 
-@pytest.mark.xfail(
-    reason="NEEDS block 9: receipt reversal (receiving/goods.reverse) lands with block 9",
-    strict=True,
-)
-def test_a_match_and_a_receipt_reversal_on_one_line_run_one_after_the_other() -> None:
-    """The reversal locks the same order line; the match then sees the lowered accepted quantity (H-2)."""
-    pytest.xfail("NEEDS block 9: receipt reversal")
+def test_a_match_and_a_receipt_reversal_on_one_line_run_one_after_the_other(ledger: Session, outbox: Outbox) -> None:  # noqa: F811
+    """The reversal locks the same order line as the match, so whichever runs second sees what the first did (H-2):
+    either the invoice is approved and the reversal is refused, or the receipt is reversed and the invoice is blocked.
+    The invoiced quantity never passes what was received."""
+    po_no, _ = _goods(ledger, qty="10", price="100", received="6")
+    last = _receive(ledger, po_no, "4").no
+    slug, ap = ledger.info["slug"], _ap(ledger)
+    ledger.commit()
+    gate = threading.Barrier(2)
+    outcome: dict[str, str] = {}
+
+    def match() -> None:
+        outcome["invoice"] = _entered_in_another_session(slug, po_no, "H2-1", "10", "100", ap, gate)
+
+    def reverse() -> None:
+        with Session(routing.engine_for(slug)) as db:
+            gate.wait(timeout=30)
+            try:
+                reversal.reverse_receipt(db, slug, last, 1, "Posted twice", as_of=RECEIVED_ON)
+                outcome["reversal"] = "reversed"
+            except reversal.ReversalError:
+                db.rollback()
+                outcome["reversal"] = "refused"
+
+    threads = [threading.Thread(target=match), threading.Thread(target=reverse)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=60)
+
+    assert (outcome.get("invoice"), outcome.get("reversal")) in {("approved", "refused"), ("blocked", "reversed")}, (
+        outcome
+    )
+    ledger.expire_all()
+    received, invoiced = ledger.execute(
+        text("select received_qty, invoiced_qty from po_line where po_no = :p"), {"p": po_no}
+    ).one()
+    assert invoiced <= received
 
 
 def test_two_companies_never_see_each_others_invoices(ledger: Session, outbox: Outbox) -> None:  # noqa: F811

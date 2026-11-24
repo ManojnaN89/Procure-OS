@@ -534,18 +534,6 @@ def debit_note(
     return {"invoice": note, "status": "received"}
 
 
-@router.post("/invoices/{no}/approve")
-def approve_note(
-    no: str, db: Db, ctx: Annotated[routing.TenantContext, Depends(require("invoice.approve"))]
-) -> dict[str, Any]:
-    """The note branch of block 10's invoice approval endpoint (12.7.1).
-
-    # NEEDS block 10: merge this branch into block 10's POST /api/invoices/{no}/approve (0170); the note enters
-    # `received` and another person with invoice.approve approves it (audit `invoice.note_approve`).
-    """
-    return _call(lambda: notes.approve(db, no, ctx.user_id))
-
-
 @router.post("/invoices/{no}/refund")
 def refund(
     no: str,

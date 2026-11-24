@@ -470,17 +470,16 @@ def _email_failed(db: Session) -> Iterator[Stuck]:
 
 
 def _held_stock(db: Session) -> Iterator[Stuck]:
-    """Each open hold a person must decide (5.3). A receipt's quarantine waiting for inspection is its inspection row.
-
-    NEEDS block 9: a hold on an accepted excess (its `receipt_excess` task) and a hold on a draft return (its
-    `return_draft` row) are covered by those rows and must be left out here.
-    """
+    """Each open hold a person must decide (5.3). A receipt's quarantine waiting for inspection is its inspection row,
+    goods above an order are their `receipt_excess` row, and a hold on a draft return is its `return_draft` row."""
     rows = _rows(
         db,
         "select h.id, h.item_code, h.location_code, h.quality, h.left_qty, h.held_at, "
         "coalesce(i.name, h.item_code) as item from stock_hold h left join item i on i.code = h.item_code "
-        "where h.closed_at is null and h.left_qty > 0 and not (h.source = 'receipt' and exists ("
-        "select 1 from goods_receipt g where g.no = h.gr_no and g.inspection_status = 'pending')) order by h.id",
+        "where h.closed_at is null and h.left_qty > 0 and h.source <> 'excess' and not (h.source = 'receipt' and exists ("
+        "select 1 from goods_receipt g where g.no = h.gr_no and g.inspection_status = 'pending')) "
+        "and not exists (select 1 from supplier_return_line rl join supplier_return r on r.no = rl.return_no "
+        "where rl.hold_id = h.id and r.status = 'draft') order by h.id",
     )
     for r in rows:
         next_step = (

@@ -6,9 +6,9 @@ row (the person named, else the document's own person, else the first login that
 `case_due_days` x 9 working hours on the company calendar. A case that is no longer stuck is completed by the system
 after its row goes; nobody closes an `exception` case by hand (the engine re-checks it).
 
-# NEEDS block 9: its task kinds `receipt_excess` and `return_outcome`, and its rows `inspection` and `return_draft`,
-# join through `exceptions.collect`; the sweep then gives each its `case_key` like any other task row.
-# NEEDS block 10: its task kinds `invoice_authorise`, `invoice_approve` and `invoice_sender_check` do the same.
+Receiving's task kinds `receipt_excess` and `return_outcome` and its rows `inspection` and `return_draft`, and the
+bills' `invoice_authorise`, `invoice_approve` and `invoice_sender_check`, join through `exceptions.collect`; the sweep
+then gives each its `case_key` like any other task row.
 """
 
 from datetime import UTC, datetime
