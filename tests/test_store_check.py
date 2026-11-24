@@ -110,10 +110,19 @@ def test_another_company_never_sees_these_checks(apex: Apex) -> None:
     demo.reset_company(demo.company("brightwave"), None, credentials=None, slug=other)
     try:
         with Session(routing.engine_for(other)) as db:
-            assert stock_check.pending(db) == []
+            theirs = stock_check.pending(db)
+            ours = {(r["mr_no"], r["no"]) for r in stocks_of(apex)}
+            # the second company has its own checks from its own import, and never one of the first company's
+            assert theirs, "the brightwave reset proposes its own checks"
+            assert not ({(r["mr_no"], r["no"]) for r in theirs} & ours)
+            assert all(r["mr_no"].startswith("MR-BLR") for r in theirs)
     finally:
         routing.clear_engine_cache()
         tenants.drop_tenant(other)
+
+
+def stocks_of(apex: Apex) -> list[dict[str, object]]:
+    return stock_check.pending(apex.db)
 
 
 def _id(apex: Apex, no: str) -> int:
