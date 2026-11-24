@@ -183,18 +183,14 @@ const MaterialRequestsView = {
       this.note(this.esc(res.data.detail || "The store check did not work."));
       return;
     }
-    const made = res.data.checked.filter((c) => c.purchase_request);
-    const lines = made.map((c) => {
-      const p = c.purchase_request;
-      const fate = p.outcome === "submitted" ? `sent for approval (${this.esc(p.route)})`
-        : p.outcome === "approved" ? "approved at once"
-        : `left as a draft: ${this.esc(p.submit_error || "")}`;
-      return `${this.esc(c.order_no)}: <a href="#/requisitions/${encodeURIComponent(p.no)}">${this.esc(p.no)}</a> for ${plural(p.lines, "item")}, ${this.esc(p.total_shown)}, ${fate}`;
-    });
-    const unpriced = res.data.checked.flatMap((c) => c.unpriced);
+    const proposals = res.data.proposals || [];
+    const counts = proposals
+      .map((p) => `${this.esc(p.order_no)}: <a href="#/store-check/${encodeURIComponent(p.no)}">${this.esc(p.no)}</a>${p.short ? `, ${plural(p.short, "line")} short` : ", all covered"}`)
+      .join("<br>");
     this.note(
-      (lines.length ? `Store check done. Purchase requests for what is short:<br>${lines.join("<br>")}` : "Store check done. Nothing new to buy.")
-      + (unpriced.length ? `<br>No price to estimate ${this.esc(unpriced.join(", "))}: ask the buyer.` : ""),
+      proposals.length
+        ? `Store check worked out. Nothing is set aside and nothing is bought until the storekeeper confirms it:<br>${counts}`
+        : "Store check worked out. Nothing new to look at.",
     );
     await this.load();
   },
