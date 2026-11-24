@@ -1,5 +1,43 @@
-"""The chain from a plan line to an RFQ: one read-only service the tracker, the strips and the trace links all read."""
+"""The chain from a plan line to an RFQ: one read-only service the tracker, the strips and the trace links all read.
 
-from fastapi import APIRouter
+Three reads, no writes, open to any signed-in person of the company: the plan-to-RFQ tracker, the trace of one record
+(back to its plan line and forward to the RFQ), and what happens next. The service itself is `plan_tracker`; these
+routes only shape it, and answer a missing record with a plain sentence.
+"""
+
+from typing import Annotated, Any
+
+from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy.orm import Session
+
+from p2p.formulas.calendar import business_today
+from p2p.platform import plan_tracker, routing
 
 router = APIRouter(prefix="/api/trace", tags=["trace"])
+Db = Annotated[Session, Depends(routing.tenant_session)]
+Ctx = Annotated[routing.TenantContext, Depends(routing.tenant_context)]
+
+
+@router.get("/plan")
+def plan_tracker_lines(db: Db, ctx: Ctx, plan_no: str | None = None) -> dict[str, Any]:
+    """One row per open plan line: the seven stages, the record of each, and who it waits on."""
+    rows = plan_tracker.lines(db, plan_no=plan_no)
+    return {"lines": rows, "count": len(rows), "as_of": business_today().isoformat()}
+
+
+@router.get("/chain/{kind}/{no}")
+def trace_chain(db: Db, ctx: Ctx, kind: str, no: str) -> dict[str, Any]:
+    """One record's trace: the plan line it came from, every stage it reached, and where it stands."""
+    try:
+        return plan_tracker.chain(db, kind, no)
+    except plan_tracker.NotInChain as exc:
+        raise HTTPException(404, str(exc)) from None
+
+
+@router.get("/next/{kind}/{no}")
+def trace_next(db: Db, ctx: Ctx, kind: str, no: str) -> dict[str, Any]:
+    """What happens next for that record, in one plain sentence, and the screen the person opens."""
+    try:
+        return plan_tracker.next_step(db, kind, no)
+    except plan_tracker.NotInChain as exc:
+        raise HTTPException(404, str(exc)) from None

@@ -17,6 +17,8 @@ const StoreCheckView = {
         <p>What the stock covers for each material request, waiting for you to confirm it</p>
       </div>
       <div id="scNote"></div>
+      <div id="scNext"></div>
+      <div id="scPlan"></div>
       <div id="scBody"><div class="empty-state">Loading…</div></div>
     `;
     try {
@@ -100,6 +102,7 @@ const StoreCheckView = {
       </div>`;
     document.getElementById("scBack").addEventListener("click", () => Router.go("store-check"));
     document.getElementById("scConfirm").addEventListener("click", () => this.confirm(check.no));
+    FlowStrip.planFor("check", check.no, "scPlan");
     document.querySelectorAll("[data-correct]").forEach((el) => {
       el.addEventListener("click", () => this.correctForm(check.no, el.dataset.correct));
     });
@@ -133,15 +136,17 @@ const StoreCheckView = {
   async confirm(no) {
     const res = await API.postJSON(`/api/store-checks/${encodeURIComponent(no)}/confirm`, {});
     if (!res.ok) {
-      this.note(this.esc(res.data.detail || "The check was not confirmed."));
       await this.render(document.getElementById("appContent"), { id: no });
+      this.note(this.esc(res.data.detail || "The check was not confirmed."));
       return;
     }
     const data = res.data;
+    await this.render(document.getElementById("appContent"), {});
     this.note(
       `Confirmed ${this.esc(no)}. Stock set aside: ${Object.entries(data.set_aside || {}).map(([k, v]) => `${this.esc(v)} ${this.esc(k)}`).join(", ") || "nothing"}.` +
         (data.requests && data.requests.length ? ` Draft request: ${data.requests.map((n) => `<a href="#/requisitions/${encodeURIComponent(n)}">${this.esc(n)}</a>`).join(", ")}.` : ""),
     );
-    await this.render(document.getElementById("appContent"), {});
+    // what happens next, in the server's words, with the button to that screen
+    UIFlow.next("check", no, document.getElementById("scNext"));
   },
 };

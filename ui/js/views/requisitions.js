@@ -427,7 +427,14 @@ const RequisitionsView = {
   wireApproval(r) {
     const act = async (verb, body) => {
       const res = await API.postJSON(`/api/requisitions/${encodeURIComponent(r.id)}/${verb}`, body);
-      if (res.ok) return this.renderDetail(document.getElementById("appContent"), r.id);
+      if (res.ok) {
+        await this.renderDetail(document.getElementById("appContent"), r.id);
+        // submitting, approving and the rest each change who the request waits on: say it in words
+        if (["submit", "approve", "withdraw", "return", "reject"].includes(verb)) {
+          UIFlow.next("request", r.id, document.getElementById("reqNext"));
+        }
+        return;
+      }
       const note = document.getElementById("actionNote");
       if (note) note.textContent = res.data.detail || res.data.error || "That did not work.";
       if (verb === "submit" && String(res.data.detail || "").includes("looks like a repeat")) {
@@ -486,6 +493,8 @@ const RequisitionsView = {
              ${r.ship_to ? ` · deliver to ${this.esc(r.ship_to)}` : ""}${r.need_by ? ` · needed by ${formatDate(r.need_by)}` : ""}</p>
         </div>
         ${FlowStrip.forRequisition(r)}
+        <div id="reqPlan"></div>
+        <div id="reqNext"></div>
         <div class="doc-layout">
         <div class="doc-main">
         ${this.approvalPanel(r)}
@@ -536,6 +545,8 @@ const RequisitionsView = {
       this.wireApproval(r);
       this.wireForwardBuy(r);
       this.wirePath(r);
+      // where this request sits on its plan line, and the full trace back to the plan and on to the RFQ
+      FlowStrip.planFor("request", r.id, "reqPlan");
       container.querySelectorAll(".price-view").forEach((a) => a.addEventListener("click", (ev) => { ev.preventDefault(); PriceView.open(document.getElementById("priceViewBox"), a.dataset.item, a.dataset.loc || null); }));
     } catch {
       container.innerHTML = `<div class="empty-state">Couldn't load this request. Go back to the list and try again.</div>`;

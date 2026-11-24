@@ -17,6 +17,7 @@ const WorkspaceView = {
   // What to suggest when nothing is waiting: the usual first move of each role.
   NEXT: {
     Requester: { text: "raise a request for something you need", label: "New request", link: "#/requisitions/new" },
+    Planner: { text: "see where every plan line stands, from the ERP sync to the RFQ", label: "Open plan to RFQ", link: "#/plan-tracker" },
     Buyer: { text: "check which stock is at its reorder point", label: "Check stock levels", link: "#/requisitions" },
     Store: { text: "receive goods when an order arrives", label: "Open goods receipt", link: "#/receiving" },
     AP: { text: "enter a supplier invoice", label: "Open invoices", link: "#/invoices" },
@@ -50,12 +51,42 @@ const WorkspaceView = {
       </div>`;
   },
 
+  /**
+   * The Planner's home from the plan-to-RFQ tracker: the plan lines whose next step is on this person (by name), each
+   * with the stage it waits at and a link to that record. Empty when nothing on the plan is theirs.
+   */
+  planSection(lines) {
+    const me = (typeof Auth !== "undefined" && Auth.me && Auth.me.display_name) || "";
+    const waiting = (lines || []).filter((line) => line.state !== "done" && line.waiting_on && line.waiting_on === me);
+    if (!waiting.length) return "";
+    const rows = waiting.slice(0, 5).map((line) => {
+      const stage = (line.stages || []).find((s) => s.key === line.stage) || {};
+      return `<a class="todo-row" href="${this.href(stage.href || "#/plan-tracker")}">
+        <span>${planStageBadge(line.stage, "waiting")} ${this.esc(line.plan_no)} · ${this.esc(line.item_code)}
+          <span class="sub"> · ${this.esc(line.qty)} ${this.esc(line.uom)}, due ${formatDate(line.need_by)} · ${this.esc(line.stage_name)}</span></span>
+        <span class="go">Next ›</span></a>`;
+    }).join("");
+    return `
+      <div class="todo-group">
+        <div class="todo-head">
+          <h2>Waiting for you on the plan <span class="todo-count">${waiting.length}</span></h2>
+          <a class="btn btn-sm" href="#/plan-tracker">See all</a>
+        </div>
+        ${rows}
+        ${waiting.length > 5 ? `<div class="todo-more">and ${waiting.length - 5} more</div>` : ""}
+      </div>`;
+  },
+
   async mount(container) {
     if (!container) return;
     container.innerHTML = `<h2 class="section-title">My work</h2><div class="empty-state" style="padding:16px;">Loading…</div>`;
     try {
       const w = await API.getJSON("/api/workspace");
       if (!document.body.contains(container)) return; // the person has gone to another page
+      const planLines = (w.roles || []).includes("Planner")
+        ? await API.getJSON("/api/trace/plan").then((d) => d.lines || []).catch(() => [])
+        : [];
+      if (!document.body.contains(container)) return;
       const alerts = (w.alerts || []).map((a) => `
         <a class="todo-row" href="${this.href(a.link)}">
           <span><span class="badge ${this.SEVERITY[a.severity] || ""}">${this.esc(a.severity)}</span>
@@ -65,15 +96,17 @@ const WorkspaceView = {
         </a>`).join("");
       const viewing = (w.roles || []).join() === "Admin" && !!w.flow; // the administrator only watches
       const sections = (w.sections || []).filter((s) => s.count > 0).map((s) => {
-        const verb = viewing ? "View" : this.VERBS[s.key] || "Open";
+        const verb = viewing ? "View" : "Next";
+        // the stage this work belongs to, in the one vocabulary the tracker and the strips use
+        const stage = PLAN_STAGE_OF_SECTION[s.key];
         return `
         <div class="todo-group">
           <div class="todo-head">
-            <h2>${this.esc(s.title)} <span class="todo-count">${this.esc(s.count)}</span></h2>
+            <h2>${this.esc(s.title)} <span class="todo-count">${this.esc(s.count)}</span>${stage ? ` ${planStageBadge(stage, "waiting")}` : ""}</h2>
             <a class="btn btn-sm" href="${this.href(s.link)}">See all</a>
           </div>
           ${s.rows.map((r) => `<a class="todo-row" href="${this.href(r.link)}">
-              <span>${this.esc(r.label)}${r.sub ? `<span class="sub"> · ${this.esc(this.money(r.sub))}</span>` : ""}</span>
+              <span>${stage ? `${planStageBadge(stage, "waiting")} ` : ""}${this.esc(r.label)}${r.sub ? `<span class="sub"> · ${this.esc(this.money(r.sub))}</span>` : ""}</span>
               <span class="go">${this.esc(verb)} ›</span></a>`).join("")}
           ${s.count > s.rows.length ? `<div class="todo-more">and ${this.esc(s.count - s.rows.length)} more</div>` : ""}
         </div>`;
@@ -81,7 +114,8 @@ const WorkspaceView = {
       const role = (w.roles || [])[0];
       const next = this.NEXT[role];
       const start = viewing ? "" : this.startHere(w);
-      const empty = !sections && !alerts
+      const plan = this.planSection(planLines);
+      const empty = !sections && !alerts && !plan
         ? `<div class="next-up"><strong>Nothing needs you.</strong><br>${next ? `Next: ${this.esc(next.text)}.<br><a class="btn btn-primary" href="${this.href(next.link)}">${this.esc(next.label)}</a>` : "Everything in your area is up to date."}</div>`
         : "";
       const strip = w.flow
@@ -91,6 +125,7 @@ const WorkspaceView = {
         ${strip}
         <h2 class="section-title">${viewing ? "Everything in the flow" : "My work"}${(w.roles || []).length ? ` <span class="cell-muted" style="font-weight:400;">· ${this.esc(w.roles.join(", "))}</span>` : ""}</h2>
         ${start}
+        ${plan}
         ${alerts ? `<div class="todo-group"><div class="todo-head"><h2>Alerts <span class="todo-count">${this.esc((w.alerts || []).length)}</span></h2></div>${alerts}</div>` : ""}
         ${sections}${empty}`;
     } catch {
