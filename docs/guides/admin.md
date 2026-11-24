@@ -22,7 +22,7 @@ The first import of a company's master files (no import before, no supplier or i
 
 ## Demand from ERP
 
-**Demand from ERP** is the ERP administrator's file import, not a live connector: production orders, MRP results, the demand plan and joiner plans arrive as CSV or Excel files. Choose the kind of file, see how its columns are mapped (our names, or the client's saved mapping), then **Check the file** — a dry run that saves nothing and returns every row left out with its line and reason — and **Load the file**. Rows loaded before are skipped; a row sent again with other values is applied as a change. **Imports so far** shows what each file loaded and the orders it made.
+**Demand from ERP** is the ERP administrator's file import, and the **ERP connection** is the live one: choose the system, test it, sync now and read the sync log. Production orders, MRP results, the demand plan and joiner plans arrive as CSV or Excel files. Choose the kind of file, see how its columns are mapped (our names, or the client's saved mapping), then **Check the file** — a dry run that saves nothing and returns every row left out with its line and reason — and **Load the file**. Rows loaded before are skipped; a row sent again with other values is applied as a change. **Imports so far** shows what each file loaded and the orders it made. What the connection sends — items, bills of materials, stock and the production plan — shows on **Items**, **BOMs** and **Locations**, marked with the time it last synced and read-only. The platform's own fields there (GST, HSN, standard price, ABC class) are changed in **Settings**.
 
 ## Go-live
 

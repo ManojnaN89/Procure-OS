@@ -5,6 +5,7 @@ One short page per role, in plain words. The app shows the right one on its **He
 - [How a purchase flows](overview.md)
 - [Requester](requester.md)
 - [Approver](approver.md)
+- [Planner](planner.md)
 - [Buyer](buyer.md)
 - [Store](store.md)
 - [AP clerk](ap-clerk.md)
