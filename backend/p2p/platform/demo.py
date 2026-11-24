@@ -297,7 +297,7 @@ def reset_company(
         configure(db, demo, slug)
         configure_autonomy(db, demo)
         request_jobs.queue_daily_check(db, slug)
-        if with_order:  # the acknowledged order is coming supply when the import proposes the check
+        if with_order or with_mrp:  # the acknowledged order is coming supply when the import proposes the check
             result.order = start_order(db, demo, slug)
         if with_mrp:
             # the ERP-MRP demo: the company is built from the simulated ERP (item master, BOMs, stock, open POs and the
@@ -330,7 +330,7 @@ def sync_from_erp(db: Session, slug: str, folder: Path) -> dict[str, Any]:
     from p2p.erp import sync as erp_sync  # noqa: PLC0415 - the connector package is loaded only when the demo uses it
 
     actor = user(_person(db, slug, "admin"))
-    connection = erp_sync.ensure_connection(db, actor, folder=folder / "erp")
+    connection = erp_sync.ensure_connection(db, actor, dataset=folder)
     return erp_sync.sync(db, actor, connection_id=connection, trigger="demo reset")
 
 
