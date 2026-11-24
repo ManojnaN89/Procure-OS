@@ -80,6 +80,15 @@ def test_the_chain_walks_plan_to_rfq_and_marks_the_record(apex: Apex) -> None:
     assert trace["rows"][2]["href"] == f"#/store-check/{plan['check_no']}"
 
 
+def test_the_plan_line_traces_to_the_stage_it_stands_at(apex: Apex) -> None:
+    _plan(apex)
+
+    trace = plan_tracker.chain(apex.db, "plan", "MO-1")
+
+    assert [r["kind"] for r in trace["rows"] if r["current"]] == ["check"]
+    assert plan_tracker.lines(apex.db, plan_no="MO-NOPE") == []
+
+
 def test_whats_next_names_the_person_and_the_screen(apex: Apex) -> None:
     plan = _plan(apex)
 

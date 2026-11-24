@@ -36,6 +36,7 @@ STAGES: tuple[tuple[str, str], ...] = (
 )
 STAGE_NAMES = dict(STAGES)
 SCREENS = {
+    "plan": "#/plan-tracker",
     "erp": "#/erp",
     "mrp": "#/mrp",
     "check": "#/store-check",
@@ -745,9 +746,22 @@ def _plan_of(db: Session, kind: str, no: str) -> str | None:
         ).first()
         if row is None:
             raise NotInChain(f"There is no MRP run {no}.")
-        if row[0] or row[1]:
-            return str(row[0] or row[1])
-        return None
+        if row[0]:
+            return str(row[0])
+        if row[1] and db.execute(
+            text("select 1 from production_order where order_no = :n and status = 'open'"), {"n": str(row[1])}
+        ).first():
+            return str(row[1])
+        # the run planned a top-level product: the plan line that asked for it
+        found = db.execute(
+            text(
+                "select p.order_no from mrp_run r join mrp_line l on l.run_id = r.id and l.level = 0 "
+                "join production_order p on p.product_code = l.item_code and p.status = 'open' "
+                "where r.no = :n order by p.need_by, p.order_no limit 1"
+            ),
+            {"n": no},
+        ).scalar()
+        return str(found) if found else None
     if kind == "check":
         mr_no = db.execute(text("select mr_no from stock_check where no = :n"), {"n": no}).scalar()
         if mr_no is None:
@@ -806,7 +820,26 @@ def _plan_of(db: Session, kind: str, no: str) -> str | None:
         ),
         {"n": str(mr_no)},
     ).scalar()
-    return str(row2) if row2 else None
+    if row2:
+        return str(row2)
+    # an MRP plan's request has no production order of its own: its run planned the top-level product
+    run_id = db.execute(
+        text(
+            "select q.mrp_run_id from material_request_line l join material_requirement q on q.id = l.requirement_id "
+            "where l.mr_no = :n and q.mrp_run_id is not null order by l.line_no limit 1"
+        ),
+        {"n": str(mr_no)},
+    ).scalar()
+    if run_id is None:
+        return None
+    found = db.execute(
+        text(
+            "select p.order_no from mrp_line l join production_order p on p.product_code = l.item_code "
+            "and p.status = 'open' where l.run_id = :r and l.level = 0 order by p.need_by, p.order_no limit 1"
+        ),
+        {"r": int(run_id)},
+    ).scalar()
+    return str(found) if found else None
 
 
 def chain(db: Session, kind: str, no: str) -> dict[str, Any]:
@@ -833,7 +866,10 @@ def chain(db: Session, kind: str, no: str) -> dict[str, Any]:
                 "at": st["at"],
                 "href": st["href"],
                 "who": st["who"],
-                "current": bool(st["key"] == kind and str(st["no"] or "") == no),
+                "current": bool(
+                    (kind == "plan" and st["key"] == line["stage"])
+                    or (st["key"] == kind and str(st["no"] or "") == no)
+                ),
             }
         )
     return {
