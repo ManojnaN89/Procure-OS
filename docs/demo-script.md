@@ -1,40 +1,72 @@
 # Demo script: Apex Pumps
 
-Apex Pumps is the main demo company: one pump plant at Chakan, ten people (two administrators), sixteen items, six suppliers, and twelve months of stock history. It starts with the brief's worked example: the two ERP production orders MO-1 and MO-2 with their nine components each, the stock of section 5.4 (bearings 60 usable, 20 in quarantine, 5 blocked, 20 as safety stock), the store check the import proposes, and one order already out with its supplier (30 seals, promised 8 December). This script follows the flow from that upload to the payment. By hand it takes about twenty-five minutes. The second demo company, Brightwave Technologies (`brightwave`, IT services), is made the same way (it has no `--with-order` figures).
+Apex Pumps is the main demo company: one pump plant at Chakan, eleven people (two administrators and a planner), the
+sixteen bought items plus the pumps and sub-assemblies the ERP sends, six suppliers, and twelve months of stock history.
+This script follows one demonstrable flow, from the ERP's data to a quotation request waiting for the buyer's Send, with
+no file upload anywhere in it. By hand it takes about twenty minutes. The second demo company, Brightwave Technologies
+(`brightwave`, IT services), is made the same way and has no bills of materials.
 
-**Make it (any time, safe to repeat):** `python -m p2p.cli demo reset apex --with-order` from `backend/`. The flag is what gives the company the brief's stock and the acknowledged seals order; a plain `demo reset apex` leaves the dataset's own stock and no documents (what the tests and the evals use). It only runs against a database on this machine. **All passwords: `flow123456`** (a throwaway development password for synthetic data; the platform needs 10 characters). The logins are also in `.dev-credentials` under `apex`. Start the app with `python scripts/dev.py`, open http://127.0.0.1:8000/ and use two browser windows (one normal, one private) so you can switch role quickly. Test emails land in Mailpit at http://127.0.0.1:8025.
+**Make it (any time, safe to repeat):** `python -m p2p.cli demo reset apex --mrp` from `backend/`. That builds the
+company from the simulated ERP: item master, bills of materials, stock on hand, the ERP's open orders and the production
+plan. It only runs against a database on this machine. **All passwords: the throwaway development password** (synthetic
+data only; the logins and the password are in `.dev-credentials` under `apex`; never say it out loud in the room). Start
+the app with `python scripts/dev.py` (which also starts the job worker), open http://127.0.0.1:8000/ and use two browser
+windows (one normal, one private) so you can switch role quickly. Test emails land in Mailpit at http://127.0.0.1:8025.
+The job worker must be running: it turns an approved request into RFQs by itself.
 
 | Log in as (`@apexpumps.example`) | Role in the app | Does |
 |---|---|---|
-| production@ | Requester (Production Manager) | Asks for things |
-| planthead@ | Approver (Plant Head) | Approves requests from Rs 10,000 to Rs 1,00,000 |
-| director@ | Approver (Director) | Approves requests above Rs 1,00,000, payment runs |
-| purchasemanager@ | Approver (Purchase Manager) | Approves orders up to Rs 5,00,000 that are not touchless, price variances |
-| buyer@ | Buyer | Sources, quotes, sends orders |
-| store@ | Store (Storekeeper) | Receives, inspects, runs the store check |
+| admin2@ | Admin (ERP administrator) | Syncs the ERP, owns the link, reads the master data |
+| planner@ | Planner | Runs MRP, releases the buy items to the store |
+| store@ | Store (Storekeeper) | Confirms the stock check, reads the shortages |
+| production@ | Requester (Production Manager) | Owns and submits the draft request |
+| planthead@ | Approver (Plant Head) | Approves requests from ₹10,000 to ₹1,00,000 |
+| director@ | Approver (Director) | Approves requests above ₹1,00,000 |
+| purchasemanager@ | Approver (Purchase Manager) | Approves orders, price variances |
+| buyer@ | Buyer | Sources, previews and sends quotation requests |
 | ap@ | AP (AP Executive) | Enters invoices |
 | finance@ | Finance (Finance Manager) | Plans and pays |
 | admin@ | Admin | Setup only |
-| admin2@ | Admin (ERP Administrator) | The second administrator: approves what admin@ changes, loads the ERP's files |
 
-**What is in the company.** The stock is the brief's: RM-01 30, RM-03 60, RM-05 20, RM-06 60 usable, 20 in quarantine and 5 blocked with 20 as safety stock (so 40 free), RM-07 10 usable with 5 as safety stock (so 5 free), RM-08 40 kg, RM-09 80, RM-10 50, PK-01 100, RM-02 and RM-04 100 each. The V-belts (SP-01) are below their reorder point. Suppliers include Deccan Castings (rate contract for castings, impellers and shafts), Gujarat Bearings and Seals (micro enterprise in another state: IGST, 45 days by agreement), Shree Wires (issues e-invoices), Pune Copper and Western Industrial Supplies (the only spares supplier). Rules: up to Rs 10,000 a request approves itself, then the plant head (the head of the plant the goods go to), above Rs 1,00,000 the director; capital purchases above Rs 1,00,000 also go to the purchase manager. Orders up to Rs 1,00,000 go out touchless when they qualify (a contract order, sent with no buyer); every other order goes to the purchase manager, never the buyer. Payment runs go to the director. The ERP's production orders are in `datagen/catalog/apex/demo_inputs/` - MO-1 (50 pumps of 1 HP by 5 December) and MO-2 (100 pumps of 0.5 HP by 15 December), nine component lines each - ready to be uploaded; the import proposes the store check for each. One order is already out with a supplier: 30 seals (RM-07) from Gujarat Bearings and Seals, acknowledged for 8 December - late for MO-1, in time for MO-2. A plain `demo reset apex` loads the dataset's own demand instead (what the tests and evals use).
+**What is in the company.** The two pumps **PMP-100** (5 HP centrifugal, 50 nos due 10 December) and **PMP-200**
+(3 HP monoblock, 80 nos due 20 December), each built from the same three sub-assemblies (motor, impeller, casing), which
+are built from thirteen bought parts — so twelve bought parts are shared by both pumps and netting is visible. The stock
+is the brief's: RM-06 60 usable, **20 in quarantine and 5 blocked**, 20 as safety stock; RM-07 10 with 5 safety; and so
+on for every bought part. Two acknowledged orders come from the ERP: `PO-CKN-2627-00051` (50 castings, promised
+25 November, **in time**) and `PO-CKN-2627-00052` (100 bearings, promised 15 December, **too late to count**). Three
+bought parts have a rate contract, the rest go to quotation. Rules: up to ₹10,000 a request approves itself, then the
+plant head, above ₹1,00,000 the director. Orders up to ₹1,00,000 go out touchless when they qualify; payment runs go to
+the director.
 
-## The flow from the ERP's demand: upload to RFQ ready
+## The flow: ERP → MRP → RFQ
 
-The first steps of the flow, on the stock the brief works out (section 5.4). Today is Tue 24 November 2026.
+Verified in a real browser on this data; the figures below are what the screens showed. Today is Wed 25 November 2026.
 
 | # | Who | Where and what | You should see |
 |---|---|---|---|
-| 1 | admin2@ (ERP administrator) | **Demand from ERP** → kind *Production orders*, upload `datagen/catalog/apex/demo_inputs/production_order.csv`, **Check the file**, then **Load the file**; then kind *Production order lines* with `production_order_line.csv` | The saved mapping is shown before anything is saved; the check leaves nothing out; the load reports 2 rows, then 18 (2 production orders, 18 component lines). The imports list names the files and the orders they made, and the import has **proposed the store check** for each order |
-| 2 | store@ | **My work** → **Stock check to confirm** → MO-1's check | Exactly the brief's table: RM-01 50 needed, 30 on the shelf, 30 from stock, 20 short; RM-03 50/60/50/0; RM-05 20 from stock, 30 short; **RM-06 100 needed, 60 usable, 20 in quarantine, 5 blocked, 20 safety stock → 40 free, 40 from stock, 60 short**; RM-07 10 usable less 5 safety → 5 from stock, 45 short; RM-08 40 of 60 kg from stock, 20 kg short; RM-09, RM-10 and PK-01 fully from stock. Quarantine and blocked stock are shown and never counted |
-| 3 | store@ | **Confirm** MO-1's check | 30 motor bodies, 50 impellers, 20 shafts, 40 bearings, 5 seals, 40 kg wire, 50 capacitors, 50 terminal boxes and 50 cartons are set aside; the rest becomes the draft **REQ-CKN-2627-00002**, 5 lines, **₹43,355.00** (RM-01 20 × 650 contract, RM-05 30 × 180 contract, RM-06 60 × 38, RM-07 45 × 95, RM-08 20 kg × 920). Its owner is the production manager, and at that value rule REQ-02 sends it to the plant head (it is a draft, for the owner to submit) |
-| 4 | store@ | MO-2's check → **Confirm** | MO-1 went first, so MO-2 gets what is left: RM-02 100, RM-04 100, RM-09 30 and PK-01 50 from stock; RM-05, RM-06, RM-07, RM-08 and RM-10 are all short. The draft **REQ-CKN-2627-00003**, 7 lines, **₹1,19,100.00** — above ₹1,00,000, so REQ-03 sends it to the director. (The brief's ₹1,16,250 counts 70 seals because its 30 on the order are pegged to MO-2; here the acknowledged order is not pegged to a material request, so the check asks for all 100 — see the note below) |
-| 5 | production@ (the owner) | **Requests** → REQ-…02 → **Submit for approval**; then REQ-…03 | REQ-…02 waits for Vikram Joshi (plant head), REQ-…03 for Meera Iyer (director); the emailed links work once and need a one-time code |
-| 6 | planthead@, then director@ | **Dashboard → My work**: the request waiting for each → **Approve** (or the emailed link with its code) | Both approved |
-| 7 | buyer@ | **Requests** → each approved request → **Find suppliers** | Each line shows its buying route and why: the motor bodies and shafts go on contract CNT-0001 (Deccan Castings) and are ordered at once (touchless, ₹18,400 for the 20 castings and 30 shafts); the bearings, seals, wire, capacitors, terminal boxes and cartons go to quotation, one RFQ per category and place, each **waiting for the buyer to confirm sending it** (D42) |
-| 8 | buyer@ | **Dashboard → My work → RFQs waiting to be sent** | The RFQs are drafts with their invitees and the reason for each; nothing has gone to a supplier yet. **Confirm and send** each one (or tick several on **Quotations**) and the flow is at "RFQ ready" |
+| 1 | admin2@ (ERP administrator) | **ERP connection** (`#/erp`) | "SAP S/4HANA (simulated)" with a **Simulated** badge, **Connected**, schedule **daily 05:00**, the last sync, and the five entities: **18 items, 22 BOM lines, 13 stock rows, 2 open orders, 2 plan orders** |
+| 2 | admin2@ | **Test connection**, then **Sync now** | A sentence that it answered, then a new run in the sync log with per-entity counts; a second sync changes nothing and says so |
+| 3 | admin2@ | **Master data → Items**, then **BOMs** | MAKE/BUY, lead time, minimum lot, low-level code, usable stock and safety per item, with `Source: ERP (simulated) · synced <time>`; the BOM tree pump → sub-assembly → bought part with qty per, scrap % and level |
+| 4 | planner@ | **MRP** (`#/mrp`) → **Run MRP** | `MRP-2627-0001`: 2 pumps, 3 sub-assemblies at 130 each, 13 bought parts — **18 items, 5 make, 13 buy**. The summary reads **13 short to buy, 5 planned production orders** and planned quantity **1668.45 NOS · 281.36 KGS · 35 LTR · 148.9 MTR** |
+| 5 | planner@ | Read the netting | **RM-06**: 392.6 needed, 60 usable, 20 quarantine, 5 blocked, 20 safety → **352.6 to buy**. **RM-01**: 131.3 needed, 30 on the shelf, **50 arriving 25 Nov** → only **51.3 to buy**. **RM-06 on `PO-…00052`** promised 15 Dec: not counted for a 30 Nov need. Order-by: pumps **4 Dec** and **15 Dec** (the plant works Mon–Sat) |
+| 6 | planner@ | **Release buy items to the store check** → confirm | Material request **MR-CKN-2627-00001** and stock check **SC-000001**; the 5 MAKE lines stay planned production orders |
+| 7 | store@ | **My work → Stock check to confirm**, open **SC-000001** | 13 lines, each with usable / quarantine / blocked / safety / free / incoming in time, and what stays short |
+| 8 | store@ | **Confirm: set this aside** | Nothing was reserved before this click; the request follows. **Shortages** now lists the 13 lines, earliest need-by first |
+| 9 | production@ | **Requests** → **REQ-CKN-2627-00002** (₹4,51,562.80, 13 lines, CC-PRD, raised for Rahul Deshmukh) → **Submit for approval** | Rule REQ-03 sends it to the **Director** (above ₹1,00,000) |
+| 10 | director@ | **Requests → Needs my decision** → **Approve** | Approved by Meera Iyer |
+| 11 | planner@ | **Plan to RFQ** (`#/plan-tracker`) | One row per plan line with the seven stages, the record at each, when, and who it waits on |
+| 12 | buyer@ | **Quotations** (`#/rfqs`) | **RFQ-2627-00002** (9 lines, 3 suppliers) and **RFQ-2627-00003** (the carton, its one supplier), both in draft: **3 lines went by contract**. Open one: route, why, rule version, source on each line |
+| 13 | buyer@ | **Preview** a supplier | The subject, the letter and both attachments — **RFQ (PDF)** and the **Excel quote form** — exactly what Send will mail |
+| 14 | buyer@ | **Confirm and send** (or stop here) | One mail per supplier with both files, held by Mailpit; the flow is at "RFQ ready" |
 
-The note on the seals: the acknowledged order (30 seals from Gujarat Bearings and Seals, promised 8 December) is in the company, but the store check only counts supply pegged to a material request line (rule Q17 as built: "today only pegged supply counts"), so MO-1 shows 5 from stock and 45 short rather than the brief's 5 and 45 with 30 shown as arriving late, and MO-2 asks for 100 rather than 70. The rest of the brief's table is exact.
+**Why some lines never reach a quotation:** the buying-route rule (version 1) sends a line on contract when the item has
+one with room (the castings, the impellers, the shafts), and the ERP's acknowledged incoming that arrives in time is
+counted, so those lines are bought or covered without an RFQ. The rest go to quotation: 3 quotes by value, fewer when
+only one supplier is approved for the category (the packing carton).
+
+**The reconciliation of the numbers:** the MRP run is checked line by line against
+`data/datasets/apex-v1/erp/mrp_expected.csv`, a table worked out by hand in the generator independently of the engine —
+18 lines, zero differences, including the order-by dates on the plant's calendar.
 
 ## The journey
 
