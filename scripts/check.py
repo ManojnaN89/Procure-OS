@@ -3,6 +3,7 @@
 python scripts/check.py
 """
 
+import io
 import shutil
 import subprocess
 import sys
@@ -14,7 +15,7 @@ FRONTEND = ROOT / "frontend"
 PY = str(BACKEND / ".venv" / ("Scripts" if sys.platform == "win32" else "bin") / "python")
 NPX = shutil.which("npx") or "npx"
 
-LIMIT_MINUTES = {"pytest": 40, "pytest browser": 20}  # any other step: 10
+LIMIT_MINUTES = {"pytest": 240, "pytest browser": 20}  # any other step: 10; a full pytest run takes about 2h20m
 DEFAULT_LIMIT_MINUTES = 10
 
 STEPS = [
@@ -54,6 +55,8 @@ STEPS = [
 
 
 def main() -> int:
+    if isinstance(sys.stdout, io.TextIOWrapper):  # a tool's output may hold characters a cp1252 console cannot print
+        sys.stdout.reconfigure(errors="replace")
     failed = []
     for name, cmd, cwd in STEPS:
         limit = LIMIT_MINUTES.get(name, DEFAULT_LIMIT_MINUTES)
