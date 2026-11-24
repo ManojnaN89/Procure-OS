@@ -715,11 +715,12 @@ def _forward_buy_of(db: Session, no: str, source_ref: str | None, user_id: int) 
 def get_requisition(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
     rows = _rows(
         db,
-        f"select r.*, u.name as requester_name, {_WAITING} as waiting_for, "  # noqa: S608
+        f"select r.*, u.name as requester_name, o.name as owner_name, {_WAITING} as waiting_for, "  # noqa: S608
         "(select count(*) from request_line l where l.request_no = r.no) as n_lines, "
         "(select coalesce(i.name, l.free_text) from request_line l left join item i on i.code = l.item_code "
         " where l.request_no = r.no order by l.line_no limit 1) as first_item "
-        "from request r left join org_user u on u.code = r.requester where r.no = :n",
+        "from request r left join org_user u on u.code = r.requester "
+        "left join org_user o on o.code = r.owner_code where r.no = :n",
         n=no,
     )
     if not rows:
@@ -727,7 +728,8 @@ def get_requisition(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
     lines = _rows(
         db,
         "select rl.line_no, rl.item_code, coalesce(i.name, rl.free_text) as name, rl.qty, rl.uom, rl.est_price, rl.need_by, "
-        "rl.est_source, rl.reason, rl.status, rl.delivery_location, d.method as source_method, d.reason as source_reason, "
+        "rl.est_source, rl.reason, rl.status, rl.delivery_location, rl.cost_centre_code, "
+        "d.method as source_method, d.reason as source_reason, "
         "d.rfq_no as source_rfq, d.contract_code as source_contract, d.route, d.route_rule, d.checks as route_checks, "
         "d.min_quotes, d.window_value, (select status from proposal where id = d.proposal_id) as agreement, "
         "d.path_case, d.path_recommendation_id, "
@@ -741,6 +743,8 @@ def get_requisition(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
     bought_for = combining.sources(db, no)
     return {
         **_requisition(rows[0]),
+        "owner": rows[0]["owner_code"],
+        "owner_name": rows[0]["owner_name"],
         "checks": {
             "lines": [
                 {
@@ -773,6 +777,7 @@ def get_requisition(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
                 "uom": line["uom"],
                 "est_price": str(line["est_price"]) if line["est_price"] is not None else None,
                 "est_source": line["est_source"],
+                "cost_centre_code": line["cost_centre_code"],
                 "value": str(round_money(line["qty"] * line["est_price"])) if line["est_price"] is not None else None,
                 "need_by": line["need_by"].isoformat() if line["need_by"] else None,
                 "reason": line["reason"],

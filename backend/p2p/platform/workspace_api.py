@@ -266,6 +266,29 @@ def _buyer(db: Session) -> list[dict[str, Any]]:
 def _store(db: Session) -> list[dict[str, Any]]:
     rows = _rows(
         db,
+        "select c.no, c.mr_no, m.order_no, "
+        "(select count(*) from stock_check_line l where l.check_id = c.id and l.uncovered > 0) as short "
+        "from stock_check c join material_request m on m.no = c.mr_no "
+        "where c.status = 'proposed' order by c.as_of, c.no",
+    )
+    out = [
+        _section(
+            "store_checks",
+            "Stock check to confirm",
+            "#/store-check",
+            [
+                _row(
+                    r["no"],
+                    r["mr_no"],
+                    f"#/store-check/{r['no']}",
+                    f"{r['order_no']}: {r['short']} short",
+                )
+                for r in rows
+            ],
+        )
+    ]
+    rows = _rows(
+        db,
         "select p.no, coalesce(s.trade_name, s.legal_name) as supplier from po p join supplier s on s.code = p.supplier_code "
         "where p.status in ('sent', 'acknowledged', 'part_received') and exists (select 1 from po_line l where l.po_no = p.no and l.status in ('open', 'part_received')) order by p.sent_at nulls last",
     )

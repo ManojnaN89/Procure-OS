@@ -482,7 +482,7 @@ const RequisitionsView = {
         <div class="page-header">
           ${UI.backLink("#/requisitions", "Requests")}
           <h1>${this.esc(r.title)}</h1>
-          <p>${statusBadge(r.status)} · ${this.esc(r.id)} · ${formatCurrency(r.amount)} · ${this.esc(r.requested_by)}
+          <p>${statusBadge(r.status)} · ${this.esc(r.id)} · ${formatCurrency(r.amount)} · ${this.esc(r.requested_by)}${r.owner_name ? ` · raised for ${this.esc(r.owner_name)}` : ""}
              ${r.ship_to ? ` · deliver to ${this.esc(r.ship_to)}` : ""}${r.need_by ? ` · needed by ${formatDate(r.need_by)}` : ""}</p>
         </div>
         ${FlowStrip.forRequisition(r)}
@@ -498,7 +498,7 @@ const RequisitionsView = {
             <tbody>
               ${lines.map((l) => `
                 <tr>
-                  <td>${this.esc(l.name)}<div class="cell-muted" style="font-size:11px;">${this.esc(l.item_code || "")}${l.item_code ? ` · <a href="#" class="price-view" data-item="${this.esc(l.item_code)}" data-loc="${this.esc(l.delivery_location || r.ship_to || "")}" style="color:var(--accent-tint);">prices</a>` : ""}${l.reason ? ` · ${this.esc(l.reason)}` : ""}</div>${this.boughtFor(l.bought_for)}</td>
+                  <td>${this.esc(l.name)}<div class="cell-muted" style="font-size:11px;">${this.esc(l.item_code || "")}${l.cost_centre_code ? ` · cost centre ${this.esc(l.cost_centre_code)}` : ""}${l.item_code ? ` · <a href="#" class="price-view" data-item="${this.esc(l.item_code)}" data-loc="${this.esc(l.delivery_location || r.ship_to || "")}" style="color:var(--accent-tint);">prices</a>` : ""}${l.reason ? ` · ${this.esc(l.reason)}` : ""}</div>${this.boughtFor(l.bought_for)}</td>
                   <td>${this.esc(l.qty)} <span class="cell-muted">${this.esc(l.uom)}</span></td>
                   <td class="cell-muted">${l.est_price === null ? "—" : formatCurrency(l.est_price)}${l.est_source ? `<div class="est-source" style="font-size:11px;">estimate from ${this.esc(l.est_source)}</div>` : ""}</td>
                   <td>${l.value === null ? "—" : formatCurrency(l.value)}</td>
@@ -517,6 +517,7 @@ const RequisitionsView = {
           ${UI.facts([
             ["Number", this.esc(r.id)],
             ["Requested by", this.esc(r.requested_by)],
+            ...(r.owner_name ? [["Raised for", this.esc(r.owner_name)]] : []),
             ["Estimated value", formatCurrency(r.amount)],
             ["Deliver to", this.esc(r.ship_to || "")],
             ["Needed by", r.need_by ? formatDate(r.need_by) : ""],

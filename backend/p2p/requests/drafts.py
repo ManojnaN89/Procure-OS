@@ -36,6 +36,7 @@ class DraftLine:
     category_code: str | None = None  # when the lines of one request differ (else the request's)
     stock_qty: Decimal = Decimal(0)  # stock unit: what the line buys for stock (the rest buys for material requests)
     est_source: str | None = None  # where the estimate came from (formulas/estimate.py Estimate.source)
+    cost_centre_code: str | None = None  # where the money is charged (the requirement's department at its location)
 
 
 @dataclass
@@ -50,6 +51,7 @@ class DraftRequest:
     route: str = ""  # in words
     outcome: str | None = None  # after submitting: approved or submitted
     submit_error: str | None = None
+    owner_code: str | None = None  # who answers for a request the platform raised
 
     @property
     def total_value(self) -> Decimal:
@@ -84,6 +86,25 @@ def planning_department(db: Session) -> str | None:
     """The department a planning request is raised for (a company setting): its head is the nearest manager."""
     value = db.execute(text("select value from app_setting where key = 'replenishment_department'")).scalar()
     return str(value) if value else None
+
+
+def department_head(db: Session, department: str | None) -> str | None:
+    """The person who answers for a department (the owner of a request the platform raised for it)."""
+    if not department:
+        return None
+    found = db.execute(text("select head_user from department where code = :d"), {"d": department}).scalar()
+    return str(found) if found else None
+
+
+def cost_centre(db: Session, department: str | None, location: str | None) -> str | None:
+    """The cost centre of one department at one location, when the masters name it."""
+    if not department or not location:
+        return None
+    found = db.execute(
+        text("select code from cost_centre where department_code = :d and location_code = :l and active"),
+        {"d": department, "l": location},
+    ).scalar()
+    return str(found) if found else None
 
 
 # ---- routing, writing and submitting ----------------------------------------------------------
@@ -131,8 +152,8 @@ def write(
     db.execute(
         text(
             "insert into request (no, ship_to_location, type, priority, need_by, channel, source_ref, justification, "
-            "status, total_value, department_code) values (:no, :loc, 'goods', :prio, :need, 'planning', :src, :why, "
-            "'draft', :total, :dep)"
+            "status, total_value, department_code, owner_code) values (:no, :loc, 'goods', :prio, :need, 'planning', "
+            ":src, :why, 'draft', :total, :dep, :owner)"
         ),
         {
             "no": req.no,
@@ -143,14 +164,15 @@ def write(
             "why": justification,
             "total": req.total_value,
             "dep": req.department,
+            "owner": req.owner_code,
         },
     )
     for n, line in enumerate(req.lines, start=1):
         db.execute(
             text(
                 "insert into request_line (request_no, line_no, item_code, qty, uom, base_qty, est_price, need_by, "
-                "delivery_location, gl_code, category_code, reason, status, stock_qty, est_source) values (:no, :n, :item, :qty, "
-                ":uom, :base, :price, :need, :loc, :gl, :cat, :why, 'open', :stock, :src)"
+                "delivery_location, gl_code, category_code, reason, status, stock_qty, est_source, cost_centre_code) "
+                "values (:no, :n, :item, :qty, :uom, :base, :price, :need, :loc, :gl, :cat, :why, 'open', :stock, :src, :cc)"
             ),
             {
                 "no": req.no,
@@ -167,6 +189,7 @@ def write(
                 "why": line.reason,
                 "stock": line.stock_qty,
                 "src": line.est_source,
+                "cc": line.cost_centre_code,
             },
         )
     audit.record(

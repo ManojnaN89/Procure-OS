@@ -17,9 +17,9 @@ python -m p2p.cli import demand <tenant> <dataset folder or file> [--dry-run] [-
 python -m p2p.cli material make <tenant>
         makes material requests for imported production orders that have none (the import does this by itself)
 python -m p2p.cli material check <tenant> [--no-submit] [--schedule]
-        the store check: sets free stock aside for open material requests, earliest need-by first, and sends what is
-        short for approval as purchase requests; prints what is at risk (supply promised too late) and the cases;
-        --schedule queues the daily 05:30 run (which leaves its requests as drafts unless store_check_submit is on)
+        the store check: works out what free stock covers for open material requests, earliest need-by first, and
+        proposes a check for the storekeeper to confirm (nothing is set aside or bought until then); prints what is
+        short and the cases; --schedule queues the daily 05:30 run
 python -m p2p.cli material explain <tenant> <MR-no>
         the planning capability explains the request's short and at-risk lines (only when switched on)
 python -m p2p.cli replenish <tenant> [--dry-run] [--no-submit] [--schedule]
@@ -332,20 +332,16 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"  {json.dumps(ln, default=str)}")
                 return 0
             checked = material.store_check(db, tenant=args.tenant, submit=not args.no_submit)
-        for c in checked.requests:
-            short = ", ".join(f"{ln.item_code} {ln.short}" for ln in c.lines if ln.short) or "nothing"
-            risk = ", ".join(f"{ln.item_code} {ln.at_risk}" for ln in c.lines if ln.at_risk)
-            if risk:
-                short += f"; at risk {risk}"
-            req = c.request
-            bought = f"; {req.no} {req.total_value} {req.outcome or req.submit_error or 'draft'}" if req else ""
-            print(f"  {c.mr_no} ({c.order_no}): short {short}{bought}")
-            if c.unpriced:
-                print(f"    no price to estimate: {', '.join(c.unpriced)}")
+        for c in checked.checks:
+            print(
+                f"  {c['mr_no']} ({c['order_no']}): {count(int(c['short']), 'line')} short — "
+                f"check {c['no']} waits for the storekeeper"
+            )
         for case in checked.cases:
             print(f"  late-supply case {case['task_id']} for {case['assignee']}: {case['po_no']} ({case['mr_no']})")
         print(
-            f"{count(len(checked.requests), 'material request')} checked, {count(len(checked.purchase_requests), 'purchase request')}"
+            f"{count(len(checked.requests), 'material request')} checked, "
+            f"{count(len(checked.checks), 'check')} waiting for the storekeeper"
         )
         return 0
     if args.group == "replenish":

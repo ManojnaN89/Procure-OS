@@ -159,11 +159,17 @@ def _cut_cover(db: Session, actor: Actor, row: dict[str, Any], qty: Decimal, why
 
 
 def reserve(
-    db: Session, actor: Actor, rows: list[dict[str, Any]], free: dict[Place, Decimal], *, today: date | None = None
+    db: Session,
+    actor: Actor,
+    rows: list[dict[str, Any]],
+    free: dict[Place, Decimal],
+    *,
+    today: date | None = None,
+    caps: dict[int, Decimal] | None = None,
 ) -> tuple[dict[int, Decimal], list[Cut]]:
     """Set free stock aside for the lines (from `open_lines`, locked with `lock`), as the module says. The rows are
-    updated in place (set aside, still coming). The caller commits, then calls `settle`. Returns what each line took
-    now, and the request lines cut."""
+    updated in place (set aside, still coming). The caller commits, then calls `settle`. `caps` limits what one line may
+    take (a storekeeper corrected the shelf downwards). Returns what each line took now, and the request lines cut."""
     ids = [r["id"] for r in rows]
     dated = supply_dates.cover_by_date(db, [r for r in rows if r.get("basis") != "net"], today)
     open_cover: dict[int, Decimal] = {
@@ -193,6 +199,10 @@ def reserve(
             for r in lines
         ]
         for r, (take, over) in zip(lines, rules.allocate(wants, free.get(place, Decimal(0))), strict=True):
+            if caps is not None and r["id"] in caps:
+                allowed = max(caps[r["id"]], Decimal(0))
+                over = min(over, max(allowed - take, Decimal(0)))
+                take = min(take, allowed)
             taken[r["id"]] = take + over
             if not take + over:
                 continue
@@ -293,44 +303,13 @@ def _tell_store(
 
 
 def stock_rose(db: Session, tenant: str | None, places: list[Place], *, why: str) -> dict[str, dict[str, Decimal]]:
-    """Stock went up at these item-locations: set it aside for the open material request lines there, as the store
-    check would, by the system. Commits. The store is told. Returns per material request what was set aside now."""
-    wanted = set(places)
+    """Stock went up at these item-locations: propose the store check again for the open lines there, for a storekeeper
+    to confirm. Nothing is set aside by itself (D-4): a receipt, an inspection, a count or a release only produces a
+    fresh proposal. Commits. Returns {}: no quantity is set aside here."""
+    wanted = sorted(set(places))
     if not wanted:
         return {}
-    db.execute(text("select pg_advisory_xact_lock(hashtext('store_check'))"))  # one at a time with the store check
-    rows = [
-        r
-        for r in open_lines(db, items=sorted({i for i, _ in wanted}))
-        if (r["item_code"], r["location_code"]) in wanted
-    ]
-    if not rows:
-        db.commit()
-        return {}
-    taken, cuts = reserve(db, audit.SYSTEM, rows, lock(db, rows))
-    safety = safety_stock(db, sorted(wanted))
-    reserved: dict[str, dict[str, Decimal]] = {}
-    orders: dict[str, str] = {}
-    for r in rows:
-        if taken[r["id"]]:
-            reserved.setdefault(r["mr_no"], {})[r["item_code"]] = taken[r["id"]]
-            orders[r["mr_no"]] = r["order_no"]
-    for mr_no, items in reserved.items():
-        audit.record(
-            db, audit.SYSTEM, "material_request.reserve", "material_request", mr_no,
-            after={
-                "reserved_now": {i: str(q) for i, q in items.items()},
-                "requests_cut": [f"{c.request_no}/{c.line_no}" for c in cuts if c.mr_no == mr_no],
-                "safety_stock": {f"{i}@{loc}": str(q) for (i, loc), q in safety.items()},
-            },
-            reason=why,
-        )  # fmt: skip
-    db.commit()
-    settle(db, tenant, cuts)
-    if reserved and tenant:
-        _tell_store(db, tenant, reserved, orders, why)
-    if tenant:  # stock now covers what late supply did not: the late-supply cases there are worked out again
-        from p2p.requests import supply_cases  # noqa: PLC0415 - it reads the lines this module sets aside
+    from p2p.requests import material  # noqa: PLC0415 - it calls back into this module when a check is confirmed
 
-        supply_cases.evaluate(db, tenant, places=sorted(wanted))
-    return reserved
+    material.store_check(db, audit.SYSTEM, tenant=tenant, places=wanted, automatic=True)
+    return {}

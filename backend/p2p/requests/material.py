@@ -196,6 +196,7 @@ class CheckResult:
     as_of: date
     requests: list[Checked] = field(default_factory=list)
     cases: list[dict[str, Any]] = field(default_factory=list)  # late-supply cases opened by this check
+    checks: list[dict[str, Any]] = field(default_factory=list)  # the stock check proposals this run made
 
     @property
     def purchase_requests(self) -> list[drafts.DraftRequest]:
@@ -238,6 +239,7 @@ def _shortfall_request(
                 ),
                 category_code=item["category_code"],
                 est_source=estimate.source,
+                cost_centre_code=drafts.cost_centre(db, department or ln["department_code"], ln["location_code"]),
             )
         )
         links.append((ln["id"], qty_short))
@@ -249,6 +251,7 @@ def _shortfall_request(
             priority="normal",
             lines=lines,
             department=department,
+            owner_code=drafts.department_head(db, department),
         )
         drafts.route(db, checked.request, as_of)
     return links
@@ -283,7 +286,7 @@ def _combine(
     return [link for _, link in kept]
 
 
-def store_check(
+def _reserve_and_buy(
     db: Session,
     actor: Actor = audit.SYSTEM,
     *,
@@ -293,26 +296,26 @@ def store_check(
     submit: bool = True,
     places: list[reservation.Place] | None = None,
     automatic: bool = False,
+    only_mr: str | None = None,
+    caps: dict[int, Decimal] | None = None,
 ) -> CheckResult:
     """Set free stock aside for every open material request line, earliest need-by first, and ask to buy what is still
-    short. With submit (and the company), each new purchase request is sent into approval. With `places`, only the open
-    lines of those item-locations are checked (after a change in the ERP's demand). An automatic check (the daily job,
-    an event) does not buy again for a line whose latest purchase request was rejected: a person decided that; the
-    button does. Then the late-supply cases are worked out (requests/supply_cases.py) and, when the planning capability
-    is on, the requests whose figures changed are queued for an explanation."""
+    short. Used by a confirmed stock check (requests/stock_check.py), and by nothing else: a check is a proposal until a
+    storekeeper confirms it. With `only_mr`, only that material request's lines are set aside and bought for."""
     as_of = today or business_today()
     db.execute(text("select pg_advisory_xact_lock(hashtext('store_check'))"))  # one check at a time per company
     wanted = set(places) if places is not None else None
     rows = [
         r
         for r in reservation.open_lines(db, location=location, items=sorted({i for i, _ in wanted}) if wanted else None)
-        if wanted is None or (r["item_code"], r["location_code"]) in wanted
+        if (wanted is None or (r["item_code"], r["location_code"]) in wanted)
+        and (only_mr is None or r["mr_no"] == only_mr)
     ]
     result = CheckResult(as_of)
     if not rows:
         db.commit()
         return result
-    taken, cuts = reservation.reserve(db, actor, rows, reservation.lock(db, rows), today=as_of)
+    taken, cuts = reservation.reserve(db, actor, rows, reservation.lock(db, rows), today=as_of, caps=caps)
     rejected = supply_dates.last_rejected(db, [r["id"] for r in rows])
     by_request: dict[str, Checked] = {}
     short: dict[str, list[tuple[dict[str, Any], Decimal]]] = {}
@@ -392,6 +395,38 @@ def store_check(
     reservation.settle(db, tenant, cuts)
     if submit and tenant:
         drafts.submit(db, tenant, result.purchase_requests, actor, as_of)
+    if tenant:
+        _after_check(db, tenant, result, places, as_of)
+    return result
+
+
+def store_check(
+    db: Session,
+    actor: Actor = audit.SYSTEM,
+    *,
+    tenant: str | None = None,
+    location: str | None = None,
+    today: date | None = None,
+    submit: bool = True,  # noqa: ARG001 - kept for the callers: a confirmed check submits its request
+    places: list[reservation.Place] | None = None,
+    automatic: bool = False,
+) -> CheckResult:
+    """Propose a stock check for the open lines: what the stock can cover, what is held in quarantine or blocked, what
+    comes in time and what comes late, what would be set aside and what would still be short. **Nothing is reserved and
+    no purchase request is raised** until a storekeeper confirms it (requests/stock_check.py), as the owner requires.
+    Then the late-supply cases are worked out, and the planning capability is asked for an explanation."""
+    from p2p.requests import stock_check  # noqa: PLC0415 - it calls back into this module when a check is confirmed
+
+    as_of = today or business_today()
+    result = stock_check.propose(
+        db,
+        actor,
+        tenant=tenant,
+        places=places,
+        location=location,
+        today=as_of,
+        trigger="change" if places else ("job" if automatic else "manual"),
+    )
     if tenant:
         _after_check(db, tenant, result, places, as_of)
     return result
