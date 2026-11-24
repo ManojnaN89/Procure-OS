@@ -83,7 +83,7 @@ const RequisitionsView = {
               <td>${this.esc(r.title)}${r.priority === "urgent" ? ' <span class="badge badge-rejected" style="font-size:10px;">urgent</span>' : ""}
                   <div class="cell-muted" style="margin-top:2px;">${this.esc(r.id)}${r.items > 1 ? ` \u00b7 ${r.items} items` : ""}</div></td>
               <td style="white-space:nowrap;">${formatCurrency(r.amount)}</td>
-              <td class="cell-muted">${this.esc(r.requested_by)}</td>
+              <td class="cell-muted">${this.esc(r.requested_by)}${r.owner_name && r.owner_name !== r.requested_by ? `<div class="cell-muted" style="font-size:11px;">raised for ${this.esc(r.owner_name)}</div>` : ""}</td>
               <td>${statusBadge(r.status)}${r.waiting_for ? `<div class="cell-muted" style="font-size:11px;margin-top:3px;">waiting for ${this.esc(r.waiting_for)}</div>` : ""}</td>
             </tr>
           `).join("")}
