@@ -104,6 +104,7 @@ const MrpView = {
         <h1>MRP</h1>
         <p>The production plan exploded through the bills of materials, netted against stock and incoming orders.</p>
       </div>
+      <div id="mrpPlan"></div>
       <div id="mrpNote"></div>
       <div id="mrpTop" class="panel" style="margin-bottom:12px;"><div class="empty-state">Loading…</div></div>
       <div id="mrpMain"><div class="empty-state">Loading…</div></div>
@@ -178,6 +179,9 @@ const MrpView = {
     this.drawTop();
     this.drawMain();
     this.drawHistory();
+    if (typeof FlowStrip !== "undefined" && FlowStrip.planFor && this.runNo) {
+      FlowStrip.planFor("mrp", this.runNo, "mrpPlan");
+    }
   },
 
   // ---------- the top bar: Run MRP, the plan it used, the run's number, when and by whom ----------
