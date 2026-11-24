@@ -453,6 +453,37 @@ const RfqsView = {
       const note = document.querySelector(`.draftNote[data-id="${btn.dataset.id}"]`);
       if (note) note.textContent = res.data.detail || "That did not work.";
     }));
+    document.querySelectorAll(".rfqPreview").forEach((a) => a.addEventListener("click", async (e) => {
+      e.preventDefault();
+      const box = document.getElementById("rfqPreview");
+      if (!box) return;
+      const supplier = a.dataset.supplier;
+      box.innerHTML = `<div class="panel" style="margin-bottom:12px;font-size:12.5px;">Loading the letter…</div>`;
+      try {
+        const res = await Auth.fetch(`${API.base}/api/rfqs/${encodeURIComponent(r.id)}/preview/${encodeURIComponent(supplier)}`);
+        if (!res.ok) throw new Error("preview");
+        const view = await res.json();
+        const files = (view.attachments || []).map((f) => `<li>${this.esc(f.filename)} <span class="cell-muted">${this.esc(f.content_type || "")}${f.size ? ` · ${Math.round(f.size / 1024)} KB` : ""}</span></li>`).join("");
+        box.innerHTML = `
+          <div class="panel" style="margin-bottom:12px;">
+            <div class="panel-title" style="margin-bottom:6px;">What ${this.esc(supplier)} will receive</div>
+            <p style="margin:0 0 8px;font-size:12.5px;"><strong>Subject:</strong> ${this.esc(view.subject || "")}</p>
+            <pre style="white-space:pre-wrap;font-family:inherit;font-size:12.5px;color:var(--text-secondary);margin:0 0 10px;">${this.esc(view.body || "")}</pre>
+            ${files ? `<div style="font-size:12px;"><strong>Attached</strong><ul style="margin:6px 0 0 18px;">${files}</ul></div>` : ""}
+            <div class="btn-row" style="margin-top:10px;">
+              <span class="btn btn-sm rfqPreviewPdf" data-supplier="${this.esc(supplier)}">Open the RFQ (PDF)</span>
+              <span class="btn btn-sm rfqPreviewClose">Close</span>
+            </div>
+          </div>`;
+        box.querySelector(".rfqPreviewClose").addEventListener("click", () => { box.innerHTML = ""; });
+        box.querySelector(".rfqPreviewPdf").addEventListener("click", async () => {
+          const pdf = await Auth.fetch(`${API.base}/api/rfqs/${encodeURIComponent(r.id)}/document/${encodeURIComponent(supplier)}`);
+          if (pdf.ok) window.open(URL.createObjectURL(await pdf.blob()), "_blank");
+        });
+      } catch {
+        box.innerHTML = `<div class="panel" style="margin-bottom:12px;font-size:12.5px;">Couldn't draw the letter for that supplier.</div>`;
+      }
+    }));
     document.querySelectorAll(".rfqPdf").forEach((a) => a.addEventListener("click", async (e) => {
       e.preventDefault();
       const res = await Auth.fetch(`${API.base}/api/rfqs/${encodeURIComponent(r.id)}/suppliers/${encodeURIComponent(a.dataset.supplier)}/pdf`);
@@ -543,6 +574,7 @@ const RfqsView = {
         <div style="display:flex;justify-content:flex-end;margin-bottom:6px;">
           <a href="#" class="rfqQuoteForm" style="color:var(--accent-tint);font-size:12px;">Quote form (Excel)</a>
         </div>
+        <div id="rfqPreview"></div>
         <div class="table-wrap" style="margin-bottom:12px;">
           <table class="data-table">
             <thead><tr><th>SUPPLIER</th><th>EMAIL</th><th>STATE</th><th>PRINT</th></tr></thead>
@@ -552,7 +584,7 @@ const RfqsView = {
                   <td>${this.esc(s.name)}<div class="cell-muted" style="font-size:11px;">${this.esc(s.code)}</div></td>
                   <td class="cell-muted">${this.esc(s.email)}</td>
                   <td><span class="badge ${this.STATE_BADGE[s.state] || ""}">${this.esc(s.state)}</span>${s.error ? `<div class="cell-muted" style="font-size:11px;">${this.esc(s.error)}</div>` : ""}${s.reminders ? `<div class="cell-muted" style="font-size:11px;">reminded ${this.esc(plural(s.reminders, "time"))}, last ${formatDate(s.last_reminded_at)}</div>` : ""}</td>
-                  <td><a href="#" class="rfqPdf" data-supplier="${this.esc(s.code)}" style="color:var(--accent-tint);font-size:12px;">RFQ (PDF)</a></td>
+                  <td><a href="#" class="rfqPreview" data-supplier="${this.esc(s.code)}" style="color:var(--accent-tint);font-size:12px;">Preview</a> <span class="cell-muted">·</span> <a href="#" class="rfqPdf" data-supplier="${this.esc(s.code)}" style="color:var(--accent-tint);font-size:12px;">RFQ (PDF)</a></td>
                 </tr>`).join("")}
             </tbody>
           </table>
