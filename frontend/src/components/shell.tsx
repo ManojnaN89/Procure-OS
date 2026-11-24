@@ -9,6 +9,7 @@ import { useState } from "react";
 import { logout } from "../lib/api";
 import { can, useMe } from "../lib/me";
 import { cn } from "../lib/utils";
+import { DevSwitcher } from "./dev-switcher";
 import { Button } from "./ui/button";
 
 type NavItem = {
@@ -202,6 +203,7 @@ export function Shell() {
 						ProcureOS Admin
 					</div>
 				</div>
+				<DevSwitcher />
 				<div className="hidden text-right text-xs sm:block">
 					<div className="font-semibold">{me.data?.display_name}</div>
 					<div className="text-muted-foreground">{me.data?.role}</div>

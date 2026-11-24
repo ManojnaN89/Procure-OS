@@ -12,7 +12,14 @@ export class ApiError extends Error {
 	}
 }
 
-export type Claims = { sub: string; tenant: string; role: string; exp: number };
+export type Claims = {
+	sub: string;
+	tenant: string;
+	role: string;
+	exp: number;
+	kind?: string; // "superadmin": the development super admin before it switches to a user
+	via?: string; // "superadmin": a user the development super admin switched to
+};
 
 function read(storage: Storage, key: string): string | null {
 	try {
@@ -33,7 +40,10 @@ export function claims(): Claims | null {
 	}
 }
 
-function store(tokens: { access_token: string; refresh_token: string }) {
+export function storeTokens(tokens: {
+	access_token: string;
+	refresh_token: string;
+}) {
 	sessionStorage.setItem(ACCESS, tokens.access_token);
 	localStorage.setItem(REFRESH, tokens.refresh_token);
 }
@@ -61,7 +71,7 @@ export async function login(email: string, password: string) {
 		body: JSON.stringify({ email, password }),
 	});
 	if (!res.ok) throw new ApiError(res.status, await detail(res));
-	store(await res.json());
+	storeTokens(await res.json());
 }
 
 export async function logout() {
@@ -85,7 +95,7 @@ async function refreshTokens(): Promise<boolean> {
 		body: JSON.stringify({ refresh_token: refresh }),
 	});
 	if (!res.ok) return false;
-	store(await res.json());
+	storeTokens(await res.json());
 	return true;
 }
 

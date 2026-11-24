@@ -19,6 +19,8 @@ from p2p.platform.company_api import router as company_router
 from p2p.platform.company_state import StateError
 from p2p.platform.contract_link_api import router as contract_link_router
 from p2p.platform.demand_api import router as demand_router
+from p2p.platform.dev_switch import MarkSwitchedRequests
+from p2p.platform.dev_switch import router as dev_switch_router
 from p2p.platform.export_api import router as export_router
 from p2p.platform.files import router as files_router
 from p2p.platform.forward_buy_api import router as forward_buy_router
@@ -45,6 +47,7 @@ from p2p.platform.workspace_api import router as workspace_router
 
 app = FastAPI(title="P2P platform", version="0.0.1")
 logs.install(app)
+app.add_middleware(MarkSwitchedRequests)  # development only, with dev_switch_router: remove before release
 for _module in filter(None, (m.strip() for m in get_settings().extra_modules.split(","))):
     importlib.import_module(_module)
 
@@ -88,6 +91,7 @@ app.include_router(reconciliation_router)
 app.include_router(supplier_agent_router)
 app.include_router(service_entry_router)
 app.include_router(ui_sockets)
+app.include_router(dev_switch_router)
 
 
 @app.get("/api/health")

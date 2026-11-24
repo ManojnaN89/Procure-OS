@@ -75,6 +75,10 @@ def login(body: LoginIn, request: Request) -> TokensOut:
     now = datetime.now(UTC)
     address = request.client.host if request.client else "unknown"
     ratelimit.check_login(address)
+    from p2p.platform import dev_switch  # development only: remove with dev_switch.py
+
+    if (superadmin := dev_switch.login(body.email, body.password, address)) is not None:
+        return superadmin
     with tenants.control_session() as s:
         user = s.scalar(select(AppUser).where(AppUser.email == body.email.strip().lower()))
         # a login whose profile was never written (DF-36) is refused exactly like a wrong password
@@ -112,6 +116,10 @@ def login(body: LoginIn, request: Request) -> TokensOut:
 
 @router.post("/refresh")
 def refresh(body: RefreshIn) -> TokensOut:
+    from p2p.platform import dev_switch  # development only: remove with dev_switch.py
+
+    if body.refresh_token.startswith(dev_switch.PREFIX):
+        return dev_switch.refresh(body.refresh_token)
     now = datetime.now(UTC)
     with tenants.control_session() as s:
         row = s.scalar(select(RefreshToken).where(RefreshToken.token_hash == _hash(body.refresh_token)))

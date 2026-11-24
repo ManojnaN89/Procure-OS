@@ -69,7 +69,7 @@ people:
   - {code: U03, name: Arjun Reddy, designation: Buyer, department: ADM, manager: U09, limit: "0.00", login: buyer, roles: [requester, buyer]}
   - {code: U04, name: Deepa Iyengar, designation: AP Executive, department: FIN, manager: U05, limit: "0.00", login: ap, roles: [requester, ap]}
   - {code: U05, name: Rohan Kapoor, designation: Finance Manager, department: FIN, manager: U09, limit: "0.00", login: finance, roles: [requester, finance]}
-  - {code: U06, name: Admin, designation: System Administrator, department: ITO, manager: U08, limit: "0.00", login: admin, roles: [requester, admin]}
+  - {code: U06, name: Naveen Kumar, designation: System Administrator, department: ITO, manager: U08, limit: "0.00", login: admin, roles: [requester, admin]}
   - {code: U07, name: Kavya Rao, designation: Head of Engineering, department: ENG, manager: U09, limit: "100000.00", login: depthead, roles: [requester, approver]}
   - {code: U08, name: Vivek Menon, designation: IT Head, department: ITO, manager: U09, limit: "100000.00", login: ithead, roles: [requester, approver]}
   - {code: U09, name: Farah Khan, designation: Chief Financial Officer, department: MGT, manager: "", limit: "99999999.00", login: cfo, roles: [requester, approver]}

@@ -70,7 +70,7 @@ people:
   - {code: U03, name: Neha Kulkarni, designation: Buyer, department: PUR, manager: U08, limit: "0.00", login: buyer, roles: [requester, buyer]}
   - {code: U04, name: Priya Shah, designation: AP Executive, department: FIN, manager: U05, limit: "0.00", login: ap, roles: [requester, ap]}
   - {code: U05, name: Anil Mehta, designation: Finance Manager, department: FIN, manager: U09, limit: "0.00", login: finance, roles: [requester, finance]}
-  - {code: U06, name: Admin, designation: System Administrator, department: MGT, manager: U07, limit: "0.00", login: admin, roles: [requester, admin]}
+  - {code: U06, name: Amit Patil, designation: System Administrator, department: MGT, manager: U07, limit: "0.00", login: admin, roles: [requester, admin]}
   - {code: U07, name: Vikram Joshi, designation: Plant Head, department: MGT, manager: U09, limit: "100000.00", login: planthead, roles: [requester, approver]}
   - {code: U08, name: Sanjay Rao, designation: Purchase Manager, department: PUR, manager: U07, limit: "500000.00", login: purchasemanager, roles: [requester, approver]}
   - {code: U09, name: Meera Iyer, designation: Director, department: MGT, manager: "", limit: "99999999.00", login: director, roles: [requester, approver]}

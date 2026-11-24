@@ -60,6 +60,8 @@ const Auth = {
   /** Resolves once somebody is signed in. Shows the login screen first when nobody is. */
   async ensure() {
     if (this.token() || (await this.renew())) {
+      // development only: the super admin, not yet switched to a user, first chooses one (dev-switch.js)
+      if (typeof DevSwitch !== "undefined" && DevSwitch.isSuperAdmin()) return DevSwitch.chooseFirst();
       const res = await fetch("/api/auth/me", { headers: { Authorization: `Bearer ${this.token()}` } });
       if (res.ok) {
         this.me = await res.json();

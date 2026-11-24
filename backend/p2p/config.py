@@ -43,6 +43,10 @@ class Settings(BaseSettings):
     login_ip_window_seconds: int = 600
     upload_max_per_minute: int = 30  # per signed-in person
     model_calls_max_per_minute: int = 20  # per signed-in person: the assistant, explain-this-invoice
+    # development and demo only (platform/dev_switch.py; remove before release): one super admin who switches users
+    dev_superadmin: bool = False
+    superadmin_email: str = ""
+    superadmin_password: str = ""  # in .env only, never in the repository
 
 
 @lru_cache

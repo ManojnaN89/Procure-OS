@@ -1,0 +1,111 @@
+/**
+ * Development and demo only (backend: platform/dev_switch.py; remove before release). The super admin's company and
+ * user switcher in the top bar, and the first "choose a company and a user" step after its sign-in. It shows only for a
+ * session the super admin opened (the token says so), so nobody else sees it or calls its API.
+ */
+const DevSwitch = {
+  claims() {
+    const token = Auth.token();
+    if (!token) return null;
+    try {
+      return JSON.parse(atob(token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")));
+    } catch {
+      return null;
+    }
+  },
+
+  /** Signed in as the super admin itself, not yet switched to a user. */
+  isSuperAdmin() { return this.claims()?.kind === "superadmin"; },
+  isSwitched() { return this.claims()?.via === "superadmin"; },
+
+  async get(path) {
+    const res = await Auth.fetch(path);
+    if (!res.ok) throw new Error(`${path} (${res.status})`);
+    return res.json();
+  },
+
+  async switchTo(tenant, userId) {
+    const res = await Auth.fetch("/api/dev/switch", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tenant, user_id: Number(userId) }),
+    });
+    if (!res.ok) return false;
+    Auth.store(await res.json());
+    // a new person starts the app afresh, on their own home page
+    history.replaceState(null, "", "#/dashboard");
+    window.location.reload();
+    return true;
+  },
+
+  /** Fills the two lists; the user list follows the company chosen. */
+  async fill(companySel, userSel, current) {
+    const data = await this.get("/api/dev/companies");
+    companySel.innerHTML = (current ? "" : `<option value="">Choose a company</option>`)
+      + data.companies.map((c) => `<option value="${escapeHtml(c.slug)}">${escapeHtml(c.name)}</option>`).join("");
+    if (current) companySel.value = current.tenant;
+    const loadUsers = async () => {
+      const people = companySel.value
+        ? await this.get(`/api/dev/companies/${encodeURIComponent(companySel.value)}/users`)
+        : [];
+      userSel.innerHTML = `<option value="">Choose a user</option>`
+        + people.map((p) => `<option value="${p.user_id}">${escapeHtml(p.name)} — ${escapeHtml(p.title || p.role)}</option>`).join("");
+      if (current && companySel.value === current.tenant) userSel.value = String(current.user_id);
+    };
+    companySel.addEventListener("change", loadUsers);
+    await loadUsers();
+  },
+
+  /** The switcher in the top bar, for a session the super admin switched into. Picking a user switches at once. */
+  async mount() {
+    if (!this.isSwitched()) return;
+    const link = document.getElementById("devEmailsLink");
+    if (link) link.style.display = "";
+    const anchor = document.getElementById("companyName");
+    if (!anchor) return;
+    const box = document.createElement("span");
+    box.className = "dev-switch";
+    box.innerHTML = `<select id="devCompany" aria-label="Switch company"></select><select id="devUser" aria-label="Switch user"></select>`;
+    anchor.parentNode.insertBefore(box, anchor);
+    const [companySel, userSel] = box.querySelectorAll("select");
+    const claims = this.claims();
+    try {
+      await this.fill(companySel, userSel, { tenant: claims.tenant, user_id: claims.sub });
+    } catch {
+      box.remove();
+      return;
+    }
+    userSel.addEventListener("change", () => {
+      if (userSel.value) this.switchTo(companySel.value, userSel.value);
+    });
+  },
+
+  /** After the super admin's first sign-in: choose a company and a user. Never resolves; the page reloads as that user. */
+  chooseFirst() {
+    const overlay = document.getElementById("loginOverlay");
+    overlay.querySelector(".login-card").innerHTML = `
+      <div class="login-brand"><div class="mark">P</div><span class="name">ProcureOS</span></div>
+      <h1>Choose a company and a user</h1>
+      <p>Development super admin: you work as the user you choose, with exactly their rights.</p>
+      <form id="devChooseForm">
+        <label for="devCompany">Company</label>
+        <select id="devCompany" required></select>
+        <label for="devUser">User</label>
+        <select id="devUser" required></select>
+        <div class="login-error" id="devChooseError" role="alert"></div>
+        <button type="submit">Open as this user</button>
+      </form>`;
+    overlay.classList.add("open");
+    const form = document.getElementById("devChooseForm");
+    const error = document.getElementById("devChooseError");
+    this.fill(form.querySelector("#devCompany"), form.querySelector("#devUser"), null).catch(() => {
+      error.textContent = "Could not list the companies.";
+    });
+    form.onsubmit = async (e) => {
+      e.preventDefault();
+      error.textContent = "";
+      if (!(await this.switchTo(form.devCompany.value, form.devUser.value))) error.textContent = "Could not switch to this user.";
+    };
+    return new Promise(() => {});
+  },
+};

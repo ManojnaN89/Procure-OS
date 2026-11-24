@@ -26,6 +26,7 @@ const Router = {
     help: GuideMeView,
     settings: SettingsView,
     "notification-history": NotificationHistoryView,
+    emails: EmailsView, // development only (dev-switch.js)
   },
 
   currentView: null,

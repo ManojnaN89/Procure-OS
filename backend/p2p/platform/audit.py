@@ -4,6 +4,7 @@ Every service that changes data calls record() in the same transaction.
 """
 
 import json
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any
 
@@ -13,6 +14,8 @@ from sqlalchemy.orm import Session
 from p2p.platform.sod import Actor
 
 SYSTEM = Actor("service", "system")
+# Who switched in to act as the actor (the development super admin, platform/dev_switch.py); added to every row's `after`.
+VIA: ContextVar[str | None] = ContextVar("audit_via", default=None)
 
 
 def _json(value: Any) -> str | None:
@@ -34,6 +37,8 @@ def record(
     prompt_version: str | None = None,
 ) -> None:
     """Add an audit row to the caller's transaction; it commits or rolls back with the write it describes."""
+    if via := VIA.get():
+        after = {**after, "via": via} if isinstance(after, dict) else {"value": after, "via": via}
     db.execute(
         text(
             "insert into audit_event (actor_type, actor_id, action, entity, entity_id, before, after, reason, "

@@ -111,3 +111,8 @@
     width: 100%; min-height: 52px; font-size: var(--text-md); box-shadow: var(--shadow-lg);
   }
 }
+
+/* development only: the super admin's switcher stays usable on a phone */
+@media (max-width: 600px) {
+  .dev-switch select { max-width: 92px; font-size: var(--text-xs); }
+}

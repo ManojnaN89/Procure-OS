@@ -5,6 +5,7 @@
  */
 (async function () {
   await Auth.ensure(); // nobody gets past here without a valid login
+  DevSwitch.mount(); // development only: the super admin's company and user switcher
   document.getElementById("signOutBtn").addEventListener("click", () => Auth.signOut());
   await AppConfig.load(); // currency symbol + launch preference must be known before the first render
 

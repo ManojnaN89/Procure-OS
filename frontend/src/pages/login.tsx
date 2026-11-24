@@ -1,9 +1,10 @@
 import { useNavigate } from "@tanstack/react-router";
 import { type FormEvent, useState } from "react";
+import { DevChooser } from "../components/dev-switcher";
 import { Button } from "../components/ui/button";
 import { Card, CardBody } from "../components/ui/card";
 import { Field, Input } from "../components/ui/input";
-import { ApiError, login } from "../lib/api";
+import { ApiError, claims, login } from "../lib/api";
 
 export function LoginPage() {
 	const navigate = useNavigate();
@@ -11,6 +12,8 @@ export function LoginPage() {
 	const [password, setPassword] = useState("");
 	const [error, setError] = useState("");
 	const [busy, setBusy] = useState(false);
+	// development only: the super admin chooses a company and a user before anything else
+	const [choosing, setChoosing] = useState(claims()?.kind === "superadmin");
 
 	async function submit(e: FormEvent) {
 		e.preventDefault();
@@ -18,7 +21,8 @@ export function LoginPage() {
 		setError("");
 		try {
 			await login(email, password);
-			await navigate({ to: "/" });
+			if (claims()?.kind === "superadmin") setChoosing(true);
+			else await navigate({ to: "/" });
 		} catch (err) {
 			setError(
 				err instanceof ApiError && err.status === 423
@@ -43,38 +47,44 @@ export function LoginPage() {
 						</span>
 						<span className="text-lg font-semibold">ProcureOS Admin</span>
 					</div>
-					<h1 className="mb-1 text-xl font-semibold">Sign in</h1>
-					<p className="mb-5 text-sm text-muted-foreground">
-						Sign in to your company space.
-					</p>
-					<form onSubmit={submit} className="space-y-3">
-						<Field label="Email">
-							<Input
-								type="email"
-								autoComplete="username"
-								required
-								value={email}
-								onChange={(e) => setEmail(e.target.value)}
-							/>
-						</Field>
-						<Field label="Password">
-							<Input
-								type="password"
-								autoComplete="current-password"
-								required
-								value={password}
-								onChange={(e) => setPassword(e.target.value)}
-							/>
-						</Field>
-						{error ? (
-							<p role="alert" className="text-sm text-danger">
-								{error}
+					{choosing ? (
+						<DevChooser />
+					) : (
+						<>
+							<h1 className="mb-1 text-xl font-semibold">Sign in</h1>
+							<p className="mb-5 text-sm text-muted-foreground">
+								Sign in to your company space.
 							</p>
-						) : null}
-						<Button type="submit" className="w-full" disabled={busy}>
-							{busy ? "Signing in…" : "Sign in"}
-						</Button>
-					</form>
+							<form onSubmit={submit} className="space-y-3">
+								<Field label="Email">
+									<Input
+										type="email"
+										autoComplete="username"
+										required
+										value={email}
+										onChange={(e) => setEmail(e.target.value)}
+									/>
+								</Field>
+								<Field label="Password">
+									<Input
+										type="password"
+										autoComplete="current-password"
+										required
+										value={password}
+										onChange={(e) => setPassword(e.target.value)}
+									/>
+								</Field>
+								{error ? (
+									<p role="alert" className="text-sm text-danger">
+										{error}
+									</p>
+								) : null}
+								<Button type="submit" className="w-full" disabled={busy}>
+									{busy ? "Signing in…" : "Sign in"}
+								</Button>
+							</form>
+						</>
+					)}
 				</CardBody>
 			</Card>
 		</div>

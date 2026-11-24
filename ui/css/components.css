@@ -243,7 +243,8 @@ a.btn, a.btn:hover { text-decoration: none; }
 .page input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="range"]),
 .page select,
 .page textarea,
-.field input, .field select, .field textarea {
+.field input, .field select, .field textarea,
+.dev-switch select {
   background: var(--color-surface);
   border: 1px solid var(--color-border-strong);
   color: var(--color-text);

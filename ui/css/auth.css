@@ -21,12 +21,13 @@
 .login-card h1 { font-size: var(--text-xl); margin: 0 0 4px; }
 .login-card p { margin: 0 0 var(--space-5); font-size: var(--text-base); color: var(--color-text-secondary); }
 .login-card label { display: block; font-size: var(--text-sm); font-weight: var(--weight-medium); color: var(--color-text); margin: var(--space-4) 0 6px; }
-.login-card input {
+.login-card input,
+.login-card select {
   width: 100%; min-height: 40px;
   background: var(--color-surface); border: 1px solid var(--color-border-strong);
   border-radius: var(--radius-md); padding: 8px 12px; color: var(--color-text); font: inherit;
 }
-.login-card input:focus { outline: none; border-color: var(--color-primary); box-shadow: var(--ring); }
+.login-card input:focus, .login-card select:focus { outline: none; border-color: var(--color-primary); box-shadow: var(--ring); }
 .login-card button {
   width: 100%; min-height: 42px; margin-top: var(--space-5);
   border: 0; border-radius: var(--radius-md);

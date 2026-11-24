@@ -35,7 +35,7 @@ const appRoute = createRoute({
 	id: "app",
 	component: Shell,
 	beforeLoad: () => {
-		if (!claims()) throw redirect({ to: "/login" });
+		if (!claims()?.tenant) throw redirect({ to: "/login" }); // none, or the super admin before it chooses a user
 	},
 });
 

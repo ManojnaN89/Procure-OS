@@ -20,16 +20,29 @@ def _secret() -> str:
     return secret
 
 
-def create_access_token(user_id: int, tenant: str, role: str, *, minutes: int = 15) -> str:
+def create_access_token(
+    user_id: int, tenant: str, role: str, *, minutes: int = 15, extra: dict[str, str] | None = None
+) -> str:
     now = datetime.now(UTC)
     claims = {
+        **(extra or {}),
         "sub": str(user_id),
         "tenant": tenant,
         "role": role,
         "iat": now,
         "exp": now + timedelta(minutes=minutes),
     }
+    return encode_claims(claims)
+
+
+def encode_claims(claims: dict[str, Any]) -> str:
     return jwt.encode(claims, _secret(), algorithm=ALGORITHM)
+
+
+def decode_claims(token: str) -> dict[str, Any]:
+    """Any token we signed, whatever its claims. Raises jwt.PyJWTError for a bad signature or an expired token."""
+    claims: dict[str, Any] = jwt.decode(token, _secret(), algorithms=[ALGORITHM], options={"require": ["exp"]})
+    return claims
 
 
 def decode_access_token(token: str) -> dict[str, Any]:
