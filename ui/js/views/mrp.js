@@ -57,17 +57,19 @@ const MrpView = {
     return `${negative ? "-" : ""}${whole}${fraction ? "." + fraction : ""}`;
   },
 
-  // The planned quantity of a set of lines, per unit (NOS and KGS are never added together).
-  totalsByUnit(lines) {
-    const totals = new Map();
+  // The planned quantity per unit: one map keyed by each line's own uom, so a unit can never be shown against
+  // another unit's total. Summed on its digits at 4 places, never as a float.
+  plannedTotals(lines) {
+    const byUnit = new Map();
     lines.forEach((line) => {
-      const raw = line.planned_qty ?? line.planned ?? line.net ?? 0;
-      const scaled = this.qtyScaled(raw, 4);
+      const unit = String(line.uom ?? "").trim().toUpperCase() || "(no unit)";
+      const scaled = this.qtyScaled(line.planned_qty ?? line.planned ?? line.net ?? 0, 4);
       if (scaled === null) return;
-      const unit = String(line.uom || "").trim().toUpperCase() || "(no unit)";
-      totals.set(unit, (totals.get(unit) || 0n) + scaled);
+      byUnit.set(unit, (byUnit.get(unit) || 0n) + scaled);
     });
-    return [...totals.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+    return [...byUnit.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([unit, scaled]) => ({ unit, total: this.qtyFromScaled(scaled, 4) }));
   },
 
   when(iso) {
@@ -275,8 +277,14 @@ const MrpView = {
     this.runNo = no;
     await this.load();
     const lines = Array.isArray(result.lines) ? result.lines : this.lines();
-    const short = lines.filter((line) => this.num(line.net) > 0).length;
-    this.note(`${this.esc(no)} run: ${plural(lines.length, "item")}, ${plural(short, "item")} short.`);
+    const buy = lines.filter((line) => String(line.make_or_buy || "").toLowerCase() !== "make");
+    const short = buy.filter((line) => this.num(line.net) > 0).length;
+    const plannedOrders = lines.filter(
+      (line) => String(line.make_or_buy || "").toLowerCase() === "make" && this.num(line.net) > 0,
+    ).length;
+    this.note(
+      `${this.esc(no)} run: ${plural(lines.length, "item")}, ${plural(short, "buy item")} short${plannedOrders ? `, ${plural(plannedOrders, "planned production order")}` : ""}.`,
+    );
   },
 
   // ---------- the rest of the screen, one part at a time ----------
@@ -350,7 +358,10 @@ const MrpView = {
     const key = String(section.level);
     const collapsed = !!this.collapsed[key];
     const count = section.groups.reduce((total, group) => total + group.items.length, 0);
-    const short = section.groups.reduce((total, group) => total + group.items.filter((line) => this.num(line.net) > 0).length, 0);
+    const short = section.groups.reduce(
+      (total, group) => total + group.items.filter((line) => String(line.make_or_buy || "").toLowerCase() !== "make" && this.num(line.net) > 0).length,
+      0,
+    );
     const body = collapsed
       ? ""
       : section.groups.map((group) => this.parentGroup(group, section.level)).join("");
@@ -391,7 +402,11 @@ const MrpView = {
     const figures = [
       `need by ${formatDate(line.need_date)}`,
       `gross ${this.esc(this.qtyText(line.gross))}`,
-      net > 0 ? `<strong style="color:var(--warning-text);">short ${this.esc(this.qtyText(line.net))}</strong>` : "covered by stock and incoming",
+      net > 0
+        ? make
+          ? `net ${this.esc(this.qtyText(line.net))}`
+          : `<strong style="color:var(--warning-text);">short ${this.esc(this.qtyText(line.net))}</strong>`
+        : "covered by stock and incoming",
       planned !== undefined && planned !== null ? `planned ${this.esc(this.qtyText(planned))} ${this.esc(line.uom || "")}`.trimEnd() : "",
     ].filter(Boolean);
     return `
@@ -417,19 +432,26 @@ const MrpView = {
       box.innerHTML = "";
       return;
     }
-    const make = lines.filter((line) => String(line.make_or_buy || "").toLowerCase() === "make").length;
-    const buy = lines.filter((line) => String(line.make_or_buy || "").toLowerCase() !== "make").length;
-    const short = lines.filter((line) => this.num(line.net) > 0).length;
-    const totals = this.totalsByUnit(lines);
+    // a shortage is something to buy; a MAKE item that is short becomes a planned production order
+    const make = lines.filter((line) => String(line.make_or_buy || "").toLowerCase() === "make");
+    const buy = lines.filter((line) => String(line.make_or_buy || "").toLowerCase() !== "make");
+    const plannedOrders = make.filter((line) => this.num(line.net) > 0).length;
+    const short = buy.filter((line) => this.num(line.net) > 0).length;
+    const totals = this.plannedTotals(lines);
     const plannedValue = totals.length
-      ? totals.map(([unit, scaled]) => `<div style="font-size:20px;line-height:1.35;">${this.esc(this.qtyFromScaled(scaled, 4))} <span class="cell-muted" style="font-size:12px;">${this.esc(unit)}</span></div>`).join("")
+      ? totals.map((total) => `<div style="font-size:20px;line-height:1.35;">${this.esc(total.total)} <span class="cell-muted" style="font-size:12px;">${this.esc(total.unit)}</span></div>`).join("")
       : `<div class="stat-value" style="font-size:20px;">—</div>`;
     box.innerHTML = `
       <div class="stat-grid" style="grid-template-columns:repeat(auto-fit,minmax(150px,1fr));margin-bottom:0;">
         <div class="stat-card"><div class="stat-label">Items</div><div class="stat-value" style="font-size:20px;">${lines.length}</div><div class="cell-muted">in the explosion</div></div>
-        <div class="stat-card"><div class="stat-label">Make</div><div class="stat-value" style="font-size:20px;">${make}</div><div class="cell-muted">planned production orders</div></div>
-        <div class="stat-card"><div class="stat-label">Buy</div><div class="stat-value" style="font-size:20px;">${buy}</div><div class="cell-muted">to buy</div></div>
-        <div class="stat-card"${short ? ` style="border-color:var(--color-warning);"` : ""}><div class="stat-label">Short</div><div class="stat-value" style="font-size:20px;${short ? "color:var(--warning-text);" : ""}">${short}</div><div class="cell-muted">net above zero</div></div>
+        <div class="stat-card"><div class="stat-label">Make</div><div class="stat-value" style="font-size:20px;">${make.length}</div><div class="cell-muted">planned production orders</div></div>
+        <div class="stat-card"><div class="stat-label">Buy</div><div class="stat-value" style="font-size:20px;">${buy.length}</div><div class="cell-muted">to buy</div></div>
+        <div class="stat-card"${short ? ` style="border-color:var(--color-warning);"` : ""}>
+          <div class="stat-label">Short</div>
+          <div class="stat-value" style="font-size:20px;${short ? "color:var(--warning-text);" : ""}">${short}</div>
+          <div class="cell-muted">to buy</div>
+          ${plannedOrders ? `<div class="cell-muted" style="font-size:11.5px;">${plural(plannedOrders, "planned production order")}</div>` : ""}
+        </div>
         <div class="stat-card"><div class="stat-label">Planned quantity</div>${plannedValue}<div class="cell-muted">all items, by unit</div></div>
       </div>`;
   },
@@ -654,7 +676,7 @@ const MrpView = {
     }
     box.innerHTML = `
       <table class="data-table">
-        <thead><tr><th>NUMBER</th><th>WHEN</th><th>LINES</th><th class="num">SHORT</th><th>STATUS</th></tr></thead>
+        <thead><tr><th>NUMBER</th><th>WHEN</th><th>LINES</th><th class="num">NET &gt; 0</th><th>STATUS</th></tr></thead>
         <tbody>
           ${rows
             .map((run) => {
