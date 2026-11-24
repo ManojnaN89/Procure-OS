@@ -16,6 +16,7 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from p2p.formulas import mrp
 from p2p.platform import audit
 from p2p.platform.sod import Actor
 
@@ -122,10 +123,14 @@ def _line(row: dict[str, Any], index: int) -> _Line:
 
 
 def import_bom(db: Session, actor: Actor, rows: list[dict[str, Any]]) -> BomCounts:
-    """Upsert these BOM rows by (parent, version) and line number. Commits; returns what it did."""
+    """Upsert these BOM rows by (parent, version) and line number. Commits; returns what it did.
+
+    A bill that would come round to itself is refused with the loop in the reason: every bill the ERP sends comes
+    through here, and a loop would make every MRP run that stands on it fail.
+    """
     counts = BomCounts()
     headers: dict[tuple[str, int], _Header] = {}
-    items = set(db.execute(text("select code from item")).scalars())
+    items = {str(r[0]): str(r[1]) for r in db.execute(text("select code, coalesce(make_or_buy, 'buy') from item"))}
     for index, row in enumerate(rows, start=2):
         try:
             parent, version, starts, status = _header(row)
@@ -139,6 +144,16 @@ def import_bom(db: Session, actor: Actor, rows: list[dict[str, Any]]) -> BomCoun
             continue
         header = headers.setdefault((parent, version), _Header(parent, version, starts, status))
         header.lines.append(line)
+
+    graph = _graph(db, headers, items)
+    for key in sorted(headers):
+        circle = mrp.loop(graph, start=key[0])  # only a made item's bill is exploded, so only its can loop
+        if circle is None:
+            continue
+        reason = f"the bill of materials loops: {' -> '.join(circle)}"
+        for line in headers[key].lines:
+            counts.rows.append((line.key, "rejected", reason))
+        del headers[key]
 
     for (parent, version), header in sorted(headers.items()):
         bom_id = _upsert_header(db, header)
@@ -157,6 +172,25 @@ def import_bom(db: Session, actor: Actor, rows: list[dict[str, Any]]) -> BomCoun
         )  # fmt: skip
     db.commit()
     return counts
+
+
+def _graph(db: Session, headers: dict[tuple[str, int], _Header], items: dict[str, str]) -> dict[str, list[str]]:
+    """Parent -> components as the import would leave it: the bills already here, with the rows being sent in place of
+    the parent they re-send. Only made items are kept, because only a made item is ever exploded."""
+    incoming = {parent for parent, _version in headers}
+    edges: dict[str, list[str]] = {}
+    for parent, component in db.execute(
+        text(
+            "select b.parent_item_code, l.component_item_code from bom b join bom_line l on l.bom_id = b.id "
+            "where b.status = 'active' and b.version = (select max(b2.version) from bom b2 "
+            "where b2.parent_item_code = b.parent_item_code and b2.status = 'active')"
+        )
+    ):
+        if str(parent) not in incoming:
+            edges.setdefault(str(parent), []).append(str(component))
+    for (parent, _version), header in headers.items():
+        edges[parent] = [line.component for line in header.lines]
+    return {parent: components for parent, components in edges.items() if items.get(parent) == "make"}
 
 
 def _upsert_header(db: Session, header: _Header) -> int:

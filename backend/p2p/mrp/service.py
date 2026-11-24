@@ -225,7 +225,19 @@ def _in_time(incoming: Sequence[Incoming], needs: dict[str, date]) -> dict[str, 
 def _explode(read: Plan) -> list[mrp.Planned]:
     """The plan through the bills of materials. Incoming depends on each item's need date, so the explosion runs first
     with no incoming (which yields the need dates: they come from the plan, the bills and the lead times, not from the
-    buckets), then again with the quantity each item has promised by its own need date."""
+    buckets), then again with the quantity each item has promised by its own need date.
+
+    A plan line for an item that is made but has no bill of materials in force is refused, naming it: there is nothing
+    to explode, and buying a product the plant makes would order what the ERP cannot build."""
+    for order in read.orders:
+        code = str(order["product_code"])
+        facts = read.items.get(code)
+        if facts is not None and facts.make_or_buy == "make" and code not in read.boms:
+            raise MrpError(
+                f"{order['order_no']} asks for {code} ({read.names.get(code, code)}), which is made but has no bill of "
+                f"materials in force on {read.today.isoformat()}: add its bill of materials in the ERP, or mark {code} "
+                "as bought"
+            )
     demands = [
         mrp.Demand(
             item=str(o["product_code"]),
