@@ -59,8 +59,8 @@ function planStageName(key) {
 
 /** Which stage a row of My work belongs to, so the same words are on every screen (section key from /api/workspace). */
 const PLAN_STAGE_OF_SECTION = {
-  store_checks: "check", drafts: "request", returned: "request", requests: "approval", orders: "approval",
-  to_source: "rfq", rfq_sends: "rfq", rfq_wait: "rfq", rfq_award: "rfq", awards: "rfq", contracts_to_activate: "rfq",
+  store_checks: "check", requests: "approval", orders: "approval", to_source: "rfq", rfq_sends: "rfq",
+  rfq_wait: "rfq", rfq_award: "rfq", awards: "rfq", contracts_to_activate: "rfq",
 };
 
 function planStageBadge(key, state) {

@@ -136,8 +136,8 @@ const StoreCheckView = {
   async confirm(no) {
     const res = await API.postJSON(`/api/store-checks/${encodeURIComponent(no)}/confirm`, {});
     if (!res.ok) {
-      this.note(this.esc(res.data.detail || "The check was not confirmed."));
       await this.render(document.getElementById("appContent"), { id: no });
+      this.note(this.esc(res.data.detail || "The check was not confirmed."));
       return;
     }
     const data = res.data;
