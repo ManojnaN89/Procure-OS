@@ -76,15 +76,27 @@ def _run(out: Outcome, company: flow_mrp.Company) -> None:
 
     # ---- after the ERP sync: two rows, seven stages each, the MRP run waiting for the planner -------------------
     rows = _rows(company)
-    flow_mrp.check(out, [r["no"] for r in rows] == wanted, f"the tracker's rows are {[r['no'] for r in rows]}, the plan {wanted}")
-    flow_mrp.check(out, len(rows) == len(plan), f"the tracker has {len(rows)} rows for {len(plan)} plan lines")
+    flow_mrp.check(
+        out,
+        [r["no"] for r in rows] == wanted,
+        f"the tracker's rows are {[r['no'] for r in rows]}, the plan {wanted}",
+    )
+    flow_mrp.check(
+        out,
+        len(rows) == len(plan),
+        f"the tracker has {len(rows)} rows for {len(plan)} plan lines",
+    )
     for row in rows:
         flow_mrp.check(
             out,
             tuple(s["key"] for s in row["stages"]) == STAGES,
             f"{row['no']}: the stages are {[s['key'] for s in row['stages']]}, the design's {list(STAGES)}",
         )
-        flow_mrp.check(out, _stage(row, "erp")["state"] == "done", f"{row['no']}: the ERP stage is not done after the sync")
+        flow_mrp.check(
+            out,
+            _stage(row, "erp")["state"] == "done",
+            f"{row['no']}: the ERP stage is not done after the sync",
+        )
         mrp = _stage(row, "mrp")
         flow_mrp.check(
             out,
@@ -103,7 +115,8 @@ def _run(out: Outcome, company: flow_mrp.Company) -> None:
         check = _stage(row, "check")
         flow_mrp.check(
             out,
-            _stage(row, "mrp")["state"] == "done" and check["state"] == "waiting"
+            _stage(row, "mrp")["state"] == "done"
+            and check["state"] == "waiting"
             and check["who"] == _person(company, "store"),
             f"{row['no']}: after the release the check stage is {check['state']} for {check['who']}, "
             f"not waiting for the storekeeper {_person(company, 'store')}",
@@ -115,15 +128,24 @@ def _run(out: Outcome, company: flow_mrp.Company) -> None:
     check = flow_mrp.proposed_check(company)
     confirmed = flow_mrp.confirm(company, int(check["id"]))
     request_no = str(confirmed["requests"][0])
-    owner_code = str(db.execute(text("select owner_code from request where no = :n"), {"n": request_no}).scalar_one())
-    owner = str(db.execute(text("select name from org_user where code = :c"), {"c": owner_code}).scalar_one())
+    owner_code = str(
+        db.execute(
+            text("select owner_code from request where no = :n"), {"n": request_no}
+        ).scalar_one()
+    )
+    owner = str(
+        db.execute(
+            text("select name from org_user where code = :c"), {"c": owner_code}
+        ).scalar_one()
+    )
     rows = _rows(company)
     for row in rows:
         done_check = _stage(row, "check")
         request = _stage(row, "request")
         flow_mrp.check(
             out,
-            done_check["state"] == "done" and done_check["who"] == _person(company, "store"),
+            done_check["state"] == "done"
+            and done_check["who"] == _person(company, "store"),
             f"{row['no']}: the confirmed check names {done_check['who']}, not the storekeeper who confirmed it "
             f"{_person(company, 'store')}",
             "medium",
@@ -135,25 +157,40 @@ def _run(out: Outcome, company: flow_mrp.Company) -> None:
         )
         flow_mrp.check(
             out,
-            request["state"] == "waiting" and request["no"] == request_no and request["who"] == owner,
+            request["state"] == "waiting"
+            and request["no"] == request_no
+            and request["who"] == owner,
             f"{row['no']}: the draft request stage is {request['state']} for {request['who']}; "
             f"{request_no} waits for {owner}",
         )
-        flow_mrp.check(out, row["waiting_on"] == owner, f"{row['no']}: the row waits on {row['waiting_on']}, not {owner}")
+        flow_mrp.check(
+            out,
+            row["waiting_on"] == owner,
+            f"{row['no']}: the row waits on {row['waiting_on']}, not {owner}",
+        )
 
     # ---- after the owner submits: the approval waits for the person the rule names -----------------------------
     from p2p.approvals import workflow
     from p2p.platform.sod import user
 
-    workflow.submit(db, company.slug, request_no, user(company.uid(company.email(owner_code))), today=lib.TODAY)
-    step = (
-        db.execute(
-            text("select approver from approval_step where request_no = :n and status = 'pending' order by round, step limit 1"),
-            {"n": request_no},
-        )
-        .scalar()
+    workflow.submit(
+        db,
+        company.slug,
+        request_no,
+        user(company.uid(company.email(owner_code))),
+        today=lib.TODAY,
     )
-    approver = str(db.execute(text("select name from org_user where code = :c"), {"c": str(step)}).scalar_one())
+    step = db.execute(
+        text(
+            "select approver from approval_step where request_no = :n and status = 'pending' order by round, step limit 1"
+        ),
+        {"n": request_no},
+    ).scalar()
+    approver = str(
+        db.execute(
+            text("select name from org_user where code = :c"), {"c": str(step)}
+        ).scalar_one()
+    )
     rows = _rows(company)
     for row in rows:
         approval = _stage(row, "approval")
@@ -164,7 +201,9 @@ def _run(out: Outcome, company: flow_mrp.Company) -> None:
         )
 
     # ---- after the approval, before sourcing: the RFQ is the next step, not "Done" -----------------------------
-    workflow.approve(db, company.slug, request_no, company.uid(company.email(str(step))))
+    workflow.approve(
+        db, company.slug, request_no, company.uid(company.email(str(step)))
+    )
     rows = _rows(company)
     for row in rows:
         flow_mrp.check(
@@ -176,7 +215,8 @@ def _run(out: Outcome, company: flow_mrp.Company) -> None:
         )
         flow_mrp.check(
             out,
-            _stage(row, "approval")["state"] == "done" and _stage(row, "rfq")["state"] == "todo",
+            _stage(row, "approval")["state"] == "done"
+            and _stage(row, "rfq")["state"] == "todo",
             f"{row['no']}: after approval the approval stage is {_stage(row, 'approval')['state']} and the RFQ "
             f"{_stage(row, 'rfq')['state']}",
         )
@@ -184,9 +224,16 @@ def _run(out: Outcome, company: flow_mrp.Company) -> None:
     # ---- after sourcing: the RFQ waits for the buyer it names --------------------------------------------------
     flow_mrp.source(company, request_no)
     buyer_code = str(
-        db.execute(text("select buyer from rfq where request_no = :n order by no limit 1"), {"n": request_no}).scalar_one()
+        db.execute(
+            text("select buyer from rfq where request_no = :n order by no limit 1"),
+            {"n": request_no},
+        ).scalar_one()
     )
-    buyer = str(db.execute(text("select name from org_user where code = :c"), {"c": buyer_code}).scalar_one())
+    buyer = str(
+        db.execute(
+            text("select name from org_user where code = :c"), {"c": buyer_code}
+        ).scalar_one()
+    )
     rows = _rows(company)
     for row in rows:
         rfq = _stage(row, "rfq")
@@ -195,8 +242,16 @@ def _run(out: Outcome, company: flow_mrp.Company) -> None:
             rfq["state"] == "waiting" and rfq["who"] == buyer,
             f"{row['no']}: the RFQ stage waits for {rfq['who']}, not the buyer {buyer} who confirms sending",
         )
-        flow_mrp.check(out, row["waiting_on"] == buyer, f"{row['no']}: the row waits on {row['waiting_on']}, not {buyer}")
-        flow_mrp.check(out, row["stage"] == "rfq", f"{row['no']}: the row's stage is {row['stage']}, the RFQ")
+        flow_mrp.check(
+            out,
+            row["waiting_on"] == buyer,
+            f"{row['no']}: the row waits on {row['waiting_on']}, not {buyer}",
+        )
+        flow_mrp.check(
+            out,
+            row["stage"] == "rfq",
+            f"{row['no']}: the row's stage is {row['stage']}, the RFQ",
+        )
 
     out.metrics = {
         "plan rows": len(rows),

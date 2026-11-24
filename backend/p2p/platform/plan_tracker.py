@@ -300,11 +300,9 @@ class _Chain:
         return by_request
 
     def _names_for_people(self) -> None:
-        codes = {
-            str(r["approver"])
-            for r in self.requests.values()
-            if r["approver"]
-        } | {str(r["delegate"]) for r in self.requests.values() if r["delegate"]}
+        codes = {str(r["approver"]) for r in self.requests.values() if r["approver"]} | {
+            str(r["delegate"]) for r in self.requests.values() if r["delegate"]
+        }
         codes |= {str(r["owner_code"]) for r in self.requests.values() if r["owner_code"]}
         codes |= {str(r["confirmed_by"]) for r in self.check_of.values() if r["confirmed_by"]}
         codes = {c for c in codes if "@" not in c}
@@ -483,11 +481,7 @@ class _Chain:
                         else f"confirmed {_short_date(check['confirmed_at'])} · "
                         + (f"{count(short, 'line')} short" if short else "stock covers every line")
                     ),
-                    action=(
-                        f"{(store or {}).get('name') or 'the storekeeper'} confirms it"
-                        if proposed
-                        else ""
-                    ),
+                    action=(f"{(store or {}).get('name') or 'the storekeeper'} confirms it" if proposed else ""),
                     href=f"#/store-check/{check['no']}",
                     label=f"Store check {check['no']}",
                 )
@@ -574,7 +568,9 @@ class _Chain:
             status = str(request["status"])
             approver = self.name(str(request["delegate"] or request["approver"]))
             if status in {"draft"}:
-                out.append(_stage("approval", "todo", detail="not submitted yet", href=f"#/requisitions/{request['no']}"))
+                out.append(
+                    _stage("approval", "todo", detail="not submitted yet", href=f"#/requisitions/{request['no']}")
+                )
             elif status in {"submitted", "pending"}:
                 out.append(
                     _stage(
@@ -627,7 +623,10 @@ class _Chain:
         else:
             status = str(rfq["status"])
             suppliers = count(int(rfq["suppliers"]), "supplier")
-            if status in ("draft", "waiting_to_send"):  # a prepared RFQ is the buyer's to confirm, whichever state it sits in
+            if status in (
+                "draft",
+                "waiting_to_send",
+            ):  # a prepared RFQ is the buyer's to confirm, whichever state it sits in
                 buyer_name = self.name(str(rfq["buyer"])) if rfq["buyer"] else None
                 out.append(
                     _stage(
@@ -765,9 +764,12 @@ def _plan_of(db: Session, kind: str, no: str) -> str | None:
             raise NotInChain(f"There is no MRP run {no}.")
         if row[0]:
             return str(row[0])
-        if row[1] and db.execute(
-            text("select 1 from production_order where order_no = :n and status = 'open'"), {"n": str(row[1])}
-        ).first():
+        if (
+            row[1]
+            and db.execute(
+                text("select 1 from production_order where order_no = :n and status = 'open'"), {"n": str(row[1])}
+            ).first()
+        ):
             return str(row[1])
         # the run planned a top-level product: the plan line that asked for it
         found = db.execute(
@@ -884,8 +886,7 @@ def chain(db: Session, kind: str, no: str) -> dict[str, Any]:
                 "href": st["href"],
                 "who": st["who"],
                 "current": bool(
-                    (kind == "plan" and st["key"] == line["stage"])
-                    or (st["key"] == kind and str(st["no"] or "") == no)
+                    (kind == "plan" and st["key"] == line["stage"]) or (st["key"] == kind and str(st["no"] or "") == no)
                 ),
             }
         )
@@ -905,9 +906,7 @@ def next_step(db: Session, kind: str, no: str) -> dict[str, Any]:
         raise NotInChain(f"There is no trace of that kind ({kind}).")
     plan_no = _plan_of(db, kind, no)
     if plan_no is None:
-        raise NotInChain(
-            f"{STAGE_NAMES.get(kind, kind)} {no} is not on a plan line yet, so there is nothing after it."
-        )
+        raise NotInChain(f"{STAGE_NAMES.get(kind, kind)} {no} is not on a plan line yet, so there is nothing after it.")
     rows = [r for r in _Chain(db, plan_no, focus=(kind, no)).rows() if r["no"] == plan_no]
     if not rows:
         raise NotInChain(f"There is no {STAGE_NAMES.get(kind, kind).lower()} {no} in an open plan line.")
@@ -965,10 +964,7 @@ def _sentence(line: dict[str, Any], stage: dict[str, Any]) -> str:
             )
         return f"Plan line {plan}: the store check has not been proposed yet."
     if stage["key"] == "shortage":
-        return (
-            f"{stage['label']} confirmed: {stage['detail']}."
-            + (f" Next: {action}." if action else "")
-        )
+        return f"{stage['label']} confirmed: {stage['detail']}." + (f" Next: {action}." if action else "")
     if stage["key"] == "request":
         if stage["no"]:
             return f"{stage['label']} is {stage['detail'].split(' · ')[-1]}." + (f" Next: {action}." if action else "")

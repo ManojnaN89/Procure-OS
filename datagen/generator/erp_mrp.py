@@ -56,7 +56,17 @@ BOM = [
     "scrap_pct",
 ]  # fmt: skip
 STOCK = ["item_code", "location_code", "qty"]
-OPEN_POS = ["po_no", "supplier_code", "location_code", "item_code", "qty", "uom", "price", "promised_date", "status"]
+OPEN_POS = [
+    "po_no",
+    "supplier_code",
+    "location_code",
+    "item_code",
+    "qty",
+    "uom",
+    "price",
+    "promised_date",
+    "status",
+]
 PLAN = ["order_no", "product_code", "qty", "need_by", "location_code", "reason"]
 EXPECTED = [
     "item_code", "level", "make_or_buy", "need_date", "gross", "on_hand", "incoming", "safety", "net",
@@ -173,7 +183,9 @@ def _usable(profile: Any) -> dict[str, Decimal]:
     """What the store can put against a need: the demo's opening count less the lots it holds back, or, for an item it
     does not count, the closing stock less what history left in quarantine or blocked."""
     block = profile.data.get("demo_stock") or {}
-    counted = {code: Decimal(str(qty)) for code, qty in (block.get("items") or {}).items()}
+    counted = {
+        code: Decimal(str(qty)) for code, qty in (block.get("items") or {}).items()
+    }
     held: dict[str, Decimal] = defaultdict(Decimal)
     for row in profile.data.get("held") or []:
         held[row[1]] += Decimal(str(row[5]))
@@ -182,7 +194,10 @@ def _usable(profile: Any) -> dict[str, Decimal]:
         if "on_hand" not in item:
             continue  # not stocked: a made item, or a service
         if item["code"] in counted:
-            out = sum(Decimal(str((block.get(kind) or {}).get(item["code"], 0))) for kind in ("quarantine", "blocked"))
+            out = sum(
+                Decimal(str((block.get(kind) or {}).get(item["code"], 0)))
+                for kind in ("quarantine", "blocked")
+            )
             usable[item["code"]] = counted[item["code"]] - out
         else:
             usable[item["code"]] = Decimal(str(item["on_hand"])) - held[item["code"]]
@@ -196,7 +211,9 @@ def _safety(profile: Any) -> dict[str, Decimal]:
     for item in profile["items"]:
         if "reorder" in item and len(item["reorder"]) > 2:
             safety[item["code"]] = Decimal(str(item["reorder"][2]))
-    safety.update({code: Decimal(str(qty)) for code, qty in (block.get("safety") or {}).items()})
+    safety.update(
+        {code: Decimal(str(qty)) for code, qty in (block.get("safety") or {}).items()}
+    )
     return safety
 
 
@@ -204,7 +221,9 @@ def _incoming(profile: Any) -> dict[str, list[tuple[date, Decimal]]]:
     """Acknowledged orders by item, with the day each is promised."""
     promised: dict[str, list[tuple[date, Decimal]]] = defaultdict(list)
     for row in profile["mrp"].get("open_pos") or []:
-        promised[row["item"]].append((date.fromisoformat(str(row["promised"])), Decimal(str(row["qty"]))))
+        promised[row["item"]].append(
+            (date.fromisoformat(str(row["promised"])), Decimal(str(row["qty"])))
+        )
     return promised
 
 
@@ -213,9 +232,14 @@ def _stock(profile: Any) -> list[dict[str, str]]:
     plant = str(profile["mrp"]["plant"])
     usable = _usable(profile)
     return [
-        {"item_code": item["code"], "location_code": plant, "qty": _q(usable[item["code"]])}
+        {
+            "item_code": item["code"],
+            "location_code": plant,
+            "qty": _q(usable[item["code"]]),
+        }
         for item in profile["items"]
-        if item["code"] in profile["mrp"]["items"] and usable.get(item["code"], Decimal(0)) > 0
+        if item["code"] in profile["mrp"]["items"]
+        and usable.get(item["code"], Decimal(0)) > 0
     ]
 
 
@@ -277,7 +301,10 @@ def _holidays(state_code: str) -> set[date]:
             continue
         for row in read(path):
             scope = row[column] if column else "central"
-            if scope in ("central", state_code) and (row.get("type") or "closed") == "closed":
+            if (
+                scope in ("central", state_code)
+                and (row.get("type") or "closed") == "closed"
+            ):
                 days.add(date.fromisoformat(row["date"]))
     return days
 
@@ -310,12 +337,20 @@ def _answer(profile: Any) -> list[dict[str, str]]:
     children: dict[str, list[tuple[str, Decimal, Decimal]]] = defaultdict(list)
     for parent, lines in (mrp.get("bom") or {}).items():
         for line in lines:
-            children[parent].append((line["component"], Decimal(str(line["qty_per"])), Decimal(str(line["scrap"]))))
+            children[parent].append(
+                (
+                    line["component"],
+                    Decimal(str(line["qty_per"])),
+                    Decimal(str(line["scrap"])),
+                )
+            )
 
     # what each item is claimed for: a quantity and the day it is wanted, from the plan or from a parent's order date
     claims: dict[str, list[tuple[Decimal, date]]] = defaultdict(list)
     for row in mrp["plan"]:
-        claims[row["product"]].append((Decimal(str(row["qty"])), date.fromisoformat(str(row["need_by"]))))
+        claims[row["product"]].append(
+            (Decimal(str(row["qty"])), date.fromisoformat(str(row["need_by"])))
+        )
 
     answer: dict[str, dict[str, str]] = {}
     for level in sorted({facts_of["level"] for facts_of in facts.values()}):
@@ -325,9 +360,14 @@ def _answer(profile: Any) -> list[dict[str, str]]:
             need_date = min(day for _, day in claims[code])
             on_hand = usable.get(code, Decimal(0))
             keep = safety.get(code, Decimal(0))
-            incoming = sum((qty for day, qty in promised.get(code, []) if day <= need_date), Decimal(0)).quantize(QTY)
+            incoming = sum(
+                (qty for day, qty in promised.get(code, []) if day <= need_date),
+                Decimal(0),
+            ).quantize(QTY)
             net = max(Decimal(0), gross + keep - on_hand - incoming).quantize(QTY)
-            planned = (max(net, facts_of["lot"]) if net > 0 else Decimal(0)).quantize(QTY)
+            planned = (max(net, facts_of["lot"]) if net > 0 else Decimal(0)).quantize(
+                QTY
+            )
             order_by = _days_before(need_date, facts_of["lead"], calendar)
             answer[code] = {
                 "item_code": code,
@@ -345,8 +385,15 @@ def _answer(profile: Any) -> list[dict[str, str]]:
             }
             if facts_of["make_or_buy"] == "make" and planned > 0:
                 for component, qty_per, scrap in children[code]:
-                    claims[component].append((planned * qty_per * (Decimal(1) + scrap / Decimal(100)), order_by))
-    return [answer[code] for code in sorted(answer, key=lambda c: (facts[c]["level"], c))]
+                    claims[component].append(
+                        (
+                            planned * qty_per * (Decimal(1) + scrap / Decimal(100)),
+                            order_by,
+                        )
+                    )
+    return [
+        answer[code] for code in sorted(answer, key=lambda c: (facts[c]["level"], c))
+    ]
 
 
 # ---- checks ----------------------------------------------------------------------------------
@@ -376,42 +423,75 @@ def problems(out: Path, profile: Any) -> list[str]:
         for what in ("parent_item_code", "component_item_code"):
             if row[what] not in known:
                 found.append(f"erp/bom.csv: {row[what]} is not in the item master")
-        if level.get(row["parent_item_code"], 0) >= level.get(row["component_item_code"], 0):
-            found.append(f"erp/bom.csv: {row['component_item_code']} is not below {row['parent_item_code']}")
+        if level.get(row["parent_item_code"], 0) >= level.get(
+            row["component_item_code"], 0
+        ):
+            found.append(
+                f"erp/bom.csv: {row['component_item_code']} is not below {row['parent_item_code']}"
+            )
         if made.get(row["parent_item_code"]) != "make":
-            found.append(f"erp/bom.csv: {row['parent_item_code']} is bought but has a bill of materials")
+            found.append(
+                f"erp/bom.csv: {row['parent_item_code']} is bought but has a bill of materials"
+            )
         if row["uom"] != unit.get(row["component_item_code"]):
-            found.append(f"erp/bom.csv: {row['component_item_code']} is in {row['uom']}, not its own unit")
-        if Decimal(row["qty_per"]) <= 0 or not Decimal("0") <= Decimal(row["scrap_pct"]) < 100:
-            found.append(f"erp/bom.csv: {row['parent_item_code']} line {row['line_no']} has no quantity or bad scrap")
+            found.append(
+                f"erp/bom.csv: {row['component_item_code']} is in {row['uom']}, not its own unit"
+            )
+        if (
+            Decimal(row["qty_per"]) <= 0
+            or not Decimal(0) <= Decimal(row["scrap_pct"]) < 100
+        ):
+            found.append(
+                f"erp/bom.csv: {row['parent_item_code']} line {row['line_no']} has no quantity or bad scrap"
+            )
     for row in t["stock_on_hand"]:
         if row["item_code"] not in known or Decimal(row["qty"]) <= 0:
-            found.append(f"erp/stock_on_hand.csv: {row['item_code']} {row['qty']} is not usable stock of an item")
+            found.append(
+                f"erp/stock_on_hand.csv: {row['item_code']} {row['qty']} is not usable stock of an item"
+            )
     for row in t["open_pos"]:
         if row["item_code"] not in known or row["status"] != "acknowledged":
-            found.append(f"erp/open_pos.csv: {row['po_no']} is not an acknowledged order for an item of the plan")
+            found.append(
+                f"erp/open_pos.csv: {row['po_no']} is not an acknowledged order for an item of the plan"
+            )
         if Decimal(row["qty"]) <= 0 or not row["promised_date"]:
-            found.append(f"erp/open_pos.csv: {row['po_no']} has no quantity or no promised date")
+            found.append(
+                f"erp/open_pos.csv: {row['po_no']} has no quantity or no promised date"
+            )
     for row in t["production_plan"]:
         product = row["product_code"]
         if product not in known:
-            found.append(f"erp/production_plan.csv: {product} is not an item of the plan")
+            found.append(
+                f"erp/production_plan.csv: {product} is not an item of the plan"
+            )
         elif made.get(product) == "make" and product not in billed:
-            found.append(f"erp/production_plan.csv: {product} is made but has no bill of materials")
+            found.append(
+                f"erp/production_plan.csv: {product} is made but has no bill of materials"
+            )
         elif made.get(product) == "buy" and product in billed:
-            found.append(f"erp/production_plan.csv: {product} is bought but has a bill of materials")
+            found.append(
+                f"erp/production_plan.csv: {product} is bought but has a bill of materials"
+            )
         if Decimal(row["qty"]) <= 0:
             found.append(f"erp/production_plan.csv: {row['order_no']} has no quantity")
     worked = _answer(profile)
     if t["mrp_expected"] != worked:
-        found.append("erp/mrp_expected.csv is not the worked answer of the bills, the stock and the plan")
+        found.append(
+            "erp/mrp_expected.csv is not the worked answer of the bills, the stock and the plan"
+        )
     if sorted(row["item_code"] for row in t["mrp_expected"]) != sorted(known):
         found.append("erp/mrp_expected.csv does not have a line for every item")
     for row in t["mrp_expected"]:
         if row["order_by"] > row["need_date"]:
-            found.append(f"erp/mrp_expected.csv: {row['item_code']} is ordered after it is needed")
+            found.append(
+                f"erp/mrp_expected.csv: {row['item_code']} is ordered after it is needed"
+            )
         if not calendar.is_working(date.fromisoformat(row["order_by"])):
-            found.append(f"erp/mrp_expected.csv: {row['item_code']} is ordered on a day the plant is closed")
+            found.append(
+                f"erp/mrp_expected.csv: {row['item_code']} is ordered on a day the plant is closed"
+            )
         if row["level"] != str(level.get(row["item_code"], -1)):
-            found.append(f"erp/mrp_expected.csv: {row['item_code']} is at the wrong level")
+            found.append(
+                f"erp/mrp_expected.csv: {row['item_code']} is at the wrong level"
+            )
     return found
