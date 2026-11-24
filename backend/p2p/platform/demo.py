@@ -14,6 +14,10 @@ its band says, sent, the supplier's promise recorded), so the check proposal sho
 come from the company's catalogue folder `demo_inputs/` (no paint, no double bearings); a plain `demo reset` leaves the
 dataset's own stock and components, and no documents, which is what the tests and the evals want.
 
+`demo reset apex --mrp` is the ERP-to-MRP demo: instead of loading the dataset's demand files, it syncs the company from
+the simulated ERP (item master, bills of materials, stock on hand, open orders and the production plan) and leaves it
+ready for the planner's **Run MRP** - no file upload anywhere in that path.
+
 The logins are written to `.dev-credentials` (git-ignored). It refuses to run against any database that is not on this
 machine. Running it twice leaves one company and one set of logins.
 """
@@ -73,6 +77,7 @@ class DemoResult:
     stock: ImportReport | None = None  # the stock history, when the dataset has one
     demand: DemandReport | None = None  # the ERP's demand (production orders), when the dataset has it
     order: str | None = None  # the order the company starts with (`with_order`)
+    sync: dict[str, Any] | None = None  # the simulated ERP's sync (`with_mrp`): what it loaded, by entity
     credentials_file: Path | None = None
 
 
@@ -236,6 +241,7 @@ def reset_company(
     slug: str | None = None,
     state: str = "live",
     with_order: bool = False,
+    with_mrp: bool = False,
 ) -> DemoResult:
     """Make a demo company from nothing. Raises DemoError if the dataset does not load cleanly. It ends live, once
     readiness finds no blocker (a demo company is a running company); `state="setup"` leaves it in setup for a go-live
@@ -292,7 +298,11 @@ def reset_company(
         request_jobs.queue_daily_check(db, slug)
         if with_order:  # the acknowledged order is coming supply when the import proposes the check
             result.order = start_order(db, demo, slug)
-        if not with_order and any((folder / "inputs" / f"{kind}.csv").is_file() for kind in DEMAND_KINDS):
+        if with_mrp:
+            # the ERP-MRP demo: the company is built from the simulated ERP (item master, BOMs, stock, open POs and the
+            # production plan), and is left ready for the planner's Run MRP. The plan is the ERP's, not a file upload.
+            result.sync = sync_from_erp(db, slug, folder)
+        if not with_mrp and not with_order and any((folder / "inputs" / f"{kind}.csv").is_file() for kind in DEMAND_KINDS):
             # the walk-through's company starts with the files to upload, not the demand already loaded
             result.demand = import_demand(db, folder, tenant=slug)
             if result.demand.rejected:
@@ -307,6 +317,20 @@ def reset_company(
     if state == "live":
         go_live(slug)
     return result
+
+
+def sync_from_erp(db: Session, slug: str, folder: Path) -> dict[str, Any]:
+    """Build the company's master data, stock, open orders and production plan from the simulated ERP.
+
+    The ERP's own export lives in the dataset's `erp/` folder; the connector reads it and every write it makes is
+    audited, exactly as a later `Sync now` on the ERP connection screen would do. Nothing is reserved and no material
+    request is made here: the company is left ready for the planner's Run MRP.
+    """
+    from p2p.erp import sync as erp_sync  # noqa: PLC0415 - the connector package is loaded only when the demo uses it
+
+    actor = user(_person(db, slug, "admin"))
+    connection = erp_sync.ensure_connection(db, actor, folder=folder / "erp")
+    return erp_sync.sync(db, actor, connection_id=connection, trigger="demo reset")
 
 
 def _person(db: Session, slug: str, role: str) -> int:

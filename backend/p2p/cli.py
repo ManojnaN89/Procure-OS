@@ -38,6 +38,9 @@ python -m p2p.cli demo reset apex|brightwave [--dataset DIR]
         the logins go to .dev-credentials
 python -m p2p.cli demo populate [apex] [--reset]
         fills the demo company with cases at every stage of the flow (needs a company with no requests, or --reset)
+python -m p2p.cli demo reset apex --mrp
+        the ERP-to-MRP demo: builds the company from the simulated ERP (items, BOMs, stock, open orders, production
+        plan) and leaves it ready for Run MRP, with no file upload in the path
 python -m p2p.cli demo reset apex --state setup
         the same, left in setup (test data, archived at cutover) for a go-live rehearsal; a plain reset ends live
 python -m p2p.cli company state <slug> [setup --reason R --operator N]
@@ -224,6 +227,11 @@ def main(argv: list[str] | None = None) -> int:
     reset.add_argument(
         "--with-order", action="store_true", help="also make the order the profile's demo_order describes"
     )
+    reset.add_argument(
+        "--mrp",
+        action="store_true",
+        help="build the company from the simulated ERP (items, BOMs, stock, open orders, plan), ready for Run MRP",
+    )
     fill = demo.add_parser("populate")
     fill.add_argument("name", nargs="?", default="apex")
     fill.add_argument("--reset", action="store_true")
@@ -296,6 +304,7 @@ def main(argv: list[str] | None = None) -> int:
                 Path(args.dataset) if args.dataset else None,
                 state=args.state,
                 with_order=args.with_order,
+                with_mrp=args.mrp,
             )
         except DemoError as exc:
             print(f"not built: {exc}")
@@ -306,6 +315,11 @@ def main(argv: list[str] | None = None) -> int:
             moves += (
                 f", {built.demand.rows_loaded} demand rows ({len(built.demand.material_requests)} material requests)"
             )
+        if built.sync:
+            loaded_now = sum(
+                int(counts.get("loaded", 0)) + int(counts.get("updated", 0)) for counts in built.sync["counts"].values()
+            )
+            moves += f", {loaded_now} rows synced from the simulated ERP"
         print(f"company '{built.slug}' made ({args.state}): {loaded} master rows{moves}, {len(built.logins)} logins")
         if built.order:
             print(f"with the order {built.order} (acknowledged)")
