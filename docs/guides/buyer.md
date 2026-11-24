@@ -3,7 +3,7 @@
 You turn approved requests into orders.
 
 ## What you see when you log in
-**Dashboard** → **My work**: **Approved requests to source**, **RFQs waiting to be sent**, **RFQs waiting for quotes**, **RFQs with quotes to compare and award**, **Approved orders to send to the supplier**, **Sent orders waiting for the supplier's acknowledgement**, **Supplier replies to check**, **Supplier messages to read**.
+**My work** is where you land: **Approved requests to source**, **RFQs waiting to be sent**, **RFQs waiting for quotes**, **RFQs with quotes to compare and award**, **Approved orders to send to the supplier**, **Sent orders waiting for the supplier's acknowledgement**, **Supplier replies to check**, **Supplier messages to read**. **Decisions** puts all of them in one list with what each is worth and how long it has waited.
 
 ## Find a price
 1. **Requests** → click **Check stock levels** to draft requests for stock at its reorder point, then **Create and submit**.

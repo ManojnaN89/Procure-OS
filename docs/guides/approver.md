@@ -3,7 +3,7 @@
 You decide requests, orders and the sensitive things that no program may decide alone.
 
 ## What you see when you log in
-**Dashboard** → **My work**. Sections you may see: **Requests waiting for my approval**, **Orders waiting for my approval**, **Payment runs to approve**, **Blocked invoices to release**, **Supplier changes to approve**, **Orders held for a price or ceiling**, **RFQs waiting to be sent**.
+**My work** is where you land. Sections you may see: **Requests waiting for my approval**, **Orders waiting for my approval**, **Payment runs to approve**, **Blocked invoices to release**, **Supplier changes to approve**, **Orders held for a price or ceiling**, **RFQs waiting to be sent**. **Decisions** is all of them in one list, with what each is worth.
 
 ## Approve a request
 1. Click the request in **My work**, or open **Requests**.

@@ -4,7 +4,7 @@ You receive the goods and say what is wrong with them.
 
 ## What you see when you log in
 
-**Dashboard** → **My work**: **Orders with goods to come**, **Receipts waiting for inspection** and **Stock check to confirm**.
+**My work** is where you land: **Orders with goods to come**, **Receipts waiting for inspection** and **Stock check to confirm**. **Decisions** is the same work in one list, oldest first.
 
 ## Confirm the stock check first
 

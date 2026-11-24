@@ -1,0 +1,279 @@
+"""The one Decisions inbox: everything waiting for a decision from one person, read only.
+
+Nothing is decided here. Each item comes from the service that already owns that decision: an approval step of a
+request or an order, a period award, a proposal (supplier status, a setup change, a payment run, a blocked invoice),
+the store's confirmation of a check, and the service a requester confirms. The screen shows one list, oldest first,
+with what the decision is, what it is worth, how long it has waited in working days, and where it is decided.
+"""
+
+from datetime import date, datetime
+from decimal import Decimal
+from typing import Any
+
+from sqlalchemy import text
+from sqlalchemy.orm import Session
+
+from p2p.approvals.workflow import name_of, org_code_of
+from p2p.formulas.calendar import IST, BusinessCalendar
+from p2p.formulas.kpis import working_days_between
+from p2p.platform import permissions
+from p2p.platform.rows import rows
+
+
+def _waited(since: datetime | None, today: date, calendar: BusinessCalendar) -> int:
+    """Working days from the day the decision started waiting (in India's day) up to the business day."""
+    return 0 if since is None else working_days_between(since.astimezone(IST).date(), today, calendar)
+
+
+def _item(
+    kind: str,
+    label: str,
+    *,
+    what: str,
+    record: str,
+    link: str,
+    detail: str = "",
+    value: Decimal | None = None,
+    since: datetime | None,
+    today: date,
+    calendar: BusinessCalendar,
+) -> dict[str, Any]:
+    """One decision, in the words of the screen: what it is, what it is worth, how long it has waited."""
+    return {
+        "kind": kind,
+        "kind_label": label,
+        "what": what,
+        "detail": detail,
+        "record": record,
+        "value": str(value.quantize(Decimal("0.01"))) if value is not None else None,
+        "since": since.isoformat() if since is not None else None,
+        "age_days": _waited(since, today, calendar),
+        "link": link,
+    }
+
+
+def _request_approvals(db: Session, org: str, today: date, cal: BusinessCalendar) -> list[dict[str, Any]]:
+    out = []
+    for r in rows(
+        db,
+        "select r.no, r.total_value, r.department_code, r.submitted_at, s.step, "
+        "(select count(*) from approval_step x where x.request_no = r.no and x.round = r.approval_round) as steps "
+        "from approval_step s join request r on r.no = s.request_no where s.status = 'pending' "
+        "and s.round = r.approval_round and r.status = 'submitted' and (s.approver = :o or s.delegate = :o) "
+        "order by r.submitted_at nulls last, r.no",
+        o=org,
+    ):
+        where = [f"step {r['step']} of {r['steps']}"]
+        if r["department_code"]:
+            where.append(r["department_code"])
+        out.append(
+            _item(
+                "request_approval",
+                "Request approval",
+                what=r["no"],
+                record=r["no"],
+                link=f"#/requisitions/{r['no']}",
+                detail=" · ".join(where),
+                value=r["total_value"],
+                since=r["submitted_at"],
+                today=today,
+                calendar=cal,
+            )
+        )
+    return out
+
+
+def _order_approvals(db: Session, org: str, today: date, cal: BusinessCalendar) -> list[dict[str, Any]]:
+    out = []
+    for r in rows(
+        db,
+        "select p.no, p.total, p.created_at, coalesce(s.trade_name, s.legal_name) as supplier, a.step "
+        "from po_approval_step a join po p on p.no = a.po_no join supplier s on s.code = p.supplier_code "
+        "where a.status = 'pending' and a.round = p.approval_round and p.status = 'submitted' "
+        "and (a.approver = :o or a.delegate = :o) order by p.created_at, p.no",
+        o=org,
+    ):
+        out.append(
+            _item(
+                "order_approval",
+                "Order approval",
+                what=r["no"],
+                record=r["no"],
+                link=f"#/purchase-orders/{r['no']}",
+                detail=f"step {r['step']} · {r['supplier']}",
+                value=r["total"],
+                since=r["created_at"],
+                today=today,
+                calendar=cal,
+            )
+        )
+    return out
+
+
+def _awards(db: Session, org: str, today: date, cal: BusinessCalendar) -> list[dict[str, Any]]:
+    """A period award waiting for the person the po band names (not made by them)."""
+    return [
+        _item(
+            "award",
+            "Award",
+            what=r["rfq_no"],
+            record=r["rfq_no"],
+            link=f"#/rfqs/{r['rfq_no']}",
+            detail="the recommendation of what to award",
+            value=r["value_total"],
+            since=r["proposed_at"],
+            today=today,
+            calendar=cal,
+        )
+        for r in rows(
+            db,
+            "select rfq_no, value_total, proposed_at from award_decision where status = 'waiting' "
+            "and (approver = :o or delegate = :o) order by proposed_at",
+            o=org,
+        )
+    ]
+
+
+# what each proposal action is called on the list, and the screen that decides it
+PROPOSALS = {
+    "rfq.send": ("RFQ to send", "#/rfqs"),
+    "rfq.award_approve": ("Award", "#/rfqs"),
+    "rfq.award_short": ("Award with too few quotes", "#/rfqs"),
+    "sourcing.agree_direct": ("Direct buy", "#/rfqs"),
+    "sourcing.loosen_route": ("Looser buying route", "#/rfqs"),
+    "payment_run.approve": ("Payment run", "#/payments"),
+    "invoice.release_block": ("Blocked invoice", "#/invoices"),
+    "supplier.set_status": ("Supplier status", "#/vendors"),
+    "supplier.set_bank": ("Supplier bank change", "#/vendors"),
+    "supplier.approve_category": ("Supplier category", "#/vendors"),
+    "po.accept_variance": ("Order variance", "#/purchase-orders"),
+    "po.supplier_price": ("Supplier price change", "#/purchase-orders"),
+    "contract.price_version": ("Contract price change", "#/contracts"),
+    "receipt.unordered": ("Goods without an order", "#/receive-without-order"),
+    "stock.safety_override": ("Use safety stock", "#/inventory"),
+    "forward_buy.approve": ("Forward buy", "#/requisitions"),
+    "budget.adjust": ("Budget change", "/admin/setup"),
+    "setup.change": ("Setup change", "/admin/setup"),
+}
+
+
+def _proposals(db: Session, user_id: int, today: date, cal: BusinessCalendar) -> list[dict[str, Any]]:
+    """A proposal waits for anyone who holds the permission it needs, never for the person who made it."""
+    out = []
+    for p in rows(
+        db,
+        "select p.id, p.action, p.summary, p.value, p.created_at, p.proposed_by_type, p.proposed_by_id "
+        "from proposal p where p.status = 'pending' and exists (select 1 from user_role ur "
+        "join role_permission rp on rp.role = ur.role where ur.user_id = :u and rp.action = p.required_permission) "
+        "order by p.created_at, p.id",
+        u=user_id,
+    ):
+        if p["proposed_by_type"] == "user" and p["proposed_by_id"] == str(user_id):
+            continue
+        if p["action"] == "invoice.release_block":
+            entered = db.execute(
+                text(
+                    "select entered_by from invoice where no = (select payload->>'invoice' from proposal where id = :i)"
+                ),
+                {"i": p["id"]},
+            ).scalar()
+            if entered == str(user_id):
+                continue
+        label, link = PROPOSALS.get(p["action"], ("Proposal", "/admin/approvals"))
+        asked_by = name_of(db, p["proposed_by_id"]) if p["proposed_by_type"] == "user" else "an agent"
+        out.append(
+            _item(
+                p["action"],
+                label,
+                what=p["summary"][:120],
+                record=f"proposal {p['id']}",
+                link=link,
+                detail=f"asked by {asked_by}" if asked_by else "",
+                value=p["value"],
+                since=p["created_at"],
+                today=today,
+                calendar=cal,
+            )
+        )
+    return out
+
+
+def _store_checks(db: Session, today: date, cal: BusinessCalendar) -> list[dict[str, Any]]:
+    """A check the storekeeper confirms: what it saw, and how much of it the shelf could not cover."""
+    return [
+        _item(
+            "store_check",
+            "Store check",
+            what=r["mr_no"],
+            record=r["no"],
+            link=f"#/store-check/{r['no']}",
+            detail=f"{r['order_no'] or 'no order'}: {r['short']} short",
+            since=r["created_at"],
+            today=today,
+            calendar=cal,
+        )
+        for r in rows(
+            db,
+            "select c.no, c.mr_no, c.created_at, m.order_no, "
+            "(select count(*) from stock_check_line l where l.check_id = c.id and l.uncovered > 0) as short "
+            "from stock_check c join material_request m on m.no = c.mr_no where c.status = 'proposed' "
+            "order by c.created_at, c.no",
+        )
+    ]
+
+
+def _services(db: Session, org: str, today: date, cal: BusinessCalendar) -> list[dict[str, Any]]:
+    """A service the person asked for, waiting for their confirmation (the confirmation is its receipt)."""
+    from p2p.receiving import services  # noqa: PLC0415 - receiving builds on the platform, kept out of its import
+
+    lines = services.open_lines(db, for_person=org)
+    if not lines:
+        return []
+    sent = {
+        r["no"]: r["sent_at"]
+        for r in rows(
+            db,
+            "select no, sent_at from po where no = any(:nos)",
+            nos=sorted({str(line["po_no"]) for line in lines}),
+        )
+    }
+    return [
+        _item(
+            "service_confirmation",
+            "Service confirmation",
+            what=f"{line['po_no']} · {line['description']}",
+            record=f"{line['po_no']} line {line['line_no']}",
+            link="#/services",
+            detail=f"{line['supplier']} · {line['left']} {line['uom'] or ''} left to confirm".replace("  ", " "),
+            value=(Decimal(line["left"]) * Decimal(line["unit_price"])).quantize(Decimal("0.01")),
+            since=sent.get(str(line["po_no"])),
+            today=today,
+            calendar=cal,
+        )
+        for line in lines
+    ]
+
+
+def inbox(db: Session, user_id: int, today: date, calendar: BusinessCalendar) -> dict[str, Any]:
+    """Every decision waiting for this person, oldest first. The same item never appears twice."""
+    org = org_code_of(db, user_id)
+    items: list[dict[str, Any]] = []
+    if org is not None:
+        items += _request_approvals(db, org, today, calendar)
+        items += _order_approvals(db, org, today, calendar)
+        items += _awards(db, org, today, calendar)
+        items += _services(db, org, today, calendar)
+    items += _proposals(db, user_id, today, calendar)
+    if permissions.can_anywhere(db, user_id, "material.manage"):  # only the store decides a check
+        items += _store_checks(db, today, calendar)
+    items.sort(key=lambda i: (-int(i["age_days"]), str(i["kind"]), str(i["record"])))
+    counted: dict[str, dict[str, Any]] = {}
+    for i in items:
+        seen = counted.setdefault(str(i["kind"]), {"kind": i["kind"], "kind_label": i["kind_label"], "count": 0})
+        seen["count"] = int(seen["count"]) + 1
+    return {
+        "as_of": today.isoformat(),
+        "total": len(items),
+        "by_kind": sorted(counted.values(), key=lambda c: (-int(c["count"]), str(c["kind_label"]))),
+        "items": items,
+    }

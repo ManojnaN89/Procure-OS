@@ -18,7 +18,7 @@ from p2p.formulas.kpis import BUCKETS, working_days_between
 from p2p.formulas.money import format_inr
 from p2p.formulas.words import count
 from p2p.invoices import payment
-from p2p.platform import alerts, control_tower, exceptions, reference, routing
+from p2p.platform import alerts, control_tower, decisions, exceptions, reference, routing
 from p2p.platform.permissions import can_anywhere
 from p2p.platform.rows import rows as _rows
 from p2p.requests import replenishment
@@ -566,6 +566,12 @@ def _approver_proposals_only(db: Session, user_id: int, role: str, roles: list[s
         for s in _approver(db, user_id, None)
         if s["key"] in {"rfq_sends", "payment_runs", "releases", "suppliers", "variances"}
     ]
+
+
+@router.get("/decisions")
+def decisions_inbox(db: Db, ctx: Ctx) -> dict[str, Any]:
+    """Everything waiting for a decision from this person, oldest first: approvals, proposals, awards, checks, services."""
+    return decisions.inbox(db, ctx.user_id, business_today(), reference.calendar_for(db))
 
 
 @router.get("/control-tower")

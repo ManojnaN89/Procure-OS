@@ -12,6 +12,8 @@ from test_web_shell import PASSWORD, URL, Company, browser, company, server  # n
 LAPTOP = {"width": 1366, "height": 800}
 PHONE = {"width": 390, "height": 844}
 PAGES = [
+    "my-work",
+    "decisions",
     "dashboard",
     "rfqs",
     "requisitions",
@@ -92,85 +94,134 @@ def test_the_main_interface_asks_for_a_login_and_shows_who_is_signed_in(company:
     assert [p for p in page.problems if "401" not in p] == []  # type: ignore[attr-defined]
 
 
-MENUS = {
-    # each person's menu holds what their role can use, in the order of the flow, with the records and setup after it
-    "Admin": [
-        "Dashboard",
-        "Requests",
-        "Purchase orders",
-        "Invoices",
-        "Payments",
-        "Reconciliation",
-        "Vendors",
-        "Inventory",
-        "Exceptions",
-        "Control tower",
-        "Assistant",
-        "Settings",
-        "Help",
-        "Admin",
-    ],  # sees the flow, read only
-    "Requester": ["Dashboard", "Requests", "Confirm services", "Assistant", "Help"],
-    "Buyer": [
-        "Dashboard",
-        "Requests",
-        "Quotations",
-        "Purchase orders",
-        "Goods receipt",
-        "Receive without order",
-        "Vendors",
-        "Contracts",
-        "Inventory",
-        "Exceptions",
-        "Control tower",
-        "Assistant",
-        "Help",
-        "Admin",
-    ],  # fmt: skip
-    "Store": [
-        "Dashboard",
-        "Material requests",
-        "Requests",
-        "Purchase orders",
-        "Goods receipt",
-        "Receive without order",
-        "Confirm services",
-        "Inventory",
-        "Exceptions",
-        "Assistant",
-        "Help",
-    ],
-    "Finance": [
-        "Dashboard",
-        "Purchase orders",
-        "Invoices",
-        "Payments",
-        "Reconciliation",
-        "Vendors",  # Finance verifies supplier bank accounts
-        "Exceptions",
-        "Control tower",
-        "Assistant",
-        "Help",
-        "Admin",
-    ],  # fmt: skip
+MENUS: dict[str, dict[str, list[str]]] = {
+    # What each role's menu holds, recorded from the running app (`demo reset apex --mrp`, port 8033): at most seven
+    # items it works from, the master data it may read (its own group), and everything else under More. An item a role
+    # does not hold is never in the list.
+    "Admin": {
+        "primary": ["My work", "Decisions", "ERP connection", "MRP", "Plan to RFQ", "Requests", "Purchase orders"],
+        "master": ["Items", "BOMs", "Vendors", "Locations"],
+        "more": [
+            "Dashboard",
+            "Demand from ERP",
+            "Shortages",
+            "Invoices",
+            "Payments",
+            "Reconciliation",
+            "Inventory",
+            "Exceptions",
+            "Control tower",
+            "Assistant",
+            "Notifications",
+            "Settings",
+            "Help",
+        ],
+    },
+    "Requester": {
+        "primary": ["My work", "Decisions", "Requests", "Confirm services", "Notifications", "Assistant", "Help"],
+        "master": [],
+        "more": ["Dashboard", "Plan to RFQ"],
+    },
+    "Buyer": {
+        "primary": [
+            "My work",
+            "Decisions",
+            "Requests",
+            "Quotations",
+            "Purchase orders",
+            "Goods receipt",
+            "Plan to RFQ",
+        ],
+        "master": ["Items", "BOMs", "Vendors", "Contracts", "Locations"],
+        "more": [
+            "Dashboard",
+            "Receive without order",
+            "Inventory",
+            "Exceptions",
+            "Control tower",
+            "Assistant",
+            "Notifications",
+            "Help",
+        ],
+    },
+    "Store": {
+        "primary": [
+            "My work",
+            "Decisions",
+            "Store check",
+            "Shortages",
+            "Demand from ERP",
+            "Material requests",
+            "Goods receipt",
+        ],
+        "master": ["Items", "BOMs", "Locations"],
+        "more": [
+            "Dashboard",
+            "Plan to RFQ",
+            "Requests",
+            "Purchase orders",
+            "Receive without order",
+            "Confirm services",
+            "Inventory",
+            "Exceptions",
+            "Assistant",
+            "Notifications",
+            "Help",
+        ],
+    },
+    "Finance": {
+        "primary": [
+            "My work",
+            "Decisions",
+            "Payments",
+            "Invoices",
+            "Reconciliation",
+            "Exceptions",
+            "Purchase orders",
+        ],
+        "master": ["Vendors"],  # Finance verifies supplier bank accounts
+        "more": [
+            "Dashboard",
+            "Plan to RFQ",
+            "Control tower",
+            "Assistant",
+            "Notifications",
+            "Help",
+        ],
+    },
+    "Planner": {
+        "primary": ["My work", "Decisions", "Plan to RFQ", "MRP", "Notifications", "Assistant", "Help"],
+        "master": ["Items", "BOMs", "Locations"],
+        "more": ["Dashboard"],
+    },
 }
 
 
 @pytest.mark.parametrize("role", list(MENUS))
-def test_each_role_sees_a_menu_of_what_it_can_use_and_the_admin_link_only_when_it_may(
+def test_each_role_sees_at_most_seven_items_then_master_data_and_more_and_the_admin_link_only_when_it_may(
     company: Company, browser: Any, role: str
 ) -> None:
+    expected = MENUS[role]
     page = open_app(browser, LAPTOP)
     sign_in(page, company.emails[role])
-    expect(page.locator("#navList .nav-item:visible")).to_have_text(MENUS[role])
-    # a label with nothing under it is not shown either
-    labels = page.locator("#navList .sidebar-label:visible").all_inner_texts()
-    assert ("THE FLOW" in labels) == any(
-        n in MENUS[role] for n in ("Requests", "Quotations", "Purchase orders", "Invoices", "Payments")
-    )
-    if "Admin" in MENUS[role]:
-        page.locator("#adminLink").click()
-        page.wait_for_url(f"{URL}/admin/")
+    # the app opens on the person's own work, not the dashboard
+    assert page.url in (f"{URL}/", f"{URL}/#/my-work")
+    # the seven the role works from, in the order it works
+    assert len(expected["primary"]) <= 7
+    expect(page.locator("#navPrimary .nav-item:visible")).to_have_text(expected["primary"])
+    # master data is its own group, shown exactly when the role may read some of it
+    if expected["master"]:
+        assert page.locator("#navMasterGroup .sidebar-label:visible").inner_text().strip() == "MASTER DATA"
+        expect(page.locator("#navMaster .nav-item:visible")).to_have_text(expected["master"])
+    else:
+        expect(page.locator("#navMasterGroup .sidebar-label")).to_be_hidden()
+    # everything else waits behind More, which a person opens to reach it
+    if expected["more"]:
+        page.locator("#navMoreGroup > summary").click()
+        expect(page.locator("#navMore .nav-item:visible")).to_have_text(expected["more"])
+    # the admin area is at the foot of the menu, for whoever decides something (and the Requester never)
+    if role in ("Admin", "Buyer", "Finance"):
+        expect(page.locator("#adminLink")).to_be_visible()
     else:
         expect(page.locator("#adminLink")).to_be_hidden()
 
@@ -214,7 +265,7 @@ def test_the_assistant_opens_full_screen_by_default_and_replies(company: Company
         expect(page.locator("#fmStory")).to_contain_text("switched off")  # the test does not call a real model
         page.keyboard.press("Escape")
         expect(page.locator("#appContent")).to_be_visible()
-    finally:  # the other tests start on the dashboard
+    finally:  # the other tests start on My work, not in Focus Mode
         company.db.execute(text("update app_setting set value = 'false' where key = 'launch_in_focus_mode'"))
         company.db.execute(text("delete from app_setting where key = 'assistant_enabled'"))
         company.db.commit()
@@ -952,6 +1003,7 @@ def test_the_help_page_opens_the_guide_of_the_role_and_the_others_are_one_click_
             "AP clerk guide",
             "Finance guide",
             "Admin guide: rules and automation controls",
+            "Planner guide",
         ]
     )
     expect(buyer.locator("#guideBody strong").first).to_be_visible()  # **bold** became bold text, not stars

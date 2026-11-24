@@ -4,7 +4,7 @@ You ask for things. You see your own requests only.
 
 ## What you see when you log in
 
-**Dashboard** → **My work** shows **My drafts** and **Returned to me for changes**.
+**My work** is where you land, and shows **My drafts** and **Returned to me for changes**.
 
 ## Ask for something
 

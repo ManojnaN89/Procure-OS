@@ -22,9 +22,7 @@ def _plan(apex: Apex) -> dict[str, Any]:
     apex.db.commit()
     _orders(apex, {"MO-1": ("2026-12-05", MO1)})
     run_id = apex.db.execute(
-        text(
-            "insert into mrp_run (no, status, parameters) values ('MRP-T1', 'released', '{}'::jsonb) returning id"
-        )
+        text("insert into mrp_run (no, status, parameters) values ('MRP-T1', 'released', '{}'::jsonb) returning id")
     ).scalar_one()
     for line_no, (item, make_or_buy, qty) in enumerate((("FG-01", "make", "50"), ("RM-06", "buy", "60")), start=1):
         apex.db.execute(
@@ -126,8 +124,17 @@ def test_the_three_reads_answer_json_and_a_missing_record_says_so(apex: Apex) ->
     assert missing.status_code == 404
     assert "store check" in missing.json()["detail"].lower()
 
+    # the strip on every record page asks about records raised by hand too: it is answered with an empty chain, not a
+    # failed request in the browser's console
+    off_plan = client.get("/api/trace/chain/request/REQ-NOPE?soft=true", headers=headers)
+    assert off_plan.status_code == 200
+    assert off_plan.json()["rows"] == [] and off_plan.json()["title"] is None
+
     no_run = client.get("/api/trace/next/mrp/MRP-NOPE", headers=headers)
     assert no_run.status_code == 404 and "mrp run" in no_run.json()["detail"].lower()
+
+    nothing_next = client.get("/api/trace/next/request/REQ-NOPE?soft=true", headers=headers)
+    assert nothing_next.status_code == 200 and nothing_next.json()["message"] == ""
 
 
 def test_another_company_is_never_in_this_chain(apex: Apex) -> None:
@@ -141,5 +148,3 @@ def test_another_company_is_never_in_this_chain(apex: Apex) -> None:
 
 def _id(apex: Apex, no: str) -> int:
     return int(apex.db.execute(text("select id from stock_check where no = :n"), {"n": no}).scalar_one())
-
-

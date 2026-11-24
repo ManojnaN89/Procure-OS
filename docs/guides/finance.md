@@ -4,7 +4,7 @@ You plan the payment runs and record that the bank paid.
 
 ## What you see when you log in
 
-**Dashboard** → **My work**: **Invoices due: plan a payment run**, **Runs waiting for the owner's approval**, **Approved runs: make the bank file**, **Runs sent to the bank: record the payment**.
+**My work** is where you land: **Invoices due: plan a payment run**, **Runs waiting for the owner's approval**, **Approved runs: make the bank file**, **Runs sent to the bank: record the payment**. **Decisions** lists each payment run waiting on you.
 
 ## Plan a run
 

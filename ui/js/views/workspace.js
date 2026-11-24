@@ -77,9 +77,9 @@ const WorkspaceView = {
       </div>`;
   },
 
-  async mount(container) {
+  async mount(container, { heading = true } = {}) {
     if (!container) return;
-    container.innerHTML = `<h2 class="section-title">My work</h2><div class="empty-state" style="padding:16px;">Loading…</div>`;
+    container.innerHTML = `${heading ? `<h2 class="section-title">My work</h2>` : ""}<div class="empty-state" style="padding:16px;">Loading…</div>`;
     try {
       const w = await API.getJSON("/api/workspace");
       if (!document.body.contains(container)) return; // the person has gone to another page
@@ -98,15 +98,15 @@ const WorkspaceView = {
       const sections = (w.sections || []).filter((s) => s.count > 0).map((s) => {
         const verb = viewing ? "View" : "Next";
         // the stage this work belongs to, in the one vocabulary the tracker and the strips use
-        const stage = PLAN_STAGE_OF_SECTION[s.key];
+        const chip = stageChip(workStage(s.key), "waiting");
         return `
         <div class="todo-group">
           <div class="todo-head">
-            <h2>${this.esc(s.title)} <span class="todo-count">${this.esc(s.count)}</span>${stage ? ` ${planStageBadge(stage, "waiting")}` : ""}</h2>
+            <h2>${this.esc(s.title)} <span class="todo-count">${this.esc(s.count)}</span></h2>
             <a class="btn btn-sm" href="${this.href(s.link)}">See all</a>
           </div>
           ${s.rows.map((r) => `<a class="todo-row" href="${this.href(r.link)}">
-              <span>${stage ? `${planStageBadge(stage, "waiting")} ` : ""}${this.esc(r.label)}${r.sub ? `<span class="sub"> · ${this.esc(this.money(r.sub))}</span>` : ""}</span>
+              <span>${chip ? `${chip} ` : ""}${this.esc(r.label)}${r.sub ? `<span class="sub"> · ${this.esc(this.money(r.sub))}</span>` : ""}</span>
               <span class="go">${this.esc(verb)} ›</span></a>`).join("")}
           ${s.count > s.rows.length ? `<div class="todo-more">and ${this.esc(s.count - s.rows.length)} more</div>` : ""}
         </div>`;
@@ -116,20 +116,40 @@ const WorkspaceView = {
       const start = viewing ? "" : this.startHere(w);
       const plan = this.planSection(planLines);
       const empty = !sections && !alerts && !plan
-        ? `<div class="next-up"><strong>Nothing needs you.</strong><br>${next ? `Next: ${this.esc(next.text)}.<br><a class="btn btn-primary" href="${this.href(next.link)}">${this.esc(next.label)}</a>` : "Everything in your area is up to date."}</div>`
+        ? `<div class="next-up"><strong>Nothing is waiting for you.</strong><br>${next ? `When you have a moment: ${this.esc(next.text)}.<br><a class="btn btn-primary" href="${this.href(next.link)}">${this.esc(next.label)}</a>` : "Everything in your area is up to date."}</div>`
         : "";
       const strip = w.flow
         ? `<div class="flow-steps">${w.flow.map((f, i) => `<a class="flow-step${f.count ? " has" : ""}" href="${this.href(f.link)}"><span class="n">${this.esc(f.count)}</span><span class="t">${i + 1}. ${this.esc(f.title)}</span></a>`).join("")}</div>`
         : "";
+      const title = heading
+        ? `<h2 class="section-title">${viewing ? "Everything in the flow" : "My work"}${(w.roles || []).length ? ` <span class="cell-muted" style="font-weight:400;">· ${this.esc(w.roles.join(", "))}</span>` : ""}</h2>`
+        : "";
       container.innerHTML = `
         ${strip}
-        <h2 class="section-title">${viewing ? "Everything in the flow" : "My work"}${(w.roles || []).length ? ` <span class="cell-muted" style="font-weight:400;">· ${this.esc(w.roles.join(", "))}</span>` : ""}</h2>
+        ${title}
         ${start}
         ${plan}
         ${alerts ? `<div class="todo-group"><div class="todo-head"><h2>Alerts <span class="todo-count">${this.esc((w.alerts || []).length)}</span></h2></div>${alerts}</div>` : ""}
-        ${sections}${empty}`;
+        ${sections}${empty}
+        ${!viewing ? `<p class="cell-muted" style="margin-top:16px;">Everything waiting for a decision from you, one list: <a href="#/decisions">Decisions</a>.</p>` : ""}`;
     } catch {
-      if (document.body.contains(container)) container.innerHTML = `<h2 class="section-title">My work</h2><div class="next-up">Couldn't load your work. Reload the page; if it still fails, tell your administrator.</div>`;
+      if (document.body.contains(container)) container.innerHTML = `${heading ? `<h2 class="section-title">My work</h2>` : ""}<div class="next-up">Couldn't load your work. Reload the page; if it still fails, tell your administrator.</div>`;
     }
   },
 };
+
+/** The home page: the person's own work (the dashboard's figures are at #/dashboard). */
+const WorkspacePage = {
+  render(container) {
+    const me = (typeof Auth !== "undefined" && Auth.me) || {};
+    const roles = typeof Nav !== "undefined" ? Nav.roles() : me.role ? [me.role] : [];
+    container.innerHTML = `
+      <div class="page-header">
+        <h1>My work</h1>
+        <p>${roles.length ? `Everything waiting on you as ${escapeHtml(roles.join(", "))}. ` : ""}Each row says which step of the purchase it is at.</p>
+      </div>
+      <div id="myWorkPane"></div>`;
+    return WorkspaceView.mount(document.getElementById("myWorkPane"), { heading: false });
+  },
+};
+

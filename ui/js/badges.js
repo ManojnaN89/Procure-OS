@@ -59,9 +59,37 @@ function planStageName(key) {
 
 /** Which stage a row of My work belongs to, so the same words are on every screen (section key from /api/workspace). */
 const PLAN_STAGE_OF_SECTION = {
-  store_checks: "check", requests: "approval", orders: "approval", to_source: "rfq", rfq_sends: "rfq",
-  rfq_wait: "rfq", rfq_award: "rfq", awards: "rfq", contracts_to_activate: "rfq",
+  store_checks: "check", drafts: "request", returned: "request", requests: "approval", orders: "approval",
+  to_source: "rfq", rfq_sends: "rfq", rfq_wait: "rfq", rfq_award: "rfq", awards: "rfq",
+  contracts_to_activate: "rfq",
 };
+
+/**
+ * The steps after the plan's seven, for the work that comes after the RFQ goes out (an order, goods, an invoice, a
+ * payment). The plan tracker stops at the RFQ, but a row of My work still says which step it is, in the same badge.
+ */
+const WORK_STAGE_NAMES = {
+  restock: "Replenishment",
+  to_send: "Order", to_acknowledge: "Order", supplier_messages: "Order",
+  to_receive: "Goods receipt", inspections: "Goods receipt",
+  to_invoice: "Invoice", blocked: "Invoice",
+  due: "Payment", approve_wait: "Payment", to_file: "Payment", to_pay: "Payment",
+};
+
+/** The stage of a row of My work: the plan's word where it is on the plan path, else the step of the purchase. */
+function workStage(sectionKey) {
+  const plan = PLAN_STAGE_OF_SECTION[sectionKey];
+  if (plan) return { key: plan, name: planStageName(plan) };
+  const name = WORK_STAGE_NAMES[sectionKey];
+  return name ? { key: "work", name } : null;
+}
+
+/** A stage as a badge: what step this is, in the four tones every status uses. */
+function stageChip(stage, state) {
+  if (!stage) return "";
+  const tone = planTone(state);
+  return `<span class="badge badge-${escapeHtml(stage.key)} badge-${tone}">${escapeHtml(stage.name)}</span>`;
+}
 
 function planStageBadge(key, state) {
   const tone = planTone(state);

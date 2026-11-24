@@ -4,7 +4,10 @@ You decide what the plant must make and what must be bought, and by when, so pro
 
 ## What you see when you log in
 
-**Dashboard** → **My work** carries what waits on you. **MRP** is where a run starts and its figures are read. **Items**, **BOMs** and **Locations** show the master data the ERP sent, read only.
+**My work** is where you land: the plan lines whose next step is yours, each with the stage it waits at, and a button to
+that record. **Decisions** is one list of anything waiting for your decision. **Plan to RFQ** shows every line from the
+ERP sync to the RFQ; **MRP** is where a run starts and its figures are read. **Items**, **BOMs** and **Locations** are in
+the Master data group below those seven, and show what the ERP sent, read only.
 
 ## The ERP sync is not yours
 

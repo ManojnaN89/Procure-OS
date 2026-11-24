@@ -15,7 +15,7 @@ from test_sourcing import PASSWORD, Outbox, db, outbox  # noqa: F401 - fixtures
 from p2p.formulas import kpis as k
 from p2p.formulas.calendar import BusinessCalendar
 from p2p.main import app
-from p2p.platform import alerts, proposals, users
+from p2p.platform import alerts, proposals, sod, users
 
 D = Decimal
 client = TestClient(app)
@@ -482,6 +482,120 @@ def test_the_home_lists_the_open_alerts_for_the_roles_of_the_person(store: Sessi
         a["id"] for a in client.get("/api/alerts", headers=_headers(slug, people["Approver"], "Approver")).json()
     ] == [mine["alerts"][0]["id"]]
     assert client.get("/api/workspace").status_code == 401
+
+
+# ---- the decisions inbox ----------------------------------------------------------------------
+
+
+def _people(shop_: Session) -> dict[str, str]:
+    """The organisation behind the logins: the decisions inbox finds a person by the email they sign in with."""
+    sfx = shop_.info["sfx"]
+    codes = {
+        "Requester": "U-RQ", "Approver": "U-AP", "Buyer": "U-BUY", "Store": "U-ST", "AP": "U-APX", "Finance": "U-FN",
+    }  # fmt: skip
+    for role, code in codes.items():
+        shop_.execute(
+            text("insert into org_user (code, name, email, active) values (:c, :n, :e, true)"),
+            {"c": code, "n": f"{role} Person", "e": f"{role.lower()}{sfx}@w.example"},
+        )
+    shop_.commit()
+    return codes
+
+
+def _inbox(shop_: Session, user_id: int, role: str) -> dict:
+    res = client.get("/api/decisions", headers=_headers(shop_.info["slug"], user_id, role))
+    assert res.status_code == 200, res.text
+    return res.json()
+
+
+def test_the_decisions_inbox_lists_what_waits_on_one_person_oldest_first(store: Session, outbox: Outbox) -> None:  # noqa: F811
+    people = _roles(store)
+    codes = _people(store)
+    for no, day, approver in (("R-NEW", "2026-11-04", codes["Approver"]), ("R-OLD", "2026-10-26", codes["Approver"])):
+        store.execute(
+            text(
+                "insert into request (no, department_code, ship_to_location, type, channel, status, total_value, "
+                "submitted_at, approval_round) values (:no, 'LOG', 'WH-BLR', 'goods', 'planning', 'submitted', 5000, :d, 1)"
+            ),
+            {"no": no, "d": day},
+        )
+        store.execute(
+            text(
+                "insert into approval_step (request_no, round, step, role, approver, status) "
+                "values (:no, 1, 1, 'chain', :a, 'pending')"
+            ),
+            {"no": no, "a": approver},
+        )
+    # one waiting on somebody else: never in this person's list
+    store.execute(
+        text(
+            "insert into request (no, ship_to_location, type, channel, status, total_value, submitted_at, approval_round) "
+            "values ('R-OTHER', 'WH-BLR', 'goods', 'planning', 'submitted', 700, '2026-10-01', 1)"
+        )
+    )
+    store.execute(
+        text(
+            "insert into approval_step (request_no, round, step, role, approver, status) "
+            "values ('R-OTHER', 1, 1, 'chain', 'U-SOMEONE', 'pending')"
+        )
+    )
+    store.commit()
+
+    body = _inbox(store, people["Approver"], "Approver")
+
+    assert [i["what"] for i in body["items"]] == ["R-OLD", "R-NEW"]  # the one that waited longest first
+    first = body["items"][0]
+    assert (first["kind"], first["kind_label"]) == ("request_approval", "Request approval")
+    assert first["value"] == "5000.00" and first["link"] == "#/requisitions/R-OLD"
+    assert first["age_days"] == 9  # Friday 6 Nov less Monday 26 Oct, weekends not counted
+    assert body["items"][1]["age_days"] == 2
+    assert body["total"] == 2
+    assert body["by_kind"] == [{"kind": "request_approval", "kind_label": "Request approval", "count": 2}]
+    assert _inbox(store, people["Buyer"], "Buyer")["items"] == []  # not the buyer's decision
+    assert client.get("/api/decisions").status_code == 401
+
+
+def test_the_inbox_names_a_supplier_change_a_setup_change_and_a_service_but_never_own_proposals(
+    store: Session, outbox: Outbox
+) -> None:  # noqa: F811
+    people = _roles(store)
+    codes = _people(store)
+    admin = users.create_user(
+        store.info["slug"], f"admin{store.info['sfx']}@w.example", PASSWORD, "Admin Person", "Admin"
+    )
+    store.execute(
+        text("insert into org_user (code, name, email) values ('U-AD', 'Admin Person', :e)"),
+        {"e": f"admin{store.info['sfx']}@w.example"},
+    )
+    store.commit()
+    buyer = sod.user(people["Buyer"])
+    proposals.propose(
+        store, buyer, action="supplier.set_status", summary="Block: Alpha Traders (S1) is active. Reason: unpaid",
+        payload={"supplier": "S1", "to": "blocked", "reason": "unpaid"}, required_permission="supplier.activate",
+    )  # fmt: skip
+    proposals.propose(
+        store, buyer, action="setup.change", summary="Change: the buyer's limit for a purchase order",
+        payload={"kind": "limit"}, required_permission="admin.users",
+    )  # fmt: skip
+
+    approver = _inbox(store, people["Approver"], "Approver")
+    assert [(i["kind"], i["kind_label"]) for i in approver["items"]] == [("supplier.set_status", "Supplier status")]
+    assert (
+        approver["items"][0]["what"].startswith("Block: Alpha Traders") and approver["items"][0]["link"] == "#/vendors"
+    )
+
+    boss = _inbox(store, admin, "Admin")
+    assert [(i["kind_label"], i["link"]) for i in boss["items"]] == [("Setup change", "/admin/setup")]
+    assert _inbox(store, people["Buyer"], "Buyer")["items"] == []  # nobody decides their own proposal
+
+    # a service the requester asked for waits for their confirmation, and is worth what is left to confirm
+    po_no, _ = _sent(store, qty="10", price="100")
+    store.execute(text("update item set kind = 'service', stocked = false where code = 'A'"))
+    store.execute(text("update request set requester = :r"), {"r": codes["Requester"]})
+    store.commit()
+    mine = _inbox(store, people["Requester"], "Requester")
+    assert [(i["kind"], i["link"]) for i in mine["items"]] == [("service_confirmation", "#/services")]
+    assert mine["items"][0]["what"].startswith(po_no) and mine["items"][0]["value"] == "1000.00"
 
 
 # ---- the control tower ------------------------------------------------------------------------
