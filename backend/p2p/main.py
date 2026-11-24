@@ -21,6 +21,7 @@ from p2p.platform.contract_link_api import router as contract_link_router
 from p2p.platform.demand_api import router as demand_router
 from p2p.platform.dev_switch import MarkSwitchedRequests
 from p2p.platform.dev_switch import router as dev_switch_router
+from p2p.platform.erp_api import router as erp_router
 from p2p.platform.export_api import router as export_router
 from p2p.platform.files import router as files_router
 from p2p.platform.forward_buy_api import router as forward_buy_router
@@ -30,6 +31,7 @@ from p2p.platform.invoice_intake_api import router as invoice_intake_router
 from p2p.platform.master_api import router as master_router
 from p2p.platform.material_api import router as material_router
 from p2p.platform.material_api import store_router
+from p2p.platform.mrp_api import router as mrp_router
 from p2p.platform.order_api import router as order_router
 from p2p.platform.payment_api import router as payment_router
 from p2p.platform.period_rfq_api import router as period_rfq_router
@@ -66,6 +68,7 @@ app.include_router(ai_router)
 app.include_router(files_router)
 app.include_router(export_router)
 app.include_router(demand_router)
+app.include_router(erp_router)
 app.include_router(material_router)
 app.include_router(store_router)
 app.include_router(stock_router)
@@ -79,6 +82,7 @@ app.include_router(guides_router)
 app.include_router(invoice_router)
 app.include_router(invoice_intake_router)
 app.include_router(master_router)
+app.include_router(mrp_router)
 app.include_router(prospect_router)
 app.include_router(price_router)
 app.include_router(quote_router)

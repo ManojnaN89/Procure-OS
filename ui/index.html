@@ -68,9 +68,12 @@
     <div class="nav-list" id="navList">
       <a class="nav-item" data-route="dashboard" href="#/dashboard"><i class="ti ti-layout-dashboard"></i>Dashboard</a>
 
+      <div class="sidebar-label">PLANNING</div>
+      <a class="nav-item" data-route="erp" data-needs="erp.manage" href="#/erp"><i class="ti ti-plug-connected"></i>ERP connection</a>
+      <a class="nav-item" data-route="mrp" data-needs="mrp.run" href="#/mrp"><i class="ti ti-sitemap"></i>MRP</a>
+
       <div class="sidebar-label">THE FLOW</div>
       <a class="nav-item" data-route="material-requests" data-needs="material.manage" href="#/material-requests"><i class="ti ti-building-factory-2"></i>Material requests</a>
-      <a class="nav-item" data-route="demand" data-needs="demand.import" href="#/demand"><i class="ti ti-upload"></i>Demand from ERP</a>
       <a class="nav-item" data-route="store-check" data-needs="material.manage" href="#/store-check"><i class="ti ti-clipboard-list"></i>Store check</a>
       <a class="nav-item" data-route="shortages" data-needs="stock.view" href="#/shortages"><i class="ti ti-alert-circle"></i>Shortages</a>
       <a class="nav-item" data-route="requisitions" data-needs="request.view request.view_own request.create" href="#/requisitions"><i class="ti ti-clipboard-check"></i>Requests</a>
@@ -83,9 +86,14 @@
       <a class="nav-item" data-route="payments" data-needs="payment.view payment.propose payment.approve" href="#/payments"><i class="ti ti-credit-card"></i>Payments</a>
       <a class="nav-item" data-route="reconciliation" data-needs="invoice.view payment.view" href="#/reconciliation"><i class="ti ti-scale"></i>Reconciliation</a>
 
-      <div class="sidebar-label">RECORDS &amp; SETUP</div>
+      <div class="sidebar-label">MASTER DATA</div>
+      <a class="nav-item" data-route="items" data-needs="master.view" href="#/items"><i class="ti ti-box"></i>Items</a>
+      <a class="nav-item" data-route="boms" data-needs="master.view" href="#/boms"><i class="ti ti-sitemap"></i>BOMs</a>
       <a class="nav-item" data-route="vendors" data-needs="supplier.view supplier.propose supplier.documents supplier.activate supplier.verify_bank" href="#/vendors"><i class="ti ti-building-store"></i>Vendors</a>
       <a class="nav-item" data-route="contracts" data-needs="contract.manage contract.activate" href="#/contracts"><i class="ti ti-file-certificate"></i>Contracts</a>
+      <a class="nav-item" data-route="locations" data-needs="master.view" href="#/locations"><i class="ti ti-map-pin"></i>Locations</a>
+
+      <div class="sidebar-label">RECORDS &amp; SETUP</div>
       <a class="nav-item" data-route="inventory" data-needs="stock.view replenishment.run" href="#/inventory"><i class="ti ti-packages"></i>Inventory</a>
       <a class="nav-item" data-route="exceptions" data-needs="po.create grn.create grn.unordered_approve invoice.match invoice.approve payment.approve request.approve audit.view" href="#/exceptions"><i class="ti ti-alert-octagon"></i>Exceptions</a>
       <a class="nav-item" data-route="control-tower" data-needs="po.approve payment.approve request.approve po.create payment.propose audit.view" href="#/control-tower"><i class="ti ti-radar-2"></i>Control tower</a>
@@ -236,6 +244,11 @@
 <script src="js/views/vendors.js"></script>
 <script src="js/views/inventory.js"></script>
 <script src="js/views/material-requests.js"></script>
+<script src="js/views/erp.js"></script>
+<script src="js/views/mrp.js"></script>
+<script src="js/views/items.js"></script>
+<script src="js/views/boms.js"></script>
+<script src="js/views/locations.js"></script>
 <script src="js/views/demand.js"></script>
 <script src="js/views/store-check.js"></script>
 <script src="js/views/shortages.js"></script>

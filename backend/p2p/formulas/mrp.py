@@ -1,0 +1,196 @@
+"""MRP arithmetic: explode the plan down the bills of materials, net each item, size the lot and offset the lead time.
+
+Pure: no database, no clock, no money. Every input is a row the caller read and every output is a row the caller stores,
+so a run can be replayed exactly against the data it used. The rules:
+
+* a plan row is demand for a finished item at the date it is needed;
+* a MAKE item's planned quantity (not its gross) becomes demand for its components, at the date the item must be
+  *ordered* (its need date less its lead time), so the explosion walks back up the calendar;
+* an item is netted once, after every parent has claimed it: items are processed in low-level-code order, which is
+  exactly the rule that makes a shared component appear once in the result;
+* cover is usable stock plus acknowledged incoming that arrives by the need date, less the safety stock that must stay
+  on the shelf: `net = max(0, gross + safety - on_hand - incoming)`;
+* lot for lot, but never below the item's minimum lot;
+* order by the need date less the lead time, counted in working days of the business calendar.
+"""
+
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import date, timedelta
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+
+from p2p.formulas.calendar import BusinessCalendar
+
+QTY = Decimal("0.0001")
+
+
+def quantity(value: Decimal | int | str | None) -> Decimal:
+    """A quantity as the database keeps it: four places, half up, never None."""
+    if value is None:
+        return Decimal("0.0000")
+    try:
+        return Decimal(value).quantize(QTY, rounding=ROUND_HALF_UP)
+    except (InvalidOperation, ValueError):
+        return Decimal("0.0000")
+
+
+@dataclass(frozen=True)
+class Demand:
+    """One requirement: an item to have, a quantity, and the date it is needed."""
+
+    item: str
+    qty: Decimal
+    need_date: date
+    parent: str | None = None  # what claimed it (a MAKE item), None when the plan did
+    order_no: str | None = None  # the plan row or production order it came from
+
+
+@dataclass(frozen=True)
+class BomPart:
+    parent: str
+    component: str
+    qty_per: Decimal
+    scrap_pct: Decimal = Decimal("0")
+    uom: str | None = None
+
+    def required_for(self, qty: Decimal) -> Decimal:
+        """How much of the component `qty` of the parent needs, scrap included."""
+        return quantity(qty * self.qty_per * (Decimal(1) + self.scrap_pct / Decimal(100)))
+
+
+@dataclass(frozen=True)
+class ItemFacts:
+    code: str
+    uom: str = "NOS"
+    make_or_buy: str = "buy"
+    lead_days: int = 0
+    lot_size_min: Decimal = Decimal("0")
+    low_level: int = 0
+
+
+@dataclass(frozen=True)
+class Bucket:
+    """What the store and the suppliers already provide for one item, as of the run."""
+
+    on_hand: Decimal = Decimal("0")  # usable only: quarantine and blocked never cover a need
+    incoming: Decimal = Decimal("0")  # acknowledged orders that arrive by the need date
+    safety: Decimal = Decimal("0")
+
+
+@dataclass
+class Planned:
+    item: str
+    level: int
+    need_date: date
+    gross: Decimal
+    on_hand: Decimal
+    incoming: Decimal
+    safety: Decimal
+    net: Decimal
+    planned_qty: Decimal
+    order_by: date
+    make_or_buy: str
+    pegged_parent: str | None
+    pegged_order_no: str | None
+    uom: str
+    lead_days: int
+
+
+def net_requirement(gross: Decimal, on_hand: Decimal, incoming: Decimal, safety: Decimal) -> Decimal:
+    """What is still missing once the shelf, the incoming orders and the safety stock are counted."""
+    missing = quantity(gross) + quantity(safety) - quantity(on_hand) - quantity(incoming)
+    return quantity(max(missing, Decimal("0")))
+
+
+def planned_quantity(net: Decimal, lot_size_min: Decimal) -> Decimal:
+    """Lot for lot: exactly the net, unless the item is only bought in a larger minimum lot."""
+    return quantity(max(quantity(net), quantity(lot_size_min)))
+
+
+def offset(need_date: date, lead_days: int, calendar: BusinessCalendar) -> date:
+    """The day the item must be ordered: `lead_days` working days before it is needed."""
+    day = need_date
+    left = max(int(lead_days), 0)
+    while left > 0:
+        day -= timedelta(days=1)
+        if calendar.is_working_day(day):
+            left -= 1
+    return day
+
+
+def indented(parts: Sequence[BomPart], items: Mapping[str, ItemFacts]) -> dict[str, list[BomPart]]:
+    """Components by parent, in line order, so one parent is exploded once."""
+    out: dict[str, list[BomPart]] = {}
+    for part in parts:
+        out.setdefault(part.parent, []).append(part)
+    return out
+
+
+def explode(
+    plan: Sequence[Demand],
+    parts: Sequence[BomPart],
+    items: Mapping[str, ItemFacts],
+    buckets: Mapping[str, Bucket],
+    calendar: BusinessCalendar,
+) -> list[Planned]:
+    """Run the plan through the bills of materials and return one planned line per item, lowest level first.
+
+    Items missing from `items` are netted as bought, with no lead time and no components, rather than silently dropped:
+    a plan line that names an unknown item must still show up on the screen as a line with nothing to explode.
+    """
+    children = indented(parts, items)
+    gross: dict[str, Decimal] = {}
+    need: dict[str, date] = {}
+    peg: dict[str, tuple[str | None, str | None]] = {}
+
+    def claim(item: str, qty: Decimal, on: date, parent: str | None, order_no: str | None) -> None:
+        gross[item] = quantity(gross.get(item, Decimal("0")) + quantity(qty))
+        if item not in need or on < need[item]:
+            need[item] = on
+        if parent is not None and item not in peg:
+            peg[item] = (parent, order_no)
+
+    for row in plan:
+        claim(row.item, row.qty, row.need_date, row.parent, row.order_no)
+
+    def facts_of(code: str) -> ItemFacts:
+        return items.get(code, ItemFacts(code=code))
+
+    planned: list[Planned] = []
+    seen_claims = 0
+    limit = max(len(gross), 1) * (len(items) + 1) + 1000  # a cycle in the BOM stops here, not in a hung request
+    while gross:
+        code = min(gross, key=lambda c: (facts_of(c).low_level, c))
+        facts = facts_of(code)
+        bucket = buckets.get(code, Bucket())
+        gross_qty = gross.pop(code)
+        net = net_requirement(gross_qty, bucket.on_hand, bucket.incoming, bucket.safety)
+        qty = planned_quantity(net, facts.lot_size_min)
+        planned.append(
+            Planned(
+                item=code,
+                level=facts.low_level,
+                need_date=need[code],
+                gross=gross_qty,
+                on_hand=quantity(bucket.on_hand),
+                incoming=quantity(bucket.incoming),
+                safety=quantity(bucket.safety),
+                net=net,
+                planned_qty=qty,
+                order_by=offset(need[code], facts.lead_days, calendar),
+                make_or_buy=facts.make_or_buy,
+                pegged_parent=peg.get(code, (None, None))[0],
+                pegged_order_no=peg.get(code, (None, None))[1],
+                uom=facts.uom,
+                lead_days=facts.lead_days,
+            )
+        )
+        need.pop(code, None)
+        if facts.make_or_buy == "make" and qty > 0:
+            for part in children.get(code, []):
+                seen_claims += 1
+                if seen_claims > limit:
+                    raise ValueError(f"the bill of materials loops through {code}")
+                claim(part.component, part.required_for(qty), planned[-1].order_by, code, None)
+    planned.sort(key=lambda line: (line.level, line.item))
+    return planned
