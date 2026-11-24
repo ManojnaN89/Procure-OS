@@ -58,7 +58,7 @@ class SimulatedErp(ErpConnector):
             raise ValueError(f"there is no entity {entity}; the ERP sends {', '.join(ENTITIES)}")
         path = self.folder / FILES[entity]
         if not path.is_file():
-            return PullResult(entity, [], f"{FILES[entity]} is not in {self.folder.name}")
+            return PullResult(entity, [], f"missing: {FILES[entity]} is not in {self.folder.name}")
         with path.open(encoding="utf-8-sig", newline="") as f:
             rows: list[dict[str, Any]] = [dict(r) for r in csv.DictReader(f)]
         return PullResult(entity, rows, f"{len(rows)} rows from {FILES[entity]}")

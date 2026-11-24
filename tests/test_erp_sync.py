@@ -1,13 +1,15 @@
 """The ERP connection: testing it, syncing the five things it sends, the run log, a retry and the plan-change event.
 
-Given a tiny folder that stands in for the ERP (four items, a three-line bill of materials, stock, one open order and one
-production order), when the administrator syncs, then every row is in the company's own tables, every row it sent has a
-record, and syncing the same rows again changes nothing but reports them as updated.
+Given a tiny folder that stands in for the ERP (four items, a three-line bill of materials, stock, stock and one
+production order — and, in the tests that check them, open orders), when the administrator syncs, then every row is in
+the company's own tables, every row it sent has a record, and syncing the same rows again changes nothing but reports them
+as updated. An open order is written as the acknowledged order it is, so MRP's own read of incoming supply sees it.
 """
 
 import csv
 import uuid
 from collections.abc import Iterator
+from datetime import date
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -20,6 +22,7 @@ from sqlalchemy.orm import Session
 from p2p.erp import sync
 from p2p.erp.simulated import SimulatedErp
 from p2p.main import app
+from p2p.mrp import service as mrp_service
 from p2p.platform import routing, tenants, users
 from p2p.platform.sod import user
 from p2p.platform.tokens import create_access_token
@@ -28,18 +31,66 @@ client = TestClient(app)
 PASSWORD = "correct horse battery"
 
 ITEMS = [
-    {"code": "PMP-100", "name": "5 HP centrifugal pump", "description": "", "category_code": "RAW", "kind": "goods",
-     "base_uom": "NOS", "purchase_uom": "NOS", "moq": "", "standard_price": "18000.0000",
-     "default_lead_days": "", "make_or_buy": "make", "lot_size_min": "1", "low_level_code": "0"},  # fmt: skip
-    {"code": "SMA-MOT", "name": "Motor assembly", "description": "", "category_code": "RAW", "kind": "goods",
-     "base_uom": "NOS", "purchase_uom": "NOS", "moq": "", "standard_price": "9000.0000",
-     "default_lead_days": "5", "make_or_buy": "make", "lot_size_min": "1", "low_level_code": "1"},  # fmt: skip
-    {"code": "RM-06", "name": "Bearing 6206", "description": "Deep groove ball bearing", "category_code": "RAW",
-     "kind": "goods", "base_uom": "NOS", "purchase_uom": "NOS", "moq": "50", "standard_price": "38.0000",
-     "default_lead_days": "14", "make_or_buy": "buy", "lot_size_min": "50", "low_level_code": "2"},  # fmt: skip
-    {"code": "RM-07", "name": "Oil seal 25x40", "description": "", "category_code": "RAW", "kind": "goods",
-     "base_uom": "NOS", "purchase_uom": "NOS", "moq": "10", "standard_price": "12.5000",
-     "default_lead_days": "10", "make_or_buy": "buy", "lot_size_min": "", "low_level_code": "2"},  # fmt: skip
+    {
+        "code": "PMP-100",
+        "name": "5 HP centrifugal pump",
+        "description": "",
+        "category_code": "RAW",
+        "kind": "goods",
+        "base_uom": "NOS",
+        "purchase_uom": "NOS",
+        "moq": "",
+        "standard_price": "18000.0000",
+        "default_lead_days": "",
+        "make_or_buy": "make",
+        "lot_size_min": "1",
+        "low_level_code": "0",
+    },  # fmt: skip
+    {
+        "code": "SMA-MOT",
+        "name": "Motor assembly",
+        "description": "",
+        "category_code": "RAW",
+        "kind": "goods",
+        "base_uom": "NOS",
+        "purchase_uom": "NOS",
+        "moq": "",
+        "standard_price": "9000.0000",
+        "default_lead_days": "5",
+        "make_or_buy": "make",
+        "lot_size_min": "1",
+        "low_level_code": "1",
+    },  # fmt: skip
+    {
+        "code": "RM-06",
+        "name": "Bearing 6206",
+        "description": "Deep groove ball bearing",
+        "category_code": "RAW",
+        "kind": "goods",
+        "base_uom": "NOS",
+        "purchase_uom": "NOS",
+        "moq": "50",
+        "standard_price": "38.0000",
+        "default_lead_days": "14",
+        "make_or_buy": "buy",
+        "lot_size_min": "50",
+        "low_level_code": "2",
+    },  # fmt: skip
+    {
+        "code": "RM-07",
+        "name": "Oil seal 25x40",
+        "description": "",
+        "category_code": "RAW",
+        "kind": "goods",
+        "base_uom": "NOS",
+        "purchase_uom": "NOS",
+        "moq": "10",
+        "standard_price": "12.5000",
+        "default_lead_days": "10",
+        "make_or_buy": "buy",
+        "lot_size_min": "",
+        "low_level_code": "2",
+    },  # fmt: skip
 ]
 BAD_ITEM = {
     "code": "RM-BAD", "name": "Bad category", "description": "", "category_code": "NOPE", "kind": "goods",
@@ -65,6 +116,8 @@ OPEN_POS = [
     {"po_no": "PO-9001", "supplier_code": "SUP-001", "location_code": "PLT", "item_code": "RM-06", "qty": "100",
      "uom": "NOS", "price": "38.0000", "promised_date": "2026-12-01", "status": "acknowledged"},
 ]  # fmt: skip
+BAD_SUPPLIER_PO = {**OPEN_POS[0], "po_no": "PO-9002", "supplier_code": "SUP-999"}
+BAD_ITEM_PO = {**OPEN_POS[0], "po_no": "PO-9003", "item_code": "RM-NOPE"}
 PLAN = [
     {"order_no": "MO-9001", "product_code": "PMP-100", "qty": "50.0000", "need_by": "2026-12-10",
      "location_code": "PLT", "reason": "monthly plan"},
@@ -85,16 +138,17 @@ def _write(
     items: list[dict[str, Any]] | None = None,
     bom: list[dict[str, Any]] | None = None,
     stock: list[dict[str, Any]] | None = None,
+    pos: list[dict[str, Any]] | None = None,
     plan: list[dict[str, Any]] | None = None,
 ) -> Path:
-    """The five files the simulated ERP reads, in `<folder>/erp/`."""
+    """The five files the simulated ERP reads, in `<folder>/erp/` (no open orders unless one is asked for)."""
     erp = folder / "erp"
     erp.mkdir(parents=True, exist_ok=True)
     files = {
         "items.csv": items if items is not None else ITEMS,
         "bom.csv": bom if bom is not None else BOM,
         "stock_on_hand.csv": stock if stock is not None else STOCK,
-        "open_pos.csv": OPEN_POS,
+        "open_pos.csv": pos if pos is not None else [],
         "production_plan.csv": plan if plan is not None else PLAN,
     }
     for name, rows in files.items():
@@ -106,14 +160,25 @@ def _write(
 
 
 class Shop:
-    """A company set up enough to sync into: a stock location, a category and an administrator."""
+    """A company set up enough to sync into: a stock location, a category, a supplier and an administrator."""
 
     def __init__(self, folder: Path) -> None:
         self.slug = "e" + uuid.uuid4().hex[:8]
         assert tenants.create_tenant(self.slug, load_reference=False).ok
         self.db = Session(routing.engine_for(self.slug))
-        self.db.execute(text("insert into location (code, name, is_stock_location) values ('PLT', 'Plant', true)"))
+        self.db.execute(
+            text(
+                "insert into location (code, name, is_stock_location, gstin, state_code) "
+                "values ('PLT', 'Plant', true, '27AAACA1234A1Z5', 'MH')"
+            )
+        )
         self.db.execute(text("insert into item_category (code, name) values ('RAW', 'Raw materials')"))
+        self.db.execute(
+            text(
+                "insert into supplier (code, legal_name, gstin, state_code, gst_reg_type, status) "
+                "values ('SUP-001', 'Deccan Castings', '27AABCU9603R1ZM', '27', 'regular', 'active')"
+            )
+        )
         self.db.commit()
         self.admin = users.create_user(
             self.slug, f"admin{uuid.uuid4().hex[:6]}@example.com", PASSWORD, "Admin Person", "Admin"
@@ -123,6 +188,13 @@ class Shop:
 
     def sync(self, **kwargs: Any) -> dict[str, Any]:
         return sync.sync(self.db, user(self.admin), **kwargs)
+
+    def taxed(self) -> None:
+        """The items taken in, then the rate the platform's own master keeps: the ERP sends no GST rate, so the
+        administrator's master has it (the demo imports the masters first, which is where these rates come from)."""
+        self.sync(entities=["item_master"])
+        self.db.execute(text("update item set gst_rate_before = 18, gst_rate_after = 18"))
+        self.db.commit()
 
     def records(self, run_id: int) -> list[dict[str, Any]]:
         return sync.run_detail(self.db, run_id)["records"]
@@ -139,14 +211,14 @@ def shop(control_db: str, tmp_path: Path) -> Iterator[Shop]:
     routing.clear_engine_cache()
 
 
-def test_a_sync_loads_the_five_things_the_erp_sends(shop: Shop) -> None:
+def test_a_sync_loads_items_bom_stock_and_the_plan(shop: Shop) -> None:
     result = shop.sync()
     assert result["status"] == "done"
     assert result["counts"] == {
         "item_master": {"loaded": 4, "updated": 0, "rejected": 0},
         "bom": {"loaded": 3, "updated": 0, "rejected": 0},
         "stock": {"loaded": 0, "updated": 2, "rejected": 0},
-        "open_po": {"loaded": 1, "updated": 0, "rejected": 0},
+        "open_po": {"loaded": 0, "updated": 0, "rejected": 0},  # this folder holds no open orders
         "production_plan": {"loaded": 1, "updated": 0, "rejected": 0},
     }
     assert result["last_sync_at"] is not None
@@ -162,7 +234,10 @@ def test_a_sync_loads_the_five_things_the_erp_sends(shop: Shop) -> None:
             "join bom b on b.id = l.bom_id where b.parent_item_code = 'PMP-100' order by l.line_no"
         )
     ).all()
-    assert [(r[0], str(r[1]), str(r[2])) for r in lines] == [("SMA-MOT", "1.0000", "0.0000"), ("RM-06", "4.0000", "2.0000")]
+    assert [(r[0], str(r[1]), str(r[2])) for r in lines] == [
+        ("SMA-MOT", "1.0000", "0.0000"),
+        ("RM-06", "4.0000", "2.0000"),
+    ]
     # stock, as the store's own count posts it
     on_hand = shop.db.execute(
         text("select on_hand from stock_level where item_code = 'RM-06' and location_code = 'PLT'")
@@ -174,13 +249,11 @@ def test_a_sync_loads_the_five_things_the_erp_sends(shop: Shop) -> None:
     assert [str(m[1]) for m in movements] == ["85.0000"]
     assert movements[0][0] == "adjust" and movements[0][3] == "platform"
     # the production plan, from one demand import
-    order = shop.db.execute(
-        text("select order_no, product_code, qty, need_by, status from production_order")
-    ).one()
+    order = shop.db.execute(text("select order_no, product_code, qty, need_by, status from production_order")).one()
     assert [str(v) for v in order] == ["MO-9001", "PMP-100", "50.0000", "2026-12-10", "open"]
     assert shop.db.execute(text("select count(*) from demand_import")).scalar() == 1
     # and every row the ERP sent left a record
-    assert len(shop.records(result["run_id"])) == 11
+    assert len(shop.records(result["run_id"])) == 10
 
 
 def test_a_row_the_erp_sends_badly_is_kept_with_its_reason(shop: Shop) -> None:
@@ -224,7 +297,9 @@ def test_a_second_sync_updates_and_adds_nothing(shop: Shop) -> None:
     )
     changed = shop.sync(entities=["production_plan"])
     assert changed["counts"]["production_plan"] == {"loaded": 0, "updated": 1, "rejected": 0}
-    assert str(shop.db.execute(text("select qty from production_order where order_no = 'MO-9001'")).scalar()) == "60.0000"
+    assert (
+        str(shop.db.execute(text("select qty from production_order where order_no = 'MO-9001'")).scalar()) == "60.0000"
+    )
     assert shop.db.execute(text("select count(*) from production_order")).scalar() == 1
 
 
@@ -255,10 +330,10 @@ def test_the_plan_change_event_raises_the_open_order(shop: Shop) -> None:
     assert moved["order_no"] == "MO-9001"
     assert moved["qty"] == "75"
     assert "75" in moved["message"]
-    assert str(shop.db.execute(text("select qty from production_order where order_no = 'MO-9001'")).scalar()) == "75.0000"
     assert (
-        shop.db.execute(text("select count(*) from audit_event where action = 'erp.plan_change'")).scalar() == 1
+        str(shop.db.execute(text("select qty from production_order where order_no = 'MO-9001'")).scalar()) == "75.0000"
     )
+    assert shop.db.execute(text("select count(*) from audit_event where action = 'erp.plan_change'")).scalar() == 1
     with pytest.raises(sync.ErpError, match="no open production order"):
         sync.plan_change(shop.db, user(shop.admin), product_code="PMP-200", qty_delta=Decimal("5"))
 
@@ -276,6 +351,91 @@ def test_a_retry_pulls_again_only_what_was_left_out(shop: Shop) -> None:
         sync.retry(shop.db, user(shop.admin), second["run_id"])
 
 
+def test_an_order_the_erp_sends_is_written_as_an_acknowledged_order(shop: Shop) -> None:
+    shop.taxed()
+    _write(shop.folder, pos=OPEN_POS)
+    result = shop.sync(entities=["open_po"])
+    assert result["counts"]["open_po"] == {"loaded": 1, "updated": 0, "rejected": 0}
+    order = shop.db.execute(
+        text(
+            "select status, supplier_code, ship_to_location, sent_at is not null, acknowledged_at is not null, "
+            "taxable, cgst, sgst, igst, total, ack_note from po where no = 'PO-9001'"
+        )
+    ).one()
+    assert [order[0], order[1], order[2]] == ["acknowledged", "SUP-001", "PLT"]
+    assert order[3] is True and order[4] is True  # it went to the supplier, who said yes
+    assert [str(v) for v in order[5:9]] == ["3800.00", "342.00", "342.00", "0.00"]
+    assert str(order[9]) == "4484.00"
+    assert "ERP" in str(order[10])
+    line = shop.db.execute(
+        text(
+            "select item_code, qty, uom, base_qty, unit_price, gst_rate, promised_date, status, source, source_ref "
+            "from po_line where po_no = 'PO-9001'"
+        )
+    ).one()
+    assert [str(v) for v in line] == [
+        "RM-06",
+        "100.0000",
+        "NOS",
+        "100.0000",
+        "38.0000",
+        "18.00",
+        "2026-12-01",
+        "open",
+        "direct",
+        "erp:simulated",
+    ]
+    # the order has its version, so its document and history read like any other order's
+    assert shop.db.execute(text("select count(*) from po_version where po_no = 'PO-9001'")).scalar() == 1
+    assert shop.db.execute(text("select count(*) from audit_event where action = 'erp.open_order'")).scalar() == 1
+
+
+def test_a_second_sync_does_not_duplicate_the_order(shop: Shop) -> None:
+    shop.taxed()
+    _write(shop.folder, pos=OPEN_POS)
+    shop.sync(entities=["open_po"])
+    again = shop.sync(entities=["open_po"])
+    assert again["counts"]["open_po"] == {"loaded": 0, "updated": 1, "rejected": 0}
+    assert shop.db.execute(text("select count(*) from po")).scalar() == 1
+    assert shop.db.execute(text("select count(*) from po_line")).scalar() == 1
+    assert str(shop.db.execute(text("select total from po")).scalar()) == "4484.00"
+    reason = shop.records(again["run_id"])[0]["reason"]
+    assert "already here" in reason
+
+
+def test_an_order_naming_an_unknown_supplier_or_item_is_rejected_with_its_reason(shop: Shop) -> None:
+    shop.taxed()
+    _write(shop.folder, pos=[BAD_SUPPLIER_PO, BAD_ITEM_PO])
+    result = shop.sync(entities=["open_po"])
+    assert result["counts"]["open_po"] == {"loaded": 0, "updated": 0, "rejected": 2}
+    reasons = {r["key"]: r["reason"] for r in shop.records(result["run_id"]) if r["outcome"] == "rejected"}
+    assert reasons["PO-9002"] == "there is no supplier SUP-999"
+    assert reasons["PO-9003"] == "RM-NOPE is not an item"
+    assert shop.db.execute(text("select count(*) from po")).scalar() == 0
+    assert shop.db.execute(text("select count(*) from po_line")).scalar() == 0
+
+
+def test_the_mrp_read_of_incoming_sees_the_order_that_arrives_in_time(shop: Shop) -> None:
+    shop.taxed()
+    in_time = {**OPEN_POS[0], "po_no": "PO-CKN-2627-00051", "item_code": "RM-06", "qty": "100",
+               "promised_date": "2026-12-01"}  # fmt: skip
+    too_late = {**OPEN_POS[0], "po_no": "PO-CKN-2627-00052", "item_code": "RM-07", "qty": "30",
+                "price": "12.5000", "promised_date": "2026-12-20"}  # fmt: skip
+    _write(shop.folder, pos=[in_time, too_late])
+    assert shop.sync(entities=["open_po"])["counts"]["open_po"]["loaded"] == 2
+    # the reader MRP itself uses: an acknowledged line, promised, at the place
+    incoming = mrp_service._incoming(shop.db, "PLT")  # noqa: SLF001 - the netting's own read
+    found = sorted((i.item, i.promised, str(i.qty)) for i in incoming)
+    assert found == [("RM-06", date(2026, 12, 1), "100.0000"), ("RM-07", date(2026, 12, 20), "30.0000")]
+    # an item needed on 10 December counts the 100 bearings and not the seals promised after it
+    need = date(2026, 12, 10)
+    by_item = {
+        item: sum((i.qty for i in incoming if i.item == item and i.promised <= need), Decimal(0))
+        for item in ("RM-06", "RM-07")
+    }
+    assert by_item == {"RM-06": Decimal("100"), "RM-07": Decimal("0")}
+
+
 def test_the_endpoints_the_screens_call_need_the_erp_permission(shop: Shop) -> None:
     buyer = users.create_user(shop.slug, f"buyer{uuid.uuid4().hex[:6]}@example.com", PASSWORD, "Buyer", "Buyer")
     assert client.get("/api/erp/connections", headers=shop.headers(buyer, "Buyer")).status_code == 403
@@ -291,7 +451,7 @@ def test_the_endpoints_the_screens_call_need_the_erp_permission(shop: Shop) -> N
     assert synced.json()["counts"]["item_master"] == {"loaded": 4, "updated": 0, "rejected": 0}
     run_id = synced.json()["run_id"]
     detail = client.get(f"/api/erp/runs/{run_id}", headers=admin).json()
-    assert len(detail["records"]) == 11
+    assert len(detail["records"]) == 10
     assert client.get("/api/erp/runs", headers=admin).json()[0]["id"] == run_id
     moved = client.post(
         "/api/erp/events/plan-change", json={"product_code": "PMP-100", "qty_delta": "10"}, headers=admin
