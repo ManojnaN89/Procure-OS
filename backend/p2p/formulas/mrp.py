@@ -103,8 +103,12 @@ def net_requirement(gross: Decimal, on_hand: Decimal, incoming: Decimal, safety:
 
 
 def planned_quantity(net: Decimal, lot_size_min: Decimal) -> Decimal:
-    """Lot for lot: exactly the net, unless the item is only bought in a larger minimum lot."""
-    return quantity(max(quantity(net), quantity(lot_size_min)))
+    """Lot for lot: exactly the net, unless the item is only bought in a larger minimum lot. Nothing needed, nothing
+    planned: a minimum lot is a floor on an order, never an order of its own."""
+    missing = quantity(net)
+    if missing <= 0:
+        return Decimal("0.0000")
+    return quantity(max(missing, quantity(lot_size_min)))
 
 
 def offset(need_date: date, lead_days: int, calendar: BusinessCalendar) -> date:

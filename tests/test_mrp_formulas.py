@@ -49,7 +49,8 @@ def test_lot_for_lot_but_never_below_the_minimum_lot():
     assert planned_quantity(dec("7"), dec("0")) == dec("7")
     assert planned_quantity(dec("7"), dec("10")) == dec("10")
     assert planned_quantity(dec("12.5"), dec("10")) == dec("12.5")
-    assert planned_quantity(dec("0"), dec("10")) == dec("10")
+    # nothing needed, nothing planned: a minimum lot is a floor on an order, not an order of its own
+    assert planned_quantity(dec("0"), dec("10")) == dec("0")
 
 
 def test_the_order_date_walks_back_working_days_only():

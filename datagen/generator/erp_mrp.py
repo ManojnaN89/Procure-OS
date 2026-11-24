@@ -15,7 +15,7 @@ The arithmetic, one item at a time (contract §5):
     on_hand  = usable only: quarantine and blocked never cover a need
     incoming = acknowledged orders promised on or before the need date
     net      = max(0, gross + safety - on_hand - incoming)
-    planned  = max(net, the item's smallest lot)
+    planned  = 0 when net is 0, else max(net, the item's smallest lot)
     order_by = the need date less the lead time, counted in the plant's own working days
 
 The plant's working days are the ones the platform uses (`platform/reference.calendar_for_location`): the working week
@@ -327,7 +327,7 @@ def _answer(profile: Any) -> list[dict[str, str]]:
             keep = safety.get(code, Decimal(0))
             incoming = sum((qty for day, qty in promised.get(code, []) if day <= need_date), Decimal(0)).quantize(QTY)
             net = max(Decimal(0), gross + keep - on_hand - incoming).quantize(QTY)
-            planned = max(net, facts_of["lot"]).quantize(QTY)
+            planned = (max(net, facts_of["lot"]) if net > 0 else Decimal(0)).quantize(QTY)
             order_by = _days_before(need_date, facts_of["lead"], calendar)
             answer[code] = {
                 "item_code": code,
