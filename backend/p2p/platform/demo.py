@@ -292,7 +292,7 @@ def reset_company(
         written.append((email, password, role, designation))
         result.logins.append((email, role, designation))
     with Session(routing.engine_for(slug)) as db:
-        if with_order:  # the demo's own opening stock, before the import proposes the check on it
+        if with_order or with_mrp:  # the demo's own opening stock, before the import proposes the check on it
             set_stock(db, demo, slug)  # after the logins: the count is the store person's
         configure(db, demo, slug)
         configure_autonomy(db, demo)
