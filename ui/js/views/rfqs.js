@@ -264,7 +264,7 @@ const RfqsView = {
         </tr>` : "";
       return `
       <div style="margin-bottom:14px;">
-        <div style="font-size:13px;margin-bottom:6px;">${this.esc(l.name)} <span class="cell-muted">\u00b7 ${this.esc(l.qty)} ${this.esc(l.uom)}${l.need_by ? ` \u00b7 needed by ${formatDate(l.need_by)}` : ""} \u00b7 ${this.esc(l.qualifying)} qualifying</span></div>
+        <div style="font-size:13px;margin-bottom:6px;">${this.esc(l.name)} <span class="cell-muted">\u00b7 ${this.esc(formatQty(l.qty))} ${this.esc(l.uom)}${l.need_by ? ` \u00b7 needed by ${formatDate(l.need_by)}` : ""} \u00b7 ${this.esc(l.qualifying)} qualifying</span></div>
         ${l.awarded ? `<div style="font-size:12px;color:var(--success-text);margin-bottom:6px;">Supplier selected: ${l.awarded_parts.map((p) => `${this.esc(nameOf(p.supplier_code))}${l.awarded_parts.length > 1 ? ` (${this.esc(p.qty)})` : ""}`).join(", ")}</div>` : ""}
         <table class="data-table">
           <thead><tr>${open ? "<th></th>" : ""}<th>RANK</th><th>SUPPLIER</th><th>PRICE</th><th>TOTAL COST</th><th>DAYS</th><th>NOTES</th></tr></thead>
@@ -379,7 +379,7 @@ const RfqsView = {
           <tbody>
             ${c.lines.map((l) => `
               <tr data-line="${l.rfq_line_no}">
-                <td>${this.esc(l.name)} <span class="cell-muted">${this.esc(l.qty)} ${this.esc(l.uom)}</span></td>
+                <td>${this.esc(l.name)} <span class="cell-muted">${this.esc(formatQty(l.qty))} ${this.esc(l.uom)}</span></td>
                 <td><input type="number" min="0" step="0.0001" class="qPrice" style="${input}width:100px;"></td>
                 <td><input type="number" min="0" max="100" step="0.01" class="qDisc" style="${input}width:70px;"></td>
                 <td><input type="number" min="0" max="100" step="0.01" class="qGst" style="${input}width:70px;"></td>
@@ -458,6 +458,7 @@ const RfqsView = {
       const box = document.getElementById("rfqPreview");
       if (!box) return;
       const supplier = a.dataset.supplier;
+      const addressed = a.dataset.name || supplier;
       box.innerHTML = `<div class="panel" style="margin-bottom:12px;font-size:12.5px;">Loading the letter…</div>`;
       try {
         const res = await Auth.fetch(`${API.base}/api/rfqs/${encodeURIComponent(r.id)}/preview/${encodeURIComponent(supplier)}`);
@@ -466,7 +467,7 @@ const RfqsView = {
         const files = (view.attachments || []).map((f) => `<li>${this.esc(f.filename)} <span class="cell-muted">${this.esc(f.content_type || "")}${f.size ? ` · ${Math.round(f.size / 1024)} KB` : ""}</span></li>`).join("");
         box.innerHTML = `
           <div class="panel" style="margin-bottom:12px;">
-            <div class="panel-title" style="margin-bottom:6px;">What ${this.esc(supplier)} will receive</div>
+            <div class="panel-title" style="margin-bottom:6px;">What ${this.esc(addressed)} will receive <span class="cell-muted" style="font-size:11px;font-weight:400;">${this.esc(supplier)}</span></div>
             <p style="margin:0 0 8px;font-size:12.5px;"><strong>Subject:</strong> ${this.esc(view.subject || "")}</p>
             <pre style="white-space:pre-wrap;font-family:inherit;font-size:12.5px;color:var(--text-secondary);margin:0 0 10px;">${this.esc(view.body || "")}</pre>
             ${files ? `<div style="font-size:12px;"><strong>Attached</strong><ul style="margin:6px 0 0 18px;">${files}</ul></div>` : ""}
@@ -584,7 +585,7 @@ const RfqsView = {
                   <td>${this.esc(s.name)}<div class="cell-muted" style="font-size:11px;">${this.esc(s.code)}</div></td>
                   <td class="cell-muted">${this.esc(s.email)}</td>
                   <td><span class="badge ${this.STATE_BADGE[s.state] || ""}">${this.esc(s.state)}</span>${s.error ? `<div class="cell-muted" style="font-size:11px;">${this.esc(s.error)}</div>` : ""}${s.reminders ? `<div class="cell-muted" style="font-size:11px;">reminded ${this.esc(plural(s.reminders, "time"))}, last ${formatDate(s.last_reminded_at)}</div>` : ""}</td>
-                  <td><a href="#" class="rfqPreview" data-supplier="${this.esc(s.code)}" style="color:var(--accent-tint);font-size:12px;">Preview</a> <span class="cell-muted">·</span> <a href="#" class="rfqPdf" data-supplier="${this.esc(s.code)}" style="color:var(--accent-tint);font-size:12px;">RFQ (PDF)</a></td>
+                  <td><a href="#" class="rfqPreview" data-supplier="${this.esc(s.code)}" data-name="${this.esc(s.name)}" style="color:var(--accent-tint);font-size:12px;">Preview</a> <span class="cell-muted">·</span> <a href="#" class="rfqPdf" data-supplier="${this.esc(s.code)}" style="color:var(--accent-tint);font-size:12px;">RFQ (PDF)</a></td>
                 </tr>`).join("")}
             </tbody>
           </table>
@@ -596,7 +597,7 @@ const RfqsView = {
               ${r.lines.map((l) => `
                 <tr>
                   <td>${this.esc(l.name)}<div class="cell-muted" style="font-size:11px;">${this.esc(l.item_code || "free text")}</div></td>
-                  <td>${this.esc(l.qty)} <span class="cell-muted">${this.esc(l.uom)}</span>${l.suggestion ? `<div class="cell-muted" style="font-size:11px;">suggested ${this.esc(l.suggested_qty)}: ${this.esc(l.suggestion)}</div>` : ""}</td>
+                  <td>${this.esc(formatQty(l.qty))} <span class="cell-muted">${this.esc(l.uom)}</span>${l.suggestion ? `<div class="cell-muted" style="font-size:11px;">suggested ${this.esc(formatQty(l.suggested_qty))}: ${this.esc(l.suggestion)}</div>` : ""}</td>
                   <td class="cell-muted">${formatDate(l.need_by)}</td>
                   ${this.routeCell(l)}
                   ${this.reasonCell(l)}
