@@ -14,18 +14,19 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import text
 from sqlalchemy.orm import Session
+from stock_check_support import confirm_all
 
 from p2p.approvals import workflow
 from p2p.formulas.calendar import business_today
 from p2p.formulas.estimate import Estimate, estimated_price
 from p2p.formulas.material import earmarked, still_short, to_reserve
 from p2p.main import app
-from p2p.platform import audit, demo, numbering, routing, tenants, users
+from p2p.platform import demo, numbering, routing, tenants, users
 from p2p.platform.sod import user
 from p2p.platform.tokens import create_access_token
 from p2p.receiving import goods
 from p2p.receiving.stock import StockError, post_count, post_issue, stock_levels
-from p2p.requests import demand, duplicates, material, replenishment, reservation
+from p2p.requests import demand, duplicates, material, replenishment, reservation, stock_check
 
 ROOT = Path(__file__).resolve().parents[1]
 APEX = ROOT / "data" / "datasets" / "apex-v1"
@@ -70,6 +71,7 @@ def apex(company: Apex) -> Apex:
         "delete from demand_change_case",  # what a cancel or an ERP change did (block 1)
         "delete from demand_change",
         "delete from material_request_buy",
+        "delete from stock_check",
         "delete from material_request_line",
         "delete from material_request",
         "delete from material_requirement",
@@ -133,7 +135,9 @@ def _lines(apex: Apex, mr_no: str) -> dict[str, tuple[Decimal, Decimal, Decimal,
 
 
 def _check(apex: Apex) -> material.CheckResult:
-    return material.store_check(apex.db, user(apex.uid("store")), tenant=apex.slug)
+    # D-4: the store check proposes and a person confirms. These tests follow the outcome, so they use the one service
+    # the confirmation calls; tests/test_store_check.py covers the proposal and the confirmation themselves.
+    return material._reserve_and_buy(apex.db, user(apex.uid("store")), tenant=apex.slug)  # noqa: SLF001
 
 
 # ---- the formulas at their edges ----------------------------------------------------------------
@@ -523,9 +527,24 @@ def test_the_store_works_its_material_requests_on_the_screen(apex: Apex) -> None
     (mr,) = listed["requests"]
     assert (mr["order_no"], mr["status"], len(mr["lines"])) == ("MO-1", "open", 5)
 
-    checked = client.post("/api/material-requests/check", json={}, headers=store).json()["checked"]
-    assert checked[0]["purchase_request"]["total_value"] == "72930.00"
-    assert checked[0]["short"] == {"RM-01": "50", "RM-06": "60", "RM-08": "40", "PK-01": "30"}
+    # the store runs the check: a proposal with what it would set aside and what would still be short
+    proposed = client.post("/api/material-requests/check", json={}, headers=store).json()
+    assert proposed["checked"][0]["purchase_request"] is None
+    (proposal,) = proposed["proposals"]
+    (waiting,) = [c for c in client.get("/api/store-checks", headers=store).json() if c["no"] == proposal["no"]]
+    assert {ln["item_code"]: ln["from_stock"] for ln in waiting["lines"]} == {
+        "RM-01": "0.0000", "RM-03": "50.0000", "RM-06": "40.0000", "RM-08": "50.0000", "PK-01": "20.0000",
+    }  # fmt: skip
+    assert {ln["item_code"]: ln["uncovered"] for ln in waiting["lines"] if D(ln["uncovered"]) > 0} == {
+        "RM-01": "50.0000", "RM-06": "60.0000", "RM-08": "40.0000", "PK-01": "30.0000",
+    }  # fmt: skip
+
+    # and confirms it: stock set aside and the draft request raised
+    done = client.post(f"/api/store-checks/{proposal['no']}/confirm", headers=store).json()
+    assert done["status"] == "confirmed"
+    (no,) = done["requests"]
+    total = apex.db.execute(text("select total_value from request where no = :n"), {"n": no}).scalar_one()
+    assert total == D("72930.00")
 
     lines = {
         ln["item_code"]: ln for ln in client.get("/api/material-requests", headers=store).json()["requests"][0]["lines"]
@@ -537,7 +556,7 @@ def test_the_store_works_its_material_requests_on_the_screen(apex: Apex) -> None
         lines["RM-06"]["short"],
         lines["RM-06"]["requested_qty"],
     ) == ("40", "60", "0", "60")
-    assert lines["RM-06"]["requests"] == [checked[0]["purchase_request"]["no"]]
+    assert lines["RM-06"]["requests"] == [no]
 
     issued = client.post(f"/api/material-requests/{mr['no']}/issue", json={"lines": {"2": "50"}}, headers=store)
     assert issued.status_code == 200 and issued.json() == {"issued": {"RM-03": "50"}}
@@ -629,7 +648,13 @@ def test_freed_stock_takes_over_a_purchase_request_never_both(
     # when MO-7 is called off, its 50 impellers come free
     material.cancel(apex.db, apex.uid("store"), first, "order called off", tenant=apex.slug)
 
-    # then they are set aside for MO-9 at once and its request is cut by as much: never stocked and bought twice
+    # then the cancel only proposes a fresh check; the storekeeper confirms it
+    (fresh,) = stock_check.pending(apex.db, mr_no=second)
+    assert next(ln for ln in fresh["lines"] if ln["item_code"] == "RM-03")["from_stock"] == "50.0000"
+    assert _cover(apex, second, "RM-03") == (D(10), D(later_need) - 10)
+    confirm_all(apex.db, user(apex.uid("store")), tenant=apex.slug)
+
+    # setting them aside for MO-9 cuts its request by as much: never stocked and bought twice
     assert _cover(apex, second, "RM-03") == (D(reserved), D(coming))
     status, qty = apex.db.execute(
         text(
@@ -645,13 +670,10 @@ def test_freed_stock_takes_over_a_purchase_request_never_both(
     ).scalar_one()
     assert cut == 1
     by = apex.db.execute(
-        text(
-            "select actor_type from audit_event where action = 'material_request.reserve' and entity_id = :m "
-            "and id > :s"
-        ),
+        text("select actor_type from audit_event where action = 'stock_check.confirm' and entity_id = :m and id > :s"),
         {"m": second, "s": start},
     ).scalars()
-    assert list(by) == [audit.SYSTEM.kind]
+    assert list(by) == ["user"]  # a storekeeper confirmed the proposal the cancel made
 
     # and a store check afterwards changes nothing and buys nothing
     assert _check(apex).purchase_requests == []
@@ -677,15 +699,16 @@ def test_freed_stock_goes_first_to_a_shortage_nobody_is_buying_for(apex: Apex) -
     first, second, _ = _held_and_short(apex, "60")
     third = _orders(apex, {"MO-12": ("2026-12-12", [("RM-03", "30")])}).material_requests[0]
 
-    # when MO-7's 50 come free
+    # when MO-7's 50 come free, the storekeeper confirms the check the cancel proposed
     material.cancel(apex.db, apex.uid("store"), first, "order called off", tenant=apex.slug)
+    confirm_all(apex.db, user(apex.uid("store")), tenant=apex.slug)
 
     # then MO-12 gets its 30 though it is needed later, and MO-9 the 20 left, its request cut to the 30 still lacking
     assert _cover(apex, third, "RM-03") == (D(30), D(0))
     assert _cover(apex, second, "RM-03") == (D(30), D(30))
 
 
-def test_a_count_that_finds_more_is_set_aside_at_once_and_the_store_is_told(apex: Apex) -> None:
+def test_a_count_that_finds_more_proposes_the_extra_and_confirming_sets_it_aside(apex: Apex) -> None:
     # given MO-1 checked: 40 bearings set aside, 60 on a purchase request
     mr = _orders(apex, {"MO-1": ("2026-12-05", MO1)}).material_requests[0]
     _check(apex)
@@ -697,20 +720,26 @@ def test_a_count_that_finds_more_is_set_aside_at_once_and_the_store_is_told(apex
         headers=apex.headers("store", "Store"),
     )
 
-    # then the 20 are set aside for MO-1 by the system, its request is cut by 20, and the store hears of it
+    # then the count only proposes a fresh check, with the 20 it would set aside and nothing set aside yet
     assert resp.status_code == 200, resp.text
+    (proposal,) = stock_check.pending(apex.db, mr_no=mr)
+    line = next(ln for ln in proposal["lines"] if ln["item_code"] == "RM-06")
+    assert (line["from_stock"], line["uncovered"]) == ("20.0000", "0.0000")
+    assert _cover(apex, mr, "RM-06") == (D(40), D(60))
+
+    # when the storekeeper confirms it, the 20 are set aside for MO-1 and its request is cut by 20: never both
+    confirm_all(apex.db, user(apex.uid("store")), tenant=apex.slug)
     assert _cover(apex, mr, "RM-06") == (D(60), D(40))
-    told = apex.db.execute(
-        text("select body from notification where user_id = :u and kind = 'material' order by id desc limit 1"),
-        {"u": apex.uid("store")},
-    ).scalar_one()
-    assert "MO-1" in told and "20 RM-06" in told
 
-    # and doing it again sets nothing more aside
+    # and asking again proposes nothing more to set aside
     assert reservation.stock_rose(apex.db, apex.slug, [("RM-06", "PLT-CKN")], why="again") == {}
+    (again,) = stock_check.pending(apex.db, mr_no=mr)
+    assert next(ln for ln in again["lines"] if ln["item_code"] == "RM-06")["from_stock"] == "0.0000"
+    confirm_all(apex.db, user(apex.uid("store")), tenant=apex.slug)
+    assert _cover(apex, mr, "RM-06") == (D(60), D(40))
 
 
-def test_goods_accepted_on_a_receipt_are_set_aside_for_the_order_waiting(apex: Apex) -> None:
+def test_goods_accepted_on_a_receipt_are_proposed_for_the_order_waiting(apex: Apex) -> None:
     # given MO-8 short of 20 castings (none on the shelf), its request not yet with the buyer
     mr = _orders(apex, {"MO-8": ("2026-12-05", [("RM-01", "20")])}).material_requests[0]
     _check(apex)
@@ -727,5 +756,12 @@ def test_goods_accepted_on_a_receipt_are_set_aside_for_the_order_waiting(apex: A
     apex.db.commit()
     goods.reserve_arrived(apex.db, apex.slug, "GR-T1")
 
-    # then they are set aside for MO-8 at once, and its request now buys only the 8 left
+    # then the receipt proposes a fresh check with the 12 for MO-8, and nothing is set aside yet
+    (proposal,) = stock_check.pending(apex.db, mr_no=mr)
+    line = next(ln for ln in proposal["lines"] if ln["item_code"] == "RM-01")
+    assert (line["from_stock"], line["uncovered"]) == ("12.0000", "0.0000")
+    assert _cover(apex, mr, "RM-01") == (D(0), D(20))
+
+    # and confirming it sets the 12 aside, so its request buys only the 8 left
+    confirm_all(apex.db, user(apex.uid("store")), tenant=apex.slug)
     assert _cover(apex, mr, "RM-01") == (D(12), D(8))

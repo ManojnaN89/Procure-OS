@@ -13,6 +13,7 @@ from typing import Any
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
+from stock_check_support import confirm_all
 
 from p2p.approvals import workflow
 from p2p.formulas.calendar import business_today, pin_today
@@ -20,6 +21,7 @@ from p2p.orders import changes, dispatch
 from p2p.orders import service as orders
 from p2p.orders import workflow as po_workflow
 from p2p.platform import (
+    audit,
     demo,
     notifications,
     proposals,
@@ -112,11 +114,19 @@ class Run:
         demo.reset_company(demo.company(self.name), DATASETS[self.name], credentials=None, slug=self.slug)
         self.db = Session(routing.engine_for(self.slug))
 
+    def _confirm(self, who: str) -> None:
+        """The storekeeper answers the proposals an event made: the stock is set aside and the draft requests are
+        raised (D-4). A check remembers whether its request goes for approval (the manual ask does)."""
+        actor = audit.SYSTEM if who == "SYSTEM" else user(self.uid(who))
+        confirm_all(self.s, actor, tenant=self.slug)
+
     def _store_check(self, who: str, args: dict[str, Any]) -> None:
         material.store_check(self.s, user(self.uid(who)), tenant=self.slug, submit=bool(args.get("submit", True)))
+        self._confirm(who)
 
     def _job(self, who: str, args: dict[str, Any]) -> None:
         jobs.run_check(self.s, self.slug)
+        self._confirm("SYSTEM")
 
     def _approve_request(self, who: str, args: dict[str, Any]) -> None:
         no = self.request_of(args["mr_order_no"])
@@ -185,6 +195,7 @@ class Run:
         place = (args["item_code"], args["location"])
         post_count(self.s, self.uid(who), *place, D(args["counted"]), args.get("reason") or "count")
         reservation.stock_rose(self.s, self.slug, [place], why="count")
+        self._confirm(who)
 
     def _receive(self, who: str, args: dict[str, Any]) -> None:
         po_no, line_no = self.po_of(args["item_code"])
@@ -193,10 +204,12 @@ class Run:
             as_of=_today(),
         )  # fmt: skip
         goods.reserve_arrived(self.s, self.slug, posted.no)
+        self._confirm(who)
 
     def _close_balance(self, who: str, args: dict[str, Any]) -> None:
         po_no, _ = self.po_of(args["item_code"])
         changes.close_balance(self.s, self.slug, po_no, self.uid(who), args["reason"])
+        self._confirm(who)
 
     def _propose_change(self, who: str, kind: str, args: dict[str, Any], reason: str) -> int:
         made = setting_changes.submit(self.s, user(self.uid(who)), kind, args, reason, tenant=None)
@@ -249,12 +262,14 @@ class Run:
         quality.decide(
             self.s, self.slug, self.uid(who), int(hold_id), D(args["to_usable"]), D(args["to_blocked"]), args["reason"]
         )
+        self._confirm(who)
 
     def _hold(self, who: str, args: dict[str, Any]) -> None:
         quality.hold(
             self.s, self.slug, self.uid(who), args["item_code"], args["location"], D(args["qty"]), args["quality"],
             args["reason"],
         )  # fmt: skip
+        self._confirm(who)
 
     # -- reading the state ---------------------------------------------------------------------------------------
 

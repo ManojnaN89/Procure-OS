@@ -13,10 +13,19 @@ from p2p.requests import stock_check
 
 
 def confirm_all(db: Session, actor: Actor = audit.SYSTEM, *, tenant: str | None = None) -> list[dict[str, object]]:
-    """Confirm every proposal waiting, oldest first. Returns what each confirmation did."""
+    """Confirm every proposal waiting, oldest first, until nothing waits. A proposal whose figures moved meanwhile (the
+    stock was taken by an earlier confirmation, or its material request was cancelled) is superseded and replaced; the
+    fresh one is confirmed in its turn, as a storekeeper working the screen would. Returns what each confirmation did."""
     done: list[dict[str, object]] = []
-    for proposal in stock_check.pending(db):
-        done.append(stock_check.confirm(db, actor, _id(db, str(proposal["no"])), tenant=tenant))
+    for _ in range(100):  # each round sets stock aside or replaces a proposal, so it settles
+        waiting = stock_check.pending(db)
+        if not waiting:
+            break
+        for proposal in waiting:
+            try:
+                done.append(stock_check.confirm(db, actor, _id(db, str(proposal["no"])), tenant=tenant))
+            except stock_check.Stale:
+                db.rollback()  # superseded: its replacement is in the next round
     return done
 
 

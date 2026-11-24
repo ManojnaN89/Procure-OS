@@ -53,6 +53,7 @@ def apex(company: Apex) -> Apex:
         "delete from demand_change_case",  # what a cancel or an ERP change did (block 1)
         "delete from demand_change",
         "delete from material_request_buy",
+        "delete from stock_check",
         "delete from material_request_line",
         "delete from material_request",
         "delete from material_requirement",
@@ -88,7 +89,8 @@ def _orders(apex: Apex, orders: dict[str, tuple[date, list[tuple[str, str]], str
 
 
 def _check(apex: Apex, *, submit: bool = True) -> material.CheckResult:
-    return material.store_check(apex.db, user(apex.uid("store")), tenant=apex.slug, submit=submit)
+    # D-4: the check proposes and a person confirms; these tests follow what the confirmation then does.
+    return material._reserve_and_buy(apex.db, user(apex.uid("store")), tenant=apex.slug, submit=submit)  # noqa: SLF001
 
 
 def _request_lines(apex: Apex, item: str) -> list[tuple[str, Decimal, str]]:
@@ -357,9 +359,15 @@ def test_combining_is_audited_and_the_request_screen_shows_each_source(apex: Ape
     assert [(s["order_no"], s["qty"]) for s in line["bought_for"]] == [("MO-A", "60"), ("MO-B", "50")]
     assert {s["material_request"] for s in line["bought_for"]} == {mrs["MO-A"], mrs["MO-B"]}
 
-    # and the budget was checked for the plant as well as for the department
+    # and the budget was checked for the cost centre the line is charged to and for the plant
     levels = {b["level"]: b for b in shown["approval"]["budget"]}
-    assert set(levels) == {"department", "location"}
+    centres = set(
+        apex.db.execute(
+            text("select code from cost_centre where department_code = 'PRD' and location_code = 'PLT-CKN' and active")
+        ).scalars()
+    )
+    assert set(levels) == {"cost_centre", "location"}
+    assert set(levels["cost_centre"]["cost_centres"]) <= centres
     assert (levels["location"]["location"], levels["location"]["period"]) == (
         "PLT-CKN",
         "Apr 2026 to Nov 2026 (FY 2026-27)",

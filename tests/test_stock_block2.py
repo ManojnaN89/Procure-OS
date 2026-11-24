@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import text
+from stock_check_support import confirm_all
 from stock_scenarios_support import Run, drop, scenarios
 from test_ai_steps import Scripted
 
@@ -24,7 +25,7 @@ from p2p.platform.sod import user
 from p2p.platform.tokens import create_access_token
 from p2p.receiving import quality, safety
 from p2p.receiving.stock import SafetyStockError, StockError, post_count, post_issue
-from p2p.requests import jobs, material, replenishment, supply_cases
+from p2p.requests import jobs, material, replenishment, stock_check, supply_cases
 
 D = Decimal
 client = TestClient(app)
@@ -103,7 +104,7 @@ def test_holding_reserved_stock_gives_back_the_latest_need_first(world: Any) -> 
     assert [(x["quality"], x["left_qty"], x["source"]) for x in held] == [("blocked", "10", "manual")]
 
 
-def test_releasing_a_hold_sets_stock_aside_at_once_and_errors_say_why(world: Any) -> None:
+def test_releasing_a_hold_proposes_the_stock_and_confirming_sets_it_aside(world: Any) -> None:
     r = world("A0")
     h = _headers(r, "U02")
     hold_id = r.s.execute(text("select id from stock_hold where import_id = 'H-APX-01'")).scalar_one()
@@ -118,7 +119,24 @@ def test_releasing_a_hold_sets_stock_aside_at_once_and_errors_say_why(world: Any
     res = client.post(url, json={"to_usable": "14", "to_blocked": "6", "reason": "seal face check"}, headers=h)
     assert res.status_code == 200, res.text
     body = res.json()
-    assert body["left_qty"] == "0" and body["reserved_now"] == {r.mr_of("MO-2"): {"RM-07": "14"}}
+    assert body["left_qty"] == "0" and body["reserved_now"] == {}  # D-4: the decision only proposes a check
+    mr = r.mr_of("MO-2")
+    (proposal,) = stock_check.pending(r.s, mr_no=mr)
+    assert next(ln for ln in proposal["lines"] if ln["item_code"] == "RM-07")["from_stock"] == "14.0000"
+
+    # confirming it sets the 14 aside for MO-2, which is what the storekeeper would do next
+    reserved_before = D(
+        r.s.execute(
+            text("select reserved_qty from material_request_line where mr_no = :m and item_code = 'RM-07'"), {"m": mr}
+        ).scalar_one()
+    )
+    confirm_all(r.s, user(r.uid("U02")), tenant=r.slug)
+    reserved = D(
+        r.s.execute(
+            text("select reserved_qty from material_request_line where mr_no = :m and item_code = 'RM-07'"), {"m": mr}
+        ).scalar_one()
+    )
+    assert reserved - reserved_before == D(14)
     assert client.post(url, json={"to_usable": "1", "reason": "x"}, headers=h).status_code == 409  # closed
     blocked = body["blocked_hold_id"]
     again = f"/api/inventory/holds/{blocked}/decide"
@@ -199,7 +217,7 @@ def test_safety_change_waits_for_the_second_administrator(world: Any) -> None:
 def test_one_late_case_per_po_and_request_closed_only_by_who_may(world: Any) -> None:
     r = world("T1-late")
     supply_cases.evaluate(r.s, r.slug)
-    material.store_check(r.s, user(r.uid("U02")), tenant=r.slug)
+    material._reserve_and_buy(r.s, user(r.uid("U02")), tenant=r.slug)  # noqa: SLF001 - D-4: the outcome after confirmation
     r.s.rollback()
     cases = r.s.execute(text("select task_id, po_no from supply_risk")).all()
     assert len(cases) == 1
@@ -270,6 +288,10 @@ def test_po_cancel_reraises_the_shortfall_as_a_draft(world: Any) -> None:
     po_no, _ = r.po_of("RM-01")
     before = set(r.requests())
     changes.cancel(r.s, r.slug, po_no, r.uid("U03"), "supplier cannot make it")
+    # D-4: the cancel proposes a fresh check; the storekeeper confirms it, which raises the draft request
+    (proposal,) = [p for p in stock_check.pending(r.s) if p["mr_no"] == r.mr_of("MO-1")]
+    assert any(D(ln["uncovered"]) > 0 for ln in proposal["lines"])  # type: ignore[index]
+    confirm_all(r.s, user(r.uid("U02")), tenant=r.slug)
     made = {no: x for no, x in r.requests().items() if no not in before}
     assert [(x["order_no"], x["lines"], x["status"]) for x in made.values()] == [("MO-1", ["RM-01:50"], "draft")]
     r.s.rollback()

@@ -18,6 +18,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import text
 from sqlalchemy.orm import Session
+from stock_check_support import confirm_all
 
 from p2p.approvals import workflow
 from p2p.formulas.calendar import business_today
@@ -79,7 +80,7 @@ def make(control_db: str) -> Iterator[object]:
 
     def build(name: str = "apex") -> World:
         made.append(_make(name))
-        material.store_check(made[-1].db, user(made[-1].uid("store")), tenant=made[-1].slug)
+        material._reserve_and_buy(made[-1].db, user(made[-1].uid("store")), tenant=made[-1].slug)  # noqa: SLF001 - D-4: the outcome after confirmation
         return made[-1]
 
     yield build
@@ -190,7 +191,10 @@ def _approve_and_source(w: World, order: str) -> None:
 
 
 def _import(w: World, scenario: str, **kw: object) -> demand.DemandReport:
-    return demand.import_demand(w.db, w.changes(scenario), actor=user(w.uid("store")), tenant=w.slug, **kw)  # type: ignore[arg-type]
+    report = demand.import_demand(w.db, w.changes(scenario), actor=user(w.uid("store")), tenant=w.slug, **kw)  # type: ignore[arg-type]
+    # D-4: the change proposes a fresh check; the storekeeper confirms it, which sets the released stock aside
+    confirm_all(w.db, user(w.uid("store")), tenant=w.slug)
+    return report
 
 
 # ---- 6.4: MRP results -------------------------------------------------------------------------------
@@ -237,7 +241,7 @@ def test_mrp_split_cuts_chakan_and_net_sanand_lines_buy_in_full(make) -> None:  
     w.db.execute(text("update location set is_stock_location = true where code = 'PLT-SND'"))
     w.db.commit()
     post_count(w.db, w.uid("store"), "RM-10", "PLT-SND", D(50), "Sanand's first count")
-    material.store_check(w.db, user(w.uid("store")), tenant=w.slug)
+    confirm_all(w.db, user(w.uid("store")), tenant=w.slug)  # D-4: the count proposes, the storekeeper confirms
     assert _check_truth(w, "M2-mrp-split", before) == 20
     audit = w.db.execute(
         text("select after from audit_event where action = 'material_request.create' and entity_id = :n"),
@@ -518,7 +522,6 @@ def test_brightwave_joiner_changes(make, scenario: str, rows: int) -> None:  # t
     assert report.rejected == []
     if scenario == "B4-moved":
         assert len(report.material_requests) == 1
-        material.store_check(w.db, user(w.uid("store")), tenant=w.slug)
     assert _check_truth(w, scenario, before) == rows
 
 
