@@ -156,6 +156,7 @@ ROLE_ORDER = (
     ("buyer", "Buyer"),
     ("store", "Store"),
     ("approver", "Approver"),
+    ("planner", "Planner"),  # the ERP-to-MRP demo's planner: Run MRP and release, and the master data it reads
 )
 
 
