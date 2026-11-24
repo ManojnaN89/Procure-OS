@@ -42,12 +42,35 @@ A run that does not land on the profile's stock is drawn again (the attempt numb
 dates, payment-run days and the numbering in date order are in `generator/finance.py`. `splits.json` names the suppliers
 whose documents are held out from tuning (the profile's `hold_out_suppliers`).
 
-- **Apex Pumps** (pump maker, plant at Chakan, Mon-Sat): 9 people, 16 items in four categories, 6 suppliers (one in Gujarat, one
+- **Apex Pumps** (pump maker, plant at Chakan, Mon-Sat): 11 people, 24 items in five categories, 6 suppliers (one in Gujarat, one
   micro enterprise), a rate contract for castings. Inputs: two pumps, their bills of materials, a sales order, a demand plan and
-  two production orders whose material lines are worked out from the bills of materials.
+  two production orders whose material lines are worked out from the bills of materials. Its profile's `mrp:` section also
+  writes the ERP files of the ERP→MRP flow (below).
 - **Brightwave Technologies** (IT services, office in Bengaluru, Mon-Fri): 9 people, 16 items (laptops, licences, cloud, office
   supplies, facility services), 5 suppliers (one in Tamil Nadu, one micro enterprise), a rate contract and a service contract.
   IT hardware and software always need the IT head. Inputs: joiner kits and the joiners planned for December.
+
+## ERP files for the MRP flow (`erp/`)
+
+`generator/erp_mrp.py` writes `erp/` from a profile's `mrp:` section, for the simulated ERP that feeds the MRP run
+(event → run → release → store check → RFQ). Everything else about an item (name, unit, price, lead time) comes from its
+`items:` row, so the two never drift apart.
+
+| File | What |
+|---|---|
+| `items.csv` | The ERP item master: made or bought, the level MRP nets it at, its smallest lot, unit, price, lead time |
+| `bom.csv` | Every bill of materials, one line per component: quantity per, unit, scrap % |
+| `stock_on_hand.csv` | Usable stock only, at the plant: the demo's opening count less the lots held in quarantine or blocked |
+| `open_pos.csv` | The acknowledged orders the supplier has promised a date for (`status=acknowledged`) |
+| `production_plan.csv` | The orders MRP explodes: product, quantity, the day it is wanted |
+| `mrp_expected.csv` | **Not ERP data.** The generator's own worked answer to the run, level by level, so the platform's engine is checked against figures it did not produce |
+
+The worked answer, one item at a time: `gross` is the plan's quantity or the parents' planned quantity x quantity per x
+(1 + scrap %); `on_hand` is usable only; `incoming` is acknowledged orders promised on or before the need date;
+`net = max(0, gross + safety - on_hand - incoming)`; `planned = max(net, smallest lot)`; `order_by` is the need date less
+the lead time in **Monday-to-Friday working days, no holidays**. A part both pumps need is one line at the earlier of
+their need dates. Quantities are four decimals, as the platform keeps them. `company_profile.py --check` compares the file
+with a fresh working, so an edited BOM, plan or stock figure cannot leave the answer key behind.
 
 ## How it is built
 

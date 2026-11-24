@@ -2,7 +2,7 @@
 # Safety rules of this repo: PANs carry 0000 (never issued), phones are +91 00000 ..., emails end in .example.
 
 dataset: apex-v1
-description: One pump plant (a second plant at Sanand starts in January 2027), ten people, sixteen items, six suppliers in use plus a blocked one and two prospects, one rate contract, twelve months of history to 31 October 2026. Production orders as ERP input.
+description: One pump plant (a second plant at Sanand starts in January 2027), eleven people, twenty-four items, six suppliers in use plus a blocked one and two prospects, one rate contract, twelve months of history to 31 October 2026. Production orders as ERP input, and a three-level bill of materials for the ERP→MRP flow.
 tenant: apex
 hold_out_suppliers: [SUP-005]  # kept back from tuning the document readers (splits.json, used by generator/documents.py)
 
@@ -75,6 +75,7 @@ people:
   - {code: U08, name: Sanjay Rao, designation: Purchase Manager, department: PUR, manager: U07, limit: "500000.00", login: purchasemanager, roles: [requester, approver]}
   - {code: U09, name: Meera Iyer, designation: Director, department: MGT, manager: "", limit: "99999999.00", login: director, roles: [requester, approver]}
   - {code: U10, name: Kavita Bhosale, designation: ERP Administrator, department: FIN, manager: U05, limit: "0.00", login: admin2, roles: [requester, admin]}  # the second administrator who approves control changes (D-22)
+  - {code: U11, name: Prasad Kale, designation: Planner, department: PRD, manager: U07, limit: "0.00", login: planner, roles: [requester, planner]}  # runs MRP (mrp.run, mrp.release) and reads the master data
 
 # how a role named in an approval chain becomes a person (the approver_role table)
 approver_roles:
@@ -197,6 +198,9 @@ budgets:
 
 categories:
   - {code: RAW, name: Raw materials, kind: goods, gl: 1410, stocked: true, approval_category: materials, tds: 194Q}
+  # the pumps and their sub-assemblies are made here, never bought: no supplier is approved for FGM (the demo chart of
+  # accounts has no finished-goods account, so they sit with the plant's inventory)
+  - {code: FGM, name: Made pumps and assemblies, kind: goods, gl: 1410, stocked: true, approval_category: materials, tds: 194Q}
   - {code: PKG, name: Packaging, kind: goods, gl: 1420, stocked: true, approval_category: materials, tds: 194Q}
   - {code: MRO, name: Maintenance spares, kind: goods, gl: 1430, stocked: true, approval_category: mro, tds: 194Q}
   - {code: SRV, name: Services, kind: service, gl: 5240, stocked: false, approval_category: services, tds: 194J(a)}
@@ -220,6 +224,17 @@ items:
   - {code: SP-02, name: Lathe cutting insert, description: Carbide turning insert CNMG 120408, category: MRO, unit: NOS, hsn: "820900", gst: [18, 18], price: "140.00", lead: 5, on_hand: 30, reorder: [10, 40, 5]}
   - {code: SP-03, name: Hydraulic oil, description: Hydraulic oil ISO VG 68, per litre, category: MRO, unit: LTR, hsn: "271019", gst: [18, 18], price: "180.00", lead: 5, on_hand: 40, reorder: [20, 60, 10]}
   - {code: SV-01, name: Test bench calibration, description: Calibration of the pump test bench with certificate, per job, category: SRV, kind: service, unit: OTH, hsn: "998346", gst: [18, 18], gst_confidence: SECONDARY, price: "12000.00", lead: 5}
+
+  # What the plant builds (the ERP→MRP flow below) and the three bought parts it needs that the catalogue did not have.
+  # A made item carries no stock: the store holds bought parts, and a planned pump is a production order, not inventory.
+  - {code: PMP-100, name: Centrifugal pump 5 HP, description: "Single stage end-suction centrifugal pump, 5 HP, 50 mm delivery", category: FGM, unit: NOS, hsn: "84137010", gst: [18, 5], price: "18500.00", lead: 5}
+  - {code: PMP-200, name: Monoblock pump 3 HP, description: "Monoblock pump set, 3 HP, 40 mm delivery", category: FGM, unit: NOS, hsn: "84137010", gst: [18, 5], price: "12400.00", lead: 5}
+  - {code: SMA-MOT, name: Motor assembly, description: "Stator, rotor and body assembly of the 3 HP motor", category: FGM, unit: NOS, hsn: "850300", gst: [18, 18], price: "4200.00", lead: 4}
+  - {code: SMA-IMP, name: Impeller assembly, description: "Impeller, shaft and seal on the bearing housing", category: FGM, unit: NOS, hsn: "841391", gst: [12, 5], price: "1850.00", lead: 3}
+  - {code: SMA-CSG, name: Casing assembly, description: "Painted volute casing with its fasteners and cable tail", category: FGM, unit: NOS, hsn: "841391", gst: [12, 5], price: "2600.00", lead: 3}
+  - {code: RM-12, name: Pump casing casting, description: "Cast iron volute casing, unmachined, for the 5 HP and 3 HP pumps", category: RAW, unit: NOS, hsn: "841391", gst: [12, 5], price: "540.00", lead: 12, on_hand: 25}
+  - {code: FA-01, name: Fastener kit M8, description: "Hex bolts, nuts and spring washers in M8, one kit per assembly", category: RAW, unit: NOS, hsn: "731815", gst: [18, 18], price: "46.00", lead: 5, on_hand: 250}
+  - {code: CA-01, name: Power cable 3 core 2.5 sq mm, description: "PVC insulated copper cable, sold by the metre", category: RAW, unit: MTR, hsn: "854442", gst: [18, 18], price: "82.00", lead: 8, on_hand: 50}
 
 # hsn_digits follows turnover (6 digits above Rs 5 crore); agreed_days is the written MSME agreement
 suppliers:
@@ -422,6 +437,78 @@ budget_scenarios:
       on: "2026-11-23"
       steps:
         - {label: forward_buy_request, add_request: [{order: FB-1, item: RM-08, qty: "746", price: "920.00"}], check: [FB-1]}
+
+# ERP → MRP → store check → RFQ: what the plant's ERP holds for the December build, written to erp/ by
+# datagen/generator/erp_mrp.py. Five files are the ERP's own (item master, bills of materials, usable stock on hand,
+# acknowledged open orders, production plan). The sixth, mrp_expected.csv, is the generator's own worked answer to the
+# MRP run, level by level, so the platform's engine is checked against figures it did not produce. Stock and safety here
+# are the store's after `demo reset` (the demo's opening count), not the dataset's closing stock.
+mrp:
+  plant: PLT-CKN
+  department: PRD
+  bom_version: 1
+  bom_effective_from: "2026-04-01"
+  bom_status: active
+  # order_no, product, quantity, the day the pumps are wanted, why
+  plan:
+    - {order_no: MO-2627-0001, product: PMP-100, qty: "50", need_by: "2026-12-10", reason: "Sahyadri Pump Distributors SO-2627-0118: 50 five HP centrifugal sets"}
+    - {order_no: MO-2627-0002, product: PMP-200, qty: "80", need_by: "2026-12-20", reason: "Dealer orders SO-2627-0124 and SO-2627-0125: monsoon stock of 3 HP monoblocks"}
+  # what the ERP says about each item of the plan: made in the plant or bought, the level MRP nets it at (0 pump,
+  # 1 sub-assembly, 2 bought part) and the smallest lot it comes in
+  items:
+    PMP-100: {make_or_buy: make, low_level: 0, lot: "1"}
+    PMP-200: {make_or_buy: make, low_level: 0, lot: "1"}
+    SMA-MOT: {make_or_buy: make, low_level: 1, lot: "1"}
+    SMA-IMP: {make_or_buy: make, low_level: 1, lot: "1"}
+    SMA-CSG: {make_or_buy: make, low_level: 1, lot: "1"}
+    RM-01: {make_or_buy: buy, low_level: 2, lot: "20"}
+    RM-03: {make_or_buy: buy, low_level: 2, lot: "25"}
+    RM-05: {make_or_buy: buy, low_level: 2, lot: "20"}
+    RM-06: {make_or_buy: buy, low_level: 2, lot: "50"}
+    RM-07: {make_or_buy: buy, low_level: 2, lot: "25"}
+    RM-08: {make_or_buy: buy, low_level: 2, lot: "25"}
+    RM-09: {make_or_buy: buy, low_level: 2, lot: "50"}
+    RM-10: {make_or_buy: buy, low_level: 2, lot: "25"}
+    RM-11: {make_or_buy: buy, low_level: 2, lot: "20"}
+    RM-12: {make_or_buy: buy, low_level: 2, lot: "10"}
+    FA-01: {make_or_buy: buy, low_level: 2, lot: "100"}
+    CA-01: {make_or_buy: buy, low_level: 2, lot: "20"}
+    PK-01: {make_or_buy: buy, low_level: 1, lot: "50"}
+  # both pumps are built from the same three sub-assemblies, so every bought part below is shared; the carton is the one
+  # part the pump itself takes. Scrap is what the line expects to lose (it changes the gross of the part it sits on).
+  bom:
+    PMP-100:
+      - {component: SMA-MOT, qty_per: "1", scrap: "0"}
+      - {component: SMA-IMP, qty_per: "1", scrap: "0"}
+      - {component: SMA-CSG, qty_per: "1", scrap: "0"}
+      - {component: PK-01, qty_per: "1", scrap: "2"}
+    PMP-200:
+      - {component: SMA-MOT, qty_per: "1", scrap: "0"}
+      - {component: SMA-IMP, qty_per: "1", scrap: "0"}
+      - {component: SMA-CSG, qty_per: "1", scrap: "0"}
+      - {component: PK-01, qty_per: "1", scrap: "2"}
+    SMA-MOT:
+      - {component: RM-01, qty_per: "1", scrap: "1"}
+      - {component: RM-08, qty_per: "2.4", scrap: "3"}
+      - {component: RM-06, qty_per: "2", scrap: "1"}
+      - {component: RM-09, qty_per: "1", scrap: "0"}
+      - {component: RM-10, qty_per: "1", scrap: "0"}
+      - {component: FA-01, qty_per: "1", scrap: "1"}
+    SMA-IMP:
+      - {component: RM-03, qty_per: "1", scrap: "1.5"}
+      - {component: RM-05, qty_per: "1", scrap: "0"}
+      - {component: RM-07, qty_per: "1", scrap: "0"}
+      - {component: RM-06, qty_per: "1", scrap: "0"}
+    SMA-CSG:
+      - {component: RM-12, qty_per: "1", scrap: "2"}
+      - {component: RM-11, qty_per: "0.5", scrap: "0"}
+      - {component: FA-01, qty_per: "1", scrap: "0"}
+      - {component: CA-01, qty_per: "1.5", scrap: "2"}
+  # acknowledged orders the supplier has promised: one arrives before its need date and counts, one comes after it and
+  # does not (the store check raises the late one as a case for the buyer)
+  open_pos:
+    - {po_no: PO-CKN-2627-00051, supplier: SUP-001, item: RM-01, qty: "50", price: "650.00", promised: "2026-11-25", note: "Castings for the December build, against CNT-0001"}
+    - {po_no: PO-CKN-2627-00052, supplier: SUP-002, item: RM-06, qty: "100", price: "38.00", promised: "2026-12-15", note: "Bearings for the January build, promised after the December need"}
 
 inputs:
   product:
@@ -808,3 +895,4 @@ quote_scenarios:
   - {name: A1, title: Path A/B case, kind: path, as_of: "2026-11-23", item: RM-01, location: PLT-CKN, qty: "600", contract: "650.00", market: "600.00"}
   - {name: A2, title: Path A order on CNT-0001, kind: order, as_of: "2026-11-23", item: RM-01, location: PLT-CKN, qty: "600", price: "650.00", gst: "18"}
   - {name: V1, title: Reselected after the expired award, kind: order, as_of: "2026-11-26", item: RM-08, location: PLT-CKN, qty: "500", price: "975.00", gst: "18"}
+
