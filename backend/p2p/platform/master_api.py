@@ -1,15 +1,17 @@
-"""Supplier documents and contracts: adding, verifying, storing, pricing and activating."""
+"""Supplier documents and contracts: adding, verifying, storing, pricing and activating; and what the master-data
+screens read (items, their bills of materials, the places)."""
 
 from collections.abc import Callable
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, Form, HTTPException, Query, UploadFile
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from p2p.formulas.calendar import business_today
+from p2p.formulas.orders import current_gst_rate
 from p2p.masters import categories, prospects, suppliers
 from p2p.masters import documents_and_contracts as masters
 from p2p.platform import audit, files, ratelimit, routing
@@ -426,3 +428,260 @@ async def attach_document_file(
     )
     db.commit()
     return {"id": saved.id, "filename": saved.filename}
+
+
+# ---- master data the screens read: items, their bills of materials, the places -----------------------------
+
+MasterView = Annotated[routing.TenantContext, Depends(require("master.view"))]
+
+_ITEM_FIELDS = (
+    "i.code, i.name, i.description, i.category_code, i.kind, i.base_uom, i.purchase_uom, i.moq, "
+    "i.standard_price, i.make_or_buy, i.hsn_sac, i.abc_class, i.gst_rate_before, i.gst_rate_after, "
+    "i.gst_rate_change_date, i.low_level_code, i.lot_size_min, "
+    "coalesce(il.lead_days_override, i.default_lead_days) as lead_days, "
+    "il.safety_stock, coalesce((select sum(s.on_hand) from stock_level s where s.item_code = i.code "
+    "and (:loc = '' or s.location_code = :loc)), 0) as on_hand, "
+    "exists (select 1 from bom b where b.parent_item_code = i.code and b.status = 'active' "
+    "and b.effective_from <= :today and (b.effective_to is null or b.effective_to >= :today)) as has_bom"
+)
+_ITEM_FROM = " from item i left join item_location il on il.item_code = i.code and il.location_code = :loc"
+
+
+def _q4(value: Any) -> str | None:
+    """A quantity as text with four places: a JSON number is a float, and a float is never a quantity."""
+    return None if value is None else f"{Decimal(value):.4f}"
+
+
+def _money(value: Any) -> str | None:
+    return None if value is None else f"{Decimal(value):.2f}"
+
+
+def _marked(row: Any, source: str | None, synced_at: str | None, today: date) -> dict[str, Any]:
+    """One item as the screens read it. The platform-owned fields (GST rate, HSN, ABC class) are shown, not edited."""
+    return {
+        "code": row["code"],
+        "name": row["name"],
+        "description": row["description"],
+        "category_code": row["category_code"],
+        "kind": row["kind"],
+        "base_uom": row["base_uom"],
+        "purchase_uom": row["purchase_uom"],
+        "moq": row["moq"],
+        "standard_price": _money(row["standard_price"]),
+        "gst_rate": _money(
+            current_gst_rate(row["gst_rate_before"], row["gst_rate_after"], row["gst_rate_change_date"], today)
+        ),
+        "hsn_sac": row["hsn_sac"],
+        "abc_class": row["abc_class"],
+        "make_or_buy": row["make_or_buy"],
+        "lead_days": row["lead_days"],
+        "lot_size_min": _q4(row["lot_size_min"]),
+        "low_level_code": row["low_level_code"],
+        "safety_stock": _q4(row["safety_stock"]),
+        "on_hand": _q4(row["on_hand"]),
+        "has_bom": row["has_bom"],
+        "source": source,
+        "synced_at": synced_at,
+    }
+
+
+def _plant(db: Session, location: str | None) -> str:
+    """The place an item is looked at: the one asked for, else the first plant of the company; '' for none."""
+    if location:
+        return location
+    row = db.execute(text("select code from location where type = 'plant' order by code limit 1")).first()
+    return str(row[0]) if row else ""
+
+
+def _erp_mark(db: Session) -> tuple[str | None, str | None]:
+    """The source of the master data and when the ERP last synced: nothing until it has (0215 may not exist yet)."""
+    if db.execute(text("select to_regclass('erp_sync_run')")).scalar() is None:
+        return None, None
+    row = db.execute(
+        text(
+            "select finished_at from erp_sync_run where status = 'done' and finished_at is not null "
+            "order by finished_at desc limit 1"
+        )
+    ).first()
+    return ("erp", row[0].isoformat()) if row else (None, None)
+
+
+def _active_bom(db: Session, parent: str, today: date) -> Any:
+    """The bill of materials in force today: active, started, not ended, the highest version."""
+    return (
+        db.execute(
+            text(
+                "select id, parent_item_code, version, status, effective_from from bom "
+                "where parent_item_code = :p and status = 'active' and effective_from <= :d "
+                "and (effective_to is null or effective_to >= :d) order by version desc limit 1"
+            ),
+            {"p": parent, "d": today},
+        )
+        .mappings()
+        .first()
+    )
+
+
+def _bom_tree(db: Session, parent: str, today: date) -> dict[str, Any] | None:
+    """The parts of a parent, level by level (1 are its own components), as the planner reads them."""
+    head = _active_bom(db, parent, today)
+    if head is None:
+        return None
+    lines = _bom_lines(db, int(head["id"]), 1, frozenset({parent}), today)
+    return {
+        "parent_item_code": head["parent_item_code"],
+        "version": head["version"],
+        "status": head["status"],
+        "effective_from": head["effective_from"],
+        "lines": lines,
+    }
+
+
+def _bom_lines(db: Session, bom_id: int, level: int, seen: frozenset[str], today: date) -> list[dict[str, Any]]:
+    rows = db.execute(
+        text(
+            "select l.line_no, l.component_item_code, i.name as component_name, l.qty_per, l.uom, l.scrap_pct, "
+            "i.make_or_buy from bom_line l left join item i on i.code = l.component_item_code "
+            "where l.bom_id = :b order by l.line_no"
+        ),
+        {"b": bom_id},
+    ).mappings()
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        component = str(r["component_item_code"])
+        out.append(
+            {
+                "line_no": r["line_no"],
+                "component_item_code": component,
+                "component_name": r["component_name"],
+                "qty_per": _q4(r["qty_per"]),
+                "uom": r["uom"],
+                "scrap_pct": _q4(r["scrap_pct"]),
+                "make_or_buy": r["make_or_buy"],
+                "level": level,
+            }
+        )
+        if level < 10 and component not in seen:  # a part that is made shows what it is made of
+            child = _active_bom(db, component, today)
+            if child is not None:
+                out.extend(_bom_lines(db, int(child["id"]), level + 1, seen | {component}, today))
+    return out
+
+
+@router.get("/masters/items")
+def list_items(
+    db: Db,
+    ctx: MasterView,
+    search: str | None = None,
+    make_or_buy: str | None = None,
+    location: str | None = None,
+    page: Annotated[int, Query(ge=1)] = 1,
+    size: Annotated[int, Query(ge=1, le=200)] = 50,
+) -> dict[str, Any]:
+    """The item master: make or buy, the lead time at the plant, what is on hand (usable only) and whether it has a BOM."""
+    today = business_today()
+    place = _plant(db, location)
+    where = ["i.active is not false"]
+    params: dict[str, Any] = {"loc": place, "today": today}
+    if search:
+        where.append("(i.code ilike :q or i.name ilike :q)")
+        params["q"] = f"%{search}%"
+    if make_or_buy:
+        where.append("i.make_or_buy = :mb")
+        params["mb"] = make_or_buy
+    clause = " where " + " and ".join(where)
+    total = int(db.execute(text("select count(*) from item i" + clause), params).scalar_one())  # noqa: S608 - fixed clauses
+    source, synced_at = _erp_mark(db)
+    rows = db.execute(
+        text("select " + _ITEM_FIELDS + _ITEM_FROM + clause + " order by i.code limit :size offset :offset"),
+        {**params, "size": size, "offset": (page - 1) * size},
+    ).mappings()
+    return {
+        "items": [_marked(r, source, synced_at, today) for r in rows],
+        "total": total,
+        "page": page,
+        "size": size,
+    }
+
+
+@router.get("/masters/items/{code}")
+def get_item(code: str, db: Db, ctx: MasterView, location: str | None = None) -> dict[str, Any]:
+    """One item with the bill of materials in force, when it has one."""
+    today = business_today()
+    row = (
+        db.execute(
+            text("select " + _ITEM_FIELDS + _ITEM_FROM + " where i.code = :code"),
+            {"loc": _plant(db, location), "today": today, "code": code},
+        )
+        .mappings()
+        .first()
+    )
+    if row is None:
+        raise HTTPException(404, f"There is no item {code}.")
+    source, synced_at = _erp_mark(db)
+    return {**_marked(row, source, synced_at, today), "bom": _bom_tree(db, code, today)}
+
+
+@router.get("/masters/locations")
+def list_locations(db: Db, ctx: MasterView) -> list[dict[str, Any]]:
+    """The places of the company: how many items are held there and how much, usable only; where they came from."""
+    source, synced_at = _erp_mark(db)
+    rows = db.execute(
+        text(
+            "select l.code, l.name, l.type, l.city, l.state_code, "
+            "(select count(*) from stock_level s where s.location_code = l.code) as items, "
+            "coalesce((select sum(s.on_hand) from stock_level s where s.location_code = l.code), 0) as on_hand "
+            "from location l order by l.code"
+        )
+    ).mappings()
+    return [
+        {
+            "code": r["code"],
+            "name": r["name"],
+            "type": r["type"],
+            "city": r["city"],
+            "state_code": r["state_code"],
+            "items": int(r["items"]),
+            "on_hand_usably": _q4(r["on_hand"]),
+            "source": source,
+            "synced_at": synced_at,
+        }
+        for r in rows
+    ]
+
+
+@router.get("/bom")
+def list_boms(db: Db, ctx: MasterView) -> list[dict[str, Any]]:
+    """Every parent item with its newest bill of materials (the version in force when it has one)."""
+    source, synced_at = _erp_mark(db)
+    rows = db.execute(
+        text(
+            "select distinct on (b.parent_item_code) b.parent_item_code, i.name as parent_name, b.version, "
+            "b.status, b.effective_from, b.source, "
+            "(select count(*) from bom_line l where l.bom_id = b.id) as lines "
+            "from bom b left join item i on i.code = b.parent_item_code "
+            "order by b.parent_item_code, b.version desc"
+        )
+    ).mappings()
+    return [
+        {
+            "parent_item_code": r["parent_item_code"],
+            "parent_name": r["parent_name"],
+            "version": r["version"],
+            "status": r["status"],
+            "effective_from": r["effective_from"],
+            "lines": int(r["lines"]),
+            "source": r["source"] or source,
+            "synced_at": synced_at,
+        }
+        for r in rows
+    ]
+
+
+@router.get("/bom/{parent_item_code}")
+def get_bom(parent_item_code: str, db: Db, ctx: MasterView) -> dict[str, Any]:
+    """The bill of materials of one parent in force today, its parts level by level."""
+    tree = _bom_tree(db, parent_item_code, business_today())
+    if tree is None:
+        raise HTTPException(404, f"There is no bill of materials in force for {parent_item_code}.")
+    return tree

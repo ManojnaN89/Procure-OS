@@ -110,6 +110,18 @@ def _check_item_location(r: dict[str, Any]) -> str | None:
     return None
 
 
+def _check_item(r: dict[str, Any]) -> str | None:
+    """The ERP's own item fields (0214). A file that does not carry them says nothing: the item is bought and the rest
+    stays empty, so the datasets written before they existed still load."""
+    r["make_or_buy"] = r.get("make_or_buy") or "buy"
+    if r["make_or_buy"] not in ("make", "buy"):
+        return f"make_or_buy '{r['make_or_buy']}' must be make or buy"
+    for col in ("low_level_code", "lot_size_min"):
+        if r.get(col) is not None and r[col] < 0:
+            return f"{col} must not be negative"
+    return None
+
+
 def _check_pincode(r: dict[str, Any]) -> str | None:
     if r.get("pincode") and not (len(r["pincode"]) == 6 and r["pincode"].isdigit()):
         return f"pincode '{r['pincode']}' is not 6 digits"
@@ -147,6 +159,7 @@ OPTIONAL: dict[str, frozenset[str]] = {
     "tolerance": frozenset({"version"}),
     "location": frozenset({"region_code"}),
     "supplier": frozenset({"registered_by"}),
+    "item": frozenset({"make_or_buy", "low_level_code", "lot_size_min"}),
 }
 # files a dataset may leave out: the table then keeps what it has (tolerance version 1 and the price threshold rule
 # from setting up the company; no regions, scopes, flags or benchmarks)
@@ -165,6 +178,7 @@ OPTIONAL_FILES = frozenset(
 SUPPLIER_STATUSES = ("draft", "active", "blocked", "prospect")
 
 CHECKS: dict[str, Callable[[dict[str, Any]], str | None]] = {
+    "item": _check_item,
     "supplier": _check_supplier,
     "location": lambda r: _check_gstin(r.get("gstin"), "gstin") or _check_pincode(r),
     "supplier_address": lambda r: _check_gstin(r.get("gstin"), "gstin") or _check_pincode(r),
