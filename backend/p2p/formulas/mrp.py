@@ -147,7 +147,7 @@ def explode(
         gross[item] = quantity(gross.get(item, Decimal("0")) + quantity(qty))
         if item not in need or on < need[item]:
             need[item] = on
-        if parent is not None and item not in peg:
+        if item not in peg and (parent is not None or order_no is not None):
             peg[item] = (parent, order_no)
 
     for row in plan:
@@ -187,10 +187,11 @@ def explode(
         )
         need.pop(code, None)
         if facts.make_or_buy == "make" and qty > 0:
+            root = planned[-1].pegged_order_no  # the plan order this branch belongs to, so a child can name it
             for part in children.get(code, []):
                 seen_claims += 1
                 if seen_claims > limit:
                     raise ValueError(f"the bill of materials loops through {code}")
-                claim(part.component, part.required_for(qty), planned[-1].order_by, code, None)
+                claim(part.component, part.required_for(qty), planned[-1].order_by, code, root)
     planned.sort(key=lambda line: (line.level, line.item))
     return planned
