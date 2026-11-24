@@ -149,7 +149,7 @@ Reading a line: `name*` is part of the primary key, `name?` may be empty, then t
 
 **invoice_charge** · id* bigint, invoice_no text, type text, amount num, gst_rate num, sac? text
 
-**invoice_diagnosis** · id* bigint, invoice_no text, cause text, fix text, explanation text, vendor_subject? text, vendor_body? text, source text, run_id? bigint, created_by? int, created_at timestamptz
+**invoice_diagnosis** · id* bigint, invoice_no text, cause text, fix text, explanation text, vendor_subject? text, vendor_body? text, source text, run_id? bigint, created_by? int, created_at timestamptz, query_email_id? int, query_sent_by? int, query_sent_at? timestamptz
 
 **invoice_document_link** · invoice_no* text, document_id* int, kind text, added_by? text
 
@@ -173,7 +173,7 @@ Reading a line: `name*` is part of the primary key, `name?` may be empty, then t
 
 **market_benchmark** · id* bigint, item_code text, price num, uom text, basis text, effective_date date, region_code? text, source_kind text, source_name text, source_ref? text, document_id? bigint, note? text, status text, entered_by? text, entered_at timestamptz, verified_by? text, verified_at? timestamptz, verify_note? text, rejected_reason? text, replaces? bigint
 
-**match_result** · id* bigint, invoice_no text, invoice_line_no? int, result text, reason_codes? text, price_var? num, qty_var? num, detail? text, created_at timestamptz, resolved_by? text, resolved_at? timestamptz, resolution? text, tolerance_version? int
+**match_result** · id* bigint, invoice_no text, invoice_line_no? int, result text, reason_codes? text, price_var? num, qty_var? num, detail? text, created_at timestamptz, resolved_by? text, resolved_at? timestamptz, resolution? text, tolerance_version? int, reasons ARRAY, rules smallint, variance_value? num, resolution_kind? text
 
 **material_request** · no* text, production_order_id? bigint, order_no text, product_code? text, location_code text, need_by date, status text, cancel_reason? text, created_by? text, created_at timestamptz, source_kind text, department_code? text
 
@@ -345,7 +345,7 @@ Reading a line: `name*` is part of the primary key, `name?` may be empty, then t
 
 **supply_risk** · task_id* int, po_no text, mr_no text, location_code text, lines jsonb, buffer_days int, outcome? text, note? text, closed_by? text, closed_at? timestamptz
 
-**task** · id* int, case_id? int, kind text, title text, assignee int, status text, sla_hours num, due_at timestamptz, escalation_chain jsonb, escalation_level int, payload? jsonb, created_at timestamptz, completed_at? timestamptz, completed_by? int
+**task** · id* int, case_id? int, kind text, title text, assignee int, status text, sla_hours num, due_at timestamptz, escalation_chain jsonb, escalation_level int, payload? jsonb, created_at timestamptz, completed_at? timestamptz, completed_by? int, case_key? text, step? text, resolution? text
 
 **tds_entry** · id* bigint, invoice_no? text, payment_no? text, section text, base num, rate num, amount num, booked_on date, quarter text
 

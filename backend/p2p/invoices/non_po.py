@@ -163,6 +163,27 @@ def authoriser_for(db: Session, cost_centre: dict[str, Any], entered_by: str | N
     raise InvoiceError("nobody other than the person who entered this bill may authorise it: name a cost centre owner")
 
 
+def reads_bill(db: Session, user_id: int, no: str) -> bool:
+    """The bill's own authoriser or a step approver (or their deputy) may read that bill, and only that one (10.11)."""
+    inv = db.execute(text("select authoriser from invoice where no = :n"), {"n": no}).first()
+    if inv is None:
+        return False
+    me = org_code_of(db, user_id)
+    if me is None:
+        return False
+    if inv[0] and me in {inv[0], deputy_of(db, str(inv[0]), business_today())}:
+        return True
+    step = db.execute(
+        text(
+            "select 1 from invoice_approval_step where invoice_no = :n "
+            "and (approver = :me or delegate = :me or exists (select 1 from delegation d where d.from_user = approver "
+            "and d.to_user = :me and d.start_date <= :d and (d.end_date is null or d.end_date >= :d))) limit 1"
+        ),
+        {"n": no, "me": me, "d": business_today()},
+    ).first()
+    return step is not None
+
+
 def deputy_of(db: Session, person: str, on: date) -> str | None:
     return rules.deputy_on(db, person, on)
 

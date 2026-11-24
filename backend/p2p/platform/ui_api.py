@@ -2036,6 +2036,7 @@ def receive_goods(
             "accepted": {k: str(v) for k, v in done.accepted.items()},
             "excess": {k: str(v) for k, v in done.excess.items()},
             "return_no": done.return_no,
+            "rematched": done.rematched,
         }
 
     return _receipt_error(post)
@@ -2071,6 +2072,7 @@ def inspect_goods(
             "po_status": done.po_status,
             "accepted": {k: str(v) for k, v in done.accepted.items()},
             "excess": {k: str(v) for k, v in done.excess.items()},
+            "rematched": done.rematched,
         }
 
     return _receipt_error(decide)

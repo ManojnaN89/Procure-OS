@@ -32,6 +32,7 @@ from history_check import history_problems  # noqa: E402
 from history_close import Closing  # noqa: E402
 from history_close import write as write_tables  # noqa: E402
 from history_money import Money  # noqa: E402
+from match_scenarios import write_truth as match_truth  # noqa: E402
 from approval_scenarios import check as check_approval  # noqa: E402
 from approval_scenarios import write_approval  # noqa: E402
 from period_scenarios import check as check_period  # noqa: E402
@@ -638,6 +639,7 @@ def write_history(profile: CompanyProfile, out: Path) -> dict[str, int]:
     """Twelve months of history that end at the profile's stock; the opening stock becomes the stock at its start."""
     hist = simulate(profile, out)
     tables = Closing(hist, Money(hist).run()).run()
+    tables.update(match_truth(profile))
     prices = {it["code"]: it["price"] for it in profile["items"]}
     return write_tables(out, tables, hist.opening, hist.start, hist.loc, prices)
 
