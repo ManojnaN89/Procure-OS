@@ -295,7 +295,8 @@ def reset_company(
         request_jobs.queue_daily_check(db, slug)
         if with_order:  # the acknowledged order is coming supply when the import proposes the check
             result.order = start_order(db, demo, slug)
-        if any((folder / "inputs" / f"{kind}.csv").is_file() for kind in DEMAND_KINDS):
+        if not with_order and any((folder / "inputs" / f"{kind}.csv").is_file() for kind in DEMAND_KINDS):
+            # the walk-through's company starts with the files to upload, not the demand already loaded
             with demand_folder(demo, folder) as source:
                 result.demand = import_demand(db, source, tenant=slug)
             if result.demand.rejected:
