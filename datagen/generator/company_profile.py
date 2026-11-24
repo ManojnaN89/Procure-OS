@@ -45,6 +45,7 @@ from version_scenarios import write_versions  # noqa: E402
 from demand_scenarios import write_scenarios  # noqa: E402
 from stock_scenarios import write_stock  # noqa: E402
 import cutover  # noqa: E402
+import erp_mrp  # noqa: E402
 from budget_forward import block3_problems, budget_rows, fy_start, forward_rule_rows, lock_rows, write_block3  # noqa: E402
 from history_plan import mrp_results, production_lines  # noqa: E402
 from master_files import (  # noqa: E402
@@ -623,10 +624,16 @@ def write_history(profile: CompanyProfile, out: Path) -> dict[str, int]:
     return write_tables(out, tables, hist.opening, hist.start, hist.loc, prices)
 
 
+def write_erp(profile: CompanyProfile, out: Path) -> dict[str, int]:
+    """The ERP's five files for the MRP flow and the worked answer beside them (erp/), when the profile has a plan."""
+    return erp_mrp.write(profile, out) if "mrp" in profile.data else {}
+
+
 def build(profile: CompanyProfile, out: Path) -> dict[str, dict[str, int]]:
     out.mkdir(parents=True, exist_ok=True)
     master = MasterWriter(profile, out).write()
     inputs = write_inputs(profile, out)
+    erp = write_erp(profile, out)
     history = write_history(profile, out) if "history" in profile.data else {}
     changes = write_scenarios(profile.data, out) if history else {}  # the oracle replays the stock history
     if history:
@@ -646,6 +653,7 @@ def build(profile: CompanyProfile, out: Path) -> dict[str, dict[str, int]]:
         "history": {"start": profile["history"]["start"], "cutoff": profile["history"]["cutoff"]} if history else None,
         "rows": master,
         "inputs": inputs,
+        "erp": erp,
         "history_rows": history,
         "demand_changes": changes,
         "cutover": opening,
@@ -881,6 +889,8 @@ def check(out: Path, profile: CompanyProfile | None = None) -> list[str]:
     problems += block3_problems(out, profile)
     if profile is not None:
         problems += _profile_problems(profile, t, per_month)
+        if "mrp" in profile.data:
+            problems += erp_mrp.problems(out, profile)
         if "history" in profile.data and not problems:
             problems += history_problems(out, profile)
             problems += cutover.problems(out)
