@@ -1,8 +1,8 @@
 """E200: the MRP run against the generator's worked answer key.
 
-The simulated ERP's files (`data/datasets/<set>/erp/`) are loaded into the tables as the connector would: items with their
-make/buy flag, lead time, smallest lot and level; the bills of materials; the stock on hand (a count by the store); the
-acknowledged open orders; the production plan. Then MRP runs, and every item's gross requirement, net requirement,
+The company is the demo's own (`demo reset apex --mrp`: the simulated ERP's items with their make/buy flag, lead time,
+smallest lot and level; its bills of materials; the stock on hand and the brief's held lots and safety stock; the
+acknowledged open orders; the production plan). Then MRP runs, and every item's gross requirement, net requirement,
 planned quantity and order-by date are compared with `erp/mrp_expected.csv`, which the generator worked out by hand and
 which shares no code with `formulas/mrp.py`.
 
@@ -11,15 +11,14 @@ The stream that writes those files is still writing them: when the folder is not
 
 from typing import Any
 
+import flow_mrp
 import lib
 from lib import D, Outcome, rows
 from sqlalchemy import text
 
 ID = "E200"
 TITLE = "MRP explodes the plan and nets it exactly as the worked answer key says"
-REQUIREMENT = (
-    "ERP to MRP to store check; plan -> BOM explosion -> netting -> lead-time offset, against erp/mrp_expected.csv"
-)
+REQUIREMENT = "ERP to MRP to store check; plan -> BOM explosion -> netting -> lead-time offset, against erp/mrp_expected.csv"
 ERP = lib.DATASET / "erp"
 FILES = ("items", "bom", "stock_on_hand", "open_pos", "production_plan", "mrp_expected")
 FIGURES = ("gross", "net", "planned_qty", "order_by")
@@ -40,16 +39,24 @@ def _items(db: Any, found: list[dict[str, str]]) -> None:
         values = {
             "code": row["code"],
             "name": row["name"],
-            "category_code": row["category_code"] if row["category_code"] in categories else None,
+            "category_code": row["category_code"]
+            if row["category_code"] in categories
+            else None,
             "kind": row["kind"] or None,
             "base_uom": row["base_uom"] or "NOS",
             "purchase_uom": row["purchase_uom"] or None,
             "moq": int(D(row["moq"])) if row["moq"] else None,
-            "standard_price": D(row["standard_price"], "0") if row["standard_price"] else None,
-            "default_lead_days": int(D(row["default_lead_days"])) if row["default_lead_days"] else 0,
+            "standard_price": D(row["standard_price"], "0")
+            if row["standard_price"]
+            else None,
+            "default_lead_days": int(D(row["default_lead_days"]))
+            if row["default_lead_days"]
+            else 0,
             "make_or_buy": row["make_or_buy"] or "buy",
             "lot_size_min": D(row["lot_size_min"], "0") if row["lot_size_min"] else 0,
-            "low_level_code": int(D(row["low_level_code"])) if row["low_level_code"] else 0,
+            "low_level_code": int(D(row["low_level_code"]))
+            if row["low_level_code"]
+            else 0,
         }
         if row["code"] in existing:
             db.execute(
@@ -77,7 +84,12 @@ def _boms(db: Any, found: list[dict[str, str]]) -> None:
     """One `bom` row per parent, version and start date, with its lines in line order."""
     heads: dict[tuple[str, str, str, str], int] = {}
     for row in found:
-        key = (row["parent_item_code"], row["version"], row["effective_from"], row["status"])
+        key = (
+            row["parent_item_code"],
+            row["version"],
+            row["effective_from"],
+            row["status"],
+        )
         if key not in heads:
             heads[key] = int(
                 db.execute(
@@ -113,7 +125,12 @@ def _stock(world: Any, found: list[dict[str, str]]) -> None:
         if qty == 0:
             continue
         post_count(
-            world.db, world.logins["Store"], row["item_code"], row["location_code"], qty, "the ERP's stock on hand"
+            world.db,
+            world.logins["Store"],
+            row["item_code"],
+            row["location_code"],
+            qty,
+            "the ERP's stock on hand",
         )
 
 
@@ -181,29 +198,25 @@ def _open_pos(db: Any, found: list[dict[str, str]], suppliers: list[str]) -> Non
 
 
 def run(ctx: Any) -> Outcome:
-    from p2p.mrp import service
-    from p2p.platform.sod import user
 
     out = Outcome(True)
     if not ERP.is_dir():
-        return skip(out, f"the dataset has no {ERP} folder yet (the ERP files are written by another stream)")
+        return skip(
+            out,
+            f"the dataset has no {ERP} folder yet (the ERP files are written by another stream)",
+        )
     missing = [name for name in FILES if not (ERP / f"{name}.csv").is_file()]
     if missing:
-        return skip(out, f"the dataset's erp/ folder has no {', '.join(missing)}.csv yet")
+        return skip(
+            out, f"the dataset's erp/ folder has no {', '.join(missing)}.csv yet"
+        )
 
-    world = lib.build_world("e200", with_stock=False)
+    # The company is the demo's own: built by `demo reset --mrp`, so it carries the brief's stock, its held lots, its
+    # safety stock and the plant's holiday calendar. The oracle is still the hand-worked mrp_expected.csv, never the
+    # engine's own figures; the sync that fills the company is checked on its own by E201.
+    world = flow_mrp.make("e200", with_mrp=True)
     db = world.db
-    _items(db, rows("erp", "items"))
-    _boms(db, rows("erp", "bom"))
-    db.commit()
-    _stock(world, rows("erp", "stock_on_hand"))
-    _plan(db, rows("erp", "production_plan"))
-    db.commit()
-    suppliers = [str(r[0]) for r in db.execute(text("select code from supplier where status = 'active' order by code"))]
-    _open_pos(db, rows("erp", "open_pos"), suppliers)
-    db.commit()
-
-    result = service.run(db, user(world.logins["Admin"]), today=lib.TODAY)
+    result = flow_mrp.run_mrp(world)
     got = {ln["item_code"]: ln for ln in result["lines"]}
     expected = {row["item_code"]: row for row in rows("erp", "mrp_expected")}
 
@@ -218,7 +231,11 @@ def run(ctx: Any) -> Outcome:
             compared += 1
             mine = str(line[figure])
             theirs = str(want[figure])
-            same = D(mine) == D(theirs) if figure != "order_by" else (mine or "")[:10] == theirs[:10]
+            same = (
+                D(mine) == D(theirs)
+                if figure != "order_by"
+                else (mine or "")[:10] == theirs[:10]
+            )
             if same:
                 agree += 1
             else:
@@ -236,7 +253,14 @@ def run(ctx: Any) -> Outcome:
     for text_ in differences[:20]:
         out.find("high", text_)
     if len(differences) > 20:
-        out.find("high", f"and {len(differences) - 20} more differences (see the counts above)")
+        out.find(
+            "high",
+            f"and {len(differences) - 20} more differences (see the counts above)",
+        )
     if not expected:
-        out.find("medium", "the answer key is empty: there is nothing to compare the run with")
+        out.find(
+            "medium",
+            "the answer key is empty: there is nothing to compare the run with",
+        )
+    world.close()  # its logins are the demo's own addresses: the next eval must be free to make its company
     return out
