@@ -1090,14 +1090,19 @@ def items_text(rfq: dict[str, Any], lines: list[dict[str, Any]]) -> str:
     return listed
 
 
+def rfq_lines(db: Session, rfq_no: str) -> list[dict[str, Any]]:
+    """The RFQ's lines as stored, in order: what the invitation mail, the Excel quote form and the pages read."""
+    return [
+        dict(r)
+        for r in db.execute(text("select * from rfq_line where rfq_no = :n order by line_no"), {"n": rfq_no}).mappings()
+    ]
+
+
 def question_reply_draft(db: Session, rfq_no: str, contact: str | None, question: str) -> str:
     """A reply a buyer can start from when a supplier asks about an RFQ: the question, a promise of an answer and the
     facts of the request (reply-by date, delivery place, items). It is a draft; nothing is sent."""
     rfq = db.execute(text("select * from rfq where no = :n"), {"n": rfq_no}).mappings().one()
-    lines = [
-        dict(r)
-        for r in db.execute(text("select * from rfq_line where rfq_no = :n order by line_no"), {"n": rfq_no}).mappings()
-    ]
+    lines = rfq_lines(db, rfq_no)
     return templates.render(
         templates.QUESTION_REPLY,
         {
@@ -1152,10 +1157,7 @@ def send_rfq(db: Session, rfq_no: str, actor: Actor = SERVICE) -> int:
     if rfq["confirmed_at"] is None:
         db.rollback()
         raise SourcingError(f"{rfq_no} has no buyer's confirmation: it is not sent (D42)")
-    lines = [
-        dict(r)
-        for r in db.execute(text("select * from rfq_line where rfq_no = :n order by line_no"), {"n": rfq_no}).mappings()
-    ]
+    lines = rfq_lines(db, rfq_no)
     due_before = rfq["due_date"]
     today = business_today()
     company = company_name(db)

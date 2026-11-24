@@ -47,7 +47,7 @@ from p2p.receiving import goods
 from p2p.receiving.kinds import service_lines
 from p2p.receiving.stock import SafetyStockError, StockError, post_count, post_issue, stock_levels
 from p2p.requests import combining, duplicates, jobs, lifecycle, replenishment, reservation
-from p2p.sourcing import award_approval, replies, rfq_document
+from p2p.sourcing import award_approval, quote_sheet, replies, rfq_document
 from p2p.sourcing import documents as supplier_documents
 from p2p.sourcing import prospects as rfq_prospects
 from p2p.sourcing import service as sourcing
@@ -1130,10 +1130,27 @@ def get_rfq(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
     r = rows[0]
     lines = _rows(
         db,
-        "select l.*, d.suggested_qty, d.suggestion from rfq_line l left join period_demand_line d "
-        "on d.id = l.period_line_id where l.rfq_no = :n order by l.line_no",
+        "select l.*, d.suggested_qty, d.suggestion, sd.route, sd.route_rule, sd.reason "
+        "from rfq_line l left join period_demand_line d on d.id = l.period_line_id "
+        "left join sourcing_decision sd on sd.request_no = l.request_no and sd.line_no = l.request_line_no "
+        "where l.rfq_no = :n order by l.line_no",
         n=no,
     )
+    # the material request (and the order or document behind it) whose shortage a request line buys, where there is one
+    buys = _rows(
+        db,
+        "select b.request_no, b.request_line_no, mr.no as mr_no, mr.source_kind, mr.order_no as source_doc "
+        "from material_request_buy b join material_request_line ml on ml.id = b.mr_line_id "
+        "join material_request mr on mr.no = ml.mr_no "
+        "where (b.request_no, b.request_line_no) in (select request_no, request_line_no from rfq_line "
+        "where rfq_no = :n and request_no is not null) order by b.request_no, b.request_line_no, mr.no, ml.line_no",
+        n=no,
+    )
+    sources: dict[tuple[Any, Any], list[dict[str, Any]]] = {}
+    for b in buys:
+        sources.setdefault((b["request_no"], b["request_line_no"]), []).append(
+            {"mr_no": b["mr_no"], "source_kind": b["source_kind"], "source_doc": b["source_doc"]}
+        )
     suppliers = _rows(
         db,
         "select s.supplier_code, coalesce(v.trade_name, v.legal_name) as name, s.email, s.invited_at, s.send_error, "
@@ -1186,6 +1203,12 @@ def get_rfq(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
                 "need_by": line["need_by"].isoformat() if line["need_by"] else None,
                 "suggested_qty": _qty(line["suggested_qty"]) if line["suggested_qty"] is not None else None,
                 "suggestion": line["suggestion"],
+                "request_no": line["request_no"],
+                "request_line_no": line["request_line_no"],
+                "route": line["route"],
+                "route_rule": line["route_rule"],
+                "reason": line["reason"],
+                "sources": sources.get((line["request_no"], line["request_line_no"])),
             }
             for line in lines
         ],
@@ -1206,6 +1229,20 @@ def get_rfq(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
         "drafts": [_draft_json(d) for d in replies.drafts_of(db, no)],
         **quote_api.rfq_extras(db, dict(r)),
     }
+
+
+@router.get("/rfqs/{no}/quote-form")
+def rfq_quote_form(no: str, db: Db, ctx: Ctx) -> Response:
+    """The Excel quote form: the same sheet the invitation mail carries, for a buyer to download and hand out."""
+    found = _rows(db, "select * from rfq where no = :n", n=no)
+    if not found:
+        raise HTTPException(404, "Not found")
+    sheet = quote_sheet.build(found[0], sourcing.rfq_lines(db, no), sourcing.company_name(db))
+    return Response(
+        sheet,
+        media_type=quote_sheet.CONTENT_TYPE,
+        headers={"Content-Disposition": f'attachment; filename="{no}-quotation-form.xlsx"'},
+    )
 
 
 @router.post("/replenishment/run")

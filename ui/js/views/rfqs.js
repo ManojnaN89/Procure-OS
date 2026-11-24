@@ -5,6 +5,30 @@ const RfqsView = {
 
   STATE_BADGE: { invited: "badge-sent", replied: "badge-received", declined: "badge-draft", failed: "badge-rejected", "not yet sent": "badge-waiting" },
 
+  ROUTE_WORDS: { contract: "Contract price", single_source: "Single source", emergency: "Emergency", reorder: "Safe reorder", rfq: "Quotation", direct: "Direct buy", best_vendor: "Best vendor" },
+
+  // the buying route that decided the line, in words, with the rule version it came from
+  routeCell(l) {
+    if (!l.route) return `<td class="cell-muted">\u2014</td>`;
+    const rule = l.route_rule ? `<div class="cell-muted" style="font-size:11px;">${this.esc(ruleName(l.route_rule))}</div>` : "";
+    return `<td>${this.esc(this.ROUTE_WORDS[l.route] || l.route)}${rule}</td>`;
+  },
+
+  // the route's reason: the start of it shown, the whole of it a click away
+  reasonCell(l) {
+    if (!l.reason) return `<td class="cell-muted">\u2014</td>`;
+    const text = String(l.reason);
+    if (text.length <= 70) return `<td class="cell-muted" style="font-size:11.5px;">${this.esc(text)}</td>`;
+    return `<td class="cell-muted" style="font-size:11.5px;"><details><summary>${this.esc(text.slice(0, 70))}\u2026</summary>${this.esc(text)}</details></td>`;
+  },
+
+  // "For MO-1 · MR-CKN-…": the material request, and the order or document behind it, whose shortage this line buys
+  sourceCell(l) {
+    const sources = l.sources || [];
+    if (!sources.length) return `<td class="cell-muted">\u2014</td>`;
+    return `<td class="cell-muted" style="font-size:11.5px;">${sources.map((s) => `For ${this.esc(s.source_doc)} \u00b7 ${this.esc(s.mr_no)}`).join("<br>")}</td>`;
+  },
+
   async render(container, params) {
     if (params && params.id) return this.renderDetail(container, params.id);
     return this.renderList(container);
@@ -429,6 +453,15 @@ const RfqsView = {
       const res = await Auth.fetch(`${API.base}/api/rfqs/${encodeURIComponent(r.id)}/suppliers/${encodeURIComponent(a.dataset.supplier)}/pdf`);
       if (res.ok) window.open(URL.createObjectURL(await res.blob()), "_blank");
     }));
+    document.querySelectorAll(".rfqQuoteForm").forEach((a) => a.addEventListener("click", async (e) => {
+      e.preventDefault();
+      const res = await Auth.fetch(`${API.base}/api/rfqs/${encodeURIComponent(r.id)}/quote-form`);
+      if (!res.ok) return;
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(await res.blob());
+      link.download = `${r.id}-quotation-form.xlsx`;
+      link.click();
+    }));
     on("awardBtn", async () => {
       const choices = {};
       const splits = {};
@@ -496,6 +529,9 @@ const RfqsView = {
         ${r.status === "draft" && r.proposal_id ? `<div class="panel" style="margin-bottom:12px;font-size:12.5px;color:var(--text-secondary);">Not sent yet: a buyer confirms every new RFQ before it goes out. <span class="btn btn-primary btn-sm" id="confirmOne" style="margin-left:8px;"><i class="ti ti-send"></i>Confirm and send</span><span id="confirmOneNote" style="margin-left:8px;color:var(--warning-text);"></span></div>` : ""}
         ${r.confirmed_at ? `<div class="cell-muted" style="font-size:12px;margin-bottom:8px;">Sending confirmed ${formatDate(r.confirmed_at)}</div>` : ""}
         ${r.note ? `<div class="panel" style="margin-bottom:12px;font-size:12.5px;color:var(--warning-text);">${this.esc(r.note)}</div>` : ""}
+        <div style="display:flex;justify-content:flex-end;margin-bottom:6px;">
+          <a href="#" class="rfqQuoteForm" style="color:var(--accent-tint);font-size:12px;">Quote form (Excel)</a>
+        </div>
         <div class="table-wrap" style="margin-bottom:12px;">
           <table class="data-table">
             <thead><tr><th>SUPPLIER</th><th>EMAIL</th><th>STATE</th><th>PRINT</th></tr></thead>
@@ -512,13 +548,16 @@ const RfqsView = {
         </div>
         <div class="table-wrap" style="margin-bottom:12px;">
           <table class="data-table">
-            <thead><tr><th>ITEM</th><th>QTY</th><th>NEEDED BY</th></tr></thead>
+            <thead><tr><th>ITEM</th><th>QTY</th><th>NEEDED BY</th><th>ROUTE</th><th>WHY THIS ROUTE</th><th>FOR</th></tr></thead>
             <tbody>
               ${r.lines.map((l) => `
                 <tr>
                   <td>${this.esc(l.name)}<div class="cell-muted" style="font-size:11px;">${this.esc(l.item_code || "free text")}</div></td>
                   <td>${this.esc(l.qty)} <span class="cell-muted">${this.esc(l.uom)}</span>${l.suggestion ? `<div class="cell-muted" style="font-size:11px;">suggested ${this.esc(l.suggested_qty)}: ${this.esc(l.suggestion)}</div>` : ""}</td>
                   <td class="cell-muted">${formatDate(l.need_by)}</td>
+                  ${this.routeCell(l)}
+                  ${this.reasonCell(l)}
+                  ${this.sourceCell(l)}
                 </tr>`).join("")}
             </tbody>
           </table>
