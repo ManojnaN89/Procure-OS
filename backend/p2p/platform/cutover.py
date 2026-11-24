@@ -57,6 +57,8 @@ CARRIED: dict[str, str | None] = {
             "approval_rule",
             "item",
             "item_location",
+            "item_standard_price",
+            "ledger_map",
             "item_substitute",
             "uom_conversion",
             "stock_opening",
@@ -127,6 +129,9 @@ NOT_CARRIED = (
     "po_version",
     # block 9: goods above an order, returns and recovery claims (platform transactions)
     "receipt_excess", "supplier_return", "supplier_return_line", "recovery_claim",
+    # block 13: short-closes, measures, GSTR-2B, month closes and their exports are transactions
+    "po_short_close", "price_measure", "gstr2b_import", "gstr2b_line", "period_close", "accounting_export",
+    "accounting_export_doc",
     # loaded fresh into the new database
     "ref_gst_rate", "ref_gst_state", "ref_holiday", "ref_hsn_sac", "ref_load", "ref_rbi_bank_rate", "ref_tds_section",
     "ref_uom",

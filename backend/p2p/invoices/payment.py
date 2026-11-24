@@ -314,6 +314,13 @@ def notify_closed(db: Session, tenant: str | None, po_no: str) -> None:
     if not tenant:
         return
     try:
+        already = {
+            int(r[0])
+            for r in db.execute(
+                text("select user_id from notification where title = :t and user_id is not null"),
+                {"t": f"Order {po_no} is paid and closed"},
+            )
+        }
         people = [
             r[0]
             for r in db.execute(
@@ -331,7 +338,7 @@ def notify_closed(db: Session, tenant: str | None, po_no: str) -> None:
             ),
             {"p": po_no},
         ).scalar()
-        told: set[int] = set()
+        told: set[int] = set(already)
         for code in [*people, buyer]:
             uid = _login_of(db, tenant, code)
             if uid is None or uid in told:

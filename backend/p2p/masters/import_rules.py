@@ -101,6 +101,8 @@ POLICIES: dict[str, Policy] = {
     "budget_period_lock": Policy("C", noun="locked budget months", where="the budgets panel (Finance)"),
     "forward_buy_rule": Policy("C", noun="forward-buy rules", where="the buying rules screen"),
     "non_po_rule": Policy("C", noun="bill-without-order rules", where="the buying rules screen"),
+    "item_standard_price": Policy("C", noun="standard prices", where="the Standard prices page"),
+    "ledger_map": Policy("C", noun="ledger maps", where="the company setup screen"),
 }
 DEFAULT = Policy("U")  # bank, region, payment terms, GL accounts, GST registrations, items, item details, sanctions
 

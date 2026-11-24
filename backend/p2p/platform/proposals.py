@@ -26,6 +26,10 @@ class ProposalError(Exception):
     pass
 
 
+class StaleError(ProposalError):
+    """What a proposal was made for changed before it was decided; the proposal must be asked for again."""
+
+
 @dataclass(frozen=True)
 class ProposalRef:
     id: int
@@ -205,6 +209,9 @@ def approve(
         except permissions.PermissionDenied:
             db.rollback()
             raise
+        except StaleError:
+            db.rollback()
+            raise
         except Exception as exc:  # the action's own refusal (segregation of duties, not the named person): a 403
             db.rollback()
             raise permissions.PermissionDenied(str(exc)) from None
@@ -351,12 +358,13 @@ def withdraw(db: Session, proposal_id: int, user_id: int | None, note: str) -> N
 
 def expire_due(db: Session, now: datetime | None = None, *, action: str | None = None) -> int:
     """Proposals past their expiry without a decision become expired (of one action only, when it is given)."""
+    moment = now or datetime.now(UTC)
     rows = db.execute(
         text(
             "update proposal set status = 'expired', decided_at = :n where status = 'pending' and expires_at <= :n "
             "and (cast(:a as text) is null or action = :a) returning id, action, payload"
         ),
-        {"n": now or datetime.now(UTC), "a": action},
+        {"n": moment, "a": action},
     ).all()
     for r in rows:
         audit.record(db, audit.SYSTEM, "proposal.expired", "proposal", r[0])

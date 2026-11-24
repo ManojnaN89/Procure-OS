@@ -4,6 +4,7 @@ on it, and one company never reads another's bill, rule or key.
 """
 
 import uuid
+from collections.abc import Iterator
 from datetime import date
 from decimal import Decimal
 
@@ -18,6 +19,7 @@ from test_payments import _people, _propose, _two_suppliers
 from test_receiving import TODAY, _receive, _sent, store  # noqa: F401 - fixtures
 from test_sourcing import PASSWORD, Outbox, _headers, db, outbox  # noqa: F401 - fixtures
 
+from p2p.invoices import gstr2b
 from p2p.invoices import service as invoices
 from p2p.main import app
 from p2p.platform import routing, tenants, users
@@ -149,3 +151,42 @@ def test_a_run_of_one_company_is_404_in_another_and_no_rows_are_shared(
     finally:
         routing.clear_engine_cache()
         tenants.drop_tenant(slug)
+
+
+@pytest.fixture
+def two(control_db: str) -> Iterator[tuple[str, str, Session, Session]]:
+    made = []
+    for _ in range(2):
+        slug = "t" + uuid.uuid4().hex[:8]
+        assert tenants.create_tenant(slug, load_reference=False).ok
+        made.append(slug)
+    a, b = made
+    try:
+        with Session(routing.engine_for(a)) as one, Session(routing.engine_for(b)) as two:
+            yield a, b, one, two
+    finally:
+        routing.clear_engine_cache()
+
+
+def test_given_two_companies_when_each_keeps_a_close_record_then_neither_sees_the_other(
+    two: tuple[str, str, Session, Session],
+) -> None:
+    _a, _b, one, _two = two
+    one.execute(
+        text(
+            "insert into gstr2b_import (gstin, period, file_hash, imported_by) values ('29AAAAA0000A1Z5', '2026-10', 'h1', '1')"
+        )
+    )
+    one.execute(
+        text("insert into price_measure (measure, part, source_type, source_ref, on_date, period, reference, amount) "
+             "values ('ppv', 'invoice', 'invoice_line', 'PI-1', '2026-10-05', '2026-10', 'standard v1', 100)")
+    )  # fmt: skip
+    one.execute(text("insert into period_close (period, closed_by, reason) values ('2026-10', 'U05', 'month end')"))
+    one.commit()
+
+    assert len(gstr2b.current(one)) == 1
+    assert gstr2b.current(_two) == []
+    assert one.execute(text("select count(*) from price_measure")).scalar_one() == 1
+    assert _two.execute(text("select count(*) from price_measure")).scalar_one() == 0
+    assert _two.execute(text("select count(*) from period_close")).scalar_one() == 0
+    assert _two.execute(text("select count(*) from gstr2b_import")).scalar_one() == 0

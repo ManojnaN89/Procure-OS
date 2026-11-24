@@ -31,3 +31,7 @@ When the store returns goods to a supplier after an inspection rejection or a ma
 
 ## Bills without an order
 On **Invoices**, answer **No** to **Is there a purchase order?** for a utility, a telephone bill or a professional fee. Pick the category (its limit is shown), the cost centre and GL, attach the bill copy and any supporting document the category names, and enter the lines. A bill that is not a duplicate goes to the cost centre's authoriser, then up the approval chain. **Without an order** lists them. A header or arithmetic fault can only be corrected and matched again: a bill is never released by proposal.
+
+## GSTR-2B and statement differences
+
+**Close > GSTR-2B check** takes the portal's JSON or our CSV; the results show ours and theirs side by side and one task comes to you when anything is not matched. **Reconciliation > Supplier statements** lets you **Mark explained** a difference with a note.
