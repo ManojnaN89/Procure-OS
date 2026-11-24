@@ -7,6 +7,9 @@ the acknowledged open orders and the production plan. The sixth, mrp_expected.cs
 generator works out for itself, in plain Decimal steps level by level, so the platform's MRP engine is checked against
 figures it did not produce.
 
+A company that buys its finished goods (Brightwave's laptops and joiner kits) has no bills of materials: `bom.csv` is
+written with its header and no rows, and each plan line is netted as a bought item with nothing below it.
+
 The arithmetic, one item at a time (contract §5):
     gross    = the plan's quantity, or the parents' planned quantity x quantity per x (1 + scrap%)
     on_hand  = usable only: quarantine and blocked never cover a need
@@ -98,14 +101,18 @@ def write(profile: Any, out: Path) -> dict[str, int]:
 
 
 def _facts(profile: Any) -> dict[str, dict[str, Any]]:
-    """Each item of the plan: its unit, price and lead time from the item master, and how MRP treats it."""
+    """Each item of the plan: its unit, price and lead time from the item master, and how MRP treats it.
+
+    A plan item may give its own `lead`: the ERP's planning lead time, which for a bought finished good is the
+    distributor's delivery time and is often longer than the lead the item was bought on before.
+    """
     master = {item["code"]: item for item in profile["items"]}
     return {
         code: {
             "code": code,
             "uom": master[code]["unit"],
             "price": master[code]["price"],
-            "lead": int(master[code]["lead"]),
+            "lead": int(facts.get("lead", master[code]["lead"])),
             "make_or_buy": facts["make_or_buy"],
             "level": int(facts["low_level"]),
             "lot": Decimal(str(facts["lot"])),
@@ -131,7 +138,7 @@ def _master(profile: Any) -> list[dict[str, str]]:
                 "purchase_uom": item["unit"],
                 "moq": str(int(facts["lot"])) if bought else "1",
                 "standard_price": item["price"],
-                "default_lead_days": str(item["lead"]),
+                "default_lead_days": str(facts["lead"]),
                 "make_or_buy": facts["make_or_buy"],
                 "lot_size_min": _q(facts["lot"]),
                 "low_level_code": str(facts["level"]),
@@ -141,10 +148,10 @@ def _master(profile: Any) -> list[dict[str, str]]:
 
 
 def _bom(profile: Any) -> list[dict[str, str]]:
-    """One line per component of each parent, in the parent's own line order."""
+    """One line per component of each parent, in the parent's own line order; none when nothing is made."""
     mrp, facts = profile["mrp"], _facts(profile)
     rows: list[dict[str, str]] = []
-    for parent, lines in mrp["bom"].items():
+    for parent, lines in (mrp.get("bom") or {}).items():
         for line_no, line in enumerate(lines, start=1):
             rows.append(
                 {
@@ -301,7 +308,7 @@ def _answer(profile: Any) -> list[dict[str, str]]:
     mrp, facts, calendar = profile["mrp"], _facts(profile), _calendar(profile)
     usable, safety, promised = _usable(profile), _safety(profile), _incoming(profile)
     children: dict[str, list[tuple[str, Decimal, Decimal]]] = defaultdict(list)
-    for parent, lines in mrp["bom"].items():
+    for parent, lines in (mrp.get("bom") or {}).items():
         for line in lines:
             children[parent].append((line["component"], Decimal(str(line["qty_per"])), Decimal(str(line["scrap"]))))
 
@@ -355,12 +362,16 @@ def problems(out: Path, profile: Any) -> list[str]:
     found: list[str] = []
     calendar = _calendar(profile)
     for name, header in FILES.items():
-        if not t[name] or list(t[name][0]) != header:
+        # a file with no rows is a file with no data (`bom.csv` of a company that buys everything), and still has to
+        # carry the contract's header
+        first = (folder / f"{name}.csv").read_text(encoding="utf-8").splitlines()[:1]
+        if not first or [cell.strip() for cell in first[0].split(",")] != header:
             found.append(f"erp/{name}.csv does not have the contract's header")
     known = {row["code"] for row in t["items"]}
     level = {row["code"]: int(row["low_level_code"]) for row in t["items"]}
     made = {row["code"]: row["make_or_buy"] for row in t["items"]}
     unit = {row["code"]: row["base_uom"] for row in t["items"]}
+    billed = {row["parent_item_code"] for row in t["bom"]}
     for row in t["bom"]:
         for what in ("parent_item_code", "component_item_code"):
             if row[what] not in known:
@@ -382,8 +393,13 @@ def problems(out: Path, profile: Any) -> list[str]:
         if Decimal(row["qty"]) <= 0 or not row["promised_date"]:
             found.append(f"erp/open_pos.csv: {row['po_no']} has no quantity or no promised date")
     for row in t["production_plan"]:
-        if row["product_code"] not in known or made.get(row["product_code"]) != "make":
-            found.append(f"erp/production_plan.csv: {row['product_code']} is not a made item of the plan")
+        product = row["product_code"]
+        if product not in known:
+            found.append(f"erp/production_plan.csv: {product} is not an item of the plan")
+        elif made.get(product) == "make" and product not in billed:
+            found.append(f"erp/production_plan.csv: {product} is made but has no bill of materials")
+        elif made.get(product) == "buy" and product in billed:
+            found.append(f"erp/production_plan.csv: {product} is bought but has a bill of materials")
         if Decimal(row["qty"]) <= 0:
             found.append(f"erp/production_plan.csv: {row['order_no']} has no quantity")
     worked = _answer(profile)

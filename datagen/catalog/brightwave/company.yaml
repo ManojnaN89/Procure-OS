@@ -212,6 +212,9 @@ items:
   - {code: DK-01, name: Docking station, description: USB-C docking station with power delivery, category: ITH, gl: 5320, unit: NOS, hsn: "847180", gst: [18, 18], price: "9800.00", lead: 5, on_hand: 2}
   - {code: HS-01, name: Headset, description: USB headset with noise-cancelling microphone, category: ITH, gl: 5320, unit: NOS, hsn: "851830", gst: [18, 18], price: "2400.00", lead: 4, on_hand: 5}
   - {code: KB-01, name: Keyboard and mouse set, description: Wireless keyboard and mouse set, category: ITH, gl: 5320, unit: NOS, hsn: "847160", gst: [18, 18], price: "1800.00", lead: 4, on_hand: 6}
+  # everything one joiner needs at the desk except the laptop, which is on the distributor's contract: bought complete as
+  # one set from the same distributor (the ERP plans it like any finished good, and nothing is made here)
+  - {code: KIT-STD, name: Standard joiner kit, description: Monitor, docking station, headset, keyboard and office suite for one joiner, supplied as one set, category: ITH, unit: SET, hsn: "847130", gst: [18, 18], price: "34900.00", lead: 21, on_hand: 0}
   - {code: SW-01, name: Office suite licence, description: Office suite licence, annual, per user, category: SWS, kind: service, unit: OTH, hsn: "997331", gst: [18, 18], gst_confidence: SECONDARY, price: "8400.00", lead: 1}
   - {code: SW-02, name: Design tool licence, description: Design tool licence, annual, category: SWS, kind: service, unit: OTH, hsn: "997331", gst: [18, 18], gst_confidence: SECONDARY, price: "32000.00", lead: 1}
   - {code: CL-01, name: Cloud hosting, description: Cloud hosting, monthly usage, category: SWS, kind: service, unit: OTH, hsn: "998315", gst: [18, 18], gst_confidence: SECONDARY, price: "120000.00", lead: 1}
@@ -329,6 +332,30 @@ forward_buy:
       on: "2026-11-23"
       preview: true
       stock: {scenario: B0, step: reset, requests: false}
+
+# The ERP's planning data for the MRP flow (datagen/generator/erp_mrp.py), written to erp/. An IT office buys its
+# finished goods: a joiner's kit comes complete from the distributor, and the laptop is on the distributor's contract,
+# so nothing is made and there are no bills of materials (bom.csv is an empty file). The plan is the January intake; the
+# December one is already asked for on the joiner plan above, and a 10-30 day lead could not serve a 1 December start.
+mrp:
+  plant: OFF-BLR
+  department: ADM
+  bom_version: 1
+  bom_effective_from: "2026-04-01"
+  bom_status: active
+  # order_no, product, quantity, the day the goods are wanted, why
+  plan:
+    - {order_no: MO-BLR-2627-0001, product: LP-01, qty: "2", need_by: "2026-12-28", reason: "JP-2027-01 / ADM: laptops for two admin joiners who start on 4 January"}
+    - {order_no: MO-BLR-2627-0002, product: KIT-STD, qty: "2", need_by: "2026-12-28", reason: "JP-2027-01 / ADM: standard kits for the same two joiners"}
+  # bought, not made: each is netted on its own at level 0, with nothing below it. `lead` is the ERP's planning lead time
+  # (the distributor's delivery), longer than the lead the item was last bought on.
+  items:
+    LP-01: {make_or_buy: buy, low_level: 0, lot: "1", lead: 14}
+    KIT-STD: {make_or_buy: buy, low_level: 0, lot: "2", lead: 21}
+  bom: {}  # nothing is made here
+  # an acknowledged order the distributor has promised, arriving before the kits are needed
+  open_pos:
+    - {po_no: PO-BLR-2627-00121, supplier: SUP-001, item: KIT-STD, qty: "1", price: "34900.00", promised: "2026-11-26", note: "The second standard kit of the November order, promised for 26 November"}
 
 inputs:
   joiner_kit:
