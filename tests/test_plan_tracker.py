@@ -78,6 +78,10 @@ def test_the_chain_walks_plan_to_rfq_and_marks_the_record(apex: Apex) -> None:
     assert [r["kind"] for r in trace["rows"] if r["current"]] == ["check"]
     assert trace["rows"][1]["no"] == plan["run_no"]
     assert trace["rows"][2]["href"] == f"#/store-check/{plan['check_no']}"
+    # the MRP run itself finds the same plan line, and its own stage is the one marked
+    run_trace = plan_tracker.chain(apex.db, "mrp", plan["run_no"])
+    assert run_trace["plan_no"] == "MO-1"
+    assert [r["kind"] for r in run_trace["rows"] if r["current"]] == ["mrp"]
 
 
 def test_the_plan_line_traces_to_the_stage_it_stands_at(apex: Apex) -> None:
