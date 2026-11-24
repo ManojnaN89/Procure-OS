@@ -3,33 +3,53 @@
     python -m p2p.cli demo reset apex          # the main demo company, described by datagen/catalog/apex/company.yaml
     python -m p2p.cli demo reset brightwave    # the second one
 
-Drops the company (if it is there), makes it again, loads its generated dataset (the master data, then the stock history
-and the ERP's demand files when the dataset has them: each production order then has its material request, waiting for
-the store check), sets who approves what, and gives each
-person a login with the same throwaway development password. The logins are written to `.dev-credentials`
-(git-ignored). It refuses to run against any database that is not on this machine. Running it twice leaves one company
-and one set of logins.
+Drops the company (if it is there), makes it again, loads its generated dataset (the master data, then the stock
+history), sets who approves what, gives each person a login with the same throwaway development password, and loads the
+ERP's demand last: the import proposes the store check by itself (D-3), for the storekeeper to confirm.
+
+`demo reset apex --with-order` is the walk-through's company: it also brings the opening stock to the brief's figures
+(the profile's `demo_stock`: a counted shelf as the store person, the lots in quarantine and blocked, the safety stock)
+and makes the one order the profile's `demo_order` describes (its quotation, the buyer's selection, the order approved as
+its band says, sent, the supplier's promise recorded), so the check proposal shows the brief's figures. The components
+come from the company's catalogue folder `demo_inputs/` (no paint, no double bearings); a plain `demo reset` leaves the
+dataset's own stock and components, and no documents, which is what the tests and the evals want.
+
+The logins are written to `.dev-credentials` (git-ignored). It refuses to run against any database that is not on this
+machine. Running it twice leaves one company and one set of logins.
 """
 
 import importlib.util
-from collections.abc import Callable
+import shutil
+import tempfile
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
+from datetime import date
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from p2p.agents import autonomy
+from p2p.agents import autonomy, intake
+from p2p.approvals import workflow as approvals
 from p2p.config import REPO_ROOT
+from p2p.formulas.calendar import business_today
+from p2p.formulas.orders import current_gst_rate
 from p2p.formulas.words import count
 from p2p.masters.importer import ImportReport, import_masters
+from p2p.orders import dispatch, quotes
+from p2p.orders import service as ordering
+from p2p.orders import workflow as order_workflow
 from p2p.platform import audit, company_state, readiness, routing, tenants, users
-from p2p.receiving import stock
+from p2p.platform.sod import user
+from p2p.receiving import quality, stock
 from p2p.requests import jobs as request_jobs
 from p2p.requests.demand import DemandReport, import_demand
 from p2p.requests.demand_files import KINDS as DEMAND_KINDS
 from p2p.sourcing import order_history
+from p2p.sourcing import service as sourcing
 
 # A throwaway DEVELOPMENT password for the synthetic demo company only (fake people, fake suppliers, fake data). It is
 # the same for every login so a walk-through is quick. The platform needs at least 10 characters, which is why it
@@ -55,12 +75,14 @@ class DemoResult:
     report: ImportReport | None = None
     stock: ImportReport | None = None  # the stock history, when the dataset has one
     demand: DemandReport | None = None  # the ERP's demand (production orders), when the dataset has it
+    order: str | None = None  # the order the company starts with (`with_order`)
     credentials_file: Path | None = None
 
 
 @dataclass(frozen=True)
 class DemoCompany:
-    """A demo company: its tenant, its dataset and how to write it, and the settings that are not master data."""
+    """A demo company: its tenant, its dataset and how to write it, the settings that are not master data, and the stock
+    and the order the company starts with (the profile's `demo_stock` and `demo_order`)."""
 
     slug: str
     name: str
@@ -69,6 +91,9 @@ class DemoCompany:
     replenishment_department: str
     build: Callable[[Path], list[str]]  # writes the dataset into a folder and returns what is wrong with it
     autonomy: dict[str, str] = field(default_factory=dict)  # decision type -> level of the autonomy gate
+    demo_inputs: Path | None = None  # the ERP files the walk-through uploads (catalogue `demo_inputs/`)
+    demo_stock: dict[str, Any] | None = None  # the stock the demo starts with
+    demo_order: dict[str, Any] | None = None  # the one order the demo starts with
 
 
 def _generator(path: Path) -> Any:
@@ -97,6 +122,7 @@ def company(name: str) -> DemoCompany:
         problems: list[str] = gen.check(folder, profile)
         return problems
 
+    inputs = CATALOG / name / "demo_inputs"
     return DemoCompany(
         slug=profile.tenant,
         name=profile["company"]["legal_name"],
@@ -105,6 +131,9 @@ def company(name: str) -> DemoCompany:
         replenishment_department=profile["replenishment_department"],
         build=build,
         autonomy={str(k): str(v) for k, v in (profile.data.get("autonomy") or {}).items()},
+        demo_inputs=inputs if inputs.is_dir() and any(inputs.glob("*.csv")) else None,
+        demo_stock=profile.data.get("demo_stock"),
+        demo_order=profile.data.get("demo_order"),
     )
 
 
@@ -209,10 +238,18 @@ def reset_company(
     credentials: Path | None = CREDENTIALS,
     slug: str | None = None,
     state: str = "live",
+    with_order: bool = False,
 ) -> DemoResult:
     """Make a demo company from nothing. Raises DemoError if the dataset does not load cleanly. It ends live, once
     readiness finds no blocker (a demo company is a running company); `state="setup"` leaves it in setup for a go-live
-    rehearsal."""
+    rehearsal.
+
+    The ERP's demand files are loaded last, from the company's catalogue folder when it has one (`demo_inputs/`: the
+    brief's components, no paint, no double bearings): the import proposes the store check on the stock as it then is.
+    With `with_order=True` the company also starts with the profile's `demo_stock` and `demo_order` (the brief's stock and
+    an acknowledged order), so the proposal shows the brief's figures. A plain reset leaves the dataset's own stock and no
+    documents: what the tests and the evals want.
+    """
     if state not in ("setup", "live"):
         raise DemoError("a demo company is made in setup or live")
     require_local_database()
@@ -239,17 +276,6 @@ def reset_company(
                 )
             order_history.import_orders(db, folder)  # the old system's orders: a period RFQ's suggested quantity
             db.commit()
-        if any((folder / "inputs" / f"{kind}.csv").is_file() for kind in DEMAND_KINDS):
-            result.demand = import_demand(db, folder, tenant=slug)
-            if result.demand.rejected:
-                first = result.demand.rejected[0]
-                raise DemoError(
-                    f"{count(len(result.demand.rejected), 'demand row')} left out; first: {first.table} line {first.line}: "
-                    f"{first.reason}"
-                )
-        configure(db, demo, slug)
-        configure_autonomy(db, demo)
-        request_jobs.queue_daily_check(db, slug)
         people = db.execute(text("select code, name, designation, email from org_user order by code")).all()
         held: dict[str, set[str]] = {}
         for code, role in db.execute(text("select user_code, role from org_user_role")):
@@ -261,12 +287,174 @@ def reset_company(
         users.create_user(slug, email, password, name, role)
         written.append((email, password, role, designation))
         result.logins.append((email, role, designation))
+    with Session(routing.engine_for(slug)) as db:
+        if with_order:  # the demo's own opening stock, before the import proposes the check on it
+            set_stock(db, demo, slug)  # after the logins: the count is the store person's
+        configure(db, demo, slug)
+        configure_autonomy(db, demo)
+        request_jobs.queue_daily_check(db, slug)
+        if with_order:  # the acknowledged order is coming supply when the import proposes the check
+            result.order = start_order(db, demo, slug)
+        if any((folder / "inputs" / f"{kind}.csv").is_file() for kind in DEMAND_KINDS):
+            with demand_folder(demo, folder) as source:
+                result.demand = import_demand(db, source, tenant=slug)
+            if result.demand.rejected:
+                first = result.demand.rejected[0]
+                raise DemoError(
+                    f"{count(len(result.demand.rejected), 'demand row')} left out; first: {first.table} line {first.line}: "
+                    f"{first.reason}"
+                )
     if credentials is not None:
         _write_credentials(credentials, slug, written)
         result.credentials_file = credentials
     if state == "live":
         go_live(slug)
     return result
+
+
+@contextmanager
+def demand_folder(demo: DemoCompany, folder: Path) -> Iterator[Path]:
+    """The ERP input files a reset loads: the dataset's own inputs, the demo's own two files in place of its own when the
+    catalogue has them (`demo_inputs/`: the brief's components, no paint, no double bearings)."""
+    if demo.demo_inputs is None or not (folder / "inputs").is_dir():
+        yield folder
+        return
+    with tempfile.TemporaryDirectory(prefix="p2p-demo-inputs-") as scratch:
+        target = Path(scratch) / "inputs"
+        shutil.copytree(folder / "inputs", target)
+        for path in sorted(demo.demo_inputs.glob("*.csv")):
+            shutil.copyfile(path, target / path.name)
+        yield Path(scratch)
+
+
+def _person(db: Session, slug: str, role: str) -> int:
+    """The login of the person who holds a role (the store, the buyer, a requester)."""
+    code = db.execute(
+        text("select user_code from org_user_role where role = :r order by user_code limit 1"), {"r": role}
+    ).scalar()
+    email = db.execute(text("select email from org_user where code = :c"), {"c": code}).scalar() if code else None
+    found = users.user_id_by_email(slug, str(email)) if email else None
+    if found is None:
+        raise DemoError(f"nobody in the company holds the {role} role")
+    return found
+
+
+def set_stock(db: Session, demo: DemoCompany, slug: str) -> None:
+    """The stock the demo starts with (the profile's `demo_stock`), as the store person would leave it: a count of the
+    shelf, then the lots held in quarantine and blocked, then the safety stock. Every step is a service, and audited."""
+    block = demo.demo_stock
+    if not block:
+        return
+    place, store = str(block["location"]), _person(db, slug, "store")
+    wanted = {kind: {k: Decimal(v) for k, v in (block.get(kind) or {}).items()} for kind in ("quarantine", "blocked")}
+    totals = {item: Decimal(qty) for item, qty in block["items"].items()}
+    # the block is the truth for these items: a lot it does not keep goes back to usable before the shelf is counted
+    for item in sorted(totals):
+        for held in quality.holds(db, item=item, location=place):
+            if Decimal(held["left_qty"]) > 0:
+                quality.decide(
+                    db, slug, store, int(held["id"]), Decimal(held["left_qty"]), Decimal(0),
+                    "demo opening count: the lot is back on the shelf",
+                )  # fmt: skip
+    for item, total in sorted(totals.items()):
+        stock.post_count(db, store, item, place, total, "demo opening count")
+        for kind in ("quarantine", "blocked"):
+            qty = wanted[kind].get(item, Decimal(0))
+            if qty > 0:
+                quality.hold(db, slug, store, item, place, qty, kind, f"demo opening count: {kind} at the plant")
+    safety = {item: Decimal(qty) for item, qty in (block.get("safety") or {}).items()}
+    for item, qty in sorted(safety.items()):
+        db.execute(
+            text(
+                "insert into item_location (item_code, location_code, safety_stock) values (:i, :l, :s) "
+                "on conflict (item_code, location_code) do update set safety_stock = :s"
+            ),
+            {"i": item, "l": place, "s": qty},
+        )
+    if safety:
+        audit.record(
+            db, audit.SYSTEM, "demo.configure", "item_location", place,
+            after={"safety_stock": {item: str(qty) for item, qty in sorted(safety.items())}},
+            reason="the safety stock the demo starts with",
+        )  # fmt: skip
+    db.commit()
+
+
+def start_order(db: Session, demo: DemoCompany, slug: str) -> str | None:
+    """The one order the demo starts with (the profile's `demo_order`), bought the way the rules say: a request, the
+    buying route's quotation, the buyer's selection, the order approved by its band, sent, and the supplier's promise
+    recorded. Returns the order's number."""
+    block = demo.demo_order
+    if not block:
+        return None
+    today = business_today()
+    item, qty = str(block["item"]), Decimal(block["qty"])
+    requester, buyer = _person(db, slug, "requester"), _person(db, slug, "buyer")
+    made = intake.create_from_form(
+        db, requester, [(item, qty)], date.fromisoformat(block["need_by"]), str(block["location"]),
+        block.get("reason") or "",
+    )  # fmt: skip
+    no = made.request_nos[0]
+    approved = approvals.submit(db, slug, no, user(requester), today=today)
+    if approved.status != "approved":
+        raise DemoError(f"{no} waits for an approver; the demo order needs an approved request")
+    rfqs = [rfq for result in sourcing.sweep(db, slug, as_of=today) for rfq in result.rfqs]
+    if not rfqs:
+        raise DemoError(f"{no} was not sent to quotation: the demo order needs a quotation")
+    rfq_no = rfqs[0]
+    sourcing.confirm_many(db, [rfq_no], buyer)  # the buyer confirms sending it (D42)
+    line_no = int(db.execute(text("select line_no from rfq_line where rfq_no = :r"), {"r": rfq_no}).scalar_one())
+    before, after, change = db.execute(
+        text("select gst_rate_before, gst_rate_after, gst_rate_change_date from item where code = :c"), {"c": item}
+    ).one()
+    rate = current_gst_rate(Decimal(before), Decimal(after), change, today)
+    if rate is None:
+        raise DemoError(f"{item} has no GST rate on {today}, so the demo order cannot be quoted")
+    for supplier, (price, days) in sorted(block["quotes"].items()):
+        quotes.enter_quote(
+            db, rfq_no,
+            quotes.QuoteInput(
+                supplier_code=str(supplier),
+                lines=[quotes.QuoteLineInput(rfq_line_no=line_no, unit_price=Decimal(str(price)), gst_rate=rate,
+                                            delivery_days=int(days))],
+                valid_until=date.fromisoformat(block["valid_until"]),
+                channel="entered",
+            ),
+            user(buyer),
+        )  # fmt: skip
+    quotes.award(db, rfq_no, {line_no: str(block["supplier"])}, user(buyer), as_of=today, tenant=slug)
+    ordered = ordering.order_request(db, slug, no, user(buyer), as_of=today)
+    if not ordered.pos:
+        raise DemoError(f"the demo order was not made: {'; '.join(ordered.skipped) or 'no ready line'}")
+    po_no = ordered.pos[0]
+    # approved by the person its band names (never the buyer who made it), sent, and the supplier's promise recorded
+    approver = db.execute(
+        text(
+            "select coalesce(delegate, approver) from po_approval_step where po_no = :p and status = 'pending' "
+            "order by step limit 1"
+        ),
+        {"p": po_no},
+    ).scalar()
+    if approver is None:
+        raise DemoError(f"{po_no} was approved without a person, and the demo order needs one to approve it")
+    order_workflow.approve(db, slug, po_no, _user(db, slug, str(approver)))
+    dispatch.send_po(db, po_no, user(buyer), tenant=slug)
+    lines = db.execute(
+        text("select line_no from po_line where po_no = :p and status in ('open', 'part_received')"), {"p": po_no}
+    ).scalars()
+    dispatch.acknowledge(
+        db, po_no, user(buyer), promised={int(n): date.fromisoformat(block["promised"]) for n in lines},
+        note=block.get("note"), today=today, tenant=slug, via="app",
+    )  # fmt: skip
+    return po_no
+
+
+def _user(db: Session, slug: str, code: str) -> int:
+    email = db.execute(text("select email from org_user where code = :c"), {"c": code}).scalar()
+    found = users.user_id_by_email(slug, str(email)) if email else None
+    if found is None:
+        raise DemoError(f"{code} has no login in the company")
+    return found
 
 
 def go_live(slug: str) -> None:

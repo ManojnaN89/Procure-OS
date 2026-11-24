@@ -1,8 +1,8 @@
 # Demo script: Apex Pumps
 
-Apex Pumps is the main demo company: one pump plant at Chakan, nine people, sixteen items, six suppliers, and twelve months of stock history (nothing open). This script is exactly what eval E34 does in a real browser (`python evals/run.py --only E34`), so every step below is known to work. By hand it takes about twenty-five minutes. The second demo company, Brightwave Technologies (`brightwave`, IT services), is made the same way.
+Apex Pumps is the main demo company: one pump plant at Chakan, ten people (two administrators), sixteen items, six suppliers, and twelve months of stock history. It starts with the brief's worked example: the two ERP production orders MO-1 and MO-2 with their nine components each, the stock of section 5.4 (bearings 60 usable, 20 in quarantine, 5 blocked, 20 as safety stock), the store check the import proposes, and one order already out with its supplier (30 seals, promised 8 December). This script follows the flow from that upload to the payment. By hand it takes about twenty-five minutes. The second demo company, Brightwave Technologies (`brightwave`, IT services), is made the same way (it has no `--with-order` figures).
 
-**Make it (any time, safe to repeat):** `python -m p2p.cli demo reset apex` from `backend/`. It only runs against a database on this machine. **All passwords: `flow123456`** (a throwaway development password for synthetic data; the platform needs 10 characters). The logins are also in `.dev-credentials` under `apex`. Start the app with `python scripts/dev.py`, open http://127.0.0.1:8000/ and use two browser windows (one normal, one private) so you can switch role quickly. Test emails land in Mailpit at http://127.0.0.1:8025.
+**Make it (any time, safe to repeat):** `python -m p2p.cli demo reset apex --with-order` from `backend/`. The flag is what gives the company the brief's stock and the acknowledged seals order; a plain `demo reset apex` leaves the dataset's own stock and no documents (what the tests and the evals use). It only runs against a database on this machine. **All passwords: `flow123456`** (a throwaway development password for synthetic data; the platform needs 10 characters). The logins are also in `.dev-credentials` under `apex`. Start the app with `python scripts/dev.py`, open http://127.0.0.1:8000/ and use two browser windows (one normal, one private) so you can switch role quickly. Test emails land in Mailpit at http://127.0.0.1:8025.
 
 | Log in as (`@apexpumps.example`) | Role in the app | Does |
 |---|---|---|
@@ -11,18 +11,38 @@ Apex Pumps is the main demo company: one pump plant at Chakan, nine people, sixt
 | director@ | Approver (Director) | Approves requests above Rs 1,00,000, payment runs |
 | purchasemanager@ | Approver (Purchase Manager) | Approves orders up to Rs 5,00,000 that are not touchless, price variances |
 | buyer@ | Buyer | Sources, quotes, sends orders |
-| store@ | Store (Storekeeper) | Receives and inspects goods |
+| store@ | Store (Storekeeper) | Receives, inspects, runs the store check |
 | ap@ | AP (AP Executive) | Enters invoices |
 | finance@ | Finance (Finance Manager) | Plans and pays |
 | admin@ | Admin | Setup only |
+| admin2@ | Admin (ERP Administrator) | The second administrator: approves what admin@ changes, loads the ERP's files |
 
-**What is in the company.** The V-belts (SP-01) are below their reorder point. Suppliers include Deccan Castings (rate contract for castings, impellers and shafts), Gujarat Bearings and Seals (micro enterprise in another state: IGST, 45 days by agreement), Shree Wires (issues e-invoices), Pune Copper and Western Industrial Supplies (the only spares supplier). Rules: up to Rs 10,000 a request approves itself, then the plant head (the head of the plant the goods go to), above Rs 1,00,000 the director; capital purchases above Rs 1,00,000 also go to the purchase manager. Orders up to Rs 1,00,000 go out touchless when they qualify (a contract order, sent with no buyer); every other order goes to the purchase manager, never the buyer. Payment runs go to the director. The ERP's production orders are loaded too: MO-1 (50 pumps of 1 HP by 5 December) and MO-2 (100 pumps of 0.5 HP by 15 December), each with its material request waiting for the store check, and the ERP's MRP results for January (MRP-2027-01, 120 pumps of 1 HP at Chakan by 10 January) with a third material request, "MRP plan" (see [Production orders](#production-orders-the-store-check) below; the journey does not need it).
+**What is in the company.** The stock is the brief's: RM-01 30, RM-03 60, RM-05 20, RM-06 60 usable, 20 in quarantine and 5 blocked with 20 as safety stock (so 40 free), RM-07 10 usable with 5 as safety stock (so 5 free), RM-08 40 kg, RM-09 80, RM-10 50, PK-01 100, RM-02 and RM-04 100 each. The V-belts (SP-01) are below their reorder point. Suppliers include Deccan Castings (rate contract for castings, impellers and shafts), Gujarat Bearings and Seals (micro enterprise in another state: IGST, 45 days by agreement), Shree Wires (issues e-invoices), Pune Copper and Western Industrial Supplies (the only spares supplier). Rules: up to Rs 10,000 a request approves itself, then the plant head (the head of the plant the goods go to), above Rs 1,00,000 the director; capital purchases above Rs 1,00,000 also go to the purchase manager. Orders up to Rs 1,00,000 go out touchless when they qualify (a contract order, sent with no buyer); every other order goes to the purchase manager, never the buyer. Payment runs go to the director. The ERP's production orders are in — MO-1 (50 pumps of 1 HP by 5 December) and MO-2 (100 pumps of 0.5 HP by 15 December), each with nine component lines and its material request, the store check already proposed — and the ERP's MRP results for January (MRP-2027-01, 120 pumps of 1 HP at Chakan by 10 January) with a third material request. One order is already out with a supplier: 30 seals (RM-07) from Gujarat Bearings and Seals, acknowledged for 8 December — late for MO-1, in time for MO-2.
 
-## The journey
+## The flow from the ERP's demand: upload to RFQ ready
+
+The first steps of the flow, on the stock the brief works out (section 5.4). Today is Tue 24 November 2026.
 
 | # | Who | Where and what | You should see |
 |---|---|---|---|
-| 1 | buyer@ | **Requests** (nothing yet, it says to click **Check stock levels**) → **Check stock levels** → read the preview → **Create and submit** | "1 item at or below their reorder point would become 1 request, about ₹2,310 in all." The V-belt request (11 belts) approves itself |
+| 1 | store@ or admin2@ | **Material requests** → **Load from the ERP**: the reset has already loaded `datagen/catalog/apex/demo_inputs/` (production orders and their components); load the same files again | "nothing new: all 20 rows were loaded before" — the upload is idempotent. MO-1 (50 × 1 HP, needed 5 Dec) and MO-2 (100 × 0.5 HP, needed 15 Dec) each have their nine components; the import has **already proposed the store check** for each, and for the MRP plan |
+| 2 | store@ | **Material requests** → MO-1's check → open it (**How was this calculated?**) | Exactly the brief's table: RM-01 50 needed, 30 on the shelf, 30 from stock, 20 short; RM-03 50/60/50/0; RM-05 20 from stock, 30 short; **RM-06 100 needed, 60 usable, 20 in quarantine, 5 blocked, 20 safety stock → 40 free, 40 from stock, 60 short**; RM-07 10 usable less 5 safety → 5 from stock, 45 short; RM-08 40 of 60 kg from stock, 20 kg short; RM-09, RM-10 and PK-01 fully from stock. Quarantine and blocked stock are shown and never counted |
+| 3 | store@ | **Confirm** MO-1's check | 30 motor bodies, 50 impellers, 20 shafts, 40 bearings, 5 seals, 40 kg wire, 50 capacitors, 50 terminal boxes and 50 cartons are set aside; the rest becomes the draft **REQ-CKN-2627-00002**, 5 lines, **₹43,355.00** (RM-01 20 × 650 contract, RM-05 30 × 180 contract, RM-06 60 × 38, RM-07 45 × 95, RM-08 20 kg × 920). Its owner is the production manager, and at that value rule REQ-02 sends it to the plant head (it is a draft, for the owner to submit) |
+| 4 | store@ | MO-2's check → **Confirm** | MO-1 went first, so MO-2 gets what is left: RM-02 100, RM-04 100, RM-09 30 and PK-01 50 from stock; RM-05, RM-06, RM-07, RM-08 and RM-10 are all short. The draft **REQ-CKN-2627-00003**, 7 lines, **₹1,19,100.00** — above ₹1,00,000, so REQ-03 sends it to the director. (The brief's ₹1,16,250 counts 70 seals because its 30 on the order are pegged to MO-2; here the acknowledged order is not pegged to a material request, so the check asks for all 100 — see the note below) |
+| 5 | production@ (the owner) | **Requests** → REQ-…02 → **Submit for approval**; then REQ-…03 | REQ-…02 waits for Vikram Joshi (plant head), REQ-…03 for Meera Iyer (director); the emailed links work once and need a one-time code |
+| 6 | planthead@, then director@ | **Dashboard → My work**: the request waiting for each → **Approve** (or the emailed link with its code) | Both approved |
+| 7 | buyer@ | **Requests** → each approved request → **Find suppliers** | Each line shows its buying route and why: the motor bodies and shafts go on contract CNT-0001 (Deccan Castings) and are ordered at once (touchless, ₹18,400 for the 20 castings and 30 shafts); the bearings, seals, wire, capacitors, terminal boxes and cartons go to quotation, one RFQ per category and place, each **waiting for the buyer to confirm sending it** (D42) |
+| 8 | buyer@ | **Dashboard → My work → RFQs waiting to be sent** | The RFQs are drafts with their invitees and the reason for each; nothing has gone to a supplier yet. **Confirm and send** each one (or tick several on **Quotations**) and the flow is at "RFQ ready" |
+
+The note on the seals: the acknowledged order (30 seals from Gujarat Bearings and Seals, promised 8 December) is in the company, but the store check only counts supply pegged to a material request line (rule Q17 as built: "today only pegged supply counts"), so MO-1 shows 5 from stock and 45 short rather than the brief's 5 and 45 with 30 shown as arriving late, and MO-2 asks for 100 rather than 70. The rest of the brief's table is exact.
+
+## The journey
+
+A small purchase from request to payment, on the same company: run it after the flow above (it uses its own requests, so the two do not interfere).
+
+| # | Who | Where and what | You should see |
+|---|---|---|---|
+| 1 | buyer@ | **Requests** → the spares: **Check stock levels** → read the preview → **Create and submit** | "1 item at or below their reorder point would become 1 request, about ₹2,310 in all." The V-belt request (11 belts) approves itself |
 | 2 | production@ | **Requests** → **New request** → **Copper winding wire**, 120 → **Save as draft** → **Submit for approval**. The same for **Mechanical seal 18 mm**, 120, and **Impeller 1 HP**, 200 | The wire (₹1,10,400) waits for Meera Iyer (director); the seals (₹11,400) and impellers (₹44,000) wait for Vikram Joshi (plant head) |
 | 3 | planthead@ | **Dashboard → My work** lists both. Open one: **Approve**, **Approve less…**, **Return for changes** and **Reject** are offered. Then **Requests** → **Needs my decision** → tick both → **Approve selected** | Both approved |
 | 4 | director@ | Open the email about the wire in Mailpit: it shows the line, the estimated total, the budget and why it came to the director, with **Approve**, **Reject** and **Send back for changes**. Click **Approve** → **Email me a code** → type the code from the new mail in Mailpit → **Approve** | The page decides nothing until you click; the same link does not work a second time. Every decision from an email link needs the one-time code, emailed only to the person the link names, so a forwarded link decides nothing (D-07); or **Open the request in the app** and sign in. Reject and send back also ask for a reason. Not deciding brings one reminder after a working day and escalation to the manager after two |
@@ -71,20 +91,20 @@ Instead of **Record acknowledgement** in step 11, let the suppliers answer. Each
 
 Two working days before a line's date (promised, else needed) the supplier is reminded, and while nothing has arrived after it, on the plant's working days (Monday to Saturday at Chakan; the job worker sends these each morning). An order not acknowledged two working days after its version was sent is chased with a fresh link every three working days, three times at most; then buyer@ gets a task. An old version's link says which version is current and offers **Email me the current version**.
 
-## Production orders: the store check
+## Production orders: the store check (on a plain reset)
 
-Steps 1 to 3 of the flow, on their own (after `demo reset apex`; they add three requests, so do them after the journey or on a fresh reset):
+The same flow with the dataset's own components and stock (1.8 kg of wire per pump, paint, 200 bearings for MO-2), as `python -m p2p.cli demo reset apex` (without `--with-order`) leaves it. Steps 1 to 3 of the flow, on their own (they add three requests, so do them after the journey or on a fresh reset):
 
 | # | Who | Where and what | You should see |
 |---|---|---|---|
-| 1 | store@ | **Material requests** | MO-1, MO-2 and MRP-2027-01/PLT-CKN · MRP plan, each with its materials and nothing set aside yet |
-| 2 | store@ | **Run store check** | MO-1 (needed first) gets its stock first: all 50 impellers, shafts, seals, capacitors, terminal boxes and paint, 40 of 100 bearings, 50 of 90 kg copper wire, 20 of 50 cartons. One request for what is short goes to Vikram Joshi (plant head): castings 50 (contract ₹650), bearings 60, copper wire 40 kg, cartons 30, ₹72,930 in all, as in the plan. MO-2 gets what is left; its request (₹2,09,700) goes to Meera Iyer (director); the MRP plan (needed 10 January) gets the rest (10 impellers, 50 seals, 5 L paint) and its request (₹3,69,490) goes to the director too |
+| 1 | store@ | **Material requests** | MO-1, MO-2 and MRP-2027-01/PLT-CKN · MRP plan, each with its materials, and the check the import proposed for each |
+| 2 | store@ | **Confirm** MO-1's check, then MO-2's | MO-1 (needed first) gets its stock first: all 50 impellers, shafts, seals, capacitors, terminal boxes and paint, 40 of 100 bearings, 50 of 90 kg copper wire, 20 of 50 cartons. One request for what is short goes to Vikram Joshi (plant head): castings 50 (contract ₹650), bearings 60, copper wire 40 kg, cartons 30, ₹72,930 in all, as in the plan. MO-2 gets what is left; its request goes to Meera Iyer (director); the MRP plan (needed 10 January) gets the rest (10 impellers, 50 seals, 5 L paint) and its request goes to the director too |
 | 3 | store@ | **Inventory** | The impellers show 50 of 60 set aside for production; the free 10 are all that can be issued |
 | 4 | store@ | **Material requests** → MO-1 → **Issue for production** | Everything set aside is issued; what is short stays on the request until it arrives, and is set aside for MO-1 by itself when it does (the store gets a notice), then issue it |
 
 ## Held stock, safety stock and late supply (block 2)
 
-After `demo reset apex` and **Run store check**. The scenarios and their expected figures are in `data/datasets/apex-v1/truth/stock_scenarios.json`.
+On a plain `python -m p2p.cli demo reset apex` (the dataset's own stock, not `--with-order`), after the store check of the section above. The scenarios and their expected figures are in `data/datasets/apex-v1/truth/stock_scenarios.json`.
 
 | # | Who | Where and what | You should see |
 |---|---|---|---|

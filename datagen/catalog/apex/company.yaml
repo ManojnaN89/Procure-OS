@@ -518,6 +518,36 @@ held:
   - [H-APX-01, RM-07, PLT-CKN, "2026-10-29", quarantine, "20", "Gujarat Bearings and Seals lot, waiting for the seal face check", DC/GBS/2627/0412]
   - [H-APX-02, RM-06, PLT-CKN, "2026-10-22", blocked, "8", "Rust spots after monsoon storage; kept for the supplier's inspection", Count 22 Oct]
 
+# The stock the demo company starts with, after its history is loaded (`demo reset`, platform/demo.py): a stock count at
+# the plant brings each item to `items` (the total on hand), then the quarantined and blocked quantities are held, then
+# these safety stocks are set. It is the brief's worked store check (RM-06: 60 usable, 20 in quarantine, 5 blocked, 20 as
+# safety stock, so 40 free; RM-07: 10 usable, 5 free), not the dataset's own closing stock (the evals still use that).
+demo_stock:
+  location: PLT-CKN
+  items: {RM-01: "30", RM-02: "100", RM-03: "60", RM-04: "100", RM-05: "20", RM-06: "85", RM-07: "10", RM-08: "40", RM-09: "80", RM-10: "50", PK-01: "100"}
+  quarantine: {RM-06: "20"}
+  blocked: {RM-06: "5"}
+  safety: {RM-06: "20", RM-07: "5"}
+
+# The one order the demo company starts with: 30 seals for MO-2, promised 8 December, so it is late for MO-1 (5 December)
+# and in time for MO-2 (15 December), as the brief's store check shows. It is bought the way the rules say: a quotation
+# (no purchase history for the item, so no safe reorder), the buyer selects Gujarat Bearings and Seals, the purchase
+# manager approves, the order is sent and the supplier's promise recorded.
+demo_order:
+  item: RM-07
+  qty: "30"
+  location: PLT-CKN
+  need_by: "2026-12-15"
+  promised: "2026-12-08"
+  supplier: SUP-002
+  reason: Seals for MO-2
+  note: The supplier confirmed the date on the phone
+  valid_until: "2026-12-31"
+  quotes:  # supplier: [price, delivery days from today]
+    SUP-002: ["95.00", 14]
+    SUP-003: ["98.50", 12]
+    SUP-001: ["105.00", 18]
+
 # Stock check scenarios (block 2: held stock, late supply by rule Q17, safety stock, the store check as a job and after
 # events, restock of what is bought for production). Each runs on the demo company from `base` (A0: demo reset and one
 # store check with the button; `reset`: the demo reset alone; a scenario name: all of its steps first), then its own
