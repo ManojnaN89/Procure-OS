@@ -94,7 +94,8 @@ def test_a_correction_lowers_the_line_and_can_never_raise_it(apex: Apex) -> None
     )
 
     assert D(done["from_stock"]) == D(30) and D(done["uncovered"]) == D(70)
-    stock_check.confirm(apex.db, user(apex.uid("store")), _id(apex, str(check["no"])), tenant=apex.slug)
+    confirmed = stock_check.confirm(apex.db, user(apex.uid("store")), _id(apex, str(check["no"])), tenant=apex.slug)
+    assert confirmed["status"] == "corrected"
     reserved = apex.db.execute(
         text("select reserved_qty from material_request_line where item_code = 'RM-06'"), {}
     ).scalar()

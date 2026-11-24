@@ -329,9 +329,10 @@ def confirm(
     )
     taken = {ln.item_code: ln.reserved_now for ln in (result.requests[0].lines if result.requests else [])}
     requests_made = [checked.request.no for checked in result.requests if checked.request is not None]
+    status = "corrected" if any(line["counted_qty"] is not None for line in lines) else "confirmed"
     db.execute(
-        text("update stock_check set status = 'confirmed', confirmed_by = :by, confirmed_at = now() where id = :i"),
-        {"by": actor.identity, "i": check_id},
+        text("update stock_check set status = :st, confirmed_by = :by, confirmed_at = now() where id = :i"),
+        {"st": status, "by": actor.identity, "i": check_id},
     )
     audit.record(
         db,
@@ -360,7 +361,7 @@ def confirm(
                     )
     return {
         "check": head["no"],
-        "status": "confirmed",
+        "status": status,
         "requests": requests_made,
         "set_aside": {k: str(v) for k, v in taken.items() if v},
     }
