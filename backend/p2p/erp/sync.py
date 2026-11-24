@@ -9,7 +9,8 @@ A sync reads what the connector sends and writes it through the services that al
 * the production plan — one `demand_import` row for the run, then `production_order` upserted by order number.
 
 Every row the ERP sent leaves one `erp_sync_record` (loaded, updated or rejected with the reason), the counts on the
-screen are read from those records, and a second sync of the same rows updates instead of adding.
+screen are read from those records, and a second sync of the same rows updates instead of adding. An entity that raises
+leaves one record for the whole pull and makes the run `failed`, so Retry pulls that entity again and nothing else.
 """
 
 import json
@@ -34,6 +35,13 @@ from p2p.receiving import stock as stock_service
 NAME = "Apex Pumps ERP"
 SYSTEM = "SAP S/4HANA (simulated)"
 QTY = Decimal("0.0001")
+LABELS = {
+    "item_master": "the item master",
+    "bom": "the bills of materials",
+    "stock": "stock on hand",
+    "open_po": "the open orders",
+    "production_plan": "the production plan",
+}  # what a run's note calls the entity that failed, in words a person reads
 
 
 class ErpError(Exception):
@@ -174,13 +182,16 @@ def sync(
     connector = _connector(connection)  # a connection that cannot be read leaves no half-run behind
     run_id = _start_run(db, actor, connection_id, trigger, wanted)
     records: list[Outcome] = []
+    failures: list[tuple[str, str]] = []
     for entity in wanted:
         try:
             got = _apply(db, entity, connector, actor)
             db.commit()
         except Exception as exc:  # noqa: BLE001 - one entity's trouble is recorded and the rest still run
-            db.rollback()
-            got = [Outcome(entity, "(the whole pull)", "rejected", str(exc) or type(exc).__name__)]
+            db.rollback()  # what it wrote before it broke goes with it: nothing is half-loaded
+            message = str(exc) or type(exc).__name__
+            got = [Outcome(entity, "(the whole pull)", "rejected", message)]
+            failures.append((entity, message))
         for outcome in got:
             db.execute(
                 text(
@@ -191,8 +202,13 @@ def sync(
         db.commit()
         records.extend(got)
     counts = _counts(wanted, records)
-    finished = _finish_run(db, run_id, connection_id, counts)
-    return {"run_id": run_id, "status": "done", "counts": counts, "last_sync_at": finished}
+    finished = _finish_run(db, run_id, connection_id, counts, failures)
+    return {
+        "run_id": run_id,
+        "status": "failed" if failures else "done",
+        "counts": counts,
+        "last_sync_at": finished,
+    }
 
 
 def _start_run(db: Session, actor: Actor, connection_id: int, trigger: str, wanted: list[str]) -> int:
@@ -212,11 +228,21 @@ def _start_run(db: Session, actor: Actor, connection_id: int, trigger: str, want
     return int(made)
 
 
-def _finish_run(db: Session, run_id: int, connection_id: int, counts: dict[str, dict[str, int]]) -> str | None:
+def _finish_run(
+    db: Session, run_id: int, connection_id: int, counts: dict[str, dict[str, int]], failures: list[tuple[str, str]]
+) -> str | None:
+    """Close the run. An entity that raised makes it `failed` with a note naming it, so Retry is offered; rows merely
+    left out for their own reasons still finish `done` with how many."""
     rejected = sum(c["rejected"] for c in counts.values())
+    if failures:
+        status = "failed"
+        note = f"{', '.join(LABELS.get(e, e) for e, _ in failures)} could not be loaded: {failures[0][1]}"
+    else:
+        status = "done"
+        note = f"{rejected} rows left out" if rejected else "every row was taken in"
     db.execute(
-        text("update erp_sync_run set finished_at = now(), status = 'done', note = :n where id = :i"),
-        {"n": f"{rejected} rows left out" if rejected else "every row was taken in", "i": run_id},
+        text("update erp_sync_run set finished_at = now(), status = :s, note = :n where id = :i"),
+        {"n": note, "s": status, "i": run_id},
     )
     db.execute(text("update erp_connection set last_sync_at = now() where id = :i"), {"i": connection_id})
     db.commit()

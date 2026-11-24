@@ -14,7 +14,7 @@ so a run can be replayed exactly against the data it used. The rules:
 * order by the need date less the lead time, counted in working days of the business calendar.
 """
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
@@ -126,6 +126,36 @@ def indented(parts: Sequence[BomPart], items: Mapping[str, ItemFacts]) -> dict[s
     return out
 
 
+def loop(edges: Mapping[str, Sequence[str]], start: str | None = None) -> list[str] | None:
+    """The first path that comes back to where it started (`[A, B, A]`), or None.
+
+    A bill of materials that comes round again can never be exploded, so the caller refuses it and shows the planner the
+    items that make the loop. `start` asks about one item (does its bill, or a bill under it, come round?); without it
+    every item is tried. Depth first with the path kept, so a large bill is walked once.
+    """
+    done: set[str] = set()
+    for origin in [start] if start is not None else sorted(edges):
+        if origin in done:
+            continue
+        path, on_path = [origin], {origin}
+        stack: list[tuple[str, Iterator[str]]] = [(origin, iter(edges.get(origin, ())))]
+        while stack:
+            node, children = stack[-1]
+            step = next(children, None)
+            if step is None:
+                stack.pop()
+                path.pop()
+                on_path.discard(node)
+                done.add(node)
+            elif step in on_path:
+                return [*path[path.index(step) :], step]
+            elif step not in done:
+                path.append(step)
+                on_path.add(step)
+                stack.append((step, iter(edges.get(step, ()))))
+    return None
+
+
 def explode(
     plan: Sequence[Demand],
     parts: Sequence[BomPart],
@@ -137,6 +167,9 @@ def explode(
 
     Items missing from `items` are netted as bought, with no lead time and no components, rather than silently dropped:
     a plan line that names an unknown item must still show up on the screen as a line with nothing to explode.
+
+    A `ValueError` names the items when a bill of materials loops: only a made item is exploded, so only its bill can
+    come round again.
     """
     children = indented(parts, items)
     gross: dict[str, Decimal] = {}
@@ -156,9 +189,17 @@ def explode(
     def facts_of(code: str) -> ItemFacts:
         return items.get(code, ItemFacts(code=code))
 
+    circle = loop(
+        {
+            parent: [part.component for part in kids]
+            for parent, kids in children.items()
+            if facts_of(parent).make_or_buy == "make"
+        }
+    )
+    if circle is not None:
+        raise ValueError(f"the bill of materials loops: {' -> '.join(circle)}")
+
     planned: list[Planned] = []
-    seen_claims = 0
-    limit = max(len(gross), 1) * (len(items) + 1) + 1000  # a cycle in the BOM stops here, not in a hung request
     while gross:
         code = min(gross, key=lambda c: (facts_of(c).low_level, c))
         facts = facts_of(code)
@@ -189,9 +230,6 @@ def explode(
         if facts.make_or_buy == "make" and qty > 0:
             root = planned[-1].pegged_order_no  # the plan order this branch belongs to, so a child can name it
             for part in children.get(code, []):
-                seen_claims += 1
-                if seen_claims > limit:
-                    raise ValueError(f"the bill of materials loops through {code}")
                 claim(part.component, part.required_for(qty), planned[-1].order_by, code, root)
     planned.sort(key=lambda line: (line.level, line.item))
     return planned
