@@ -12,7 +12,7 @@ from p2p.formulas.money import format_qty
 from p2p.platform import routing
 from p2p.platform.permissions import need_any, require
 from p2p.receiving import quality, safety
-from p2p.requests import supply_cases
+from p2p.requests import shortages, supply_cases
 
 router = APIRouter(tags=["stock"])
 Db = Annotated[Session, Depends(routing.tenant_session)]
@@ -43,6 +43,12 @@ def list_holds(db: Db, ctx: Viewer, item_code: str | None = None, location: str 
     return {
         "holds": [{k: _shown(v) for k, v in h.items()} for h in quality.holds(db, item=item_code, location=location)]
     }
+
+
+@router.get("/api/shortages")
+def list_shortages(db: Db, ctx: Viewer) -> list[dict[str, Any]]:
+    """What a storekeeper confirmed the stock cannot cover, earliest need-by first, with the request each line went into."""
+    return [{k: _shown(v) for k, v in row.items()} for row in shortages.listing(db)]
 
 
 @router.post("/api/inventory/holds", status_code=201)
