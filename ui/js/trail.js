@@ -12,6 +12,99 @@ const AGENT_COLORS = {
   "Source-to-Pay Agent": "#BE185D",
 };
 
+/**
+ * The trace of one record on the plan-to-RFQ chain: back to the plan line it came from, forward to the RFQ, with the
+ * stage it stands at. A screen places `Trace.link(kind, no)` (or any `data-trace-kind` link) and calls `Trace.wire`.
+ * Read only: `/api/trace/chain/{kind}/{no}` is the only thing it asks for.
+ */
+const Trace = {
+  panel: null,
+
+  link(kind, no, label = "Full trace") {
+    return `<a href="#" class="trace-link" data-trace-kind="${escapeHtml(kind)}" data-trace-no="${escapeHtml(no)}">${escapeHtml(label)}</a>`;
+  },
+
+  wire(root) {
+    if (!root) return;
+    root.querySelectorAll("[data-trace-kind]").forEach((a) => {
+      if (a.dataset.traceWired) return;
+      a.dataset.traceWired = "1";
+      a.addEventListener("click", (evt) => {
+        evt.preventDefault();
+        this.open(a.dataset.traceKind, a.dataset.traceNo);
+      });
+    });
+  },
+
+  async open(kind, no) {
+    this.close();
+    FlowStrip.ensureStyles(); // the dots and the panel's look live in one place, with the plan strip
+    const overlay = document.createElement("div");
+    overlay.className = "trace-overlay";
+    const panel = document.createElement("aside");
+    panel.className = "trace-panel";
+    panel.setAttribute("role", "dialog");
+    panel.setAttribute("aria-modal", "true");
+    panel.setAttribute("aria-label", "Trace of this record through the plan");
+    panel.innerHTML = `
+      <div class="trace-panel-head">
+        <div><div class="panel-title" style="margin:0;">Trace</div>
+          <div class="cell-muted" style="font-size:12px;">${escapeHtml(`${kind} ${no}`)}</div></div>
+        <button class="btn btn-sm" type="button" data-trace-close>Close</button>
+      </div>
+      <div class="trace-panel-body"><div class="empty-state">Loading…</div></div>`;
+    document.body.append(overlay, panel);
+    this.panel = panel;
+    overlay.addEventListener("click", () => this.close());
+    panel.querySelector("[data-trace-close]").addEventListener("click", () => this.close());
+    this.onKey = (evt) => {
+      if (evt.key === "Escape") this.close();
+    };
+    document.addEventListener("keydown", this.onKey);
+    try {
+      const chain = await API.getJSON(`/api/trace/chain/${encodeURIComponent(kind)}/${encodeURIComponent(no)}`);
+      if (this.panel !== panel) return; // the person closed it while it loaded
+      const rows = (chain.rows || []).map((r) => {
+        const state = String(r.status || "todo");
+        const mark = state === "done" ? "✓" : state === "blocked" ? "✕" : state === "waiting" ? "•" : "";
+        const when = [r.who ? `waiting for ${r.who}` : "", r.at ? formatDate(r.at) : "", PLAN_STATE_WORDS[state] || ""]
+          .filter(Boolean)
+          .join(" · ");
+        return `<a class="trace-row${r.current ? " is-current" : ""}" href="${escapeHtml(r.href || "#")}">
+          <span class="pfs-${escapeHtml(state)}" style="display:flex;"><span class="pfs-dot" aria-hidden="true">${mark}</span></span>
+          <span style="flex:1;min-width:0;">
+            <span style="display:block;font-size:12.5px;">${escapeHtml(r.label)}${r.current ? ' <span class="cell-muted">· you are here</span>' : ""}</span>
+            <span class="trace-when">${escapeHtml(when)}</span>
+          </span></a>`;
+      }).join("");
+      panel.innerHTML = `
+        <div class="trace-panel-head">
+          <div><div class="panel-title" style="margin:0;">Trace</div>
+            <div class="cell-muted" style="font-size:12px;">${escapeHtml(chain.title || `${kind} ${no}`)}</div></div>
+          <button class="btn btn-sm" type="button" data-trace-close>Close</button>
+        </div>
+        <div class="trace-panel-body">
+          <div class="cell-muted" style="font-size:12px;margin-bottom:6px;">Plan line ${escapeHtml(chain.plan_no)}</div>
+          ${rows}
+          <div style="margin-top:12px;"><a class="btn btn-sm" href="#/plan-tracker">Open plan to RFQ</a></div>
+        </div>`;
+      panel.querySelector("[data-trace-close]").addEventListener("click", () => this.close());
+      panel.querySelectorAll(".trace-row").forEach((a) => a.addEventListener("click", () => this.close()));
+    } catch (err) {
+      const body = panel.querySelector(".trace-panel-body");
+      const missing = String(err && err.message).includes("404");
+      if (body) body.innerHTML = `<div class="empty-state">${missing ? "This record is not on a plan line yet, so there is nothing to trace." : "Couldn't load the trace. Try again."}</div>`;
+    }
+  },
+
+  close() {
+    if (this.onKey) document.removeEventListener("keydown", this.onKey);
+    this.onKey = null;
+    this.panel = null;
+    document.querySelectorAll(".trace-panel, .trace-overlay").forEach((el) => el.remove());
+  },
+};
+
 const Trail = {
   socket: null,
   recent: [], // ring buffer, newest first

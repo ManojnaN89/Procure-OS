@@ -31,6 +31,44 @@ function statusBadge(status) {
   return `<span class="badge badge-${escapeHtml(key)} badge-${statusTone(status)}">${escapeHtml(label.charAt(0).toUpperCase() + label.slice(1))}</span>`;
 }
 /**
+ * The plan-to-RFQ stages, in order, with the screen each one opens. This is the one vocabulary the tracker, the strip
+ * on a record and the "what's next" sentence share (backend `platform/plan_tracker.py` STAGES names them the same way).
+ * A stage is done (green), waiting on a person (amber), blocked (red) or not started (grey).
+ */
+const PLAN_STAGES = [
+  { key: "erp", name: "ERP sync", screen: "#/erp" },
+  { key: "mrp", name: "MRP run", screen: "#/mrp" },
+  { key: "check", name: "Store check", screen: "#/store-check" },
+  { key: "shortage", name: "Shortages", screen: "#/shortages" },
+  { key: "request", name: "Purchase request", screen: "#/requisitions" },
+  { key: "approval", name: "Approval", screen: "#/requisitions" },
+  { key: "rfq", name: "RFQ", screen: "#/rfqs" },
+];
+
+const PLAN_STATE_WORDS = { done: "done", waiting: "waiting", todo: "not started", blocked: "blocked" };
+
+/** A stage state in the same four tones as every other status badge: green, amber, red, grey. */
+function planTone(state) {
+  return { done: "approved", waiting: "waiting", blocked: "rejected", todo: "draft" }[state] || "draft";
+}
+
+function planStageName(key) {
+  const found = PLAN_STAGES.find((s) => s.key === key);
+  return found ? found.name : String(key || "");
+}
+
+/** Which stage a row of My work belongs to, so the same words are on every screen (section key from /api/workspace). */
+const PLAN_STAGE_OF_SECTION = {
+  store_checks: "check", drafts: "request", returned: "request", requests: "approval", orders: "approval",
+  to_source: "rfq", rfq_sends: "rfq", rfq_wait: "rfq", rfq_award: "rfq", awards: "rfq", contracts_to_activate: "rfq",
+};
+
+function planStageBadge(key, state) {
+  const tone = planTone(state);
+  return `<span class="badge badge-${escapeHtml(key)} badge-${tone}">${escapeHtml(planStageName(key))}</span>`;
+}
+
+/**
  * Currency was previously a free-text symbol with no matching number-
  * grouping logic — someone could set "$" and still get Indian-style digit
  * grouping (1,23,456) underneath, which is silently wrong output, not just
