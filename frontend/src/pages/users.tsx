@@ -21,6 +21,7 @@ const ROLES = [
 	"AP",
 	"Finance",
 	"Admin",
+	"Planner",
 ];
 const select =
 	"w-full rounded-md border border-border bg-background px-3 py-1.5 text-sm min-h-9";
