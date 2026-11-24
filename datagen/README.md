@@ -68,9 +68,12 @@ whose documents are held out from tuning (the profile's `hold_out_suppliers`).
 The worked answer, one item at a time: `gross` is the plan's quantity or the parents' planned quantity x quantity per x
 (1 + scrap %); `on_hand` is usable only; `incoming` is acknowledged orders promised on or before the need date;
 `net = max(0, gross + safety - on_hand - incoming)`; `planned = max(net, smallest lot)`; `order_by` is the need date less
-the lead time in **Monday-to-Friday working days, no holidays**. A part both pumps need is one line at the earlier of
-their need dates. Quantities are four decimals, as the platform keeps them. `company_profile.py --check` compares the file
-with a fresh working, so an edited BOM, plan or stock figure cannot leave the answer key behind.
+the lead time counted in **the plant's own working days** — the working week of the place (Chakan runs Monday to
+Saturday) less the central and its state's closed holidays, read from the same `data/reference` lists the app loads into
+`ref_holiday`, which is exactly what `platform/reference.calendar_for_location` does. A part both pumps need is one line
+at the earlier of their need dates. Quantities are four decimals, as the platform keeps them. `company_profile.py
+--check` compares the file with a fresh working (and refuses an order date on a day the plant is closed), so an edited
+BOM, plan, holiday or stock figure cannot leave the answer key behind.
 
 ## How it is built
 

@@ -13,7 +13,12 @@ The arithmetic, one item at a time (contract §5):
     incoming = acknowledged orders promised on or before the need date
     net      = max(0, gross + safety - on_hand - incoming)
     planned  = max(net, the item's smallest lot)
-    order_by = the need date less the lead time, counted in Monday-to-Friday working days, no holidays
+    order_by = the need date less the lead time, counted in the plant's own working days
+
+The plant's working days are the ones the platform uses (`platform/reference.calendar_for_location`): the working week
+of the place in the profile (Chakan runs Monday to Saturday) less the central and its state's closed holidays, read from
+the same two lists in data/reference. A child is needed on its parent's order date, so the calendar moves the whole
+explosion, not just the item it starts from.
 
 A part both pumps need is one line, at the earlier of their need dates, with both claims added: an item is netted after
 every parent has claimed it, which is what its level is for. Quantities are written with four decimals, as the platform
@@ -21,12 +26,21 @@ keeps them; stock and safety are the store's after `demo reset`, so the ERP and 
 """
 
 from collections import defaultdict
+from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-from master_files import read, write_csv
+from master_files import REPO, read, write_csv
+
+REFERENCE = REPO / "data" / "reference"
+# the holiday lists the platform loads into ref_holiday, and the column that says whose holiday a row is
+HOLIDAY_FILES = {
+    "holidays_central_2024_2025.csv": None,
+    "holidays_2026_central_gazetted.csv": None,
+    "holidays_state_MH_GJ_KA_2024_2026.csv": "state_code",
+}
 
 QTY = Decimal("0.0001")
 # the contract's columns, in its order (§2 of planning/handoff/erp-mrp-contracts.md)
@@ -236,19 +250,55 @@ def _plan(profile: Any) -> list[dict[str, str]]:
 # ---- the worked answer -----------------------------------------------------------------------
 
 
-def _days_before(day: date, lead: int) -> date:
-    """The order date: `lead` working days earlier, Monday to Friday, no holidays."""
+@dataclass(frozen=True)
+class Calendar:
+    """A place's working week and the days it is closed, as the platform's own calendar reads them."""
+
+    weekly_off: frozenset[int]
+    holidays: frozenset[date]
+
+    def is_working(self, day: date) -> bool:
+        return day.weekday() not in self.weekly_off and day not in self.holidays
+
+
+def _holidays(state_code: str) -> set[date]:
+    """The days the place is closed: the central list and its state's, closed rows only (a half day still works)."""
+    days = set()
+    for name, column in HOLIDAY_FILES.items():
+        path = REFERENCE / name
+        if not path.is_file():
+            continue
+        for row in read(path):
+            scope = row[column] if column else "central"
+            if scope in ("central", state_code) and (row.get("type") or "closed") == "closed":
+                days.add(date.fromisoformat(row["date"]))
+    return days
+
+
+def _calendar(profile: Any) -> Calendar:
+    """The working days of the plant the plan is made at: its working week and its states' holidays."""
+    plant = str(profile["mrp"]["plant"])
+    place = next(where for where in profile.places if where["code"] == plant)
+    saturday = "sat" in str(place["working_days"]).lower()
+    return Calendar(
+        weekly_off=frozenset({6}) if saturday else frozenset({5, 6}),
+        holidays=frozenset(_holidays(str(place["state_code"]))),
+    )
+
+
+def _days_before(day: date, lead: int, calendar: Calendar) -> date:
+    """The order date: `lead` working days of the plant's calendar earlier."""
     left = max(lead, 0)
     while left > 0:
         day -= timedelta(days=1)
-        if day.weekday() < 5:
+        if calendar.is_working(day):
             left -= 1
     return day
 
 
 def _answer(profile: Any) -> list[dict[str, str]]:
     """The whole run worked out level by level: the plan, then each level of the bill of materials."""
-    mrp, facts = profile["mrp"], _facts(profile)
+    mrp, facts, calendar = profile["mrp"], _facts(profile), _calendar(profile)
     usable, safety, promised = _usable(profile), _safety(profile), _incoming(profile)
     children: dict[str, list[tuple[str, Decimal, Decimal]]] = defaultdict(list)
     for parent, lines in mrp["bom"].items():
@@ -271,7 +321,7 @@ def _answer(profile: Any) -> list[dict[str, str]]:
             incoming = sum((qty for day, qty in promised.get(code, []) if day <= need_date), Decimal(0)).quantize(QTY)
             net = max(Decimal(0), gross + keep - on_hand - incoming).quantize(QTY)
             planned = max(net, facts_of["lot"]).quantize(QTY)
-            order_by = _days_before(need_date, facts_of["lead"])
+            order_by = _days_before(need_date, facts_of["lead"], calendar)
             answer[code] = {
                 "item_code": code,
                 "level": str(facts_of["level"]),
@@ -303,6 +353,7 @@ def problems(out: Path, profile: Any) -> list[str]:
         return [f"erp/{name}.csv is not there" for name in missing]
     t = {name: read(folder / f"{name}.csv") for name in FILES}
     found: list[str] = []
+    calendar = _calendar(profile)
     for name, header in FILES.items():
         if not t[name] or list(t[name][0]) != header:
             found.append(f"erp/{name}.csv does not have the contract's header")
@@ -343,6 +394,8 @@ def problems(out: Path, profile: Any) -> list[str]:
     for row in t["mrp_expected"]:
         if row["order_by"] > row["need_date"]:
             found.append(f"erp/mrp_expected.csv: {row['item_code']} is ordered after it is needed")
+        if not calendar.is_working(date.fromisoformat(row["order_by"])):
+            found.append(f"erp/mrp_expected.csv: {row['item_code']} is ordered on a day the plant is closed")
         if row["level"] != str(level.get(row["item_code"], -1)):
             found.append(f"erp/mrp_expected.csv: {row['item_code']} is at the wrong level")
     return found
