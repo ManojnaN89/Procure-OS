@@ -292,14 +292,14 @@ def _store(db: Session) -> list[dict[str, Any]]:
         "select p.no, coalesce(s.trade_name, s.legal_name) as supplier from po p join supplier s on s.code = p.supplier_code "
         "where p.status in ('sent', 'acknowledged', 'part_received') and exists (select 1 from po_line l where l.po_no = p.no and l.status in ('open', 'part_received')) order by p.sent_at nulls last",
     )
-    out = [
+    out.append(
         _section(
             "to_receive",
             "Orders with goods to come",
             "#/receiving",
             [_row(r["no"], r["no"], "#/receiving", r["supplier"]) for r in rows],
         )
-    ]
+    )
     rows = _rows(db, "select no, po_no from goods_receipt where inspection_status = 'pending' order by created_at")
     out.append(
         _section(

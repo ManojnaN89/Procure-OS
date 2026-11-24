@@ -370,7 +370,11 @@ def change_line(change: dict[str, Any]) -> str:
         parts = [f"{head}: cancelled"]
     else:
         keys = ("qty", "need_by", "unit", "basis", "customer", "period", "status")
-        moved = [f"{before.get(k)} -> {after.get(k)}" for k in keys if before.get(k) != after.get(k)]
+        moved = [
+            f"{before.get(k)} -> {after.get(k)}"
+            for k in keys
+            if after.get(k) is not None and before.get(k) != after.get(k)
+        ]
         parts = [f"{head}: {'; '.join(moved) or ', '.join(change['what'])}"]
     released = change.get("released") or {}
     if released:

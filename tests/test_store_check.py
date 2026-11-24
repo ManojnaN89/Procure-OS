@@ -8,7 +8,7 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from p2p.platform import demo, routing, tenants, users
+from p2p.platform import demo, routing, tenants, users, workspace_api
 from p2p.platform.sod import user
 from p2p.receiving.stock import post_count
 from p2p.requests import material, stock_check
@@ -138,6 +138,21 @@ def test_a_check_may_ask_for_the_request_to_go_for_approval(apex: Apex) -> None:
 
     (no,) = done["requests"]
     assert apex.db.execute(text("select status from request where no = :n"), {"n": no}).scalar() == "submitted"
+
+
+def test_the_store_sees_the_check_on_their_work(apex: Apex) -> None:
+    # given a proposal waiting, the storekeeper's home lists it (it is what they must act on first)
+    _orders(apex, {"MO-1": ("2026-12-05", MO1)})
+    (check,) = _propose(apex)
+
+    sections = workspace_api._store(apex.db)  # noqa: SLF001 - the role's own inbox builder
+
+    section = next(s for s in sections if s["key"] == "store_checks")
+    assert section["title"] == "Stock check to confirm"
+    assert [r["id"] for r in section["rows"]] == [check["no"]]
+    assert "#/store-check/" in section["rows"][0]["link"]
+    # and the other store sections are still there (the first one is not dropped)
+    assert {"to_receive", "inspections"} <= {s["key"] for s in sections}
 
 
 def _id(apex: Apex, no: str) -> int:

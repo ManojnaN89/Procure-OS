@@ -616,7 +616,7 @@ def list_requisitions(db: Db, ctx: Ctx) -> list[dict[str, Any]]:
         "(select count(*) from request_line l where l.request_no = r.no) as n_lines, "
         "(select coalesce(i.name, l.free_text) from request_line l left join item i on i.code = l.item_code "
         " where l.request_no = r.no order by l.line_no limit 1) as first_item, "
-        "(r.requester is not null and r.requester = :me) as mine, "
+        "(r.requester = :me or (r.requester is null and r.owner_code = :me)) as mine, "
         "exists (select 1 from approval_step s where s.request_no = r.no and s.round = r.approval_round "
         " and s.status = 'pending' and coalesce(s.delegate, s.approver) = :me) as needs_me "
         "from request r left join org_user u on u.code = r.requester order by r.created_at desc, r.no desc limit 500"

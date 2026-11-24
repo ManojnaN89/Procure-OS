@@ -67,7 +67,7 @@ const RfqsView = {
                 <td class="cell-muted" style="white-space:nowrap;">${this.esc(r.id)}</td>
                 <td class="cell-muted">${r.kind === "period" ? "Period" : "Request"}</td>
                 <td>${this.esc(r.title)}</td>
-                <td class="cell-muted">${this.esc(r.vendor_count)} suppliers</td>
+                <td class="cell-muted">${plural(r.vendor_count, "supplier")}</td>
                 <td class="cell-muted">${formatDate(r.due_date)}</td>
                 <td>${statusBadge(r.status)}${r.waiting_to_send ? `<div class="cell-muted" style="font-size:11px;margin-top:3px;">waiting for a buyer to confirm sending</div>` : ""}</td>
                 <td class="cell-muted">${this.esc(r.quote_count)} of ${this.esc(r.vendor_count)}</td>

@@ -77,7 +77,7 @@ const DemandView = {
       <div class="panel" style="margin-bottom:12px;">
         <div class="panel-title">How the columns are read: ${this.esc(k.title)}</div>
         <p class="cell-muted" style="margin:0 0 8px;font-size:12px;">${k.mapping_version ? `Mapping version ${k.mapping_version}, saved for this company.` : "No mapping saved: the file uses our column names."}</p>
-        <table class="table"><thead><tr><th>Our column</th><th></th><th>The ERP's column</th></tr></thead><tbody>${rows}</tbody></table>
+        <table class="table"><thead><tr><th>Our column</th><th>Required</th><th>The ERP's column</th></tr></thead><tbody>${rows}</tbody></table>
       </div>`;
   },
 
