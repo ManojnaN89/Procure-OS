@@ -1,24 +1,23 @@
-<!DOCTYPE html>
+﻿<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<meta name="color-scheme" content="light dark" />
 <title>ProcureOS</title>
-<!-- Boot-time guess to avoid a flash of the dashboard before Focus Mode
-     takes over on launch. Uses the last real setting value cached in
-     localStorage (default: off) so repeat visits never flash; app.js
-     reconciles this against the real setting once it loads and corrects
-     course on the rare occasion the guess was wrong (e.g. changed on
-     another device). Deliberately inline, not in an external file, so it
-     runs before any stylesheet or script has to finish loading. -->
+<!-- Boot-time guesses, before any stylesheet or script has to finish loading, so nothing flashes:
+     the theme from the person's last choice (or the system's), and Focus Mode from the last known setting. -->
 <script>
 (function () {
   try {
-    var cached = localStorage.getItem("procureos_launch_focus_mode");
-    if (cached === "true") {
+    var choice = localStorage.getItem("procureos_theme") || "auto";
+    var dark = choice === "dark" || (choice !== "light" && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+    document.documentElement.setAttribute("data-theme", dark ? "dark" : "light");
+    document.documentElement.setAttribute("data-theme-choice", choice);
+    if (localStorage.getItem("procureos_launch_focus_mode") === "true") {
       document.documentElement.classList.add("fm-boot-hide");
     }
-  } catch (e) { /* localStorage unavailable — just show the dashboard normally */ }
+  } catch (e) { /* storage unavailable â€” light theme and the dashboard normally */ }
 })();
 </script>
 <style>
@@ -27,12 +26,13 @@
 </style>
 <link rel="stylesheet" href="vendor/tabler/tabler-icons.min.css">
 <script src="vendor/chart.umd.js"></script>
-<!-- One stylesheet per layer, in this order: tokens, base, shell, components, assistant, focus mode, sign-in,
-     motion, phone. See docs/ui-guide.md. -->
+<!-- One stylesheet per layer, in this order: tokens, base, shell, components, the design system's kit, assistant,
+     focus mode, sign-in, motion, phone. See docs/ui-guide.md. -->
 <link rel="stylesheet" href="css/tokens.css" />
 <link rel="stylesheet" href="css/base.css" />
 <link rel="stylesheet" href="css/layout.css" />
 <link rel="stylesheet" href="css/components.css" />
+<link rel="stylesheet" href="css/kit.css" />
 <link rel="stylesheet" href="css/assistant.css" />
 <link rel="stylesheet" href="css/focus-mode.css" />
 <link rel="stylesheet" href="css/auth.css" />
@@ -59,89 +59,100 @@
 
 <div id="app">
 
+  <a class="skip-link" href="#appContent">Skip to the content</a>
   <div class="nav-backdrop" id="navBackdrop"></div>
-  <nav class="sidebar" aria-label="Main menu">
+
+  <nav class="sidebar" id="sidebar" aria-label="Main menu">
     <div class="sidebar-brand">
       <div class="mark" aria-hidden="true">P</div>
-      <span class="name">ProcureOS</span>
+      <span class="brand-text"><span class="name">ProcureOS</span><span class="brand-sub">Purchase to pay</span></span>
     </div>
-    <!-- The menu each person gets: at most seven items, then the master data they may read, then the rest under More.
-         js/nav.js fills the three groups from the catalog at the bottom, in the order that person's role works in, and
-         moves each item (it is never copied). An item whose data-needs this role does not hold is not shown. -->
+    <!-- The menu: Home Â· Plan Â· Stores Â· Buy Â· Approvals Â· Pay Â· Masters Â· Admin. js/nav.js builds the groups each role
+         uses from the catalog below, in this order, and moves every item (it is never copied): an item whose data-needs
+         this role does not hold is not shown, and a group with nothing in it is not shown. Each screen sits in exactly
+         one group. -->
     <div class="nav-list" id="navList">
-      <div class="nav-group" id="navPrimary"></div>
-      <div class="nav-group" id="navMasterGroup" hidden>
-        <div class="sidebar-label">MASTER DATA</div>
-        <div class="nav-group" id="navMaster"></div>
-      </div>
-      <details class="nav-more" id="navMoreGroup" hidden>
-        <summary class="nav-item"><i class="ti ti-dots" aria-hidden="true"></i>More</summary>
-        <div class="nav-group nav-more-list" id="navMore"></div>
-      </details>
+      <div id="navGroups"></div>
 
       <div id="navCatalog">
-        <a class="nav-item" data-route="my-work" href="#/my-work"><i class="ti ti-inbox"></i>My work</a>
-        <a class="nav-item" data-route="decisions" href="#/decisions"><i class="ti ti-checks"></i>Decisions</a>
-        <a class="nav-item" data-route="dashboard" href="#/dashboard"><i class="ti ti-layout-dashboard"></i>Dashboard</a>
-        <a class="nav-item" data-route="erp" data-needs="erp.manage" href="#/erp"><i class="ti ti-plug-connected"></i>ERP connection</a>
-        <a class="nav-item" data-route="mrp" data-needs="mrp.run" href="#/mrp"><i class="ti ti-sitemap"></i>MRP</a>
-        <a class="nav-item" data-route="plan-tracker" href="#/plan-tracker"><i class="ti ti-route"></i>Plan to RFQ</a>
-        <a class="nav-item" data-route="demand" data-needs="demand.import" href="#/demand"><i class="ti ti-database-import"></i>Demand from ERP</a>
-        <a class="nav-item" data-route="material-requests" data-needs="material.manage" href="#/material-requests"><i class="ti ti-building-factory-2"></i>Material requests</a>
-        <a class="nav-item" data-route="store-check" data-needs="material.manage" href="#/store-check"><i class="ti ti-clipboard-list"></i>Store check</a>
-        <a class="nav-item" data-route="shortages" data-needs="stock.view" href="#/shortages"><i class="ti ti-alert-circle"></i>Shortages</a>
-        <a class="nav-item" data-route="requisitions" data-needs="request.view request.view_own request.create" href="#/requisitions"><i class="ti ti-clipboard-check"></i>Requests</a>
-        <a class="nav-item" data-route="rfqs" data-needs="rfq.create rfq.send po.approve" href="#/rfqs"><i class="ti ti-file-text"></i>Quotations</a>
-        <a class="nav-item" data-route="purchase-orders" data-needs="po.create po.approve po.send grn.create invoice.view" href="#/purchase-orders"><i class="ti ti-receipt"></i>Purchase orders</a>
-        <a class="nav-item" data-route="receiving" data-needs="grn.create po.create grn.inspect" href="#/receiving"><i class="ti ti-truck-delivery"></i>Goods receipt</a>
-        <a class="nav-item" data-route="returns" data-needs="grn.create stock.quality grn.inspect" href="#/returns"><i class="ti ti-arrow-back-up"></i>Quality hold and returns</a>
-        <a class="nav-item" data-route="receive-without-order" data-needs="grn.create grn.unordered_approve po.create" href="#/receive-without-order"><i class="ti ti-alert-triangle"></i>Receive without order</a>
-        <a class="nav-item" data-route="services" data-needs="request.create request.view_own grn.create" href="#/services"><i class="ti ti-checklist"></i>Confirm services</a>
-        <a class="nav-item" data-route="invoices" data-needs="invoice.view invoice.book invoice.approve" href="#/invoices"><i class="ti ti-file-invoice"></i>Invoices</a>
-        <a class="nav-item" data-route="payments" data-needs="payment.view payment.propose payment.approve" href="#/payments"><i class="ti ti-credit-card"></i>Payments</a>
-        <a class="nav-item" data-route="reconciliation" data-needs="invoice.view payment.view" href="#/reconciliation"><i class="ti ti-scale"></i>Reconciliation</a>
-        <a class="nav-item" data-route="close" data-needs="budget.manage payment.view price.view gst.reconcile" href="#/close"><i class="ti ti-lock-square"></i>Close</a>
+        <a class="nav-item" data-section="Home" data-route="my-work" href="#/my-work"><i class="ti ti-inbox"></i>My work</a>
+        <a class="nav-item" data-section="Home" data-route="dashboard" href="#/dashboard"><i class="ti ti-layout-dashboard"></i>Dashboard</a>
+        <a class="nav-item" data-section="Home" data-route="assistant" href="#/assistant"><i class="ti ti-message-circle"></i>Assistant</a>
+        <a class="nav-item" data-section="Home" data-route="trail" href="#/trail"><i class="ti ti-history"></i>Agent trail</a>
+        <a class="nav-item" data-section="Home" data-route="notification-history" href="#/notification-history"><i class="ti ti-bell"></i>Notifications</a>
+        <a class="nav-item" data-section="Home" data-route="help" href="#/help"><i class="ti ti-help"></i>Help</a>
 
-        <a class="nav-item" data-group="master" data-route="items" data-needs="master.view" href="#/items"><i class="ti ti-box"></i>Items</a>
-        <a class="nav-item" data-group="master" data-route="boms" data-needs="master.view" href="#/boms"><i class="ti ti-sitemap"></i>BOMs</a>
-        <a class="nav-item" data-group="master" data-route="vendors" data-needs="supplier.view supplier.propose supplier.documents supplier.activate supplier.verify_bank" href="#/vendors"><i class="ti ti-building-store"></i>Vendors</a>
-        <a class="nav-item" data-group="master" data-route="contracts" data-needs="contract.manage contract.activate" href="#/contracts"><i class="ti ti-file-certificate"></i>Contracts</a>
-        <a class="nav-item" data-group="master" data-route="locations" data-needs="master.view" href="#/locations"><i class="ti ti-map-pin"></i>Locations</a>
+        <a class="nav-item" data-section="Plan" data-route="plan-tracker" href="#/plan-tracker"><i class="ti ti-route"></i>Plan to RFQ</a>
+        <a class="nav-item" data-section="Plan" data-route="mrp" data-needs="mrp.run" href="#/mrp"><i class="ti ti-sitemap"></i>MRP</a>
+        <a class="nav-item" data-section="Plan" data-route="demand" data-needs="demand.import" href="#/demand"><i class="ti ti-database-import"></i>Demand from ERP</a>
 
-        <a class="nav-item" data-route="inventory" data-needs="stock.view replenishment.run" href="#/inventory"><i class="ti ti-packages"></i>Inventory</a>
-        <a class="nav-item" data-route="exceptions" data-needs="po.create grn.create grn.unordered_approve invoice.match invoice.approve payment.approve request.approve audit.view" href="#/exceptions"><i class="ti ti-alert-octagon"></i>Exceptions</a>
-        <a class="nav-item" data-route="control-tower" data-needs="po.approve payment.approve request.approve po.create payment.propose audit.view" href="#/control-tower"><i class="ti ti-radar-2"></i>Control tower</a>
-        <a class="nav-item" data-route="assistant" href="#/assistant"><i class="ti ti-message-circle"></i>Assistant</a>
-        <a class="nav-item" data-route="notification-history" href="#/notification-history"><i class="ti ti-bell"></i>Notifications</a>
-        <a class="nav-item" data-route="settings" data-needs="admin.settings" href="#/settings"><i class="ti ti-settings"></i>Settings</a>
-        <a class="nav-item" data-route="setup" data-needs="admin.users admin.rules admin.settings audit.view" href="#/setup"><i class="ti ti-list-check"></i>Setup</a>
-        <a class="nav-item" data-route="help" href="#/help"><i class="ti ti-help"></i>Help</a>
+        <a class="nav-item" data-section="Stores" data-route="store-check" data-needs="material.manage" href="#/store-check"><i class="ti ti-clipboard-list"></i>Store check</a>
+        <a class="nav-item" data-section="Stores" data-route="shortages" data-needs="stock.view" href="#/shortages"><i class="ti ti-alert-circle"></i>Shortages</a>
+        <a class="nav-item" data-section="Stores" data-route="material-requests" data-needs="material.manage" href="#/material-requests"><i class="ti ti-building-factory-2"></i>Material requests</a>
+        <a class="nav-item" data-section="Stores" data-route="inventory" data-needs="stock.view replenishment.run" href="#/inventory"><i class="ti ti-packages"></i>Stock</a>
+        <a class="nav-item" data-section="Stores" data-route="receiving" data-needs="grn.create po.create grn.inspect" href="#/receiving"><i class="ti ti-truck-delivery"></i>Goods receipt</a>
+        <a class="nav-item" data-section="Stores" data-route="returns" data-needs="grn.create stock.quality grn.inspect" href="#/returns"><i class="ti ti-arrow-back-up"></i>Quality hold and returns</a>
+        <a class="nav-item" data-section="Stores" data-route="receive-without-order" data-needs="grn.create grn.unordered_approve po.create" href="#/receive-without-order"><i class="ti ti-alert-triangle"></i>Receive without order</a>
+        <a class="nav-item" data-section="Stores" data-route="services" data-needs="request.create request.view_own grn.create" href="#/services"><i class="ti ti-checklist"></i>Confirm services</a>
+
+        <a class="nav-item" data-section="Buy" data-route="requisitions" data-needs="request.view request.view_own request.create" href="#/requisitions"><i class="ti ti-clipboard-check"></i>Requests</a>
+        <a class="nav-item" data-section="Buy" data-route="rfqs" data-needs="rfq.create rfq.send po.approve" href="#/rfqs"><i class="ti ti-file-text"></i>Quotations</a>
+        <a class="nav-item" data-section="Buy" data-route="purchase-orders" data-needs="po.create po.approve po.send grn.create invoice.view" href="#/purchase-orders"><i class="ti ti-receipt"></i>Purchase orders</a>
+        <a class="nav-item" data-section="Buy" data-route="contracts" data-needs="contract.manage contract.activate" href="#/contracts"><i class="ti ti-file-certificate"></i>Rate contracts</a>
+
+        <a class="nav-item" data-section="Approvals" data-route="decisions" href="#/decisions"><i class="ti ti-checks"></i>Decisions</a>
+        <a class="nav-item" data-section="Approvals" data-route="exceptions" data-needs="po.create grn.create grn.unordered_approve invoice.match invoice.approve payment.approve request.approve audit.view" href="#/exceptions"><i class="ti ti-alert-octagon"></i>Exceptions</a>
+        <a class="nav-item" data-section="Approvals" data-route="control-tower" data-needs="po.approve payment.approve request.approve po.create payment.propose audit.view" href="#/control-tower"><i class="ti ti-radar-2"></i>Control tower</a>
+
+        <a class="nav-item" data-section="Pay" data-route="invoices" data-needs="invoice.view invoice.book invoice.approve" href="#/invoices"><i class="ti ti-file-invoice"></i>Invoices</a>
+        <a class="nav-item" data-section="Pay" data-route="payments" data-needs="payment.view payment.propose payment.approve" href="#/payments"><i class="ti ti-credit-card"></i>Payments</a>
+        <a class="nav-item" data-section="Pay" data-route="reconciliation" data-needs="invoice.view payment.view" href="#/reconciliation"><i class="ti ti-scale"></i>Reconciliation</a>
+        <a class="nav-item" data-section="Pay" data-route="close" data-needs="budget.manage payment.view price.view gst.reconcile" href="#/close"><i class="ti ti-lock-square"></i>Close</a>
+
+        <a class="nav-item" data-section="Masters" data-route="items" data-needs="master.view" href="#/items"><i class="ti ti-box"></i>Items</a>
+        <a class="nav-item" data-section="Masters" data-route="boms" data-needs="master.view" href="#/boms"><i class="ti ti-sitemap"></i>Bills of material</a>
+        <a class="nav-item" data-section="Masters" data-route="vendors" data-needs="supplier.view supplier.propose supplier.documents supplier.activate supplier.verify_bank" href="#/vendors"><i class="ti ti-building-store"></i>Suppliers</a>
+        <a class="nav-item" data-section="Masters" data-route="locations" data-label="location" data-needs="master.view" href="#/locations"><i class="ti ti-map-pin"></i>Locations</a>
+
+        <a class="nav-item" data-section="Admin" data-route="erp" data-needs="erp.manage" href="#/erp"><i class="ti ti-plug-connected"></i>ERP connection</a>
+        <a class="nav-item" data-section="Admin" data-route="settings" data-needs="admin.settings" href="#/settings"><i class="ti ti-settings"></i>Settings</a>
+        <a class="nav-item" data-section="Admin" data-route="setup" data-needs="admin.users admin.rules admin.settings audit.view" href="#/setup"><i class="ti ti-list-check"></i>Setup</a>
       </div>
-    </div>
-    <!-- The admin area and the development Emails link sit at the foot of the menu, outside the seven: they are not
-         screens of this app's flow. A role that may not use one does not see it (auth.js). -->
-    <div class="nav-foot" id="navFoot">
-      <a class="nav-item" data-route="emails" id="devEmailsLink" href="#/emails" style="display:none;"><i class="ti ti-mail"></i>Emails</a>
-      <a class="nav-item admin-link" data-route="admin" id="adminLink" href="/admin/" style="display:none;"><i class="ti ti-shield-lock"></i>Admin</a>
+
+      <!-- The admin area and the development Emails link sit at the foot of the menu: they are not steps of this app's
+           flow. A role that may not use one does not see it (auth.js). -->
+      <div class="nav-foot" id="navFoot">
+        <a class="nav-item" data-route="emails" id="devEmailsLink" href="#/emails" style="display:none;"><i class="ti ti-mail"></i>Emails</a>
+        <a class="nav-item admin-link" data-route="admin" id="adminLink" href="/admin/" style="display:none;"><i class="ti ti-shield-lock"></i>Admin</a>
+      </div>
     </div>
   </nav>
 
   <div class="main">
     <header class="topbar">
       <button type="button" class="icon-btn menu-btn" id="menuBtn" title="Menu" aria-label="Open the menu"><i class="ti ti-menu-2" aria-hidden="true"></i></button>
+
+      <!-- Company, place and data freshness, in one line. Everything here comes from the API; a role that may not read
+           the master data sees the company only, never a made-up figure. -->
+      <div class="topbar-context" id="topbarContext">
+        <span class="topbar-company" id="companyName" title="Company"></span>
+        <a class="topbar-place" id="topbarPlace" href="#/locations" hidden></a>
+        <span class="topbar-sync" id="topbarSync" hidden></span>
+      </div>
+
       <div class="search-box" id="searchBox" role="search">
         <i class="ti ti-search" aria-hidden="true"></i>
-        <input type="text" id="searchInput" placeholder="Search requests, orders, suppliers…" aria-label="Search requests, orders and suppliers" autocomplete="off" />
+        <input type="text" id="searchInput" placeholder="Search requests, orders, suppliersâ€¦" aria-label="Search requests, orders and suppliers" autocomplete="off" />
         <div class="search-results" id="searchResults"></div>
       </div>
+
       <div class="topbar-actions">
-        <span class="topbar-company" id="companyName" title="Company"></span>
         <button type="button" class="icon-btn topbar-quiet" id="focusModeToggle" title="Focus mode" aria-label="Focus mode"><i class="ti ti-focus-2" aria-hidden="true"></i></button>
-        <button type="button" class="icon-btn topbar-quiet" id="settingsBtn" title="Settings" aria-label="Settings"><i class="ti ti-settings" aria-hidden="true"></i></button>
         <button type="button" class="icon-btn topbar-quiet" id="trailBellBtn" title="Agent trail" aria-label="Agent trail">
           <i class="ti ti-history" aria-hidden="true"></i>
           <span class="dot" id="trailDot" style="display:none;"></span>
         </button>
+        <button type="button" class="icon-btn" id="themeBtn" title="Switch to dark theme" aria-label="Switch to dark theme"><i class="ti ti-moon" aria-hidden="true"></i></button>
         <div class="notif-anchor">
           <button type="button" class="icon-btn" id="notificationBellBtn" title="Notifications" aria-label="Notifications">
             <i class="ti ti-bell" aria-hidden="true"></i>
@@ -150,23 +161,30 @@
           <div class="notif-dropdown" id="notifDropdown"></div>
         </div>
         <div class="user-badge">
-          <div class="avatar-circle" aria-hidden="true">…</div>
-          <div class="meta">
-            <span class="who">&nbsp;</span>
-            <span class="role">&nbsp;</span>
+          <button type="button" class="user-menu-btn" id="userMenuBtn" aria-expanded="false" aria-controls="userMenuPop" title="Your account">
+            <span class="avatar-circle" aria-hidden="true">â€¦</span>
+            <span class="meta"><span class="who">&nbsp;</span><span class="role">&nbsp;</span></span>
+            <i class="ti ti-chevron-down chev" aria-hidden="true"></i>
+          </button>
+          <div class="user-menu-pop" id="userMenuPop" role="menu" aria-label="Your account">
+            <div class="user-menu-head"><span class="menu-name" id="userMenuName">&nbsp;</span><span class="sub" id="userMenuRole">&nbsp;</span></div>
+            <a class="user-menu-item" role="menuitem" href="#/my-work"><i class="ti ti-inbox" aria-hidden="true"></i>My work</a>
+            <a class="user-menu-item" role="menuitem" href="#/settings" id="settingsBtn"><i class="ti ti-settings" aria-hidden="true"></i>Settings</a>
+            <a class="user-menu-item" role="menuitem" href="#/help"><i class="ti ti-help" aria-hidden="true"></i>Help</a>
+            <div class="user-menu-sep"></div>
+            <button type="button" class="user-menu-item" role="menuitem" id="signOutBtn"><i class="ti ti-logout" aria-hidden="true"></i>Sign out</button>
           </div>
-          <button type="button" class="icon-btn signout" id="signOutBtn" title="Sign out" aria-label="Sign out"><i class="ti ti-logout" aria-hidden="true"></i></button>
         </div>
       </div>
     </header>
 
-    <main id="appContent" class="page"></main>
+    <main id="appContent" class="page" tabindex="-1"></main>
   </div>
 
 </div>
 
 <!-- Focus Mode: full-screen, assistant-only "Living Report" view.
-     Entered via the top-bar toggle, exited ONLY via Escape — no button
+     Entered via the top-bar toggle, exited ONLY via Escape â€” no button
      inside it, deliberately, so there's nothing to look at but the report. -->
 <div class="focus-mode-overlay" id="focusMode">
   <div class="fm-ambient" id="fmAmbient"></div>

@@ -18,13 +18,13 @@ const ShortagesView = {
         <p>What the store confirmed it cannot cover from stock, and the purchase request raised for each line</p>
       </div>
       <div id="shPlan"></div>
-      <div id="shBody"><div class="empty-state">Loading…</div></div>
+      <div id="shBody">${UI.loadingState(3, "Loading the shortages…")}</div>
     `;
     try {
       this.rows = await API.getJSON("/api/shortages");
     } catch {
       const box = document.getElementById("shBody");
-      if (box) box.innerHTML = `<div class="empty-state">Couldn't load the shortages.</div>`;
+      if (box) box.innerHTML = UI.errorState({ title: "The shortages could not load", text: "Reload the page to try again." });
       return;
     }
     if (this.focus) FlowStrip.planFor("shortage", this.focus, "shPlan");
@@ -35,13 +35,17 @@ const ShortagesView = {
     const box = document.getElementById("shBody");
     if (!box) return; // the person has already gone to another page
     if (!this.rows.length) {
-      box.innerHTML = `<div class="empty-state">No shortages. A line appears here when a storekeeper confirms a stock check and something is still short.</div>`;
+      box.innerHTML = UI.emptyState({
+        title: "No shortages",
+        text: "A line appears here when a storekeeper confirms a stock check and something is still short.",
+        icon: "ti-circle-check",
+      });
       return;
     }
     box.innerHTML = `
-      <div style="display:flex;gap:10px;align-items:center;margin-bottom:10px;flex-wrap:wrap;">
-        <input id="shOrder" placeholder="Filter by source order" aria-label="Source order" style="background:var(--surface-sunken);border:1px solid var(--border);color:var(--text-primary);border-radius:8px;padding:7px 10px;font-size:12.5px;">
-        <span class="cell-muted" id="shSummary" style="font-size:12.5px;"></span>
+      <div class="filter-bar">
+        <input id="shOrder" placeholder="Filter by source order" aria-label="Source order" style="min-width:220px;">
+        <span class="cell-muted" id="shSummary"></span>
       </div>
       <div id="shTable"></div>
     `;
@@ -87,12 +91,12 @@ const ShortagesView = {
       : `<span class="cell-muted">not raised</span>`;
     const mrNo = this.esc(r.mr_no);
     return `<tr>
-      <td><a href="#/shortages/${encodeURIComponent(r.mr_no)}" style="color:inherit;">${this.esc(r.order_no)}</a><div class="cell-muted" style="font-size:11px;">${mrNo}${order ? ` · ${this.esc(order)}` : ""}${r.department_code ? ` · ${this.esc(r.department_code)}` : ""}</div></td>
-      <td>${this.esc(r.item_name)}<div class="cell-muted" style="font-size:11px;">${this.esc(r.item_code)}</div></td>
+      <td><a href="#/shortages/${encodeURIComponent(r.mr_no)}" style="color:inherit;"><span class="doc-no">${this.esc(r.order_no)}</span></a><div class="cell-muted"><span class="doc-no">${mrNo}</span>${order ? ` · ${this.esc(order)}` : ""}${r.department_code ? ` · ${this.esc(r.department_code)}` : ""}</div></td>
+      <td>${this.esc(r.item_name)}<div class="cell-muted">${this.esc(r.item_code)}</div></td>
       <td>${this.esc(formatQty(r.need_qty))} <span class="cell-muted">${this.esc(r.uom)}</span></td>
       <td>${this.esc(formatQty(r.from_stock))}</td>
       <td><strong>${this.esc(formatQty(r.short_qty))}</strong></td>
-      <td>${formatDate(r.need_by)}</td>
+      <td class="nowrap">${formatDate(r.need_by)}</td>
       <td>${this.esc(r.cost_centre_code || "—")}</td>
       <td>${request}</td>
       <td><a href="#/shortages/${mrNo}" class="trace-link">This line</a> ${typeof Trace !== "undefined" ? Trace.link("shortage", r.mr_no, "Trace") : ""}</td>

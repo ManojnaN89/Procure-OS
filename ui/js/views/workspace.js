@@ -79,7 +79,7 @@ const WorkspaceView = {
 
   async mount(container, { heading = true } = {}) {
     if (!container) return;
-    container.innerHTML = `${heading ? `<h2 class="section-title">My work</h2>` : ""}<div class="empty-state" style="padding:16px;">Loading…</div>`;
+    container.innerHTML = `${heading ? `<h2 class="section-title">My work</h2>` : ""}${UI.loadingState(4, "Loading what waits on you…")}`;
     try {
       const w = await API.getJSON("/api/workspace");
       if (!document.body.contains(container)) return; // the person has gone to another page
@@ -133,7 +133,7 @@ const WorkspaceView = {
         ${sections}${empty}
         ${!viewing ? `<p class="cell-muted" style="margin-top:16px;">Everything waiting for a decision from you, one list: <a href="#/decisions">Decisions</a>.</p>` : ""}`;
     } catch {
-      if (document.body.contains(container)) container.innerHTML = `${heading ? `<h2 class="section-title">My work</h2>` : ""}<div class="next-up">Couldn't load your work. Reload the page; if it still fails, tell your administrator.</div>`;
+      if (document.body.contains(container)) container.innerHTML = `${heading ? `<h2 class="section-title">My work</h2>` : ""}${UI.errorState({ title: "Your work could not load", text: "Reload the page; if it still fails, tell your administrator." })}`;
     }
   },
 };

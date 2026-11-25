@@ -16,7 +16,7 @@ const NotificationHistoryView = {
           <select id="typeFilter" style="background:var(--surface-sunken);border:1px solid var(--border);color:var(--text-primary);border-radius:8px;padding:7px 10px;font-size:12px;">
             <option value="">All types</option>
             <option value="exception_flagged">Exception flagged</option>
-            <option value="vendor_risk">Vendor risk</option>
+            <option value="vendor_risk">Supplier risk</option>
             <option value="stale_requisition">Stuck requisition</option>
             <option value="budget_overrun">Budget overrun</option>
             <option value="contract_expiring">Contract expiring</option>

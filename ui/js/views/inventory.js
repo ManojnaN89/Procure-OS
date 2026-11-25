@@ -39,7 +39,7 @@ const InventoryView = {
         <select id="invStatus" style="background:var(--surface-sunken);border:1px solid var(--border);color:var(--text-primary);border-radius:8px;padding:7px 10px;font-size:12px;" aria-label="Status"><option value="">All statuses</option></select>
       </div>
       <div id="stockAction"></div>
-      <div class="table-wrap" id="tableWrap"><div class="empty-state">Loading…</div></div>
+      <div class="table-wrap" id="tableWrap">${UI.loadingState(5, "Loading the stock…")}</div>
     `;
     await this.load();
   },

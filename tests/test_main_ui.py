@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 from playwright.sync_api import Page, expect
 from sqlalchemy import text
-from test_web_shell import PASSWORD, URL, Company, browser, company, server  # noqa: F401 - fixtures
+from test_web_shell import PASSWORD, URL, Company, browser, company, server, shot  # noqa: F401 - fixtures
 
 LAPTOP = {"width": 1366, "height": 800}
 PHONE = {"width": 390, "height": 844}
@@ -15,21 +15,38 @@ PAGES = [
     "my-work",
     "decisions",
     "dashboard",
-    "rfqs",
-    "requisitions",
-    "vendors",
-    "inventory",
-    "exceptions",
-    "purchase-orders",
-    "payments",
-    "reconciliation",
-    "contracts",
     "assistant",
     "trail",
+    "notification-history",
     "help",
+    "plan-tracker",
+    "mrp",
+    "demand",
+    "store-check",
+    "shortages",
+    "material-requests",
+    "inventory",
+    "receiving",
+    "returns",
+    "receive-without-order",
+    "services",
+    "requisitions",
+    "rfqs",
+    "purchase-orders",
+    "contracts",
+    "exceptions",
+    "control-tower",
+    "invoices",
+    "payments",
+    "reconciliation",
+    "close",
+    "items",
+    "boms",
+    "vendors",
+    "locations",
+    "erp",
     "settings",
     "setup",
-    "notification-history",
 ]
 
 
@@ -45,14 +62,25 @@ def give_documents(db, code: str, *, gst: bool = False) -> None:  # type: ignore
         )
 
 
-def open_app(browser: Any, size: dict[str, int], *, focus_mode: bool = False) -> Page:
-    ctx = browser.new_context(viewport=size)
-    ctx.add_init_script(f"localStorage.setItem('procureos_launch_focus_mode', '{str(focus_mode).lower()}')")
+def open_app(browser: Any, size: dict[str, int], *, focus_mode: bool = False, theme: str | None = None) -> Page:
+    ctx = browser.new_context(viewport=size, color_scheme=theme or "light")
+    boot = f"localStorage.setItem('procureos_launch_focus_mode', '{str(focus_mode).lower()}')"
+    if theme:
+        boot += f"; localStorage.setItem('procureos_theme', '{theme}')"
+    ctx.add_init_script(boot)
     page = ctx.new_page()
     page.set_default_timeout(30_000)
     page.problems = []  # type: ignore[attr-defined]
     page.on("pageerror", lambda e: page.problems.append(f"page error: {e} :: {(e.stack or '')[:500]}"))  # type: ignore[attr-defined]
     page.on("console", lambda m: page.problems.append(f"console: {m.text[:160]}") if m.type == "error" else None)  # type: ignore[attr-defined]
+    page.on(
+        "requestfailed",
+        lambda r: (
+            page.problems.append(f"failed request: {r.url} :: {r.failure}")  # type: ignore[attr-defined]
+            if r.failure != "net::ERR_ABORTED"
+            else None
+        ),
+    )
     page.on(
         "response",
         lambda r: (
@@ -96,140 +124,213 @@ def test_the_main_interface_asks_for_a_login_and_shows_who_is_signed_in(company:
 
 
 MENUS: dict[str, dict[str, list[str]]] = {
-    # What each role's menu holds, recorded from the running app (`demo reset apex --mrp`, port 8033): at most seven
-    # items it works from, the master data it may read (its own group), and everything else under More. An item a role
-    # does not hold is never in the list.
+    # What each role's menu holds, recorded from the running app (`demo reset apex --mrp`): the groups Home · Plan ·
+    # Stores · Buy · Approvals · Pay · Masters · Admin, in that order, only the ones the role uses, and every screen in
+    # exactly one group. The admin app link and the development Emails link sit at the foot, outside the groups.
     "Admin": {
-        "primary": ["My work", "Decisions", "ERP connection", "MRP", "Plan to RFQ", "Requests", "Purchase orders"],
-        "master": ["Items", "BOMs", "Vendors", "Locations"],
-        "more": [
-            "Dashboard",
-            "Demand from ERP",
-            "Shortages",
-            "Invoices",
-            "Payments",
-            "Reconciliation",
-            "Close",
-            "Inventory",
-            "Exceptions",
-            "Control tower",
-            "Assistant",
-            "Notifications",
-            "Settings",
-            "Setup",
-            "Help",
-        ],
+        "Home": ["My work", "Dashboard", "Assistant", "Agent trail", "Notifications", "Help"],
+        "Plan": ["Plan to RFQ", "MRP", "Demand from ERP"],
+        "Stores": ["Shortages", "Stock"],
+        "Buy": ["Requests", "Purchase orders"],
+        "Approvals": ["Decisions", "Exceptions", "Control tower"],
+        "Pay": ["Invoices", "Payments", "Reconciliation"],
+        "Masters": ["Items", "Bills of material", "Suppliers", "Locations"],
+        "Admin": ["ERP connection", "Settings", "Setup"],
     },
     "Requester": {
-        "primary": ["My work", "Decisions", "Requests", "Confirm services", "Notifications", "Assistant", "Help"],
-        "master": [],
-        "more": ["Dashboard", "Plan to RFQ"],
+        "Home": ["My work", "Dashboard", "Assistant", "Agent trail", "Notifications", "Help"],
+        "Plan": ["Plan to RFQ"],
+        "Stores": ["Confirm services"],
+        "Buy": ["Requests"],
+        "Approvals": ["Decisions"],
     },
     "Buyer": {
-        "primary": [
-            "My work",
-            "Decisions",
-            "Requests",
-            "Quotations",
-            "Purchase orders",
-            "Goods receipt",
-            "Plan to RFQ",
-        ],
-        "master": ["Items", "BOMs", "Vendors", "Contracts", "Locations"],
-        "more": [
-            "Dashboard",
-            "Receive without order",
-            "Close",
-            "Inventory",
-            "Exceptions",
-            "Control tower",
-            "Assistant",
-            "Notifications",
-            "Help",
-        ],
+        "Home": ["My work", "Dashboard", "Assistant", "Agent trail", "Notifications", "Help"],
+        "Plan": ["Plan to RFQ"],
+        "Stores": ["Stock", "Goods receipt", "Receive without order"],
+        "Buy": ["Requests", "Quotations", "Purchase orders", "Rate contracts"],
+        "Approvals": ["Decisions", "Exceptions", "Control tower"],
+        "Pay": ["Close"],
+        "Masters": ["Items", "Bills of material", "Suppliers", "Locations"],
+        "Admin": [],
     },
     "Store": {
-        "primary": [
-            "My work",
-            "Decisions",
+        "Home": ["My work", "Dashboard", "Assistant", "Agent trail", "Notifications", "Help"],
+        "Plan": ["Plan to RFQ", "Demand from ERP"],
+        "Stores": [
             "Store check",
             "Shortages",
-            "Demand from ERP",
             "Material requests",
+            "Stock",
             "Goods receipt",
-        ],
-        "master": ["Items", "BOMs", "Locations"],
-        "more": [
-            "Dashboard",
-            "Plan to RFQ",
-            "Requests",
-            "Purchase orders",
             "Quality hold and returns",
             "Receive without order",
             "Confirm services",
-            "Inventory",
-            "Exceptions",
-            "Assistant",
-            "Notifications",
-            "Help",
         ],
+        "Buy": ["Requests", "Purchase orders"],
+        "Approvals": ["Decisions", "Exceptions"],
+        "Masters": ["Items", "Bills of material", "Locations"],
     },
     "Finance": {
-        "primary": [
-            "My work",
-            "Decisions",
-            "Payments",
-            "Invoices",
-            "Reconciliation",
-            "Exceptions",
-            "Purchase orders",
-        ],
-        "master": ["Vendors"],  # Finance verifies supplier bank accounts
-        "more": [
-            "Dashboard",
-            "Plan to RFQ",
-            "Close",
-            "Control tower",
-            "Assistant",
-            "Notifications",
-            "Help",
-        ],
+        "Home": ["My work", "Dashboard", "Assistant", "Agent trail", "Notifications", "Help"],
+        "Plan": ["Plan to RFQ"],
+        "Buy": ["Purchase orders"],
+        "Approvals": ["Decisions", "Exceptions", "Control tower"],
+        "Pay": ["Invoices", "Payments", "Reconciliation", "Close"],
+        "Masters": ["Suppliers"],
     },
     "Planner": {
-        "primary": ["My work", "Decisions", "Plan to RFQ", "MRP", "Notifications", "Assistant", "Help"],
-        "master": ["Items", "BOMs", "Locations"],
-        "more": ["Dashboard"],
+        "Home": ["My work", "Dashboard", "Assistant", "Agent trail", "Notifications", "Help"],
+        "Plan": ["Plan to RFQ", "MRP"],
+        "Approvals": ["Decisions"],
+        "Masters": ["Items", "Bills of material", "Locations"],
     },
 }
 
 
 @pytest.mark.parametrize("role", list(MENUS))
-def test_each_role_sees_at_most_seven_items_then_master_data_and_more_and_the_admin_link_only_when_it_may(
+def test_each_role_sees_only_its_groups_and_every_screen_in_exactly_one_of_them(
     company: Company, browser: Any, role: str
 ) -> None:
-    expected = MENUS[role]
+    expected = {group: items for group, items in MENUS[role].items() if items}
     page = open_app(browser, LAPTOP)
     sign_in(page, company.emails[role])
     # the app opens on the person's own work, not the dashboard
     assert page.url in (f"{URL}/", f"{URL}/#/my-work")
-    # the seven the role works from, in the order it works
-    assert len(expected["primary"]) <= 7
-    expect(page.locator("#navPrimary .nav-item:visible")).to_have_text(expected["primary"])
-    # master data is its own group, shown exactly when the role may read some of it
-    if expected["master"]:
-        assert page.locator("#navMasterGroup .sidebar-label:visible").inner_text().strip() == "MASTER DATA"
-        expect(page.locator("#navMaster .nav-item:visible")).to_have_text(expected["master"])
-    else:
-        expect(page.locator("#navMasterGroup .sidebar-label")).to_be_hidden()
-    # everything else waits behind More, which a person opens to reach it
-    if expected["more"]:
-        page.locator("#navMoreGroup > summary").click()
-        expect(page.locator("#navMore .nav-item:visible")).to_have_text(expected["more"])
+
+    # the groups, in the one order the product uses
+    order = ["Home", "Plan", "Stores", "Buy", "Approvals", "Pay", "Masters", "Admin"]
+    shown = [g for g in order if g in expected]
+    expect(page.locator("#navGroups .nav-section")).to_have_count(len(shown))
+    assert page.locator("#navGroups .nav-section-title:visible").all_inner_texts() == shown
+
+    # each group holds exactly the screens of that role, in the order it works
+    for group, items in expected.items():
+        expect(page.locator(f'#navGroups .nav-section[data-section="{group}"] .nav-item:visible')).to_have_text(items)
+
+    # no screen appears twice anywhere in the menu
+    routes = page.locator("#navGroups .nav-item[data-route]").evaluate_all("els => els.map(e => e.dataset.route)")
+    assert len(routes) == len(set(routes)), f"{role}'s menu lists a screen twice: {routes}"
+
     # the admin area is at the foot of the menu, for whoever decides something (and the Requester never)
     if role in ("Admin", "Buyer", "Finance"):
         expect(page.locator("#adminLink")).to_be_visible()
     else:
         expect(page.locator("#adminLink")).to_be_hidden()
+
+
+def test_the_top_bar_keeps_company_place_and_sync_on_one_line(company: Company, browser: Any) -> None:
+    page = open_app(browser, {"width": 1440, "height": 900})
+    sign_in(page, company.emails["Admin"])
+    expect(page.locator("#companyName")).to_contain_text("Demo Engineering Pvt Ltd")
+    # the data's freshness is always on the bar; the place chip appears once the company has places (this one has none)
+    expect(page.locator("#topbarSync")).to_be_visible()
+    # one line: everything in the top bar sits within its 56 px height (nothing wrapped under it)
+    bar = page.locator(".topbar").bounding_box()
+    assert bar and bar["height"] <= 60, f"the top bar wrapped to {bar['height']} px"
+    for selector in (
+        "#companyName",
+        "#topbarSync",
+        "#searchInput",
+        "#themeBtn",
+        "#notificationBellBtn",
+        "#userMenuBtn",
+    ):
+        box = page.locator(selector).bounding_box()
+        assert box and box["y"] + box["height"] <= bar["y"] + bar["height"] + 1, f"{selector} fell outside the top bar"
+
+
+@pytest.mark.parametrize("width", [1280, 1440])
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_company_labels_reach_the_grouped_menu_top_bar_and_locations_screen(
+    company: Company, browser: Any, width: int, theme: str
+) -> None:
+    db = company.db
+    renamed = (
+        ("location", "Branch", "Branches"),
+        ("plant", "Works", "Works"),
+        ("org_unit", "Unit", "Units"),
+        ("store", "Depot", "Depots"),
+    )
+    for term, singular, plural in renamed:
+        db.execute(
+            text("update display_label set singular = :s, plural = :p where term = :t"),
+            {"t": term, "s": singular, "p": plural},
+        )
+    db.execute(
+        text(
+            "insert into location (code, name, type, city, state_code, is_stock_location) "
+            "values ('PLT-UI', 'Chakan Works', 'plant', 'Chakan', '29', true)"
+        )
+    )
+    db.commit()
+    try:
+        page = open_app(browser, {"width": width, "height": 900}, theme=theme)
+        page.goto(f"{URL}/")
+        # Before the API answers, the client still has plain English; an unknown hook must never print its key.
+        assert page.evaluate("Labels.words = null; Labels.term('location', 2)") == "Locations"
+        sign_in(page, company.emails["Admin"])
+        expect(page.locator("html")).to_have_attribute("data-theme", theme)
+        expect(page.locator('#navList .nav-item[data-route="locations"]')).to_have_text("Branches")
+        expect(page.locator('#navList .nav-item[data-label="bom"]')).to_have_count(0)
+        stock = page.locator('#navList .nav-item[data-route="inventory"]')
+        expect(stock).to_have_text("Stock")
+        assert stock.get_attribute("data-label") is None
+        assert (
+            page.evaluate(
+                """async () => {
+              const link = document.createElement('a');
+              link.className = 'nav-item';
+              link.dataset.label = 'not_a_canonical_term';
+              link.textContent = 'Bills of material';
+              document.getElementById('navFoot').append(link);
+              await Nav.applyLabels();
+              const text = link.textContent;
+              link.remove();
+              return text;
+            }"""
+            )
+            == "Bills of material"
+        )
+        expect(page.locator("#topbarPlace")).to_have_text("1 Branch")
+
+        page.goto(f"{URL}/#/locations")
+        expect(page.locator("#appContent h1")).to_have_text("Branches")
+        expect(page.locator("#locationBody thead")).to_contain_text("UNIT")
+        expect(page.locator("#locationBody thead")).to_contain_text("DEPOTS")
+        row = page.locator("#locationBody tbody tr").filter(has_text="Chakan Works")
+        expect(row).to_have_count(1)
+        expect(row).to_contain_text("Works")
+        page.wait_for_load_state("networkidle")
+        shot(page, f"labels_{width}_{theme}")
+        assert page.problems == []  # type: ignore[attr-defined]
+    finally:
+        db.execute(text("delete from location where code = 'PLT-UI'"))
+        for term, singular, plural in (
+            ("location", "Location", "Locations"),
+            ("plant", "Plant", "Plants"),
+            ("org_unit", "Organisation unit", "Organisation units"),
+            ("store", "Store", "Stores"),
+        ):
+            db.execute(
+                text("update display_label set singular = :s, plural = :p where term = :t"),
+                {"t": term, "s": singular, "p": plural},
+            )
+        db.commit()
+
+
+def test_the_theme_switches_to_dark_and_is_remembered(company: Company, browser: Any) -> None:
+    page = open_app(browser, LAPTOP)
+    sign_in(page, company.emails["Admin"])
+    page.locator("#themeBtn").click()
+    expect(page.locator("html")).to_have_attribute("data-theme", "dark")
+    # the surface really changed: the card is drawn dark, and the text keeps its contrast
+    colour = page.evaluate("getComputedStyle(document.documentElement).getPropertyValue('--color-surface').trim()")
+    assert colour.lower() not in ("#ffffff", "#fff"), "dark theme did not change the surface"
+    page.reload()
+    expect(page.locator("html")).to_have_attribute("data-theme", "dark")  # remembered across a reload
+    page.locator("#themeBtn").click()
+    expect(page.locator("html")).to_have_attribute("data-theme", "light")
 
 
 def test_every_page_opens_without_errors_on_a_laptop(company: Company, browser: Any) -> None:
@@ -326,6 +427,10 @@ def test_settings_can_be_saved_by_an_admin_and_are_refused_for_others(company: C
 def test_signing_out_brings_the_login_back(company: Company, browser: Any) -> None:
     page = open_app(browser, LAPTOP)
     sign_in(page, company.emails["Finance"])
+    # signing out is in the account menu in the top bar, so a stray click cannot end the session by accident
+    expect(page.locator("#userMenuPop")).to_be_hidden()
+    page.locator("#userMenuBtn").click()
+    expect(page.locator("#userMenuPop")).to_be_visible()
     page.locator("#signOutBtn").click()
     expect(page.locator("#loginOverlay")).to_be_visible()
 

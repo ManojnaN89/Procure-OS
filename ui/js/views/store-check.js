@@ -12,19 +12,21 @@ const StoreCheckView = {
 
   async render(container, params) {
     container.innerHTML = `
-      <div class="page-header">
-        <h1>Store check</h1>
-        <p>What the stock covers for each material request, waiting for you to confirm it</p>
+      <div class="page-header page-header-row">
+        <div>
+          <h1>Store check</h1>
+          <p>What the stock covers for each material request, waiting for you to confirm it</p>
+        </div>
       </div>
       <div id="scNote"></div>
       <div id="scNext"></div>
       <div id="scPlan"></div>
-      <div id="scBody"><div class="empty-state">Loading…</div></div>
+      <div id="scBody">${UI.loadingState(3, "Loading the stock checks…")}</div>
     `;
     try {
       this.checks = await API.getJSON("/api/store-checks");
     } catch {
-      document.getElementById("scBody").innerHTML = `<div class="empty-state">Couldn't load the stock checks.</div>`;
+      document.getElementById("scBody").innerHTML = UI.errorState({ title: "The stock checks could not load", text: "Reload the page to try again." });
       return;
     }
     if (params && params.id) await this.detail(params.id);
@@ -33,27 +35,33 @@ const StoreCheckView = {
 
   note(html) {
     const box = document.getElementById("scNote");
-    if (box) box.innerHTML = html ? `<div class="panel" style="margin-bottom:12px;font-size:12.5px;">${html}</div>` : "";
+    if (box) box.innerHTML = html ? `<div class="panel" style="margin-bottom:12px;">${html}</div>` : "";
   },
 
   list() {
     const box = document.getElementById("scBody");
+    if (!box) return;
     if (!this.checks.length) {
-      box.innerHTML = `<div class="empty-state">Nothing to confirm. A check appears here after an import, a receipt or the morning run.</div>`;
+      box.innerHTML = `<div class="panel">${UI.emptyState({
+        title: "Nothing to confirm",
+        text: "A check appears here after an import, a receipt or the morning run.",
+        icon: "ti-clipboard-check",
+        compact: true,
+      })}</div>`;
       return;
     }
     const rows = this.checks
       .map(
         (c) => `<tr>
           <td><a href="#/store-check/${encodeURIComponent(c.no)}">${this.esc(c.no)}</a></td>
-          <td>${this.esc(c.order_no)}<div class="cell-muted" style="font-size:11px;">${this.esc(c.mr_no)}</div></td>
-          <td>${c.short_lines ? `<span class="badge badge-waiting">${this.esc(c.short_lines)} short</span>` : `<span class="badge badge-approved">all covered</span>`}</td>
+          <td>${this.esc(c.order_no)}<div class="cell-muted">${this.esc(c.mr_no)}</div></td>
+          <td>${c.short_lines ? UI.pill(`${c.short_lines} short`, "waiting") : UI.pill("all covered", "done")}</td>
           <td>${formatDate(c.as_of)}</td>
           <td>${this.esc(c.trigger)}</td>
         </tr>`,
       )
       .join("");
-    box.innerHTML = `<div class="panel"><table class="table"><thead><tr><th>Check</th><th>Order</th><th>Short</th><th>As of</th><th>Why</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+    box.innerHTML = `<div class="table-wrap"><table class="data-table"><thead><tr><th>Check</th><th>Order</th><th>Short</th><th>As of</th><th>Why</th></tr></thead><tbody>${rows}</tbody></table></div>`;
   },
 
   async detail(no) {
@@ -88,17 +96,21 @@ const StoreCheckView = {
       .join("");
     document.getElementById("scBody").innerHTML = `
       <div class="panel" style="margin-bottom:12px;">
-        <div class="panel-title">${this.esc(check.no)} · ${this.esc(check.order_no)} (${this.esc(check.mr_no)})</div>
-        <p class="cell-muted" style="margin:0 0 8px;font-size:12.5px;">Read on ${formatDate(check.as_of)}. Confirming sets the stock aside and raises the draft request for what is still short.</p>
-        <table class="table">
+        <div class="panel-title">${this.esc(check.no)} · ${this.esc(check.order_no)} <span class="cell-muted" style="font-weight:var(--weight-medium);">(${this.esc(check.mr_no)})</span></div>
+        <p class="cell-muted" style="margin:0 0 10px;">Read on ${formatDate(check.as_of)}. Confirming sets the stock aside and raises the draft request for what is still short.</p>
+        <div class="table-wrap">
+        <table class="data-table">
           <thead><tr><th>Item</th><th>Need</th><th>Needed by</th><th>Usable</th><th>Safety</th><th>Free</th><th>Coming in time</th><th>From stock</th><th>Short</th><th></th></tr></thead>
           <tbody>${lines}</tbody>
         </table>
-        <div id="scCorrection"></div>
-        <div style="display:flex;gap:8px;margin-top:10px;">
-          <span class="btn btn-primary btn-sm" id="scConfirm">Confirm: set this aside</span>
-          <span class="btn btn-sm" id="scBack">Back</span>
         </div>
+        <div id="scCorrection"></div>
+        ${UI.decisionBar({
+          note: "Confirming sets this stock aside for the request. Nothing is set aside until you do.",
+          label: "Confirm the store check",
+          actions: `<button type="button" class="btn" id="scBack">Back</button>
+                    <button type="button" class="btn btn-primary" id="scConfirm">Confirm: set this aside</button>`,
+        })}
       </div>`;
     document.getElementById("scBack").addEventListener("click", () => Router.go("store-check"));
     document.getElementById("scConfirm").addEventListener("click", () => this.confirm(check.no));

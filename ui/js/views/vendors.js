@@ -8,10 +8,10 @@ const VendorsView = {
     container.innerHTML = `
       <div class="page-header page-header-row">
         <div>
-          <h1>Vendors</h1>
+          <h1>Suppliers</h1>
           <p>Directory of onboarded suppliers</p>
         </div>
-        <div class="btn btn-primary" id="newVendorBtn"><i class="ti ti-plus"></i>Onboard vendor</div>
+        <div class="btn btn-primary" id="newVendorBtn"><i class="ti ti-plus"></i>Onboard supplier</div>
       </div>
       <div id="vendorForm"></div>
       <div style="margin-bottom:10px;font-size:12.5px;">Show <select id="vendorStatus" style="padding:5px;">
@@ -27,7 +27,7 @@ const VendorsView = {
       const wrap = document.getElementById("tableWrap");
       if (!wrap) return; // the person has already gone to another page
       if (!rows.length) {
-        wrap.innerHTML = `<div class="empty-next"><strong>No vendors yet.</strong><br>Next: click Onboard vendor and fill in the form. The supplier is saved as a draft until its documents are verified and a person activates it.</div>`;
+        wrap.innerHTML = `<div class="empty-next"><strong>No suppliers yet.</strong><br>Next: click Onboard supplier and fill in the form. The supplier is saved as a draft until its documents are verified and a person activates it.</div>`;
         return;
       }
       wrap.innerHTML = `
@@ -49,7 +49,7 @@ const VendorsView = {
       });
     } catch {
       const gone = document.getElementById("tableWrap");
-      if (gone) gone.innerHTML = `<div class="empty-state">Couldn't load vendors.</div>`;
+      if (gone) gone.innerHTML = `<div class="empty-state">Couldn't load suppliers.</div>`;
     }
   },
 
@@ -102,7 +102,7 @@ const VendorsView = {
     let terms = [];
     try { terms = await API.getJSON("/api/payment-terms"); } catch { /* the list stays empty */ }
     box.innerHTML = `<div class="panel" style="margin-bottom:14px;">
-      <div class="panel-title">Onboard a vendor (saved as a draft)</div>
+      <div class="panel-title">Onboard a supplier (saved as a draft)</div>
       <div id="vendorFormFields" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;">
         ${this.FIELDS.map(([key, label, kind, hint]) => `<label style="font-size:12px;color:var(--text-secondary);">${label}${this.fieldInput(key, kind, hint, key === "gst_reg_type" ? "regular" : key === "msme_category" ? "none" : "", terms, false)}</label>`).join("")}
         <label style="font-size:12px;color:var(--text-secondary);">Bank account number<input data-f="account_no" placeholder="9 to 18 digits"></label>
@@ -137,7 +137,7 @@ const VendorsView = {
       delete data.category;
       const res = await API.postJSON("/api/vendors", data);
       if (res.ok) { window.location.hash = `#/vendors/${res.data.id}`; return; }
-      document.getElementById("vendorNote").textContent = res.data.detail || "The vendor was not saved.";
+      document.getElementById("vendorNote").textContent = res.data.detail || "The supplier was not saved.";
     });
   },
 
@@ -287,7 +287,7 @@ const VendorsView = {
   },
 
   async renderDetail(container, id) {
-    container.innerHTML = `<div class="page-header"><h1>Vendor #${escapeHtml(id)}</h1></div><div class="panel">Loading\u2026</div>`;
+    container.innerHTML = `<div class="page-header"><h1>Supplier #${escapeHtml(id)}</h1></div><div class="panel">Loading\u2026</div>`;
     try {
       const v = await API.getVendor(id);
       if (v.error) { container.innerHTML = `<div class="empty-state">${escapeHtml(v.error)}</div>`; return; }
@@ -363,7 +363,7 @@ const VendorsView = {
         ${v.identity && (v.identity.prospect || v.identity.checked || (v.identity.flags || []).length) ? '<div class="panel" id="identityPanel" style="margin-bottom:16px;"></div>' : ""}
         <div class="panel" id="approvedPanel" style="margin-bottom:16px;"></div>
         <div class="panel" style="margin-bottom:16px;">
-          <div class="panel-title">Vendor status: ${escapeHtml(v.status || "")}</div>
+          <div class="panel-title">Supplier status: ${escapeHtml(v.status || "")}</div>
           ${v.verification_note ? `<p style="color:var(--text-muted);font-size:11px;margin:0 0 10px;">Verification note: ${escapeHtml(v.verification_note)}</p>` : ""}
           ${v.pending_change ? `<p style="font-size:12.5px;color:var(--warning-text);margin:0 0 10px;">Waiting for approval: ${escapeHtml(v.pending_change.summary)} (approve it under Admin → Approvals).</p>` : ""}
           ${v.can_propose && !v.pending_change ? `
@@ -441,7 +441,7 @@ const VendorsView = {
         });
       }
     } catch {
-      container.innerHTML = `<div class="empty-state">Couldn't load this vendor.</div>`;
+      container.innerHTML = `<div class="empty-state">Couldn't load this supplier.</div>`;
     }
   },
 };

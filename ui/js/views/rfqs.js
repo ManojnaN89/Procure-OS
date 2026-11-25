@@ -5,7 +5,7 @@ const RfqsView = {
 
   STATE_BADGE: { invited: "badge-sent", replied: "badge-received", declined: "badge-draft", failed: "badge-rejected", "not yet sent": "badge-waiting" },
 
-  ROUTE_WORDS: { contract: "Contract price", single_source: "Single source", emergency: "Emergency", reorder: "Safe reorder", rfq: "Quotation", direct: "Direct buy", best_vendor: "Best vendor" },
+  ROUTE_WORDS: { contract: "Contract price", single_source: "Single source", emergency: "Emergency", reorder: "Safe reorder", rfq: "Quotation", direct: "Direct buy", best_vendor: "Best supplier" },
 
   // the buying route that decided the line, in words, with the rule version it came from
   routeCell(l) {
@@ -286,7 +286,18 @@ const RfqsView = {
       </div>`;
     }).join("");
     const actions = c.can_award && c.lines.some((l) => !l.awarded)
-      ? `<div class="cell-muted" style="font-size:11.5px;">Compared on ${this.esc(c.basis)} (${this.esc(ruleName(c.rule))})</div>
+      ? `<div class="cell-muted" style="font-size:11.5px;">Compared on ${this.esc(c.basis)} (${this.esc(ruleName(c.rule))})
+           ${UI.why({
+             title: "How the quotes are ranked",
+             rule: ruleName(c.rule),
+             rows: [
+               ["Compared on", String(c.basis || "")],
+               ["Quotes that count", `${c.counting} of ${c.quotes_received}`],
+               ["Quotes wanted", String(c.min_quotes)],
+             ],
+             note: "The rule ranks the quotes that pass every must-have. A person selects the supplier; choosing other than the recommendation needs a reason.",
+           })}
+         </div>
          <div id="reasonBoxAward" style="margin:8px 0;">
            <textarea id="awardReason" rows="2" placeholder="Reason (needed when you select other than the recommended, cheapest qualifying quote, or when fewer qualifying quotes came in than wanted)" style="width:100%;background:var(--surface-sunken);border:1px solid var(--border);color:var(--text-primary);border-radius:8px;padding:8px;font-size:12.5px;"></textarea>
          </div>

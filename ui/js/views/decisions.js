@@ -18,13 +18,13 @@ const DecisionsView = {
         <p>Everything waiting for your decision, oldest first: approvals, proposals, supplier and setup changes, store
           checks and the services you asked for. Open one to decide it on its own screen.</p>
       </div>
-      <div id="decWrap"><div class="empty-state" style="padding:16px;">Loading…</div></div>`;
+      <div id="decWrap">${UI.loadingState(4, "Loading your decisions…")}</div>`;
     let data;
     try {
       data = await API.getJSON("/api/decisions");
     } catch {
       const wrap = document.getElementById("decWrap");
-      if (wrap) wrap.innerHTML = `<div class="next-up">Couldn't load your decisions. Reload the page; if it still fails, tell your administrator.</div>`;
+      if (wrap) wrap.innerHTML = UI.errorState({ title: "Your decisions could not load", text: "Reload the page; if it still fails, tell your administrator." });
       return;
     }
     const wrap = document.getElementById("decWrap");
@@ -32,13 +32,12 @@ const DecisionsView = {
     this.items = data.items || [];
     this.filter = "";
     if (!this.items.length) {
-      wrap.innerHTML = `
-        <div class="next-up">
-          <strong>Nothing is waiting for your decision.</strong><br>
-          An approval, a proposal, a supplier or setup change, a stock check or a service to confirm appears here when it
-          is yours to decide.<br>
-          <a class="btn btn-primary" href="#/my-work">Back to My work</a>
-        </div>`;
+      wrap.innerHTML = UI.emptyState({
+        title: "Nothing is waiting for your decision.",
+        text: "An approval, a proposal, a supplier or setup change, a stock check or a service to confirm appears here when it is yours to decide.",
+        icon: "ti-checks",
+        actions: `<a class="btn btn-primary" href="#/my-work">Back to My work</a>`,
+      });
       return;
     }
     wrap.innerHTML = `

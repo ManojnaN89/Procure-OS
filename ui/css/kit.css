@@ -1,0 +1,360 @@
+/* The design system from DESIGN.md, as the pieces every screen shares: cards, status pills, the data table, the stage
+   strip, the side trace panel, the "Why?" panel behind a calculated figure, one compact AI suggestion, the decision bar,
+   and the empty / loading / error states. Built on tokens.css; nothing here names a colour directly. */
+
+/* ======================================================================
+   Cards: a surface with a crisp border, a header and an optional footer
+   ====================================================================== */
+.card, .panel {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  box-shadow: none;
+}
+.card { overflow: hidden; }
+.panel { padding: var(--panel-pad); }
+.card-head, .card-head-row {
+  display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border-bottom: 1px solid var(--color-border);
+  flex-wrap: wrap;
+}
+.card-head h2, .card-head h3, .card-title { margin: 0; font-size: var(--text-md); font-weight: var(--weight-semibold); color: var(--color-text); }
+.card-sub { margin: 2px 0 0; font-size: var(--text-sm); color: var(--color-text-muted); }
+.card-body { padding: var(--panel-pad); }
+.card-body > :last-child { margin-bottom: 0; }
+.card-foot {
+  display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); flex-wrap: wrap;
+  padding: var(--space-3) var(--space-4);
+  border-top: 1px solid var(--color-border);
+  background: var(--color-surface-muted);
+  font-size: var(--text-sm); color: var(--color-text-muted);
+}
+.card-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: var(--space-3); }
+.card-actions { display: flex; gap: var(--space-2); align-items: center; flex-wrap: wrap; }
+
+/* A key figure: what it counts, the number, and one quiet line under it */
+.kpi {
+  display: block; padding: var(--space-4);
+  background: var(--color-surface); border: 1px solid var(--color-border); border-radius: var(--radius-lg);
+  text-decoration: none; color: var(--color-text);
+}
+a.kpi:hover { border-color: var(--color-primary); color: var(--color-text); }
+.kpi-label { font-size: var(--type-label); line-height: var(--type-label-line); font-weight: var(--weight-semibold); letter-spacing: 0.05em; text-transform: uppercase; color: var(--color-text-muted); }
+.kpi-value { font-size: var(--text-2xl); font-weight: var(--weight-semibold); letter-spacing: -0.02em; line-height: 1.2; margin-top: var(--space-1); }
+.kpi-sub { font-size: var(--text-sm); color: var(--color-text-muted); margin-top: 2px; }
+.kpi.is-warning { border-top: 3px solid var(--color-warning); }
+.kpi.is-danger { border-top: 3px solid var(--color-danger); }
+.kpi.is-success { border-top: 3px solid var(--color-success); }
+
+/* ======================================================================
+   Status pills: 20 px high, the word always there, the tone from the tokens
+   ====================================================================== */
+.pill {
+  display: inline-flex; align-items: center; gap: 5px;
+  height: 20px; padding: 0 8px;
+  border-radius: var(--radius-pill);
+  font-size: var(--type-label); line-height: 1; font-weight: var(--weight-semibold);
+  letter-spacing: 0.03em; text-transform: uppercase;
+  white-space: nowrap;
+  background: var(--status-draft-bg); color: var(--status-draft-fg);
+  border: 1px solid transparent;
+  --pill-dot: var(--status-draft-dot);
+}
+.pill::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--pill-dot); flex-shrink: 0; }
+.pill-no-dot::before { display: none; }
+.pill-draft { background: var(--status-draft-bg); color: var(--status-draft-fg); --pill-dot: var(--status-draft-dot); border-color: var(--status-draft-bg); }
+.pill-waiting { background: var(--status-waiting-bg); color: var(--status-waiting-fg); --pill-dot: var(--status-waiting-dot); }
+.pill-done, .pill-approved { background: var(--status-approved-bg); color: var(--status-approved-fg); --pill-dot: var(--status-approved-dot); }
+.pill-blocked, .pill-rejected { background: var(--status-rejected-bg); color: var(--status-rejected-fg); --pill-dot: var(--status-rejected-dot); }
+.pill-info, .pill-sent { background: var(--status-sent-bg); color: var(--status-sent-fg); --pill-dot: var(--status-sent-dot); }
+.pill-muted { background: var(--color-surface-sunken); color: var(--color-text-muted); --pill-dot: var(--color-border-strong); }
+.pill-ai { background: var(--color-ai-soft); color: var(--color-ai-text); --pill-dot: var(--color-ai); }
+.pill-count { background: var(--color-surface-sunken); color: var(--color-text-secondary); --pill-dot: transparent; text-transform: none; letter-spacing: 0; }
+
+/* Where a record came from: ERP provenance, with the sync time, never a made-up integration */
+.src-tag {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 2px 8px; border-radius: var(--radius-sm);
+  background: var(--color-surface-sunken); color: var(--color-text-secondary);
+  font-size: var(--type-label); font-weight: var(--weight-medium);
+  border: 1px solid var(--color-border);
+}
+.src-tag .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--color-success); }
+
+/* ======================================================================
+   Data table: sticky header, 32 px header, 36 px rows, figures on the right
+   ====================================================================== */
+.table-wrap {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  overflow: clip; /* rounds the corners without becoming a scroll box, so the header can stick to the page */
+}
+.data-table, .table { width: 100%; border-collapse: separate; border-spacing: 0; font-variant-numeric: tabular-nums; }
+.data-table thead th, .table thead th {
+  position: sticky; top: var(--topbar-h); z-index: 2;
+  height: var(--th-h);
+  text-align: left;
+  padding: 0 var(--space-3);
+  background: var(--color-surface-muted);
+  color: var(--color-text-muted);
+  font-size: var(--type-label); font-weight: var(--weight-semibold); letter-spacing: 0.05em; text-transform: uppercase;
+  white-space: nowrap;
+  border-bottom: 1px solid var(--color-border);
+}
+.data-table tbody td, .table tbody td {
+  height: var(--row-h);
+  padding: 6px var(--space-3);
+  font-size: var(--text-base);
+  color: var(--color-text);
+  vertical-align: middle;
+  border-bottom: 1px solid var(--color-border);
+}
+.data-table tbody tr:last-child td, .table tbody tr:last-child td { border-bottom: none; }
+.data-table tbody tr[data-id], .data-table tbody tr.clickable { cursor: pointer; }
+.data-table tbody tr { transition: background 0.08s ease; }
+.data-table tbody tr:hover { background: var(--color-hover); }
+.data-table th.num, .data-table td.num, .table th.num, .table td.num { text-align: right; }
+.data-table td input:not([type="checkbox"]):not([type="radio"]) { min-height: 30px; }
+.card .data-table thead th, .panel .data-table thead th, .card .table thead th, .panel .table thead th { position: static; }
+.card .table-wrap, .panel .table-wrap { box-shadow: none; }
+/* a table straight in a card lines up with the card's text */
+.panel > .data-table, .panel > .table { margin-top: var(--space-2); }
+.panel > .data-table thead th:first-child, .panel > .data-table tbody td:first-child,
+.panel > .table thead th:first-child, .panel > .table tbody td:first-child { padding-left: 0; }
+.panel > .data-table thead th:last-child, .panel > .data-table tbody td:last-child,
+.panel > .table thead th:last-child, .panel > .table tbody td:last-child { padding-right: 0; }
+.panel > .data-table thead th, .panel > .table thead th { background: transparent; }
+/* the table never pushes its card wider than the page: long words wrap, and a table too wide for its card scrolls
+   inside the card (ui-kit.js marks that card is-scroll), so nothing is ever cut off */
+.table-wrap > .data-table, .table-wrap > .table { table-layout: auto; }
+.table-wrap.is-scroll, .panel.is-scroll, .card.is-scroll { overflow-x: auto; }
+.panel.is-scroll > .data-table, .card.is-scroll > .data-table { min-width: 100%; }
+.data-table td, .table td { overflow-wrap: anywhere; }
+.data-table .nowrap, .table .nowrap { overflow-wrap: normal; }
+/* a document number is one token: it never breaks across lines (REQ-CKN-2627-00002, PO-CKN-2627-00053) */
+.doc-no, .data-table .doc-no, .table .doc-no { white-space: nowrap; overflow-wrap: normal; }
+
+/* ======================================================================
+   Stage strip: where this case is, one segment per stage
+   ====================================================================== */
+.stage-strip {
+  display: flex; align-items: stretch;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  overflow-x: auto;
+  margin: 0 0 var(--space-4);
+}
+.stage-strip.is-bare { margin: 0; border: 0; border-radius: 0; }
+.stage {
+  flex: 1 1 0; min-width: 138px;
+  display: flex; align-items: flex-start; gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-right: 1px solid var(--color-border);
+  text-decoration: none; color: var(--color-text-secondary);
+  position: relative;
+}
+.stage:last-child { border-right: 0; }
+a.stage:hover { background: var(--color-hover); color: var(--color-text); }
+.stage-mark {
+  width: 20px; height: 20px; border-radius: 50%;
+  display: inline-flex; align-items: center; justify-content: center;
+  font-size: 10.5px; font-weight: var(--weight-semibold);
+  border: 1.5px solid var(--color-border-strong);
+  background: var(--color-surface); color: var(--color-text-muted);
+  flex-shrink: 0; margin-top: 1px;
+}
+.stage-body { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.stage-name { font-size: var(--text-sm); font-weight: var(--weight-semibold); color: var(--color-text-secondary); white-space: nowrap; }
+.stage-meta { font-size: var(--type-label); color: var(--color-text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 170px; }
+.stage-done .stage-mark { background: var(--color-success); border-color: var(--color-success); color: #fff; }
+.stage-done .stage-name { color: var(--color-text); }
+.stage-current { background: var(--color-primary-soft); }
+.stage-current .stage-mark { background: var(--color-primary); border-color: var(--color-primary); color: #fff; box-shadow: 0 0 0 3px var(--color-primary-soft); }
+.stage-current .stage-name { color: var(--color-primary-press); }
+.stage-waiting .stage-mark { background: var(--status-waiting-bg); border-color: var(--status-waiting-dot); color: var(--status-waiting-fg); }
+.stage-waiting .stage-name { color: var(--color-warning-text); }
+.stage-blocked .stage-mark { background: var(--color-danger); border-color: var(--color-danger); color: #fff; }
+.stage-blocked .stage-name { color: var(--color-danger-text); }
+.stage-todo .stage-name { color: var(--color-text-muted); }
+.stage-note {
+  padding: var(--space-2) var(--space-4);
+  border-top: 1px solid var(--color-border);
+  background: var(--color-surface-muted);
+  font-size: var(--text-sm); color: var(--color-text-secondary);
+}
+.stage-note strong { color: var(--color-text); }
+
+/* ======================================================================
+   The side trace panel: this record's source, and what it created
+   ====================================================================== */
+.trace-aside {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+}
+.trace-aside-head {
+  display: flex; align-items: center; justify-content: space-between; gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  border-bottom: 1px solid var(--color-border);
+}
+.trace-aside-head h2 { margin: 0; font-size: var(--text-base); font-weight: var(--weight-semibold); }
+.trace-list { list-style: none; margin: 0; padding: var(--space-1) var(--space-4) var(--space-4); }
+.trace-entry { position: relative; display: flex; gap: var(--space-3); padding: var(--space-3) 0 0; }
+.trace-entry::before {
+  content: ""; position: absolute; left: 5px; top: 22px; bottom: -4px; width: 1px; background: var(--color-border);
+}
+.trace-entry:last-child::before { display: none; }
+.trace-dot {
+  width: 11px; height: 11px; border-radius: 50%; margin-top: 5px; flex-shrink: 0;
+  background: var(--color-surface); border: 2px solid var(--status-draft-dot);
+}
+.trace-entry.is-done .trace-dot { background: var(--color-success); border-color: var(--color-success); }
+.trace-entry.is-now .trace-dot { background: var(--color-primary); border-color: var(--color-primary); }
+.trace-entry.is-blocked .trace-dot { background: var(--color-danger); border-color: var(--color-danger); }
+.trace-body { min-width: 0; }
+.trace-who { font-size: var(--text-sm); font-weight: var(--weight-semibold); color: var(--color-text); }
+.trace-role, .trace-when { font-size: var(--type-label); color: var(--color-text-muted); }
+.trace-what { font-size: var(--text-sm); color: var(--color-text-secondary); margin-top: 2px; }
+.trace-diff {
+  margin-top: 4px; padding: 4px 8px;
+  background: var(--color-surface-muted); border-radius: var(--radius-sm);
+  font-family: var(--font-code); font-size: var(--type-label); color: var(--color-text-secondary);
+  overflow-wrap: anywhere;
+}
+
+/* ======================================================================
+   "Why?": the rule, its version and the numbers behind a calculated figure.
+   A <details> so it works by keyboard; the panel is placed by ui-kit.js so
+   a table's clipping never cuts it off.
+   ====================================================================== */
+.why { display: inline-block; position: relative; }
+.why > summary {
+  list-style: none; cursor: pointer;
+  font-size: var(--type-label); font-weight: var(--weight-semibold);
+  color: var(--color-link);
+  border-bottom: 1px dashed currentColor;
+  white-space: nowrap;
+}
+.why > summary::-webkit-details-marker { display: none; }
+.why > summary:hover { color: var(--color-primary-hover); }
+.why-pop {
+  position: fixed; z-index: 240;
+  width: max-content; max-width: 340px;
+  padding: var(--space-3);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-lg);
+  font-size: var(--text-sm); color: var(--color-text);
+  text-align: left; white-space: normal;
+}
+.why-title { font-weight: var(--weight-semibold); font-size: var(--text-sm); margin-bottom: 2px; }
+.why-rule { font-size: var(--type-label); color: var(--color-text-muted); margin-bottom: var(--space-2); }
+.why-rows { display: grid; grid-template-columns: 1fr auto; gap: 2px var(--space-3); margin: 0; }
+.why-rows dt { color: var(--color-text-secondary); }
+.why-rows dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+.why-note { margin-top: var(--space-2); font-size: var(--type-label); color: var(--color-text-muted); }
+
+/* ======================================================================
+   One compact AI suggestion: what it noticed, the evidence, Accept or Dismiss.
+   It never changes a figure, a ranking or a quantity; a person decides.
+   ====================================================================== */
+.ai-card {
+  position: relative;
+  display: flex; gap: var(--space-3);
+  padding: var(--space-3) var(--space-4) var(--space-3) var(--space-4);
+  margin-bottom: var(--space-3);
+  background: var(--color-ai-soft);
+  border: 1px solid var(--color-ai-border);
+  border-left: 3px solid var(--color-ai);
+  border-radius: var(--radius-md);
+  font-size: var(--text-sm);
+}
+.ai-card > i { color: var(--color-ai); font-size: 17px; margin-top: 1px; flex-shrink: 0; }
+.ai-card-body { min-width: 0; flex: 1; }
+.ai-card-head { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; margin-bottom: 2px; }
+.ai-card-head strong { font-size: var(--text-sm); font-weight: var(--weight-semibold); color: var(--color-ai-text); }
+.ai-card-text { color: var(--color-text); }
+.ai-card-evidence { margin-top: var(--space-2); font-size: var(--type-label); color: var(--color-text-secondary); }
+.ai-card-actions { display: flex; gap: var(--space-2); margin-top: var(--space-2); flex-wrap: wrap; }
+
+/* ======================================================================
+   The decision bar: the one place a screen's action lives (never also at
+   the top, never a fixed footer over the content)
+   ====================================================================== */
+.decision-bar {
+  display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap;
+  padding: var(--space-3) var(--space-4);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-md);
+  margin-top: var(--space-3);
+}
+.decision-bar.is-sticky { position: sticky; bottom: var(--space-4); z-index: 15; }
+.decision-bar-note { font-size: var(--text-sm); color: var(--color-text-secondary); min-width: 0; flex: 1 1 240px; }
+.decision-bar-actions { display: flex; gap: var(--space-2); align-items: center; flex-wrap: wrap; margin-left: auto; }
+.decision-bar .field { margin: 0; min-width: 220px; }
+.decision-bar .field > label { font-size: var(--type-label); }
+.decision-bar .field input, .decision-bar .field textarea { min-height: 34px; }
+
+/* ======================================================================
+   Empty, loading and error: each says what happened and what to do next
+   ====================================================================== */
+.state { padding: var(--space-8) var(--space-5); text-align: center; color: var(--color-text-secondary); }
+.state-icon { font-size: 22px; color: var(--color-text-muted); margin-bottom: var(--space-2); }
+.state-title { display: block; font-size: var(--text-md); font-weight: var(--weight-semibold); color: var(--color-text); margin-bottom: 2px; }
+.state-text { font-size: var(--text-base); color: var(--color-text-secondary); max-width: 520px; margin: 0 auto; }
+.state-actions { display: flex; gap: var(--space-2); justify-content: center; margin-top: var(--space-3); flex-wrap: wrap; }
+.state.is-error .state-icon { color: var(--color-danger); }
+.state.is-error .state-title { color: var(--color-danger-text); }
+.state.is-compact { padding: var(--space-5) var(--space-4); }
+
+/* Loading: a quiet skeleton, so the page does not jump when the figures arrive */
+.state-loading { padding: var(--space-4); display: flex; flex-direction: column; gap: var(--space-2); }
+.skeleton-line { height: 12px; border-radius: var(--radius-sm); background: linear-gradient(90deg, var(--color-surface-sunken), var(--color-hover), var(--color-surface-sunken)); background-size: 200% 100%; animation: shimmer 1.2s ease-in-out infinite; }
+.skeleton-line.w-40 { width: 40%; } .skeleton-line.w-60 { width: 60%; } .skeleton-line.w-80 { width: 80%; }
+
+/* A meter: how much of a budget or a quantity is used */
+.meter { height: 6px; border-radius: var(--radius-pill); background: var(--color-surface-sunken); overflow: hidden; }
+.meter > span { display: block; height: 100%; background: var(--color-primary); }
+.meter.is-warning > span { background: var(--color-warning); }
+.meter.is-danger > span { background: var(--color-danger); }
+.meter-label { display: flex; justify-content: space-between; gap: var(--space-3); font-size: var(--type-label); color: var(--color-text-muted); margin-bottom: 4px; font-variant-numeric: tabular-nums; }
+
+/* A compact filter row above a list */
+.filter-bar { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; margin-bottom: var(--space-3); }
+.chip {
+  display: inline-flex; align-items: center; gap: 6px;
+  height: 28px; padding: 0 10px;
+  border: 1px solid var(--color-border-strong); border-radius: var(--radius-pill);
+  background: var(--color-surface); color: var(--color-text-secondary);
+  font-size: var(--text-sm); cursor: pointer;
+}
+.chip:hover { background: var(--color-hover); color: var(--color-text); }
+.chip.is-on { background: var(--color-primary-soft); border-color: var(--color-primary); color: var(--color-primary-press); font-weight: var(--weight-semibold); }
+
+/* Skip to content: the first thing a keyboard reaches */
+.skip-link {
+  position: absolute; left: var(--space-3); top: -60px; z-index: 500;
+  padding: var(--space-2) var(--space-3);
+  background: var(--color-surface); border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-md); box-shadow: var(--shadow-lg);
+  font-size: var(--text-sm); font-weight: var(--weight-semibold); color: var(--color-text);
+  text-decoration: none;
+}
+.skip-link:focus { top: var(--space-3); }
+
+/* ---------- Phone and tablet ---------- */
+@media (max-width: 1379px) {
+  .topbar-place { display: none; } /* company and sync keep the one line; the places are one click away on Locations */
+}
+@media (max-width: 900px) {
+  .stage { min-width: 124px; }
+  .stage-meta { max-width: 120px; }
+  .decision-bar.is-sticky { position: static; }
+}

@@ -1,9 +1,20 @@
 /**
- * Small shared pieces of the interface, used by every screen:
+ * Small shared pieces of the interface, used by every screen, built from the design system in DESIGN.md
+ * (`ui/css/tokens.css` and `ui/css/kit.css`):
  *   UI.toast(text, kind)        a short message in the corner that goes away by itself
  *   UI.backLink(href, label)    "← Purchase orders" above a document's title
  *   UI.callout(kind, title, html)  a hold, an error or a tip explained in words (kind: info, warning, danger, success)
+ *   UI.pill(text, tone)         a status pill (draft, waiting, done, blocked, info, ai)
+ *   UI.kpi({label, value, sub, href})  one key figure, linking to the screen behind it
+ *   UI.card({title, sub, body, actions, foot})  a bordered surface with a header
+ *   UI.stageStrip({stages, note})  where a case is, one segment per stage
+ *   UI.why({title, rule, rows, note})  the rule, its version and the numbers behind a calculated figure
+ *   UI.aiCard({title, text, evidence, acceptId, dismissId})  one suggestion, never applied without a person
+ *   UI.decisionBar({note, actions})  the one place a screen's decision lives
+ *   UI.tracePanel({title, rows})  the side panel: where this record came from and what it made
+ *   UI.emptyState / UI.loadingState / UI.errorState  a screen with nothing, still loading, or broken
  *   UI.enhanceTables(root)      right-aligns columns of amounts and quantities, and labels cells for the phone layout
+ *   Theme.init()                light and dark, remembered per browser
  *   ListSearch.attach(route)    a search box over a list page's table (called by the router)
  * Every table drawn into the page is enhanced, so new screens get it without doing anything.
  */
@@ -36,6 +47,153 @@ const UI = {
     return `<div class="callout callout-${kind}" role="${kind === "danger" ? "alert" : "note"}"><i class="ti ${this.CALLOUT_ICONS[kind] || this.CALLOUT_ICONS.info}" aria-hidden="true"></i>
       <div>${title ? `<div class="callout-title">${escapeHtml(title)}</div>` : ""}${html || ""}</div></div>`;
   },
+
+  // ---------------------------------------------------------------- the design system's pieces
+
+  /** A status pill. `tone` is one of draft, waiting, done, blocked, info, ai, muted; the word is always shown. */
+  pill(text, tone = "draft", { dot = true } = {}) {
+    const cls = tone ? `pill pill-${tone}` : "pill";
+    return `<span class="${cls}${dot ? "" : " pill-no-dot"}">${escapeHtml(text)}</span>`;
+  },
+
+  /** One key figure: what it counts, the number, and a quiet line under it. */
+  kpi({ label, value, sub = "", href = "", tone = "" }) {
+    const tag = href ? "a" : "div";
+    const attrs = href ? ` href="${escapeHtml(href)}"` : "";
+    return `<${tag} class="kpi${tone ? ` is-${tone}` : ""}"${attrs}>
+      <div class="kpi-label">${escapeHtml(label)}</div>
+      <div class="kpi-value">${escapeHtml(value)}</div>
+      ${sub ? `<div class="kpi-sub">${escapeHtml(sub)}</div>` : ""}
+    </${tag}>`;
+  },
+
+  /** A bordered surface with a header, a body and an optional footer. All parts are markup the caller escaped. */
+  card({ title = "", sub = "", body = "", actions = "", foot = "", cls = "", id = "" } = {}) {
+    return `<section class="card ${cls}"${id ? ` id="${escapeHtml(id)}"` : ""}>
+      ${title ? `<div class="card-head"><div><h2 class="card-title">${title}</h2>${sub ? `<p class="card-sub">${sub}</p>` : ""}</div>${actions ? `<div class="card-actions">${actions}</div>` : ""}</div>` : ""}
+      <div class="card-body">${body}</div>
+      ${foot ? `<div class="card-foot">${foot}</div>` : ""}
+    </section>`;
+  },
+
+  STAGE_MARKS: { done: "✓", blocked: "✕", waiting: "", todo: "" },
+
+  /**
+   * Where a case is, one segment per stage: done, current, waiting, blocked or not started. Each stage may link to its
+   * record. `note` is the sentence under the strip ("Now: …").
+   */
+  stageStrip({ stages = [], label = "Where this case is", note = "", bare = false } = {}) {
+    const items = stages.map((s, i) => {
+      const state = ["done", "current", "waiting", "todo", "blocked"].includes(s.state) ? s.state : "todo";
+      const mark = state === "done" ? "✓" : state === "blocked" ? "✕" : String(i + 1);
+      const body = `<span class="stage-mark" aria-hidden="true">${mark}</span>
+        <span class="stage-body"><span class="stage-name">${escapeHtml(s.name || "")}</span>${s.meta ? `<span class="stage-meta">${escapeHtml(s.meta)}</span>` : ""}</span>`;
+      return s.href
+        ? `<a class="stage stage-${state}${s.current ? " stage-current" : ""}" href="${escapeHtml(s.href)}"${state === "current" ? ' aria-current="step"' : ""}>${body}</a>`
+        : `<span class="stage stage-${state}${s.current ? " stage-current" : ""}"${state === "current" ? ' aria-current="step"' : ""}>${body}</span>`;
+    }).join("");
+    return `<div class="stage-strip${bare ? " is-bare" : ""}"><div role="list" aria-label="${escapeHtml(label)}" style="display:flex;flex:1;min-width:0;">${items}</div></div>
+      ${note ? `<div class="stage-note"><strong>Now:</strong> ${note}</div>` : ""}`;
+  },
+
+  /**
+   * The rule, its version and the numbers behind a calculated figure. A calculated number never carries a confidence
+   * percentage: it carries the rule that made it and the inputs it used. `rows` is [[label, value], …] (escaped here).
+   */
+  why({ title = "How this is worked out", rule = "", rows = [], note = "" } = {}) {
+    return `<details class="why"><summary>Why?</summary><div class="why-pop">
+      <div class="why-title">${escapeHtml(title)}</div>
+      ${rule ? `<div class="why-rule">${escapeHtml(rule)}</div>` : ""}
+      ${rows.length ? `<dl class="why-rows">${rows.map(([k, v]) => `<dt>${escapeHtml(k)}</dt><dd>${escapeHtml(v)}</dd>`).join("")}</dl>` : ""}
+      ${note ? `<div class="why-note">${escapeHtml(note)}</div>` : ""}
+    </div></details>`;
+  },
+
+  /**
+   * One compact suggestion: what it noticed, the evidence, and Accept or Dismiss for a person. It is markup only; the
+   * screen wires the two buttons. It never changes a price, a ranking or a quantity by itself.
+   */
+  aiCard({ title = "Suggested by AI", text = "", evidence = "", acceptId = "", dismissId = "", acceptLabel = "Accept", dismissLabel = "Dismiss" } = {}) {
+    return `<div class="ai-card" role="note">
+      <i class="ti ti-sparkles" aria-hidden="true"></i>
+      <div class="ai-card-body">
+        <div class="ai-card-head"><strong>${escapeHtml(title)}</strong>${this.pill("Suggestion", "ai", { dot: false })}</div>
+        <div class="ai-card-text">${text}</div>
+        ${evidence ? `<div class="ai-card-evidence">${evidence}</div>` : ""}
+        <div class="ai-card-actions">
+          ${acceptId ? `<button type="button" class="btn btn-sm btn-primary" id="${escapeHtml(acceptId)}">${escapeHtml(acceptLabel)}</button>` : ""}
+          ${dismissId ? `<button type="button" class="btn btn-sm" id="${escapeHtml(dismissId)}">${escapeHtml(dismissLabel)}</button>` : ""}
+        </div>
+      </div>
+    </div>`;
+  },
+
+  /** The one place a screen's decision lives. `actions` is markup (buttons with ids for the screen to wire). */
+  decisionBar({ note = "", actions = "", fields = "", sticky = false, label = "Decision" } = {}) {
+    return `<div class="decision-bar${sticky ? " is-sticky" : ""}" role="group" aria-label="${escapeHtml(label)}">
+      ${note ? `<div class="decision-bar-note">${note}</div>` : ""}${fields}
+      <div class="decision-bar-actions">${actions}</div>
+    </div>`;
+  },
+
+  /** The side panel: where this record came from, and what it made. One entry per step, oldest first. */
+  tracePanel({ title = "Trace", rows = [], foot = "" } = {}) {
+    return `<aside class="trace-aside" aria-label="${escapeHtml(title)}">
+      <div class="trace-aside-head"><h2>${escapeHtml(title)}</h2></div>
+      <ol class="trace-list">${rows.map((r) => `<li class="trace-entry ${r.state ? `is-${escapeHtml(r.state)}` : ""}">
+        <span class="trace-dot" aria-hidden="true"></span>
+        <div class="trace-body">
+          <div class="trace-who">${r.href ? `<a href="${escapeHtml(r.href)}">${escapeHtml(r.who || r.what || "")}</a>` : escapeHtml(r.who || r.what || "")}</div>
+          ${r.role || r.when ? `<div class="trace-role">${escapeHtml([r.role, r.when].filter(Boolean).join(" · "))}</div>` : ""}
+          ${r.what && r.who ? `<div class="trace-what">${escapeHtml(r.what)}</div>` : ""}
+          ${r.diff ? `<div class="trace-diff">${escapeHtml(r.diff)}</div>` : ""}
+        </div></li>`).join("")}</ol>
+      ${foot ? `<div class="card-foot">${foot}</div>` : ""}
+    </aside>`;
+  },
+
+  /** A screen or list with nothing in it: what is missing, and the next step. */
+  emptyState({ title = "Nothing here yet", text = "", next = "", actions = "", icon = "ti-inbox", compact = false } = {}) {
+    return `<div class="state${compact ? " is-compact" : ""}">
+      <div class="state-icon"><i class="ti ${escapeHtml(icon)}" aria-hidden="true"></i></div>
+      <strong class="state-title">${escapeHtml(title)}</strong>
+      ${text || next ? `<p class="state-text">${text}${next ? `${text ? " " : ""}Next: ${next}` : ""}</p>` : ""}
+      ${actions ? `<div class="state-actions">${actions}</div>` : ""}
+    </div>`;
+  },
+
+  /** While a page waits for the server: a quiet skeleton, so nothing jumps when the figures arrive. */
+  loadingState(rows = 3, label = "Loading…") {
+    return `<div class="state-loading" role="status"><span class="sr-only">${escapeHtml(label)}</span>
+      ${Array.from({ length: rows }, (_, i) => `<div class="skeleton-line w-${i % 3 === 0 ? 80 : i % 3 === 1 ? 60 : 40}"></div>`).join("")}
+    </div>`;
+  },
+
+  /** A page that could not load: what failed, and the one thing to try. */
+  errorState({ title = "This page could not load", text = "Reload the page; if it still fails, tell your administrator.", action = "" } = {}) {
+    return `<div class="state is-error" role="alert">
+      <div class="state-icon"><i class="ti ti-alert-triangle" aria-hidden="true"></i></div>
+      <strong class="state-title">${escapeHtml(title)}</strong>
+      <p class="state-text">${escapeHtml(text)}</p>
+      ${action ? `<div class="state-actions">${action}</div>` : ""}
+    </div>`;
+  },
+
+  /** Where a record came from, and when it was last brought in. Never a made-up system. */
+  sourceTag(source, at) {
+    if (!source && !at) return "";
+    const when = at ? ` · ${formatDate(at)}` : "";
+    return `<span class="src-tag"><span class="dot" aria-hidden="true"></span>${escapeHtml(`Source: ${source || "ERP"}${when}`)}</span>`;
+  },
+
+  /** A meter: how much of a budget or a quantity is used, with the two figures in words. */
+  meter({ label = "", value = 0, max = 100, text = "", tone = "" }) {
+    const pct = max ? Math.max(0, Math.min(100, (Number(value) / Number(max)) * 100)) : 0;
+    return `<div><div class="meter-label"><span>${escapeHtml(label)}</span><span>${escapeHtml(text || `${Math.round(pct)}%`)}</span></div>
+      <div class="meter${tone ? ` is-${tone}` : ""}" role="img" aria-label="${escapeHtml(`${label}: ${Math.round(pct)}%`)}"><span style="width:${pct.toFixed(1)}%"></span></div></div>`;
+  },
+
+  // ---------------------------------------------------------------- the document page helpers
 
   /** The approval steps of a request or an order as a timeline: who, in what role, their decision and when. */
   approvalSteps(steps, labels) {
@@ -85,6 +243,24 @@ const UI = {
         rows.forEach((tr) => tr.children[i].classList.add("num"));
       });
     });
+    this.fitTables(root);
+  },
+
+  /**
+   * A table wider than its card scrolls inside the card (never clipped, never pushing the page sideways). Only a table
+   * that really is too wide becomes a scroll box, so the ordinary list keeps its header pinned to the page.
+   */
+  fitTables(root) {
+    (root || document).querySelectorAll("table.data-table, table.table").forEach((table) => {
+      const card = table.closest(".table-wrap, .panel, .card");
+      if (!card) return;
+      const measure = () => card.classList.toggle("is-scroll", table.scrollWidth > card.clientWidth + 2);
+      measure();
+      if (!card.dataset.fitWatched) {
+        card.dataset.fitWatched = "1";
+        if (typeof ResizeObserver === "function") new ResizeObserver(measure).observe(card);
+      }
+    });
   },
 };
 
@@ -123,6 +299,76 @@ const ListSearch = {
     new MutationObserver(() => { if (input.value) apply(); }).observe(wrap, { childList: true });
   },
 };
+
+/**
+ * Light and dark. index.html sets data-theme before the first paint from the person's last choice (or the system's), so
+ * no screen flashes the wrong theme; this wires the top bar's button and follows the system while the choice is auto.
+ */
+const Theme = {
+  KEY: "procureos_theme",
+  choice() { try { return localStorage.getItem(this.KEY) || "auto"; } catch { return "auto"; } },
+  resolved(choice) {
+    if (choice === "dark") return "dark";
+    if (choice === "light") return "light";
+    return window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+  },
+  apply(choice = this.choice(), { remember = true } = {}) {
+    const dark = this.resolved(choice) === "dark";
+    document.documentElement.dataset.theme = dark ? "dark" : "light";
+    document.documentElement.dataset.themeChoice = choice;
+    if (remember) { try { localStorage.setItem(this.KEY, choice); } catch { /* storage blocked */ } }
+    const btn = document.getElementById("themeBtn");
+    if (btn) {
+      btn.innerHTML = `<i class="ti ${dark ? "ti-sun" : "ti-moon"}" aria-hidden="true"></i>`;
+      const label = dark ? "Switch to light theme" : "Switch to dark theme";
+      btn.setAttribute("aria-label", label);
+      btn.title = label;
+    }
+    document.dispatchEvent(new CustomEvent("themechange", { detail: { theme: dark ? "dark" : "light" } }));
+  },
+  toggle() { this.apply(this.resolved(this.choice()) === "dark" ? "light" : "dark"); },
+  init() {
+    this.apply(this.choice(), { remember: false });
+    const btn = document.getElementById("themeBtn");
+    if (btn) btn.addEventListener("click", () => this.toggle());
+    const mq = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)");
+    if (mq && mq.addEventListener) mq.addEventListener("change", () => { if (this.choice() === "auto") this.apply("auto", { remember: false }); });
+  },
+};
+
+/**
+ * The "Why?" panel is fixed to the viewport and placed on opening, so a table's clipped card can never cut it off. One
+ * open at a time; a scroll, a resize, Escape or a click elsewhere closes it.
+ */
+(function () {
+  const closeAll = (except) => document.querySelectorAll(".why[open]").forEach((d) => { if (d !== except) d.open = false; });
+  const place = (details) => {
+    const pop = details.querySelector(".why-pop");
+    if (!pop) return;
+    pop.style.visibility = "hidden";
+    pop.style.left = "0px"; pop.style.top = "0px";
+    const anchor = details.getBoundingClientRect();
+    const box = pop.getBoundingClientRect();
+    const vw = document.documentElement.clientWidth;
+    const vh = window.innerHeight;
+    let left = Math.min(Math.max(8, anchor.left), Math.max(8, vw - box.width - 8));
+    let top = anchor.bottom + 6;
+    if (top + box.height > vh - 8) top = Math.max(8, anchor.top - box.height - 6);
+    pop.style.left = `${Math.round(left)}px`;
+    pop.style.top = `${Math.round(top)}px`;
+    pop.style.visibility = "";
+  };
+  document.addEventListener("toggle", (e) => {
+    const details = e.target;
+    if (!details || !details.classList || !details.classList.contains("why")) return;
+    closeAll(details);
+    if (details.open) place(details);
+  }, true);
+  document.addEventListener("click", (e) => { if (!e.target.closest || !e.target.closest(".why")) closeAll(null); });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeAll(null); });
+  document.addEventListener("scroll", () => closeAll(null), true);
+  window.addEventListener("resize", () => closeAll(null));
+})();
 
 (function () {
   let queued = false;

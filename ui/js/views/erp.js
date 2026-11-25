@@ -34,7 +34,7 @@ const ErpView = {
         <h1>ERP connection</h1>
         <p>This is the simulated connection to the client's ERP, used until their API is live: what we pull from it, when we last did, and what it refused</p>
       </div>
-      <div id="erpBody"><div class="empty-state">Loading…</div></div>
+      <div id="erpBody">${UI.loadingState(4, "Loading the ERP connection…")}</div>
     `;
     this.expanded = null;
     this.records = {};

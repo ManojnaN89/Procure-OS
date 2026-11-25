@@ -119,10 +119,10 @@ const Dashboard = {
       { label: "QUOTATIONS OUT", value: String(d.open_rfqs), sub: `${d.vendors} active supplier${d.vendors === 1 ? "" : "s"}`, link: "#/rfqs" },
     ];
     grid.innerHTML = tiles.map((c) => `
-      <a class="stat-card stat-card-clickable" href="${c.link}" style="text-decoration:none;${c.hot ? "border-color:var(--warning);" : ""}">
-        <div class="stat-label">${c.label}</div>
-        <div class="stat-value">${escapeHtml(c.value)}</div>
-        <div class="cell-muted" style="margin-top:6px;">${escapeHtml(c.sub)}</div>
+      <a class="kpi${c.hot ? " is-warning" : ""}" href="${c.link}">
+        <div class="kpi-label">${c.label}</div>
+        <div class="kpi-value">${escapeHtml(c.value)}</div>
+        <div class="kpi-sub">${escapeHtml(c.sub)}</div>
       </a>`).join("");
   },
 

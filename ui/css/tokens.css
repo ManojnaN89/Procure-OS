@@ -1,35 +1,39 @@
-/* Design tokens: the one place for colour, type, spacing, radius and shadow. See docs/ui-guide.md. */
+/* Design tokens: the one place for colour, type, spacing, radius and shadow. See docs/ui-guide.md.
+   The palette, the type scale and the 4 px grid follow design/stitch/procureos_enterprise_system/DESIGN.md:
+   a cool slate canvas, one institutional blue for commitments, and four status tones. Light and dark. */
 :root {
   color-scheme: light;
 
   /* ---------- Neutrals (cool slate) ---------- */
   --c-white: #FFFFFF;
-  --c-gray-25: #FAFBFC;
-  --c-gray-50: #F4F6F9;
-  --c-gray-100: #EDF0F4;
-  --c-gray-200: #E1E5EB;
-  --c-gray-300: #CBD2DB;
-  --c-gray-500: #5F6B7A;
-  --c-gray-700: #3B4554;
-  --c-gray-900: #141C2B;
+  --c-gray-25: #FAFCFF;
+  --c-gray-50: #F5F8FC;
+  --c-gray-100: #F1F5F9;
+  --c-gray-200: #E2E8F0;
+  --c-gray-300: #CBD5E1;
+  --c-gray-400: #94A3B8;
+  --c-gray-500: #64748B;
+  --c-gray-600: #475569;
+  --c-gray-700: #334155;
+  --c-gray-900: #0F172A;
 
   /* ---------- Brand ---------- */
   --c-brand: #2453C7;
-  --c-brand-hover: #1C45AB;
-  --c-brand-press: #17398D;
-  --c-brand-soft: #EAF0FC;
-  --c-brand-text: #1C45AB;
+  --c-brand-hover: #1E46AD;
+  --c-brand-press: #193C95;
+  --c-brand-soft: #EAF1FF;
+  --c-brand-text: #1E46AD;
 
   /* ---------- Roles of colour ---------- */
-  --color-bg: var(--c-gray-50);           /* the page behind everything */
+  --color-bg: var(--c-gray-50);           /* the canvas behind cards */
   --color-surface: var(--c-white);        /* cards, tables, the shell */
-  --color-surface-muted: var(--c-gray-25);/* table headers, quiet blocks */
+  --color-surface-muted: #F8FAFC;         /* table headers, quiet blocks */
   --color-surface-sunken: var(--c-gray-100);
-  --color-hover: #F2F5F9;
+  --color-hover: #F1F5FB;
   --color-border: var(--c-gray-200);
   --color-border-strong: var(--c-gray-300);
   --color-text: var(--c-gray-900);
-  --color-text-secondary: var(--c-gray-700);
+  --color-text-secondary: var(--c-gray-600);
   --color-text-muted: var(--c-gray-500);
   --color-link: var(--c-brand-text);
   --color-primary: var(--c-brand);
@@ -39,34 +43,47 @@
   --color-on-primary: #FFFFFF;
   --color-focus: #2F6BFF;
 
-  --color-success: #1E8A4C;  --color-success-soft: #E6F4EC;  --color-success-text: #13683A;
-  --color-warning: #C27803;  --color-warning-soft: #FFF5E0;  --color-warning-text: #8A4B00;
-  --color-danger: #C8322B;   --color-danger-soft: #FDECEC;   --color-danger-text: #B42318;
-  --color-info: var(--c-brand); --color-info-soft: var(--c-brand-soft); --color-info-text: var(--c-brand-text);
+  --color-success: #059669;  --color-success-soft: #D1FAE5;  --color-success-text: #065F46;
+  --color-warning: #D97706;  --color-warning-soft: #FEF3C7;  --color-warning-text: #92400E;
+  --color-danger: #DC2626;   --color-danger-soft: #FEE2E2;   --color-danger-text: #991B1B;
+  --color-info: #0284C7;     --color-info-soft: #E0F3FE;     --color-info-text: #0369A1;
 
-  /* ---------- Document status (one tone per state, used by every badge) ---------- */
-  --status-draft-bg: #EEF1F5;    --status-draft-fg: #3B4554;    --status-draft-dot: #8792A2;
-  --status-waiting-bg: #FFF4DE;  --status-waiting-fg: #844600;  --status-waiting-dot: #D98A00;
-  --status-approved-bg: #E5F4EB; --status-approved-fg: #13683A; --status-approved-dot: #1E8A4C;
-  --status-sent-bg: #E8EFFD;     --status-sent-fg: #1C45AB;     --status-sent-dot: #2453C7;
-  --status-received-bg: #E1F3F3; --status-received-fg: #0A5F62; --status-received-dot: #0E8A8E;
-  --status-held-bg: #FDEBDD;     --status-held-fg: #943508;     --status-held-dot: #E0620E;
-  --status-paid-bg: #13683A;     --status-paid-fg: #FFFFFF;     --status-paid-dot: #FFFFFF;
-  --status-rejected-bg: #FDECEC; --status-rejected-fg: #B42318; --status-rejected-dot: #D92D20;
+  /* ---------- Document status (one tone per state, used by every badge and pill) ---------- */
+  --status-draft-bg: #F1F5F9;    --status-draft-fg: #334155;    --status-draft-dot: #64748B;
+  --status-waiting-bg: #FEF3C7;  --status-waiting-fg: #92400E;  --status-waiting-dot: #D97706;
+  --status-approved-bg: #D1FAE5; --status-approved-fg: #065F46; --status-approved-dot: #059669;
+  --status-sent-bg: #DBEAFE;     --status-sent-fg: #1E40AF;     --status-sent-dot: #2563EB;
+  --status-received-bg: #CCFBF1; --status-received-fg: #115E59; --status-received-dot: #0D9488;
+  --status-held-bg: #FFEDD5;     --status-held-fg: #9A3412;     --status-held-dot: #EA580C;
+  --status-paid-bg: #047857;     --status-paid-fg: #FFFFFF;     --status-paid-dot: #FFFFFF;
+  --status-rejected-bg: #FEE2E2; --status-rejected-fg: #991B1B; --status-rejected-dot: #DC2626;
 
-  /* ---------- Type (system fonts: nothing to download) ---------- */
-  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans", sans-serif;
+  /* A calculated figure's "Why?" panel, and the one AI suggestion on a screen */
+  --color-ai: #6366F1;
+  --color-ai-soft: #EEF2FF;
+  --color-ai-border: #C7D2FE;
+  --color-ai-text: #3730A3;
+
+  /* ---------- Type: Inter if the machine has it, else the system sans ---------- */
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans", sans-serif;
   --font-code: ui-monospace, SFMono-Regular, "Cascadia Mono", Consolas, "Liberation Mono", monospace;
-  --text-xs: 11.5px;
-  --text-sm: 12.5px;
-  --text-base: 14px;
-  --text-md: 15px;
+  --text-xs: 11px;
+  --text-sm: 12px;
+  --text-base: 13.5px;
+  --text-md: 14.5px;
   --text-lg: 17px;
   --text-xl: 20px;
-  --text-2xl: 24px;
-  --leading: 1.5;
+  --text-2xl: 26px;
+  --leading: 1.45;
   --weight-medium: 500;
   --weight-semibold: 600;
+  /* The named steps of the scale (DESIGN.md headline-xl down to label-sm) */
+  --type-h1: 26px;   --type-h1-line: 32px;
+  --type-h2: 20px;   --type-h2-line: 26px;
+  --type-h3: 16px;   --type-h3-line: 22px;
+  --type-body: 13.5px; --type-body-line: 20px;
+  --type-small: 12px;  --type-small-line: 18px;
+  --type-label: 11px;  --type-label-line: 14px;
 
   /* ---------- Spacing (4 px steps) ---------- */
   --space-1: 4px;
@@ -75,24 +92,34 @@
   --space-4: 16px;
   --space-5: 20px;
   --space-6: 24px;
+  --space-7: 28px;
   --space-8: 32px;
   --space-10: 40px;
+  --space-12: 48px;
 
-  /* ---------- Radius and shadow ---------- */
+  /* ---------- Radius, shadow (crisp borders, not theatre) ---------- */
   --radius-sm: 4px;
-  --radius-md: 6px;
+  --radius-md: 4px;
   --radius-lg: 8px;
   --radius-xl: 12px;
   --radius-pill: 999px;
-  --shadow-sm: 0 1px 2px rgba(16, 24, 40, 0.06);
-  --shadow-md: 0 4px 12px rgba(16, 24, 40, 0.08), 0 1px 3px rgba(16, 24, 40, 0.06);
-  --shadow-lg: 0 16px 40px rgba(16, 24, 40, 0.16), 0 2px 6px rgba(16, 24, 40, 0.08);
-  --ring: 0 0 0 3px rgba(47, 107, 255, 0.35);
+  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.06);
+  --shadow-md: 0 1px 3px rgba(15, 23, 42, 0.08), 0 1px 2px -1px rgba(15, 23, 42, 0.08);
+  --shadow-lg: 0 12px 24px -4px rgba(15, 23, 42, 0.12), 0 4px 6px -2px rgba(15, 23, 42, 0.04);
+  --ring: 0 0 0 3px rgba(47, 107, 255, 0.3);
+
+  /* ---------- Density ---------- */
+  --row-h: 36px;          /* a dense working table */
+  --row-h-comfy: 44px;    /* a table read rather than worked */
+  --th-h: 32px;
+  --panel-pad: 16px;
+  --decision-bar-h: 56px;
 
   /* ---------- Shell ---------- */
-  --sidebar-w: 236px;
+  --sidebar-w: 240px;
   --topbar-h: 56px;
-  --content-max: 1280px;
+  --content-max: 1320px;
+  --trace-w: 380px;
 
   /* ---------- Older names, kept so every screen (and screens still being written) picks up the new look ---------- */
   --canvas: var(--color-bg);
@@ -121,4 +148,71 @@
   --font-mono: var(--font-code);
   --radius: var(--radius-lg);
   --gap: var(--space-3);
+}
+
+/* ---------- Dark: the same roles, cooler and dimmer, for a long shift ----------
+   index.html sets data-theme before the first paint from the person's choice (or the system's), so a screen never
+   flashes the wrong theme. Every figure keeps its contrast: AA on the card, not just on the canvas. */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  --c-white: #121C2E;
+  --c-gray-25: #16223A;
+  --c-gray-50: #0A111E;
+  --c-gray-100: #1B2A45;
+  --c-gray-200: #24344D;
+  --c-gray-300: #38516F;
+  --c-gray-400: #6C84A3;
+  --c-gray-500: #90A3BA;
+  --c-gray-600: #B9C7DA;
+  --c-gray-700: #D3DEEC;
+  --c-gray-900: #E8EEF9;
+
+  --c-brand: #4C7BF0;
+  --c-brand-hover: #6A93F7;
+  --c-brand-press: #3A66D6;
+  --c-brand-soft: #1B2A4D;
+  --c-brand-text: #9DBAFF;
+
+  --color-bg: #0A111E;
+  --color-surface: #121C2E;
+  --color-surface-muted: #16223A;
+  --color-surface-sunken: #1B2A45;
+  --color-hover: #1A2740;
+  --color-border: #24344D;
+  --color-border-strong: #38516F;
+  --color-text: #E8EEF9;
+  --color-text-secondary: #B9C7DA;
+  --color-text-muted: #90A3BA;
+  --color-link: #9DBAFF;
+  --color-primary: #4C7BF0;
+  --color-primary-hover: #6A93F7;
+  --color-primary-press: #3A66D6;
+  --color-primary-soft: #1B2A4D;
+  --color-on-primary: #FFFFFF;
+  --color-focus: #7FA3FF;
+
+  --color-success: #10B981; --color-success-soft: #0C2F24; --color-success-text: #6EE7B7;
+  --color-warning: #F59E0B; --color-warning-soft: #3A2A0C; --color-warning-text: #FCD34D;
+  --color-danger: #EF4444;  --color-danger-soft: #3B1418;  --color-danger-text: #FCA5A5;
+  --color-info: #38BDF8;    --color-info-soft: #0C2B43;    --color-info-text: #7DD3FC;
+
+  --status-draft-bg: #22304A;    --status-draft-fg: #C7D4E6;    --status-draft-dot: #8CA0B8;
+  --status-waiting-bg: #3A2A0C;  --status-waiting-fg: #FCD34D;  --status-waiting-dot: #F59E0B;
+  --status-approved-bg: #0C2F24; --status-approved-fg: #6EE7B7; --status-approved-dot: #10B981;
+  --status-sent-bg: #14294D;     --status-sent-fg: #93B4FF;     --status-sent-dot: #3B82F6;
+  --status-received-bg: #0C3034; --status-received-fg: #6FD9DE; --status-received-dot: #14B8A6;
+  --status-held-bg: #3B2310;     --status-held-fg: #FDBA74;     --status-held-dot: #F97316;
+  --status-paid-bg: #059669;     --status-paid-fg: #FFFFFF;     --status-paid-dot: #FFFFFF;
+  --status-rejected-bg: #3B1418; --status-rejected-fg: #FCA5A5; --status-rejected-dot: #EF4444;
+
+  --color-ai: #818CF8;
+  --color-ai-soft: #1E2148;
+  --color-ai-border: #3B3F87;
+  --color-ai-text: #C7D2FE;
+
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --shadow-md: 0 1px 3px rgba(0, 0, 0, 0.45), 0 1px 2px -1px rgba(0, 0, 0, 0.4);
+  --shadow-lg: 0 16px 32px -6px rgba(0, 0, 0, 0.55), 0 4px 8px -2px rgba(0, 0, 0, 0.4);
+  --ring: 0 0 0 3px rgba(127, 163, 255, 0.4);
 }
