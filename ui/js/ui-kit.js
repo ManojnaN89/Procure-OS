@@ -12,6 +12,8 @@
  *   UI.aiCard({title, text, evidence, acceptId, dismissId})  one suggestion, never applied without a person
  *   UI.decisionBar({note, actions})  the one place a screen's decision lives
  *   UI.tracePanel({title, rows})  the side panel: where this record came from and what it made
+ *   UI.label(key, fallback)     the company's own word for a thing (A3's labels), else the plain English one
+ *   UI.ruleWords(raw)           a stored rule and version in words: "mrp v1" reads "MRP rule, version 1"
  *   UI.emptyState / UI.loadingState / UI.errorState  a screen with nothing, still loading, or broken
  *   UI.enhanceTables(root)      right-aligns columns of amounts and quantities, and labels cells for the phone layout
  *   Theme.init()                light and dark, remembered per browser
@@ -177,6 +179,33 @@ const UI = {
       <p class="state-text">${escapeHtml(text)}</p>
       ${action ? `<div class="state-actions">${action}</div>` : ""}
     </div>`;
+  },
+
+  /**
+   * The company's own word for a thing (plant / branch, store / warehouse) once A3 sends it with the person
+   * (`GET /api/me` → `labels`). The screen keeps the plain English word as the fallback, so it reads today and
+   * changes to the company's word the day the API sends one.
+   */
+  label(key, fallback) {
+    const labels = ((typeof Auth !== "undefined" && Auth.me) || {}).labels || {};
+    return escapeHtml(labels[key] || fallback);
+  },
+
+  /** A stored rule and its version in words ("mrp v1" → "MRP rule, version 1"); an unknown label is left as stored. */
+  ruleWords(raw) {
+    const text = String(raw || "").trim();
+    const found = /^([a-z_]+) v(\d+)/.exec(text);
+    if (!found) return text;
+    const names = {
+      mrp: "MRP rule",
+      stock_check: "Store check rule",
+      supplier_selection: "Supplier selection rule",
+      buying_route: "Buying route rule",
+      touchless_po: "Touchless order rule",
+      approval: "Approval rule",
+    };
+    const name = names[found[1]];
+    return name ? `${name}, version ${found[2]} (${text})` : text;
   },
 
   /** Where a record came from, and when it was last brought in. Never a made-up system. */

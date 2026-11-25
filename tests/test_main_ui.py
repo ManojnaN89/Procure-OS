@@ -29,6 +29,9 @@ PAGES = [
     "help",
     "settings",
     "notification-history",
+    "mrp",
+    "plan-tracker",
+    "shortages",
 ]
 
 
@@ -127,7 +130,15 @@ MENUS: dict[str, dict[str, list[str]]] = {
     "Store": {
         "Home": ["My work", "Dashboard", "Assistant", "Agent trail", "Notifications", "Help"],
         "Plan": ["Plan to RFQ", "Demand from ERP"],
-        "Stores": ["Store check", "Shortages", "Material requests", "Stock", "Goods receipt", "Receive without order", "Confirm services"],
+        "Stores": [
+            "Store check",
+            "Shortages",
+            "Material requests",
+            "Stock",
+            "Goods receipt",
+            "Receive without order",
+            "Confirm services",
+        ],
         "Buy": ["Requests", "Purchase orders"],
         "Approvals": ["Decisions", "Exceptions"],
         "Masters": ["Items", "Bills of material", "Locations"],
@@ -170,9 +181,7 @@ def test_each_role_sees_only_its_groups_and_every_screen_in_exactly_one_of_them(
         expect(page.locator(f'#navGroups .nav-section[data-section="{group}"] .nav-item:visible')).to_have_text(items)
 
     # no screen appears twice anywhere in the menu
-    routes = page.locator("#navGroups .nav-item[data-route]").evaluate_all(
-        "els => els.map(e => e.dataset.route)"
-    )
+    routes = page.locator("#navGroups .nav-item[data-route]").evaluate_all("els => els.map(e => e.dataset.route)")
     assert len(routes) == len(set(routes)), f"{role}'s menu lists a screen twice: {routes}"
 
     # the admin area is at the foot of the menu, for whoever decides something (and the Requester never)
@@ -191,7 +200,14 @@ def test_the_top_bar_keeps_company_place_and_sync_on_one_line(company: Company, 
     # one line: everything in the top bar sits within its 56 px height (nothing wrapped under it)
     bar = page.locator(".topbar").bounding_box()
     assert bar and bar["height"] <= 60, f"the top bar wrapped to {bar['height']} px"
-    for selector in ("#companyName", "#topbarSync", "#searchInput", "#themeBtn", "#notificationBellBtn", "#userMenuBtn"):
+    for selector in (
+        "#companyName",
+        "#topbarSync",
+        "#searchInput",
+        "#themeBtn",
+        "#notificationBellBtn",
+        "#userMenuBtn",
+    ):
         box = page.locator(selector).bounding_box()
         assert box and box["y"] + box["height"] <= bar["y"] + bar["height"] + 1, f"{selector} fell outside the top bar"
 
@@ -1066,3 +1082,76 @@ def test_the_exceptions_page_lists_a_waiting_decision_for_who_may_take_it_as_tex
     finally:
         db.execute(text("update proposal set status = 'expired' where id = :i"), {"i": pid})
         db.commit()
+
+
+def test_the_mrp_screen_shows_the_netting_with_the_rule_behind_it_and_the_plan_line_it_came_from(
+    company: Company, browser: Any
+) -> None:
+    """MRP, Plan to RFQ and Shortages on real payloads: one production order, one run, and the rule named beside the net."""
+    from datetime import datetime, timedelta
+
+    from p2p.formulas.calendar import IST, business_today  # noqa: PLC0415
+    from p2p.mrp import service as mrp  # noqa: PLC0415
+    from p2p.platform.sod import user  # noqa: PLC0415
+
+    db = company.db
+    day = datetime.now(IST).date()
+    import_id = db.execute(
+        text(
+            "insert into demand_import (source, files, loaded, already_loaded, rejected) values ('test', '[]'::jsonb, 1, 0, 0) returning id"
+        )
+    ).scalar_one()
+    db.execute(
+        text(
+            "insert into production_order (order_no, product_code, qty, need_by, location_code, status, import_id) "
+            "values ('MO-UI-1', 'A', 10, :d, 'WH-BLR', 'open', :i)"
+        ),
+        {"d": day + timedelta(days=7), "i": import_id},
+    )
+    db.commit()
+    run = mrp.run(db, user(company.ids["Planner"]), today=business_today())
+    no = run["no"]
+
+    page = open_app(browser, LAPTOP)
+    sign_in(page, company.emails["Planner"])
+
+    page.goto(f"{URL}/#/mrp/{no}")
+    expect(page.locator("#appContent h1")).to_contain_text("MRP run")
+    expect(page.locator("#mrpMeta")).to_contain_text(no)
+    expect(page.locator("#mrpSummary")).to_contain_text("1 to buy")
+    # the four figures of the summary strip, and the planned quantity added up by unit
+    expect(page.locator("#appContent .kpi")).to_have_count(5)
+    expect(page.locator("#mrpTable")).to_contain_text("A")
+    expect(page.locator("#mrpTable")).to_contain_text("BUY")
+    # the net carries its rule and version, not a confidence figure
+    page.locator("#appContent .why summary").first.click()
+    why = page.locator("#appContent .why-pop").first
+    expect(why).to_be_visible()
+    expect(why).to_contain_text("MRP rule, version 1 (mrp v1)")
+    expect(why).to_contain_text("max(0, gross + safety")
+    said = page.locator("#appContent").inner_text().lower()
+    assert "confidence" not in said and "% sure" not in said
+    # a planner may run and release; read-only people are told who may
+    expect(page.locator("#mrpRunBtn")).to_have_count(1)
+    # the stage strip names the run, and the plan card names the production order it answered
+    expect(page.locator("#mrpPlan .stage")).to_have_count(7)
+    expect(page.locator("#mrpPlanUsed")).to_contain_text("MO-UI-1")
+    assert page.problems == []  # type: ignore[attr-defined]
+
+    page.goto(f"{URL}/#/plan-tracker")
+    expect(page.locator("#appContent h1")).to_contain_text("Plan to RFQ")
+    expect(page.locator("#ptSummary")).to_contain_text("1 plan line")
+    expect(page.locator("#ptBody table thead")).to_contain_text("MRP run")
+    expect(page.locator("#ptBody")).to_contain_text("MO-UI-1")
+    expect(page.locator("#ptBody")).to_contain_text(no)
+    expect(page.locator("#ptStrip .stage")).to_have_count(7)
+    assert page.problems == []  # type: ignore[attr-defined]
+
+    store = open_app(browser, LAPTOP)  # nothing is short until a check is confirmed: an honest empty list
+    sign_in(store, company.emails["Store"])
+    store.goto(f"{URL}/#/shortages")
+    expect(store.locator("#appContent h1")).to_contain_text("Shortages")
+    expect(store.locator("#shBody")).to_contain_text("No shortages")
+    assert "critical" not in store.locator("#appContent").inner_text().lower()
+    assert "confidence" not in store.locator("#appContent").inner_text().lower()
+    assert store.problems == []  # type: ignore[attr-defined]
