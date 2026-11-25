@@ -74,12 +74,14 @@ people:
   - {code: U08, name: Vivek Menon, designation: IT Head, department: ITO, manager: U09, limit: "100000.00", login: ithead, roles: [requester, approver]}
   - {code: U09, name: Farah Khan, designation: Chief Financial Officer, department: MGT, manager: "", limit: "99999999.00", login: cfo, roles: [requester, approver]}
   - {code: U10, name: Sneha Pillai, designation: IT Systems Administrator, department: ITO, manager: U08, limit: "0.00", login: admin2, roles: [requester, admin]}  # the second administrator who approves control changes (D-22)
+  - {code: U11, name: Ravi Shetty, designation: IT Support Engineer, department: ITO, manager: U08, limit: "0.00", login: itsupport, roles: [requester, quality]}
 
 # how a role named in an approval chain becomes a person (the approver_role table)
 approver_roles:
   - [dept_head, department_head, null]
   - [it_head, designation, IT Head]
   - [cfo, designation, Chief Financial Officer]
+  - [finance_manager, designation, Finance Manager]
 
 # code, name, department, owner
 cost_centres:
@@ -107,9 +109,15 @@ approval_rules: |
   POA-01,po_amendment,0.00,100000.00,ANY,ANY,ANY,ANY,auto,1,2025-04-01,
   POA-02,po_amendment,100000.01,999999999.00,ANY,ANY,ANY,ANY,cfo,1,2025-04-01,
   VAR-01,price_variance,0.00,999999999.00,ANY,ANY,ANY,ANY,cfo,1,2025-04-01,
+  SC-01,short_close,0.00,25000.00,ANY,ANY,ANY,ANY,auto,1,2025-04-01,
+  SC-02,short_close,25000.01,999999999.00,ANY,ANY,ANY,ANY,cfo,1,2025-04-01,
   PAY-01,payment_run,0.00,999999999.00,ANY,ANY,ANY,ANY,cfo,1,2025-04-01,
+  ADV-01,advance,0.00,999999999.00,ANY,ANY,ANY,ANY,cfo,1,2025-04-01,
   SUP-01,supplier_activation,0.00,999999999.00,ANY,ANY,ANY,ANY,cfo,1,2025-04-01,
   FWD-01,forward_buy,0.00,999999999.00,ANY,ANY,ANY,ANY,cfo,1,2025-04-01,
+  NPO-01,non_po_invoice,0.00,50000.00,ANY,ANY,ANY,ANY,auto,1,2025-04-01,
+  NPO-02,non_po_invoice,50000.01,500000.00,ANY,ANY,ANY,ANY,finance_manager,1,2025-04-01,
+  NPO-03,non_po_invoice,500000.01,999999999.00,ANY,ANY,ANY,ANY,cfo,1,2025-04-01,
 
 # the autonomy gate (set by `demo reset`): no touchless orders here, a buyer issues every order
 autonomy:
@@ -141,8 +149,10 @@ settings:
   - [approval_otp_above, "500000.00", "Approving a purchase order above this value needs a code sent to the approver. Every decision from an email link needs a code whatever the value."]
   - [auto_approve_requires_budget, "true", Auto-approval only when budget is available]
   - [po_send_requires_confirmation, "true", A person confirms before a PO is sent to a supplier]
-  - [manual_mark_paid, "true", "Synthetic demo data only, Finance may record a payment by hand (off for every real company until settlement evidence is built)"]
-  - [grn_edit_window_days, "3", Days a goods receipt can be corrected after posting]
+  - [payment_run_otp_above, "0.00", "Approving a payment run above this total needs a one-time code (0: every run that pays money)"]
+  - [tds_auto_confirm_zero, "true", "A zero TDS under the item category's own section needs no confirmation"]
+  - [rtgs_from, "200000.00", "A payment above this goes by RTGS, else NEFT"]
+  - [grn_edit_window_days, "3", Working days after posting in which the store may reverse a goods receipt; later the purchase manager approves]
   - [invoice_receipt_mailbox, invoices@brightwave.example, Mailbox where supplier invoices arrive]
   - [request_mailbox, requests@brightwave.example, Mailbox where staff email requests]
   - [purchase_mailbox, purchase@brightwave.example, Mailbox buyers use for supplier correspondence]
@@ -150,6 +160,9 @@ settings:
   - [msme_max_days, "45", Most days a micro or small supplier may be paid in when agreed in writing (MSMED Act section 15)]
   - [msme_no_agreement_days, "15", Days a micro or small supplier must be paid in without a written agreement (MSMED Act section 15)]
   - [msme_warn_days, "7", Invoices of small suppliers reaching their deadline within this many days are listed]
+  - [non_po_duplicate_window_days, "7", "A bill without an order with the same supplier, category and total within this many days of another is asked about"]
+  - [ppv_recognition, invoice, "When accounting PPV is recognised: invoice (default), receipt or both"]
+  - [accounts_export_format, generic_csv, The accounting export file format]
 
 # Versioned as a set (task 3.2): version 1 is the full set; a later version copies the one before it with its
 # changes [key, category, value]. A match keeps the version in force on the day the invoice was received.
@@ -159,13 +172,15 @@ tolerances:
     note: Set up with the company
     values:
       - [price_pct, "2.00", Invoice price above PO price by this percent is within tolerance]
-      - [price_abs, "500.00", Or by this many rupees per line]
+      - [price_abs, "500.00", And at most this many rupees per line]
       - [qty_pct, "0.00", Invoiced quantity above received quantity is not allowed]
+      - [tax_line_abs, "1.00", GST on an invoice line may differ from the order's by at most this many rupees per tax]
       - [small_diff_abs, "100.00", Total invoice difference up to this amount is accepted]
       - [receipt_over_pct, "0.00", Receipt above ordered quantity is not accepted]
       - [supplier_change_pct, "5.00", Supplier quantity change noted by the agent up to this percent]
       - [supplier_price_pct, "2.00", Supplier price rise a buyer may accept up to this percent; above it the purchase manager decides]
       - [supplier_date_days, "3", Supplier delivery date slip accepted by the agent up to this many days]
+      - [gstr2b_diff_abs, "1.00", GSTR-2B and our books agree when each tax head and the taxable value differ by at most this]
   - version: 2
     effective_from: "2027-01-01"  # waiting to start
     note: "IT hardware: rupee tolerance per line raised"
@@ -192,7 +207,7 @@ budgets:
   locks: {through: "2026-10", by: U05, reason: Month-end close, day: 10, time: "18:00"}
   per_month:  # cost centre: total, then the total split by GL account (budgets are kept per GL)
     CC-ENG: {total: "600000.00", gl: {"1230": "400000.00", "5320": "50000.00", "5440": "150000.00"}}
-    CC-ITO: {total: "900000.00", gl: {"1230": "250000.00", "5320": "50000.00", "5440": "600000.00"}}
+    CC-ITO: {total: "930000.00", gl: {"1230": "250000.00", "5320": "50000.00", "5440": "600000.00", "5460": "30000.00"}}
     CC-ADM: {total: "450000.00", gl: {"1230": "100000.00", "5320": "100000.00", "5340": "100000.00", "5350": "120000.00", "5260": "30000.00"}}
   per_location:  # the office's own budget across its departments, checked as well as the cost centre's
     OFF-BLR: {total: "1950000.00", gl: {"1230": "750000.00", "5320": "200000.00", "5440": "750000.00", "5340": "100000.00", "5350": "120000.00", "5260": "30000.00"}}
@@ -202,6 +217,11 @@ categories:
   - {code: SWS, name: Software and cloud, kind: service, gl: 5440, stocked: false, approval_category: software, tds: 194J(a)}
   - {code: OFS, name: Office supplies, kind: goods, gl: 5320, stocked: true, approval_category: office, tds: 194Q}
   - {code: FAC, name: Facility services, kind: service, gl: 5340, stocked: false, approval_category: services, tds: 194C}
+  - {code: TEL, name: Internet and telephone, kind: service, gl: 5460, stocked: false, approval_category: services, tds: 194J(a)}
+
+# Bills without a purchase order (D-14)
+non_po_rules:
+  - {category: TEL, version: 1, effective_from: "2025-04-01", enabled: true, max_value: "100000.00", supporting_doc: "", note: Office internet}
 
 # gst: [rate before 22 Sep 2025, rate from then]; on_hand: opening stock at the office (a stocked item);
 # reorder: [reorder point, order up to, safety stock] (min-max planning; safety stock 0 when not given); gl overrides the category's account.
@@ -235,6 +255,8 @@ suppliers:
   - {code: SUP-005, name: Clean and Secure Facility Services Pvt Ltd, form: pvt_ltd, pan: CLECC0000F, state: "29", city: Bengaluru, pincode: "560100", e_invoice: false, hsn_digits: "6", msme: none, terms: NET30, turnover: 5-20cr, bank: AXIS, domain: cleansecure, categories: [FAC], tds: 194C, scopes: {FAC: [KA]}}  # local crews
   # a prospect registered by the buyer to quote for the Hyderabad office (D-03): identity not yet checked, no bank account
   - {code: SUP-006, name: Deccan Facility Management Services Pvt Ltd, form: pvt_ltd, pan: DEFCD0000M, state: "36", city: Hyderabad, pincode: "500081", e_invoice: false, hsn_digits: "6", msme: none, terms: NET30, turnover: 5-20cr, bank: HDFC, domain: deccanfacility, categories: [FAC], tds: 194C, status: prospect, registered_by: U03, registered_on: "2026-11-05"}
+  # a bill without an order (block 10): the office's internet provider
+  - {code: SUP-007, name: Nandi Fibernet Pvt Ltd, form: pvt_ltd, pan: NANCN0000F, state: "29", city: Bengaluru, pincode: "560001", e_invoice: false, hsn_digits: "6", msme: none, terms: NET30, turnover: 1.5-5cr, bank: SBI, domain: nandifibernet, categories: [TEL], contact_email: billing@nandifibernet.example, phone: "+91 00000 90017"}
 
 contracts:
   - code: CNT-0001
@@ -504,6 +526,7 @@ cutover:
   advance_terms: {PO-BLR-2627-00120: ADV30N30}  # the AC maintenance order was agreed with 30% in advance
   advances:
     - {payment_no: PAY-2627-000160, po_no: PO-BLR-2627-00120, paid_on: "2026-10-30", pct: "30", utr: HDFC26103000000160}
+  supplier_ytd_services: {SUP-003: "38000.00"}  # software services this year: 194J(a), not 194Q (block 12, E169)
 
 # The period RFQ scenario of block 5 here: two suppliers for a category that wants three quotes (see apex/company.yaml).
 period_scenarios:
@@ -513,3 +536,7 @@ period_scenarios:
 # IGST and is approved again (generator/version_scenarios.py, truth/truth_po_versions.csv)
 version_scenarios:
   - {name: P4, title: The delivery place moves to another state, item: LP-01, supplier: SUP-001, gst: "18", need_by: "2026-12-14", versions: [{location: OFF-BLR, qty: "2", price: "62000.00", price_record_version: "1", terms: NET30}, {location: OFF-HYD}]}
+
+# Standard price versions (13.2, block 0b OP-19): version 2 is 2% above version 1 from 1 December 2026.
+standard_price_versions:
+  - [LP-01, "63240.00", 2, "2026-12-01", "OEM list rise of 2%"]

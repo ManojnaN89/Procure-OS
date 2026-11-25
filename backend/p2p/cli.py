@@ -131,6 +131,44 @@ def _budget(args: argparse.Namespace) -> int:
     return 0
 
 
+def _close(args: argparse.Namespace) -> int:
+    """The month-end close: preview, then close as the Finance login given by --as (R7, gate 9)."""
+    from sqlalchemy.orm import Session
+
+    from p2p.invoices import period_close
+    from p2p.platform import permissions
+
+    with Session(routing.engine_for(args.tenant)) as db:
+        user_id = users.user_id_by_email(args.tenant, args.as_) or notifications_login(db, args.tenant, args.as_)
+        if user_id is None or not permissions.can_anywhere(db, user_id, "budget.manage"):
+            print(f"{args.as_} has no login that may close a month (budget.manage)")
+            return 1
+        try:
+            seen = period_close.preview(db, args.period)
+            for line in seen["blocking"]:
+                print(f"blocked: {line}")
+            for warn in seen["warnings"]:
+                print(f"warning: {warn['words']}")
+            if seen["blocking"]:
+                return 1
+            if args.dry_run:
+                print(f"{args.period} can close; nothing written")
+                return 0
+            done = period_close.close(db, args.period, user_id, args.reason or "month-end close")
+        except period_close.PeriodCloseError as exc:
+            print(f"not done: {exc}")
+            return 1
+    print(f"{done['period']} closed by {done['locked_by']}; received not invoiced {format_inr(done['grni_total'])}")
+    print(f"export: {done['export']['vouchers']} vouchers, debit {format_inr(done['export']['debit'])}")
+    return 0
+
+
+def notifications_login(db: object, tenant: str, person: str) -> int | None:
+    from p2p.platform import notifications
+
+    return notifications.login_of(db, tenant, person)  # type: ignore[arg-type]
+
+
 def _forward_buy(args: argparse.Namespace) -> int:
     """Forward-buy recommendations for one item or every item with a live request."""
     from sqlalchemy.orm import Session
@@ -253,7 +291,7 @@ def main(argv: list[str] | None = None) -> int:
     urepair.add_argument("tenant")
     company_cli.add_parsers(sub)
     imp = sub.add_parser("import").add_subparsers(dest="cmd", required=True)
-    for name in ("masters", "stock", "demand"):
+    for name in ("masters", "stock", "demand", "receipts"):
         one = imp.add_parser(name)
         one.add_argument("tenant")
         one.add_argument("dataset")
@@ -292,6 +330,9 @@ def main(argv: list[str] | None = None) -> int:
     ask = sub.add_parser("confirm-services")
     ask.add_argument("tenant")
     ask.add_argument("--dry-run", action="store_true")
+    cases = sub.add_parser("cases").add_subparsers(dest="cmd", required=True)
+    sweep = cases.add_parser("sweep")
+    sweep.add_argument("tenant")
     demo = sub.add_parser("demo").add_subparsers(dest="cmd", required=True)
     reset = demo.add_parser("reset")
     reset.add_argument("name", help="a company with a profile in datagen/catalog (apex, brightwave)")
@@ -322,6 +363,12 @@ def main(argv: list[str] | None = None) -> int:
     bclose.add_argument("fy")
     bclose.add_argument("--as", dest="person", required=True)
     bclose.add_argument("--note")
+    cl = sub.add_parser("close", help="preview or close a month (Finance, budget.manage)")
+    cl.add_argument("tenant")
+    cl.add_argument("period")
+    cl.add_argument("--as", dest="as_", required=True)
+    cl.add_argument("--reason")
+    cl.add_argument("--dry-run", action="store_true")
     fwd = sub.add_parser("forward-buy")
     fwd.add_argument("tenant")
     fwd.add_argument("--item")
@@ -356,6 +403,8 @@ def main(argv: list[str] | None = None) -> int:
         return company_cli.run(args)
     if args.group == "budget":
         return _budget(args)
+    if args.group == "close":
+        return _close(args)
     if args.group == "forward-buy":
         return _forward_buy(args)
     if args.group == "erp":
@@ -367,6 +416,18 @@ def main(argv: list[str] | None = None) -> int:
             worker.run_forever()
         except KeyboardInterrupt:
             pass
+        return 0
+    if args.group == "cases":
+        from sqlalchemy.orm import Session
+
+        from p2p.platform import exception_cases
+
+        with Session(routing.engine_for(args.tenant)) as db:
+            swept = exception_cases.sweep(db, args.tenant)
+        print(
+            f"{count(swept['open'], 'case')}: {swept['created']} opened, {swept['moved']} moved on, "
+            f"{swept['resolved']} resolved"
+        )
         return 0
     if args.group == "demo":
         from p2p.platform.demo import DemoError, company, reset_company
@@ -577,6 +638,7 @@ def main(argv: list[str] | None = None) -> int:
 
         from p2p.masters.importer import ImportReport, import_masters
         from p2p.masters.report import update_lines
+        from p2p.receiving import erp_receipts
         from p2p.receiving.stock import import_movements
         from p2p.requests import demand
 
@@ -587,6 +649,19 @@ def main(argv: list[str] | None = None) -> int:
                     report = demand.import_demand(
                         db, Path(args.dataset), dry_run=args.dry_run, kind=args.kind, tenant=args.tenant
                     )
+                elif args.cmd == "receipts":
+                    receipts = erp_receipts.import_receipts(db, args.tenant, Path(args.dataset), dry_run=args.dry_run)
+                    verb = "would load" if args.dry_run else "loaded"
+                    print(
+                        f"{verb} {receipts.loaded.get('goods_receipt', 0)} receipt lines; "
+                        f"{receipts.already} already, {len(receipts.changed_rows)} changed, "
+                        f"{len(receipts.rejected)} left out, {receipts.reversed} reversed ({receipts.seconds} s)"
+                    )
+                    for line_change in receipts.changed_rows:
+                        print(f"  change    {line_change}")
+                    for problem in receipts.rejected[:25]:
+                        print(f"  left out  row {problem.line}: {problem.reason}")
+                    return 1 if receipts.rejected else 0
                 else:
                     load = import_masters if args.cmd == "masters" else import_movements
                     report = load(db, Path(args.dataset), dry_run=args.dry_run)

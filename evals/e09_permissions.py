@@ -8,7 +8,7 @@ ID = "E09"
 TITLE = "Every write action is open to exactly the roles the plan names"
 REQUIREMENT = "Rule 7 and the plan: requester, buyer, approver and administrator duties are separate; nobody else can do them; nobody can without logging in"
 
-ROLES = ["Admin", "Requester", "Buyer", "Approver", "Store", "AP", "Finance"]
+ROLES = ["Admin", "Requester", "Buyer", "Approver", "Store", "Quality", "AP", "Finance"]
 
 # (method, path, body, the roles the plan lets do it). Identifiers do not exist: the permission check comes first, so a
 # role that is allowed gets 404, 409 or 422 and a role that is not gets 403.
@@ -37,21 +37,42 @@ MATRIX = [
     ("POST", "/api/purchase-orders/NOPE/acknowledge", {}, {"Buyer"}),
     ("POST", "/api/purchase-orders/NOPE/cancel", {"reason": "x"}, {"Buyer"}),
     ("POST", "/api/purchase-orders/NOPE/close-balance", {"reason": "x"}, {"Buyer"}),
+    # Block 13 (spec 10.1): short-close, GSTR-2B, standard prices, close and reconciliation writes keep their roles.
+    ("GET", "/api/purchase-orders/NOPE/close-balance/preview", None, {"Buyer"}),
+    ("POST", "/api/purchase-orders/NOPE/short-closes/1/withdraw", {}, set(ROLES)),
+    ("POST", "/api/gst/gstr2b", {}, {"AP", "Finance"}),
+    ("POST", "/api/prices/standard", {"item": "A", "price": "1", "effective_from": "2026-12-01", "reason": "x"},
+     {"Finance"}),  # fmt: skip
+    ("POST", "/api/close/periods/2026-11/close", {"reason": "x"}, {"Finance"}),
+    ("POST", "/api/reconciliation/bank-lines/999999/not-ours", {"reason": "x"}, {"Finance"}),
+    ("POST", "/api/reconciliation/vendor-statements/999/lines/1/resolve", {"note": "x"}, {"AP"}),
     ("POST", "/api/purchase-orders/NOPE/revise", {"reason": "x", "lines": [{"line_no": 1, "qty": "1"}]}, {"Buyer"}),
     ("POST", "/api/purchase-orders/NOPE/receive", {"lines": [{"line_no": 1, "qty_received": "1"}]}, {"Store"}),
     (
         "POST",
         "/api/receipts/NOPE/inspect",
         {"lines": [{"line_no": 1, "qty_accepted": "1", "qty_rejected": "0"}]},
-        {"Store"},
+        {"Store", "Quality"},  # block 9 (spec 9.1, 10.1): grn.inspect is Quality's and Store's
     ),
+    ("POST", "/api/receipts/NOPE/reverse", {"reason": "x"}, {"Store"}),
+    ("POST", "/api/returns", {"reason": "x", "lines": []}, {"Store"}),
+    ("POST", "/api/returns/NOPE/dispatch", {"challan": "x", "vehicle": "y"}, {"Store"}),
+    ("POST", "/api/returns/NOPE/outcome", {"lines": {"1": "replace"}}, {"Buyer"}),
+    ("POST", "/api/returns/NOPE/cancel", {"reason": "x"}, {"Store"}),
+    ("POST", "/api/receipt-excess/1/accept", {"version": 1, "reason": "x"}, {"Buyer"}),
+    ("POST", "/api/receipt-excess/1/return", {"reason": "x"}, {"Buyer"}),
+    ("POST", "/api/inventory/holds/1/scrap", {"qty": "1", "reason": "x"}, {"Store", "Quality"}),
     ("POST", "/api/invoices", {"supplier_code": "S", "number": "N", "date": "2026-11-06", "lines": []}, {"AP"}),
     ("POST", "/api/invoices/NOPE/rematch", None, {"AP"}),
     ("POST", "/api/invoices/NOPE/release", {"reason": "x"}, {"AP"}),
     ("POST", "/api/invoices/NOPE/cancel", {"reason": "x"}, {"AP"}),
     ("POST", "/api/payment-runs", {"run_date": "2026-11-06"}, {"Finance"}),
     ("POST", "/api/payment-runs/NOPE/file", None, {"Finance"}),
-    ("POST", "/api/payment-runs/NOPE/paid", {}, {"Finance"}),
+    ("POST", "/api/tds/confirm", {"ids": []}, {"Finance"}),
+    ("GET", "/api/tds?status=proposed", None, {"Finance"}),
+    ("POST", "/api/purchase-orders/NOPE/advance", {"reason": "x"}, {"Finance", "Buyer"}),
+    ("POST", "/api/advances/999999/recover", {"reason": "x"}, {"Finance", "Buyer"}),
+    ("POST", "/api/debit-notes", {"supplier": "NOPE", "taxable": "1", "reason": "x"}, {"AP"}),
     ("POST", "/api/payment-runs/statement", {"csv": "date,narration,debit\n2026-11-06,x,1\n"}, {"Finance"}),
     ("POST", "/api/reconciliation/vendor-statements?supplier=NOPE", None, {"AP"}),
     ("POST", "/api/reconciliation/bank-lines/999999/confirm", {"payment": "NOPE"}, {"Finance"}),
@@ -112,7 +133,6 @@ READS = [
     "/api/alerts",
     "/api/invoice-drafts",
     "/api/invoices",
-    "/api/payment-runs",
     "/api/receiving/waiting",
     "/api/inventory",
     "/api/export/requests",

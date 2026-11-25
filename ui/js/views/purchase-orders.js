@@ -190,10 +190,17 @@ const PurchaseOrdersView = {
         <div class="cell-muted">${this.esc(h.reason)} · total ${formatCurrency(h.total_before)} → ${formatCurrency(h.total_after)}${h.outcome ? ` · ${this.esc(h.outcome)}` : ""}</div>
         ${h.acknowledged ? `<div class="cell-muted">${this.esc(h.acknowledged)}</div>` : ""}
       </div>`).join("");
+    const closure = po.closure || { supply_done: false, blockers: [], short_closes: [] };
+    const blocked = (closure.blockers || []).map((b) => this.esc(b.words)).join("; ");
+    const waiting = (closure.short_closes || []).find((s) => s.status === "waiting");
+    const shorten = (closure.short_closes || []).map((s) => `
+      <div class="cell-muted" style="font-size:11.5px;">Short-close ${this.esc(s.id)}: ${this.esc(s.risk)} risk, ${formatCurrency(s.value)} — ${this.esc(s.status)}${s.approver ? ` (${this.esc(s.approver)})` : ""}</div>`).join("");
     box.innerHTML = `
       <div class="panel" style="margin-bottom:12px;">
         <div class="panel-title">Order document and changes</div>
-        <p style="margin:0 0 10px;font-size:12.5px;color:var(--text-secondary);">Version ${this.esc(c.version)}.
+        <p style="margin:0 0 8px;font-size:12.5px;color:var(--text-secondary);">Supply: ${closure.supply_done ? `complete${closure.supply_done_on ? ` (${formatDate(closure.supply_done_on)})` : ""}` : "not complete"} | Money: ${blocked || (closure.supply_done ? "settled" : "not settled")}</p>
+        ${shorten}${waiting ? `<div class="btn btn-sm" id="poShortWithdraw" style="margin:6px 0;">Withdraw the short-close</div>` : ""}
+        <p style="margin:8px 0 10px;font-size:12.5px;color:var(--text-secondary);">Version ${this.esc(c.version)}.
           <a href="#" id="poPdf" style="color:var(--accent-tint);">Open the order document (PDF)</a></p>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
           ${c.can_revise ? `<div class="btn btn-sm" id="poReviseOpen"><i class="ti ti-edit"></i>Change the order</div>` : ""}
@@ -268,10 +275,26 @@ const PurchaseOrdersView = {
         <div class="btn btn-primary btn-sm" id="poCancelGo" style="margin-top:8px;display:inline-block;">Cancel the order</div>`);
       on("poCancelGo", () => send("cancel", { reorder: document.getElementById("poCancelAgain").checked }));
     });
-    on("poCloseOpen", () => {
-      show(`<p style="margin:0;font-size:12.5px;color:var(--text-secondary);">The part the supplier has not delivered is closed. It no longer counts as stock on the way, and the supplier is told.</p>${reason}
-        <div class="btn btn-primary btn-sm" id="poCloseGo" style="margin-top:8px;display:inline-block;">Close what is still to come</div>`);
-      on("poCloseGo", () => send("close-balance", {}));
+    on("poCloseOpen", async () => {
+      const got = await API.getJSON(`/api/purchase-orders/${encodeURIComponent(po.id)}/close-balance/preview`);
+      if (!got) { document.getElementById("poChangeNote").textContent = "The preview could not be read."; return; }
+      const rows = (got.lines || []).map((l) => `<tr><td><input type="checkbox" class="close-line" value="${this.esc(l.line)}" checked aria-label="Close line ${this.esc(l.line)}"></td>
+        <td>${this.esc(l.line)}. ${this.esc(l.item)}</td><td>${this.esc(l.balance)} ${this.esc(l.uom || "")}</td><td>${formatCurrency(l.value)}</td></tr>`).join("");
+      const why = (got.flags || []).map((f) => this.esc(f.words)).join("; ") || `value within ${formatCurrency(got.value)}`;
+      const how = got.risk === "low" ? "Closes now" : `Goes to ${this.esc(got.approver)} because ${why}`;
+      show(`<div class="table-wrap"><table class="data-table"><thead><tr><th></th><th>LINE</th><th>BALANCE</th><th>VALUE</th></tr></thead><tbody>${rows}</tbody></table></div>
+        <p style="margin:8px 0 0;font-size:12.5px;"><b>${formatCurrency(got.value)}</b> · ${this.esc(how)}</p>${reason}
+        <div class="btn btn-primary btn-sm" id="poCloseGo" style="margin-top:8px;display:inline-block;">${got.risk === "low" ? "Close" : "Send for approval"}</div>`);
+      on("poCloseGo", () => {
+        const lines = Array.from(document.querySelectorAll(".close-line:checked")).map((x) => Number(x.value));
+        send("close-balance", { lines });
+      });
+    });
+    on("poShortWithdraw", async () => {
+      if (!waiting) return;
+      const r = await API.postJSON(`/api/purchase-orders/${encodeURIComponent(po.id)}/short-closes/${encodeURIComponent(waiting.id)}/withdraw`, {});
+      if (r.ok) return reload();
+      document.getElementById("poChangeNote").textContent = r.data.detail || "That did not work.";
     });
   },
 
@@ -450,6 +473,13 @@ const PurchaseOrdersView = {
           <div class="table-foot">${UI.totals([["Taxable", po.taxable], ["IGST", po.igst], ["CGST", po.cgst], ["SGST", po.sgst], ["Total", po.total]])}</div>
         </div>
         <div id="supplierMessagesBox"></div>
+        <div class="panel" style="margin-top:12px;">
+          <div class="panel-title">Goods, returns and claims</div>
+          ${po.receipts.length ? `<div style="font-size:12.5px;">Receipts: ${po.receipts.map((r) => `<a href="#/receiving/${this.esc(r.id)}" style="color:var(--accent-tint);">${this.esc(r.id)}</a>${r.status === "reversed" ? " (reversed)" : ""}`).join(", ")}</div>` : `<div class="cell-muted" style="font-size:12.5px;">No goods received yet.</div>`}
+          ${po.excess.length ? `<div style="font-size:12.5px;margin-top:6px;">Above the order: ${po.excess.map((e) => `${this.esc(e.qty)} ${this.esc(e.uom || "")} on ${this.esc(e.gr_no)} (${this.esc(e.status)})`).join(", ")}</div>` : ""}
+          ${po.returns.length ? `<div style="font-size:12.5px;margin-top:6px;">Returns: ${po.returns.map((r) => `<a href="#/returns/${this.esc(r.no)}" style="color:var(--accent-tint);">${this.esc(r.no)}</a> (${this.esc(r.status)})`).join(", ")}</div>` : ""}
+          ${po.claims.length ? `<div style="font-size:12.5px;margin-top:6px;">Recovery claims: ${po.claims.map((c) => `${this.esc(c.no)} ${formatCurrency(c.total)} (${this.esc(c.status)})`).join(", ")}</div>` : ""}
+        </div>
         </div>
         <div class="doc-side">
         <div class="panel">
@@ -463,6 +493,7 @@ const PurchaseOrdersView = {
         </div>
         ${approvalActs ? "" : this.approvalPanel(po)}
         ${dispatchActs ? "" : this.dispatchPanel(po)}
+        <div class="panel" id="advancePanel"><div class="panel-title">Advance</div><div id="advanceBox" class="cell-muted" style="font-size:12.5px;">Loading…</div></div>
         ${this.touchlessPanel(po)}
         <div id="poChangesBox"></div>
         <div id="poVersionsBox"></div>
@@ -471,6 +502,7 @@ const PurchaseOrdersView = {
         <div id="poTraceBox" style="margin-top:12px;"></div>
       `;
       this.wire(po);
+      this.mountAdvance(po);
       TracePanel.mount(document.getElementById("poTraceBox"), po.id);
       this.mountChanges(po);
       this.mountVersions(po);
@@ -479,5 +511,31 @@ const PurchaseOrdersView = {
     } catch {
       container.innerHTML = `<div class="empty-state">Couldn't load this purchase order.</div>`;
     }
+  },
+
+  async mountAdvance(po) {
+    const box = document.getElementById("advanceBox");
+    if (!box) return;
+    try {
+      const rows = (await API.getJSON("/api/advances")).filter((r) => r.po_no === po.id);
+      const live = rows[0];
+      box.innerHTML = live
+        ? `An advance of ${formatCurrency(live.gross)} (${this.esc(live.pct)}%) is <strong>${this.esc(live.status)}</strong>${live.approver ? `; approved by ${this.esc(live.approver)}` : ""}.`
+        : `<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+             <input id="advancePct" type="number" min="1" max="100" value="30" style="width:70px;padding:5px;"> %
+             <input id="advanceReason" placeholder="why the advance is needed" style="padding:5px;width:180px;">
+             <div class="btn btn-secondary btn-sm" id="requestAdvance">Request the advance</div></div>
+           <div class="cell-muted" style="font-size:11.5px;margin-top:4px;">Only up to the percentage the payment terms carry; the purchase manager approves it, then a run pays it.</div>
+           <div id="advanceNote" style="font-size:12px;color:var(--warning-text);margin-top:4px;"></div>`;
+      const button = document.getElementById("requestAdvance");
+      if (button) button.addEventListener("click", async () => {
+        const res = await API.postJSON(`/api/purchase-orders/${encodeURIComponent(po.id)}/advance`, {
+          pct: document.getElementById("advancePct").value,
+          reason: document.getElementById("advanceReason").value,
+        });
+        if (res.ok) return this.mountAdvance(po);
+        document.getElementById("advanceNote").textContent = res.data.detail || "The advance was not requested.";
+      });
+    } catch { box.textContent = "Couldn't load the advance."; }
   },
 };

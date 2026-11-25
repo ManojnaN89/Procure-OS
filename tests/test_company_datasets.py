@@ -309,8 +309,8 @@ def test_the_masters_load_into_a_new_company_with_nothing_left_out_and_one_login
     report = import_masters(db, datasets[name], dry_run=True)
 
     assert made.report.rejected == [] and report.rejected == [] and report.warnings == []
-    # nine roles, a second administrator (D-22) and, at Apex, the planner of the ERP to MRP flow (U11)
-    assert len(made.logins) == (11 if name == "apex" else 10)
+    # nine roles, quality, a second administrator (D-22) and, at Apex, the planner of the ERP to MRP flow (U11)
+    assert len(made.logins) == (12 if name == "apex" else 11)
     assert all(email.endswith(gen.CompanyProfile.named(name)["company"]["email_domain"]) for email, _, _ in made.logins)
 
 

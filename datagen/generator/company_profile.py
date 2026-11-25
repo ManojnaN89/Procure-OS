@@ -27,11 +27,13 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).parent))
 from common import Calendar, stable_hash  # noqa: E402
+import close_data  # noqa: E402
 from history import simulate  # noqa: E402
 from history_check import history_problems  # noqa: E402
 from history_close import Closing  # noqa: E402
 from history_close import write as write_tables  # noqa: E402
 from history_money import Money  # noqa: E402
+from match_scenarios import write_truth as match_truth  # noqa: E402
 from approval_scenarios import check as check_approval  # noqa: E402
 from approval_scenarios import write_approval  # noqa: E402
 from period_scenarios import check as check_period  # noqa: E402
@@ -40,8 +42,12 @@ from quote_scenarios import check as check_quotes  # noqa: E402
 from quote_scenarios import write_quotes  # noqa: E402
 from confirmation_scenarios import check as check_confirmation  # noqa: E402
 from confirmation_scenarios import write_confirmation  # noqa: E402
+from invoice_scenarios import check as check_invoice  # noqa: E402
+from invoice_scenarios import write_invoice  # noqa: E402
+from payment_scenarios import write as write_payment  # noqa: E402
 from version_scenarios import check as check_versions  # noqa: E402
 from version_scenarios import write_versions  # noqa: E402
+from receipt_scenarios import write_receipts  # noqa: E402
 from demand_scenarios import write_scenarios  # noqa: E402
 from stock_scenarios import write_stock  # noqa: E402
 import cutover  # noqa: E402
@@ -155,9 +161,72 @@ class MasterWriter:
         self.contracts()
         self.benchmarks()
         self.put("forward_buy_rule", forward_rule_rows(self.p))
+        self.price_versions()
+        self.ledger_map()
         for name in EMPTY_TABLES:
             self.put(name, [])
         return self.counts
+
+    def price_versions(self) -> None:
+        """Version 1 of every item from the item master; the profile's later versions (13.2, block 0b OP-19)."""
+        rows = [
+            {
+                "item_code": it["code"],
+                "price": it["price"],
+                "version": "1",
+                "effective_from": "2000-01-01",
+                "effective_to": "",
+                "status": "active",
+                "reason": "from the item master at setup",
+                "created_by": "system:setup",
+            }
+            for it in self.p["items"]
+        ]
+        for item, price, version, start, why in self.p.data.get("standard_price_versions") or []:
+            rows.append(
+                {
+                    "item_code": item,
+                    "price": price,
+                    "version": str(version),
+                    "effective_from": start,
+                    "effective_to": "",
+                    "status": "active",
+                    "reason": why,
+                    "created_by": "system:setup",
+                }
+            )
+            for row in rows:
+                if row["item_code"] == item and row["effective_to"] == "" and row["effective_from"] < start:
+                    row["effective_to"] = (
+                        date.fromisoformat(start) - timedelta(days=1)
+                    ).isoformat()
+        self.put("item_standard_price", rows)
+
+    def ledger_map(self) -> None:
+        """The purpose-to-ledger map the accounting export reads (2.6, R8)."""
+        ledgers = {
+            "payable_msme": ("2110", "Sundry creditors: micro and small suppliers"),
+            "payable_other": ("2120", "Sundry creditors: others"),
+            "gst_input_cgst": ("1510", "GST input: CGST"),
+            "gst_input_sgst": ("1520", "GST input: SGST"),
+            "gst_input_igst": ("1530", "GST input: IGST"),
+            "rcm_payable": ("2220", "Reverse charge GST payable"),
+            "tds_payable": ("2210", "Tax deducted at source payable"),
+            "advance": ("1610", "Advances to suppliers"),
+            "grni": ("2310", "Goods received not invoiced"),
+            "freight_inward": ("5220", "Freight inward"),
+            "round_off": (None, "Round Off"),
+            "msme_interest": (None, "Interest on delayed payment to MSME"),
+            "bank:CBA-01": (None, "HDFC Current A/c 0201"),
+        }
+        self.put(
+            "ledger_map",
+            [
+                {"purpose": purpose, "gl_code": gl or "", "ledger_name": name, "version": "1",
+                 "effective_from": "2000-01-01", "effective_to": ""}
+                for purpose, (gl, name) in ledgers.items()
+            ],
+        )  # fmt: skip
 
     def organisation(self) -> None:
         co, loc = self.p["company"], self.p["location"]
@@ -252,6 +321,21 @@ class MasterWriter:
             "approval_rule", [{**r, "location_code": r.get("location_code") or "ANY"} for r in csv.DictReader(lines)]
         )
         self.put("setting", [{"key": k, "value": v, "description": d} for k, v, d in self.p["settings"]])
+        self.put(
+            "non_po_rule",
+            [
+                {
+                    "category_code": r["category"],
+                    "version": r["version"],
+                    "effective_from": r["effective_from"],
+                    "enabled": str(r["enabled"]).lower(),
+                    "max_value": r["max_value"],
+                    "supporting_doc": r.get("supporting_doc", ""),
+                    "note": r.get("note", ""),
+                }
+                for r in self.p.data.get("non_po_rules", [])
+            ],
+        )
         rows, versions, current = [], [], {}
         for v in self.p["tolerances"]:  # each version copies the one before it with its changes
             if "values" in v:
@@ -432,6 +516,7 @@ class MasterWriter:
                 blocked_by=s.get("blocked_by", ""),
                 address=s.get("address", ""),
                 phone=s.get("phone", ""),
+                contact_email=s.get("contact_email", ""),
             )
             for s in self.p["suppliers"]
         ]
@@ -620,6 +705,7 @@ def write_history(profile: CompanyProfile, out: Path) -> dict[str, int]:
     """Twelve months of history that end at the profile's stock; the opening stock becomes the stock at its start."""
     hist = simulate(profile, out)
     tables = Closing(hist, Money(hist).run()).run()
+    tables.update(match_truth(profile))
     prices = {it["code"]: it["price"] for it in profile["items"]}
     return write_tables(out, tables, hist.opening, hist.start, hist.loc, prices)
 
@@ -639,12 +725,18 @@ def build(profile: CompanyProfile, out: Path) -> dict[str, dict[str, int]]:
     if history:
         write_stock(profile.data, out)  # held stock and the stock check scenarios, after the demand truth
         write_block3(profile, out)  # budget and forward-buy scenarios, after the stock truth they start from
+        close_data.gstr2b(profile, out)  # block 13: the GSTR-2B files and their answer key
+        close_data.price_measures(profile, out)  # PPV, contract variance, saving and the accounting export truth
+        close_data.vendor_statement_period(profile, out)
     opening = cutover.write(out, profile) if history and "cutover" in profile.data else {}
     write_approval(profile.data, out)  # the approval scenarios of block 4: every order version worked out
     write_period(profile.data, out)  # the period RFQ scenarios of block 5: suggested quantities, awards, contracts
     write_quotes(profile.data, out)  # block 6: last prices paid, negotiation briefs, the A/B case, order totals
     write_versions(profile.data, out)  # block 7: every version of each order, its tax, approver and materiality
     write_confirmation(profile.data, out)  # block 8: the supplier confirmation figures and dates
+    write_receipts(profile.data, out)  # block 9: the receipt figures of its scenarios, worked out here
+    write_invoice(profile, out)  # block 10: bills without an order, their tax and due dates
+    write_payment(profile.data, out)  # block 12: the payment figures (Y1-Y10) from the spec's own arithmetic
     manifest = {
         "dataset": profile.dataset,
         "profile": profile.name,
@@ -718,6 +810,7 @@ REFERENCES = [
     ("market_benchmark", "region_code", "region", "code"),
     ("market_benchmark", "entered_by", "user", "code"),
     ("market_benchmark", "verified_by", "user", "code"),
+    ("non_po_rule", "category_code", "category", "code"),
 ]
 # an input column of this name must name a row of that table
 INPUT_REFERENCES = {
@@ -738,7 +831,7 @@ def _column(path: Path, column: str) -> set[str]:
 def check(out: Path, profile: CompanyProfile | None = None) -> list[str]:
     """What is wrong with the dataset, in plain words. Empty when it is as designed."""
     problems = common_problems(out) + check_approval(out) + check_period(out) + check_quotes(out) + check_versions(out)
-    problems += check_confirmation(out)
+    problems += check_confirmation(out) + check_invoice(out)
     if problems:
         return problems
     m = out / "master"
@@ -806,7 +899,7 @@ def check(out: Path, profile: CompanyProfile | None = None) -> list[str]:
         edges = [Decimal(0)] + [hi + Decimal("0.01") for _, hi in spans[:-1]]
         if [lo for lo, _ in spans] != edges or spans[-1][1] != Decimal(TOP):
             problems.append(f"approval bands for {'/'.join(key)} leave a gap or overlap")
-    for document in ("request", "po", "price_variance", "payment_run", "supplier_activation"):
+    for document in ("request", "po", "price_variance", "payment_run", "supplier_activation", "short_close"):
         if not any(k[0] == document for k in bands):
             problems.append(f"no approval rule for {document}")
 
@@ -884,6 +977,8 @@ def check(out: Path, profile: CompanyProfile | None = None) -> list[str]:
 
     problems += _scope_problems(t)
     problems += _version_problems(t)
+    problems += _close_problems(t)
+    problems += _gstr2b_problems(out)
     problems += _benchmark_problems(t)
     problems += _input_problems(out, t)
     problems += block3_problems(out, profile)
@@ -950,6 +1045,46 @@ def _scope_problems(t: dict[str, list[dict[str, str]]]) -> list[str]:
                     problems.append(
                         f"two prices of {a['item_code']} from {a['supplier_code']} overlap in dates and scope"
                     )
+    return problems
+
+
+def _close_problems(t: dict[str, list[dict[str, str]]]) -> list[str]:
+    """Standard price versions do not overlap; every ledger purpose is mapped once; the short_close bands are above."""
+    problems: list[str] = []
+    by_item: dict[str, list[tuple[str, str]]] = defaultdict(list)
+    for r in t["item_standard_price"]:
+        by_item[r["item_code"]].append((r["effective_from"], r["effective_to"] or "9999-12-31"))
+    for item, spans in by_item.items():
+        spans.sort()
+        for (start, end), (next_start, _) in zip(spans, spans[1:], strict=False):
+            if next_start <= end:
+                problems.append(f"standard price versions of {item} overlap on {next_start}")
+        if spans[0][0] > "2000-01-01":
+            problems.append(f"standard prices of {item} do not start at version 1")
+    purposes = [r["purpose"] for r in t["ledger_map"]]
+    for purpose in ("payable_msme", "payable_other", "gst_input_cgst", "gst_input_sgst", "gst_input_igst",
+                    "rcm_payable", "tds_payable", "advance", "grni", "freight_inward", "round_off",
+                    "msme_interest", "bank:CBA-01"):
+        if purpose not in purposes:
+            problems.append(f"ledger_map has no row for {purpose}")
+    return problems
+
+
+def _gstr2b_problems(out: Path) -> list[str]:
+    """Every GSTR-2B document traces to a history invoice, except the one planted only in 2B (G5)."""
+    truth = out / "truth" / "truth_gstr2b.csv"
+    files = sorted((out / "gst").glob("gstr2b_*.json")) if (out / "gst").is_dir() else []
+    if not truth.exists() or not files:
+        return ["the GSTR-2B files or their truth file are missing"]
+    known = {
+        "".join(c for c in r["supplier_invoice_no"].upper() if c.isalnum())
+        for r in read(out / "history" / "invoice.csv")
+    }
+    problems = []
+    for r in read(truth):
+        doc = "".join(c for c in r["doc"].upper() if c.isalnum())
+        if r["outcome"] != "only_2b" and doc not in known and not doc.startswith("2BONLY"):
+            problems.append(f"GSTR-2B truth doc {r['doc']} traces to no history invoice")
     return problems
 
 
@@ -1041,10 +1176,16 @@ def _change_problems(out: Path, files: dict[str, list[dict[str, str]]]) -> list[
             if (r["plan_no"], r["department"]) not in joiners:
                 problems.append(f"changes/{folder.name}: joiner plan {r['plan_no']}/{r['department']} was never loaded")
         if "production_order_line" in got:
-            sent = [o for o in got.get("production_order", []) if o["order_no"] in {ln["order_no"] for ln in got["production_order_line"]}]
+            sent = [
+                o
+                for o in got.get("production_order", [])
+                if o["order_no"] in {ln["order_no"] for ln in got["production_order_line"]}
+            ]
             wanted = [{**ln, "status": ""} for ln in production_lines(files.get("bom", []), sent)]
             if wanted != got["production_order_line"]:
-                problems.append(f"changes/{folder.name}: the lines are not the bill of materials times the order quantities")
+                problems.append(
+                    f"changes/{folder.name}: the lines are not the bill of materials times the order quantities"
+                )
     return problems
 
 
@@ -1066,6 +1207,15 @@ def _profile_problems(
         if source == "location_head" and any(not loc["head_user"] for loc in t["location"]):
             problems.append(f"role {role}: a location has no head")
     plans = {**profile["budgets"]["per_month"], **profile["budgets"]["per_location"]}
+    cats = {c["code"]: c for c in t["category"]}
+    for r in t["non_po_rule"]:
+        what = f"non_po_rule {r['category_code']} v{r['version']}"
+        if r["category_code"] not in cats:
+            problems.append(f"{what}: the category does not exist")
+        elif cats[r["category_code"]]["stocked"] == "true":
+            problems.append(f"{what}: a stocked category is never billed without an order")
+        if Decimal(r["max_value"]) <= 0:
+            problems.append(f"{what}: max_value must be above zero")
     for holder, plan in plans.items():
         if sum((Decimal(v) for v in plan["gl"].values()), Decimal(0)) != Decimal(plan["total"]):
             problems.append(f"budget of {holder}: the GL split does not add up to {plan['total']}")

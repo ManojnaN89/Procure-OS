@@ -36,8 +36,9 @@ from sqlalchemy.orm import Session
 import p2p.platform.demo as demo
 from p2p.agents import autonomy
 from p2p.formulas.calendar import business_today, pin_today, today_is_pinned
+from p2p.invoices import bank_statement, settlement
 from p2p.main import app
-from p2p.platform import audit, routing, tenants, worker
+from p2p.platform import audit, routing, tenants, users, worker
 from p2p.requests import replenishment
 from p2p.sourcing import closing
 
@@ -71,6 +72,9 @@ LATER = (
     "period RFQ: award waiting for the director",
     "quotation request with a negotiation brief",
     "quotation request closed short, a case for the buyer",
+    "goods above an order, waiting for the buyer",
+    "bill without an order, waiting for authorisation",
+    "order short-closed, supply done and money open",
 )
 STAGES = EARLY + LATER
 
@@ -307,14 +311,79 @@ class _Run:
             body["irn"] = hashlib.sha256(f"{head[0]}|{number}".encode()).hexdigest().upper()
         return dict(self.call(AP, "POST", "/api/invoices", body))
 
+    def bill(self) -> dict[str, Any]:
+        """A bill without an order: Sahyadri's internet bill, with its copy uploaded first, waiting for the plant head."""
+        self._invoice_seq += 1
+        number = f"SNL/{self.today:%y%m}/{self._invoice_seq:04d}"
+        self.db.rollback()
+        uploaded = self.client.post(
+            "/api/files?doc_type=invoice_evidence",
+            files={"file": ("bill.pdf", b"%PDF-1.4\n% synthetic bill copy\n", "application/pdf")},
+            headers=self.who(AP),
+        )
+        if uploaded.status_code != 201:
+            raise demo.DemoError(f"{AP}: the bill copy could not be uploaded: {uploaded.status_code}")
+        body: dict[str, Any] = {
+            "supplier_code": "SUP-010",
+            "kind": "non_po",
+            "category_code": "UTL",
+            "cost_centre_code": "CC-ADM",
+            "number": number,
+            "date": self.today.isoformat(),
+            "documents": [{"id": uploaded.json()["id"], "kind": "copy"}],
+            "lines": [
+                {"description": "Internet lease line, 100 Mbps", "qty": "1", "unit_price": "15000.00", "gst_rate": "18"}
+            ],
+        }
+        gstin, e_invoice = self.q("select gstin, e_invoice_applicable from supplier where code = 'SUP-010'")[0]
+        if e_invoice:
+            from p2p.invoices import einvoice  # noqa: PLC0415 - only the demo bill's IRN needs it
+
+            body["irn"] = einvoice.irn_of(str(gstin), self.today, "INV", number)
+        self.db.rollback()
+        return dict(self.call(AP, "POST", "/api/invoices", body))
+
     def payment_run(self) -> str:
-        """Finance plans a run of what is due, in the window that takes the one invoice waiting."""
-        made = self.call(FINANCE, "POST", "/api/payment-runs", {"run_date": self.day(), "window_days": 120})
+        """Finance plans a run of what is due, on the next working day of the payment calendar."""
+        from p2p.platform import reference  # noqa: PLC0415 - only the demo seed needs the calendar here
+
+        calendar = reference.calendar_for(self.db)
+        day = self.today if calendar.is_working_day(self.today) else calendar.next_working_day(self.today)
+        made = self.call(FINANCE, "POST", "/api/payment-runs", {"run_date": day.isoformat(), "window_days": 120})
         return str(made.get("run") or made.get("id") or made.get("no"))
 
     def approve_run(self, run: str) -> None:
-        proposal = self.q("select proposal_id from payment_run where no = :r", r=run)[0][0]
-        self.call(DIRECTOR, "POST", f"/api/admin/proposals/{proposal}/approve", {})
+        """The director approves on the run's page. The demo seed has no mailbox to read a code from, so the setting is
+        raised for this one approval and put back (the walk-through shows the real code from Mailpit)."""
+        self.db.execute(text("update org_setting set value = '999999999.00' where key = 'payment_run_otp_above'"))
+        self.db.commit()
+        try:
+            self.call(DIRECTOR, "POST", f"/api/payment-runs/{run}/approve", {"code": None})
+        finally:
+            self.db.rollback()
+            self.db.execute(text("update org_setting set value = '0.00' where key = 'payment_run_otp_above'"))
+            self.db.commit()
+
+    def settle_run(self, run_no: str) -> None:
+        """Finance records each payment with its bank reference, then the bank's statement settles them."""
+        finance = users.user_id_by_email(self.slug, self._email.get(FINANCE, ""))
+        if finance is None:
+            raise demo.DemoError("the company has no Finance login")
+        run_date = self.q("select run_date from payment_run where no = :r", r=run_no)[0][0]
+        earlier = self.today
+        pin_today(run_date)
+        try:
+            pays = self.q("select no, amount from payment where run_no = :r order by no", r=run_no)
+            rows = ["date,utr,narration,debit,credit"]
+            for n, (pay_no, amount) in enumerate(pays, start=1):
+                utr = f"HDFC{run_date:%y%m%d}{n:08d}"
+                settlement.record(
+                    self.db, str(pay_no), finance, utr=utr, value_date=run_date, evidence=None, tenant=self.slug
+                )
+                rows.append(f"{run_date.isoformat()},{utr},NEFT {pay_no} DEMO,{amount},0.00")
+            bank_statement.import_statement(self.db, "\n".join(rows) + "\n", finance, today=run_date, tenant=self.slug)
+        finally:
+            pin_today(earlier)
 
 
 def _stage(run: _Run, label: str, number: str) -> None:
@@ -344,6 +413,9 @@ def populate(slug: str = demo.MAIN) -> Populated:
         except Exception as exc:  # noqa: BLE001 - the early stages stand; the report says where the rest stopped
             run.out.stopped = f"{type(exc).__name__}: {exc}"
         run.work()
+        from p2p.invoices import price_measures  # noqa: PLC0415 - block 13's measures for the cases just made
+
+        price_measures.record(run.db, business_today())
         run.out.low_items_left = _still_low(run)
     finally:
         run.db.rollback()
@@ -437,9 +509,19 @@ def _later(run: _Run) -> None:
     paid_run = run.payment_run()
     run.approve_run(paid_run)
     run.call(FINANCE, "POST", f"/api/payment-runs/{paid_run}/file")
-    run.call(FINANCE, "POST", f"/api/payment-runs/{paid_run}/paid", {"paid_on": run.day()})
+    run.settle_run(paid_run)
     run.work()
     _stage(run, LATER[9], first["invoice"])
+
+    # Block 13: a part-delivered contract order whose balance the buyer closes below the limit; supply is complete and
+    # the money is still open, so the order waits for its invoice and settlement
+    _, po = run.contract_order("RM-05", 10, "Shafts for the January service kits")
+    run.approve_order(po)
+    run.send_order(po)
+    run.receive(po, Decimal("0.5"))
+    run.call(BUYER, "POST", f"/api/purchase-orders/{po}/close-balance",
+             {"reason": "The supplier cannot make the rest this quarter"})  # fmt: skip
+    _stage(run, LATER[13], po)
 
     po = run.received_order("RM-04", 10, "Impellers for the service centre")
     _expect(run.invoice(po), "approved", "the invoice of the second run")
@@ -465,8 +547,26 @@ def _later(run: _Run) -> None:
     reason = "The supplier's price rose and the stock is needed"
     run.call(AP, "POST", f"/api/invoices/{blocked['invoice']}/release", {"reason": reason})
     _stage(run, LATER[6], blocked["invoice"])
+    bill = run.bill()
+    if bill.get("status") != "awaiting_authorisation":
+        raise demo.DemoError(f"the bill without an order should wait for its authoriser, is {bill.get('status')}")
+    _stage(run, LATER[13], bill["invoice"])
     _period(run)
     _quotes(run)
+
+    # Goods above an order: the store takes in two more than ordered and they wait for the buyer (block 9)
+    _, po = run.contract_order("RM-02", 10, "Bearings for the fitters")
+    run.approve_order(po)
+    run.send_order(po)
+    run.call(
+        STORE, "POST", f"/api/purchase-orders/{po}/receive",
+        {"challan": f"DC-{po[-5:]}", "vehicle": "MH12AB1234",
+         "lines": [{"line_no": 1, "qty_received": "12"}]},
+    )  # fmt: skip
+    waiting = run.q("select id from receipt_excess where po_no = :p and status = 'waiting'", p=po)
+    if not waiting:
+        raise demo.DemoError(f"the two bearings above {po} should wait for the buyer")
+    _stage(run, LATER[13], po)
 
 
 def _period(run: _Run) -> None:

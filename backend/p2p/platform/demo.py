@@ -25,7 +25,7 @@ machine. Running it twice leaves one company and one set of logins.
 import importlib.util
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -157,6 +157,7 @@ ROLE_ORDER = (
     ("ap", "AP"),
     ("buyer", "Buyer"),
     ("store", "Store"),
+    ("quality", "Quality"),
     ("approver", "Approver"),
     ("planner", "Planner"),  # the ERP-to-MRP demo's planner: Run MRP and release, and the master data it reads
 )
@@ -299,6 +300,18 @@ def reset_company(
         configure(db, demo, slug)
         configure_autonomy(db, demo)
         request_jobs.queue_daily_check(db, slug)
+        from p2p.platform import exception_cases  # noqa: PLC0415 - cases build on the platform
+
+        exception_cases.schedule(slug)
+        from p2p.invoices import payment_jobs  # noqa: PLC0415 - block 12 schedules the daily run lapse
+
+        payment_jobs.schedule(slug, payment_jobs.next_run(datetime.now(UTC)))
+        from p2p.invoices import price_measures  # noqa: PLC0415 - block 13's daily job
+        from p2p.orders import closure  # noqa: PLC0415
+
+        closure.schedule(slug)
+        price_measures.record(db, business_today())  # the measures of what the dataset already holds
+        price_measures.schedule(slug)
         if with_order or with_mrp:  # the acknowledged order is coming supply when the import proposes the check
             result.order = start_order(db, demo, slug)
         if with_mrp:

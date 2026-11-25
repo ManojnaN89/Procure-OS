@@ -10,6 +10,7 @@ table). The administrator, who sees everything, must get exactly that set and no
 only the kinds its permissions allow, and "mine" only what that role must act on.
 """
 
+import json
 from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta
 from typing import Any
@@ -33,9 +34,17 @@ IST = ZoneInfo("Asia/Kolkata")
 RECEIVABLE = ("sent", "acknowledged", "part_received")
 SEE = {  # the kind: permissions that let a role see it (the screen's specification, not the code's)
     "invoice": {"invoice.view", "invoice.match", "invoice.approve"},
+    "invoice_authorise": {"invoice.view", "invoice.match", "invoice.approve"},
+    "invoice_approve": {"invoice.view", "invoice.match", "invoice.approve"},
+    "invoice_sender_check": {"invoice.view", "invoice.book", "invoice.match"},
     "unordered": {"grn.create", "grn.unordered_approve", "po.create"},
     "service": {"po.create"},
     "approval": {"request.approve"},
+    "inspection": {"grn.create", "grn.inspect"},  # block 9 (spec 9.1, 10.1)
+    "return_draft": {"grn.create", "po.create"},
+    "receipt_excess": {"po.create"},
+    "return_outcome": {"po.create"},
+    "held_stock": {"stock.view", "stock.quality"},
 }
 SUPPLIER_ACT = {"rfq": "rfq.create", "ack": "po.send", "late": "po.create"}
 
@@ -67,9 +76,11 @@ def oracle(db: Any, today: date) -> dict[tuple[str, str], dict[str, Any]]:
     name = {r["code"]: r["name"] for r in q("select code, name from org_user")}
     want: dict[tuple[str, str], dict[str, Any]] = {}
 
-    for i in q("select * from invoice where type = 'invoice' and status = 'blocked' and payment_block <> 'duplicate'"):
+    for i in q(
+        "select * from invoice where type = 'invoice' and status = 'blocked' and payment_block <> 'duplicate'"
+    ):
         release = q(
-            "select 1 from proposal where action = 'invoice.release_block' and status = 'pending' and payload->>'invoice' = :n",
+            "select payload from proposal where action = 'invoice.release_block' and status = 'pending' and payload->>'invoice' = :n",
             n=i["no"],
         )
         codes = [
@@ -81,7 +92,27 @@ def oracle(db: Any, today: date) -> dict[tuple[str, str], dict[str, Any]]:
             )
         ]
         if release:
-            owner, act = "Finance or an approver", "invoice.approve"
+            body = release[0]["payload"] or {}
+            if body.get("kind") == "price":
+                who = next(
+                    (
+                        r
+                        for r in q("select code, name, designation from org_user")
+                        if r["code"] == body.get("approver")
+                    ),
+                    None,
+                )
+                owner = (
+                    f"{who['designation']}: {who['name']}"
+                    if who
+                    else "the price rule's approver"
+                )
+                act = (
+                    None  # only the person named (or their deputy) acts; Finance cannot
+                )
+            else:
+                owner = "Finance or an approver"
+                act = "invoice.approve"
         elif codes and codes[0] == "service_not_confirmed":
             owner, act = "Requester", None
         else:
@@ -93,22 +124,72 @@ def oracle(db: Any, today: date) -> dict[tuple[str, str], dict[str, Any]]:
             "reason": i["block_reason"],
         }
 
+    # block 10 (spec 10.1): the bills without an order waiting past their 18 working hours, and an invoice mail whose
+    # sender failed authentication (that one at once)
+    profile = {r["user_id"]: r["display_name"] for r in q("select user_id, display_name from user_profile")}
+    now = datetime.now(IST)
+    for t in q(
+        "select id, kind, assignee, payload, due_at, created_at from task "
+        "where kind in ('invoice_authorise', 'invoice_approve', 'invoice_sender_check') "
+        "and status in ('open', 'overdue')"
+    ):
+        p = t["payload"] or {}
+        if t["kind"] == "invoice_sender_check":
+            ref = str(p.get("email_id") or t["id"])
+            want[("invoice_sender_check", ref)] = {
+                "owner": f"AP: {profile.get(int(t['assignee']), 'a person')}",
+                "act": None,
+                "since": _day(t["created_at"]),
+            }
+            continue
+        if t["due_at"] > now:
+            continue
+        person = p.get("person")
+        want[(t["kind"], str(p.get("invoice_no")))] = {
+            "owner": f"Named person: {name.get(str(person), person) if person else 'not assigned'}",
+            "act": None,
+            "since": _day(t["due_at"]),
+        }
+
     for u in q(
         "select u.*, p.status as proposal, o.status as po_status from unordered_receipt u "
         "left join proposal p on p.id = u.proposal_id left join po o on o.no = u.po_no"
     ):
-        state = "rejected" if u["status"] == "pending" and u["proposal"] in ("rejected", "expired") else u["status"]
+        state = (
+            "rejected"
+            if u["status"] == "pending" and u["proposal"] in ("rejected", "expired")
+            else u["status"]
+        )
         if state == "pending":
             owner, act = "Purchase manager", "grn.unordered_approve"
         elif state == "approved":
             owner, act = "Buyer", "po.create"
-        elif state == "rejected" or (state == "ordered" and u["po_status"] in RECEIVABLE):
+        elif state == "rejected" or (
+            state == "ordered" and u["po_status"] in RECEIVABLE
+        ):
             owner, act = "Store", "grn.create"
         elif state == "ordered":
             owner, act = "Buyer", "po.send"
         else:
             continue  # received or returned: done
-        want[("unordered", u["no"])] = {"owner": owner, "act": act, "since": u["received_on"], "reason": u["reason"]}
+        want[("unordered", u["no"])] = {
+            "owner": owner,
+            "act": act,
+            "since": u["received_on"],
+            "reason": u["reason"],
+        }
+
+    for h in q(
+        "select h.id, h.quality, h.left_qty, h.held_at, coalesce(i.name, h.item_code) as item from stock_hold h "
+        "left join item i on i.code = h.item_code where h.closed_at is null and h.left_qty > 0 "
+        "and not (h.source = 'receipt' and exists (select 1 from goods_receipt g where g.no = h.gr_no "
+        "and g.inspection_status = 'pending'))"
+    ):
+        want[("held_stock", f"HOLD-{h['id']}")] = {
+            "owner": "Store",
+            "act": "stock.quality",
+            "since": _day(h["held_at"]),
+        }
 
     for ln in q(
         "select l.po_no, l.need_by, r.requester from po_line l join po p on p.no = l.po_no "
@@ -131,25 +212,71 @@ def oracle(db: Any, today: date) -> dict[tuple[str, str], dict[str, Any]]:
             "owner": f"Approver: {name.get(who, who)}", "act": None, "since": _day(s["opened_at"]),
         }  # fmt: skip
 
+    for g in q(
+        "select g.no, g.received_by, g.gate_entry_at from goods_receipt g "
+        "where g.inspection_status = 'pending' and g.status = 'posted'"
+    ):
+        want[("inspection", g["no"])] = {
+            "owner": "Quality", "act": "grn.inspect", "since": _day(g["gate_entry_at"]),
+        }  # fmt: skip
+
+    for r in q("select no, created_at from supplier_return where status = 'draft'"):
+        want[("return_draft", r["no"])] = {
+            "owner": "Store", "act": "grn.create", "since": _day(r["created_at"]),
+        }  # fmt: skip
+
+    for t in q(
+        "select id, kind, title, assignee, payload, created_at from task "
+        "where kind in ('receipt_excess', 'return_outcome') and status in ('open', 'overdue')"
+    ):
+        payload = t["payload"] or {}
+        ref = str(payload.get("po_no") or payload.get("return_no") or t["id"])
+        want[(t["kind"], ref)] = {
+            "owner": "Buyer", "act": "po.create", "since": _day(t["created_at"]),
+        }  # fmt: skip
+
     for p in q(
         "select * from proposal where status = 'pending' and action not in ('invoice.release_block', 'receipt.unordered')"
     ):
-        roles = [r["role"] for r in q("select role from role_permission where action = :a", a=p["required_permission"])]
+        roles = [
+            r["role"]
+            for r in q(
+                "select role from role_permission where action = :a",
+                a=p["required_permission"],
+            )
+        ]
         want[("proposal", f"Proposal {p['id']}")] = {
             "owner": " or ".join(sorted(roles)), "act": p["required_permission"], "since": _day(p["created_at"]),
         }  # fmt: skip
 
     closed = {
-        r["holiday_date"] for r in q("select holiday_date from ref_holiday where kind = 'closed' and scope = 'central'")
+        r["holiday_date"]
+        for r in q(
+            "select holiday_date from ref_holiday where kind = 'closed' and scope = 'central'"
+        )
     }
     for f in q("select no, due_date from rfq where status = 'sent' and due_date < :d and not exists (select 1 from quote x where x.rfq_no = rfq.no)", d=today):  # fmt: skip
-        want[("supplier", f["no"])] = {"owner": "Buyer", "act": SUPPLIER_ACT["rfq"], "since": f["due_date"]}
+        want[("supplier", f["no"])] = {
+            "owner": "Buyer",
+            "act": SUPPLIER_ACT["rfq"],
+            "since": f["due_date"],
+        }
     ack_days = int(
-        (q("select value from org_setting where key = 'supplier_ack_due_days'") or [{"value": "2"}])[0]["value"] or 2
+        (
+            q("select value from org_setting where key = 'supplier_ack_due_days'")
+            or [{"value": "2"}]
+        )[0]["value"]
+        or 2
     )
-    for p in q("select no, sent_at from po where status = 'sent' and sent_at is not null"):
+    for p in q(
+        "select no, sent_at from po where status = 'sent' and sent_at is not null"
+    ):
         if today > _add_working(_day(p["sent_at"]), ack_days, closed):
-            want[("supplier", p["no"])] = {"owner": "Buyer", "act": SUPPLIER_ACT["ack"], "since": _day(p["sent_at"])}
+            want[("supplier", p["no"])] = {
+                "owner": "Buyer",
+                "act": SUPPLIER_ACT["ack"],
+                "since": _day(p["sent_at"]),
+            }
     # block 8 spec 8.6.2: a line is due on its promised date, else its need-by date; a line with only a need-by counts
     late = q(
         "select l.po_no, min(coalesce(l.promised_date, l.need_by)) as oldest from po_line l join po on po.no = l.po_no "
@@ -159,8 +286,15 @@ def oracle(db: Any, today: date) -> dict[tuple[str, str], dict[str, Any]]:
         d=today,
     )
     for p in late:
-        want.setdefault(("supplier", p["po_no"]), {"owner": "Buyer", "act": SUPPLIER_ACT["late"], "since": p["oldest"]})
-        want[("supplier-late", p["po_no"])] = {"owner": "Buyer", "act": SUPPLIER_ACT["late"], "since": p["oldest"]}
+        want.setdefault(
+            ("supplier", p["po_no"]),
+            {"owner": "Buyer", "act": SUPPLIER_ACT["late"], "since": p["oldest"]},
+        )
+        want[("supplier-late", p["po_no"])] = {
+            "owner": "Buyer",
+            "act": SUPPLIER_ACT["late"],
+            "since": p["oldest"],
+        }
     for v in want.values():
         v["age"] = _working_days(v["since"], today, closed)
     return want
@@ -178,9 +312,13 @@ def _plant(world: Any, client: TestClient, out: Outcome) -> dict[str, str]:
     planted: dict[str, str] = {}
     store = world.headers("Store")
     item = db.execute(
-        text("select code, category_code from item where kind = 'goods' and active order by code limit 1")
+        text(
+            "select code, category_code from item where kind = 'goods' and active order by code limit 1"
+        )
     ).one()
-    supplier = db.execute(text("select code from supplier where status = 'active' order by code limit 1")).scalar_one()
+    supplier = db.execute(
+        text("select code from supplier where status = 'active' order by code limit 1")
+    ).scalar_one()
     loc = lib.location()
     body = {
         "supplier_code": supplier,
@@ -190,14 +328,20 @@ def _plant(world: Any, client: TestClient, out: Outcome) -> dict[str, str]:
         "reason": "E44: came without an order",
     }
     for label in ("unordered pending", "unordered approved", "unordered rejected"):
-        r = client.post("/api/unordered-receipts", headers=store, json={**body, "reason": f"E44 {label}"})
+        r = client.post(
+            "/api/unordered-receipts",
+            headers=store,
+            json={**body, "reason": f"E44 {label}"},
+        )
         if r.status_code != 200:
             out.find("high", f"could not plant {label}: {r.text[:160]}")
             continue
         planted[label] = r.json()["receipt"]
     if "unordered approved" in planted:
         client.post(
-            f"/api/unordered-receipts/{planted['unordered approved']}/approve", headers=world.org_headers(pm), json={}
+            f"/api/unordered-receipts/{planted['unordered approved']}/approve",
+            headers=world.org_headers(pm),
+            json={},
         )
     if "unordered rejected" in planted:
         client.post(
@@ -207,9 +351,16 @@ def _plant(world: Any, client: TestClient, out: Outcome) -> dict[str, str]:
         )
 
     # a service, asked for by an approver who has a login, due five days ago and not confirmed
-    template_po = dict(db.execute(text("select * from po order by no limit 1")).mappings().one())
+    template_po = dict(
+        db.execute(text("select * from po order by no limit 1")).mappings().one()
+    )
     template_line = dict(
-        db.execute(text("select * from po_line where po_no = :p limit 1"), {"p": template_po["no"]}).mappings().one()
+        db.execute(
+            text("select * from po_line where po_no = :p limit 1"),
+            {"p": template_po["no"]},
+        )
+        .mappings()
+        .one()
     )
     requester = approvers[-1]
     db.execute(
@@ -242,9 +393,53 @@ def _plant(world: Any, client: TestClient, out: Outcome) -> dict[str, str]:
             "insert into approval_step (request_no, round, step, role, approver, status, opened_at, reminded_at) "
             "values ('E44-WAIT', 1, 1, 'manager', :a, 'pending', :o, :o)"
         ),
-        {"a": pm, "o": datetime.combine(lib.TODAY - timedelta(days=3), datetime.min.time(), IST)},
+        {
+            "a": pm,
+            "o": datetime.combine(
+                lib.TODAY - timedelta(days=3), datetime.min.time(), IST
+            ),
+        },
     )
     planted["approval"] = "E44-WAIT"
+
+    # block 9 (spec 9.1, 9.5, 9.7 and 10.1): a receipt waiting for inspection, an excess and a return outcome for the
+    # buyer, and a draft return for the store
+    place = template_po["ship_to_location"]
+    db.execute(
+        text(
+            "insert into goods_receipt (no, po_no, location_code, received_by, inspection_status, posted_by) "
+            "values ('E44-GR', :p, :l, 'U02', 'pending', '1')"
+        ),
+        {"p": template_po["no"], "l": place},
+    )
+    db.execute(
+        text("insert into receipt_excess (gr_no, po_no, po_line_no, qty, uom) values ('E44-GR', :p, :l, 1, 'NOS')"),
+        {"p": template_po["no"], "l": template_line["line_no"]},
+    )
+    supplier = db.execute(text("select code from supplier where status = 'active' order by code limit 1")).scalar_one()
+    db.execute(
+        text(
+            "insert into supplier_return (no, supplier_code, location_code, status, source, reason, created_by) "
+            "values ('E44-RTN', :s, :l, 'draft', 'store', 'E44: cracked on arrival', 'U02')"
+        ),
+        {"s": supplier, "l": place},
+    )
+    buyer = world.logins["Buyer"]
+    for kind, title, ref in (
+        ("receipt_excess", "1 NOS above E44-PO on E44-GR", template_po["no"]),
+        ("return_outcome", "Agree the replacement on E44-RTN", template_po["no"]),
+    ):
+        db.execute(
+            text(
+                "insert into task (kind, title, assignee, sla_hours, due_at, payload) values "
+                "(:k, :t, :a, 18, now(), cast(:p as jsonb))"
+            ),
+            {"k": kind, "t": title, "a": buyer, "p": json.dumps({"po_no": ref, "link": "#/returns"})},
+        )
+    planted["inspection"] = "E44-GR"
+    planted["return_draft"] = "E44-RTN"
+    planted["receipt_excess"] = template_po["no"]
+    planted["return_outcome"] = template_po["no"]
     db.commit()
 
     # a decision waiting, and a release asked for on one blocked invoice
@@ -260,9 +455,57 @@ def _plant(world: Any, client: TestClient, out: Outcome) -> dict[str, str]:
         )
     ).scalar()
     if blocked:
-        invoices.request_release(db, blocked, "E44: agreed with the supplier", world.logins["AP"])
+        invoices.request_release(
+            db, blocked, "E44: agreed with the supplier", world.logins["AP"]
+        )
         db.commit()
         planted["release"] = blocked
+    # block 10 (spec 10.1): a bill without an order with each of its two decisions overdue, and an invoice mail whose
+    # sender failed authentication
+    db.execute(
+        text(
+            "insert into invoice (no, type, kind, supplier_code, supplier_invoice_no, dedupe_key, invoice_date, fy, "
+            "received_on, taxable, cgst, sgst, total, status, payment_block, category_code, cost_centre_code, "
+            "authoriser, entered_by) values ('E44-BILL', 'invoice', 'non_po', 'SUP-010', 'E44/BILL', 'E44BILL', :d, "
+            "'2026-27', :d, 1000, 90, 90, 1180, 'awaiting_approval', 'none', 'UTL', 'CC-ADM', 'U07', 'U04')"
+        ),
+        {"d": lib.TODAY},
+    )  # fmt: skip
+    for kind, title in (
+        ("invoice_authorise", "Authorise Sahyadri Netlink Pvt Ltd's bill E44/BILL for Rs 1,180.00"),
+        ("invoice_approve", "Approve Sahyadri Netlink Pvt Ltd's bill E44/BILL for Rs 1,180.00"),
+    ):
+        db.execute(
+            text(
+                "insert into task (kind, title, assignee, sla_hours, due_at, payload, created_at) values "
+                "(:k, :t, :a, 18, :due, cast(:p as jsonb), :created)"
+            ),
+            {
+                "k": kind,
+                "t": title,
+                "a": world.org_logins["U07"],
+                "due": datetime.now(IST) - timedelta(days=2),
+                "p": f'{{"invoice_no": "E44-BILL", "person": "U07", "calendar_location": "PLT-CKN"}}',
+                "created": datetime.now(IST) - timedelta(days=3),
+            },
+        )
+    db.execute(
+        text(
+            "insert into task (kind, title, assignee, sla_hours, due_at, payload, created_at) values "
+            "('invoice_sender_check', 'Invoice mail from billing@sahyadrinetlink.example not read', :a, 18, :due, "
+            "cast(:p as jsonb), :created)"
+        ),
+        {
+            "a": world.logins["AP"],
+            "due": datetime.now(IST) + timedelta(days=1),
+            "p": '{"email_id": 999999, "from": "billing@sahyadrinetlink.example"}',
+            "created": datetime.now(IST),
+        },
+    )  # fmt: skip
+    db.commit()
+    planted["bill_authorise"] = "E44-BILL"
+    planted["bill_approve"] = "E44-BILL"
+    planted["sender_check"] = "999999"
     return planted
 
 
@@ -279,7 +522,10 @@ def run(ctx: lib.Ctx) -> Outcome:
 
     admin = client.get("/api/exceptions", headers=world.headers("Admin"))
     if admin.status_code != 200:
-        out.find("high", f"the administrator could not open the exceptions: {admin.status_code} {admin.text[:160]}")
+        out.find(
+            "high",
+            f"the administrator could not open the exceptions: {admin.status_code} {admin.text[:160]}",
+        )
         return out
     data = admin.json()
     today = date.fromisoformat(data["as_of"])
@@ -296,26 +542,44 @@ def run(ctx: lib.Ctx) -> Outcome:
 
     # 1. every planted case is there, with the owner the oracle names
     for label, ref in planted.items():
-        kind = {"release": "invoice", "service": "service", "approval": "approval", "proposal": "proposal"}.get(
-            label, "unordered"
-        )
+        kind = {
+            "release": "invoice",
+            "service": "service",
+            "approval": "approval",
+            "proposal": "proposal",
+            "inspection": "inspection",  # block 9 (spec 10.1)
+            "return_draft": "return_draft",
+            "receipt_excess": "receipt_excess",
+            "return_outcome": "return_outcome",
+            "bill_authorise": "invoice_authorise",  # block 10 (spec 10.1)
+            "bill_approve": "invoice_approve",
+            "sender_check": "invoice_sender_check",
+        }.get(label, "unordered")
         if (kind, ref) not in got:
             out.find("high", f"the planted {label} ({ref}) is not on the screen")
     # 2. exactly the oracle's set, nothing extra, nothing missing (a late order may also be one not acknowledged)
     extra = [k for k in got if k not in want]
     missing = [k for k in want if k not in got]
     if extra:
-        out.find("high", f"{len(extra)} row(s) the oracle does not expect, e.g. {extra[:3]}")
+        out.find(
+            "high", f"{len(extra)} row(s) the oracle does not expect, e.g. {extra[:3]}"
+        )
     if missing:
         out.find("high", f"{len(missing)} expected row(s) missing, e.g. {missing[:3]}")
-    dupes = [k for k, v in got.items() if len(v) > 1 and not (k[0] == "supplier" and k[1] in late_only)]
+    dupes = [
+        k
+        for k, v in got.items()
+        if len(v) > 1 and not (k[0] == "supplier" and k[1] in late_only)
+    ]
     if dupes:
         out.find("high", f"{len(dupes)} case(s) listed twice, e.g. {dupes[:3]}")
     wrong_owner, wrong_age, wrong_reason = [], [], []
     for k, v in want.items():
         for r in got.get(k, []):
             if not r["owner"].startswith(v["owner"]):
-                wrong_owner.append(f"{k}: {r['owner']!r}, the oracle says {v['owner']!r}")
+                wrong_owner.append(
+                    f"{k}: {r['owner']!r}, the oracle says {v['owner']!r}"
+                )
             if (r["since"], r["age_days"]) != (v["since"].isoformat(), v["age"]):
                 wrong_age.append(
                     f"{k}: since {r['since']} age {r['age_days']}, the oracle says {v['since']} age {v['age']}"
@@ -324,13 +588,21 @@ def run(ctx: lib.Ctx) -> Outcome:
                 wrong_reason.append(f"{k}: {r['reason'][:80]!r}")
             if not r["next_step"]:
                 wrong_reason.append(f"{k}: no next step")
-    for name, bad in (("owner", wrong_owner), ("since or age", wrong_age), ("reason or next step", wrong_reason)):
+    for name, bad in (
+        ("owner", wrong_owner),
+        ("since or age", wrong_age),
+        ("reason or next step", wrong_reason),
+    ):
         if bad:
-            out.find("high", f"{len(bad)} row(s) with the wrong {name}; first: {bad[0]}")
+            out.find(
+                "high", f"{len(bad)} row(s) with the wrong {name}; first: {bad[0]}"
+            )
     ages = [r["age_days"] for r in rows]
     if ages != sorted(ages, reverse=True):
         out.find("high", "the rows are not oldest first")
-    out.metrics["rows checked (owner, reason, age)"] = sum(len(got.get(k, [])) for k in want)
+    out.metrics["rows checked (owner, reason, age)"] = sum(
+        len(got.get(k, [])) for k in want
+    )
 
     # 3. each role sees only what its permissions allow, and "mine" only what it must act on
     perms = defaultdict(set)
@@ -341,19 +613,32 @@ def run(ctx: lib.Ctx) -> Outcome:
         see_want = set()
         for k, v in want.items():
             kind = k[0]
-            visible = bool(perms[role] & SEE[kind]) if kind in SEE else v["act"] in perms[role]
+            visible = (
+                bool(perms[role] & SEE[kind])
+                if kind in SEE
+                else v["act"] in perms[role]
+            )
             if visible:
                 see_want.add(k)
-                if v["act"] in perms[role] and not (role == "AP" and v["act"] == "invoice.approve"):
+                if v["act"] in perms[role] and not (
+                    role == "AP" and v["act"] == "invoice.approve"
+                ):
                     mine_want.add(k)
-        if role == "Buyer":  # the buyer proposed the planted decision: never theirs to approve
+        if (
+            role == "Buyer"
+        ):  # the buyer proposed the planted decision: never theirs to approve
             mine_want.discard(("proposal", planted.get("proposal", "")))
         seen = {
-            (r["kind"], r["ref"]) for r in client.get("/api/exceptions", headers=world.headers(role)).json()["rows"]
+            (r["kind"], r["ref"])
+            for r in client.get("/api/exceptions", headers=world.headers(role)).json()[
+                "rows"
+            ]
         }
         mine = {
             (r["kind"], r["ref"])
-            for r in client.get("/api/exceptions?mine=true", headers=world.headers(role)).json()["rows"]
+            for r in client.get(
+                "/api/exceptions?mine=true", headers=world.headers(role)
+            ).json()["rows"]
         }
         if seen != see_want:
             out.find(
@@ -368,8 +653,15 @@ def run(ctx: lib.Ctx) -> Outcome:
         out.metrics[f"{role}: rows seen / mine"] = f"{len(seen)} / {len(mine)}"
 
     # 4. the people named: the service's requester and the waiting approver have it as their own
-    for kind, code in (("service", sorted(world.org_logins)[-1]), ("approval", sorted(world.org_logins)[0])):
-        rows_ = client.get(f"/api/exceptions?kind={kind}&mine=true", headers=world.org_headers(code)).json()["rows"]
+    for kind, code in (
+        ("service", sorted(world.org_logins)[-1]),
+        ("approval", sorted(world.org_logins)[0]),
+    ):
+        rows_ = client.get(
+            f"/api/exceptions?kind={kind}&mine=true", headers=world.org_headers(code)
+        ).json()["rows"]
         if planted.get(kind) not in {r["ref"] for r in rows_}:
-            out.find("high", f"the {kind} planted for {code} is not among their own rows")
+            out.find(
+                "high", f"the {kind} planted for {code} is not among their own rows"
+            )
     return out

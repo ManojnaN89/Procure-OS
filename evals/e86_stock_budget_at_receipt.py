@@ -9,8 +9,9 @@ Scenario (Apex Pumps): A0 and BG1's orders (MO-1: RM-01 50 at 650, RM-06 60 at 3
 2026 the store receives the 40 kg of wire (accepted at once): one `budget_actual` row of Rs 35,200, source receipt,
 period 2026-11; MO-2's check moves Rs 35,200 from held by orders to spent, committed unchanged. The 60 bearings arrive
 (inspection required): nothing at gate entry; inspection accepts 58, rejects 2: Rs 2,204, the rejected 2 never; the
-line holds Rs 76 until its balance is closed, then 0. The wire's invoice (taxable 35,200, freight 500) is paid: one row
-of Rs 500 (source payment), nothing more for the wire. A service (SV-01, GL 5240, CC-MNT) is ordered and confirmed:
+line holds Rs 76 until its balance is closed, then 76 stays committed until the order closes (block 13 R2.7), and the
+pegged short-close goes to the purchase manager (R1.3). The wire's invoice (taxable 35,200, freight 500) is paid: one
+row of Rs 500 (source payment), nothing more for the wire. A service (SV-01, GL 5240, CC-MNT) is ordered and confirmed:
 held by orders until it is paid, then an actual of its taxable value in the invoice's month. One `budget.actual` audit
 row per receipt or invoice. Ends with a tenant check against Brightwave.
 
@@ -28,11 +29,13 @@ from block1 import D, Z, js
 from lib import Outcome
 
 ID = "E86"
+# Block 13 (spec 10.1): a pegged short-close waits for the purchase manager and keeps its commitment until close.
 TITLE = "Stock spends its budget when accepted at receipt, at the order price; services and charges when paid"
 REQUIREMENT = (
     "D-10 (block 3 spec 3.3 BG1, 4.1, 4.2): a stocked line's actual = accepted x order price in the acceptance month "
     "(source receipt), nothing at gate entry, never the rejected part; held by orders falls by the actual; a balance "
-    "closed holds nothing; payment adds only charges for stocked lines and the taxable value of a service in the "
+    "closed stays committed until the order closes (block 13 R2.7) and its pegged short-close needs the purchase "
+    "manager; payment adds only charges for stocked lines and the taxable value of a service in the "
     "invoice's month; audit budget.actual once per receipt or invoice; tenant isolation"
 )
 PREFIX = "e86"
@@ -123,7 +126,7 @@ def _run(ctx: Any) -> Outcome:  # one story, told in order
     rejected = Decimal(2)
     accepted = D(bearings["qty"]) - rejected
     with b3.day(b3.RECEIPT_DAY):
-        r = apex.call(apex.store(), "POST", f"/api/receipts/{gr}/inspect", {"lines": [{
+        r = apex.call(apex.role("quality"), "POST", f"/api/receipts/{gr}/inspect", {"lines": [{  # block 9: quality@
             "line_no": int(bearings["line_no"]), "qty_accepted": str(accepted), "qty_rejected": str(rejected),
             "reason": "eval: cracked cage"}]})  # fmt: skip
     check(r.status_code == 200, f"inspecting {gr} answered {r.status_code} {r.text[:200]}")
@@ -140,11 +143,19 @@ def _run(ctx: Any) -> Outcome:  # one story, told in order
         r = apex.call(apex.buyer(), "POST", f"/api/purchase-orders/{bearings['po_no']}/close-balance",
                       {"reason": "eval: the 2 rejected are not replaced"})  # fmt: skip
         check(r.status_code == 200, f"closing the bearings' balance answered {r.status_code} {r.text[:200]}")
+        asked = js(r)
+        check(asked.get("status") == "waiting_approval", f"a pegged short-close is {asked.get('status')}, expected "
+              "waiting_approval for the purchase manager (block 13 R1.3)")  # fmt: skip
+        r = apex.call(apex.designation("Purchase Manager"), "POST",
+                      f"/api/admin/proposals/{asked.get('proposal_id')}/approve", {})  # fmt: skip
+        check(r.status_code == 200, f"the purchase manager approving the short-close answered {r.status_code}: "
+              f"{r.text[:200]}")  # fmt: skip
         mo2_check("BG1 after the bearings' balance closed", actual["RM-08"] + actual["RM-06"])
         line_now = apex.ordered_lines(reqs["MO-1"]).get("RM-06")
         if line_now is not None:
-            check(b3.open_value(line_now, actual["RM-06"]) == 0, f"after close_balance the bearings line holds "
-                  f"{b3.open_value(line_now, actual['RM-06'])} by the spec's formula: {line_now}")  # fmt: skip
+            # R2.7: a short-closed line stays committed until its order closes
+            check(b3.open_value(line_now, actual["RM-06"]) == D("76"), f"after close_balance the bearings line holds "
+                  f"{b3.open_value(line_now, actual['RM-06'])}, expected 76 until the order closes: {line_now}")  # fmt: skip
 
     # ---- the wire's invoice with freight, and a service, paid ----
     svc = apex.service_order(check, "SV-01", b3.RECEIPT_DAY)
@@ -190,12 +201,40 @@ def _run(ctx: Any) -> Outcome:  # one story, told in order
     check(b3.r2(D(bearings["qty"]) * D(bearings["price"])) != actual["RM-06"], "the inspection case cannot tell an "
           "actual at gate entry from one at acceptance (mutation check)", "medium")  # fmt: skip
 
+    # block 9 (spec 9.6 and 10.1): a counted return takes the accepted goods and their budget back, source return
+    store = apex.store()
+    received_before = D(apex.one("select received_qty from po_line where po_no = :p and line_no = :l",
+                                 p=bearings["po_no"], l=int(bearings["line_no"])))  # fmt: skip
+    r = apex.call(store, "POST", "/api/inventory/holds", {
+        "item_code": "RM-06", "location": b3.CKN, "qty": "1", "quality": "blocked",
+        "reason": "eval: one bearing cracked after fitting"})  # fmt: skip
+    check(r.status_code == 201, f"return: the hold answered {r.status_code}: {r.text[:200]}")
+    hold_id = js(r).get("hold_id")
+    r = apex.call(store, "POST", "/api/returns", {
+        "reason": "eval: cracked after fitting", "lines": [{
+            "hold_id": hold_id, "qty": "1", "gr_no": gr, "po_line_no": int(bearings["line_no"])}]})  # fmt: skip
+    check(r.status_code == 201, f"return: the draft answered {r.status_code}: {r.text[:200]}")
+    rtn = js(r).get("return_no") if r.status_code == 201 else None
+    if rtn:
+        r = apex.call(store, "POST", f"/api/returns/{rtn}/dispatch",
+                      {"challan": "RDC-E86", "vehicle": "MH 12 XX 0000"})  # fmt: skip
+        check(r.status_code == 200, f"return: dispatch answered {r.status_code}: {r.text[:200]}")
+        rows = [x for x in apex.actuals() if x.get("source") == "return"
+                and str(x.get("po_no")) == str(bearings["po_no"])]  # fmt: skip
+        check(len(rows) == 1 and D(rows[0].get("amount")) == -D(bearings["price"]),
+              f"return: the budget took back {rows}, expected one row of -{bearings['price']}")  # fmt: skip
+        received_after = D(apex.one("select received_qty from po_line where po_no = :p and line_no = :l",
+                                    p=bearings["po_no"], l=int(bearings["line_no"])))  # fmt: skip
+        check(received_after == received_before - 1,
+              f"return: received_qty {received_after}, expected {received_before - 1}")  # fmt: skip
+        check(apex.one("select count(*) from recovery_claim") == 0,
+              "return: a claim was raised although no invoice was booked for the returned unit")  # fmt: skip
     b3.tenant_check3(check, apex, bw)
     out.metrics.update({"checks": check.done, "failed": len(check.failed), "actual rows": len(apex.actuals())})
     out.notes.append(
         "Setup, not a spec rule: SV-01 is bought directly from SUP-006 (agreed by the purchase manager) and the request "
         "line put on CC-MNT as the owner, since the request form takes no cost centre; the services are paid in one run "
-        "with the wire's invoice (Finance proposes, the director approves, `manual_mark_paid` as the demo has it)."
+        "with the wire's invoice (Finance proposes, the director approves on the run page, and the bank's statement settles it)."
     )
     out.notes.append(
         "Spec gap: 4.2 says the receipt actual's period is 'the month of the acceptance date'; for an inspection that is "

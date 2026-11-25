@@ -30,6 +30,7 @@ from lib import Outcome
 from sqlalchemy import text
 
 ID = "E46"
+# Block 13 (spec 10.1): orders wait for the bank and close on settlement, with closed_at and closed lines (D-12).
 TITLE = "The IT services company (Brightwave) through all 13 steps in a browser: services, a serialised laptop, two-way match"
 REQUIREMENT = (
     "Phase 1 done-when: both demo companies run through all 13 steps in the browser; services are confirmed by the "
@@ -39,10 +40,10 @@ REQUIREMENT = (
 TODAY = date(2026, 11, 6)
 PAY_DAY = date(2026, 12, 21)
 DOMAIN = "brightwave.example"
-KEYS = ("employee", "facilities", "buyer", "ap", "finance", "depthead", "ithead", "cfo")
+KEYS = ("employee", "facilities", "itsupport", "buyer", "ap", "finance", "depthead", "ithead", "cfo")
 CODE_OF = {
     "U01": "employee", "U02": "facilities", "U03": "buyer", "U04": "ap", "U05": "finance",
-    "U07": "depthead", "U08": "ithead", "U09": "cfo",
+    "U07": "depthead", "U08": "ithead", "U09": "cfo", "U11": "itsupport",
 }  # fmt: skip
 HEADSET_QUOTES = {"SUP-002": "2350", "SUP-001": "2450"}  # typed in by the buyer
 SERIAL = "BW-LP01-0001"
@@ -470,7 +471,10 @@ def _run(ctx: Any) -> Outcome:  # noqa: C901 - one story, step by step
                 d.sync()
             c.same("every order is acknowledged", sorted({r[0] for r in q("select status from po")}), ["acknowledged"])
 
-            # ---------------------------------------------------------------- 9. receipt: the laptop with its serial, the headsets
+            # ---------------------------------------------------------------- 9. receipt: the laptop with its serial, the headsets;
+            # the headsets need inspection and quality@ (U11) decides it, never the receiver (block 9, spec 9.1 and 10.1)
+            db.execute(text("update item set inspection_required = true where code = 'HS-01'"))
+            db.commit()
             for no, qty in ((laptop_po, 1), (head_po, 5)):
                 with d.step(
                     "facilities",
@@ -486,6 +490,18 @@ def _run(ctx: Any) -> Outcome:  # noqa: C901 - one story, step by step
                     card.locator(".recv-challan").fill(f"DC/{no[-4:]}")
                     card.locator(".recv-send").click()
                     expect(page.locator("#appContent")).to_contain_text("GRN-")
+                if no == head_po:
+                    c.same(
+                        "the headsets wait for inspection: nothing counts yet",
+                        q("select inspection_status from goods_receipt where po_no = :p", p=no)[0][0],
+                        "pending",
+                    )
+                    head_gr = one("select no from goods_receipt where po_no = :p", p=no)
+                    with d.step("itsupport", f"opens {head_gr} waiting for inspection and records it") as page:
+                        d.go("itsupport", f"receiving/{head_gr}")
+                        expect(page.locator("#appContent")).to_contain_text("waiting for inspection")
+                        page.locator("#inspectBtn").click()
+                        expect(page.locator("#appContent")).to_contain_text("inspection passed")
                 if no == laptop_po:
                     d.mark(9)
                 d.sync()
@@ -562,20 +578,28 @@ def _run(ctx: Any) -> Outcome:  # noqa: C901 - one story, step by step
                 page.locator("#runWindow").fill("7")
                 page.locator("#previewRun").click()
                 page.locator("#planRun").click()
-                expect(page.locator("#appContent")).to_contain_text("Waiting for the owner")
+                expect(page.locator("#appContent")).to_contain_text("Waiting for the person")
             d.sync()
             run_no = one("select no from payment_run")
             pid = int(one("select id from proposal where action = 'payment_run.approve' and status = 'pending'"))
             c.same(
                 "finance cannot approve its own run",
-                demo_ui.api("POST", f"/api/admin/proposals/{pid}/approve", token("finance"), json={}).status_code,
+                demo_ui.api("POST", f"/api/payment-runs/{run_no}/approve", token("finance"), json={"code": "000000"}).status_code,
                 403,
             )
-            with d.step("cfo", "opens Admin, Approvals: the payment run; clicks Approve") as page:
-                d.go_admin("cfo", "approvals")
-                card = page.locator(".space-y-3", has_text="Pay ").first
-                card.get_by_role("button", name="Approve", exact=True).click()
-                expect(page.locator(".space-y-3", has_text="Pay ")).to_have_count(0)
+            with d.step("cfo", "opens the run from My work, emails itself a code and approves") as page:
+                d.go("cfo", "dashboard")
+                expect(page.locator("#myWork")).to_contain_text("Payment runs to approve")
+                page.locator("#myWork a", has_text=run_no).first.click()
+                page.wait_for_load_state("networkidle")
+                before = len(box.sent)
+                page.locator("#sendCode").click()
+                coded = [m for m in box.sent[before:] if "one-time code is " in m["body"]]
+                assert coded, "no code was mailed to the CFO"
+                found = re.search(r"one-time code is (\d{6})", coded[-1]["body"])
+                page.locator("#code").fill(found.group(1))
+                page.locator("#approveRun").click()
+                expect(page.locator("#appContent")).to_contain_text("Approved")
             d.sync()
             with d.step("finance", f"opens {run_no}: Make the bank file, Show the bank file") as page:
                 d.go("finance", f"payments/{run_no}")
@@ -584,6 +608,13 @@ def _run(ctx: Any) -> Outcome:  # noqa: C901 - one story, step by step
                 expect(page.locator("#fileText")).to_contain_text("payment_no")
             d.mark(12)
             d.sync()
+            c.true(
+                "orders wait for the bank before closing (block 13 R2)",
+                all(
+                    r[0] not in ("closed", "cancelled") and r[1] is None
+                    for r in q("select status, closed_at from po")
+                ),
+            )
             pays = q("select no, supplier_code, amount from payment where run_no = :r order by no", r=run_no)
             c.same("one payment per supplier", sorted(r[1] for r in pays), sorted({r[1] for r in pos.values()}))
 
@@ -608,6 +639,11 @@ def _run(ctx: Any) -> Outcome:  # noqa: C901 - one story, step by step
             d.mark(13)
             c.same("every invoice is paid", sorted({r[0] for r in q("select status from invoice")}), ["paid"])
             c.same("every order is closed", sorted({r[0] for r in q("select status from po")}), ["closed"])
+            c.true(
+                "every order carries its closure date and its lines closed (block 13 R2.4)",
+                all(r[0] is not None for r in q("select closed_at from po"))
+                and sorted({r[0] for r in q("select status from po_line where status <> 'cancelled'")}) == ["closed"],
+            )
 
             # ---------------------------------------------------------------- 13. reconciliation: the service order's trace, nothing left open
             entries = [r[0] for r in q("select no from service_entry where po_no = :p order by no", p=house_po)]

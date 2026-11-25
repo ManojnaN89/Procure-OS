@@ -15,6 +15,7 @@ from p2p.platform.approval_link_api import router as approval_link_router
 from p2p.platform.auth import router as auth_router
 from p2p.platform.budget_api import router as budget_router
 from p2p.platform.buying_rules_api import router as buying_rules_router
+from p2p.platform.close_api import router as close_router
 from p2p.platform.company_api import router as company_router
 from p2p.platform.company_state import StateError
 from p2p.platform.contract_link_api import router as contract_link_router
@@ -39,6 +40,7 @@ from p2p.platform.price_api import router as price_router
 from p2p.platform.prospect_api import router as prospect_router
 from p2p.platform.quote_api import router as quote_router
 from p2p.platform.reconciliation_api import router as reconciliation_router
+from p2p.platform.returns_api import router as returns_router
 from p2p.platform.service_entry_api import router as service_entry_router
 from p2p.platform.setup_api import router as setup_router
 from p2p.platform.stock_api import router as stock_router
@@ -78,6 +80,7 @@ app.include_router(setup_router)
 app.include_router(buying_rules_router)
 app.include_router(budget_router)
 app.include_router(forward_buy_router)
+app.include_router(close_router)
 app.include_router(ui_router)
 app.include_router(workspace_router)
 app.include_router(guides_router)
@@ -98,6 +101,7 @@ app.include_router(payment_router)
 app.include_router(reconciliation_router)
 app.include_router(supplier_agent_router)
 app.include_router(service_entry_router)
+app.include_router(returns_router)
 app.include_router(ui_sockets)
 app.include_router(dev_switch_router)
 

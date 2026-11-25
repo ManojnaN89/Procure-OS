@@ -26,20 +26,48 @@ class ProposalError(Exception):
     pass
 
 
+class StaleError(ProposalError):
+    """What a proposal was made for changed before it was decided; the proposal must be asked for again."""
+
+
 @dataclass(frozen=True)
 class ProposalRef:
     id: int
     action: str
     status: str
     payload: dict[str, Any]
+    proposed_by_type: str = "user"
+    proposed_by_id: str = ""
+    proposed_for: str | None = None
 
 
 Executor = Callable[[Session, dict[str, Any], Actor], dict[str, Any] | None]
 EXECUTORS: dict[str, Executor] = {}
 
 
+Closer = Callable[[Session, int, dict[str, Any], Actor], None]
+CLOSERS: dict[str, Closer] = {}  # what a proposal's action does when it ends rejected or expired (9.3.3)
+
+
+def closer(action: str) -> Callable[[Closer], Closer]:
+    """Register what happens to the document when a proposal of this action is rejected or expires (block 9's excess
+    acceptance goes back to waiting; later blocks register payment runs and short closes)."""
+
+    def wrap(fn: Closer) -> Closer:
+        CLOSERS[action] = fn
+        return fn
+
+    return wrap
+
+
 Guard = Callable[[Session, dict[str, Any], Actor], None]
 GUARDS: dict[str, Guard] = {}
+
+# After a decision: what to tell the asker (a release's outcome, block 11). Runs in the same transaction as the result.
+AfterExecution = Callable[[Session, "ProposalRef", str, dict[str, Any] | None, Actor], None]
+AFTER_EXECUTION: dict[str, AfterExecution] = {}
+Rejected = Callable[[Session, "ProposalRef", Actor, str], None]
+REJECTED: dict[str, Rejected] = {}
 
 # While an executor runs: the proposal's id and who proposed it (an executor that records the maker reads it here).
 RUNNING: ContextVar[tuple[int, Actor] | None] = ContextVar("proposal_running", default=None)
@@ -59,6 +87,26 @@ def guard(action: str) -> Callable[[Guard], Guard]:
 
     def wrap(fn: Guard) -> Guard:
         GUARDS[action] = fn
+        return fn
+
+    return wrap
+
+
+def after_execution(action: str) -> Callable[[AfterExecution], AfterExecution]:
+    """Register what to do once an action has run (or failed): the asker is told the outcome."""
+
+    def wrap(fn: AfterExecution) -> AfterExecution:
+        AFTER_EXECUTION[action] = fn
+        return fn
+
+    return wrap
+
+
+def rejected(action: str) -> Callable[[Rejected], Rejected]:
+    """Register what to do when an action is rejected: the asker is told, with the reason."""
+
+    def wrap(fn: Rejected) -> Rejected:
+        REJECTED[action] = fn
         return fn
 
     return wrap
@@ -161,6 +209,9 @@ def approve(
         except permissions.PermissionDenied:
             db.rollback()
             raise
+        except StaleError:
+            db.rollback()
+            raise
         except Exception as exc:  # the action's own refusal (segregation of duties, not the named person): a 403
             db.rollback()
             raise permissions.PermissionDenied(str(exc)) from None
@@ -190,8 +241,22 @@ def approve(
     audit.record(
         db, approver, f"proposal.executed_{execution}", "proposal", proposal_id, after={"result": result}, reason=note
     )
+    tell = AFTER_EXECUTION.get(p.action)
+    if tell is not None:
+        tell(
+            db,
+            ProposalRef(
+                proposal_id, p.action, "approved", dict(p.payload), p.proposed_by_type, str(p.proposed_by_id),
+                p.proposed_for,
+            ),
+            execution,
+            result,
+            approver,
+        )  # fmt: skip
     db.commit()
-    return ProposalRef(proposal_id, p.action, "approved", dict(p.payload))
+    return ProposalRef(
+        proposal_id, p.action, "approved", dict(p.payload), p.proposed_by_type, str(p.proposed_by_id), p.proposed_for
+    )
 
 
 def _recommended(db: Session, p: Any, user_id: int, note: str | None, now: datetime) -> None:
@@ -267,6 +332,19 @@ def reject(db: Session, proposal_id: int, user_id: int, reason: str, *, now: dat
 
     recommendations.on_decision(db, dict(p.payload or {}), user_id, accepted=False, note=reason)
     _set(db, proposal_id, "rejected", user_id, now or datetime.now(UTC), reason)
+    _ended(db, proposal_id, str(p.action), dict(p.payload or {}), sod.user(user_id))
+    tell = REJECTED.get(p.action)
+    if tell is not None:
+        tell(
+            db,
+            ProposalRef(
+                proposal_id, p.action, "rejected", dict(p.payload), p.proposed_by_type, str(p.proposed_by_id),
+                p.proposed_for,
+            ),
+            sod.user(user_id),
+            reason,
+        )  # fmt: skip
+        db.commit()
 
 
 def withdraw(db: Session, proposal_id: int, user_id: int | None, note: str) -> None:
@@ -280,17 +358,26 @@ def withdraw(db: Session, proposal_id: int, user_id: int | None, note: str) -> N
 
 def expire_due(db: Session, now: datetime | None = None, *, action: str | None = None) -> int:
     """Proposals past their expiry without a decision become expired (of one action only, when it is given)."""
+    moment = now or datetime.now(UTC)
     rows = db.execute(
         text(
             "update proposal set status = 'expired', decided_at = :n where status = 'pending' and expires_at <= :n "
-            "and (cast(:a as text) is null or action = :a) returning id"
+            "and (cast(:a as text) is null or action = :a) returning id, action, payload"
         ),
-        {"n": now or datetime.now(UTC), "a": action},
+        {"n": moment, "a": action},
     ).all()
     for r in rows:
         audit.record(db, audit.SYSTEM, "proposal.expired", "proposal", r[0])
+        _ended(db, int(r[0]), str(r[1]), dict(r[2] or {}), audit.SYSTEM)
     db.commit()
     return len(rows)
+
+
+def _ended(db: Session, proposal_id: int, action: str, payload: dict[str, Any], actor: Actor) -> None:
+    """The action's own end hook: the same transaction (a rejected excess goes back to waiting)."""
+    fn = CLOSERS.get(action)
+    if fn is not None:
+        fn(db, proposal_id, payload, actor)
 
 
 def _authorize(db: Session, p: Any, user_id: int, proposer: Actor) -> None:

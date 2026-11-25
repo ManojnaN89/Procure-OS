@@ -93,12 +93,14 @@
         <a class="nav-item" data-route="requisitions" data-needs="request.view request.view_own request.create" href="#/requisitions"><i class="ti ti-clipboard-check"></i>Requests</a>
         <a class="nav-item" data-route="rfqs" data-needs="rfq.create rfq.send po.approve" href="#/rfqs"><i class="ti ti-file-text"></i>Quotations</a>
         <a class="nav-item" data-route="purchase-orders" data-needs="po.create po.approve po.send grn.create invoice.view" href="#/purchase-orders"><i class="ti ti-receipt"></i>Purchase orders</a>
-        <a class="nav-item" data-route="receiving" data-needs="grn.create po.create" href="#/receiving"><i class="ti ti-truck-delivery"></i>Goods receipt</a>
+        <a class="nav-item" data-route="receiving" data-needs="grn.create po.create grn.inspect" href="#/receiving"><i class="ti ti-truck-delivery"></i>Goods receipt</a>
+        <a class="nav-item" data-route="returns" data-needs="grn.create stock.quality grn.inspect" href="#/returns"><i class="ti ti-arrow-back-up"></i>Quality hold and returns</a>
         <a class="nav-item" data-route="receive-without-order" data-needs="grn.create grn.unordered_approve po.create" href="#/receive-without-order"><i class="ti ti-alert-triangle"></i>Receive without order</a>
         <a class="nav-item" data-route="services" data-needs="request.create request.view_own grn.create" href="#/services"><i class="ti ti-checklist"></i>Confirm services</a>
         <a class="nav-item" data-route="invoices" data-needs="invoice.view invoice.book invoice.approve" href="#/invoices"><i class="ti ti-file-invoice"></i>Invoices</a>
         <a class="nav-item" data-route="payments" data-needs="payment.view payment.propose payment.approve" href="#/payments"><i class="ti ti-credit-card"></i>Payments</a>
         <a class="nav-item" data-route="reconciliation" data-needs="invoice.view payment.view" href="#/reconciliation"><i class="ti ti-scale"></i>Reconciliation</a>
+        <a class="nav-item" data-route="close" data-needs="budget.manage payment.view price.view gst.reconcile" href="#/close"><i class="ti ti-lock-square"></i>Close</a>
 
         <a class="nav-item" data-group="master" data-route="items" data-needs="master.view" href="#/items"><i class="ti ti-box"></i>Items</a>
         <a class="nav-item" data-group="master" data-route="boms" data-needs="master.view" href="#/boms"><i class="ti ti-sitemap"></i>BOMs</a>
@@ -274,12 +276,14 @@
 <script src="js/views/store-check.js"></script>
 <script src="js/views/shortages.js"></script>
 <script src="js/views/receiving.js"></script>
+<script src="js/views/returns.js"></script>
 <script src="js/views/services.js"></script>
 <script src="js/views/unordered.js"></script>
 <script src="js/views/invoices.js"></script>
 <script src="js/views/purchase-orders.js"></script>
 <script src="js/views/payments.js"></script>
 <script src="js/views/reconciliation.js"></script>
+<script src="js/views/close.js"></script>
 <script src="js/views/contracts.js"></script>
 <script src="js/views/assistant-page.js"></script>
 <script src="js/views/trail-page.js"></script>

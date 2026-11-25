@@ -8,6 +8,7 @@ One short page per role, in plain words. The app shows the right one on its **He
 - [Planner](planner.md)
 - [Buyer](buyer.md)
 - [Store](store.md)
+- [Quality](quality.md)
 - [AP clerk](ap-clerk.md)
 - [Finance](finance.md)
 - [Admin: rules and automation controls](admin.md)

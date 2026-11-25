@@ -10,7 +10,7 @@ read only.
 
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from functools import partial
 from typing import Any
@@ -22,7 +22,9 @@ from p2p.approvals.workflow import name_of, org_code_of
 from p2p.formulas import matching
 from p2p.formulas.calendar import IST, BusinessCalendar
 from p2p.formulas.kpis import working_days_between
+from p2p.formulas.money import format_inr
 from p2p.invoices.service import asked_or_confirmed
+from p2p.orders import document as po_document
 from p2p.orders.workflow import NO_APPROVER
 from p2p.platform import alerts, permissions
 from p2p.platform.rows import rows as _rows
@@ -31,6 +33,9 @@ from p2p.requests import demand_cases, supply_cases
 
 KINDS: dict[str, str] = {
     "invoice": "Invoices blocked",
+    "invoice_authorise": "Bills without an order waiting",
+    "invoice_approve": "Bills without an order waiting",
+    "invoice_sender_check": "Invoice mail not read",
     "unordered": "Goods received without an order",
     "service": "Services not confirmed",
     "approval": "Approvals past their reminder",
@@ -47,6 +52,18 @@ KINDS: dict[str, str] = {
     "po_ack_overdue": "Orders not acknowledged after the reminders",
     "supplier_ack_confirm": "Acknowledgements to record",
     "supplier_sender_check": "Supplier order emails not read",
+    "receipt_excess": "Goods above an order",
+    "return_outcome": "Returns to decide",
+    "inspection": "Receipts to inspect",
+    "return_draft": "Returns to dispatch",
+    "email_failed": "Emails that could not be sent",
+    "held_stock": "Held stock to decide",
+    "job_failed": "Background jobs that failed",
+    "payment_failed": "Payments the bank returned",
+    "payment_left_out": "Payments left out of a run",
+    "tds_to_confirm": "Tax at source to confirm",
+    "payment_unsettled": "Payments recorded, not settled",
+    "advance_unused": "Advances paid and not used",
 }
 SOURCING_NEXT: dict[str, tuple[str, str]] = {  # task kind (block 6): the permission that acts, next step
     "rfq_no_response": (
@@ -76,6 +93,10 @@ ORDER_NEXT: dict[str, tuple[str, str]] = {  # task kind (block 8): the permissio
 }
 
 AP = ("AP", "invoice.match", "Ask the supplier for a corrected invoice")
+RECEIPT_NEXT: dict[str, tuple[str, str]] = {  # task kind (block 9): the permission that acts, next step
+    "receipt_excess": ("po.create", "Accept them by revising the order, or return them"),
+    "return_outcome": ("po.create", "Agree with the supplier whether the goods will be replaced"),
+}
 INVOICE_NEXT: dict[str, tuple[str, str, str]] = {  # the block reason: owner, the permission that acts, next step
     matching.PRICE: (
         "AP",
@@ -90,6 +111,8 @@ INVOICE_NEXT: dict[str, tuple[str, str, str]] = {  # the block reason: owner, th
     matching.IRN: AP,
     matching.GSTIN: AP,
     matching.TAX: AP,
+    matching.TAX_HEAD: AP,
+    matching.GST: AP,
     matching.ARITH: AP,
 }
 RELEASE = (
@@ -121,6 +144,8 @@ class Stuck:
     not_by: frozenset[str] = frozenset()  # logins that may not act on it (segregation of duties)
     check: Callable[[int], bool] | None = None  # a further test of whether a login may act
     case: dict[str, Any] | None = None  # a case the row's screen closes (a demand change): its task and outcomes
+    task_id: int | None = None  # the task this row already is (block 11: each stuck item is one case)
+    case_key: str | None = None  # the one open case per key (`<kind>:<ref>`, `job:<id>`, `email:<task id>`)
 
 
 def _day(ts: Any) -> date:
@@ -138,14 +163,46 @@ def _not_received_by(db: Session, received_by: str | None, user_id: int) -> bool
 # ---- the sources ------------------------------------------------------------------------------
 
 
+def _may_release(db: Session, invoice_no: str, price: bool, named: frozenset[str], user_id: int) -> bool:
+    """A release's approver may not have asked for or confirmed the invoice, received its goods, or made a price's order."""
+    if asked_or_confirmed(db, invoice_no, user_id):
+        return False
+    me = org_code_of(db, user_id)
+    if price and me not in named:
+        return False
+    if (
+        me
+        and db.execute(
+            text(
+                "select 1 from invoice_line il join gr_line gl on gl.po_no = il.po_no and gl.po_line_no = il.po_line_no "
+                "join goods_receipt g on g.no = gl.gr_no where il.invoice_no = :n and g.received_by = :me limit 1"
+            ),
+            {"n": invoice_no, "me": me},
+        ).first()
+    ):
+        return False
+    if price:
+        from p2p.orders import workflow as po_workflow  # noqa: PLC0415 - orders builds on the platform
+
+        for (po_no,) in db.execute(
+            text("select distinct po_no from invoice_line where invoice_no = :n"), {"n": invoice_no}
+        ):
+            po = dict(db.execute(text("select * from po where no = :p"), {"p": po_no}).mappings().one())
+            if me and me in po_workflow.makers(db, po):
+                return False
+    return True
+
+
 def _invoices(db: Session) -> Iterator[Stuck]:
     rows = _rows(
         db,
         "select i.no, i.supplier_invoice_no, i.total, i.received_on, i.block_reason, i.entered_by, "
-        "(select m.reason_codes from match_result m where m.invoice_no = i.no and m.result = 'blocked' "
-        "and m.resolved_at is null order by m.invoice_line_no nulls first limit 1) as code, "
-        "(select p.id from proposal p where p.action = 'invoice.release_block' and p.status = 'pending' "
-        "and p.payload->>'invoice' = i.no limit 1) as release "
+        "(select array_agg(distinct r) from match_result m, unnest(coalesce(m.reasons, array[m.reason_codes])) r "
+        " where m.invoice_no = i.no and m.result = 'blocked' and m.resolved_at is null) as reasons, "
+        "(select p.payload from proposal p where p.action = 'invoice.release_block' and p.status = 'pending' "
+        " and p.payload->>'invoice' = i.no limit 1) as release, "
+        "(select p.proposed_by_id from proposal p where p.action = 'invoice.release_block' and p.status = 'pending' "
+        " and p.payload->>'invoice' = i.no limit 1) as asker "
         "from invoice i where i.type = 'invoice' and i.status = 'blocked' and i.payment_block <> 'duplicate'",
     )
     for r in rows:
@@ -153,13 +210,33 @@ def _invoices(db: Session) -> Iterator[Stuck]:
         common = {"kind": "invoice", "ref": no, "link": f"#/invoices/{no}", "since": r["received_on"]}
         reason = r["block_reason"] or "Blocked by the match"
         amount = Decimal(r["total"])
+        reasons = list(r["reasons"] or [])
         if r["release"] is not None:
-            owner, act, step = RELEASE
+            payload = r["release"] if isinstance(r["release"], dict) else {}
+            price = payload.get("kind") == "price"
+            who = str(payload.get("approver") or "")
+            person = (
+                db.execute(text("select name, designation from org_user where code = :c"), {"c": who}).first()
+                if who
+                else None
+            )
+            owner = f"{person[1]}: {person[0]}" if person else RELEASE[0]
+            not_by = {str(r["entered_by"])} if r["entered_by"] else set()
+            if r["asker"] is not None:
+                not_by.add(str(r["asker"]))
             yield Stuck(
-                **common, reason=reason, owner=owner, next_step=step, amount=amount, act=act, see=see,
-                not_by=frozenset({str(r["entered_by"])}), check=partial(_not_asked_by, db, no),
+                **common, reason=reason, owner=owner, next_step=RELEASE[2], amount=amount,
+                act="invoice.approve", see=see, people=frozenset({who}) if who else frozenset(),
+                not_by=frozenset(not_by),
+                check=partial(
+                    _may_release,
+                    db,
+                    no,
+                    price,
+                    frozenset({who, str(payload.get("delegate") or "")}) - {""},
+                ),
             )  # fmt: skip
-        elif r["code"] == matching.SERVICE:
+        elif matching.SERVICE in reasons:
             people = frozenset(
                 str(c)
                 for p in _rows(
@@ -177,7 +254,7 @@ def _invoices(db: Session) -> Iterator[Stuck]:
                 next_step="Confirm the service that was done (Confirm services); the invoice is then matched again",
             )  # fmt: skip
         else:
-            owner, act, step = INVOICE_NEXT.get(r["code"] or "", AP)
+            owner, act, step = INVOICE_NEXT.get(reasons[0] if reasons else "", AP)
             yield Stuck(**common, reason=reason, owner=owner, next_step=step, amount=amount, act=act, see=see)
 
 
@@ -216,6 +293,34 @@ def _unordered(db: Session) -> Iterator[Stuck]:
             )  # fmt: skip
 
 
+def _receipts(db: Session) -> Iterator[Stuck]:
+    """Receipts waiting for an inspection by someone other than the receiver (SEP-16), and draft returns to dispatch."""
+    for r in _rows(
+        db,
+        "select g.no, g.po_no, g.location_code, g.received_by, (g.gate_entry_at at time zone 'Asia/Kolkata')::date as day "
+        "from goods_receipt g where g.inspection_status = 'pending' and g.status = 'posted' order by g.no",
+    ):
+        name = po_document.delivery_place(db, str(r["location_code"]))[0]
+        yield Stuck(
+            "inspection", r["no"], f"#/receiving/{r['no']}",
+            f"Receipt {r['no']} of {r['po_no']} at {name} has waited for its inspection since {r['day']:%d %b %Y}",
+            "Quality", "Record what the inspection accepted and rejected", r["day"],
+            act="grn.inspect", see=("grn.inspect", "grn.create"), check=partial(_not_received_by, db, r["received_by"]),
+        )  # fmt: skip
+    for r in _rows(
+        db, "select no, supplier_code, reason, created_at from supplier_return where status = 'draft' order by no"
+    ):
+        supplier = db.execute(
+            text("select coalesce(trade_name, legal_name) from supplier where code = :c"), {"c": r["supplier_code"]}
+        ).scalar()
+        yield Stuck(
+            "return_draft", r["no"], f"#/returns/{r['no']}",
+            f"Return {r['no']} to {supplier} is a draft: {r['reason']}", "Store",
+            "Give the challan and the vehicle and dispatch it", _day(r["created_at"]), act="grn.create",
+            see=("grn.create", "po.create"),
+        )  # fmt: skip
+
+
 def _services(db: Session, today: date) -> Iterator[Stuck]:
     for r in services.open_lines(db):
         if r["need_by"] is None or r["need_by"] >= today:
@@ -235,7 +340,7 @@ def _services(db: Session, today: date) -> Iterator[Stuck]:
 def _approvals(db: Session) -> Iterator[Stuck]:
     for r in _rows(
         db,
-        "select r.no, r.total_value, s.approver, s.delegate, s.opened_at, s.reminded_at from approval_step s "
+        "select r.no, r.total_value, s.approver, s.delegate, s.opened_at, s.reminded_at, s.task_id from approval_step s "
         "join request r on r.no = s.request_no where s.status = 'pending' and s.round = r.approval_round "
         "and r.status = 'submitted' and s.reminded_at is not null",
     ):
@@ -245,6 +350,7 @@ def _approvals(db: Session) -> Iterator[Stuck]:
             f"Waiting for approval; reminded on {_day(r['reminded_at']):%d %b %Y} and still not decided",
             f"Approver: {name_of(db, who)}", "Approve, reject or return the request", _day(r["opened_at"]),
             amount=Decimal(r["total_value"]), people=frozenset({who}), see=("request.approve",),
+            task_id=r["task_id"],
         )  # fmt: skip
 
 
@@ -300,6 +406,7 @@ def _demand(db: Session) -> Iterator[Stuck]:
                 "task_id": c["task_id"], "owner_kind": kind, "outcomes": list(demand_cases.OUTCOMES[kind]),
                 "note_needed": list(demand_cases.NOTE_NEEDED),
             },
+            task_id=c["task_id"],
         )  # fmt: skip
 
 
@@ -317,6 +424,102 @@ def _late_supply(db: Session) -> Iterator[Stuck]:
                 "task_id": c["task_id"], "owner_kind": "buyer", "outcomes": list(supply_cases.OUTCOMES),
                 "note_needed": list(supply_cases.NOTE_NEEDED), "close_url": f"/api/supply-risks/{c['task_id']}/close",
             },
+            task_id=c["task_id"],
+        )  # fmt: skip
+
+
+EMAIL_ACT = {"po": "po.send", "rfq": "rfq.create", "invoice": "invoice.match"}
+
+
+def _email_failed(db: Session) -> Iterator[Stuck]:
+    """A mail the outbox gave up on. Gone once a later mail for the same document has gone out (block 11, 5.3)."""
+    rows = _rows(
+        db,
+        "select id, title, assignee, payload, created_at from task where kind = 'email_failed' "
+        "and status in ('open', 'overdue') order by id",
+    )
+    for r in rows:
+        p = r["payload"] or {}
+        linked, ref = str(p.get("linked_type") or ""), p.get("ref")
+        if (
+            linked
+            and ref
+            and db.execute(
+                text(
+                    "select 1 from email_message where direction = 'out' and linked_type = :t and linked_id = :r "
+                    "and coalesce(sent_at, queued_at) > :at limit 1"
+                ),
+                {"t": linked, "r": str(ref), "at": r["created_at"]},
+            ).first()
+        ):
+            continue  # a newer mail for the document got through: the sweep resolves the case
+        act = EMAIL_ACT.get(linked, "admin.settings")
+        code = org_code_of(db, int(r["assignee"]))
+        link = {
+            "invoice": f"#/invoices/{ref}",
+            "po": f"#/purchase-orders/{ref}",
+            "rfq": f"#/rfqs/{ref}",
+        }.get(linked, "#/exceptions")
+        yield Stuck(
+            "email_failed", str(ref or r["id"]), link, str(r["title"]),
+            name_of(db, code) if code else "Not assigned",
+            "Check the address in supplier records and send the document again from its page",
+            _day(r["created_at"]), act=act, see=(act, "admin.settings"), task_id=r["id"],
+            case_key=f"email:{r['id']}",
+        )  # fmt: skip
+
+
+def _held_stock(db: Session) -> Iterator[Stuck]:
+    """Each open hold a person must decide (5.3). A receipt's quarantine waiting for inspection is its inspection row,
+    goods above an order are their `receipt_excess` row, and a hold on a draft return is its `return_draft` row."""
+    rows = _rows(
+        db,
+        "select h.id, h.item_code, h.location_code, h.quality, h.left_qty, h.held_at, "
+        "coalesce(i.name, h.item_code) as item from stock_hold h left join item i on i.code = h.item_code "
+        "where h.closed_at is null and h.left_qty > 0 and h.source <> 'excess' and not (h.source = 'receipt' and exists ("
+        "select 1 from goods_receipt g where g.no = h.gr_no and g.inspection_status = 'pending')) "
+        "and not exists (select 1 from supplier_return_line rl join supplier_return r on r.no = rl.return_no "
+        "where rl.hold_id = h.id and r.status = 'draft') order by h.id",
+    )
+    for r in rows:
+        next_step = (
+            "Decide the hold: release to usable or block"
+            if r["quality"] == "quarantine"
+            else "Return it to the supplier or scrap it"
+        )
+        yield Stuck(
+            "held_stock", f"HOLD-{r['id']}", "#/inventory",
+            f"{r['left_qty']} of {r['item']} at {r['location_code']} is held {r['quality']}", "Store",
+            next_step, _day(r["held_at"]), act="stock.quality", see=("stock.view", "stock.quality"),
+            case_key=f"held_stock:{r['id']}",
+        )  # fmt: skip
+
+
+def _job_failed(db: Session) -> Iterator[Stuck]:
+    """A background job that failed its last attempt: a case for the first administrator (5.4)."""
+    rows = _rows(
+        db,
+        "select id, title, assignee, payload, created_at from task where kind = 'job_failed' "
+        "and status in ('open', 'overdue') order by id",
+    )
+    from p2p.platform import tenants  # noqa: PLC0415 - the job lives in the control database
+
+    for r in rows:
+        p = r["payload"] or {}
+        job_id = p.get("job_id")
+        if job_id is not None:
+            with tenants.control_engine().connect() as c:
+                status = c.execute(text("select status from job where id = :i"), {"i": int(job_id)}).scalar()
+            if status == "done":
+                continue  # the sweep resolves the case now the job has run
+        code = org_code_of(db, int(r["assignee"]))
+        yield Stuck(
+            "job_failed", f"JOB-{job_id or r['id']}", "#/exceptions",
+            f"{p.get('kind', 'a job')} failed after {p.get('attempts', 0)} attempts: {p.get('last_error', '')}",
+            name_of(db, code) if code else "Administrator",
+            "Read the error, fix the cause, then Run again",
+            _day(r["created_at"]), act="admin.settings", see=("admin.settings",), task_id=r["id"],
+            case_key=f"job:{job_id or r['id']}",
         )  # fmt: skip
 
 
@@ -352,10 +555,13 @@ def _ai_handover(db: Session) -> Iterator[Stuck]:
             NEXT_BY_KIND.get(str(p.get("kind")), "Finish the work by hand, then close the task"), _day(r["created_at"]),
             act=AI_ACTS.get(str(p.get("capability"))), people=frozenset({code}) if code else frozenset(),
             see=("admin.settings", *((AI_ACTS[str(p.get("capability"))],) if str(p.get("capability")) in AI_ACTS else ())),
+            task_id=r["id"],
         )  # fmt: skip
 
 
-def _sourcing_cases(db: Session, nexts: dict[str, tuple[str, str]] = SOURCING_NEXT) -> Iterator[Stuck]:
+def _sourcing_cases(
+    db: Session, nexts: dict[str, tuple[str, str]] = SOURCING_NEXT, *, owner_prefix: str = ""
+) -> Iterator[Stuck]:
     """The sourcing cases of block 6 (an RFQ closed short, a reply not read, a quote expired before its order, a
     contract line held for path A or B) and the order cases of block 8 (an order not acknowledged after the reminders,
     an acknowledgement by email to record, an order email not read). Each is an open task of its buyer."""
@@ -373,17 +579,176 @@ def _sourcing_cases(db: Session, nexts: dict[str, tuple[str, str]] = SOURCING_NE
             or p.get("po_no")
             or (f"{p.get('request_no')}/{p.get('line_no')}" if p.get("request_no") else r["id"])
         )
+        owner = name_of(db, code) if code else "Not assigned"
         yield Stuck(
             str(r["kind"]), ref, str(p.get("link") or "#/exceptions"), str(r["title"]),
-            name_of(db, code) if code else "Not assigned", step, _day(r["created_at"]), act=act,
-            people=frozenset({code}) if code else frozenset(), see=(act,),
+            f"{owner_prefix}: {owner}" if owner_prefix else owner, step, _day(r["created_at"]), act=act,
+            people=frozenset({code}) if code else frozenset(), see=(act,), task_id=r["id"],
         )  # fmt: skip
+
+
+def _invoice_tasks(db: Session, now: datetime) -> Iterator[Stuck]:
+    """The bills of block 10 waiting for a person: an authorisation or an approval past its 18 working hours, and an
+    invoice mail whose sender failed authentication (that one at once)."""
+    rows = _rows(
+        db,
+        "select id, kind, title, assignee, payload, due_at, created_at from task "
+        "where kind = any(:k) and status in ('open', 'overdue') order by id",
+        k=["invoice_authorise", "invoice_approve", "invoice_sender_check"],
+    )
+    for r in rows:
+        kind = str(r["kind"])
+        if kind in ("invoice_authorise", "invoice_approve") and r["due_at"] > now:
+            continue
+        p = r["payload"] or {}
+        code = org_code_of(db, int(r["assignee"]))
+        person = (
+            name_of(db, code)
+            if code
+            else db.execute(
+                text("select display_name from user_profile where user_id = :u"), {"u": int(r["assignee"])}
+            ).scalar()
+            or "a person"
+        )
+        no = str(p.get("invoice_no") or "")
+        if kind == "invoice_sender_check":
+            yield Stuck(
+                kind,
+                str(p.get("email_id") or r["id"]),
+                "#/invoices",
+                f"Invoice mail from {p.get('from') or 'an unknown address'} was not read: {r['title']}",
+                f"AP: {person}",
+                "Read the email and enter the bill by hand, or ask the supplier to send from its registered address",
+                _day(r["created_at"]),
+                see=("invoice.view", "invoice.book", "invoice.match"),
+                people=frozenset({code}) if code else frozenset(),
+            )
+            continue
+        inv = db.execute(
+            text(
+                "select i.supplier_invoice_no, coalesce(s.trade_name, s.legal_name), i.total, i.authoriser "
+                "from invoice i join supplier s on s.code = i.supplier_code where i.no = :n"
+            ),
+            {"n": no},
+        ).first()
+        if inv is None:
+            continue
+        people = {code} if code else set()
+        deputy = p.get("deputy")
+        if deputy:
+            people.add(str(deputy))
+        next_step = "Authorise or reject the bill" if kind == "invoice_authorise" else "Approve or reject the bill"
+        yield Stuck(
+            kind,
+            no,
+            f"#/invoices/{no}",
+            f"Bill {inv[0]} from {inv[1]} for {format_inr(inv[2])} waits for you",
+            f"Named person: {name_of(db, code) if code else 'not assigned'}",
+            next_step,
+            _day(r["due_at"]),
+            amount=Decimal(inv[2]),
+            people=frozenset(people),
+            see=("invoice.view", "invoice.match", "invoice.approve"),
+        )
+
+
+def _payments(db: Session, today: date, calendar: BusinessCalendar) -> Iterator[Stuck]:
+    """The payment work stuck with a person: a returned payment to pay again, items left out of a run, tax at source
+    waiting for the tax owner, a recorded payment the bank has not settled, and an advance paid but not used."""
+    see = ("payment.approve", "payment.record", "tds.confirm")
+    for r in _rows(
+        db,
+        "select id, kind, title, assignee, payload, created_at, status, due_at from task "
+        "where kind = any(:k) and status in ('open', 'overdue') order by id",
+        k=["payment_failed", "payment_left_out"],
+    ):
+        code = org_code_of(db, int(r["assignee"]))
+        kind = "payment_failed" if r["kind"] == "payment_failed" else "payment_left_out"
+        yield Stuck(
+            kind,
+            str((r["payload"] or {}).get("run") or (r["payload"] or {}).get("payment") or r["id"]),
+            f"#/payments/{r['payload'].get('run', '')}" if (r["payload"] or {}).get("run") else "#/payments",
+            str(r["title"]),
+            name_of(db, code) if code else "Finance",
+            "Record the new payment, or plan the next run"
+            if kind == "payment_failed"
+            else "Name another approver or a deputy",
+            _day(r["created_at"]),
+            act="payment.record" if kind == "payment_failed" else "payment.approve",
+            people=frozenset({code}) if code else frozenset(),
+            see=see,
+        )
+    for r in _rows(
+        db,
+        "select t.id, t.invoice_no, t.section_code, t.amount, t.booked_on, i.supplier_code "
+        "from tds_entry t join invoice i on i.no = t.invoice_no where t.status = 'proposed' "
+        "and t.booked_on <= :d order by t.booked_on, t.id",
+        d=today,
+    ):
+        if working_days_between(_day(r["booked_on"]), today, calendar) <= 2:
+            continue
+        yield Stuck(
+            "tds_to_confirm",
+            r["invoice_no"],
+            f"#/invoices/{r['invoice_no']}",
+            f"Tax at source {r['section_code']} of {format_inr(Decimal(r['amount']))} on {r['invoice_no']} "
+            "has waited more than 2 working days",
+            "Tax owner",
+            "Confirm the section and the amount, or change the section with a reason",
+            _day(r["booked_on"]),
+            amount=Decimal(r["amount"]),
+            act="tds.confirm",
+            see=("tds.confirm", "payment.view"),
+        )
+    for r in _rows(
+        db,
+        "select p.no, p.recorded_at, p.amount, p.supplier_code, coalesce(s.trade_name, s.legal_name) as supplier "
+        "from payment p join supplier s on s.code = p.supplier_code where p.status = 'recorded' "
+        "and p.recorded_at <= :d order by p.recorded_at",
+        d=today,
+    ):
+        if working_days_between(_day(r["recorded_at"]), today, calendar) <= 3:
+            continue
+        yield Stuck(
+            "payment_unsettled",
+            r["no"],
+            "#/payments",
+            f"Payment {r['no']} to {r['supplier']} was recorded and the bank has not settled it after 3 working days",
+            "Finance",
+            "Import the bank statement or mark it failed",
+            _day(r["recorded_at"]),
+            amount=Decimal(r["amount"]),
+            act="payment.record",
+            see=("payment.record", "payment.view"),
+        )
+    for r in _rows(
+        db,
+        "select r.id, r.po_no, r.status, a.gross - a.used_gross as unused, po.status as po_status from advance_request r "
+        "join advance a on a.request_id = r.id join po on po.no = r.po_no "
+        "where r.status in ('paid', 'recovering') and a.gross > a.used_gross order by r.id",
+    ):
+        if r["po_status"] != "cancelled" and r["status"] != "recovering":
+            continue
+        yield Stuck(
+            "advance_unused",
+            r["po_no"],
+            f"#/purchase-orders/{r['po_no']}",
+            f"An advance of {format_inr(Decimal(r['unused']))} was paid on {r['po_no']} and is not used",
+            "Finance",
+            "Raise a debit note to recover what was not used",
+            today,
+            amount=Decimal(r["unused"]),
+            act="advance.request",
+            see=("advance.request", "payment.view"),
+        )
 
 
 def collect(db: Session, today: date, calendar: BusinessCalendar) -> list[Stuck]:
     """Every stuck case in the company, whoever must act."""
     return [
         *_invoices(db),
+        *_receipts(db),
+        *_invoice_tasks(db, datetime.now(UTC)),
         *_unordered(db),
         *_services(db, today),
         *_approvals(db),
@@ -393,8 +758,13 @@ def collect(db: Session, today: date, calendar: BusinessCalendar) -> list[Stuck]
         *_demand(db),
         *_late_supply(db),
         *_ai_handover(db),
+        *_email_failed(db),
+        *_held_stock(db),
+        *_job_failed(db),
         *_sourcing_cases(db),
         *_sourcing_cases(db, ORDER_NEXT),
+        *_sourcing_cases(db, RECEIPT_NEXT, owner_prefix="Buyer"),
+        *_payments(db, today, calendar),
     ]
 
 
@@ -407,6 +777,40 @@ def _may_act(s: Stuck, user_id: int, me: str | None, granted: set[str]) -> bool:
     if s.act is None or s.act not in granted or str(user_id) in s.not_by:
         return False
     return s.check is None or s.check(user_id)
+
+
+def _case_fields(db: Session, s: Stuck) -> dict[str, Any] | None:
+    """The one open case of a row (block 11): its task, who has it, when it is due, whether it is late, its level."""
+    key = s.case_key or f"{s.kind}:{s.ref}"
+    row = None
+    if s.task_id is not None:
+        row = db.execute(
+            text(
+                "select id, assignee, due_at, status, escalation_level from task "
+                "where id = :i and status in ('open', 'overdue')"
+            ),
+            {"i": s.task_id},
+        ).first()
+    if row is None:
+        row = db.execute(
+            text(
+                "select id, assignee, due_at, status, escalation_level from task "
+                "where case_key = :k and status in ('open', 'overdue') order by id limit 1"
+            ),
+            {"k": key},
+        ).first()
+    if row is None:
+        return None
+    code = org_code_of(db, int(row[1]))
+    due = row[2]
+    return {
+        "task_id": row[0],
+        "assignee": code,
+        "assignee_name": name_of(db, code) if code else None,
+        "due_at": due.isoformat() if hasattr(due, "isoformat") else str(due),
+        "overdue": row[3] == "overdue" or due < datetime.now(UTC),
+        "level": row[4],
+    }
 
 
 def for_user(
@@ -431,12 +835,17 @@ def for_user(
         acts = _may_act(s, user_id, me, granted)
         if mine and not acts:
             continue
+        fields = _case_fields(db, s)
+        case = dict(s.case) if s.case else {}
+        if fields:
+            case.update(fields)
         out.append(
             {
                 "kind": s.kind, "kind_title": KINDS[s.kind], "ref": s.ref, "link": s.link, "reason": s.reason,
                 "owner": s.owner, "next_step": s.next_step, "since": s.since.isoformat(),
                 "age_days": working_days_between(s.since, today, calendar),
-                "amount": None if s.amount is None else str(s.amount), "mine": acts, "case": s.case,
+                "amount": None if s.amount is None else str(s.amount), "mine": acts, "case": case or None,
+                "task_id": (fields or {}).get("task_id") or s.task_id,
             }
         )  # fmt: skip
     out.sort(key=lambda r: (-r["age_days"], r["since"], r["kind"], r["ref"]))

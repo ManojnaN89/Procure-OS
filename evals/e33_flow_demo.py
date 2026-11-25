@@ -24,6 +24,7 @@ import yaml
 from lib import Outcome
 
 ID = "E33"
+# Block 13 (spec 10.1): an order is received after supply and closes only on settlement, with closed_at (D-12).
 TITLE = "The main demo company completes the whole flow, from low stock to a paid invoice, with separate people for each job"
 REQUIREMENT = (
     "Phase 1: request, approval, price or quotation, order with GST, receipt, invoice match, payment run, closing; "
@@ -90,7 +91,7 @@ def _run(ctx: Any) -> Outcome:
         found = re.match(r"^(\S+@\S+)\s+(\S+)\s+#\s*(.+) \((\w+)\)$", line)
         if found:
             people[found.group(3)] = (found.group(1), found.group(2))
-    check(len(people) == 10, f"expected 10 logins (nine roles and a second administrator), found {len(people)}")
+    check(len(people) == 11, f"expected 11 logins (nine roles, quality and a second administrator), found {len(people)}")
     tokens: dict[str, dict[str, str]] = {}
 
     def who(designation: str) -> dict[str, str]:
@@ -101,13 +102,14 @@ def _run(ctx: Any) -> Outcome:
             tokens[designation] = {"Authorization": "Bearer " + r.json()["access_token"]}
         return tokens[designation]
 
-    REQUESTER, STORE, BUYER, AP, FINANCE, ADMIN = (
+    REQUESTER, STORE, BUYER, AP, FINANCE, ADMIN, QUALITY = (
         "Production Manager",
         "Storekeeper",
         "Buyer",
         "AP Executive",
         "Finance Manager",
         "System Administrator",
+        "Quality Inspector",
     )
     PLANT_HEAD, PURCHASE_MANAGER, DIRECTOR = "Plant Head", "Purchase Manager", "Director"
 
@@ -413,12 +415,15 @@ def _run(ctx: Any) -> Outcome:
         lines = q("select line_no, qty from po_line where po_no = :n order by line_no", n=po_no)
         decisions = [{"line_no": ln[0], "qty_accepted": str(ln[1]), "qty_rejected": "0"} for ln in lines]
         refused(AP, "POST", f"/api/receipts/{gr}/inspect", {"lines": decisions})
-        call(STORE, "POST", f"/api/receipts/{gr}/inspect", {"lines": decisions})
+        refused(STORE, "POST", f"/api/receipts/{gr}/inspect", {"lines": decisions})  # the receiver cannot inspect
+        call(QUALITY, "POST", f"/api/receipts/{gr}/inspect", {"lines": decisions})  # block 9 (spec 9.1, 10.1)
     check(q("select count(*) from goods_receipt")[0][0] == 4, "four goods receipts expected")
     check(
         all(r[0] == "received" for r in q("select status from po")),
         f"every order should be fully received: {[r[0] for r in q('select status from po')]}",
     )
+    check(all(r[0] is None for r in q("select closed_at from po")),
+          "an order closed before its money was settled (block 13 R2)")
     stock_after = {r[0]: lib.D(r[1]) for r in q("select item_code, on_hand from stock_level")}
     for code, qty, _ in expected_lines.values():
         check(
@@ -484,18 +489,19 @@ def _run(ctx: Any) -> Outcome:
         chain("payment_run", Decimal(1)) == "director", "the dataset's rule for payment runs should name the director"
     )
     refused(FINANCE, "POST", f"/api/payment-runs/{run_no}/file")  # not approved yet
-    waiting = [
-        p
-        for p in call(DIRECTOR, "GET", "/api/admin/proposals?status=pending").json()
-        if p["action"].startswith("payment_run")
-    ]
-    check(len(waiting) == 1, f"one payment run proposal should wait for the director, found {len(waiting)}")
-    if waiting:
-        proposal = waiting[0]["id"]
-        refused(FINANCE, "POST", f"/api/admin/proposals/{proposal}/approve", {})  # the proposer does not approve it
-        refused(AP, "POST", f"/api/admin/proposals/{proposal}/approve", {})
-        refused(ADMIN, "POST", f"/api/admin/proposals/{proposal}/approve", {})
-        call(DIRECTOR, "POST", f"/api/admin/proposals/{proposal}/approve", {})
+    # the director approves on the run's page, with the code mailed to them
+    sent = call(DIRECTOR, "POST", f"/api/payment-runs/{run_no}/code")
+    code = None
+    for mail in reversed(box.sent):
+        found = re.search(r"Your one-time code is (\d{6})", str(mail.get("body", "")))
+        if found:
+            code = found.group(1)
+            break
+    check(sent.status_code == 200 and code is not None, "the director was not sent a code for the run")
+    refused(FINANCE, "POST", f"/api/payment-runs/{run_no}/approve", {"code": code})
+    refused(AP, "POST", f"/api/payment-runs/{run_no}/approve", {"code": code})
+    refused(ADMIN, "POST", f"/api/payment-runs/{run_no}/approve", {"code": code})
+    call(DIRECTOR, "POST", f"/api/payment-runs/{run_no}/approve", {"code": code})
     refused(AP, "POST", f"/api/payment-runs/{run_no}/file")
     bank_file = call(FINANCE, "POST", f"/api/payment-runs/{run_no}/file").json()
     lines = [ln for ln in bank_file["file"].splitlines() if ln.strip()]
@@ -508,11 +514,23 @@ def _run(ctx: Any) -> Outcome:
         ),
         "the run should pay exactly what the four invoices add up to (no tax at source below the threshold)",
     )
-    refused(AP, "POST", f"/api/payment-runs/{run_no}/paid", {"paid_on": PAY_DAY.isoformat()})
-    refused(
-        FINANCE, "POST", f"/api/payment-runs/{run_no}/paid", {"paid_on": (PAY_DAY + timedelta(days=1)).isoformat()}
-    )  # not a future day
-    call(FINANCE, "POST", f"/api/payment-runs/{run_no}/paid", {"paid_on": PAY_DAY.isoformat()})
+    statement = ["date,utr,narration,debit,credit"]
+    for n, (pay_no, amount) in enumerate(rows, start=1):
+        utr = f"HDFC{PAY_DAY:%y%m%d}{n:08d}"
+        recorded = client.post(
+            f"/api/payments/{pay_no}/record",
+            data={"utr": utr, "value_date": PAY_DAY.isoformat()},
+            headers=who(FINANCE),
+        )
+        check(recorded.status_code == 200, f"finance could not record {pay_no}: {recorded.text[:160]}")
+        statement.append(f"{PAY_DAY.isoformat()},{utr},NEFT {pay_no} SUPPLIER,{amount},0.00")
+    settled = call(
+        FINANCE, "POST", "/api/payment-runs/statement", {"csv": "\n".join(statement) + "\n"}
+    ).json()
+    check(
+        len(settled.get("settled", [])) == len(rows),
+        f"the statement should settle {len(rows)} payment(s): {settled.get('for_a_person')}",
+    )
     work()
 
     # ---- 9. closed: invoices paid, orders closed, supplier told ----------------------------------------
@@ -524,6 +542,10 @@ def _run(ctx: Any) -> Outcome:
         all(r[0] == "closed" for r in q("select status from po")),
         f"every order should be closed: {[r[0] for r in q('select status from po')]}",
     )
+    check(all(r[0] is not None for r in q("select closed_at from po")),
+          "a closed order has no closed_at (block 13 R2.4)")
+    check(all(r[0] == "closed" for r in q("select status from po_line where status <> 'cancelled'")),
+          "an order closed but a line did not (block 13 R2.4)")
     check(all(r[0] is not None for r in q("select utr from payment")), "every payment should carry a bank reference")
     check(
         sum(1 for m in box.sent if "payment" in (m.get("subject") or "").lower()) >= 4,

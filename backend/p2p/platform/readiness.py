@@ -29,9 +29,11 @@ DOCUMENT_TYPES = (
     "payment",
     "payment_run",
     "po",
+    "recovery_claim",
     "request",
     "rfq",
     "service_receipt",
+    "supplier_return",
     "unordered_receipt",
 )
 # who may approve each kind of document the approval rules cover
@@ -41,8 +43,11 @@ APPROVE = {
     "po_amendment": "po.approve",
     "price_variance": "po.approve",
     "payment_run": "payment.approve",
+    "advance": "advance.approve",
     "supplier_activation": "supplier.activate",
     "forward_buy": "sourcing.route_approve",  # block 3: requests/forward_buy.py checks this permission
+    "non_po_invoice": "invoice.approve",  # block 10: a bill without an order
+    "short_close": "po.approve",  # block 13: orders/short_close.py checks this permission
 }
 ADMIN = ("admin.users", "admin.rules", "admin.settings")
 # the five duties of one case, each by a different person (FR32, sod.DUTIES)
@@ -79,15 +84,20 @@ SEPARATION = (
     Separation("SEP-10", "a market benchmark verified", "benchmark.enter", "benchmark.verify", ("sourcing/benchmarks.py",)),
     Separation("SEP-11", "a direct buy or a looser buying route agreed", "rfq.create", "sourcing.route_approve", ("sourcing/service.py",)),
     Separation("SEP-12", "goods received without an order approved", "grn.create", "grn.unordered_approve", ("receiving/unordered.py",)),
-    Separation("SEP-13", "an invoice block released", "invoice.book", "invoice.approve", ("invoices/service.py",)),
-    Separation("SEP-14", "a payment run approved", "payment.propose", "chain:payment_run", ("invoices/payment.py",)),
-    Separation("SEP-15", "a bank match confirmed", "chain:payment_run", "payment.propose", ("invoices/bank_statement.py",)),
+    Separation("SEP-13", "an invoice block released", "invoice.book", "invoice.approve", ("invoices/release.py", "invoices/non_po.py", "invoices/notes.py")),
+    Separation("SEP-14", "a payment run approved", "payment.propose", "chain:payment_run", ("invoices/runs.py",)),
+    Separation("SEP-15", "a bank match confirmed", "chain:payment_run", "payment.propose", ("invoices/bank_statement.py", "invoices/settlement.py")),
+    Separation("SEP-16", "an inspection decided", "grn.create", "grn.inspect", ("receiving/goods.py",)),
+    Separation("SEP-17", "an invoice price variance accepted", "invoice.book", "chain:price_variance", ("invoices/release.py",)),
+    Separation("SEP-18", "a payment recorded by the person who approved its run", "payment.record", "chain:payment_run", ("invoices/settlement.py",)),
+    Separation("SEP-19", "a payment settled by the person who approved its run", "chain:payment_run", "payment.record", ("invoices/settlement.py", "invoices/bank_statement.py")),
 )  # fmt: skip
 # modules with a segregation-of-duties refusal that another check covers
 COVERED_ELSEWHERE = {
     "approvals/workflow.py": "approvers (a requester never approves their own request)",
     "receiving/goods.py": "duties (requester, receiver and invoice approver differ)",
     "receiving/services.py": "duties (requester, receiver and invoice approver differ)",
+    "receiving/reversal.py": "duties (neither the buyer, an approver nor the requester reverses a receipt)",
 }
 
 
@@ -340,6 +350,45 @@ def _requesters(db: Session, people: People, on: date) -> list[str]:
     return list(dict.fromkeys(problems))
 
 
+def _non_po_rules(db: Session, on: date) -> list[str]:
+    """A category that may be billed without an order needs a `non_po_invoice` approval row: otherwise its bills wait
+    for a rule that does not exist (block 10, 10.3.2)."""
+    enabled = db.execute(
+        text(
+            "select count(*) from non_po_rule where enabled and effective_from <= :d "
+            "and (effective_to is null or effective_to >= :d)"
+        ),
+        {"d": on},
+    ).scalar_one()
+    if not int(enabled):
+        return []
+    rows = db.execute(
+        text(
+            "select count(*) from approval_rule where document = 'non_po_invoice' and effective_from <= :d "
+            "and (effective_to is null or effective_to >= :d)"
+        ),
+        {"d": on},
+    ).scalar_one()
+    if int(rows):
+        return []
+    return ["a category may be billed without an order but no non_po_invoice approval rule is in force"]
+
+
+def _payment_coverage(db: Session, people: People, on: date) -> list[str]:
+    """A warning when the people who approve runs also approve the price variances or non-PO bills: those invoices
+    would be left out of every run by the payer check (12.1.4)."""
+    payers = chain_people(db, people, "payment_run", on)
+    if not payers:
+        return []
+    others = chain_people(db, people, "price_variance", on) | chain_people(db, people, "non_po_invoice", on)
+    shared = sorted(payers & others)
+    return [
+        f"{people.name(code)} approves both a payment run and a price variance or non-PO bill: "
+        "their invoices are left out of every run"
+        for code in shared
+    ]
+
+
 def _separation(db: Session, people: People, on: date) -> list[str]:
     problems: list[str] = []
     for rule in SEPARATION:
@@ -458,6 +507,20 @@ def _stock_position(db: Session) -> list[str]:
     return [] if opening or imported else ["no opening stock and no stock history loaded"]
 
 
+def _close_ready(db: Session) -> list[str]:
+    """The rows month-end close and the export need (block 13, 3.2): the risk bands, 2B tolerance and ledger map."""
+    problems = []
+    if not db.execute(text("select 1 from approval_rule where document = 'short_close' limit 1")).first():
+        problems.append("no short_close approval bands: every short close will need a person")
+    if not db.execute(text("select 1 from tolerance where key = 'gstr2b_diff_abs' limit 1")).first():
+        problems.append("no gstr2b_diff_abs tolerance: the comparison uses 1.00")
+    if not db.execute(text("select 1 from ledger_map limit 1")).first():
+        problems.append("no ledger map: the accounting export cannot be made")
+    if not db.execute(text("select 1 from item_standard_price limit 1")).first():
+        problems.append("no standard price versions: PPV cannot be measured")
+    return problems
+
+
 def check(db: Session, slug: str, *, group: str = "all", on: date | None = None) -> Readiness:
     """Every check of the groups asked (all, setup or cutover)."""
     if group not in GROUPS:
@@ -474,6 +537,8 @@ def check(db: Session, slug: str, *, group: str = "all", on: date | None = None)
          lambda: _approvers(db, people, on), "/admin/setup?tab=approvals"),
         ("approvers", "setup", "Every requester has someone else to approve their requests", "warning",
          lambda: _requesters(db, people, on), "/admin/setup?tab=approvals"),
+        ("non_po_rules", "setup", "Bills without an order have an approval rule", "warning",
+         lambda: _non_po_rules(db, on), "/admin/buying?tab=non-po"),
         ("separation", "setup", "Every two-person control has a second person", "blocker",
          lambda: _separation(db, people, on), "/admin/setup?tab=roles"),
         ("duties", "setup", "Five different people for the five duties of a case", "blocker", lambda: _duties(people),
@@ -481,7 +546,11 @@ def check(db: Session, slug: str, *, group: str = "all", on: date | None = None)
         ("pending_changes", "setup", "No control change waiting for approval", "blocker", lambda: _pending(db), "/admin/setup"),
         ("company_bank", "setup", "The company's bank account", "blocker", lambda: _company_bank(db), "/admin/setup"),
         ("supplier_bank", "setup", "Suppliers can be paid", "warning", lambda: _supplier_bank(db), ""),
+        ("payment_payers", "setup", "The people who pay are not the only approvers of what they pay", "warning",
+         lambda: _payment_coverage(db, people, on), "/admin/setup?tab=approvals"),
         ("holidays", "setup", "Holidays of this financial year", "warning", lambda: _holidays(db, on), ""),
+        ("close_ready", "setup", "Month-end close and the export have their rows", "warning",
+         lambda: _close_ready(db), "/close"),
         ("cutover_import", "cutover", "Open documents loaded and matching the control totals", "blocker",
          lambda: _cutover_import(db), "/admin/setup?tab=golive"),
         ("stock_position", "cutover", "Stock position loaded", "warning", lambda: _stock_position(db), ""),

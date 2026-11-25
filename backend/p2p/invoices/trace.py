@@ -235,7 +235,9 @@ def _rfqs(db: Session, requests: set[str], pos: set[str], who: People) -> list[d
 
 
 def _orders(db: Session, pos: set[str], who: People) -> list[dict[str, Any]]:
-    """Each order with what is still open on it: quantity still to receive, and received but not yet invoiced."""
+    """Each order with what is still open on it, its closure state and its short-closes (R3.5, R2.7)."""
+    from p2p.orders import closure  # noqa: PLC0415 - the closure check builds on the order tables
+
     approved = _approvals(db, "po_approval_step", "po_no", pos, who)
     out = []
     for r in _rows(
@@ -252,24 +254,30 @@ def _orders(db: Session, pos: set[str], who: People) -> list[dict[str, Any]]:
         parts.append("issued without a buyer (touchless)" if r["touchless"] else "")
         parts.append(f"{r['to_receive']:f} still to receive" if r["to_receive"] else "")
         parts.append(f"{r['to_invoice']:f} received, not invoiced" if r["to_invoice"] else "")
+        state = closure.state(db, str(r["no"]))
+        parts.append(
+            f"Supply: complete ({state['supply_done_on'] or '-'}) | Money: "
+            + ("settled" if not state["blockers"] else "; ".join(b["words"] for b in state["blockers"]))
+        )
         out.append(
             {**_item(r["no"], r["approved_at"] or r["created_at"], r["status"], qty=r["qty"], amount=r["total"],
                      who=who(r["buyer"]), detail="; ".join(x for x in parts if x)),
-             "to_receive": r["to_receive"], "to_invoice": r["to_invoice"]}
+             "to_receive": r["to_receive"], "to_invoice": r["to_invoice"], "closure": state}
         )  # fmt: skip
     return out
 
 
 def _receipts(db: Session, pos: set[str], who: People) -> list[dict[str, Any]]:
     return [
-        _item(r["no"], r["accepted_on"] or r["gate_entry_at"], r["inspection_status"], qty=r["accepted"],
-              amount=r["value"], who=who(r["received_by"]),
-              detail=f"for {r['po_no']}; {r['received']} received, {r['rejected']} rejected")
+        _item(r["no"], r["accepted_on"] or r["gate_entry_at"], r["status"] if r["status"] == "reversed"
+              else r["inspection_status"], qty=r["accepted"], amount=r["value"], who=who(r["received_by"]),
+              detail=f"for {r['po_no']}; {r['received']} received, {r['rejected']} rejected"
+              + (f"; reversed on {r['reversed_on']:%d %b %Y}: {r['reversal_reason']}" if r["reversed_on"] else ""))
         for r in _rows(
             db,
-            "select g.no, g.po_no, g.accepted_on, g.gate_entry_at, g.inspection_status, g.received_by, "
-            "sum(l.qty_received) as received, sum(coalesce(l.qty_accepted, 0)) as accepted, "
-            "sum(coalesce(l.qty_rejected, 0)) as rejected, "
+            "select g.no, g.po_no, g.accepted_on, g.gate_entry_at, g.inspection_status, g.received_by, g.status, "
+            "g.reversed_on, g.reversal_reason, sum(l.qty_received) as received, "
+            "sum(coalesce(l.qty_accepted, 0)) as accepted, sum(coalesce(l.qty_rejected, 0)) as rejected, "
             "sum(round(coalesce(l.qty_accepted, 0) * pl.unit_price, 2)) as value from goods_receipt g "
             "join gr_line l on l.gr_no = g.no join po_line pl on pl.po_no = l.po_no and pl.line_no = l.po_line_no "
             "where g.po_no = any(:p) group by g.no order by g.gate_entry_at, g.no",
@@ -280,12 +288,14 @@ def _receipts(db: Session, pos: set[str], who: People) -> list[dict[str, Any]]:
 
 def _service_entries(db: Session, pos: set[str], who: People) -> list[dict[str, Any]]:
     return [
-        _item(r["no"], r["accepted_on"], "confirmed", qty=r["qty_accepted"], amount=r["amount_accepted"],
-              who=who(r["accepted_by"]), detail=f"for {r['po_no']} line {r['po_line_no']}, by {r['via']}")
+        _item(r["no"], r["accepted_on"], r["status"] if r["status"] == "reversed" else "confirmed",
+              qty=r["qty_accepted"], amount=r["amount_accepted"], who=who(r["accepted_by"]),
+              detail=f"for {r['po_no']} line {r['po_line_no']}, by {r['via']}"
+              + (f"; reversed on {r['reversed_on']:%d %b %Y}" if r["reversed_on"] else ""))
         for r in _rows(
             db,
-            "select no, po_no, po_line_no, accepted_on, qty_accepted, amount_accepted, accepted_by, via "
-            "from service_entry where po_no = any(:p) order by accepted_on, no",
+            "select no, po_no, po_line_no, accepted_on, qty_accepted, amount_accepted, accepted_by, via, status, "
+            "reversed_on from service_entry where po_no = any(:p) order by accepted_on, no",
             p=list(pos),
         )
     ]  # fmt: skip
@@ -296,8 +306,10 @@ def _invoices(db: Session, invoices: set[str], who: People) -> list[dict[str, An
     for r in _rows(
         db,
         "select i.no, i.type, i.supplier_invoice_no, i.invoice_date, i.status, i.total, i.entered_by, i.due_date, "
-        "i.block_reason, (select sum(qty) from invoice_line where invoice_no = i.no) as qty from invoice i "
-        "where i.no = any(:i) order by i.invoice_date, i.no",
+        "i.block_reason, (select sum(qty) from invoice_line where invoice_no = i.no) as qty, "
+        "(select l.outcome from gstr2b_line l join gstr2b_import x on x.id = l.import_id "
+        " where l.our_invoice_no = i.no and x.current order by l.id desc limit 1) as gstr2b "
+        "from invoice i where i.no = any(:i) order by i.invoice_date, i.no",
         i=list(invoices),
     ):
         parts = [f"{r['type'].replace('_', ' ')} {r['supplier_invoice_no']}"]
@@ -305,6 +317,8 @@ def _invoices(db: Session, invoices: set[str], who: People) -> list[dict[str, An
             parts.append(f"due {r['due_date']:%d %b %Y}")
         if r["block_reason"]:
             parts.append(str(r["block_reason"]))
+        if r["gstr2b"]:
+            parts.append(f"GSTR-2B: {str(r['gstr2b']).replace('_', ' ')}")
         out.append(
             _item(r["no"], r["invoice_date"], r["status"], qty=r["qty"], amount=r["total"], who=who(r["entered_by"]),
                   detail="; ".join(parts))

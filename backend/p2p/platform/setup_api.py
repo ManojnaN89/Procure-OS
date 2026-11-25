@@ -75,6 +75,7 @@ PERMISSIONS: dict[str, str] = {
     "benchmark.verify": "Verify or reject market benchmarks others entered",
     "price.view": "See an item's prices side by side",
     "grn.create": "Receive and inspect goods",
+    "grn.inspect": "Inspect goods",
     "grn.unordered_approve": "Approve goods received without an order",
     "stock.view": "See stock",
     "stock.issue": "Issue stock for use",
@@ -90,6 +91,10 @@ PERMISSIONS: dict[str, str] = {
     "payment.view": "See payments",
     "payment.propose": "Propose payment runs",
     "payment.approve": "Approve payment runs",
+    "payment.record": "Record a payment and confirm a bank line",
+    "tds.confirm": "Confirm the tax at source the platform proposes",
+    "advance.request": "Ask for an advance on an order",
+    "advance.approve": "Approve an advance on an order",
     "budget.view": "See budgets",
     "budget.manage": "Lock budget periods, close the year, adjust budgets",
     "admin.users": "Manage people and roles",
@@ -376,14 +381,34 @@ POLICIES: dict[str, tuple[str, str, str, str, str, float | None, float | None, t
         (),
     ),
     "delivery_overdue_max": ("org", "int", "Reminders about a missed delivery, at most", "", "3", 0, 10, ()),
-    "manual_mark_paid": (
+    "payment_run_otp_above": (
+        "org",
+        "decimal",
+        "One-time code to approve a payment run above (Rs)",
+        "0.00: every run that pays money needs a code",
+        "0.00",
+        0,
+        999999999,
+        (),
+    ),
+    "tds_auto_confirm_zero": (
         "org",
         "bool",
-        "Payments recorded by hand",
-        "Off until settlement evidence is built: a run is settled from the bank statement. Demo companies only",
-        "false",
+        "A zero TDS needs no confirmation",
+        "A zero tax under the item category's own section is confirmed by the rule",
+        "true",
         None,
         None,
+        (),
+    ),
+    "rtgs_from": (
+        "org",
+        "decimal",
+        "RTGS above (Rs)",
+        "A payment above this goes by RTGS, else by NEFT",
+        "200000.00",
+        0,
+        999999999,
         (),
     ),
     "po_send_requires_confirmation": (
@@ -550,6 +575,16 @@ POLICIES: dict[str, tuple[str, str, str, str, str, float | None, float | None, t
         10,
         (),
     ),
+    "case_due_days": (
+        "org",
+        "int",
+        "Days to act on a stuck item (working days)",
+        "A case moves to the manager this many working days after it opens (case_due_days)",
+        "2",
+        1,
+        10,
+        (),
+    ),
     "auto_store_check": (
         "app",
         "bool",
@@ -576,6 +611,7 @@ TOLERANCES: dict[str, tuple[str, str, float | None, float | None]] = {
     "price_pct": ("Invoice price above the order price (%)", "decimal", 0, 100),
     "price_abs": ("Or by this many rupees on the line", "decimal", 0, None),
     "qty_pct": ("Invoice quantity above what was received (%)", "decimal", 0, 100),
+    "tax_line_abs": ("GST on an invoice line may differ from the order's by (rupees per tax head)", "decimal", 0, None),
     "receipt_over_pct": ("Goods received above the quantity ordered (%)", "decimal", 0, 100),
     "small_diff_abs": ("Small invoice difference accepted (rupees)", "decimal", 0, None),
     "supplier_change_pct": ("Supplier's quantity change noted by the agent (%)", "decimal", 0, 100),
@@ -600,10 +636,11 @@ _HELP = {
 DECISIONS: dict[str, tuple[str, str]] = {dt: (autonomy.LABELS[dt], help_) for dt, help_ in _HELP.items()}
 LOCKED_LABELS = {
     dt: autonomy.LABELS[dt]
-    for dt in ("rfq.send", "payment_run.approve", "supplier.set_status", "invoice.release_block")
+    for dt in ("rfq.send", "payment_run.approve", "supplier.set_status", "invoice.release_block", "invoice.read")
 }
 LOCKED_NOTES = {
     "rfq.send": "D42: a buyer confirms every new RFQ before it goes out. Reminders on a confirmed RFQ run by themselves.",
+    "invoice.read": "D54: AP confirms every invoice read from a document",
 }
 LOCKED_NOTE = "Always decided by a person. It can never be set to act alone."
 LEVELS = ("off", "propose", "auto")

@@ -1,4 +1,4 @@
-"""E34: the whole application, as a person meets it: the main demo company (Apex Pumps, `apex`), its nine logins, a real
+"""E34: the whole application, as a person meets it: the main demo company (Apex Pumps, `apex`), its eleven logins, a real
 browser, the demo script followed to the letter from "Check stock levels" to a paid invoice, then every role guide followed as a brand-new
 user, and every screen of every role swept for errors, overflow and raw codes at laptop and phone width.
 
@@ -30,6 +30,7 @@ sys.path.insert(0, str(lib.ROOT / "tests"))
 import invoice_documents as docs  # noqa: E402
 
 ID = "E34"
+# Block 13 (spec 10.1): orders wait for the bank and close on settlement, with closed_at and closed lines (D-12).
 TITLE = (
     "The whole application for a real user: the demo script from low stock to a paid invoice in a browser, every role "
     "guide followed as a new user, and every screen swept for errors, overflow and raw codes"
@@ -48,7 +49,7 @@ DOMAIN = "apexpumps.example"
 EMAILS = {  # key -> login; the key is the part before the @
     key: f"{key}@{DOMAIN}"
     for key in (
-        "production", "planthead", "director", "purchasemanager", "buyer", "store", "ap", "finance", "admin",
+        "production", "planthead", "director", "purchasemanager", "buyer", "store", "quality", "ap", "finance", "admin",
     )
 }  # fmt: skip
 NAMES = {
@@ -58,6 +59,7 @@ NAMES = {
     "purchasemanager": "Purchase Manager",
     "buyer": "Buyer",
     "store": "Storekeeper",
+    "quality": "Quality Inspector",
     "ap": "AP Executive",
     "finance": "Finance Manager",
     "admin": "System Administrator",
@@ -68,6 +70,7 @@ GUIDE_OF = {  # key -> (guide, the heading of the first task that role does from
     "purchasemanager": ("approver", "Approve an order"),
     "buyer": ("buyer", ""),
     "store": ("store", ""),
+    "quality": ("quality", ""),
     "ap": ("ap-clerk", ""),
     "finance": ("finance", ""),
     "admin": ("admin", ""),
@@ -968,10 +971,12 @@ def _run(ctx: Any) -> Outcome:
                             q("select status from po where no = :n", n=po)[0][0],
                             "acknowledged",
                         )
+                        seal_gr = one("select no from goods_receipt where po_no = :p order by no limit 1", p=po)
                         with d.step(
-                            "store",
+                            "quality",
                             "sees the receipt waiting for inspection; keeps every seal and clicks Record inspection",
-                        ) as page:
+                        ) as page:  # block 9 (spec 9.1, 10.1): quality@ inspects, never the receiver
+                            d.go("quality", f"receiving/{seal_gr}")
                             expect(page.locator("#appContent")).to_contain_text("waiting for inspection")
                             page.locator("#inspectBtn").click()
                             expect(page.locator("#appContent")).to_contain_text("inspection passed")
@@ -1117,7 +1122,7 @@ def _run(ctx: Any) -> Outcome:
             d.mark(11)
             ui_api.use_gateway(model_gateway())
             reason = "The supplier raised its price from 1 November; the line needs these seals this month."
-            with d.step("ap", "clicks Ask to pay it anyway, writes the reason and clicks Send") as page:
+            with d.step("ap", "clicks Accept the price and pay, writes the reason and clicks Send") as page:
                 page.locator("#invRelease").click()
                 page.locator("#invReason").fill(reason)
                 page.locator("#invWhyOk").click()
@@ -1130,10 +1135,10 @@ def _run(ctx: Any) -> Outcome:
                 403,
             )
             with d.step(
-                "purchasemanager", "opens Dashboard: Blocked invoices to release; Admin, Approvals, clicks Approve"
+                "purchasemanager", "opens Dashboard: Price variances to accept; clicks Approve"
             ) as page:
                 d.go("purchasemanager", "dashboard")
-                expect(page.locator("#myWork")).to_contain_text("Blocked invoices to release")
+                expect(page.locator("#myWork")).to_contain_text("Price variances to accept")
                 page.locator("#myWork a", has_text=seal_inv).first.click()
                 page.wait_for_load_state("networkidle")
                 if "/admin/approvals" not in page.url:
@@ -1181,7 +1186,7 @@ def _run(ctx: Any) -> Outcome:
                 for supplier in by_supplier:
                     expect(page.locator("#duePreview")).to_contain_text(suppliers[supplier]["trade_name"].split()[0])
                 page.locator("#planRun").click()
-                expect(page.locator("#appContent")).to_contain_text("Waiting for the owner")
+                expect(page.locator("#appContent")).to_contain_text("Waiting for the person")
             d.sync()
             run_no = one("select no from payment_run")
             pay_rows = q(
@@ -1199,7 +1204,7 @@ def _run(ctx: Any) -> Outcome:
             c.same(
                 "the proposer cannot approve the run",
                 demo_ui.api(
-                    "POST", f"/api/admin/proposals/{run_proposal}/approve", token("finance"), json={}
+                    "POST", f"/api/payment-runs/{run_no}/approve", token("finance"), json={"code": "000000"}
                 ).status_code,
                 403,
             )
@@ -1209,17 +1214,21 @@ def _run(ctx: Any) -> Outcome:
                 409,
             )
             with d.step(
-                "director", "opens Dashboard: Payment runs to approve; Admin, Approvals, clicks Approve"
+                "director", "opens Dashboard: Payment runs to approve; the run page; emails itself a code and approves"
             ) as page:
                 d.go("director", "dashboard")
                 expect(page.locator("#myWork")).to_contain_text("Payment runs to approve")
-                page.locator("#myWork a", has_text="Pay ").first.click()
+                page.locator("#myWork a", has_text=run_no).first.click()
                 page.wait_for_load_state("networkidle")
-                if "/admin/approvals" not in page.url:
-                    d.go_admin("director", "approvals")
-                card = page.locator(".space-y-3", has_text="Pay ").first
-                card.get_by_role("button", name="Approve", exact=True).click()
-                expect(page.locator(".space-y-3", has_text="Pay ")).to_have_count(0)
+                page.locator("#sendCode").click()
+                found = re.search(
+                    r"Your one-time code is (\d{6})",
+                    str([m for m in mails_to("director") if "payment run" in m["subject"]][-1]["body"]),
+                )
+                assert found, "no code was mailed to the director"
+                page.locator("#code").fill(found.group(1))
+                page.locator("#approveRun").click()
+                expect(page.locator("#appContent")).to_contain_text("Approved")
             d.sync()
             c.same("the run is approved", q("select status from payment_run where no = :n", n=run_no)[0][0], "approved")
             with d.step(
@@ -1235,6 +1244,13 @@ def _run(ctx: Any) -> Outcome:
                 expect(page.locator("#fileText")).to_contain_text("payment_no")
             d.mark(12)
             d.sync()
+            c.true(
+                "orders wait for the bank before closing (block 13 R2)",
+                all(
+                    r[0] == "received" and r[1] is None
+                    for r in q("select status, closed_at from po where status <> 'cancelled'")
+                ),
+            )
             lines = one("select file_text from payment_run where no = :n", n=run_no).strip().splitlines()
             c.same("the bank file has a header and one line per supplier", len(lines), 1 + len(by_supplier))
             statement = folder / "statement.csv"
@@ -1256,6 +1272,11 @@ def _run(ctx: Any) -> Outcome:
             d.sync()
             c.same("every invoice is paid", sorted({r[0] for r in q("select status from invoice")}), ["paid"])
             c.same("every order is closed", sorted({r[0] for r in q("select status from po")}), ["closed"])
+            c.true(
+                "every order carries its closure date and its lines closed (block 13 R2.4)",
+                all(r[0] is not None for r in q("select closed_at from po"))
+                and sorted({r[0] for r in q("select status from po_line where status <> 'cancelled'")}) == ["closed"],
+            )
             c.true("every payment carries the bank's reference", all(r[0] for r in q("select utr from payment")))
             advice = [m for m in supplier_mails() if "Bank reference" in m["body"]]
             c.same(

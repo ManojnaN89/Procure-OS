@@ -57,6 +57,8 @@ CARRIED: dict[str, str | None] = {
             "approval_rule",
             "item",
             "item_location",
+            "item_standard_price",
+            "ledger_map",
             "item_substitute",
             "uom_conversion",
             "stock_opening",
@@ -97,6 +99,7 @@ CARRIED: dict[str, str | None] = {
             "bom",  # the ERP's bills of materials: master data
             "bom_line",
             "erp_connection",  # the link itself; its runs are history
+            "non_po_rule",  # block 10: which categories may be billed without an order, and their limits
         )
     },  # fmt: skip
     "stock_movement": "source = 'import'",  # the loaded history; what the platform posted in setup is test data
@@ -108,16 +111,18 @@ CARRIED: dict[str, str | None] = {
     "demand_import": "id in (select import_id from joiner_kit)",  # the import a carried joiner kit came from
 }
 NOT_CARRIED = (
-    "advance", "advance_adjustment", "agent_run", "agent_step", "alert", "approval_step", "audit_event",
+    "advance", "advance_adjustment", "advance_request", "agent_run", "agent_step", "alert", "approval_step", "audit_event",
     "autonomy_outcome", "award", "bank_statement_line", "budget_actual", "case_event", "checkpoint_blobs",
     "checkpoint_migrations", "checkpoint_writes", "checkpoints", "cutover_import", "cutover_supplier_ytd",
     "delivery_reminder", "demand_change", "demand_change_case", "dispatch_note", "dispatch_note_line",
     "email_message", "erp_sync_record", "erp_sync_run",
     "goods_receipt", "gr_line", "intake_pending", "invoice", "invoice_charge", "invoice_diagnosis", "invoice_draft",
-    "invoice_line", "match_result", "material_request", "material_request_buy", "material_request_line",
+    "invoice_line", "invoice_approval_step", "invoice_document_link", "match_result", "material_request",
+    "material_request_buy", "material_request_line",
     "material_requirement", "model_cache", "model_call", "mrp_line", "mrp_run", "notification",
     "number_counter", "one_time_code", "payment",
-    "payment_allocation", "payment_run", "planning_note", "po", "po_approval_step", "po_change", "po_charge",
+    "payment_allocation", "payment_run", "payment_run_approval", "planning_note", "po", "po_approval_step",
+    "po_change", "po_charge",
     "po_commitment", "po_line", "po_revision", "product_demand", "production_order", "proposal", "purchase_case", "quote",
     "quote_draft", "quote_line", "request", "request_check", "request_line", "rfq", "rfq_line", "rfq_supplier",
     "rule_evaluation", "serial_number", "service_entry", "setup_change", "sourcing_decision", "stock_check",
@@ -130,6 +135,11 @@ NOT_CARRIED = (
     "period_demand_line", "award_decision", "award_letter", "contract_link",
     # block 7: the versions of an order
     "po_version",
+    # block 9: goods above an order, returns and recovery claims (platform transactions)
+    "receipt_excess", "supplier_return", "supplier_return_line", "recovery_claim",
+    # block 13: short-closes, measures, GSTR-2B, month closes and their exports are transactions
+    "po_short_close", "price_measure", "gstr2b_import", "gstr2b_line", "period_close", "accounting_export",
+    "accounting_export_doc",
     # loaded fresh into the new database
     "ref_gst_rate", "ref_gst_state", "ref_holiday", "ref_hsn_sac", "ref_load", "ref_rbi_bank_rate", "ref_tds_section",
     "ref_uom",

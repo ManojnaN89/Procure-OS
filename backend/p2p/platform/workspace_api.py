@@ -17,9 +17,9 @@ from p2p.formulas.calendar import business_today
 from p2p.formulas.kpis import BUCKETS, working_days_between
 from p2p.formulas.money import format_inr
 from p2p.formulas.words import count
-from p2p.invoices import payment
-from p2p.platform import alerts, control_tower, decisions, exceptions, reference, routing
-from p2p.platform.permissions import can_anywhere
+from p2p.invoices import runs
+from p2p.platform import alerts, control_tower, decisions, exception_cases, exceptions, reference, routing
+from p2p.platform.permissions import can_anywhere, require
 from p2p.platform.rows import rows as _rows
 from p2p.requests import replenishment
 
@@ -71,6 +71,22 @@ def _requester(db: Session, org: str | None) -> list[dict[str, Any]]:
     return out
 
 
+def _run_waits_for(db: Session, proposal: dict[str, Any], org: str | None) -> bool:
+    """A payment run's card is shown only to the person its current step names (or their deputy)."""
+    if org is None:
+        return False
+    run_no = str((proposal.get("payload") or {}).get("run_no") or "")
+    return bool(
+        db.execute(
+            text(
+                "select 1 from payment_run_approval where run_no = :r and approved_by is null "
+                "and (approver = :o or delegate = :o) limit 1"
+            ),
+            {"r": run_no, "o": org},
+        ).first()
+    )
+
+
 def _approver(db: Session, user_id: int, org: str | None) -> list[dict[str, Any]]:
     out = []
     if org is not None:
@@ -105,14 +121,14 @@ def _approver(db: Session, user_id: int, org: str | None) -> list[dict[str, Any]
     # decisions that need a person with the right permission, but never the person who asked
     waiting = _rows(
         db,
-        "select p.id, p.action, p.summary, p.proposed_by_id, p.proposed_by_type from proposal p where p.status = 'pending' and exists "
+        "select p.id, p.action, p.summary, p.proposed_by_id, p.proposed_by_type, p.payload from proposal p where p.status = 'pending' and exists "
         "(select 1 from user_role ur join role_permission rp on rp.role = ur.role where ur.user_id = :u and rp.action = p.required_permission) "
         "order by p.id",
         u=user_id,
     )
     titles = {
         "payment_run.approve": ("payment_runs", "Payment runs to approve"),
-        "invoice.release_block": ("releases", "Blocked invoices to release"),
+        "invoice.release_block": ("releases", "Price variances to accept"),
         "supplier.set_status": ("suppliers", "Supplier changes to approve"),
         "po.accept_variance": ("variances", "Orders held for a price or ceiling"),
         "rfq.send": ("rfq_sends", "RFQs waiting to be sent"),
@@ -120,6 +136,8 @@ def _approver(db: Session, user_id: int, org: str | None) -> list[dict[str, Any]
     grouped: dict[str, list[dict[str, Any]]] = {}
     for p in waiting:
         if p["proposed_by_type"] == "user" and p["proposed_by_id"] == str(user_id):
+            continue
+        if p["action"] == "payment_run.approve" and not _run_waits_for(db, p, org):
             continue
         if p["action"] == "invoice.release_block":
             entered = db.execute(
@@ -130,10 +148,17 @@ def _approver(db: Session, user_id: int, org: str | None) -> list[dict[str, Any]
             ).scalar()
             if entered == str(user_id):
                 continue
+            payload = p["payload"] or {}
+            if payload.get("kind") == "price":
+                me = org_code_of(db, user_id)
+                if me not in {str(payload.get("approver") or ""), str(payload.get("delegate") or "")}:
+                    continue  # only the person VAR-01 names (or their deputy) accepts the price
         grouped.setdefault(p["action"], []).append(p)
     for action, (key, title) in titles.items():
         if action in grouped:
             where = "#/rfqs" if action == "rfq.send" else "/admin/approvals"  # RFQs are confirmed from their list (D42)
+            if action == "payment_run.approve":
+                where = f"#/payments/{(grouped[action][0]['payload'] or {}).get('run_no', '')}"
             rows = [_row(str(p["id"]), p["summary"][:90], where) for p in grouped[action]]
             out.append(_section(key, title, where, rows))
     return out + _awards_and_contracts(db, user_id, org)
@@ -348,7 +373,7 @@ def _ap(db: Session) -> list[dict[str, Any]]:
 
 
 def _finance(db: Session, today: date) -> list[dict[str, Any]]:
-    due = payment.due_invoices(db, today)
+    due = runs.due_invoices(db, today)
     out = [
         _section(
             "due",
@@ -444,7 +469,8 @@ def _admin(db: Session, today: date) -> list[dict[str, Any]]:
     }
     grouped: dict[str, list[dict[str, Any]]] = {}
     for p in _rows(
-        db, "select id, action, summary, required_permission from proposal where status = 'pending' order by id"
+        db,
+        "select id, action, summary, required_permission, payload from proposal where status = 'pending' order by id",
     ):
         grouped.setdefault(p["action"], []).append(p)
     for action, (key, title) in titles.items():
@@ -458,7 +484,9 @@ def _admin(db: Session, today: date) -> list[dict[str, Any]]:
                     _row(
                         str(p["id"]),
                         p["summary"][:90],
-                        "/admin/approvals",
+                        f"#/payments/{p['payload'].get('run_no')}"
+                        if action == "payment_run.approve"
+                        else "/admin/approvals",
                         f"for a person who may: {autonomy.label(p['required_permission']).lower()}",
                     )
                     for p in found
@@ -469,6 +497,38 @@ def _admin(db: Session, today: date) -> list[dict[str, Any]]:
     out += _store(db)
     out += _ap(db)
     out += _finance(db, today)
+    return out
+
+
+def _bill_tasks(db: Session, user_id: int) -> list[dict[str, Any]]:
+    """The bills of block 10 whose authorisation or approval is this login's to give (their own tasks)."""
+    out = []
+    for kind, key, title in (
+        ("invoice_authorise", "bills_to_authorise", "Bills to authorise"),
+        ("invoice_approve", "bills_to_approve", "Bills to approve"),
+    ):
+        rows = _rows(
+            db,
+            "select id, title, payload from task where kind = :k and assignee = :u and status in ('open', 'overdue') "
+            "order by due_at",
+            k=kind,
+            u=user_id,
+        )
+        out.append(
+            _section(
+                key,
+                title,
+                "#/invoices",
+                [
+                    _row(
+                        str(r["id"]),
+                        r["title"][:90],
+                        f"#/invoices/{(r['payload'] or {}).get('invoice_no', '')}",
+                    )
+                    for r in rows
+                ],
+            )
+        )
     return out
 
 
@@ -507,6 +567,7 @@ def workspace(db: Db, ctx: Ctx) -> dict[str, Any]:
     org = org_code_of(db, ctx.user_id)
     today = business_today()
     sections: list[dict[str, Any]] = []
+    sections += _bill_tasks(db, ctx.user_id)
     if "Requester" in roles:
         sections += _requester(db, org)
     if "Approver" in roles:
@@ -609,6 +670,80 @@ def exception_list(db: Db, ctx: Ctx, kind: str | None = None, mine: bool = False
 @router.get("/kpis")
 def kpis(db: Db, ctx: Ctx) -> dict[str, Any]:
     return control_tower.kpis(db, reference.calendar_for(db))
+
+
+# ---- cases: the engine re-checks, the person reassigns, the administrator runs a failed job again ------------
+
+
+def _case_error(exc: Exception) -> HTTPException:
+    message = str(exc)
+    if "reason is needed" in message or "note is needed" in message or "handled_otherwise" in message:
+        return HTTPException(422, message)
+    return HTTPException(409, message)
+
+
+@router.post("/cases/{task_id}/recheck")
+def recheck_case(task_id: int, db: Db, ctx: Ctx) -> dict[str, Any]:
+    """Run the row's source again: gone means resolved; still stuck is refused with its reason (5.5)."""
+    try:
+        return {"resolution": exception_cases.recheck(db, ctx.slug, task_id)}
+    except exception_cases.CaseError as exc:
+        raise _case_error(exc) from None
+
+
+@router.post("/cases/{task_id}/reassign")
+def reassign_case(task_id: int, payload: dict[str, Any], db: Db, ctx: Ctx) -> dict[str, Any]:
+    try:
+        to = int(str(payload.get("to")))
+    except (TypeError, ValueError):
+        raise HTTPException(422, "to must be a login id") from None
+    try:
+        return exception_cases.reassign(db, ctx.slug, task_id, to, str(payload.get("reason") or ""), ctx.user_id)
+    except exception_cases.CasePermission as exc:
+        raise HTTPException(403, str(exc)) from None
+    except exception_cases.CaseError as exc:
+        raise _case_error(exc) from None
+
+
+@router.get("/cases/{task_id}/candidates")
+def case_candidates(task_id: int, db: Db, ctx: Ctx) -> list[dict[str, Any]]:
+    """The people who may take the case."""
+    case = db.execute(text("select assignee, escalation_chain from task where id = :i"), {"i": task_id}).first()
+    if case is None:
+        raise HTTPException(404, "Not found")
+    me = org_code_of(db, ctx.user_id)
+    chain = [int(x) for x in (case[1] or [])]
+    assignee_id = int(case[0]) if case[0] is not None else None
+    if assignee_id != ctx.user_id and ctx.user_id not in chain and me is not None:
+        from p2p.platform import permissions  # noqa: PLC0415
+
+        if "audit.view" not in permissions.granted(db, ctx.user_id):
+            raise HTTPException(403, "only the assignee or a person above them may see the candidates")
+    return exception_cases.candidates(db, task_id)
+
+
+@router.post("/cases/{task_id}/requeue")
+def requeue_case(
+    task_id: int, db: Db, ctx: Annotated[routing.TenantContext, Depends(require("admin.settings"))]
+) -> dict[str, Any]:
+    """Run a failed job again (5.4)."""
+    try:
+        return exception_cases.requeue(db, task_id, ctx.user_id)
+    except exception_cases.CaseError as exc:
+        raise _case_error(exc) from None
+
+
+@router.post("/cases/{task_id}/close")
+def close_case(task_id: int, payload: dict[str, Any], db: Db, ctx: Ctx) -> dict[str, Any]:
+    """A failed email a person handled otherwise; an exception case is never closed by hand (OP-12)."""
+    try:
+        return {
+            "resolution": exception_cases.close_email_failed(
+                db, task_id, str(payload.get("outcome") or ""), str(payload.get("note") or ""), ctx.user_id
+            )
+        }
+    except exception_cases.CaseError as exc:
+        raise _case_error(exc) from None
 
 
 @router.get("/alerts")

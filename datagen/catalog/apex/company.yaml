@@ -76,17 +76,20 @@ people:
   - {code: U09, name: Meera Iyer, designation: Director, department: MGT, manager: "", limit: "99999999.00", login: director, roles: [requester, approver]}
   - {code: U10, name: Kavita Bhosale, designation: ERP Administrator, department: FIN, manager: U05, limit: "0.00", login: admin2, roles: [requester, admin]}  # the second administrator who approves control changes (D-22)
   - {code: U11, name: Prasad Kale, designation: Planner, department: PRD, manager: U07, limit: "0.00", login: planner, roles: [requester, planner]}  # runs MRP (mrp.run, mrp.release) and reads the master data
+  - {code: U12, name: Swati Patil, designation: Quality Inspector, department: PRD, manager: U07, limit: "0.00", login: quality, roles: [requester, quality]}
 
 # how a role named in an approval chain becomes a person (the approver_role table)
 approver_roles:
   - [plant_head, location_head, null]
   - [purchase_manager, designation, Purchase Manager]
   - [director, designation, Director]
+  - [finance_manager, designation, Finance Manager]
 
 # code, name, department, owner
 cost_centres:
   - [CC-PRD, Production (materials), PRD, U01]
   - [CC-MNT, Maintenance (spares and services), PRD, U01]
+  - [CC-ADM, Plant administration, MGT, U07]
 
 # decision D36: up to Rs 10,000 approves itself, up to Rs 1 lakh the head of the plant the goods go to, above that the
 # director. Capital purchases above Rs 1 lakh are also seen by the purchase manager ('+' adds to the chain chosen by value).
@@ -105,9 +108,16 @@ approval_rules: |
   POA-02,po_amendment,100000.01,500000.00,ANY,ANY,ANY,ANY,purchase_manager,1,2025-04-01,
   POA-03,po_amendment,500000.01,999999999.00,ANY,ANY,ANY,ANY,director,1,2025-04-01,
   VAR-01,price_variance,0.00,999999999.00,ANY,ANY,ANY,ANY,purchase_manager,1,2025-04-01,
+  SC-01,short_close,0.00,25000.00,ANY,ANY,ANY,ANY,auto,1,2025-04-01,
+  SC-02,short_close,25000.01,500000.00,ANY,ANY,ANY,ANY,purchase_manager,1,2025-04-01,
+  SC-03,short_close,500000.01,999999999.00,ANY,ANY,ANY,ANY,director,1,2025-04-01,
   PAY-01,payment_run,0.00,999999999.00,ANY,ANY,ANY,ANY,director,1,2025-04-01,
+  ADV-01,advance,0.00,999999999.00,ANY,ANY,ANY,ANY,purchase_manager,1,2025-04-01,
   SUP-01,supplier_activation,0.00,999999999.00,ANY,ANY,ANY,ANY,director,1,2025-04-01,
   FWD-01,forward_buy,0.00,999999999.00,ANY,ANY,ANY,ANY,purchase_manager,1,2025-04-01,
+  NPO-01,non_po_invoice,0.00,50000.00,ANY,ANY,ANY,ANY,auto,1,2025-04-01,
+  NPO-02,non_po_invoice,50000.01,500000.00,ANY,ANY,ANY,ANY,finance_manager,1,2025-04-01,
+  NPO-03,non_po_invoice,500000.01,999999999.00,ANY,ANY,ANY,ANY,director,1,2025-04-01,
 
 # the autonomy gate (not master data; set by `demo reset`). po.issue: touchless orders (D35), issued and sent with no
 # buyer for contract and safe-reorder lines within the buyer's tier; the tests and limits are rows of touchless_rule
@@ -139,8 +149,10 @@ settings:
   - [approval_otp_above, "500000.00", "Approving a purchase order above this value needs a code sent to the approver. Every decision from an email link needs a code whatever the value."]
   - [auto_approve_requires_budget, "true", Auto-approval only when budget is available]
   - [po_send_requires_confirmation, "true", A person confirms before a PO is sent to a supplier]
-  - [manual_mark_paid, "true", "Synthetic demo data only, Finance may record a payment by hand (off for every real company until settlement evidence is built)"]
-  - [grn_edit_window_days, "3", Days a goods receipt can be corrected after posting]
+  - [payment_run_otp_above, "0.00", "Approving a payment run above this total needs a one-time code (0: every run that pays money)"]
+  - [tds_auto_confirm_zero, "true", "A zero TDS under the item category's own section needs no confirmation"]
+  - [rtgs_from, "200000.00", "A payment above this goes by RTGS, else NEFT"]
+  - [grn_edit_window_days, "3", Working days after posting in which the store may reverse a goods receipt; later the purchase manager approves]
   - [invoice_receipt_mailbox, invoices@apexpumps.example, Mailbox where supplier invoices arrive]
   - [request_mailbox, requests@apexpumps.example, Mailbox where staff email requests]
   - [purchase_mailbox, purchase@apexpumps.example, Mailbox buyers use for supplier correspondence]
@@ -148,6 +160,9 @@ settings:
   - [msme_max_days, "45", Most days a micro or small supplier may be paid in when agreed in writing (MSMED Act section 15)]
   - [msme_no_agreement_days, "15", Days a micro or small supplier must be paid in without a written agreement (MSMED Act section 15)]
   - [msme_warn_days, "7", Invoices of small suppliers reaching their deadline within this many days are listed]
+  - [non_po_duplicate_window_days, "7", "A bill without an order with the same supplier, category and total within this many days of another is asked about"]
+  - [ppv_recognition, invoice, "When accounting PPV is recognised: invoice (default), receipt or both"]
+  - [accounts_export_format, generic_csv, The accounting export file format]
 
 # Versioned as a set (task 3.2): version 1 is the full set; a later version copies the one before it with its
 # changes [key, category, value]. A match keeps the version in force on the day the invoice was received.
@@ -157,13 +172,15 @@ tolerances:
     note: Set up with the company
     values:
       - [price_pct, "2.00", Invoice price above PO price by this percent is within tolerance]
-      - [price_abs, "500.00", Or by this many rupees per line]
+      - [price_abs, "500.00", And at most this many rupees per line]
       - [qty_pct, "5.00", Invoiced quantity above received quantity by this percent is within tolerance]
+      - [tax_line_abs, "1.00", GST on an invoice line may differ from the order's by at most this many rupees per tax]
       - [small_diff_abs, "100.00", Total invoice difference up to this amount is accepted]
       - [receipt_over_pct, "2.00", Receipt above ordered quantity by this percent is accepted]
       - [supplier_change_pct, "5.00", Supplier quantity change noted by the agent up to this percent]
       - [supplier_price_pct, "2.00", Supplier price rise a buyer may accept up to this percent; above it the purchase manager decides]
       - [supplier_date_days, "3", Supplier delivery date slip accepted by the agent up to this many days]
+      - [gstr2b_diff_abs, "1.00", GSTR-2B and our books agree when each tax head and the taxable value differ by at most this]
   - version: 2
     effective_from: "2026-07-01"
     note: Quantity tolerance removed and rupee tolerance cut after the internal audit (D-17)
@@ -192,6 +209,7 @@ budgets:
   per_month:  # cost centre: total, then the total split by GL account (budgets are kept per GL)
     CC-PRD: {total: "1500000.00", gl: {"1410": "1450000.00", "1420": "50000.00"}}
     CC-MNT: {total: "150000.00", gl: {"1430": "100000.00", "5240": "50000.00"}}
+    CC-ADM: {total: "60000.00", gl: {"5460": "20000.00", "5410": "40000.00"}}
   per_location:  # the plant's own budget across its departments, checked as well as the cost centre's
     PLT-CKN: {total: "1650000.00", gl: {"1410": "1450000.00", "1420": "50000.00", "1430": "100000.00", "5240": "50000.00"}}
     PLT-SND: {total: "300000.00", gl: {"1410": "250000.00", "1420": "50000.00"}}  # trial production: materials and cartons
@@ -204,6 +222,13 @@ categories:
   - {code: PKG, name: Packaging, kind: goods, gl: 1420, stocked: true, approval_category: materials, tds: 194Q}
   - {code: MRO, name: Maintenance spares, kind: goods, gl: 1430, stocked: true, approval_category: mro, tds: 194Q}
   - {code: SRV, name: Services, kind: service, gl: 5240, stocked: false, approval_category: services, tds: 194J(a)}
+  - {code: UTL, name: Utilities and telecom, kind: service, gl: 5460, stocked: false, approval_category: services, tds: 194J(a)}
+  - {code: PRF, name: Professional fees, kind: service, gl: 5410, stocked: false, approval_category: services, tds: 194J(b)}
+
+# Bills without a purchase order (D-14): the category, the highest total, and the one supporting document it needs.
+non_po_rules:
+  - {category: UTL, version: 1, effective_from: "2025-04-01", enabled: true, max_value: "50000.00", supporting_doc: "", note: Telephone and internet bills}
+  - {category: PRF, version: 1, effective_from: "2025-04-01", enabled: true, max_value: "200000.00", supporting_doc: Engagement letter, note: Audit and tax fees}
 
 # gst: [rate before 22 Sep 2025, rate from then]; on_hand: opening stock at the plant (a stocked item);
 # reorder: [reorder point, order up to, safety stock] (min-max planning; safety stock 0 when not given). Services use the unit OTH.
@@ -249,6 +274,9 @@ suppliers:
   # prospects registered by the buyer to quote (D-03): identity not yet checked, papers uploaded, no bank account
   - {code: SUP-008, name: Sabarmati Corrugators Pvt Ltd, form: pvt_ltd, pan: SABCS0000K, state: "24", city: Ahmedabad, pincode: "380009", e_invoice: false, hsn_digits: "4", msme: none, terms: NET30, turnover: 1.5-5cr, bank: SBI, domain: sabarmaticorrugators, categories: [PKG], status: prospect, registered_by: U03, registered_on: "2026-11-02"}  # cartons for Sanand
   - {code: SUP-009, name: Chakan Enamel Wires, form: partnership, pan: CHAFC0000E, state: "27", city: Pune, pincode: "411034", e_invoice: false, hsn_digits: "4", msme: none, terms: NET30, turnover: 1.5-5cr, bank: BOM, domain: chakanenamelwires, phone: "+91 00000 90005", address: "15, Industrial Area", categories: [RAW], status: prospect, registered_by: U03, registered_on: "2026-11-09"}  # same phone and address as SUP-005 Pune Copper: flagged for review
+  # bills without an order (block 10): the internet provider and the chartered accountant
+  - {code: SUP-010, name: Sahyadri Netlink Pvt Ltd, form: pvt_ltd, pan: SAHCS0000N, state: "27", city: Pune, pincode: "411001", e_invoice: true, hsn_digits: "6", msme: none, terms: NET30, turnover: 1.5-5cr, bank: HDFC, domain: sahyadrinetlink, categories: [UTL], contact_email: billing@sahyadrinetlink.example, phone: "+91 00000 90010"}
+  - {code: SUP-011, name: Mehendale and Gokhale, Chartered Accountants, form: partnership, pan: MEHFM0000G, state: "27", city: Pune, pincode: "411004", e_invoice: false, hsn_digits: "6", msme: micro, udyam: UDYAM-MH-00-1000011, agreed_days: 30, terms: NET45, turnover: 1.5-5cr, bank: ICICI, domain: mehendalegokhale, categories: [PRF], contact_email: accounts@mehendalegokhale.example, phone: "+91 00000 90011"}
 
 contracts:
   - code: CNT-0001
@@ -793,7 +821,8 @@ history:
     invoice_not_received: 2  # on the supplier's statement, never received
     grni_month_end: 3  # invoice more than a month after the receipt
     tolerance_edge_qty: 2  # bearings invoiced 3% over what was accepted: June within version 1, August blocked by version 2
-    tolerance_edge_price: 2  # Rs 400 over on a small line: March within version 1's Rs 500, August blocked by version 2's Rs 300
+    tolerance_edge_price: 2  # a line Rs 301 to 499 over on 1.5% to 1.9%: March within version 1's Rs 500, August blocked by version 2's Rs 300
+    gst_mismatch: 2  # one line billed at 18% for a 5% item, one line's CGST Rs 5.00 above: each blocked, cancelled, corrected
   tolerance_edges:  # invoices either side of tolerance version 2 (1 Jul 2026), each judged by its received date
     qty: {supplier: SUP-002, item: RM-06, pct: "3", months: ["2026-06", "2026-08"]}
     price: {over: "400.00", months: ["2026-03", "2026-08"]}
@@ -806,6 +835,7 @@ cutover:
   advance_terms: {PO-CKN-2627-00202: ADV30N30}  # the open service order was agreed with 30% in advance
   advances:
     - {payment_no: PAY-2627-000281, po_no: PO-CKN-2627-00202, paid_on: "2026-10-30", pct: "30", utr: HDFC26103000000281}
+  supplier_ytd_services: {SUP-006: "38000.00"}  # technical services this year: 194J(a), not 194Q (block 12, E169)
   received_not_invoiced:  # hydraulic oil half received on the last day, no invoice yet
     - {po_no: PO-CKN-2627-00203, supplier_code: SUP-006, ship_to_location: PLT-CKN, created_at: "2026-10-30T15:00:00+05:30",
        payment_terms_code: NET30, status: acknowledged, buyer: U03, delivery_terms: for_destination, freight_terms: included,
@@ -896,3 +926,7 @@ quote_scenarios:
   - {name: A2, title: Path A order on CNT-0001, kind: order, as_of: "2026-11-23", item: RM-01, location: PLT-CKN, qty: "600", price: "650.00", gst: "18"}
   - {name: V1, title: Reselected after the expired award, kind: order, as_of: "2026-11-26", item: RM-08, location: PLT-CKN, qty: "500", price: "975.00", gst: "18"}
 
+# Standard price versions (13.2, block 0b OP-19): version 1 is every item's price at setup; a later version starts on
+# its date and the version before ends the day before it.
+standard_price_versions:
+  - [RM-08, "950.00", 2, "2026-12-01", "Supplier price list rise for copper wire"]
