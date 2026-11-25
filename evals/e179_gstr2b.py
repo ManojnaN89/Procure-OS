@@ -25,6 +25,19 @@ REQUIREMENT = (
 )
 
 
+def other_state(gstin: str) -> str:
+    """The same PAN registered in Gujarat (24): a GSTIN the portal would actually carry, with its own check character."""
+    alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    body = "24" + gstin[2:14]
+    total = 0
+    for position, character in enumerate(body):
+        value = alphabet.index(character)
+        if position % 2 == 1:
+            value *= 2
+        total += value // 36 + value % 36
+    return body + alphabet[(36 - total % 36) % 36]
+
+
 def norm(number: str) -> str:
     out = []
     for token in number.upper().replace("/", " ").replace("-", " ").split():
@@ -49,7 +62,17 @@ def run(ctx) -> Outcome:
         out.find("high", "the gstr2b_import table is missing (migration 0200)")
         return out
     client = TestClient(app)
-    b.load_history_orders(world)
+    from replay import replay
+
+    played = replay(world)
+    db.commit()
+    out.metrics["history invoices entered"] = len(played.platform_no)
+    if played.errors:
+        out.notes.append(f"{len(played.errors)} history invoice(s) not entered: {played.errors[:3]}")
+    blocked_before = {
+        str(r[0])
+        for r in b.all_rows(world, "select no from invoice where payment_block <> 'none'")
+    }
     invoices = [r for r in b.history("invoice") if r["type"] == "invoice" and r["status"] != "cancelled"]
     month = sorted({r["invoice_date"][:7] for r in invoices})[3]
     mine = [r for r in invoices if r["invoice_date"][:7] == month and r["buyer_gstin"] == b.default_gstin()]
@@ -80,14 +103,14 @@ def run(ctx) -> Outcome:
 
     docdata = {"b2b": [entry(a), entry(b_, taxable=D(b_["taxable"]) + D("100.00")),
                        entry(c, cgst=D(c["cgst"]) + D("0.50")),
-                       entry(d, gstin=b.supplier(d["supplier_code"])["gstin"][:-1] + "Z")]}
+                       entry(d, gstin=other_state(d["supplier_gstin"]))]}
     # a document only in 2B, and one of ours twice
     docdata["b2b"].append({"ctin": b.supplier("SUP-003")["gstin"], "inv": [{
         "inum": "SWAE/2627/9999", "dt": f"{month}-15", "val": 1000.0, "txval": 1000.0,
         "igst": 0.0, "cgst": 90.0, "sgst": 90.0, "cess": 0.0, "itcavl": "N", "rsn": "P",
     }]})
     docdata["b2b"].append(entry(b_, taxable=D(b_["taxable"]) + D("100.00")))
-    portal = {"data": {"gstin": b.default_gstin(), "rtnprd": month.replace("-", ""), "gendt": f"{month}-30",
+    portal = {"data": {"gstin": b.default_gstin(), "rtnprd": month[5:7] + month[:4], "gendt": f"{month}-30",
                        "docdata": docdata}}
     payload = __import__("json").dumps(portal)
     try:
@@ -109,7 +132,7 @@ def run(ctx) -> Outcome:
         (a["supplier_invoice_no"], a["supplier_gstin"]): "matched",
         (b_["supplier_invoice_no"], b_["supplier_gstin"]): "duplicate",  # it is in twice
         (c["supplier_invoice_no"], c["supplier_gstin"]): "matched",
-        (d["supplier_invoice_no"], b.supplier(d["supplier_code"])["gstin"]): "gstin_differs",
+        (d["supplier_invoice_no"], other_state(d["supplier_gstin"])): "gstin_differs",
         ("SWAE/2627/9999", b.supplier("SUP-003")["gstin"]): "only_2b",
     }
     wrong = [f"{k}: {results.get(k, {}).get('outcome')}, oracle {v}" for k, v in want.items()
@@ -132,9 +155,12 @@ def run(ctx) -> Outcome:
         out.find("medium", f"credit not available with reason P is not flagged: {credit[0].get('reason')}")
 
     # nothing held and one task
-    held = b.all_rows(world, "select no from invoice where payment_block not in ('none')")
-    if held:
-        out.find("high", f"{len(held)} invoice(s) were blocked by the comparison (D-19: no holding)")
+    now_blocked = {
+        str(r[0])
+        for r in b.all_rows(world, "select no from invoice where payment_block <> 'none'")
+    }
+    if now_blocked - blocked_before:
+        out.find("high", f"{len(now_blocked - blocked_before)} invoice(s) were blocked by the comparison (D-19: no holding)")
     if not b.all_rows(world, "select 1 from task where kind = 'gstr2b_differences'"):
         out.find("high", "no task asked AP to follow the differences up")
     again = client.post(

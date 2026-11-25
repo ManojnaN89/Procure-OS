@@ -79,8 +79,9 @@ def run(ctx) -> Outcome:
     reasons = " ".join(str(x.get("reason", "")) for x in done.get("left_out", []))
     if "more than" not in reasons.lower():
         out.find("high", f"the row above the room was not left out for that reason: {done.get('left_out')}")
-    if str(room) not in reasons.replace(",", ""):
-        out.find("medium", f"the refusal does not name the room of {room}: {reasons}")
+    left = b.units(room - 60)  # 7001 took 60 of the room before 7002 was judged
+    if str(left) not in reasons.replace(",", ""):
+        out.find("medium", f"the refusal does not name the {left} that may still be received: {reasons}")
     db.expire_all()
     if D(b.one(world, "select received_qty from po_line where po_no = :p and line_no = 1", p=po)) != D(100):
         out.find("high", "60 and 40 accepted did not make 100 on the line")

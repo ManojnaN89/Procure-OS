@@ -99,7 +99,7 @@ def run(ctx) -> Outcome:
     again = client.get("/api/close/exports/2026-11?kind=final", headers=b.person(world, "Finance"))
     if again.status_code == 200 and again.content != final.content:
         out.find("high", "the final export changed between two downloads")
-    exported = [r[0] for r in b.all_rows(world, "select no from accounting_export_doc where doc_no = :n", n=no)]
+    exported = [r[0] for r in b.all_rows(world, "select doc_no from accounting_export_doc where doc_no = :n", n=no)]
     if len(exported) != 1:
         out.find("high", f"the invoice is recorded in {len(exported)} final exports; one is due")
     return out

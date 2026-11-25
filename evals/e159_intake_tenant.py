@@ -81,27 +81,30 @@ def run(ctx) -> Outcome:
     if crossed.status_code in (200, 201):
         out.find("high", "another company entered a bill on Apex's supplier and category rule")
 
-    # the bill's own authoriser may open that bill and not another
-    body = client.get(f"/api/invoices/{no}", headers=b.person(world, "AP")).json()
-    authoriser = body.get("authoriser")
+    # the bill's own authoriser may open that bill and not another. U01 owns CC-MNT and holds no invoice permission,
+    # so the only way he reads a bill is as that bill's authoriser (block 10 §10.11, the spec's P1).
     second = client.post(
         "/api/invoices",
         json={
             "kind": "non_po", "supplier_code": "SUP-010", "number": "SNL/2627/0459",
-            "date": str(lib.TODAY), "category_code": "UTL", "cost_centre_code": "CC-ADM",
+            "date": str(lib.TODAY), "category_code": "UTL", "cost_centre_code": "CC-MNT",
             "irn": b.irn_for("SUP-010", "SNL/2627/0459", lib.TODAY),
             "documents": [{"id": copy, "kind": "copy"}],
             "lines": [{"description": "internet", "qty": "1", "unit_price": "1000.00", "gst_rate": "18"}],
         },
         headers=b.person(world, "AP"),
     )
-    no2 = second.json().get("invoice")
-    no2 = no2.get("no") if isinstance(no2, dict) else no2
-    if authoriser:
-        own = client.get(f"/api/invoices/{no}", headers=b.org_login(world, authoriser, "Requester"))
+    if second.status_code not in (200, 201):
+        out.find("high", f"the bill on CC-MNT was refused: {second.status_code} {second.text[:200]}")
+    else:
+        no2 = second.json().get("invoice")
+        no2 = no2.get("no") if isinstance(no2, dict) else no2
+        if second.json().get("authoriser") != "U01":
+            out.find("high", f"the CC-MNT bill waits for {second.json().get('authoriser')}, not its owner U01")
+        own = client.get(f"/api/invoices/{no2}", headers=b.org_login(world, "U01", "Requester"))
         if own.status_code != 200:
             out.find("high", f"the bill's own authoriser cannot open it: {own.status_code}")
-        another = client.get(f"/api/invoices/{no2}", headers=b.org_login(world, authoriser, "Requester"))
+        another = client.get(f"/api/invoices/{no}", headers=b.org_login(world, "U01", "Requester"))
         if another.status_code != 403:
             out.find("high", f"the authoriser of one bill opened another: {another.status_code}")
     if client.get("/api/invoice-drafts", headers=b.person(world, "Store")).status_code != 403:

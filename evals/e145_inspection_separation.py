@@ -11,6 +11,7 @@ Mutations this eval must catch: the receiver inspecting what he received; the ca
 from typing import Any
 
 import blocks913 as b
+from sqlalchemy import text
 import lib
 from lib import D, Outcome
 
@@ -102,7 +103,7 @@ def run(ctx) -> Outcome:
     if b.item("PK-01")["inspection_required"] == "true":
         out.find("medium", "PK-01 already needs inspection: the category test cannot show the flag is read")
     else:
-        db.execute("update item_category set inspection_required = true where code = 'PKG'")
+        db.execute(text("update item_category set inspection_required = true where code = 'PKG'"))
         db.commit()
         po_c = b.plant_order(
             world, supplier_code="SUP-004", lines=[{"item": "PK-01", "qty": 10, "price": "43.65", "rate": 5}]

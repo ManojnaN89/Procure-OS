@@ -56,8 +56,20 @@ def run(ctx) -> Outcome:
         dataset=BW,
     )
 
+    class Raised:
+        """What a route that raised instead of refusing looks like to the eval."""
+
+        status_code = 500
+
+        def __init__(self, exc: Exception) -> None:
+            self.text = f"raised {exc!r}"
+
     def send(lines: list[dict], **extra) -> Any:
-        return b.receive(client, world, po, lines, **extra)
+        try:
+            return b.receive(client, world, po, lines, **extra)
+        except Exception as exc:  # noqa: BLE001 - the route's unhandled error is the finding
+            out.find("high", f"a receipt refusal escaped as an unhandled error: {exc!r} (409 or 422 is due)")
+            return Raised(exc)
 
     first = send([{"line": 1, "qty": 2, "serials": ["BWL-0001", "BWL-0002"], "rejected": 1,
                    "rejected_serials": ["BWL-0002"], "reason": "cracked screen"}])
@@ -75,8 +87,9 @@ def run(ctx) -> Outcome:
     out.metrics["serials after the gate"] = got
     if got.get("BWL-0001") != "received":
         out.find("high", f"BWL-0001 is {got.get('BWL-0001')}, not received")
-    if got.get("BWL-0002") != "rejected":
-        out.find("high", f"the rejected unit's serial is {got.get('BWL-0002')}, not rejected")
+    # the gate return is dispatched with the delivery, so the unit is rejected and then returned the same day
+    if got.get("BWL-0002") not in ("rejected", "returned"):
+        out.find("high", f"the rejected unit's serial is {got.get('BWL-0002')}, neither rejected nor returned")
     if D(b.one(world, "select received_qty from po_line where po_no = :p and line_no = 1", p=po)) != D(1):
         out.find("high", "the line did not count exactly the one unit not rejected")
 
@@ -99,12 +112,20 @@ def run(ctx) -> Outcome:
     )
     states = {r[0]: int(r[1]) for r in rows}
     out.metrics["BWL-0002 rows by status"] = states
-    if states.get("received") != 1 or states.get("rejected") != 1:
-        out.find("high", f"BWL-0002's rows are {states}; the rejected one stays rejected and the new one is received")
+    gone = states.get("rejected", 0) + states.get("returned", 0)
+    if states.get("received") != 1 or gone != 1:
+        out.find("high", f"BWL-0002's rows are {states}; one gone (rejected or returned) and one received is due")
     if D(b.one(world, "select received_qty from po_line where po_no = :p and line_no = 1", p=po)) != D(2):
         out.find("high", "after the replacement the line has not counted 2")
 
-    twice = send([{"line": 1, "qty": 1, "serials": ["BWL-0001"]}])
+    # the serial check needs a line that is still open, so the second laptop arrives on its own order
+    po2 = b.plant_order(
+        world,
+        supplier_code=sup,
+        lines=[{"item": item["code"], "qty": 1, "price": str(price), "rate": rate}],
+        dataset=BW,
+    )
+    twice = b.receive(client, world, po2, [{"line": 1, "qty": 1, "serials": ["BWL-0001"]}])
     if twice.status_code != 409:
         out.find("high", f"a laptop already received was received again: {twice.status_code} {twice.text[:160]}")
     elif "already received" not in twice.text:

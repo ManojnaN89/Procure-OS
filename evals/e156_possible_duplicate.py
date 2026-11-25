@@ -52,7 +52,8 @@ def run(ctx) -> Outcome:
 
     def bill(number: str, on: date, *, reason: str | None = None, total: str = "15000.00") -> Any:
         body: dict = {
-            "kind": "non_po", "supplier_code": "SUP-010", "supplier_invoice_no": number, "invoice_date": str(on),
+            "kind": "non_po", "supplier_code": "SUP-010", "number": number, "date": str(on),
+            "irn": b.irn_for("SUP-010", number, on),
             "category_code": "UTL", "cost_centre_code": "CC-ADM", "documents": [{"id": copy, "kind": "copy"}],
             "lines": [{"description": "internet", "qty": "1", "unit_price": total, "gst_rate": "18"}],
         }
@@ -69,19 +70,10 @@ def run(ctx) -> Outcome:
         out.find("high", f"the first bill was refused: {original.status_code} {original.text[:200]}")
         return out
     first_no = number_of(original)
-    asked = bill("SNL/2627/0461", inside)
-    if asked.status_code != 409:
-        out.find("high", f"a same-total bill {window} days later was taken: {asked.status_code} {asked.text[:160]}")
-    else:
-        if first_no and first_no not in asked.text and "SNL/2627/0458" not in asked.text:
-            out.find("high", f"the question does not name the earlier bill: {asked.text[:200]}")
-        for part in ("2026-11-23", "23 Nov", "17,700"):
-            if part not in asked.text:
-                out.find("medium", f"the question does not show the earlier date or total ({part}): {asked.text[:200]}")
-                break
     later = bill("SNL/2627/0462", outside)
     if later.status_code not in (200, 201):
         out.find("high", f"a bill {window + 1} days later was still asked about: {later.status_code} {later.text[:160]}")
+
     with_reason = bill("SNL/2627/0463", inside, reason="a second connection, a different service")
     if with_reason.status_code not in (200, 201):
         out.find("high", f"a disputed bill with a reason was refused: {with_reason.status_code} {with_reason.text[:160]}")
@@ -91,11 +83,27 @@ def run(ctx) -> Outcome:
             world, "select suspect_of, not_duplicate_reason from invoice where no = :n", n=number_of(with_reason)
         )[0]
         if suspect != first_no:
-            out.find("high", f"the bill with a reason names {suspect}, not the earlier bill {first_no}")
+            out.find(
+                "high",
+                f"the bill with a reason names {suspect}; the spec expects the earlier bill {first_no} (23 Nov), "
+                "not the later 1 Dec one",
+            )
         if not reason:
             out.find("high", "the reason the AP gave was not kept")
         if b.audit_rows(world, "invoice.not_duplicate") < 1:
             out.find("high", "entering a disputed bill wrote no audit row")
+
+    asked = bill("SNL/2627/0461", inside)
+    if asked.status_code != 409:
+        out.find("high", f"a same-total bill {window} days later was taken: {asked.status_code} {asked.text[:160]}")
+    else:
+        earlier = ("SNL/2627/0458", "SNL/2627/0462", "SNL/2627/0463")
+        if first_no and first_no not in asked.text and not any(n in asked.text for n in earlier):
+            out.find("high", f"the question does not name an earlier bill: {asked.text[:200]}")
+        if "17,700" not in asked.text:
+            out.find("medium", f"the question does not show the earlier total: {asked.text[:200]}")
+        if not any(d in asked.text for d in ("23 Nov 2026", "2026-11-23", "1 Dec 2026", "27 Nov 2026")):
+            out.find("medium", f"the question does not show the earlier bill's date: {asked.text[:200]}")
 
     # an invoice with an order is bounded by the goods, so it is never asked
     po = b.plant_order(

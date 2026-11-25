@@ -60,25 +60,24 @@ def run(ctx) -> Outcome:
         return out
     held_rows = [r for r in rows if r.get("kind") in ("held_stock", "hold", "stock_hold")]
     out.metrics["held-stock rows"] = len(held_rows)
+    my_hold = b.hold_id(world, item="RM-06", quality="blocked")
     if not held_rows:
         out.find("high", "stock held blocked is not on the exceptions screen as a held-stock case")
     else:
-        case = held_rows[0].get("case") or {}
-        if not case.get("task_id"):
-            out.find("high", f"the held-stock row has no case: {case}")
-        else:
-            hold = b.hold_id(world, item="RM-06", quality="blocked")
-            decided = client.post(
-                f"/api/inventory/holds/{hold}/decide", json={"quality": "usable", "qty": "8", "reason": "cleaned and fit"},
-                headers=b.person(world, "Store"),
-            )
-            if decided.status_code not in (200, 201):
-                out.find("medium", f"the hold could not be decided: {decided.status_code} {decided.text[:160]}")
-            b.run_cli("cases", "sweep", world.slug)
-            db.expire_all()
-            status = b.one(world, "select status from task where id = :i", i=case["task_id"])
-            if status not in ("done", "closed", "completed"):
-                out.find("high", f"the held-stock case is {status} after its hold was decided")
+        open_before = len([r for r in held_rows if (r.get("case") or {}).get("task_id")])
+        decided = client.post(
+            f"/api/inventory/holds/{my_hold}/decide",
+            json={"to_usable": "8", "to_blocked": "0", "reason": "cleaned and fit"},
+            headers=b.person(world, "Store"),
+        )
+        if decided.status_code not in (200, 201):
+            out.find("medium", f"the hold could not be decided: {decided.status_code} {decided.text[:160]}")
+        b.run_cli("cases", "sweep", world.slug)
+        after = [r for r in b.exceptions(client, world, "Store") if r.get("kind") in ("held_stock", "hold", "stock_hold")]
+        open_after = len([r for r in after if (r.get("case") or {}).get("task_id")])
+        out.metrics["held-stock cases open before / after"] = f"{open_before} / {open_after}"
+        if open_after >= open_before:
+            out.find("high", f"the held-stock case was still open after its hold was decided ({open_before} -> {open_after})")
 
     # ---- a failed job ----
     control = b.control_db()

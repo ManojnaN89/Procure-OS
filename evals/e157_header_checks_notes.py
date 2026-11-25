@@ -41,6 +41,8 @@ def run(ctx) -> Outcome:
     if not b.block10_data(out, world):
         return out
     client = TestClient(app)
+    quality = b.ensure_org_user(world, "U11", "Swati Patil", "Quality")
+    b.ensure_role(world, "Quality", "grn.inspect", "stock.view")
     copy = b.upload(client, world, "bill.pdf")
 
     def blocked_for(resp: Any) -> str:
@@ -65,6 +67,13 @@ def run(ctx) -> Outcome:
         got = b.receive(client, world, po, [{"line": 1, "qty": qty}])
         if got.status_code != 200:
             out.find("high", f"the receipt for {supplier_code} was refused: {got.status_code} {got.text[:160]}")
+            return po
+        if 1 in (got.json().get("pending_inspection") or []):
+            checked = b.inspect(
+                client, world, got.json()["receipt"], [{"line": 1, "qty": qty}], headers=quality
+            )
+            if checked.status_code != 200:
+                out.find("high", f"the inspection for {supplier_code} was refused: {checked.status_code} {checked.text[:160]}")
         return po
 
     def po_invoice(po: str, supplier_code: str, number: str, qty: int, price: str, rate: int,
@@ -83,19 +92,19 @@ def run(ctx) -> Outcome:
     po_gj = with_order("SUP-002", "RM-06", "38.00", 18)
     wrong_inter = po_invoice(po_gj, "SUP-002", "GJB/T/1", 100, "38.00", 18, cgst="342.00", sgst="342.00")
     text_ = blocked_for(wrong_inter)
-    if "tax_head" not in text_:
-        out.find("high", f"CGST and SGST on a Gujarat supplier's invoice are {text_}; `tax_head` is due")
+    if "cgst and sgst are due" not in text_.lower():
+        out.find("high", f"CGST and SGST on a Gujarat supplier's invoice are {text_}; the spec's head-rule refusal is due")
 
     po_mh = with_order("SUP-001", "RM-05", "180.00", 5)
     wrong_intra = po_invoice(po_mh, "SUP-001", "DCC/T/2", 100, "180.00", 5, igst="900.00")
     text_ = blocked_for(wrong_intra)
-    if "tax_head" not in text_:
-        out.find("high", f"IGST within Maharashtra is {text_}; `tax_head` is due")
+    if "igst is due" not in text_.lower():
+        out.find("high", f"IGST within Maharashtra is {text_}; the spec's head-rule refusal is due")
 
     zero = po_invoice(po_gj, "SUP-002", "GJB/T/3", 10, "38.00", 0)
     if zero.status_code not in (200, 201):
         out.find("high", f"a zero-tax invoice was refused: {zero.status_code} {zero.text[:160]}")
-    elif "tax_head" in blocked_for(zero):
+    elif "due" in blocked_for(zero).lower() and "cgst" in blocked_for(zero).lower():
         out.find("high", f"a zero-tax invoice was blocked for its tax head: {blocked_for(zero)}")
 
     # ---- a bill: the GSTIN itself and the buyer's place ----
@@ -121,7 +130,7 @@ def run(ctx) -> Outcome:
     wrong_place = bill(number="SNL/2627/0470", supplier_gstin=b.supplier("SUP-010")["gstin"],
                        buyer_gstin=gujarat, cgst="1350.00", sgst="1350.00", taxable="15000.00")
     text_ = blocked_for(wrong_place)
-    if "gstin_mismatch" not in text_:
+    if "does not match the supplier" not in text_.lower() and "gstin_mismatch" not in text_.lower():
         out.find("high", f"a bill addressed to another state's GSTIN is {text_}; `gstin_mismatch` is due")
 
     # ---- notes: linked to the invoice they correct, judged on the same heads ----
@@ -140,7 +149,7 @@ def run(ctx) -> Outcome:
         return out
     note_bad = note("DCC/CN/9", reference, igst="18.00")
     text_ = blocked_for(note_bad)
-    if "tax_head" not in text_:
+    if "cgst and sgst are due" not in text_.lower():
         out.find("high", f"a credit note with IGST within Maharashtra is {text_}; the same head rule applies to notes")
     clean = note("DCC/CN/10", reference, cgst="9.00", sgst="9.00")
     status = blocked_for(clean)

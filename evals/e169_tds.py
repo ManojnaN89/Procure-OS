@@ -128,10 +128,11 @@ def run(ctx) -> Outcome:
             )
             refused = bad.status_code
         except Exception as exc:  # noqa: BLE001 - an unhandled error is not a refusal
-            out.find("high", f"changing the tax section without a reason raised {exc!r}, not 422")
+            out.find("high", f"changing the tax section without a reason raised {exc!r}, not a 422 refusal")
             refused = 500
-        if refused not in (409, 422):
-            out.find("high", f"a section was changed without a reason: {refused}")
+        else:
+            if refused not in (409, 422):
+                out.find("high", f"a section was changed without a reason: {refused}")
         if b.audit_rows(world, "tds.confirm") < 1:
             out.find("high", "confirming tax wrote no audit row")
     return out

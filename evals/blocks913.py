@@ -352,7 +352,7 @@ def second_company(ctx: Any, dataset: Any = None) -> Any:
     key = "second_company" + suffix
     if key not in ctx.cache:
         prefix = "evb" if dataset is None else "evc"
-        ctx.cache[key] = lib.build_world(prefix, with_stock=False, dataset=dataset)
+        ctx.cache[key] = lib.build_world(prefix, with_stock=False, dataset=dataset or lib.DATASET)
     return ctx.cache[key]
 
 

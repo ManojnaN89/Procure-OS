@@ -55,7 +55,7 @@ def run(ctx) -> Outcome:
     copy, letter = b.upload(client, world, "bill.pdf"), b.upload(client, world, "letter.pdf")
 
     def enter(category: str, taxable: str, *, supplier_code: str, number: str, supporting: bool,
-              on: str = "2026-11-23") -> Any:
+              on: str = "2026-11-23", reason: str | None = None) -> Any:
         docs = [{"id": copy, "kind": "copy"}] + ([{"id": letter, "kind": "supporting"}] if supporting else [])
         body: dict[str, Any] = {
             "kind": "non_po",
@@ -70,6 +70,8 @@ def run(ctx) -> Outcome:
         irn = b.irn_for(supplier_code, number, on)
         if irn:
             body["irn"] = irn
+        if reason:
+            body["not_duplicate_reason"] = reason
         return client.post("/api/invoices", json=body, headers=b.person(world, "AP"))
 
     small = enter("UTL", "15000.00", supplier_code="SUP-010", number="SNL/2627/0458", supporting=False)
@@ -91,7 +93,7 @@ def run(ctx) -> Outcome:
     out.metrics["the small bill after authorisation"] = row
     u07 = str(world.org_logins.get("U07") or "")
     # `authorised_by`/`approved_by` are the acting login's id; the authoriser column keeps the org code
-    if (row[0], str(row[1]), str(row[2]), str(row[3])) != ("approved", u07, u07, "NPO-01"):
+    if (row[0], str(row[1]), str(row[2]), str(row[3])) != ("approved", "U07", u07, "NPO-01"):
         out.find(
             "high",
             f"the small bill reads {row}: the auto band approves on the owner's authorisation (login {u07}), "
@@ -130,7 +132,8 @@ def run(ctx) -> Outcome:
         out.find("high", "approving a bill wrote no audit row")
 
     # ---- N5: a rejection cancels and frees the number ----
-    again = enter("PRF", "75000.00", supplier_code="SUP-011", number="MG/2627/113", supporting=True)
+    again = enter("PRF", "75000.00", supplier_code="SUP-011", number="MG/2627/113", supporting=True,
+                  reason="a second engagement, a different matter")
     if again.status_code not in (200, 201):
         out.find("high", f"the bill for the rejection was refused: {again.status_code} {again.text[:200]}")
         return out
@@ -148,7 +151,8 @@ def run(ctx) -> Outcome:
             out.find("high", f"the rejected bill is {status} with reason {reason!r}")
         if b.all_rows(world, "select 1 from task where kind = 'invoice_approve' and status = 'open'"):
             out.find("medium", "an open approval task survived the rejection")
-        entered_again = enter("PRF", "75000.00", supplier_code="SUP-011", number="MG/2627/113", supporting=True)
+        entered_again = enter("PRF", "75000.00", supplier_code="SUP-011", number="MG/2627/113", supporting=True,
+                              reason="re-entered after the rejection")
         if entered_again.status_code not in (200, 201) or entered_again.json().get("status") == "cancelled":
             out.find("high", f"the number of a cancelled bill could not be entered again: {entered_again.status_code} {entered_again.text[:160]}")
 
