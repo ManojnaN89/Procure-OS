@@ -32,14 +32,15 @@ from p2p.platform import settings
 CENTS = Decimal("0.01")
 PARTS = ("request", "order", "spent")
 
-# the cost centres a line is charged to (aliases: l the line, r its request, cc a cost centre)
-_CHARGED_TO = """(cc.code = l.cost_centre_code or (l.cost_centre_code is null and cc.active
+# the cost centres a line is charged to (aliases: a the line's allocation, l the line, r its request, cc a cost centre)
+_CHARGED_TO = """(cc.code = coalesce(a.cost_centre_code, l.cost_centre_code)
+    or (coalesce(a.cost_centre_code, l.cost_centre_code) is null and cc.active
     and cc.location_code = coalesce(l.delivery_location, r.ship_to_location)
     and (cc.department_code = r.department_code or not exists (select 1 from cost_centre d where d.active
         and d.location_code = cc.location_code and d.department_code = r.department_code))))"""
 # the location a line spends at: its cost centre's, else where it is delivered
 _LOCATION_OF = (
-    "coalesce((select c.location_code from cost_centre c where c.code = l.cost_centre_code), "
+    "coalesce((select c.location_code from cost_centre c where c.code = coalesce(a.cost_centre_code, l.cost_centre_code)), "
     "l.delivery_location, r.ship_to_location)"
 )
 # a row of budget_use charged to one of the cost centres :cc (as _CHARGED_TO, for the row's own line and request)
@@ -72,6 +73,7 @@ class GroupCheck:
     period: str = ""  # the months the budget counts, in words
     warn_pct: Decimal = WARN_PCT
     parts: tuple[Decimal, Decimal, Decimal] = (Decimal(0), Decimal(0), Decimal(0))  # held by requests, by orders, spent
+    allocations: tuple[str, ...] = ()  # the parts of the lines this check covers ("2", "3/1")
 
     @property
     def holder(self) -> str:
@@ -83,6 +85,11 @@ class GroupCheck:
         if self.level == "cost_centres":
             return f"cost centres at {self.location}"
         return f"cost centre {', '.join(self.cost_centres)}"
+
+    @property
+    def what(self) -> str:
+        """Which lines and parts of the request a split line's check covers, in words."""
+        return ", ".join(f"line {a.split('/')[0]} part {a.split('/')[1]}" for a in self.allocations)
 
     def as_json(self) -> dict[str, Any]:
         used = self.check.used_pct
@@ -106,6 +113,8 @@ class GroupCheck:
             "warn_pct": str(self.warn_pct),
             "block_pct": str(self.check.block_pct),
             "policy": self.policy,
+            "allocations": list(self.allocations),
+            "covers": self.what,
         }
 
 
@@ -120,20 +129,38 @@ def period_words(today: date) -> str:
 
 
 def _lines(db: Session, request_no: str, final_prices: bool) -> list[dict[str, Any]]:
-    """The request's lines with a GL account: value, where each is charged and where it spends."""
+    """The request's lines with a GL account: value, where each is charged and where it spends.
+
+    A line with allocations gives one row for each part, at that part's cost centre, GL account and amount, so the
+    budget is checked against the cost centre that will actually pay. The amounts are the ones `structure` shared
+    out (to the paisa), and at the order's prices they are the parts the order itself carries."""
     price = (
         "coalesce((select pl.unit_price from po_line pl where pl.request_no = l.request_no "
         "and pl.request_line_no = l.line_no and pl.status <> 'cancelled' limit 1), l.est_price, 0)"
         if final_prices
         else "coalesce(l.est_price, 0)"
     )
+    carried = (
+        "coalesce((select pla.amount from po_line_allocation pla join po_line pl3 on pl3.po_no = pla.po_no "  # noqa: S608
+        "and pl3.line_no = pla.line_no where pl3.request_no = l.request_no "
+        "and pl3.request_line_no = l.line_no and pl3.status <> 'cancelled' and pla.seq = a.seq limit 1), "
+        "case when l.est_price > 0 then round(a.amount * "
+        f"({price}) / l.est_price, 2) else a.amount end)"
+        if final_prices
+        else "a.amount"
+    )
     sql = (
-        f"select l.gl_code, l.cost_centre_code, r.department_code, {_LOCATION_OF} as location, l.qty * {price} as value, "  # noqa: S608 - fixed fragments only
+        f"select coalesce(a.gl_code, l.gl_code) as gl_code, "  # noqa: S608 - fixed fragments only
+        f"coalesce(a.cost_centre_code, l.cost_centre_code) as cost_centre_code, r.department_code, "
+        f"{_LOCATION_OF} as location, l.line_no, a.seq as allocation_seq, "
+        f"case when a.seq is null then l.qty * {price} else {carried} end as value, "
         f"array(select cc.code from cost_centre cc where {_CHARGED_TO} order by cc.code) as scope, "
         "exists (select 1 from cost_centre d where d.active and d.department_code = r.department_code "
         "and d.location_code = coalesce(l.delivery_location, r.ship_to_location)) as department_has_one "
         "from request_line l join request r on r.no = l.request_no "
-        "where l.request_no = :n and l.status <> 'cancelled' and l.gl_code is not null"
+        "left join pr_line_allocation a on a.request_no = l.request_no and a.line_no = l.line_no "
+        "where l.request_no = :n and l.status <> 'cancelled' "
+        "and coalesce(a.gl_code, l.gl_code) is not null order by l.line_no, a.seq"
     )
     return [dict(r) for r in db.execute(text(sql), {"n": request_no}).mappings()]
 
@@ -160,6 +187,7 @@ def check_request(db: Session, request_no: str, today: date, *, final_prices: bo
     setting_blocks = _policy_setting(db) == "block"
 
     charged: dict[tuple[str, tuple[str, ...], str, str | None, str | None], Decimal] = {}
+    covered: dict[tuple[str, tuple[str, ...], str, str | None, str | None], list[str]] = {}
     at_location: dict[tuple[str, str], Decimal] = {}
     for ln in _lines(db, request_no, final_prices):
         level = (
@@ -168,6 +196,9 @@ def check_request(db: Session, request_no: str, today: date, *, final_prices: bo
         key = (ln["gl_code"], tuple(ln["scope"]), level, ln["department_code"] if level == "department" else None,
                ln["location"])  # fmt: skip
         charged[key] = charged.get(key, Decimal(0)) + Decimal(ln["value"])
+        # which line, and which of its parts, this check covers: a split line is reported part by part
+        if ln["allocation_seq"] is not None:
+            covered.setdefault(key, []).append(f"{ln['line_no']}/{ln['allocation_seq']}")
         if ln["location"]:
             at_location[(ln["gl_code"], ln["location"])] = at_location.get(
                 (ln["gl_code"], ln["location"]), Decimal(0)
@@ -198,7 +229,12 @@ def check_request(db: Session, request_no: str, today: date, *, final_prices: bo
             block_pct=block_pct,
         )
         policy = "block" if held["blocks"] or setting_blocks else "warn"
-        out.append(GroupCheck(gl, scope, check, policy, level, location, department, period, warn_pct, parts))
+        out.append(
+            GroupCheck(
+                gl, scope, check, policy, level, location, department, period, warn_pct, parts,
+                tuple(covered.get((gl, scope, level, department, location), ())),
+            )
+        )  # fmt: skip
 
     for (gl, location), requested in sorted(at_location.items()):
         held = (
@@ -249,7 +285,12 @@ def summary(checks: list[GroupCheck]) -> str:
         return f"Over budget: {parts}."
     near = [c for c in checks if c.check.status == "warn"]
     if near:
-        parts = "; ".join(f"GL {c.gl_code} {c.check.used_pct or 0:.2f}% used ({c.holder}, {c.period})" for c in near)
+        parts = "; ".join(
+            f"GL {c.gl_code} {c.check.used_pct or 0:.2f}% used ({c.holder}, {c.period}"
+            + (f", {c.what}" if c.allocations else "")
+            + ")"
+            for c in near
+        )
         return f"Within budget, but nearly used up: {parts}."
     return "Within budget."
 

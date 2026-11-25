@@ -596,3 +596,48 @@ proposal. Nothing is reserved by a release.
 Who may do what: `master.view` (Admin, Buyer, Store, Approver, Planner) opens Items, BOMs and Locations; `mrp.run` and
 `mrp.release` (Admin, Planner) run the plan and hand the buy lines to the store; `erp.manage` (Admin) owns the link. The
 Planner is a login role of its own (`users.ROLES`), and a person holding the planner job gets it.
+
+## A request's structure: allocations, versions and its stage (WP9)
+
+**Allocations.** `pr_line_allocation` holds the parts of a request line when it is charged to more than one place: the
+line, its `seq`, a `cost_centre_code`, `gl_code` and/or `project_code` (at least one), and its share as a `qty` (in the
+line's unit) **or** a `pct` (never both), with the money it carries in `amount`. `formulas/allocations.split` is the one
+place that shares the line out: each part's fraction of the line's value in paise, the last part taking the remainder, so
+the parts add up to the line exactly. The database refuses a split that leaves the line short or long, or that says both a
+quantity and a percentage (constraint triggers from migration 0247, checked when the transaction ends so a service may
+lower a quantity and re-share the line in one step). A line with one part also carries that cost centre and GL account on
+itself, so every reader that charges a line to one cost centre keeps working; a line with no allocations is one part of
+the whole line, as before. `pct` and `qty` are the only figures a person gives; `amount` is derived.
+
+**Per-allocation budget.** `budget_use` counts a split line once for each part, at that part's cost centre, GL account and
+amount; a line without allocations is one row as before. The check at submit and at each approval (`approvals/budget.py`)
+therefore tests each part against the budget of the cost centre that will pay it, and reports which line and part it
+covers (`GroupCheck.allocations`, "line 3 part 2").
+
+**The order and the ledger.** `po_line_allocation` is the order line's own copy of the split, at the order's quantity and
+price (`requests/structure.carry_to_po`, called when an order is made). A copy, never a view: a request changed later must
+not move an order already placed. `budget_actual.allocation_seq` says which part a receipt or a payment was booked
+against: a split order line writes one row for each part when its goods are accepted (at the order price) and when its
+service is paid, adding up to what was actually spent, to the paisa.
+
+**Versions.** `request_version` is the request as it was when it was submitted — the header, every line with its
+allocations, a `digest`, and how that version ended (`submitted`, `approved`, `returned`, `rejected`, `superseded`).
+`request.version` is the version in play and `approval_step.request_version` the one a step was handed when it was opened.
+Before a step decides, the facts of the request are compared with that version (`requests/versions.differences`): a moved
+need-by (an ERP demand change writes exactly that), a quantity, an estimate, a delivery place, a charge or an allocation
+that differs makes the approval stale — the request goes back to its requester with the differences in words, its steps
+are cancelled and the audit row `request.approval_stale` says what moved. Submitting it again makes the next version. An
+approver who lowers a quantity decides on a new version, and the next approver is given that one.
+
+**The stage is derived.** `request_line.status` (`open`, `sourcing`, `ordered`, `cancelled`) is a projection of the facts,
+computed by `p2p_request_line_state` (migration 0250): cancelled when a person cancelled the line (`cancelled_at`),
+ordered when a purchase order line for it is not cancelled, sourcing when a sourcing decision exists, open otherwise. Two
+facts are recorded by the writer and are not derived: a cancellation, and a stage that arrived already decided from
+another system (`state_declared`: a migrated line, a line from a receipt without an order). A request is `closed` when
+every line on it is ordered or cancelled, and back to `approved` when one is freed again (an order cancelled, a supplier's
+decline); no service sets that by hand. `cancelled_at` is a time, not a flag: the audit log keeps who did it.
+
+**Attachments and the entity.** A file that comes with a request is an ordinary `document` row with `linked_type =
+'request'` and `linked_id` the request's number (`requests/structure.attach`, audit `request.attach`); the request already
+carries `legal_entity_code` from WP1's trigger (0220).
+

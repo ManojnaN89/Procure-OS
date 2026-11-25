@@ -34,6 +34,7 @@ from p2p.orders import contracts as contract_usage
 from p2p.orders import versions, workflow
 from p2p.platform import audit, numbering, proposals
 from p2p.platform.sod import Actor
+from p2p.requests import structure
 
 SERVICE = Actor("service", "ordering")
 
@@ -438,6 +439,8 @@ def _create_po(
             text("update request_line set status = 'ordered' where request_no = :n and line_no = :l"),
             {"n": ln.request_no, "l": ln.request_line_no},
         )
+        # the order line keeps the request line's split (its own copy, at this order's quantity and price)
+        structure.carry_to_po(db, po_no, n, ln.request_no, ln.request_line_no, ln.qty, ln.unit_price)
     for kind, amount, charge_rate_pct, amt in charge_parts:
         db.execute(
             text(
@@ -445,12 +448,7 @@ def _create_po(
             ),
             {"po": po_no, "t": kind, "a": amount, "g": charge_rate_pct, "cg": amt.cgst, "sg": amt.sgst, "ig": amt.igst},
         )
-    open_left = db.execute(
-        text("select count(*) from request_line where request_no = :n and status in ('open', 'sourcing')"),
-        {"n": req["no"]},
-    ).scalar_one()
-    if open_left == 0:
-        db.execute(text("update request set status = 'closed' where no = :n"), {"n": req["no"]})
+    # the request closes itself when its last line is ordered (the trigger on request_line keeps that in step)
     versions.record(db, po_no, made_by=versions.made_by(actor))
     audit.record(
         db,
