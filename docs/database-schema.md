@@ -31,7 +31,7 @@ Reading a line: `name*` is part of the primary key, `name?` may be empty, then t
 
 ## Tenant database (one per company)
 
-171 tables.
+176 tables.
 
 **advance** · payment_no* text, po_no text, gross num, taxable num, used_gross num, used_taxable num, paid_on? date
 
@@ -95,7 +95,7 @@ Reading a line: `name*` is part of the primary key, `name?` may be empty, then t
 
 **checkpoints** · thread_id* text, checkpoint_ns* text, checkpoint_id* text, parent_checkpoint_id? text, type? text, checkpoint jsonb, metadata jsonb
 
-**company** · code* text, legal_name? text, short_name? text, pan? text, cin? text, registered_address? text, turnover_band? text, fy_start_month? int, currency? text, email_domain? text, letterhead_text? text
+**company** · code* text, legal_name? text, short_name? text, pan? text, cin? text, registered_address? text, turnover_band? text, fy_start_month? int, currency? text, email_domain? text, letterhead_text? text, source_owner text
 
 **company_bank_account** · code* text, bank_code? text, account_no? text, ifsc? text, purpose? text, payment_file_format? text
 
@@ -103,7 +103,7 @@ Reading a line: `name*` is part of the primary key, `name?` may be empty, then t
 
 **contract_link** · id* bigint, contract_code text, supplier_code text, purpose text, sent_to text, issued_at timestamptz, expires_at timestamptz, used_at? timestamptz, used_for? text
 
-**cost_centre** · code* text, name? text, department_code? text, location_code? text, owner_user? text, active? bool
+**cost_centre** · code* text, name? text, department_code? text, location_code? text, owner_user? text, active? bool, source_owner text
 
 **cutover_import** · id* int, at timestamptz, imported_by int, files jsonb, dry_run bool, loaded jsonb, already jsonb, rejected int, control jsonb, control_ok bool
 
@@ -119,11 +119,13 @@ Reading a line: `name*` is part of the primary key, `name?` may be empty, then t
 
 **demand_import** · id* bigint, source text, files jsonb, loaded int, already_loaded int, rejected int, imported_by? text, imported_at timestamptz, changed int
 
-**department** · code* text, name? text, head_user? text
+**department** · code* text, name? text, head_user? text, source_owner text
 
 **dispatch_note** · id* bigint, po_no text, shipped_on date, expected_on? date, vehicle_no? text, lr_no? text, invoice_no? text, source text, email_id? bigint, recorded_by text, created_at timestamptz
 
 **dispatch_note_line** · note_id* bigint, po_line_no* int, qty num
+
+**display_label** · term* text, singular text, plural text, note? text, updated_by? text, updated_at? timestamptz
 
 **document** · id* int, doc_type text, filename text, content_type text, size bigint, sha256 text, storage_key text, linked_type? text, linked_id? text, uploaded_by? int, created_at timestamptz
 
@@ -139,11 +141,13 @@ Reading a line: `name*` is part of the primary key, `name?` may be empty, then t
 
 **event** · id* bigint, type text, key text, source text, payload jsonb, occurred_at timestamptz, recorded_at timestamptz, status text, workflow_id? int, routed_at? timestamptz, note? text
 
+**external_ref** · id* bigint, entity text, internal_id text, system text, external_key text, source_owner? text, first_seen_at timestamptz, last_seen_at? timestamptz
+
 **forward_buy** · id* bigint, item_code text, location_code text, request_no? text, line_no? int, status text, rule_label text, evaluation_id? bigint, benchmark_id? bigint, price_now? num, trend_now? num, slope? num, dip_pct? num, avg_use? num, cover? num, qty_base? num, qty? num, est_price? num, uom? text, months jsonb, value? num, gross_saving? num, holding_cost? num, net_saving? num, limit_kind? text, explanation? text, explanation_source? text, created_at timestamptz, decided_by? text, decided_at? timestamptz, decision_reason? text, accepted_qty? num, accepted_net_saving? num, proposal_id? bigint, approved_by? text, approved_at? timestamptz, new_request_no? text, superseded_by? bigint, lapse_reason? text
 
 **forward_buy_rule** · id* bigint, version int, category_code? text, item_code? text, location_code? text, effective_from date, effective_to? date, enabled? bool, min_gap_pct? num, min_trend_months? int, max_cover_months? int, holding_cost_pct_month? num, min_net_saving_inr? num, shelf_life_months? int, storage_max_qty? num, note? text, entered_by? text, entered_at? timestamptz
 
-**gl_account** · code* text, name? text, type? text, is_capex? bool, is_tax_account? bool, parent_code? text
+**gl_account** · code* text, name? text, type? text, is_capex? bool, is_tax_account? bool, parent_code? text, source_owner text
 
 **goods_receipt** · no* text, po_no text, location_code text, gate_entry_at timestamptz, received_by text, delivery_challan_no? text, supplier_invoice_ref? text, eway_bill_no? text, vehicle_no? text, inspection_status text, accepted_on? date, remarks? text, posted_by text, created_at timestamptz, tolerance_version? int
 
@@ -153,7 +157,7 @@ Reading a line: `name*` is part of the primary key, `name?` may be empty, then t
 
 **intake_pending** · id* bigint, user_id int, channel text, source_text text, question text, asked text, attempts int, status text, created_at timestamptz, updated_at timestamptz
 
-**invoice** · no* text, type text, supplier_code text, supplier_gstin? text, buyer_gstin? text, place_of_supply? text, supplier_invoice_no text, dedupe_key text, invoice_date date, fy text, irn? text, ack_no? text, ack_date? date, eway_bill_no? text, reverse_charge bool, received_at timestamptz, received_on date, channel text, taxable num, cgst num, sgst num, igst num, cess num, round_off num, total num, ref_invoice_no? text, due_date? date, payment_block text, status text, duplicate_of? text, block_reason? text, cancel_reason? text, document_ref? text, entered_by? text, created_at timestamptz, tds_amount num, paid_on? date, booked_at? timestamptz, advance_used num, advance_taxable_used num, discount_taken num, tolerance_version? int
+**invoice** · no* text, type text, supplier_code text, supplier_gstin? text, buyer_gstin? text, place_of_supply? text, supplier_invoice_no text, dedupe_key text, invoice_date date, fy text, irn? text, ack_no? text, ack_date? date, eway_bill_no? text, reverse_charge bool, received_at timestamptz, received_on date, channel text, taxable num, cgst num, sgst num, igst num, cess num, round_off num, total num, ref_invoice_no? text, due_date? date, payment_block text, status text, duplicate_of? text, block_reason? text, cancel_reason? text, document_ref? text, entered_by? text, created_at timestamptz, tds_amount num, paid_on? date, booked_at? timestamptz, advance_used num, advance_taxable_used num, discount_taken num, tolerance_version? int, legal_entity_code? text
 
 **invoice_charge** · id* bigint, invoice_no text, type text, amount num, gst_rate num, sac? text
 
@@ -163,9 +167,9 @@ Reading a line: `name*` is part of the primary key, `name?` may be empty, then t
 
 **invoice_line** · invoice_no* text, line_no* int, po_no text, po_line_no int, description? text, hsn_sac? text, qty num, uom? text, unit_price num, discount num, taxable num, gst_rate num, cgst num, sgst num, igst num
 
-**item** · code* text, name? text, description? text, category_code? text, kind? text, default_gl? int, brand? text, base_uom? text, purchase_uom? text, pack_size? int, moq? int, hsn_sac? text, gst_rate_before? int, gst_rate_after? int, gst_rate_alt_before? int, gst_rate_alt_after? int, gst_rate_change_date? date, gst_rate_confidence? text, gst_reverse_charge? text, gst_note? text, standard_price? num, abc_class? text, stocked? bool, capex? bool, inspection_required? bool, hazardous? bool, default_lead_days? int, attributes? text, active? bool, serialised? bool, make_or_buy text, low_level_code? int, lot_size_min? num
+**item** · code* text, name? text, description? text, category_code? text, kind? text, default_gl? int, brand? text, base_uom? text, purchase_uom? text, pack_size? int, moq? int, hsn_sac? text, gst_rate_before? int, gst_rate_after? int, gst_rate_alt_before? int, gst_rate_alt_after? int, gst_rate_change_date? date, gst_rate_confidence? text, gst_reverse_charge? text, gst_note? text, standard_price? num, abc_class? text, stocked? bool, capex? bool, inspection_required? bool, hazardous? bool, default_lead_days? int, attributes? text, active? bool, serialised? bool, make_or_buy text, low_level_code? int, lot_size_min? num, source_owner text
 
-**item_category** · code* text, name? text, parent_code? text, kind? text, default_gl? int, stocked? bool, capex? bool, min_quotes? int, buyer_user? text, approval_category? text, required_attributes? text, required_supplier_docs? text, inspection_required? bool, default_tds_section? text, reverse_charge_default? text
+**item_category** · code* text, name? text, parent_code? text, kind? text, default_gl? int, stocked? bool, capex? bool, min_quotes? int, buyer_user? text, approval_category? text, required_attributes? text, required_supplier_docs? text, inspection_required? bool, default_tds_section? text, reverse_charge_default? text, source_owner text
 
 **item_location** · item_code* text, location_code* text, reorder_policy? text, reorder_point? num, safety_stock? num, min_qty? num, max_qty? num, order_qty? num, service_level_pct? int, lead_days_override? int
 
@@ -175,7 +179,9 @@ Reading a line: `name*` is part of the primary key, `name?` may be empty, then t
 
 **joiner_kit** · id* bigint, kit text, item_code text, qty num, unit text, base_qty num, import_id bigint, created_at timestamptz
 
-**location** · code* text, name? text, type? text, gstin? text, address? text, city? text, state_code? text, pincode? text, is_stock_location? bool, working_days? text, receiving_hours? text, holiday_scope? text, loc_short? text, head_user? text, region_code? text
+**legal_entity** · code* text, legal_name text, pan? text, cin? text, gstin? text, state_code? text, registered_address? text, currency text, fy_start_month int, active bool, created_at timestamptz
+
+**location** · code* text, name? text, type? text, gstin? text, address? text, city? text, state_code? text, pincode? text, is_stock_location? bool, working_days? text, receiving_hours? text, holiday_scope? text, loc_short? text, head_user? text, region_code? text, source_owner text
 
 **market_benchmark** · id* bigint, item_code text, price num, uom text, basis text, effective_date date, region_code? text, source_kind text, source_name text, source_ref? text, document_id? bigint, note? text, status text, entered_by? text, entered_at timestamptz, verified_by? text, verified_at? timestamptz, verify_note? text, rejected_reason? text, replaces? bigint
 
@@ -209,23 +215,25 @@ Reading a line: `name*` is part of the primary key, `name?` may be empty, then t
 
 **org_setting** · key* text, value? text, description? text
 
+**org_unit** · code* text, name text, type text, parent_code? text, location_code? text, department_code? text, cost_centre_code? text, active bool, source_owner text, created_at timestamptz
+
 **org_user** · code* text, employee_no? text, name? text, designation? text, email? text, phone? text, department_code? text, location_code? text, manager_code? text, approval_limit? num, notify_by? text, active? bool
 
 **org_user_role** · id* bigint, user_code? text, role? text, scope_location? text, scope_department? text
 
-**payment** · no* text, run_no text, type text, supplier_code text, po_no? text, amount num, tds_amount num, msme_interest num, mode text, reference? text, utr? text, paid_on? date, remittance_sent_at? timestamptz, created_at timestamptz
+**payment** · no* text, run_no text, type text, supplier_code text, po_no? text, amount num, tds_amount num, msme_interest num, mode text, reference? text, utr? text, paid_on? date, remittance_sent_at? timestamptz, created_at timestamptz, legal_entity_code? text
 
 **payment_allocation** · payment_no* text, invoice_no* text, amount num, discount num
 
 **payment_run** · no* text, run_date date, company_bank_account? text, proposed_by text, approved_by? text, approved_at? timestamptz, status text, total num, proposal_id? bigint, file_text? text, created_at timestamptz
 
-**payment_terms** · code* text, name? text, days? int, baseline? text, advance_pct? int, discount_pct? num, discount_days? int
+**payment_terms** · code* text, name? text, days? int, baseline? text, advance_pct? int, discount_pct? num, discount_days? int, source_owner text
 
 **period_demand_line** · id* bigint, item_code text, location_code text, period_from date, period_to date, qty num, uom? text, suggested_qty? num, suggestion? text, status text, review_task_id? int, created_by text, created_at timestamptz
 
 **planning_note** · id* bigint, mr_no text, run_id? int, status text, summary? text, lines? jsonb, snapshot jsonb, snapshot_hash text, reasons ARRAY, created_by text, created_at timestamptz
 
-**po** · no* text, po_type text, supplier_code text, supplier_gstin? text, buyer_gstin? text, ship_to_location text, buyer? text, request_no? text, rfq_no? text, contract_code? text, created_at timestamptz, approved_at? timestamptz, sent_at? timestamptz, payment_terms_code? text, delivery_terms? text, taxable num, cgst num, sgst num, igst num, total num, status text, cancel_reason? text, rule_code? text, rule_version? int, approval_round int, decision_reason? text, hold_reason? text, hold_proposal_id? bigint, sent_to? text, acknowledged_at? timestamptz, ack_note? text, version int, budget_accepted bool, closed_reason? text, closed_at? timestamptz, approval_tier? text, touchless bool, touchless_checks? jsonb, touchless_note? text, touchless_rule? text, approved_version? int, acknowledged_version? int
+**po** · no* text, po_type text, supplier_code text, supplier_gstin? text, buyer_gstin? text, ship_to_location text, buyer? text, request_no? text, rfq_no? text, contract_code? text, created_at timestamptz, approved_at? timestamptz, sent_at? timestamptz, payment_terms_code? text, delivery_terms? text, taxable num, cgst num, sgst num, igst num, total num, status text, cancel_reason? text, rule_code? text, rule_version? int, approval_round int, decision_reason? text, hold_reason? text, hold_proposal_id? bigint, sent_to? text, acknowledged_at? timestamptz, ack_note? text, version int, budget_accepted bool, closed_reason? text, closed_at? timestamptz, approval_tier? text, touchless bool, touchless_checks? jsonb, touchless_note? text, touchless_rule? text, approved_version? int, acknowledged_version? int, legal_entity_code? text
 
 **po_approval_step** · id* bigint, po_no text, round int, step int, role text, approver text, delegate? text, status text, acted_by? text, acted_at? timestamptz, comment? text, task_id? bigint, version? int
 
@@ -281,15 +289,15 @@ Reading a line: `name*` is part of the primary key, `name?` may be empty, then t
 
 **ref_uom** · code* text, name text
 
-**region** · code* text, name text
+**region** · code* text, name text, source_owner text
 
-**request** · no* text, requester? text, on_behalf_of? text, department_code? text, ship_to_location text, type text, priority text, project_code? text, created_at timestamptz, need_by? date, channel text, source_ref? text, justification? text, preferred_supplier? text, status text, total_value num, rule_code? text, rule_version? int, decision_reason? text, submitted_at? timestamptz, decided_at? timestamptz, approval_round int, budget_check? jsonb, owner_code? text
+**request** · no* text, requester? text, on_behalf_of? text, department_code? text, ship_to_location text, type text, priority text, project_code? text, created_at timestamptz, need_by? date, channel text, source_ref? text, justification? text, preferred_supplier? text, status text, total_value num, rule_code? text, rule_version? int, decision_reason? text, submitted_at? timestamptz, decided_at? timestamptz, approval_round int, budget_check? jsonb, owner_code? text, legal_entity_code? text
 
 **request_check** · id* bigint, request_no text, kind text, other_request text, similarity num, detail? jsonb, flagged_at timestamptz, override_reason? text, overridden_by? text, overridden_at? timestamptz
 
 **request_line** · request_no* text, line_no* int, item_code? text, free_text? text, attributes? jsonb, qty num, uom? text, base_qty? num, est_price? num, need_by? date, delivery_location? text, cost_centre_code? text, gl_code? text, category_code? text, project_code? text, reason? text, status text, stock_qty? num, est_source? text
 
-**rfq** · no* text, buyer? text, request_no? text, category_code? text, created_at timestamptz, due_date date, type text, delivery_terms? text, payment_terms_proposed? text, status text, sent_at? timestamptz, proposal_id? bigint, note? text, min_quotes? int, min_quotes_rule? text, delivery_location? text, kind text, period_from? date, period_to? date, review_task_id? int, confirmed_by? int, confirmed_at? timestamptz, confirmed_via? text
+**rfq** · no* text, buyer? text, request_no? text, category_code? text, created_at timestamptz, due_date date, type text, delivery_terms? text, payment_terms_proposed? text, status text, sent_at? timestamptz, proposal_id? bigint, note? text, min_quotes? int, min_quotes_rule? text, delivery_location? text, kind text, period_from? date, period_to? date, review_task_id? int, confirmed_by? int, confirmed_at? timestamptz, confirmed_via? text, legal_entity_code? text
 
 **rfq_line** · rfq_no* text, line_no* int, request_no? text, request_line_no? int, item_code? text, description? text, qty num, uom? text, need_by? date, period_line_id? bigint
 
@@ -321,7 +329,9 @@ Reading a line: `name*` is part of the primary key, `name?` may be empty, then t
 
 **stock_opening** · item_code* text, location_code* text, qty? num, unit_cost? num, as_of? date
 
-**supplier** · code* text, legal_name? text, trade_name? text, legal_form? text, pan? text, pan_status? text, gst_reg_type? text, gstin? text, state_code? text, e_invoice_applicable? bool, hsn_digits? text, msme_category? text, udyam_no? text, msme_agreement? bool, agreed_payment_days? int, payment_terms_code? text, tds_section_default? text, lower_tds_rate? num, lower_tds_valid_to? date, lower_tds_limit? num, reverse_charge? text, status? text, turnover_band? text, registered_by? text, invited_by? text, identity_checked_by? text, identity_checked_at? timestamptz, identity_method? text, identity_document_ids? ARRAY, identity_note? text
+**store** · code* text, name text, location_code text, kind text, is_default bool, active bool, source_owner text, created_at timestamptz
+
+**supplier** · code* text, legal_name? text, trade_name? text, legal_form? text, pan? text, pan_status? text, gst_reg_type? text, gstin? text, state_code? text, e_invoice_applicable? bool, hsn_digits? text, msme_category? text, udyam_no? text, msme_agreement? bool, agreed_payment_days? int, payment_terms_code? text, tds_section_default? text, lower_tds_rate? num, lower_tds_valid_to? date, lower_tds_limit? num, reverse_charge? text, status? text, turnover_band? text, registered_by? text, invited_by? text, identity_checked_by? text, identity_checked_at? timestamptz, identity_method? text, identity_document_ids? ARRAY, identity_note? text, source_owner text
 
 **supplier_address** · id* bigint, supplier_code? text, type? text, gstin? text, address? text, city? text, state_code? text, pincode? text
 

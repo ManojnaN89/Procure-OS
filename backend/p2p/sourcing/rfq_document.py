@@ -30,7 +30,7 @@ from p2p.formulas.calendar import IST
 from p2p.formulas.money import format_qty
 from p2p.formulas.orders import current_gst_rate
 from p2p.orders.document import Pdf, supplier_address
-from p2p.platform import files, outbox, storage
+from p2p.platform import files, labels, outbox, storage
 
 log = logging.getLogger(__name__)
 
@@ -301,7 +301,10 @@ def rfq_document(db: Session, rfq_no: str, supplier_code: str) -> bytes:
     closes = _setting(db, "rfq_close_time", "17:00")
 
     doc = RfqPdf(db, gstin=_company_gstin(db, place_gstin), logo=_logo(db))
-    doc.letterhead(f"REQUEST FOR QUOTATION {rfq_no}", f"Date: {made:%d %b %Y}   |   Quote by: {due}, {closes} IST")
+    doc.letterhead(
+        f"{labels.label(db, 'rfq').upper()} {rfq_no}",
+        f"Date: {made:%d %b %Y}   |   Quote by: {due}, {closes} IST",
+    )
     doc.parties(
         (
             "To",

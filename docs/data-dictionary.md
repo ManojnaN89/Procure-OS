@@ -31,17 +31,27 @@ The single reference for every table the platform stores and the generator produ
 
 **company** · legal_name, short_name, pan, cin, registered_address, turnover_band enum(<5cr,5-10cr,10-500cr,>500cr), fy_start_month int, currency, logo_ref, letterhead_text · *switches: TDS on goods, e-invoice duty for our own sales (not used), document headers*
 
+**legal_entity** · code, legal_name, pan, cin, gstin, state_code, registered_address, currency, fy_start_month, active · *the company that issues and receives the documents; exactly one per company in Phase 1 (Q1), kept in step with `company` by a trigger. Every request, quotation request, order, invoice and payment carries its code (`legal_entity_code`), filled by the database when the writer names none, so it cannot be forgotten*
+
 **company_bank_account** · code, bank_code, account_no (fictional), ifsc, purpose enum(payments,receipts), payment_file_format enum(generic_csv,bank_specific) · *payment file (P1), bank reconciliation*
 
 **gst_registration** · gstin, state_code, legal_address, pincode, is_default · *buyer GSTIN on PO and invoice must match the delivery state*
 
-**location** · code, name, type enum(office,plant,warehouse), gstin →gst_registration, address, city, state_code, pincode, is_stock_location, working_days (e.g. Mon-Sat), receiving_hours, holiday_scope (central + state), head_user →user (the plant or office head; approver role source `location_head`), region_code →region · *ship-to, stock, calendar*
+**location** · code, name, type enum(plant,office,store) (a semantic kind, never a display label), gstin →gst_registration, address, city, state_code, pincode, is_stock_location, working_days (e.g. Mon-Sat), receiving_hours, holiday_scope (central + state), head_user →user (the plant or office head; approver role source `location_head`), region_code →region · *ship-to, stock, calendar*
+
+**store** · code, name, location_code →location, kind enum(warehouse,yard,consignment), is_default, active, source_owner · *a warehouse inside a place: one default store under every place with `is_stock_location`, made by a trigger; the flag keeps working and stock still moves by the place. Bins are Phase 2*
 
 **region** · code, name · *a named group of locations; a location is in at most one (D44). A supplier approval or a contract price limited to a region applies at its locations only*
 
 **department** · code, name, head_user →user
 
 **cost_centre** · code, name, department_code, location_code, owner_user, active
+
+**org_unit** · code, name, type enum(company,division,plant,office,store,location,department,cost_centre,team), parent_code →org_unit, location_code | department_code | cost_centre_code (at most one), active, source_owner · *the tree the company's places, departments and cost centres hang on (WP1): `ORG` is the company, `LOC-<place>`, `DEPT-<department>` and `COST-<cost centre>` are made by a trigger from the master row they stand for, so a place and a set of people are never the same unit and a reporting line has any depth*
+
+**display_label** · term, singular, plural, note, updated_by, updated_at · *the company's own word for each canonical term (supplier, purchase request, request for quotation, location, department, cost centre, store, ...); read only through `platform/labels.py` by the screens and the documents, never by a rule or formula*
+
+**external_ref** · entity, internal_id, system, external_key, source_owner, first_seen_at, last_seen_at · *the client system's key beside our code, unique per entity, system and key (WP1 writes it; WP12 enforces the ownership matrix). Every master row also carries `source_owner` (erp or platform): who decides it*
 
 **gl_account** · code, name, type enum(asset,inventory,expense,liability), is_capex, is_tax_account, parent_code
 
