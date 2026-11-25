@@ -150,6 +150,7 @@ def test_an_item_keeps_for_a_time_and_a_place_holds_so_much(company: str) -> Non
         db.execute(
             text("insert into item_location (item_code, location_code, storage_capacity) values ('IT-1', 'L1', 400)")
         )
+        db.commit()  # the negative checks below roll back, and must not take the rows with them
         assert db.execute(
             text("select shelf_life_days from item where code in ('IT-1', 'IT-2') order by code")
         ).scalars().all() == [None, 180]
