@@ -844,11 +844,6 @@ def _create(
                 "cost_centre": cost_centre,
             },
         )  # fmt: skip
-        if split_notes:
-            audit.record(
-                db, AGENT, "intake.split_order_flag", "request", no, after={"notes": split_notes},
-                reason="the same item was requested a few days ago",
-            )  # fmt: skip
         nos.append(no)
 
     material_request: str | None = None
@@ -883,11 +878,18 @@ def _create(
             cost_centre_code=cost_centre,
             gl_code=gl_code,
             priority="urgent" if urgent else "normal",
-            reason=(reading.reason or message)[:300],
+            reason=((reading.reason or message) + "".join(f" [{n}]" for n in split_notes))[:300],
         )
         material_request = made.no
 
     linked: list[int] = []
+    if split_notes:  # one flag for the entry, on the request it raised (else on the material request the store holds)
+        flagged, flagged_kind = (nos[0], "request") if nos else (material_request, "material_request")
+        if flagged:
+            audit.record(
+                db, AGENT, "intake.split_order_flag", flagged_kind, flagged, after={"notes": split_notes},
+                reason="the same item was requested a few days ago",
+            )  # fmt: skip
     if attachment_ids:
         target, kind = (nos[0], "request") if nos else (material_request, "material_request")
         if target:
