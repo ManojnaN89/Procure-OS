@@ -3,8 +3,8 @@
 Revision ID: 0215
 Revises: 0214
 
-The connector is a placeholder (`simulated` until a client's API is written): what it must look like on screen — system,
-status, schedule, when it last synced — and what a sync leaves behind: a run, and one record per thing the ERP sent with
+The connector is a placeholder (`simulated` until a client's API is written): what it must look like on screen â€” system,
+status, schedule, when it last synced â€” and what a sync leaves behind: a run, and one record per thing the ERP sent with
 whether it was loaded, updated or rejected and why. Counts on the screen are read from those records, never typ ed by
 hand. `erp.manage` belongs to the administrator who owns the link.
 """
@@ -12,7 +12,7 @@ hand. `erp.manage` belongs to the administrator who owns the link.
 from alembic import op
 
 revision = "0215"
-down_revision = "0214"
+down_revision = "0214"  # chained by the integrator
 branch_labels = None
 depends_on = None
 

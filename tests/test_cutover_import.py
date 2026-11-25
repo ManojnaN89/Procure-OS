@@ -112,7 +112,10 @@ def test_the_good_files_load_the_rest_and_a_second_load_loads_nothing(apex: Apex
         grni = reconciliation.received_vs_invoiced(db, date(2026, 10, 31))
         assert grni["not_invoiced"] == Decimal("3600.00")
         blocked = db.execute(text("select no from invoice where status = 'blocked'")).scalars().all()
-        assert blocked == ["PI-2627-000247"]
+        dataset_blocked = [
+            r["no"] for r in csv.DictReader((good / "invoice.csv").open(encoding="utf-8")) if r["status"] == "blocked"
+        ]
+        assert blocked == dataset_blocked  # the files' own blocked bill, whatever number the dataset gives it
         carriers = db.execute(
             text("select count(*) from request where channel = 'cutover' and no like 'CUT-%'")
         ).scalar()

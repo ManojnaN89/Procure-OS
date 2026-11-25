@@ -93,6 +93,22 @@ def test_the_uploaded_file_s_name_is_kept_and_returned(company: tuple[str, Sessi
     assert [i["source"] for i in client.get("/api/demand/imports", headers=admin).json()] == ["acme-orders.csv"]
 
 
+def test_a_goods_receipt_file_is_not_loaded_as_demand(company: tuple[str, Session], db: Session) -> None:
+    # given the receipt template the ERP screen also lists
+    slug, _ = company
+    admin = _headers(slug, "Admin")
+
+    # the template downloads from here, but the file itself is loaded by the receipt import, never as demand
+    assert client.get("/api/demand/templates/goods_receipt", headers=admin).status_code == 200
+    resp = client.post(
+        "/api/demand/import/goods_receipt",
+        files=_csv("receipts.csv", ["order_no", "product_code", "qty"], [["GRN-1", "RM-01", "1"]]),
+        headers=admin,
+    )
+    assert resp.status_code == 404 and "receipt import" in resp.json()["detail"]
+    assert _count(db, "demand_import") == 0
+
+
 def test_a_check_lists_a_bad_row_and_writes_nothing(company: tuple[str, Session], db: Session) -> None:
     # given a file with one row that cannot be loaded
     slug, _ = company

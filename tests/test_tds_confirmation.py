@@ -86,6 +86,10 @@ def test_a_section_is_changed_only_with_a_reason_and_the_amount_is_worked_out_ag
     row_id = int(ledger.execute(text("select id from tds_entry where invoice_no = :n"), {"n": done.no}).scalar_one())
     with pytest.raises(tds.TdsError, match="reason is needed"):
         tds.confirm(ledger, [row_id], finance, section_code="194C", reason="")
+    # the screens answer 409/422 for that refusal, never 500: the error is an invoice error
+    from p2p.invoices.service import InvoiceError
+
+    assert issubclass(tds.TdsError, InvoiceError)
     tds.confirm(ledger, [row_id], finance, section_code="194C", reason="it is a work contract")
     ledger.commit()
     assert ledger.execute(

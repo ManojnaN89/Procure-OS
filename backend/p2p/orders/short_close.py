@@ -539,7 +539,8 @@ def _after_close(db: Session, tenant: str | None, po: dict[str, Any], row: Any, 
 
 
 def _tell_need(db: Session, tenant: str | None, po: dict[str, Any], row: Any) -> None:
-    """The requester of a flagged need hears that the balance was closed and that the store check raised it again."""
+    """The requester of a flagged need hears that the balance was closed and that a stock check now waits for the store:
+    the check is a proposal until a storekeeper confirms it, so the notice never says anything was raised or set aside."""
     if not tenant:
         return
     for flag in row["flags"] or []:
@@ -548,15 +549,9 @@ def _tell_need(db: Session, tenant: str | None, po: dict[str, Any], row: Any) ->
         item = db.execute(
             text("select item_code from po_line where po_no = :p order by line_no limit 1"), {"p": po["no"]}
         ).scalar()
-        raised = db.execute(
-            text(
-                "select coalesce(sum(l.need_qty), 0) from material_request_line l "
-                "join material_request_buy b on b.mr_line_id = l.id "
-                "join material_request m on m.no = l.mr_no "
-                "where m.status = 'open' and l.status = 'open' and l.item_code = :i"
-            ),
-            {"i": item},
-        ).scalar()
+        from p2p.requests import stock_check  # noqa: PLC0415 - the check is the store's proposal, not ours to sum
+
+        waiting = stock_check.proposed_shortfall(db, str(item)) if item else None
         requester = db.execute(
             text(
                 "select r.requester from material_request_line l "
@@ -568,10 +563,14 @@ def _tell_need(db: Session, tenant: str | None, po: dict[str, Any], row: Any) ->
         ).scalar()
         who = notifications.login_of(db, tenant, requester)
         if who:
+            body = "A stock check will be proposed for the store to confirm."
+            if waiting:
+                body = f"Stock check {waiting[0]} is proposed for the store to confirm"
+                body += f"; it shows {format_qty(waiting[1])} short." if waiting[1] > 0 else "."
             notifications.notify(
                 db, tenant, who, "short_close_need",
                 f"{item}: the balance on {po['no']} was closed",
-                f"The store check has raised {format_qty(raised)} again.",
+                body,
                 link=f"#/purchase-orders/{po['no']}",
             )  # fmt: skip
 

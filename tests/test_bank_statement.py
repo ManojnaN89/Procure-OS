@@ -59,6 +59,46 @@ def test_a_debit_line_with_the_payments_reference_and_amount_settles_that_paymen
     assert ledger.execute(text("select status from payment_run where no = :r"), {"r": run_no}).scalar_one() == "paid"
 
 
+def test_a_signed_statement_with_value_date_headers_settles_posts_the_budget_and_closes_the_order(
+    ledger: Session, outbox: Outbox
+) -> None:  # noqa: F811
+    # a bank file with one signed amount column and headers written with underscores (E172/E178): the debit settles the
+    # payment, the invoice is paid, the budget takes the actual and the order closes on both tracks
+    ledger.execute(text("update item set stocked = false where code = 'A'"))  # spent at payment, not at receipt
+    ledger.commit()
+    run_no, inv_no, pay_no, finance, _ = _run(ledger, outbox)
+    amount = ledger.execute(text("select amount from payment where no = :n"), {"n": pay_no}).scalar_one()
+    po_no = ledger.execute(text("select po_no from invoice_line where invoice_no = :n"), {"n": inv_no}).scalar_one()
+    csv = (
+        "account,value_date,amount,utr,reference,narration,matched_payment_no\n"
+        f"CBA-01,2026-11-13,-{amount},UTRSIGNED01,{pay_no},NEFT OUTWARD,\n"
+    )
+
+    got = statement.import_statement(ledger, csv, finance, today=date(2026, 11, 13), tenant=ledger.info["slug"])
+
+    assert [s["payment"] for s in got["settled"]] == [pay_no] and got["for_a_person"] == []
+    ledger.expire_all()
+    assert (_row(ledger, inv_no)["status"], _row(ledger, inv_no)["paid_on"]) == ("paid", date(2026, 11, 13))
+    assert ledger.execute(text("select status from payment_run where no = :r"), {"r": run_no}).scalar_one() == "paid"
+    assert ledger.execute(
+        text("select source, amount from budget_actual where invoice_no = :n"), {"n": inv_no}
+    ).all() == [("payment", D("1000.00"))]
+    assert ledger.execute(text("select status from po where no = :p"), {"p": po_no}).scalar_one() == "closed"
+
+
+def test_a_signed_bank_charge_nobody_paid_is_kept_for_a_person(ledger: Session, outbox: Outbox) -> None:  # noqa: F811
+    finance, _, _ = _people(ledger)
+    csv = "account,value_date,amount,utr,reference,narration\nCBA-01,2026-11-13,-17.70,,CHG000001,BANK CHARGES\n"
+
+    got = statement.import_statement(ledger, csv, finance, today=date(2026, 11, 13))
+
+    assert (got["lines"], got["skipped"]) == (1, 0) and got["settled"] == []
+    assert got["for_a_person"] and got["for_a_person"][0]["amount"] == "17.70"
+    assert ledger.execute(
+        text("select direction, amount, status from bank_statement_line where utr is null")
+    ).one() == ("debit", D("17.70"), "open")
+
+
 def test_the_same_statement_twice_changes_nothing_the_second_time(ledger: Session, outbox: Outbox) -> None:  # noqa: F811
     # given a statement already imported, when it is imported again, then nothing is settled and every line is shown
     # as already paid

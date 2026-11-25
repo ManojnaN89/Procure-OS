@@ -427,7 +427,7 @@ def test_lines_for_two_locations_become_two_orders_each_with_its_place_and_tax(t
     tiers.execute(
         text(
             "insert into location (code, name, address, city, pincode, gstin, state_code) values "
-            "('WH-MUM', 'Mumbai store', 'Dock 4', 'Mumbai', '400001', '27BBBBB0000B1Z5', '27')"
+            "('WH-MUM', 'Mumbai store', 'Dock 4', 'Mumbai', '400001', '27BBBBB0000B1ZT', '27')"
         )
     )
     tiers.commit()
@@ -454,7 +454,7 @@ def test_lines_for_two_locations_become_two_orders_each_with_its_place_and_tax(t
         D("1170.00"),
         D("1170.00"),
     )
-    assert "-MUM-" in mum["no"] and mum["buyer_gstin"] == "27BBBBB0000B1Z5"
+    assert "-MUM-" in mum["no"] and mum["buyer_gstin"] == "27BBBBB0000B1ZT"
     (mail,) = [m for m in outbox.sent if mum["no"] in m["subject"]]
     assert "Deliver to: Mumbai store (WH-MUM), Dock 4, Mumbai, 400001" in mail["body"]
 

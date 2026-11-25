@@ -34,15 +34,31 @@ def test_given_a_standard_and_an_invoice_at_a_higher_price_when_recorded_then_pp
     _invoice(ledger, po_no, "10", "100")  # at the order price: block 11 blocks a price above both limits
     ledger.commit()
 
-    done = price_measures.record(ledger, date(2026, 12, 31))
-    again = price_measures.record(ledger, date(2026, 12, 31))
-
-    assert done["added"]["ppv"] == 1
     row = ledger.execute(text("select amount, unit_price, reference_price, reference from price_measure "
                               "where measure = 'ppv'")).one()  # fmt: skip
     assert (D(row[0]), D(row[1]), D(row[2])) == (D("100.00"), D("100.0000"), D("90.0000"))
-    assert row[3] == "standard v1"
+    assert row[3] == "standard v1"  # booking wrote it (R6.2); the daily run adds nothing
+    done = price_measures.record(ledger, date(2026, 12, 31))
+    again = price_measures.record(ledger, date(2026, 12, 31))
+
+    assert done["added"]["ppv"] == 0
     assert again["added"]["ppv"] == 0
+
+
+def test_the_ppv_row_exists_as_soon_as_the_invoice_is_booked(ledger: Session) -> None:  # noqa: F811
+    # E180: booking the invoice writes its measure; nobody has to run the daily job first
+    ledger.execute(text("insert into item_standard_price (item_code, price, version, effective_from, status, created_by) "
+                        "values ('A', 90, 1, '2000-01-01', 'active', 'test')"))  # fmt: skip
+    ledger.commit()
+    po_no, _ = _goods(ledger, qty="10", price="100")
+
+    booked = _invoice(ledger, po_no, "10", "100")
+
+    assert booked.status == "approved"
+    row = ledger.execute(
+        text("select amount, reference from price_measure where measure = 'ppv' and source_ref = :n"), {"n": booked.no}
+    ).one()
+    assert (D(row[0]), row[1]) == (D("100.00"), "standard v1")
 
 
 def test_given_ppv_recognition_receipt_when_recorded_then_the_po_price_is_used_at_acceptance(

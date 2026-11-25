@@ -138,11 +138,14 @@ def test_when_the_next_step_changes_the_case_moves_and_its_deadline_restarts(led
     po_no, logins = _goods(ledger, qty="10", price="1000")
     ap = _ap(ledger)
     held = _invoice(ledger, po_no, "10", "1060", number="SW-2", user=ap)
-    exception_cases.sweep(ledger, ledger.info["slug"], NOW)
+    at = datetime(
+        2026, 11, 6, 9, 0, tzinfo=UTC
+    )  # a fixed morning: after business hours both sweeps roll to the same day
+    exception_cases.sweep(ledger, ledger.info["slug"], at)
     before = _case_for(ledger, f"invoice:{held.no}")
 
     invoices.request_release(ledger, held.no, "agreed", ap)
-    moved = exception_cases.sweep(ledger, ledger.info["slug"], NOW + timedelta(hours=1))
+    moved = exception_cases.sweep(ledger, ledger.info["slug"], at + timedelta(hours=1))
 
     after = _case_for(ledger, f"invoice:{held.no}")
     assert moved["moved"] == 1
@@ -173,15 +176,54 @@ def test_a_row_nobody_may_act_on_is_reported_and_does_not_fail_the_sweep(ledger:
     held = _invoice(ledger, po_no, "10", "1060", number="SW-9", user=ap)  # blocked: a case of its own
     other, _ = _goods(ledger, qty="12", price="1000", cat="C2", logins=logins)
     _invoice(ledger, other, "12", "1000", number="SW-9B")  # approved: its ₹0.00 194Q row waits for the tax owner
-    (section, amount) = ledger.execute(
-        text("select section_code, amount from tds_entry where status = 'proposed'")
+    (section, amount, tds_invoice) = ledger.execute(
+        text("select section_code, amount, invoice_no from tds_entry where status = 'proposed'")
     ).one()
     assert (section, amount) == ("194Q", D("0.00"))
 
     done = exception_cases.sweep(ledger, ledger.info["slug"], NOW + timedelta(days=10))
 
+    key = f"tds_to_confirm:{tds_invoice}"
     assert done["skipped"] >= 1
     assert _case_for(ledger, f"invoice:{held.no}")["status"] in ("open", "overdue")  # the other cases were made
+    # the row nobody may act on is named: no case, and an audit row for that one row
+    assert ledger.execute(text("select count(*) from task where case_key = :k"), {"k": key}).scalar_one() == 0
+    audit_row = ledger.execute(
+        text(
+            "select after -> 'reason' from audit_event where action = 'exception.no_owner' and entity_id = :k "
+            "order by id desc limit 1"
+        ),
+        {"k": key},
+    ).scalar_one()
+    assert "no administrator" in str(audit_row)
+    exception_cases.sweep(ledger, ledger.info["slug"], NOW + timedelta(days=10, hours=1))
+    assert (
+        ledger.execute(
+            text("select count(*) from audit_event where action = 'exception.no_owner' and entity_id = :k"), {"k": key}
+        ).scalar_one()
+        == 1
+    )  # reported once a day, not on every sweep
+
+
+def test_a_job_that_failed_its_last_attempt_gets_a_case_on_the_next_sweep(ledger: Session, outbox: Outbox) -> None:  # noqa: F811
+    # E166: the worker may die before it opens the case; the sweep picks the failed job up for the first administrator
+    admin = _admin(ledger)
+    with tenants.control_engine().begin() as control:
+        job_id = int(
+            control.execute(
+                text(
+                    "insert into job (tenant_slug, kind, payload, status, attempts, run_at, last_error) "
+                    "values (:t, 'eval_probe_fails', '{}', 'failed', 5, :n, 'the probe raised on purpose') returning id"
+                ),
+                {"t": ledger.info["slug"], "n": NOW},
+            ).scalar_one()
+        )
+
+    exception_cases.sweep(ledger, ledger.info["slug"], NOW)
+
+    case = _case_for(ledger, f"job:{job_id}")
+    assert (case["kind"], case["assignee"], case["status"]) == ("job_failed", admin, "open")
+    assert "eval_probe_fails" in case["title"]
 
 
 def test_a_person_cannot_close_an_exception_case_by_hand_and_the_recheck_refuses_a_stuck_one(

@@ -66,7 +66,7 @@ def _keep(db: Session, **row: Any) -> bool:
     )
 
 
-def _invoice_lines(db: Session, through: date) -> list[dict[str, Any]]:
+def _invoice_lines(db: Session, through: date, only: str | None = None) -> list[dict[str, Any]]:
     rows = db.execute(
         text(
             "select i.no, i.type, i.supplier_code, i.received_on, coalesce(i.booked_at::date, i.received_on) as on_date, "
@@ -79,9 +79,10 @@ def _invoice_lines(db: Session, through: date) -> list[dict[str, Any]]:
             "left join request_line rl on rl.request_no = pl.request_no and rl.line_no = pl.request_line_no "
             "where i.status in ('approved', 'part_paid', 'paid') "
             "and coalesce(i.booked_at::date, i.received_on) <= :d "
+            "and (cast(:only as text) is null or i.no = :only) "
             "and i.type in ('invoice', 'credit_note', 'debit_note') order by i.no, l.line_no"
         ),
-        {"d": through},
+        {"d": through, "only": only},
     ).mappings()
     return [dict(r) for r in rows]
 
@@ -164,15 +165,18 @@ def _compatible(db: Session, item: str | None, uom: str | None) -> bool:
     )
 
 
-def record(db: Session, through_date: date, actor: Actor | None = None, *, commit: bool = True) -> dict[str, Any]:
+def record(
+    db: Session, through_date: date, actor: Actor | None = None, *, commit: bool = True, only_invoice: str | None = None
+) -> dict[str, Any]:
     """Every measure that can be worked out up to the date; a second run adds nothing (R6).
 
-    `commit=False` leaves the rows and their audit in the caller's transaction (the month close, R7.3)."""
+    `commit=False` leaves the rows and their audit in the caller's transaction (the month close, R7.3). `only_invoice`
+    keeps the invoice measures to that one document: booking calls it so the measure exists at once (R6.2)."""
     actor = actor or audit.SYSTEM
     mode = settings.value(db, "ppv_recognition", "invoice")
     added = {name: 0 for name in LABELS}
     skipped: list[str] = []
-    for r in _receipt_lines(db, through_date):
+    for r in [] if only_invoice else _receipt_lines(db, through_date):
         if mode not in ("receipt", "both"):
             continue
         item, qty = r["item_code"], Decimal(r["qty"])
@@ -192,9 +196,9 @@ def record(db: Session, through_date: date, actor: Actor | None = None, *, commi
             amount=rules.ppv(qty, actual, standard), pct=None,
             basis={"recognition": "receipt", "standard_version": _version(db, item, r["on_date"])},
         )  # fmt: skip
-    if mode in ("receipt", "both"):
+    if mode in ("receipt", "both") and only_invoice is None:
         added["ppv"] += _receipt_reversals(db, through_date)
-    for r in _invoice_lines(db, through_date):
+    for r in _invoice_lines(db, through_date, only_invoice):
         qty = Decimal(r["qty"])
         unit = _unit(qty, Decimal(r["taxable"]))
         if unit is None:
@@ -260,11 +264,12 @@ def record(db: Session, through_date: date, actor: Actor | None = None, *, commi
                 reference=f"estimate of {r['request_no']}/{r['request_line_no']}",
                 amount=rules.saving(qty, unit, baseline), pct=None, basis={"baseline": "request estimate"},
             )  # fmt: skip
-    _potential(db, through_date, added)
+    if only_invoice is None:
+        _potential(db, through_date, added)
     audit.record(
-        db, actor, "price_measure.run", "price_measure", str(through_date),
+        db, actor, "price_measure.run", "price_measure", only_invoice or str(through_date),
         after={"through": through_date.isoformat(), "added": added, "no_standard": skipped[:50],
-               "recognition": mode},
+               "recognition": mode, "invoice": only_invoice},
     )  # fmt: skip
     if commit:
         db.commit()

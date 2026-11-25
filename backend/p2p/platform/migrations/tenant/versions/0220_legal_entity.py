@@ -1,7 +1,7 @@
 """The legal entity: one per company in Phase 1, and the key every document carries
 
 Revision ID: 0220
-Revises: 0217
+Revises: 0218
 # chained by the integrator
 
 The company row (0014: name, PAN, CIN, address, currency, financial year) is what a document names as its issuer. It
@@ -16,7 +16,7 @@ fills a document's key when its writer did not name one (a trigger per document 
 from alembic import op
 
 revision = "0220"
-down_revision = "0217"
+down_revision = "0218"  # chained by the integrator
 branch_labels = None
 depends_on = None
 

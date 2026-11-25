@@ -382,6 +382,34 @@ def test_a_credit_note_is_taken_in_against_its_invoice_and_needs_no_match(ledger
         )  # fmt: skip
 
 
+def test_the_tax_head_the_invoice_says_is_judged_even_when_it_has_an_order(ledger: Session, outbox: Outbox) -> None:  # noqa: F811
+    # E157 / block 10 Â§10.7.3: S1 is in Maharashtra and the store is in Karnataka, so the invoice's own CGST and SGST
+    # are refused (the heads are not recomputed from the rate when the document gives them)
+    po_no, _ = _goods(ledger, qty="10")
+    inter = invoices.enter_invoice(
+        ledger,
+        invoices.InvoiceIn(
+            supplier_code="S1", supplier_invoice_no="HEAD-1", invoice_date=TODAY,
+            supplier_gstin=S1_GSTIN, buyer_gstin=BUYER_GSTIN,
+            lines=[invoices.InvLine(po_no, 1, D("10"), D("100"), taxable=D("1000"), cgst=D("90"), sgst=D("90"))],
+        ),
+        1, as_of=TODAY,
+    )  # fmt: skip
+    assert (inter.status, inter.reasons) == ("blocked", ["tax_head"])
+    assert "IGST is due" in _row(ledger, inter.no)["block_reason"]
+
+    right = invoices.enter_invoice(
+        ledger,
+        invoices.InvoiceIn(
+            supplier_code="S1", supplier_invoice_no="HEAD-2", invoice_date=TODAY,
+            supplier_gstin=S1_GSTIN, buyer_gstin=BUYER_GSTIN,
+            lines=[invoices.InvLine(po_no, 1, D("10"), D("100"), taxable=D("1000"), igst=D("180"))],
+        ),
+        1, as_of=TODAY,
+    )  # fmt: skip
+    assert right.status == "approved"
+
+
 def test_each_problem_with_the_invoice_itself_blocks_it_as_a_tax_block(ledger: Session, outbox: Outbox) -> None:  # noqa: F811
     po_no, _ = _goods(ledger, qty="10")
     ledger.execute(text("update supplier set gst_reg_type = 'composition' where code = 'S1'"))
