@@ -99,7 +99,7 @@ def parse(csv_text: str) -> tuple[list[Line], list[dict[str, Any]], int]:
     rows = [r for r in reader if any(c.strip() for c in r)]
     if not rows:
         raise InvoiceError("the statement is empty")
-    header = [c.strip().lower() for c in rows[0]]
+    header = [c.strip().lower().replace("_", " ") for c in rows[0]]
     c_date, c_utr = _column(header, DATE_COLUMNS), _column(header, UTR_COLUMNS)
     c_text = _column(header, TEXT_COLUMNS)
     c_debit, c_credit = _column(header, DEBIT_COLUMNS), _column(header, CREDIT_COLUMNS)
@@ -118,7 +118,12 @@ def parse(csv_text: str) -> tuple[list[Line], list[dict[str, Any]], int]:
         credit = read_amount(_cell(r, c_credit)) if c_credit is not None else None
         if c_debit is None and c_credit is None:
             amount = read_amount(_cell(r, c_amount))
-            debit, credit = amount, None
+            if (
+                amount is not None and amount < 0
+            ):  # a bank that signs its one amount column: minus is out of the account
+                debit, credit = -amount, None
+            else:
+                debit, credit = amount, None
         if debit and debit > 0 and (credit is None or credit <= 0):
             amount, direction = debit, "debit"
         elif credit and credit > 0 and (debit is None or debit <= 0):

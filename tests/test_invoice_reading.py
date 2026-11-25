@@ -21,7 +21,7 @@ from test_sourcing import Outbox, db, outbox  # noqa: F401 - fixtures
 from p2p.agents import autonomy
 from p2p.ai_steps.gateway import Gateway
 from p2p.ai_steps.invoice_reading import InvoiceReading, ReadLine
-from p2p.invoices import einvoice, reading
+from p2p.invoices import einvoice, notes, reading
 from p2p.invoices import service as invoices
 from p2p.main import app
 from p2p.platform import emails, sod, ui_api, users, worker
@@ -864,7 +864,9 @@ def test_g3_a_debit_note_is_read_as_one_and_must_name_its_invoice(bills: Session
     done = reading.confirm_draft(
         bills, draft_id, bills.info["bills"]["ap"], as_of=date(2026, 11, 23), edits={"ref_invoice_no": original.no}
     )
-    assert done.status == "approved" and _row(bills, done.no)["type"] == "debit_note"
+    assert done.status == "received" and _row(bills, done.no)["type"] == "debit_note"  # a second person approves it
+    notes.approve(bills, done.no, bills.info["bills"]["finance"])
+    assert _row(bills, done.no)["status"] == "approved"
 
 
 def test_a_bill_with_no_order_is_read_by_code_and_by_the_model_into_a_bill_draft(

@@ -23,6 +23,7 @@ from p2p.formulas import payment as rules
 from p2p.formulas.calendar import business_today
 from p2p.formulas.money import format_inr
 from p2p.formulas.words import count
+from p2p.invoices.service import InvoiceError
 from p2p.platform import audit, settings
 from p2p.platform.sod import Actor, user
 
@@ -33,7 +34,9 @@ PROPOSED = "proposed"
 CANCELLED = "cancelled"
 
 
-class TdsError(Exception):
+class TdsError(InvoiceError):
+    """A refusal by the tax service: the screens answer 409/422, never 500."""
+
     pass
 
 

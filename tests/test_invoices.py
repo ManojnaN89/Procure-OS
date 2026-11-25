@@ -12,6 +12,7 @@ from test_receiving import _receive, _sent, store  # noqa: F401 - fixtures
 from test_sourcing import PASSWORD, Outbox, db, outbox  # noqa: F401 - fixtures
 
 from p2p.formulas import matching as m
+from p2p.invoices import notes
 from p2p.invoices import service as invoices
 from p2p.main import app
 from p2p.platform import permissions, proposals, users
@@ -354,7 +355,7 @@ def test_a_cancelled_original_does_not_make_its_replacement_a_copy(ledger: Sessi
 
 
 def test_a_credit_note_is_taken_in_against_its_invoice_and_needs_no_match(ledger: Session, outbox: Outbox) -> None:  # noqa: F811
-    po_no, _ = _goods(ledger, qty="10")
+    po_no, logins = _goods(ledger, qty="10")
     original = _invoice(ledger, po_no, "10", "100")
 
     credit = invoices.enter_invoice(
@@ -366,7 +367,10 @@ def test_a_credit_note_is_taken_in_against_its_invoice_and_needs_no_match(ledger
         1, as_of=TODAY,
     )  # fmt: skip
 
-    assert credit.status == "approved" and _row(ledger, credit.no)["type"] == "credit_note"
+    # block 12: a note waits for a second person; it never goes through the three-way match
+    assert credit.status == "received" and _row(ledger, credit.no)["type"] == "credit_note"
+    notes.approve(ledger, credit.no, logins["director"])
+    assert _row(ledger, credit.no)["status"] == "approved"
     assert ledger.execute(text("select invoiced_qty from po_line")).scalar_one() == D(
         "10"
     )  # a credit note changes no quantity
@@ -376,6 +380,34 @@ def test_a_credit_note_is_taken_in_against_its_invoice_and_needs_no_match(ledger
             invoices.InvoiceIn(supplier_code="S1", supplier_invoice_no="CN-2", invoice_date=TODAY, type="credit_note", ref_invoice_no="NOPE", lines=[]),
             1, as_of=TODAY,
         )  # fmt: skip
+
+
+def test_the_tax_head_the_invoice_says_is_judged_even_when_it_has_an_order(ledger: Session, outbox: Outbox) -> None:  # noqa: F811
+    # E157 / block 10 Â§10.7.3: S1 is in Maharashtra and the store is in Karnataka, so the invoice's own CGST and SGST
+    # are refused (the heads are not recomputed from the rate when the document gives them)
+    po_no, _ = _goods(ledger, qty="10")
+    inter = invoices.enter_invoice(
+        ledger,
+        invoices.InvoiceIn(
+            supplier_code="S1", supplier_invoice_no="HEAD-1", invoice_date=TODAY,
+            supplier_gstin=S1_GSTIN, buyer_gstin=BUYER_GSTIN,
+            lines=[invoices.InvLine(po_no, 1, D("10"), D("100"), taxable=D("1000"), cgst=D("90"), sgst=D("90"))],
+        ),
+        1, as_of=TODAY,
+    )  # fmt: skip
+    assert (inter.status, inter.reasons) == ("blocked", ["tax_head"])
+    assert "IGST is due" in _row(ledger, inter.no)["block_reason"]
+
+    right = invoices.enter_invoice(
+        ledger,
+        invoices.InvoiceIn(
+            supplier_code="S1", supplier_invoice_no="HEAD-2", invoice_date=TODAY,
+            supplier_gstin=S1_GSTIN, buyer_gstin=BUYER_GSTIN,
+            lines=[invoices.InvLine(po_no, 1, D("10"), D("100"), taxable=D("1000"), igst=D("180"))],
+        ),
+        1, as_of=TODAY,
+    )  # fmt: skip
+    assert right.status == "approved"
 
 
 def test_each_problem_with_the_invoice_itself_blocks_it_as_a_tax_block(ledger: Session, outbox: Outbox) -> None:  # noqa: F811

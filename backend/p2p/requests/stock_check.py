@@ -487,3 +487,18 @@ def pending(db: Session, *, mr_no: str | None = None, mine: str | None = None) -
             }
         )
     return out
+
+
+def proposed_shortfall(db: Session, item_code: str) -> tuple[str, Decimal] | None:
+    """The check waiting for a storekeeper on this item, with the shortfall it itself shows, or None. What a notice to
+    a requester should quote: a check is only a proposal until a storekeeper confirms it (D-4)."""
+    row = db.execute(
+        text(
+            "select c.no, coalesce(sum(l.uncovered), 0) from stock_check c "
+            "join stock_check_line l on l.check_id = c.id join material_request m on m.no = c.mr_no "
+            "where c.status = 'proposed' and l.item_code = :i and m.status = 'open' "
+            "group by c.no order by c.no desc limit 1"
+        ),
+        {"i": item_code},
+    ).first()
+    return None if row is None else (str(row[0]), Decimal(row[1]))

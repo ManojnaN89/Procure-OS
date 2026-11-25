@@ -410,8 +410,12 @@ def test_given_a_supplier_statement_when_imported_then_each_outcome_is_kept_and_
         ledger, "S1", _statement([f"{TODAY},invoice,S1-2,236.00,"]), "s1c.csv", ap_user,
         period_from=TODAY - timedelta(days=30), period_to=TODAY - timedelta(days=1),
     )  # fmt: skip
-    assert [(r["outcome"], r["our_ref"]) for r in earlier["results"]] == [("only_theirs", None)]
-    assert "after the statement" in earlier["results"][0]["reason"]  # our books as they stood at its end
+    # a document their lines name is ours even when it reached our books after the statement ended (R3.1): matched,
+    # and flagged because its date is outside the period
+    assert [(r["outcome"], r["our_ref"] is not None, bool(r["flag"])) for r in earlier["results"]] == [
+        ("matched", True, True)
+    ]
+    assert "outside the statement's period" in earlier["results"][0]["flag"]
 
 
 def test_a_statement_in_excel_reads_like_the_csv_and_a_bad_file_is_refused() -> None:
@@ -647,6 +651,25 @@ def test_given_a_statement_line_outside_its_period_when_imported_then_it_is_matc
 
     assert [(r["outcome"], bool(r["flag"])) for r in got["results"]] == [("matched", True)]
     assert "dated outside the statement's period" in got["results"][0]["flag"]
+
+
+def test_a_document_named_by_the_statement_is_ours_even_when_it_reached_our_books_after_the_period(
+    ledger: Session, outbox: Outbox
+) -> None:  # noqa: F811
+    # E183: the line is January's, the statement is February's, and our copy of it was received after that; it is still
+    # matched (ours takes any document the line names) and flagged as outside the period
+    po_no, _ = _goods(ledger, qty="10", price="100")
+    inv = _invoice(ledger, po_no, number="JAN-2", on=date(2026, 1, 20))
+    ledger.execute(text("update invoice set received_on = :d where no = :n"), {"d": TODAY, "n": inv.no})
+    ledger.commit()
+    total = ledger.execute(text("select total from invoice where no = :n"), {"n": inv.no}).scalar_one()
+    data = f"date,type,document_no,amount,reference\n2026-01-20,invoice,JAN-2,{total},\n".encode()
+
+    got = vendor_statement.import_statement(
+        ledger, "S1", data, "feb.csv", 1, period_from=date(2026, 2, 1), period_to=date(2026, 2, 28)
+    )
+
+    assert [(r["outcome"], bool(r["flag"])) for r in got["results"]] == [("matched", True)]
 
 
 def test_given_a_difference_when_ap_explains_it_then_who_and_why_are_kept_and_a_matched_line_is_refused(

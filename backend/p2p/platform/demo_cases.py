@@ -285,7 +285,7 @@ class _Run:
 
     # ---- invoices and payment ---------------------------------------------------------------------------
 
-    def invoice(self, po: str, *, price_factor: Decimal = Decimal(1)) -> dict[str, Any]:
+    def invoice(self, po: str, *, price_factor: Decimal = Decimal(1), qty: Decimal | None = None) -> dict[str, Any]:
         head = self.q("select supplier_code from po where no = :n", n=po)[0]
         supplier = self.q("select gstin, e_invoice_applicable from supplier where code = :c", c=head[0])[0]
         line = self.q("select line_no, qty, unit_price from po_line where po_no = :n order by line_no limit 1", n=po)[0]
@@ -302,7 +302,7 @@ class _Run:
                 {
                     "po_no": po,
                     "po_line_no": line[0],
-                    "qty": str(line[1]),
+                    "qty": str(qty if qty is not None else line[1]),
                     "unit_price": str(_money(Decimal(line[2]) * price_factor)),
                 }
             ],
@@ -550,7 +550,7 @@ def _later(run: _Run) -> None:
     bill = run.bill()
     if bill.get("status") != "awaiting_authorisation":
         raise demo.DemoError(f"the bill without an order should wait for its authoriser, is {bill.get('status')}")
-    _stage(run, LATER[13], bill["invoice"])
+    _stage(run, LATER[14], bill["invoice"])
     _period(run)
     _quotes(run)
 
@@ -567,6 +567,21 @@ def _later(run: _Run) -> None:
     if not waiting:
         raise demo.DemoError(f"the two bearings above {po} should wait for the buyer")
     _stage(run, LATER[13], po)
+
+    # A short-closed order: part came, the balance closed at once (the rule's first band), and the invoice for what came
+    # waits unpaid: supply done, money open (block 13)
+    _, po = run.contract_order("RM-05", 10, "Seals for the service team")
+    run.approve_order(po)
+    run.send_order(po)
+    run.receive(po, Decimal("0.6"))
+    closed = run.call(
+        BUYER, "POST", f"/api/purchase-orders/{po}/close-balance", {"reason": "The supplier stopped making the rest"}
+    )
+    if closed.get("status") != "closed":
+        raise demo.DemoError(f"the balance of {po} should close at once, is {closed.get('status')}")
+    if run.invoice(po, qty=Decimal("6")).get("status") != "approved":
+        raise demo.DemoError(f"the invoice for the part received on {po} should be approved")
+    _stage(run, LATER[15], po)
 
 
 def _period(run: _Run) -> None:

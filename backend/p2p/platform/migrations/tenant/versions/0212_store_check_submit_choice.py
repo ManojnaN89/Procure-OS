@@ -11,7 +11,7 @@ D-4. The confirm step reads the flag; when it is NULL the company setting `store
 from alembic import op
 
 revision = "0212"
-down_revision = "0211"
+down_revision = "0211"  # chained by the integrator
 branch_labels = None
 depends_on = None
 

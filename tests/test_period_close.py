@@ -71,12 +71,20 @@ def test_given_the_last_day_of_the_month_when_previewed_then_it_has_not_ended_an
 
 def test_given_a_month_not_ended_or_out_of_order_when_closed_then_it_is_refused(closing: Session) -> None:
     pin_today(date(2026, 12, 3))
+    # out of order first: December waits for November, and that is a state refusal (409)
+    with pytest.raises(period_close.PeriodCloseError, match="lock 2026-11 first") as early:
+        period_close.close(closing, "2026-12", 1, "Early")
+    assert early.value.status == 409
+    period_close.close(closing, "2026-11", 1, "November closed", today=date(2026, 12, 3))
+    # its predecessor is locked now; December itself has not ended (422)
     with pytest.raises(period_close.PeriodCloseError, match="has not ended"):
         period_close.close(closing, "2026-12", 1, "Early")
+    # and a missing earlier month is reported as out of order, never as "not ended"
     closing.execute(text("delete from budget_period_lock where period = '2026-09'"))
     closing.commit()
-    with pytest.raises(period_close.PeriodCloseError, match="cannot be closed"):
+    with pytest.raises(period_close.PeriodCloseError, match="cannot be closed") as missing:
         period_close.close(closing, "2026-11", 1, "Out of order")
+    assert missing.value.status == 409
 
 
 def test_given_received_and_not_invoiced_when_november_is_closed_then_grni_is_frozen_and_the_export_holds_it_once(
@@ -151,11 +159,13 @@ def test_given_an_export_that_cannot_be_made_when_the_month_is_closed_then_nothi
     closing: Session,
 ) -> None:
     """R7.3: the measures, snapshot, export, close row and lock are one transaction."""
-    pin_today(date(2026, 12, 3))
+    pin_today(date(2026, 11, 15))  # the invoice is booked in November, before the month is locked
     po_no, _ = _goods(closing, qty="10", price="100")
     _invoice(closing, po_no, "10", "100", number="ATOM-1")
+    pin_today(date(2026, 12, 3))
     closing.execute(text("delete from ledger_map where purpose = 'payable_other'"))
     closing.commit()
+    measures = closing.execute(text("select count(*) from price_measure")).scalar_one()  # booking's own rows
 
     with pytest.raises(accounting_export.ExportError, match="map 'payable_other'"):
         period_close.close(closing, "2026-11", 1, "Should not half-close", today=date(2026, 12, 3))
@@ -165,4 +175,4 @@ def test_given_an_export_that_cannot_be_made_when_the_month_is_closed_then_nothi
     assert closing.execute(text("select count(*) from budget_period_lock where period = '2026-11'")
                           ).scalar_one() == 0  # fmt: skip
     assert closing.execute(text("select count(*) from accounting_export")).scalar_one() == 0
-    assert closing.execute(text("select count(*) from price_measure")).scalar_one() == 0
+    assert closing.execute(text("select count(*) from price_measure")).scalar_one() == measures  # the close added none

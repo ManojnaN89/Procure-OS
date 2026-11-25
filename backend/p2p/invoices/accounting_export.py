@@ -110,6 +110,7 @@ def _purchase_vouchers(db: Session, period: str, maps: dict[str, journal.Ledger]
         text(
             "select i.no, i.type, i.supplier_code, coalesce(s.trade_name, s.legal_name) as supplier_name, "
             "coalesce(i.supplier_gstin, s.gstin) as gstin, coalesce(i.booked_at::date, i.received_on) as booked_on, "
+            "i.received_on as event_on, "
             "i.taxable, i.cgst, i.sgst, i.igst, i.round_off, coalesce(i.tds_amount, 0) as tds, i.reverse_charge, "
             "coalesce(i.discount_taken, 0) as discount from invoice i join supplier s on s.code = i.supplier_code "
             "where i.status in ('approved', 'part_paid', 'paid') and i.type in ('invoice', 'credit_note', 'debit_note') "
@@ -150,7 +151,7 @@ def _purchase_vouchers(db: Session, period: str, maps: dict[str, journal.Ledger]
         if r["type"] == "invoice":
             out.append(
                 journal.purchase(
-                    no=str(r["no"]), on=booked, event_period=_period_of(booked), supplier=str(r["supplier_code"]),
+                    no=str(r["no"]), on=booked, event_period=_period_of(r["event_on"]), supplier=str(r["supplier_code"]),
                     supplier_name=str(r["supplier_name"]), gstin=r["gstin"], gl_lines=gl_lines, freight=freight,
                     tax={"cgst": Decimal(r["cgst"]), "sgst": Decimal(r["sgst"]), "igst": Decimal(r["igst"])},
                     round_off=Decimal(r["round_off"] or 0), tds=Decimal(r["tds"]),
@@ -160,7 +161,7 @@ def _purchase_vouchers(db: Session, period: str, maps: dict[str, journal.Ledger]
         else:
             out.append(
                 journal.note(
-                    kind=str(r["type"]), no=str(r["no"]), on=booked, event_period=_period_of(booked),
+                    kind=str(r["type"]), no=str(r["no"]), on=booked, event_period=_period_of(r["event_on"]),
                     supplier=str(r["supplier_code"]), supplier_name=str(r["supplier_name"]), gstin=r["gstin"],
                     gl_lines=gl_lines,
                     tax={"cgst": Decimal(r["cgst"]), "sgst": Decimal(r["sgst"]), "igst": Decimal(r["igst"])},

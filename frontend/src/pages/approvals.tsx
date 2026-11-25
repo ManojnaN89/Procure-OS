@@ -85,7 +85,10 @@ function ProposalCard({ p, onDone }: { p: Proposal; onDone: () => void }) {
 				{p.action === "payment_run.approve" ? (
 					<p className="text-sm">
 						Approve it on the run's page (a one-time code is needed):{" "}
-						<a className="text-primary underline" href={`/#/payments/${String(p.payload.run_no ?? "")}`}>
+						<a
+							className="text-primary underline"
+							href={`/#/payments/${String(p.payload.run_no ?? "")}`}
+						>
 							open the run
 						</a>
 					</p>

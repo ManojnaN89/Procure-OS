@@ -16,7 +16,7 @@ from test_receiving import store  # noqa: F401 - fixtures
 from test_sourcing import PASSWORD, Outbox, db, outbox  # noqa: F401 - fixtures
 
 from p2p.formulas.calendar import pin_today
-from p2p.invoices import non_po
+from p2p.invoices import non_po, notes
 from p2p.invoices import service as invoices
 from p2p.platform import users
 
@@ -426,6 +426,34 @@ def test_b1_b2_the_limit_is_compared_on_the_recorded_total(bills: Session, outbo
             _enter(bills, number="SNL/B2", taxable="42373.73")
 
 
+def test_an_unlinked_credit_note_is_entered_with_free_lines_and_waits_for_a_second_person(
+    bills: Session, outbox: Outbox
+) -> None:  # noqa: F811
+    # 12.7 / Y10: a supplier's credit note against nothing of ours carries its own lines and tax and no order line
+    for kind in ("po", "non_po"):
+        seen = invoices.enter_invoice(
+            bills,
+            invoices.InvoiceIn(
+                supplier_code="S1", supplier_invoice_no=f"CN-UNLINKED-{kind}", invoice_date=TODAY, type="credit_note",
+                kind=kind,
+                lines=[
+                    invoices.InvLine(
+                        None, None, D("1"), D("1000"), taxable=D("1000"), cgst=D("90"), sgst=D("90"),
+                        description="short supply",
+                    )
+                ],
+            ),
+            bills.info["bills"]["ap"], as_of=TODAY,
+        )  # fmt: skip
+        row = _row(bills, seen.no)
+        assert seen.status == "received" and (row["taxable"], row["cgst"], row["sgst"], row["total"]) == (
+            D("1000.00"), D("90.00"), D("90.00"), D("1180.00"),
+        )  # fmt: skip
+        assert row["ref_invoice_no"] is None
+        notes.approve(bills, seen.no, bills.info["bills"]["finance"])
+        assert _row(bills, seen.no)["status"] == "approved"
+
+
 def test_a_possible_duplicate_is_a_question_unless_a_reason_is_given(bills: Session, outbox: Outbox) -> None:  # noqa: F811
     with _on(N1_ON):
         first = _enter(bills, number="SNL/2627/0458", on=N1_ON)
@@ -450,6 +478,17 @@ def test_a_possible_duplicate_is_a_question_unless_a_reason_is_given(bills: Sess
             not_duplicate_reason="November's bill, paid by standing order",
         )
     assert _row(bills, seen.no)["suspect_of"] == first.no
+
+
+def test_the_duplicate_question_names_the_earliest_earlier_bill(bills: Session, outbox: Outbox) -> None:  # noqa: F811
+    with _on(N1_ON):
+        first = _enter(bills, number="SNL/2627/0458", on=N1_ON)
+    with _on(AUTH2_ON):
+        _enter(bills, number="SNL/2627/0464", on=AUTH2_ON, not_duplicate_reason="the later bill")
+        with pytest.raises(invoices.InvoiceError, match=first.no):
+            _enter(bills, number="SNL/2627/0465", on=date(2026, 11, 25))
+        seen = _enter(bills, number="SNL/2627/0466", on=date(2026, 11, 25), not_duplicate_reason="two connections")
+    assert _row(bills, seen.no)["suspect_of"] == first.no  # the earlier invoice, not the latest one
 
 
 def test_a_twin_number_is_a_cancelled_copy_and_never_live_twice(bills: Session, outbox: Outbox) -> None:  # noqa: F811

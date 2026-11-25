@@ -1200,15 +1200,16 @@ export function NonPoRules(shared: Shared) {
 						</tbody>
 					</Table>
 					<p className="mt-3 text-sm text-muted-foreground">
-						A stocked category is never billed without an order. The rule decides the
-						highest total and the one supporting document the bill needs.
+						A stocked category is never billed without an order. The rule
+						decides the highest total and the one supporting document the bill
+						needs.
 					</p>
 				</CardBody>
 			</Card>
 			<Card>
 				<CardHeader>
-					New version. It starts on the date you choose (today or later); bills already
-					entered keep the version they used.
+					New version. It starts on the date you choose (today or later); bills
+					already entered keep the version they used.
 				</CardHeader>
 				<CardBody className="space-y-3">
 					<Field label="Category">
@@ -1236,7 +1237,10 @@ export function NonPoRules(shared: Shared) {
 						</select>
 					</Field>
 					<Field label="Highest bill total (?)">
-						<Input value={maxValue} onChange={(e) => setMaxValue(e.target.value)} />
+						<Input
+							value={maxValue}
+							onChange={(e) => setMaxValue(e.target.value)}
+						/>
 					</Field>
 					<Field label="Supporting document the bill needs (empty when none)">
 						<Input value={doc} onChange={(e) => setDoc(e.target.value)} />

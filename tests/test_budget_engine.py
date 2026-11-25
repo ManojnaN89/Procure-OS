@@ -273,9 +273,9 @@ def test_the_year_end_carries_open_commitments_and_lets_unspent_budget_lapse(a0:
     got = closed.json()
     assert got["locked"] == ["2026-11", "2026-12", "2027-01", "2027-02", "2027-03"]
     assert got["carried"] == [
-        {"gl_code": "1410", "cost_centre_code": None, "location_code": "PLT-CKN", "held_by_requests": "640870.00",
-         "held_by_orders": "0.00"},
-        {"gl_code": "1420", "cost_centre_code": None, "location_code": "PLT-CKN", "held_by_requests": "11250.00",
+        {"gl_code": "1410", "cost_centre_code": "CC-PRD", "location_code": "PLT-CKN", "held_by_requests": "640870.00",
+         "held_by_orders": "0.00"},  # the request line's cost centre is carried with it
+        {"gl_code": "1420", "cost_centre_code": "CC-PRD", "location_code": "PLT-CKN", "held_by_requests": "11250.00",
          "held_by_orders": "0.00"},
     ]  # fmt: skip
     assert got["carried_total"] == "652120.00"

@@ -2,7 +2,7 @@
 the accounting export.
 
 Revision ID: 0200
-Revises: 0150 (the owner chains 0150 -> ... -> 0200 at merge)
+Revises: 0190 (the owner chains 0150 -> ... -> 0200 at merge)
 """
 
 from alembic import op
@@ -306,6 +306,8 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    # Known gap: this migration replaced `budget_use` with the version that keeps block 10's bills and the order part
+    # without short_closed_qty. The downgrade does not put 0170's view back; a rollback to 0190 leaves the 0200 view.
     op.execute("delete from org_setting where key in ('ppv_recognition', 'accounts_export_format')")
     op.execute("delete from role_permission where action in ('price.standard', 'accounts.export', 'gst.reconcile')")
     op.execute("delete from vendor_statement_line where outcome = 'balance'")
