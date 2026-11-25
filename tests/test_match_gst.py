@@ -8,16 +8,21 @@ and SGST) is block 10's header check; until it lands those cases are marked.
 from datetime import date
 from decimal import Decimal
 
+from fastapi.testclient import TestClient
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 from test_invoices import _goods, ledger  # noqa: F401 - fixtures
-from test_orders import shop  # noqa: F401 - fixtures
+from test_orders import _headers, shop  # noqa: F401 - fixtures
 from test_receiving import store  # noqa: F401 - fixtures
+from test_sourcing import PASSWORD, Outbox, db, outbox  # noqa: F401 - fixtures
 
 from p2p.formulas import matching as m
 from p2p.invoices import service as invoices
+from p2p.main import app
+from p2p.platform import users
 
 D = Decimal
+client = TestClient(app)
 TODAY = date(2026, 11, 6)
 BUYER_MH = "27BBBBB0000B1ZT"  # a valid check digit (block 10 checks GSTINs)
 
@@ -233,4 +238,58 @@ def test_igst_on_an_intra_state_supply_is_the_headers_tax_head_and_not_a_line_am
     assert ledger.execute(text("select payment_block from invoice where no = :n"), {"n": done.no}).scalar_one() == "tax"
 
 
-from test_sourcing import Outbox, db, outbox  # noqa: F401, E402 - fixtures
+# ---- the screens' API keeps the tax the supplier charged on each line (11.2, E161) ------------
+
+
+def _api_enter(
+    ledger_: Session, po_no: str, number: str, ap: int, *, cgst: str, sgst: str, igst: str | None = None
+) -> dict:
+    slug = ledger_.info["slug"]
+    line: dict[str, str] = {
+        "po_no": po_no, "po_line_no": "1", "qty": "150", "unit_price": "180", "taxable": "27000.00",
+        "gst_rate": "5", "cgst": cgst, "sgst": sgst,
+    }  # fmt: skip
+    if igst is not None:
+        line["igst"] = igst
+    body = {
+        "supplier_code": "S1", "number": number, "date": "2026-11-06",
+        "supplier_gstin": "27AAAAA0000A1Z2", "buyer_gstin": BUYER_MH, "lines": [line],
+    }  # fmt: skip
+    r = client.post("/api/invoices", json=body, headers=_headers(slug, ap, "AP"))
+    assert r.status_code == 200, r.text
+    return dict(r.json())
+
+
+def _ap(ledger_: Session) -> int:
+    slug, sfx = ledger_.info["slug"], ledger_.info["sfx"]
+    return users.create_user(slug, f"ap{sfx}@x.example", PASSWORD, "An AP", "AP")
+
+
+def test_the_api_keeps_a_lines_tax_and_a_paisa_over_the_tolerance_blocks_it(ledger: Session) -> None:  # noqa: F811
+    po_in, logins = _goods(ledger, qty="150", price="180")
+    _intra(ledger, po_in)
+    po_out, _ = _goods(ledger, item="B", qty="150", price="180", logins=logins)
+    _intra(ledger, po_out)
+    ap = _ap(ledger)
+
+    inside = _api_enter(ledger, po_in, "GST-1", ap, cgst="676.00", sgst="676.00")
+    outside = _api_enter(ledger, po_out, "GST-2", ap, cgst="676.01", sgst="675.00")
+
+    assert (inside["status"], inside["reasons"]) == ("approved", [])
+    assert (outside["status"], outside["reasons"]) == ("blocked", ["gst_mismatch"])
+    reason = ledger.execute(
+        text("select block_reason from invoice where no = :n"), {"n": outside["invoice"]}
+    ).scalar_one()
+    assert "line 1: CGST 676.01 against 675.00 expected (1.01 apart, more than 1.00)" in reason
+
+
+def test_the_api_takes_the_tax_head_the_line_charges_and_the_header_owns_the_wrong_one(
+    ledger: Session,
+) -> None:  # noqa: F811
+    po_no, _ = _goods(ledger, qty="150", price="180")
+    _intra(ledger, po_no)
+
+    done = _api_enter(ledger, po_no, "GST-3", _ap(ledger), cgst="0", sgst="0", igst="1350.00")
+
+    assert (done["status"], done["reasons"]) == ("blocked", ["tax_head"])
+    assert ledger.execute(text("select igst from invoice_line")).scalar_one() == D("1350.00")
