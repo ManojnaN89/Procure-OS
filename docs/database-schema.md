@@ -31,7 +31,7 @@ Reading a line: `name*` is part of the primary key, `name?` may be empty, then t
 
 ## Tenant database (one per company)
 
-171 tables.
+176 tables.
 
 **advance** · payment_no* text, po_no text, gross num, taxable num, used_gross num, used_taxable num, paid_on? date
 
@@ -133,11 +133,19 @@ Reading a line: `name*` is part of the primary key, `name?` may be empty, then t
 
 **erp_connection** · id* bigint, name text, system text, kind text, schedule text, status text, last_sync_at? timestamptz, config jsonb, created_at timestamptz
 
+**erp_freshness** · entity* text, last_synced_at? timestamptz, last_run_id? bigint, threshold_hours num, updated_at timestamptz
+
+**erp_posting** · id* bigint, connection_id bigint, entity text, document_no text, version int, system text, idempotency_key text, status text, attempts int, next_attempt_at? timestamptz, erp_document_no? text, last_error? text, task_id? bigint, posted_at? timestamptz, created_at timestamptz
+
 **erp_sync_record** · id* bigint, run_id bigint, entity text, key? text, outcome text, reason? text
 
 **erp_sync_run** · id* bigint, connection_id bigint, trigger text, started_at timestamptz, finished_at? timestamptz, status text, ran_by? int, note? text
 
 **event** · id* bigint, type text, key text, source text, payload jsonb, occurred_at timestamptz, recorded_at timestamptz, status text, workflow_id? int, routed_at? timestamptz, note? text
+
+**external_ref** · id* bigint, entity text, internal_id text, system text, external_key text, external_label? text, created_at timestamptz, last_seen_at timestamptz
+
+**field_owner** · entity* text, field* text, owner text, set_by? int, set_at timestamptz
 
 **forward_buy** · id* bigint, item_code text, location_code text, request_no? text, line_no? int, status text, rule_label text, evaluation_id? bigint, benchmark_id? bigint, price_now? num, trend_now? num, slope? num, dip_pct? num, avg_use? num, cover? num, qty_base? num, qty? num, est_price? num, uom? text, months jsonb, value? num, gross_saving? num, holding_cost? num, net_saving? num, limit_kind? text, explanation? text, explanation_source? text, created_at timestamptz, decided_by? text, decided_at? timestamptz, decision_reason? text, accepted_qty? num, accepted_net_saving? num, proposal_id? bigint, approved_by? text, approved_at? timestamptz, new_request_no? text, superseded_by? bigint, lapse_reason? text
 
@@ -172,6 +180,8 @@ Reading a line: `name*` is part of the primary key, `name?` may be empty, then t
 **item_single_source** · item_code* text, supplier_code text, reason? text, marked_by? text, marked_at timestamptz
 
 **item_substitute** · item_code* text, substitute_code* text, note? text
+
+**item_uom_conversion** · id* bigint, item_code text, from_uom text, to_uom text, factor num, note? text, created_at timestamptz
 
 **joiner_kit** · id* bigint, kit text, item_code text, qty num, unit text, base_qty num, import_id bigint, created_at timestamptz
 

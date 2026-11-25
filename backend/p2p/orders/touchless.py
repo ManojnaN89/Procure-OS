@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 
 from p2p.agents import autonomy
 from p2p.approvals import budget, rules
+from p2p.erp import freshness
 from p2p.formulas import touchless as tl
 from p2p.formulas.touchless import PRICE_LIST
 from p2p.orders import contracts as contract_usage
@@ -27,6 +28,7 @@ from p2p.platform import audit
 from p2p.platform.sod import Actor
 
 DECISION_TYPE = "po.issue"
+FRESH_FROM = ("item_master", "stock", "open_po")  # the ERP data an order's own figures are read from
 
 
 class TouchlessRuleError(Exception):
@@ -184,6 +186,8 @@ def facts(db: Session, po_no: str, rule: rules.ApprovalRule, today: date) -> tl.
     checks = budget.check_order(db, po_no, today)
     over = budget.summary(checks) if any(c.check.status == "over" for c in checks) else None
     gate = autonomy.gate(db, DECISION_TYPE, value=Decimal(po["total"]), confidence=1.0)  # no model guessed anything
+    # the figures an order is made on come from the ERP: stale data pauses an order that would be sent with no person
+    paused = freshness.paused(db, FRESH_FROM)
     return tl.Facts(
         total=Decimal(po["total"]),
         buyer_tier=rule.is_automatic,
@@ -193,8 +197,8 @@ def facts(db: Session, po_no: str, rule: rules.ApprovalRule, today: date) -> tl.
         lines=lines,
         contracts=tuple(ceilings),
         budget_over=over,
-        gate_allowed=gate.allowed,
-        gate_reason=gate.reason,
+        gate_allowed=gate.allowed and paused is None,
+        gate_reason=paused or gate.reason,
         advance_pct=int(po["advance_pct"]),
         revised=db.execute(
             text("select exists (select 1 from po_revision where po_no = :n and reapproval)"), {"n": po_no}

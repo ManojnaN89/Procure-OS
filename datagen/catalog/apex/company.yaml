@@ -6,6 +6,12 @@ description: One pump plant (a second plant at Sanand starts in January 2027), e
 tenant: apex
 hold_out_suppliers: [SUP-005]  # kept back from tuning the document readers (splits.json, used by generator/documents.py)
 
+# The demo's own ERP: what the ERP connection screen shows. A real connection is named by whoever makes it; no company's
+# name ever sits in the product's own defaults.
+erp:
+  name: Apex Pumps ERP
+  system: SAP S/4HANA (simulated)
+
 company:
   code: APEX
   legal_name: Apex Pumps Private Limited

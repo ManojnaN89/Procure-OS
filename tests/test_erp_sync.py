@@ -321,7 +321,7 @@ def test_the_connection_answers_or_says_why_it_cannot(shop: Shop) -> None:
     gone = sync.test_connection(shop.db, int(other))
     assert gone["ok"] is False and "there is no folder" in gone["message"]
     assert sync.test_connection(shop.db, shop.connection)["ok"] is True
-    assert sync.test_connection(shop.db, shop.connection)["system"] == "SAP S/4HANA (simulated)"
+    assert sync.test_connection(shop.db, shop.connection)["system"] == "ERP (simulated)"
 
 
 def test_the_plan_change_event_raises_the_open_order(shop: Shop) -> None:
@@ -445,7 +445,7 @@ def test_the_endpoints_the_screens_call_need_the_erp_permission(shop: Shop) -> N
     assert [c["id"] for c in listed.json()] == [shop.connection]
     assert listed.json()[0]["simulated"] is True
     tested = client.post(f"/api/erp/connections/{shop.connection}/test", headers=admin).json()
-    assert tested["ok"] is True and tested["system"] == "SAP S/4HANA (simulated)"
+    assert tested["ok"] is True and tested["system"] == "ERP (simulated)"
     synced = client.post("/api/erp/sync", json={}, headers=admin)
     assert synced.status_code == 200
     assert synced.json()["counts"]["item_master"] == {"loaded": 4, "updated": 0, "rejected": 0}

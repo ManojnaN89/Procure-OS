@@ -1,9 +1,17 @@
 """The item master the ERP sends, written into `item`.
 
 `masters/importer.py` loads a whole dataset (twenty CSVs, the first import replacing every table); the ERP hands over one
-flat `items.csv` with thirteen columns and expects an upsert. So this is one small audited upsert of those columns, by
-item code: it adds an item, changes the fields the ERP owns, and leaves the rest (GST, HSN, ABC class, prices the buyer
-keeps) to the administrator's master screen.
+flat `items.csv` and expects an upsert. So this is one small audited upsert of those columns, by item code: it adds an
+item, changes the fields the ERP owns, and leaves the rest (GST, HSN, ABC class, prices the buyer keeps) to the
+administrator's master screen.
+
+Two things decide who writes what (WP12):
+
+* the ownership matrix (`erp/ownership.py`): only the fields the ERP owns are written, and the row says which fields it
+  left to the platform when the ERP sent a different value for one;
+* identity (`erp/external_ref.py`): the ERP's own key names the row. A key already known resolves to it, so a client's
+  key that is not our code still lands on the same item, and a key that points at a second row is a refusal, not a
+  duplicate. A new key whose name is an item we already have is taken in and the row says so, for a person to settle.
 """
 
 from dataclasses import dataclass, field
@@ -13,6 +21,7 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from p2p.erp import external_ref, ownership
 from p2p.formulas.money import to_decimal
 from p2p.platform import audit
 from p2p.platform.sod import Actor
@@ -20,7 +29,7 @@ from p2p.platform.sod import Actor
 KINDS = ("goods", "service")
 MAKE_OR_BUY = ("make", "buy")
 QTY = Decimal("0.0001")
-# the columns the ERP owns; the platform's own (GST, HSN, ABC class) stay as the administrator leaves them
+# the columns this sync knows; which of them it may write is the ownership matrix, and this is the seed of it
 OWNED = (
     "name",
     "description",
@@ -121,52 +130,93 @@ def _values(row: dict[str, Any], categories: set[str]) -> dict[str, Any]:
     }
 
 
-def sync_items(db: Session, actor: Actor, rows: list[dict[str, Any]]) -> MasterCounts:
-    """Upsert these items by code. Commits; returns what it did and every row it refused, with the reason."""
+def sync_items(
+    db: Session, actor: Actor, rows: list[dict[str, Any]], *, system: str = external_ref.DEFAULT_SYSTEM
+) -> MasterCounts:
+    """Upsert these items by their key. Commits; returns what it did and every row it refused, with the reason."""
     counts = MasterCounts()
     categories = set(db.execute(text("select code from item_category")).scalars())
+    owned = [c for c in OWNED if c in ownership.erp_owned(db, "item", OWNED)]
+    held = [c for c in OWNED if c not in owned]  # given to the platform: the ERP's value is not written
     for row in rows:
+        key = _text(row, "external_key") or _text(row, "code")
         try:
             item = _values(row, categories)
-        except ValueError as exc:
-            counts.rows.append((_text(row, "code") or "an item without a code", "rejected", str(exc)))
+            item["code"], note = _identity(db, item, key, system)
+        except (ValueError, external_ref.ExternalRefError) as exc:
+            counts.rows.append((key or "an item without a code", "rejected", str(exc)))
             continue
-        counts.rows.append((item["code"], "loaded" if _upsert(db, actor, item) else "updated", None))
+        try:
+            made, kept = _upsert(db, actor, item, owned, held)
+        except ValueError as exc:  # one item's identity is one row: a clash of codes is the row's refusal
+            counts.rows.append((item["code"], "rejected", str(exc)))
+            continue
+        notes = [n for n in (note, *(f"kept the platform's own {c}" for c in kept)) if n]
+        counts.rows.append((item["code"], "loaded" if made else "updated", "; ".join(notes) or None))
+        external_ref.remember(
+            db, actor, entity="item", system=system, external_key=key, internal_id=item["code"], label=item["name"]
+        )
     db.commit()
     return counts
 
 
-def _upsert(db: Session, actor: Actor, item: dict[str, Any]) -> bool:
+def _identity(db: Session, item: dict[str, Any], key: str, system: str) -> tuple[str, str | None]:
+    """Our row for the ERP's key: the one it already names, else this row's code; with a note when a new key looks like
+    an item we already have."""
+    if not key:
+        raise ValueError("code is missing")
+    found = external_ref.resolve(db, "item", system, key)
+    if found is not None:
+        if (
+            found != item["code"]
+            and db.execute(text("select 1 from item where code = :c"), {"c": item["code"]}).first()
+        ):
+            raise external_ref.ExternalRefError(
+                f"the ERP's item key {key} is {found} here; this row calls it {item['code']}, so one of the two is a "
+                "duplicate"
+            )
+        return found, None
+    similar = external_ref.similar(db, "item", item["name"], exclude=item["code"])
+    if similar:
+        return item["code"], f"the name matches {', '.join(sorted(similar))}: check they are not the same item"
+    return item["code"], None
+
+
+def _upsert(
+    db: Session, actor: Actor, item: dict[str, Any], owned: list[str], held: list[str]
+) -> tuple[bool, list[str]]:
     """Write one item; True when it was made now. Only the fields that differ are audited."""
+    columns = ["code", *owned, *held]
     have = (
         db.execute(
-            text(f"select {', '.join(OWNED)} from item where code = :code"),  # noqa: S608 - OWNED is a constant
+            text(f"select {', '.join(columns)} from item where code = :code"),  # noqa: S608 - the columns are constants
             {"code": item["code"]},
         )
         .mappings()
         .first()
     )
     if have is None:
-        columns = ", ".join(("code", *OWNED, "active"))
-        marks = ", ".join(f":{c}" for c in ("code", *OWNED))
+        all_columns = ", ".join(("code", *owned, *held, "active"))
+        marks = ", ".join(f":{c}" for c in ("code", *owned, *held))
         db.execute(
-            text(f"insert into item ({columns}) values ({marks}, true)"),  # noqa: S608 - OWNED is a constant
+            text(f"insert into item ({all_columns}) values ({marks}, true)"),  # noqa: S608 - the columns are constants
             item,
         )
         audit.record(
             db, actor, "erp.item", "item", item["code"],
-            after={c: str(item[c]) for c in OWNED if item[c] is not None}, reason="the ERP sent this item",
+            after={c: str(item[c]) for c in (*owned, *held) if item[c] is not None}, reason="the ERP sent this item",
         )  # fmt: skip
-        return True
-    changed = {c: str(item[c]) for c in OWNED if _shown(have[c]) != _shown(item[c])}
+        return True, []
+    changed = {c: str(item[c]) for c in owned if _shown(have[c]) != _shown(item[c])}
+    kept = [c for c in held if _shown(have[c]) != _shown(item[c])]
     if changed:
-        assignments = ", ".join(f"{c} = :{c}" for c in OWNED)
+        assignments = ", ".join(f"{c} = :{c}" for c in owned)
         db.execute(text(f"update item set {assignments} where code = :code"), item)  # noqa: S608
         audit.record(
             db, actor, "erp.item", "item", item["code"],
             before={c: _shown(have[c]) for c in changed}, after=changed, reason="the ERP changed this item",
         )  # fmt: skip
-    return False
+    return False, kept
 
 
 def _shown(value: Any) -> str:

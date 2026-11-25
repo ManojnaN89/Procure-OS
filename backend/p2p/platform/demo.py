@@ -97,6 +97,18 @@ class DemoCompany:
     demo_stock: dict[str, Any] | None = None  # the stock the demo starts with
     demo_order: dict[str, Any] | None = None  # the one order the demo starts with
     short_name: str = ""  # the company in a few words, for labels such as its ERP connection
+    data: dict[str, Any] = field(default_factory=dict)  # the profile itself, for its own sections (`erp`, `autonomy`)
+
+    @property
+    def erp_name(self) -> str:
+        """What the demo calls its own ERP: the profile's `erp.name`, else the company's own name (never a product default)."""
+        named = str((self.data.get("erp") or {}).get("name") or "").strip()
+        return named or f"{self.short_name or self.name} ERP"
+
+    @property
+    def erp_system(self) -> str | None:
+        """The system behind the demo's ERP, from its profile: "SAP S/4HANA (simulated)" for a demo, nothing otherwise."""
+        return str((self.data.get("erp") or {}).get("system") or "").strip() or None
 
 
 def _generator(path: Path) -> Any:
@@ -138,6 +150,7 @@ def company(name: str) -> DemoCompany:
         demo_stock=profile.data.get("demo_stock"),
         demo_order=profile.data.get("demo_order"),
         short_name=str(profile["company"]["short_name"]),
+        data=dict(profile.data),
     )
 
 
@@ -304,8 +317,12 @@ def reset_company(
         if with_mrp:
             # the ERP-MRP demo: the company is built from the simulated ERP (item master, BOMs, stock, open POs and the
             # production plan), and is left ready for the planner's Run MRP. The plan is the ERP's, not a file upload.
-            result.sync = sync_from_erp(db, slug, folder, erp_name=f"{demo.short_name or demo.name} ERP")
-        if not with_mrp and not with_order and any((folder / "inputs" / f"{kind}.csv").is_file() for kind in DEMAND_KINDS):
+            result.sync = sync_from_erp(db, slug, folder, erp_name=demo.erp_name, erp_system=demo.erp_system)
+        if (
+            not with_mrp
+            and not with_order
+            and any((folder / "inputs" / f"{kind}.csv").is_file() for kind in DEMAND_KINDS)
+        ):
             # the walk-through's company starts with the files to upload, not the demand already loaded
             result.demand = import_demand(db, folder, tenant=slug)
             if result.demand.rejected:
@@ -322,7 +339,9 @@ def reset_company(
     return result
 
 
-def sync_from_erp(db: Session, slug: str, folder: Path, *, erp_name: str | None = None) -> dict[str, Any]:
+def sync_from_erp(
+    db: Session, slug: str, folder: Path, *, erp_name: str | None = None, erp_system: str | None = None
+) -> dict[str, Any]:
     """Build the company's master data, stock, open orders and production plan from the simulated ERP.
 
     The ERP's own export lives in the dataset's `erp/` folder; the connector reads it and every write it makes is
@@ -332,7 +351,7 @@ def sync_from_erp(db: Session, slug: str, folder: Path, *, erp_name: str | None 
     from p2p.erp import sync as erp_sync  # noqa: PLC0415 - the connector package is loaded only when the demo uses it
 
     actor = user(_person(db, slug, "admin"))
-    connection = erp_sync.ensure_connection(db, actor, dataset=folder, name=erp_name)
+    connection = erp_sync.ensure_connection(db, actor, dataset=folder, name=erp_name, system=erp_system)
     return erp_sync.sync(db, actor, connection_id=connection, trigger="demo reset")
 
 

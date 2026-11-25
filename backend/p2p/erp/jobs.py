@@ -20,6 +20,7 @@ from p2p.platform import audit, routing, tenants, worker
 JOB = "erp_sync"
 AT = time(5, 0)  # India time, after the night's export and before the 05:30 store check
 KINDS = ("sftp", "api")
+POST_JOB = "erp_post"
 
 
 def next_run(now: datetime, at: time = AT) -> datetime:
@@ -56,3 +57,23 @@ def _run(ctx: worker.JobContext) -> None:
         except syncing.ErpError:
             db.rollback()  # nothing could be read this morning; the log is the sync's to keep, not the job's
     _queue(ctx.tenant, connection_id, next_run(ctx.now), exclude_id=ctx.id)
+
+
+@worker.register(POST_JOB)
+def _post(ctx: worker.JobContext) -> None:
+    """One document's next attempt; a failure waits its back-off and is queued again, the last one leaves a case."""
+    from p2p.erp import outbound  # noqa: PLC0415 - only this job needs the posting service
+
+    posting_id = int(ctx.payload["posting_id"])
+    with Session(routing.engine_for(ctx.tenant)) as db:
+        try:
+            posted = outbound.attempt(db, audit.SYSTEM, posting_id, tenant=ctx.tenant)
+        except outbound.PostingError:
+            return  # already posted, or given up: nothing left to queue
+    if posted["status"] == "pending" and posted["next_attempt_at"]:
+        queue_attempt(ctx.tenant, posting_id, datetime.fromisoformat(str(posted["next_attempt_at"])))
+
+
+def queue_attempt(tenant: str, posting_id: int, when: datetime) -> int | None:
+    """Queue the next attempt of a posting for the moment its back-off allows, one at a time."""
+    return worker.enqueue(tenant, POST_JOB, {"posting_id": posting_id}, when, key=f"posting:{posting_id}")
