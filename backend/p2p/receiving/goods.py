@@ -11,6 +11,9 @@ match uses later) and, for stocked items, the usable stock.
 A service line is not received here: the requester confirms it (receiving/services.py). A serialised item needs one serial
 number per unit received; a serial already received for the item is refused, and the serials of rejected units are kept
 with their status so they no longer block the replacement (DF-31).
+An item kept by batch (the per-item flag `batch_controlled`) needs its batch number, its manufacturing date and its expiry
+date on every line: those units become one `stock_lot` (`receiving/batches.py`), the movements carry it, and the
+inspection releases the batch (never by the receiver, and only with the certificate its category requires verified).
 """
 
 import logging
@@ -30,7 +33,7 @@ from p2p.formulas.money import format_qty
 from p2p.invoices import tolerances
 from p2p.platform import audit, notifications, numbering, reference, tasks
 from p2p.platform.sod import Actor, user
-from p2p.receiving import quality
+from p2p.receiving import batches, quality
 from p2p.receiving.kinds import service_lines
 from p2p.requests import reservation
 
@@ -51,6 +54,9 @@ class LineIn:
     reject_reason: str | None = None
     serials: list[str] | None = None  # one per unit received, for a serialised item
     rejected_serials: list[str] | None = None  # one per unit rejected, from those received
+    batch_no: str | None = None  # the batch, for an item kept by batch
+    mfg_date: date | None = None
+    expiry_date: date | None = None
 
 
 @dataclass
@@ -127,7 +133,7 @@ def _counted(db: Session, po_no: str, line_no: int) -> Decimal:
 def _item(db: Session, item_code: str | None) -> dict[str, Any]:
     none = {
         "stocked": False, "inspection_required": False, "category_inspection": False, "serialised": False,
-        "category_code": None, "name": None, "uom": None,
+        "batch_controlled": False, "certificate_required": False, "category_code": None, "name": None, "uom": None,
     }  # fmt: skip
     if not item_code:
         return none
@@ -135,7 +141,8 @@ def _item(db: Session, item_code: str | None) -> dict[str, Any]:
         db.execute(
             text(
                 "select i.stocked, i.inspection_required, coalesce(c.inspection_required, false) as category_inspection, "
-                "i.serialised, i.category_code, i.name, coalesce(i.purchase_uom, i.base_uom) as uom "
+                "coalesce(c.certificate_required, false) as certificate_required, i.batch_controlled, i.serialised, "
+                "i.category_code, i.name, coalesce(i.purchase_uom, i.base_uom) as uom "
                 "from item i left join item_category c on c.code = i.category_code where i.code = :c"
             ),
             {"c": item_code},
@@ -148,6 +155,28 @@ def _item(db: Session, item_code: str | None) -> dict[str, Any]:
 
 def needs_inspection(item: dict[str, Any]) -> bool:
     return rules.needs_inspection(item["inspection_required"], item["category_inspection"])
+
+
+def batch_of(ln: LineIn, item: dict[str, Any]) -> tuple[str, date | None, date | None]:
+    """The batch a line of an item kept by batch names: its number, its manufacturing date and its expiry date. An item
+    not kept by batch may not carry one."""
+    number = (ln.batch_no or "").strip()
+    if not item["batch_controlled"]:
+        if number or ln.expiry_date or ln.mfg_date:
+            raise ReceiptError(
+                f"line {ln.po_line_no}: {item['name'] or 'the item'} is not kept by batch, so it has no batch or dates"
+            )
+        return "", None, None
+    if not number:
+        raise ReceiptError(
+            f"line {ln.po_line_no}: {item['name'] or 'the item'} is kept by batch: give its batch number and its expiry "
+            f"date"
+        )
+    if ln.expiry_date is None:
+        raise ReceiptError(f"line {ln.po_line_no}: batch {number} needs its expiry date")
+    if ln.mfg_date and ln.expiry_date < ln.mfg_date:
+        raise ReceiptError(f"line {ln.po_line_no}: batch {number} expires before it was made")
+    return number, ln.mfg_date, ln.expiry_date
 
 
 def _ratio(line: dict[str, Any]) -> Decimal:
@@ -173,11 +202,12 @@ def count_accepted(
     in_stock: bool = False,
     move_stock: bool = True,
     actor: Actor = audit.SYSTEM,
+    lot_id: int | None = None,
 ) -> None:
     """What was accepted (or confirmed, for a service) counts against the order line, and stocked goods go into stock
     (unless they are there already, in quarantine: `in_stock`). A stocked line's accepted goods are spent against its
     budget now, at the order price (D-10). `move_stock` is False for a receipt from the ERP: its stock comes through the
-    stock import (OP-17)."""
+    stock import (OP-17). The movement carries the line's batch, when it has one."""
     if accepted <= 0:
         return
     total = Decimal(line["received_qty"]) + accepted
@@ -190,8 +220,8 @@ def count_accepted(
         ratio = _ratio(line)
         db.execute(
             text(
-                "insert into stock_movement (id, item_code, location_code, date, type, qty, unit_cost, ref_doc, source) "
-                "values (:id, :i, :loc, :d, 'receipt', :q, :c, :ref, 'platform')"
+                "insert into stock_movement (id, item_code, location_code, date, type, qty, unit_cost, ref_doc, source, "
+                "lot_id) values (:id, :i, :loc, :d, 'receipt', :q, :c, :ref, 'platform', :lot)"
             ),
             {
                 "id": f"SM-{gr_no}-{line['line_no']}",
@@ -201,6 +231,7 @@ def count_accepted(
                 "q": (accepted * ratio).quantize(rules.QTY),
                 "c": rules.stock_unit_cost(Decimal(line["unit_price"]), Decimal(line["qty"]), line["base_qty"]),
                 "ref": gr_no,
+                "lot": lot_id,
             },
         )
     budget_ledger.post_receipt(db, gr_no, po["no"], int(line["line_no"]), accepted, as_of, actor)
@@ -393,7 +424,9 @@ def post_receipt(
             text("select * from po_line where po_no = :n order by line_no for update"), {"n": po_no}
         ).mappings()
     }
-    plan: list[tuple[LineIn, dict[str, Any], dict[str, Any], rules.SplitResult | None, rules.ExcessSplit]] = []
+    plan: list[
+        tuple[LineIn, dict[str, Any], dict[str, Any], rules.SplitResult | None, rules.ExcessSplit, tuple[str, date | None, date | None]]
+    ] = []  # fmt: skip
     result: rules.SplitResult | None
     services = service_lines(db, po_no)
     serials: dict[int, list[str]] = {}
@@ -409,13 +442,14 @@ def post_receipt(
         item = _item(db, row["item_code"])
         if item["serialised"]:
             serials[ln.po_line_no] = _serials(db, row["item_code"], ln, as_of=as_of)
+        batch = batch_of(ln, item)
         waiting = needs_inspection(item) and not erp
         if waiting:
             if ln.qty_rejected:
                 raise ReceiptError(f"line {ln.po_line_no} needs inspection: the inspection decides what is rejected")
             if ln.qty_received <= 0:
                 raise ReceiptError("the quantity received must be more than zero")
-            plan.append((ln, row, item, None, rules.ExcessSplit(Decimal(0), Decimal(0))))
+            plan.append((ln, row, item, None, rules.ExcessSplit(Decimal(0), Decimal(0)), batch))
             continue
         try:
             result = rules.split(ln.qty_received, ln.qty_rejected)
@@ -439,9 +473,9 @@ def post_receipt(
             raise ReceiptError(
                 f"line {ln.po_line_no} ({row['description']}): {result.accepted} is more than the {room} that may still be received"
             )
-        plan.append((ln, row, item, result, split))
+        plan.append((ln, row, item, result, split, batch))
 
-    pending = [ln.po_line_no for ln, _, _, res, _ in plan if res is None]
+    pending = [ln.po_line_no for ln, _, _, res, _, _ in plan if res is None]
     me = org_code_of(db, user_id) or f"user:{user_id}"
     by = received_by or me
     gr_no = numbering.next_number(db, "goods_receipt", as_of, location_code=po["ship_to_location"])
@@ -489,12 +523,28 @@ def post_receipt(
     excess_by_line: dict[int, Decimal] = {}
     quarantined: dict[int, str] = {}
     gate: list[dict[str, Any]] = []
-    for ln, row, item, result, split in plan:
+    lots_made: dict[int, str] = {}
+    for ln, row, item, result, split, batch in plan:
+        batch_no, mfg_date, expiry_date = batch
+        lot_id = None
+        if batch_no:
+            lot_id = batches.open_lot(
+                db,
+                gr_no=gr_no,
+                line_no=ln.po_line_no,
+                item=str(row["item_code"]),
+                location=po["ship_to_location"],
+                batch_no=batch_no,
+                mfg_date=mfg_date,
+                expiry_date=expiry_date,
+                waiting=result is None,
+            )
+            lots_made[ln.po_line_no] = batch_no
         db.execute(
             text(
                 "insert into gr_line (gr_no, po_no, po_line_no, qty_received, qty_accepted, qty_rejected, "
-                "reject_reason, qty_excess, external_line) values "
-                "(:g, :p, :l, :r, :a, :x, :why, :e, :ext)"
+                "reject_reason, qty_excess, external_line, batch_no, mfg_date, expiry_date, lot_id) values "
+                "(:g, :p, :l, :r, :a, :x, :why, :e, :ext, :b, :m, :ex, :lot)"
             ),
             {
                 "g": gr_no,
@@ -506,6 +556,10 @@ def post_receipt(
                 "why": (ln.reject_reason or "").strip() or None,
                 "e": split.excess if result is not None else Decimal(0),
                 "ext": (external_lines or {}).get(ln.po_line_no),
+                "b": batch_no or None,
+                "m": mfg_date,
+                "ex": expiry_date,
+                "lot": lot_id,
             },
         )
         if result is None:
@@ -513,8 +567,9 @@ def post_receipt(
                 qty = (ln.qty_received * _ratio(row)).quantize(rules.QTY)
                 cost = rules.stock_unit_cost(Decimal(row["unit_price"]), Decimal(row["qty"]), row["base_qty"])
                 quality.receive_into_quarantine(
-                    db, gr_no, ln.po_line_no, row["item_code"], po["ship_to_location"], qty, cost, me, as_of
-                )
+                    db, gr_no, ln.po_line_no, row["item_code"], po["ship_to_location"], qty, cost, me, as_of,
+                    lot_id=lot_id,
+                )  # fmt: skip
                 quarantined[ln.po_line_no] = str(qty)
             continue
         if result.rejected > 0:
@@ -531,8 +586,9 @@ def post_receipt(
             continue
         accepted_by_line[ln.po_line_no] = split.counted
         count_accepted(
-            db, gr_no, po, row, split.counted, as_of, in_stock=False, move_stock=move_stock, actor=user(user_id)
-        )
+            db, gr_no, po, row, split.counted, as_of, in_stock=False, move_stock=move_stock, actor=user(user_id),
+            lot_id=lot_id,
+        )  # fmt: skip
         if split.excess > 0:
             excess_by_line[ln.po_line_no] = split.excess
             hold_id = None
@@ -540,8 +596,9 @@ def post_receipt(
                 qty = (split.excess * _ratio(row)).quantize(rules.QTY)
                 cost = rules.stock_unit_cost(Decimal(row["unit_price"]), Decimal(row["qty"]), row["base_qty"])
                 hold_id = quality.receive_excess(
-                    db, gr_no, ln.po_line_no, row["item_code"], po["ship_to_location"], qty, cost, me, as_of
-                )
+                    db, gr_no, ln.po_line_no, row["item_code"], po["ship_to_location"], qty, cost, me, as_of,
+                    lot_id=lot_id,
+                )  # fmt: skip
             excess_id = open_excess(db, gr_no, ln.po_line_no, split.excess, row["uom"], hold_id)
             if tenant:
                 excess_task(
@@ -580,6 +637,7 @@ def post_receipt(
             "excess": {k: str(v) for k, v in excess_by_line.items()},
             "pending_inspection": pending,
             "quarantine": quarantined,
+            "batches": lots_made,
             "po_status": status,
             "return_no": return_no,
             **({"serials": serials} if serials else {}),
@@ -666,6 +724,20 @@ def inspect(
                 f"line {line_no} ({row['description']}): {d.qty_accepted} is more than the {room} that may still be received"
             )  # fmt: skip
         split = rules.split_excess(d.qty_accepted, room)
+        lot = batches.lot_of(db, gr_no, line_no)
+        lot_id = int(lot["id"]) if lot else None
+        if lot_id is not None and split.counted > 0:
+            try:
+                batches.release(
+                    db,
+                    user_id,
+                    lot_id,
+                    receiver=gr["received_by"],
+                    certificate_required=bool(item["certificate_required"]),
+                    today=as_of,
+                )
+            except batches.BatchError as exc:
+                raise ReceiptError(str(exc)) from None
         db.execute(
             text(
                 "update gr_line set qty_accepted = :a, qty_rejected = :x, reject_reason = :why, qty_excess = :e "
@@ -690,6 +762,7 @@ def inspect(
         held, excess_hold = quality.inspect_hold(
             db, gr_no, line_no, (split.counted * ratio).quantize(rules.QTY),
             (split.excess * ratio).quantize(rules.QTY), (rejected * ratio).quantize(rules.QTY), d.reason, me, as_of,
+            lot_id=lot_id,
         )  # fmt: skip
         if held is not None:
             blocked[line_no] = held
@@ -717,6 +790,7 @@ def inspect(
             as_of,
             in_stock=True,
             actor=user(user_id),
+            lot_id=lot_id,
         )
         if numbers:
             db.execute(

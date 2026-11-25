@@ -23,6 +23,7 @@ from p2p.formulas.calendar import business_today
 from p2p.formulas.money import format_qty
 from p2p.platform import audit, notifications
 from p2p.platform.sod import Actor
+from p2p.receiving import batches
 from p2p.requests import material, reservation, supply_dates
 
 ZERO = Decimal(0)
@@ -51,6 +52,8 @@ class Planned:
     late: Decimal
     from_stock: Decimal
     uncovered: Decimal
+    excluded: Decimal = ZERO  # usable stock whose batch cannot serve this line's need (expired, too short a shelf life)
+    excluded_reason: str | None = None
 
 
 def _quality(db: Session, items: list[str]) -> dict[tuple[str, str, str], Decimal]:
@@ -112,6 +115,9 @@ def _snapshot(db: Session, actor: Actor, rows: list[dict[str, Any]], as_of: date
         uncovered = rules.still_short(
             after["need_qty"], after["issued_qty"], after["reserved_qty"], after["requested_qty"]
         )
+        excluded, excluded_reason = batches.exclusions(
+            db, row["item_code"], row["location_code"], need_by=row["need_by"] or as_of, today=as_of
+        )
         planned.append(
             Planned(
                 row=row,
@@ -124,6 +130,8 @@ def _snapshot(db: Session, actor: Actor, rows: list[dict[str, Any]], as_of: date
                 late=cover.late if cover else ZERO,
                 from_stock=got,
                 uncovered=uncovered,
+                excluded=excluded,
+                excluded_reason=excluded_reason,
             )
         )
     return planned
@@ -162,8 +170,8 @@ def _store(db: Session, mr_no: str, planned: list[Planned], *, as_of: date, trig
             text(
                 "insert into stock_check_line (check_id, mr_line_id, item_code, location_code, uom, need_by, need_qty, "
                 "issued_qty, reserved_qty, usable, quarantine, blocked, safety, free, timely, late, from_stock, "
-                "uncovered) values (:c, :l, :i, :loc, :u, :n, :need, :iss, :res, :use, :q, :b, :s, :f, :t, :late, "
-                ":from_stock, :uncovered)"
+                "uncovered, excluded_qty, excluded_reason) values (:c, :l, :i, :loc, :u, :n, :need, :iss, :res, :use, "
+                ":q, :b, :s, :f, :t, :late, :from_stock, :uncovered, :excluded, :excluded_reason)"
             ),
             {
                 "c": check_id,
@@ -184,6 +192,8 @@ def _store(db: Session, mr_no: str, planned: list[Planned], *, as_of: date, trig
                 "late": p.late,
                 "from_stock": p.from_stock,
                 "uncovered": p.uncovered,
+                "excluded": p.excluded,
+                "excluded_reason": p.excluded_reason,
             },
         )
     return no

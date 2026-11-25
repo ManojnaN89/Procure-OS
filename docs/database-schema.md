@@ -31,7 +31,7 @@ Reading a line: `name*` is part of the primary key, `name?` may be empty, then t
 
 ## Tenant database (one per company)
 
-189 tables.
+190 tables.
 
 **accounting_export** · id* bigint, period text, format text, vouchers int, debit num, credit num, content text, file_hash text, made_by text, made_at timestamptz
 
@@ -153,7 +153,7 @@ Reading a line: `name*` is part of the primary key, `name?` may be empty, then t
 
 **goods_receipt** · no* text, po_no text, location_code text, gate_entry_at timestamptz, received_by text, delivery_challan_no? text, supplier_invoice_ref? text, eway_bill_no? text, vehicle_no? text, inspection_status text, accepted_on? date, remarks? text, posted_by text, created_at timestamptz, tolerance_version? int, status text, source text, external_ref? text, inspected_by? text, inspected_at? timestamptz, reversed_on? date, reversed_by? text, reversal_reason? text, reversal_proposal_id? bigint
 
-**gr_line** · gr_no* text, po_no text, po_line_no* int, qty_received num, qty_accepted? num, qty_rejected? num, reject_reason? text, qty_excess num, external_line? text
+**gr_line** · gr_no* text, po_no text, po_line_no* int, qty_received num, qty_accepted? num, qty_rejected? num, reject_reason? text, qty_excess num, external_line? text, batch_no? text, mfg_date? date, expiry_date? date, lot_id? bigint
 
 **gst_registration** · gstin* text, state_code? text, legal_address? text, pincode? text, is_default? bool
 
@@ -177,9 +177,9 @@ Reading a line: `name*` is part of the primary key, `name?` may be empty, then t
 
 **invoice_line** · invoice_no* text, line_no* int, po_no? text, po_line_no? int, description? text, hsn_sac? text, qty num, uom? text, unit_price num, discount num, taxable num, gst_rate num, cgst num, sgst num, igst num, category_code? text, cost_centre_code? text, gl_code? text, location_code? text
 
-**item** · code* text, name? text, description? text, category_code? text, kind? text, default_gl? int, brand? text, base_uom? text, purchase_uom? text, pack_size? int, moq? int, hsn_sac? text, gst_rate_before? int, gst_rate_after? int, gst_rate_alt_before? int, gst_rate_alt_after? int, gst_rate_change_date? date, gst_rate_confidence? text, gst_reverse_charge? text, gst_note? text, standard_price? num, abc_class? text, stocked? bool, capex? bool, inspection_required? bool, hazardous? bool, default_lead_days? int, attributes? text, active? bool, serialised? bool, make_or_buy text, low_level_code? int, lot_size_min? num
+**item** · code* text, name? text, description? text, category_code? text, kind? text, default_gl? int, brand? text, base_uom? text, purchase_uom? text, pack_size? int, moq? int, hsn_sac? text, gst_rate_before? int, gst_rate_after? int, gst_rate_alt_before? int, gst_rate_alt_after? int, gst_rate_change_date? date, gst_rate_confidence? text, gst_reverse_charge? text, gst_note? text, standard_price? num, abc_class? text, stocked? bool, capex? bool, inspection_required? bool, hazardous? bool, default_lead_days? int, attributes? text, active? bool, serialised? bool, make_or_buy text, low_level_code? int, lot_size_min? num, batch_controlled bool
 
-**item_category** · code* text, name? text, parent_code? text, kind? text, default_gl? int, stocked? bool, capex? bool, min_quotes? int, buyer_user? text, approval_category? text, required_attributes? text, required_supplier_docs? text, inspection_required? bool, default_tds_section? text, reverse_charge_default? text
+**item_category** · code* text, name? text, parent_code? text, kind? text, default_gl? int, stocked? bool, capex? bool, min_quotes? int, buyer_user? text, approval_category? text, required_attributes? text, required_supplier_docs? text, inspection_required? bool, default_tds_section? text, reverse_charge_default? text, certificate_required bool
 
 **item_location** · item_code* text, location_code* text, reorder_policy? text, reorder_point? num, safety_stock? num, min_qty? num, max_qty? num, order_qty? num, service_level_pct? int, lead_days_override? int
 
@@ -345,11 +345,13 @@ Reading a line: `name*` is part of the primary key, `name?` may be empty, then t
 
 **stock_check** · id* bigint, no text, mr_no text, as_of date, trigger text, status text, confirmed_by? text, confirmed_at? timestamptz, correction_reason? text, rule_version? text, created_at timestamptz, submit_after? bool
 
-**stock_check_line** · id* bigint, check_id bigint, mr_line_id bigint, item_code text, location_code text, uom text, need_by date, need_qty num, issued_qty num, reserved_qty num, usable num, quarantine num, blocked num, safety num, free num, timely num, late num, from_stock num, uncovered num, counted_qty? num, correction_reason? text
+**stock_check_line** · id* bigint, check_id bigint, mr_line_id bigint, item_code text, location_code text, uom text, need_by date, need_qty num, issued_qty num, reserved_qty num, usable num, quarantine num, blocked num, safety num, free num, timely num, late num, from_stock num, uncovered num, counted_qty? num, correction_reason? text, excluded_qty num, excluded_reason? text
 
 **stock_hold** · id* bigint, item_code text, location_code text, quality text, qty num, left_qty num, reason text, reference? text, source text, import_id? text, gr_no? text, gr_line_no? int, parent_id? bigint, held_by text, held_at timestamptz, closed_at? timestamptz, closed_by_doc? text
 
-**stock_movement** · id* text, item_code text, location_code text, date date, type text, qty num, unit_cost? num, cost_centre_code? text, ref_doc? text, source text, quality text
+**stock_lot** · id* bigint, item_code text, location_code text, batch_no text, mfg_date? date, expiry_date? date, gr_no? text, gr_line_no? int, status text, released_by? text, released_at? timestamptz, certificate_no? text, certificate_document_id? bigint, certificate_verified_by? text, certificate_verified_at? timestamptz, created_at timestamptz
+
+**stock_movement** · id* text, item_code text, location_code text, date date, type text, qty num, unit_cost? num, cost_centre_code? text, ref_doc? text, source text, quality text, lot_id? bigint
 
 **stock_opening** · item_code* text, location_code* text, qty? num, unit_cost? num, as_of? date
 

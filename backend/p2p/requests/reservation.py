@@ -25,9 +25,11 @@ from sqlalchemy.orm import Session
 
 from p2p.approvals import workflow
 from p2p.formulas import material as rules
+from p2p.formulas.calendar import business_today
 from p2p.formulas.money import format_qty
 from p2p.platform import audit, notifications
 from p2p.platform.sod import Actor
+from p2p.receiving import batches
 from p2p.requests import combining, lifecycle, supply_dates
 from p2p.requests.combining import LIVE_REQUEST
 
@@ -183,6 +185,7 @@ def reserve(
     taken: dict[int, Decimal] = {}
     cuts: list[Cut] = []
     for place, lines in by_place.items():
+        shelf = batches.Shelf.for_place(db, *place, today or business_today())
         wants = [
             (
                 rules.net_want(
@@ -199,6 +202,8 @@ def reserve(
             for r in lines
         ]
         for r, (take, over) in zip(lines, rules.allocate(wants, free.get(place, Decimal(0))), strict=True):
+            if shelf is not None and (take or over):
+                take, over = shelf.fit(r["need_by"], take, over)
             if caps is not None and r["id"] in caps:
                 allowed = max(caps[r["id"]], Decimal(0))
                 over = min(over, max(allowed - take, Decimal(0)))

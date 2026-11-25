@@ -18,6 +18,7 @@ from p2p.masters.importer import ImportReport, Problem, read_table
 from p2p.masters.schema import Table
 from p2p.platform import audit, company_state
 from p2p.platform.sod import Actor, user
+from p2p.receiving import batches
 
 MOVEMENT = Table(
     "stock_movement",
@@ -328,6 +329,15 @@ def _on_hand(db: Session, item: str, location: str) -> Decimal:
     return Decimal(value) if value is not None else Decimal(0)
 
 
+def _expired(db: Session, item: str, location: str, on: date) -> Decimal:
+    """Usable stock of an item kept by batch whose batch has expired by `on`: it is on the shelf but no need may take
+    it. None for an item not kept by batch (and no second query for those)."""
+    if not batches.kept_by_batch(db, item):
+        return Decimal(0)
+    by_reason = rules.excluded(batches.lots_at(db, item, location), need_by=on, today=on)
+    return by_reason.get(rules.EXPIRED, Decimal(0))
+
+
 def _last_cost(db: Session, item: str, location: str) -> Decimal | None:
     value = db.execute(
         text(
@@ -350,12 +360,21 @@ def _check_place(db: Session, item: str, location: str) -> None:
     db.execute(text("select pg_advisory_xact_lock(hashtext(:k))"), {"k": f"stock:{item}:{location}"})
 
 
-def _post(db: Session, kind: str, item: str, location: str, qty: Decimal, on: date, ref: str | None) -> str:
+def _post(
+    db: Session,
+    kind: str,
+    item: str,
+    location: str,
+    qty: Decimal,
+    on: date,
+    ref: str | None,
+    lot_id: int | None = None,
+) -> str:
     movement = f"SM-{kind[:3].upper()}-{on:%Y%m%d}-{uuid.uuid4().hex[:6]}"
     db.execute(
         text(
-            "insert into stock_movement (id, item_code, location_code, date, type, qty, unit_cost, ref_doc, source) "
-            "values (:id, :i, :l, :d, :t, :q, :c, :r, 'platform')"
+            "insert into stock_movement (id, item_code, location_code, date, type, qty, unit_cost, ref_doc, source, "
+            "lot_id) values (:id, :i, :l, :d, :t, :q, :c, :r, 'platform', :lot)"
         ),
         {
             "id": movement,
@@ -366,6 +385,7 @@ def _post(db: Session, kind: str, item: str, location: str, qty: Decimal, on: da
             "q": qty,
             "c": _last_cost(db, item, location),
             "r": ref,
+            "lot": lot_id,
         },
     )
     return movement
@@ -410,7 +430,9 @@ def issue_movement(
     It may not take more than is free: usable on hand less what is set aside for material requests, and (for an issue by
     hand, `keep_safety`) less the safety stock unless a manager approved using it (`override_proposal`). An issue for a
     material request releases its own reservation first, so its stock counts as free here; safety stock is not in its
-    way. Held stock (quarantine, blocked) is never on hand, so never issued.
+    way. Held stock (quarantine, blocked) is never on hand, so never issued, and stock whose batch has expired is out too.
+    An item kept by batch is taken batch by batch, earliest expiry first (FEFO), so a batch is never mixed and a need
+    never gets a batch that is closer to its end than another on the shelf.
     """
     qty = Decimal(qty).quantize(rules.QTY)
     if qty <= 0:
@@ -418,7 +440,14 @@ def issue_movement(
     _check_place(db, item, location)
     have = _on_hand(db, item, location)
     held = reserved(db, item, location)
-    if qty > have - held:
+    expired = _expired(db, item, location, today)
+    if qty > have - held - expired:
+        if expired and qty <= have - held:
+            raise StockError(
+                f"only {max(have - held - expired, Decimal(0)).normalize():f} of the "
+                f"{max(have - held, Decimal(0)).normalize():f} free is good: {expired.normalize():f} expired, so "
+                f"{qty.normalize():f} cannot be issued"
+            )
         if held:
             raise StockError(
                 f"only {max(have - held, Decimal(0)).normalize():f} is free ({held.normalize():f} of "
@@ -435,12 +464,21 @@ def issue_movement(
             keep,
         )
     ref = (reference or "").strip() or None
-    movement = _post(db, "issue", item, location, qty, today, ref)
+    picks, short = batches.fefo_picks(db, item, location, qty, need_by=today, today=today)
+    if short:
+        raise StockError(
+            f"{short.normalize():f} of {qty.normalize():f} has no batch that is still good at {location}: "
+            f"{expired.normalize():f} expired"
+        )
+    movement = ""
+    for pick in picks:
+        movement = _post(db, "issue", item, location, pick.qty, today, ref, pick.lot_id)
     from_safety = max(qty - max(have - held - safety(db, item, location), Decimal(0)), Decimal(0))
     audit.record(
         db, actor, "stock.issue", "stock", f"{item}@{location}",
         after={
             "movement": movement, "qty": str(qty), "on_hand": str(have - qty), "reference": ref,
+            **({"batches": [f"{p.lot_id}:{p.qty}" for p in picks if p.lot_id] } if len(picks) > 1 else {}),
             **({"from_safety": str(from_safety), "proposal": override_proposal} if override_proposal else {}),
         },
     )  # fmt: skip

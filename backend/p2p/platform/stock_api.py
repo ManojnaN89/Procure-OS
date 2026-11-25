@@ -11,7 +11,7 @@ from p2p.approvals.workflow import name_of, org_code_of
 from p2p.formulas.money import format_qty
 from p2p.platform import routing
 from p2p.platform.permissions import need_any, require
-from p2p.receiving import quality, safety
+from p2p.receiving import batches, quality, safety
 from p2p.requests import shortages, supply_cases
 
 router = APIRouter(tags=["stock"])
@@ -85,6 +85,54 @@ def decide(hold_id: int, payload: dict[str, Any], db: Db, ctx: Quality) -> dict[
         "blocked_hold_id": done.blocked_hold_id,
         "reserved_now": {mr: {i: format_qty(q) for i, q in v.items()} for mr, v in done.reserved_now.items()},
     }
+
+
+# ---- batches: what is left of each, and the certificate a category requires -----------------------------
+
+
+@router.get("/api/inventory/batches")
+def list_batches(
+    db: Db,
+    ctx: Viewer,
+    item_code: str | None = None,
+    location: str | None = None,
+    open_only: bool = True,
+) -> dict[str, Any]:
+    """The batches at these places, the one that expires first first, with what is left of each."""
+    found = batches.lots(db, item=item_code, location=location, open_only=open_only)
+    return {"batches": [{k: _shown(v) for k, v in b.items()} for b in found]}
+
+
+@router.post("/api/inventory/batches/{lot_id}/certificate")
+def attach_certificate(
+    lot_id: int,
+    payload: dict[str, Any],
+    db: Db,
+    ctx: Annotated[routing.TenantContext, Depends(require("grn.inspect"))],
+) -> dict[str, Any]:
+    """Say that a batch's certificate is a file already uploaded with `/api/files`, with the number it carries. It counts
+    once another person has verified it."""
+    try:
+        batches.attach_certificate(
+            db, ctx.user_id, lot_id, document_id=int(payload.get("document_id") or 0), number=payload.get("number")
+        )
+    except batches.BatchError as exc:
+        raise HTTPException(exc.status, str(exc)) from None
+    return {"lot_id": lot_id, "verified": False}
+
+
+@router.post("/api/inventory/batches/{lot_id}/certificate/verify")
+def verify_certificate(
+    lot_id: int,
+    db: Db,
+    ctx: Annotated[routing.TenantContext, Depends(require("grn.inspect"))],
+) -> dict[str, Any]:
+    """A second person checks the certificate against the original: never the one who uploaded it."""
+    try:
+        batches.verify_certificate(db, ctx.user_id, lot_id)
+    except batches.BatchError as exc:
+        raise HTTPException(exc.status, str(exc)) from None
+    return {"lot_id": lot_id, "verified": True}
 
 
 @router.post("/api/inventory/safety-overrides", status_code=202)
