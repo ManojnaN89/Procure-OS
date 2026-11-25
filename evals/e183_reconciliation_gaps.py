@@ -1,0 +1,127 @@
+"""E183: the reconciliation gaps and the company boundary (block 13 RC1, RC2, TN1, R3).
+
+A supplier's statement covering February carries a January invoice and a payment dated 2 March: both are matched, not left
+"only theirs", and each carries the note that it falls outside the statement's period. A bank charge nobody of ours paid is
+open until a person marks it "not ours" with a reason, which closes its task. The order trace shows the closure state, and
+nothing of one company is visible to the other.
+
+Mutations this eval must catch: a payment dated outside the period left as only theirs; a closure query without the
+company in it.
+"""
+
+import blocks913 as b
+import lib
+from lib import D, Outcome
+
+ID = "E183"
+TITLE = "Statement periods, bank lines that are not ours, the trace, and the company boundary"
+REQUIREMENT = (
+    "Block 13 (R3, P1-39, OP-23 to OP-25): a statement line outside its period is matched and flagged; a difference is "
+    "explained by AP with a note; an open bank line a person marks not ours completes its task; the trace carries the "
+    "closure state; another company sees nothing"
+)
+
+
+def run(ctx) -> Outcome:
+    out = Outcome(True)
+    if not b.interface(
+        out,
+        "POST /api/reconciliation/vendor-statements",
+        "POST /api/reconciliation/bank-lines/{line_id}/not-ours",
+        "GET /api/trace/{no}",
+        "GET /api/purchase-orders/{no}",
+    ):
+        return out
+    out.notes.append("mutation it must catch: a line dated outside the statement's period left as only theirs")
+    out.notes.append("mutation it must catch: the trace's closure query without the company in it")
+    from fastapi.testclient import TestClient
+
+    from p2p.main import app
+
+    b.at(lib.TODAY)
+    world = lib.build_world("e183")
+    db = world.db
+    if not b.columns_present(out, db, "vendor_statement_line", "flag", "resolved_by"):
+        return out
+    client = TestClient(app)
+    po = b.plant_order(world, supplier_code="SUP-003", lines=[
+        {"item": "RM-09", "qty": 10, "price": "85.00", "rate": 18},
+    ])
+    b.receive(client, world, po, [{"line": 1, "qty": 10}])
+    inv = b.enter_invoice(
+        client, world, supplier_code="SUP-003", number="SWAE/2627/0301", on="2026-01-14",
+        lines=[{"po_no": po, "po_line_no": 1, "qty": 10, "unit_price": "85.00", "gst_rate": 18}],
+    )
+    if inv.status_code not in (200, 201):
+        out.find("high", f"the January invoice was refused: {inv.status_code}")
+        return out
+    no = inv.json().get("invoice")
+    no = no.get("no") if isinstance(no, dict) else no
+    total = D(b.one(world, "select total from invoice where no = :n", n=no))
+    statement = (
+        "date,type,document_no,amount,reference\n"
+        f"2026-01-14,invoice,SWAE/2627/0301,{total},\n"
+        "2026-03-02,payment,NEFT,1000.00,PAY-UNKNOWN\n"
+    )
+    uploaded = client.post(
+        "/api/reconciliation/vendor-statements?supplier=SUP-003&period_from=2026-02-01&period_to=2026-02-28",
+        files={"file": ("feb.csv", statement.encode(), "text/csv")},
+        headers=b.person(world, "AP"),
+    )
+    if uploaded.status_code != 200:
+        out.find("high", f"the February statement was refused: {uploaded.status_code} {uploaded.text[:200]}")
+        return out
+    results = uploaded.json().get("results", [])
+    out.metrics["statement rows"] = [(r.get("row_no"), r.get("outcome")) for r in results]
+    first = next((r for r in results if r.get("row_no") == 2), None)
+    if first is None or first.get("outcome") != "matched":
+        out.find("high", f"the January invoice inside a February statement is {first and first.get('outcome')}, not matched")
+    elif "period" not in str(first.get("flag", "")) + str(first.get("note", "")):
+        out.find("medium", f"the January line is not flagged as outside the period: {first}")
+    payment = next((r for r in results if r.get("row_no") == 3), None)
+    if payment and payment.get("outcome") == "only_theirs":
+        out.find("high", "a payment dated outside the statement's period was left as only theirs")
+    explained = client.post(
+        f"/api/reconciliation/vendor-statements/{uploaded.json().get('id')}/lines/3/resolve",
+        json={"note": "the supplier's own payment, not ours"},
+        headers=b.person(world, "AP"),
+    )
+    if explained.status_code not in (200, 201):
+        out.find("high", f"AP could not explain the difference: {explained.status_code} {explained.text[:160]}")
+    elif not b.all_rows(world, "select 1 from vendor_statement_line where resolved_by is not null"):
+        out.find("high", "the explanation kept no person")
+
+    # a bank charge nobody of ours paid
+    charge = (
+        "account,value_date,amount,utr,reference,narration,matched_payment_no\n"
+        f"CBA-01,{lib.TODAY},-17.70,,CHG000001,BANK CHARGES,\n"
+    )
+    client.post("/api/payment-runs/statement", files={"file": ("chg.csv", charge.encode(), "text/csv")},
+                headers=b.person(world, "Finance"))
+    line = b.one(world, "select id from bank_statement_line where narration ilike '%CHARGES%' order by id desc limit 1")
+    if line is None:
+        out.find("high", "the bank charge was not imported")
+    else:
+        not_ours = client.post(f"/api/reconciliation/bank-lines/{line}/not-ours", json={"reason": "bank charges"},
+                               headers=b.person(world, "Finance"))
+        if not_ours.status_code not in (200, 201):
+            out.find("high", f"the charge could not be marked not ours: {not_ours.status_code} {not_ours.text[:160]}")
+        db.expire_all()
+        if b.one(world, "select status from bank_statement_line where id = :i", i=line) != "not_ours":
+            out.find("high", "the bank line is not `not_ours` after the person said so")
+        if b.audit_rows(world, "bank_statement.not_ours") < 1:
+            out.find("high", "marking the line wrote no audit row")
+
+    trace = client.get(f"/api/trace/{no}", headers=b.person(world, "Finance"))
+    if trace.status_code == 200:
+        stage = next((x for x in trace.json().get("stages", []) if x.get("stage") == "po"), None)
+        item = (stage or {}).get("items", [{}])[0]
+        if "closure" not in item:
+            out.find("high", "the trace's order row carries no closure state")
+
+    other = b.second_company(ctx)
+    if client.get(f"/api/purchase-orders/{po}", headers=b.person(other, "Buyer")).status_code != 404:
+        out.find("high", "another company opened this order")
+    if client.get(f"/api/trace/{no}", headers=b.person(other, "Finance")).status_code != 404:
+        out.find("high", "another company read this trace")
+    return out
