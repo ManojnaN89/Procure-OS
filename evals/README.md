@@ -170,6 +170,61 @@ E48, E01; 4 approval E02, E41; 5 buying route E36; 6 quotes and selection E05, E
 E26; 13 reconcile and close E21, E26, E45. E34 (Apex) and E46 (Brightwave) walk all 13
 in the browser.
 
+## Blocks 9-13, written blind from their specs (E144-E183)
+
+These forty were written by a separate agent from `planning/specs/block9-spec.md` ... `block13-spec.md` alone, without
+reading the code they judge. Each recomputes its own answer from the dataset's CSV files and exact fractions, or from the
+figures the spec works out; `evals/blocks913.py` holds what they share (a live order planted from a dataset row, receipts,
+inspections, invoice entry, a second company for a tenant check) and two guards that turn a missing endpoint or column into
+one finding instead of a traceback. Every eval names the mutations it must catch in its notes.
+
+| ID | Checks |
+|---|---|
+| E144 | Goods above the order are held in quarantine, then accepted by the band's approver or returned (block 9 R1, R2, R2b) |
+| E145 | Someone other than the receiver inspects; the item's or the category's flag counts (R3, R3b, DF-35) |
+| E146 | A return document takes blocked goods back, the supplier is mailed, the replacement is an ordinary receipt (R4) |
+| E147 | A counted return after the invoice raises the recovery claim for exactly what was invoiced beyond (R5) |
+| E148 | Reversing a receipt undoes stock, line, order and budget inside the working-day window (R6, R6b, R6d) |
+| E149 | Rejected serials free the replacement, and a received one is refused (R7, DF-31) |
+| E150 | ERP receipts load by their keys, skip what was loaded, and move no stock (R8) |
+| E151 | Service reversal, scrap of blocked stock, the Quality permissions and the company boundary (R9-R11) |
+| E152 | Bills without an order only where the rule table says so; the limit on the total (block 10 N1-N3, B1/B2) |
+| E153 | Authorisation by the cost centre's owner, approval by amount, a rejection freeing the number (N1, N2, N4, N5, N7) |
+| E154 | The budget holds a bill from authorisation; a reason approves over it (N6) |
+| E155 | One live invoice per normalised number and per IRN, even racing (D1, D2, D3) |
+| E156 | A possible duplicate bill is asked about inside the window, and only bills are asked (D4) |
+| E157 | GST heads must fit the two states, GSTINs are checked, notes follow the same rules (G1-G3) |
+| E158 | A read invoice waits for AP, keeps the day it arrived, and the gate can never act alone (M1, M2, A1, P1) |
+| E159 | Invoice intake, drafts and bills never cross the company boundary (T1, P1) |
+| E160 | A price passes only within both the percent and the rupees (block 11 11.1, DF-12) |
+| E161 | GST rate and tax per line against the order, exactly `tax_line_abs` apart allowed (11.2) |
+| E162 | Invoiced never passes accepted, even with two entries at once; a quantity hold is never released (X, AT-05) |
+| E163 | A quantity hold is matched again when the goods arrive, and a price hold is not (11.4) |
+| E164 | Only the price variance rule's person accepts a price, never finance, the enterer or the receiver (11.5) |
+| E165 | Every stuck item is one case with an owner, a deadline and a re-check (11.6-11.7) |
+| E166 | Held stock, failed mails and failed jobs are cases; a live job is not claimed twice (11.8, DF-24) |
+| E167 | The invoice agent's causes and fixes follow the new reasons; its words change nothing (11.9, D54) |
+| E168 | Due dates and pay-by dates on the payment calendar, the MSME deadline and its interest (block 12 Y1, Y2) |
+| E169 | Tax at source proposed by the platform and confirmed by the tax owner (Y3, Y4) |
+| E170 | One live run per invoice, and a rejected run releases its items (Y5, Y5d) |
+| E171 | The run's own approver with a one-time code, and a payer who differs (Y6, Y6b) |
+| E172 | Recorded with evidence, settled by the bank, never an invented UTR (Y7) |
+| E173 | A failed or reversed payment reopens its invoices and undoes its settlement (Y8) |
+| E174 | An advance approved, paid, used by the invoice and recovered before the cancel (Y9, Y9b) |
+| E175 | Credit and debit notes take a second person and net, never negative; the boundary (Y10) |
+| E176 | A short-close below the limit is the buyer's, above it a person's, and stale if goods arrive (block 13 SC1, SC2) |
+| E177 | A flagged short-close always needs a person; an open advance keeps the order from closing (SC4) |
+| E178 | An order closes only when supply is done and money settled, and a note reopens it (TT1-TT3) |
+| E179 | GSTR-2B compared document by document, with nothing held (D-19) |
+| E180 | PPV, contract variance, market gap and saving are four lists with their own references (D47, DF-29) |
+| E181 | A month close freezes received-not-invoiced; a late document goes to the next open month (ME1, ME2) |
+| E182 | Every accounting voucher balances, to the right ledger, in one final export (2.6) |
+| E183 | Statement periods, bank lines that are not ours, the trace and the company boundary (RC1, RC2, TN1) |
+
+When they were first written, their branch had none of blocks 9-13. The latest run against A1's final head
+(`88fd50a`) is in `evals/results/a2b-head-final.md` (30 of 40 pass); each remaining row there is a product finding, not
+an eval-support problem.
+
 The planning capability (task 11b.1) is switched on for a company only after its eval passes with the scripted model and
 a live run (`--live`) meets this threshold, written before switch-on (D54 check 3, OP-24): over 20 live cases, 100% of
 accepted answers grounded (every number, date and document number in a tool result, causes equal to the engine's),
