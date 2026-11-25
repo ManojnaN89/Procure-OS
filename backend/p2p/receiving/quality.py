@@ -26,6 +26,7 @@ from p2p.formulas.stock import QTY
 from p2p.platform import audit
 from p2p.platform.sod import user
 from p2p.receiving import stock
+from p2p.receiving.batches import lot_of
 from p2p.requests import reservation
 
 QUALITIES = ("quarantine", "blocked")
@@ -56,19 +57,29 @@ class Decided:
 
 
 def _requalify(
-    db: Session, item: str, location: str, qty: Decimal, frm: str, to: str, ref: str, on: date, cost: Decimal | None
+    db: Session,
+    item: str,
+    location: str,
+    qty: Decimal,
+    frm: str,
+    to: str,
+    ref: str,
+    on: date,
+    cost: Decimal | None,
+    lot_id: int | None = None,
 ) -> None:
-    """Move `qty` from one quality to another: a pair of movements with the same reference."""
+    """Move `qty` from one quality to another: a pair of movements with the same reference, of the same batch when one
+    is named."""
     for sign, quality in ((-1, frm), (1, to)):
         db.execute(
             text(
                 "insert into stock_movement (id, item_code, location_code, date, type, qty, unit_cost, ref_doc, source, "
-                "quality) values (:id, :i, :l, :d, 'requalify', :q, :c, :r, 'platform', :k)"
+                "quality, lot_id) values (:id, :i, :l, :d, 'requalify', :q, :c, :r, 'platform', :k, :lot)"
             ),
             {
                 "id": f"SM-RQ-{ref}-{quality[:1].upper()}-{uuid.uuid4().hex[:8]}",
                 "i": item, "l": location, "d": on, "q": sign * qty, "c": cost if quality == "usable" else None,
-                "r": ref, "k": quality,
+                "r": ref, "k": quality, "lot": lot_id,
             },
         )  # fmt: skip
 
@@ -300,16 +311,20 @@ def receive_into_quarantine(
     cost: Decimal | None,
     by: str,
     on: date,
+    lot_id: int | None = None,
 ) -> int:
     """Goods that need inspection go into stock as quarantine at posting, waiting for the inspection. The caller commits."""
     db.execute(text("select pg_advisory_xact_lock(hashtext(:k))"), {"k": f"stock:{item}:{location}"})
     db.execute(
         text(
             "insert into stock_movement (id, item_code, location_code, date, type, qty, unit_cost, ref_doc, source, "
-            "quality) values (:id, :i, :l, :d, 'receipt', :q, :c, :r, 'platform', 'quarantine')"
+            "quality, lot_id) values (:id, :i, :l, :d, 'receipt', :q, :c, :r, 'platform', 'quarantine', :lot)"
         ),
-        {"id": f"SM-{gr_no}-{line_no}-Q", "i": item, "l": location, "d": on, "q": qty, "c": cost, "r": gr_no},
-    )
+        {
+            "id": f"SM-{gr_no}-{line_no}-Q", "i": item, "l": location, "d": on, "q": qty, "c": cost, "r": gr_no,
+            "lot": lot_id,
+        },
+    )  # fmt: skip
     return _new_hold(
         db, item, location, "quarantine", qty, f"Waiting for the inspection of {gr_no}", gr_no, "receipt", by,
         gr=(gr_no, line_no),
@@ -318,7 +333,7 @@ def receive_into_quarantine(
 
 def inspect_hold(
     db: Session, gr_no: str, line_no: int, counted: Decimal, excess: Decimal, rejected: Decimal,
-    reason: str | None, by: str, on: date,
+    reason: str | None, by: str, on: date, lot_id: int | None = None,
 ) -> tuple[int | None, int | None]:  # fmt: skip
     """The inspection decides a lot in quarantine: the counted part to usable, the excess stays in quarantine as the
     buyer's (a child hold, source `excess`), the rejected part to blocked with the reason. The caller commits. Returns
@@ -352,10 +367,11 @@ def inspect_hold(
             gr_no,
             on,
             _cost(db, h["item_code"], h["location_code"], gr_no),
+            lot_id,
         )
     blocked = None
     if rejected:
-        _requalify(db, h["item_code"], h["location_code"], rejected, "quarantine", "blocked", gr_no, on, None)
+        _requalify(db, h["item_code"], h["location_code"], rejected, "quarantine", "blocked", gr_no, on, None, lot_id)
         blocked = _new_hold(
             db, h["item_code"], h["location_code"], "blocked", rejected, why, gr_no, "decision", by,
             gr=(gr_no, line_no), parent=int(h["id"]),
@@ -374,17 +390,20 @@ def inspect_hold(
 
 def receive_excess(
     db: Session, gr_no: str, line_no: int, item: str, location: str, qty: Decimal, cost: Decimal | None, by: str,
-    on: date,
+    on: date, lot_id: int | None = None,
 ) -> int:  # fmt: skip
     """Goods above the order go into stock as quarantine at posting and wait for the buyer (C3). The caller commits."""
     db.execute(text("select pg_advisory_xact_lock(hashtext(:k))"), {"k": f"stock:{item}:{location}"})
     db.execute(
         text(
             "insert into stock_movement (id, item_code, location_code, date, type, qty, unit_cost, ref_doc, source, "
-            "quality) values (:id, :i, :l, :d, 'receipt', :q, :c, :r, 'platform', 'quarantine')"
+            "quality, lot_id) values (:id, :i, :l, :d, 'receipt', :q, :c, :r, 'platform', 'quarantine', :lot)"
         ),
-        {"id": f"SM-{gr_no}-{line_no}-X", "i": item, "l": location, "d": on, "q": qty, "c": cost, "r": gr_no},
-    )
+        {
+            "id": f"SM-{gr_no}-{line_no}-X", "i": item, "l": location, "d": on, "q": qty, "c": cost, "r": gr_no,
+            "lot": lot_id,
+        },
+    )  # fmt: skip
     return _new_hold(
         db, item, location, "quarantine", qty, f"Above the order on {gr_no}: waiting for the buyer", gr_no, "excess",
         by, gr=(gr_no, line_no),
@@ -406,9 +425,11 @@ def release_excess(db: Session, hold_id: int, by: str, on: date) -> Decimal:
         text("select pg_advisory_xact_lock(hashtext(:k))"), {"k": f"stock:{h['item_code']}:{h['location_code']}"}
     )
     cost = _cost(db, h["item_code"], h["location_code"], h["gr_no"])
+    lot = lot_of(db, h["gr_no"], h["gr_line_no"])
     _requalify(
-        db, h["item_code"], h["location_code"], qty, "quarantine", "usable", str(h["gr_no"] or hold_id), on, cost
-    )
+        db, h["item_code"], h["location_code"], qty, "quarantine", "usable", str(h["gr_no"] or hold_id), on, cost,
+        lot["id"] if lot else None,
+    )  # fmt: skip
     _close(db, hold_id, str(h["gr_no"] or hold_id))
     return qty
 

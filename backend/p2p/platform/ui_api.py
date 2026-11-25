@@ -2065,6 +2065,17 @@ def get_receipt(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
                 "rejected": _qty(ln["qty_rejected"]),
                 "excess": _qty(ln["qty_excess"]),
                 "excess_status": excess.get(int(ln["po_line_no"]), {}).get("status"),
+                # a line kept by batch shows which one, with its dates and what the lot is doing
+                **(
+                    {
+                        "batch_no": ln["batch_no"],
+                        "mfg_date": _day_iso(ln["mfg_date"]),
+                        "expiry_date": _day_iso(ln["expiry_date"]),
+                        "lot_id": ln["lot_id"],
+                    }
+                    if ln["batch_no"]
+                    else {}
+                ),
                 "reason": ln["reject_reason"],
                 "serials": [
                     {"serial": s["serial"], "status": s["status"]}
@@ -2105,6 +2116,9 @@ def receive_goods(
                 raw.get("reject_reason"),
                 [str(s) for s in raw.get("serials") or []] or None,
                 [str(s) for s in raw.get("rejected_serials") or []] or None,
+                str(raw["batch_no"]) if raw.get("batch_no") else None,
+                date.fromisoformat(str(raw["mfg_date"])) if raw.get("mfg_date") else None,
+                date.fromisoformat(str(raw["expiry_date"])) if raw.get("expiry_date") else None,
             )
             for raw in raw_lines
         ]
