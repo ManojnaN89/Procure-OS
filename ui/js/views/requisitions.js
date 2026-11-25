@@ -239,7 +239,7 @@ const RequisitionsView = {
     }
   },
 
-  ROUTE_LABEL: { contract: "contract", single_source: "single source", emergency: "emergency", reorder: "safe reorder", rfq: "quotes", direct: "direct buy", best_vendor: "best vendor" },
+  ROUTE_LABEL: { contract: "contract", single_source: "single source", emergency: "emergency", reorder: "safe reorder", rfq: "quotes", direct: "direct buy", best_vendor: "best supplier" },
 
   // The buying route, why it was chosen and every test it ran (D37), under the line's sourcing.
   routeNote(s) {

@@ -5,7 +5,7 @@ const RfqsView = {
 
   STATE_BADGE: { invited: "badge-sent", replied: "badge-received", declined: "badge-draft", failed: "badge-rejected", "not yet sent": "badge-waiting" },
 
-  ROUTE_WORDS: { contract: "Contract price", single_source: "Single source", emergency: "Emergency", reorder: "Safe reorder", rfq: "Quotation", direct: "Direct buy", best_vendor: "Best vendor" },
+  ROUTE_WORDS: { contract: "Contract price", single_source: "Single source", emergency: "Emergency", reorder: "Safe reorder", rfq: "Quotation", direct: "Direct buy", best_vendor: "Best supplier" },
 
   // the buying route that decided the line, in words, with the rule version it came from
   routeCell(l) {

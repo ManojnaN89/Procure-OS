@@ -37,7 +37,7 @@ const ContractsView = {
       <div class="page-header page-header-row">
         <div>
           <h1>Contracts</h1>
-          <p>Stored terms, value, and date range per vendor</p>
+          <p>Stored terms, value, and date range per supplier</p>
         </div>
         <div class="btn btn-primary" id="newContractBtn"><i class="ti ti-plus"></i>Store contract</div>
       </div>
@@ -57,7 +57,7 @@ const ContractsView = {
       const box = document.getElementById("contractForm");
       if (box.innerHTML) { box.innerHTML = ""; return; }
       let vendors = [];
-      try { vendors = await API.listVendors(); } catch { box.textContent = "Couldn't load vendors."; return; }
+      try { vendors = await API.listVendors(); } catch { box.textContent = "Couldn't load suppliers."; return; }
       box.innerHTML = `<div class="panel" style="margin-bottom:14px;"><div class="panel-title">Store a contract (saved as a draft; an approver activates it)</div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
           <select id="cSupplier" style="padding:6px;">${vendors.filter((v) => v.active).map((v) => `<option value="${escapeHtml(v.id)}">${escapeHtml(v.name)}</option>`).join("")}</select>
@@ -89,7 +89,7 @@ const ContractsView = {
       const now = new Date();
       wrap.innerHTML = `
         <table class="data-table">
-          <thead><tr><th>CONTRACT</th><th>VENDOR</th><th>CEILING</th><th>USED</th><th>ENDS</th></tr></thead>
+          <thead><tr><th>CONTRACT</th><th>SUPPLIER</th><th>CEILING</th><th>USED</th><th>ENDS</th></tr></thead>
           <tbody>
             ${rows.map((c) => {
               const endsSoon = c.status === "active" && c.end_date && (new Date(c.end_date) - now) / 86400000 <= 30;
