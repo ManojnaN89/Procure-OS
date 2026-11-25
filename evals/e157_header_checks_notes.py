@@ -92,14 +92,14 @@ def run(ctx) -> Outcome:
     po_gj = with_order("SUP-002", "RM-06", "38.00", 18)
     wrong_inter = po_invoice(po_gj, "SUP-002", "GJB/T/1", 100, "38.00", 18, cgst="342.00", sgst="342.00")
     text_ = blocked_for(wrong_inter)
-    if "cgst and sgst are due" not in text_.lower():
-        out.find("high", f"CGST and SGST on a Gujarat supplier's invoice are {text_}; the spec's head-rule refusal is due")
+    if "igst is due" not in text_.lower():
+        out.find("high", f"CGST and SGST on a Gujarat supplier's invoice are {text_}; IGST is due")
 
     po_mh = with_order("SUP-001", "RM-05", "180.00", 5)
     wrong_intra = po_invoice(po_mh, "SUP-001", "DCC/T/2", 100, "180.00", 5, igst="900.00")
     text_ = blocked_for(wrong_intra)
-    if "igst is due" not in text_.lower():
-        out.find("high", f"IGST within Maharashtra is {text_}; the spec's head-rule refusal is due")
+    if "cgst and sgst are due" not in text_.lower():
+        out.find("high", f"IGST within Maharashtra is {text_}; CGST and SGST are due")
 
     zero = po_invoice(po_gj, "SUP-002", "GJB/T/3", 10, "38.00", 0)
     if zero.status_code not in (200, 201):

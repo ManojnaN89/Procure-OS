@@ -210,8 +210,9 @@ one finding instead of a traceback. Every eval names the mutations it must catch
 | E182 | Every accounting voucher balances, to the right ledger, in one final export (2.6) |
 | E183 | Statement periods, bank lines that are not ours, the trace and the company boundary (RC1, RC2, TN1) |
 
-When they were written, the branch they were committed on had none of blocks 9-13: each reports the missing endpoints or
-migration columns as its one `high` finding. The results of that run are in `evals/results/blocks9-13.md`.
+When they were first written, their branch had none of blocks 9-13. The latest run against A1's final head
+(`88fd50a`) is in `evals/results/a2b-head-final.md` (30 of 40 pass); each remaining row there is a product finding, not
+an eval-support problem.
 
 The planning capability (task 11b.1) is switched on for a company only after its eval passes with the scripted model and
 a live run (`--live`) meets this threshold, written before switch-on (D54 check 3, OP-24): over 20 live cases, 100% of

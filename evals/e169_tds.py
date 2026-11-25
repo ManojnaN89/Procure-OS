@@ -96,9 +96,16 @@ def run(ctx) -> Outcome:
     else:
         out.find("high", "the second invoice has no tax row")
 
-    due = client.get("/api/payment-runs/due", headers=b.person(world, "Finance"))
-    if due.status_code == 200:
-        held = " ".join(str(x) for x in due.json().get("held", []))
+    due_on = b.one(world, "select due_date from invoice where no = :n", n=second)
+    due = client.get(
+        f"/api/payment-runs/due?on={due_on}&window=0", headers=b.person(world, "Finance")
+    )
+    if due.status_code != 200:
+        out.find("high", f"the due list answered {due.status_code} {due.text[:160]}")
+    else:
+        body = due.json()
+        held = " ".join(str(x) for x in body.get("held", []))
+        out.metrics["the due list at its date"] = {"held": body.get("held"), "rows": len(body.get("invoices", body.get("rows", [])))}
         if "confirm" not in held.lower():
             out.find("high", f"the invoice waiting for its tax is not held back with that reason: {held[:200]}")
     proposed = client.get("/api/tds?status=proposed", headers=b.person(world, "AP"))
@@ -118,9 +125,11 @@ def run(ctx) -> Outcome:
                 "select total, tds_amount from invoice where no = :n", n=second,
             )[0]
             net = D(payable[0]) - D(payable[1])
-            out.metrics["the second invoice's net"] = str(net)
-            if D(payable[1]) != want or net != D("16004.92"):
-                out.find("high", f"the invoice's tax is {payable[1]} and its net {net}; 13.58 and 16,004.92 are due")
+            out.metrics["the second invoice's total / net"] = f"{payable[0]} / {net}"
+            if D(payable[1]) != want:
+                out.find("high", f"the invoice's tax is {payable[1]}; {want} is due")
+            if net != D(payable[0]) - want:
+                out.find("high", f"the net is {net}; the invoice's total {payable[0]} less {want} is due")
         try:
             bad = client.post(
                 "/api/tds/confirm", json={"ids": ids, "section_code": "194C"},

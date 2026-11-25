@@ -87,6 +87,7 @@ def run(ctx) -> Outcome:
     if not b.columns_present(out, db, "invoice", "pay_by"):
         return out
     client = TestClient(app)
+    out.metrics["holidays loaded"] = b.load_reference(world)
     terms = next(r for r in b.master("payment_terms") if r["code"] == b.supplier("SUP-003")["payment_terms_code"])
     if int(terms["days"]) != 30:
         out.find("medium", f"SUP-003's terms are {terms['code']} ({terms['days']} days), not NET30")

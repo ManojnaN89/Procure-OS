@@ -71,7 +71,8 @@ def run(ctx) -> Outcome:
         status = b.one(world, "select status from invoice where no = :n", n=no)
         reasons = [x for group in b.all_rows(world, "select reasons from match_result where invoice_no = :n", n=no)
                    for x in (group[0] or [])]
-        head = "tax_head" in (b.one(world, "select block_reason from invoice where no = :n", n=no) or "")
+        block = b.all_rows(world, "select payment_block, block_reason from invoice where no = :n", n=no)[0]
+        head = block[0] == "tax" or "tax_head" in (block[1] or "") or "tax_head" in reasons
         if want is None:
             if status != "approved" or reasons:
                 wrong.append(f"{label}: {status} with {reasons}; within the tolerance is due")

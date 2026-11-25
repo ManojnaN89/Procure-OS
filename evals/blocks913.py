@@ -315,6 +315,63 @@ def load_history_orders(world: Any, dataset: Any = None) -> int:
     return count
 
 
+def load_reference(world: Any) -> int:
+    """The reference rows a company gets at creation: the central and state holidays and the bank rate.
+
+    `lib.build_world` creates the tenant with `load_reference=False`, so `ref_holiday` is empty and no calendar can know
+    that 25 December is closed. The rows are read from `data/reference/` as the platform's own loader does: the central
+    file with scope `central`, the state file with its state code.
+    """
+    db = world.db
+    reference = lib.ROOT / "data"
+    added = 0
+
+    def put(when: date, name: str, kind: str, scope: str) -> None:
+        nonlocal added
+        found = db.execute(
+            text("select 1 from ref_holiday where holiday_date = :d and scope = :s"), {"d": when, "s": scope}
+        ).first()
+        if found is None:
+            db.execute(
+                text(
+                    "insert into ref_holiday (holiday_date, name, kind, scope) "
+                    "values (:d, :n, :k, :s)"
+                ),
+                {"d": when, "n": name, "k": kind, "s": scope},
+            )
+            added += 1
+
+    for file_name, scope_of in (
+        ("holidays_2026_central_gazetted", lambda r: "central"),
+        ("holidays_central_2024_2025", lambda r: "central"),
+        ("holidays_state_MH_GJ_KA_2024_2026", lambda r: str(r.get("state_code") or "")),
+    ):
+        try:
+            rows_ = lib.rows("reference", file_name, reference)
+        except FileNotFoundError:
+            continue
+        for row in rows_:
+            kind = str(row.get("type") or "closed")
+            if kind == "working":
+                continue
+            scope = scope_of(row)
+            if scope:
+                put(date.fromisoformat(row["date"]), str(row.get("name") or "holiday"), kind, scope)
+    try:
+        for row in lib.rows("reference", "rbi_bank_rate", reference):
+            db.execute(
+                text(
+                    "insert into ref_rbi_bank_rate (effective_from, rate_pct) values (:d, :r) "
+                    "on conflict (effective_from) do nothing"
+                ),
+                {"d": date.fromisoformat(row["effective_from"]), "r": D(row["rate_pct"])},
+            )
+    except FileNotFoundError:
+        pass
+    db.commit()
+    return added
+
+
 def run_cli(*args: str) -> tuple[int, str]:
     """Run a documented CLI command (`python -m p2p.cli ...`) against this run's databases."""
     import os

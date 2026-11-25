@@ -48,7 +48,19 @@ def run(ctx) -> Outcome:
     po = b.plant_order(world, supplier_code="SUP-002", lines=[
         {"item": "RM-07", "qty": 100, "price": "95.00", "rate": 18},
     ])
-    b.receive(client, world, po, [{"line": 1, "qty": 100}])
+    received = b.receive(client, world, po, [{"line": 1, "qty": 100}])
+    if received.status_code != 200:
+        out.find("high", f"the receipt was refused: {received.status_code} {received.text[:160]}")
+        return out
+    if 1 in (received.json().get("pending_inspection") or []):
+        quality = b.ensure_org_user(world, "U11", "Swati Patil", "Quality")
+        b.ensure_role(world, "Quality", "grn.inspect", "stock.view")
+        accepted = b.inspect(
+            client, world, received.json()["receipt"], [{"line": 1, "qty": 100}], headers=quality
+        )
+        if accepted.status_code != 200:
+            out.find("high", f"the inspection was refused: {accepted.status_code} {accepted.text[:160]}")
+            return out
     inv = b.enter_invoice(
         client, world, supplier_code="SUP-002", number="GJB/2627/0812", on="2026-11-20",
         lines=[{"po_no": po, "po_line_no": 1, "qty": 100, "unit_price": "95.00", "gst_rate": 18}],
@@ -86,9 +98,14 @@ def run(ctx) -> Outcome:
         out.find("high", f"{len(unbalanced)} voucher(s) do not balance; first: {unbalanced[:3]}")
     payables = mapping.get("payable_msme" if sup["msme_category"] in ("micro", "small") else "payable_other")
     payable = sum((D(r["credit"]) for r in rows_ if r.get("ledger_code") == payables), D(0))
-    out.metrics["payable / taxable / IGST / TDS"] = f"{payable} / {taxable} / {igst} / {tds}"
-    if payable != taxable - tds:
-        out.find("high", f"the payable is {payable}; {taxable} less tax at source {tds} is due (tax has its own ledger)")
+    gross = D(b.one(world, "select total from invoice where no = :n", n=no))
+    out.metrics["payable / gross / taxable / IGST / TDS"] = f"{payable} / {gross} / {taxable} / {igst} / {tds}"
+    if payable != gross - tds:
+        out.find(
+            "high",
+            f"the payable is {payable}; the invoice's {gross} less tax at source {tds} is due "
+            "(the taxable and each GST head have their own debit)",
+        )
     gst = sum((D(r["debit"]) for r in rows_ if r.get("ledger_code") == mapping.get("gst_input_igst")), D(0))
     if gst != igst:
         out.find("high", f"the IGST input is {gst}; the invoice's is {igst}")

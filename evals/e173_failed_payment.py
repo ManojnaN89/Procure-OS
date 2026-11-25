@@ -92,6 +92,9 @@ def run(ctx) -> Outcome:
         out.find("high", "the credit line changed the payment with no person's act")
 
     line_id = b.one(world, "select id from bank_statement_line where direction = 'credit' order by id desc limit 1")
+    if line_id is None:
+        out.find("high", "the credit line naming our payment was not imported, so no failure could be marked")
+        return out
     failed = client.post(
         f"/api/payments/{payment}/failed",
         data={"reason": "beneficiary account closed", "value_date": str(lib.TODAY), "bank_line_id": str(line_id)},
