@@ -729,3 +729,33 @@ decline); no service sets that by hand. `cancelled_at` is a time, not a flag: th
 'request'` and `linked_id` the request's number (`requests/structure.attach`, audit `request.attach`); the request already
 carries `legal_entity_code` from WP1's trigger (0220).
 
+
+## Consolidation at sourcing (WP10, A11.1: the data only)
+
+`consolidation_rule` is a versioned, scope-inheriting rule like `forward_buy_rule`: a company row that states every
+figure, then category, item, or item-at-a-place rows that fill what they state from a date and inherit the rest. Its
+figures decide money and are cited, never computed in code: `window_days` (21: how far apart two need dates may be and
+still merge), `group_days` (5: the most a delivery may be brought forward), `ordering_cost_per_po` (500.00),
+`holding_cost_pct_pa` (18.0000), `min_saving_inr` (0.00: below it no proposal is made), `manager_above_saving` (NULL:
+the buyer confirms alone, switched on by data) and `expiry_working_days` (2: after which a proposal lapses). Version 1
+of the company row is the design default, not yet validated.
+
+`freight_rate` is a lane: what one delivery from a supplier costs, to a place or to a region (one of the two, never
+both), in force from a date. `per_delivery` NULL means the freight is *known to be unknown*, which is different from no
+row at all: the comparison shows freight unknown rather than zero. `item.shelf_life_days` and
+`item_location.storage_capacity` are physical facts (NULL: no limit) read by the engine, not ordering policy.
+
+`consolidation_proposal` is one group of approved request lines with the same item, place, supplier and unit, and the
+whole comparison (options A, B, C, D and X with every figure, reason, band, assumption and risk) in `options`,
+`figures`, `assumptions` and `risks`. It keeps `rule_version` and the `settings` it used, so a decision reproduces; at
+most one is `proposed` per lane. `saving` is the recommended option's saving on the comparison total, a management
+figure that never reaches the order. `consolidation_line` holds one request line while the proposal waits (`held`),
+then `ordered` or `released`; at most one live hold per request line.
+
+`po_line_source` is one row per request line an order line serves: its quantity, what was received and invoiced against
+it, its need date, the cost centre and GL the charge belongs to, and the source it was ordered on (`source_ref`: the
+route, contract or quote). A consolidated order line serves several request lines; a line split between suppliers is one
+order line per quote, which is why the "ordered once" key is `(request_no, request_line_no, source_ref)` and not just the
+request line. `po_line.request_no` / `request_line_no` stay and mean the earliest-need source, NULL when a line serves
+several; `po.request_no` stays the leading request. The view `po_request` (po_no, request_no, qty) is the truth of every
+request a purchase order serves, and a cancelled source stays as history but counts in neither.
