@@ -4,6 +4,7 @@ from datetime import date
 from decimal import Decimal
 
 import pytest
+
 from p2p.formulas.calendar import BusinessCalendar
 from p2p.formulas.mrp import (
     BomPart,
@@ -93,9 +94,7 @@ def test_the_explosion_uses_the_planned_make_quantity_and_offsets_each_level():
     pump = lines["PMP-100"]
     assert pump.planned_qty == dec("45")  # 50 needed, 5 on the shelf
     assert pump.order_by == d("2026-12-07")  # three working days before 10 December
-    assert lines["SMA-MOT"].gross == dec(
-        "45"
-    )  # children take the planned quantity, not the gross
+    assert lines["SMA-MOT"].gross == dec("45")  # children take the planned quantity, not the gross
     assert lines["SMA-MOT"].planned_qty == dec("35")  # 45 less the 10 on the shelf
     assert lines["SMA-MOT"].need_date == d("2026-12-07")
     # bearings: 2 per motor assembly
@@ -106,9 +105,7 @@ def test_the_explosion_uses_the_planned_make_quantity_and_offsets_each_level():
 
 def test_the_netting_shows_what_the_store_check_will_see():
     plan, parts, items, buckets = _pump()
-    rm06 = {line.item: line for line in explode(plan, parts, items, buckets, CAL)}[
-        "RM-06"
-    ]
+    rm06 = {line.item: line for line in explode(plan, parts, items, buckets, CAL)}["RM-06"]
     assert (rm06.on_hand, rm06.incoming, rm06.safety) == (
         dec("60"),
         dec("20"),
@@ -125,9 +122,7 @@ def test_scrap_is_added_to_the_component_quantity():
         "PMP-100": ItemFacts("PMP-100", "NOS", "make", 0, low_level=1),
         "RM-08": ItemFacts("RM-08", "KGS", "buy", 0, low_level=2),
     }
-    assert {ln.item: ln for ln in explode(plan, parts, items, {}, CAL)}[
-        "RM-08"
-    ].gross == dec("19.8")
+    assert {ln.item: ln for ln in explode(plan, parts, items, {}, CAL)}["RM-08"].gross == dec("19.8")
 
 
 def test_a_make_item_that_stock_covers_explodes_no_components():

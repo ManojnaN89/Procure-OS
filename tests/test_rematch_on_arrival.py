@@ -8,6 +8,7 @@ accepted can pass. A price block is never cleared by an arrival.
 from datetime import date
 from decimal import Decimal
 
+import pytest
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 from test_invoices import _goods, _invoice, ledger  # noqa: F401 - fixtures
@@ -76,16 +77,17 @@ def test_goods_waiting_for_inspection_are_matched_again_when_the_inspection_acce
 ) -> None:  # noqa: F811
     ledger.execute(text("update item set inspection_required = true where code = 'A'"))
     ledger.commit()
-    po_no, _ = _sent(ledger, qty="10", price="100")
+    po_no, logins = _sent(ledger, qty="10", price="100")
     _receive(ledger, po_no, "10")  # the receipt waits for inspection: nothing is accepted yet
     held = _invoice(ledger, po_no, "10", "100", number="INSP")
 
     assert held.reasons == ["qty_over_received"]
 
-    posted = goods.inspect(
-        ledger, ledger.execute(text("select no from goods_receipt")).scalar_one(),
-        [goods.Decision(1, D("10"), D("0"))], 1, as_of=TODAY,
-    )  # fmt: skip
+    gr_no = ledger.execute(text("select no from goods_receipt")).scalar_one()
+    with pytest.raises(goods.ReceiptError, match="cannot also inspect"):
+        goods.inspect(ledger, gr_no, [goods.Decision(1, D("10"), D("0"))], 1, as_of=TODAY)
+
+    posted = goods.inspect(ledger, gr_no, [goods.Decision(1, D("10"), D("0"))], logins["director"], as_of=TODAY)
 
     assert posted.rematched == [held.no]
     assert _row(ledger, held.no)["status"] == "approved"

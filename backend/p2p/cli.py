@@ -427,6 +427,7 @@ def main(argv: list[str] | None = None) -> int:
         print(
             f"{count(swept['open'], 'case')}: {swept['created']} opened, {swept['moved']} moved on, "
             f"{swept['resolved']} resolved"
+            + (f", {swept['skipped']} left for a person (nobody may act)" if swept["skipped"] else "")
         )
         return 0
     if args.group == "demo":

@@ -11,6 +11,7 @@ bills' `invoice_authorise`, `invoice_approve` and `invoice_sender_check`, join t
 then gives each its `case_key` like any other task row.
 """
 
+import logging
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
@@ -28,6 +29,7 @@ CASE_KINDS = ("exception", "email_failed", "job_failed")
 SYSTEM = Actor("service", "case_sweep")
 SWEEP_JOB = "case_sweep"
 HOURS_PER_DAY = 9
+log = logging.getLogger(__name__)
 
 
 class CaseError(Exception):
@@ -142,14 +144,18 @@ def _calendar(db: Session) -> BusinessCalendar:
 
 
 def sweep(db: Session, tenant: str, now: datetime | None = None) -> dict[str, int]:
-    """Give every stuck row its one case, move it to a changed next step, and complete the ones no longer stuck."""
+    """Give every stuck row its one case, move it to a changed next step, and complete the ones no longer stuck.
+
+    A row nobody may act on is reported and left for a person (a company still being set up has no administrator): it
+    never fails the sweep, so the cases that do have an owner keep being made and resolved.
+    """
     now = now or datetime.now(UTC)
     today = now.astimezone(IST).date()
     cal = _calendar(db)
     sla = _sla(db)
     rows = exceptions.collect(db, today, cal)
     current: dict[str, exceptions.Stuck] = {}
-    created = moved = resolved = 0
+    created = moved = resolved = skipped = 0
     for s in rows:
         key = _key(s)
         current[key] = s
@@ -167,8 +173,17 @@ def sweep(db: Session, tenant: str, now: datetime | None = None) -> dict[str, in
                     {"k": key, "st": s.owner, "i": s.task_id},
                 )
                 continue
+        try:
+            if case is None:
+                who, nobody = assignee(db, tenant, s)
+            else:
+                task_id, who, _due, step, _status, _chain = case
+                new_who = assignee(db, tenant, s)[0] if step != s.owner else who
+        except CaseError as exc:
+            log.warning("case not opened or moved, nobody may act: %s: %s", key, exc)
+            skipped += 1
+            continue
         if case is None:
-            who, nobody = assignee(db, tenant, s)
             title = ("No one may act: " if nobody else "") + s.reason
             task_id = tasks.create_task(
                 db,
@@ -193,9 +208,7 @@ def sweep(db: Session, tenant: str, now: datetime | None = None) -> dict[str, in
             db.commit()
             created += 1
             continue
-        task_id, who, _due, step, _status, _chain = case
         if step != s.owner:
-            new_who, _nobody = assignee(db, tenant, s)
             due = sla_due(now, sla, cal)
             db.execute(
                 text(
@@ -232,7 +245,7 @@ def sweep(db: Session, tenant: str, now: datetime | None = None) -> dict[str, in
             audit.record(db, SYSTEM, "case.resolved", "task", case["id"], after={"resolution": "resolved"})
             resolved += 1
     db.commit()
-    return {"open": len(current), "created": created, "moved": moved, "resolved": resolved}
+    return {"open": len(current), "created": created, "moved": moved, "resolved": resolved, "skipped": skipped}
 
 
 def _json(value: Any) -> str:

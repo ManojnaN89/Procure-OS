@@ -318,7 +318,11 @@ def reset_company(
             # the ERP-MRP demo: the company is built from the simulated ERP (item master, BOMs, stock, open POs and the
             # production plan), and is left ready for the planner's Run MRP. The plan is the ERP's, not a file upload.
             result.sync = sync_from_erp(db, slug, folder, erp_name=f"{demo.short_name or demo.name} ERP")
-        if not with_mrp and not with_order and any((folder / "inputs" / f"{kind}.csv").is_file() for kind in DEMAND_KINDS):
+        if (
+            not with_mrp
+            and not with_order
+            and any((folder / "inputs" / f"{kind}.csv").is_file() for kind in DEMAND_KINDS)
+        ):
             # the walk-through's company starts with the files to upload, not the demand already loaded
             result.demand = import_demand(db, folder, tenant=slug)
             if result.demand.rejected:

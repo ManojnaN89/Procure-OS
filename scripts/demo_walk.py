@@ -60,9 +60,7 @@ class Report:
         print(f"    ok  {what}")
 
     def problem(self, what: str) -> None:
-        if (
-            what not in self.problems
-        ):  # a page that broke once logs it once, not on every reload
+        if what not in self.problems:  # a page that broke once logs it once, not on every reload
             self.problems.append(what)
         print(f"    !!  {what}")
 
@@ -81,9 +79,7 @@ def base_env_file() -> Path | None:
     """The `.env` whose database server this run borrows: this checkout's, else the repository a worktree belongs to."""
     for folder in (REPO, *REPO.parents):
         candidate = folder / ".env"
-        if candidate.is_file() and "CONTROL_DATABASE_URL" in candidate.read_text(
-            encoding="utf-8"
-        ):
+        if candidate.is_file() and "CONTROL_DATABASE_URL" in candidate.read_text(encoding="utf-8"):
             return candidate
     return None
 
@@ -101,9 +97,7 @@ def owner_server_url(env_file: Path | None) -> str:
         return os.environ["CONTROL_DATABASE_URL"]
     from p2p.config import get_settings
 
-    return make_url(get_settings().control_database_url).render_as_string(
-        hide_password=False
-    )
+    return make_url(get_settings().control_database_url).render_as_string(hide_password=False)
 
 
 def default_shots() -> Path:
@@ -153,16 +147,15 @@ class Run:
     procs: list[subprocess.Popen] = field(default_factory=list)
     log_dir: Path = field(default_factory=Path)
     report: Report = field(default_factory=Report)
-    _logs: list[Any] = field(
-        default_factory=list
-    )  # the files the API and the worker write to, closed on the way out
+    _logs: list[Any] = field(default_factory=list)  # the files the API and the worker write to, closed on the way out
 
     # ---- the databases ----
 
     def make_databases(self) -> None:
         """A control database of this run's own, migrated, with the app's restricted login."""
-        from p2p.platform.scratch_db import ScratchControlDb, ScratchDatabaseInUse
         from sqlalchemy.exc import OperationalError
+
+        from p2p.platform.scratch_db import ScratchControlDb, ScratchDatabaseInUse
 
         self.scratch = ScratchControlDb(self._server_url, self.control_db)
         try:
@@ -170,9 +163,9 @@ class Run:
         except OperationalError as exc:
             raise SystemExit(
                 f"the local Postgres is not reachable ({exc.orig}); start it with `docker compose up -d`"
-            )
+            ) from exc
         except ScratchDatabaseInUse as exc:
-            raise SystemExit(str(exc))
+            raise SystemExit(str(exc)) from exc
         self.db_url = self.scratch.url
         self.env["CONTROL_DATABASE_URL"] = self.db_url
         self.cli("control", "migrate")
@@ -189,9 +182,7 @@ class Run:
 
     def cli(self, *args: str) -> None:
         """A p2p command as this run's owner: `control migrate`, `demo reset ...`."""
-        self._stream(
-            [str(PY), "-m", "p2p.cli", *args], what=f"p2p.cli {' '.join(args)}"
-        )
+        self._stream([str(PY), "-m", "p2p.cli", *args], what=f"p2p.cli {' '.join(args)}")
 
     # ---- the company ----
 
@@ -227,13 +218,9 @@ class Run:
             if self._http_alive():
                 return
             if self.procs[-1].poll() is not None:
-                raise SystemExit(
-                    f"the API stopped at once; read {self.log_dir / 'api.log'}"
-                )
+                raise SystemExit(f"the API stopped at once; read {self.log_dir / 'api.log'}")
             time.sleep(0.5)
-        raise SystemExit(
-            f"the API did not answer on port {self.port} in {API_READY_SECONDS} seconds"
-        )
+        raise SystemExit(f"the API did not answer on port {self.port} in {API_READY_SECONDS} seconds")
 
     def start_worker(self) -> None:
         self.procs.append(self._spawn([str(PY), "-m", "p2p.cli", "worker"], "worker"))
@@ -247,27 +234,23 @@ class Run:
         box = credentials(REPO / ".dev-credentials")
         email, password = box.get("admin2", ("", ""))
         body = json.dumps({"email": email, "password": password}).encode()
-        request = urllib.request.Request(
+        request = urllib.request.Request(  # noqa: S310 - this run's own local URL
             f"{self.url}/api/auth/login",
             data=body,
             headers={"Content-Type": "application/json"},
         )
         try:
-            with urllib.request.urlopen(request, timeout=20) as res:
+            with urllib.request.urlopen(request, timeout=20) as res:  # noqa: S310 - this run's own local URL
                 if res.status == 200:
                     return
-                raise SystemExit(
-                    f"the app on {self.url} answered a sign-in with {res.status}"
-                )
+                raise SystemExit(f"the app on {self.url} answered a sign-in with {res.status}")
         except urllib.error.HTTPError as exc:
             raise SystemExit(
                 f"the app on {self.url} refused the login this run wrote ({exc.code}): "
                 "the two are not looking at the same company database"
             ) from exc
         except (urllib.error.URLError, TimeoutError) as exc:
-            raise SystemExit(
-                f"the app on {self.url} did not answer a sign-in: {exc}"
-            ) from exc
+            raise SystemExit(f"the app on {self.url} did not answer a sign-in: {exc}") from exc
 
     def stop_all(self) -> None:
         """Stop this run's own processes: the worker and API it started, and anything left on its port."""
@@ -285,7 +268,7 @@ class Run:
         import urllib.request
 
         try:
-            with urllib.request.urlopen(f"{self.url}/api/health", timeout=2) as res:
+            with urllib.request.urlopen(f"{self.url}/api/health", timeout=2) as res:  # noqa: S310 - local URL
                 return res.status == 200
         except (urllib.error.URLError, TimeoutError, ConnectionError):
             return False
@@ -293,7 +276,7 @@ class Run:
     def _spawn(self, command: list[str], what: str) -> subprocess.Popen:
         log = (self.log_dir / f"{what}.log").open("wb")
         self._logs.append(log)
-        return subprocess.Popen(
+        return subprocess.Popen(  # noqa: S603 - this run's own python and npm
             command,
             cwd=BACKEND,
             env=self.env,
@@ -308,7 +291,7 @@ class Run:
         """Run a command to the end; its output goes to the log file and, when it fails, to the screen."""
         log_path = self._log_path(what)
         with log_path.open("wb") as log:
-            done = subprocess.run(
+            done = subprocess.run(  # noqa: S603 - this run's own python
                 command,
                 check=False,
                 cwd=BACKEND,
@@ -327,8 +310,8 @@ class Run:
 
     def _pids_on_port(self) -> list[int]:
         """Whoever listens on this run's port — a leftover from an earlier walk, never the shared app on 8000."""
-        found = subprocess.run(
-            ["netstat", "-ano", "-p", "tcp"],
+        found = subprocess.run(  # noqa: S603 - netstat is on PATH on this machine
+            ["netstat", "-ano", "-p", "tcp"],  # noqa: S607
             capture_output=True,
             text=True,
             check=False,
@@ -336,18 +319,16 @@ class Run:
         pids = set()
         for line in found.splitlines():
             parts = line.split()
-            if (
-                len(parts) >= 5
-                and parts[3] == "LISTENING"
-                and parts[1].endswith(f":{self.port}")
-            ):
+            if len(parts) >= 5 and parts[3] == "LISTENING" and parts[1].endswith(f":{self.port}"):
                 pids.add(int(parts[4]))
         return sorted(pids)
 
     @staticmethod
     def _kill_tree(pid: int) -> None:
-        subprocess.run(
-            ["taskkill", "/PID", str(pid), "/T", "/F"], check=False, capture_output=True
+        subprocess.run(  # noqa: S603 - taskkill is on PATH on this machine
+            ["taskkill", "/PID", str(pid), "/T", "/F"],  # noqa: S607
+            check=False,
+            capture_output=True,
         )
 
 
@@ -388,12 +369,8 @@ class Walk:
         path = self._shot_name(name)
         if scroll:
             with contextlib.suppress(Exception):
-                self.page.locator(scroll).first.evaluate(
-                    "el => el.scrollIntoView({block: 'start'})"
-                )
-                self.page.evaluate(
-                    "window.scrollBy(0, -96)"
-                )  # clear of the fixed top bar
+                self.page.locator(scroll).first.evaluate("el => el.scrollIntoView({block: 'start'})")
+                self.page.evaluate("window.scrollBy(0, -96)")  # clear of the fixed top bar
                 self.page.wait_for_timeout(300)
         self.page.screenshot(path=str(path), full_page=full)
         self.report.shots.append(path)
@@ -421,8 +398,7 @@ class Walk:
                 return
             self.page.wait_for_timeout(150)
         raise StepFailed(
-            f"{needle!r} never appeared on {where or self.page.url}"
-            f"; the screen says: {self.text()[:400]!r}"
+            f"{needle!r} never appeared on {where or self.page.url}; the screen says: {self.text()[:400]!r}"
         )
 
     def must_show(self, *needles: str, where: str = "", timeout: int = 15000) -> None:
@@ -433,9 +409,7 @@ class Walk:
 
     def absent(self, needle: str, *, where: str = "") -> None:
         if self.says(needle):
-            raise StepFailed(
-                f"{needle!r} is on {where or self.page.url} and should not be"
-            )
+            raise StepFailed(f"{needle!r} is on {where or self.page.url} and should not be")
 
     def leaked_ids(self, *, where: str) -> None:
         """A person is named by a name, never by the row that holds them: 'user:2' on a screen is a note, not a pass."""
@@ -481,9 +455,7 @@ class Walk:
         want = f"#/{route.strip('/')}"
         try:
             if self.page.evaluate("() => location.hash") == want:
-                self.page.reload(
-                    wait_until="domcontentloaded"
-                )  # the same screen again: draw it afresh
+                self.page.reload(wait_until="domcontentloaded")  # the same screen again: draw it afresh
             else:
                 self.page.evaluate("(h) => { location.hash = h; }", want)
         except Exception as exc:
@@ -508,9 +480,7 @@ class Walk:
         try:
             self.page.locator(selector).first.click(timeout=timeout)
         except Exception as exc:
-            raise StepFailed(
-                f"could not press {selector} on {name}: {type(exc).__name__}"
-            ) from exc
+            raise StepFailed(f"could not press {selector} on {name}: {type(exc).__name__}") from exc
         self.must_show(*expect, where=name, timeout=max(timeout, 30000))
         self.page.wait_for_timeout(settle)
         self.shot(name, scroll=scroll)
@@ -525,13 +495,9 @@ class Walk:
     ) -> None:
         """Press a button by its words (Test connection, Sync now) and screenshot what it did."""
         try:
-            self.page.get_by_role("button", name=text, exact=True).first.click(
-                timeout=timeout
-            )
+            self.page.get_by_role("button", name=text, exact=True).first.click(timeout=timeout)
         except Exception as exc:
-            raise StepFailed(
-                f"could not press the button {text!r} on {name}: {type(exc).__name__}"
-            ) from exc
+            raise StepFailed(f"could not press the button {text!r} on {name}: {type(exc).__name__}") from exc
         self.must_show(*expect, where=name, timeout=max(timeout, 30000))
         self.page.wait_for_timeout(400)
         self.shot(name)
@@ -546,25 +512,19 @@ class Walk:
             self.page.locator("#loginEmail").wait_for(state="visible", timeout=20000)
             self.page.fill("#loginEmail", email)
             self.page.fill("#loginPassword", password)
-            with self.page.expect_response(
-                lambda r: "/api/auth/login" in r.url, timeout=20000
-            ) as answered:
+            with self.page.expect_response(lambda r: "/api/auth/login" in r.url, timeout=20000) as answered:
                 self.page.locator("#loginButton").click()
             status = answered.value.status
             if status != 200:
                 said = ""
                 with contextlib.suppress(Exception):
                     said = self.page.locator("#loginError").inner_text()
-                raise StepFailed(
-                    f"{who} ({email}): the sign-in answered {status} {said}".strip()
-                )
+                raise StepFailed(f"{who} ({email}): the sign-in answered {status} {said}".strip())
             self._app_ready()
         except StepFailed:
             raise
         except Exception as exc:
-            raise StepFailed(
-                f"{who} ({email}) could not sign in: {type(exc).__name__} {exc}"
-            ) from exc
+            raise StepFailed(f"{who} ({email}) could not sign in: {type(exc).__name__} {exc}") from exc
         self.page.wait_for_timeout(500)
 
     # ---- act 1: the data comes from the ERP (Kavita Bhosale, ERP administrator) ----
@@ -608,9 +568,7 @@ class Walk:
         self.go("boms", name="boms", expect="Every bill of materials the ERP sends")
         self.must_show("PMP-100", "PMP-200", where="the bills of materials")
         self.page.locator("button.bom-toggle", has_text="PMP-100").first.click()
-        self.wait_text(
-            "Quantity per is what one", where="the PMP-100 bill of materials"
-        )
+        self.wait_text("Quantity per is what one", where="the PMP-100 bill of materials")
         self.page.wait_for_timeout(500)
         self.shot("boms-pmp-100", scroll="tr[data-parent='PMP-100']")
         self.must_show("RM-06", where="the PMP-100 bill of materials")
@@ -680,9 +638,7 @@ class Walk:
         self.wait_text("Confirm: set this aside", where="the check")
         self.page.wait_for_timeout(900)
         self.shot("store-check-open")
-        self.must_show(
-            "20 in quarantine", "5 blocked", "RM-06", where="RM-06 on the check"
-        )
+        self.must_show("20 in quarantine", "5 blocked", "RM-06", where="RM-06 on the check")
 
         self.press(
             "#scConfirm",
@@ -704,9 +660,7 @@ class Walk:
         self.must_show("REQ-CKN-2627-00002", where="Requests")
         self.must_show("₹4,51,562.80", where="the request's amount in the list")
 
-        self.page.locator(
-            'tr[data-id^="REQ-"]', has_text="REQ-CKN-2627-00002"
-        ).first.click()
+        self.page.locator('tr[data-id^="REQ-"]', has_text="REQ-CKN-2627-00002").first.click()
         self.wait_text("Automatic restock", where="the request")
         self.page.wait_for_timeout(900)
         self.request_url = self.page.url
@@ -729,9 +683,7 @@ class Walk:
         self.page.wait_for_timeout(700)
         self.shot("request-approver")
         self.must_show("Approve", where="the director's decision")
-        self.press(
-            "#approveBtn", name="request-approved", expect=("Approved",), settle=800
-        )
+        self.press("#approveBtn", name="request-approved", expect=("Approved",), settle=800)
 
     def wait_for_rfqs(self) -> None:
         """Wait for the worker to turn the approved request into quotation requests (nothing is sent until a buyer).
@@ -752,9 +704,7 @@ class Walk:
                 self.page.wait_for_timeout(500)
                 self.shot("tracker-rfq")
                 self.must_show(found.group(0), where="the plan line's RFQ stage")
-                named = [
-                    no for no in ("RFQ-2627-00002", "RFQ-2627-00003") if self.says(no)
-                ]
+                named = [no for no in ("RFQ-2627-00002", "RFQ-2627-00003") if self.says(no)]
                 if named and named != ["RFQ-2627-00002"]:
                     self.report.note(
                         "One request answered by two RFQs: the Plan to RFQ stage keeps the newest only, so the pump "
@@ -776,9 +726,7 @@ class Walk:
                 self.leaked_ids(where="Plan to RFQ")
                 return
             self.page.wait_for_timeout(2000)
-        raise StepFailed(
-            f"the worker made no RFQ for the request in {WORKER_WAIT_SECONDS} seconds"
-        )
+        raise StepFailed(f"the worker made no RFQ for the request in {WORKER_WAIT_SECONDS} seconds")
 
     # ---- act 5: the buyer has an RFQ ready (Neha Kulkarni, Buyer) ----
 
@@ -797,9 +745,7 @@ class Walk:
         # the plan line the RFQ answers is drawn above it: it must name this RFQ, not a brother made from the same
         # request (a service question, noted rather than failed: see plan_tracker._rfqs)
         strip = self.page.locator("#rfqPlan").inner_text()
-        others = [
-            no for no in re.findall(r"RFQ-\d{4}-\d{5}", strip) if no != "RFQ-2627-00002"
-        ]
+        others = [no for no in re.findall(r"RFQ-\d{4}-\d{5}", strip) if no != "RFQ-2627-00002"]
         if others:
             self.report.note(
                 "The Plan to RFQ strip on an RFQ's own page names "
@@ -816,15 +762,11 @@ class Walk:
         self.wait_text("will receive", where="the letter's preview", timeout=20000)
         self.page.wait_for_timeout(700)
         self.shot("rfq-preview", scroll="#rfqPreview")
-        self.must_show(
-            "Subject:", "Attached", "KB", where="the letter and its two attachments"
-        )
+        self.must_show("Subject:", "Attached", "KB", where="the letter and its two attachments")
         self.must_show("5 KB", "6 KB", where="the PDF and the Excel quote form")
         self.must_show("Please reply by", where="when the supplier answers")
         if addressed:
-            self.must_show(
-                f"What {addressed} will receive", where="the letter's addressee"
-            )
+            self.must_show(f"What {addressed} will receive", where="the letter's addressee")
         self.must_show("RFQ-2627-00002", where="the letter's own number")
 
     # ---- the same two screens on a bigger display ----
@@ -887,9 +829,7 @@ def build_run(args: argparse.Namespace) -> Run:
 
     shots = Path(args.shots) if args.shots else default_shots()
     shots.mkdir(parents=True, exist_ok=True)
-    for old in shots.glob(
-        "[0-9][0-9]-*.png"
-    ):  # this walk's own screenshots from an earlier run
+    for old in shots.glob("[0-9][0-9]-*.png"):  # this walk's own screenshots from an earlier run
         old.unlink()
     log_dir = shots.parent / "logs"
     log_dir.mkdir(parents=True, exist_ok=True)
@@ -907,17 +847,11 @@ def build_run(args: argparse.Namespace) -> Run:
     )
     stamp = hashlib.sha256(f"{args.control_db}:{run.port}".encode()).digest()
     run.env = {
-        **{
-            k: v
-            for k, v in os.environ.items()
-            if not k.startswith(("P2P_", "CONTROL_DATABASE", "APP_DATABASE"))
-        },
+        **{k: v for k, v in os.environ.items() if not k.startswith(("P2P_", "CONTROL_DATABASE", "APP_DATABASE"))},
         "P2P_TENANT_DB_PREFIX": args.prefix,
         "APP_DATABASE_USER": f"{args.control_db}_app",
         "APP_DATABASE_PASSWORD": f"walk-{stamp.hex()[:20]}",
-        "TENANT_SECRET_KEY": base64.urlsafe_b64encode(
-            hashlib.sha256(stamp + b"tenant").digest()
-        ).decode(),
+        "TENANT_SECRET_KEY": base64.urlsafe_b64encode(hashlib.sha256(stamp + b"tenant").digest()).decode(),
         "JWT_SECRET": hashlib.sha256(stamp + b"jwt").hexdigest(),
         "PUBLIC_BASE_URL": run.url,
         "SMTP_HOST": os.environ.get("SMTP_HOST", "127.0.0.1"),
@@ -937,7 +871,7 @@ def walk_browser(run: Run) -> None:
     except ImportError:
         raise SystemExit(
             "playwright is not in backend/.venv: pip install playwright (then `playwright install chromium`)"
-        )
+        ) from None
 
     box = credentials(REPO / ".dev-credentials")
     pages = sync_playwright().start()
@@ -945,9 +879,7 @@ def walk_browser(run: Run) -> None:
         browser = pages.chromium.launch(headless=not run.headed)
     except Exception as exc:  # noqa: BLE001
         pages.stop()
-        raise SystemExit(
-            f"chromium did not start ({exc}); run `python -m playwright install chromium`"
-        )
+        raise SystemExit(f"chromium did not start ({exc}); run `python -m playwright install chromium`") from exc
     try:
         page = browser.new_page(viewport={"width": 1366, "height": 768})
         page.set_extra_http_headers({"Cache-Control": "no-cache", "Pragma": "no-cache"})
@@ -960,9 +892,7 @@ def walk_browser(run: Run) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(
-        description="Walk the ERP -> MRP -> RFQ demo with a screenshot per step."
-    )
+    parser = argparse.ArgumentParser(description="Walk the ERP -> MRP -> RFQ demo with a screenshot per step.")
     parser.add_argument(
         "--url",
         help="the app to walk as it stands (default: this run's own company, API and worker on its own port)",
@@ -971,21 +901,15 @@ def main(argv: list[str] | None = None) -> int:
         "--shots",
         help="where the screenshots go (default: planning/agent-logs/overnight/screens)",
     )
-    parser.add_argument(
-        "--tenant", default="apex", help="the demo company to rebuild (default: apex)"
-    )
+    parser.add_argument("--tenant", default="apex", help="the demo company to rebuild (default: apex)")
     parser.add_argument(
         "--port",
         type=int,
         default=DEFAULT_PORT,
         help=f"the API's port (default: {DEFAULT_PORT})",
     )
-    parser.add_argument(
-        "--control-db", default="p2p_on_walk_ctl", help="this run's control database"
-    )
-    parser.add_argument(
-        "--prefix", default="pow_", help="this run's company-database prefix"
-    )
+    parser.add_argument("--control-db", default="p2p_on_walk_ctl", help="this run's control database")
+    parser.add_argument("--prefix", default="pow_", help="this run's company-database prefix")
     parser.add_argument(
         "--no-reset",
         action="store_true",
@@ -1000,26 +924,20 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     os.environ.setdefault("PYTHONIOENCODING", "utf-8")
-    with contextlib.suppress(
-        Exception
-    ):  # the console on Windows is not UTF-8: the rupee sign in a check must print
+    with contextlib.suppress(Exception):  # the console on Windows is not UTF-8: the rupee sign in a check must print
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
         sys.stderr.reconfigure(encoding="utf-8", errors="replace")
     sys.path.insert(0, str(BACKEND))
     run = build_run(args)
     own_api = args.url is None  # a walk of someone else's app starts and stops nothing
-    print(
-        f"walk {run.tenant} on {run.url}; screenshots to {run.shots}; logs to {run.log_dir}"
-    )
+    print(f"walk {run.tenant} on {run.url}; screenshots to {run.shots}; logs to {run.log_dir}")
 
     try:
         if own_api:
             # this run's own company, its own API and worker; a walk of an app that is already up touches nothing
             run.make_databases()
             if not args.no_reset:
-                print(
-                    f"rebuilding {run.tenant} from the simulated ERP (demo reset {run.tenant} --mrp)"
-                )
+                print(f"rebuilding {run.tenant} from the simulated ERP (demo reset {run.tenant} --mrp)")
                 run.build_company()
             run.start_api()
             run.start_worker()

@@ -165,6 +165,25 @@ def test_a_case_no_longer_stuck_is_resolved_by_the_next_sweep(ledger: Session, o
     assert (case["status"], case["resolution"]) == ("done", "resolved")
 
 
+def test_a_row_nobody_may_act_on_is_reported_and_does_not_fail_the_sweep(ledger: Session, outbox: Outbox) -> None:  # noqa: F811
+    """A ₹0.00 TDS row on the statutory 194Q default waits for the tax owner; with nobody holding tds.confirm the
+    sweep leaves it for a person and reports it, instead of failing every other case."""
+    po_no, logins = _goods(ledger, qty="10", price="1000")
+    ap = _ap(ledger)
+    held = _invoice(ledger, po_no, "10", "1060", number="SW-9", user=ap)  # blocked: a case of its own
+    other, _ = _goods(ledger, qty="12", price="1000", cat="C2", logins=logins)
+    _invoice(ledger, other, "12", "1000", number="SW-9B")  # approved: its ₹0.00 194Q row waits for the tax owner
+    (section, amount) = ledger.execute(
+        text("select section_code, amount from tds_entry where status = 'proposed'")
+    ).one()
+    assert (section, amount) == ("194Q", D("0.00"))
+
+    done = exception_cases.sweep(ledger, ledger.info["slug"], NOW + timedelta(days=10))
+
+    assert done["skipped"] >= 1
+    assert _case_for(ledger, f"invoice:{held.no}")["status"] in ("open", "overdue")  # the other cases were made
+
+
 def test_a_person_cannot_close_an_exception_case_by_hand_and_the_recheck_refuses_a_stuck_one(
     ledger: Session, outbox: Outbox
 ) -> None:  # noqa: F811
