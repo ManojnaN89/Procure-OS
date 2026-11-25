@@ -205,6 +205,27 @@ def test_a_row_nobody_may_act_on_is_reported_and_does_not_fail_the_sweep(ledger:
     )  # reported once a day, not on every sweep
 
 
+def test_a_job_that_failed_its_last_attempt_gets_a_case_on_the_next_sweep(ledger: Session, outbox: Outbox) -> None:  # noqa: F811
+    # E166: the worker may die before it opens the case; the sweep picks the failed job up for the first administrator
+    admin = _admin(ledger)
+    with tenants.control_engine().begin() as control:
+        job_id = int(
+            control.execute(
+                text(
+                    "insert into job (tenant_slug, kind, payload, status, attempts, run_at, last_error) "
+                    "values (:t, 'eval_probe_fails', '{}', 'failed', 5, :n, 'the probe raised on purpose') returning id"
+                ),
+                {"t": ledger.info["slug"], "n": NOW},
+            ).scalar_one()
+        )
+
+    exception_cases.sweep(ledger, ledger.info["slug"], NOW)
+
+    case = _case_for(ledger, f"job:{job_id}")
+    assert (case["kind"], case["assignee"], case["status"]) == ("job_failed", admin, "open")
+    assert "eval_probe_fails" in case["title"]
+
+
 def test_a_person_cannot_close_an_exception_case_by_hand_and_the_recheck_refuses_a_stuck_one(
     ledger: Session, outbox: Outbox
 ) -> None:  # noqa: F811

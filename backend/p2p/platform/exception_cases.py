@@ -160,6 +160,31 @@ def _no_owner(db: Session, key: str, s: exceptions.Stuck, why: str) -> None:
     )  # fmt: skip
 
 
+def _open_failed_jobs(db: Session, tenant: str, now: datetime) -> int:
+    """A job that failed its last attempt and has no case yet: the worker may have died before opening it (5.4)."""
+    from p2p.platform import tenants  # noqa: PLC0415 - jobs live in the control database
+
+    with tenants.control_engine().connect() as control:
+        rows = control.execute(
+            text(
+                "select id, kind, attempts, last_error from job where tenant_slug = :t and status = 'failed' "
+                "order by id"
+            ),
+            {"t": tenant},
+        ).all()
+    opened = 0
+    for job_id, kind, attempts, error in rows:
+        key = f"job:{int(job_id)}"
+        known = db.execute(
+            text("select 1 from task where case_key = :k and status in ('open', 'overdue') limit 1"), {"k": key}
+        ).first()
+        if known:
+            continue
+        if open_job_failure(tenant, int(job_id), str(kind), int(attempts), str(error or ""), now) is not None:
+            opened += 1
+    return opened
+
+
 def sweep(db: Session, tenant: str, now: datetime | None = None) -> dict[str, int]:
     """Give every stuck row its one case, move it to a changed next step, and complete the ones no longer stuck.
 
@@ -170,6 +195,7 @@ def sweep(db: Session, tenant: str, now: datetime | None = None) -> dict[str, in
     today = now.astimezone(IST).date()
     cal = _calendar(db)
     sla = _sla(db)
+    _open_failed_jobs(db, tenant, now)  # before the sweep holds any task row
     rows = exceptions.collect(db, today, cal)
     current: dict[str, exceptions.Stuck] = {}
     created = moved = resolved = skipped = 0

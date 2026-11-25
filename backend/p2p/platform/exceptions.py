@@ -803,10 +803,14 @@ def _case_fields(db: Session, s: Stuck) -> dict[str, Any] | None:
         return None
     code = org_code_of(db, int(row[1]))
     due = row[2]
+    label = name_of(db, code) if code else None
+    if label is None:  # a login with no person record still has an owner: its own display name
+        found = db.execute(text("select display_name from user_profile where user_id = :u"), {"u": int(row[1])}).first()
+        label = str(found[0]) if found and found[0] else None
     return {
         "task_id": row[0],
-        "assignee": code,
-        "assignee_name": name_of(db, code) if code else None,
+        "assignee": code or label or f"user:{row[1]}",
+        "assignee_name": label or f"login {row[1]}",
         "due_at": due.isoformat() if hasattr(due, "isoformat") else str(due),
         "overdue": row[3] == "overdue" or due < datetime.now(UTC),
         "level": row[4],
