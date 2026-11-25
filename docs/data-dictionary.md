@@ -622,3 +622,33 @@ Who may do what: `master.view` (Admin, Buyer, Store, Approver, Planner) opens It
 Planner is a login role of its own (`users.ROLES`), and a person holding the planner job gets it.
 
 Match and cases (block 11). **invoice** gains `variance_accepted` (the price variance a person accepted, paid with the invoice) and `match_rules` (2 on a match or release from block 11; null before). **match_result** keeps every reason of a line in `reasons`, the rupee `variance_value`, the rule set `rules` (2 from block 11, 1 before) and `resolution_kind` (`price_accepted` for an accepted price line, else `released`). A match locks the invoice row and then its `po_line` rows in `(po_no, line_no)` order; the accepted quantity less the booked invoices is worked out under that lock, so the invoiced quantity never exceeds what was accepted (AT-05). A quantity or service hold is matched again by the receipt, inspection or service confirmation that raises the accepted quantity; a price block is not. A release is the proposal `invoice.release_block`: a price variance only by the person the `price_variance` rule names (or their deputy), never the enterer, the asker, a requester or service confirmer, a receiver or an order maker; the executor re-checks the quantities under the same locks and leaves the invoice blocked if the goods were taken. A quantity or service hold is never released. **task** gains `case_key` (the one open case of a stuck item, unique while open or overdue), `step` (the row's owner step) and `resolution` (resolved or handled_otherwise). Every exceptions row is a case: the task it already is, or an `exception` task whose assignee is the person named on the row, else the document's own person, else the first login that may act, with `case_due_days` x 9 working hours on the company calendar and the assignee's manager then that manager's manager as its chain. The sweep resolves a case whose row is gone; a person reassigns it, re-checks it or (a failed mail only) closes it with a note. **invoice_diagnosis** gains `query_email_id`, `query_sent_by` and `query_sent_at` (AP's query, sent through the outbox, never by the agent).
+
+## Consolidation at sourcing (WP10, A11.1: the data only)
+
+`consolidation_rule` is a versioned, scope-inheriting rule like `forward_buy_rule`: a company row that states every
+figure, then category, item, or item-at-a-place rows that fill what they state from a date and inherit the rest. Its
+figures decide money and are cited, never computed in code: `window_days` (21: how far apart two need dates may be and
+still merge), `group_days` (5: the most a delivery may be brought forward), `ordering_cost_per_po` (500.00),
+`holding_cost_pct_pa` (18.0000), `min_saving_inr` (0.00: below it no proposal is made), `manager_above_saving` (NULL:
+the buyer confirms alone, switched on by data) and `expiry_working_days` (2: after which a proposal lapses). Version 1
+of the company row is the design default, not yet validated.
+
+`freight_rate` is a lane: what one delivery from a supplier costs, to a place or to a region (one of the two, never
+both), in force from a date. `per_delivery` NULL means the freight is *known to be unknown*, which is different from no
+row at all: the comparison shows freight unknown rather than zero. `item.shelf_life_days` and
+`item_location.storage_capacity` are physical facts (NULL: no limit) read by the engine, not ordering policy.
+
+`consolidation_proposal` is one group of approved request lines with the same item, place, supplier and unit, and the
+whole comparison (options A, B, C, D and X with every figure, reason, band, assumption and risk) in `options`,
+`figures`, `assumptions` and `risks`. It keeps `rule_version` and the `settings` it used, so a decision reproduces; at
+most one is `proposed` per lane. `saving` is the recommended option's saving on the comparison total, a management
+figure that never reaches the order. `consolidation_line` holds one request line while the proposal waits (`held`),
+then `ordered` or `released`; at most one live hold per request line.
+
+`po_line_source` is one row per request line an order line serves: its quantity, what was received and invoiced against
+it, its need date, the cost centre and GL the charge belongs to, and the source it was ordered on (`source_ref`: the
+route, contract or quote). A consolidated order line serves several request lines; a line split between suppliers is one
+order line per quote, which is why the "ordered once" key is `(request_no, request_line_no, source_ref)` and not just the
+request line. `po_line.request_no` / `request_line_no` stay and mean the earliest-need source, NULL when a line serves
+several; `po.request_no` stays the leading request. The view `po_request` (po_no, request_no, qty) is the truth of every
+request a purchase order serves, and a cancelled source stays as history but counts in neither.

@@ -100,6 +100,8 @@ CARRIED: dict[str, str | None] = {
             "bom_line",
             "erp_connection",  # the link itself; its runs are history
             "non_po_rule",  # block 10: which categories may be billed without an order, and their limits
+            "consolidation_rule",  # WP10: the versioned rule that decides a merge
+            "freight_rate",  # WP10: what a delivery from a supplier costs, a lane
         )
     },  # fmt: skip
     "stock_movement": "source = 'import'",  # the loaded history; what the platform posted in setup is test data
@@ -140,6 +142,8 @@ NOT_CARRIED = (
     # block 13: short-closes, measures, GSTR-2B, month closes and their exports are transactions
     "po_short_close", "price_measure", "gstr2b_import", "gstr2b_line", "period_close", "accounting_export",
     "accounting_export_doc",
+    # WP10: a proposal, the lines it holds and the request lines an order serves are transactions (po_request is a view)
+    "consolidation_proposal", "consolidation_line", "po_line_source",
     # loaded fresh into the new database
     "ref_gst_rate", "ref_gst_state", "ref_holiday", "ref_hsn_sac", "ref_load", "ref_rbi_bank_rate", "ref_tds_section",
     "ref_uom",
