@@ -1,0 +1,637 @@
+"""Shared machinery for the blind evals of blocks 9-13 (E144-E183).
+
+Everything here is written from `planning/specs/block9-spec.md` ... `block13-spec.md` and the raw dataset only. The evals
+recompute their answers from the CSVs with exact fractions; they never import the services they judge.
+
+Two guards stop a feature that is not built from looking like a broken oracle:
+
+* `interface(out, *endpoints)` reads the app's route table and records **one** high finding naming every documented
+  endpoint that is absent, then stops the eval;
+* `columns_present(out, db, table, *columns)` does the same for a migration's columns.
+
+A failing eval must be a finding, never a traceback.
+"""
+
+from __future__ import annotations
+
+import uuid
+from datetime import date, datetime, time as dtime, timedelta
+from datetime import timezone as dtimezone
+from decimal import Decimal
+from fractions import Fraction
+from typing import Any
+
+import lib
+from lib import D, rows
+from replay import insert
+from sqlalchemy import text
+
+F = Fraction
+IST = dtimezone(timedelta(hours=5, minutes=30))
+
+
+# ---- exact arithmetic (the oracle's own) ------------------------------------------------------
+
+
+def paise(x: Fraction | Decimal | str | int) -> Decimal:
+    """Half up to the paisa, from an exact fraction."""
+    value = x if isinstance(x, Fraction) else F(x)
+    return Decimal((value * 100 + F(1, 2)).__floor__()) / Decimal(100)
+
+
+def units(x: Fraction | Decimal | str | int) -> Decimal:
+    """Half up to 4 places, as the platform keeps quantities."""
+    value = x if isinstance(x, Fraction) else F(x)
+    return Decimal((value * 10000 + F(1, 2)).__floor__()) / Decimal(10000)
+
+
+def line_amounts(qty: Any, price: Any, rate: Any, intra: bool = True) -> dict[str, Decimal]:
+    """One order line's taxable and tax, the way the spec says (taxable half up to the paisa, each head half up)."""
+    taxable = paise(F(D(qty)) * F(D(price)))
+    if intra:
+        half = paise(F(taxable) * F(D(rate)) / 200)
+        return {"taxable": taxable, "cgst": half, "sgst": half, "igst": D(0)}
+    return {"taxable": taxable, "cgst": D(0), "sgst": D(0), "igst": paise(F(taxable) * F(D(rate)) / 100)}
+
+
+def money(x: Any) -> Decimal:
+    return D(x).quantize(D("0.01"))
+
+
+# ---- guard rails ------------------------------------------------------------------------------
+
+
+def routes() -> set[tuple[str, str]]:
+    from p2p.main import app
+
+    found: set[tuple[str, str]] = set()
+    for route in app.routes:
+        path = getattr(route, "path", "")
+        for method in getattr(route, "methods", None) or ():
+            found.add((str(method).upper(), str(path)))
+    return found
+
+
+def interface(out: Any, *endpoints: str) -> bool:
+    """True when every documented endpoint exists; else one high finding and False."""
+    have = routes()
+    missing = [e for e in endpoints if tuple(e.split(" ", 1)) not in have]
+    if missing:
+        out.find(
+            "high",
+            "the public interface of blocks 9-13 is not built on this branch: "
+            + ", ".join(missing)
+            + " (nothing else could be checked)",
+        )
+        return False
+    return True
+
+
+def columns_present(out: Any, db: Any, table: str, *columns: str) -> bool:
+    have = table_columns(db, table)
+    missing = [c for c in columns if c not in have]
+    if missing:
+        out.find("high", f"the migration's columns are missing from {table}: {', '.join(missing)}")
+        return False
+    return True
+
+
+def table_columns(db: Any, table: str) -> set[str]:
+    return {
+        r[0]
+        for r in db.execute(
+            text("select column_name from information_schema.columns where table_name = :t"), {"t": table}
+        )
+    }
+
+
+def table_exists(db: Any, table: str) -> bool:
+    return bool(
+        db.execute(
+            text("select 1 from information_schema.tables where table_name = :t"), {"t": table}
+        ).scalar()
+    )
+
+
+# ---- people and logins ------------------------------------------------------------------------
+
+
+def person(world: Any, role: str) -> dict[str, str]:
+    """Headers for a role login, made on first use (the block's own role may not be in the dataset yet)."""
+    from p2p.platform import users
+    from p2p.platform.tokens import create_access_token
+
+    user_id = world.logins.get(role)
+    if user_id is None:
+        address = f"{role.lower()}.{uuid.uuid4().hex[:6]}@eval.example"
+        user_id = users.create_user(world.slug, address, lib.PASSWORD, f"{role} Person", role)
+        world.logins[role] = user_id
+        world.emails[role] = address
+        world.db.commit()
+    return {"Authorization": f"Bearer {create_access_token(user_id, world.slug, role)}"}
+
+
+def org_login(world: Any, code: str, role: str = "Approver") -> dict[str, str]:
+    """Headers for one of the organisation's own people (U07 the plant head, U11 the inspector, ...)."""
+    from p2p.platform import users
+    from p2p.platform.tokens import create_access_token
+
+    if code not in world.org_logins:
+        address = f"{code.lower()}.{uuid.uuid4().hex[:6]}@eval.example"
+        name = code
+        if table_exists(world.db, "org_user"):
+            row = world.db.execute(text("select name, email from org_user where code = :c"), {"c": code}).first()
+            if row is not None:
+                name = row[0]
+                world.db.execute(text("update org_user set email = :e where code = :c"), {"e": address, "c": code})
+        world.org_logins[code] = users.create_user(world.slug, address, lib.PASSWORD, name, role)
+        world.db.commit()
+    return {"Authorization": f"Bearer {create_access_token(world.org_logins[code], world.slug, role)}"}
+
+
+def ensure_role(world: Any, role: str, *actions: str) -> None:
+    """Grant a role the permissions a block's migration adds (the eval may meet a company built before that migration)."""
+    for action in actions:
+        world.db.execute(
+            text("insert into role_permission (role, action) values (:r, :a) on conflict do nothing"),
+            {"r": role, "a": action},
+        )
+    world.db.commit()
+
+
+def ensure_org_user(world: Any, code: str, name: str, role: str, department: str = "PRD") -> dict[str, str]:
+    """One of the organisation's people, added when the dataset predates the block that introduces them (U11 Quality)."""
+    db = world.db
+    db.execute(
+        text(
+            "insert into org_user (code, name, designation, email, department_code, active) "
+            "values (:c, :n, :d, :e, :p, true) on conflict (code) do nothing"
+        ),
+        {"c": code, "n": name, "d": role, "e": f"{code.lower()}.{uuid.uuid4().hex[:6]}@eval.example", "p": department},
+    )
+    db.execute(
+        text(
+            "insert into user_role (user_code, role, scope_location, scope_department) "
+            "values (:c, 'requester', 'ANY', 'ANY'), (:c, :r, 'ANY', 'ANY') on conflict do nothing"
+        ),
+        {"c": code, "r": role.lower()},
+    )
+    db.commit()
+    return org_login(world, code, role)
+
+
+def hold_id(world: Any, *, item: str, quality: str = "blocked", gr_no: str | None = None) -> int | None:
+    """The open hold of that quality (the eval reads `stock_hold`, one of the tables the spec lets it read)."""
+    sql = "select id from stock_hold where item_code = :i and quality = :q and left_qty > 0"
+    params: dict[str, Any] = {"i": item, "q": quality}
+    if gr_no:
+        sql += " and gr_no = :g"
+        params["g"] = gr_no
+    row = world.db.execute(text(sql + " order by id desc limit 1"), params).first()
+    return int(row[0]) if row else None
+
+
+def block10_data(out: Any, world: Any, dataset: Any = None) -> bool:
+    """The data block 10's step 1 generates: the rule table, the UTL/PRF/TEL categories, CC-ADM, SUP-010/011, NPO rows."""
+    db = world.db
+    missing: list[str] = []
+    if not table_exists(db, "non_po_rule"):
+        missing.append("table non_po_rule (migration 0170)")
+    else:
+        rules = all_rows(world, "select category_code, max_value, supporting_doc from non_po_rule where enabled")
+        if not rules:
+            missing.append("no enabled non_po_rule row")
+    for cat in ("UTL", "PRF"):
+        if not any(r["code"] == cat for r in master("category", dataset)):
+            missing.append(f"category {cat}")
+    if not all_rows(world, "select 1 from cost_centre where code = 'CC-ADM'"):
+        missing.append("cost centre CC-ADM")
+    for sup in ("SUP-010", "SUP-011"):
+        if not any(r["code"] == sup for r in master("supplier", dataset)):
+            missing.append(f"supplier {sup}")
+    if not all_rows(world, "select 1 from approval_rule where document = 'non_po_invoice'"):
+        missing.append("the non_po_invoice approval rows")
+    if missing:
+        out.find(
+            "high",
+            "block 10's data-first step (spec 3.1) is not in this company: " + ", ".join(missing),
+        )
+        return False
+    return True
+
+
+def block13_data(out: Any, world: Any) -> bool:
+    """The data block 13's step 1 generates: as-of-now only the tables and rows it needs."""
+    db = world.db
+    missing = [
+        t
+        for t in ("item_standard_price", "price_measure", "gstr2b_import", "period_close", "accounting_export", "ledger_map")
+        if not table_exists(db, t)
+    ]
+    if not all_rows(world, "select 1 from approval_rule where document = 'short_close'"):
+        missing.append("the short_close approval rows")
+    if missing:
+        out.find("high", "block 13's data-first step (spec 3.1) is not in this company: " + ", ".join(missing))
+        return False
+    return True
+
+
+def upload(client: Any, world: Any, name: str = "bill.pdf", doc_type: str = "invoice_evidence",
+           content: bytes = b"%PDF-1.4\n% evidence\n") -> int | None:
+    resp = client.post(
+        f"/api/files?doc_type={doc_type}",
+        files={"file": (name, content, "application/pdf")},
+        headers=person(world, "AP"),
+    )
+    if resp.status_code not in (200, 201):
+        return None
+    body = resp.json()
+    return int(body.get("id") or body.get("file_id"))
+
+
+def load_history_orders(world: Any, dataset: Any = None) -> int:
+    """The dataset's orders and receipts, so a document read from a page has open order lines to map to."""
+    db = world.db
+    for r in history("po", dataset):
+        insert(db, "po", r)
+    for r in history("po_line", dataset):
+        insert(db, "po_line", r, {
+            "received_qty": 0, "invoiced_qty": 0, "source": "award",
+            "request_no": r["po_no"], "request_line_no": int(r["line_no"]),
+            "taxable": (D(r["qty"]) * D(r["unit_price"])).quantize(D("0.01")),
+        })
+    for r in history("po_charge", dataset):
+        insert(db, "po_charge", r)
+    lines: dict[str, list[dict[str, str]]] = {}
+    for r in history("gr_line", dataset):
+        lines.setdefault(r["gr_no"], []).append(r)
+    count = 0
+    for r in history("goods_receipt", dataset):
+        insert(db, "goods_receipt", r, {"posted_by": "import"})
+        for ln in lines.get(r["no"], []):
+            insert(db, "gr_line", ln)
+            db.execute(
+                text("update po_line set received_qty = received_qty + :q where po_no = :p and line_no = :l"),
+                {"q": ln["qty_accepted"], "p": ln["po_no"], "l": ln["po_line_no"]},
+            )
+        count += 1
+    db.commit()
+    return count
+
+
+def run_cli(*args: str) -> tuple[int, str]:
+    """Run a documented CLI command (`python -m p2p.cli ...`) against this run's databases."""
+    import os
+    import subprocess
+    import sys
+
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(lib.ROOT / "backend")
+    finished = subprocess.run(
+        [sys.executable, "-m", "p2p.cli", *args],
+        cwd=str(lib.ROOT / "backend"),
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=600,
+    )
+    return finished.returncode, (finished.stdout or "") + (finished.stderr or "")
+
+
+def control_db() -> Any:
+    """The control database's own connection (the eval may read the `job` rows the spec names)."""
+    from p2p.platform import tenants
+
+    return tenants.control_engine().connect()
+
+
+def sa_text(sql: str) -> Any:
+    return text(sql)
+
+
+def second_company(ctx: Any) -> Any:
+    if "second_company" not in ctx.cache:
+        ctx.cache["second_company"] = lib.build_world("evb", with_stock=False)
+    return ctx.cache["second_company"]
+
+
+def tenant_404(out: Any, client: Any, other: Any, path: str, headers: dict[str, str]) -> None:
+    """A document of this company is never in the other company: 404 (or 403 when the other login may not read at all)."""
+    resp = client.get(path, headers=headers)
+    if resp.status_code not in (403, 404):
+        out.find("high", f"another company read {path}: {resp.status_code} {resp.text[:120]}")
+
+
+# ---- the dataset's own facts ------------------------------------------------------------------
+
+
+def master(name: str, dataset: Any = None) -> list[dict[str, str]]:
+    return rows("master", name, dataset) if dataset is not None else rows("master", name)
+
+
+def history(name: str, dataset: Any = None) -> list[dict[str, str]]:
+    return rows("history", name, dataset) if dataset is not None else rows("history", name)
+
+
+def settings(dataset: Any = None) -> dict[str, str]:
+    return {r["key"]: r["value"] for r in master("setting", dataset)}
+
+
+def setting(key: str, default: str = "", dataset: Any = None) -> str:
+    return settings(dataset).get(key, default)
+
+
+def tolerance(key: str, category: str = "ANY", dataset: Any = None) -> Decimal:
+    for r in master("tolerance", dataset):
+        if r["key"] == key and r["category_code"] in (category, "ANY"):
+            if r["category_code"] == category:
+                return D(r["value"])
+    for r in master("tolerance", dataset):
+        if r["key"] == key and r["category_code"] == "ANY":
+            return D(r["value"])
+    return D(0)
+
+
+def supplier(code: str, dataset: Any = None) -> dict[str, str]:
+    return next(r for r in master("supplier", dataset) if r["code"] == code)
+
+
+def item(code: str, dataset: Any = None) -> dict[str, str]:
+    return next(r for r in master("item", dataset) if r["code"] == code)
+
+
+def default_gstin(dataset: Any = None) -> str:
+    return next(r["gstin"] for r in master("gst_registration", dataset) if r["is_default"] == "true")
+
+
+def is_intra(supplier_code: str, dataset: Any = None) -> bool:
+    return supplier(supplier_code, dataset)["state_code"] == default_gstin(dataset)[:2]
+
+
+def audit_rows(world: Any, action: str) -> int:
+    return int(
+        world.db.execute(
+            text("select count(*) from audit_event where action = :a"), {"a": action}
+        ).scalar_one()
+    )
+
+
+def one(world: Any, sql: str, **params: Any) -> Any:
+    return world.db.execute(text(sql), params).scalar()
+
+
+def all_rows(world: Any, sql: str, **params: Any) -> list[Any]:
+    return list(world.db.execute(text(sql), params).all())
+
+
+def stock(world: Any, quality: str | None = None) -> dict[tuple[str, str], Decimal]:
+    """On hand per item and location, from the stock views (their own columns found, never assumed)."""
+    db = world.db
+    db.expire_all()
+    view = "stock_quality_level" if quality else "stock_level"
+    if not table_exists(db, view):
+        return {}
+    cols = table_columns(db, view)
+    qty_col = next((c for c in ("on_hand", "qty", "quantity") if c in cols), None)
+    if qty_col is None:
+        return {}
+    where = " where quality = :q" if quality and "quality" in cols else ""
+    got = db.execute(text(f"select item_code, location_code, {qty_col} from {view}{where}"),  # noqa: S608
+                     {"q": quality} if where else {}).all()
+    return {(r[0], r[1]): D(r[2]) for r in got}
+
+
+def outbox(world: Any, subject_like: str = "", body_like: str = "") -> list[Any]:
+    """Outbound mail the platform queued (the outbox is the one `email_message` row per mail)."""
+    sql = "select to_addr, subject, body_text from email_message where direction = 'out'"
+    params: dict[str, Any] = {}
+    if subject_like:
+        sql += " and subject ilike :s"
+        params["s"] = f"%{subject_like}%"
+    if body_like:
+        sql += " and body_text ilike :b"
+        params["b"] = f"%{body_like}%"
+    return all_rows(world, sql + " order by id", **params)
+
+
+def proposals(world: Any, action: str) -> list[Any]:
+    return all_rows(
+        world,
+        "select id, status, execution, proposed_for, value, payload from proposal where action = :a order by id",
+        a=action,
+    )
+
+
+# ---- a live order to receive against ----------------------------------------------------------
+
+
+def plant_order(
+    world: Any,
+    *,
+    supplier_code: str,
+    lines: list[dict[str, Any]],
+    no: str | None = None,
+    status: str = "sent",
+    location: str | None = None,
+    terms: str | None = None,
+    request_no: str | None = None,
+    dataset: Any = None,
+) -> str:
+    """A sent order with the given lines, built from a dataset order of the same supplier as its template.
+
+    `lines` items: {item, qty, price, rate, uom?, description?}. The amounts are this oracle's own (exact fractions).
+    """
+    db = world.db
+    sup = supplier(supplier_code, dataset)
+    template = next(p for p in history("po", dataset) if p["supplier_code"] == supplier_code)
+    loc = location or template["ship_to_location"]
+    buyer_gstin = default_gstin(dataset)
+    for row in master("location", dataset):
+        if row["code"] == loc and row.get("gstin"):
+            buyer_gstin = row["gstin"]
+    intra = sup["state_code"] == buyer_gstin[:2]
+    sums = {"taxable": D(0), "cgst": D(0), "sgst": D(0), "igst": D(0)}
+    for ln in lines:
+        amounts = line_amounts(ln["qty"], ln["price"], ln["rate"], intra)
+        for key in sums:
+            sums[key] += amounts[key]
+    total = sums["taxable"] + sums["cgst"] + sums["sgst"] + sums["igst"]
+    po_no = no or "EV-" + uuid.uuid4().hex[:8].upper()
+    at = datetime.combine(lib.TODAY, dtime(9), IST)
+    insert(
+        db,
+        "po",
+        template,
+        {
+            "no": po_no,
+            "po_type": "standard",
+            "supplier_code": supplier_code,
+            "supplier_gstin": sup["gstin"] or template["supplier_gstin"],
+            "buyer_gstin": buyer_gstin,
+            "ship_to_location": loc,
+            "buyer": "U03",
+            "request_no": request_no or template.get("request_no"),
+            "payment_terms_code": terms or sup["payment_terms_code"] or template["payment_terms_code"],
+            "created_at": at,
+            "approved_at": at,
+            "sent_at": at,
+            "version": 1,
+            "approval_round": 1,
+            "taxable": sums["taxable"],
+            "cgst": sums["cgst"],
+            "sgst": sums["sgst"],
+            "igst": sums["igst"],
+            "total": total,
+            "status": status,
+            "hold_reason": None,
+            "hold_proposal_id": None,
+        },
+    )
+    for n, ln in enumerate(lines, start=1):
+        amounts = line_amounts(ln["qty"], ln["price"], ln["rate"], intra)
+        insert(
+            db,
+            "po_line",
+            {
+                "po_no": po_no,
+                "line_no": n,
+                "request_no": request_no or po_no,
+                "request_line_no": n,
+                "item_code": ln["item"],
+                "description": ln.get("description") or item(ln["item"], dataset)["name"],
+                "qty": D(ln["qty"]),
+                "uom": ln.get("uom") or item(ln["item"], dataset)["base_uom"],
+                "base_qty": D(ln["qty"]),
+                "unit_price": D(ln["price"]),
+                "est_price": D(ln["price"]),
+                "gst_rate": D(ln["rate"]),
+                "taxable": amounts["taxable"],
+                "cgst": amounts["cgst"],
+                "sgst": amounts["sgst"],
+                "igst": amounts["igst"],
+                "received_qty": 0,
+                "invoiced_qty": 0,
+                "source": "award",
+                "status": "open",
+            },
+        )
+    db.commit()
+    return po_no
+
+
+def receive(
+    client: Any,
+    world: Any,
+    po_no: str,
+    lines: list[dict[str, Any]],
+    *,
+    role: str = "Store",
+    headers: dict[str, str] | None = None,
+    **extra: Any,
+) -> Any:
+    body: dict[str, Any] = {"lines": []}
+    for ln in lines:
+        row: dict[str, Any] = {"line_no": ln["line"], "qty_received": str(ln["qty"])}
+        if ln.get("rejected"):
+            row["qty_rejected"] = str(ln["rejected"])
+            row["reject_reason"] = ln.get("reason") or "Damaged in transit"
+        if ln.get("rejected_serials"):
+            row["rejected_serials"] = list(ln["rejected_serials"])
+        if ln.get("serials"):
+            row["serials"] = list(ln["serials"])
+        body["lines"].append(row)
+    body.update(extra)
+    return client.post(
+        f"/api/purchase-orders/{po_no}/receive", json=body, headers=headers or person(world, role)
+    )
+
+
+def inspect(
+    client: Any,
+    world: Any,
+    gr_no: str,
+    lines: list[dict[str, Any]],
+    *,
+    role: str = "Quality",
+    headers: dict[str, str] | None = None,
+) -> Any:
+    body: dict[str, Any] = {"lines": []}
+    for ln in lines:
+        row: dict[str, Any] = {"line_no": ln["line"], "qty_accepted": str(ln["qty"])}
+        if ln.get("rejected"):
+            row["qty_rejected"] = str(ln["rejected"])
+            row["reason"] = ln.get("reason") or "Out of specification"
+        if ln.get("rejected_serials"):
+            row["rejected_serials"] = list(ln["rejected_serials"])
+        body["lines"].append(row)
+    return client.post(
+        f"/api/receipts/{gr_no}/inspect", json=body, headers=headers or person(world, role)
+    )
+
+
+def enter_invoice(
+    client: Any,
+    world: Any,
+    *,
+    supplier_code: str,
+    number: str,
+    on: str | date,
+    lines: list[dict[str, Any]],
+    type_: str = "invoice",
+    role: str = "AP",
+    supplier_gstin: str | None = None,
+    buyer_gstin: str | None = None,
+    **extra: Any,
+) -> Any:
+    body: dict[str, Any] = {
+        "supplier_code": supplier_code,
+        "number": number,
+        "date": str(on),
+        "supplier_invoice_no": number,
+        "invoice_date": str(on),
+        "type": type_,
+        "supplier_gstin": supplier_gstin or supplier(supplier_code)["gstin"],
+        "buyer_gstin": buyer_gstin or default_gstin(),
+        "lines": [
+            {k: (str(v) if not isinstance(v, (list, dict, bool)) else v) for k, v in ln.items()}
+            for ln in lines
+        ],
+    }
+    body.update(extra)
+    return client.post("/api/invoices", json=body, headers=person(world, role))
+
+
+def approve_proposal(client: Any, world: Any, proposal_id: int, *, as_code: str | None = None,
+                     as_role: str = "Approver") -> Any:
+    headers = org_login(world, as_code) if as_code else person(world, as_role)
+    return client.post(f"/api/admin/proposals/{proposal_id}/approve", json={}, headers=headers)
+
+
+def reject_proposal(client: Any, world: Any, proposal_id: int, reason: str, *,
+                    as_code: str | None = None, as_role: str = "Approver") -> Any:
+    headers = org_login(world, as_code) if as_code else person(world, as_role)
+    return client.post(f"/api/admin/proposals/{proposal_id}/reject", json={"reason": reason}, headers=headers)
+
+
+# ---- dates ------------------------------------------------------------------------------------
+
+
+def at(value: date) -> None:
+    """Pin the business date for this eval (the evals are written around the specs' scenario dates)."""
+    from p2p.formulas.calendar import pin_today
+
+    pin_today(value)
+
+
+def day(value: str | date) -> date:
+    return value if isinstance(value, date) else date.fromisoformat(str(value)[:10])
+
+
+def working_day_before(value: date, holidays: set[date], week: int = 5) -> date:
+    """The last working day on or before `value` for a Mon-Fri payment calendar with the given holidays."""
+    found = value
+    for _ in range(14):
+        if found.weekday() < week and found not in holidays:
+            return found
+        found -= timedelta(days=1)
+    return found
