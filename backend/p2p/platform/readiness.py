@@ -4,8 +4,13 @@ Each check names what it needs and every problem it finds. A failed blocker stop
 go-live (both groups); a warning is shown and accepted. People are counted only when they could act today: an active
 login whose profile was written, holding a role that grants the permission. Separation coverage asks, for every control
 that needs a second person, whether each person who may start it has someone else who may finish it.
+
+This is the one answer to "is the company set up": the setup checklist (`platform/checklist.py`) shows these same checks
+and never decides anything of its own. The company's operating profile (`platform/profiles.py`) narrows them: an area its
+profile says is optional is a warning, and one it says is hidden is not checked at all.
 """
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from typing import Any
@@ -16,7 +21,7 @@ from sqlalchemy.orm import Session
 from p2p.approvals.rules import ApprovalRuleError, chain_roles, resolve_chain
 from p2p.formulas.calendar import business_today
 from p2p.formulas.words import count
-from p2p.platform import numbering, setting_changes, tenants
+from p2p.platform import numbering, profiles, setting_changes, tenants
 from p2p.platform.control_models import AppUser, Tenant
 
 GROUPS = ("all", "setup", "cutover")
@@ -100,11 +105,12 @@ class Check:
     ok: bool
     problems: list[str] = field(default_factory=list)
     link: str = ""
+    applicability: str = profiles.MANDATORY  # what the company's operating profile says about this area
 
     def view(self) -> dict[str, Any]:
         return {
             "code": self.code, "group": self.group, "title": self.title, "severity": self.severity, "ok": self.ok,
-            "problems": list(self.problems), "link": self.link,
+            "problems": list(self.problems), "link": self.link, "applicability": self.applicability,
         }  # fmt: skip
 
 
@@ -114,6 +120,7 @@ class Readiness:
     checked_at: datetime
     checks: list[Check]
     ready: bool
+    profile: str = profiles.DEFAULT
 
     @property
     def blockers(self) -> list[str]:
@@ -124,6 +131,7 @@ class Readiness:
             "state": self.state,
             "checked_at": self.checked_at.isoformat(),
             "ready": self.ready,
+            "profile": self.profile,
             "blockers": sum(1 for c in self.checks if not c.ok and c.severity == "blocker"),
             "warnings": sum(1 for c in self.checks if not c.ok and c.severity == "warning"),
             "checks": [c.view() for c in self.checks],
@@ -249,12 +257,13 @@ def _holders(db: Session, people: People, who: str, on: date) -> set[int]:
 # ---- the checks ----------------------------------------------------------------------------------------------------
 
 
-def _masters(db: Session) -> list[str]:
+def _masters(db: Session, *, keeps_stock: bool) -> list[str]:
     problems = []
     n = int(db.execute(text("select count(*) from company")).scalar_one())
     if n != 1:
         problems.append(f"the company record is missing ({n} company rows; one is needed)")
-    if not db.execute(text("select 1 from location where is_stock_location limit 1")).first():
+    # a company whose profile keeps no stock (services and trading) is not asked for a place that holds it
+    if keeps_stock and not db.execute(text("select 1 from location where is_stock_location limit 1")).first():
         problems.append("no location holds stock")
     if not db.execute(text("select 1 from item limit 1")).first():
         problems.append("no items")
@@ -458,39 +467,92 @@ def _stock_position(db: Session) -> list[str]:
     return [] if opening or imported else ["no opening stock and no stock history loaded"]
 
 
-def check(db: Session, slug: str, *, group: str = "all", on: date | None = None) -> Readiness:
-    """Every check of the groups asked (all, setup or cutover)."""
+def _profile(db: Session) -> str:
+    """The company's operating profile (a company made before profiles existed has none: the default answers for it)."""
+    return _one(db, "select operating_profile from company limit 1") or profiles.DEFAULT
+
+
+Runner = Callable[[Session, "People", str, date], list[str]]
+
+
+@dataclass(frozen=True)
+class Planned:
+    """One check as the plan declares it: what it is called, and the function that finds its problems."""
+
+    code: str
+    group: str
+    title: str
+    severity: str
+    link: str
+    run: Runner
+
+
+# Every check, in the order they run. `CODES` is read off this table, so a check added here is in the checklist too, and
+# `platform/profiles.py` must answer for it (a test reads both catalogues).
+PLAN: tuple[Planned, ...] = (
+    Planned("masters", "setup", "Master data loaded", "blocker", "/admin/setup",
+            lambda db, people, profile, on: _masters(db, keeps_stock=profiles.keeps_stock(profile))),
+    Planned("admins", "setup", "Two administrators", "blocker", "/admin/setup?tab=people",
+            lambda db, people, profile, on: _admins(people)),
+    Planned("approval_bands", "setup", "Approval bands cover every value", "blocker", "/admin/setup?tab=approvals",
+            lambda db, people, profile, on: _bands(db, on)),
+    Planned("approvers", "setup", "Every approval role names someone who may approve", "blocker",
+            "/admin/setup?tab=approvals", lambda db, people, profile, on: _approvers(db, people, on)),
+    Planned("approvers", "setup", "Every requester has someone else to approve their requests", "warning",
+            "/admin/setup?tab=approvals", lambda db, people, profile, on: _requesters(db, people, on)),
+    Planned("separation", "setup", "Every two-person control has a second person", "blocker",
+            "/admin/setup?tab=roles", lambda db, people, profile, on: _separation(db, people, on)),
+    Planned("duties", "setup", "Five different people for the five duties of a case", "blocker",
+            "/admin/setup?tab=roles", lambda db, people, profile, on: _duties(people)),
+    Planned("pending_changes", "setup", "No control change waiting for approval", "blocker", "/admin/setup",
+            lambda db, people, profile, on: _pending(db)),
+    Planned("company_bank", "setup", "The company's bank account", "blocker", "/admin/setup",
+            lambda db, people, profile, on: _company_bank(db)),
+    Planned("supplier_bank", "setup", "Suppliers can be paid", "warning", "",
+            lambda db, people, profile, on: _supplier_bank(db)),
+    Planned("holidays", "setup", "Holidays of this financial year", "warning", "",
+            lambda db, people, profile, on: _holidays(db, on)),
+    Planned("cutover_import", "cutover", "Open documents loaded and matching the control totals", "blocker",
+            "/admin/setup?tab=golive", lambda db, people, profile, on: _cutover_import(db)),
+    # a manufacturing company's store check starts from what is on its shelves: that is a blocker; a services and trading
+    # company only trades stock where it keeps it, so its profile makes this a warning
+    Planned("stock_position", "cutover", "Stock position loaded", "blocker", "",
+            lambda db, people, profile, on: _stock_position(db)),
+)  # fmt: skip
+CODES = tuple(dict.fromkeys(p.code for p in PLAN))
+
+
+def check(
+    db: Session, slug: str, *, group: str = "all", on: date | None = None, profile: str | None = None
+) -> Readiness:
+    """Every check of the groups asked (all, setup or cutover), as the company's operating profile needs them."""
     if group not in GROUPS:
         raise ValueError(f"group must be one of {', '.join(GROUPS)}")
     from p2p.platform import company_state  # noqa: PLC0415 - company_state builds on what this module builds on
 
     on = on or business_today()
+    profile = profile or _profile(db)
     people = People(db, slug)
-    plan: list[tuple[str, str, str, str, Any, str]] = [
-        ("masters", "setup", "Master data loaded", "blocker", lambda: _masters(db), "/admin/setup"),
-        ("admins", "setup", "Two administrators", "blocker", lambda: _admins(people), "/admin/setup?tab=people"),
-        ("approval_bands", "setup", "Approval bands cover every value", "blocker", lambda: _bands(db, on), "/admin/setup?tab=approvals"),
-        ("approvers", "setup", "Every approval role names someone who may approve", "blocker",
-         lambda: _approvers(db, people, on), "/admin/setup?tab=approvals"),
-        ("approvers", "setup", "Every requester has someone else to approve their requests", "warning",
-         lambda: _requesters(db, people, on), "/admin/setup?tab=approvals"),
-        ("separation", "setup", "Every two-person control has a second person", "blocker",
-         lambda: _separation(db, people, on), "/admin/setup?tab=roles"),
-        ("duties", "setup", "Five different people for the five duties of a case", "blocker", lambda: _duties(people),
-         "/admin/setup?tab=roles"),
-        ("pending_changes", "setup", "No control change waiting for approval", "blocker", lambda: _pending(db), "/admin/setup"),
-        ("company_bank", "setup", "The company's bank account", "blocker", lambda: _company_bank(db), "/admin/setup"),
-        ("supplier_bank", "setup", "Suppliers can be paid", "warning", lambda: _supplier_bank(db), ""),
-        ("holidays", "setup", "Holidays of this financial year", "warning", lambda: _holidays(db, on), ""),
-        ("cutover_import", "cutover", "Open documents loaded and matching the control totals", "blocker",
-         lambda: _cutover_import(db), "/admin/setup?tab=golive"),
-        ("stock_position", "cutover", "Stock position loaded", "warning", lambda: _stock_position(db), ""),
-    ]  # fmt: skip
     checks = []
-    for code, grp, title, severity, run, link in plan:
-        if group not in ("all", grp):
+    for planned in PLAN:
+        if group not in ("all", planned.group):
             continue
-        problems = run()
-        checks.append(Check(code, grp, title, severity, not problems, problems, link))
+        applicability = profiles.applies(profile, planned.code)
+        if applicability == profiles.HIDDEN:
+            continue
+        severity = "warning" if applicability == profiles.OPTIONAL else planned.severity
+        problems = planned.run(db, people, profile, on)
+        checks.append(
+            Check(
+                planned.code,
+                planned.group,
+                planned.title,
+                severity,
+                not problems,
+                problems,
+                planned.link,
+                applicability,
+            )
+        )
     ready = not any(not c.ok and c.severity == "blocker" for c in checks)
-    return Readiness(company_state.state_of(slug), datetime.now(UTC), checks, ready)
+    return Readiness(company_state.state_of(slug), datetime.now(UTC), checks, ready, profiles.of(profile).code)

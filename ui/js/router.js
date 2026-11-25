@@ -36,6 +36,7 @@ const Router = {
     trail: TrailPageView,
     help: GuideMeView,
     settings: SettingsView,
+    setup: SetupView, // the setup checklist over readiness (WP2)
     "notification-history": NotificationHistoryView,
     emails: EmailsView, // development only (dev-switch.js)
   },

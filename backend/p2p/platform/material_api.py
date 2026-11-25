@@ -220,7 +220,13 @@ def correct_check_line(no: str, line_id: int, payload: dict[str, Any], db: Db, c
         raise HTTPException(422, "counted must be a quantity") from None
     try:
         return stock_check.correct(
-            db, user(ctx.user_id), _check_id(db, no), line_id, counted, str(payload.get("reason") or "")
+            db,
+            user(ctx.user_id),
+            _check_id(db, no),
+            line_id,
+            counted,
+            str(payload.get("reason") or ""),
+            tenant=ctx.slug,
         )
     except stock_check.StockCheckError as exc:
         db.rollback()

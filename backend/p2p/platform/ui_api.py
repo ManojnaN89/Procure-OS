@@ -40,7 +40,7 @@ from p2p.orders import dispatch, dispatch_notes, quotes, supplier_links, version
 from p2p.orders import service as orders  # noqa: F401 - registers the price-variance proposal executor
 from p2p.orders import workflow as po_workflow
 from p2p.platform import audit, quote_api, ratelimit, routing, sod
-from p2p.platform.permissions import PermissionDenied, can_anywhere, require
+from p2p.platform.permissions import PermissionDenied, can_anywhere, need, need_any, require
 from p2p.platform.rows import rows as _rows
 from p2p.platform.tokens import decode_access_token
 from p2p.receiving import goods
@@ -544,10 +544,12 @@ def issue_stock(
     """Take stock out for use. The store person says what, where and how much; the books cannot go below zero, and the
     safety stock is not used without the manager's override (409 with `needs_override`)."""
     qty = _quantity(payload, "qty")
+    location = str(payload.get("location") or "")
+    need(db, ctx.user_id, "stock.issue", location=location)  # a store role may cover one place (WP3)
     try:
         return _stock_post(
             lambda: post_issue(
-                db, ctx.user_id, str(payload.get("item_code") or ""), str(payload.get("location") or ""), qty,
+                db, ctx.user_id, str(payload.get("item_code") or ""), location, qty,
                 reference=str(payload.get("reference") or "") or None,
             )
         )  # fmt: skip
@@ -566,6 +568,7 @@ def count_stock(
     """After counting the shelf: correct the books to match it. The difference is worked out by the server."""
     counted = _quantity(payload, "counted_qty")
     item, location = str(payload.get("item_code") or ""), str(payload.get("location") or "")
+    need(db, ctx.user_id, "stock.adjust", location=location)  # a store role may cover one place (WP3)
 
     def count() -> str | None:
         movement = post_count(db, ctx.user_id, item, location, counted, str(payload.get("reason") or ""))
@@ -837,7 +840,7 @@ def get_requisition(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
                 approvals.org_code_of(db, ctx.user_id) == rows[0]["requester"]
                 or can_anywhere(db, ctx.user_id, "request.view")
             ),
-            **{f"can_{k}": v for k, v in lifecycle.allowed(db, no, ctx.user_id).items()},
+            **{f"can_{k}": v for k, v in lifecycle.allowed(db, no, ctx.user_id, ctx.slug).items()},
             "can_submit": rows[0]["status"] in ("draft", "returned")
             and can_anywhere(db, ctx.user_id, "request.submit"),
             "can_source": rows[0]["status"] == "approved"
@@ -983,12 +986,21 @@ def remind_approver(no: str, db: Db, ctx: Ctx) -> dict[str, str]:
         raise HTTPException(403, str(exc)) from None
 
 
-Approver = Annotated[routing.TenantContext, Depends(require("request.approve"))]
+# anyone who can approve, run the store check or raise requests may name a deputy for that work (WP3)
+DELEGABLE = ("request.approve", "material.manage", "request.create")
+
+
+def _deputy_namer(ctx: Ctx, db: Db) -> routing.TenantContext:
+    need_any(db, ctx.user_id, *DELEGABLE)
+    return ctx
+
+
+Delegable = Annotated[routing.TenantContext, Depends(_deputy_namer)]
 
 
 @router.get("/me/deputies")
-def my_deputies(db: Db, ctx: Approver) -> dict[str, Any]:
-    """The deputies this approver has named for when they are away."""
+def my_deputies(db: Db, ctx: Delegable) -> dict[str, Any]:
+    """The deputies this person has named for when they are away, and what each stands in for."""
     try:
         return {"deputies": deputies.mine(db, ctx.user_id), "people": deputies.candidates(db, ctx.user_id)}
     except deputies.DeputyError as exc:
@@ -996,15 +1008,22 @@ def my_deputies(db: Db, ctx: Approver) -> dict[str, Any]:
 
 
 @router.post("/me/deputies", status_code=201)
-def name_deputy(payload: dict[str, Any], db: Db, ctx: Approver) -> dict[str, int]:
-    """Name a deputy for a date range: approvals that open meanwhile go to them."""
+def name_deputy(payload: dict[str, Any], db: Db, ctx: Delegable) -> dict[str, int]:
+    """Name a deputy for a date range: approvals, the store check, a draft request - whatever the row names."""
     try:
         start, end = date.fromisoformat(str(payload.get("start"))), date.fromisoformat(str(payload.get("end")))
     except ValueError:
         raise HTTPException(422, "start and end must be dates (YYYY-MM-DD)") from None
     try:
         new_id = deputies.name_deputy(
-            db, ctx.slug, ctx.user_id, str(payload.get("deputy") or ""), start, end, payload.get("reason")
+            db,
+            ctx.slug,
+            ctx.user_id,
+            str(payload.get("deputy") or ""),
+            start,
+            end,
+            payload.get("reason"),
+            covers=payload.get("covers"),
         )
     except deputies.DeputyError as exc:
         raise HTTPException(409, str(exc)) from None
@@ -1012,7 +1031,7 @@ def name_deputy(payload: dict[str, Any], db: Db, ctx: Approver) -> dict[str, int
 
 
 @router.delete("/me/deputies/{delegation_id}")
-def remove_deputy(delegation_id: int, db: Db, ctx: Approver) -> dict[str, str]:
+def remove_deputy(delegation_id: int, db: Db, ctx: Delegable) -> dict[str, str]:
     try:
         deputies.remove(db, ctx.user_id, delegation_id)
     except deputies.DeputyError as exc:

@@ -5,6 +5,7 @@ dataset: apex-v1
 description: One pump plant (a second plant at Sanand starts in January 2027), eleven people, twenty-four items, six suppliers in use plus a blocked one and two prospects, one rate contract, twelve months of history to 31 October 2026. Production orders as ERP input, and a three-level bill of materials for the ERP→MRP flow.
 tenant: apex
 hold_out_suppliers: [SUP-005]  # kept back from tuning the document readers (splits.json, used by generator/documents.py)
+operating_profile: manufacturing_erp  # the ERP plans production (datagen/catalog/apex/demo_inputs, the simulated ERP)
 
 company:
   code: APEX

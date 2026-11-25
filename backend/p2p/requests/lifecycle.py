@@ -1,11 +1,13 @@
 """A request's life outside approval: the requester takes it back, cancels it, or copies it to start another.
 
 Deterministic. Every change writes an audit row. Only the requester withdraws or cancels their own request (permission
-`request.cancel_own`); a restock request made by the planning run has no requester, so a buyer (`replenishment.run`) may
-cancel it. Anyone who may raise requests may copy one.
+`request.cancel_own`); while the requester is away the deputy they named for draft requests does it for them
+(`approvals/deputies.py`), and the audit row keeps who it was for. A restock request made by the planning run has no
+requester, so a buyer (`replenishment.run`) may cancel it. Anyone who may raise requests may copy one.
 """
 
 import json
+from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any
@@ -14,6 +16,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from p2p.agents import intake
+from p2p.approvals import deputies
 from p2p.approvals import workflow as approvals
 from p2p.formulas.calendar import business_today
 from p2p.formulas.money import round_money
@@ -27,6 +30,18 @@ class LifecycleError(Exception):
     """The action is not allowed now (wrong status, not the requester, already being bought...)."""
 
 
+@dataclass(frozen=True)
+class Who:
+    """Who is acting on the request, and whose deputy they are when they act for someone else."""
+
+    code: str
+    on_behalf_of: str | None = None
+
+    @property
+    def audited(self) -> dict[str, str]:
+        return {"on_behalf_of": self.on_behalf_of} if self.on_behalf_of else {}
+
+
 def _locked(db: Session, no: str) -> dict[str, Any]:
     row = db.execute(text("select * from request where no = :n for update"), {"n": no}).mappings().first()
     if row is None:
@@ -34,17 +49,23 @@ def _locked(db: Session, no: str) -> dict[str, Any]:
     return dict(row)
 
 
-def _check_owner(db: Session, req: dict[str, Any], user_id: int) -> str:
-    """Who is acting. The requester may; so may a buyer for a restock request nobody raised."""
+def _check_owner(db: Session, req: dict[str, Any], user_id: int, tenant: str | None = None) -> Who:
+    """Who is acting. The requester may; so does their deputy for draft requests while the delegation runs; so may a
+    buyer for a restock request nobody raised."""
     me = approvals.org_code_of(db, user_id)
     if req["requester"]:
+        on_behalf = None
         if me != req["requester"]:
-            raise LifecycleError("only the person who raised the request can do this")
-        if not permissions.can_anywhere(db, user_id, "request.cancel_own"):
+            if tenant and deputies.acting_for(db, tenant, user_id, str(req["requester"]), deputies.DRAFT_REQUESTS):
+                on_behalf = str(req["requester"])
+            else:
+                raise LifecycleError("only the person who raised the request can do this")
+        elif not permissions.can_anywhere(db, user_id, "request.cancel_own"):
             raise permissions.PermissionDenied("this role may not withdraw or cancel requests")
-    elif not permissions.can_anywhere(db, user_id, "replenishment.run"):
+        return Who(me or f"user {user_id}", on_behalf)
+    if not permissions.can_anywhere(db, user_id, "replenishment.run"):
         raise permissions.PermissionDenied("only a buyer may cancel an automatic restock request")
-    return me or f"user {user_id}"
+    return Who(me or f"user {user_id}")
 
 
 def _close_open_steps(db: Session, no: str, round_no: int, user_id: int | None, why: str) -> list[str]:
@@ -85,14 +106,15 @@ def _started(db: Session, no: str) -> bool:
     )
 
 
-def allowed(db: Session, no: str, user_id: int) -> dict[str, bool]:
-    """What this login may do with the request now (the screen shows only these buttons)."""
+def allowed(db: Session, no: str, user_id: int, tenant: str | None = None) -> dict[str, bool]:
+    """What this login may do with the request now (the screen shows only these buttons), as the requester or as the
+    deputy they named for draft requests."""
     req = db.execute(text("select * from request where no = :n"), {"n": no}).mappings().first()
     out = {"withdraw": False, "cancel": False, "copy": permissions.can_anywhere(db, user_id, "request.create")}
     if req is None:
         return out
     try:
-        _check_owner(db, dict(req), user_id)
+        _check_owner(db, dict(req), user_id, tenant)
     except (LifecycleError, permissions.PermissionDenied):
         return out
     out["withdraw"] = req["status"] == "submitted"
@@ -105,15 +127,18 @@ def withdraw(db: Session, tenant: str, no: str, user_id: int) -> str:
     req = _locked(db, no)
     if req["status"] != "submitted":
         raise LifecycleError(f"request {no} is {req['status']}; only a request waiting for approval can be withdrawn")
-    me = _check_owner(db, req, user_id)
-    waiting = _close_open_steps(db, no, int(req["approval_round"]), user_id, "withdrawn by the requester")
+    me = _check_owner(db, req, user_id, tenant)
+    waiting = _close_open_steps(
+        db, no, int(req["approval_round"]), user_id,
+        "withdrawn by the requester" if not me.on_behalf_of else f"withdrawn by {me.code} for the requester",
+    )  # fmt: skip
     db.execute(
         text("update request set status = 'draft', decided_at = null, decision_reason = :why where no = :n"),
         {"n": no, "why": "Withdrawn by the requester before it was decided."},
     )
     audit.record(
         db, Actor("user", str(user_id)), "request.withdraw", "request", no,
-        before={"status": "submitted"}, after={"status": "draft", "by": me},
+        before={"status": "submitted"}, after={"status": "draft", "by": me.code, **me.audited},
     )  # fmt: skip
     db.commit()
     if waiting:
@@ -142,20 +167,22 @@ def cancel(db: Session, tenant: str, no: str, user_id: int, reason: str | None) 
     req = _locked(db, no)
     if req["status"] not in CANCELLABLE:
         raise LifecycleError(f"request {no} is {req['status']} and cannot be cancelled")
-    me = _check_owner(db, req, user_id)
+    me = _check_owner(db, req, user_id, tenant)
     if req["status"] == "approved" and _started(db, no):
         raise LifecycleError(f"request {no} is already being bought: ask the buyer to stop it")
     waiting = _close_open_steps(db, no, int(req["approval_round"]), user_id, "the request was cancelled")
     db.execute(
         text("update request_line set status = 'cancelled' where request_no = :n and status = 'open'"), {"n": no}
     )
+    by = approvals.name_of(db, me.code) if not me.on_behalf_of else approvals.name_of(db, me.on_behalf_of)
     db.execute(
         text("update request set status = 'cancelled', decided_at = now(), decision_reason = :why where no = :n"),
-        {"n": no, "why": f"Cancelled by {approvals.name_of(db, me)}: {reason.strip()}"},
+        {"n": no, "why": f"Cancelled by {by}: {reason.strip()}"},
     )
     audit.record(
         db, Actor("user", str(user_id)), "request.cancel", "request", no,
-        before={"status": req["status"]}, after={"status": "cancelled", "by": me}, reason=reason.strip(),
+        before={"status": req["status"]}, after={"status": "cancelled", "by": me.code, **me.audited},
+        reason=reason.strip(),
     )  # fmt: skip
     db.commit()
     if waiting:

@@ -1,4 +1,10 @@
-"""Who may do what: role permissions with scope (FR42 lives here too: approval limits per user)."""
+"""Who may do what: role permissions with scope (FR42 lives here too: approval limits per user).
+
+A role may be limited to one location or one department (`user_role.scope_location`/`scope_department`). `can` asks the
+question for a place and a department; `need` says it at a business action, so a scope is not only honoured where an
+approval happens. `can_anywhere` stays for gating a whole screen: a person whose store role covers one plant may open the
+Store check screen, and is refused at another plant's check by `need`.
+"""
 
 from collections.abc import Callable, Mapping
 from decimal import Decimal
@@ -14,6 +20,20 @@ from p2p.platform.routing import TenantContext, tenant_context, tenant_session
 
 class PermissionDenied(Exception):
     pass
+
+
+def refusal(action: str, location: str | None, department: str | None) -> HTTPException:
+    """The 403 a business action answers when the person's roles do not reach it."""
+    where = " ".join(
+        part for part in (f"at {location}" if location else "", f"in {department}" if department else "") if part
+    )
+    return HTTPException(403, f"your role does not allow {action}{' ' + where if where else ''}")
+
+
+def need(db: Session, user_id: int, action: str, *, location: str | None = None, department: str | None = None) -> None:
+    """Refuse (403) unless one of the person's roles grants the action for this location and this department."""
+    if not can(db, user_id, action, location=location, department=department):
+        raise refusal(action, location, department)
 
 
 def can(db: Session, user_id: int, action: str, *, location: str | None = None, department: str | None = None) -> bool:

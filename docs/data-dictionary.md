@@ -29,7 +29,7 @@ The single reference for every table the platform stores and the generator produ
 
 ### B1. Organisation
 
-**company** · legal_name, short_name, pan, cin, registered_address, turnover_band enum(<5cr,5-10cr,10-500cr,>500cr), fy_start_month int, currency, logo_ref, letterhead_text · *switches: TDS on goods, e-invoice duty for our own sales (not used), document headers*
+**company** · legal_name, short_name, pan, cin, registered_address, turnover_band enum(<5cr,5-10cr,10-500cr,>500cr), fy_start_month int, currency, logo_ref, letterhead_text, operating_profile enum(manufacturing_erp,manufacturing_standalone,services_trading) · *switches: TDS on goods, e-invoice duty for our own sales (not used), document headers; the operating profile decides what the company must set up before go-live (`platform/profiles.py`: mandatory, optional or hidden per area, WP2)*
 
 **company_bank_account** · code, bank_code, account_no (fictional), ifsc, purpose enum(payments,receipts), payment_file_format enum(generic_csv,bank_specific) · *payment file (P1), bank reconciliation*
 
@@ -55,7 +55,7 @@ The single reference for every table the platform stores and the generator produ
 
 **user_role** · user_code, role enum(requester,approver,buyer,store,ap,finance,admin,supplier_portal), scope_location, scope_department
 
-**delegation** · from_user, to_user, start_date, end_date, reason
+**delegation** · from_user, to_user, start_date, end_date, reason, covers[] enum(approvals,stock_check,draft_requests) · *what the deputy stands in for while the range runs; a row made before `covers` existed stands in for approvals. The deputy acts with the delegator's roles, so the delegator's place and department still limit it, and the audit row keeps whose work it was (WP3)*
 
 **approval_rule** · rule_code, document enum(request,po,po_amendment,price_variance,payment_run,supplier_activation), min_value, max_value, category_code|ANY, department_code|ANY, spend_type enum(opex,capex,ANY), location_code|ANY, approver_chain (e.g. `manager>dept_head>director`, `+cfo`), version, effective_from · *the most specific row whose chain does not start with `+` gives the chain (a named dimension earlier in the setting `approval_precedence`, default `category>department>location>spend_type`, outweighs all later ones; two equal rules are refused); every fitting `+` row adds its roles at the end*
 
