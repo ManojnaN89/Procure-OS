@@ -1,27 +1,18 @@
 /**
- * The menu: at most seven items of a person's own work, then the master data they may read, then everything else under
- * More. The items live in one catalog in index.html (so a screen's name is written once, where the screen is declared);
- * this moves the ones the person's role allows into the three groups, in the order that role works in.
+ * The menu: Home · Plan · Stores · Buy · Approvals · Pay · Masters · Admin, each screen in exactly one group.
  *
- * Master data is its own group on purpose (the owner's answer M5): Items, BOMs, Vendors, Contracts and Locations are
- * read-only reference data, not steps of the flow, so they sit below the seven and above More.
+ * The items live in one catalog in index.html (so a screen's name is written once, where the screen is declared); this
+ * arranges the ones the person's role allows into the groups, in this order, and leaves out a group with nothing in it.
+ * A role sees only what it uses: auth.js has already hidden every item whose data-needs this person does not hold, and
+ * this never shows a hidden one. Nothing is copied, so signing in again or switching user simply re-arranges the same
+ * items.
  */
 const Nav = {
-  PRIMARY_MAX: 7,
-  // Where each role starts, in the order it works. An item the role cannot use is skipped; anything it can use that is
-  // not named here follows in the catalog's order. The demo path is the reason for each first choice: the Admin's ERP
-  // connection and MRP, the Planner's Plan to RFQ and MRP, the Store's check and shortages, the Buyer's quotations.
-  ORDER: {
-    Admin: ["my-work", "decisions", "erp", "mrp", "plan-tracker", "requisitions", "purchase-orders"],
-    Planner: ["my-work", "decisions", "plan-tracker", "mrp", "notification-history", "assistant", "help"],
-    Store: ["my-work", "decisions", "store-check", "shortages", "demand", "material-requests", "receiving"],
-    Buyer: ["my-work", "decisions", "requisitions", "rfqs", "purchase-orders", "receiving", "plan-tracker"],
-    Requester: ["my-work", "decisions", "requisitions", "services", "notification-history", "assistant", "help"],
-    Approver: ["my-work", "decisions", "requisitions", "purchase-orders", "rfqs", "invoices", "payments"],
-    AP: ["my-work", "decisions", "invoices", "purchase-orders", "reconciliation", "exceptions", "notification-history"],
-    Finance: ["my-work", "decisions", "payments", "invoices", "reconciliation", "exceptions", "purchase-orders"],
+  SECTIONS: ["Home", "Plan", "Stores", "Buy", "Approvals", "Pay", "Masters", "Admin"],
+  SECTION_TITLES: {
+    Home: "Home", Plan: "Plan", Stores: "Stores", Buy: "Buy",
+    Approvals: "Approvals", Pay: "Pay", Masters: "Masters", Admin: "Admin",
   },
-  MASTER: ["items", "boms", "vendors", "contracts", "locations"],
 
   /** The roles this person holds, in the order the server lists them. */
   roles() {
@@ -30,62 +21,80 @@ const Nav = {
     return me.role ? String(me.role).split(",").map((r) => r.trim()).filter(Boolean) : [];
   },
 
-  /** Best place of each route across the person's roles: the lowest number any of their roles puts it at. */
-  ranks() {
-    const ranks = {};
-    this.roles().forEach((role) => {
-      (this.ORDER[role] || []).forEach((route, i) => {
-        ranks[route] = Math.min(ranks[route] === undefined ? i : ranks[route], i);
-      });
-    });
-    return ranks;
-  },
-
   /** An item is shown when this person holds one of the permissions it needs (auth.js has already hidden the rest). */
   allowed(el) {
     return el.style.display !== "none" && !el.hidden;
   },
 
   /**
-   * Arrange the visible items. Called again after a sign-in and after the development switcher, so it reads every item
-   * wherever it currently sits and puts it back; nothing is copied.
+   * The company's own word for a thing (Plant / Branch / Office, Store / Warehouse) once the API sends it with the
+   * person (A3's display labels: `me.labels.location`). Until then the canonical word in the catalog stands, so the
+   * menu is the same everywhere; the hook is on the item itself (`data-label`).
    */
-  build() {
-    const list = document.getElementById("navList");
-    const primary = document.getElementById("navPrimary");
-    const masterGroup = document.getElementById("navMasterGroup");
-    const master = document.getElementById("navMaster");
-    const moreGroup = document.getElementById("navMoreGroup");
-    const more = document.getElementById("navMore");
-    if (!list || !primary || !master || !masterGroup || !more || !moreGroup) return;
-
-    const items = [...list.querySelectorAll(".nav-item[data-route]")];
-    const ranks = this.ranks();
-    const place = (el, i) => (ranks[el.dataset.route] === undefined ? 1000 + i : ranks[el.dataset.route]);
-    const ordered = items
-      .map((el, i) => ({ el, at: place(el, i) }))
-      .filter(({ el }) => this.allowed(el))
-      .sort((a, b) => a.at - b.at)
-      .map(({ el }) => el);
-
-    const isMaster = (el) => el.dataset.group === "master" || this.MASTER.includes(el.dataset.route);
-    const flow = ordered.filter((el) => !isMaster(el));
-    const first = flow.slice(0, this.PRIMARY_MAX);
-    const rest = flow.slice(this.PRIMARY_MAX);
-
-    primary.replaceChildren(...first);
-    master.replaceChildren(...ordered.filter(isMaster));
-    more.replaceChildren(...rest);
-    masterGroup.hidden = !master.children.length;
-    moreGroup.hidden = !more.children.length;
-    moreGroup.open = false;
+  applyLabels() {
+    const labels = ((typeof Auth !== "undefined" && Auth.me) || {}).labels;
+    if (!labels) return;
+    document.querySelectorAll("#navList .nav-item[data-label]").forEach((el) => {
+      const word = labels[el.dataset.label];
+      const text = [...el.childNodes].reverse().find((n) => n.nodeType === Node.TEXT_NODE);
+      if (word && text) text.textContent = word;
+    });
   },
 
-  /** Open More when the page on screen is one of its items, so the person can see where they are. */
+  /**
+   * Arrange the visible items into their groups. Called again after a sign-in and after the development switcher, so it
+   * reads every item wherever it currently sits and puts it back.
+   */
+  build() {
+    const host = document.getElementById("navGroups");
+    if (!host) return;    // every item wherever it currently sits (the first build moves some out of the catalog), but never the two links
+    // that belong at the foot of the menu: the admin app and the development Emails page
+    const catalog = [...document.querySelectorAll("#navList .nav-item[data-route]")]
+      .filter((el) => !el.closest("#navFoot"));
+    const bySection = new Map(this.SECTIONS.map((s) => [s, []]));
+
+    catalog.forEach((el) => {
+      if (!this.allowed(el)) return;
+      const section = this.SECTIONS.includes(el.dataset.section) ? el.dataset.section : "Home";
+      bySection.get(section).push(el);
+    });
+
+    const groups = this.SECTIONS
+      .filter((s) => bySection.get(s).length)
+      .map((s) => {
+        const group = document.createElement("div");
+        group.className = "nav-section";
+        group.dataset.section = s;
+        const title = document.createElement("div");
+        title.className = "nav-section-title";
+        title.id = `nav-${s.toLowerCase()}-title`;
+        title.textContent = this.SECTION_TITLES[s] || s;
+        const list = document.createElement("div");
+        list.className = "nav-group";
+        list.dataset.group = s;
+        list.setAttribute("role", "group");
+        list.setAttribute("aria-labelledby", title.id);
+        list.append(...bySection.get(s));
+        group.append(title, list);
+        return group;
+      });
+    host.replaceChildren(...groups);
+    this.applyLabels();
+    this.reveal(this.activeRoute());  },
+
+  activeRoute() {
+    return (window.location.hash.replace(/^#\//, "") || "my-work").split("/")[0];
+  },
+
+  /** Open the group the page on screen belongs to and bring its item into view, so the person can see where they are. */
   reveal(route) {
-    const more = document.getElementById("navMore");
-    const group = document.getElementById("navMoreGroup");
-    if (!more || !group || !route) return;
-    if ([...more.children].some((el) => el.dataset.route === route)) group.open = true;
+    const host = document.getElementById("navGroups");
+    if (!host || !route) return;
+    host.querySelectorAll(".nav-section").forEach((section) => section.classList.remove("is-active"));
+    const item = [...host.querySelectorAll(".nav-item[data-route]")].find((el) => el.dataset.route === route);
+    if (!item) return;
+    const section = item.closest(".nav-section");
+    if (section) section.classList.add("is-active");
+    if (typeof item.scrollIntoView === "function") item.scrollIntoView({ block: "nearest" });
   },
 };

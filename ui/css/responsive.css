@@ -4,8 +4,8 @@
 .nav-backdrop { display: none; }
 
 @media (max-width: 1100px) {
-  .topbar-company { display: none; }
-  .search-box { width: 260px; }
+  .topbar-place { display: none; }
+  .search-box { width: 240px; flex-basis: 240px; }
 }
 
 @media (max-width: 900px) {
@@ -18,25 +18,27 @@
     transform: translateX(-100%); transition: transform 0.18s ease, visibility 0.18s; visibility: hidden;
   }
   body.nav-open .sidebar { transform: none; visibility: visible; box-shadow: var(--shadow-lg); }
-  body.nav-open .nav-backdrop { display: block; position: fixed; inset: 0; z-index: 55; background: rgba(20, 28, 43, 0.45); }
-  .nav-item { min-height: 44px; font-size: var(--text-base); }
+  body.nav-open .nav-backdrop { display: block; position: fixed; inset: 0; z-index: 55; background: rgba(15, 23, 42, 0.45); }
+  .nav-item { min-height: 40px; font-size: var(--text-base); }
 
   .topbar { padding: 0 var(--space-2); gap: var(--space-1); }
-  .topbar .search-box { width: auto; flex: 1; min-width: 0; }
+  .topbar .search-box { width: auto; flex: 1 1 auto; min-width: 0; }
+  .topbar-sync { display: none; }
   .search-results { width: min(360px, 94vw); }
   .topbar-actions { gap: 2px; }
-  .user-badge { padding-left: var(--space-2); margin-left: 0; gap: 4px; }
-  .user-badge .meta { display: none; }
+  .user-badge { padding-left: var(--space-2); margin-left: 0; gap: 4px; border-left: 0; }
+  .user-badge .meta, .user-menu-btn .chev { display: none; }
+  .user-menu-pop { position: fixed; top: calc(var(--topbar-h) + 4px); right: 8px; left: auto; width: min(280px, 92vw); }
   .notif-dropdown { position: fixed; top: calc(var(--topbar-h) + 4px); left: 8px; right: 8px; width: auto; }
 
   .page { padding: var(--space-4) var(--space-3) 110px; }
   .page-header { margin-bottom: var(--space-4); }
   .page-header h1 { font-size: var(--text-xl); }
-  .page-header p { font-size: var(--text-sm); }
+  .page-header p { font-size: var(--text-base); }
   .page-header-row { gap: var(--space-3); }
   .page-header:not(.page-header-row):has(> .page-actions) { grid-template-columns: minmax(0, 1fr); }
   .page-header:not(.page-header-row):has(> .page-actions) > .page-actions { grid-column: 1; grid-row: auto; margin-top: var(--space-3); }
-  .stat-grid, .two-col { grid-template-columns: 1fr !important; }
+  .stat-grid, .two-col, .card-grid { grid-template-columns: 1fr !important; }
   .stage-row { grid-template-columns: repeat(2, 1fr); }
   #operationalStrip { flex-wrap: wrap; gap: 8px 14px !important; }
 
@@ -64,6 +66,10 @@
 }
 
 /* ---------- Lists on a phone: each row becomes a card, the first cell its title, the rest "LABEL  value" ---------- */
+@media (max-width: 700px) {
+  .topbar-company { display: none; } /* the company is in the account menu at this width */
+}
+
 @media (max-width: 600px) {
   #tableWrap .data-table, #receiptsWrap .data-table { min-width: 0; }
   #tableWrap .data-table thead, #receiptsWrap .data-table thead { display: none; }

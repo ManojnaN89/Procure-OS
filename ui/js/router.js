@@ -61,9 +61,13 @@ const Router = {
     this.currentView = view;
 
     document.querySelectorAll(".nav-item").forEach((el) => {
-      el.classList.toggle("active", el.dataset.route === route);
+      const on = el.dataset.route === route;
+      el.classList.toggle("active", on);
+      if (on) el.setAttribute("aria-current", "page");
+      else el.removeAttribute("aria-current");
     });
-    if (typeof Nav !== "undefined") Nav.reveal(route); // a page under More shows where it is
+    if (typeof Nav !== "undefined") Nav.reveal(route); // the group the page belongs to, with its item in view
+    document.body.classList.remove("nav-open"); // a phone drawer closes once a page is chosen
 
     const container = document.getElementById("appContent");
     Promise.resolve(view.render(container, id ? { id } : {}))
@@ -71,7 +75,15 @@ const Router = {
         if (this.currentView !== view) return;
         ExportList.attach(route, id);
         ListSearch.attach(route, id);
+        this.title();
       })
       .catch((err) => console.error(err)); // a page that failed to draw shows its own message
+  },
+
+  /** The browser tab says which screen this is, so two windows are told apart at a glance. */
+  title() {
+    const heading = document.querySelector("#appContent h1");
+    const name = heading ? heading.textContent.trim() : "";
+    document.title = name ? `${name} · ProcureOS` : "ProcureOS";
   },
 };

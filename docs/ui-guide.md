@@ -11,6 +11,7 @@ blue, system fonts. Build a new screen from the pieces below; do not add colours
 | `base.css` | reset, type, links, focus ring, helpers (`.num`, `.muted`, `.mono`, `.sr-only`) |
 | `layout.css` | the shell (side menu, top bar), `.page`, `.page-header`, `.doc-layout` |
 | `components.css` | buttons, badges, cards, tables, forms, tabs, flow strip, callouts, My work, timeline, toasts, dialogs |
+| `kit.css` | the design system from `design/stitch/.../DESIGN.md`: cards, status pills, the data table, the stage strip, the side trace panel, the "Why?" panel, the AI suggestion card, the decision bar, empty/loading/error states |
 | `assistant.css` | the assistant, floating panel, agent trail |
 | `focus-mode.css`, `auth.css`, `motion.css` | focus mode, sign-in, animations |
 | `responsive.css` | tablet and phone (menu drawer below 900 px, list cards and the receive screen below 600 px) |
@@ -26,6 +27,17 @@ blue, system fonts. Build a new screen from the pieces below; do not add colours
   these, so screens written with them get the new look.
 
 All text meets WCAG AA contrast; a status always shows its word, never colour alone.
+
+Light and dark: `index.html` sets `data-theme` before the first paint from the person's choice (or the system's);
+`Theme` in `ui-kit.js` wires the top bar's button and stores the choice. Every colour has a dark value in `tokens.css`,
+so a screen needs no rule of its own.
+
+## The menu
+
+`Home · Plan · Stores · Buy · Approvals · Pay · Masters · Admin`, every screen in exactly one group. `ui/js/nav.js`
+builds the groups from the catalog in `index.html`: an item with `data-needs` is shown only to a role that holds one of
+its permissions, and a group with nothing in it is not shown. Add a screen by putting its item in the catalog with its
+`data-section`, `data-route` and `data-needs`.
 
 ## Components
 
@@ -44,6 +56,14 @@ All text meets WCAG AA contrast; a status always shows its word, never colour al
 | Empty list | `.empty-next` with `<strong>No … yet.</strong><br>Next: …` |
 | Short confirmation | `UI.toast(text, "success")` |
 | Home screen work | `.start-here`, `.todo-group` > `.todo-head` + `a.todo-row` (`.sub`, `.go`) |
+| A status in the new vocabulary | `UI.pill(text, "draft" \| "waiting" \| "done" \| "blocked" \| "info" \| "ai")` |
+| A key figure, a card | `UI.kpi({label, value, sub, href})`, `UI.card({title, sub, body, actions, foot})` |
+| Where a case is | `UI.stageStrip({stages: [{name, meta, state, href}], note})` |
+| The rule behind a calculated figure | `UI.why({title, rule, rows, note})` — the rule and its version, never a confidence percentage |
+| One AI suggestion (never applied by itself) | `UI.aiCard({title, text, evidence, acceptId, dismissId})`, then wire the two buttons |
+| The one action bar of a screen | `UI.decisionBar({note, actions})`; never also at the top, never a fixed footer |
+| The side panel of a record | `UI.tracePanel({title, rows})` |
+| Nothing / loading / broken | `UI.emptyState({title, text, actions})`, `UI.loadingState()`, `UI.errorState({title, text})` |
 
 ## A new screen, step by step
 

@@ -88,7 +88,7 @@
 
 .suggestion-row { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0 4px 32px; }
 .suggestion-chip {
-  background: var(--color-surface); border: 1px solid #C9D7F5; color: var(--color-link);
+  background: var(--color-surface); border: 1px solid var(--color-border-strong); color: var(--color-link);
   font: inherit; font-size: var(--text-xs); font-weight: var(--weight-medium);
   padding: 6px 12px; border-radius: var(--radius-pill); cursor: pointer;
 }
