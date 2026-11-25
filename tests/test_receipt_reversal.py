@@ -155,3 +155,24 @@ def test_two_reversals_of_one_receipt_at_the_same_moment_leave_one_winner(store:
 
     assert sorted(outcomes) == ["refused", "reversed"]
     assert store.execute(text("select count(*) from audit_event where action = 'grn.reverse'")).scalar_one() == 1
+
+
+def test_the_receipt_records_its_gate_entry_on_the_posting_day_not_the_clock(store: Session, outbox: Outbox) -> None:  # noqa: F811
+    """The window counts from when the goods came in, so a receipt posted for 6 Nov is not stamped with today."""
+    _, gr, _ = _received(store)
+    row = dict(store.execute(text("select * from goods_receipt where no = :n"), {"n": gr}).mappings().one())
+
+    assert reversal._posted_on(row) == TODAY  # noqa: SLF001 - the day the window counts from
+
+
+def test_a_receipt_whose_clock_is_later_than_its_posting_day_waits_after_its_own_window(
+    store: Session, outbox: Outbox
+) -> None:  # noqa: F811
+    """Posted Fri 6 Nov on a Mon-Sat calendar, three working days end Tue 10 Nov; Thu 12 Nov is a proposal."""
+    _, gr, _ = _received(store)
+
+    asked = reversal.reverse_receipt(store, store.info["slug"], gr, 1, "Found later", as_of=TODAY + timedelta(days=6))
+
+    assert "proposal_id" in asked
+    store.expire_all()
+    assert store.execute(text("select status from goods_receipt where no = :n"), {"n": gr}).scalar_one() == "posted"

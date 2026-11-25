@@ -356,6 +356,10 @@ def enter_invoice(
                     unit_price=_num(raw.get("unit_price"), "unit_price"),
                     discount=_num(raw.get("discount"), "discount", Decimal(0)),
                     gst_rate=_num(raw["gst_rate"], "gst_rate") if raw.get("gst_rate") not in (None, "") else None,
+                    taxable=_num(raw["taxable"], "taxable") if raw.get("taxable") not in (None, "") else None,
+                    cgst=_num(raw["cgst"], "cgst") if raw.get("cgst") not in (None, "") else None,
+                    sgst=_num(raw["sgst"], "sgst") if raw.get("sgst") not in (None, "") else None,
+                    igst=_num(raw["igst"], "igst") if raw.get("igst") not in (None, "") else None,
                     description=raw.get("description") or None,
                     hsn_sac=raw.get("hsn_sac") or None,
                 )

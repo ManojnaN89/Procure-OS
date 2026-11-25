@@ -329,7 +329,9 @@ def enter_invoice(
         if bill:
             _check_bill_line_rate(ln, rate)
         taxable = ln.taxable if ln.taxable is not None else (ln.qty * (ln.unit_price - ln.discount)).quantize(D("0.01"))
-        if None in (ln.cgst, ln.sgst, ln.igst):
+        # a line with any tax head given keeps what the invoice charges (a head left out is zero); only a line
+        # without tax at all has it worked out from the rate (11.2: the amounts are compared, not recomputed)
+        if ln.cgst is None and ln.sgst is None and ln.igst is None:
             if state and place:
                 calc = line_amounts(ln.qty, ln.unit_price - ln.discount, rate, state, place, registration)
                 tax = (calc.cgst, calc.sgst, calc.igst)

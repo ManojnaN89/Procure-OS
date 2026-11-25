@@ -50,6 +50,7 @@ def window_end(db: Session, posted_on: date, location: str) -> date:
 
 
 def _posted_on(gr: dict[str, Any]) -> date:
+    """The day the goods were posted, from the receipt's recorded gate entry (written as the business day)."""
     stamp = gr["gate_entry_at"]
     return stamp.astimezone(IST).date() if isinstance(stamp, datetime) else date.fromisoformat(str(stamp))
 

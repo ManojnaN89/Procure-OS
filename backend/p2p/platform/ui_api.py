@@ -1848,7 +1848,7 @@ def _receipt_error(call: Callable[[], dict[str, Any]]) -> dict[str, Any]:
         message = str(exc)
         if "does not exist" in message:
             raise HTTPException(404, message) from None
-        raise HTTPException(409, message) from None
+        raise HTTPException(exc.status, message) from None
 
 
 def _late(line: dict[str, Any], today: date) -> bool:

@@ -15,7 +15,7 @@ with their status so they no longer block the replacement (DF-31).
 
 import logging
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime, time
 from decimal import Decimal
 from typing import Any
 
@@ -25,7 +25,7 @@ from sqlalchemy.orm import Session
 from p2p.approvals import budget_ledger
 from p2p.approvals.workflow import org_code_of
 from p2p.formulas import receiving as rules
-from p2p.formulas.calendar import business_today
+from p2p.formulas.calendar import IST, business_today
 from p2p.formulas.money import format_qty
 from p2p.invoices import tolerances
 from p2p.platform import audit, notifications, numbering, reference, tasks
@@ -40,7 +40,11 @@ SLA_HOURS = Decimal(18)  # a buyer's next step on a receipt is counted in workin
 
 
 class ReceiptError(Exception):
-    pass
+    """A receipt that is refused: `status` is the HTTP answer (`422` for what was typed, else `409`)."""
+
+    def __init__(self, message: str, status: int = 409) -> None:
+        super().__init__(message)
+        self.status = status
 
 
 @dataclass
@@ -424,9 +428,12 @@ def post_receipt(
         if result.rejected > 0 and not (ln.reject_reason or "").strip():
             raise ReceiptError(f"line {ln.po_line_no}: a reason is needed for the rejected quantity")
         if item["serialised"] and result.rejected > 0:
-            rejected_serials[ln.po_line_no] = rules.check_rejected_serials(
-                result.rejected, ln.rejected_serials or [], serials[ln.po_line_no], ln.po_line_no
-            )
+            try:
+                rejected_serials[ln.po_line_no] = rules.check_rejected_serials(
+                    result.rejected, ln.rejected_serials or [], serials[ln.po_line_no], ln.po_line_no
+                )
+            except ValueError as exc:
+                raise ReceiptError(str(exc), status=422) from None
         room = rules.room_left(
             Decimal(row["qty"]), _counted(db, po_no, ln.po_line_no), over_pct(db, item["category_code"], as_of)
         )
@@ -447,15 +454,18 @@ def post_receipt(
     gr_no = numbering.next_number(db, "goods_receipt", as_of, location_code=po["ship_to_location"])
     db.execute(
         text(
-            "insert into goods_receipt (no, po_no, location_code, received_by, delivery_challan_no, supplier_invoice_ref, "
-            "eway_bill_no, vehicle_no, inspection_status, accepted_on, remarks, posted_by, tolerance_version, source, "
-            "external_ref) values (:no, :po, :loc, :by, :dc, :inv, :ew, :veh, :ins, :acc, :rem, :u, :tv, :src, :ext)"
+            "insert into goods_receipt (no, po_no, location_code, gate_entry_at, received_by, delivery_challan_no, "
+            "supplier_invoice_ref, eway_bill_no, vehicle_no, inspection_status, accepted_on, remarks, posted_by, "
+            "tolerance_version, source, external_ref) values (:no, :po, :loc, :gate, :by, :dc, :inv, :ew, :veh, :ins, "
+            ":acc, :rem, :u, :tv, :src, :ext)"
         ),
         {
             "tv": tolerances.in_force(db, as_of).version,
             "no": gr_no,
             "po": po_no,
             "loc": po["ship_to_location"],
+            # the gate entry is the posting day, not the clock: the reversal window counts from it (OP-14)
+            "gate": datetime.combine(as_of, time(10), IST),
             "by": by,
             "dc": header.challan,
             "inv": header.invoice_ref,

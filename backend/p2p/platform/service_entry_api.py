@@ -55,7 +55,10 @@ def _guard(call: Callable[[], Any]) -> Any:
         message = str(exc)
         if "does not exist" in message:
             raise HTTPException(404, message) from None
-        raise HTTPException(403 if message.startswith(("segregation", "only the person")) else 409, message) from None
+        refused = getattr(exc, "status", 409)
+        raise HTTPException(
+            403 if message.startswith(("segregation", "only the person")) else refused, message
+        ) from None
     except (permissions.PermissionDenied, proposals.ProposalError) as exc:
         raise HTTPException(403 if isinstance(exc, permissions.PermissionDenied) else 409, str(exc)) from None
 

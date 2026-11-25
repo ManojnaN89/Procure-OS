@@ -612,6 +612,63 @@ def test_the_api_inspection_and_the_separation_of_duties_answer_with_the_right_c
     )
 
 
+# ---- a serialised refusal is a 4xx with words, not a 500 (DF-31) ------------------------------
+
+
+@pytest.mark.parametrize(
+    ("line", "code", "words"),
+    [
+        (
+            {"line_no": 1, "qty_received": "1", "qty_rejected": "1", "reject_reason": "cracked", "serials": ["S1"]},
+            422,
+            "name the 1 serial number rejected, from those received",
+        ),
+        (
+            {
+                "line_no": 1,
+                "qty_received": "2",
+                "qty_rejected": "1",
+                "reject_reason": "cracked",
+                "serials": ["S1", "S2"],
+                "rejected_serials": ["S9"],
+            },
+            422,
+            "not received on this line: S9",
+        ),
+    ],
+)
+def test_a_serialised_rejection_naming_no_or_another_serial_is_refused_as_input(
+    store: Session, outbox: Outbox, line: dict, code: int, words: str
+) -> None:  # noqa: F811
+    po_no, _ = _sent(store)
+    store.execute(text("update item set serialised = true where code = 'A'"))
+    store.commit()
+    slug, sfx = store.info["slug"], store.info["sfx"]
+    keeper = users.create_user(slug, f"store{sfx}@x.example", PASSWORD, "A Store", "Store")
+
+    refused = client.post(
+        f"/api/purchase-orders/{po_no}/receive", json={"lines": [line]}, headers=_headers(slug, keeper, "Store")
+    )
+
+    assert refused.status_code == code and words in refused.text
+    assert store.execute(text("select count(*) from goods_receipt")).scalar_one() == 0
+
+
+def test_a_serial_already_received_is_refused_with_its_own_answer(store: Session, outbox: Outbox) -> None:  # noqa: F811
+    po_no, _ = _sent(store)
+    store.execute(text("update item set serialised = true where code = 'A'"))
+    store.commit()
+    slug, sfx = store.info["slug"], store.info["sfx"]
+    keeper = users.create_user(slug, f"store{sfx}@x.example", PASSWORD, "A Store", "Store")
+    headers = _headers(slug, keeper, "Store")
+    body = {"lines": [{"line_no": 1, "qty_received": "1", "serials": ["S1"]}]}
+
+    assert client.post(f"/api/purchase-orders/{po_no}/receive", json=body, headers=headers).status_code == 200
+    again = client.post(f"/api/purchase-orders/{po_no}/receive", json=body, headers=headers)
+
+    assert again.status_code == 409 and "already received for A: S1" in again.text
+
+
 def test_two_receipts_at_the_same_moment_together_counted_never_take_in_more_than_the_order_allows(
     store: Session, outbox: Outbox
 ) -> None:  # noqa: F811
