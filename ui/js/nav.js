@@ -27,15 +27,17 @@ const Nav = {
   },
 
   /**
-   * The company's own word for a thing (Plant / Branch / Office, Store / Warehouse) once the API sends it with the
-   * person (A3's display labels: `me.labels.location`). Until then the canonical word in the catalog stands, so the
-   * menu is the same everywhere; the hook is on the item itself (`data-label`).
+   * The company's own word for a hooked menu item. The catalog's English stands until the label API answers; a hook is
+   * changed only for a canonical term the API returned, so an unknown key can never reach the screen.
    */
-  applyLabels() {
-    const labels = ((typeof Auth !== "undefined" && Auth.me) || {}).labels;
-    if (!labels) return;
+  async applyLabels() {
+    if (typeof Labels === "undefined") return;
+    await Labels.load();
+    const words = Labels.words || {};
     document.querySelectorAll("#navList .nav-item[data-label]").forEach((el) => {
-      const word = labels[el.dataset.label];
+      const term = el.dataset.label;
+      if (!Object.prototype.hasOwnProperty.call(words, term)) return;
+      const word = Labels.term(term, 2);
       const text = [...el.childNodes].reverse().find((n) => n.nodeType === Node.TEXT_NODE);
       if (word && text) text.textContent = word;
     });

@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 from playwright.sync_api import Page, expect
 from sqlalchemy import text
-from test_web_shell import PASSWORD, URL, Company, browser, company, server  # noqa: F401 - fixtures
+from test_web_shell import PASSWORD, URL, Company, browser, company, server, shot  # noqa: F401 - fixtures
 
 LAPTOP = {"width": 1366, "height": 800}
 PHONE = {"width": 390, "height": 844}
@@ -44,14 +44,25 @@ def give_documents(db, code: str, *, gst: bool = False) -> None:  # type: ignore
         )
 
 
-def open_app(browser: Any, size: dict[str, int], *, focus_mode: bool = False) -> Page:
-    ctx = browser.new_context(viewport=size)
-    ctx.add_init_script(f"localStorage.setItem('procureos_launch_focus_mode', '{str(focus_mode).lower()}')")
+def open_app(browser: Any, size: dict[str, int], *, focus_mode: bool = False, theme: str | None = None) -> Page:
+    ctx = browser.new_context(viewport=size, color_scheme=theme or "light")
+    boot = f"localStorage.setItem('procureos_launch_focus_mode', '{str(focus_mode).lower()}')"
+    if theme:
+        boot += f"; localStorage.setItem('procureos_theme', '{theme}')"
+    ctx.add_init_script(boot)
     page = ctx.new_page()
     page.set_default_timeout(30_000)
     page.problems = []  # type: ignore[attr-defined]
     page.on("pageerror", lambda e: page.problems.append(f"page error: {e} :: {(e.stack or '')[:500]}"))  # type: ignore[attr-defined]
     page.on("console", lambda m: page.problems.append(f"console: {m.text[:160]}") if m.type == "error" else None)  # type: ignore[attr-defined]
+    page.on(
+        "requestfailed",
+        lambda r: (
+            page.problems.append(f"failed request: {r.url} :: {r.failure}")  # type: ignore[attr-defined]
+            if r.failure != "net::ERR_ABORTED"
+            else None
+        ),
+    )
     page.on(
         "response",
         lambda r: (
@@ -127,7 +138,15 @@ MENUS: dict[str, dict[str, list[str]]] = {
     "Store": {
         "Home": ["My work", "Dashboard", "Assistant", "Agent trail", "Notifications", "Help"],
         "Plan": ["Plan to RFQ", "Demand from ERP"],
-        "Stores": ["Store check", "Shortages", "Material requests", "Stock", "Goods receipt", "Receive without order", "Confirm services"],
+        "Stores": [
+            "Store check",
+            "Shortages",
+            "Material requests",
+            "Stock",
+            "Goods receipt",
+            "Receive without order",
+            "Confirm services",
+        ],
         "Buy": ["Requests", "Purchase orders"],
         "Approvals": ["Decisions", "Exceptions"],
         "Masters": ["Items", "Bills of material", "Locations"],
@@ -170,9 +189,7 @@ def test_each_role_sees_only_its_groups_and_every_screen_in_exactly_one_of_them(
         expect(page.locator(f'#navGroups .nav-section[data-section="{group}"] .nav-item:visible')).to_have_text(items)
 
     # no screen appears twice anywhere in the menu
-    routes = page.locator("#navGroups .nav-item[data-route]").evaluate_all(
-        "els => els.map(e => e.dataset.route)"
-    )
+    routes = page.locator("#navGroups .nav-item[data-route]").evaluate_all("els => els.map(e => e.dataset.route)")
     assert len(routes) == len(set(routes)), f"{role}'s menu lists a screen twice: {routes}"
 
     # the admin area is at the foot of the menu, for whoever decides something (and the Requester never)
@@ -191,9 +208,95 @@ def test_the_top_bar_keeps_company_place_and_sync_on_one_line(company: Company, 
     # one line: everything in the top bar sits within its 56 px height (nothing wrapped under it)
     bar = page.locator(".topbar").bounding_box()
     assert bar and bar["height"] <= 60, f"the top bar wrapped to {bar['height']} px"
-    for selector in ("#companyName", "#topbarSync", "#searchInput", "#themeBtn", "#notificationBellBtn", "#userMenuBtn"):
+    for selector in (
+        "#companyName",
+        "#topbarSync",
+        "#searchInput",
+        "#themeBtn",
+        "#notificationBellBtn",
+        "#userMenuBtn",
+    ):
         box = page.locator(selector).bounding_box()
         assert box and box["y"] + box["height"] <= bar["y"] + bar["height"] + 1, f"{selector} fell outside the top bar"
+
+
+@pytest.mark.parametrize("width", [1280, 1440])
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_company_labels_reach_the_grouped_menu_top_bar_and_locations_screen(
+    company: Company, browser: Any, width: int, theme: str
+) -> None:
+    db = company.db
+    renamed = (
+        ("location", "Branch", "Branches"),
+        ("plant", "Works", "Works"),
+        ("org_unit", "Unit", "Units"),
+        ("store", "Depot", "Depots"),
+    )
+    for term, singular, plural in renamed:
+        db.execute(
+            text("update display_label set singular = :s, plural = :p where term = :t"),
+            {"t": term, "s": singular, "p": plural},
+        )
+    db.execute(
+        text(
+            "insert into location (code, name, type, city, state_code, is_stock_location) "
+            "values ('PLT-UI', 'Chakan Works', 'plant', 'Chakan', '29', true)"
+        )
+    )
+    db.commit()
+    try:
+        page = open_app(browser, {"width": width, "height": 900}, theme=theme)
+        page.goto(f"{URL}/")
+        # Before the API answers, the client still has plain English; an unknown hook must never print its key.
+        assert page.evaluate("Labels.words = null; Labels.term('location', 2)") == "Locations"
+        sign_in(page, company.emails["Admin"])
+        expect(page.locator("html")).to_have_attribute("data-theme", theme)
+        expect(page.locator('#navList .nav-item[data-route="locations"]')).to_have_text("Branches")
+        expect(page.locator('#navList .nav-item[data-label="bom"]')).to_have_count(0)
+        stock = page.locator('#navList .nav-item[data-route="inventory"]')
+        expect(stock).to_have_text("Stock")
+        assert stock.get_attribute("data-label") is None
+        assert (
+            page.evaluate(
+                """async () => {
+              const link = document.createElement('a');
+              link.className = 'nav-item';
+              link.dataset.label = 'not_a_canonical_term';
+              link.textContent = 'Bills of material';
+              document.getElementById('navFoot').append(link);
+              await Nav.applyLabels();
+              const text = link.textContent;
+              link.remove();
+              return text;
+            }"""
+            )
+            == "Bills of material"
+        )
+        expect(page.locator("#topbarPlace")).to_have_text("1 Branch")
+
+        page.goto(f"{URL}/#/locations")
+        expect(page.locator("#appContent h1")).to_have_text("Branches")
+        expect(page.locator("#locationBody thead")).to_contain_text("UNIT")
+        expect(page.locator("#locationBody thead")).to_contain_text("DEPOTS")
+        row = page.locator("#locationBody tbody tr").filter(has_text="Chakan Works")
+        expect(row).to_have_count(1)
+        expect(row).to_contain_text("Works")
+        page.wait_for_load_state("networkidle")
+        shot(page, f"labels_{width}_{theme}")
+        assert page.problems == []  # type: ignore[attr-defined]
+    finally:
+        db.execute(text("delete from location where code = 'PLT-UI'"))
+        for term, singular, plural in (
+            ("location", "Location", "Locations"),
+            ("plant", "Plant", "Plants"),
+            ("org_unit", "Organisation unit", "Organisation units"),
+            ("store", "Store", "Stores"),
+        ):
+            db.execute(
+                text("update display_label set singular = :s, plural = :p where term = :t"),
+                {"t": term, "s": singular, "p": plural},
+            )
+        db.commit()
 
 
 def test_the_theme_switches_to_dark_and_is_remembered(company: Company, browser: Any) -> None:

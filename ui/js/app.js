@@ -29,6 +29,8 @@ const TopBar = {
       }
       const places = await API.getJSON("/api/masters/locations");
       this.places(places || []);
+      // The count is useful immediately in English; replace only its noun when this company's words arrive.
+      if (typeof Labels !== "undefined") Labels.load().then(() => this.places(places || []));
     } catch {
       await this.businessDate(); // no permission after all, or the API is resting: the company is still true
     }
@@ -51,7 +53,11 @@ const TopBar = {
     if (place) {
       if (rows.length) {
         place.hidden = false;
-        place.textContent = `${rows.length === 1 ? "1 location" : `${rows.length} locations`}`;
+        const words = (typeof Labels !== "undefined" && Labels.words) || {};
+        const word = Object.prototype.hasOwnProperty.call(words, "location")
+          ? Labels.term("location", rows.length)
+          : rows.length === 1 ? "location" : "locations";
+        place.textContent = `${rows.length} ${word}`;
         place.title = rows.map((r) => r.name || r.code).join(" · ");
       } else {
         place.hidden = true;
