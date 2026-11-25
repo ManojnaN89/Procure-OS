@@ -1,16 +1,22 @@
-"""Walk the ERP -> MRP -> RFQ demo end to end in a real browser, one screenshot per step.
+"""Walk the ERP -> MRP -> RFQ demo end to end in a real browser, one screenshot per step, for each demo company.
 
 The script owns everything it touches: its own control database and company-database prefix, a company rebuilt from
-the simulated ERP (`demo reset apex --mrp`), the API on its own port and the job worker. It drives the same path as
-`planning/handoff/erp-mrp-walkthrough.md` as the same people, asserting the figures that document names, and fails
-loudly on a console error, a page error, an unexpected failed request, a missing sentence and a blank screenshot.
+the simulated ERP (`demo reset <company> --mrp`), the API on its own port and the job worker. It drives the same path
+as `planning/handoff/erp-mrp-walkthrough.md` (Apex) or `planning/handoff/brightwave-mrp-walkthrough.md` (Brightwave)
+as the same people, asserting the figures that document names, and fails loudly on a console error, a page error, an
+unexpected failed request, a missing sentence and a blank screenshot.
 
-    python scripts/demo_walk.py                       # the walk, its own databases, port 8031
+    python scripts/demo_walk.py --company apex        # Apex alone, its own databases, port 8031
+    python scripts/demo_walk.py --all                 # every company, one after the other, each on its own database
     python scripts/demo_walk.py --headed --keep-db    # watch it, then leave the company for inspection
     python scripts/demo_walk.py --url http://127.0.0.1:8000   # walk a company that is already running
 
+The path's screens and figures live in one `WalkProfile` per company, below. A company with a catalog
+(`datagen/catalog/<name>/company.yaml`) but no profile is refused by name rather than guessed at.
+
 Exit 0 every step passed; 1 something the demo shows is wrong; 2 the walk could not start (Postgres down, database in
-use, no browser). Logins are read from `.dev-credentials`, which the reset writes; a password is never printed.
+use, no browser, no profile). Logins are read from `.dev-credentials`, which the reset writes; a password is never
+printed.
 """
 
 from __future__ import annotations
@@ -134,6 +140,175 @@ def planned_totals(tenant: str) -> dict[str, str]:
     return {unit: str(total.normalize()) for unit, total in totals.items()}
 
 
+@dataclass(frozen=True)
+class WalkProfile:
+    """One company's path: who does each act, and the sentences and figures its screens must show.
+
+    The figures are the ones the company's own walkthrough document names. A second company is a second profile,
+    never Apex's figures with another name; a company with no profile is refused by name.
+    """
+
+    company: str
+    tenant: str
+    erp_admin: str  # the administrator who tests and syncs the ERP connection
+    planner: str  # who runs MRP and reads the plan tracker
+    store: str  # who confirms the stock check
+    requester: str  # who submits the draft request
+    sync: tuple[str, ...]  # the second sync's sentence, entity by entity
+    sync_cards: tuple[str, ...]
+    items: tuple[str, ...]
+    boms: tuple[str, ...]  # the BOM screen itself
+    bom_parent: str | None  # the bill to expand, when the company has one
+    bom_lines: tuple[str, ...]  # what the expanded bill shows
+    locations: tuple[str, ...]
+    mrp_run: tuple[str, ...]  # what the run says once it is done
+    mrp_summary: tuple[str, ...]  # the summary strip: items, make, buy, short
+    mrp_story: tuple[str, ...]  # the line or two that tell the plan's story
+    release_confirm: str
+    release: tuple[str, ...]  # what the release answers
+    store_list: tuple[str, ...]
+    store_open: tuple[str, ...]
+    store_confirm: tuple[str, ...]
+    shortages: tuple[str, ...]
+    request_no: str
+    request_total: str
+    cost_centre: str
+    submit: tuple[str, ...]  # what the request says once submitted
+    approvals: tuple[tuple[str, tuple[str, ...]], ...]  # login, what the screen says after their press
+    rfqs: tuple[str, ...]  # the Quotations list
+    rfq_no: str
+    rfq_supplier: str  # the supplier the open RFQ asks
+    rfq_open: tuple[str, ...]
+    rfq_preview: tuple[str, ...]  # the attachment sizes, when the company's documents are a known size
+
+
+APEX_WALK = WalkProfile(
+    company="apex",
+    tenant="apex",
+    erp_admin="admin2",
+    planner="planner",
+    store="store",
+    requester="production",
+    sync=(
+        "Item master 0 loaded, 18 updated",
+        "BOMs 0 loaded, 22 updated",
+        "Stock on hand 13 loaded",
+        "Production plan 0 loaded, 2 updated",
+    ),
+    sync_cards=("Item master", "BOMs", "Stock on hand", "Open POs", "Production plan"),
+    items=("PMP-100", "RM-06", "MAKE", "BUY"),
+    boms=("PMP-100", "PMP-200"),
+    bom_parent="PMP-100",
+    bom_lines=("Quantity per is what one", "RM-06"),
+    locations=("PLT-CKN",),
+    mrp_run=("MRP-2627-0001", "13 buy items short", "5 planned production orders"),
+    mrp_summary=("short 13 to buy", "items 18", "make 5", "buy 13"),
+    mrp_story=("352.6", "51.3", "392.6", "131.3"),
+    release_confirm="Release the buy items from MRP-2627-0001",
+    release=("SC-000001", "MR-CKN-2627-00001"),
+    store_list=("SC-000001", "13 short"),
+    store_open=("20 in quarantine", "5 blocked", "RM-06"),
+    store_confirm=("Confirmed SC-000001", "REQ-CKN-2627-00002"),
+    shortages=("13 lines, earliest need-by first", "REQ-CKN-2627-00002"),
+    request_no="REQ-CKN-2627-00002",
+    request_total="₹4,51,562.80",
+    cost_centre="CC-PRD",
+    submit=("Waiting for approval by Meera Iyer", "REQ-03 v1"),
+    approvals=(("director", ("Approved",)),),
+    rfqs=("RFQ-2627-00002", "3 suppliers", "RFQ-2627-00003"),
+    rfq_no="RFQ-2627-00002",
+    rfq_supplier="Gujarat Bearings and Seals",
+    rfq_open=("RFQ-2627-00002", "buying_route v1"),
+    rfq_preview=("5 KB", "6 KB"),
+)
+
+# Brightwave buys its finished goods complete: two plan lines, one short kit, one draft request, two approvals, and an
+# RFQ waiting for the buyer's Send (planning/handoff/brightwave-mrp-walkthrough.md).
+BRIGHTWAVE_WALK = WalkProfile(
+    company="brightwave",
+    tenant="brightwave",
+    erp_admin="admin2",
+    planner="admin",
+    store="facilities",
+    # the walkthrough has the CFO submit, but the app's Approver role holds no request.submit (0003 permissions),
+    # so the screen offers Submit only to a Requester or a Buyer; the buyer sends the system's planning draft on
+    requester="buyer",
+    sync=(
+        "Item master 0 loaded, 2 updated",
+        "BOMs 0 loaded",
+        "Stock on hand 1 loaded",
+        "Production plan 0 loaded, 2 updated",
+    ),
+    sync_cards=("Item master", "BOMs", "Stock on hand", "Open POs", "Production plan"),
+    items=("LP-01", "KIT-STD", "BUY"),
+    boms=("No bills of materials yet.",),
+    bom_parent=None,
+    bom_lines=(),
+    locations=("OFF-BLR",),
+    mrp_run=("MRP-2627-0001", "2 items, 1 buy item short"),
+    mrp_summary=("short 1 to buy", "items 2", "make 0", "buy 2"),
+    mrp_story=("KIT-STD", "LP-01"),
+    release_confirm="Release the buy items from MRP-2627-0001",
+    release=("SC-000001", "MR-BLR-2627-00001"),
+    store_list=("SC-000001", "1 short"),
+    store_open=("KIT-STD", "2 SET"),
+    store_confirm=("Confirmed SC-000001", "REQ-BLR-2627-00001"),
+    shortages=("1 line, earliest need-by first", "REQ-BLR-2627-00001"),
+    request_no="REQ-BLR-2627-00001",
+    request_total="₹69,800",  # ₹69,800.00 stored; the screen shows whole rupees plain
+    cost_centre="CC-ADM",
+    submit=("Waiting for approval by Farah Khan", "REQ-05 v1"),
+    approvals=(
+        ("cfo", ("Waiting for approval by Vivek Menon",)),  # the department head, then the IT head
+        ("ithead", ("Approved",)),
+    ),
+    rfqs=("RFQ-2627-00001", "2 suppliers"),
+    rfq_no="RFQ-2627-00001",
+    rfq_supplier="Bangalore IT Distributors",
+    rfq_open=("RFQ-2627-00001", "Buying route rule, version 1", "KIT-STD"),
+    rfq_preview=(),
+)
+
+# The companies `--all` walks, in order, and the only ones with a path written for them.
+WALK_PROFILES: dict[str, WalkProfile] = {p.company: p for p in (APEX_WALK, BRIGHTWAVE_WALK)}
+
+
+def catalog_companies() -> list[str]:
+    """Every company with a catalog (`datagen/catalog/<name>/company.yaml`), whether or not it has a walk."""
+    root = REPO / "datagen" / "catalog"
+    return sorted(path.parent.name for path in root.glob("*/company.yaml"))
+
+
+def missing_profiles() -> list[str]:
+    """The catalog companies whose path nobody has written yet: `--all` refuses while one is unaccounted for."""
+    return [company for company in catalog_companies() if company not in WALK_PROFILES]
+
+
+def no_profile(company: str) -> SystemExit:
+    """A refusal that names the missing profile instead of inventing a path for the company."""
+    catalog = REPO / "datagen" / "catalog" / company / "company.yaml"
+    if catalog.is_file():
+        message = (
+            f"no walk profile for '{company}': its catalog is {catalog}, but scripts/demo_walk.py has no "
+            f"WalkProfile for it. Add one (the people, the screens and the figures its walkthrough names)."
+        )
+    else:
+        message = (
+            f"no demo company '{company}': there is no catalog at {catalog}; "
+            f"there are {', '.join(catalog_companies())}"
+        )
+    print(message, file=sys.stderr)
+    return SystemExit(2)
+
+
+def profile_for(company: str) -> WalkProfile:
+    """This company's path, or a refusal that names the missing profile."""
+    profile = WALK_PROFILES.get(company)
+    if profile is None:
+        raise no_profile(company)
+    return profile
+
+
 @dataclass
 class Run:
     """One walk: its own control database, its company, its API port, its worker."""
@@ -141,7 +316,7 @@ class Run:
     control_db: str
     prefix: str
     port: int
-    tenant: str
+    profile: WalkProfile
     shots: Path
     keep_db: bool = False
     headed: bool = False
@@ -197,7 +372,7 @@ class Run:
 
     def build_company(self) -> None:
         """Rebuild the demo company from the simulated ERP: items, BOMs, stock, open orders and the plan."""
-        args = ["demo", "reset", self.tenant, "--mrp"]
+        args = ["demo", "reset", self.profile.tenant, "--mrp"]
         self.cli(*args)
         credentials = REPO / ".dev-credentials"
         if not credentials.is_file():
@@ -372,6 +547,7 @@ class Walk:
     def __init__(self, page, run: Run, box: dict[str, tuple[str, str]]) -> None:
         self.page = page
         self.run = run
+        self.p = run.profile  # this company's people and figures
         self.box = box
         self.report = run.report
         self.shots = 0
@@ -567,10 +743,10 @@ class Walk:
             ) from exc
         self.page.wait_for_timeout(500)
 
-    # ---- act 1: the data comes from the ERP (Kavita Bhosale, ERP administrator) ----
+    # ---- act 1: the data comes from the ERP (the company's ERP administrator) ----
 
     def act_erp(self) -> None:
-        self.login("admin2")
+        self.login(self.p.erp_admin)
         self.go("erp", name="erp-connection", expect="ERP connection")
         self.must_show(
             "SAP S/4HANA (simulated)",
@@ -586,79 +762,58 @@ class Walk:
             name="erp-synced",
             expect=(
                 # the second sync finds everything it already has: nothing new, and it says so
-                "Item master 0 loaded, 18 updated",
-                "BOMs 0 loaded, 22 updated",
-                "Stock on hand 13 loaded",
-                "Production plan 0 loaded, 2 updated",
+                *self.p.sync,
             ),
             settle=700,
         )
-        self.must_show(
-            "Item master",
-            "BOMs",
-            "Stock on hand",
-            "Open POs",
-            "Production plan",
-            where="the sync cards",
-        )
+        self.must_show(*self.p.sync_cards, where="the sync cards")
 
         self.go("items", name="items", expect="Source: ERP (simulated)")
-        self.must_show("PMP-100", "RM-06", "MAKE", "BUY", where="Items")
+        self.must_show(*self.p.items, where="Items")
 
         self.go("boms", name="boms", expect="Every bill of materials the ERP sends")
-        self.must_show("PMP-100", "PMP-200", where="the bills of materials")
-        self.page.locator("button.bom-toggle", has_text="PMP-100").first.click()
-        self.wait_text(
-            "Quantity per is what one", where="the PMP-100 bill of materials"
-        )
-        self.page.wait_for_timeout(500)
-        self.shot("boms-pmp-100", scroll="tr[data-parent='PMP-100']")
-        self.must_show("RM-06", where="the PMP-100 bill of materials")
+        self.must_show(*self.p.boms, where="the bills of materials")
+        if self.p.bom_parent:
+            self.page.locator("button.bom-toggle", has_text=self.p.bom_parent).first.click()
+            for sentence in self.p.bom_lines:
+                self.wait_text(sentence, where=f"the {self.p.bom_parent} bill of materials")
+            self.page.wait_for_timeout(500)
+            self.shot("boms-open", scroll=f"tr[data-parent='{self.p.bom_parent}']")
 
         self.go("locations", name="locations", expect="Locations")
-        self.must_show("PLT-CKN", where="Locations")
+        self.must_show(*self.p.locations, where="Locations")
 
-    # ---- act 2: the planner runs MRP (Priyansh Kulkarni, Planner) ----
+    # ---- act 2: the planner runs MRP ----
 
     def act_mrp(self) -> None:
-        self.login("planner")
+        self.login(self.p.planner)
         self.go("mrp", name="mrp", expect="MRP")
         self.must_show("No MRP run yet", where="MRP before the run")
 
         self.press(
             "#mrpRunBtn",
             name="mrp-run",
-            expect=(
-                "MRP-2627-0001",
-                "13 buy items short",
-                "5 planned production orders",
-            ),
+            expect=self.p.mrp_run,
             timeout=20000,
             settle=800,
             scroll="#mrpSummary",
         )
-        # the summary strip: 18 items, 5 make, 13 buy, 13 short, the planned quantity by unit. The walkthrough's
-        # "13 short to buy" is this strip's SHORT card: the label, the figure, then what it counts.
-        self.must_show("short 13 to buy", where="the summary strip")
-        self.must_show("items 18", where="the summary strip")
-        self.must_show("make 5", where="the summary strip")
-        self.must_show("buy 13", where="the summary strip")
-        for unit, total in planned_totals(self.run.tenant).items():
-            self.must_show(total, where=f"the planned quantity in {unit}")
-        # the story in three lines: the bearing, the casting with its acknowledged supply, and the late one
-        self.must_show("352.6", where="RM-06, the bearing")
-        self.must_show("51.3", where="RM-01, the casting")
-        self.must_show("392.6", "131.3", where="gross demand")
+        # the summary strip: the label, the figure and what it counts, then the planned quantity by unit. The
+        # planned totals come from the dataset's own worked oracle, not from a document that can drift.
+        self.must_show(*self.p.mrp_summary, where="the summary strip")
+        for unit, total in planned_totals(self.p.tenant).items():
+            self.must_show(f"{total} {unit}", where=f"the planned quantity in {unit}")
+        self.must_show(*self.p.mrp_story, where="the plan's story on the netting table")
 
         self.press(
             "#mrpReleaseBtn",
             name="mrp-release-confirm",
-            expect=("Release the buy items from MRP-2627-0001",),
+            expect=(self.p.release_confirm,),
         )
         self.press(
             "#mrpReleaseGo",
             name="mrp-released",
-            expect=("SC-000001", "MR-CKN-2627-00001"),
+            expect=self.p.release,
             timeout=30000,
             settle=800,
             scroll="#mrpRelease",
@@ -666,72 +821,69 @@ class Walk:
 
         self.go("plan-tracker", name="tracker", expect="Plan to RFQ")
         self.must_show("plan line", where="Plan to RFQ")
-        self.must_show("SC-000001", where="the plan line's store check")
+        self.must_show(self.p.release[0], where="the plan line's store check")
         self.leaked_ids(where="Plan to RFQ")
 
-    # ---- act 3: the store answers (Sunil Pawar, Storekeeper) ----
+    # ---- act 3: the store answers ----
 
     def act_store(self) -> None:
-        self.login("store")
+        self.login(self.p.store)
         self.go("store-check", name="store-check", expect="Store check")
-        self.must_show("SC-000001", "13 short", where="the store check list")
+        self.must_show(*self.p.store_list, where="the store check list")
 
         self.page.locator('a[href="#/store-check/SC-000001"]').first.click()
         self.wait_text("Confirm: set this aside", where="the check")
         self.page.wait_for_timeout(900)
         self.shot("store-check-open")
-        self.must_show(
-            "20 in quarantine", "5 blocked", "RM-06", where="RM-06 on the check"
-        )
+        self.must_show(*self.p.store_open, where="the check's line")
 
         self.press(
             "#scConfirm",
             name="store-check-confirmed",
-            expect=("Confirmed SC-000001", "REQ-CKN-2627-00002"),
+            expect=self.p.store_confirm,
             timeout=30000,
             settle=800,
         )
 
         self.go("shortages", name="shortages", expect="Shortages")
-        self.must_show("13 lines, earliest need-by first", where="Shortages")
-        self.must_show("REQ-CKN-2627-00002", where="the request each line went into")
+        self.must_show(*self.p.shortages, where="Shortages")
 
-    # ---- act 4: the request and its approval (Rahul Deshmukh, Production manager; Meera Iyer, Director) ----
+    # ---- act 4: the request and its approval ----
 
     def act_request(self) -> None:
-        self.login("production")
+        self.login(self.p.requester)
         self.go("requisitions", name="requests", expect="Requests")
-        self.must_show("REQ-CKN-2627-00002", where="Requests")
-        self.must_show("₹4,51,562.80", where="the request's amount in the list")
+        self.must_show(self.p.request_no, where="Requests")
+        self.must_show(self.p.request_total, where="the request's amount in the list")
 
         self.page.locator(
-            'tr[data-id^="REQ-"]', has_text="REQ-CKN-2627-00002"
+            'tr[data-id^="REQ-"]', has_text=self.p.request_no
         ).first.click()
         self.wait_text("Automatic restock", where="the request")
         self.page.wait_for_timeout(900)
         self.request_url = self.page.url
         self.shot("request-open")
-        self.must_show("₹4,51,562.80", where="the request")
-        self.must_show("CC-PRD", where="the cost centre")
+        self.must_show(self.p.request_total, where="the request")
+        self.must_show(self.p.cost_centre, where="the cost centre")
 
         self.press(
             "#submitBtn",
             name="request-submitted",
-            expect=("Waiting for approval by Meera Iyer", "REQ-03 v1"),
+            expect=self.p.submit,
             settle=800,
         )
         self.absent("Submit for approval", where="a submitted request")
 
     def act_approve(self) -> None:
-        self.login("director")
-        self.page.goto(self.request_url, wait_until="domcontentloaded")
-        self._app_ready()
-        self.page.wait_for_timeout(700)
-        self.shot("request-approver")
-        self.must_show("Approve", where="the director's decision")
-        self.press(
-            "#approveBtn", name="request-approved", expect=("Approved",), settle=800
-        )
+        """Each approver in the profile's order, on the same request: the screen says who it waits on next."""
+        for who, expect in self.p.approvals:
+            self.login(who)
+            self.page.goto(self.request_url, wait_until="domcontentloaded")
+            self._app_ready()
+            self.page.wait_for_timeout(700)
+            self.shot(f"request-approver-{who}")
+            self.must_show("Approve", where=f"{who}'s decision")
+            self.press("#approveBtn", name=f"request-approved-{who}", expect=expect, settle=800)
 
     def wait_for_rfqs(self) -> None:
         """Wait for the worker to turn the approved request into quotation requests (nothing is sent until a buyer).
@@ -739,7 +891,7 @@ class Walk:
         An RFQ number on the plan line's RFQ stage is the proof the worker made one. Two things that stage cannot say
         yet are noted rather than failed, because they are the service's shape, not this screen's.
         """
-        self.login("planner")
+        self.login(self.p.planner)
         deadline = time.monotonic() + WORKER_WAIT_SECONDS
         while time.monotonic() < deadline:
             self.page.evaluate("() => { location.hash = '#/plan-tracker'; }")
@@ -752,15 +904,11 @@ class Walk:
                 self.page.wait_for_timeout(500)
                 self.shot("tracker-rfq")
                 self.must_show(found.group(0), where="the plan line's RFQ stage")
-                named = [
-                    no for no in ("RFQ-2627-00002", "RFQ-2627-00003") if self.says(no)
-                ]
-                if named and named != ["RFQ-2627-00002"]:
+                named = sorted(set(re.findall(r"RFQ-\d{4}-\d{5}", self.text())))
+                if len(named) > 1:
                     self.report.note(
-                        "One request answered by two RFQs: the Plan to RFQ stage keeps the newest only, so the pump "
-                        "line shows "
-                        + ", ".join(named)
-                        + " rather than RFQ-2627-00002, the one carrying nine of its lines "
+                        "One request answered by more than one RFQ: the Plan to RFQ stage keeps the newest only, so "
+                        "it shows " + ", ".join(named) + " together rather than the one carrying most of the lines "
                         "(plan_tracker._rfqs keeps the first row, ordered newest first)",
                         where="Plan to RFQ",
                     )
@@ -780,33 +928,31 @@ class Walk:
             f"the worker made no RFQ for the request in {WORKER_WAIT_SECONDS} seconds"
         )
 
-    # ---- act 5: the buyer has an RFQ ready (Neha Kulkarni, Buyer) ----
+    # ---- act 5: the buyer has an RFQ ready ----
 
     def act_buyer(self) -> None:
         self.login("buyer")
         self.go("rfqs", name="rfqs", expect="Quotations")
-        self.must_show("RFQ-2627-00002", where="Quotations")
-        self.must_show("3 suppliers", where="the suppliers asked on RFQ-2627-00002")
-        self.must_show("RFQ-2627-00003", where="the packing carton's RFQ")
+        self.must_show(*self.p.rfqs, where="Quotations")
 
-        self.page.locator('tr[data-id="RFQ-2627-00002"]').first.click()
-        self.wait_text("Gujarat Bearings and Seals", where="the RFQ")
+        self.page.locator(f'tr[data-id="{self.p.rfq_no}"]').first.click()
+        self.wait_text(self.p.rfq_supplier, where="the RFQ")
         self.page.wait_for_timeout(900)
         self.shot("rfq-open")
-        self.must_show("RFQ-2627-00002", "buying_route v1", where="the RFQ")
+        self.must_show(*self.p.rfq_open, where="the RFQ")
         # the plan line the RFQ answers is drawn above it: it must name this RFQ, not a brother made from the same
         # request (a service question, noted rather than failed: see plan_tracker._rfqs)
         strip = self.page.locator("#rfqPlan").inner_text()
         others = [
-            no for no in re.findall(r"RFQ-\d{4}-\d{5}", strip) if no != "RFQ-2627-00002"
+            no for no in re.findall(r"RFQ-\d{4}-\d{5}", strip) if no != self.p.rfq_no
         ]
         if others:
             self.report.note(
                 "The Plan to RFQ strip on an RFQ's own page names "
                 + ", ".join(sorted(set(others)))
-                + " instead of the RFQ being looked at: one request answered by two RFQs, and the tracker keeps the "
-                "newest only",
-                where="RFQ-2627-00002",
+                + f" instead of the RFQ being looked at ({self.p.rfq_no}): one request answered by two RFQs, and the "
+                "tracker keeps the newest only",
+                where=self.p.rfq_no,
             )
         self.leaked_ids(where="the RFQ's plan strip")
 
@@ -817,35 +963,47 @@ class Walk:
         self.page.wait_for_timeout(700)
         self.shot("rfq-preview", scroll="#rfqPreview")
         self.must_show(
-            "Subject:", "Attached", "KB", where="the letter and its two attachments"
+            "Subject:", "Attached", "KB", where="the letter and its attachments"
         )
-        self.must_show("5 KB", "6 KB", where="the PDF and the Excel quote form")
+        if self.p.rfq_preview:
+            self.must_show(*self.p.rfq_preview, where="the PDF and the Excel quote form")
         self.must_show("Please reply by", where="when the supplier answers")
         if addressed:
             self.must_show(
                 f"What {addressed} will receive", where="the letter's addressee"
             )
-        self.must_show("RFQ-2627-00002", where="the letter's own number")
+        self.must_show(self.p.rfq_no, where="the letter's own number")
 
-    # ---- the same two screens on a bigger display ----
+    # ---- the same screens on the two displays the review names ----
 
     def act_wide(self) -> None:
-        self.page.set_viewport_size({"width": 1920, "height": 1080})
-        self.login("planner")
-        self.go("mrp", name="mrp-1920", expect="MRP-2627-0001")
-        self.go("plan-tracker", name="tracker-1920", expect="Plan to RFQ")
+        for width in (1280, 1440):
+            self.page.set_viewport_size({"width": width, "height": 900})
+            self.login(self.p.planner)
+            self.go("mrp", name=f"mrp-{width}", expect="MRP-2627-0001")
+            self.must_show(*self.p.mrp_summary, where=f"the summary strip at {width} px")
+            self.go("plan-tracker", name=f"tracker-{width}", expect="Plan to RFQ")
+            self.must_show(self.p.release[0], where=f"the plan line's store check at {width} px")
 
     # ---- the whole path ----
 
     def run_all(self) -> None:
-        self.act_erp()
-        self.act_mrp()
-        self.act_store()
-        self.act_request()
-        self.act_approve()
-        self.wait_for_rfqs()
-        self.act_buyer()
-        self.act_wide()
+        """Every act, and every act must have proved at least one sentence or figure: a profile cannot go quiet."""
+        acts = (
+            self.act_erp,
+            self.act_mrp,
+            self.act_store,
+            self.act_request,
+            self.act_approve,
+            self.wait_for_rfqs,
+            self.act_buyer,
+            self.act_wide,
+        )
+        for act in acts:
+            proved = len(self.report.checks)
+            act()
+            if len(self.report.checks) == proved:
+                raise StepFailed(f"{act.__name__} checked nothing on screen")
 
 
 # ----------------------------------------------------------------------------------------------------------------
@@ -880,40 +1038,50 @@ def watch(page, report: Report, url: str) -> None:
     page.on("response", on_response)
 
 
-def build_run(args: argparse.Namespace) -> Run:
+def build_run(
+    profile: WalkProfile,
+    args: argparse.Namespace,
+    *,
+    control_db: str,
+    prefix: str,
+    port: int,
+    shots: Path,
+) -> Run:
     """This run's databases, secrets and settings; no `.env` of the demo build is touched."""
     import base64
     import hashlib
 
-    shots = Path(args.shots) if args.shots else default_shots()
     shots.mkdir(parents=True, exist_ok=True)
     for old in shots.glob(
         "[0-9][0-9]-*.png"
     ):  # this walk's own screenshots from an earlier run
         old.unlink()
-    log_dir = shots.parent / "logs"
+    log_dir = (
+        shots.parent / "logs" / profile.company if args.all else shots.parent / "logs"
+    )
     log_dir.mkdir(parents=True, exist_ok=True)
 
+    url = args.url or f"http://127.0.0.1:{port}"
     run = Run(
-        control_db=args.control_db,
-        prefix=args.prefix,
-        port=args.port,
-        tenant=args.tenant,
+        control_db=control_db,
+        prefix=prefix,
+        port=port,
+        profile=profile,
         shots=shots,
         keep_db=args.keep_db,
         headed=args.headed,
-        url=args.url or f"http://127.0.0.1:{args.port}",
+        url=url,
         log_dir=log_dir,
     )
-    stamp = hashlib.sha256(f"{args.control_db}:{run.port}".encode()).digest()
+    stamp = hashlib.sha256(f"{control_db}:{port}".encode()).digest()
     run.env = {
         **{
             k: v
             for k, v in os.environ.items()
             if not k.startswith(("P2P_", "CONTROL_DATABASE", "APP_DATABASE"))
         },
-        "P2P_TENANT_DB_PREFIX": args.prefix,
-        "APP_DATABASE_USER": f"{args.control_db}_app",
+        "P2P_TENANT_DB_PREFIX": prefix,
+        "APP_DATABASE_USER": f"{control_db}_app",
         "APP_DATABASE_PASSWORD": f"walk-{stamp.hex()[:20]}",
         "TENANT_SECRET_KEY": base64.urlsafe_b64encode(
             hashlib.sha256(stamp + b"tenant").digest()
@@ -928,6 +1096,25 @@ def build_run(args: argparse.Namespace) -> Run:
         "PYTHONIOENCODING": "utf-8",
     }
     return run
+
+
+def shots_folder(company: str, args: argparse.Namespace) -> Path:
+    """`--all` gives each company its own folder under the one `--shots` names; a single walk uses it as given."""
+    base = Path(args.shots) if args.shots else default_shots()
+    return base / company if args.all else base
+
+
+def company_settings(
+    company: str, args: argparse.Namespace, index: int
+) -> tuple[str, str, int]:
+    """Each company in `--all` gets its own control database, tenant prefix and port: nothing is shared."""
+    if not args.all:
+        return args.control_db, args.prefix, args.port
+    if index == 0:
+        return args.control_db, args.prefix, args.port
+    stem = args.control_db.removesuffix("_ctl")
+    return f"{stem}_{company}_ctl", f"{args.prefix}{company}_", args.port + index
+
 
 
 def walk_browser(run: Run) -> None:
@@ -959,9 +1146,71 @@ def walk_browser(run: Run) -> None:
         pages.stop()
 
 
+def walk_one(profile: WalkProfile, args: argparse.Namespace, index: int) -> int:
+    """Walk one company on its own databases, API and worker. 0 passed, 1 something on screen is wrong, 2 no walk."""
+    control_db, prefix, port = company_settings(profile.company, args, index)
+    run = build_run(
+        profile,
+        args,
+        control_db=control_db,
+        prefix=prefix,
+        port=port,
+        shots=shots_folder(profile.company, args),
+    )
+    own_api = args.url is None  # a walk of someone else's app starts and stops nothing
+    print(
+        f"\n== {profile.company} on {run.url}; databases {control_db} / {prefix}*; "
+        f"screenshots to {run.shots}; logs to {run.log_dir}"
+    )
+
+    code = 0
+    try:
+        if own_api:
+            # this run's own company, its own API and worker; a walk of an app that is already up touches nothing
+            run.make_databases()
+            if not args.no_reset:
+                print(
+                    f"rebuilding {profile.tenant} from the simulated ERP "
+                    f"(demo reset {profile.tenant} --mrp)"
+                )
+                run.build_company()
+            run.start_api()
+            run.start_worker()
+            run.check_sign_in()
+        else:
+            print("walking the app that is already running; its databases are its own")
+        walk_browser(run)
+    except StepFailed as exc:
+        run.report.problem(f"a step failed: {exc}")
+    except SystemExit as exc:
+        if exc.code == 0:
+            raise
+        print(f"\nthe walk could not run: {exc}", file=sys.stderr)
+        code = 2
+    finally:
+        run.stop_all()
+        if own_api and not run.keep_db:
+            run.drop_databases()
+
+    report = run.report
+    print(f"\n{len(report.shots)} screenshots in {run.shots}")
+    print(f"{len(report.checks)} sentences and figures on the screen")
+    if report.notes:
+        print(f"\n{len(report.notes)} notes for the owner:")
+        for line in report.notes:
+            print("-", line)
+    if report.problems:
+        print(f"\n{len(report.problems)} problems:")
+        for line in report.problems:
+            print("-", line)
+        return 1
+    print("no console error, no page error, no failed request, no blank screenshot")
+    return code
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Walk the ERP -> MRP -> RFQ demo with a screenshot per step."
+        description="Walk the ERP -> MRP -> RFQ demo with a screenshot per step, for one demo company or all."
     )
     parser.add_argument(
         "--url",
@@ -969,16 +1218,27 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--shots",
-        help="where the screenshots go (default: planning/agent-logs/overnight/screens)",
+        help="where the screenshots go (default: planning/agent-logs/overnight/screens; "
+        "with --all, one folder per company underneath)",
     )
     parser.add_argument(
-        "--tenant", default="apex", help="the demo company to rebuild (default: apex)"
+        "--company",
+        help=f"the demo company to walk ({', '.join(WALK_PROFILES)}; default: apex)",
+    )
+    parser.add_argument(
+        "--tenant",
+        help="the same as --company, by its older name; kept for scripts that pass it",
+    )
+    parser.add_argument(
+        "--all",
+        action="store_true",
+        help="walk every company that has a profile, one after the other, each on its own databases and port",
     )
     parser.add_argument(
         "--port",
         type=int,
         default=DEFAULT_PORT,
-        help=f"the API's port (default: {DEFAULT_PORT})",
+        help=f"the API's port (default: {DEFAULT_PORT}; with --all, each company after the first takes the next one)",
     )
     parser.add_argument(
         "--control-db", default="p2p_on_walk_ctl", help="this run's control database"
@@ -999,6 +1259,23 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--headed", action="store_true", help="show the browser")
     args = parser.parse_args(argv)
 
+    if args.all and args.url:
+        parser.error("--all builds and rebuilds its own companies; it cannot walk an app that is already running")
+    if args.all and (args.company or args.tenant):
+        parser.error("--all walks every company; give --company or --tenant instead")
+    if args.company and args.tenant and args.company != args.tenant:
+        parser.error("--company and --tenant name different companies")
+    if args.all:
+        # a catalog company nobody has written a path for stops the set, by name, instead of being skipped quietly
+        missing = missing_profiles()
+        if missing:
+            raise no_profile(missing[0])
+        companies = list(WALK_PROFILES)
+    else:
+        companies = [args.company or args.tenant or "apex"]
+    # a company with a catalog but no path is refused here, by name, before any database is touched
+    profiles = [profile_for(company) for company in companies]
+
     os.environ.setdefault("PYTHONIOENCODING", "utf-8")
     with contextlib.suppress(
         Exception
@@ -1006,52 +1283,23 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
         sys.stderr.reconfigure(encoding="utf-8", errors="replace")
     sys.path.insert(0, str(BACKEND))
-    run = build_run(args)
-    own_api = args.url is None  # a walk of someone else's app starts and stops nothing
+
+    results = [walk_one(profile, args, index) for index, profile in enumerate(profiles)]
+
+    print("\n== the walks ==")
+    for profile, code in zip(profiles, results, strict=True):
+        outcome = {0: "pass", 1: "FAIL: something on screen is wrong", 2: "could not run"}[code]
+        print(f"  {profile.company:12} {outcome}")
+    missing = missing_profiles()
     print(
-        f"walk {run.tenant} on {run.url}; screenshots to {run.shots}; logs to {run.log_dir}"
+        "  catalog companies with no walk profile: "
+        + (", ".join(missing) if missing else "none")
     )
 
-    try:
-        if own_api:
-            # this run's own company, its own API and worker; a walk of an app that is already up touches nothing
-            run.make_databases()
-            if not args.no_reset:
-                print(
-                    f"rebuilding {run.tenant} from the simulated ERP (demo reset {run.tenant} --mrp)"
-                )
-                run.build_company()
-            run.start_api()
-            run.start_worker()
-            run.check_sign_in()
-        else:
-            print("walking the app that is already running; its databases are its own")
-        walk_browser(run)
-    except StepFailed as exc:
-        run.report.problem(f"a step failed: {exc}")
-    except SystemExit as exc:
-        if exc.code == 0:
-            raise
-        print(f"\nthe walk could not run: {exc}", file=sys.stderr)
-        return 2
-    finally:
-        run.stop_all()
-        if own_api and not run.keep_db:
-            run.drop_databases()
-
-    report = run.report
-    print(f"\n{len(report.shots)} screenshots in {run.shots}")
-    print(f"{len(report.checks)} sentences and figures on the screen")
-    if report.notes:
-        print(f"\n{len(report.notes)} notes for the owner:")
-        for line in report.notes:
-            print("-", line)
-    if report.problems:
-        print(f"\n{len(report.problems)} problems:")
-        for line in report.problems:
-            print("-", line)
+    if any(code == 1 for code in results):
         return 1
-    print("no console error, no page error, no failed request, no blank screenshot")
+    if any(code == 2 for code in results):
+        return 2
     return 0
 
 
