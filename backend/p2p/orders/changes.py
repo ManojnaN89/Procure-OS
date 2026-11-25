@@ -224,13 +224,7 @@ def cancel(
                 text("update request_line set status = 'cancelled' where request_no = :n and line_no = :l"),
                 {"n": request_no, "l": line_no},
             )
-        for request_no in sorted({r[0] for r in lines}):
-            open_left = db.execute(
-                text("select count(*) from request_line where request_no = :n and status in ('open', 'sourcing')"),
-                {"n": request_no},
-            ).scalar_one()
-            if open_left == 0:
-                db.execute(text("update request set status = 'closed' where no = :n"), {"n": request_no})
+        # the request closes itself when none of its lines is left open (the trigger on request_line does that)
     audit.record(
         db, user(user_id), "po.cancel", "po", po_no,
         before={"status": was}, after={"status": "cancelled", "reorder": reorder}, reason=why,

@@ -18,6 +18,7 @@ from p2p.formulas.calendar import business_today
 from p2p.formulas.money import format_inr
 from p2p.platform import audit, notifications, permissions, tasks, users, worker
 from p2p.platform.sod import Actor
+from p2p.requests import structure, versions
 
 
 class ApprovalError(Exception):
@@ -153,6 +154,10 @@ def submit(db: Session, tenant: str, no: str, actor: Actor, *, today: date | Non
         rule_version=f"{rule.code}:v{rule.version}",
     )
     common = {"n": no, "rc": rule.code, "rv": rule.version, "round": round_no, "now": datetime.now(UTC)}
+    # what the approvers are given, as it is now: an approval is of these lines, not of a number (G8)
+    version = versions.record(
+        db, no, actor, reason="submitted", round_no=round_no, rule_code=rule.code, rule_version=rule.version
+    )
 
     if rule.is_automatic:
         reason = (
@@ -177,6 +182,7 @@ def submit(db: Session, tenant: str, no: str, actor: Actor, *, today: date | Non
             reason=reason,
             rule_version=f"{rule.code}:v{rule.version}",
         )
+        versions.close(db, no, version, "approved", by=f"rule {rule.code}", reason=reason)
         db.commit()
         worker.enqueue(tenant, "source_request", {"request_no": no})
         queue_forward_buy(db, tenant, no)
@@ -270,7 +276,9 @@ def _open_step(db: Session, tenant: str, no: str, value: Decimal, step: int, rou
     now = datetime.now(UTC)
     db.execute(
         text(
-            "update approval_step set delegate = :d, opened_at = :t where request_no = :n and round = :r and step = :s"
+            "update approval_step set delegate = :d, opened_at = :t, "
+            "request_version = coalesce(request_version, (select version from request where no = :n)) "
+            "where request_no = :n and round = :r and step = :s"
         ),
         {"d": delegate, "t": now, "n": no, "r": round_no, "s": step},
     )
@@ -342,9 +350,10 @@ def _acting(db: Session, no: str, user_id: int) -> tuple[dict[str, Any], dict[st
 
 def _lower_quantities(
     db: Session, req: dict[str, Any], quantities: dict[int, Decimal], actor: Actor, reason: str | None
-) -> None:
+) -> bool:
     """The approver approves less than was asked: a quantity can only go down (a higher one would need the rules asked again),
-    never to nothing (that is a rejection), and the reason is kept. The request's value follows."""
+    never to nothing (that is a rejection), and the reason is kept. The request's value follows, and a line that was
+    split keeps each part's share of it. True when a quantity moved."""
     if not (reason or "").strip():
         raise ApprovalError("a reason is needed when you change a quantity")
     no = req["no"]
@@ -374,9 +383,10 @@ def _lower_quantities(
             text("update request_line set qty = :q, base_qty = :b where request_no = :n and line_no = :l"),
             {"q": new, "b": base, "n": no, "l": line_no},
         )
+        structure.rescale(db, no, line_no, old, new)  # a split line keeps each part's share of the smaller line
         changed.append({"line": line_no, "from": str(old), "to": str(new)})
     if not changed:
-        return
+        return False
     total = db.execute(
         text(
             "update request set total_value = (select coalesce(round(sum(qty * coalesce(est_price, 0)), 2), 0) from request_line "
@@ -389,6 +399,49 @@ def _lower_quantities(
         before={"total_value": str(req["total_value"])}, after={"lines": changed, "total_value": str(total)}, reason=reason,
     )  # fmt: skip
     req["total_value"] = total
+    return True
+
+
+def _stale(db: Session, tenant: str, req: dict[str, Any], step: dict[str, Any], me: str, user_id: int) -> str | None:
+    """If the request changed after this step was given its version, send it back and say why.
+
+    The step was opened on a version; the request as it is now is compared with it. A difference means the approver
+    would be approving lines they never saw (G8: an ERP demand change can move a need-by after submission), so the
+    request goes back to its requester to be submitted again: a new version, a fresh chain. Returns the message when
+    it happened, None when the approval is still good. Commits what it changed."""
+    changed = versions.stale_for(db, req["no"], step["request_version"])
+    if not changed:
+        return None
+    no = req["no"]
+    versions.close(db, no, step["request_version"], "superseded", by=me, reason="the request changed")
+    db.execute(
+        text(
+            "update approval_step set status = 'cancelled' where request_no = :n and round = :r and status = 'waiting'"
+        ),
+        {"n": no, "r": req["approval_round"]},
+    )
+    db.execute(
+        text("update approval_step set status = 'cancelled', acted_by = :me, acted_at = now() where id = :i"),
+        {"me": me, "i": step["id"]},
+    )
+    why = (
+        "It changed after it was given to you: " + "; ".join(changed) + ". It has gone back to be submitted again, so "
+        "that whoever approves it approves what it now says."
+    )
+    db.execute(
+        text("update request set status = 'returned', decided_at = now(), decision_reason = :why where no = :n"),
+        {"why": why, "n": no},
+    )
+    audit.record(
+        db, Actor("user", str(user_id)), "request.approval_stale", "request", no,
+        before={"version": step["request_version"]},
+        after={"changes": changed, "status": "returned"}, reason=why,
+    )  # fmt: skip
+    db.commit()
+    if step["task_id"]:
+        tasks.complete_task(db, int(step["task_id"]), user_id)
+    _tell_requester(db, tenant, req, f"Request {no} came back for changes", why)
+    return why
 
 
 def approve(
@@ -406,8 +459,16 @@ def approve(
     follow, else approved)."""
     req, step, me = _acting(db, no, user_id)
     actor = Actor("user", str(user_id))
+    # before anything else: is this still the request this approver was given?
+    stale = _stale(db, tenant, req, step, me, user_id)
+    if stale is not None:
+        raise ApprovalError(f"request {no} cannot be approved now. {stale}")
+    version = step["request_version"] or int(req["version"])
     if quantities:
-        _lower_quantities(db, req, quantities, actor, comment)
+        lowered = _lower_quantities(db, req, quantities, actor, comment)
+        if lowered:  # the approver decided on less than they were given: that is the version the chain now approves
+            version = versions.record(db, no, actor, reason="the approver lowered a quantity", round_no=int(req["approval_round"]), rule_code=req["rule_code"], rule_version=req["rule_version"])  # fmt: skip
+
     # the budget again: other requests may have used it since this one was submitted
     checks = budget.check_request(db, no, business_today())
     if budget.blocked(checks):
@@ -425,6 +486,8 @@ def approve(
         ),
         {"me": me, "c": comment, "i": step["id"]},
     )
+    if version != step["request_version"]:
+        db.execute(text("update approval_step set request_version = :v where id = :i"), {"v": version, "i": step["id"]})
     audit.record(
         db,
         actor,
@@ -438,6 +501,7 @@ def approve(
             "on_behalf_of": step["approver"] if me != step["approver"] else None,
             "via": via,
             "budget": budget.summary(checks),
+            "version": version,
         },
         reason=comment,
         rule_version=f"{req['rule_code']}:v{req['rule_version']}",
@@ -473,9 +537,10 @@ def approve(
             text("update request set status = 'approved', decided_at = now(), decision_reason = :why where no = :n"),
             {"n": no, "why": f"Approved by {who} under rule {req['rule_code']} v{req['rule_version']}"},
         )
+        versions.close(db, no, version, "approved", by=me, reason=comment or "")
         audit.record(
-            db, actor, "request.approved", "request", no, before={"status": "submitted"}, after={"status": "approved"}
-        )
+            db, actor, "request.approved", "request", no, before={"status": "submitted"}, after={"status": "approved", "version": version}
+        )  # fmt: skip
     db.commit()
     if step["task_id"]:
         tasks.complete_task(db, int(step["task_id"]), user_id)
@@ -607,6 +672,7 @@ def _stop(
         text("update request set status = :s, decided_at = now(), decision_reason = :why where no = :n"),
         {"n": no, "s": status, "why": f"{name_of(db, me)}: {reason}"},
     )
+    versions.close(db, no, int(req["version"]) or None, status, by=me, reason=reason)
     audit.record(
         db,
         Actor("user", str(user_id)),
