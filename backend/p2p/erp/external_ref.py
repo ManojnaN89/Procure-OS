@@ -22,7 +22,7 @@ ENTITIES = ("item", "supplier", "location", "customer", "po", "production_order"
 DEFAULT_SYSTEM = "erp:simulated"
 
 
-class ExternalRefError(Exception):
+class ExternalRefError(ValueError):
     """A key that cannot be one row: it already points at another, or the row already has another key."""
 
 
