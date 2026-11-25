@@ -101,7 +101,7 @@ Reading a line: `name*` is part of the primary key, `name?` may be empty, then t
 
 **checkpoints** · thread_id* text, checkpoint_ns* text, checkpoint_id* text, parent_checkpoint_id? text, type? text, checkpoint jsonb, metadata jsonb
 
-**company** · code* text, legal_name? text, short_name? text, pan? text, cin? text, registered_address? text, turnover_band? text, fy_start_month? int, currency? text, email_domain? text, letterhead_text? text
+**company** · code* text, legal_name? text, short_name? text, pan? text, cin? text, registered_address? text, turnover_band? text, fy_start_month? int, currency? text, email_domain? text, letterhead_text? text, operating_profile text
 
 **company_bank_account** · code* text, bank_code? text, account_no? text, ifsc? text, purpose? text, payment_file_format? text
 
@@ -115,7 +115,7 @@ Reading a line: `name*` is part of the primary key, `name?` may be empty, then t
 
 **cutover_supplier_ytd** · supplier_code* text, fy* text, taxable num, section* text
 
-**delegation** · id* bigint, from_user? text, to_user? text, start_date? date, end_date? date, reason? text
+**delegation** · id* bigint, from_user? text, to_user? text, start_date? date, end_date? date, reason? text, covers ARRAY, created_at timestamptz
 
 **delivery_reminder** · id* bigint, po_no text, kind text, promised_date date, number int, sent_to? text, sent_at timestamptz
 

@@ -28,8 +28,8 @@ from p2p.approvals.rules import chain_roles
 from p2p.formulas.calendar import business_today
 from p2p.invoices import tolerances as tolerance_versions
 from p2p.orders import document
-from p2p.platform import audit, routing, setting_changes, tenants, users
-from p2p.platform.permissions import require
+from p2p.platform import audit, checklist, profiles, readiness, routing, setting_changes, tenants, users
+from p2p.platform.permissions import need_any, require
 from p2p.platform.rows import rows as _rows
 from p2p.platform.setting_changes import Change
 from p2p.platform.sod import Actor
@@ -84,6 +84,10 @@ PERMISSIONS: dict[str, str] = {
     "replenishment.run": "Run automatic replenishment",
     "demand.import": "Load production orders and other demand from the ERP",
     "material.manage": "Run the store check, issue and cancel material requests",
+    "master.view": "See the master data: items, bills of material, suppliers, contracts and places",
+    "mrp.run": "Run MRP over the open demand",
+    "mrp.release": "Release what MRP plans to buy to the store's check",
+    "erp.manage": "Set up the ERP connection and run its sync",
     "invoice.view": "See invoices",
     "invoice.book": "Enter invoices",
     "invoice.match": "Work on blocked invoices",
@@ -1933,6 +1937,73 @@ def _item_planning(db: Session, actor: Actor, args: dict[str, Any], reason: str,
     )  # fmt: skip
     _log(db, actor, "item_planning", key, before, after, reason)
     db.commit()
+    return change
+
+
+# ---- the operating profile and the setup checklist (WP2) ----------------------------------------
+
+
+SetupReader = Annotated[routing.TenantContext, Depends(routing.tenant_context)]
+SETUP_READERS = ("admin.users", "admin.rules", "admin.settings", "audit.view")
+
+
+def _setup_reader(db: Session, ctx: routing.TenantContext) -> None:
+    """The checklist is for the people who do the setup and the auditors who ask whether it is done."""
+    need_any(db, ctx.user_id, *SETUP_READERS)
+
+
+def _profile_here(db: Session) -> str:
+    return str(db.execute(text("select operating_profile from company limit 1")).scalar() or profiles.DEFAULT)
+
+
+@router.get("/checklist")
+def get_checklist(db: Db, ctx: SetupReader, group: str = "all") -> dict[str, Any]:
+    """What is left to set up, in order: readiness's own checks, narrowed to what this company's profile needs."""
+    _setup_reader(db, ctx)
+    if group not in readiness.GROUPS:
+        raise HTTPException(422, f"group must be one of {', '.join(readiness.GROUPS)}")
+    return checklist.view(db, ctx.slug, group=group)
+
+
+@router.get("/profiles")
+def get_profiles(db: Db, ctx: SetupReader) -> dict[str, Any]:
+    """The three operating profiles and, for the one this company chose, what each setup area means for it."""
+    _setup_reader(db, ctx)
+    return profiles.view(_profile_here(db))
+
+
+class OperatingProfile(BaseModel):
+    profile: str
+    reason: str | None = None
+
+
+@router.put("/operating-profile", status_code=202)
+def put_operating_profile(body: OperatingProfile, db: Db, ctx: SettingsAdmin) -> dict[str, Any]:
+    """Change the operating profile: what the company must set up is a control, so a second administrator approves it."""
+    reason = need_reason(body.reason)
+    return _submit(db, ctx, "operating_profile", {"profile": body.profile}, reason)
+
+
+@setting_changes.handler("operating_profile", "admin.settings")
+def _operating_profile(db: Session, actor: Actor, args: dict[str, Any], reason: str, apply: bool) -> Change:
+    wanted = str(args.get("profile") or "")
+    known = {p.code for p in profiles.PROFILES}
+    if wanted not in known:
+        raise _422(f"the profile must be one of {', '.join(sorted(known))}")
+    old = _profile_here(db)
+    if old == wanted:
+        raise HTTPException(409, f"the company is already {profiles.of(wanted).name.lower()}")
+    change = Change(
+        "company",
+        "operating_profile",
+        {"profile": old, "name": profiles.of(old).name},
+        {"profile": wanted, "name": profiles.of(wanted).name},
+        {"profile": wanted},
+    )
+    if apply:
+        db.execute(text("update company set operating_profile = :p"), {"p": wanted})
+        _log(db, actor, "company", "operating_profile", old, wanted, reason)
+        db.commit()
     return change
 
 

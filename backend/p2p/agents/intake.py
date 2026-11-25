@@ -502,6 +502,9 @@ def _create(
     today: date,
     rtype: str = "goods",
 ) -> IntakeResult:
+    # a role limited to one place or one department raises requests only there (WP3: the scope is enforced at the business
+    # action, not only when an approval happens). The form and the assistant both come through here.
+    permissions.need(db, user_id, "request.create", location=location, department=person["department_code"] or None)
     info = {
         r["code"]: dict(r)
         for r in db.execute(

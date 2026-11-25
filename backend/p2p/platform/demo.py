@@ -97,6 +97,7 @@ class DemoCompany:
     demo_stock: dict[str, Any] | None = None  # the stock the demo starts with
     demo_order: dict[str, Any] | None = None  # the one order the demo starts with
     short_name: str = ""  # the company in a few words, for labels such as its ERP connection
+    operating_profile: str = "manufacturing_standalone"  # what it must set up before go-live (WP2)
 
 
 def _generator(path: Path) -> Any:
@@ -138,6 +139,7 @@ def company(name: str) -> DemoCompany:
         demo_stock=profile.data.get("demo_stock"),
         demo_order=profile.data.get("demo_order"),
         short_name=str(profile["company"]["short_name"]),
+        operating_profile=str(profile.data.get("operating_profile") or "manufacturing_standalone"),
     )
 
 
@@ -196,6 +198,15 @@ def configure(db: Session, demo: DemoCompany, slug: str) -> None:
         "app_setting",
         "replenishment_department",
         after={"value": demo.replenishment_department},
+    )
+    # the operating profile decides what this company must set up before go-live (WP2); the master data import does not
+    # carry it, because it is a control the company chooses, not a master row
+    db.execute(
+        text("update company set operating_profile = :p where operating_profile is distinct from :p"),
+        {"p": demo.operating_profile},
+    )
+    audit.record(
+        db, audit.SYSTEM, "demo.configure", "company", "operating_profile", after={"value": demo.operating_profile}
     )
     db.commit()
 

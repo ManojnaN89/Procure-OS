@@ -559,6 +559,9 @@ def test_given_an_approver_names_a_deputy_when_a_request_comes_then_the_deputy_g
         gone = client.delete(f"/api/me/deputies/{did}", headers=_headers(slug, logins.stores, "Approver"))
         assert gone.status_code == 200 and deputies.mine(db, logins.stores) == []
         keeper = client.get("/api/me/deputies", headers=_headers(slug, logins.keeper, "Requester"))
-        assert keeper.status_code == 403
+        assert keeper.status_code == 200  # since WP3 a requester may name a deputy for a draft request
+        admin = users.create_user(slug, f"admin{db.info['sfx']}@x.example", PASSWORD, "Admin Person", "Admin")
+        none = client.get("/api/me/deputies", headers=_headers(slug, admin, "Admin"))
+        assert none.status_code == 403  # the administrator holds no business permission to stand in for
     finally:
         pin_today(None)

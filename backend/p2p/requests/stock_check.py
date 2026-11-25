@@ -18,6 +18,7 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from p2p.approvals import deputies
 from p2p.formulas import material as rules
 from p2p.formulas.calendar import business_today
 from p2p.formulas.money import format_qty
@@ -265,6 +266,29 @@ def _load(db: Session, check_id: int) -> tuple[dict[str, Any], list[dict[str, An
     return dict(head), lines
 
 
+def _store_may_answer(db: Session, actor: Actor, head: dict[str, Any], tenant: str | None, on: date) -> str | None:
+    """Check that this person may answer this check at the place it is at, and say whose deputy they act as.
+
+    A store role can be limited to one place (WP3), and a storekeeper on leave can name a deputy for the store check
+    (approvals/deputies.py): the deputy acts with the delegator's roles, and the audit row keeps the person it was for. A
+    system or agent actor is not checked here: the route and the job that propose a check already decided that.
+    """
+    if actor.kind != "user" or tenant is None:
+        return None
+    location = db.execute(
+        text("select location_code from material_request where no = :n"), {"n": head["mr_no"]}
+    ).scalar()
+    return deputies.authorise(
+        db,
+        tenant,
+        int(actor.id),
+        "material.manage",
+        cover=deputies.STOCK_CHECK,
+        location=str(location) if location else None,
+        on=on,
+    )
+
+
 def confirm(
     db: Session,
     actor: Actor,
@@ -280,6 +304,7 @@ def confirm(
     head, lines = _load(db, check_id)
     if head["status"] != "proposed":
         raise StockCheckError(f"{head['no']} is {head['status']}, not waiting for a person")
+    on_behalf = _store_may_answer(db, actor, head, tenant, as_of)
     mr_no = str(head["mr_no"])
     db.execute(text("select pg_advisory_xact_lock(hashtext('store_check'))"))
     rows = _open_rows(db, places=None, location=None, only_mr=mr_no)
@@ -342,7 +367,12 @@ def confirm(
         "stock_check.confirm",
         "material_request",
         mr_no,
-        after={"check": head["no"], "set_aside": {k: str(v) for k, v in taken.items() if v}, "requests": requests_made},
+        after={
+            "check": head["no"],
+            "set_aside": {k: str(v) for k, v in taken.items() if v},
+            "requests": requests_made,
+            **({"on_behalf_of": on_behalf} if on_behalf else {}),
+        },
     )
     db.commit()
     if tenant and requests_made:
@@ -366,6 +396,7 @@ def confirm(
         "status": status,
         "requests": requests_made,
         "set_aside": {k: str(v) for k, v in taken.items() if v},
+        **({"on_behalf_of": on_behalf} if on_behalf else {}),
     }
 
 
@@ -377,6 +408,7 @@ def correct(
     counted: Decimal,
     reason: str,
     *,
+    tenant: str | None = None,
     today: date | None = None,
 ) -> dict[str, Any]:
     """Correct a proposal line downwards, with a reason. The rest of the check is worked out again for that line only."""
@@ -385,6 +417,7 @@ def correct(
     head, lines = _load(db, check_id)
     if head["status"] != "proposed":
         raise StockCheckError(f"{head['no']} is {head['status']}, not waiting for a person")
+    on_behalf = _store_may_answer(db, actor, head, tenant, today or business_today())
     line = next((ln for ln in lines if int(ln["mr_line_id"]) == mr_line_id), None)
     if line is None:
         raise StockCheckError("that line is not on this check")
@@ -420,7 +453,12 @@ def correct(
         "material_request",
         str(head["mr_no"]),
         before={"usable": str(usable), "from_stock": str(before)},
-        after={"usable": str(counted), "from_stock": str(after), "uncovered": str(uncovered)},
+        after={
+            "usable": str(counted),
+            "from_stock": str(after),
+            "uncovered": str(uncovered),
+            **({"on_behalf_of": on_behalf} if on_behalf else {}),
+        },
         reason=reason,
     )
     db.commit()
@@ -430,6 +468,7 @@ def correct(
         "usable": str(counted),
         "from_stock": str(after),
         "uncovered": str(uncovered),
+        **({"on_behalf_of": on_behalf} if on_behalf else {}),
     }
 
 

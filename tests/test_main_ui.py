@@ -28,6 +28,7 @@ PAGES = [
     "trail",
     "help",
     "settings",
+    "setup",
     "notification-history",
 ]
 
@@ -114,6 +115,7 @@ MENUS: dict[str, dict[str, list[str]]] = {
             "Assistant",
             "Notifications",
             "Settings",
+            "Setup",
             "Help",
         ],
     },
