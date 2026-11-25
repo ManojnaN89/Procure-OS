@@ -154,7 +154,8 @@ const SettingsView = {
       </div>
     `;
 
-    document.getElementById("saveSettingsBtn").addEventListener("click", () => this.save());
+    const saveBtn = document.getElementById("saveSettingsBtn");
+    if (saveBtn) saveBtn.addEventListener("click", () => this.save()); // the page may have been left while this loaded
   },
 
   async save() {

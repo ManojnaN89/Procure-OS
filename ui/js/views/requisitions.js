@@ -3,6 +3,93 @@ const RequisitionsView = {
     return String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
   },
 
+  /**
+   * The person's own words, and the notes the check wrote beside them. The server keeps both in one string
+   * ("Spare for the line 3 repair [Ball bearing 6204: possible split order: …]"); they are shown apart, and the note is
+   * never put back into the person's field.
+   */
+  splitReason(text) {
+    const raw = String(text || "").trim();
+    const notes = [...raw.matchAll(/\[([^\]]+)\]/g)].map((m) => this.cleanNote(m[1]));
+    const spoken = raw.replace(/\s*\[[^\]]*\]/g, "").replace(/\s+/g, " ").trim();
+    return { spoken, notes };
+  },
+
+  cleanNote(note) {
+    return String(note)
+      .replace(/\b0 days ago\b/gi, "today")
+      .replace(/\b1 day ago\b/gi, "yesterday")
+      .replace(/\s+/g, " ")
+      .trim();
+  },
+
+  /** One plain sentence of where this request stands on its plan line, instead of a second stage strip. */
+  async planLine(no) {
+    const box = document.getElementById("reqPlanLine");
+    if (!box) return;
+    try {
+      const chain = await API.getJSON(`/api/trace/chain/request/${encodeURIComponent(no)}?soft=true`);
+      if (!document.body.contains(box)) return;
+      const rows = chain.rows || [];
+      if (!rows.length) {
+        box.innerHTML = "";
+        return;
+      }
+      const index = rows.findIndex((row) => row.current);
+      const current = rows[index] || {};
+      box.innerHTML = `<p class="cell-muted" style="margin:0 0 var(--space-3);">On plan line
+        <a class="doc-no" href="#/plan-tracker">${this.esc(chain.plan_no || "")}</a> · stage ${index + 1} of ${rows.length}
+        (${this.esc(current.label || planStageName(current.kind))}${current.who ? `, waiting for ${this.esc(current.who)}` : ""}) ·
+        <a href="#/plan-tracker">see Plan to RFQ</a></p>`;
+    } catch {
+      box.innerHTML = "";
+    }
+  },
+
+  /** What happens next for this request, with a screen that is not the page being looked at. */
+  async showNext(mount) {
+    const box = typeof mount === "string" ? document.getElementById(mount) : mount;
+    if (!box || !this.currentId) return;
+    try {
+      const n = await API.getJSON(`/api/trace/next/request/${encodeURIComponent(this.currentId)}?soft=true`).catch(() => null);
+      if (!box.isConnected) return;
+      const canApprove = typeof Auth !== "undefined" && Auth.can("request.approve", "po.approve");
+      let message = n && n.message ? n.message : "";
+      let stage = n && n.stage ? n.stage : "";
+      const request = this.currentRequest || {};
+      // a request raised by hand is not on a plan line, so the trace has no sentence: say where it stands from its own state
+      if (!message) {
+        const status = String(request.status || "").toLowerCase();
+        if (status === "pending" || status === "submitted") {
+          message = request.waiting_for ? `Waiting for ${request.waiting_for} to approve it.` : "Waiting for the approver.";
+          stage = "approval";
+        } else if (status === "approved") {
+          message = "Approved: a buyer prepares the quotation request.";
+          stage = "rfq";
+        } else if (status === "draft") {
+          message = "Still a draft: submit it for approval when it is right.";
+          stage = "request";
+        } else if (status === "returned") {
+          message = "Returned for changes: correct it and submit it again.";
+          stage = "request";
+        } else {
+          box.innerHTML = "";
+          return;
+        }
+      }
+      let target = { href: (n && n.screen) || "#/requisitions", label: (n && n.label) || "Next" };
+      if (stage === "approval") target = canApprove ? { href: "#/decisions", label: "Open decisions" } : { href: "#/requisitions", label: "Back to requests" };
+      else if (stage === "rfq") target = { href: "#/rfqs", label: "Open the quotation request" };
+      else if (stage === "request" || stage === "shortage") target = { href: "#/requisitions", label: "Back to requests" };
+      box.innerHTML = `<div class="callout callout-info" role="status"><i class="ti ti-arrow-right" aria-hidden="true"></i><div>
+        <div class="callout-title">What happens next</div>
+        <p style="margin:4px 0 8px;">${this.esc(message)}</p>
+        <a class="btn btn-primary btn-sm" href="${this.esc(target.href)}">${this.esc(target.label)}</a></div></div>`;
+    } catch {
+      box.innerHTML = "";
+    }
+  },
+
   async render(container, params) {
     if (params && params.id === "new") return this.renderForm(container);
     if (params && params.id) return this.renderDetail(container, params.id);
@@ -123,6 +210,43 @@ const RequisitionsView = {
   },
 
   // The New request screen: pick items from the catalogue, say how many, by when, and where. Saved as a draft.
+  /** The stock at a place, for the form's one warning before Save (S18). A refused read simply shows no warning. */
+  async loadStock(code) {
+    this.stock = new Map();
+    this.stockPlace = "";
+    if (!code) return;
+    const inv = await API.getJSON(`/api/inventory?location=${encodeURIComponent(code)}`).catch(() => null);
+    if (!inv) return;
+    this.stock = new Map((inv.lines || []).map((line) => [line.item_code, line]));
+    this.stockPlace = ((this.formLocations || []).find((l) => l.code === code) || {}).name || code;
+  },
+
+  /** "40 on hand, 120 on order at Plant, Chakan: 10 may not be needed" under the quantity, before Save. */
+  availability(row) {
+    const box = row.querySelector(".req-avail");
+    const item = row.querySelector(".req-item");
+    const qty = Number(row.querySelector(".req-qty").value || 0);
+    if (!box || !item) return;
+    const line = item.value ? this.stock.get(item.value) : null;
+    if (!line || !(qty > 0)) {
+      box.style.display = "none";
+      box.textContent = "";
+      return;
+    }
+    const onHand = Number(line.on_hand || 0);
+    const onOrder = Number(line.on_order || 0);
+    if (onHand + onOrder <= 0) {
+      box.style.display = "none";
+      box.textContent = "";
+      return;
+    }
+    const covered = qty <= onHand + onOrder;
+    box.innerHTML = `${this.esc(formatQty(line.on_hand))} on hand, ${this.esc(formatQty(line.on_order))} on order at ${this.esc(this.stockPlace)}.
+      ${covered ? `<strong>${this.esc(formatQty(qty))} may not be needed.</strong> Say why it is needed so the approver can judge.` : `Buying ${this.esc(formatQty(qty))}.`}`;
+    box.style.color = covered ? "var(--color-warning-text)" : "var(--color-text-muted)";
+    box.style.display = "";
+  },
+
   async renderForm(container) {
     container.innerHTML = `<div class="page-header"><h1>New request</h1></div><div class="panel">Loading…</div>`;
     let form;
@@ -132,12 +256,17 @@ const RequisitionsView = {
       container.innerHTML = `<div class="empty-next"><strong>You can't raise requests here.</strong><br>Ask your administrator to give your role the right to raise requests.</div>`;
       return;
     }
+    this.formLocations = form.locations || [];
+    this.stock = new Map();
+    this.stockPlace = "";
+    await this.loadStock(form.location || (this.formLocations[0] || {}).code);
     const itemOptions = `<option value="">Choose an item…</option>${form.items.map((i) => `<option value="${this.esc(i.code)}" data-uom="${this.esc(i.uom || "")}">${this.esc(i.name)} (${this.esc(i.code)})</option>`).join("")}`;
     const row = () => `<div class="form-grid req-line" style="grid-template-columns:minmax(220px,3fr) minmax(90px,1fr) 70px 40px;margin-bottom:8px;">
         <label>Item<select class="req-item">${itemOptions}</select></label>
         <label>Quantity<input class="req-qty" type="number" min="0" step="any" placeholder="0"></label>
         <label>Unit<span class="req-uom cell-muted" style="padding:10px 0;">\u2014</span></label>
         <button type="button" class="tab req-remove" title="Remove this line">\u2715</button>
+        <div class="req-avail cell-muted" style="grid-column:1 / -1;display:none;margin-top:-2px;"></div>
       </div>`;
     container.innerHTML = `
       <div class="page-header"><a href="#/requisitions" style="color:var(--text-muted);font-size:12px;text-decoration:none;">\u2190 Requests</a>
@@ -156,12 +285,22 @@ const RequisitionsView = {
     const lines = document.getElementById("reqLines");
     const wire = () => {
       lines.querySelectorAll(".req-line").forEach((el) => {
-        el.querySelector(".req-item").onchange = (e) => { el.querySelector(".req-uom").textContent = e.target.selectedOptions[0].dataset.uom || "\u2014"; };
+        const item = el.querySelector(".req-item");
+        item.onchange = (e) => {
+          el.querySelector(".req-uom").textContent = e.target.selectedOptions[0].dataset.uom || "\u2014";
+          this.availability(el);
+        };
+        el.querySelector(".req-qty").addEventListener("input", () => this.availability(el));
         el.querySelector(".req-remove").onclick = () => { if (lines.children.length > 1) el.remove(); };
+        this.availability(el);
       });
     };
     wire();
     document.getElementById("addLine").onclick = () => { lines.insertAdjacentHTML("beforeend", row()); wire(); };
+    document.getElementById("reqLoc").addEventListener("change", async (e) => {
+      await this.loadStock(e.target.value);
+      lines.querySelectorAll(".req-line").forEach((el) => this.availability(el));
+    });
     document.getElementById("reqSave").onclick = async () => {
       const note = document.getElementById("reqNote");
       const picked = [...lines.querySelectorAll(".req-line")].map((el) => ({ item_code: el.querySelector(".req-item").value, qty: el.querySelector(".req-qty").value })).filter((l) => l.item_code || l.qty);
@@ -436,7 +575,7 @@ const RequisitionsView = {
         await this.renderDetail(document.getElementById("appContent"), r.id);
         // submitting, approving and the rest each change who the request waits on: say it in words
         if (["submit", "approve", "withdraw", "return", "reject"].includes(verb)) {
-          UIFlow.next("request", r.id, document.getElementById("reqNext"));
+          this.showNext(document.getElementById("reqNext"));
         }
         return;
       }
@@ -489,7 +628,10 @@ const RequisitionsView = {
     try {
       const r = await API.getRequisition(id);
       if (r.error) { container.innerHTML = `<div class="empty-state">${this.esc(r.error)}</div>`; return; }
+      this.currentId = r.id;
+      this.currentRequest = r;
       const lines = r.lines || [];
+      const why = this.splitReason(r.description);
       container.innerHTML = `
         <div class="page-header">
           ${UI.backLink("#/requisitions", "Requests")}
@@ -498,7 +640,7 @@ const RequisitionsView = {
              ${r.ship_to ? ` · deliver to ${this.esc(r.ship_to)}` : ""}${r.need_by ? ` · needed by ${formatDate(r.need_by)}` : ""}</p>
         </div>
         ${FlowStrip.forRequisition(r)}
-        <div id="reqPlan"></div>
+        <div id="reqPlanLine"></div>
         <div id="reqNext"></div>
         <div class="doc-layout">
         <div class="doc-main">
@@ -508,17 +650,19 @@ const RequisitionsView = {
         ${lines.length ? `
         <div class="table-wrap" style="margin-bottom:12px;">
           <table class="data-table">
-            <thead><tr><th>ITEM</th><th>QTY</th><th>EST. PRICE</th><th>VALUE</th><th>NEEDED BY</th><th>HOW IT IS BOUGHT</th></tr></thead>
+            <thead><tr><th style="min-width:240px;">Item</th><th>Qty</th><th>Est. price</th><th>Value</th><th>Needed by</th><th>How it is bought</th></tr></thead>
             <tbody>
               ${lines.map((l) => `
                 <tr>
-                  <td>${this.esc(l.name)}<div class="cell-muted" style="font-size:11px;">${this.esc(l.item_code || "")}${l.cost_centre_code ? ` · cost centre ${this.esc(l.cost_centre_code)}` : ""}${l.item_code ? ` · <a href="#" class="price-view" data-item="${this.esc(l.item_code)}" data-loc="${this.esc(l.delivery_location || r.ship_to || "")}" style="color:var(--accent-tint);">prices</a>` : ""}${l.reason ? ` · ${this.esc(l.reason)}` : ""}</div>${this.boughtFor(l.bought_for)}</td>
+                  <td><div style="min-width:220px;">${this.esc(l.name)}</div><div class="cell-muted" style="font-size:11px;">${l.item_code ? `<span class="doc-no">${this.esc(l.item_code)}</span>` : ""}${l.cost_centre_code ? ` · cost centre ${this.esc(l.cost_centre_code)}` : ""}${l.item_code ? ` · <a href="#" class="price-view" data-item="${this.esc(l.item_code)}" data-loc="${this.esc(l.delivery_location || r.ship_to || "")}" style="color:var(--accent-tint);">prices</a>` : ""}</div>${this.boughtFor(l.bought_for)}</td>
                   <td>${this.esc(formatQty(l.qty))} <span class="cell-muted">${this.esc(l.uom)}</span></td>
                   <td class="cell-muted">${l.est_price === null ? "—" : formatCurrency(l.est_price)}${l.est_source ? `<div class="est-source" style="font-size:11px;">estimate from ${this.esc(l.est_source)}</div>` : ""}</td>
                   <td>${l.value === null ? "—" : formatCurrency(l.value)}</td>
                   <td class="cell-muted">${formatDate(l.need_by)}</td>
                   <td style="font-size:12px;">${this.sourceCell(l.source)}${this.pathCell(l)}</td>
                 </tr>
+                ${l.reason ? `<tr><td colspan="6" class="cell-muted" style="font-size:var(--text-sm);padding-top:0;">
+                  <details><summary>Where this line came from</summary>${this.esc(l.reason)}</details></td></tr>` : ""}
               `).join("")}
             </tbody>
           </table>
@@ -539,7 +683,11 @@ const RequisitionsView = {
         </div>
         <div class="panel">
           <div class="panel-title">Why it is needed</div>
-          <p style="color:var(--text-secondary);margin:0 0 14px;">${this.esc(r.description) || "No reason was given."}</p>
+          <p style="color:var(--text-secondary);margin:0 0 14px;">${this.esc(why.spoken) || "No reason was given."}</p>
+          ${why.notes.length ? `<div class="callout callout-warning" role="note" style="margin-bottom:14px;"><i class="ti ti-alert-triangle" aria-hidden="true"></i><div>
+            <div class="callout-title">A note from the check, not part of the reason</div>
+            ${why.notes.map((note) => `<p style="margin:4px 0;">${this.esc(note)}</p>`).join("")}
+          </div></div>` : ""}
           ${r.purchase_order
             ? `<div style="font-size:12.5px;color:var(--text-secondary);">Linked purchase order: <a href="#/purchase-orders/${this.esc(r.purchase_order.id)}">#${this.esc(r.purchase_order.id)}</a> ${statusBadge(r.purchase_order.status)}</div>`
             : `<div style="font-size:12.5px;color:var(--text-muted);">No purchase order linked yet.</div>`}
@@ -550,8 +698,8 @@ const RequisitionsView = {
       this.wireApproval(r);
       this.wireForwardBuy(r);
       this.wirePath(r);
-      // where this request sits on its plan line, and the full trace back to the plan and on to the RFQ
-      FlowStrip.planFor("request", r.id, "reqPlan");
+      // one strip on the page (the request's own flow); the plan line is one sentence, with its number whole
+      this.planLine(r.id);
       container.querySelectorAll(".price-view").forEach((a) => a.addEventListener("click", (ev) => { ev.preventDefault(); PriceView.open(document.getElementById("priceViewBox"), a.dataset.item, a.dataset.loc || null); }));
     } catch {
       container.innerHTML = `<div class="empty-state">Couldn't load this request. Go back to the list and try again.</div>`;

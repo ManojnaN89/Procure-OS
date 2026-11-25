@@ -1,25 +1,28 @@
-﻿/**
- * MRP: the planner's screen. Run the production plan through the bills of materials, net every item against usable
- * stock and the supply that arrives in time, then release the buy items to the store check. Every number comes from
- * the server; this screen only groups, formats and links it.
+/**
+ * MRP run results: the plan exploded through the bills of material, netted against usable stock and the orders that
+ * arrive in time, then released to the store check. Every number comes from /api/mrp: the runs, the one run's lines,
+ * its parameters (the rule and the plan it used) and what its release made. Nothing is summed here except the planned
+ * quantity per unit, which is the run's own lines added up and is labelled as such.
+ *
+ * A13a kit: .page-header/.page-actions, .kpi, .card/.card-head, .filter-bar/.chip, .table-wrap > table.data-table,
+ * .pill, .doc-no, .stage-strip, .why, .facts, UI.* and Trace.
  */
 const MrpView = {
-  LEVELS: {
-    0: "Pumps (finished goods)",
-    1: "Sub-assemblies",
-    2: "Bought parts",
-  },
   STATUS: {
-    done: { label: "Done", badge: "badge-approved" },
-    superseded: { label: "Superseded", badge: "badge-neutral" },
-    released: { label: "Released", badge: "badge-sent" },
+    done: { label: "Done", tone: "done" },
+    superseded: { label: "Superseded", tone: "muted" },
+    released: { label: "Released", tone: "info" },
   },
 
-  runs: [],
+  runs: null,
   run: null,
   runNo: null,
-  collapsed: {},
+  chain: null,
   busy: false,
+  confirming: false,
+  filter: "all",
+  query: "",
+  releaseResult: null,
 
   esc(value) {
     return String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -30,12 +33,33 @@ const MrpView = {
     return Number.isFinite(n) ? n : 0;
   },
 
-  // A stored quantity reads as people write it: 50.0000 -> 50, 2.5000 -> 2.5
-  qtyText(value) {
-    return formatQty(value);
+  when(iso) {
+    if (!iso) return "—";
+    const date = new Date(iso);
+    if (Number.isNaN(date.getTime())) return String(iso);
+    const day = date.toLocaleDateString(AppConfig.currencyLocale, { day: "numeric", month: "short", year: "numeric" });
+    if (!/T\d\d:\d\d/.test(String(iso))) return day;
+    return `${day}, ${date.toLocaleTimeString(AppConfig.currencyLocale, { hour: "2-digit", minute: "2-digit" })}`;
   },
 
-  // Quantities are summed on their digits, never as floating point: a total the table shows must be exact.
+  lines() {
+    return Array.isArray(this.run?.lines) ? this.run.lines : [];
+  },
+
+  makeBuy(line) {
+    return String(line.make_or_buy || "").toLowerCase() === "make" ? "make" : "buy";
+  },
+
+  statusOf(run) {
+    const key = String(run?.status || "done").toLowerCase();
+    return this.STATUS[key] || { label: key || "Done", tone: "draft" };
+  },
+
+  rule() {
+    return (this.run?.parameters || {}).rule || "";
+  },
+
+  // A quantity is summed on its digits, never as a float: a total the table shows must be exact.
   qtyScaled(value, scale) {
     const raw = String(value ?? "").replace(/,/g, "").trim();
     if (!/^-?\d+(\.\d+)?$/.test(raw)) return null;
@@ -55,13 +79,12 @@ const MrpView = {
     return `${negative ? "-" : ""}${whole}${fraction ? "." + fraction : ""}`;
   },
 
-  // The planned quantity per unit: one map keyed by each line's own uom, so a unit can never be shown against
-  // another unit's total. Summed on its digits at 4 places, never as a float.
+  // The planned quantity per unit: one total for each unit the run uses, so a unit is never added to another.
   plannedTotals(lines) {
     const byUnit = new Map();
     lines.forEach((line) => {
       const unit = String(line.uom ?? "").trim().toUpperCase() || "(no unit)";
-      const scaled = this.qtyScaled(line.planned_qty ?? line.planned ?? line.net ?? 0, 4);
+      const scaled = this.qtyScaled(line.planned_qty ?? line.net ?? 0, 4);
       if (scaled === null) return;
       byUnit.set(unit, (byUnit.get(unit) || 0n) + scaled);
     });
@@ -70,55 +93,30 @@ const MrpView = {
       .map(([unit, scaled]) => ({ unit, total: this.qtyFromScaled(scaled, 4) }));
   },
 
-  when(iso) {
-    if (!iso) return "—";
-    const date = new Date(iso);
-    if (Number.isNaN(date.getTime())) return String(iso);
-    const day = date.toLocaleDateString(AppConfig.currencyLocale, { day: "numeric", month: "short", year: "numeric" });
-    if (!/T\d\d:\d\d/.test(String(iso))) return day;
-    return `${day}, ${date.toLocaleTimeString(AppConfig.currencyLocale, { hour: "2-digit", minute: "2-digit" })}`;
-  },
-
-  levelName(level) {
-    const n = Number(level);
-    return this.LEVELS[n] || `Level ${level}`;
-  },
-
-  statusOf(run) {
-    const key = String(run?.status || "done").toLowerCase();
-    return this.STATUS[key] || { label: key || "Done", badge: "badge-neutral" };
-  },
-
-  lines() {
-    return Array.isArray(this.run?.lines) ? this.run.lines : [];
-  },
-
   async render(container, params) {
     this.runNo = this.runId(params);
     this.run = null;
+    this.chain = null;
     this.releaseResult = null;
-    this.collapsed = {};
+    this.filter = "all";
+    this.query = "";
     this.busy = false;
+    this.confirming = false;
     container.innerHTML = `
-      <div class="page-header">
-        <h1>MRP</h1>
-        <p>The production plan exploded through the bills of materials, netted against stock and incoming orders.</p>
+      <div class="page-header page-header-row">
+        <div>
+          <h1>MRP run</h1>
+          <p>The production plan exploded through the bills of material, netted against usable stock and the orders that
+             arrive in time; what is still short becomes a purchase or a planned production order.</p>
+        </div>
+        <div class="page-actions" id="mrpActions"></div>
       </div>
+      <div id="mrpMeta"></div>
+      <div id="mrpConfirm"></div>
       <div id="mrpPlan"></div>
       <div id="mrpNote"></div>
-      <div id="mrpTop" class="panel" style="margin-bottom:12px;"><div class="empty-state">Loading…</div></div>
-      <div id="mrpMain"><div class="empty-state">Loading…</div></div>
-      <div class="panel" style="margin-top:12px;">
-        <div class="panel-title">Run history</div>
-        <div id="mrpHistory"><div class="empty-state">Loading…</div></div>
-      </div>
-    `;
+      <div id="mrpMain">${UI.loadingState(4, "Loading the MRP runs…")}</div>`;
     await this.load();
-  },
-
-  note(html) {
-    const box = document.getElementById("mrpNote");
-    if (box) box.innerHTML = html ? `<div class="panel" style="margin-bottom:12px;font-size:12.5px;">${html}</div>` : "";
   },
 
   runId(params) {
@@ -131,24 +129,32 @@ const MrpView = {
   },
 
   async load() {
+    let runs = null;
     try {
-      this.runs = await API.getJSON("/api/mrp/runs");
+      runs = await API.getJSON("/api/mrp/runs");
     } catch {
-      this.runs = null;
+      runs = null;
     }
+    this.runs = runs;
     if (!document.getElementById("mrpMain")) return; // the person has already gone to another page
-    if (this.runs === null) {
-      document.getElementById("mrpTop").innerHTML = "";
-      document.getElementById("mrpMain").innerHTML = `<div class="empty-state">Couldn't load the MRP runs. Reload the page to try again.</div>`;
-      document.getElementById("mrpHistory").innerHTML = `<div class="empty-state">Couldn't load the runs.</div>`;
+    if (runs === null) {
+      this.actions(null);
+      document.getElementById("mrpMain").innerHTML = UI.errorState({
+        title: "The MRP runs could not load",
+        text: "Reload the page to try again; only a planner or an administrator may read a run.",
+      });
       return;
     }
-    const list = Array.isArray(this.runs) ? this.runs : [];
+    const list = Array.isArray(runs) ? runs : [];
     if (!list.length) {
-      this.run = null;
-      this.drawTop();
-      document.getElementById("mrpMain").innerHTML = `<div class="empty-state">No MRP run yet. Run MRP to explode the production plan through the bills of materials.</div>`;
-      this.drawHistory();
+      this.actions(null);
+      document.getElementById("mrpPlan").innerHTML = "";
+      document.getElementById("mrpMain").innerHTML = `<div class="card">${UI.emptyState({
+        title: "No MRP run yet",
+        text: "Run MRP to explode the production plan through the bills of material and net it against stock.",
+        next: "run MRP, then release what is short to the store check.",
+        icon: "ti-sitemap",
+      })}</div>`;
       return;
     }
     const known = list.find((r) => r.no === this.runNo);
@@ -168,290 +174,265 @@ const MrpView = {
     if (!document.getElementById("mrpMain")) return;
     if (!detail || typeof detail !== "object") {
       this.run = { ...summary };
-      this.drawTop();
-      document.getElementById("mrpMain").innerHTML = `<div class="empty-state">Couldn't load run ${this.esc(summary.no)}.</div>`;
-      this.drawHistory();
+      this.actions(this.run);
+      document.getElementById("mrpMain").innerHTML = UI.errorState({
+        title: `Run ${summary.no} could not load`,
+        text: "Reload the page to try again.",
+      });
       return;
     }
-    // the list row knows who ran it and how many were short; the run itself knows the lines
-    this.run = { ...summary, ...detail, by: detail.by || summary.by || "", short: detail.short ?? summary.short };
+    this.run = { ...summary, ...detail, by: detail.by || summary.by || "" };
     this.runNo = this.run.no || summary.no;
-    this.drawTop();
-    this.drawMain();
-    this.drawHistory();
-    if (typeof FlowStrip !== "undefined" && FlowStrip.planFor && this.runNo) {
-      FlowStrip.planFor("mrp", this.runNo, "mrpPlan");
+    this.chain = null;
+    this.actions(this.run);
+    this.draw();
+    this.loadChain();
+  },
+
+  async loadChain() {
+    if (!this.runNo) return;
+    try {
+      this.chain = await API.getJSON(`/api/trace/chain/mrp/${encodeURIComponent(this.runNo)}?soft=1`);
+    } catch {
+      this.chain = { rows: [] };
     }
+    if (!document.getElementById("mrpPlan")) return;
+    this.drawStrip();
   },
 
-  // ---------- the top bar: Run MRP, the plan it used, the run's number, when and by whom ----------
-
-  planOrders() {
-    const parameters = this.run?.parameters || {};
-    const given = parameters.orders || parameters.production_orders || parameters.plan_orders;
-    if (Array.isArray(given) && given.length) {
-      return given.map((order) => (typeof order === "string" ? { order_no: order } : order || {}));
-    }
-    // fall back to the orders at the top of the explosion the run kept
-    return this.lines()
-      .filter((line) => !line.pegged_parent)
-      .map((line) => ({
-        order_no: line.pegged_order_no,
-        product_code: line.item_code,
-        item_name: line.item_name,
-        qty: line.gross,
-        uom: line.uom,
-        need_by: line.need_date,
-      }));
-  },
-
-  planOrderText(order) {
-    const code = order.product_code || order.item_code || order.item || "";
-    const qty = order.qty ?? order.gross ?? order.quantity;
-    const due = order.need_by || order.need_date;
-    const parts = [];
-    if (order.order_no || order.order) parts.push(`<strong>${this.esc(order.order_no || order.order)}</strong>`);
-    if (code) parts.push(`${this.esc(code)}${qty !== undefined && qty !== null ? ` × ${this.esc(this.qtyText(qty))} ${this.esc(order.uom || "")}`.trimEnd() : ""}`);
-    if (due) parts.push(`due ${formatDate(due)}`);
-    return parts.length ? parts.join(" · ") : "an order the ERP sent";
-  },
-
-  drawTop() {
-    const box = document.getElementById("mrpTop");
+  // The run's own line under the title: number, status, when and by whom, and the rule that made the figures.
+  drawMeta(run) {
+    const box = document.getElementById("mrpMeta");
     if (!box) return;
+    if (!run) {
+      box.innerHTML = "";
+      return;
+    }
+    const status = this.statusOf(run);
+    const rule = (run.parameters || {}).rule;
+    box.innerHTML = `<p class="cell-muted" style="margin:0 0 var(--space-3);display:flex;gap:var(--space-2);align-items:center;flex-wrap:wrap;">
+      <span class="doc-no" style="font-weight:var(--weight-semibold);color:var(--color-text);">${this.esc(run.no)}</span>
+      ${UI.pill(status.label, status.tone)}
+      <span>ran ${this.when(run.run_at)}${run.by ? ` by ${this.esc(run.by)}` : ""}</span>
+      ${rule ? `<span>· ${this.esc(UI.ruleWords(rule))}</span>` : ""}
+      ${run.released_at ? `<span>· released ${formatDate(run.released_at)}</span>` : ""}
+    </p>`;
+  },
+
+  // ---------------------------------------------------------------- one action bar
+
+  actions(run) {
+    const box = document.getElementById("mrpActions");
+    if (!box) return;
+    this.drawMeta(run);
     const canRun = typeof Auth !== "undefined" && Auth.can("mrp.run");
-    const run = this.run;
-    const runButton = canRun
-      ? `<button type="button" class="btn btn-primary" id="mrpRunBtn"${this.busy ? " disabled" : ""}>${this.busy ? "Running MRP…" : "Run MRP"}</button>`
-      : `<span class="cell-muted">Only a planner or an administrator may run MRP.</span>`;
-    const meta = run
-      ? `<div style="display:flex;gap:16px;flex-wrap:wrap;font-size:12.5px;margin-top:10px;">
-           <span><span class="cell-muted">Run</span> <strong>${this.esc(run.no)}</strong></span>
-           <span><span class="cell-muted">When</span> ${this.esc(this.when(run.run_at))}</span>
-           <span><span class="cell-muted">By</span> ${this.esc(run.by || "—")}</span>
-           <span><span class="cell-muted">Status</span> <span class="badge ${this.statusOf(run).badge}">${this.esc(this.statusOf(run).label)}</span></span>
-         </div>`
-      : `<div class="cell-muted" style="font-size:12.5px;margin-top:10px;">No run yet.</div>`;
-    const orders = run ? this.planOrders() : [];
-    const orderList = orders.length
-      ? orders.map((order) => `<li style="margin:2px 0;">${this.planOrderText(order)}</li>`).join("")
-      : `<li style="margin:2px 0;" class="cell-muted">the orders are not named on the run</li>`;
-    box.innerHTML = `
-      <div style="display:flex;gap:12px;align-items:flex-start;justify-content:space-between;flex-wrap:wrap;">
-        <div>
-          <div class="panel-title" style="margin:0;">${run ? `Run ${this.esc(run.no)}` : "MRP run"}</div>
-          <p class="cell-muted" style="margin:2px 0 0;font-size:12.5px;">Every run replaces the last: a new run supersedes the one before it.</p>
-        </div>
-        ${runButton}
-      </div>
-      ${meta}
-      <div style="margin-top:10px;">
-        <div class="stat-label" style="margin-bottom:4px;">The plan's orders it used</div>
-        <ul style="margin:0;padding-left:18px;font-size:12.5px;">${orderList}</ul>
-      </div>`;
-    const button = document.getElementById("mrpRunBtn");
-    if (button) button.addEventListener("click", () => this.runMrp());
+    const canRelease = typeof Auth !== "undefined" && Auth.can("mrp.release");
+    const buyShort = run ? this.lines().filter((line) => this.makeBuy(line) === "buy" && this.num(line.net) > 0).length : 0;
+    const status = String(run?.status || "").toLowerCase();
+    const released = status === "released" || !!run?.released_at;
+    const parts = [];
+    if (canRun) {
+      parts.push(`<button type="button" class="btn btn-sm" id="mrpRunBtn"${this.busy ? " disabled" : ""}><i class="ti ti-refresh" aria-hidden="true"></i>${this.busy ? "Running…" : run ? "Run MRP again" : "Run MRP"}</button>`);
+    }
+    if (canRelease && run && !released && status === "done" && buyShort && !this.confirming) {
+      parts.push(`<button type="button" class="btn btn-primary" id="mrpReleaseBtn"${this.busy ? " disabled" : ""}>Release ${plural(buyShort, "buy item")}</button>`);
+    } else if (run && !released && status === "done" && buyShort && !canRelease) {
+      parts.push(`<span class="cell-muted">Only a planner or an administrator may release this run.</span>`);
+    } else if (run && !released && status === "done" && !buyShort) {
+      parts.push(`<span class="cell-muted">Every buy item is covered: nothing to release.</span>`);
+    } else if (run && status === "superseded") {
+      parts.push(`<span class="cell-muted">A later run superseded this one.</span>`);
+    }
+    box.innerHTML = parts.join("");
+    const runBtn = document.getElementById("mrpRunBtn");
+    if (runBtn) runBtn.addEventListener("click", () => this.runMrp());
+    const releaseBtn = document.getElementById("mrpReleaseBtn");
+    if (releaseBtn) releaseBtn.addEventListener("click", () => this.confirmRelease());
   },
 
   async runMrp() {
     if (this.busy) return;
     this.busy = true;
-    this.note("");
-    this.drawTop();
+    this.confirming = false;
+    const confirmBox = document.getElementById("mrpConfirm");
+    if (confirmBox) confirmBox.innerHTML = "";
+    this.actions(this.run);
     const res = await API.postJSON("/api/mrp/run", {});
     this.busy = false;
     if (!res.ok) {
-      this.note(this.esc(res.data.detail || "MRP did not run."));
-      this.drawTop();
+      UI.toast(res.data.detail || "MRP did not run.", "warning");
+      this.actions(this.run);
       return;
     }
-    const result = res.data || {};
-    const no = result.no;
+    const no = (res.data || {}).no;
     if (!no) {
-      this.note("MRP ran but the run's number did not come back. Reload the page to see it.");
       await this.load();
       return;
     }
     this.runNo = no;
     await this.load();
-    const lines = Array.isArray(result.lines) ? result.lines : this.lines();
-    const buy = lines.filter((line) => String(line.make_or_buy || "").toLowerCase() !== "make");
-    const short = buy.filter((line) => this.num(line.net) > 0).length;
-    const plannedOrders = lines.filter(
-      (line) => String(line.make_or_buy || "").toLowerCase() === "make" && this.num(line.net) > 0,
-    ).length;
-    this.note(
-      `${this.esc(no)} run: ${plural(lines.length, "item")}, ${plural(short, "buy item")} short${plannedOrders ? `, ${plural(plannedOrders, "planned production order")}` : ""}.`,
-    );
+    const lines = this.lines();
+    const short = lines.filter((line) => this.makeBuy(line) === "buy" && this.num(line.net) > 0).length;
+    const made = lines.filter((line) => this.makeBuy(line) === "make" && this.num(line.net) > 0).length;
+    this.note(`${this.esc(no)} run: ${plural(lines.length, "item")}, ${plural(short, "buy item")} short${made ? `, ${plural(made, "planned production order")}` : ""}.`);
   },
 
-  // ---------- the rest of the screen, one part at a time ----------
+  note(html) {
+    const box = document.getElementById("mrpNote");
+    if (box) box.innerHTML = html ? `<div class="callout callout-success" role="status"><i class="ti ti-circle-check" aria-hidden="true"></i><div>${html}</div></div>` : "";
+  },
 
-  drawMain() {
+  // ---------------------------------------------------------------- the page
+
+  draw() {
     const box = document.getElementById("mrpMain");
     if (!box) return;
-    box.innerHTML = `<div id="mrpTree" style="margin-bottom:12px;"></div><div id="mrpSummary" style="margin-bottom:12px;"></div><div id="mrpTable"></div><div id="mrpRelease" style="margin-top:12px;"></div>`;
-    this.drawTree();
+    box.innerHTML = `
+      <div id="mrpSummary"></div>
+      <div id="mrpNetting"></div>
+      <div id="mrpRelease"></div>
+      <div id="mrpPlanUsed"></div>
+      <div id="mrpHistory"></div>`;
     this.drawSummary();
-    this.drawTable();
+    this.drawNetting();
     this.drawRelease();
+    this.drawPlanUsed();
+    this.drawHistory();
+    this.drawStrip();
   },
 
-  // The nearest parent first, then its own parent: a bought part knows the sub-assembly and the pump above it.
-  parentChain(code) {
-    const byCode = new Map(this.lines().map((line) => [String(line.item_code), line]));
-    const chain = [];
-    const seen = new Set([String(code)]);
-    let current = byCode.get(String(code));
-    while (current && current.pegged_parent && byCode.has(String(current.pegged_parent)) && !seen.has(String(current.pegged_parent))) {
-      seen.add(String(current.pegged_parent));
-      chain.push(String(current.pegged_parent));
-      current = byCode.get(String(current.pegged_parent));
-    }
-    return chain;
-  },
-
-  // The lines by level, and inside a level by the parent that asked for them: a bill of materials, not a flat list.
-  explosion() {
-    const levels = new Map();
-    this.lines().forEach((line) => {
-      const level = Number(line.level ?? 0);
-      if (!levels.has(level)) levels.set(level, new Map());
-      const groups = levels.get(level);
-      const parent = line.pegged_parent ? String(line.pegged_parent) : "";
-      if (!groups.has(parent)) groups.set(parent, []);
-      groups.get(parent).push(line);
-    });
-    return [...levels.entries()]
-      .sort((a, b) => a[0] - b[0])
-      .map(([level, groups]) => ({
-        level,
-        groups: [...groups.entries()]
-          .map(([parent, items]) => ({ parent, items: items.slice().sort((a, b) => String(a.item_code).localeCompare(String(b.item_code))) }))
-          .sort((a, b) => a.parent.localeCompare(b.parent)),
-      }));
-  },
-
-  drawTree() {
-    const box = document.getElementById("mrpTree");
-    if (!box) return;
-    if (!this.lines().length) {
-      box.innerHTML = `<div class="empty-state">This run has no lines.</div>`;
+  drawStrip() {
+    const box = document.getElementById("mrpPlan");
+    if (!box || !this.run) return;
+    const rows = (this.chain && this.chain.rows) || [];
+    if (!rows.length) {
+      box.innerHTML = "";
       return;
     }
-    const sections = this.explosion().map((section) => this.levelSection(section)).join("");
-    box.innerHTML = `
-      <p class="cell-muted" style="margin:0 0 8px;font-size:12.5px;">The explosion, level by level, each item under the parent that asked for it.</p>
-      ${sections}`;
-    box.querySelectorAll("[data-level]").forEach((button) => {
-      button.addEventListener("click", () => {
-        const level = button.dataset.level;
-        this.collapsed[level] = !this.collapsed[level];
-        this.drawTree();
-      });
+    const stages = rows.map((row) => ({
+      name: planStageName(row.kind) || row.label,
+      state: row.status === "done" ? "done" : row.status === "blocked" ? "blocked" : row.status === "waiting" ? "current" : "todo",
+      current: row.status === "waiting",
+      href: row.href,
+    }));
+    // the record numbers sit under the strip, each one whole: a document number is never cut by a strip's width
+    const records = [...new Set(rows.filter((row) => row.no && row.kind !== "erp").map((row) => row.no))]
+      .map((no) => {
+        const row = rows.find((r) => r.no === no);
+        return `<a class="doc-no" href="${this.esc(row.href || "#/mrp")}">${this.esc(no)}</a>`;
+      })
+      .join(" · ");
+    const step = rows.findIndex((row) => row.status === "waiting" || row.status === "blocked") + 1;
+    box.innerHTML = UI.card({
+      title: `Where ${this.esc(this.run.no)} is`,
+      sub: `${(this.chain && this.chain.plan_no) ? `Plan line <span class="doc-no">${this.esc(this.chain.plan_no)}</span> · ` : ""}stage ${step || 1} of ${rows.length}`,
+      body: `${UI.stageStrip({ stages, bare: true, label: `Stages of MRP run ${this.run.no}`, note: this.stripNote() })}
+        ${records ? `<p class="cell-muted" style="margin:var(--space-2) 0 0;">Records: ${records}</p>` : ""}`,
     });
   },
 
-  levelSection(section) {
-    const key = String(section.level);
-    const collapsed = !!this.collapsed[key];
-    const count = section.groups.reduce((total, group) => total + group.items.length, 0);
-    const short = section.groups.reduce(
-      (total, group) => total + group.items.filter((line) => String(line.make_or_buy || "").toLowerCase() !== "make" && this.num(line.net) > 0).length,
-      0,
-    );
-    const body = collapsed
-      ? ""
-      : section.groups.map((group) => this.parentGroup(group, section.level)).join("");
-    return `
-      <div class="panel" style="margin-bottom:10px;">
-        <button type="button" class="btn btn-ghost btn-sm" data-level="${this.esc(key)}" aria-expanded="${collapsed ? "false" : "true"}"
-                style="width:100%;justify-content:space-between;padding:0;min-height:26px;">
-          <span style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-            <i class="ti ti-${collapsed ? "chevron-right" : "chevron-down"}"></i>
-            <span style="font-weight:600;">Level ${this.esc(section.level)} · ${this.esc(this.levelName(section.level))}</span>
-            <span class="cell-muted" style="font-weight:400;">${plural(count, "item")}${short ? ` · ${this.esc(short)} short` : ""}</span>
-          </span>
-          <span class="cell-muted" style="font-weight:400;">${collapsed ? "show" : "hide"}</span>
-        </button>
-        ${body}
-      </div>`;
+  stripNote() {
+    const current = ((this.chain && this.chain.rows) || []).find((row) => row.status === "waiting" || row.status === "blocked");
+    if (!current) return "the flow is complete: the quotation request is out";
+    return `${this.esc(current.label)}${current.who ? ` · waiting for ${this.esc(current.who)}` : ""}`;
   },
 
-  parentGroup(group, level) {
-    const heading = group.parent
-      ? `<div class="cell-muted" style="font-size:11.5px;margin:8px 0 2px;">Under <strong style="color:var(--color-text-secondary);">${this.esc(group.parent)}</strong></div>`
-      : `<div class="cell-muted" style="font-size:11.5px;margin:8px 0 2px;">${Number(level) === 0 ? "Asked for by the production plan" : "No parent recorded"}</div>`;
-    return `${heading}
-      <div style="border-left:2px solid var(--color-border);padding-left:12px;">
-        ${group.items.map((line) => this.treeNode(line)).join("")}
-      </div>`;
-  },
-
-  treeNode(line) {
-    const make = String(line.make_or_buy || "").toLowerCase() === "make";
-    const chain = this.parentChain(line.item_code);
-    const ancestors = chain.slice(1);
-    const net = this.num(line.net);
-    const planned = line.planned_qty ?? line.planned;
-    const pegged = line.pegged_parent
-      ? `Pegged to <strong>${this.esc(line.pegged_parent)}</strong>${ancestors.length ? ` for ${ancestors.map((code) => this.esc(code)).join(" › ")}` : ""}`
-      : "Top of the explosion";
-    const figures = [
-      `need by ${formatDate(line.need_date)}`,
-      `gross ${this.esc(this.qtyText(line.gross))}`,
-      net > 0
-        ? make
-          ? `net ${this.esc(this.qtyText(line.net))}`
-          : `<strong style="color:var(--warning-text);">short ${this.esc(this.qtyText(line.net))}</strong>`
-        : "covered by stock and incoming",
-      planned !== undefined && planned !== null ? `planned ${this.esc(this.qtyText(planned))} ${this.esc(line.uom || "")}`.trimEnd() : "",
-    ].filter(Boolean);
-    return `
-      <div style="display:flex;gap:10px;align-items:flex-start;padding:6px 0;border-bottom:1px solid var(--color-border);">
-        <span aria-hidden="true" style="color:var(--color-border-strong);font-family:var(--font-code);font-size:12px;line-height:18px;">└─</span>
-        <div style="flex:1;min-width:0;">
-          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-            <strong style="font-size:13px;">${this.esc(line.item_name || line.item_code)}</strong>
-            <span class="cell-muted" style="font-size:11.5px;font-family:var(--font-code);">${this.esc(line.item_code)}</span>
-            <span class="badge ${make ? "badge-sent" : "badge-neutral"}">${make ? "MAKE" : "BUY"}</span>
-          </div>
-          <div class="cell-muted" style="font-size:11.5px;margin-top:2px;">${pegged}${line.pegged_order_no ? ` · order ${this.esc(line.pegged_order_no)}` : ""}</div>
-          <div class="cell-muted" style="font-size:11.5px;">${figures.join(" · ")}</div>
-        </div>
-      </div>`;
+  kpis() {
+    const lines = this.lines();
+    const make = lines.filter((line) => this.makeBuy(line) === "make");
+    const buy = lines.filter((line) => this.makeBuy(line) === "buy");
+    const short = buy.filter((line) => this.num(line.net) > 0);
+    const plannedOrders = make.filter((line) => this.num(line.net) > 0).length;
+    return [
+      UI.kpi({ label: "Items", value: String(lines.length), sub: "in the explosion" }),
+      UI.kpi({ label: "Make", value: String(make.length), sub: make.length ? "planned production orders" : "nothing to make" }),
+      UI.kpi({ label: "Buy", value: String(buy.length), sub: "to buy" }),
+      UI.kpi({
+        label: "Short",
+        value: String(short.length),
+        sub: plannedOrders ? `to buy · ${plural(plannedOrders, "planned production order")}` : "to buy",
+        tone: short.length ? "warning" : "success",
+      }),
+    ].join("");
   },
 
   drawSummary() {
     const box = document.getElementById("mrpSummary");
     if (!box) return;
+    const totals = this.plannedTotals(this.lines());
+    // the planned quantity is the lines added up, per unit; it sits under the four figures rather than in a card that wraps
+    const planned = totals.length
+      ? `<p class="cell-muted" style="margin:calc(-1 * var(--space-1)) 0 var(--space-4);">Planned quantity, the lines added up by unit:
+           <strong style="color:var(--color-text);">${totals.map((t) => `${this.esc(t.total)} ${this.esc(t.unit)}`).join(" · ")}</strong></p>`
+      : "";
+    box.innerHTML = `<div class="stat-grid" style="grid-template-columns:repeat(auto-fit,minmax(160px,1fr));">${this.kpis()}</div>${planned}`;
+  },
+
+  // The rule behind the net and the planned quantity: the figure carries the rule, never a confidence percentage.
+  netWhy() {
+    return UI.why({
+      title: "How the net and the planned quantity are worked out",
+      rule: this.rule() ? UI.ruleWords(this.rule()) : "",
+      rows: [
+        ["Net", "max(0, gross + safety − usable on hand − incoming)"],
+        ["Gross", "the plan and the bills of material above this item"],
+        ["Usable on hand", "stock at the place; quarantine and blocked stock is not counted"],
+        ["Incoming", "acknowledged orders promised by the need date"],
+        ["Safety stock", "the quantity kept on the shelf"],
+        ["Planned quantity", "the net, never below the item's smallest lot"],
+      ],
+      note: "The server works every figure out; this screen only shows it. Order by is the need date less the lead time, in the place's working days.",
+    });
+  },
+
+  drawNetting() {
+    const box = document.getElementById("mrpNetting");
+    if (!box) return;
     const lines = this.lines();
     if (!lines.length) {
-      box.innerHTML = "";
+      box.innerHTML = `<div class="card">${UI.emptyState({ title: "This run has no lines", text: "The run found no confirmed order to explode.", compact: true })}</div>`;
       return;
     }
-    // a shortage is something to buy; a MAKE item that is short becomes a planned production order
-    const make = lines.filter((line) => String(line.make_or_buy || "").toLowerCase() === "make");
-    const buy = lines.filter((line) => String(line.make_or_buy || "").toLowerCase() !== "make");
-    const plannedOrders = make.filter((line) => this.num(line.net) > 0).length;
-    const short = buy.filter((line) => this.num(line.net) > 0).length;
-    const totals = this.plannedTotals(lines);
-    const plannedValue = totals.length
-      ? totals.map((total) => `<div style="font-size:20px;line-height:1.35;">${this.esc(total.total)} <span class="cell-muted" style="font-size:12px;">${this.esc(total.unit)}</span></div>`).join("")
-      : `<div class="stat-value" style="font-size:20px;">—</div>`;
-    box.innerHTML = `
-      <div class="stat-grid" style="grid-template-columns:repeat(auto-fit,minmax(150px,1fr));margin-bottom:0;">
-        <div class="stat-card"><div class="stat-label">Items</div><div class="stat-value" style="font-size:20px;">${lines.length}</div><div class="cell-muted">in the explosion</div></div>
-        <div class="stat-card"><div class="stat-label">Make</div><div class="stat-value" style="font-size:20px;">${make.length}</div><div class="cell-muted">planned production orders</div></div>
-        <div class="stat-card"><div class="stat-label">Buy</div><div class="stat-value" style="font-size:20px;">${buy.length}</div><div class="cell-muted">to buy</div></div>
-        <div class="stat-card"${short ? ` style="border-color:var(--color-warning);"` : ""}>
-          <div class="stat-label">Short</div>
-          <div class="stat-value" style="font-size:20px;${short ? "color:var(--warning-text);" : ""}">${short}</div>
-          <div class="cell-muted">to buy</div>
-          ${plannedOrders ? `<div class="cell-muted" style="font-size:11.5px;">${plural(plannedOrders, "planned production order")}</div>` : ""}
+    const make = lines.filter((line) => this.makeBuy(line) === "make").length;
+    const buy = lines.length - make;
+    const short = lines.filter((line) => this.makeBuy(line) === "buy" && this.num(line.net) > 0).length;
+    const filters = [
+      ["all", "All", lines.length],
+      ["make", "Make", make],
+      ["buy", "Buy", buy],
+      ["short", "Short", short],
+    ];
+    box.innerHTML = `<div class="card">
+      <div class="card-head">
+        <div>
+          <h2 class="card-title">Netting</h2>
+          <p class="card-sub">Net = gross + safety − usable stock − supply arriving in time${this.rule() ? ` · ${this.esc(UI.ruleWords(this.rule()))}` : ""}. What is left is short.</p>
         </div>
-        <div class="stat-card"><div class="stat-label">Planned quantity</div>${plannedValue}<div class="cell-muted">all items, by unit</div></div>
-      </div>`;
+        <div class="card-actions">${this.netWhy()}</div>
+      </div>
+      <div class="card-body">
+        <div class="filter-bar" role="group" aria-label="Filter the netting">
+          <label class="table-search" style="min-width:220px;"><i class="ti ti-search" aria-hidden="true"></i><span class="sr-only">Search the materials</span>
+            <input id="mrpSearch" type="search" value="${this.esc(this.query)}" placeholder="Item code or name" autocomplete="off"></label>
+          ${filters.map(([key, label, n]) => `<button type="button" class="chip${this.filter === key ? " is-on" : ""}" data-mrp-filter="${key}" aria-pressed="${this.filter === key}">${label} <span class="cell-muted">${n}</span></button>`).join("")}
+        </div>
+        <div id="mrpTable"></div>
+      </div>
+    </div>`;
+    const search = document.getElementById("mrpSearch");
+    search.addEventListener("input", () => {
+      this.query = search.value;
+      this.table();
+    });
+    box.querySelectorAll("[data-mrp-filter]").forEach((chip) => chip.addEventListener("click", () => {
+      this.filter = chip.dataset.mrpFilter;
+      box.querySelectorAll("[data-mrp-filter]").forEach((el) => {
+        el.classList.toggle("is-on", el.dataset.mrpFilter === this.filter);
+        el.setAttribute("aria-pressed", String(el.dataset.mrpFilter === this.filter));
+      });
+      this.table();
+    }));
+    this.table();
   },
 
   sortedLines() {
@@ -460,181 +441,145 @@ const MrpView = {
       .sort((a, b) => this.num(a.level) - this.num(b.level) || String(a.item_code).localeCompare(String(b.item_code)));
   },
 
-  drawTable() {
+  matching() {
+    const needle = (this.query || "").trim().toLowerCase();
+    return this.sortedLines().filter((line) => {
+      const kind = this.makeBuy(line);
+      if (this.filter === "make" && kind !== "make") return false;
+      if (this.filter === "buy" && kind !== "buy") return false;
+      if (this.filter === "short" && !(this.num(line.net) > 0)) return false;
+      if (!needle) return true;
+      return [line.item_code, line.item_name, line.pegged_order_no, line.pegged_parent]
+        .some((value) => String(value || "").toLowerCase().includes(needle));
+    });
+  },
+
+  table() {
     const box = document.getElementById("mrpTable");
     if (!box) return;
-    const lines = this.sortedLines();
+    const lines = this.matching();
     if (!lines.length) {
-      box.innerHTML = `<div class="empty-state">No items to net. The run found no confirmed order for its lines.</div>`;
+      box.innerHTML = `<div class="empty-state">No material matches that filter.</div>`;
       return;
     }
-    const released = String(this.run?.status || "").toLowerCase() === "released";
-    const amber = "background:var(--warning-bg);color:var(--warning-text);font-weight:600;";
-    const rows = lines
-      .map((line) => {
-        const make = String(line.make_or_buy || "").toLowerCase() === "make";
-        const net = this.num(line.net);
-        const planned = line.planned_qty ?? line.planned;
-        const note = make
-          ? "Planned production order"
-          : released
-            ? "Released to the store check"
-            : "To buy, request on release";
-        const pegged = line.pegged_parent
-          ? `${this.esc(line.pegged_parent)}${line.pegged_order_no ? `<div class="cell-muted" style="font-size:11px;">${this.esc(line.pegged_order_no)}</div>` : ""}`
-          : `<span class="cell-muted">the plan</span>`;
-        return `<tr>
-          <td>${this.esc(line.item_name || line.item_code)}<div class="cell-muted" style="font-size:11px;font-family:var(--font-code);">${this.esc(line.item_code)}</div></td>
-          <td class="cell-muted">${this.esc(line.level ?? "—")}</td>
-          <td><span class="badge ${make ? "badge-sent" : "badge-neutral"}">${make ? "MAKE" : "BUY"}</span></td>
-          <td style="white-space:nowrap;">${formatDate(line.need_date)}</td>
-          <td class="num">${this.esc(this.qtyText(line.gross))}</td>
-          <td class="num">${this.esc(this.qtyText(line.on_hand))}</td>
-          <td class="num">${this.esc(this.qtyText(line.incoming))}</td>
-          <td class="num">${this.esc(this.qtyText(line.safety))}</td>
-          <td class="num"${net > 0 ? ` style="${amber}"` : ""}>${net > 0 ? `<strong>${this.esc(this.qtyText(line.net))}</strong>` : `<span class="cell-muted">${this.esc(this.qtyText(line.net))}</span>`}</td>
-          <td class="num" style="white-space:nowrap;">${this.esc(this.qtyText(planned))} <span class="cell-muted">${this.esc(line.uom || "")}</span>
-            <div class="cell-muted" style="font-size:11px;">${this.esc(note)}</div></td>
-          <td style="white-space:nowrap;">${formatDate(line.order_by)}</td>
-          <td>${pegged}</td>
-        </tr>`;
-      })
-      .join("");
-    box.innerHTML = `
-      <div style="margin-bottom:8px;">
-        <div class="panel-title" style="margin:0;">Netting</div>
-        <p class="cell-muted" style="margin:2px 0 0;font-size:12.5px;">Stock and the incoming orders that arrive by the need date cover the gross need; what is left is short and gets a planned order at the order-by date.</p>
-      </div>
-      <div class="table-wrap" style="overflow-x:auto;">
-        <table class="data-table" style="min-width:1080px;">
-          <thead><tr>
-            <th>ITEM</th><th>LEVEL</th><th>MAKE/BUY</th><th>NEED BY</th><th class="num">GROSS</th><th class="num">STOCK</th>
-            <th class="num">INCOMING</th><th class="num">SAFETY</th><th class="num">NET</th><th class="num">PLANNED</th>
-            <th>ORDER BY</th><th>PEGGED TO</th>
-          </tr></thead>
-          <tbody>${rows}</tbody>
-        </table>
+    const released = String(this.run?.status || "").toLowerCase() === "released" || !!this.run?.released_at;
+    const rows = lines.map((line) => {
+      const make = this.makeBuy(line) === "make";
+      const net = this.num(line.net);
+      const planned = line.planned_qty ?? line.net;
+      const indent = Math.max(0, Math.min(3, this.num(line.level))) * 14;
+      const pegged = line.pegged_parent
+        ? `for ${this.esc(line.pegged_parent)}${line.pegged_order_no ? ` · <span class="doc-no">${this.esc(line.pegged_order_no)}</span>` : ""}`
+        : `${line.pegged_order_no ? `for <span class="doc-no">${this.esc(line.pegged_order_no)}</span>` : "the plan"}`;
+      const made = line.request_no
+        ? `<div class="cell-muted">request <a class="doc-no" href="#/requisitions/${encodeURIComponent(line.request_no)}">${this.esc(line.request_no)}</a>${line.check_no ? ` · <a class="doc-no" href="#/store-check/${encodeURIComponent(line.check_no)}">${this.esc(line.check_no)}</a>` : ""}</div>`
+        : released && !make
+          ? `<div class="cell-muted">released to the store check</div>`
+          : "";
+      return `<tr>
+        <td><div style="padding-left:${indent}px;">${this.esc(line.item_name || line.item_code)} ${UI.pill(make ? "MAKE" : "BUY", make ? "info" : "draft", { dot: false })}</div>
+          <div class="cell-muted"><a class="doc-no" href="#/items/${encodeURIComponent(line.item_code)}">${this.esc(line.item_code)}</a> · level ${this.esc(line.level ?? "—")} · ${pegged}</div></td>
+        <td class="nowrap">${formatDate(line.need_date)}</td>
+        <td class="num">${this.esc(formatQty(line.gross))}</td>
+        <td class="num">${this.esc(formatQty(line.on_hand))}</td>
+        <td class="num">${this.esc(formatQty(line.incoming))}</td>
+        <td class="num">${this.esc(formatQty(line.safety))}</td>
+        <td class="num">${net > 0 ? `<strong>${this.esc(formatQty(line.net))}</strong>` : `<span class="cell-muted">${this.esc(formatQty(line.net))}</span>`}</td>
+        <td class="num">${this.esc(formatQty(planned))} <span class="cell-muted">${this.esc(line.uom || "")}</span>${made}</td>
+        <td class="nowrap">${formatDate(line.order_by)}${line.lead_days ? `<div class="cell-muted">${plural(line.lead_days, "day")} lead</div>` : ""}</td>
+      </tr>`;
+    }).join("");
+    box.innerHTML = `${lines.length !== this.lines().length ? `<p class="cell-muted">${plural(lines.length, "line")} of ${this.lines().length}.</p>` : ""}
+      <div class="table-wrap">
+      <table class="data-table">
+        <thead><tr><th>Item</th><th>Need by</th><th>Gross</th><th>Usable</th><th>Incoming</th><th>Safety</th><th>Net</th><th>Planned</th><th>Order by</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table>
       </div>`;
   },
 
-  noOf(entry) {
-    if (entry === null || entry === undefined) return "";
-    if (typeof entry === "string" || typeof entry === "number") return String(entry);
-    return String(entry.no || entry.mr_no || entry.check_no || entry.number || "");
-  },
+  // ---------------------------------------------------------------- release, one decision, at the foot of the work
 
   releaseLinks(entries, prefix) {
     const seen = new Set();
     return (Array.isArray(entries) ? entries : [])
-      .map((entry) => this.noOf(entry))
+      .map((entry) => (typeof entry === "string" || typeof entry === "number" ? String(entry) : String(entry?.no || entry?.mr_no || entry?.check_no || "")))
       .filter((no) => {
         if (!no || seen.has(no)) return false;
         seen.add(no);
         return true;
       })
-      .map((no) => `<a href="#/${prefix}/${encodeURIComponent(no)}">${this.esc(no)}</a>`)
+      .map((no) => `<a class="doc-no" href="#/${prefix}/${encodeURIComponent(no)}">${this.esc(no)}</a>`)
       .join(", ");
   },
 
   drawRelease() {
     const box = document.getElementById("mrpRelease");
-    if (!box) return;
-    if (!this.run) {
-      box.innerHTML = "";
+    if (!box || !this.run) {
+      if (box) box.innerHTML = "";
       return;
     }
     const run = this.run;
     const status = String(run.status || "done").toLowerCase();
     const releasedAt = run.released_at;
     const released = status === "released" || !!releasedAt;
-    const superseded = status === "superseded";
-    const buyShort = this.lines().filter(
-      (line) => String(line.make_or_buy || "").toLowerCase() !== "make" && this.num(line.net) > 0,
-    ).length;
-    const buy = this.lines().filter((line) => String(line.make_or_buy || "").toLowerCase() !== "make").length;
-    const canRelease = typeof Auth !== "undefined" && Auth.can("mrp.release");
     const result = this.releaseResult && this.releaseResult.no === run.no ? this.releaseResult : null;
-    // a run loaded again after its release may carry the numbers itself
-    const fromRun = Array.isArray(run.material_requests) || Array.isArray(run.checks)
-      ? { material_requests: run.material_requests || [], checks: run.checks || [], make: run.make || [] }
-      : null;
-    const made = result || fromRun;
-
-    let action = "";
-    let sentence = "";
-    if (released) {
-      sentence = `Already released${releasedAt ? ` on ${this.esc(this.when(releasedAt))}` : ""}: the buy items are material requests, and the store has a stock check from this run.`;
-      action = `<span class="btn btn-primary" aria-disabled="true" style="opacity:0.5;cursor:not-allowed;">Release buy items to the store check</span>`;
-    } else if (superseded) {
-      sentence = "This run was superseded by a later one. Release the latest run instead.";
-      action = `<span class="btn btn-primary" aria-disabled="true" style="opacity:0.5;cursor:not-allowed;">Release buy items to the store check</span>`;
-    } else if (!buy) {
-      sentence = "This run has no buy items: everything it needs is made or covered.";
-      action = `<span class="btn btn-primary" aria-disabled="true" style="opacity:0.5;cursor:not-allowed;">Release buy items to the store check</span>`;
-    } else if (!buyShort) {
-      sentence = `All ${plural(buy, "buy item")} are covered by stock and incoming orders: there is nothing to release.`;
-      action = `<span class="btn btn-primary" aria-disabled="true" style="opacity:0.5;cursor:not-allowed;">Release buy items to the store check</span>`;
-    } else if (!canRelease) {
-      sentence = "Only a planner or an administrator may release a run to the store check.";
-      action = `<span class="btn btn-primary" aria-disabled="true" style="opacity:0.5;cursor:not-allowed;">Release buy items to the store check</span>`;
-    } else {
-      sentence = `${plural(buyShort, "buy item")} short in ${this.esc(run.no)}, ready to hand to the store.`;
-      action = `<button type="button" class="btn btn-primary" id="mrpReleaseBtn"${this.busy ? " disabled" : ""}>${this.busy ? "Releasing…" : "Release buy items to the store check"}</button>`;
-    }
-
-    const numbers = made
-      ? `<div class="panel" style="margin-top:10px;font-size:12.5px;">
-           <div class="panel-title" style="margin-bottom:6px;">What release made</div>
-           <div>Material requests: ${this.releaseLinks(made.material_requests, "requisitions") || `<span class="cell-muted">none raised</span>`}</div>
-           <div>Stock checks for the storekeeper: ${this.releaseLinks(made.checks, "store-check") || `<span class="cell-muted">none proposed</span>`}</div>
-           ${Array.isArray(made.make) && made.make.length ? `<div>${plural(made.make.length, "make item")} stays a planned production order.</div>` : ""}
-         </div>`
+    const requests = result ? result.material_requests : run.material_requests || [];
+    const checks = result ? result.checks : run.checks || [];
+    // only after the release, and only when it made records: before it there is nothing, and "none" reads as a failure
+    box.innerHTML = released && (requests.length || checks.length)
+      ? UI.card({
+        title: "What release made",
+        sub: `Released${releasedAt ? ` on ${this.when(releasedAt)}` : ""}: each short buy line became a material request line, and the store has a check to confirm before anything is set aside.`,
+        body: `<dl class="facts facts-stack">
+          <div><dt>Material requests</dt><dd>${this.releaseLinks(requests, "requisitions")}</dd></div>
+          <div><dt>Store checks</dt><dd>${this.releaseLinks(checks, "store-check")}</dd></div>
+          <div><dt>Planned production orders</dt><dd>${plural(this.lines().filter((line) => this.makeBuy(line) === "make" && this.num(line.net) > 0).length, "make item")} stays planned</dd></div>
+        </dl>`,
+      })
       : "";
-
-    box.innerHTML = `
-      <div class="panel">
-        <div style="display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap;">
-          <div>
-            <div class="panel-title" style="margin:0;">Release to the store check</div>
-            <p class="cell-muted" style="margin:2px 0 0;font-size:12.5px;">${sentence}</p>
-          </div>
-          ${action}
-        </div>
-        <div id="mrpReleaseConfirm"></div>
-        ${numbers}
-      </div>`;
-
-    const button = document.getElementById("mrpReleaseBtn");
-    if (button) button.addEventListener("click", () => this.confirmRelease(run.no, buyShort));
   },
 
-  confirmRelease(no, buyShort) {
-    const box = document.getElementById("mrpReleaseConfirm");
+  // The confirmation sits at the top, where the action is, and the action bar shows one primary action at a time.
+  confirmRelease() {
+    const box = document.getElementById("mrpConfirm");
     if (!box) return;
+    const buyShort = this.lines().filter((line) => this.makeBuy(line) === "buy" && this.num(line.net) > 0).length;
+    this.confirming = true;
+    this.actions(this.run);
     box.innerHTML = `
-      <div class="panel" style="margin-top:10px;border-color:var(--color-warning);">
-        <p style="margin:0 0 10px;font-size:12.5px;">Release the buy items from ${this.esc(no)} to the store check? Each short buy item becomes a material request line, and the storekeeper gets a stock check proposal to confirm. Nothing is set aside and nothing is bought until the storekeeper confirms.</p>
-        <div class="btn-row">
+      <div class="card" style="border-color:var(--color-warning);margin-bottom:var(--space-3);">
+        <div class="card-head"><div><h2 class="card-title">Release the buy items from ${this.esc(this.run.no)} to the store check?</h2>
+          <p class="card-sub">Each short buy item becomes a material request line, and the storekeeper gets a stock check to confirm.
+             Nothing is set aside and nothing is bought until the storekeeper confirms.</p></div></div>
+        <div class="card-body"><div class="btn-row">
           <button type="button" class="btn btn-primary btn-sm" id="mrpReleaseGo">Yes, release ${plural(buyShort, "buy item")}</button>
           <button type="button" class="btn btn-sm" id="mrpReleaseCancel">Cancel</button>
-        </div>
+        </div></div>
       </div>`;
+    box.scrollIntoView({ block: "start", behavior: "auto" });
+    window.scrollBy(0, -96); // clear of the fixed top bar
     document.getElementById("mrpReleaseCancel").addEventListener("click", () => {
+      this.confirming = false;
       box.innerHTML = "";
+      this.actions(this.run);
     });
-    document.getElementById("mrpReleaseGo").addEventListener("click", () => this.release(no));
+    document.getElementById("mrpReleaseGo").addEventListener("click", () => this.release());
   },
 
-  async release(no) {
+  async release() {
     if (this.busy) return;
+    const no = this.run.no;
     this.busy = true;
-    this.note("");
-    this.drawRelease();
+    this.confirming = false;
+    const confirmBox = document.getElementById("mrpConfirm");
+    if (confirmBox) confirmBox.innerHTML = "";
+    this.actions(this.run);
     const res = await API.postJSON(`/api/mrp/runs/${encodeURIComponent(no)}/release`, {});
     this.busy = false;
     if (!res.ok) {
-      this.note(this.esc(res.data.detail || "The run was not released."));
-      this.drawRelease();
+      UI.toast(res.data.detail || "The run was not released.", "warning");
+      this.actions(this.run);
       return;
     }
     const data = res.data || {};
@@ -645,57 +590,63 @@ const MrpView = {
       make: data.make || [],
     };
     await this.load();
-    const requests = this.releaseLinks(this.releaseResult.material_requests, "requisitions");
-    const checks = this.releaseLinks(this.releaseResult.checks, "store-check");
-    this.note(
-      `Released ${this.esc(no)}. ` +
-        (requests ? `Material requests: ${requests}. ` : "") +
-        (checks ? `Stock checks for the storekeeper: ${checks}.` : ""),
-    );
-  },
-
-  countOf(value) {
-    if (Array.isArray(value)) return value.length;
-    const n = Number(value);
-    return Number.isFinite(n) ? n : 0;
+    const requests = (this.releaseResult.material_requests || []).map((entry) => (typeof entry === "string" ? entry : entry.no || "")).filter(Boolean);
+    const checks = (this.releaseResult.checks || []).map((entry) => (typeof entry === "string" ? entry : entry.no || "")).filter(Boolean);
+    this.note(`Released ${this.esc(no)}.${requests.length ? ` Material requests: ${requests.map((x) => this.esc(x)).join(", ")}.` : ""}${checks.length ? ` Store checks for the storekeeper: ${checks.map((x) => this.esc(x)).join(", ")}.` : ""}`);
+    const box = document.getElementById("mrpRelease");
+    if (box) box.scrollIntoView({ block: "start", behavior: "smooth" });
   },
 
   drawHistory() {
     const box = document.getElementById("mrpHistory");
     if (!box) return;
-    if (this.runs === null) {
-      box.innerHTML = `<div class="empty-state">Couldn't load the runs.</div>`;
-      return;
-    }
     const rows = Array.isArray(this.runs) ? this.runs : [];
     if (!rows.length) {
-      box.innerHTML = `<div class="empty-state">No runs yet. The first run's history appears here.</div>`;
+      box.innerHTML = "";
       return;
     }
-    box.innerHTML = `
-      <table class="data-table">
-        <thead><tr><th>NUMBER</th><th>WHEN</th><th>LINES</th><th class="num">NET &gt; 0</th><th>STATUS</th></tr></thead>
-        <tbody>
-          ${rows
-            .map((run) => {
-              const status = this.statusOf(run);
-              const current = run.no === this.runNo;
-              return `<tr data-id="${this.esc(run.no)}"${current ? ` style="background:var(--color-primary-soft);"` : ""}>
-                <td><a href="#/mrp/${encodeURIComponent(run.no)}">${this.esc(run.no)}</a>${current ? ` <span class="cell-muted" style="font-size:11px;">on screen</span>` : ""}</td>
-                <td>${this.esc(this.when(run.run_at))}${run.by ? `<div class="cell-muted" style="font-size:11px;">${this.esc(run.by)}</div>` : ""}</td>
-                <td>${this.countOf(run.lines)}</td>
-                <td class="num">${this.countOf(run.short)}</td>
-                <td><span class="badge ${status.badge}">${this.esc(status.label)}</span>${run.released_at ? `<div class="cell-muted" style="font-size:11px;">released ${formatDate(run.released_at)}</div>` : ""}</td>
-              </tr>`;
-            })
-            .join("")}
-        </tbody>
-      </table>`;
-    box.querySelectorAll("tbody tr[data-id]").forEach((row) => {
-      row.addEventListener("click", (event) => {
-        if (event.target.closest("a")) return;
-        window.location.hash = `#/mrp/${encodeURIComponent(row.dataset.id)}`;
-      });
+    box.innerHTML = UI.card({
+      title: "Run history",
+      sub: "Every run replaces the last: a new run supersedes the one before it.",
+      body: `<div class="table-wrap"><table class="data-table">
+        <thead><tr><th>Run</th><th>When</th><th>By</th><th>Lines</th><th>Short</th><th>Status</th></tr></thead>
+        <tbody>${rows.map((run) => {
+          const status = this.statusOf(run);
+          const current = run.no === this.runNo;
+          return `<tr${current ? ' style="background:var(--color-primary-soft);"' : ""}>
+            <td><a class="doc-no" href="#/mrp/${encodeURIComponent(run.no)}">${this.esc(run.no)}</a>${current ? ` <span class="cell-muted">on screen</span>` : ""}</td>
+            <td class="nowrap">${this.when(run.run_at)}</td>
+            <td>${this.esc(run.by || "—")}</td>
+            <td class="num">${this.esc(run.lines)}</td>
+            <td class="num">${this.esc(run.short)}</td>
+            <td>${UI.pill(status.label, status.tone)}${run.released_at ? `<div class="cell-muted">released ${formatDate(run.released_at)}</div>` : ""}</td>
+          </tr>`;
+        }).join("")}</tbody>
+      </table></div>`,
+    });
+  },
+
+  /** The plan and the rule the run used, on one card under the netting: what its figures were made from. */
+  drawPlanUsed() {
+    const box = document.getElementById("mrpPlanUsed");
+    if (!box || !this.run) return;
+    const parameters = this.run.parameters || {};
+    const orders = Array.isArray(parameters.orders) ? parameters.orders : [];
+    const orderRows = orders.length
+      ? orders.map((order) => `<li><span class="doc-no" style="font-weight:var(--weight-semibold);">${this.esc(order.order_no)}</span> · ${this.esc(order.product_code || "")}${order.qty ? ` × ${this.esc(formatQty(order.qty))} ${this.esc(order.uom || "")}` : ""}${order.need_by ? ` · due ${formatDate(order.need_by)}` : ""}</li>`).join("")
+      : `<li class="cell-muted">The run does not name the orders it used.</li>`;
+    const boms = parameters.boms && Object.keys(parameters.boms).length
+      ? Object.entries(parameters.boms).map(([item, version]) => `<li><span class="doc-no">${this.esc(item)}</span> · version ${this.esc(version)}</li>`).join("")
+      : "";
+    box.innerHTML = UI.card({
+      title: "The plan it used",
+      sub: `${orders.length ? plural(orders.length, "order") : "no order named"} · <span data-label="location">${UI.label("location", "Place")}</span> ${this.esc(parameters.location || "—")}${parameters.today ? ` · business day ${formatDate(parameters.today)}` : ""}`,
+      body: `<ul style="margin:0;padding-left:18px;">${orderRows}</ul>
+        <dl class="facts facts-stack" style="margin-top:var(--space-3);">
+          ${boms ? `<div><dt>Bills of material</dt><dd><ul style="margin:0;padding-left:16px;">${boms}</ul></dd></div>` : ""}
+          ${this.rule() ? `<div><dt>Rule</dt><dd>${this.esc(UI.ruleWords(this.rule()))}</dd></div>` : ""}
+        </dl>`,
     });
   },
 };
+

@@ -35,6 +35,12 @@ const WorkspaceView = {
     return /^\d[\d,]*\.\d{2}$/.test(sub) ? formatCurrency(Number(sub.replace(/,/g, ""))) : sub;
   },
 
+  // an amount the server already wrote ("₹ 3,800.00") reads the same way as the rest of the screen
+  amount(text) {
+    const digits = String(text || "").replace(/[^\d.]/g, "");
+    return digits && Number.isFinite(Number(digits)) ? formatCurrency(Number(digits)) : text;
+  },
+
   // The first thing to do: how much is waiting, and one button for the item at the top of the first list.
   startHere(w) {
     const open = (w.sections || []).filter((s) => s.count > 0 && s.rows.length);
@@ -87,6 +93,23 @@ const WorkspaceView = {
         ? await API.getJSON("/api/trace/plan").then((d) => d.lines || []).catch(() => [])
         : [];
       if (!document.body.contains(container)) return;
+      // a draft the person must submit is work waiting on them, even when the workspace's own read missed it
+      if ((w.roles || []).includes("Requester")) {
+        const mine = await API.getJSON("/api/requisitions").catch(() => []);
+        if (!document.body.contains(container)) return;
+        const sections = (w.sections || []).slice();
+        const drafts = sections.find((s) => s.key === "drafts");
+        const seen = new Set(sections.flatMap((s) => s.rows.map((r) => r.label)));
+        const extra = (mine || []).filter((r) => r.status === "draft" && r.mine && !seen.has(r.id));
+        if (drafts || extra.length) {
+          const target = drafts || { key: "drafts", title: "Drafts to submit", link: "#/requisitions", count: 0, rows: [] };
+          target.title = "Drafts to submit";
+          target.count += extra.length;
+          target.rows = target.rows.concat(extra.map((r) => ({ id: r.id, label: r.id, sub: r.amount, link: `#/requisitions/${r.id}`, submit: true })));
+          if (!drafts) sections.unshift(target);
+        }
+        w.sections = sections;
+      }
       const alerts = (w.alerts || []).map((a) => `
         <a class="todo-row" href="${this.href(a.link)}">
           <span><span class="badge ${this.SEVERITY[a.severity] || ""}">${this.esc(a.severity)}</span>
@@ -105,9 +128,21 @@ const WorkspaceView = {
             <h2>${this.esc(s.title)} <span class="todo-count">${this.esc(s.count)}</span></h2>
             <a class="btn btn-sm" href="${this.href(s.link)}">See all</a>
           </div>
-          ${s.rows.map((r) => `<a class="todo-row" href="${this.href(r.link)}">
-              <span>${chip ? `${chip} ` : ""}${this.esc(r.label)}${r.sub ? `<span class="sub"> · ${this.esc(this.money(r.sub))}</span>` : ""}</span>
-              <span class="go">${this.esc(verb)} ›</span></a>`).join("")}
+          ${s.rows.map((r) => {
+            const canSubmit = r.submit || s.key === "drafts";
+            const amount = s.key === "drafts" ? this.amount(r.sub) : this.money(r.sub);
+            const body = `${chip ? `${chip} ` : ""}${this.esc(r.label)}${r.sub ? `<span class="sub"> · ${this.esc(amount)}</span>` : ""}`;
+            // a draft gets the verb that changes it: Submit, here, not another page's button
+            if (canSubmit && !viewing) {
+              return `<div class="todo-row">
+                <a href="${this.href(r.link)}" style="color:inherit;text-decoration:none;min-width:0;">${body}</a>
+                <button type="button" class="btn btn-sm btn-primary draft-submit" data-no="${this.esc(r.id)}">Submit</button>
+              </div>`;
+            }
+            return `<a class="todo-row" href="${this.href(r.link)}">
+              <span>${body}</span>
+              <span class="go">${this.esc(verb)} ›</span></a>`;
+          }).join("")}
           ${s.count > s.rows.length ? `<div class="todo-more">and ${this.esc(s.count - s.rows.length)} more</div>` : ""}
         </div>`;
       }).join("");
@@ -132,6 +167,18 @@ const WorkspaceView = {
         ${alerts ? `<div class="todo-group"><div class="todo-head"><h2>Alerts <span class="todo-count">${this.esc((w.alerts || []).length)}</span></h2></div>${alerts}</div>` : ""}
         ${sections}${empty}
         ${!viewing ? `<p class="cell-muted" style="margin-top:16px;">Everything waiting for a decision from you, one list: <a href="#/decisions">Decisions</a>.</p>` : ""}`;
+      container.querySelectorAll(".draft-submit").forEach((btn) => btn.addEventListener("click", async () => {
+        const no = btn.dataset.no;
+        btn.disabled = true;
+        const res = await API.postJSON(`/api/requisitions/${encodeURIComponent(no)}/submit`, {});
+        if (!res.ok) {
+          UI.toast(res.data.detail || "The request was not submitted.", "warning");
+          btn.disabled = false;
+          return;
+        }
+        UI.toast(`${no} is sent for approval.`, "success");
+        await this.mount(container, { heading });
+      }));
     } catch {
       if (document.body.contains(container)) container.innerHTML = `${heading ? `<h2 class="section-title">My work</h2>` : ""}${UI.errorState({ title: "Your work could not load", text: "Reload the page; if it still fails, tell your administrator." })}`;
     }
