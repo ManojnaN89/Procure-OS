@@ -165,6 +165,11 @@ def close(db: Session, period: str, user_id: int, reason: str, today: date | Non
     if not why:
         raise PeriodCloseError("a reason is needed to close a month")
     held = set(budget_periods.locks(db))
+    for earlier in budget_rules.fy_periods(budget_rules.fy_of(period)):
+        if earlier >= period:
+            break
+        if earlier not in held:  # out of order is a state refusal, whichever month it is asked for
+            raise PeriodCloseError(f"{period} cannot be closed: lock {earlier} first", 409)
     refused = budget_rules.lockable(period, today, held)
     if refused == "not ended":
         raise PeriodCloseError(f"{period} has not ended")

@@ -12,14 +12,17 @@ notes.py).
 
 import logging
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import UTC, date, datetime, time
 from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from p2p.approvals import budget_ledger
+from p2p.formulas import budget as budget_rules
 from p2p.formulas import payment as rules
+from p2p.formulas.calendar import IST, business_today
 from p2p.platform import notifications, reference
 
 log = logging.getLogger(__name__)
@@ -124,6 +127,19 @@ def _use_advances(db: Session, inv: dict[str, Any]) -> tuple[Decimal, Decimal]:
     return used_g, used_t
 
 
+def _booked_on(db: Session, event: date) -> date:
+    """The day a document is booked: today, unless its own month is locked; then the first open month after it keeps the
+    event month on the document while its voucher goes to the open one (R7.4)."""
+    today = business_today()
+    locked = budget_ledger.locked_periods(db)
+    event_period = f"{event.year}-{event.month:02d}"
+    if event_period in locked:
+        target = budget_rules.post_period(event_period, locked, f"{today.year}-{today.month:02d}")
+        if target != f"{today.year}-{today.month:02d}":
+            return date(int(target[:4]), int(target[5:]), 1)
+    return today
+
+
 def book_invoice(db: Session, no: str) -> None:
     """Work out the due date and pay-by day, take off any settled advance, and propose the tax to hold back, once."""
     inv = db.execute(text("select * from invoice where no = :n for update"), {"n": no}).mappings().one()
@@ -142,22 +158,28 @@ def book_invoice(db: Session, no: str) -> None:
         limits=msme_limits(db),
     )
     used_g, used_t = _use_advances(db, dict(inv))
+    booked_on = _booked_on(db, inv["invoice_date"])
+    booked_at = datetime.combine(booked_on, time(12, 0), tzinfo=IST).astimezone(UTC)
     db.execute(
         text(
             "update invoice set due_date = :d, pay_by = :p, advance_used = :g, advance_taxable_used = :x, "
-            "booked_at = now() where no = :n"
+            "booked_at = :b where no = :n"
         ),
         {
             "d": due,
             "p": rules.pay_by(due, reference.calendar_for(db)),
             "g": used_g,
             "x": used_t,
+            "b": booked_at,
             "n": no,
         },
     )
     from p2p.invoices import tds  # noqa: PLC0415 - tds builds on this module
 
     tds.propose(db, no)
+    from p2p.invoices import price_measures  # noqa: PLC0415 - the measures read what booking just wrote
+
+    price_measures.record(db, booked_on, commit=False, only_invoice=no)
 
 
 # ---- what is payable --------------------------------------------------------------------------

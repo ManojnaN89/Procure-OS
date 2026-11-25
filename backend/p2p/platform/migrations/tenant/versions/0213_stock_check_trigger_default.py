@@ -11,7 +11,7 @@ the storekeeper corrected a line.
 from alembic import op
 
 revision = "0213"
-down_revision = "0212"
+down_revision = "0212"  # chained by the integrator
 branch_labels = None
 depends_on = None
 

@@ -143,6 +143,23 @@ def _calendar(db: Session) -> BusinessCalendar:
     return reference.calendar_for(db)
 
 
+def _no_owner(db: Session, key: str, s: exceptions.Stuck, why: str) -> None:
+    """A stuck row nobody may act on, kept visible in the audit log once a day rather than only in a log line."""
+    seen = db.execute(
+        text(
+            "select 1 from audit_event where action = 'exception.no_owner' and entity_id = :k "
+            "and at > now() - interval '1 day'"
+        ),
+        {"k": key},
+    ).first()
+    if seen:
+        return
+    audit.record(
+        db, SYSTEM, "exception.no_owner", "exception", key,
+        after={"kind": s.kind, "ref": s.ref, "reason": why},
+    )  # fmt: skip
+
+
 def sweep(db: Session, tenant: str, now: datetime | None = None) -> dict[str, int]:
     """Give every stuck row its one case, move it to a changed next step, and complete the ones no longer stuck.
 
@@ -181,6 +198,7 @@ def sweep(db: Session, tenant: str, now: datetime | None = None) -> dict[str, in
                 new_who = assignee(db, tenant, s)[0] if step != s.owner else who
         except CaseError as exc:
             log.warning("case not opened or moved, nobody may act: %s: %s", key, exc)
+            _no_owner(db, key, s, str(exc))
             skipped += 1
             continue
         if case is None:

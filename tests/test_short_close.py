@@ -7,6 +7,7 @@ from decimal import Decimal
 import pytest
 from sqlalchemy import text
 from sqlalchemy.orm import Session
+from stock_check_support import confirm_all
 from test_invoices import _goods, ledger  # noqa: F401 - fixtures
 from test_orders import shop  # noqa: F401 - fixture
 from test_receiving import _sent, store  # noqa: F401 - fixtures
@@ -16,7 +17,6 @@ from test_sourcing import Outbox, db, outbox  # noqa: F401 - fixtures
 from p2p.orders import short_close
 from p2p.platform import proposals
 from p2p.platform.sod import user
-from p2p.requests import stock_check
 
 D = Decimal
 TODAY = date(2026, 11, 6)
@@ -167,6 +167,7 @@ def test_given_production_still_needs_the_balance_when_asked_then_the_need_goes_
         text("select request_no, request_line_no from po_line where po_no = :p and line_no = 1"), {"p": po_no}
     ).one()
     mo_no, mr_no = _production_order(short, str(request_no))
+    short.execute(text("update request set requester = 'U4' where no = :r"), {"r": request_no})  # the keeper asks
     short.execute(
         text("update material_request_line set need_qty = 20, reserved_qty = 0, issued_qty = 0 "
              "where mr_no = :m and item_code = 'A'"), {"m": mr_no})  # fmt: skip
@@ -177,7 +178,7 @@ def test_given_production_still_needs_the_balance_when_asked_then_the_need_goes_
     short.commit()
 
     seen = short_close.preview(short, po_no)
-    asked = short_close.ask(short, None, po_no, logins["keeper"], "The supplier stopped making it")
+    asked = short_close.ask(short, short.info["slug"], po_no, logins["keeper"], "The supplier stopped making it")
 
     assert seen["risk"] == "high"
     assert [f["code"] for f in seen["flags"]] == ["unmet_need"]
@@ -189,17 +190,34 @@ def test_given_production_still_needs_the_balance_when_asked_then_the_need_goes_
 
     line = short.execute(text("select status, received_qty, short_closed_qty from po_line")).one()
     assert (line[0], D(line[1]), D(line[2])) == ("short_closed", D("40"), D("60"))
-    # the need goes back to the store as a stock check it confirms (nothing is set aside or bought before that)
-    check_id = short.execute(
-        text("select id from stock_check where mr_no = :m and status = 'proposed' order by id desc limit 1"),
-        {"m": mr_no},
-    ).scalar_one()
-    stock_check.confirm(short, user(logins["keeper"]), int(check_id), tenant=short.info["slug"])
+    # the notice quotes the proposal itself; nothing is set aside or bought before the storekeeper confirms
+    told = short.execute(
+        text("select body from notification where kind = 'short_close_need' order by id desc limit 1")
+    ).scalar()
+    assert told and "is proposed for the store to confirm" in told and "has raised" not in told
+    assert (
+        short.execute(
+            text("select count(*) from request where justification like :j"), {"j": f"Short for {mo_no}%"}
+        ).scalar_one()
+        == 0
+    )
+    confirm_all(short, user(logins["keeper"]), tenant=short.info["slug"])
     draft = short.execute(
         text("select justification from request where justification like :j order by no desc limit 1"),
         {"j": f"Short for {mo_no}%"},
     ).scalar()
     assert draft is not None and "Short for" in draft  # the need went back to the store check
+    uncovered = D(
+        short.execute(
+            text(
+                "select coalesce(sum(l.uncovered), 0) from stock_check c join stock_check_line l on l.check_id = c.id "
+                "where c.mr_no = :m"
+            ),
+            {"m": mr_no},
+        ).scalar_one()
+    )
+    if uncovered > 0:  # the notice quotes the check's own shortfall, never the whole open need
+        assert f"shows {uncovered.normalize():f} short" in told
     assert short.execute(text("select status from po where no = :p"), {"p": po_no}).scalar_one() == "received"
 
 

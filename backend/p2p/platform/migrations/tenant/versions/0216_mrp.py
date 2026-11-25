@@ -12,7 +12,7 @@ quantity, order-by date, make or buy). Money is never stored here: quantities ar
 from alembic import op
 
 revision = "0216"
-down_revision = "0215"
+down_revision = "0215"  # chained by the integrator
 branch_labels = None
 depends_on = None
 

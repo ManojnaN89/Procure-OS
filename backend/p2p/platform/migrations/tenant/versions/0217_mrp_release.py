@@ -10,7 +10,7 @@ can say which requests and stock checks a run produced, and a released run is ne
 from alembic import op
 
 revision = "0217"
-down_revision = "0216"
+down_revision = "0216"  # chained by the integrator
 branch_labels = None
 depends_on = None
 

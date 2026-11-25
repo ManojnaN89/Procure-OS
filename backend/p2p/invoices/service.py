@@ -276,25 +276,27 @@ def enter_invoice(
         raise InvoiceError("an invoice needs at least one line")
     # A debit note may be unlinked: block 12 raises one for an advance recovered (no invoice exists) and settles a
     # refund against it; when it does name an invoice, that invoice must be the supplier's (checked below).
-    bill = data.kind == "non_po"
-    if bill and data.type != "invoice":
-        raise InvoiceInputError("a note cannot be a bill without an order")
+    bill = data.kind == "non_po" and data.type == "invoice"  # a note is never a bill without an order
     for ln in data.lines:
         if ln.qty <= 0 or ln.unit_price < 0 or ln.discount < 0:
             where = f"{ln.po_no} line {ln.po_line_no}" if ln.po_no else "a bill line"
             raise InvoiceError(f"{where}: the quantity must be more than zero and the price not negative")
         if bill and (ln.po_no or ln.po_line_no):
             raise InvoiceInputError("a line of a bill cannot name an order line: a bill is all one kind")
-        if not bill and (not ln.po_no or ln.po_line_no is None):
+        if data.type == "invoice" and not bill and (not ln.po_no or ln.po_line_no is None):
             raise InvoiceInputError("an invoice line needs its order number and line number")
     received_at = data.received_at or datetime.now(UTC)
     received_on = as_of or received_at.date()
     context = _bill(db, data, sup, received_on) if bill else None
-    po_lines = (
+    po_lines: list[dict[str, Any] | None] = (
         []
         if bill
-        else [_po_line(db, data.supplier_code, str(ln.po_no or ""), int(ln.po_line_no or 0)) for ln in data.lines]
+        else [
+            _po_line(db, data.supplier_code, str(ln.po_no or ""), int(ln.po_line_no or 0)) if ln.po_no else None
+            for ln in data.lines
+        ]
     )
+    order_buyer = next((str(p["buyer_gstin"]) for p in po_lines if p and p["buyer_gstin"]), None)
     if data.type != "invoice" and data.ref_invoice_no:
         ref = db.execute(text("select supplier_code from invoice where no = :n"), {"n": data.ref_invoice_no}).first()
         if ref is None or ref[0] != data.supplier_code:
@@ -316,9 +318,7 @@ def enter_invoice(
     twin = _live(db, data.supplier_code, fy, data.type, key)
     irn_twin = _twin_irn(db, data.irn, "") if not twin else None
 
-    buyer = data.buyer_gstin or (
-        context["location_gstin"] if context else (po_lines[0]["buyer_gstin"] if po_lines else None)
-    )
+    buyer = data.buyer_gstin or (context["location_gstin"] if context else order_buyer)
     place = data.place_of_supply or (str(buyer)[:2] if buyer else None)
     registration = Registration(sup["gst_reg_type"] or "regular")
     state = _supplier_state(sup)
@@ -329,7 +329,7 @@ def enter_invoice(
         if bill:
             _check_bill_line_rate(ln, rate)
         taxable = ln.taxable if ln.taxable is not None else (ln.qty * (ln.unit_price - ln.discount)).quantize(D("0.01"))
-        if None in (ln.cgst, ln.sgst, ln.igst):
+        if ln.cgst is None and ln.sgst is None and ln.igst is None:
             if state and place:
                 calc = line_amounts(ln.qty, ln.unit_price - ln.discount, rate, state, place, registration)
                 tax = (calc.cgst, calc.sgst, calc.igst)
@@ -378,7 +378,7 @@ def enter_invoice(
             text(
                 "select no, supplier_invoice_no, invoice_date, total from invoice where supplier_code = :s "
                 "and category_code = :c and kind = 'non_po' and status <> 'cancelled' and total = :t "
-                "and dedupe_key <> :k and abs(invoice_date - :d) <= :w order by invoice_date desc, no limit 1"
+                "and dedupe_key <> :k and abs(invoice_date - :d) <= :w order by invoice_date, no limit 1"
             ),
             {
                 "s": data.supplier_code,
@@ -448,8 +448,9 @@ def enter_invoice(
         db.execute(
             text(
                 "insert into invoice_line (invoice_no, line_no, po_no, po_line_no, description, hsn_sac, qty, uom, unit_price, "
-                "discount, taxable, gst_rate, cgst, sgst, igst, category_code, cost_centre_code, gl_code, location_code) "
-                "values (:i, :n, :p, :l, :d, :h, :q, :u, :pr, :di, :tx, :r, :c, :s, :g, :cat, :cc, :gl, :loc)"
+                "discount, taxable, gst_rate, cgst, sgst, igst, category_code, cost_centre_code, gl_code, location_code, "
+                "free_line) "
+                "values (:i, :n, :p, :l, :d, :h, :q, :u, :pr, :di, :tx, :r, :c, :s, :g, :cat, :cc, :gl, :loc, :free)"
             ),
             {
                 "i": no, "n": n, "p": ln.po_no, "l": ln.po_line_no,
@@ -459,6 +460,7 @@ def enter_invoice(
                 "cat": data.category_code if bill else None, "cc": data.cost_centre_code if bill else None,
                 "gl": context["gl_code"] if bill and context else None,
                 "loc": context["cc"]["location_code"] if bill and context else None,
+                "free": bool(data.type != "invoice" and not bill and ln.po_no is None),
             },
         )  # fmt: skip
     for ch in data.charges:
@@ -505,7 +507,7 @@ def enter_invoice(
     if data.type != "invoice":
         problem, words = _note_header(
             db, data, sup, buyer, place, cgst, sgst, igst,
-            po_lines[0]["buyer_gstin"] if po_lines else None, supplier_gstin,
+            order_buyer, supplier_gstin,
         )  # fmt: skip
         if problem:
             db.execute(

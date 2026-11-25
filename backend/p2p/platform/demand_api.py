@@ -14,7 +14,7 @@ from p2p.platform import files, ratelimit, routing
 from p2p.platform.permissions import need_any, require
 from p2p.platform.sod import user
 from p2p.requests import demand, demand_cases
-from p2p.requests.demand_files import TEMPLATES
+from p2p.requests.demand_files import KINDS, TEMPLATES
 
 router = APIRouter(prefix="/api/demand", tags=["demand"])
 Db = Annotated[Session, Depends(routing.tenant_session)]
@@ -25,6 +25,18 @@ Ctx = Annotated[routing.TenantContext, Depends(routing.tenant_context)]
 def _kind(kind: str) -> str:
     if kind not in TEMPLATES:
         raise HTTPException(404, f"There is no kind of file called {kind}. Choose one of: {', '.join(TEMPLATES)}.")
+    return kind
+
+
+def _demand_kind(kind: str) -> str:
+    """What the demand import reads. The goods receipts template is served here too, but its file is loaded through
+    `POST /api/receiving/import` (block 9), never as demand."""
+    if kind not in KINDS:
+        raise HTTPException(
+            404,
+            f"There is no kind of demand file called {kind}. Choose one of: {', '.join(KINDS)}. "
+            "A goods receipt file goes to the receipt import.",
+        )
     return kind
 
 
@@ -73,7 +85,7 @@ def save_mapping(kind: str, payload: dict[str, Any], db: Db, ctx: Importer) -> d
 @router.post("/import/{kind}", dependencies=[ratelimit.limited("upload")])
 async def import_file(kind: str, file: UploadFile, db: Db, ctx: Importer, dry_run: bool = False) -> dict[str, Any]:
     """Check (dry_run) or load one ERP file, CSV or Excel. Every row left out comes back with its line and reason."""
-    _kind(kind)
+    _demand_kind(kind)
     name = (file.filename or "").lower()
     suffix = ".xlsx" if name.endswith(".xlsx") else ".csv" if name.endswith(".csv") else None
     if suffix is None:

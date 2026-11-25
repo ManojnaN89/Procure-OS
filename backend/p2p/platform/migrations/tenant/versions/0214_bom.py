@@ -13,7 +13,7 @@ store read the item and stock); `mrp.run` and `mrp.release` let the planner run 
 from alembic import op
 
 revision = "0214"
-down_revision = "0213"
+down_revision = "0213"  # chained by the integrator
 branch_labels = None
 depends_on = None
 

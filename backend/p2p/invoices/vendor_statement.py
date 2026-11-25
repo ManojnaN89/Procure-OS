@@ -93,21 +93,26 @@ def parse(data: bytes, filename: str) -> tuple[list[rules.Theirs], list[dict[str
 
 def _ours(db: Session, supplier: str, start: date, end: date, theirs: list[rules.Theirs]) -> list[rules.Ours]:
     """Our books for the supplier as they stood at the end of the period: documents dated in it and received by then,
-    payments made in it, and any document of ours their lines name (one cancelled, or received later, is not on them)."""
+    payments made in it, and any document of ours their lines name (one cancelled, or received later, is not on them).
+
+    A document their lines name is ours however late it reached our books: the line is matched and flagged when its date
+    falls outside the statement's period (R3.1, OP-24)."""
     keys = [normalize_invoice_no(t.doc_no) for t in theirs if t.doc_type != "payment"]
 
-    def absent(status: str, received_on: date) -> str | None:
+    def absent(status: str, received_on: date, named: bool) -> str | None:
         if status == "cancelled":
             return "was cancelled"
-        return f"came on {received_on:%d %b %Y}, after the statement" if received_on > end else None
+        if not named and received_on > end:
+            return f"came on {received_on:%d %b %Y}, after the statement"
+        return None
 
     out = [
-        rules.Ours(r[0], r[1], r[2], r[3], D(r[4]), None, absent(r[5], r[6]))
+        rules.Ours(r[0], r[1], r[2], r[3], D(r[4]), None, absent(r[5], r[6], bool(r[7])))
         for r in db.execute(
             text(
-                "select no, type, supplier_invoice_no, invoice_date, total, status, received_on from invoice "
-                "where supplier_code = :s and ((invoice_date between :a and :b and status <> 'cancelled' "
-                "and received_on <= :b) or dedupe_key = any(:k)) order by no"
+                "select no, type, supplier_invoice_no, invoice_date, total, status, received_on, dedupe_key = any(:k) "
+                "as named from invoice where supplier_code = :s and ((invoice_date between :a and :b "
+                "and status <> 'cancelled' and received_on <= :b) or dedupe_key = any(:k)) order by no"
             ),
             {"s": supplier, "a": start, "b": end, "k": keys},
         )

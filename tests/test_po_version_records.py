@@ -37,7 +37,7 @@ def test_an_order_is_kept_as_its_version_1_when_it_is_made_with_what_it_says(sho
     )  # fmt: skip
     snap = v1["snapshot"]
     assert (snap["supplier_code"], snap["ship_to_location"], snap["buyer_gstin"], snap["payment_terms_code"]) == (
-        "S1", "WH-BLR", "29BBBBB0000B1Z5", "NET45",
+        "S1", "WH-BLR", "29BBBBB0000B1ZP", "NET45",
     )  # fmt: skip
     assert [D(snap[k]) for k in ("taxable", "cgst", "sgst", "igst", "total")] == [
         D("1000"), D("0"), D("0"), D("180"), D("1180"),

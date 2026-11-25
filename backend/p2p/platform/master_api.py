@@ -494,9 +494,7 @@ def _plant(db: Session, location: str | None) -> str:
 
 
 def _erp_mark(db: Session) -> tuple[str | None, str | None]:
-    """The source of the master data and when the ERP last synced: nothing until it has (0215 may not exist yet)."""
-    if db.execute(text("select to_regclass('erp_sync_run')")).scalar() is None:
-        return None, None
+    """The source of the master data and when the ERP last synced."""
     row = db.execute(
         text(
             "select finished_at from erp_sync_run where status = 'done' and finished_at is not null "
