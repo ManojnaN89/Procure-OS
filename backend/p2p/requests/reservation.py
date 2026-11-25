@@ -13,6 +13,12 @@ take it here. Running again sets nothing more aside: it only ever takes free sto
 
 A net MRP line (the ERP already counted the stock) takes no free stock in place of buying and its requests are never cut
 for stock: it is set aside only what arrived on what was bought for it.
+
+Who owns the shelf is a company setting (`inventory_owner`). Where the platform owns it (the default) the set-aside is a
+hold, as above. Where the ERP owns it (Q2: advisory and posted) the same figure is what the platform advises, and each
+change of advice is handed to the ERP (`reservation_post`): one row per line, holding the figure last advised, `advised`
+until the ERP's connector takes it (`mark_posted`). Nothing is mirrored and nothing is set aside in the ERP by this
+module; a store check that is only a proposal hands nothing over, because its savepoint is rolled back.
 """
 
 from dataclasses import dataclass
@@ -26,13 +32,16 @@ from sqlalchemy.orm import Session
 from p2p.approvals import workflow
 from p2p.formulas import material as rules
 from p2p.formulas.money import format_qty
-from p2p.platform import audit, notifications
+from p2p.platform import audit, notifications, settings
 from p2p.platform.sod import Actor
 from p2p.requests import combining, lifecycle, supply_dates
 from p2p.requests.combining import LIVE_REQUEST
 
 Place = tuple[str, str]  # (item, location)
 ZERO = Decimal(0)
+
+# who owns the shelf: the platform (a hold), or the ERP (advice it is told about)
+OWNERS = ("platform", "erp")
 
 _OPEN_LINES = """
     select l.id, l.mr_no, l.line_no, l.item_code, l.location_code, l.uom, l.need_qty, l.reserved_qty, l.issued_qty,
@@ -158,6 +167,106 @@ def _cut_cover(db: Session, actor: Actor, row: dict[str, Any], qty: Decimal, why
     return cuts
 
 
+def mode(db: Session) -> str:
+    """Who owns the shelf: the platform (the default), or the ERP, whose reservations are advice the platform posts."""
+    owner = settings.value(db, "inventory_owner", "platform")
+    return owner if owner in OWNERS else "platform"
+
+
+@dataclass
+class Posting:
+    """A figure the platform advised an ERP-owned company to set aside, and whether the ERP has taken it."""
+
+    mr_line_id: int
+    mr_no: str
+    item_code: str
+    qty: Decimal
+    state: str
+
+
+_ADVISE = """
+    insert into reservation_post (mr_line_id, mr_no, line_no, item_code, location_code, qty, advised_by)
+    values (:id, :mr, :line, :item, :loc, :qty, :by)
+    on conflict (mr_line_id) do update
+        set qty = excluded.qty, state = 'advised', advised_by = excluded.advised_by, advised_at = now(),
+            attempts = reservation_post.attempts + 1
+"""
+
+
+def post_advice(db: Session, actor: Actor, line_ids: list[int]) -> list[Posting]:
+    """Hand to an ERP-owned company what the platform now advises is set aside for these lines. One row per line, and
+    only when the figure changed, so posting the same advice twice writes nothing and a later change is the new advice.
+    A line with nothing set aside and nothing advised before needs no telling. Nothing happens while the platform owns the
+    shelf. The caller commits."""
+    if not line_ids or mode(db) != "erp":
+        return []
+    ids = sorted(set(line_ids))
+    told = {
+        int(r[0]): Decimal(r[1])
+        for r in db.execute(
+            text("select mr_line_id, qty from reservation_post where mr_line_id = any(:ids)"), {"ids": ids}
+        )
+    }
+    rows = db.execute(
+        text(
+            "select id, mr_no, line_no, item_code, location_code, reserved_qty from material_request_line "
+            "where id = any(:ids) order by id"
+        ),
+        {"ids": ids},
+    ).mappings()
+    posted: list[Posting] = []
+    by_mr: dict[str, dict[str, Decimal]] = {}
+    for r in rows:
+        qty = Decimal(r["reserved_qty"])
+        line_id = int(r["id"])
+        if line_id in told and told[line_id] == qty:
+            continue  # the ERP has this figure already
+        if qty == 0 and line_id not in told:
+            continue  # nothing set aside, nothing to tell it
+        db.execute(
+            text(_ADVISE),
+            {
+                "id": r["id"], "mr": r["mr_no"], "line": r["line_no"], "item": r["item_code"],
+                "loc": r["location_code"], "qty": qty, "by": actor.identity,
+            },
+        )  # fmt: skip
+        posted.append(Posting(int(r["id"]), str(r["mr_no"]), str(r["item_code"]), qty, "advised"))
+        by_mr.setdefault(str(r["mr_no"]), {})[str(r["item_code"])] = qty
+    for mr_no, items in by_mr.items():
+        audit.record(
+            db, actor, "reservation.post", "material_request", mr_no,
+            after={"advised": {item: str(qty) for item, qty in items.items()}, "owner": "erp"},
+        )  # fmt: skip
+    return posted
+
+
+def mark_posted(db: Session, mr_line_id: int, external_ref: str) -> bool:
+    """The ERP has taken the advice for this line, under its own reference. False when the advice moved again before it
+    was taken, so the line stays `advised` with the newer figure. The outbound connector (WP12) is the caller; it commits."""
+    taken = db.execute(
+        text(
+            "update reservation_post p set state = 'posted', external_ref = :ref, posted_at = now() "
+            "from material_request_line l where l.id = p.mr_line_id and p.mr_line_id = :id "
+            "and p.qty = l.reserved_qty and p.state = 'advised' returning p.mr_line_id"
+        ),
+        {"ref": external_ref, "id": mr_line_id},
+    ).first()
+    return taken is not None
+
+
+def awaiting_erp(db: Session) -> list[Posting]:
+    """The advice an ERP-owned company still has to be told, oldest first."""
+    return [
+        Posting(int(r[0]), str(r[1]), str(r[2]), Decimal(r[3]), str(r[4]))
+        for r in db.execute(
+            text(
+                "select mr_line_id, mr_no, item_code, qty, state from reservation_post "
+                "where state = 'advised' order by advised_at, mr_no, line_no"
+            )
+        )
+    ]
+
+
 def reserve(
     db: Session,
     actor: Actor,
@@ -214,6 +323,8 @@ def reserve(
             if over:
                 cuts += _cut_cover(db, actor, r, over)
                 r["requested_qty"] -= over
+    if taken:  # an ERP-owned company is told what is set aside for every line this check looked at
+        post_advice(db, actor, [r["id"] for r in rows])
     return taken, cuts
 
 
@@ -231,6 +342,7 @@ def release_latest(
     stock). The caller holds the place's lock and commits. Returns per material request what it gave back."""
     left = qty
     given: dict[str, dict[str, Decimal]] = {}
+    released: list[int] = []
     for row in db.execute(
         text(
             "select l.id, l.mr_no, l.reserved_qty from material_request_line l join material_request m on m.no = l.mr_no "
@@ -247,12 +359,14 @@ def release_latest(
             text("update material_request_line set reserved_qty = reserved_qty - :q where id = :i"),
             {"q": take, "i": row["id"]},
         )
+        released.append(int(row["id"]))
         given.setdefault(row["mr_no"], {})[item] = given.get(row["mr_no"], {}).get(item, ZERO) + take
     for mr_no, items in given.items():
         audit.record(
             db, actor, "material_request.release", "material_request", mr_no,
             after={"released": {i: str(q) for i, q in items.items()}, "location": location}, reason=why,
         )  # fmt: skip
+    post_advice(db, actor, released)  # an ERP-owned company is told the smaller figure
     return given
 
 

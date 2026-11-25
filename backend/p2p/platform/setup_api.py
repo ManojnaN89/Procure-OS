@@ -571,6 +571,17 @@ POLICIES: dict[str, tuple[str, str, str, str, str, float | None, float | None, t
         None,
         (),
     ),
+    "inventory_owner": (
+        "org",
+        "choice",
+        "Who owns inventory",
+        "The platform owns the shelf: what the store check sets aside is a hold. The ERP owns it: the same figure is "
+        "advice, and each change is posted to the ERP (Q2).",
+        "platform",
+        None,
+        None,
+        ("platform", "erp"),
+    ),
 }
 TOLERANCES: dict[str, tuple[str, str, float | None, float | None]] = {
     "price_pct": ("Invoice price above the order price (%)", "decimal", 0, 100),
