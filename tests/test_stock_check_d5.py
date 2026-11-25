@@ -400,16 +400,16 @@ def _restore(world: World, rows: list[tuple[str, date]]) -> None:
 
 
 def test_stale_stock_blocks_the_confirmation_with_the_age_and_the_threshold(world: World) -> None:
-    # given a plant whose stock data was last moved 60 days before the check, and a company that allows 30
+    # given a plant whose stock data was last moved 60 days before the check, and a company that allows 40
     _orders(world, {"MO-1": (NEED, MO1)})
     moved = _backdate(world, "RM-06", 60)
-    _setting(world, "stock_freshness_days", "30")
+    _setting(world, "stock_freshness_days", "40")
     try:
         check = _propose(world)
 
         # when the storekeeper confirms it
         with pytest.raises(
-            stock_check.StockCheckError, match=r"RM-06 at PLT-CKN was last moved 60 days ago, more than the 30 days"
+            stock_check.StockCheckError, match=r"RM-06 at PLT-CKN was last moved 60 days ago, more than the 40 days"
         ):
             stock_check.confirm(world.db, user(world.uid("store")), _id(world, str(check["no"])), tenant=world.slug)
         assert (
@@ -430,7 +430,7 @@ def test_a_count_makes_the_stock_fresh_again(world: World) -> None:
     # given a stale shelf
     _orders(world, {"MO-1": (NEED, MO1)})
     moved = _backdate(world, "RM-06", 120)
-    _setting(world, "stock_freshness_days", "30")
+    _setting(world, "stock_freshness_days", "40")
     try:
         check = _propose(world)
         with pytest.raises(stock_check.StockCheckError, match="days ago"):
