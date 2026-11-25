@@ -18,9 +18,15 @@ The connection's `config` JSON::
       }
     }
 
-Not written yet (a client's own system is needed to test against): paging, pull-by-change-since, retries with backoff,
-the client's own date and number formats, and nested answers flattened into one row. Unmapped fields keep the client's
-name, so an ERP that already uses our column names needs no field map at all.
+An entity that also takes our documents back adds the address they are sent to and the field the ERP answers with its own
+number in (default `document_no`):
+
+    "open_po": {"path": "/purchase-orders", "post_path": "/purchase-orders", "number_field": "PONumber", "fields": {}}
+
+Not written yet (a client's own system is needed to test against): paging, pull-by-change-since, the client's own date
+and number formats, and nested answers flattened into one row. Unmapped fields keep the client's name, so an ERP that
+already uses our column names needs no field map at all. The retries with backoff are the platform's (`erp/outbound.py`),
+not the connector's: it makes one call and says what happened.
 """
 
 import json
@@ -28,7 +34,7 @@ from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-from p2p.erp.base import ENTITIES, ErpConnector, PullResult, checked_at
+from p2p.erp.base import ENTITIES, Document, ErpConnector, PostingUnsupported, PullResult, checked_at
 
 SYSTEM = "Client ERP (REST API)"
 TIMEOUT = 30
@@ -141,6 +147,52 @@ class RestErp(ErpConnector):
     def _fetch_json(self, url: str) -> Any:
         """The one HTTP call; a test replaces this method to answer without a server."""
         request = Request(url, headers=self._headers(), method="GET")  # noqa: S310 - the client's own address
+        try:
+            with urlopen(request, timeout=TIMEOUT) as answer:  # noqa: S310
+                return json.loads(answer.read().decode("utf-8"))
+        except HTTPError as exc:
+            raise ValueError(f"the ERP answered {exc.code} {exc.reason} for {url}") from None
+        except URLError as exc:
+            raise ValueError(f"the ERP at {url} could not be reached: {exc.reason}") from None
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            raise ValueError(f"the answer from {url} is not JSON") from None
+
+    # ---- taking a document back ------------------------------------------------------------------------------------
+
+    def _post_path(self, entity: str) -> str | None:
+        path = str(self._endpoint(entity).get("post_path") or "").strip()
+        return path or None
+
+    def post(self, document: Document) -> str:
+        """Send the document as JSON and keep the ERP's own number from the answer; nothing else counts as posted."""
+        problem = self._problem(document.entity)
+        if problem is not None:
+            raise ValueError(problem)
+        path = self._post_path(document.entity)
+        if path is None:
+            raise PostingUnsupported(
+                f"this API connection has no {document.entity} post_path: give the address a document is sent to"
+            )
+        base = str(self.config["base_url"]).strip().rstrip("/")
+        url = f"{base}/{path.lstrip('/')}"
+        answer = self._send_json(
+            url,
+            {"number": document.number, "version": document.version, **document.payload},
+        )
+        if not isinstance(answer, dict):
+            raise ValueError(f"the ERP's answer from {url} is not a record with its document number")
+        field = str(self._endpoint(document.entity).get("number_field") or "document_no")
+        number = str(answer.get(field) or "").strip()
+        if not number:
+            raise ValueError(f"the ERP answered {url} without its own document number in '{field}'")
+        return number
+
+    def _send_json(self, url: str, body: dict[str, Any]) -> Any:
+        """The one POST; a test replaces this method to answer without a server."""
+        data = json.dumps(body, default=str).encode("utf-8")
+        request = Request(  # noqa: S310 - the client's own address
+            url, data=data, headers={**self._headers(), "Content-Type": "application/json"}, method="POST"
+        )
         try:
             with urlopen(request, timeout=TIMEOUT) as answer:  # noqa: S310
                 return json.loads(answer.read().decode("utf-8"))

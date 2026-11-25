@@ -80,12 +80,17 @@ def link(
         raise ValueError(f"{entity} does not declare a source owner")
     if owner not in OWNERS:
         raise ValueError(f"owner must be one of {', '.join(OWNERS)}")
+    found = internal_id_of(db, entity, system, external_key)
+    if found is not None and found != internal_id:
+        raise ValueError(
+            f"{entity} {system} key {external_key} is {found} here; it cannot be re-pointed to {internal_id}"
+        )
     db.execute(
         text(
             "insert into external_ref (entity, internal_id, system, external_key, source_owner, last_seen_at) "
             "values (:e, :i, :s, :k, :o, now()) "
             "on conflict (entity, system, external_key) do update set"
-            " internal_id = excluded.internal_id, source_owner = excluded.source_owner, last_seen_at = now()"
+            " source_owner = excluded.source_owner, last_seen_at = now()"
         ),
         {"e": entity, "i": internal_id, "s": system, "k": external_key, "o": owner},
     )

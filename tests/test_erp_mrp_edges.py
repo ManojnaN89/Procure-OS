@@ -254,7 +254,7 @@ def test_a_sync_that_fails_halfway_is_failed_and_retry_loads_only_what_it_lost(
     shop.taxed()
     _write(shop.folder, pos=OPEN_POS)
 
-    def breaks_after_writing(db: Session, actor: Any, rows: Any) -> Any:
+    def breaks_after_writing(db: Session, actor: Any, rows: Any, **kwargs: Any) -> Any:
         db.execute(  # a row written before the pull breaks: it must go with the failure
             text(
                 "insert into po (no, supplier_code, ship_to_location, status, taxable, total) "

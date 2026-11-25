@@ -28,7 +28,7 @@ def upgrade() -> None:
             location_code text not null,
             qty numeric(18,4) not null check (qty >= 0),
             state text not null default 'advised' check (state in ('advised', 'posted', 'failed')),
-            external_ref text,
+            erp_ref text,
             attempts integer not null default 1 check (attempts > 0),
             advised_by text,
             advised_at timestamptz not null default now(),

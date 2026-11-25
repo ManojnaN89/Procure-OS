@@ -153,3 +153,4 @@ DRAFT_CONTRACT = "added as a draft; a second person activates it on the contract
 DRAFT_PRICE = "added as a draft version; a second person activates it on the contract page"
 UNVERIFIED_BENCHMARK = "added unverified; verify it on the benchmarks page"
 HISTORY_NOT_ADDED = "not added: the status history of an existing supplier is written by its status changes"
+ERP_KEPT = "{field} stays as the ERP keeps it; an import does not change what the ERP owns"

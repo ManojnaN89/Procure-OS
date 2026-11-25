@@ -25,6 +25,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
+from p2p.erp import external_ref, uom
 from p2p.formulas.calendar import business_today
 from p2p.formulas.gst import Registration
 from p2p.formulas.money import to_decimal
@@ -91,9 +92,12 @@ class _Line:
     price: Decimal
     uom: str | None
     promised: date | None
+    base_qty: Decimal
 
 
-def record(db: Session, actor: Actor, rows: list[dict[str, Any]]) -> OrderCounts:
+def record(
+    db: Session, actor: Actor, rows: list[dict[str, Any]], *, system: str = external_ref.DEFAULT_SYSTEM
+) -> OrderCounts:
     """Write the ERP's acknowledged orders. Commits; returns what it did and every row it refused, with the reason."""
     counts = OrderCounts()
     orders: dict[str, list[dict[str, Any]]] = {}
@@ -107,13 +111,18 @@ def record(db: Session, actor: Actor, rows: list[dict[str, Any]]) -> OrderCounts
         orders.setdefault(_text(row, "po_no"), []).append(row)
 
     for po_no, lines in orders.items():
-        if _exists(db, po_no):
+        # the ERP's own number may already be ours (an order posted from here comes back with the number it was given)
+        ours = external_ref.resolve(db, "po", system, po_no) or po_no
+        if _exists(db, ours):
             counts.rows.extend(
                 (po_no, "updated", "an order with this number is already here; nothing was changed") for _ in lines
             )
             continue
         try:
-            _write(db, actor, po_no, lines)
+            _write(db, actor, ours, lines)
+            external_ref.remember(
+                db, actor, entity="po", system=system, external_key=po_no, internal_id=ours, label=po_no
+            )
             db.commit()
         except (ValueError, SQLAlchemyError) as exc:
             db.rollback()
@@ -195,7 +204,10 @@ def _supplier(db: Session, code: str) -> _Supplier | None:
 
 
 def _line(db: Session, row: dict[str, Any]) -> _Line:
-    """One row as a line of an order, checked against the supplier, the place and the item it names."""
+    """One row as a line of an order, checked against the supplier, the place and the item it names.
+
+    A unit other than the item's own is converted with the item's factor (`erp/uom.py`), so `qty` keeps the ERP's unit and
+    `base_qty` ours; a pair with no factor refuses the row with the reason that names it."""
     item_code = _text(row, "item_code")
     if not item_code:
         raise ValueError("item_code is missing")
@@ -208,12 +220,14 @@ def _line(db: Session, row: dict[str, Any]) -> _Line:
     price = _quantity(_text(row, "price"), "price")
     if price <= 0:
         raise ValueError("price must be above zero")
-    uom = _text(row, "uom") or item.base_uom
-    if uom and item.base_uom and uom != item.base_uom:
-        raise ValueError(
-            f"{item_code} is bought in {uom} and kept in {item.base_uom}: the order cannot be converted without its pack size"
-        )
-    return _Line(item, qty, price, uom, _day(_text(row, "promised_date"), "promised_date"))
+    uom_sent = _text(row, "uom") or item.base_uom
+    base_qty = qty
+    if uom_sent and item.base_uom and uom_sent != item.base_uom:
+        try:
+            base_qty = uom.convert(db, item_code, qty, uom_sent, item.base_uom)
+        except uom.UomError as exc:
+            raise ValueError(str(exc)) from None
+    return _Line(item, qty, price, uom_sent, _day(_text(row, "promised_date"), "promised_date"), base_qty)
 
 
 def _check(db: Session, row: dict[str, Any]) -> None:
@@ -323,7 +337,7 @@ def _write(db: Session, actor: Actor, po_no: str, rows: list[dict[str, Any]]) ->
                 "d": line.item.name,
                 "q": line.qty,
                 "u": line.uom,
-                "bq": line.qty,
+                "bq": line.base_qty,
                 "p": line.price,
                 "g": rate,
                 "tx": amount.taxable,

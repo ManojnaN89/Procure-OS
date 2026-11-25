@@ -19,6 +19,7 @@ class FolderErp(ErpConnector):
     """The five export files as they are left in one folder."""
 
     system = SYSTEM
+    posting_problem = "a folder drop only carries the ERP's exports out; a document goes back through an API connection"
 
     def __init__(self, folder: Path, name: str = "Client ERP", system: str | None = None) -> None:
         self.folder = Path(folder)

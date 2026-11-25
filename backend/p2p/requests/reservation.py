@@ -245,7 +245,7 @@ def mark_posted(db: Session, mr_line_id: int, external_ref: str) -> bool:
     was taken, so the line stays `advised` with the newer figure. The outbound connector (WP12) is the caller; it commits."""
     taken = db.execute(
         text(
-            "update reservation_post p set state = 'posted', external_ref = :ref, posted_at = now() "
+            "update reservation_post p set state = 'posted', erp_ref = :ref, posted_at = now() "
             "from material_request_line l where l.id = p.mr_line_id and p.mr_line_id = :id "
             "and p.qty = l.reserved_qty and p.state = 'advised' returning p.mr_line_id"
         ),

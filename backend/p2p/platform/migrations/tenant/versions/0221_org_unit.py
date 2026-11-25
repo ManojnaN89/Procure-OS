@@ -61,6 +61,11 @@ def upgrade() -> None:
         "create unique index org_unit_cost_centre on org_unit (cost_centre_code) where cost_centre_code is not null"
     )
     op.execute("create index org_unit_parent on org_unit (parent_code)")
+    # older setup databases kept free-text types: the old warehouse kind is a store, and an unknown kind says nothing
+    op.execute(
+        "update location set type = case when type = 'warehouse' then 'store' "
+        "when type in ('plant', 'office', 'store') then type else null end"
+    )
     # the kind of a place is one of three things, not free text and not a label (a company may word it as it likes)
     op.execute(
         "alter table location add constraint location_type_kind "

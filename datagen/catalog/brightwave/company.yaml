@@ -8,6 +8,11 @@ tenant: brightwave
 hold_out_suppliers: [SUP-002]  # kept back from tuning the document readers (splits.json, used by generator/documents.py)
 operating_profile: services_trading  # IT services: no bills of material, stock only where it keeps office supplies
 
+# The demo's own ERP, as the Apex one: named by the profile, never by the product.
+erp:
+  name: Brightwave ERP
+  system: Oracle NetSuite (simulated)
+
 company:
   code: BRIGHT
   legal_name: Brightwave Technologies Private Limited

@@ -10,6 +10,7 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from p2p.erp import ownership
 from p2p.masters import import_rules as rules
 from p2p.masters.report import ImportReport, Problem, RowChange
 from p2p.masters.schema import TABLES, Table
@@ -117,6 +118,7 @@ class _Comparison:
         actor: Actor,
         lock: str | None = None,
         live: bool = False,
+        erp: set[str] | None = None,
     ) -> None:
         self.spec, self.company, self.absent, self.report, self.actor = spec, company, absent, report, actor
         self.policy = rules.policy(spec.name)
@@ -124,6 +126,7 @@ class _Comparison:
         self._warned: set[str] = set()  # suppliers already warned about (bank details, status history)
         self.lock = lock  # live: the table takes no new row, and says why (0c already keeps the existing ones)
         self.live = live
+        self.erp = erp or set()  # fields the ERP owns: an import may not change them (WP12, the ownership matrix)
 
     def run(self, rows: Lines) -> _Table:
         index = self.company.index.get(self.spec.name, {})
@@ -209,10 +212,12 @@ class _Comparison:
         if self.live and self.spec.name == "item" and "standard_price" in diff:
             self._warn(line, key, "standard_price stays: change it on Standard prices")
             diff = [c for c in diff if c != "standard_price"]
-        for column in (c for c in diff if c in protected):
+        for column in (c for c in diff if c in self.erp):
+            self._warn(line, key, rules.ERP_KEPT.format(field=column))
+        for column in (c for c in diff if c in protected and c not in self.erp):
             reason = rules.protected_reason(self.spec.name, column, old[column], old.get("status"))
             self._warn(line, key, reason)
-        applied = [c for c in diff if c not in protected]
+        applied = [c for c in diff if c not in protected and c not in self.erp]
         if not applied:
             return "unchanged"
         self.out.updates.append((old, {c: row[c] for c in applied}))
@@ -241,13 +246,24 @@ def apply(
 ) -> None:
     """Compare every table, then (unless a dry run) write the rows and their audit in one transaction."""
     tables = []
+    erp_fields: dict[str, set[str]] = {}
+    for row in ownership.matrix(db):
+        if row.owner == "erp":
+            erp_fields.setdefault(row.entity, set()).add(row.field)
     for spec in TABLES:
         if spec.name not in company.rows:
             continue  # a file the dataset may leave out: the table keeps its rows
         lock = (locked or {}).get(spec.name)
-        compared = _Comparison(spec, company, absent.get(spec.name, set()), report, actor, lock, live=bool(locked)).run(
-            accepted[spec.name]
-        )
+        compared = _Comparison(
+            spec,
+            company,
+            absent.get(spec.name, set()),
+            report,
+            actor,
+            lock,
+            live=bool(locked),
+            erp=erp_fields.get(spec.name, set()),
+        ).run(accepted[spec.name])
         report.not_in_file[spec.name] = len(company.outside(spec, parsed[spec.name]))
         for kind, n in compared.counts.items():
             getattr(report, kind)[spec.name] = n

@@ -107,6 +107,8 @@ CARRIED: dict[str, str | None] = {
             "bom",  # the ERP's bills of materials: master data
             "bom_line",
             "erp_connection",  # the link itself; its runs are history
+            "field_owner",  # WP12: the enforced ownership matrix
+            "item_uom_conversion",  # WP12: the ERP's unit to ours, per item
             "non_po_rule",  # block 10: which categories may be billed without an order, and their limits
         )
     },  # fmt: skip
@@ -123,7 +125,7 @@ NOT_CARRIED = (
     "autonomy_outcome", "award", "bank_statement_line", "budget_actual", "case_event", "checkpoint_blobs",
     "checkpoint_migrations", "checkpoint_writes", "checkpoints", "cutover_import", "cutover_supplier_ytd",
     "delivery_reminder", "demand_change", "demand_change_case", "dispatch_note", "dispatch_note_line",
-    "email_message", "erp_sync_record", "erp_sync_run",
+    "email_message", "erp_freshness", "erp_posting", "erp_sync_record", "erp_sync_run",
     "goods_receipt", "gr_line", "intake_pending", "invoice", "invoice_charge", "invoice_diagnosis", "invoice_draft",
     "invoice_line", "invoice_approval_step", "invoice_document_link", "match_result", "material_request",
     "material_request_buy", "material_request_line",

@@ -23,7 +23,7 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from p2p.erp import master_sync, open_orders
+from p2p.erp import external_ref, freshness, master_sync, open_orders, uom
 from p2p.erp.base import ENTITIES, ErpConnector, checked_at
 from p2p.erp.folder import FolderErp
 from p2p.erp.rest import RestErp
@@ -34,8 +34,8 @@ from p2p.platform import audit, settings
 from p2p.platform.sod import Actor
 from p2p.receiving import stock as stock_service
 
-NAME = "Apex Pumps ERP"
-SYSTEM = "SAP S/4HANA (simulated)"
+DEFAULT_NAME = "ERP"  # a company that names no connection gets its system's own word, never a demo's
+DEFAULT_SYSTEMS = {"simulated": SimulatedErp.system, "sftp": FolderErp.system, "api": RestErp.system}
 QTY = Decimal("0.0001")
 LABELS = {
     "item_master": "the item master",
@@ -44,6 +44,17 @@ LABELS = {
     "open_po": "the open orders",
     "production_plan": "the production plan",
 }  # what a run's note calls the entity that failed, in words a person reads
+
+
+def default_system(kind: str) -> str:
+    """What a connection of this kind is called when nobody names the system behind it."""
+    return DEFAULT_SYSTEMS.get(kind, "ERP")
+
+
+def external_system(connection: dict[str, Any]) -> str:
+    """The name a key from this connection is kept under: its own when its config gives one, else its connector."""
+    named = str((connection.get("config") or {}).get("external_system") or "").strip()
+    return named or f"erp:{connection['kind']}"
 
 
 class ErpError(Exception):
@@ -72,10 +83,16 @@ def _default_dataset() -> Path | None:
 
 
 def ensure_connection(
-    db: Session, actor: Actor, *, slug: str | None = None, dataset: Path | None = None, name: str | None = None
+    db: Session,
+    actor: Actor,
+    *,
+    slug: str | None = None,
+    dataset: Path | None = None,
+    name: str | None = None,
+    system: str | None = None,
 ) -> int:
     """The company's ERP connection, made once. Nothing passed: the demo dataset's folder, as the demo resolves it.
-    `name` labels the demo company's own ERP (the default is the main demo company's)."""
+    `name` and `system` label the connection; without them it is called after its connector, never after a demo company."""
     found = db.execute(text("select id, kind, config from erp_connection order by id limit 1")).mappings().first()
     folder = Path(dataset) if dataset is not None else _default_dataset()
     if found is not None:
@@ -92,17 +109,18 @@ def ensure_connection(
             db.commit()
         _schedule(db, slug, int(found["id"]))
         return int(found["id"])
+    shown_name, shown_system = name or DEFAULT_NAME, system or default_system("simulated")
     config = {"dataset": str(folder)} if folder is not None else {}
     made = db.execute(
         text(
             "insert into erp_connection (name, system, kind, schedule, status, config) "
             "values (:n, :s, 'simulated', 'daily 05:00', 'connected', cast(:c as jsonb)) returning id"
         ),
-        {"n": name or NAME, "s": SYSTEM, "c": json.dumps(config)},
+        {"n": shown_name, "s": shown_system, "c": json.dumps(config)},
     ).scalar_one()
     audit.record(
         db, actor, "erp.connection", "erp_connection", made,
-        after={"name": name or NAME, "system": SYSTEM, "kind": "simulated", "schedule": "daily 05:00", **config},
+        after={"name": shown_name, "system": shown_system, "kind": "simulated", "schedule": "daily 05:00", **config},
         reason=f"the ERP connection for {slug}" if slug else "the ERP connection",
     )  # fmt: skip
     db.commit()
@@ -137,7 +155,7 @@ def set_connection(
     if kind == "sftp" and not str(values.get("folder") or "").strip():
         raise ErpError('a folder connection needs the folder the ERP\'s export is dropped in (config: {"folder": ...})')
     row = db.execute(text("select id from erp_connection order by id limit 1")).scalar()
-    shown = {"kind": kind, "name": name or NAME, "system": system or SYSTEM, "config": values}
+    shown = {"kind": kind, "name": name or DEFAULT_NAME, "system": system or default_system(kind), "config": values}
     if row is None:
         row = db.execute(
             text(
@@ -275,7 +293,15 @@ def sync(
     failures: list[tuple[str, str]] = []
     for entity in wanted:
         try:
-            got = _apply(db, entity, connector, actor, source=f"ERP ({connection['kind']})")
+            got = _apply(
+                db,
+                entity,
+                connector,
+                actor,
+                source=f"ERP ({connection['kind']})",
+                system=external_system(connection),
+            )
+            freshness.record(db, entity, run_id=run_id)  # the entity arrived whole, at this moment
             db.commit()
         except Exception as exc:  # noqa: BLE001 - one entity's trouble is recorded and the rest still run
             db.rollback()  # what it wrote before it broke goes with it: nothing is half-loaded
@@ -347,7 +373,15 @@ def _counts(wanted: list[str], records: list[Outcome]) -> dict[str, dict[str, in
     return counts
 
 
-def _apply(db: Session, entity: str, connector: ErpConnector, actor: Actor, *, source: str) -> list[Outcome]:
+def _apply(
+    db: Session,
+    entity: str,
+    connector: ErpConnector,
+    actor: Actor,
+    *,
+    source: str,
+    system: str = external_ref.DEFAULT_SYSTEM,
+) -> list[Outcome]:
     pulled = connector.pull(entity)
     if not pulled.rows:
         # a file the ERP does not send is a problem; a file with no rows in it is simply nothing to do
@@ -355,7 +389,7 @@ def _apply(db: Session, entity: str, connector: ErpConnector, actor: Actor, *, s
             return []
         return [Outcome(entity, "(nothing sent)", "rejected", pulled.note.removeprefix("missing: "))]
     if entity == "item_master":
-        got = master_sync.sync_items(db, actor, pulled.rows)
+        got = master_sync.sync_items(db, actor, pulled.rows, system=system)
         return [Outcome(entity, *row) for row in got.rows]
     if entity == "bom":
         made = bom_import.import_bom(db, actor, pulled.rows)
@@ -363,7 +397,7 @@ def _apply(db: Session, entity: str, connector: ErpConnector, actor: Actor, *, s
     if entity == "stock":
         return _stock(db, actor, pulled.rows)
     if entity == "open_po":
-        ordered = open_orders.record(db, actor, pulled.rows)
+        ordered = open_orders.record(db, actor, pulled.rows, system=system)
         return [Outcome(entity, *row) for row in ordered.rows]
     if entity == "production_plan":
         return _plan(db, actor, pulled.rows, source=source)
@@ -415,7 +449,10 @@ def _person(db: Session, actor: Actor) -> int:
 
 
 def _stock(db: Session, actor: Actor, rows: list[dict[str, Any]]) -> list[Outcome]:
-    """Usable on hand as the ERP has it, as a stock count by the store's own service (never an insert)."""
+    """Usable on hand as the ERP has it, as a stock count by the store's own service (never an insert).
+
+    A row may name its unit (`uom`): a different one is converted to the item's own before the count, and a pair with no
+    conversion is refused with the reason that names it (the conflict report)."""
     person = _person(db, actor)
     out: list[Outcome] = []
     for row in rows:
@@ -431,6 +468,11 @@ def _stock(db: Session, actor: Actor, rows: list[dict[str, Any]]) -> list[Outcom
                 raise ValueError("qty must not be negative")
             if not _item_exists(db, item):
                 raise ValueError(f"{item} is not an item")
+            sent_uom = _text(row, "uom")
+            if sent_uom:
+                base = db.execute(text("select base_uom from item where code = :c"), {"c": item}).scalar()
+                if base and sent_uom != base:
+                    qty = uom.convert(db, item, qty, sent_uom, str(base))
             if (
                 db.execute(
                     text("select 1 from location where code = :c and is_stock_location"), {"c": location}

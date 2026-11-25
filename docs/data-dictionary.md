@@ -51,8 +51,6 @@ The single reference for every table the platform stores and the generator produ
 
 **display_label** · term, singular, plural, note, updated_by, updated_at · *the company's own word for each canonical term (supplier, purchase request, request for quotation, location, department, cost centre, store, ...); read only through `platform/labels.py` by the screens and the documents, never by a rule or formula*
 
-**external_ref** · entity, internal_id, system, external_key, source_owner, first_seen_at, last_seen_at · *the client system's key beside our code, unique per entity, system and key (WP1 writes it; WP12 enforces the ownership matrix). Every master row also carries `source_owner` (erp or platform): who decides it*
-
 **gl_account** · code, name, type enum(asset,inventory,expense,liability), is_capex, is_tax_account, parent_code
 
 **project** · code, name, type enum(capex,internal), cost_centre_code, budget_amount, start_date, end_date, status enum(open,closed) · *capital spend goes to capital work in progress by project*
@@ -637,3 +635,49 @@ Who may do what: `master.view` (Admin, Buyer, Store, Approver, Planner) opens It
 Planner is a login role of its own (`users.ROLES`), and a person holding the planner job gets it.
 
 Match and cases (block 11). **invoice** gains `variance_accepted` (the price variance a person accepted, paid with the invoice) and `match_rules` (2 on a match or release from block 11; null before). **match_result** keeps every reason of a line in `reasons`, the rupee `variance_value`, the rule set `rules` (2 from block 11, 1 before) and `resolution_kind` (`price_accepted` for an accepted price line, else `released`). A match locks the invoice row and then its `po_line` rows in `(po_no, line_no)` order; the accepted quantity less the booked invoices is worked out under that lock, so the invoiced quantity never exceeds what was accepted (AT-05). A quantity or service hold is matched again by the receipt, inspection or service confirmation that raises the accepted quantity; a price block is not. A release is the proposal `invoice.release_block`: a price variance only by the person the `price_variance` rule names (or their deputy), never the enterer, the asker, a requester or service confirmer, a receiver or an order maker; the executor re-checks the quantities under the same locks and leaves the invoice blocked if the goods were taken. A quantity or service hold is never released. **task** gains `case_key` (the one open case of a stuck item, unique while open or overdue), `step` (the row's owner step) and `resolution` (resolved or handled_otherwise). Every exceptions row is a case: the task it already is, or an `exception` task whose assignee is the person named on the row, else the document's own person, else the first login that may act, with `case_due_days` x 9 working hours on the company calendar and the assignee's manager then that manager's manager as its chain. The sweep resolves a case whose row is gone; a person reassigns it, re-checks it or (a failed mail only) closes it with a note. **invoice_diagnosis** gains `query_email_id`, `query_sent_by` and `query_sent_at` (AP's query, sent through the outbox, never by the agent).
+## ERP data quality (WP12)
+
+`external_ref` is what the ERP calls a thing and which of our rows it is: entity (item, supplier, location, customer, po,
+production_order), `internal_id` (our code, the primary key), `system` (the connector a key came from, `erp:simulated` /
+`erp:sftp` / `erp:api`, or the connection's own `external_system` config), `external_key`, `external_label` (the name the
+ERP sent), `source_owner` (the row's hint), `first_seen_at` and `last_seen_at`. One key names one row within an entity and
+system (unique `(entity, system, external_key)`); one row may keep several keys
+(an order's own number here, then the number the ERP gave it when it was posted). The sync resolves a row by its key
+first: a key already known wins over the code in the row, so a client's own item number lands on the same item every
+time, and a key that claims a second existing row is refused with both named, never written over. A new key whose name is
+an item we already have is taken in with a note that it may be the same thing. Written only by `erp/external_ref.py`
+(audit `erp.external_ref`). `source_owner` is only a hint; the `field_owner` matrix below is what enforces ownership.
+
+`field_owner` (entity, field, owner `erp`/`platform`, set_by, set_at) is the ownership matrix: both writers read it. An ERP
+sync writes only the fields the ERP owns (`erp/master_sync.py` now asks the matrix instead of a fixed list) and a masters
+import leaves them alone with a warning ("name stays as the ERP keeps it"); a field with no row is the platform's. A
+person's change through `ownership.refuse_edit` is refused while the ERP owns the field. Seeded for `item`: the twelve
+fields the ERP kept, plus the platform's own (GST rates, HSN, ABC class, flags, GL, brand, pack size). Changed by an
+administrator (`PUT /api/erp/ownership/{entity}/{field}`, audit `erp.field_owner`).
+
+`erp_freshness` (entity, `last_synced_at`, `last_run_id`, `threshold_hours`) is how old each thing the ERP sends is and the
+company's own threshold. The sync records one row per entity it took in whole. An entity that never came from the ERP is
+not tracked (so a company without an ERP connection is never held up); a tracked one past its threshold is stale and
+`erp/freshness.py:paused()` says so in one sentence with the age and the threshold. The automatic steps that read it pause:
+a touchless order's own gate test (`orders/touchless.py`, checks `item_master`, `stock` and `open_po`) fails with that
+sentence, so the order goes to a buyer. Defaults: stock and open orders 24 h, the production plan 48 h, the item master and
+the bills 168 h. Thresholds change from the ERP screen (`PUT /api/erp/freshness/{entity}`, audit `erp.freshness`).
+
+`item_uom_conversion` (item_code, from_uom, to_uom, factor, note) is how many of our unit one of the ERP's makes, per item.
+`erp/uom.py` converts to four places with the row or its inverse, and a pair with no factor is a refusal naming both units
+and what to give ("give the conversion ... and the row is taken"), kept in the run's record: that is the conflict report.
+An ERP stock row may carry `uom` (converted before the count) and an open order line keeps the ERP's quantity in `qty`
+and ours in `base_qty`. Recorded with `POST /api/erp/uom` (audit `erp.uom`).
+
+`erp_posting` is one document handed to the ERP: connection, entity (`po`), `document_no`, `version` (unique together with
+the connection), `idempotency_key` (`po:<number>:v<version>`, unique), status `pending`/`posted`/`failed`, `attempts`,
+`next_attempt_at`, `erp_document_no`, `last_error`, `system`, `task_id`, `posted_at`. Posting the same number and version
+again returns the same row; a `posted` row cannot exist without the ERP's own document number (the table's own check), and
+that number is kept as an `external_ref` of the order. A failure waits 1, 2, 4, 8 and 16 minutes between attempts; the
+fifth marks it `failed` and opens one task `erp_posting` for the administrator. A connector that cannot take documents
+back (a folder drop) says so, and every attempt records why. `POST /api/erp/postings`, `POST /api/erp/postings/{id}/attempt`
+(a person's nudge), the job `erp_post` (audit `erp.posting`, `erp.posted`, `erp.post_failed`, `erp.posting_case`).
+
+The connection's name and system are never a demo company's: a connection nobody named is called "ERP" and "ERP
+(simulated)"; the demo's own names come from its profile (`erp:` in `datagen/catalog/<name>/company.yaml`).
+
