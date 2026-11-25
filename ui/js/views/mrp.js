@@ -253,6 +253,9 @@ const MrpView = {
   async runMrp() {
     if (this.busy) return;
     this.busy = true;
+    this.confirming = false;
+    const confirmBox = document.getElementById("mrpConfirm");
+    if (confirmBox) confirmBox.innerHTML = "";
     this.actions(this.run);
     const res = await API.postJSON("/api/mrp/run", {});
     this.busy = false;
@@ -313,7 +316,7 @@ const MrpView = {
       href: row.href,
     }));
     // the record numbers sit under the strip, each one whole: a document number is never cut by a strip's width
-    const records = [...new Set(rows.filter((row) => row.no).map((row) => row.no))]
+    const records = [...new Set(rows.filter((row) => row.no && row.kind !== "erp").map((row) => row.no))]
       .map((no) => {
         const row = rows.find((r) => r.no === no);
         return `<a class="doc-no" href="${this.esc(row.href || "#/mrp")}">${this.esc(no)}</a>`;
@@ -340,7 +343,6 @@ const MrpView = {
     const buy = lines.filter((line) => this.makeBuy(line) === "buy");
     const short = buy.filter((line) => this.num(line.net) > 0);
     const plannedOrders = make.filter((line) => this.num(line.net) > 0).length;
-    const totals = this.plannedTotals(lines);
     return [
       UI.kpi({ label: "Items", value: String(lines.length), sub: "in the explosion" }),
       UI.kpi({ label: "Make", value: String(make.length), sub: make.length ? "planned production orders" : "nothing to make" }),
@@ -351,18 +353,19 @@ const MrpView = {
         sub: plannedOrders ? `to buy · ${plural(plannedOrders, "planned production order")}` : "to buy",
         tone: short.length ? "warning" : "success",
       }),
-      UI.kpi({
-        label: "Planned quantity",
-        value: totals.length ? totals.map((t) => `${t.total} ${t.unit}`).join(" · ") : "—",
-        sub: "the lines added up, by unit",
-      }),
     ].join("");
   },
 
   drawSummary() {
     const box = document.getElementById("mrpSummary");
     if (!box) return;
-    box.innerHTML = `<div class="stat-grid" style="grid-template-columns:repeat(auto-fit,minmax(160px,1fr));">${this.kpis()}</div>`;
+    const totals = this.plannedTotals(this.lines());
+    // the planned quantity is the lines added up, per unit; it sits under the four figures rather than in a card that wraps
+    const planned = totals.length
+      ? `<p class="cell-muted" style="margin:calc(-1 * var(--space-1)) 0 var(--space-4);">Planned quantity, the lines added up by unit:
+           <strong style="color:var(--color-text);">${totals.map((t) => `${this.esc(t.total)} ${this.esc(t.unit)}`).join(" · ")}</strong></p>`
+      : "";
+    box.innerHTML = `<div class="stat-grid" style="grid-template-columns:repeat(auto-fit,minmax(160px,1fr));">${this.kpis()}</div>${planned}`;
   },
 
   // The rule behind the net and the planned quantity: the figure carries the rule, never a confidence percentage.

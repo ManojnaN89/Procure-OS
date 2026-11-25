@@ -128,8 +128,8 @@ const ShortagesView = {
     }
     box.innerHTML = `
       <div class="table-wrap">
-        <table class="data-table">
-          <thead><tr><th>Source order</th><th>Item</th><th>Needed</th><th>From stock</th><th>Short</th><th>Need by</th><th>Cost centre</th><th>Request</th><th></th></tr></thead>
+        <table class="data-table" style="min-width:900px;">
+          <thead><tr><th style="min-width:170px;">Source order</th><th style="min-width:180px;">Item</th><th>Needed</th><th>Short</th><th>Need by</th><th>Cost centre</th><th style="min-width:150px;">Request</th></tr></thead>
           <tbody>${rows.map((r) => this.row(r)).join("")}</tbody>
         </table>
       </div>`;
@@ -141,17 +141,17 @@ const ShortagesView = {
       ? `<a class="doc-no" href="#/requisitions/${encodeURIComponent(r.request_no)}">${this.esc(r.request_no)}</a> ${r.request_status ? statusBadge(r.request_status) : ""}
          <div class="cell-muted">line ${this.esc(r.request_line_no)} · ${this.esc(formatQty(r.request_qty))} ${this.esc(r.uom)}</div>`
       : `<span class="cell-muted">not raised</span>`;
+    const trace = typeof Trace !== "undefined" ? Trace.link("plan", r.order_no, "Trace") : "";
     return `<tr>
       <td><span class="doc-no" style="font-weight:var(--weight-semibold);">${this.esc(r.order_no)}</span>
-        <div class="cell-muted"><span class="doc-no">${this.esc(r.mr_no)}</span></div></td>
-      <td>${this.esc(r.item_name)} <span class="cell-muted">${this.esc(r.item_code)}</span></td>
-      <td class="num">${this.esc(formatQty(r.need_qty))} <span class="cell-muted">${this.esc(r.uom)}</span></td>
-      <td class="num">${this.esc(formatQty(r.from_stock))}</td>
+        <div class="cell-muted"><span class="doc-no">${this.esc(r.mr_no)}</span></div>
+        ${trace ? `<div style="font-size:var(--type-label);">${trace}</div>` : ""}</td>
+      <td>${this.esc(r.item_name)}<div class="cell-muted"><span class="doc-no">${this.esc(r.item_code)}</span></div></td>
+      <td class="num">${this.esc(formatQty(r.need_qty))} <span class="cell-muted">${this.esc(r.uom)}</span><div class="cell-muted">${this.esc(formatQty(r.from_stock))} from stock</div></td>
       <td class="num"><strong>${this.esc(formatQty(r.short_qty))}</strong></td>
       <td class="nowrap">${formatDate(r.need_by)}</td>
       <td>${r.cost_centre_code ? `<span class="doc-no">${this.esc(r.cost_centre_code)}</span>` : `<span class="cell-muted">—</span>`}</td>
       <td>${request}</td>
-      <td>${typeof Trace !== "undefined" ? Trace.link("plan", r.order_no, "Trace") : ""}</td>
     </tr>`;
   },
 };

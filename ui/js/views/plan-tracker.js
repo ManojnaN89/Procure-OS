@@ -108,7 +108,7 @@ const PlanTrackerView = {
       return;
     }
     const waiting = this.lines.filter((line) => line.state === "waiting" || line.state === "blocked").length;
-    const named = this.lines.filter((line) => line.state !== "done" && line.waiting_on);
+    const names = [...new Set(this.lines.filter((line) => line.state !== "done" && line.waiting_on).map((line) => line.waiting_on))];
     const sent = this.rfqs.filter((r) => r.status === "sent");
     const due = sent.map((r) => r.due_date).filter(Boolean).sort()[0];
     const cards = [
@@ -116,7 +116,7 @@ const PlanTrackerView = {
       UI.kpi({
         label: "Waiting on a person",
         value: String(waiting),
-        sub: named.length ? `${named[0].waiting_on}${named.length > 1 ? ` and ${named.length - 1} more` : ""}` : "nobody: all at the RFQ",
+        sub: names.length ? `${names[0]}${names.length > 1 ? ` and ${names.length - 1} more` : ""}` : "nobody: all at the RFQ",
         tone: waiting ? "warning" : "success",
       }),
       shortagesKnown
@@ -217,8 +217,13 @@ const PlanTrackerView = {
       return `<td${st.no ? ' style="white-space:nowrap;"' : ""}>${st.href ? `<a href="${this.esc(st.href)}" style="color:inherit;text-decoration:none;">${inner}</a>` : inner}</td>`;
     }).join("");
     // the record of each stage sits under the plan line, each number whole: never cut by a column's width
+    const seen = new Set();
     const records = (line.stages || [])
-      .filter((st) => st.no)
+      .filter((st) => {
+        if (!st.no || st.key === "erp" || seen.has(st.no)) return false;
+        seen.add(st.no);
+        return true;
+      })
       .map((st) => `<a class="doc-no" href="${this.esc(st.href || "#/plan-tracker")}" title="${this.esc(st.name || planStageName(st.key))}">${this.esc(st.no)}</a>`)
       .join(" ");
     const trace = typeof Trace !== "undefined"

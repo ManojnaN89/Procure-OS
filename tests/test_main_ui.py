@@ -1120,7 +1120,8 @@ def test_the_mrp_screen_shows_the_netting_with_the_rule_behind_it_and_the_plan_l
     expect(page.locator("#mrpMeta")).to_contain_text(no)
     expect(page.locator("#mrpSummary")).to_contain_text("1 to buy")
     # the four figures of the summary strip, and the planned quantity added up by unit
-    expect(page.locator("#appContent .kpi")).to_have_count(5)
+    expect(page.locator("#appContent .kpi")).to_have_count(4)
+    expect(page.locator("#mrpSummary")).to_contain_text("Planned quantity")
     expect(page.locator("#mrpTable")).to_contain_text("A")
     expect(page.locator("#mrpTable")).to_contain_text("BUY")
     # the net carries its rule and version, not a confidence figure
