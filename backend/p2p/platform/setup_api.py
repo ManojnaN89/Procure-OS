@@ -52,6 +52,7 @@ AuditViewer = Annotated[routing.TenantContext, Depends(require("audit.view"))]
 
 PERMISSIONS: dict[str, str] = {
     "request.create": "Raise a purchase request",
+    "request.allocate": "Split a request line between cost centres, GL accounts or projects",
     "request.view_own": "See the requests they raised",
     "request.cancel_own": "Cancel their own requests",
     "request.submit": "Submit requests for approval",

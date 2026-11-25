@@ -148,7 +148,7 @@ def test_correcting_a_count_at_another_plant_is_refused(apex: str, chakan: int) 
 
 def test_a_request_can_only_be_raised_for_the_places_the_role_covers(apex: str, chakan: int) -> None:
     body = {
-        "lines": [{"item_code": "RM-03", "qty": "5"}],
+        "lines": [{"item_code": "SV-01", "qty": "1"}],  # a service is a draft request; a stock need waits for the store
         "need_by": (business_today().replace(day=28)).isoformat(),
         "location": "PLT-SND",
         "reason": "scope check",

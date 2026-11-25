@@ -326,7 +326,7 @@ def test_the_erp_closes_the_advice_and_a_later_change_opens_it_again(apex: Apex)
     # then nothing waits for the ERP, and the row keeps what was posted and under which reference
     assert reservation.awaiting_erp(apex.db) == []
     state, ref, qty = apex.db.execute(
-        text("select state, external_ref, qty from reservation_post where mr_line_id = :i"), {"i": posting.mr_line_id}
+        text("select state, erp_ref, qty from reservation_post where mr_line_id = :i"), {"i": posting.mr_line_id}
     ).one()
     assert (state, ref, D(qty)) == ("posted", "ERP-RES-0001", D(50))
 
