@@ -18,19 +18,19 @@ const PlanTrackerView = {
           <p>Every plan line the ERP sent, from the sync and the MRP run through the store check and the purchase request
              to the quotation request waiting for a buyer.</p>
         </div>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;">
-          <a class="btn btn-sm" href="#/erp"><i class="ti ti-plug-connected"></i>ERP connection</a>
-          <a class="btn btn-sm" href="#/mrp"><i class="ti ti-tree"></i>MRP</a>
+        <div class="page-actions">
+          <a class="btn btn-sm" href="#/erp"><i class="ti ti-plug-connected" aria-hidden="true"></i>ERP connection</a>
+          <a class="btn btn-sm" href="#/mrp"><i class="ti ti-sitemap" aria-hidden="true"></i>MRP</a>
         </div>
       </div>
-      <div id="ptSummary" class="cell-muted" style="font-size:12.5px;margin-bottom:10px;"></div>
-      <div id="ptBody"><div class="empty-state">Loading…</div></div>`;
+      <div id="ptSummary" class="cell-muted" style="margin-bottom:10px;"></div>
+      <div id="ptBody">${UI.loadingState(4, "Loading the plan lines…")}</div>`;
     try {
       const data = await API.getJSON("/api/trace/plan");
       this.lines = data.lines || [];
     } catch {
       const box = document.getElementById("ptBody");
-      if (box) box.innerHTML = `<div class="empty-state">Couldn't load the plan. Reload the page to try again.</div>`;
+      if (box) box.innerHTML = UI.errorState({ title: "The plan could not load", text: "Reload the page to try again." });
       return;
     }
     this.summary();
@@ -58,21 +58,20 @@ const PlanTrackerView = {
     const box = document.getElementById("ptBody");
     if (!box) return;
     if (!this.lines.length) {
-      box.innerHTML = `
-        <div class="empty-next">
-          <strong>No plan line yet: sync the ERP, then run MRP.</strong><br>
-          The plan comes from the ERP connection; the MRP run turns it into what to make and what to buy.
-          <div style="display:flex;gap:8px;margin-top:10px;">
-            <a class="btn btn-primary btn-sm" href="#/erp">Open the ERP connection</a>
-            <a class="btn btn-sm" href="#/mrp">Open MRP</a>
-          </div>
-        </div>`;
+      box.innerHTML = UI.emptyState({
+        title: "No plan line yet: sync the ERP, then run MRP.",
+        text: "The plan comes from the ERP connection; the MRP run turns it into what to make and what to buy.",
+        actions: `<a class="btn btn-primary btn-sm" href="#/erp">Open the ERP connection</a>
+                  <a class="btn btn-sm" href="#/mrp">Open MRP</a>`,
+        icon: "ti-route",
+      });
       return;
     }
     box.innerHTML = this.lines.map((line) => this.row(line)).join("");
     if (typeof Trace !== "undefined") Trace.wire(box);
   },
 
+  /** One plan line: what it is, where it stands, and its seven stages as the shared stage strip. */
   row(line) {
     const state = line.state === "done" ? "done" : line.state === "blocked" ? "blocked" : "waiting";
     const note = line.state === "done"
@@ -80,19 +79,37 @@ const PlanTrackerView = {
       : line.state === "blocked"
         ? `stopped at ${line.stage_name}`
         : `${line.stage_name}${line.waiting_on ? ` · waiting for ${line.waiting_on}` : ""}`;
-    const badge = `<span class="badge badge-${state === "done" ? "approved" : state === "blocked" ? "rejected" : "waiting"}">${state === "done" ? "complete" : state === "blocked" ? "blocked" : "in progress"}</span>`;
-    return `
-      <div class="panel" style="padding:0;margin-bottom:12px;">
-        <div style="display:flex;justify-content:space-between;gap:12px;align-items:baseline;flex-wrap:wrap;padding:12px 16px 0;">
-          <div>
-            <strong style="font-size:14px;">${this.esc(line.item_code)}</strong>
-            <span class="cell-muted">${this.esc(line.item_name)}</span>
-            <span class="cell-muted" style="font-size:12px;">· plan line ${this.esc(line.plan_no)} · ${this.esc(formatQty(line.qty))} ${this.esc(line.uom)} · due ${formatDate(line.need_by)} · ${this.esc(line.location_code)}</span>
-          </div>
-          <div style="display:flex;gap:8px;align-items:center;">${badge}
-            ${typeof Trace !== "undefined" ? Trace.link("plan", line.plan_no, "Trace") : ""}</div>
+    const pill = UI.pill(
+      state === "done" ? "complete" : state === "blocked" ? "blocked" : "in progress",
+      state === "done" ? "done" : state === "blocked" ? "blocked" : "waiting",
+    );
+    const stages = (line.stages || []).map((st, i) => {
+      const key = String(st.key || "");
+      const stageState = String(st.state || st.status || "todo");
+      const name = st.name || planStageName(key);
+      const meta = (stageState === "waiting" ? [st.who, st.no] : [st.no, st.who]).filter(Boolean).join(" · ");
+      return {
+        name,
+        meta: meta || PLAN_STATE_WORDS[stageState] || "",
+        state: ["done", "waiting", "blocked", "todo"].includes(stageState) ? stageState : "todo",
+        current: st.key === line.stage,
+        href: st.href || (PLAN_STAGES.find((s) => s.key === key) || {}).screen || "#/plan-tracker",
+        index: i,
+      };
+    });
+    return `<section class="card" style="margin-bottom:12px;">
+      <div class="card-head">
+        <div style="min-width:0;">
+          <h2 class="card-title nowrap">${this.esc(line.item_code)} <span class="cell-muted" style="font-weight:var(--weight-medium);">${this.esc(line.item_name)}</span></h2>
+          <p class="card-sub">Plan line ${this.esc(line.plan_no)} · ${this.esc(formatQty(line.qty))} ${this.esc(line.uom)} · due ${formatDate(line.need_by)} · ${this.esc(line.location_code)}</p>
         </div>
-        <div style="padding:0 8px 8px;">${FlowStrip.plan({ stages: line.stages, current: line.stage, note, bare: true })}</div>
-      </div>`;
+        <div class="card-actions">${pill}
+          ${typeof Trace !== "undefined" ? Trace.link("plan", line.plan_no, "Trace") : ""}</div>
+      </div>
+      <div class="card-body" style="padding:var(--space-3) var(--space-3) 0;">
+        ${UI.stageStrip({ stages, bare: true, label: `Stages of plan line ${line.plan_no}` })}
+        <p class="card-sub" style="margin:8px 0 12px;">${this.esc(note)}</p>
+      </div>
+    </section>`;
   },
 };

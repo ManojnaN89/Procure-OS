@@ -221,7 +221,7 @@ const ItemsView = {
         </select>
         <span class="cell-muted" id="itemSummary" role="status" style="font-size:12.5px;"></span>
       </div>
-      <div id="itemsBody"><div class="empty-state">Loading…</div></div>
+      <div id="itemsBody">${UI.loadingState(4, "Loading the item master…")}</div>
     `;
     const search = document.getElementById("itemSearch");
     let debounce;
