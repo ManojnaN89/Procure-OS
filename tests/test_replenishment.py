@@ -478,3 +478,219 @@ def test_an_item_with_an_open_order_is_not_requested_again_even_if_the_order_lea
     second = replenishment.run(db, as_of=FRIDAY, dry_run=True)
 
     assert "A" in {ln.item_code for r in second.requests for ln in r.lines}
+
+
+# ---- what is committed to production is not stock on the way (DF-25) -----------------------------
+
+
+def _production_demand(db: Session, *, order: str, item: str, need: str, uom: str = "NOS") -> int:
+    """What the ERP import writes for one production order line: its requirement and the material request line that
+    carries it (nothing set aside yet: the store has not checked). Returns the material request line's id."""
+    import_id = int(
+        db.execute(
+            text(
+                "insert into demand_import (source, files, loaded, already_loaded, rejected) "
+                "values ('test', '{}', 1, 0, 0) returning id"
+            )
+        ).scalar_one()
+    )
+    order_id = int(
+        db.execute(
+            text(
+                "insert into production_order (order_no, product_code, qty, need_by, location_code, import_id) "
+                "values (:o, 'FG-01', :q, '2026-12-05', 'WH-BLR', :im) returning id"
+            ),
+            {"o": order, "q": need, "im": import_id},
+        ).scalar_one()
+    )
+    requirement_id = int(
+        db.execute(
+            text(
+                "insert into material_requirement (source_kind, source_doc_no, line_key, production_order_id, item_code, "
+                "qty, unit, base_qty, need_by, location_code, import_id) "
+                "values ('production_order', :o, 'L1', :p, :i, :q, :u, :q, '2026-12-05', 'WH-BLR', :im) returning id"
+            ),
+            {"o": order, "p": order_id, "i": item, "q": need, "u": uom, "im": import_id},
+        ).scalar_one()
+    )
+    db.execute(
+        text(
+            "insert into material_request (no, order_no, product_code, location_code, need_by) "
+            "values (:n, :o, 'FG-01', 'WH-BLR', '2026-12-05')"
+        ),
+        {"n": f"MR-{order}", "o": order},
+    )
+    line_id = int(
+        db.execute(
+            text(
+                "insert into material_request_line (mr_no, line_no, requirement_id, item_code, location_code, uom, "
+                "need_qty, need_by) values (:n, 1, :r, :i, 'WH-BLR', :u, :q, '2026-12-05') returning id"
+            ),
+            {"n": f"MR-{order}", "r": requirement_id, "i": item, "u": uom, "q": need},
+        ).scalar_one()
+    )
+    db.commit()
+    return line_id
+
+
+def _open_order(
+    db: Session,
+    *,
+    item: str,
+    qty: str,
+    stock_qty: str | None = None,
+    buys_for: int | None = None,
+    received: str | None = None,
+) -> str:
+    """An approved order of `qty` for stock or for a material request line (`buys_for`), the purchase request line it
+    comes from, and, when stated, the part of that line the company says is for stock (`stock_qty`). What a line does not
+    say is worked out from what it buys for (DF-25). Returns the order's number."""
+    db.execute(
+        text(
+            "insert into request (no, ship_to_location, type, channel, status, total_value) "
+            "values ('R-NEW', 'WH-BLR', 'goods', 'planning', 'submitted', 1)"
+        )
+    )
+    db.execute(
+        text(
+            "insert into request_line (request_no, line_no, item_code, qty, uom, need_by, delivery_location, stock_qty) "
+            "values ('R-NEW', 1, :i, :q, 'NOS', '2026-12-05', 'WH-BLR', :s)"
+        ),
+        {"i": item, "q": qty, "s": stock_qty},
+    )
+    db.execute(text("insert into supplier (code, legal_name, status) values ('S8', 'Eight', 'active')"))
+    db.execute(
+        text(
+            "insert into po (no, supplier_code, ship_to_location, request_no, status) "
+            "values ('PO-NEW', 'S8', 'WH-BLR', 'R-NEW', :st)"
+        ),
+        {"st": "part_received" if received else "approved"},
+    )
+    db.execute(
+        text(
+            "insert into po_line (po_no, line_no, request_no, request_line_no, item_code, qty, uom, base_qty, unit_price, "
+            "gst_rate, taxable, status, source, received_qty) values ('PO-NEW', 1, 'R-NEW', 1, :i, :q, 'NOS', :q, 100, "
+            "18, 4000, :st, 'award', :r)"
+        ),
+        {"i": item, "q": qty, "st": "part_received" if received else "open", "r": received or 0},
+    )
+    if buys_for is not None:
+        bought = D(qty) - D(stock_qty or 0)
+        db.execute(
+            text(
+                "insert into material_request_buy (mr_line_id, request_no, request_line_no, qty) "
+                "values (:l, 'R-NEW', 1, :q)"
+            ),
+            {"l": buys_for, "q": bought},
+        )
+    if received:
+        db.execute(
+            text(
+                "insert into stock_movement (id, item_code, location_code, date, type, qty, ref_doc, source) "
+                "values ('MV-1', :i, 'WH-BLR', '2026-11-05', 'receipt', :q, 'PO-NEW', 'platform')"
+            ),
+            {"i": item, "q": received},
+        )
+    db.commit()
+    return "PO-NEW"
+
+
+def test_an_order_for_production_is_not_stock_on_the_way_and_the_restock_still_happens(
+    company: tuple[str, Session],
+) -> None:
+    # given 5 bearings on the shelf (reorder at 20, up to 100) and a production line for 40 of them, on an open order
+    _, db = company
+    line_id = _production_demand(db, order="MO-1", item="A", need="40")
+    _open_order(db, item="A", qty="40", buys_for=line_id)
+
+    # then the 40 on order are for the order and none of it is free to cover anything else
+    (level,) = [x for x in stock_levels(db) if x.item_code == "A"]
+    assert (level.on_order, level.for_requests, level.free_on_order) == (D(40), D(40), D(0))
+    assert level.free == D(5) and level.status == "reorder"
+
+    # and the shelf is restocked to its maximum, the order's 40 neither counted as stock nor bought again (DF-25)
+    result = replenishment.run(db, as_of=FRIDAY, dry_run=True)
+    (line,) = [ln for r in result.requests for ln in r.lines if ln.item_code == "A"]
+    assert (line.qty, line.stock_qty) == (D(95), D(95))
+
+
+def test_a_line_that_carries_a_stock_part_beside_the_order_blocks_the_restock_by_that_part_only(
+    company: tuple[str, Session],
+) -> None:
+    # given a production line for 20 bearings and a request line of 40 that buys 20 for it and 20 for stock (DF-25)
+    _, db = company
+    line_id = _production_demand(db, order="MO-1", item="A", need="20")
+    _open_order(db, item="A", qty="40", stock_qty="20", buys_for=line_id)
+
+    # then the order counts for 20 of stock and 20 for the order, and 5 + 20 is above the reorder point of 20
+    (level,) = [x for x in stock_levels(db) if x.item_code == "A"]
+    assert (level.on_order, level.for_requests, level.free_on_order) == (D(40), D(20), D(20))
+    assert level.status == "covered"
+
+    # and the part for stock is enough to stop a second buy: nothing is asked for the bearings again
+    result = replenishment.run(db, as_of=FRIDAY, dry_run=True)
+    assert "A" not in {ln.item_code for r in result.requests for ln in r.lines}
+    assert next(s.reason for s in result.skipped if s.item_code == "A") == "Already requested or on order (PO-NEW)"
+
+
+def test_what_a_partly_received_order_already_delivered_is_not_counted_on_its_way_twice(
+    company: tuple[str, Session],
+) -> None:
+    # given an open order of 40 bearings for stock, and 10 of them delivered to the shelf
+    _, db = company
+    _open_order(db, item="A", qty="40", received="10")
+
+    # then the shelf has the 10 and only the 30 still to come are on their way
+    (level,) = [x for x in stock_levels(db) if x.item_code == "A"]
+    assert (level.on_hand, level.on_order) == (D(15), D(30))
+
+    # and the rest of the order still holds the restock, though what is left alone is not above the reorder point
+    result = replenishment.run(db, as_of=FRIDAY, dry_run=True)
+    assert "A" not in {ln.item_code for r in result.requests for ln in r.lines}
+    assert next(s.reason for s in result.skipped if s.item_code == "A") == "Already requested or on order (PO-NEW)"
+
+
+def test_the_restock_keeps_each_item_s_policy_its_pack_size_and_its_minimum_order_beside_committed_incoming(
+    company: tuple[str, Session],
+) -> None:
+    # given production orders that eat up what is on its way, for three items under three different policies
+    _, db = company
+    _production_demand(db, order="MO-A", item="A", need="40")  # reorder at 20, up to a maximum of 100
+    _production_demand(db, order="MO-B", item="B", need="40", uom="PAC")  # stockout, bought in cartons of 5
+    _production_demand(db, order="MO-D", item="D", need="25")  # reorder-point policy, a lot of 25, a minimum of 30
+
+    # when replenishment runs
+    result = replenishment.run(db, as_of=FRIDAY, dry_run=True)
+    restocked = {ln.item_code: ln for r in result.requests for ln in r.lines}
+
+    # then each keeps its own policy with the incoming for production left out of all three: up to the maximum, a whole
+    # number of cartons, and the fixed lot lifted to the supplier's minimum order
+    assert restocked["A"].qty == D(95) and restocked["A"].stock_qty == D(95)  # 100 - 5
+    assert restocked["B"].qty == D(8) and restocked["B"].uom == "CTN"  # 40 packs / 5 per carton
+    assert restocked["D"].qty == D(30) and restocked["D"].stock_qty == D(25)  # the lot of 25 lifted to 30
+    assert set(restocked) == {"A", "B", "D"}
+
+
+def test_a_request_for_stock_still_blocks_the_restock_while_it_is_only_a_draft(
+    company: tuple[str, Session],
+) -> None:
+    # given a draft request of the bearings for stock
+    _, db = company
+    db.execute(
+        text(
+            "insert into request (no, ship_to_location, type, channel, status, total_value) "
+            "values ('R-DRAFT', 'WH-BLR', 'goods', 'form', 'draft', 500)"
+        )
+    )
+    db.execute(
+        text(
+            "insert into request_line (request_no, line_no, item_code, qty, uom, need_by, delivery_location) "
+            "values ('R-DRAFT', 1, 'A', 50, 'NOS', '2026-12-05', 'WH-BLR')"
+        )
+    )
+    db.commit()
+
+    result = replenishment.run(db, as_of=FRIDAY, dry_run=True)
+
+    assert "A" not in {ln.item_code for r in result.requests for ln in r.lines}
+    assert next(s.reason for s in result.skipped if s.item_code == "A") == "Already requested or on order (R-DRAFT)"
