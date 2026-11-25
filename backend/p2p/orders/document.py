@@ -23,6 +23,7 @@ from sqlalchemy.orm import Session
 
 from p2p.formulas.calendar import IST
 from p2p.formulas.money import format_inr, format_qty
+from p2p.platform import labels
 
 log = logging.getLogger(__name__)
 DEFAULT_TERMS = (
@@ -196,7 +197,10 @@ def order_document(db: Session, po_no: str, *, draft: bool = False) -> bytes:
         ).scalar()
         if made is not None:
             dated += f". This version: {made.astimezone(IST):%d %b %Y}"
-    doc.title(f"PURCHASE ORDER {po['no']}{version}" + (", DRAFT: not issued" if draft else ""), dated)
+    doc.title(
+        f"{labels.label(db, 'purchase_order').upper()} {po['no']}{version}" + (", DRAFT: not issued" if draft else ""),
+        dated,
+    )
     doc.parties(
         ("Supplier", [str(supplier), f"GSTIN {po['supplier_gstin']}" if po["supplier_gstin"] else "", address]),
         (

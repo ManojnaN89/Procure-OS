@@ -33,6 +33,14 @@ CARRIED: dict[str, str | None] = {
     **{
         t: None
         for t in (
+            # WP1: the company's entity, its unit tree, its stores and its own words, and the client's keys. Copied
+            # before the masters they stand for: a master's copy fires the trigger that keeps these in step, and that
+            # trigger updates the row it finds instead of making a second one.
+            "legal_entity",
+            "org_unit",
+            "store",
+            "display_label",
+            "external_ref",
             # the master tables (masters/schema.py)
             "company",
             "bank",

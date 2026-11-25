@@ -7,6 +7,7 @@ from fastapi.staticfiles import StaticFiles
 from sqlalchemy.exc import SQLAlchemyError
 
 from p2p.config import REPO_ROOT, get_settings
+from p2p.masters.org import router as org_router
 from p2p.platform import db_logins, logs, tenants
 from p2p.platform.admin_api import router as admin_router
 from p2p.platform.agent_api import router as agent_router
@@ -29,6 +30,7 @@ from p2p.platform.forward_buy_api import router as forward_buy_router
 from p2p.platform.guides_api import router as guides_router
 from p2p.platform.invoice_api import router as invoice_router
 from p2p.platform.invoice_intake_api import router as invoice_intake_router
+from p2p.platform.labels import router as labels_router
 from p2p.platform.master_api import router as master_router
 from p2p.platform.material_api import router as material_router
 from p2p.platform.material_api import store_router
@@ -86,7 +88,9 @@ app.include_router(workspace_router)
 app.include_router(guides_router)
 app.include_router(invoice_router)
 app.include_router(invoice_intake_router)
+app.include_router(labels_router)
 app.include_router(master_router)
+app.include_router(org_router)
 app.include_router(mrp_router)
 app.include_router(prospect_router)
 app.include_router(price_router)
