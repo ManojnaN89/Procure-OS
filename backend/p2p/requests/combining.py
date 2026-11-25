@@ -102,7 +102,7 @@ def _resize(db: Session, request_no: str, line_no: int, *, may_grow: bool) -> tu
         )
     else:  # nothing left to buy on it: the line goes, its quantity stays on record
         db.execute(
-            text("update request_line set status = 'cancelled' where request_no = :n and line_no = :l"),
+            text("update request_line set cancelled_at = now() where request_no = :n and line_no = :l"),
             {"n": request_no, "l": line_no},
         )
     db.execute(
