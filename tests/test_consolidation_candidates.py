@@ -208,7 +208,10 @@ def test_three_lines_of_one_lane_are_proposed_and_held(shop: Session) -> None:
         proposal["supplier_code"],
         proposal["rule_version"],
     ) == ("proposed", "A", "WH-BLR", "S1", 1)
-    assert proposal["options"] == {}  # A11.3 prices A/B/C/D/X; this step only holds the group
+    assert proposal["options"] != {}  # A11.3 prices A/B/C/D/X; this step holds the group and keeps the figures
+    assert sorted(proposal["options"]) == ["A", "B", "C", "D", "X"]
+    assert proposal["recommended"] == "C"  # no freight on file: delivering each line when it is needed costs least
+    assert proposal["saving"] == D("1000.00")
     assert proposal["price_basis"] == "last_paid"
     assert proposal["settings"]["rule"] == "company v1" and proposal["settings"]["window_days"] == 21
     assert _held(shop) == ["PR-1", "PR-2", "PR-3"]

@@ -332,11 +332,12 @@ def evaluate(candidates: Sequence[Candidate], price: PriceBasis, costs: Costs) -
         for code, option in options.items()
     }
     feasible = [option for option in options.values() if option.feasible]
-    recommended = min(feasible, key=_rank).code if feasible else None
+    recommended = min(feasible, key=rank).code if feasible else None
     saving = None if recommended in (None, "A") else total_a - options[recommended].total
     return Evaluation(options=options, recommended=recommended, saving=saving)
 
 
-def _rank(option: Option) -> tuple[Decimal, int, int, int]:
-    """Cheapest, then fewer orders, fewer deliveries, and A < B < C < D (X never ties ahead of them)."""
+def rank(option: Option) -> tuple[Decimal, int, int, int]:
+    """The order the options are compared in: cheapest, then fewer orders, fewer deliveries, and A < B < C < D (X never
+    ties ahead of them). Public so a caller that adds a rule of its own (the approval band, A11.3) picks the same way."""
     return option.total, option.pos, len(option.deliveries), _ORDER[option.code]

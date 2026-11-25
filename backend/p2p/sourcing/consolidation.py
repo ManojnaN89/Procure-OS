@@ -1,4 +1,5 @@
-"""Consolidation at sourcing (WP10, A11.2): which approved lines may wait to be bought together, and the hold on them.
+"""Consolidation at sourcing (WP10, A11.2-A11.3): which approved lines may wait to be bought together, the hold on them,
+and what each way of buying them costs.
 
 After a request is approved and sourced, a line can wait a day or two so that lines of the same item, place and
 supplier are bought on one order — but only when holding it cannot delay a need or quietly undo an automatic purchase.
@@ -19,11 +20,19 @@ The rule (window, grouping days, ordering and holding cost, minimum saving, expi
 in force, scoped like `forward_buy_rule`: a category, item, or item-at-a-place row fills what it states and inherits the
 rest. Its values and versions are copied onto the proposal, so a re-run can be read back against the rule it used.
 
-A11.2 stops at the hold: the option table is left empty (`options` = `{}`) and no saving is claimed. A11.3 prices the
-A/B/C/D/X options, and A11.4 confirms one and makes the order. Nothing here makes a purchase order or writes a price.
+A11.3 prices the options: `price_group` reads the supplier's price breaks, the freight lane, the item's shelf life and the
+place's capacity, the rule in force and the order approval band each option lands in, and hands them to
+`formulas/consolidation.evaluate`. The whole A/B/C/D/X table, the figures, the assumptions, the risks and the plain words
+are written on the proposal, and the recommendation is recorded with those engine figures (`agents/recommendations`) —
+a model never computes one (rule 2), and the words may later be reworded by the `sourcing` capability (the `ai` slot).
+When the cheapest workable way is buying the lines as they are, or the saving is below the rule's minimum, nothing is
+proposed: the group is written to the audit log with its figures and the lines are left free.
+
+A11.4 confirms one option and makes the order. Nothing here makes a purchase order or writes a price.
 """
 
 import json
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime, time
 from decimal import Decimal
@@ -32,12 +41,16 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from p2p.agents import autonomy
+from p2p.agents import autonomy, recommendations
 from p2p.approvals import budget, rules
+from p2p.formulas import consolidation as fc
 from p2p.formulas import touchless as tl
 from p2p.formulas.calendar import IST
 from p2p.formulas.combining import within_window
-from p2p.formulas.money import round_money
+from p2p.formulas.money import format_inr, format_qty, round_money
+from p2p.formulas.orders import current_gst_rate
+from p2p.formulas.words import count
+from p2p.masters import regions
 from p2p.platform import audit, reference, settings
 from p2p.platform.sod import Actor
 from p2p.sourcing import documents
@@ -45,6 +58,8 @@ from p2p.sourcing import documents
 SERVICE = Actor("service", "sourcing")
 SWITCH = "consolidate_before_touchless"  # org_setting: off means a touchless lane is never held (R9)
 DEFAULT_EXPIRY_WORKING_DAYS = 2
+KIND = "consolidation"  # the recommendation kind the proposal's recommendation is recorded under
+ZERO = Decimal("0.00")
 
 
 class ConsolidationError(Exception):
@@ -481,6 +496,523 @@ def _live(db: Session) -> set[tuple[str, str, str]]:
     }
 
 
+# ---- the price basis and the option table (A11.3) ----------------------------------------------
+
+
+@dataclass(frozen=True)
+class Facts:
+    """The item and place facts the comparison needs, read once for the lane."""
+
+    lead_days: int
+    gst_rate: Decimal | None
+    moq: Decimal | None
+    pack_size: Decimal | None
+    shelf_life_days: int | None
+    storage_capacity: Decimal | None
+
+
+@dataclass(frozen=True)
+class Band:
+    """The order approval band a total falls in, as the proposal cites it (rule 8)."""
+
+    rule: str
+    version: int
+    roles: tuple[str, ...]
+    min_value: Decimal
+
+    @property
+    def rank(self) -> tuple[Decimal, int, str, int]:
+        """Its place in the ladder: a higher band starts at a larger value (roles, code and version break a tie)."""
+        return self.min_value, len(self.roles), self.rule, self.version
+
+    def as_json(self) -> dict[str, Any]:
+        return {
+            "rule": self.rule,
+            "version": self.version,
+            "roles": list(self.roles),
+            "approver_role": self.roles[0] if self.roles else "automatic",
+        }
+
+
+@dataclass(frozen=True)
+class Pricing:
+    """The A/B/C/D/X table a proposal stores with its figures, assumptions, risks and words — or why it is not proposed."""
+
+    options: dict[str, Any]
+    figures: dict[str, Any]
+    assumptions: list[str]
+    risks: list[str]
+    recommended: str | None
+    saving: Decimal | None
+    explanation: str
+    evidence: list[dict[str, Any]]
+    rule_versions: dict[str, str]
+    suppress_reason: str | None = None
+
+
+def _positive(value: Any) -> Decimal | None:
+    """A quantity fact that only counts when it is above zero (an MOQ or pack of zero is no limit)."""
+    return None if value is None or Decimal(value) <= 0 else Decimal(value)
+
+
+def _facts(db: Session, lane: Lane, first: Candidate, as_of: date) -> Facts:
+    """The lead time, GST rate, minimum order, pack, shelf life and storage capacity of the item at the place."""
+    row = (
+        db.execute(
+            text(
+                "select i.moq, i.pack_size, i.shelf_life_days, i.gst_rate_before, i.gst_rate_after, "
+                "i.gst_rate_change_date, il.storage_capacity, "
+                "coalesce(il.lead_days_override, (select pr.lead_days from price_record pr where pr.id = :rid), "
+                "i.default_lead_days, 0) as lead_days "
+                "from item i left join item_location il on il.item_code = i.code and il.location_code = :loc "
+                "where i.code = :item"
+            ),
+            {"rid": first.price_record_id, "loc": lane.location, "item": lane.item_code},
+        )
+        .mappings()
+        .first()
+    )
+    if row is None:  # an item that is not on record: nothing to limit or tax it by
+        return Facts(0, None, None, None, None, None)
+    return Facts(
+        lead_days=int(row["lead_days"] or 0),
+        gst_rate=current_gst_rate(row["gst_rate_before"], row["gst_rate_after"], row["gst_rate_change_date"], as_of),
+        moq=_positive(row["moq"]),
+        pack_size=_positive(row["pack_size"]),
+        shelf_life_days=None if row["shelf_life_days"] is None else int(row["shelf_life_days"]),
+        storage_capacity=None if row["storage_capacity"] is None else Decimal(row["storage_capacity"]),
+    )
+
+
+def _ladder(
+    db: Session, lane: Lane, group: Sequence[Candidate], as_of: date
+) -> tuple[tuple[tuple[Decimal, Decimal], ...], bool]:
+    """The supplier's price breaks for the item at the place, and whether the price already carries the freight.
+
+    A break applies to the whole order quantity (design 3.3). When a line's own price is not on the ladder (a quote, a
+    last price paid), the ladder is not used: the price it would really be bought at is the only break, so the comparison
+    never invents a price the buyer has not got.
+    """
+    first = group[0]
+    rows = (
+        []
+        if first.quote_no
+        else db.execute(
+            text(
+                "select pr.id, pr.price, coalesce(pr.min_qty, 0) as min_qty, pr.freight_included "  # noqa: S608
+                "from price_record pr "
+                "where pr.supplier_code = :s and pr.item_code = :i and pr.uom is not distinct from :u "
+                "and pr.status = 'active' and pr.valid_from <= :d and (pr.valid_to is null or pr.valid_to >= :d) "
+                f"and {regions.price_in_scope('pr')} order by coalesce(pr.min_qty, 0), pr.id"
+            ),
+            {"s": lane.supplier_code, "i": lane.item_code, "u": lane.uom, "d": as_of, "loc": lane.location},
+        )
+        .mappings()
+        .all()
+    )
+    if rows:
+        ladder = tuple((Decimal(r["min_qty"]), Decimal(r["price"])) for r in rows)
+        if all(fc.price_at(ladder, line.qty) == line.price for line in group):
+            chosen = next((r for r in rows if r["id"] == first.price_record_id), rows[0])
+            return ladder, bool(chosen["freight_included"])
+    return ((Decimal(0), max(line.price for line in group)),), False
+
+
+def price_basis(db: Session, lane: Lane, group: Sequence[Candidate], facts: Facts, as_of: date) -> fc.PriceBasis:
+    """The breaks, the freight lane (None = unknown), and the earliest day the goods can arrive on the place's calendar."""
+    breaks, included = _ladder(db, lane, group, as_of)
+    freight = None if included else freight_for(db, lane.supplier_code, lane.location, as_of)
+    calendar = reference.calendar_for_location(db, lane.location)
+    return fc.PriceBasis(
+        breaks=breaks,
+        freight_per_delivery=freight,
+        freight_included=included,
+        lead_days=facts.lead_days,
+        earliest_delivery=calendar.add_working_days(as_of, facts.lead_days),
+    )
+
+
+def _budget_blocked(db: Session, group: Sequence[Candidate]) -> frozenset[date]:
+    """A day of each month a line's account has no room in, under a block policy (the engine reads the month).
+
+    The request is checked at its own figures, the ones its approval saw: a request whose account is over would not be
+    ordered as a whole either.
+    """
+    months = sorted({(line.need_by.year, line.need_by.month) for line in group})
+    blocked: set[date] = set()
+    for line in group:
+        if not line.gl_code:
+            continue
+        for year, month in months:
+            day = date(year, month, 15)
+            if budget.blocked(budget.check_request(db, line.request_no, day, final_prices=False)):
+                blocked.add(day)
+    return frozenset(blocked)
+
+
+def costs_for(db: Session, group: Sequence[Candidate], rule: Rule, facts: Facts) -> fc.Costs:
+    """The figures that decide the comparison, from the rule in force and the item and place facts."""
+    return fc.Costs(
+        ordering_cost_per_po=rule.ordering_cost_per_po,
+        holding_pct_pa=rule.holding_cost_pct_pa,
+        group_days=rule.group_days,
+        storage_capacity=facts.storage_capacity,
+        budget_blocked_dates=_budget_blocked(db, group),
+        moq=facts.moq,
+        pack_size=facts.pack_size,
+        location=group[0].location,
+    )
+
+
+def _band(db: Session, total: Decimal, as_of: date) -> Band | None:
+    try:
+        found = rules.find_rule(db, "po", total, as_of)
+    except rules.ApprovalRuleError:
+        return None  # no rule fits: the option cannot be approved at this value, and the reason is recorded below
+    return Band(found.code, found.version, found.roles, found.min_value)
+
+
+def _orders(option: fc.Option, basis: fc.PriceBasis, rate: Decimal | None) -> list[tuple[Decimal, Decimal, Decimal]]:
+    """Each order the option makes, as (taxable value, GST, total). A makes one per delivery; the others make one.
+
+    The approval band is read on these: an option of three orders is approved as three, each on its own value, so the
+    band compared against a single line is the highest of them (design 6.1). Ordering and holding never reach an order.
+    """
+    each_freight = (
+        ZERO
+        if basis.freight_included or basis.freight_per_delivery is None
+        else round_money(basis.freight_per_delivery)
+    )
+    if option.code == "A":
+        goods = [
+            sum((round_money(line.qty * fc.price_at(basis.breaks, delivery.qty)) for line in delivery.lines), ZERO)
+            for delivery in option.deliveries
+        ]
+        freights = [each_freight] * len(goods)
+    else:
+        goods, freights = [option.goods], [option.freight]
+    out: list[tuple[Decimal, Decimal, Decimal]] = []
+    for value, freight in zip(goods, freights, strict=True):
+        taxable = value + freight
+        tax = round_money(taxable * rate / 100) if rate is not None else ZERO
+        out.append((taxable, tax, taxable + tax))
+    return out
+
+
+def _option_json(
+    option: fc.Option, taxable: Decimal, gst: Decimal, order_total: Decimal, band: Band | None
+) -> dict[str, Any]:
+    """One row of the stored option table: every figure, its deliveries, its reasons and its band."""
+    return {
+        "deliveries": [
+            {
+                "date": str(delivery.date),
+                "qty": format_qty(delivery.qty),
+                "lines": [
+                    {"request_no": line.request_no, "line_no": line.line_no, "qty": format_qty(line.qty),
+                     "need_by": str(line.need_by)}
+                    for line in delivery.lines
+                ],
+            }
+            for delivery in option.deliveries
+        ],
+        "pos": option.pos,
+        "order_qty": format_qty(option.order_qty),
+        "goods": str(option.goods),
+        "freight": str(option.freight),
+        "ordering": str(option.ordering),
+        "holding": str(option.holding),
+        "total": str(option.total),
+        "taxable": str(taxable),
+        "gst": str(gst),
+        "order_total": str(order_total),
+        "saving": None if option.saving is None else str(option.saving),
+        "freight_unknown": option.freight_unknown,
+        "feasible": option.feasible,
+        "reasons": list(option.reasons),
+        "band": None if band is None else band.as_json(),
+    }  # fmt: skip
+
+
+def price_group(db: Session, lane: Lane, group: Sequence[Candidate], rule: Rule, as_of: date) -> Pricing:
+    """Price the whole A/B/C/D/X table for the group and say whether it is worth proposing. Writes nothing.
+
+    Every figure comes from `formulas/consolidation.evaluate`; this function reads the price ladder, the freight lane, the
+    item and place facts and each option's approval band, and applies the one rule the engine does not know: a merged
+    order may never be approved below the band of any single line it carries (R8).
+    """
+    first = group[0]
+    facts = _facts(db, lane, first, as_of)
+    basis = price_basis(db, lane, group, facts, as_of)
+    costs = costs_for(db, group, rule, facts)
+    candidates = [
+        fc.Candidate(line.request_no, line.line_no, line.qty, line.need_by, line.price, facts.shelf_life_days,
+                     line.cost_centre_code, line.gl_code)
+        for line in group
+    ]  # fmt: skip
+    evaluation = fc.evaluate(candidates, basis, costs)
+
+    options: dict[str, Any] = {}
+    bands: dict[str, Band | None] = {}
+    for code in fc.CODES:
+        option = evaluation.options[code]
+        orders = _orders(option, basis, facts.gst_rate)
+        taxable = sum((order[0] for order in orders), ZERO)
+        gst = sum((order[1] for order in orders), ZERO)
+        order_total = sum((order[2] for order in orders), ZERO)
+        found = [_band(db, order[2], as_of) for order in orders]
+        found_bands = [band for band in found if band is not None]
+        bands[code] = max(found_bands, key=lambda band: band.rank) if len(found_bands) == len(found) else None
+        options[code] = _option_json(option, taxable, gst, order_total, bands[code])
+        if bands[code] is None:
+            options[code]["feasible"] = False
+            options[code]["reasons"].append(f"no order approval rule fits {format_inr(order_total)} on {_day(as_of)}")
+
+    baseline = bands["A"]
+    for code in ("B", "C", "D", "X"):
+        band = bands[code]
+        if baseline is None or band is None or band.rank >= baseline.rank:
+            continue
+        why = (
+            f"an order of {format_inr(Decimal(options[code]['order_total']))} falls in band {band.rule}, below a single "
+            f"line's {baseline.rule}: it may not be approved at a lower band"
+        )
+        options[code]["feasible"] = False
+        options[code]["reasons"].append(why)
+
+    feasible = [evaluation.options[code] for code in fc.CODES if options[code]["feasible"]]
+    recommended = min(feasible, key=fc.rank).code if feasible else None
+    total_a = evaluation.options["A"].total
+    saving = None if recommended in (None, "A") else total_a - evaluation.options[recommended].total
+
+    return Pricing(
+        options=options,
+        figures=_figures(lane, group, rule, evaluation, options, recommended, saving, facts),
+        assumptions=_assumptions(rule, basis, facts),
+        risks=_risks(lane, group, evaluation, recommended, basis),
+        recommended=recommended,
+        saving=saving,
+        explanation=_explanation(lane, group, options, recommended, saving),
+        evidence=_evidence(group, first),
+        rule_versions=_rule_versions(rule, bands, recommended),
+        suppress_reason=_suppress(rule, options, recommended, saving),
+    )
+
+
+def _figures(
+    lane: Lane,
+    group: Sequence[Candidate],
+    rule: Rule,
+    evaluation: fc.Evaluation,
+    options: dict[str, Any],
+    recommended: str | None,
+    saving: Decimal | None,
+    facts: Facts,
+) -> dict[str, Any]:
+    """The recommended option's figures and the lines' own, in one record the words and the recommendation are built from."""
+    chosen = options[recommended] if recommended is not None else options["A"]
+    return {
+        "item": lane.item_code,
+        "item_name": group[0].name,
+        "uom": lane.uom,
+        "location": lane.location,
+        "supplier": lane.supplier_code,
+        "quantity": format_qty(sum((line.qty for line in group), ZERO)),
+        "lines": [
+            {"request_no": line.request_no, "line_no": line.line_no, "qty": format_qty(line.qty),
+             "need_by": str(line.need_by), "unit_price": str(line.price),
+             "est_price": None if line.est_price is None else str(line.est_price)}
+            for line in group
+        ],
+        "recommended": recommended,
+        "saving": None if saving is None else str(saving),
+        "total_separate": str(evaluation.options["A"].total),
+        "total": chosen["total"],
+        "goods": chosen["goods"],
+        "freight": chosen["freight"],
+        "ordering": chosen["ordering"],
+        "holding": chosen["holding"],
+        "taxable": chosen["taxable"],
+        "gst": chosen["gst"],
+        "order_total": chosen["order_total"],
+        "pos": chosen["pos"],
+        "deliveries": [delivery["date"] for delivery in chosen["deliveries"]],
+        "freight_unknown": chosen["freight_unknown"],
+        "band": chosen["band"],
+        "rule": rule.label,
+        "rule_version": rule.version,
+        "window_days": rule.window_days,
+        "group_days": rule.group_days,
+        "ordering_cost_per_po": str(rule.ordering_cost_per_po),
+        "holding_cost_pct_pa": str(rule.holding_cost_pct_pa),
+        "min_saving_inr": str(rule.min_saving_inr),
+        "gst_rate": None if facts.gst_rate is None else str(facts.gst_rate),
+    }  # fmt: skip
+
+
+def _assumptions(rule: Rule, basis: fc.PriceBasis, facts: Facts) -> list[str]:
+    """What the comparison assumes, said on the proposal rather than left silent (design §1)."""
+    out = [
+        "a price break applies to the whole quantity on the order, not to each unit in turn",
+        f"holding cost is a proxy: {rule.holding_cost_pct_pa}% a year on calendar days early, at the order price",
+        f"ordering cost is {format_inr(rule.ordering_cost_per_po)} per order, never per line",
+        "one legal entity in this company, so every line is bought for the same one",
+        "the comparison total is not the order total: the order carries goods, freight and GST, never ordering or holding",
+    ]
+    if basis.freight_included:
+        out.append("the price already carries the freight, so nothing is added for it")
+    elif basis.freight_per_delivery is None:
+        out.append("the freight for this lane is unknown, so every option is compared with freight at nothing")
+    else:
+        out.append(f"freight is {format_inr(basis.freight_per_delivery)} per delivery, from the lane rate")
+    if facts.gst_rate is None:
+        out.append("the item has no GST rate, so the order total shown is before tax")
+    if facts.shelf_life_days is not None:
+        out.append(f"the item keeps {count(facts.shelf_life_days, 'day')}")
+    if facts.storage_capacity is not None:
+        out.append(f"the store takes {format_qty(facts.storage_capacity)} of this item")
+    return out
+
+
+def _risks(
+    lane: Lane, group: Sequence[Candidate], evaluation: fc.Evaluation, recommended: str | None, basis: fc.PriceBasis
+) -> list[str]:
+    """What could go wrong with the recommended option, in words; never costed (design 3.7)."""
+    out: list[str] = []
+    if len(group) > 1:
+        qty = sum((line.qty for line in group), ZERO)
+        out.append(f"one lot of {format_qty(qty)}: if it fails inspection, all {count(len(group), 'line')} are short")
+        out.append(f"{count(len(group), 'requirement')} would then depend on {lane.supplier_code}")
+    if recommended is not None:
+        option = evaluation.options[recommended]
+        early = [
+            (line, (line.need_by - delivery.date).days)
+            for delivery in option.deliveries
+            for line in delivery.lines
+            if line.need_by > delivery.date
+        ]
+        if early:
+            parts = [f"{format_qty(line.qty)} for {count(days, 'day')}" for line, days in early]
+            out.append(f"stock waits at {lane.location}: {' and '.join(parts)} before it is needed")
+    if basis.freight_per_delivery is None and not basis.freight_included:
+        out.append("freight is unknown for this lane: the comparison may change once a rate is on file")
+    return out
+
+
+def _day(value: Any) -> str:
+    day = value if isinstance(value, date) else date.fromisoformat(str(value))
+    return f"{day.day} {day:%b}"
+
+
+def _schedule(group: Sequence[Candidate]) -> str:
+    """'60 on 5 Dec, 50 on 10 Dec and 100 on 15 Dec'."""
+    ordered = sorted(group, key=lambda line: (line.need_by, line.request_no, line.line_no))
+    parts = [f"{format_qty(line.qty)} on {_day(line.need_by)}" for line in ordered]
+    return f"{', '.join(parts[:-1])} and {parts[-1]}" if len(parts) > 1 else parts[0]
+
+
+def _explanation(
+    lane: Lane,
+    group: Sequence[Candidate],
+    options: dict[str, Any],
+    recommended: str | None,
+    saving: Decimal | None,
+) -> str:
+    """The template words: the engine's figures, written plainly. A model may only reword this (the `ai` slot, A12)."""
+    chosen = options[recommended] if recommended is not None else options["A"]
+    apart = format_inr(Decimal(options["A"]["total"]))
+    words = [
+        f"{count(len(group), 'approved line')} of {group[0].name} at {lane.location} from {lane.supplier_code}: "
+        f"{_schedule(group)}."
+    ]
+    if recommended in (None, "A"):
+        words.append(f"Bought as they are they cost {apart}; no option that merges them is cheaper or workable.")
+    else:
+        words.append(
+            f"One order with everything on {_day(chosen['deliveries'][0]['date'])} costs "
+            f"{format_inr(Decimal(chosen['total']))} against {apart} bought separately, a saving of "
+            f"{format_inr(Decimal(str(saving)))}."
+        )
+    band = chosen["band"]
+    words.append(
+        f"The order itself (goods, freight and GST) is {format_inr(Decimal(chosen['order_total']))}"
+        + (f", approved by rule {band['rule']} ({band['approver_role']})." if band else ".")
+    )
+    if chosen["freight_unknown"]:
+        words.append("Freight is unknown on this lane and counted as nothing.")
+    late = options["X"]["reasons"]
+    if late:
+        words.append(f"X (all on {_day(options['X']['deliveries'][0]['date'])}) cannot: {late[0]}.")
+    return " ".join(words)
+
+
+def _evidence(group: Sequence[Candidate], first: Candidate) -> list[dict[str, Any]]:
+    """What the recommendation was made on: every request line, and the price or quote it was bought at."""
+    out: list[dict[str, Any]] = [{"kind": "request", "id": f"{line.request_no}/{line.line_no}"} for line in group]
+    if first.price_record_id is not None:
+        out.append({"kind": "price_record", "id": first.price_record_id})
+    if first.quote_no:
+        out.append({"kind": "quote", "id": first.quote_no})
+    return out
+
+
+def _rule_versions(rule: Rule, bands: dict[str, Band | None], recommended: str | None) -> dict[str, str]:
+    out = {"consolidation_rule": rule.label}
+    band = bands.get(recommended) if recommended is not None else None
+    if band is not None:
+        out["approval_rule"] = f"po {band.rule} v{band.version}"
+    return out
+
+
+def _why_apart(options: dict[str, Any]) -> str:
+    """Why buying the lines as they are is the answer, the merged options' own reasons first."""
+    reasons = [why for code in ("B", "C", "D") for why in options[code]["reasons"]]
+    if reasons:
+        return "bought as they are: " + "; ".join(dict.fromkeys(reasons))[:400]
+    return "bought as they are: merging them is no cheaper"
+
+
+def _suppress(rule: Rule, options: dict[str, Any], recommended: str | None, saving: Decimal | None) -> str | None:
+    """Why no proposal is written (design 2.4): nothing works, buying them apart is best, or the saving is too small."""
+    if recommended is None:
+        first = options["A"]["reasons"]
+        return f"no option can be bought as it stands: {first[0]}" if first else "no option can be bought as it stands"
+    if recommended == "A":
+        return _why_apart(options)
+    if saving is None or saving < rule.min_saving_inr:
+        return (
+            f"the saving of {format_inr(saving if saving is not None else ZERO)} is below the rule's minimum of "
+            f"{format_inr(rule.min_saving_inr)}"
+        )
+    return None
+
+
+def _key(lane: Lane) -> str:
+    return f"{lane.item_code}@{lane.location}:{lane.supplier_code}"
+
+
+def _keep_apart(db: Session, lane: Lane, group: Sequence[Candidate], rule: Rule, priced: Pricing, actor: Actor) -> None:
+    """Record why a group is not proposed: its lines are ordered as they are and nothing is held (design 2.4)."""
+    audit.record(
+        db,
+        actor,
+        "sourcing.consolidation_kept_apart",
+        "consolidation_proposal",
+        _key(lane),
+        after={
+            "item": lane.item_code,
+            "location": lane.location,
+            "supplier": lane.supplier_code,
+            "lines": [f"{line.request_no}/{line.line_no}" for line in group],
+            "options": {code: row["total"] for code, row in priced.options.items()},
+            "recommended": priced.recommended,
+            "saving": None if priced.saving is None else str(priced.saving),
+        },
+        reason=priced.suppress_reason,
+        rule_version=rule.label,
+    )
+
+
 def _price_basis(db: Session, line: Candidate, as_of: date) -> str:
     """Where the price the group would be bought at comes from, as the proposal records it."""
     if line.quote_no:
@@ -498,16 +1030,35 @@ def _price_basis(db: Session, line: Candidate, as_of: date) -> str:
     return "price_list" if on_file else "last_paid"
 
 
-def _propose(db: Session, lane: Lane, group: list[Candidate], rule: Rule, as_of: date, actor: Actor) -> int:
-    """One proposal for the group, with the rule it used, and a hold on each of its lines. The caller commits."""
+def _propose(
+    db: Session, lane: Lane, group: list[Candidate], rule: Rule, as_of: date, actor: Actor, priced: Pricing
+) -> int:
+    """One proposal for the group, with the rule it used and everything priced, and a hold on each of its lines.
+
+    The recommendation is recorded first, from the engine's own figures, and the proposal points at it; the caller
+    commits. A model has no part in any figure here (rule 2).
+    """
     first = group[0]
     created = datetime.combine(as_of, time(12, 0), tzinfo=IST)
+    rec_id = recommendations.record(
+        db,
+        capability="sourcing",
+        kind=KIND,
+        business_key=_key(lane),
+        summary=priced.explanation,
+        evidence=priced.evidence,
+        engine_figures=priced.figures,
+        actor=actor,
+        rule_versions=dict(priced.rule_versions),
+    )
     proposal_id = db.execute(
         text(
             "insert into consolidation_proposal (item_code, location_code, uom, supplier_code, legal_entity_code, "
-            "price_basis, price_record_id, quote_no, rule_version, settings, options, created_at, created_by) values "
+            "price_basis, price_record_id, quote_no, rule_version, settings, options, recommended, figures, assumptions, "
+            "risks, saving, explanation, explanation_source, recommendation_id, created_at, created_by) values "
             "(:item, :loc, :uom, :sup, :entity, :basis, :record, :quote, :version, cast(:settings as jsonb), "
-            "cast('{}' as jsonb), :created, :by) returning id"
+            "cast(:options as jsonb), :recommended, cast(:figures as jsonb), cast(:assumptions as jsonb), "
+            "cast(:risks as jsonb), :saving, :explanation, 'template', :rec, :created, :by) returning id"
         ),
         {
             "item": lane.item_code,
@@ -520,6 +1071,14 @@ def _propose(db: Session, lane: Lane, group: list[Candidate], rule: Rule, as_of:
             "quote": first.quote_no,
             "version": rule.version,
             "settings": _json({**rule.as_settings(), "consolidate_before_touchless": hold_touchless(db)}),
+            "options": _json(priced.options),
+            "recommended": priced.recommended,
+            "figures": _json(priced.figures),
+            "assumptions": _json(priced.assumptions),
+            "risks": _json(priced.risks),
+            "saving": priced.saving,
+            "explanation": priced.explanation,
+            "rec": rec_id,
             "created": created,
             "by": actor.identity,
         },
@@ -553,6 +1112,10 @@ def _propose(db: Session, lane: Lane, group: list[Candidate], rule: Rule, as_of:
             "lines": [f"{c.request_no}/{c.line_no}" for c in group],
             "rule": rule.label,
             "window_days": rule.window_days,
+            "options": {code: row["total"] for code, row in priced.options.items()},
+            "recommended": priced.recommended,
+            "saving": None if priced.saving is None else str(priced.saving),
+            "recommendation": rec_id,
         },
         reason=(
             f"{len(group)} approved lines of {lane.item_code} at {lane.location} can be bought together from "
@@ -571,8 +1134,9 @@ def suggest(db: Session, as_of: date, *, location: str | None = None, actor: Act
     """Propose one order for each lane group within the window, and hold its lines. The caller commits.
 
     Nothing is proposed when the group is a single line, when the lane already has a proposal waiting (one live
-    proposal per lane), or when the lines are already held. The advisory lock keeps the worker, the order job and the
-    screen from proposing the same lane twice.
+    proposal per lane), or when the lines are already held. A group whose best workable way is buying the lines as they
+    are, or whose saving is below the rule's minimum, is kept apart instead: its figures go to the audit log and its
+    lines stay free. The advisory lock keeps the worker, the order job and the screen from proposing the same lane twice.
     """
     db.execute(text("select pg_advisory_xact_lock(hashtext('consolidation'))"))
     found = candidates(db, as_of, location)
@@ -593,7 +1157,14 @@ def suggest(db: Session, as_of: date, *, location: str | None = None, actor: Act
                     f"{lane.item_code} at {lane.location} from {lane.supplier_code}: a proposal already waits"
                 )
                 continue
-            result.proposals.append(_propose(db, lane, group, rule, as_of, actor))
+            priced = price_group(db, lane, group, rule, as_of)
+            if priced.suppress_reason is not None:
+                _keep_apart(db, lane, group, rule, priced, actor)
+                result.skipped.append(
+                    f"{lane.item_code} at {lane.location} from {lane.supplier_code}: {priced.suppress_reason}"
+                )
+                continue
+            result.proposals.append(_propose(db, lane, group, rule, as_of, actor, priced))
             result.held += len(group)
             live.add(key)
     return result
