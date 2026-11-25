@@ -882,6 +882,15 @@ def test_the_buyer_compares_quotes_and_awards_and_the_approver_signs_the_purchas
 
         made = orders.order_request(db, company.slug, "REQ-UI-1", as_of=today)  # what the worker does after an award
         assert made.waiting, made.skipped
+
+        store = open_app(browser, LAPTOP)
+        sign_in(store, company.emails["Store"])
+        store.goto(f"{URL}/#/purchase-orders/{made.waiting[0]}")
+        expect(store.locator("#appContent h1")).to_contain_text(made.waiting[0])
+        expect(store.locator("#advancePanel")).to_have_count(0)
+        store.wait_for_load_state("networkidle")
+        assert store.problems == []  # type: ignore[attr-defined]
+
         buyer.goto(f"{URL}/#/purchase-orders")
         row = buyer.locator("#tableWrap tbody tr")
         expect(row).to_have_count(1)
