@@ -31,6 +31,7 @@ CAPABILITY_OF = {
     "invoice_reading": "invoice_ap",
     "award_note": "sourcing",
     "sourcing_note": "sourcing",
+    "consolidation_note": "sourcing",
 }
 
 

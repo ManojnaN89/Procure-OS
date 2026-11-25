@@ -792,7 +792,7 @@ def price_group(db: Session, lane: Lane, group: Sequence[Candidate], rule: Rule,
         risks=_risks(lane, group, evaluation, recommended, basis),
         recommended=recommended,
         saving=saving,
-        explanation=_explanation(lane, group, options, recommended, saving),
+        explanation=_explanation(lane, group, options, rule, recommended, saving),
         evidence=_evidence(group, first),
         rule_versions=_rule_versions(rule, bands, recommended),
         suppress_reason=_suppress(rule, options, recommended, saving),
@@ -915,6 +915,7 @@ def _explanation(
     lane: Lane,
     group: Sequence[Candidate],
     options: dict[str, Any],
+    rule: Rule,
     recommended: str | None,
     saving: Decimal | None,
 ) -> str:
@@ -926,10 +927,19 @@ def _explanation(
         f"{_schedule(group)}."
     ]
     if recommended in (None, "A"):
-        words.append(f"Bought as they are they cost {apart}; no option that merges them is cheaper or workable.")
-    else:
         words.append(
-            f"One order with everything on {_day(chosen['deliveries'][0]['date'])} costs "
+            f"Option A, under consolidation rule {rule.label}: bought as they are they cost {apart}; no option that "
+            f"merges them is cheaper or workable."
+        )
+    else:
+        dates = [delivery["date"] for delivery in chosen["deliveries"]]
+        delivered = (
+            f"everything on {_day(dates[0])}"
+            if len(dates) == 1
+            else "deliveries on " + " and ".join(_day(day) for day in dates)
+        )
+        words.append(
+            f"Option {recommended}, under consolidation rule {rule.label}: one order with {delivered} costs "
             f"{format_inr(Decimal(chosen['total']))} against {apart} bought separately, a saving of "
             f"{format_inr(Decimal(str(saving)))}."
         )
