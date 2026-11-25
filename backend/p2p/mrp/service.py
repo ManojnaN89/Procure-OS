@@ -9,10 +9,16 @@ What is read, and how:
 * the plan: `production_order` where status is open (one order when the caller names it);
 * the bills of materials: status active, in force on the run's day, the highest version per parent;
 * stock: usable on hand at the run's place only (`stock_level`, which counts quality `usable` alone: quarantine and
-  blocked never cover a need), read exactly as the store check reads it;
+  blocked never cover a need), **less what is already set aside for open material request lines**: MRP nets free stock,
+  not reserved stock (G4), read exactly as the store check reads it;
 * safety stock: `item_location.safety_stock` at the place, through `reservation.safety_stock`, the one reader;
-* incoming: an acknowledged order line for the place, promised on or before the item's need date. A line with no
-  promised date is not counted: nothing said is not a promise.
+* incoming: the same D-5 pool the store check counts (`supply_dates.cover_by_date`) — an acknowledged order line for the
+  place, promised, usable by the item's need date under the receiving and inspection buffer — and an order line or a
+  requirement that is already pegged is not counted again (G2). Requirements an earlier released run is still buying
+  count as supply too, dated their need date: releasing run 2 after run 1 buys only the delta (G3, Q12).
+
+One rule, one function: `formulas/material.in_time` and `allocate_supply` decide what is in time for a need and share
+each part out once. The store check asks the same functions.
 """
 
 import json
@@ -25,16 +31,39 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from p2p.formulas import material as rules
 from p2p.formulas import mrp
 from p2p.formulas.calendar import BusinessCalendar, business_today
+from p2p.formulas.money import format_qty
 from p2p.formulas.words import count
 from p2p.platform import audit, numbering, reference
 from p2p.platform.sod import Actor
-from p2p.requests import material, reservation, stock_check
+from p2p.requests import material, reservation, stock_check, supply_dates
 
 ZERO = Decimal(0)
-RULE_VERSION = "mrp v1"
-ACKNOWLEDGED = ("acknowledged", "part_received")  # the supplier has said yes: the goods are expected
+RULE_VERSION = "mrp v2 (D-5)"
+ACKNOWLEDGED = ("acknowledged", "part_received")  # the supplier has said yes: the goods are expected and dated
+
+# an order line or a requirement that is already pegged to an open material request line, or to a stock check's
+# confirmation, is not incoming any more: it is spoken for
+_PEGGED = """
+    exists (
+        select 1 from material_request_buy b
+        join material_request_line ml on ml.id = b.mr_line_id
+        join request_line rl on rl.request_no = b.request_no and rl.line_no = b.request_line_no
+        where rl.request_no = pl.request_no and rl.line_no = pl.request_line_no
+          and ml.status = 'open' and b.qty > 0)
+    or exists (select 1 from supply_peg sp where sp.po_no = pl.po_no and sp.po_line_no = pl.line_no)
+"""
+
+# acknowledged order lines at the place that nothing has pegged yet: the D-5 pool MRP may count
+_SUPPLY = (
+    "select pl.item_code, pl.promised_date, pl.qty, coalesce(pl.base_qty, pl.qty) as base_qty, "
+    "pl.received_qty, coalesce(pl.short_closed_qty, 0) as short_closed "
+    "from po_line pl join po p on p.no = pl.po_no "
+    "where p.status = any(:ack) and p.ship_to_location = :loc and pl.status in ('open', 'part_received') "
+    "and pl.promised_date is not null and pl.item_code is not null and pl.qty > 0 and not (" + _PEGGED + ")"
+)
 
 
 class MrpError(Exception):
@@ -47,11 +76,13 @@ class NoSuchRun(MrpError):
 
 @dataclass(frozen=True)
 class Incoming:
-    """An acknowledged order line still to come: the item, how much, and the day the supplier promised."""
+    """Acknowledged order-line supply still to come, or a requirement an earlier release is still buying: the item, how
+    much, and the day it is expected."""
 
     item: str
     qty: Decimal
     promised: date
+    ref: str = ""
 
 
 @dataclass(frozen=True)
@@ -69,6 +100,7 @@ class Plan:
     incoming: list[Incoming]
     boms: dict[str, int]
     calendar: BusinessCalendar
+    buffer: int  # the receiving and inspection buffer of D-5, in working days
 
 
 # ---- reading -------------------------------------------------------------------------------------
@@ -155,35 +187,58 @@ def _items(db: Session, location: str) -> tuple[dict[str, mrp.ItemFacts], dict[s
 
 
 def _on_hand(db: Session, location: str) -> dict[str, Decimal]:
-    """Usable stock at the place: what quarantine and blocked lots never enter."""
+    """Usable stock at the place, less what open material request lines already hold: MRP nets **free** stock (G4).
+    Quarantine and blocked lots never enter (they are not in `stock_level`)."""
+    held = {
+        str(r[0]): Decimal(r[1])
+        for r in db.execute(
+            text(
+                "select item_code, sum(reserved_qty) from material_request_line "
+                "where location_code = :loc and status = 'open' group by item_code"
+            ),
+            {"loc": location},
+        )
+    }
     rows = db.execute(
         text("select item_code, sum(on_hand) from stock_level where location_code = :loc group by item_code"),
         {"loc": location},
     )
-    return {str(r[0]): Decimal(r[1]) for r in rows}
+    return {str(r[0]): max(Decimal(r[1]) - held.get(str(r[0]), ZERO), ZERO) for r in rows}
 
 
-def _incoming(db: Session, location: str) -> list[Incoming]:
-    """What suppliers have acknowledged and promised, still to come, at the place, in the item's base unit."""
+def _supply(db: Session, location: str, today: date) -> list[Incoming]:
+    """Acknowledged order lines at the place that nothing has pegged yet, plus the requirements an earlier released run
+    is still buying: the incoming MRP may count, dated as it is promised."""
+    found: list[Incoming] = []
     rows = db.execute(
-        text(
-            "select pl.item_code, pl.promised_date, pl.qty, coalesce(pl.base_qty, pl.qty) as base_qty, "
-            "pl.received_qty, coalesce(pl.short_closed_qty, 0) as short_closed "
-            "from po_line pl join po p on p.no = pl.po_no "
-            "where p.status = any(:ack) and p.ship_to_location = :loc and pl.status in ('open', 'part_received') "
-            "and pl.promised_date is not null and pl.item_code is not null"
-        ),
+        text(_SUPPLY),
         {"ack": list(ACKNOWLEDGED), "loc": location},
     ).mappings()
-    found: list[Incoming] = []
     for r in rows:
         qty = Decimal(r["qty"])
-        if qty <= 0:
-            continue
         per = Decimal(r["base_qty"]) / qty
         left = max(qty - Decimal(r["received_qty"]) - Decimal(r["short_closed"]), ZERO)
         if left > 0:
-            found.append(Incoming(str(r["item_code"]), mrp.quantity(left * per), r["promised_date"]))
+            found.append(
+                Incoming(
+                    str(r["item_code"]),
+                    mrp.quantity(left * per),
+                    rules.supply_date(r["promised_date"], r["promised_date"], today),
+                    f"order {r['item_code']}",
+                )
+            )
+    for r in db.execute(
+        text(
+            "select l.item_code, l.need_by, l.need_qty, l.issued_qty, l.reserved_qty, m.no "
+            "from material_request_line l join material_request m on m.no = l.mr_no "
+            "join material_requirement q on q.id = l.requirement_id "
+            "where l.status = 'open' and m.status = 'open' and q.source_kind = 'mrp' and l.location_code = :loc"
+        ),
+        {"loc": location},
+    ).mappings():
+        left = max(Decimal(r["need_qty"]) - Decimal(r["issued_qty"]) - Decimal(r["reserved_qty"]), ZERO)
+        if left > 0:  # what an earlier release is still buying for this place
+            found.append(Incoming(str(r["item_code"]), mrp.quantity(left), r["need_by"], f"requirement {r['no']}"))
     return found
 
 
@@ -202,23 +257,30 @@ def _read(db: Session, plan: str | None, today: date) -> Plan:
         names=names,
         on_hand=_on_hand(db, location),
         safety=reservation.safety_stock(db, places),
-        incoming=_incoming(db, location),
+        incoming=_supply(db, location, today),
         boms=versions,
         calendar=reference.calendar_for_location(db, location),
+        buffer=supply_dates.buffer_days(db),
     )
 
 
 # ---- the explosion -------------------------------------------------------------------------------
 
 
-def _in_time(incoming: Sequence[Incoming], needs: dict[str, date]) -> dict[str, Decimal]:
-    """Per item, the promised quantity that arrives by the day the item is needed."""
-    out: dict[str, Decimal] = {}
+def _in_time(
+    incoming: Sequence[Incoming], needs: dict[str, date], buffer: int, calendar: BusinessCalendar
+) -> dict[str, Decimal]:
+    """Per item, the incoming that is usable by its need date under D-5, each part given to one need only: the same
+    allocation the store check makes (`formulas/material.allocate_supply`)."""
+    by_item: dict[str, list[rules.Part]] = {}
     for part in incoming:
-        need = needs.get(part.item)
-        if need is None or part.promised > need:
-            continue
-        out[part.item] = out.get(part.item, ZERO) + part.qty
+        if part.item in needs:
+            by_item.setdefault(part.item, []).append(rules.Part(part.qty, part.promised, part.ref))
+    out: dict[str, Decimal] = {}
+    for item, parts in by_item.items():
+        need = needs[item]
+        got = rules.allocate_supply(parts, [(item, need, sum((p.qty for p in parts), ZERO))], buffer, calendar)
+        out[item] = sum((p.qty for p in got.get(item, [])), ZERO)
     return out
 
 
@@ -261,7 +323,9 @@ def _explode(read: Plan) -> list[mrp.Planned]:
     try:
         dry = mrp.explode(demands, read.parts, read.items, buckets({}), read.calendar)
         needs = {line.item: line.need_date for line in dry}
-        return mrp.explode(demands, read.parts, read.items, buckets(_in_time(read.incoming, needs)), read.calendar)
+        buffer = read.buffer
+        timed = _in_time(read.incoming, needs, buffer, read.calendar)
+        return mrp.explode(demands, read.parts, read.items, buckets(timed), read.calendar)
     except ValueError as exc:  # a bill of materials that loops through itself
         raise MrpError(str(exc)) from None
 
@@ -364,6 +428,7 @@ def run(db: Session, actor: Actor, *, plan: str | None = None, today: date | Non
         "bom_version": max(read.boms.values()) if read.boms else None,
         "boms": read.boms,
         "working_days_off": sorted(read.calendar.weekly_off),
+        "receiving_buffer_days": read.buffer,
         "rule": RULE_VERSION,
     }
     db.execute(text("update mrp_run set status = 'superseded' where status = 'done'"))
@@ -526,6 +591,22 @@ def run_detail(db: Session, run_no: str) -> dict[str, Any]:
 # ---- release ------------------------------------------------------------------------------------
 
 
+def _open_requirements(db: Session, location: str) -> dict[str, Decimal]:
+    """What earlier MRP releases are still buying at the place: per item, the part of an open requirement not issued or
+    set aside yet. A second release buys only the delta (G3, Q12)."""
+    rows = db.execute(
+        text(
+            "select l.item_code, sum(greatest(l.need_qty - l.issued_qty - l.reserved_qty, 0)) "
+            "from material_request_line l join material_request m on m.no = l.mr_no "
+            "join material_requirement q on q.id = l.requirement_id "
+            "where l.status = 'open' and m.status = 'open' and q.source_kind = 'mrp' and l.location_code = :loc "
+            "group by l.item_code"
+        ),
+        {"loc": location},
+    )
+    return {str(r[0]): Decimal(r[1]) for r in rows if Decimal(r[1]) > 0}
+
+
 def _make_rows(db: Session, run_id: int) -> list[dict[str, Any]]:
     rows = db.execute(
         text(
@@ -581,10 +662,17 @@ def release(db: Session, run_no: str, actor: Actor, *, today: date | None = None
         {"r": run_id},
     ).mappings()
     buy_lines = [dict(r) for r in buys]
+    carried = _open_requirements(db, str(location))
     if not buy_lines:
+        if not carried:
+            raise MrpError(
+                f"nothing is short in {head['no']}: every buy line is covered by stock, safety stock and the orders "
+                "already coming, so there is nothing to release"
+            )
         raise MrpError(
-            f"nothing is short in {head['no']}: every buy line is covered by stock, safety stock and the orders already "
-            "coming, so there is nothing to release"
+            f"nothing new is short in {head['no']}: every buy line is covered by stock, safety stock and the orders "
+            f"already coming, and {count(len(carried), 'item')} from an earlier release still wait with the store "
+            f"({', '.join(f'{i} {format_qty(q)}' for i, q in sorted(carried.items()))})."
         )
     import_id = db.execute(
         text(
@@ -622,6 +710,7 @@ def release(db: Session, run_no: str, actor: Actor, *, today: date | None = None
         head["no"],
         after={
             "requirements": [ln["item_code"] for ln in buy_lines],
+            "carried_from_earlier_releases": {i: str(q) for i, q in sorted(carried.items())},
             "location": location,
             "make": [ln["item_code"] for ln in makes],
             "demand_import": import_id,
@@ -646,7 +735,12 @@ def release(db: Session, run_no: str, actor: Actor, *, today: date | None = None
                 f"the requirements are with the store, but {no}'s check could not be proposed: {exc}"
             ) from None
         checks += [str(c["no"]) for c in proposed.checks]
-    return {"material_requests": made, "checks": checks, "make": makes}
+    return {
+        "material_requests": made,
+        "checks": checks,
+        "make": makes,
+        "carried": {i: str(q) for i, q in sorted(carried.items())},
+    }
 
 
 # ---- master data the screens draw ----------------------------------------------------------------

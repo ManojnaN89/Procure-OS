@@ -31,7 +31,7 @@ Reading a line: `name*` is part of the primary key, `name?` may be empty, then t
 
 ## Tenant database (one per company)
 
-189 tables.
+191 tables.
 
 **accounting_export** · id* bigint, period text, format text, vouchers int, debit num, credit num, content text, file_hash text, made_by text, made_at timestamptz
 
@@ -345,7 +345,9 @@ Reading a line: `name*` is part of the primary key, `name?` may be empty, then t
 
 **stock_check** · id* bigint, no text, mr_no text, as_of date, trigger text, status text, confirmed_by? text, confirmed_at? timestamptz, correction_reason? text, rule_version? text, created_at timestamptz, submit_after? bool
 
-**stock_check_line** · id* bigint, check_id bigint, mr_line_id bigint, item_code text, location_code text, uom text, need_by date, need_qty num, issued_qty num, reserved_qty num, usable num, quarantine num, blocked num, safety num, free num, timely num, late num, from_stock num, uncovered num, counted_qty? num, correction_reason? text
+**stock_check_line** · id* bigint, check_id bigint, mr_line_id bigint, item_code text, location_code text, uom text, need_by date, need_qty num, issued_qty num, reserved_qty num, usable num, quarantine num, blocked num, safety num, free num, timely num, late num, from_stock num, uncovered num, counted_qty? num, correction_reason? text, from_incoming num, stock_as_of? date
+
+**stock_count_proposal** · id* bigint, check_id? bigint, mr_no? text, mr_line_id? bigint, item_code text, location_code text, uom? text, books_qty num, counted_qty num, difference num, reason text, status text, proposed_by text, proposed_at timestamptz, decided_by? text, decided_at? timestamptz, decision_note? text
 
 **stock_hold** · id* bigint, item_code text, location_code text, quality text, qty num, left_qty num, reason text, reference? text, source text, import_id? text, gr_no? text, gr_line_no? int, parent_id? bigint, held_by text, held_at timestamptz, closed_at? timestamptz, closed_by_doc? text
 
@@ -382,6 +384,8 @@ Reading a line: `name*` is part of the primary key, `name?` may be empty, then t
 **supplier_selection_rule** · id* bigint, version int, effective_from date, effective_to? date, method text, weight_price num, weight_delivery num, weight_quality num, weight_payment_terms num, tie_break text, input_credit bool, note? text, created_by? text, created_at timestamptz
 
 **supplier_status_history** · id* bigint, supplier_code? text, at? timestamptz, from_status? text, to_status? text, reason? text, by_user? text
+
+**supply_peg** · id* bigint, po_no text, po_line_no int, item_code text, location_code text, mr_no text, mr_line_id bigint, qty num, pegged_by text, pegged_at date, created_at timestamptz
 
 **supply_risk** · task_id* int, po_no text, mr_no text, location_code text, lines jsonb, buffer_days int, outcome? text, note? text, closed_by? text, closed_at? timestamptz
 

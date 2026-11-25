@@ -88,21 +88,84 @@ class Part:
     ref: Any = None  # what the caller needs to name it (document, line, kind of date)
 
 
+# ---- D-5: acknowledged incoming counts only when it is usable before the need date -------------------
+#
+# One rule for both paths (the store check and MRP, Q11): supply counts for a need only when it arrives by the need-by
+# moved back the receiving and inspection buffer, `receiving_buffer_days` working days on the place's calendar. The
+# buffer is the QA lead time: goods promised before the need date but not usable by it are late, not cover. `in_time`
+# is the only comparison either path makes.
+
+
 def latest_arrival(need_by: date, buffer_days: int, calendar: BusinessCalendar) -> date:
     """The last day supply may arrive for a need: the need-by moved back `buffer_days` working days on the place's
-    calendar. A buffer of 0 is the need-by itself, whatever day it is."""
+    calendar (D-5: goods must be received and inspected before they are needed). A buffer of 0 is the need-by itself,
+    whatever day it is."""
     day = need_by
-    for _ in range(buffer_days):
+    left = max(int(buffer_days), 0)
+    while left > 0:
         day -= timedelta(days=1)
-        while not calendar.is_working_day(day):
-            day -= timedelta(days=1)
+        if calendar.is_working_day(day):
+            left -= 1
     return day
+
+
+def in_time(arrival: date, need_by: date, buffer_days: int, calendar: BusinessCalendar) -> bool:
+    """Whether supply arriving on `arrival` is usable by `need_by` under D-5: it is on or before the latest arrival.
+    Both the store check and MRP ask this, and nothing else."""
+    return arrival <= latest_arrival(need_by, buffer_days, calendar)
 
 
 def supply_date(promised: date | None, asked: date, today: date) -> date:
     """When a supply part is expected: the promise, else the date asked for; a date already passed with the goods not in
     counts as today."""
     return max(promised or asked, today)
+
+
+def allocate_supply(
+    parts: list[Part],
+    needs: list[tuple[Any, date, Decimal]],
+    buffer_days: int,
+    calendar: BusinessCalendar,
+) -> dict[Any, list[Part]]:
+    """Share acknowledged incoming among the needs of one item-location under D-5, each part used once (Q11).
+
+    `needs` is (key, need_by, want). Needs are served earliest first; a part goes to a need only when it is usable by
+    that need's date, so a part late for an early need can still cover a later one, and no two needs claim the same
+    quantity. Returns the parts given to each need, split to what it wanted.
+    """
+    queue = sorted(parts, key=lambda p: (p.date, str(p.ref)))
+    left = [p.qty for p in queue]
+    out: dict[Any, list[Part]] = {}
+    for key, need_by, want in sorted(needs, key=lambda n: (n[1], str(n[0]))):
+        got: list[Part] = []
+        need = max(want, ZERO)
+        for i, part in enumerate(queue):
+            if need <= 0:
+                break
+            if left[i] <= 0 or not in_time(part.date, need_by, buffer_days, calendar):
+                continue
+            take = min(need, left[i])
+            got.append(Part(take, part.date, part.ref))
+            left[i] -= take
+            need -= take
+        out[key] = got
+    return out
+
+
+# ---- freshness (the stock figure a check is confirmed on must be recent enough) ---------------------
+
+
+def fresh_enough(stock_date: date | None, as_of: date, days: int) -> bool:
+    """Whether a stock figure dated `stock_date` may be used on `as_of`: no older than `days` days. A figure with no
+    date at all (nothing ever moved at that place) is not stale."""
+    if stock_date is None or days <= 0:
+        return True
+    return (as_of - stock_date).days <= days
+
+
+def stock_age(stock_date: date | None, as_of: date) -> int | None:
+    """How many days old the stock figure is on `as_of` (None when it has no date)."""
+    return None if stock_date is None else (as_of - stock_date).days
 
 
 def time_phase(parts: list[Part], wants: list[Decimal]) -> list[list[Part]]:

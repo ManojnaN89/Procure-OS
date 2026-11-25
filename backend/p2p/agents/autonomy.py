@@ -46,6 +46,7 @@ LABELS = {
     "supplier.change": "Apply a small change a supplier asks for",
     "supplier.remind": "Chase a supplier by email",
     "planning.explain": "Explain a material request's shortages",
+    "stock_check.confirm": "Confirm a stock check without a person",
     "payment_run.approve": "Approve a payment run",
     "supplier.set_status": "Activate or block a supplier",
     "invoice.release_block": "Release a payment block on an invoice",

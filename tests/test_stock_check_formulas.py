@@ -25,6 +25,45 @@ def test_latest_arrival_moves_back_working_days_on_the_place_calendar() -> None:
     assert rules.latest_arrival(date(2026, 12, 7), 2, MON_FRI) == date(2026, 12, 3)
 
 
+def test_the_one_d5_comparison_is_the_latest_arrival() -> None:
+    # D-5: one function, asked by the store check and by MRP
+    assert rules.in_time(date(2026, 12, 3), date(2026, 12, 5), 2, MON_SAT)
+    assert rules.in_time(date(2026, 12, 4), date(2026, 12, 5), 1, MON_SAT)  # on the latest arrival
+    assert not rules.in_time(date(2026, 12, 4), date(2026, 12, 5), 2, MON_SAT)  # one day too late for the buffer
+    assert rules.in_time(date(2026, 12, 5), date(2026, 12, 5), 0, MON_SAT)
+    assert not rules.in_time(date(2026, 12, 6), date(2026, 12, 5), 0, MON_SAT)
+    assert rules.in_time(date(2026, 11, 26), date(2026, 12, 1), 2, MON_FRI)  # the holiday and the weekend skipped
+
+
+def test_acknowledged_supply_is_allocated_once_earliest_need_first() -> None:
+    # two needs, one order for 30 promised early and one for 20 promised after the early need
+    parts = [part("30", 3), part("20", 9)]
+    needs = [("late", date(2026, 12, 10), D(40)), ("early", date(2026, 12, 5), D(40))]
+    got = rules.allocate_supply(parts, needs, 0, MON_SAT)
+    check_early = [(p.qty, p.date.day) for p in got["early"]]
+    check_late = [(p.qty, p.date.day) for p in got["late"]]
+    assert check_early == [(D(30), 3)]
+    assert check_late == [(D(20), 9)]  # the part left, never the same one twice
+    # a part promised after a need's date cannot cover it, but it can cover a later one
+    got = rules.allocate_supply([part("30", 9)], [("early", date(2026, 12, 5), D(30)),
+                                                  ("late", date(2026, 12, 10), D(30))], 0, MON_SAT)  # fmt: skip
+    assert got["early"] == [] and [p.qty for p in got["late"]] == [D(30)]
+    # a need takes no more than it wants, and the rest goes on
+    got = rules.allocate_supply([part("50", 3)], [("early", date(2026, 12, 5), D(20)),
+                                                  ("late", date(2026, 12, 10), D(40))], 0, MON_SAT)  # fmt: skip
+    assert [p.qty for p in got["early"]] == [D(20)] and [p.qty for p in got["late"]] == [D(30)]
+
+
+def test_a_stock_figure_older_than_the_threshold_is_stale() -> None:
+    as_of = date(2026, 12, 5)
+    assert rules.fresh_enough(date(2026, 11, 20), as_of, 45)  # fifteen days old
+    assert rules.fresh_enough(date(2026, 10, 21), as_of, 45)  # exactly forty-five
+    assert not rules.fresh_enough(date(2026, 10, 20), as_of, 45)  # forty-six
+    assert rules.fresh_enough(None, as_of, 1)  # nothing ever moved there
+    assert rules.fresh_enough(date(2026, 1, 1), as_of, 0)  # no threshold: nothing is stale
+    assert rules.stock_age(date(2026, 11, 5), as_of) == 30 and rules.stock_age(None, as_of) is None
+
+
 def test_a_passed_date_with_nothing_in_counts_as_today() -> None:
     today = date(2026, 12, 7)
     assert rules.supply_date(date(2026, 12, 3), date(2026, 12, 1), today) == today
