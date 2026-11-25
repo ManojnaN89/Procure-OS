@@ -566,10 +566,22 @@ POLICIES: dict[str, tuple[str, str, str, str, str, float | None, float | None, t
         "app",
         "int",
         "Receiving buffer (working days)",
-        "Supply counts for a need only when it is due this many working days before the need-by date (rule Q17)",
+        "Supply counts for a need only when it is usable by it: the arrival plus this many working days of receiving and "
+        "inspection (rule D-5, used by the store check and MRP)",
         "0",
         0,
         10,
+        (),
+    ),
+    "stock_freshness_days": (
+        "app",
+        "int",
+        "Stock freshness (days)",
+        "A stock check is refused when the stock of a line it rests on last moved more than this many days before the "
+        "check; count the stock or refresh the stock data first",
+        "90",
+        1,
+        365,
         (),
     ),
     "late_supply_case_days": (

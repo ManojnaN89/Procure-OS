@@ -401,7 +401,8 @@ def test_the_api_takes_an_empty_body_and_shows_what_the_release_made(world: Worl
     assert client.get("/api/mrp/runs/MRP-2627-0002", headers=admin).json()["status"] == "superseded"
 
     released = client.post(f"/api/mrp/runs/{no}/release", headers=admin).json()
-    assert set(released) == {"material_requests", "checks", "make"}
+    assert set(released) == {"material_requests", "checks", "make", "carried"}
+    assert released["carried"] == {}  # nothing was released before this run
 
     # and after it the panel survives a reload
     after = client.get(f"/api/mrp/runs/{no}", headers=admin).json()

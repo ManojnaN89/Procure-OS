@@ -153,7 +153,8 @@ def test_a_deputy_takes_a_request_back_for_the_person_who_raised_it(apex: Apex, 
     made = intake.create_from_form(
         apex.db,
         apex.uid("production"),
-        [("RM-03", Decimal(50))],
+        # a service need is a draft immediately; a stocked need would wait for the store check (A5/M10)
+        [("SV-01", Decimal(1))],
         _today() + timedelta(days=14),
     )
     no = made.request_nos[0]

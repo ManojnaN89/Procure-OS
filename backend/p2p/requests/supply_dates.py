@@ -4,9 +4,13 @@ Each line's pegged supply (what `material_request_buy` links to it) is split int
 on an order line its promised date, else the date the order asked for; on a request line not yet ordered (open, or out
 for quotation) its need-by. A date already passed with the goods not in counts as today. The parts of one request line
 go earliest first to its material request lines earliest need-by first (as `material_request_cover` shares what arrived).
-A part counts for the need (timely) only when it comes by the line's latest arrival: its need-by moved back
-`receiving_buffer_days` working days on the calendar of the line's place. The rest is late. All of it is read here; the
-arithmetic is in formulas/material.py.
+A part counts for the need (timely) only when it is usable by the line's need-by under D-5: the arrival plus
+`receiving_buffer_days` working days of receiving and inspection on the calendar of the line's place (the one rule MRP
+nets with, `formulas/material.in_time`). The rest is late. All of it is read here; the arithmetic is in
+formulas/material.py.
+
+Which order line covers which material request line is kept on the line (`LineCover.ordered`), because a confirmation
+records it (`supply_peg`): MRP must never count an order line a material request already relies on twice.
 """
 
 from collections import defaultdict
@@ -57,6 +61,8 @@ _RFQS = """
     order by l.request_no, l.request_line_no, r.no desc
 """
 
+# acknowledged incoming at these places that no open purchase request and no stock check has pegged yet (D-5)
+
 
 @dataclass
 class LineCover:
@@ -73,6 +79,11 @@ class LineCover:
     @property
     def late(self) -> Decimal:
         return sum((p.qty for p in self.parts if p.date > self.latest_arrival), ZERO)
+
+    @property
+    def ordered(self) -> list[rules.Part]:
+        """The timely parts that stand on a purchase order the supplier has promised: what a confirmation pegs."""
+        return [p for p in self.parts if p.date <= self.latest_arrival and (p.ref or {}).get("doc_type") == "po"]
 
     def supply(self) -> list[dict[str, Any]]:
         """The parts as the screen and the planning tools show them."""

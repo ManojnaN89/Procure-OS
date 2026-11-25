@@ -11,8 +11,10 @@ from p2p.approvals.workflow import name_of, org_code_of
 from p2p.formulas.money import format_qty
 from p2p.platform import routing
 from p2p.platform.permissions import need_any, require
+from p2p.platform.sod import user
 from p2p.receiving import quality, safety
-from p2p.requests import shortages, supply_cases
+from p2p.receiving.stock import StockError
+from p2p.requests import shortages, stock_check, supply_cases
 
 router = APIRouter(tags=["stock"])
 Db = Annotated[Session, Depends(routing.tenant_session)]
@@ -126,3 +128,25 @@ def close_risk(task_id: int, payload: dict[str, Any], db: Db, ctx: Ctx) -> dict[
         return supply_cases.close(db, ctx.user_id, task_id, str(payload.get("outcome") or ""), payload.get("note"))
     except supply_cases.CaseError as exc:
         raise HTTPException(exc.status, str(exc)) from None
+
+
+Counts = Annotated[routing.TenantContext, Depends(require("material.manage"))]
+
+
+@router.get("/api/inventory/count-proposals")
+def list_count_proposals(db: Db, ctx: Viewer, status: str = "proposed") -> dict[str, Any]:
+    """The stock count proposals a second person has to decide (a correction the storekeeper made on a check)."""
+    if status not in ("proposed", "approved", "rejected"):
+        raise HTTPException(422, "status is proposed, approved or rejected")
+    return {"proposals": stock_check.count_proposals(db, status=status)}
+
+
+@router.post("/api/inventory/count-proposals/{proposal_id}/decide")
+def decide_count_proposal(proposal_id: int, payload: dict[str, Any], db: Db, ctx: Counts) -> dict[str, Any]:
+    """A second store person approves or refuses a count. Only approval writes the balance, as one count movement."""
+    try:
+        return stock_check.decide_count(
+            db, user(ctx.user_id), proposal_id, str(payload.get("decision") or ""), payload.get("note")
+        )
+    except (stock_check.StockCheckError, StockError) as exc:
+        raise HTTPException(422, str(exc)) from None

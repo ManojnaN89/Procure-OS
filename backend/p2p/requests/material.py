@@ -337,6 +337,7 @@ def _reserve_and_buy(
         return result
     taken, cuts = reservation.reserve(db, actor, rows, reservation.lock(db, rows), today=as_of, caps=caps)
     rejected = supply_dates.last_rejected(db, [r["id"] for r in rows])
+    dated = supply_dates.cover_by_date(db, [r for r in rows if r.get("basis") != "net"], as_of)
     heads = {
         str(r[0]): (str(r[1]), r[2])
         for r in db.execute(
@@ -358,7 +359,8 @@ def _reserve_and_buy(
                 r["requested_qty"], taken[r["id"]], last_rejected=rejected.get(r["id"]),
             )
         )  # fmt: skip
-        lacking = rules.still_short(r["need_qty"], r["issued_qty"], r["reserved_qty"], r["requested_qty"])
+        incoming_timely = dated[r["id"]].timely if r["id"] in dated else r["requested_qty"]
+        lacking = rules.still_short(r["need_qty"], r["issued_qty"], r["reserved_qty"], Decimal(0), incoming_timely)
         if lacking and not (automatic and r["id"] in rejected):
             short.setdefault(r["mr_no"], []).append((r, lacking))
     department = drafts.planning_department(db)
