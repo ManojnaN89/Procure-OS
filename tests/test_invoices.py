@@ -12,6 +12,7 @@ from test_receiving import _receive, _sent, store  # noqa: F401 - fixtures
 from test_sourcing import PASSWORD, Outbox, db, outbox  # noqa: F401 - fixtures
 
 from p2p.formulas import matching as m
+from p2p.invoices import notes
 from p2p.invoices import service as invoices
 from p2p.main import app
 from p2p.platform import permissions, proposals, users
@@ -354,7 +355,7 @@ def test_a_cancelled_original_does_not_make_its_replacement_a_copy(ledger: Sessi
 
 
 def test_a_credit_note_is_taken_in_against_its_invoice_and_needs_no_match(ledger: Session, outbox: Outbox) -> None:  # noqa: F811
-    po_no, _ = _goods(ledger, qty="10")
+    po_no, logins = _goods(ledger, qty="10")
     original = _invoice(ledger, po_no, "10", "100")
 
     credit = invoices.enter_invoice(
@@ -366,7 +367,10 @@ def test_a_credit_note_is_taken_in_against_its_invoice_and_needs_no_match(ledger
         1, as_of=TODAY,
     )  # fmt: skip
 
-    assert credit.status == "approved" and _row(ledger, credit.no)["type"] == "credit_note"
+    # block 12: a note waits for a second person; it never goes through the three-way match
+    assert credit.status == "received" and _row(ledger, credit.no)["type"] == "credit_note"
+    notes.approve(ledger, credit.no, logins["director"])
+    assert _row(ledger, credit.no)["status"] == "approved"
     assert ledger.execute(text("select invoiced_qty from po_line")).scalar_one() == D(
         "10"
     )  # a credit note changes no quantity

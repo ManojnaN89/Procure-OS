@@ -15,6 +15,7 @@ from test_non_po_invoices import _enter, _row, bills  # noqa: F401 - fixtures
 from test_orders import shop  # noqa: F401 - fixtures
 from test_sourcing import Outbox, db, outbox  # noqa: F401 - fixtures
 
+from p2p.invoices import notes
 from p2p.invoices import service as invoices
 from p2p.platform import routing
 
@@ -46,7 +47,9 @@ def test_d1_the_key_normalises_and_a_cancelled_original_is_no_twin(bills: Sessio
         ),
         bills.info["bills"]["ap"], as_of=TODAY,
     )  # fmt: skip
-    assert credit.status == "approved" and credit.duplicate_of is None
+    assert credit.status == "received" and credit.duplicate_of is None  # a note of the same number is no twin
+    notes.approve(bills, credit.no, bills.info["bills"]["finance"])
+    assert _row(bills, credit.no)["status"] == "approved"
 
 
 def test_d2_two_entries_at_once_leave_one_live_and_one_cancelled_copy(bills: Session) -> None:  # noqa: F811

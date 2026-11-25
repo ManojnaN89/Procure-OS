@@ -15,6 +15,8 @@ from test_sourcing import Outbox, db, outbox  # noqa: F401 - fixtures
 
 from p2p.orders import short_close
 from p2p.platform import proposals
+from p2p.platform.sod import user
+from p2p.requests import stock_check
 
 D = Decimal
 TODAY = date(2026, 11, 6)
@@ -187,6 +189,12 @@ def test_given_production_still_needs_the_balance_when_asked_then_the_need_goes_
 
     line = short.execute(text("select status, received_qty, short_closed_qty from po_line")).one()
     assert (line[0], D(line[1]), D(line[2])) == ("short_closed", D("40"), D("60"))
+    # the need goes back to the store as a stock check it confirms (nothing is set aside or bought before that)
+    check_id = short.execute(
+        text("select id from stock_check where mr_no = :m and status = 'proposed' order by id desc limit 1"),
+        {"m": mr_no},
+    ).scalar_one()
+    stock_check.confirm(short, user(logins["keeper"]), int(check_id), tenant=short.info["slug"])
     draft = short.execute(
         text("select justification from request where justification like :j order by no desc limit 1"),
         {"j": f"Short for {mo_no}%"},

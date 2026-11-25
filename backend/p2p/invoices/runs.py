@@ -638,9 +638,9 @@ def _remove_payment(db: Session, run_no: str, pay_no: str, why: str, actor: Acto
             text("update advance_request set status = 'approved', payment_no = null where id = :i"), {"i": request_id}
         )
         removed = [str(pay["po_no"] or pay_no)]
+    _release_item(db, run_no, pay_no)  # before the allocations go: they are what names the invoice to free
     db.execute(text("delete from payment_allocation where payment_no = :p"), {"p": pay_no})
     db.execute(text("delete from payment where no = :p"), {"p": pay_no})
-    _release_item(db, run_no, pay_no)
     for item in removed:
         audit.record(db, actor, "payment_run.item_removed", "payment_run", run_no, after={"item": item, "reason": why})
     _after_shrink(db, run_no, actor)

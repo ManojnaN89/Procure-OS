@@ -274,8 +274,8 @@ def enter_invoice(
         raise InvoiceError("the supplier's invoice number is needed")
     if data.type == "invoice" and not data.lines:
         raise InvoiceError("an invoice needs at least one line")
-    if data.type == "debit_note" and not data.ref_invoice_no:
-        raise InvoiceInputError("a debit note must say which invoice it is for")
+    # A debit note may be unlinked: block 12 raises one for an advance recovered (no invoice exists) and settles a
+    # refund against it; when it does name an invoice, that invoice must be the supplier's (checked below).
     bill = data.kind == "non_po"
     if bill and data.type != "invoice":
         raise InvoiceInputError("a note cannot be a bill without an order")

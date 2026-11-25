@@ -34,4 +34,4 @@ On **Invoices**, answer **No** to **Is there a purchase order?** for a utility, 
 
 ## GSTR-2B and statement differences
 
-**Close > GSTR-2B check** takes the portal's JSON or our CSV; the results show ours and theirs side by side and one task comes to you when anything is not matched. **Reconciliation > Supplier statements** lets you **Mark explained** a difference with a note.
+Under **Close**, **GSTR-2B check** takes the portal's JSON or our CSV; the results show ours and theirs side by side and one task comes to you when anything is not matched. Under **Reconciliation**, **Supplier statements** lets you **Mark explained** a difference with a note.
