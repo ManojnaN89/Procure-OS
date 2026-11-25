@@ -68,7 +68,7 @@ CAPABILITIES: dict[str, Capability] = {
         Capability(
             "sourcing", "Reads quotes, prepares RFQs", ("rfq.send", "rfq.award", "quote.read"),
             ("read_supplier_reply", "sourcing_note"), ("Buyer",), dropped_jobs=("sourcing_note",),
-            informs=("ranking", "negotiation_brief", "review_note"),
+            informs=("ranking", "negotiation_brief", "review_note", "consolidation"),
         ),
         Capability(
             "execution", "Supplier mail and order follow-up", ("po.send", "po.issue", "supplier.change", "supplier.remind"),
