@@ -2017,10 +2017,17 @@ def get_receipt(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
                 "rejected": _qty(ln["qty_rejected"]),
                 "excess": _qty(ln["qty_excess"]),
                 "excess_status": excess.get(int(ln["po_line_no"]), {}).get("status"),
-                "batch_no": ln["batch_no"],
-                "mfg_date": ln["mfg_date"].isoformat() if ln["mfg_date"] else None,
-                "expiry_date": ln["expiry_date"].isoformat() if ln["expiry_date"] else None,
-                "lot_id": ln["lot_id"],
+                # a line kept by batch shows which one, with its dates and what the lot is doing
+                **(
+                    {
+                        "batch_no": ln["batch_no"],
+                        "mfg_date": _day_iso(ln["mfg_date"]),
+                        "expiry_date": _day_iso(ln["expiry_date"]),
+                        "lot_id": ln["lot_id"],
+                    }
+                    if ln["batch_no"]
+                    else {}
+                ),
                 "reason": ln["reject_reason"],
                 "serials": [
                     {"serial": s["serial"], "status": s["status"]}

@@ -202,12 +202,12 @@ def reserve(
             for r in lines
         ]
         for r, (take, over) in zip(lines, rules.allocate(wants, free.get(place, Decimal(0))), strict=True):
-            if shelf is not None and (take or over):
-                take, over = shelf.fit(r["need_by"], take, over)
             if caps is not None and r["id"] in caps:
                 allowed = max(caps[r["id"]], Decimal(0))
                 over = min(over, max(allowed - take, Decimal(0)))
                 take = min(take, allowed)
+            if shelf is not None and (take or over):
+                take, over = shelf.fit(r["need_by"], take, over)
             taken[r["id"]] = take + over
             if not take + over:
                 continue

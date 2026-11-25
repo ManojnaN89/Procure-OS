@@ -39,6 +39,9 @@ BATCH_LEVEL = """
     from stock_lot l
     left join stock_opening o on o.item_code = l.item_code and o.location_code = l.location_code
     left join stock_movement s on s.lot_id = l.id and (o.as_of is null or s.date >= o.as_of)
+    -- a receipt reversed whole no longer holds its batch: its units are out of the books, so the batch is not stock
+    where l.gr_no is null
+       or exists (select 1 from goods_receipt g where g.no = l.gr_no and g.status = 'posted')
     group by l.id
 """
 
