@@ -1,50 +1,90 @@
 ﻿/**
- * BOMs: every bill of materials the ERP sends, one row per parent item, read only. A row expands to the whole tree the
- * planner and MRP work from: each component with its level, how much one parent takes, the scrap it carries and whether
- * it is made or bought. A parent that is itself a component of another parent appears inside that tree, indented.
+ * Bills of material: every bill the ERP sends, one row per parent item, read only. A row opens the whole tree in
+ * force today: each part with its place in the tree, how much one parent takes, the unit, the scrap it carries and
+ * whether the part is made or bought. The parent row stays where it is while its tree opens under it, and a part
+ * that is itself made folds away into itself, so a deep tree stays readable.
  */
 const BomsView = {
+  /** The parent cell is one button, so the whole row opens and closes the tree (no one-off stylesheet rule for it). */
+  TOGGLE_STYLE:
+    "display:flex;align-items:flex-start;gap:6px;width:100%;margin:0;padding:0;background:none;border:0;font:inherit;color:inherit;text-align:left;cursor:pointer;",
   rows: [],
   open: new Set(), // the parents the person left expanded
-  trees: {}, // what the API sent for a parent, so opening it again is instant
+  trees: {}, // what the API sent for a parent (or false when it could not be read), so opening it again is instant
+  filter: "",
+  seq: 0,
 
   async render(container, params) {
     const wanted = params && params.id ? masterCode(params.id) : "";
+    if (wanted) this.open.add(wanted);
+    this.filter = "";
     container.innerHTML = `
       <div class="page-header">
-        <h1>BOMs</h1>
+        <h1>Bills of material</h1>
         <p>Every bill of materials the ERP sends, parent by parent: what a make item needs, level by level</p>
-        <div id="bomSource"></div>
-        ${Master.readOnly("the ERP keeps the bills of materials; nothing is changed on this screen.")}
+        <div class="filter-bar" style="margin:var(--space-2) 0 0;">
+          <div id="bomSource"></div>
+          ${Master.readOnly("the ERP keeps the bills of materials; nothing is changed on this screen.")}
+        </div>
       </div>
-      <div id="bomBody"><div class="empty-state">Loading…</div></div>
+      <div id="bomBody">${UI.loadingState(4, "Loading the bills of material.")}</div>
     `;
+    const mine = ++this.seq;
     let payload;
     try {
       payload = await API.getJSON("/api/bom");
     } catch {
+      if (mine !== this.seq) return;
       const body = document.getElementById("bomBody");
-      if (body) body.innerHTML = `<div class="empty-state">Couldn't load the bills of materials. The ERP master may not be reachable from this company yet.</div>`;
+      if (body) {
+        body.innerHTML = UI.errorState({
+          title: "The bills of material could not load",
+          text: "Reload the page to try again. If it still fails, the ERP master may not be reachable from this company yet.",
+        });
+      }
       return;
     }
+    if (mine !== this.seq) return;
     const body = document.getElementById("bomBody");
     if (!body) return; // the person has already gone to another page
     this.rows = Array.isArray(payload) ? payload : (payload && (payload.boms || payload.items || payload.rows)) || [];
     const source = document.getElementById("bomSource");
     if (source) source.innerHTML = Master.sourceLine(payload);
+    this.draw(wanted);
+  },
+
+  draw(wanted) {
+    const body = document.getElementById("bomBody");
+    if (!body) return;
     if (!this.rows.length) {
-      body.innerHTML = `<div class="empty-state">No bills of materials yet. The ERP sends them with the item master when the Admin syncs the ERP connection.</div>`;
+      body.innerHTML = UI.emptyState({
+        title: "No bills of material yet",
+        text: "The ERP sends them with the item master when an Admin syncs the ERP connection.",
+        next: "open the ERP connection from the Admin group.",
+        icon: "ti-sitemap",
+      });
       return;
     }
     body.innerHTML = `
+      <div class="filter-bar">
+        <label class="table-search" style="min-width:240px;">
+          <i class="ti ti-search" aria-hidden="true"></i>
+          <span class="sr-only">Search a bill of materials by parent code or name</span>
+          <input id="bomSearch" type="search" autocomplete="off" placeholder="Search a parent item">
+        </label>
+        <span class="cell-muted" id="bomSummary" role="status" aria-live="polite">${plural(this.rows.length, "parent item")}</span>
+      </div>
       <div class="table-wrap">
         <table class="data-table">
-          <thead><tr><th>PARENT</th><th>NAME</th><th>VERSION</th><th>STATUS</th><th>EFFECTIVE FROM</th><th>LINES</th></tr></thead>
+          <thead><tr><th>Parent item</th><th>Version</th><th>Status</th><th>In force from</th><th>Components</th></tr></thead>
           <tbody>
             ${this.rows.map((row, index) => this.row(row, index)).join("")}
           </tbody>
         </table>
-      </div>`;
+      </div>
+    `;
+    const search = document.getElementById("bomSearch");
+    search.addEventListener("input", () => this.applyFilter());
     body.querySelectorAll(".bom-toggle").forEach((button) => {
       button.addEventListener("click", (event) => {
         event.stopPropagation();
@@ -53,26 +93,49 @@ const BomsView = {
     });
     body.querySelectorAll("tr[data-parent]").forEach((tr) => {
       tr.addEventListener("click", (event) => {
-        if (event.target.closest("a, button")) return;
-        this.toggle(tr.dataset.parent, Number(tr.dataset.index));
+        if (event.target.closest("a, button")) return; // the chevron and the item links go where the person meant
+        this.toggle(tr.dataset.code, Number(tr.dataset.index));
       });
     });
-    // a parent left open stays open, and a link from Items opens its own
-    if (wanted) this.open.add(wanted);
-    const opening = [...this.open];
-    this.open.clear();
-    opening.forEach((code) => {
-      const index = this.rows.findIndex((row) => String(row.parent_item_code || row.code) === code);
-      if (index >= 0) this.show(code, index);
-    });
-    if (wanted) {
-      const index = this.rows.findIndex((row) => String(row.parent_item_code || row.code) === wanted);
-      if (index >= 0) document.getElementById(`bom-detail-${index}`)?.scrollIntoView({ block: "nearest" });
-      else {
-        this.open.delete(wanted);
-        body.insertAdjacentHTML("afterbegin", `<div class="empty-state">There is no bill of materials for ${Master.esc(wanted)}.</div>`);
+    // a parent left open stays open, and a link from an item opens its own
+    [...this.open].forEach((code) => {
+      const index = this.indexOf(code);
+      if (index < 0) {
+        this.open.delete(code); // the ERP no longer sends it
+        return;
       }
+      this.show(code, index, { scroll: code === wanted }).catch(() => {});
+    });
+    if (wanted && this.indexOf(wanted) < 0) {
+      body.insertAdjacentHTML(
+        "afterbegin",
+        UI.callout("info", "No bill of materials for that item", `<p style="margin:0;">The ERP sent no bill of materials in force for <span class="doc-no">${Master.esc(wanted)}</span>. <a href="#/items/${encodeURIComponent(wanted)}">Open the item</a> to see whether it is made or bought.</p>`),
+      );
     }
+  },
+
+  indexOf(code) {
+    return this.rows.findIndex((row) => this.codeOf(row) === String(code));
+  },
+
+  codeOf(row) {
+    return String(row.parent_item_code || row.code || "");
+  },
+
+  nameOf(row) {
+    return String(row.parent_name || (row.bom && row.bom.parent_name) || "");
+  },
+
+  versionOf(row) {
+    return row.version ?? (row.bom && row.bom.version) ?? null;
+  },
+
+  statusOf(row) {
+    return row.status || (row.bom && row.bom.status) || "active";
+  },
+
+  effectiveOf(row) {
+    return row.effective_from || (row.bom && row.bom.effective_from) || null;
   },
 
   lineCount(row) {
@@ -82,76 +145,92 @@ const BomsView = {
   },
 
   row(row, index) {
-    const code = String(row.parent_item_code || row.code || "");
+    const code = this.codeOf(row);
+    const name = this.nameOf(row);
     const detailId = `bom-detail-${index}`;
-    return `<tr class="clickable" data-parent="${Master.esc(code)}" data-index="${index}">
+    const version = this.versionOf(row);
+    return `<tr class="clickable" data-parent="${Master.esc(code)}" data-index="${index}" data-code="${Master.esc(code)}" data-name="${Master.esc(name)}">
         <td>
           <button type="button" class="bom-toggle" data-code="${Master.esc(code)}" data-index="${index}"
-            aria-expanded="false" aria-controls="${detailId}"
-            style="display:inline-flex;align-items:center;gap:6px;background:none;border:0;padding:0;font:inherit;font-weight:var(--weight-medium);color:var(--text-primary);cursor:pointer;">
-            <i class="ti ti-chevron-right" aria-hidden="true" style="font-size:14px;color:var(--text-muted);"></i>${Master.esc(code)}
+            aria-expanded="false" aria-controls="${detailId}" style="${this.TOGGLE_STYLE}">
+            <i class="ti ti-chevron-right" aria-hidden="true" style="font-size:14px;color:var(--color-text-muted);flex-shrink:0;"></i>
+            <span style="min-width:0;">
+              <span class="doc-no" style="font-weight:var(--weight-medium);">${Master.esc(code)}</span>
+              <span class="cell-muted" style="display:block;">${Master.esc(name)}</span>
+            </span>
           </button>
         </td>
-        <td>${Master.esc(row.parent_name || (row.bom && row.bom.parent_name) || "")}</td>
-        <td>${Master.esc(row.version ?? (row.bom && row.bom.version) ?? "—")}</td>
-        <td>${statusBadge(row.status || (row.bom && row.bom.status) || "active")}</td>
-        <td>${formatDate(row.effective_from || (row.bom && row.bom.effective_from))}</td>
-        <td>${plural(this.lineCount(row), "line")}</td>
+        <td>${version === null || version === undefined ? `<span class="cell-muted">&mdash;</span>` : Master.esc(version)}</td>
+        <td>${statusBadge(this.statusOf(row))}</td>
+        <td class="nowrap">${this.effectiveOf(row) ? formatDate(this.effectiveOf(row)) : `<span class="cell-muted">&mdash;</span>`}</td>
+        <td class="nowrap">${this.lineCount(row)} <span class="cell-muted">at level 1</span></td>
       </tr>
       <tr id="${detailId}" data-for="${Master.esc(code)}" hidden>
-        <td colspan="6" style="padding:0;background:var(--surface-sunken);">
-          <div class="bom-tree" style="padding:10px 12px 14px 34px;"></div>
+        <td colspan="5" style="padding:0;background:var(--color-surface-sunken);">
+          <div class="bom-tree" style="padding:var(--space-3) var(--space-4) var(--space-4) var(--space-6);"></div>
         </td>
       </tr>`;
   },
 
-  /** The tree of one parent, from GET /api/bom/{parent}; the list's own lines stand in until it arrives. */
+  /** The tree of one parent, from GET /api/bom/{parent}; the list's own line count stands in until it arrives. */
   treeMarkup(code, row) {
-    const payload = this.trees[code] || (Array.isArray(row.lines) ? row.lines : null);
-    if (!payload) return `<span class="cell-muted" style="font-size:12.5px;">Opening…</span>`;
+    const payload = this.trees[code];
+    if (payload === undefined) return `<span class="cell-muted">Opening the bill of materials&hellip;</span>`;
+    if (payload && payload.state === "error") {
+      return UI.callout(
+        "warning",
+        "This bill of materials could not be read",
+        `<p style="margin:0;">Reload the page to try again. If it still fails, the ERP master may not be reachable from this company.</p>`,
+      );
+    }
+    if (payload && payload.state === "none") {
+      const version = this.versionOf(row);
+      return UI.callout(
+        "warning",
+        "No version of this bill is in force today",
+        `<p style="margin:0;">The newest the ERP sent is ${version === null || version === undefined ? "an earlier version" : `version ${Master.esc(version)}`}, and it is not active today. Nothing can be planned against its lines until it takes effect.</p>`,
+      );
+    }
     const rows = Master.bomRows(payload).filter((line) => line.code !== code);
-    if (!rows.length) return `<p class="cell-muted" style="margin:0;font-size:12.5px;">This bill of materials has no lines.</p>`;
-    return `<p class="cell-muted" style="margin:0 0 8px;font-size:11.5px;">Quantity per is what one ${Master.esc(row.parent_name || code)} takes. Scrap % is the allowance MRP adds to it.</p>
+    if (!rows.length) return `<p class="cell-muted" style="margin:0;">This bill of materials has no lines.</p>`;
+    const shape = Master.bomShape(rows);
+    const version = payload.version === null || payload.version === undefined ? "no version" : `version ${Master.esc(payload.version)}`;
+    return `
+      <div style="display:flex;gap:var(--space-4);align-items:baseline;flex-wrap:wrap;margin-bottom:var(--space-1);">
+        <span class="cell-muted">${version.charAt(0).toUpperCase() + version.slice(1)} &middot; in force from ${formatDate(payload.effective_from)}</span>
+        <span class="cell-muted">${plural(shape.lines, "line")} over ${plural(shape.levels, "level")}</span>
+        <a href="#/items/${encodeURIComponent(code)}" style="margin-left:auto;">Open the item</a>
+      </div>
+      <p class="cell-muted" style="margin:0 0 var(--space-2);">Quantity per is what one ${Master.esc(this.nameOf(row) || code)} takes. Scrap % is the allowance MRP adds to it.</p>
       ${Master.bomTable(rows)}`;
   },
 
-  async expand(code, index) {
+  async show(code, index, { scroll = false } = {}) {
     const detail = document.getElementById(`bom-detail-${index}`);
-    if (!detail) return;
-    const row = this.rows[index] || {};
-    if (!this.trees[code] && !Array.isArray(row.lines)) {
-      try {
-        this.trees[code] = await API.getJSON(`/api/bom/${encodeURIComponent(code)}`);
-      } catch {
-        this.trees[code] = null;
-        detail.hidden = false;
-        const box = detail.querySelector(".bom-tree");
-        if (box) box.innerHTML = `<p class="cell-muted" style="margin:0;font-size:12.5px;">Couldn't load this bill of materials.</p>`;
-        return;
-      }
-    }
-    if (!document.getElementById(`bom-detail-${index}`)) return; // the person has already gone to another page
-    const box = detail.querySelector(".bom-tree");
-    if (!box) return;
-    box.innerHTML = this.trees[code] || Array.isArray(row.lines)
-      ? this.treeMarkup(code, row)
-      : `<p class="cell-muted" style="margin:0;font-size:12.5px;">Couldn't load this bill of materials.</p>`;
-    Master.wireBomTree(box);
-  },
-
-  /** Opens one parent: its row and its tree, without scrolling (render calls this for what was left open). */
-  async show(code, index) {
-    const detail = document.getElementById(`bom-detail-${index}`);
+    const button = document.querySelector(`.bom-toggle[data-index="${index}"]`);
     if (!detail) return;
     this.open.add(code);
     detail.hidden = false;
-    const button = document.querySelector(`.bom-toggle[data-index="${index}"]`);
     if (button) {
       button.setAttribute("aria-expanded", "true");
       const icon = button.querySelector("i");
       if (icon) icon.className = "ti ti-chevron-down";
     }
-    await this.expand(code, index);
+    const box = detail.querySelector(".bom-tree");
+    if (!box) return;
+    if (this.trees[code] === undefined) {
+      box.innerHTML = `<span class="cell-muted">Opening the bill of materials&hellip;</span>`;
+      try {
+        this.trees[code] = await API.getJSON(`/api/bom/${encodeURIComponent(code)}`);
+      } catch (error) {
+        // a 404 is the API saying no version is in force today; anything else is the read itself failing
+        this.trees[code] = { state: String((error && error.message) || "").includes("(404)") ? "none" : "error" };
+      }
+    }
+    if (!document.getElementById(`bom-detail-${index}`)) return; // the person has already gone to another page
+    box.innerHTML = this.treeMarkup(code, this.rows[index] || {});
+    Master.wireBomTree(box);
+    if (scroll) detail.scrollIntoView({ block: "nearest" });
   },
 
   async toggle(code, index) {
@@ -167,7 +246,32 @@ const BomsView = {
       }
       return;
     }
+    if (this.trees[code] && this.trees[code].state === "error") delete this.trees[code]; // opening it again tries the read again
     await this.show(code, index);
-    detail?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  },
+
+  /** The search box hides the parents that do not match, and the trees of the ones it hides with them. */
+  applyFilter() {
+    const input = document.getElementById("bomSearch");
+    if (!input) return;
+    const needle = input.value.trim().toLowerCase();
+    this.filter = needle;
+    const hidden = new Set();
+    let shown = 0;
+    document.querySelectorAll("tbody tr[data-parent]").forEach((tr) => {
+      const hit = !needle || `${tr.dataset.code} ${tr.dataset.name}`.toLowerCase().includes(needle);
+      tr.hidden = !hit;
+      if (hit) shown += 1;
+      else hidden.add(tr.dataset.code);
+    });
+    document.querySelectorAll("tr[data-for]").forEach((detail) => {
+      detail.hidden = hidden.has(detail.dataset.for) || !this.open.has(detail.dataset.for);
+    });
+    const summary = document.getElementById("bomSummary");
+    if (summary) {
+      summary.textContent = needle
+        ? `${plural(shown, "parent item")} of ${this.rows.length}`
+        : plural(this.rows.length, "parent item");
+    }
   },
 };

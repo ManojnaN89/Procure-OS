@@ -1,10 +1,10 @@
-﻿/**
+/**
  * Items: the item master the ERP sends, read only. Every row says what we make and what we buy, the lead time the
- * planner works with, the least we order at a time and what is on the shelf. The Admin's platform-owned fields (GST,
- * HSN, standard price, ABC class) are shown, never edited here. A row opens the item, with its bill of materials.
+ * planner works with, the least we order at a time and what is on the shelf. A row opens the item: its planning
+ * figures, the fields the platform owns (GST, HSN, standard price, ABC class) and its bill of materials.
  *
  * `Master` (below) is the one place the three master-data screens share: how a row is escaped, how a quantity reads,
- * how "Source: ERP (simulated) · synced <time>" is written, and how a bill of materials is drawn.
+ * how "Source: ERP (simulated) · synced <time>" is written, and how a bill of materials is drawn and folded.
  */
 /** A code taken from the address bar: the router hands it over still encoded, so it is decoded once here. */
 function masterCode(value) {
@@ -16,13 +16,18 @@ function masterCode(value) {
 }
 
 const Master = {
+  /** The chevron that opens and closes a line of a bill of materials (no stylesheet rule of its own, so it is here). */
+  TOGGLE_STYLE:
+    "display:inline-flex;align-items:center;justify-content:center;width:16px;height:18px;margin:1px 2px 0 0;background:none;border:0;padding:0;color:var(--color-text-muted);cursor:pointer;flex-shrink:0;",
+  INDENT: 16,
+
   esc(value) {
     return String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
   },
 
   /** A quantity: the number as the ERP sent it, with no trailing zeros ("180.0000" reads "180"). */
   qty(value, place) {
-    if (value === null || value === undefined || value === "") return "—";
+    if (value === null || value === undefined || value === "") return "&mdash;";
     const n = Number(value);
     if (!Number.isFinite(n)) return this.esc(value);
     const text = n.toLocaleString(AppConfig.currencyLocale, { maximumFractionDigits: 4 });
@@ -31,7 +36,7 @@ const Master = {
 
   /** A percentage as the ERP sent it ("2.0000" reads "2%"). */
   pct(value) {
-    if (value === null || value === undefined || value === "") return "—";
+    if (value === null || value === undefined || value === "") return "&mdash;";
     return `${this.qty(value)}%`;
   },
 
@@ -62,28 +67,35 @@ const Master = {
     }
     const label = source && !/erp/i.test(String(source)) ? String(source) : "ERP (simulated)";
     // a list that reports no sync at all (locations) is named without a time; one that does says when, or that it has not
-    const when = synced ? ` · synced ${this.esc(this.when(synced))}` : knows ? " · not synced yet" : "";
-    return `<div class="cell-muted" style="font-size:11.5px;margin-top:4px;">Source: ${this.esc(label)}${when}</div>`;
+    const when = synced ? ` \u00b7 synced ${this.when(synced)}` : knows ? " \u00b7 not synced yet" : "";
+    return `<span class="src-tag"><span class="dot" aria-hidden="true"></span>${this.esc(`Source: ${label}${when}`)}</span>`;
   },
 
-  /** The sentence that says nobody edits this data on the screen. */
+  /** The sentence that says nobody edits this data on the screen (a block of its own: Locations uses it in its header). */
   readOnly(what) {
-    return `<div class="cell-muted" style="font-size:11.5px;margin-top:2px;">Read-only: ${this.esc(what)}</div>`;
+    return `<div class="cell-muted" style="font-size:11.5px;margin-top:4px;">Read-only: ${this.esc(what)}</div>`;
   },
 
-  /** Make or buy, as a badge: the word is always shown, so the colour is never the only signal. */
+  /** A value the API sent, or a quiet dash where it sent nothing. `render` formats the value; the default escapes it. */
+  dash(value, render) {
+    if (value === null || value === undefined || value === "") return `<span class="cell-muted">&mdash;</span>`;
+    return render ? render(value) : this.esc(value);
+  },
+
+  /** Make or buy, as a pill: the word is always shown, so the colour is never the only signal. */
   badge(makeOrBuy) {
     const kind = String(makeOrBuy || "").toLowerCase();
-    if (kind !== "make" && kind !== "buy") return `<span class="cell-muted">—</span>`;
-    const tone = kind === "make" ? "approved" : "sent";
-    return `<span class="badge badge-${tone}" style="font-size:11px;">${kind}</span>`;
+    if (kind === "make") return UI.pill("Make", "info");
+    if (kind === "buy") return UI.pill("Buy", "draft");
+    return `<span class="cell-muted">&mdash;</span>`;
   },
 
-  /** The rows of a bill of materials, whichever of the shapes the API sends: nested children, or flat lines with a level. */
+  /**
+   * The lines of a bill of materials, whichever of the shapes the API sends: nested children, or flat lines with a
+   * level (which is what /api/bom and /api/masters/items/{code} send).
+   */
   bomRows(payload) {
-    const nodes = Array.isArray(payload)
-      ? payload
-      : (payload && (payload.tree || payload.lines || (payload.bom && payload.bom.lines))) || [];
+    const nodes = Array.isArray(payload) ? payload : (payload && (payload.tree || payload.lines || (payload.bom && payload.bom.lines))) || [];
     if (!Array.isArray(nodes) || !nodes.length) return [];
     const nested = nodes.some((n) => n && (Array.isArray(n.children) || Array.isArray(n.components)));
     if (!nested) return this.withPaths(nodes.map((n) => this.bomRow(n, 1)));
@@ -92,14 +104,14 @@ const Master = {
     return this.withPaths(rows);
   },
 
-  /** Each line's place in the tree ("1.2"), and whether a line under it follows, so a parent can be folded away. */
+  /** Each line's place in the tree ("1", "1.2"), and whether a line under it follows, so a parent can be folded away. */
   withPaths(rows) {
     const counters = [];
     rows.forEach((row) => {
       const level = Math.max(1, row.level || 1);
-      counters.length = level;
-      for (let i = 0; i < level; i += 1) counters[i] = counters[i] || 1;
-      counters[level - 1] = (counters[level - 1] || 0) + 1;
+      counters.length = level; // a deeper count from an earlier branch starts again at 0
+      for (let i = 0; i < level; i += 1) counters[i] = counters[i] || 0;
+      counters[level - 1] += 1;
       row.path = counters.join(".");
     });
     rows.forEach((row, index) => {
@@ -132,32 +144,57 @@ const Master = {
     };
   },
 
-  /** A bill of materials as one table: every line with its level, the quantity for each and the scrap it carries. */
-  bomTable(payload) {
-    const rows = this.bomRows(payload);
-    if (!rows.length) return `<p class="cell-muted" style="font-size:12.5px;margin:0;">No lines on this bill of materials.</p>`;
+  /** How many lines the tree holds and how deep it goes, counted over the lines the API sent. */
+  bomShape(rows) {
+    const levels = rows.reduce((deepest, row) => Math.max(deepest, row.level || 1), 0);
+    return { lines: rows.length, levels };
+  },
+
+  /**
+   * A bill of materials as one table: every line with its place in the tree, the quantity one parent takes, the unit
+   * it is taken in, the scrap the line carries and whether the part is made or bought. Lines under a made part fold
+   * away into it, so a long tree stays readable; the parent line is never lost (`wireBomTree` folds them).
+   */
+  bomTable(rows) {
+    if (!rows.length) return `<p class="cell-muted" style="margin:0;">No lines on this bill of materials.</p>`;
     return `<div class="table-wrap">
-      <table class="data-table">
-        <thead><tr><th>LEVEL</th><th>COMPONENT</th><th>QTY PER</th><th>UNIT</th><th>SCRAP</th><th>MAKE OR BUY</th></tr></thead>
+      <table class="data-table" style="table-layout:fixed;min-width:640px;">
+        <colgroup>
+          <col style="width:60px;"><col><col style="width:96px;"><col style="width:56px;"><col style="width:64px;"><col style="width:104px;">
+        </colgroup>
+        <thead><tr><th>Level</th><th>Component</th><th style="white-space:normal;">Quantity per</th><th>Unit</th><th>Scrap</th><th>Make or buy</th></tr></thead>
         <tbody>
-          ${rows.map((r) => `<tr data-path="${this.esc(r.path)}" data-level="${this.esc(r.level)}">
-            <td class="cell-muted">${this.esc(r.level)}</td>
-            <td style="padding-left:${Math.max(0, (r.level - 1) * 18)}px;">
-              ${r.level > 1 ? '<span class="cell-muted" aria-hidden="true">↳ </span>' : ""}${r.has_children
-                ? `<button type="button" class="bom-node-toggle" aria-expanded="true" title="Hide or show the parts under this line"
-                     style="display:inline-flex;align-items:center;background:none;border:0;padding:0;margin-right:4px;color:var(--text-muted);cursor:pointer;">
-                     <i class="ti ti-chevron-down" aria-hidden="true" style="font-size:13px;"></i></button>`
-                : ""}${this.esc(r.name || r.code)}
-              ${r.name && r.code ? `<div class="cell-muted" style="font-size:11px;padding-left:${r.has_children ? 18 : 0}px;">${this.esc(r.code)}</div>` : ""}
-            </td>
-            <td>${this.qty(r.qty_per)}</td>
-            <td class="cell-muted">${this.esc(r.uom || "—")}</td>
-            <td>${this.pct(r.scrap_pct)}</td>
-            <td>${this.badge(r.make_or_buy)}</td>
-          </tr>`).join("")}
+          ${rows.map((row) => this.bomRowMarkup(row)).join("")}
         </tbody>
       </table>
     </div>`;
+  },
+
+  bomRowMarkup(row) {
+    const indent = Math.min(6, Math.max(0, row.level - 1)) * this.INDENT;
+    const label = this.esc(row.name || row.code || "this part");
+    const toggle = row.has_children
+      ? `<button type="button" class="bom-node-toggle" aria-expanded="true" aria-label="Hide the parts under ${label}" style="${this.TOGGLE_STYLE}"><i class="ti ti-chevron-down" aria-hidden="true" style="font-size:13px;"></i></button>`
+      : `<span aria-hidden="true" style="display:inline-block;width:18px;flex-shrink:0;"></span>`;
+    const name = row.code
+      ? `<a href="#/items/${encodeURIComponent(row.code)}">${label}</a>`
+      : label;
+    const code = row.code
+      ? `<span class="cell-muted doc-no" style="font-size:11px;">${this.esc(row.code)}</span>`
+      : "";
+    return `<tr data-path="${this.esc(row.path)}" data-level="${this.esc(row.level)}">
+      <td class="cell-muted nowrap"><span class="doc-no">${this.esc(row.path)}</span></td>
+      <td>
+        <div style="display:flex;align-items:center;gap:6px;padding-left:${indent}px;">
+          ${toggle}
+          <div style="min-width:0;">${name}${code ? ` ${code}` : ""}</div>
+        </div>
+      </td>
+      <td class="nowrap">${this.qty(row.qty_per)}</td>
+      <td class="cell-muted nowrap">${this.dash(row.uom)}</td>
+      <td class="nowrap">${this.pct(row.scrap_pct)}</td>
+      <td class="nowrap">${this.badge(row.make_or_buy)}</td>
+    </tr>`;
   },
 
   /** Makes the chevrons of a drawn bill of materials fold the lines under them. Called after the table is in the page. */
@@ -174,6 +211,8 @@ const Master = {
         if (open) table._collapsed.add(row.dataset.path);
         else table._collapsed.delete(row.dataset.path);
         button.setAttribute("aria-expanded", String(!open));
+        const label = row.querySelector("td:nth-child(2) a, td:nth-child(2) div div");
+        button.setAttribute("aria-label", `${open ? "Show" : "Hide"} the parts under ${label ? label.textContent.trim() : "this part"}`);
         const icon = button.querySelector("i");
         if (icon) icon.className = `ti ti-chevron-${open ? "right" : "down"}`;
         this.foldBomTree(table);
@@ -191,11 +230,14 @@ const Master = {
 };
 
 const ItemsView = {
-  // the filters stay as the person left them when they come back from an item
-  filters: { search: "", makeOrBuy: "" },
+  // the filters and the page stay as the person left them when they come back from an item
+  filters: { search: "", kind: "" },
+  pageNo: 1,
+  size: 50,
   rows: [],
   total: 0,
   seq: 0,
+  plant: undefined, // the plant the figures are read for, read once; undefined until it is known
 
   async render(container, params) {
     const code = params && params.id ? masterCode(params.id) : "";
@@ -203,36 +245,66 @@ const ItemsView = {
     return this.list(container);
   },
 
+  /**
+   * The place the lead time, safety stock and on-hand figures are for. The API reads the company's first plant
+   * unless it is told which one; the screen asks for that same plant by name, so the label and the figure agree.
+   */
+  async place() {
+    if (this.plant !== undefined) return this.plant;
+    try {
+      const rows = await API.getJSON("/api/masters/locations");
+      this.plant = (Array.isArray(rows) ? rows : []).find((row) => String(row.type || "").toLowerCase() === "plant") || null;
+    } catch {
+      this.plant = null; // the master still reads; the place is then the one the server picks
+    }
+    return this.plant;
+  },
+
   async list(container) {
     container.innerHTML = `
       <div class="page-header">
         <h1>Items</h1>
-        <p>The item master from the ERP: what we make, what we buy, and what is on the shelf</p>
-        <div id="itemSource"></div>
-        ${Master.readOnly("the ERP keeps the item master; nothing is changed on this screen, and the Admin's own fields are edited in Settings.")}
+        <p>The item master the ERP sends: what we make, what we buy, and what is on the shelf at the plant</p>
+        <div class="filter-bar" style="margin:var(--space-2) 0 0;">
+          <div id="itemSource"></div>
+          ${Master.readOnly("the ERP keeps the item master; nothing is changed on this screen, and the platform's own fields are edited in Settings.")}
+        </div>
       </div>
-      <div style="display:flex;gap:10px;align-items:center;margin-bottom:10px;flex-wrap:wrap;">
-        <input id="itemSearch" type="search" autocomplete="off" aria-label="Search items by code, name or category"
-          placeholder="Search code, name or category" value="${Master.esc(this.filters.search)}"
-          style="background:var(--surface-sunken);border:1px solid var(--border);color:var(--text-primary);border-radius:8px;padding:7px 10px;font-size:12.5px;min-width:260px;">
-        <select id="itemKind" aria-label="Show make items, buy items, or both"
-          style="background:var(--surface-sunken);border:1px solid var(--border);color:var(--text-primary);border-radius:8px;padding:7px 10px;font-size:12.5px;">
-          ${[["", "Make and buy"], ["make", "Make only"], ["buy", "Buy only"]].map(([value, label]) => `<option value="${value}"${value === this.filters.makeOrBuy ? " selected" : ""}>${label}</option>`).join("")}
-        </select>
-        <span class="cell-muted" id="itemSummary" role="status" style="font-size:12.5px;"></span>
+      <div class="filter-bar">
+        <label class="table-search" style="min-width:240px;">
+          <i class="ti ti-search" aria-hidden="true"></i>
+          <span class="sr-only">Search items by code or name</span>
+          <input id="itemSearch" type="search" autocomplete="off" placeholder="Search code or name" value="${Master.esc(this.filters.search)}">
+        </label>
+        ${[["", "All items"], ["make", "Make"], ["buy", "Buy"]]
+          .map(
+            ([value, label]) =>
+              `<button type="button" class="chip${value === this.filters.kind ? " is-on" : ""}" data-kind="${value}" aria-pressed="${value === this.filters.kind}">${label}</button>`,
+          )
+          .join("")}
+        <span class="cell-muted" id="itemSummary" role="status" aria-live="polite"></span>
       </div>
-      <div id="itemsBody">${UI.loadingState(4, "Loading the item master…")}</div>
+      <div id="itemsBody">${UI.loadingState(5, "Loading the item master.")}</div>
     `;
     const search = document.getElementById("itemSearch");
     let debounce;
     search.addEventListener("input", () => {
       this.filters.search = search.value.trim();
+      this.pageNo = 1;
       clearTimeout(debounce);
       debounce = setTimeout(() => this.load(), 250);
     });
-    document.getElementById("itemKind").addEventListener("change", (event) => {
-      this.filters.makeOrBuy = event.target.value;
-      this.load();
+    container.querySelectorAll(".chip[data-kind]").forEach((chip) => {
+      chip.addEventListener("click", () => {
+        this.filters.kind = chip.dataset.kind || "";
+        this.pageNo = 1;
+        container.querySelectorAll(".chip[data-kind]").forEach((other) => {
+          const on = other === chip;
+          other.classList.toggle("is-on", on);
+          other.setAttribute("aria-pressed", String(on));
+        });
+        this.load();
+      });
     });
     await this.load();
   },
@@ -248,68 +320,104 @@ const ItemsView = {
     const mine = ++this.seq;
     const body = document.getElementById("itemsBody");
     if (!body) return; // the person has already gone to another page
+    const plant = await this.place();
+    if (mine !== this.seq) return; // a later search replaced this one while the place was being read
     const params = new URLSearchParams();
     if (this.filters.search) params.set("search", this.filters.search);
-    if (this.filters.makeOrBuy) params.set("make_or_buy", this.filters.makeOrBuy);
-    const query = params.toString();
+    if (this.filters.kind) params.set("make_or_buy", this.filters.kind);
+    if (plant) params.set("location", plant.code);
+    params.set("page", String(this.pageNo));
+    params.set("size", String(this.size));
     let payload;
     try {
-      payload = await API.getJSON(`/api/masters/items${query ? `?${query}` : ""}`);
+      payload = await API.getJSON(`/api/masters/items?${params.toString()}`);
     } catch {
       if (mine !== this.seq) return;
-      body.innerHTML = `<div class="empty-state">Couldn't load the items. The ERP master may not be reachable from this company yet.</div>`;
+      body.innerHTML = UI.errorState({
+        title: "The items could not load",
+        text: "Reload the page to try again. If it still fails, the ERP master may not be reachable from this company yet.",
+      });
       return;
     }
-    if (mine !== this.seq) return; // a later search has replaced this one
+    if (mine !== this.seq) return;
     const { items, total } = this.unwrap(payload);
     this.total = total;
-    this.rows = this.match(items);
+    this.rows = items;
     const source = document.getElementById("itemSource");
     if (source) source.innerHTML = Master.sourceLine(payload);
     this.table();
   },
 
-  /** The same filter the server was asked for, so a row that does not match never shows even if the server sent it. */
-  match(items) {
-    const words = this.filters.search.toLowerCase();
-    const kind = this.filters.makeOrBuy;
-    return items.filter((item) => {
-      if (kind && String(item.make_or_buy || "").toLowerCase() !== kind) return false;
-      if (!words) return true;
-      return [item.code, item.name, item.category_code].some((v) => String(v || "").toLowerCase().includes(words));
-    });
+  /** How many items the API found, in the words the filter asked for. */
+  summaryText() {
+    const filtered = Boolean(this.filters.search || this.filters.kind);
+    const count = plural(this.total, "item");
+    return filtered ? `${count} ${this.total === 1 ? "matches" : "match"}` : count;
   },
 
   table() {
     const body = document.getElementById("itemsBody");
     const summary = document.getElementById("itemSummary");
     if (!body) return;
-    const filtered = Boolean(this.filters.search || this.filters.makeOrBuy);
-    if (summary) {
-      const count = plural(this.rows.length, "item");
-      summary.textContent = filtered ? `${count} ${this.rows.length === 1 ? "matches" : "match"}` : plural(this.total, "item");
-    }
+    if (summary) summary.textContent = this.summaryText();
+    const filtered = Boolean(this.filters.search || this.filters.kind);
     if (!this.rows.length) {
       body.innerHTML = filtered
-        ? `<div class="empty-state">No item matches that. Try another word, or show make and buy items.</div>`
-        : `<div class="empty-state">No items yet. The ERP sends the item master when the Admin syncs the ERP connection.</div>`;
+        ? UI.emptyState({
+            title: "No item matches that",
+            text: "Try another word, or show make and buy items together.",
+            icon: "ti-search",
+            compact: true,
+          })
+        : UI.emptyState({
+            title: "No items yet",
+            text: "The ERP sends the item master when an Admin syncs the ERP connection.",
+            next: "open the ERP connection from the Admin group.",
+            icon: "ti-box",
+          });
       return;
     }
     body.innerHTML = `
-      <div class="table-wrap">
+      <div class="table-wrap" id="tableWrap">
         <table class="data-table">
-          <thead><tr><th>CODE</th><th>NAME</th><th>CATEGORY</th><th>MAKE OR BUY</th><th>LEAD (DAYS)</th><th>MIN LOT</th><th>LOW LEVEL</th><th>ON HAND (USABLE)</th><th>SAFETY</th><th>STD PRICE</th><th>BOM</th></tr></thead>
+          <thead><tr><th>Item</th><th>Category</th><th>Make or buy</th><th>Lead time</th><th>Minimum lot</th><th>Low level</th><th>On hand</th><th>Standard price</th><th>BOM</th></tr></thead>
           <tbody>
             ${this.rows.map((item) => this.row(item)).join("")}
           </tbody>
         </table>
-      </div>`;
+      </div>
+      <p class="cell-muted" style="margin:var(--space-2) 0 0;">On hand is the usable stock ${this.plant ? `at ${Master.esc(this.plant.name || this.plant.code)}` : "at the plant the master reads"}: quarantine and blocked stock are held apart and are not counted. Quantities are in the item's own unit; the unit it is bought in is on the item.</p>
+      ${this.pager()}
+    `;
     body.querySelectorAll("tr[data-code]").forEach((tr) => {
       tr.addEventListener("click", (event) => {
-        if (event.target.closest("a")) return; // the code and the BOM link are links of their own
+        if (event.target.closest("a, button")) return; // the item's own link goes where the person meant
         window.location.hash = `#/items/${encodeURIComponent(tr.dataset.code)}`;
       });
     });
+    const previous = document.getElementById("itemPrev");
+    if (previous) previous.addEventListener("click", () => this.turn(-1));
+    const next = document.getElementById("itemNext");
+    if (next) next.addEventListener("click", () => this.turn(1));
+  },
+
+  /** The pages under a long master: only when the API says there are more items than one page holds. */
+  pager() {
+    const pages = Math.ceil(this.total / this.size);
+    if (pages <= 1) return "";
+    return `<div class="filter-bar" style="margin:var(--space-3) 0 0;justify-content:flex-end;">
+      <button type="button" class="btn btn-sm" id="itemPrev"${this.pageNo <= 1 ? " disabled" : ""}>Previous</button>
+      <span class="cell-muted">Page ${this.pageNo} of ${pages}</span>
+      <button type="button" class="btn btn-sm" id="itemNext"${this.pageNo >= pages ? " disabled" : ""}>Next</button>
+    </div>`;
+  },
+
+  turn(step) {
+    const pages = Math.ceil(this.total / this.size);
+    const next = Math.min(Math.max(1, this.pageNo + step), pages);
+    if (next === this.pageNo) return;
+    this.pageNo = next;
+    this.load();
   },
 
   /** Whether the API says this item has a bill of materials (it may send a flag, or the tree itself). */
@@ -318,83 +426,153 @@ const ItemsView = {
     return flag === true || flag === 1 || flag === "true" || flag === "yes" || Boolean(item.bom);
   },
 
+  /** A quantity with its unit, or a dash when the API sent none: never "— NOS". */
+  measured(value, unit) {
+    if (value === null || value === undefined || value === "") return `<span class="cell-muted">&mdash;</span>`;
+    return `${Master.qty(value)}${unit ? ` <span class="cell-muted">${Master.esc(unit)}</span>` : ""}`;
+  },
+
   row(item) {
     const code = String(item.code || "");
-    const unit = item.base_uom || "";
+    const made = String(item.make_or_buy || "").toLowerCase() === "make";
+    // has_bom is "a bill of materials in force today", so a made item without one says exactly that
     const bomCell = this.hasBom(item)
-      ? `<a href="#/boms/${encodeURIComponent(code)}" title="Open the bill of materials of ${Master.esc(code)}">BOM</a>`
-      : `<span class="cell-muted">—</span>`;
+      ? `<a href="#/boms/${encodeURIComponent(code)}">Open</a>`
+      : made
+        ? `<span class="cell-muted">None</span>`
+        : `<span class="cell-muted">&mdash;</span>`;
+    const lead = item.lead_days === null || item.lead_days === undefined
+      ? `<span class="cell-muted">&mdash;</span>`
+      : `${Master.qty(item.lead_days)} <span class="cell-muted">${Number(item.lead_days) === 1 ? "day" : "days"}</span>`;
+    // a unit it is bought in that is not the unit it is held in is worth saying here, not only on the item
+    const buys = item.purchase_uom && item.purchase_uom !== item.base_uom
+      ? `<div class="cell-muted" style="font-size:11px;">Buys in ${Master.esc(item.purchase_uom)}</div>`
+      : "";
     return `<tr class="clickable" data-code="${Master.esc(code)}">
-      <td><a href="#/items/${encodeURIComponent(code)}" style="font-weight:var(--weight-medium);">${Master.esc(code)}</a></td>
-      <td>${Master.esc(item.name || "")}</td>
-      <td class="cell-muted">${Master.esc(item.category_code || "—")}</td>
+      <td style="height:auto;">
+        <a href="#/items/${encodeURIComponent(code)}" class="doc-no">${Master.esc(code)}</a>
+        <div class="cell-muted">${Master.esc(item.name || "")}</div>
+        ${buys}
+      </td>
+      <td>${Master.dash(item.category_code)}</td>
       <td>${Master.badge(item.make_or_buy)}</td>
-      <td>${Master.qty(item.lead_days ?? item.lead_time_days ?? item.default_lead_days)}</td>
-      <td>${Master.qty(item.lot_size_min)}</td>
-      <td>${Master.qty(item.low_level_code)}</td>
-      <td>${Master.qty(item.on_hand ?? item.usable_on_hand, unit)}</td>
-      <td>${Master.qty(item.safety_stock ?? item.safety, unit)}</td>
-      <td>${item.standard_price === null || item.standard_price === undefined ? "—" : formatCurrency(item.standard_price)}</td>
+      <td>${lead}</td>
+      <td>${this.measured(item.lot_size_min, item.base_uom)}</td>
+      <td>${Master.dash(item.low_level_code, (value) => Master.qty(value))}</td>
+      <td>${this.measured(item.on_hand, item.base_uom)}</td>
+      <td>${item.standard_price === null || item.standard_price === undefined ? `<span class="cell-muted">&mdash;</span>` : formatCurrency(item.standard_price)}</td>
       <td>${bomCell}</td>
     </tr>`;
   },
 
+  /** One item: what MRP plans with, the fields the platform owns, its stock at the plant and its bill of materials. */
   async detail(container, code) {
     container.innerHTML = `
-      <div class="page-header">${UI.backLink("#/items", "Items")}<h1>${Master.esc(code)}</h1></div>
-      <div id="itemBody"><div class="empty-state">Loading…</div></div>
+      <div class="page-header">
+        ${UI.backLink("#/items", "Items")}
+        <h1>${Master.esc(code)}</h1>
+      </div>
+      <div id="itemBody">${UI.loadingState(4, "Loading this item.")}</div>
     `;
+    const plant = await this.place();
+    const query = plant ? `?location=${encodeURIComponent(plant.code)}` : "";
     let item;
     try {
-      item = await API.getJSON(`/api/masters/items/${encodeURIComponent(code)}`);
+      item = await API.getJSON(`/api/masters/items/${encodeURIComponent(code)}${query}`);
     } catch {
       const body = document.getElementById("itemBody");
-      if (body) body.innerHTML = `<div class="empty-state">Couldn't load this item. It may not be in the master the ERP sent.</div>`;
+      if (body) {
+        body.innerHTML = UI.errorState({
+          title: "That item could not load",
+          text: "It may not be in the master the ERP sent, or the code in the address is not right.",
+          action: `<a class="btn" href="#/items">Back to items</a>`,
+        });
+      }
       return;
     }
     if (!document.getElementById("itemBody")) return; // the person has already gone to another page
-    const bom = item.bom || null;
-    const fields = [
-      ["Item code", Master.esc(item.code || code)],
-      ["Category", Master.esc(item.category_code || "—")],
-      ["Kind", Master.esc(item.kind || "—")],
-      ["Base unit", Master.esc(item.base_uom || "—")],
-      ["Purchase unit", item.purchase_uom ? Master.esc(item.purchase_uom) : ""],
-      ["Make or buy", Master.badge(item.make_or_buy)],
-      ["Lead time", item.lead_days !== undefined && item.lead_days !== null ? `${Master.qty(item.lead_days)} days` : ""],
-      ["Minimum lot", item.lot_size_min !== undefined && item.lot_size_min !== null ? Master.qty(item.lot_size_min, item.base_uom) : ""],
-      ["Low-level code", item.low_level_code !== undefined && item.low_level_code !== null ? Master.qty(item.low_level_code) : ""],
-      ["Stock on hand (usable)", Master.qty(item.on_hand ?? item.usable_on_hand, item.base_uom)],
-      ["Safety stock", Master.qty(item.safety_stock ?? item.safety, item.base_uom)],
-      ["MOQ", item.moq !== undefined && item.moq !== null ? Master.qty(item.moq, item.purchase_uom || item.base_uom) : ""],
-      ["Description", item.description ? Master.esc(item.description) : ""],
-    ];
-    const bomMeta = bom
-      ? `<p class="cell-muted" style="margin:0 0 8px;font-size:12px;">Version ${Master.esc(bom.version ?? "—")} · ${statusBadge(bom.status || "active")} · effective from ${formatDate(bom.effective_from)}</p>`
-      : "";
-    container.innerHTML = `
-      <div class="page-header" style="margin-bottom:10px;">
-        ${UI.backLink("#/items", "Items")}
-        <h1 style="margin-top:6px;">${Master.esc(item.name || item.code || code)} ${Master.badge(item.make_or_buy)}</h1>
-        <p>${Master.esc(item.code || code)}${item.category_code ? ` · ${Master.esc(item.category_code)}` : ""}${item.kind ? ` · ${Master.esc(item.kind)}` : ""}</p>
-        ${Master.sourceLine(item)}
-        ${Master.readOnly("the ERP keeps the item master; nothing is changed on this screen.")}
-      </div>
-      <div class="panel" style="margin-bottom:16px;">
-        <div class="panel-title">Item</div>
-        ${UI.facts(fields)}
-      </div>
-      ${this.ownedPanel(item)}
-      <div class="panel">
-        <div class="panel-title">Bill of materials</div>
-        ${bom ? `${bomMeta}${Master.bomTable(bom)}` : `<p class="cell-muted" style="font-size:12.5px;margin:0;">No bill of materials: this item is bought as it is.${item.make_or_buy === "make" ? " A make item with no BOM cannot be exploded by MRP." : ""}</p>`}
-      </div>`;
+    container.innerHTML = this.page(item, plant);
     Master.wireBomTree(container);
   },
 
+  page(item, plant) {
+    const code = String(item.code || "");
+    const where = [
+      `<span class="doc-no">${Master.esc(code)}</span>`,
+      item.category_code ? Master.esc(item.category_code) : "",
+      item.kind ? Master.esc(item.kind) : "",
+      Master.badge(item.make_or_buy),
+    ].filter(Boolean).join(" &middot; ");
+    return `
+      <div class="page-header">
+        ${UI.backLink("#/items", "Items")}
+        <h1>${Master.esc(item.name || code)}</h1>
+        <p>${where}</p>
+        <div class="filter-bar" style="margin:var(--space-2) 0 0;">
+          <div id="itemSource">${Master.sourceLine(item)}</div>
+          ${Master.readOnly("the ERP keeps the item master; nothing is changed on this screen.")}
+        </div>
+      </div>
+      ${this.bomCard(item)}
+      <div class="card-grid" style="margin-top:var(--space-3);">
+        ${this.itemCard(item)}
+        ${this.planningCard(item)}
+        ${this.stockCard(item, plant)}
+        ${this.ownedCard(item)}
+      </div>`;
+  },
+
+  /** The bill of materials in force today, level by level; a part that is made shows what it is made of. */
+  bomCard(item) {
+    const bom = item.bom || null;
+    if (!bom) {
+      const made = String(item.make_or_buy || "").toLowerCase() === "make";
+      return UI.card({
+        title: "Bill of materials",
+        body: UI.callout(
+          "info",
+          "No bill of materials",
+          `<p style="margin:0;">${made
+            ? "This item is made, but no bill of materials is in force today, so MRP cannot explode it into parts."
+            : "This item is bought as it is: it needs no bill of materials."}</p>
+           <p style="margin:var(--space-2) 0 0;"><a href="#/boms">See every bill of materials the ERP sent</a></p>`,
+        ),
+      });
+    }
+    const rows = Master.bomRows(bom);
+    const shape = Master.bomShape(rows);
+    const version = bom.version === null || bom.version === undefined ? "no version" : `version ${bom.version}`;
+    return UI.card({
+      title: "Bill of materials",
+      sub: `${Master.esc(version.charAt(0).toUpperCase() + version.slice(1))} &middot; in force from ${formatDate(bom.effective_from)} &middot; ${plural(shape.lines, "line")} over ${plural(shape.levels, "level")}`,
+      body: `
+        <p class="cell-muted" style="margin:0 0 var(--space-2);">Quantity per is what one ${Master.esc(item.name || item.code)} takes. Scrap is the allowance MRP adds for what the process loses. The number on the left is the line's place in the tree.</p>
+        <div id="itemBom">${Master.bomTable(rows)}</div>`,
+    });
+  },
+
+  /** Lead time, minimum lot and low-level code: the figures MRP plans back from the need-by date with. */
+  planningCard(item) {
+    const unit = item.base_uom || "";
+    const rows = [
+      ["Make or buy", Master.badge(item.make_or_buy)],
+      ["Lead time", item.lead_days === null || item.lead_days === undefined ? "" : `${Master.qty(item.lead_days)} ${Number(item.lead_days) === 1 ? "day" : "days"}`],
+      ["Minimum lot", item.lot_size_min === null || item.lot_size_min === undefined ? "" : Master.qty(item.lot_size_min, unit)],
+      ["Low-level code", item.low_level_code === null || item.low_level_code === undefined ? "" : Master.qty(item.low_level_code)],
+      ["Minimum order quantity", item.moq === null || item.moq === undefined ? "" : Master.qty(item.moq, item.purchase_uom || unit)],
+    ].filter(([, value]) => value !== "" && value !== null && value !== undefined);
+    return UI.card({
+      title: "Planning",
+      sub: "What MRP works with for this item.",
+      body: `<dl class="facts">${rows
+        .map(([label, value]) => `<div><dt>${Master.esc(label)}</dt><dd>${value}</dd></div>`)
+        .join("")}</dl>
+      <p class="cell-muted" style="margin:var(--space-3) 0 0;">The lead time is read at the plant; a planned quantity is rounded up to the minimum lot and never ordered below the minimum order quantity. The low-level code is the ERP's planning level for the item.</p>`,
+    });
+  },
+
   /** The fields the platform owns (GST, HSN, standard price, ABC class): shown here, changed only by an Admin in Settings. */
-  ownedPanel(item) {
-    const edit = `<span class="cell-muted" style="font-size:11px;">Edited in Settings</span>`;
+  ownedCard(item) {
     const gst = item.gst_rate ?? item.gst_rate_override ?? item.gst_rate_pct;
     const rows = [
       ["Standard price", item.standard_price === null || item.standard_price === undefined ? "" : formatCurrency(item.standard_price)],
@@ -403,12 +581,43 @@ const ItemsView = {
       ["ABC class", item.abc_class || ""],
     ].filter(([, value]) => value !== "" && value !== null && value !== undefined);
     if (!rows.length) return "";
-    return `<div class="panel" style="margin-bottom:16px;">
-      <div class="panel-title">Platform-owned fields</div>
-      <p class="cell-muted" style="font-size:12px;margin:0 0 8px;">These belong to the platform, not to the ERP: the sync never changes them, and only an Admin edits them in Settings.</p>
-      <dl class="facts">
-        ${rows.map(([label, value]) => `<div><dt>${Master.esc(label)}</dt><dd>${Master.esc(value)} ${edit}</dd></div>`).join("")}
-      </dl>
-    </div>`;
+    return UI.card({
+      title: "Fields the platform owns",
+      sub: "The ERP never changes these; an Admin edits them in Settings.",
+      body: `<dl class="facts">${rows
+        .map(([label, value]) => `<div><dt>${Master.esc(label)}</dt><dd>${value}</dd></div>`)
+        .join("")}</dl>`,
+    });
+  },
+
+  itemCard(item) {
+    return UI.card({
+      title: "Item",
+      body: UI.facts([
+        ["Item code", `<span class="doc-no">${Master.esc(item.code || "")}</span>`],
+        ["Name", Master.esc(item.name || "")],
+        ["Category", Master.dash(item.category_code)],
+        ["Kind", Master.dash(item.kind)],
+        ["Base unit", Master.dash(item.base_uom)],
+        ["Purchase unit", Master.dash(item.purchase_uom)],
+        ["Description", Master.dash(item.description)],
+      ]),
+    });
+  },
+
+  /** Stock at the plant the rest of the screen reads: usable only, and said so. */
+  stockCard(item, plant) {
+    const unit = item.base_uom || "";
+    const title = plant ? `Stock at ${plant.name || plant.code}` : "Stock at the plant";
+    return UI.card({
+      title,
+      body: `
+        <dl class="facts facts-stack">
+          <div><dt>On hand (usable)</dt><dd>${this.measured(item.on_hand, unit)}</dd></div>
+          <div><dt>Safety stock</dt><dd>${this.measured(item.safety_stock, unit)}</dd></div>
+        </dl>
+        <p class="cell-muted" style="margin:var(--space-3) 0 var(--space-3);">Usable stock only: quarantine and blocked stock are held apart and are not counted here.</p>
+        <a class="btn btn-sm" href="#/inventory">Open Stock</a>`,
+    });
   },
 };
