@@ -1,0 +1,219 @@
+"""A person's manual request (WP5): the form and the plain-words intake make the same material request for what the store
+can supply, and a purchase request for what it cannot; the cost centre and account are derived from the masters (or chosen)
+and reach the purchase request the store check raises; files attached to the request are kept on it.
+
+Worked on the main demo company, Apex Pumps, where Production (PRD) has two cost centres at the Chakan plant.
+"""
+
+from datetime import date
+from decimal import Decimal
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import text
+from stock_check_support import confirm_all
+from test_intake_agent import gateway, reading
+from test_material_requests import Apex, apex, company  # noqa: F401 - fixtures
+
+from p2p.agents import intake
+from p2p.formulas.calendar import business_today
+from p2p.main import app
+from p2p.platform.sod import user
+
+client = TestClient(app)
+D = Decimal
+PLANT = "PLT-CKN"
+NEED = date(2026, 12, 20)
+
+
+def _material_requests(apex: Apex) -> list[dict[str, object]]:
+    return [
+        dict(r)
+        for r in apex.db.execute(
+            text(
+                "select no, source_kind, requested_by, department_code, location_code, need_by, priority, reason, "
+                "cost_centre_code, gl_code from material_request order by no"
+            )
+        ).mappings()
+    ]
+
+
+def _asked(apex: Apex, mr_no: str) -> dict[str, object]:
+    return dict(
+        apex.db.execute(
+            text(
+                "select l.item_code, l.need_qty, l.uom, r.requirement_kind, r.source_kind, r.demand_key "
+                "from material_request_line l join material_requirement r on r.id = l.requirement_id where l.mr_no = :n"
+            ),
+            {"n": mr_no},
+        )
+        .mappings()
+        .one()
+    )
+
+
+def _bought(apex: Apex) -> list[dict[str, object]]:
+    """The purchase request lines the store check raised for a manual request, with where they are charged."""
+    return [
+        dict(r)
+        for r in apex.db.execute(
+            text(
+                "select l.item_code, l.qty, l.cost_centre_code, l.gl_code, r.no as request_no, r.status "
+                "from request_line l join request r on r.no = l.request_no order by l.item_code"
+            )
+        ).mappings()
+    ]
+
+
+def test_a_mixed_request_makes_one_material_request_and_one_purchase_request(apex: Apex) -> None:
+    made = intake.create_from_form(
+        apex.db,
+        apex.uid("production"),
+        [("RM-01", D(5)), ("SV-01", D(1))],
+        NEED,
+        PLANT,
+        "Calibration after the overhaul",
+        today=business_today(),
+    )
+
+    assert made.status == "drafted" and len(made.material_request_nos) == 1 and len(made.request_nos) == 1
+    (mr,) = made.material_request_nos
+    (no,) = made.request_nos
+    assert _asked(apex, mr)["item_code"] == "RM-01"  # the store is asked for the good
+    (line,) = apex.db.execute(
+        text("select item_code, free_text, qty from request_line where request_no = :n"), {"n": no}
+    ).all()
+    assert (line.item_code, line.free_text, line.qty) == ("SV-01", None, D(1))  # the service is bought
+    assert "material request" in made.message and no in made.message
+
+
+def test_the_form_and_the_plain_words_intake_make_the_same_material_request(apex: Apex) -> None:
+    typed = intake.create_from_form(
+        apex.db, apex.uid("production"), [("RM-06", D(12))], NEED, PLANT, "spares", today=business_today()
+    )
+    gw, _ = gateway(reading([("RM-06", 12)], need_by=NEED.isoformat()))
+    said = intake.handle(apex.db, apex.slug, apex.uid("production"), f"need 12 RM-06 by 20 Dec 2026 at {PLANT}", gw)
+
+    assert said.status == "drafted" and len(said.material_request_nos) == 1
+    heads = _material_requests(apex)
+    assert len(heads) == 2
+    same = ("source_kind", "requested_by", "department_code", "location_code", "need_by")
+    assert {tuple(h[k] for k in same) for h in heads} == {("manual", "U01", "PRD", PLANT, NEED)}
+    assert {_asked(apex, str(h["no"]))["item_code"] for h in heads} == {"RM-06"}
+    assert len(typed.material_request_nos) == len(said.material_request_nos) == 1
+
+
+def test_the_cost_centre_and_account_reach_the_purchase_request(apex: Apex) -> None:
+    made = intake.create_from_form(
+        apex.db, apex.uid("production"), [("RM-01", D(5))], NEED, PLANT, "castings", today=business_today()
+    )
+
+    # the department's own cost centre at the plant, and the item's account, are on the material request
+    (head,) = _material_requests(apex)
+    assert (head["cost_centre_code"], head["gl_code"]) == ("CC-PRD", None)
+    confirm_all(apex.db, user(apex.uid("store")), tenant=apex.slug)
+    (line,) = _bought(apex)
+    assert (line["item_code"], line["cost_centre_code"], line["gl_code"]) == ("RM-01", "CC-PRD", "1410")
+    assert made.material_request_nos == [head["no"]]
+
+
+def test_a_chosen_cost_centre_overrides_the_derived_one_and_a_wrong_one_is_refused(apex: Apex) -> None:
+    with pytest.raises(intake.FormError, match="no active cost centre"):
+        intake.create_from_form(
+            apex.db, apex.uid("production"), [("RM-01", D(5))], NEED, PLANT, None,
+            today=business_today(), cost_centre="CC-NOPE",
+        )  # fmt: skip
+    made = intake.create_from_form(
+        apex.db, apex.uid("production"), [("RM-01", D(5))], NEED, PLANT, None,
+        today=business_today(), cost_centre="CC-MNT",
+    )  # fmt: skip
+
+    (head,) = _material_requests(apex)
+    assert head["cost_centre_code"] == "CC-MNT"
+    confirm_all(apex.db, user(apex.uid("store")), tenant=apex.slug)
+    (line,) = _bought(apex)
+    assert line["cost_centre_code"] == "CC-MNT" and made.material_request_nos
+
+
+def test_a_department_with_several_cost_centres_is_asked_which_one(apex: Apex) -> None:
+    # PRD has its own cost centre (CC-PRD) at the plant: with it gone, the two that remain are nobody's own
+    apex.db.execute(text("update cost_centre set active = false where code = 'CC-PRD'"))
+    apex.db.execute(
+        text(
+            "insert into cost_centre (code, name, department_code, location_code, active) values "
+            "('CC-PLANT', 'Plant overheads', 'PRD', :l, true), ('CC-TOOL', 'Tool room', 'PRD', :l, true)"
+        ),
+        {"l": PLANT},
+    )
+    apex.db.commit()
+    try:
+        gw, _ = gateway(reading([("RM-01", 3)], need_by="2026-12-20"), reading([("RM-01", 3)], need_by="2026-12-20"))
+
+        asked = intake.handle(apex.db, apex.slug, apex.uid("production"), f"need 3 RM-01 by 20 Dec 2026 at {PLANT}", gw)
+        assert (asked.status, asked.asked) == ("question", "cost_centre"), asked.message
+        assert "CC-PLANT" in asked.message and "CC-TOOL" in asked.message and _material_requests(apex) == []
+        done = intake.handle(apex.db, apex.slug, apex.uid("production"), "the tool room one", gw)
+
+        assert done.status == "drafted"
+        (head,) = _material_requests(apex)
+        assert head["cost_centre_code"] == "CC-TOOL" and head["department_code"] == "PRD"
+    finally:  # the company's own cost centres come back for the tests after this one
+        apex.db.rollback()
+        apex.db.execute(text("delete from cost_centre where code in ('CC-PLANT', 'CC-TOOL')"))
+        apex.db.execute(text("update cost_centre set active = true where code = 'CC-PRD'"))
+        apex.db.commit()
+
+
+def test_a_date_written_as_words_is_asked_to_be_made_firm(apex: Apex) -> None:
+    gw, _ = gateway(reading([("RM-01", 2)], need_by="2026-12-14"), reading([("RM-01", 2)], need_by="2026-12-20"))
+
+    asked = intake.handle(apex.db, apex.slug, apex.uid("production"), f"need 2 RM-01 next week at {PLANT}", gw)
+    assert (asked.status, asked.asked) == ("question", "firm_date")
+    assert "next week" in asked.message and _material_requests(apex) == []
+    done = intake.handle(apex.db, apex.slug, apex.uid("production"), "by 20 Dec 2026", gw)
+
+    assert done.status == "drafted"
+    (head,) = _material_requests(apex)
+    assert head["need_by"] == date(2026, 12, 20)
+
+
+def test_a_file_uploaded_with_the_request_is_kept_on_what_the_store_was_asked(apex: Apex) -> None:
+    headers = apex.headers("production", "Requester")
+    drawn = client.post(
+        "/api/files",
+        files={"file": ("drawing.pdf", b"%PDF-1.4 a drawing", "application/pdf")},
+        headers=headers,
+    )
+    assert drawn.status_code == 201
+    file_id = drawn.json()["id"]
+
+    saved = client.post(
+        "/api/requisitions",
+        json={
+            "lines": [{"item_code": "RM-01", "qty": "5"}],
+            "need_by": NEED.isoformat(),
+            "location": PLANT,
+            "attachment_ids": [file_id],
+        },
+        headers=headers,
+    )
+
+    assert saved.status_code == 200 and saved.json()["material_request_nos"]
+    (mr,) = saved.json()["material_request_nos"]
+    apex.db.rollback()
+    assert apex.db.execute(text("select linked_type, linked_id from document where id = :i"), {"i": file_id}).one() == (
+        "material_request",
+        mr,
+    )
+    # a file already on another document may not be attached to a second one
+    again = client.post(
+        "/api/requisitions",
+        json={
+            "lines": [{"item_code": "RM-01", "qty": "1"}],
+            "need_by": NEED.isoformat(),
+            "location": PLANT,
+            "attachment_ids": [file_id],
+        },
+        headers=headers,
+    )
+    assert again.status_code == 422 and "not one of your files" in again.json()["detail"]

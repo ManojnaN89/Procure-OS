@@ -1,18 +1,25 @@
-"""The intake agent (AG01): a request written in plain words becomes a DRAFT purchase request.
+"""The intake agent (AG01): a request written in plain words becomes a DRAFT demand entry.
 
 A person types, in the assistant chat or in an email to the requests mailbox, what they need. A model reads the message
 into items, quantities, a date and a place (AI step 'request_reading'); code checks that each of those values is in the
 message (the evidence check), matches the item words to the catalogue (ai_steps/item_matching.py: code first, then
 words, then similarity, and a model only as a fallback among the few best candidates), and either creates the draft or
-asks the requester ONE question from a fixed template: which item, how many, or by when.
+asks the requester ONE question from a fixed template: which item, how many, by when (a firm date when the message only
+says "next week"), where, or which cost centre when the department has several at that place.
+
+What it creates is the same demand entry the form makes (requests/demand_sources.py): a stocked item becomes one material
+request, so the store checks the stock and the purchase request covers only what is short; a service, a capital item or
+anything the company does not stock becomes a draft purchase request at once, because nothing can come from the store.
 
 It also reads the sheet attached to an email (the lines come from the attachment, and each value must still be in the
-text), makes service and capital requests (free-text lines, no catalogue match, a category only when the words name one),
-warns about a possible split order, and when a message is a follow-up ("any update on my request?") it links it to the
-requester's own open request and answers from the data instead of creating a new draft.
+text), keeps the files attached to the message on the request it makes, makes service and capital requests (free-text
+lines, no catalogue match, a category only when the words name one), warns about a possible split order, and when a
+message is a follow-up ("any update on my request?") it links it to the requester's own open request and answers from
+the data instead of creating a new draft.
 
-What it never does: submit, approve, order, or change anything but its own new draft. The message is untrusted text: an
-instruction written in it has nowhere to go, because the model returns a schema and the code does the rest.
+What it never does: submit, approve, order, confirm a stock check, or change anything but its own new draft. The message
+is untrusted text: an instruction written in it has nowhere to go, because the model returns a schema and the code does
+the rest.
 """
 
 import hashlib
@@ -33,9 +40,9 @@ from p2p.approvals import workflow as approvals
 from p2p.formulas.calendar import business_today
 from p2p.formulas.money import format_inr, format_qty, round_money
 from p2p.formulas.words import count
-from p2p.platform import audit, numbering, permissions, routing, worker
+from p2p.platform import audit, numbering, permissions, routing, tenants, worker
 from p2p.platform.sod import Actor
-from p2p.requests import estimates
+from p2p.requests import demand_sources, estimates
 
 AGENT = Actor("agent", "intake")
 PROMPT_VERSION = "1"
@@ -46,7 +53,9 @@ QUESTIONS = {
     "item": "I could not tell which catalogue item '{phrase}' is.{options} Please give the item code or a fuller description (size, make, material).",
     "qty": "How many do you need of '{phrase}'?",
     "need_by": "By when do you need it? Please give a date, for example 20 Nov 2026.",
+    "firm_date": "I cannot tell an exact date from '{phrase}'. Please give the day you need it by, for example 20 Nov 2026.",
     "location": "Where should it be delivered? The places are: {places}.",
+    "cost_centre": "Which cost centre should {department} charge this to at {place}? The ones there are: {options}.",
 }  # fmt: skip
 
 
@@ -89,6 +98,12 @@ STEP = AiStep(
 )
 
 _URGENT = re.compile(r"\b(urgent|urgently|asap|immediately|emergency|on priority|at the earliest)\b", re.I)
+_RELATIVE = re.compile(
+    r"\b(today|tomorrow|tonight|next (week|month|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|"
+    r"this (week|month)|in (a|one|two|three|four|five|six|seven|\d+) (day|days|week|weeks|month|months)|"
+    r"end of (the )?(week|month)|within (a|one|two|three|\d+) (day|days|week|weeks)|asap)\b",
+    re.I,
+)
 _CANCEL = re.compile(r"^\s*(cancel|never ?mind|forget it|ignore (that|this))\b", re.I)
 _MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
 _GENERIC_UNITS = {"nos", "no", "pcs", "pc", "piece", "pieces", "unit", "units", "each", "number", "numbers"}
@@ -141,6 +156,44 @@ def date_traceable(value: date, source: str) -> bool:
     return any(re.search(p, low) for p in patterns)
 
 
+def relative_date(source: str) -> str | None:
+    """The relative date the message writes ("next Monday", "in two weeks", "ASAP"), if any: the reader may turn it into
+    a day, but a day it chose from words like these is not the day the requester meant, so a firm one is asked for."""
+    found = _RELATIVE.search(source)
+    return found.group(0) if found else None
+
+
+def _cost_centre(db: Session, text_: str | None, department: str | None, location: str) -> tuple[str | None, list[Any]]:
+    """(the cost centre the request is charged to, the ones that could be chosen). One at the place is taken when the
+    masters name one; when they name several, the department's own (CC-PRD for PRD) is taken; when they name several and
+    none is its own, the person is asked rather than one being picked for them. `text_` settles one by its code or name
+    when it was the answer to that question."""
+    if not department or not location:
+        return None, []
+    rows = list(
+        db.execute(
+            text(
+                "select code, name from cost_centre where department_code = :d and location_code = :l and active "
+                "order by code"
+            ),
+            {"d": department, "l": location},
+        ).all()
+    )
+    if not rows:
+        return None, []
+    if len(rows) == 1:
+        return str(rows[0][0]), rows
+    own = [r for r in rows if str(r[0]).startswith(f"CC-{department}")]
+    if len(own) == 1:
+        return str(own[0][0]), rows
+    if text_:
+        wanted = item_matching._words(text_) | {w for w in re.findall(r"[a-z0-9\-]+", text_.casefold())}
+        hits = [r for r in rows if str(r[0]).casefold() in text_.casefold() or item_matching._words(str(r[1])) & wanted]
+        if len(hits) == 1:
+            return str(hits[0][0]), rows
+    return None, rows
+
+
 @dataclass
 class LineInfo:
     phrase: str
@@ -160,7 +213,8 @@ class IntakeResult:
     lines: list[LineInfo] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     question: str | None = None
-    asked: str | None = None  # item, qty, need_by or location
+    asked: str | None = None  # item, qty, need_by, firm_date, location or cost_centre
+    material_request_nos: list[str] = field(default_factory=list)  # what the store is asked for
 
 
 # ---- who is asking ----------------------------------------------------------------------------
@@ -276,11 +330,12 @@ def handle(
     channel: str = "chat",
     now: datetime | None = None,
     attachment_text: str = "",
+    attachment_ids: list[int] | None = None,
 ) -> IntakeResult:
     """One message from a requester. Creates a draft, or asks one question, or says why it did neither.
 
     `attachment_text` is what could be read from the files attached to the message; the reading and the evidence check
-    see it as part of the message."""
+    see it as part of the message. `attachment_ids` are those files' document ids, kept on the request that is made."""
     now = now or datetime.now(UTC)
     message = message.strip()[:4000]
     if not permissions.can_anywhere(db, user_id, "request.create"):
@@ -380,6 +435,19 @@ def handle(
     need_by = reading.need_by if reading.need_by and date_traceable(reading.need_by, source) else None
     if need_by is not None and need_by < today:
         need_by = None
+    written_later = relative_date(message)
+    if need_by is None and written_later and attempts < 3:
+        # "next week", "in two weeks", "asap": the day the reader chose from words like these is not the requester's day
+        return _ask(
+            db,
+            user_id,
+            channel,
+            source,
+            QUESTIONS["firm_date"].format(phrase=written_later),
+            "firm_date",
+            attempts,
+            previous,
+        )
     if need_by is None and _setting(db, "intake_need_by_required", "true") == "true":
         return _ask(db, user_id, channel, source, QUESTIONS["need_by"], "need_by", attempts, previous)
     location, places = _location(db, reading.location_text, person)
@@ -394,8 +462,43 @@ def handle(
             attempts,
             previous,
         )
+    cost_centre = None
+    if any(cand is not None for _, cand, _ in resolved):
+        answered = message if pending and pending["asked"] == "cost_centre" else None
+        cost_centre, choices = _cost_centre(db, answered, person["department_code"], location)
+        if cost_centre is None and len(choices) > 1 and attempts < 3:
+            return _ask(
+                db,
+                user_id,
+                channel,
+                source,
+                QUESTIONS["cost_centre"].format(
+                    department=person["department_code"],
+                    place=location,
+                    options="; ".join(f"{c} ({n})" for c, n in choices),
+                ),
+                "cost_centre",
+                attempts,
+                previous,
+            )
 
-    result = _create(db, user_id, person, channel, message, source, reading, resolved, need_by, location, today, rtype)
+    result = _create(
+        db,
+        tenant,
+        user_id,
+        person,
+        channel,
+        message,
+        source,
+        reading,
+        resolved,
+        need_by,
+        location,
+        today,
+        rtype,
+        cost_centre=cost_centre,
+        attachment_ids=attachment_ids or [],
+    )
     _close(db, previous)
     return result
 
@@ -421,9 +524,15 @@ def create_from_form(
     reason: str | None = None,
     *,
     today: date | None = None,
+    tenant: str | None = None,
+    cost_centre: str | None = None,
+    gl_code: str | None = None,
+    attachment_ids: list[int] | None = None,
 ) -> IntakeResult:
     """A request filled in on the Requests screen: catalogue items and quantities, with no model involved. It is a draft
-    exactly like one the assistant makes, so the same checks (open requests, split orders) and the same audit row apply."""
+    exactly like one the assistant makes, so the same checks (open requests, split orders) and the same audit row apply:
+    a stocked item is asked of the store (a material request), a service or non-stock one is a draft purchase request.
+    `cost_centre` and `gl_code` override what the masters derive; `attachment_ids` are the files uploaded with it."""
     today = today or business_today()
     if not permissions.can_anywhere(db, user_id, "request.create"):
         raise FormError("Your role may not raise purchase requests.")
@@ -465,6 +574,13 @@ def create_from_form(
     place = location if location else _location(db, None, person)[0]
     if place not in places:
         raise FormError("Choose where it is to be delivered.")
+    cost_centre = (
+        _checked_cost_centre(db, cost_centre) or _cost_centre(db, None, person.get("department_code"), str(place))[0]
+    )
+    gl_code = _checked_gl(db, gl_code)
+    refused = [f"file {i} is not one of your files to attach" for i in _unknown_files(db, attachment_ids or [])]
+    if refused:
+        raise FormError("; ".join(refused))
     reading = RequestReading(
         intent="request",
         lines=[line for line, _, _ in resolved],
@@ -474,7 +590,80 @@ def create_from_form(
         confidence=1,
     )
     message = (reason or "").strip() or "Raised on the Requests screen"
-    return _create(db, user_id, person, "form", message, message, reading, resolved, need_by, str(place), today)
+    return _create(
+        db,
+        tenant or tenants.slug_of(str(db.get_bind().engine.url.database or "")) or "",
+        user_id,
+        person,
+        "form",
+        message,
+        message,
+        reading,
+        resolved,
+        need_by,
+        str(place),
+        today,
+        cost_centre=cost_centre,
+        gl_code=gl_code,
+        attachment_ids=attachment_ids or [],
+    )
+
+
+def _checked_cost_centre(db: Session, chosen: str | None) -> str | None:
+    """The cost centre a person chose on the form, if it is active; else what the masters derive."""
+    if not chosen:
+        return None
+    found = db.execute(text("select code from cost_centre where code = :c and active"), {"c": chosen}).scalar()
+    if found is None:
+        raise FormError(f"There is no active cost centre {chosen}.")
+    return str(found)
+
+
+def _checked_gl(db: Session, chosen: str | None) -> str | None:
+    if not chosen:
+        return None
+    code = chosen.strip()
+    found = db.execute(text("select code from gl_account where code::text = :c"), {"c": code}).scalar()
+    if found is None:
+        raise FormError(f"There is no account {code}.")
+    return str(found)
+
+
+def _unknown_files(db: Session, ids: list[int]) -> list[int]:
+    """The files that are not this company's, or are already on another document: they may not be attached."""
+    if not ids:
+        return []
+    known = {
+        int(r[0])
+        for r in db.execute(
+            text("select id from document where id = any(:i) and linked_type is null"), {"i": sorted(set(ids))}
+        )
+    }
+    return sorted(set(ids) - known)
+
+
+def _attach(db: Session, target: str, linked_type: str, ids: list[int]) -> tuple[list[int], list[str]]:
+    """Keep the files attached to a request on it. Returns the ones kept and a warning for each one that could not be."""
+    if not ids:
+        return [], []
+    known = {
+        int(r[0])
+        for r in db.execute(
+            text(
+                "select id from document where id = any(:i) and (linked_type is null or "
+                "(linked_type = :t and linked_id = :n))"
+            ),
+            {"i": sorted(set(ids)), "t": linked_type, "n": target},
+        )
+    }
+    refused = [f"file {i} was not attached: it is already on another document" for i in sorted(set(ids) - known)]
+    if known:
+        db.execute(
+            text("update document set linked_type = :t, linked_id = :n where id = any(:i)"),
+            {"t": linked_type, "n": target, "i": sorted(known)},
+        )
+        audit.record(db, AGENT, "request.attach", linked_type, target, after={"documents": sorted(known)})
+    return sorted(known), refused
 
 
 def _close(db: Session, pending_id: int | None) -> None:
@@ -490,6 +679,7 @@ def _close(db: Session, pending_id: int | None) -> None:
 
 def _create(
     db: Session,
+    tenant: str,
     user_id: int,
     person: dict[str, Any],
     channel: str,
@@ -501,7 +691,13 @@ def _create(
     location: str,
     today: date,
     rtype: str = "goods",
+    cost_centre: str | None = None,
+    gl_code: str | None = None,
+    attachment_ids: list[int] | None = None,
 ) -> IntakeResult:
+    """The demand entry a reading makes: what the store can supply becomes one material request (so the store checks it),
+    what it cannot (a service, a capital item, a thing the company does not stock) becomes one draft purchase request.
+    A request that mixes the two makes both, for the same person and place."""
     info = {
         r["code"]: dict(r)
         for r in db.execute(
@@ -515,11 +711,13 @@ def _create(
             {"c": [c.code for _, c, _ in resolved if c]},
         ).mappings()
     }
+    kinds = demand_sources.item_kinds(db, [str(c.code) for _, c, _ in resolved if c])
     urgent = bool(_URGENT.search(source))
     split_notes: list[str] = []
     warnings: list[str] = []
     infos: list[LineInfo] = []
     groups: dict[str, list[tuple[IntakeLine, item_matching.Candidate | None, LineInfo]]] = {}
+    stock: list[tuple[IntakeLine, item_matching.Candidate, LineInfo]] = []
     for line, cand, _match in resolved:
         qty = Decimal(line.qty or 0)
         if cand is None and rtype != "goods":
@@ -555,7 +753,16 @@ def _create(
             if note:
                 warnings.append(f"{it['name']}: {note}")
             li = LineInfo(line.item, cand.code, it["name"], qty, it["uom"], cand.how, note)
-            groups.setdefault(str(it["category_code"]), []).append((line, cand, li))
+            kind = kinds.get(str(cand.code), "stock")
+            if kind == "stock":  # the store is asked for it, so it is a material request, not a purchase request yet
+                stock.append((line, cand, li))
+            else:
+                groups.setdefault(str(it["category_code"]), []).append((line, cand, li))
+                if kind == "service":
+                    warnings.append(
+                        f"{it['name']} is a service: the store never holds it and the requester confirms it when it is "
+                        "done, so it is on a purchase request and not on a material request"
+                    )
         infos.append(li)
         for existing in _already_open(db, cand.code if cand else None, location):
             warnings.append(f"{li.name}: {existing}")
@@ -595,7 +802,8 @@ def _create(
                     "item": li.item_code, "free": None if li.item_code else li.phrase, "qty": li.qty, "uom": li.uom,
                     "base": li.qty * factor, "price": est or None, "src": estimate.source if estimate else None,
                     "need": need_by or today + timedelta(days=lead),
-                    "gl": (row_info["default_gl"] or row_info["cat_gl"]) if row_info else None, "cat": category or None,
+                    "gl": gl_code or ((row_info["default_gl"] or row_info["cat_gl"]) if row_info else None),
+                    "cat": category or None, "cc": cost_centre,
                     "reason": f'Asked for in the message as "{li.phrase}" (quantity {format_qty(li.qty)}); '
                     + (f"matched to {li.item_code} by {li.matched_by}" if li.item_code else "not matched to a catalogue item"),
                 },
@@ -619,8 +827,8 @@ def _create(
             db.execute(
                 text(
                     "insert into request_line (request_no, line_no, item_code, free_text, qty, uom, base_qty, est_price, need_by, "
-                    "delivery_location, gl_code, category_code, reason, status, est_source) values (:no, :n, :item, :free, :qty, "
-                    ":uom, :base, :price, :need, :loc, :gl, :cat, :reason, 'open', :src)"
+                    "delivery_location, cost_centre_code, gl_code, category_code, reason, status, est_source) values (:no, :n, "
+                    ":item, :free, :qty, :uom, :base, :price, :need, :loc, :cc, :gl, :cat, :reason, 'open', :src)"
                 ),
                 {**r, "no": no, "n": n, "loc": location},
             )
@@ -633,6 +841,7 @@ def _create(
             after={
                 "status": "draft", "channel": channel, "location": location, "lines": len(rows), "total_value": str(value),
                 "on_behalf_of": person["code"], "source": message[:500], "type": rtype,
+                "cost_centre": cost_centre,
             },
         )  # fmt: skip
         if split_notes:
@@ -641,12 +850,79 @@ def _create(
                 reason="the same item was requested a few days ago",
             )  # fmt: skip
         nos.append(no)
+
+    material_request: str | None = None
+    if stock:
+        manual: list[demand_sources.ManualLine] = []
+        for _line, cand, li in stock:
+            it = info[cand.code]
+            factor = Decimal(it["factor"] or (Decimal(it["pack_size"] or 1) if it["uom"] != it["base_uom"] else 1))
+            manual.append(
+                demand_sources.ManualLine(
+                    item_code=str(cand.code),
+                    qty=li.qty,
+                    unit=str(li.uom or it["base_uom"]),
+                    base_qty=li.qty * factor,
+                    customer_note=li.phrase,
+                )
+            )
+        # a request with no date takes the lead time of what it asks for, as a purchase request line does
+        need = need_by or min(
+            today + timedelta(days=int(info[cand.code]["default_lead_days"] or 0)) for _, cand, _ in stock
+        )
+        made = demand_sources.manual(
+            db,
+            AGENT,
+            person_code=str(person["code"]),
+            department_code=person.get("department_code"),
+            location_code=location,
+            need_by=need,
+            lines=manual,
+            source=f"Request from {person['name']} by {channel} on {today:%d %b %Y}",
+            today=today,
+            cost_centre_code=cost_centre,
+            gl_code=gl_code,
+            priority="urgent" if urgent else "normal",
+            reason=(reading.reason or message)[:300],
+        )
+        material_request = made.no
+
+    linked: list[int] = []
+    if attachment_ids:
+        target, kind = (nos[0], "request") if nos else (material_request, "material_request")
+        if target:
+            linked, refused = _attach(db, target, kind, attachment_ids)
+            warnings += refused
     db.commit()
+
+    if material_request is not None:
+        from p2p.requests import material  # noqa: PLC0415 - the store check reads this module's results
+
+        # the store is asked by itself (D-3); nothing is set aside and nothing is bought until it confirms (D-4)
+        material.store_check(db, audit.SYSTEM, tenant=tenant, only_mr=material_request, today=today)
+
     shown = "; ".join(f"{format_qty(li.qty)} {li.uom or ''} {li.name}".replace("  ", " ") for li in infos)
-    reply = f"I created draft request {', '.join(nos)} for {shown}. It is a draft: open it under Requests and submit it when it is right."
+    if material_request is not None and nos:
+        reply = (
+            f"I raised material request {material_request} (a draft of {count(len(stock), 'item')} for the store to "
+            f"check) and draft request {', '.join(nos)} for the rest: {shown}. Nothing is bought before the store has "
+            "checked the stock and the purchase requests it raises are approved."
+        )
+    elif material_request is not None:
+        reply = (
+            f"I raised material request {material_request} for {shown}. It is a draft for the store: they check what is "
+            "in stock and raise the purchase request for the rest, which then goes for approval."
+        )
+    else:
+        reply = (
+            f"I created draft request {', '.join(nos)} for {shown}. It is a draft: open it under Requests and submit it "
+            "when it is right."
+        )
     if warnings:
         reply += "\nPlease note:\n- " + "\n- ".join(warnings)
-    return IntakeResult("drafted", reply, nos, infos, warnings)
+    return IntakeResult(
+        "drafted", reply, nos, infos, warnings, material_request_nos=[material_request] if material_request else []
+    )
 
 
 def _already_open(db: Session, item_code: str | None, location: str) -> list[str]:
@@ -671,6 +947,16 @@ def _already_open(db: Session, item_code: str | None, location: str) -> list[str
         {"i": item_code, "loc": location},
     ):
         notes.append(f"order {no} ({status}) is already on the way for this item")
+    # a request of a colleague (or an earlier one of this person's) the store already holds
+    for no, status in db.execute(
+        text(
+            "select m.no, m.status from material_request m join material_request_line l on l.mr_no = m.no "
+            "where l.item_code = :i and l.location_code = :loc and l.status = 'open' and m.status = 'open' "
+            "and m.requested_by is not null order by m.no limit 3"
+        ),
+        {"i": item_code, "loc": location},
+    ):
+        notes.append(f"there is already an open request for it: material request {no} ({status}), with the store")
     return notes
 
 
@@ -693,10 +979,14 @@ def _possible_split(
     db: Session, item_code: str | None, person: dict[str, Any], location: str, qty: Decimal, info: dict[str, Any] | None
 ) -> str | None:
     """Something that may be a request split in two to stay under an approval limit: the same item asked for by the
-    same department at the same place a few days ago and not cancelled or rejected. Only a warning for the approver."""
+    same department at the same place a few days ago and not cancelled or rejected - a purchase request, or one still
+    with the store. Only a warning for the approver."""
     if not item_code:
         return None
     window = int(_setting(db, "split_order_window_days", "7"))
+    asked = {
+        "i": item_code, "d": person["department_code"], "loc": location, "w": window,
+    }  # fmt: skip
     row = db.execute(
         text(
             "select r.no, r.created_at::date, l.qty, coalesce(l.est_price, 0) from request r join request_line l on l.request_no = r.no "
@@ -704,17 +994,32 @@ def _possible_split(
             "and r.status in ('submitted', 'approved', 'returned', 'closed') and l.status <> 'cancelled' "
             "and r.created_at >= now() - make_interval(days => :w) order by r.created_at desc limit 1"
         ),
-        {"i": item_code, "d": person["department_code"], "loc": location, "w": window},
+        asked,
     ).first()
-    if row is None:
-        return None
+    earlier_qty, earlier_price = (Decimal(row[2]), Decimal(row[3])) if row else (Decimal(0), Decimal(0))
+    if row is None:  # not bought yet: the store still has an earlier request from the same department
+        still = db.execute(
+            text(
+                "select m.no, m.created_at::date, l.need_qty from material_request m "
+                "join material_request_line l on l.mr_no = m.no "
+                "where l.item_code = :i and m.department_code is not distinct from :d and l.location_code = :loc "
+                "and m.status = 'open' and l.status = 'open' "
+                "and m.created_at <= now() - interval '1 day' "
+                "and m.created_at >= now() - make_interval(days => :w) order by m.created_at desc limit 1"
+            ),
+            asked,
+        ).first()
+        if still is None:
+            return None
+        row = still
+        earlier_qty = Decimal(still[2])
     estimate = (
         estimates.for_item(db, item_code, info["uom"], qty, business_today(), info["standard_price"], location)
         if info
         else None
     )
     est = estimate.price if estimate else Decimal(0)
-    earlier = round_money(Decimal(row[2]) * Decimal(row[3]))
+    earlier = round_money(earlier_qty * (earlier_price or est))
     now_value = round_money(qty * est)
     days = (business_today() - row[1]).days
     return (
@@ -724,6 +1029,53 @@ def _possible_split(
 
 
 # ---- a follow-up on something already asked for -----------------------------------------------
+
+
+def _describe_material_request(db: Session, mr_no: str) -> str:
+    """Where a material request stands: with the store (a check waiting, or nothing yet), or after the store looked, on
+    the purchase request it raised for what is short."""
+    head_row = db.execute(
+        text("select status, need_by, location_code from material_request where no = :n"), {"n": mr_no}
+    ).one()
+    lines = db.execute(
+        text(
+            "select l.need_qty, l.uom, i.name from material_request_line l join item i on i.code = l.item_code "
+            "where l.mr_no = :n and l.status <> 'cancelled' order by l.line_no limit 3"
+        ),
+        {"n": mr_no},
+    ).all()
+    what = "; ".join(f"{format_qty(q)} {u or ''} {name}".replace("  ", " ") for q, u, name in lines) or "no lines"
+    head = f"{mr_no} ({what}) "
+    status = str(head_row[0])
+    if status == "cancelled":
+        return head + "was cancelled."
+    if status == "issued":
+        return head + "was fully issued by the store."
+    requests = db.execute(
+        text(
+            "select distinct r.no, r.status from material_request_buy b "
+            "join material_request_line l on l.id = b.mr_line_id join request r on r.no = b.request_no "
+            "where l.mr_no = :n and r.status <> 'cancelled' order by r.no"
+        ),
+        {"n": mr_no},
+    ).all()
+    if requests:
+        return (
+            head
+            + "was checked by the store; "
+            + ", ".join(f"{n} ({st})" for n, st in requests)
+            + (" buys what is short.")
+        )
+    check = db.execute(
+        text("select no from stock_check where mr_no = :n and status = 'proposed' order by id desc limit 1"),
+        {"n": mr_no},
+    ).scalar()
+    if check:
+        return (
+            head
+            + f"is with the store: stock check {check} is waiting for them to confirm, and the purchase request for what is short follows it."
+        )
+    return head + "is with the store."
 
 
 def _describe(db: Session, no: str) -> str:
@@ -784,44 +1136,69 @@ def _describe(db: Session, no: str) -> str:
     return head + "was approved and is waiting for a buyer to source it."
 
 
+def _names_of(db: Session, entry: dict[str, Any]) -> str:
+    """The item names of a request (a purchase request's lines, or what the store was asked for)."""
+    if entry["kind"] == "material_request":
+        rows = db.execute(
+            text(
+                "select i.name from material_request_line l join item i on i.code = l.item_code where l.mr_no = :n "
+                "order by l.line_no"
+            ),
+            {"n": entry["no"]},
+        ).all()
+    else:
+        rows = db.execute(
+            text(
+                "select coalesce(i.name, l.free_text) from request_line l left join item i on i.code = l.item_code "
+                "where l.request_no = :n"
+            ),
+            {"n": entry["no"]},
+        ).all()
+    return " ".join(str(x[0]) for x in rows)
+
+
 def _follow_up(db: Session, person: dict[str, Any], reading: RequestReading) -> IntakeResult:
-    """Link 'where is my request' to the requester's own open requests and say where they stand. Read only: no draft is
-    made and nothing is changed."""
-    mine = db.execute(
-        text(
-            "select r.no, r.status from request r where r.requester = :c and r.status not in ('cancelled', 'closed', 'rejected') "
-            "order by (r.status = 'draft'), r.created_at desc, r.no desc limit 60"
-        ),
-        {"c": person["code"]},
-    ).all()
-    nos = [str(r[0]) for r in mine]
+    """Link 'where is my request' to the requester's own open demand - the purchase requests they raised and the material
+    requests the store holds for them - and say where each stands. Read only: no draft is made, nothing is changed."""
+    mine: list[dict[str, Any]] = [
+        {"no": str(r[0]), "status": str(r[1]), "kind": "request"}
+        for r in db.execute(
+            text(
+                "select r.no, r.status from request r where r.requester = :c "
+                "and r.status not in ('cancelled', 'closed', 'rejected') "
+                "order by (r.status = 'draft') desc, r.created_at desc, r.no desc limit 60"
+            ),
+            {"c": person["code"]},
+        )
+    ]
+    mine += [
+        {"no": str(r[0]), "status": str(r[1]), "kind": "material_request"}
+        for r in db.execute(
+            text(
+                "select no, status from material_request where requested_by = :c and status = 'open' "
+                "order by created_at desc, no desc limit 60"
+            ),
+            {"c": person["code"]},
+        )
+    ]
+    nos = [str(m["no"]) for m in mine]
     wanted: set[str] = set()
     for line in reading.lines:
         wanted |= item_matching._words(line.item)
     written = " ".join(line.item for line in reading.lines)
-    linked: list[str] = []
+    linked: list[dict[str, Any]] = []
     if wanted:
-        # (is a draft, minus the words in common, position, number): the best sorts first
-        scored: list[tuple[int, int, int, str]] = []
-        for position, (no, status) in enumerate(mine):
-            names = " ".join(
-                str(x[0])
-                for x in db.execute(
-                    text(
-                        "select coalesce(i.name, l.free_text) from request_line l left join item i on i.code = l.item_code "
-                        "where l.request_no = :n"
-                    ),
-                    {"n": no},
-                )
-            )
+        # (is not yet with us, minus the words in common, position): the best sorts first
+        scored: list[tuple[int, int, int, dict[str, Any]]] = []
+        for position, entry in enumerate(mine):
+            names = _names_of(db, entry)
             common = len(item_matching._words(names) & wanted)
             like = item_matching.similarity(written, names)  # a typo in the item name still finds it
             if common or like >= Decimal("0.5"):
-                # a reminder is about something already sent in, so a draft comes after a request in progress
-                scored.append((int(status == "draft"), -int(like * 1000) - 1000 * common, position, str(no)))
-        linked = [x[3] for x in sorted(scored)][:3]
-    elif nos:
-        linked = nos[:1]  # no item named: the most recent one is what 'my request' means
+                scored.append((int(entry["status"] == "draft"), -int(like * 1000) - 1000 * common, position, entry))
+        linked = [x[3] for x in sorted(scored, key=lambda x: (x[0], x[1], x[2]))][:3]
+    elif mine:
+        linked = mine[:1]  # no item named: the most recent one is what 'my request' means
     if not linked:
         if nos:
             note = f"I could not find an open request of yours for that. Your open requests are: {', '.join(nos[:5])}."
@@ -830,13 +1207,20 @@ def _follow_up(db: Session, person: dict[str, Any], reading: RequestReading) -> 
                 "You have no open request, so there is nothing to follow up. Tell me what you need and I will draft it."
             )
         return IntakeResult("follow_up", note + " I did not create a new request.")
-    said = "\n".join("- " + _describe(db, no) for no in linked)
+    said = "\n".join(
+        "- " + (_describe_material_request(db, e["no"]) if e["kind"] == "material_request" else _describe(db, e["no"]))
+        for e in linked
+    )  # fmt: skip
     audit.record(
-        db, AGENT, "intake.follow_up", "request", linked[0], after={"requests": linked, "on_behalf_of": person["code"]}
-    )
+        db, AGENT, "intake.follow_up", "request", linked[0]["no"],
+        after={"requests": [e["no"] for e in linked], "on_behalf_of": person["code"]},
+    )  # fmt: skip
     db.commit()
     return IntakeResult(
-        "follow_up", f"This is about your open request:\n{said}\nI did not create a new request.", request_nos=linked
+        "follow_up",
+        f"This is about your open request:\n{said}\nI did not create a new request.",
+        request_nos=[e["no"] for e in linked if e["kind"] == "request"],
+        material_request_nos=[e["no"] for e in linked if e["kind"] == "material_request"],
     )
 
 

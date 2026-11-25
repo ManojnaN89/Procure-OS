@@ -57,8 +57,9 @@ class MaterialError(Exception):
 def make_requests(db: Session, actor: Actor = audit.SYSTEM, *, today: date | None = None) -> list[str]:
     """A material request for every open production order (joiner plan of a department, MRP plan at a location) whose
     lines have none yet; lines loaded later are added to its open material request, or make a new one when it is issued
-    or cancelled. An MRP plan's request is numbered `<plan>/<location>` and has no product. Returns the numbers made or
-    added to. Commits."""
+    or cancelled. An MRP plan's request is numbered `<plan>/<location>` and has no product. Only a `stock` requirement asks
+    the store: a non-stock, service or replenishment one is met by the order raised for it and never becomes a line here.
+    Returns the numbers made or added to. Commits."""
     today = today or business_today()
     rows = db.execute(
         text(
@@ -66,11 +67,12 @@ def make_requests(db: Session, actor: Actor = audit.SYSTEM, *, today: date | Non
             "r.department_code, p.id as order_id, "
             "case when r.source_kind = 'mrp' then r.source_doc_no || '/' || r.location_code else r.source_doc_no end "
             "as order_no, "
-            "case when r.source_kind = 'mrp' then null else coalesce(p.product_code, split_part(r.line_key, '/', 1)) end "
+            "case when r.source_kind = 'mrp' then null when r.source_kind = 'joiner' "
+            "then split_part(r.line_key, '/', 1) else p.product_code end "
             "as product_code, coalesce(p.need_by, r.need_by) as order_need_by, i.base_uom "
             "from material_requirement r left join production_order p on p.id = r.production_order_id "
             "join item i on i.code = r.item_code "
-            "where r.status = 'open' and coalesce(p.status, 'open') = 'open' "
+            "where r.status = 'open' and coalesce(p.status, 'open') = 'open' and r.requirement_kind = 'stock' "
             "and not exists (select 1 from material_request_line l where l.requirement_id = r.id) "
             "order by coalesce(p.need_by, r.need_by), order_no, r.id"
         )
@@ -189,6 +191,8 @@ class Checked:
     combined: dict[str, str] = field(default_factory=dict)  # item -> the draft request whose line it joined
     joined: dict[int, Decimal] = field(default_factory=dict)  # material request line -> quantity bought on such a line
     department: str | None = None  # the request is raised for it (a joiner's department), else the planning one
+    priority: str = "normal"  # what the person who raised the material request said (a manual request)
+    reason: str | None = None  # why they asked, in their words
 
 
 @dataclass
@@ -203,16 +207,31 @@ class CheckResult:
         return [c.request for c in self.requests if c.request is not None]
 
 
+def _for(ln: dict[str, Any]) -> str:
+    """What a material request line is for, in words: "MO-1 (MR-CKN-2627-00001)", or just the material request when it
+    answers no order of its own (a person's manual request)."""
+    return str(ln["mr_no"]) if ln["order_no"] == ln["mr_no"] else f"{ln['order_no']} ({ln['mr_no']})"
+
+
 def _shortfall_request(
     db: Session, checked: Checked, short: list[tuple[dict[str, Any], Decimal]], as_of: date, department: str | None
 ) -> list[tuple[int, Decimal]]:
     """The draft purchase request for what a material request lacks (in memory), and per line the material request
     line it buys for and how much of it. Items with no price at all are left out and listed."""
     info = drafts.item_info(db, [ln["item_code"] for ln, _ in short])
+    # the account each material request was raised for (a person's manual request names one); else the department's
+    accounts = {
+        str(r[0]): (r[1], r[2])
+        for r in db.execute(
+            text("select no, cost_centre_code, gl_code from material_request where no = any(:n)"),
+            {"n": sorted({ln["mr_no"] for ln, _ in short})},
+        )
+    }
     lines: list[drafts.DraftLine] = []
     links: list[tuple[int, Decimal]] = []
     for ln, qty_short in short:
         item = info[ln["item_code"]]
+        mr_cost_centre, mr_gl = accounts.get(ln["mr_no"], (None, None))
         unit, factor = drafts.purchase_unit(item)
         qty = purchase_quantity(qty_short, base_per_purchase_unit=factor, moq=Decimal(item["moq"] or 0))
         estimate = estimates.for_item(
@@ -232,14 +251,15 @@ def _shortfall_request(
                 est_price=price,
                 value=round_money(qty * price),
                 need_by=ln["need_by"],
-                gl_code=str(item["gl"]) if item["gl"] is not None else None,
+                gl_code=mr_gl or (str(item["gl"]) if item["gl"] is not None else None),
                 reason=(
-                    f"Short for {ln['order_no']} ({ln['mr_no']}): needs {format_qty(ln['need_qty'])} {ln['uom']}, "
+                    f"Short for {_for(ln)}: needs {format_qty(ln['need_qty'])} {ln['uom']}, "
                     f"{format_qty(ln['need_qty'] - qty_short)} covered"
                 ),
                 category_code=item["category_code"],
                 est_source=estimate.source,
-                cost_centre_code=drafts.cost_centre(db, department or ln["department_code"], ln["location_code"]),
+                cost_centre_code=mr_cost_centre
+                or drafts.cost_centre(db, department or ln["department_code"], ln["location_code"]),
             )
         )
         links.append((ln["id"], qty_short))
@@ -248,7 +268,7 @@ def _shortfall_request(
         checked.request = drafts.DraftRequest(
             location_code=short[0][0]["location_code"],
             category_code=categories.pop() if len(categories) == 1 else None,
-            priority="normal",
+            priority=checked.priority,
             lines=lines,
             department=department,
             owner_code=drafts.department_head(db, department),
@@ -317,10 +337,21 @@ def _reserve_and_buy(
         return result
     taken, cuts = reservation.reserve(db, actor, rows, reservation.lock(db, rows), today=as_of, caps=caps)
     rejected = supply_dates.last_rejected(db, [r["id"] for r in rows])
+    heads = {
+        str(r[0]): (str(r[1]), r[2])
+        for r in db.execute(
+            text("select no, priority, reason from material_request where no = any(:n)"),
+            {"n": sorted({str(r["mr_no"]) for r in rows})},
+        )
+    }
     by_request: dict[str, Checked] = {}
     short: dict[str, list[tuple[dict[str, Any], Decimal]]] = {}
     for r in rows:
-        checked = by_request.setdefault(r["mr_no"], Checked(r["mr_no"], r["order_no"], department=r["department_code"]))
+        priority, reason = heads.get(str(r["mr_no"]), ("normal", None))
+        checked = by_request.setdefault(
+            r["mr_no"],
+            Checked(r["mr_no"], r["order_no"], department=r["department_code"], priority=priority, reason=reason),
+        )
         checked.lines.append(
             LineView(
                 r["id"], r["line_no"], r["item_code"], r["uom"], r["need_qty"], r["reserved_qty"], r["issued_qty"],
@@ -347,7 +378,11 @@ def _reserve_and_buy(
                 checked.request,
                 as_of=as_of,
                 source_ref=mr_no,
-                justification=f"Short for {checked.order_no} ({mr_no}): {count(len(checked.request.lines), 'item')} not in stock",
+                justification=(
+                    f"Short for {mr_no if checked.order_no == mr_no else checked.order_no}: "
+                    f"{count(len(checked.request.lines), 'item')} not in stock"
+                    + (f" — {checked.reason}" if checked.reason else "")
+                ),
                 audit_extra={"material_request": mr_no},
             )
             for n, (line_id, qty) in enumerate(links, start=1):
@@ -411,11 +446,13 @@ def store_check(
     places: list[reservation.Place] | None = None,
     automatic: bool = False,
     trigger: str | None = None,
+    only_mr: str | None = None,
 ) -> CheckResult:
     """Propose a stock check for the open lines: what the stock can cover, what is held in quarantine or blocked, what
     comes in time and what comes late, what would be set aside and what would still be short. **Nothing is reserved and
     no purchase request is raised** until a storekeeper confirms it (requests/stock_check.py), as the owner requires.
-    Then the late-supply cases are worked out, and the planning capability is asked for an explanation."""
+    With `only_mr`, only that material request's lines are proposed (a person's own request, just raised). Then the
+    late-supply cases are worked out, and the planning capability is asked for an explanation."""
     from p2p.requests import stock_check  # noqa: PLC0415 - it calls back into this module when a check is confirmed
 
     as_of = today or business_today()
@@ -428,9 +465,10 @@ def store_check(
         today=as_of,
         trigger=trigger or ("change" if places else ("job" if automatic else "manual")),
         submit=submit,
+        only_mr=only_mr,
     )
     if tenant:
-        _after_check(db, tenant, result, places, as_of)
+        _after_check(db, tenant, result, None if only_mr else places, as_of)
     return result
 
 

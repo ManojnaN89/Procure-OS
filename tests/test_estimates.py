@@ -7,12 +7,14 @@ from datetime import timedelta
 from decimal import Decimal
 
 from sqlalchemy import text
+from stock_check_support import confirm_all
 from test_intake_agent import gateway, reading
 from test_material_requests import MO1, Apex, _check, _orders, _set_stock, apex, company  # noqa: F401 - fixtures
 
 from p2p.agents import intake
 from p2p.formulas.calendar import business_today
 from p2p.orders.quotes import last_paid
+from p2p.platform.sod import user
 from p2p.requests import estimates, replenishment
 
 D = Decimal
@@ -148,7 +150,16 @@ def test_a_request_from_the_form_is_estimated_at_the_contract_price(apex: Apex) 
         got = intake.create_from_form(
             apex.db, apex.uid("production"), [("RM-01", D(5))], business_today() + timedelta(days=20)
         )
-        (no,) = got.request_nos
+        # the store checks a manual request; the purchase request it raises carries the estimate
+        (mr,) = got.material_request_nos
+        confirm_all(apex.db, user(apex.uid("store")), tenant=apex.slug)
+        (no,) = apex.db.execute(
+            text(
+                "select distinct b.request_no from material_request_buy b "
+                "join material_request_line l on l.id = b.mr_line_id where l.mr_no = :m"
+            ),
+            {"m": mr},
+        ).scalars()
         assert _line_source(apex, no, "RM-01") == (D(650), "contract CNT-0001")
         value = apex.db.execute(text("select total_value from request where no = :n"), {"n": no}).scalar_one()
         assert value == D("3250.00")
@@ -163,7 +174,16 @@ def test_a_request_in_plain_words_is_estimated_the_same_way(apex: Apex) -> None:
     got = intake.handle(apex.db, apex.slug, apex.uid("production"), "need 4 RM-01 by 20 Dec 2026", gw)
 
     assert got.status == "drafted", got.message
-    assert _line_source(apex, got.request_nos[0], "RM-01") == (D(650), "contract CNT-0001")
+    (mr,) = got.material_request_nos
+    confirm_all(apex.db, user(apex.uid("store")), tenant=apex.slug)
+    (no,) = apex.db.execute(
+        text(
+            "select distinct b.request_no from material_request_buy b "
+            "join material_request_line l on l.id = b.mr_line_id where l.mr_no = :m"
+        ),
+        {"m": mr},
+    ).scalars()
+    assert _line_source(apex, no, "RM-01") == (D(650), "contract CNT-0001")
 
 
 def test_replenishment_estimates_at_the_contract_price_and_says_so(apex: Apex) -> None:

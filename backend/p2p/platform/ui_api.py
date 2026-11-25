@@ -628,9 +628,13 @@ def list_requisitions(db: Db, ctx: Ctx) -> list[dict[str, Any]]:
 def requisition_form(
     db: Db, ctx: Annotated[routing.TenantContext, Depends(require("request.create"))]
 ) -> dict[str, Any]:
-    """What the New request screen needs: the catalogue, the places goods can be delivered to, and sensible defaults."""
+    """What the New request screen needs: the catalogue, the places goods can be delivered to, the cost centres the person
+    may charge to, and sensible defaults."""
     me = approvals.org_code_of(db, ctx.user_id)
     own = db.execute(text("select location_code from org_user where code = :c"), {"c": me}).scalar() if me else None
+    department = (
+        db.execute(text("select department_code from org_user where code = :c"), {"c": me}).scalar() if me else None
+    )
     places = _rows(db, "select code, name from location where is_stock_location order by code")
     return {
         "items": _rows(
@@ -639,6 +643,12 @@ def requisition_form(
             "where coalesce(active, true) order by name",
         ),
         "locations": places,
+        "cost_centres": _rows(
+            db,
+            "select code, name, department_code, location_code from cost_centre where active "
+            "and (cast(:dep as text) is null or department_code = :dep) order by code",
+            dep=department,
+        ),
         "location": own if any(p["code"] == own for p in places) else (places[0]["code"] if len(places) == 1 else None),
         "need_by": (business_today() + timedelta(days=7)).isoformat(),
     }
@@ -648,7 +658,9 @@ def requisition_form(
 def create_requisition(
     payload: dict[str, Any], db: Db, ctx: Annotated[routing.TenantContext, Depends(require("request.create"))]
 ) -> dict[str, Any]:
-    """A request typed on the screen. It is saved as a draft; the person submits it when it is right."""
+    """A demand entry typed on the screen. It is saved as a draft; the person submits it when it is right. A stocked item
+    is asked of the store (a material request and its check), a service or non-stock line a purchase request; a mixed
+    entry makes both, and both numbers come back."""
     raw = payload.get("lines")
     if not isinstance(raw, list):
         raise HTTPException(422, "lines must be a list of items and quantities")
@@ -661,14 +673,31 @@ def create_requisition(
         raise HTTPException(
             422, "each line needs an item_code and a number qty, and need_by must be a date like 2026-11-20"
         ) from None
+    documents = payload.get("attachment_ids") or []
+    if not isinstance(documents, list):
+        raise HTTPException(422, "attachment_ids must be a list of file ids")
     try:
         result = intake.create_from_form(
-            db, ctx.user_id, lines, need_by, payload.get("location") or None, payload.get("reason") or None
+            db,
+            ctx.user_id,
+            lines,
+            need_by,
+            payload.get("location") or None,
+            payload.get("reason") or None,
+            tenant=ctx.slug,
+            cost_centre=payload.get("cost_centre") or None,
+            gl_code=payload.get("gl_code") or None,
+            attachment_ids=[int(i) for i in documents],
         )
-    except intake.FormError as exc:
+    except (intake.FormError, ValueError) as exc:
         db.rollback()
         raise HTTPException(422, str(exc)) from None
-    return {"id": result.request_nos[0], "request_nos": result.request_nos, "warnings": result.warnings}
+    return {
+        "id": result.request_nos[0] if result.request_nos else None,
+        "request_nos": result.request_nos,
+        "material_request_nos": result.material_request_nos,
+        "warnings": result.warnings,
+    }
 
 
 def _forward_buy_of(db: Session, no: str, source_ref: str | None, user_id: int) -> dict[str, Any]:
