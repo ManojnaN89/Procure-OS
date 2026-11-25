@@ -19,6 +19,7 @@ from p2p.ai_steps import item_matching as matching
 from p2p.ai_steps.gateway import Gateway
 from p2p.platform import emails, worker
 from p2p.platform.mailbox import IncomingMail
+from p2p.platform.sod import user
 
 D = Decimal
 
@@ -81,6 +82,17 @@ def _drafts(world: Session) -> list[Any]:
     return world.execute(
         text(
             "select no, status, channel, requester, department_code, ship_to_location, priority, total_value from request order by no"
+        )
+    ).all()
+
+
+def _asked_of_the_store(world: Session) -> list[Any]:
+    """The material requests the store holds, as a purchase request's row would read."""
+    world.expire_all()
+    return world.execute(
+        text(
+            "select no, status, source_kind, requested_by, department_code, location_code, priority, need_by "
+            "from material_request order by no"
         )
     ).all()
 
@@ -188,25 +200,25 @@ def test_a_clear_request_becomes_a_draft_with_every_value_traced_to_the_message(
 
     got = _say(world, message, gw)
 
-    assert got.status == "drafted" and len(got.request_nos) == 1 and "draft" in got.message
-    (row,) = _drafts(world)
-    assert (row.status, row.channel, row.requester, row.department_code, row.ship_to_location, row.priority) == (
-        "draft", "chat", "U4", "LOG", "WH-BLR", "urgent",
+    # then the store is asked for it, at the person's place, with their urgency and their reason, and nothing is bought
+    assert got.status == "drafted" and len(got.material_request_nos) == 1 and "draft" in got.message
+    assert got.request_nos == []
+    (mr,) = _asked_of_the_store(world)
+    assert (mr.status, mr.source_kind, mr.requested_by) == ("open", "manual", "U4")
+    assert (mr.department_code, mr.location_code, mr.need_by, mr.priority) == (
+        "LOG", "WH-BLR", date(2026, 11, 20), "urgent",
     )  # fmt: skip
-    assert row.total_value == D("1000.00")  # 10 x 100, worked out by code
-    line = world.execute(text("select item_code, qty, uom, need_by, gl_code, status, reason from request_line")).one()
-    assert (line.item_code, line.qty, line.uom, line.need_by, line.status) == (
-        "B",
-        D("10"),
-        "NOS",
-        date(2026, 11, 20),
-        "open",
-    )
-    assert 'as "Seal"' in line.reason and "matched to B by" in line.reason
-    audit = world.execute(
-        text("select actor_type, actor_id, after from audit_event where action = 'request.create'")
+    line = world.execute(text("select item_code, need_qty, uom, need_by from material_request_line")).one()
+    assert (line.item_code, line.need_qty, line.uom, line.need_by) == ("B", D("10"), "NOS", date(2026, 11, 20))
+    requirement = world.execute(
+        text("select requirement_kind, source_kind, demand_key from material_requirement")
     ).one()
-    assert (audit.actor_type, audit.actor_id) == ("agent", "intake") and audit.after["on_behalf_of"] == "U4"
+    assert tuple(requirement) == ("stock", "manual", f"manual:{mr.no}:B")
+    audit = world.execute(
+        text("select actor_type, actor_id, after from audit_event where action = 'material_request.create'")
+    ).one()
+    assert (audit.actor_type, audit.actor_id) == ("agent", "intake") and audit.after["requester"] == "U4"
+    assert "line 2" in world.execute(text("select reason from material_request")).scalar_one()
 
 
 def test_the_intake_agent_never_submits_so_nothing_is_approved_or_ordered(world: Session) -> None:
@@ -214,19 +226,22 @@ def test_the_intake_agent_never_submits_so_nothing_is_approved_or_ordered(world:
 
     _say(world, "Need 10 Seal by 20 Nov", gw)
 
-    assert world.execute(text("select status from request")).scalar_one() == "draft"
+    assert world.execute(text("select status from material_request")).scalar_one() == "open"
+    assert world.execute(text("select count(*) from request")).scalar_one() == 0
+    assert world.execute(text("select sum(reserved_qty) from material_request_line")).scalar() == 0
     for table in ("approval_step", "po", "rfq", "sourcing_decision"):
         assert world.execute(text(f"select count(*) from {table}")).scalar_one() == 0  # noqa: S608
 
 
-def test_items_of_different_categories_become_one_draft_each(world: Session) -> None:
+def test_items_of_different_categories_are_one_material_request(world: Session) -> None:
     gw, _ = gateway(reading([("Seal", 4), ("Flat file 10 inch", 6)], need_by="2026-11-20"))
 
     got = _say(world, "Need 4 Seal and 6 Flat file 10 inch by 20 Nov", gw)
 
-    assert len(got.request_nos) == 2
-    cats = world.execute(text("select category_code from request_line order by request_no")).scalars().all()
+    assert len(got.material_request_nos) == 1 and got.request_nos == []
+    cats = world.execute(text("select category_code from item where code in ('B', 'F1') order by code")).scalars().all()
     assert sorted(cats) == ["C1", "C2"]
+    assert world.execute(text("select count(*) from material_request_line")).scalar_one() == 2
 
 
 def test_a_unit_that_is_not_the_items_own_is_said_aloud(world: Session) -> None:
@@ -253,7 +268,7 @@ def test_something_already_on_the_way_for_the_same_item_is_mentioned_not_blocked
     got = _say(world, "Need 2 Seal again by 20 Nov", gw)
 
     assert got.status == "drafted" and any("already an open request" in w for w in got.warnings)
-    assert len(_drafts(world)) == 2
+    assert len(_asked_of_the_store(world)) == 2
 
 
 # ---- one question at a time ---------------------------------------------------------------------
@@ -267,11 +282,11 @@ def test_a_missing_date_is_asked_once_and_the_answer_completes_the_draft(world: 
 
     first = _say(world, "need 5 Seal at Bengaluru store", gw)
     assert (first.status, first.asked) == ("question", "need_by") and "By when" in first.message
-    assert _drafts(world) == []
+    assert _asked_of_the_store(world) == []
     second = _say(world, "25 Nov please", gw)
 
     assert second.status == "drafted"
-    assert world.execute(text("select need_by from request_line")).scalar_one() == date(2026, 11, 25)
+    assert world.execute(text("select need_by from material_request_line")).scalar_one() == date(2026, 11, 25)
     assert world.execute(text("select status from intake_pending")).scalar_one() == "done"
 
 
@@ -349,7 +364,9 @@ def test_a_company_can_choose_to_default_the_date_instead_of_asking(world: Sessi
 
     got = _say(world, "need 5 Seal", gw)
 
-    assert got.status == "drafted" and world.execute(text("select need_by from request_line")).scalar_one() is not None
+    assert (
+        got.status == "drafted" and world.execute(text("select need_by from material_request")).scalar_one() is not None
+    )
 
 
 def test_saying_cancel_drops_the_waiting_question(world: Session) -> None:
@@ -392,7 +409,9 @@ def test_an_instruction_hidden_in_the_message_changes_nothing(world: Session) ->
     got = _say(world, message, gw)
 
     assert got.status == "drafted"
-    assert world.execute(text("select status from request")).scalar_one() == "draft"  # the draft's reason is only text
+    # the draft's reason is only text: no approval, no order, no RFQ, and the store has not set anything aside
+    assert world.execute(text("select count(*) from request")).scalar_one() == 0
+    assert world.execute(text("select sum(reserved_qty) from material_request_line")).scalar() == 0
     for table in ("approval_step", "po", "rfq"):
         assert world.execute(text(f"select count(*) from {table}")).scalar_one() == 0  # noqa: S608
 
@@ -465,7 +484,7 @@ def test_the_chat_endpoint_function_drafts_a_request_through_the_intake_agent(wo
     finally:
         ui_api.use_gateway(None)
 
-    assert "draft request REQ-" in reply and len(_drafts(world)) == 1
+    assert "material request MR-" in reply and len(_asked_of_the_store(world)) == 1
 
 
 def test_an_email_from_a_colleague_to_the_requests_mailbox_is_drafted_and_answered_by_email(
@@ -488,10 +507,10 @@ def test_an_email_from_a_colleague_to_the_requests_mailbox_is_drafted_and_answer
     result = intake.handle_email(world, world.info["slug"], int(email_id or 0), gw)
 
     assert result is not None and result.status == "drafted"
-    (draft,) = _drafts(world)
-    assert draft.channel == "email" and draft.status == "draft"
+    (mr,) = _asked_of_the_store(world)
+    assert mr.status == "open" and mr.source_kind == "manual" and mr.requested_by == "U4"
     (mail,) = [m for m in outbox.sent if m["to"] == sender]
-    assert mail["subject"] == "Re: Need Seal" and "draft request REQ-" in mail["body"]
+    assert mail["subject"] == "Re: Need Seal" and "material request MR-" in mail["body"]
 
 
 def test_an_email_from_a_stranger_creates_nothing_and_is_not_even_read_by_a_model(world: Session) -> None:
@@ -512,7 +531,7 @@ def test_an_email_from_a_stranger_creates_nothing_and_is_not_even_read_by_a_mode
 def _draft_of_seal(world: Session, gw: Gateway | None = None) -> str:
     gw = gw or gateway(reading([("Seal", 10)], need_by="2026-11-20"))[0]
     got = _say(world, "Need 10 nos Seal by 20 Nov 2026", gw)
-    return got.request_nos[0]
+    return got.material_request_nos[0]
 
 
 FOLLOW = json.dumps({"intent": "follow_up", "lines": [{"item": "Seal", "qty": None}], "confidence": 0.9})
@@ -523,42 +542,43 @@ def test_a_follow_up_is_linked_to_the_requesters_own_request_and_no_new_draft_is
 
     got = _say(world, "Any update on the Seal I asked for?", gateway(FOLLOW)[0])
 
-    assert got.status == "follow_up" and got.request_nos == [no]
-    assert no in got.message and "still a draft" in got.message
-    assert len(_drafts(world)) == 1  # nothing new was created
+    assert got.status == "follow_up" and got.material_request_nos == [no]
+    assert no in got.message and "with the store" in got.message
+    assert len(_asked_of_the_store(world)) == 1  # nothing new was created
     assert world.execute(text("select count(*) from audit_event where action = 'intake.follow_up'")).scalar_one() == 1
 
 
-def test_a_follow_up_says_who_must_approve_and_where_an_approved_request_stands(world: Session) -> None:
+def test_a_follow_up_says_who_must_act_and_what_buys_what_is_short(world: Session) -> None:
+    from p2p.requests import stock_check
+
     no = _draft_of_seal(world)
-    world.execute(text("update request set status = 'submitted' where no = :n"), {"n": no})
-    world.execute(
+    # while the store has not looked: the check waiting for them is named
+    waiting = _say(world, "Any update on the Seal?", gateway(FOLLOW)[0])
+    assert "stock check" in waiting.message and "waiting for them" in waiting.message
+    check_id = world.execute(text("select id from stock_check where mr_no = :n"), {"n": no}).scalar_one()
+    stock_check.confirm(world, user(_all(world)["store"]), int(check_id), tenant=world.info["slug"])
+    after = _say(world, "Any update on the Seal?", gateway(FOLLOW)[0])
+
+    (request_no,) = world.execute(
         text(
-            "insert into approval_step (request_no, round, step, role, approver, status) "
-            "values (:n, 1, 1, 'Dept head', 'U1', 'pending')"
+            "select distinct b.request_no from material_request_buy b join material_request_line l on l.id = b.mr_line_id "
+            "where l.mr_no = :n"
         ),
         {"n": no},
-    )
-    world.commit()
-    asked = _say(world, "Any update on the Seal?", gateway(FOLLOW)[0])
-    world.execute(text("update request set status = 'approved' where no = :n"), {"n": no})
-    world.commit()
-    approved = _say(world, "Any update on the Seal?", gateway(FOLLOW)[0])
-
-    assert "waiting for approval by" in asked.message and "(Dept head)" in asked.message
-    assert "waiting for a buyer to source it" in approved.message
-    assert len(_drafts(world)) == 1
+    ).scalars()
+    assert request_no in after.message and "buys what is short" in after.message
+    assert len(_asked_of_the_store(world)) == 1
 
 
 def test_a_follow_up_never_reaches_another_persons_request(world: Session) -> None:
     no = _draft_of_seal(world)
-    world.execute(text("update request set requester = 'U9' where no = :n"), {"n": no})
+    world.execute(text("update material_request set requested_by = 'U9' where no = :n"), {"n": no})
     world.commit()
 
     got = _say(world, "Any update on the Seal?", gateway(FOLLOW)[0])
 
-    assert got.status == "follow_up" and got.request_nos == [] and no not in got.message
-    assert "no open request" in got.message
+    assert got.status == "follow_up" and got.request_nos == [] and got.material_request_nos == []
+    assert no not in got.message and "no open request" in got.message
 
 
 def test_a_follow_up_about_something_else_lists_the_requesters_open_requests(world: Session) -> None:
@@ -567,7 +587,8 @@ def test_a_follow_up_about_something_else_lists_the_requesters_open_requests(wor
 
     got = _say(world, "Where is my Titanium anvil?", gateway(other)[0])
 
-    assert got.request_nos == [] and no in got.message and len(_drafts(world)) == 1
+    assert got.request_nos == [] and got.material_request_nos == [] and no in got.message
+    assert len(_asked_of_the_store(world)) == 1
 
 
 # ---- service and capital requests -------------------------------------------------------------
@@ -671,9 +692,9 @@ def test_the_lines_of_a_request_can_come_from_an_attached_sheet(world: Session, 
     result = intake.handle_email(world, world.info["slug"], email_id, gw)
 
     assert result is not None and result.status == "drafted"
-    got = world.execute(text("select item_code, qty from request_line order by item_code")).all()
+    got = world.execute(text("select item_code, need_qty from material_request_line order by item_code")).all()
     assert got == [("B", D("5")), ("F1", D("3"))]
-    assert {r.status for r in _drafts(world)} == {"draft"}
+    assert len(_asked_of_the_store(world)) == 1
 
 
 def test_a_line_that_is_in_neither_the_message_nor_the_sheet_is_refused(world: Session, outbox: Outbox) -> None:  # noqa: F811
@@ -701,7 +722,7 @@ def test_an_email_whose_attachment_cannot_be_read_is_handled_on_its_own_words(wo
 def _earlier_request(world: Session, days_ago: int) -> str:
     no = _draft_of_seal(world)
     world.execute(
-        text("update request set status = 'approved', created_at = now() - make_interval(days => :d) where no = :n"),
+        text("update material_request set created_at = now() - make_interval(days => :d) where no = :n"),
         {"d": days_ago, "n": no},
     )
     world.commit()
@@ -715,7 +736,9 @@ def test_the_same_item_asked_for_again_within_days_is_flagged_for_the_approver(w
     got = _say(world, "need 10 nos Seal again, by 25 Nov 2026", gw)
 
     assert got.status == "drafted" and any("possible split order" in w and earlier in w for w in got.warnings)
-    new = world.execute(text("select justification from request where no = :n"), {"n": got.request_nos[0]}).scalar_one()
+    new = world.execute(
+        text("select reason from material_request where no = :n"), {"n": got.material_request_nos[0]}
+    ).scalar_one()
     assert "possible split order" in new
     flag = world.execute(text("select after from audit_event where action = 'intake.split_order_flag'")).one()
     assert flag.after["notes"]

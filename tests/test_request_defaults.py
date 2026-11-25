@@ -5,13 +5,14 @@ from datetime import date
 from decimal import Decimal
 
 from sqlalchemy import text
-from test_intake_agent import _asker, world  # noqa: F401 - fixtures
+from test_intake_agent import _all, _asker, world  # noqa: F401 - fixtures
 from test_orders import shop  # noqa: F401 - fixtures
 from test_replenishment import _company, _lines
 from test_sourcing import db  # noqa: F401 - fixtures
 
 from p2p.agents import intake
-from p2p.requests import replenishment
+from p2p.platform.sod import user
+from p2p.requests import replenishment, stock_check
 
 D = Decimal
 FRIDAY = date(2026, 11, 6)
@@ -37,8 +38,23 @@ def test_a_request_from_the_form_takes_the_items_gl_account_else_its_categorys(w
         world, _asker(world), [("B1", D(1)), ("B2", D(1)), ("F1", D(1))], date(2026, 11, 20), None, "x", today=FRIDAY
     )
 
+    # the store checks it, and the purchase request it raises carries each item's own account (or its category's)
+    (mr,) = made.material_request_nos
+    (check,) = stock_check.pending(world, mr_no=mr)
+    check_id = world.execute(text("select id from stock_check where no = :n"), {"n": check["no"]}).scalar_one()
+    stock_check.confirm(world, user(_all(world)["store"]), int(check_id), tenant=world.info["slug"])
+    nos = [
+        r[0]
+        for r in world.execute(
+            text(
+                "select distinct b.request_no from material_request_buy b "
+                "join material_request_line l on l.id = b.mr_line_id where l.mr_no = :m"
+            ),
+            {"m": mr},
+        )
+    ]
     gl: dict[str, str | None] = {}
-    for no in made.request_nos:
+    for no in nos:
         gl.update(_gl(world, no))
     assert gl == {"B1": "5100", "B2": "5200", "F1": "5300"}
 

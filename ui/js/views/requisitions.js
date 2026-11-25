@@ -171,7 +171,12 @@ const RequisitionsView = {
         lines: picked, need_by: document.getElementById("reqNeed").value, location: document.getElementById("reqLoc").value || null,
         reason: document.getElementById("reqWhy").value,
       });
-      if (res.ok) { window.location.hash = `#/requisitions/${res.data.id}`; return; }
+      if (res.ok) {
+        // what the store is asked for goes to the store check, so there may be no purchase request yet to open
+        const mr = (res.data.material_request_nos || [])[0];
+        window.location.hash = res.data.id ? `#/requisitions/${res.data.id}` : (mr ? "#/material-requests" : "#/requisitions");
+        return;
+      }
       note.textContent = res.data.detail || "The request was not saved.";
     };
   },

@@ -25,7 +25,7 @@ from p2p.formulas.words import count
 from p2p.platform import audit, reference
 from p2p.platform.sod import Actor
 from p2p.receiving.stock import StockLine, stock_levels
-from p2p.requests import combining, drafts, estimates
+from p2p.requests import combining, demand_sources, drafts, estimates
 from p2p.requests.drafts import DraftLine, DraftRequest
 
 NEEDS_ORDER = {STOCKOUT, BELOW_SAFETY, REORDER}
@@ -241,6 +241,25 @@ def run(
             source_ref=f"replenishment:{as_of}:{result.run_id}",
             justification=f"Automatic replenishment: {count(len(req.lines), 'item')} at or below their reorder point",
             audit_extra={"run": result.run_id},
+        )
+        # the restock is demand too: its requirement is recorded where every other source's is (kind `replenishment`,
+        # already met by this request, so the store never covers it and no other run buys the same shortfall twice)
+        demand_sources.replenishment(
+            db,
+            actor,
+            run_id=result.run_id,
+            as_of=as_of,
+            request_no=str(req.no),
+            lines=[
+                {
+                    "item_code": line.item_code,
+                    "qty": line.stock_qty,
+                    "need_by": line.need_by,
+                    "location_code": req.location_code,
+                    "department_code": req.department,
+                }
+                for line in req.lines
+            ],
         )
     audit.record(
         db,

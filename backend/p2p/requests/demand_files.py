@@ -1,6 +1,10 @@
 """The ERP input files, one class per kind: our template's columns, the checks a row must pass, the row's key in the ERP and
 the record it becomes. The loading itself (mapping, duplicates, changes, writing) is the same for all kinds and lives in
-`requests/demand.py`."""
+`requests/demand.py`.
+
+Every record says what kind of requirement it is (`requirement_kind`: stock, so the store is asked for it) and the key that
+identifies it across every source (`demand_key`), and whether the ERP had already netted stock off it (`netted_by_erp`).
+"""
 
 import re
 from dataclasses import dataclass, field
@@ -251,6 +255,8 @@ class ProductionOrderLines(DemandFile):
             "source_kind": "production_order",
             "source_doc_no": row["order_no"],
             "line_key": row["item_code"],
+            "demand_key": f"production_order:{row['order_no']}:{row['item_code']}",
+            "requirement_kind": "stock",
             "production_order_id": head.id,
             "item_code": row["item_code"],
             "qty": row["qty"],
@@ -304,6 +310,9 @@ class MrpResults(DemandFile):
             "source_kind": "mrp",
             "source_doc_no": row["plan_no"],
             "line_key": row["line_no"],
+            "demand_key": f"mrp:{row['plan_no']}:{row['line_no']}",
+            "requirement_kind": "stock",
+            "netted_by_erp": (row.get("basis") or "gross") == "net",
             "production_order_id": None,
             "item_code": row["item_code"],
             "qty": row["qty"],
@@ -312,6 +321,77 @@ class MrpResults(DemandFile):
             "need_by": row["need_by"],
             "location_code": ref.location(row),
             "basis": row.get("basis") or "gross",
+            "status": status_of(row),
+        }
+
+
+class ErpPurchaseRequests(DemandFile):
+    """The ERP's own purchase requisitions: what a buyer in the ERP already asked to buy, one row per requisition line.
+
+    A row is demand like any other: it becomes a material requirement at the document and line the ERP gave it, and the
+    store is asked for it like an order's component. Its policy is the one every ERP row follows (rule Q21): sent again
+    with the same values it is skipped; with other values the change is applied (a smaller quantity cuts the requests not
+    yet with the buyer and releases the stock, a later or earlier date moves them, a cancelled row does the same as a
+    cancellation); `basis` net means the ERP's planning already took stock off the quantity, so the store does not count
+    the shelf again and `netted_by_erp` is set.
+    """
+
+    kind = "erp_pr"
+    title = "ERP purchase requisitions (one row per requisition line)"
+    table = "material_requirement"
+    columns = (
+        ("pr_no", "text"),
+        ("line_no", "text"),
+        ("item_code", "text"),
+        ("qty", "numeric"),
+        ("unit", "text"),
+        ("need_by", "date"),
+        ("location_code", "text"),
+        ("department_code", "text"),
+        ("basis", "text"),
+        ("status", "text"),
+    )
+    required = ("pr_no", "line_no", "item_code", "qty", "need_by")
+    optional = frozenset({"unit", "location_code", "department_code", "basis", "status"})
+    key = ("source_kind", "source_doc_no", "line_key")
+    compared = ("item_code", "qty", "unit", "need_by", "location_code", "basis", "status")
+    fixed = ("item_code", "location_code")
+    example = ("PR-4711", "10", "RM-01", "150", "NOS", "2026-12-12", "", "PRD", "gross", "")
+
+    def check(self, row: dict[str, Any], ref: Reference) -> str | None:
+        department = row.get("department_code")
+        if department and department not in ref.departments:
+            return f"department_code '{department}' is not a department of the company"
+        return check_status(row) or ref.check_location(row) or ref.check_material(row)
+
+    def doc(self, row: dict[str, Any]) -> tuple[str, str | None]:
+        return row["pr_no"], row["line_no"]
+
+    def label(self, row: dict[str, Any]) -> str:
+        return f"{row['pr_no']} line {row['line_no']}"
+
+    def fixed_reason(self, row: dict[str, Any], changed: list[str]) -> str:
+        return f"{', '.join(changed)} cannot change: cancel the requisition line and send a new line number"
+
+    def record(self, row: dict[str, Any], ref: Reference) -> dict[str, Any]:
+        unit = row.get("unit") or ref.items[row["item_code"]][1]
+        basis = row.get("basis") or "gross"
+        return {
+            "source_kind": "erp_pr",
+            "source_doc_no": row["pr_no"],
+            "line_key": row["line_no"],
+            "demand_key": f"erp_pr:{row['pr_no']}:{row['line_no']}",
+            "requirement_kind": "stock",
+            "netted_by_erp": basis == "net",
+            "production_order_id": None,
+            "item_code": row["item_code"],
+            "qty": row["qty"],
+            "unit": unit,
+            "base_qty": ref.base_qty(row["item_code"], unit, row["qty"]),
+            "need_by": row["need_by"],
+            "location_code": ref.location(row),
+            "department_code": row.get("department_code"),
+            "basis": basis,
             "status": status_of(row),
         }
 
@@ -477,6 +557,9 @@ class JoinerPlans(DemandFile):
                 "source_kind": "joiner",
                 "source_doc_no": f"{row['plan_no']}/{row['department']}",
                 "line_key": f"{row['kit']}/{row['start_date'].isoformat()}/{item}",
+                "demand_key": f"joiner:{row['plan_no']}/{row['department']}:"
+                f"{row['kit']}/{row['start_date'].isoformat()}/{item}",
+                "requirement_kind": "stock",
                 "production_order_id": None,
                 "item_code": item,
                 "qty": per_joiner * row["count"],
@@ -495,8 +578,8 @@ class JoinerPlans(DemandFile):
 KINDS: dict[str, DemandFile] = {
     k.kind: k
     for k in (
-        ProductionOrders(), ProductionOrderLines(), MrpResults(), SalesOrders(), DemandPlans(), JoinerKits(),
-        JoinerPlans(),
+        ProductionOrders(), ProductionOrderLines(), MrpResults(), ErpPurchaseRequests(), SalesOrders(), DemandPlans(),
+        JoinerKits(), JoinerPlans(),
     )
 }  # fmt: skip
 

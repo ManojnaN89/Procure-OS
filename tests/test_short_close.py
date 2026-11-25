@@ -194,7 +194,7 @@ def test_given_production_still_needs_the_balance_when_asked_then_the_need_goes_
         text("select id from stock_check where mr_no = :m and status = 'proposed' order by id desc limit 1"),
         {"m": mr_no},
     ).scalar_one()
-    stock_check.confirm(short, user(logins["keeper"]), int(check_id), tenant=short.info["slug"])
+    stock_check.confirm(short, user(logins["store"]), int(check_id), tenant=short.info["slug"])
     draft = short.execute(
         text("select justification from request where justification like :j order by no desc limit 1"),
         {"j": f"Short for {mo_no}%"},

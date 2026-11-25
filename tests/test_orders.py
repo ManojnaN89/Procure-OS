@@ -209,6 +209,9 @@ def _logins(db: Session) -> dict[str, int]:
     made = _make_logins(slug, sfx)  # stores head, director, cfo and a storekeeper
     procurement = users.create_user(slug, f"pur{sfx}@x.example", PASSWORD, "Procure Vikram", "Approver")
     buyer = users.create_user(slug, f"buyer{sfx}@x.example", PASSWORD, "A Buyer", "Buyer")
+    # the person who answers the store check: a Store role, which is the one that may set stock aside (WP3 pins it to the
+    # place the material request is for, so the keeper login above - a Requester - cannot)
+    store = users.create_user(slug, f"storer{sfx}@x.example", PASSWORD, "Store Gita", "Store")
     return {
         "stores": made.stores,
         "director": made.director,
@@ -216,6 +219,7 @@ def _logins(db: Session) -> dict[str, int]:
         "procurement": procurement,
         "buyer": buyer,
         "keeper": made.keeper,
+        "store": store,
     }
 
 
