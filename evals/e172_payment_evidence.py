@@ -119,15 +119,10 @@ def run(ctx) -> Outcome:
 
     # the bank settles it: a debit line with the payment's number and its amount
     amount = D(b.one(world, "select amount from payment where no = :p", p=payment))
-    statement = (
-        "account,value_date,amount,utr,reference,narration,matched_payment_no\n"
-        f"CBA-01,{lib.TODAY},-{amount},HDFC26122400000101,{payment},NEFT OUTWARD,\n"
-    )
-    imported = client.post(
-        "/api/payment-runs/statement",
-        files={"file": ("statement.csv", statement.encode(), "text/csv")},
-        headers=b.person(world, "Finance"),
-    )
+    imported = b.post_statement(client, world, [{
+        "account": "CBA-01", "value_date": lib.TODAY, "amount": f"-{amount}",
+        "utr": "HDFC26122400000101", "reference": payment, "narration": "NEFT OUTWARD",
+    }])
     if imported.status_code != 200:
         out.find("high", f"the statement was refused: {imported.status_code} {imported.text[:200]}")
         return out

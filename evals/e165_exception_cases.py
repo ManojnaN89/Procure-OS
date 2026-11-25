@@ -61,11 +61,11 @@ def run(ctx) -> Outcome:
     if code != 0:
         out.find("high", f"the documented `cases sweep` command failed: {text[-300:]}")
         return out
-    rows = client.get("/api/exceptions", headers=b.person(world, "Admin"))
-    if rows.status_code != 200:
-        out.find("high", f"the exceptions screen answered {rows.status_code}")
+    rows = b.exceptions(client, world, "Admin")
+    if not rows:
+        out.find("high", "the exceptions screen answered nothing (or refused the administrator)")
         return out
-    mine = [r for r in rows.json() if no in str(r)]
+    mine = [r for r in rows if no in str(r)]
     out.metrics["exceptions rows naming the invoice"] = len(mine)
     if not mine:
         out.find("high", f"the blocked invoice {no} is not on the exceptions screen")

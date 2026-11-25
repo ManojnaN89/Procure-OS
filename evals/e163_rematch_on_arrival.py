@@ -57,7 +57,7 @@ def run(ctx) -> Outcome:
         out.find("high", f"190 invoiced against 120 accepted is {status} {reasons}")
         return out
     released = client.post(f"/api/invoices/{no}/release", json={"reason": "more is on the way"},
-                           headers=b.person(world, "Finance"))
+                           headers=b.person(world, "AP"))
     if released.status_code != 409:
         out.find("high", f"the quantity hold was released before the goods: {released.status_code}")
 

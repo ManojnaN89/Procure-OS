@@ -12,6 +12,8 @@ once are both live.
 import re
 import threading
 
+from typing import Any
+
 import blocks913 as b
 import lib
 from lib import D, Outcome
@@ -62,16 +64,23 @@ def run(ctx) -> Outcome:
     copy = b.upload(client, world, "bill.pdf")
 
     def bill(number: str, *, on: str = "2026-11-23", type_: str = "invoice", irn: str | None = None,
-             supplier_code: str = "SUP-010") -> Any:
+             supplier_code: str = "SUP-010", ref: str | None = None) -> Any:
         body: dict = {
-            "kind": "non_po", "supplier_code": supplier_code, "supplier_invoice_no": number, "invoice_date": on,
+            "kind": "non_po", "supplier_code": supplier_code, "number": number, "date": on,
             "category_code": "UTL", "cost_centre_code": "CC-ADM", "documents": [{"id": copy, "kind": "copy"}],
             "lines": [{"description": "internet", "qty": "1", "unit_price": "15000.00", "gst_rate": "18"}],
         }
         if type_ != "invoice":
             body["type"] = type_
-        if irn:
-            body["irn"] = irn
+            # a credit or debit note names the invoice it corrects and carries its own tax, with an empty line list
+            body["lines"] = []
+            body["taxable"] = "1000.00"
+            body["cgst"] = "90.00"
+            body["sgst"] = "90.00"
+            if ref:
+                body["ref_invoice_no"] = ref
+        elif irn or b.irn_for(supplier_code, number, on):
+            body["irn"] = irn or b.irn_for(supplier_code, number, on)
         return client.post("/api/invoices", json=body, headers=b.person(world, "AP"))
 
     def number_of(resp: Any) -> str | None:
@@ -107,12 +116,12 @@ def run(ctx) -> Outcome:
             out.find("high", "the same number in another financial year was taken for a copy")
     else:
         out.find("high", f"the same number in another financial year was refused: {later.status_code} {later.text[:160]}")
-    note = bill("SNL/2627/0458", type_="credit_note")
+    note = bill("SNL/2627/0458", type_="credit_note", ref=original)
     if note.status_code in (200, 201):
         if b.one(world, "select status from invoice where no = :n", n=number_of(note)) == "cancelled":
             out.find("high", "a credit note with the same number was taken for a copy of the invoice")
     else:
-        out.find("high", f"a credit note with the same number was refused: {note.status_code}")
+        out.find("high", f"a credit note with the same number was refused: {note.status_code} {note.text[:160]}")
 
     # the IRN twin
     irn = "a" * 64
@@ -135,8 +144,8 @@ def run(ctx) -> Outcome:
                 resp = own.post(
                     "/api/invoices",
                     json={
-                        "kind": "non_po", "supplier_code": "SUP-010", "supplier_invoice_no": number,
-                        "invoice_date": "2026-11-24", "category_code": "UTL", "cost_centre_code": "CC-ADM",
+                        "kind": "non_po", "supplier_code": "SUP-010", "number": number,
+                        "date": "2026-11-24", "category_code": "UTL", "cost_centre_code": "CC-ADM",
                         "documents": [{"id": copy, "kind": "copy"}],
                         "lines": [{"description": "internet", "qty": "1", "unit_price": "1000.00", "gst_rate": "18"}],
                     },

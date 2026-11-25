@@ -10,6 +10,8 @@ Mutations this eval must catch: amounts read as floats (the 0.50 case flips); a 
 
 from collections import defaultdict
 
+from decimal import Decimal
+
 import blocks913 as b
 import lib
 from lib import D, Outcome
@@ -58,7 +60,7 @@ def run(ctx) -> Outcome:
     tol = next((D(r["value"]) for r in b.master("tolerance") if r["key"] == "gstr2b_diff_abs"), D("1.00"))
     out.metrics["month / tolerance"] = f"{month} / {tol}"
 
-    def entry(row: dict, *, taxable: D | None = None, cgst: D | None = None, date: str | None = None,
+    def entry(row: dict, *, taxable: Decimal | None = None, cgst: Decimal | None = None, date: str | None = None,
               gstin: str | None = None, reason: str = "", itc: bool = True) -> dict:
         return {
             "ctin": gstin or row["supplier_gstin"],
@@ -88,11 +90,15 @@ def run(ctx) -> Outcome:
     portal = {"data": {"gstin": b.default_gstin(), "rtnprd": month.replace("-", ""), "gendt": f"{month}-30",
                        "docdata": docdata}}
     payload = __import__("json").dumps(portal)
-    uploaded = client.post(
-        "/api/gst/gstr2b",
-        files={"file": (f"gstr2b_{month}.json", payload.encode(), "application/json")},
-        headers=b.person(world, "AP"),
-    )
+    try:
+        uploaded = client.post(
+            "/api/gst/gstr2b",
+            files={"file": (f"gstr2b_{month}.json", payload.encode(), "application/json")},
+            headers=b.person(world, "AP"),
+        )
+    except Exception as exc:  # noqa: BLE001 - an unhandled error is a finding
+        out.find("high", f"uploading the GSTR-2B file raised {exc!r}")
+        return out
     if uploaded.status_code not in (200, 201):
         out.find("high", f"the file was refused: {uploaded.status_code} {uploaded.text[:200]}")
         return out

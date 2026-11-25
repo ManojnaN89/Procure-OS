@@ -50,7 +50,9 @@ def run(ctx) -> Outcome:
     if not b.columns_present(out, db, "advance_request", "status", "recovery_note"):
         return out
     client = TestClient(app)
-    terms = [r for r in b.master("payment_terms") if D(r["advance_pct"]) > 0]
+    terms = [r for r in b.master("payment_terms") if D(r["advance_pct"]) == D("30")] or [
+        r for r in b.master("payment_terms") if D(r["advance_pct"]) > 0
+    ]
     if not terms:
         out.find("medium", "the dataset has no payment terms with an advance; ADV30N30 is block 12's data step")
         return out

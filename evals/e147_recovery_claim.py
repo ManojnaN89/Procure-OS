@@ -99,7 +99,7 @@ def run(ctx) -> Outcome:
         if held.status_code not in (200, 201):
             out.find("high", f"holding 20 accepted units blocked was refused: {held.status_code} {held.text[:200]}")
             return None
-        hold = b.hold_id(world, item="RM-06", quality="blocked", gr_no=gr)
+        hold = b.hold_id(world, item="RM-06", quality="blocked")  # a manual hold has no receipt of its own
         if hold is None:
             out.find("high", "the hold the store made has no row")
             return None

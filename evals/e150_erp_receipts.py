@@ -8,6 +8,8 @@ receipt it names. Stock stays where it is, because the ERP's stock comes through
 Mutations this eval must catch: a second import loading the same rows again; an ERP receipt moving stock as well.
 """
 
+from typing import Any
+
 import blocks913 as b
 import lib
 from lib import D, Outcome

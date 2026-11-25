@@ -143,7 +143,18 @@ def run(ctx) -> Outcome:
     po2 = b.plant_order(world, supplier_code="SUP-002", lines=[
         {"item": "RM-07", "qty": 100, "price": "95.00", "rate": 18},
     ])
-    b.receive(client, world, po2, [{"line": 1, "qty": 100}])
+    received2 = b.receive(client, world, po2, [{"line": 1, "qty": 100}])
+    if received2.status_code != 200:
+        out.find("high", f"the small supplier's delivery was refused: {received2.status_code} {received2.text[:160]}")
+        return out
+    quality = b.ensure_org_user(world, "U11", "Swati Patil", "Quality")
+    b.ensure_role(world, "Quality", "grn.inspect", "stock.view")
+    gr2 = received2.json().get("receipt")
+    if 1 in (received2.json().get("pending_inspection") or []):
+        inspected = b.inspect(client, world, gr2, [{"line": 1, "qty": 100}], headers=quality)
+        if inspected.status_code != 200:
+            out.find("high", f"the inspection was refused: {inspected.status_code} {inspected.text[:160]}")
+            return out
     inv2 = b.enter_invoice(
         client, world, supplier_code="SUP-002", number="GJB/2627/0711", on=str(date(2026, 11, 2)),
         lines=[{"po_no": po2, "po_line_no": 1, "qty": 100, "unit_price": "95.00", "gst_rate": 18}],

@@ -41,7 +41,9 @@ def run(ctx) -> Outcome:
     b.at(lib.TODAY)
     world = lib.build_world("e170")
     db = world.db
-    if not b.columns_present(out, db, "invoice", "in_run", "payment_run", "cancel_reason"):
+    if not b.columns_present(out, db, "invoice", "in_run") or not b.columns_present(
+        out, db, "payment_run", "rule_code", "cancel_reason"
+    ):
         return out
     client = TestClient(app)
     made: list[str] = []

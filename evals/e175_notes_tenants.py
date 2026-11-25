@@ -65,8 +65,8 @@ def run(ctx) -> Outcome:
             "supplier_code": "SUP-004", "supplier_invoice_no": "PK/CN/0001", "invoice_date": str(lib.TODAY),
             "type": "credit_note", "supplier_gstin": b.supplier("SUP-004")["gstin"],
             "buyer_gstin": b.default_gstin(),
-            "lines": [{"description": "short supply", "qty": "1", "unit_price": "1000.00", "gst_rate": 18,
-                       "taxable": "1000.00", "cgst": "90.00", "sgst": "90.00"}],
+            "lines": [],
+            "taxable": "1000.00", "cgst": "90.00", "sgst": "90.00", "total": "1180.00",
         },
         headers=b.person(world, "AP"),
     )

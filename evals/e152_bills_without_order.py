@@ -8,6 +8,9 @@ total: a UTL bill of 42,372.88 is exactly 50,000.00 and allowed, 42,373.73 is 50
 Mutations this eval must catch: the limit compared on the taxable value instead of the total; a stocked category allowed.
 """
 
+from datetime import date
+from typing import Any
+
 import blocks913 as b
 import lib
 from lib import D, Outcome
@@ -50,7 +53,7 @@ def run(ctx) -> Outcome:
 
     from p2p.main import app
 
-    b.at(lib.TODAY)
+    b.at(date(2026, 11, 25))
     world = lib.build_world("e152")
     db = world.db
     if not b.columns_present(out, db, "invoice", "kind", "category_code", "non_po_rule_id", "authoriser"):
@@ -61,24 +64,26 @@ def run(ctx) -> Outcome:
     copy, letter = b.upload(client, world, "sahyadri.pdf"), b.upload(client, world, "engagement.pdf")
 
     def bill(category: str, taxable: str, *, supplier_code: str = "SUP-010", documents=None, **extra) -> Any:
-        return client.post(
-            "/api/invoices",
-            json={
-                "kind": "non_po",
-                "supplier_code": supplier_code,
-                "supplier_invoice_no": extra.pop("number", f"NB/{taxable}"),
-                "invoice_date": str(lib.TODAY),
-                "category_code": category,
-                "cost_centre_code": "CC-ADM",
-                "documents": documents if documents is not None else [{"id": copy, "kind": "copy"}],
-                "lines": [{"description": f"{category} service", "qty": "1", "unit_price": taxable, "gst_rate": "18"}],
-                **extra,
-            },
-            headers=b.person(world, "AP"),
-        )
+        number = extra.pop("number", f"NB/{taxable}")
+        on = extra.pop("on", None) or lib.TODAY
+        body: dict[str, Any] = {
+            "kind": "non_po",
+            "supplier_code": supplier_code,
+            "number": number,
+            "date": str(on),
+            "category_code": category,
+            "cost_centre_code": "CC-ADM",
+            "documents": documents if documents is not None else [{"id": copy, "kind": "copy"}],
+            "lines": [{"description": f"{category} service", "qty": "1", "unit_price": taxable, "gst_rate": "18"}],
+            **extra,
+        }
+        irn = b.irn_for(supplier_code, number, on)
+        if irn:
+            body["irn"] = irn
+        return client.post("/api/invoices", json=body, headers=b.person(world, "AP"))
 
     # ---- N1: the auto band ----
-    n1_resp = bill("UTL", "15000.00", number="SNL/2627/0458")
+    n1_resp = bill("UTL", "15000.00", number="SNL/2627/0458", on=date(2026, 11, 23))
     if n1_resp.status_code not in (200, 201):
         out.find("high", f"Sahyadri's bill was refused: {n1_resp.status_code} {n1_resp.text[:200]}")
         return out
@@ -107,7 +112,7 @@ def run(ctx) -> Outcome:
             out.find("high", f"the recorded total is {row[3]}")
 
     # ---- N2: the finance band, with its engagement letter ----
-    n2_resp = bill("PRF", "75000.00", supplier_code="SUP-011", number="MG/2627/112",
+    n2_resp = bill("PRF", "75000.00", supplier_code="SUP-011", number="MG/2627/112", on=date(2026, 11, 19),
                    documents=[{"id": copy, "kind": "copy"}, {"id": letter, "kind": "supporting"}])
     if n2_resp.status_code not in (200, 201):
         out.find("high", f"the accountant's bill with its letter was refused: {n2_resp.status_code} {n2_resp.text[:200]}")
@@ -129,8 +134,9 @@ def run(ctx) -> Outcome:
         ("a capex GL", bill("UTL", "1000.00", gl_code="1430"), 409),
         ("a line that names an order line",
          client.post("/api/invoices", json={
-             "kind": "non_po", "supplier_code": "SUP-010", "supplier_invoice_no": "X/1", "invoice_date": str(lib.TODAY),
+             "kind": "non_po", "supplier_code": "SUP-010", "number": "X/1", "date": str(lib.TODAY),
              "category_code": "UTL", "cost_centre_code": "CC-ADM", "documents": [{"id": copy, "kind": "copy"}],
+             "irn": b.irn_for("SUP-010", "X/1", lib.TODAY),
              "lines": [{"po_no": "PO-CKN-2526-00001", "po_line_no": 1, "qty": "1", "unit_price": "100", "gst_rate": "18"}],
          }, headers=b.person(world, "AP")), 422),
     ]

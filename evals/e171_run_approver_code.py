@@ -9,6 +9,7 @@ Mutations this eval must catch: any `payment.approve` holder approving a run; a 
 """
 
 import blocks913 as b
+from sqlalchemy import text
 import lib
 from lib import D, Outcome
 
@@ -54,7 +55,7 @@ def run(ctx) -> Outcome:
     box = lib.capture_mail()
     world = lib.build_world("e171")
     db = world.db
-    if not b.columns_present(out, db, "payment_run", "rule_code", "payment_run_approval"):
+    if not b.columns_present(out, db, "payment_run", "rule_code") or not b.table_exists(db, "payment_run_approval"):
         return out
     client = TestClient(app)
     po = b.plant_order(world, supplier_code="SUP-001", lines=[
@@ -121,8 +122,8 @@ def run(ctx) -> Outcome:
     po2 = b.plant_order(world, supplier_code="SUP-006", lines=[
         {"item": "SP-01", "qty": 5, "price": "210.00", "rate": 18},
     ])
-    db.execute("update po set buyer = 'U09' where no = :p", {"p": po2})
-    db.execute("update po_line set request_no = :r where po_no = :p", {"r": "REQ-DIRECTOR", "p": po2})
+    db.execute(text("update po set buyer = 'U09' where no = :p"), {"p": po2})
+    db.execute(text("update po_line set request_no = :r where po_no = :p"), {"r": "REQ-DIRECTOR", "p": po2})
     db.commit()
     insert_request(world, "REQ-DIRECTOR", "U09")
     b.receive(client, world, po2, [{"line": 1, "qty": 5}])

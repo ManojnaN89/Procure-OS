@@ -83,12 +83,10 @@ def run(ctx) -> Outcome:
     client.post(f"/api/payment-runs/{run_no}/file", json={}, headers=b.person(world, "Finance"))
     payment = b.one(world, "select no from payment where run_no = :r order by no limit 1", r=run_no)
     amount = D(b.one(world, "select amount from payment where no = :p", p=payment))
-    statement = (
-        "account,value_date,amount,utr,reference,narration,matched_payment_no\n"
-        f"CBA-01,{lib.TODAY},-{amount},HDFC26120100000201,{payment},NEFT OUTWARD,\n"
-    )
-    client.post("/api/payment-runs/statement", files={"file": ("s.csv", statement.encode(), "text/csv")},
-                headers=b.person(world, "Finance"))
+    b.post_statement(client, world, [{
+        "account": "CBA-01", "value_date": lib.TODAY, "amount": f"-{amount}",
+        "utr": "HDFC26120100000201", "reference": payment, "narration": "NEFT OUTWARD",
+    }])
     db.expire_all()
     closed = b.one(world, "select status from po where no = :p", p=po)
     lines_ = [r[0] for r in b.all_rows(world, "select status from po_line where po_no = :p", p=po)]

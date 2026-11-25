@@ -91,7 +91,7 @@ def run(ctx) -> Outcome:
             if r[0]
         ]
         flat = [x for group in reasons for x in (group or [])]
-        variance = b.one(world, "select variance_value from match_result where invoice_no = :n and po_line_no = 1", n=no)
+        variance = b.one(world, "select variance_value from match_result where invoice_no = :n and invoice_line_no = 1", n=no)
         want_status, want_variance = expected[label]
         got_status = "blocked" if row[0] == "blocked" else "within"
         if got_status != want_status or ("price_variance" in flat) != (want_status == "blocked"):
@@ -100,7 +100,7 @@ def run(ctx) -> Outcome:
             wrong.append(f"{label}: variance {variance}, oracle {want_variance}")
         if want_status == "within" and D(variance or 0) != want_variance:
             wrong.append(f"{label}: variance {variance}, oracle {want_variance}")
-        rules = b.one(world, "select rules from match_result where invoice_no = :n and po_line_no = 1", n=no)
+        rules = b.one(world, "select rules from match_result where invoice_no = :n and invoice_line_no = 1", n=no)
         if int(rules or 0) != 2:
             wrong.append(f"{label}: judged under match rules {rules}, not 2")
     out.metrics["cases checked"] = len(cases)

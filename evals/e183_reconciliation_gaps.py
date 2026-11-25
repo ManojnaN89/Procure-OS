@@ -92,12 +92,10 @@ def run(ctx) -> Outcome:
         out.find("high", "the explanation kept no person")
 
     # a bank charge nobody of ours paid
-    charge = (
-        "account,value_date,amount,utr,reference,narration,matched_payment_no\n"
-        f"CBA-01,{lib.TODAY},-17.70,,CHG000001,BANK CHARGES,\n"
-    )
-    client.post("/api/payment-runs/statement", files={"file": ("chg.csv", charge.encode(), "text/csv")},
-                headers=b.person(world, "Finance"))
+    b.post_statement(client, world, [{
+        "account": "CBA-01", "value_date": lib.TODAY, "amount": "-17.70",
+        "reference": "CHG000001", "narration": "BANK CHARGES",
+    }])
     line = b.one(world, "select id from bank_statement_line where narration ilike '%CHARGES%' order by id desc limit 1")
     if line is None:
         out.find("high", "the bank charge was not imported")

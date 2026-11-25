@@ -109,7 +109,9 @@ def run(ctx) -> Outcome:
     if draft and draft[0][1] != "qr":
         out.find("high", f"the draft was read by {draft[0][1]}, not by its QR code")
 
-    locked = client.put("/api/setup/automation/invoice.read", json={"level": "auto"}, headers=b.person(world, "Admin"))
+    locked = client.put("/api/setup/automation/invoice.read", json={"level": "auto", "reason": "the eval tries to set the gate to act alone"},
+        headers=b.person(world, "Admin"),
+    )
     if locked.status_code != 422:
         out.find("high", f"the invoice-reading gate was set to act alone: {locked.status_code} {locked.text[:160]}")
     elif "person" not in locked.text.lower():

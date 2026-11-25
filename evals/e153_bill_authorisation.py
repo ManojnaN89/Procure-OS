@@ -9,6 +9,9 @@ Mutations this eval must catch: the person who entered the bill authorising it; 
 wrong band or from the user's limit instead of the rule table.
 """
 
+from datetime import date
+from typing import Any
+
 import blocks913 as b
 import lib
 from lib import D, Outcome
@@ -41,7 +44,7 @@ def run(ctx) -> Outcome:
 
     from p2p.main import app
 
-    b.at(lib.TODAY)
+    b.at(date(2026, 11, 27))
     world = lib.build_world("e153")
     db = world.db
     if not b.columns_present(out, db, "invoice", "authoriser", "authorised_by", "approved_by"):
@@ -51,22 +54,23 @@ def run(ctx) -> Outcome:
     client = TestClient(app)
     copy, letter = b.upload(client, world, "bill.pdf"), b.upload(client, world, "letter.pdf")
 
-    def enter(category: str, taxable: str, *, supplier_code: str, number: str, supporting: bool) -> Any:
+    def enter(category: str, taxable: str, *, supplier_code: str, number: str, supporting: bool,
+              on: str = "2026-11-23") -> Any:
         docs = [{"id": copy, "kind": "copy"}] + ([{"id": letter, "kind": "supporting"}] if supporting else [])
-        return client.post(
-            "/api/invoices",
-            json={
-                "kind": "non_po",
-                "supplier_code": supplier_code,
-                "supplier_invoice_no": number,
-                "invoice_date": "2026-11-19",
-                "category_code": category,
-                "cost_centre_code": "CC-ADM",
-                "documents": docs,
-                "lines": [{"description": category, "qty": "1", "unit_price": taxable, "gst_rate": "18"}],
-            },
-            headers=b.person(world, "AP"),
-        )
+        body: dict[str, Any] = {
+            "kind": "non_po",
+            "supplier_code": supplier_code,
+            "number": number,
+            "date": on,
+            "category_code": category,
+            "cost_centre_code": "CC-ADM",
+            "documents": docs,
+            "lines": [{"description": category, "qty": "1", "unit_price": taxable, "gst_rate": "18"}],
+        }
+        irn = b.irn_for(supplier_code, number, on)
+        if irn:
+            body["irn"] = irn
+        return client.post("/api/invoices", json=body, headers=b.person(world, "AP"))
 
     small = enter("UTL", "15000.00", supplier_code="SUP-010", number="SNL/2627/0458", supporting=False)
     if small.status_code not in (200, 201):
@@ -85,10 +89,16 @@ def run(ctx) -> Outcome:
         world, "select status, authorised_by, approved_by, approval_rule_code, due_date from invoice where no = :n", n=no_small
     )[0]
     out.metrics["the small bill after authorisation"] = row
-    if (row[0], row[1], row[2], str(row[3])) != ("approved", "U07", "U07", "NPO-01"):
-        out.find("high", f"the small bill reads {row}: the auto band approves on the owner's authorisation, approved_by U07")
+    u07 = str(world.org_logins.get("U07") or "")
+    # `authorised_by`/`approved_by` are the acting login's id; the authoriser column keeps the org code
+    if (row[0], str(row[1]), str(row[2]), str(row[3])) != ("approved", u07, u07, "NPO-01"):
+        out.find(
+            "high",
+            f"the small bill reads {row}: the auto band approves on the owner's authorisation (login {u07}), "
+            "approved_by that same person, under NPO-01",
+        )
     if row[4] is not None and str(row[4]) != "2026-12-23":
-        out.find("high", f"its due date is {row[4]}; NET30 from 19 Nov 2026 would be 19 Dec, so the terms of SUP-010 decide")
+        out.find("high", f"its due date is {row[4]}; NET30 from the bill of 23 Nov 2026 is 23 Dec 2026")
 
     fee_resp = enter("PRF", "75000.00", supplier_code="SUP-011", number="MG/2627/112", supporting=True)
     if fee_resp.status_code not in (200, 201):
@@ -107,11 +117,12 @@ def run(ctx) -> Outcome:
         db.expire_all()
         got = b.all_rows(world, "select status, approved_by, due_date, total from invoice where no = :n", n=no_fee)[0]
         out.metrics["the fee after approval"] = str(got)
-        if (got[0], got[1], str(got[2])) != ("approved", "U05", "2026-12-27"):
+        u05 = str(world.org_logins.get("U05") or "")
+        if (got[0], str(got[1]), str(got[2])) != ("approved", u05, "2026-12-27"):
             out.find(
                 "high",
-                f"the fee reads {got}: finance approved it on 30 Nov, and a micro supplier's 30-day agreement makes 27 Dec "
-                "the earlier of the two deadlines",
+                f"the fee reads {got}: finance (login {u05}) approved it on 27 Nov, and a micro supplier's 30-day "
+                "agreement makes 27 Dec the earlier of the two deadlines",
             )
         if D(got[3]) != fee_total:
             out.find("high", f"the fee's total is {got[3]}, not {fee_total}")
@@ -120,6 +131,9 @@ def run(ctx) -> Outcome:
 
     # ---- N5: a rejection cancels and frees the number ----
     again = enter("PRF", "75000.00", supplier_code="SUP-011", number="MG/2627/113", supporting=True)
+    if again.status_code not in (200, 201):
+        out.find("high", f"the bill for the rejection was refused: {again.status_code} {again.text[:200]}")
+        return out
     no_again = again.json().get("invoice")
     no_again = no_again.get("no") if isinstance(no_again, dict) else no_again
     client.post(f"/api/invoices/{no_again}/authorise", json={}, headers=b.org_login(world, "U07"))
@@ -148,8 +162,8 @@ def run(ctx) -> Outcome:
     tel = bw_client.post(
         "/api/invoices",
         json={
-            "kind": "non_po", "supplier_code": "SUP-007", "supplier_invoice_no": "NFN/2627/1187",
-            "invoice_date": "2026-11-23", "category_code": "TEL", "cost_centre_code": "CC-ITO",
+            "kind": "non_po", "supplier_code": "SUP-007", "number": "NFN/2627/1187",
+            "date": "2026-11-23", "category_code": "TEL", "cost_centre_code": "CC-ITO",
             "documents": [{"id": bw_copy, "kind": "copy"}],
             "lines": [{"description": "office internet", "qty": "1", "unit_price": "25000.00", "gst_rate": "18"}],
         },

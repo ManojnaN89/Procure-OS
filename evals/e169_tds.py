@@ -121,9 +121,17 @@ def run(ctx) -> Outcome:
             out.metrics["the second invoice's net"] = str(net)
             if D(payable[1]) != want or net != D("16004.92"):
                 out.find("high", f"the invoice's tax is {payable[1]} and its net {net}; 13.58 and 16,004.92 are due")
-        bad = client.post("/api/tds/confirm", json={"ids": ids, "section_code": "194C"}, headers=b.person(world, "Finance"))
-        if bad.status_code not in (409, 422):
-            out.find("high", f"a section was changed without a reason: {bad.status_code}")
+        try:
+            bad = client.post(
+                "/api/tds/confirm", json={"ids": ids, "section_code": "194C"},
+                headers=b.person(world, "Finance"),
+            )
+            refused = bad.status_code
+        except Exception as exc:  # noqa: BLE001 - an unhandled error is not a refusal
+            out.find("high", f"changing the tax section without a reason raised {exc!r}, not 422")
+            refused = 500
+        if refused not in (409, 422):
+            out.find("high", f"a section was changed without a reason: {refused}")
         if b.audit_rows(world, "tds.confirm") < 1:
             out.find("high", "confirming tax wrote no audit row")
     return out

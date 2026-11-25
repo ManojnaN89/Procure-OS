@@ -40,7 +40,7 @@ def run(ctx) -> Outcome:
         out.find("high", "the ledger_map table is missing (migration 0200)")
         return out
     client = TestClient(app)
-    mapping = {r["purpose"]: r["gl_code"] for r in b.all_rows(world, "select purpose, gl_code from ledger_map")}
+    mapping = {r[0]: r[1] for r in b.all_rows(world, "select purpose, gl_code from ledger_map")}
     if not mapping:
         out.find("high", "ledger_map has no rows (block 13's data step)")
         return out
@@ -62,6 +62,7 @@ def run(ctx) -> Outcome:
     taxable = D(b.one(world, "select taxable from invoice where no = :n", n=no))
     igst = D(b.one(world, "select igst from invoice where no = :n", n=no))
     tds = D(b.one(world, "select coalesce(tds_amount, 0) from invoice where no = :n", n=no)) if "tds_amount" in b.table_columns(db, "invoice") else D(0)
+    b.at(date(2026, 12, 3))
     closed = client.post("/api/close/periods/2026-11/close", json={"reason": "November closed"},
                          headers=b.person(world, "Finance"))
     if closed.status_code != 200:

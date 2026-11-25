@@ -23,18 +23,13 @@ REQUIREMENT = (
 
 
 def rule_approver(world: Any, value: D) -> str | None:
-    """The first role the dataset's price_variance rows name for that value, turned into the person holding it."""
+    """The person the dataset's price_variance rows name for that value (the role resolved through `approver_role`)."""
     rows_ = [r for r in b.master("approval_rule") if r["document"] == "price_variance"]
     rows_ = [r for r in rows_ if D(r["min_value"]) <= value <= D(r["max_value"])]
     if not rows_:
         return None
     role = (rows_[0]["approver_chain"] or "").split(">")[0].strip()
-    for r in b.master("approver_role"):
-        if r["role"] == role:
-            if r["source"] == "designation":
-                return next((u["code"] for u in b.master("user") if u["designation"] == r["value"]), None)
-            return r["value"]
-    return None
+    return b.approver_person(world, role)
 
 
 def run(ctx) -> Outcome:

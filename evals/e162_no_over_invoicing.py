@@ -10,6 +10,8 @@ Mutations this eval must catch: the match with no line lock (both entries approv
 
 import threading
 
+from typing import Any
+
 import blocks913 as b
 import lib
 from lib import D, Outcome
@@ -72,7 +74,7 @@ def run(ctx) -> Outcome:
         out.find("high", f"1,000 invoiced against 400 accepted is {status} {reasons}")
 
     released = client.post(f"/api/invoices/{no_big}/release", json={"reason": "the rest will come"},
-                           headers=b.person(world, "Finance"))
+                           headers=b.person(world, "AP"))
     if released.status_code != 409:
         out.find("high", f"a quantity hold was released: {released.status_code} {released.text[:160]}")
     elif "never released" not in released.text and "receipt" not in released.text:

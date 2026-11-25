@@ -54,11 +54,11 @@ def run(ctx) -> Outcome:
     if code != 0:
         out.find("high", f"`cases sweep` failed: {text[-300:]}")
         return out
-    rows = client.get("/api/exceptions", headers=b.person(world, "Store"))
-    if rows.status_code != 200:
-        out.find("high", f"the exceptions screen answered {rows.status_code}")
+    rows = b.exceptions(client, world, "Store")
+    if not rows:
+        out.find("high", "the exceptions screen answered nothing for the store")
         return out
-    held_rows = [r for r in rows.json() if r.get("kind") in ("held_stock", "hold", "stock_hold")]
+    held_rows = [r for r in rows if r.get("kind") in ("held_stock", "hold", "stock_hold")]
     out.metrics["held-stock rows"] = len(held_rows)
     if not held_rows:
         out.find("high", "stock held blocked is not on the exceptions screen as a held-stock case")
@@ -69,7 +69,7 @@ def run(ctx) -> Outcome:
         else:
             hold = b.hold_id(world, item="RM-06", quality="blocked")
             decided = client.post(
-                f"/api/inventory/holds/{hold}/decide", json={"quality": "usable", "reason": "cleaned and fit"},
+                f"/api/inventory/holds/{hold}/decide", json={"quality": "usable", "qty": "8", "reason": "cleaned and fit"},
                 headers=b.person(world, "Store"),
             )
             if decided.status_code not in (200, 201):
@@ -94,8 +94,7 @@ def run(ctx) -> Outcome:
     code, text = b.run_cli("cases", "sweep", world.slug)
     if code != 0:
         out.find("high", f"the sweep after a failed job failed: {text[-200:]}")
-    admin_rows = client.get("/api/exceptions", headers=b.person(world, "Admin"))
-    failed = [r for r in (admin_rows.json() if admin_rows.status_code == 200 else []) if r.get("kind") in ("job_failed", "job")]
+    failed = [r for r in b.exceptions(client, world, "Admin") if r.get("kind") in ("job_failed", "job")]
     out.metrics["job_failed rows"] = len(failed)
     if not failed:
         out.find("high", "a job that failed its last attempt is not a case for the administrator")

@@ -62,20 +62,35 @@ def money(x: Any) -> Decimal:
 
 
 def routes() -> set[tuple[str, str]]:
+    """Every method and path the app serves, from its OpenAPI document, with path parameters normalised.
+
+    FastAPI keeps routers included with `include_router` as opaque objects (no `.path`), so walking `app.routes` sees
+    only a handful of routes. The document is the public contract anyway, and `{id}` and `{excess_id}` are the same
+    position, so both sides are reduced to `{}`.
+    """
+    import re
+
     from p2p.main import app
 
     found: set[tuple[str, str]] = set()
-    for route in app.routes:
-        path = getattr(route, "path", "")
-        for method in getattr(route, "methods", None) or ():
-            found.add((str(method).upper(), str(path)))
+    for path, operations in app.openapi().get("paths", {}).items():
+        normal = re.sub(r"\{[^}]+\}", "{}", str(path))
+        for method in operations:
+            found.add((str(method).upper(), normal))
     return found
+
+
+def normal_path(endpoint: str) -> tuple[str, str]:
+    import re
+
+    method, _, path = endpoint.partition(" ")
+    return method.upper(), re.sub(r"\{[^}]+\}", "{}", path.strip())
 
 
 def interface(out: Any, *endpoints: str) -> bool:
     """True when every documented endpoint exists; else one high finding and False."""
     have = routes()
-    missing = [e for e in endpoints if tuple(e.split(" ", 1)) not in have]
+    missing = [e for e in endpoints if normal_path(e) not in have]
     if missing:
         out.find(
             "high",
@@ -169,19 +184,35 @@ def ensure_org_user(world: Any, code: str, name: str, role: str, department: str
         ),
         {"c": code, "n": name, "d": role, "e": f"{code.lower()}.{uuid.uuid4().hex[:6]}@eval.example", "p": department},
     )
-    db.execute(
-        text(
-            "insert into user_role (user_code, role, scope_location, scope_department) "
-            "values (:c, 'requester', 'ANY', 'ANY'), (:c, :r, 'ANY', 'ANY') on conflict do nothing"
-        ),
-        {"c": code, "r": role.lower()},
-    )
+    if not db.execute(
+        text("select 1 from org_user_role where user_code = :c and role = :r"), {"c": code, "r": role.lower()}
+    ).first():
+        db.execute(
+            text(
+                "insert into org_user_role (user_code, role, scope_location, scope_department) "
+                "values (:c, :r, 'ANY', 'ANY')"
+            ),
+            {"c": code, "r": role.lower()},
+        )
+    if not db.execute(
+        text("select 1 from org_user_role where user_code = :c and role = 'requester'"), {"c": code}
+    ).first():
+        db.execute(
+            text(
+                "insert into org_user_role (user_code, role, scope_location, scope_department) "
+                "values (:c, 'requester', 'ANY', 'ANY')"
+            ),
+            {"c": code},
+        )
     db.commit()
     return org_login(world, code, role)
 
 
 def hold_id(world: Any, *, item: str, quality: str = "blocked", gr_no: str | None = None) -> int | None:
-    """The open hold of that quality (the eval reads `stock_hold`, one of the tables the spec lets it read)."""
+    """The open hold of that quality (the eval reads `stock_hold`, one of the tables the spec lets it read).
+
+    A manual hold has no receipt, so the lookup is by item and quality unless a receipt is named.
+    """
     sql = "select id from stock_hold where item_code = :i and quality = :q and left_qty > 0"
     params: dict[str, Any] = {"i": item, "q": quality}
     if gr_no:
@@ -192,23 +223,28 @@ def hold_id(world: Any, *, item: str, quality: str = "blocked", gr_no: str | Non
 
 
 def block10_data(out: Any, world: Any, dataset: Any = None) -> bool:
-    """The data block 10's step 1 generates: the rule table, the UTL/PRF/TEL categories, CC-ADM, SUP-010/011, NPO rows."""
+    """The data block 10's step 1 generates: the rule table with a bill-enabled category per supplier, CC-ADM or CC-ITO,
+    and the `non_po_invoice` approval rows."""
     db = world.db
     missing: list[str] = []
+    rules: list[Any] = []
     if not table_exists(db, "non_po_rule"):
         missing.append("table non_po_rule (migration 0170)")
     else:
         rules = all_rows(world, "select category_code, max_value, supporting_doc from non_po_rule where enabled")
         if not rules:
             missing.append("no enabled non_po_rule row")
-    for cat in ("UTL", "PRF"):
-        if not any(r["code"] == cat for r in master("category", dataset)):
-            missing.append(f"category {cat}")
-    if not all_rows(world, "select 1 from cost_centre where code = 'CC-ADM'"):
-        missing.append("cost centre CC-ADM")
-    for sup in ("SUP-010", "SUP-011"):
-        if not any(r["code"] == sup for r in master("supplier", dataset)):
-            missing.append(f"supplier {sup}")
+    categories = {str(r[0]) for r in rules}
+    for code in sorted(categories):
+        if not any(c["code"] == code for c in master("category", dataset)):
+            missing.append(f"category {code}")
+    approved = {r["category_code"] for r in master("supplier_category", dataset)}
+    for code in sorted(categories):
+        if code not in approved:
+            missing.append(f"no supplier approved for {code}")
+    centres = {"CC-ADM", "CC-ITO"}
+    if not any(all_rows(world, "select 1 from cost_centre where code = :c", c=centre) for centre in centres):
+        missing.append("cost centre CC-ADM or CC-ITO")
     if not all_rows(world, "select 1 from approval_rule where document = 'non_po_invoice'"):
         missing.append("the non_po_invoice approval rows")
     if missing:
@@ -309,10 +345,15 @@ def sa_text(sql: str) -> Any:
     return text(sql)
 
 
-def second_company(ctx: Any) -> Any:
-    if "second_company" not in ctx.cache:
-        ctx.cache["second_company"] = lib.build_world("evb", with_stock=False)
-    return ctx.cache["second_company"]
+def second_company(ctx: Any, dataset: Any = None) -> Any:
+    """A second company for the tenant checks: by default the same dataset, or another one when the test needs a company
+    that does not carry this one's masters (E159 pits the IT services company against Apex's suppliers)."""
+    suffix = "" if dataset is None else ":" + str(dataset).replace("\\", "/").rstrip("/").split("/")[-1]
+    key = "second_company" + suffix
+    if key not in ctx.cache:
+        prefix = "evb" if dataset is None else "evc"
+        ctx.cache[key] = lib.build_world(prefix, with_stock=False, dataset=dataset)
+    return ctx.cache[key]
 
 
 def tenant_404(out: Any, client: Any, other: Any, path: str, headers: dict[str, str]) -> None:
@@ -323,6 +364,8 @@ def tenant_404(out: Any, client: Any, other: Any, path: str, headers: dict[str, 
 
 
 # ---- the dataset's own facts ------------------------------------------------------------------
+
+BRIGHTWAVE = lib.ROOT / "data" / "datasets" / "brightwave-v1"
 
 
 def master(name: str, dataset: Any = None) -> list[dict[str, str]]:
@@ -420,6 +463,33 @@ def proposals(world: Any, action: str) -> list[Any]:
         "select id, status, execution, proposed_for, value, payload from proposal where action = :a order by id",
         a=action,
     )
+
+
+def exceptions(client: Any, world: Any, role: str = "Admin") -> list[dict[str, Any]]:
+    """The exceptions screen's rows (the route answers `{"as_of", "kinds", "rows"}`)."""
+    resp = client.get("/api/exceptions", headers=person(world, role))
+    if resp.status_code != 200:
+        return []
+    body = resp.json()
+    if isinstance(body, dict):
+        return list(body.get("rows") or [])
+    return list(body or [])
+
+
+def approver_person(world: Any, role: str) -> str | None:
+    """The person a chain role names: the `approver_role` row (a designation or a code), else the org's own role."""
+    for row in all_rows(world, "select role, source, value from approver_role where role = :r", r=role):
+        source, value = str(row[1] or ""), str(row[2] or "")
+        if source == "designation" and value:
+            found = all_rows(world, "select code from org_user where designation = :v order by code limit 1", v=value)
+            if found:
+                return str(found[0][0])
+        elif value:
+            return value
+    found = all_rows(
+        world, "select user_code from org_user_role where role = :r order by user_code limit 1", r=role
+    )
+    return str(found[0][0]) if found else None
 
 
 # ---- a live order to receive against ----------------------------------------------------------
@@ -583,22 +653,57 @@ def enter_invoice(
     buyer_gstin: str | None = None,
     **extra: Any,
 ) -> Any:
+    """Enter an invoice through the public route.
+
+    The route takes the document's two fields as `number` and `date`; an e-invoice supplier's invoice must carry an IRN
+    (block 10 §10.7.1), so one is made from the number and the date when the supplier is registered for e-invoicing.
+    """
+    supplier_row = supplier(supplier_code)
+    gstin = supplier_gstin or supplier_row["gstin"]
     body: dict[str, Any] = {
         "supplier_code": supplier_code,
         "number": number,
         "date": str(on),
-        "supplier_invoice_no": number,
-        "invoice_date": str(on),
         "type": type_,
-        "supplier_gstin": supplier_gstin or supplier(supplier_code)["gstin"],
+        "supplier_gstin": gstin,
         "buyer_gstin": buyer_gstin or default_gstin(),
         "lines": [
             {k: (str(v) if not isinstance(v, (list, dict, bool)) else v) for k, v in ln.items()}
             for ln in lines
         ],
     }
+    if type_ == "invoice" and supplier_row.get("e_invoice_applicable") == "true" and "irn" not in extra:
+        from p2p.invoices import einvoice
+
+        body["irn"] = einvoice.irn_of(gstin, day(on), "INV", number)
     body.update(extra)
     return client.post("/api/invoices", json=body, headers=person(world, role))
+
+
+def irn_for(supplier_code: str, number: str, on: str | date, type_: str = "INV") -> str | None:
+    """The IRN a document of an e-invoice supplier must carry (block 10 §10.7.1); None for the others."""
+    row = supplier(supplier_code)
+    if row.get("e_invoice_applicable") != "true":
+        return None
+    from p2p.invoices import einvoice
+
+    return str(einvoice.irn_of(row["gstin"], day(on), type_, number))
+
+
+def post_statement(client: Any, world: Any, lines: list[dict[str, Any]], *, role: str = "Finance") -> Any:
+    """Import a bank statement the way the route takes it: the CSV text in `csv`, columns as the bank writes them."""
+    header = "account,value date,amount,utr,reference,narration,matched_payment_no"
+    rows_ = [header]
+    for ln in lines:
+        rows_.append(
+            ",".join(
+                str(ln.get(k, ""))
+                for k in ("account", "value_date", "amount", "utr", "reference", "narration", "matched_payment_no")
+            )
+        )
+    return client.post(
+        "/api/payment-runs/statement", json={"csv": "\n".join(rows_) + "\n"}, headers=person(world, role)
+    )
 
 
 def approve_proposal(client: Any, world: Any, proposal_id: int, *, as_code: str | None = None,

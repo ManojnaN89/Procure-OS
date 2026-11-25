@@ -75,18 +75,20 @@ def run(ctx) -> Outcome:
         return out
     client = TestClient(app)
     copy, letter = b.upload(client, world, "bill.pdf"), b.upload(client, world, "letter.pdf")
+    last: dict[str, str] = {}
 
     def fee(amount: str, number: str) -> str:
         resp = client.post(
             "/api/invoices",
             json={
-                "kind": "non_po", "supplier_code": "SUP-011", "supplier_invoice_no": number,
-                "invoice_date": str(lib.TODAY), "category_code": "PRF", "cost_centre_code": "CC-ADM",
+                "kind": "non_po", "supplier_code": "SUP-011", "number": number,
+                "date": str(lib.TODAY), "category_code": "PRF", "cost_centre_code": "CC-ADM",
                 "documents": [{"id": copy, "kind": "copy"}, {"id": letter, "kind": "supporting"}],
                 "lines": [{"description": "professional fee", "qty": "1", "unit_price": amount, "gst_rate": "18"}],
             },
             headers=b.person(world, "AP"),
         )
+        last["text"] = f"{resp.status_code} {resp.text[:200]}"
         body = resp.json() if resp.status_code in (200, 201) else {}
         no = body.get("invoice")
         return no.get("no") if isinstance(no, dict) else no
@@ -94,7 +96,7 @@ def run(ctx) -> Outcome:
     before = held(world)
     first = fee("75000.00", "MG/2627/112")
     if not first:
-        out.find("high", "the first fee could not be entered")
+        out.find("high", f"the first fee could not be entered: {last.get('text', '')[:200]}")
         return out
     if held(world) != before:
         out.find("high", "the bill is held in the budget before anyone authorised it")

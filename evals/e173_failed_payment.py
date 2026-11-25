@@ -59,7 +59,7 @@ def run(ctx) -> Outcome:
     made = client.post("/api/payment-runs", json={"run_date": str(lib.TODAY), "window_days": 365},
                        headers=b.person(world, "Finance"))
     if made.status_code != 200:
-        out.find("high", f"the run could not be proposed: {made.status_code}")
+        out.find("high", f"the run could not be proposed: {made.status_code} {made.text[:200]}")
         return out
     run_no = made.json().get("run")
     client.post(f"/api/payment-runs/{run_no}/code", json={}, headers=b.org_login(world, "U09"))
@@ -69,24 +69,20 @@ def run(ctx) -> Outcome:
     payment = b.one(world, "select no from payment where run_no = :r order by no limit 1", r=run_no)
     amount = D(b.one(world, "select amount from payment where no = :p", p=payment))
 
-    statement = (
-        "account,value_date,amount,utr,reference,narration,matched_payment_no\n"
-        f"CBA-01,{lib.TODAY},-{amount},HDFC26122400000177,{payment},NEFT OUTWARD,\n"
-    )
-    client.post("/api/payment-runs/statement", files={"file": ("s.csv", statement.encode(), "text/csv")},
-                headers=b.person(world, "Finance"))
+    b.post_statement(client, world, [{
+        "account": "CBA-01", "value_date": lib.TODAY, "amount": f"-{amount}",
+        "utr": "HDFC26122400000177", "reference": payment, "narration": "NEFT OUTWARD",
+    }])
     db.expire_all()
     if b.one(world, "select status from invoice where no = :n", n=no) != "paid":
         out.find("high", "the invoice is not paid after the bank line settled its payment")
         return out
     posted = D(b.one(world, "select coalesce(sum(amount), 0) from budget_actual where invoice_no = :n", n=no))
 
-    credit = (
-        "account,value_date,amount,utr,reference,narration,matched_payment_no\n"
-        f"CBA-01,{lib.TODAY},{amount},,{payment},NEFT RTN PAY- BENEFICIARY A/C CLOSED,\n"
-    )
-    imported = client.post("/api/payment-runs/statement", files={"file": ("credit.csv", credit.encode(), "text/csv")},
-                           headers=b.person(world, "Finance"))
+    imported = b.post_statement(client, world, [{
+        "account": "CBA-01", "value_date": lib.TODAY, "amount": str(amount),
+        "reference": payment, "narration": "NEFT RTN PAY- BENEFICIARY A/C CLOSED",
+    }])
     if imported.status_code == 200:
         returns = imported.json().get("returns") or []
         if not returns:
@@ -131,12 +127,10 @@ def run(ctx) -> Outcome:
         amount2 = D(b.one(world, "select amount from payment where no = :p", p=pay2))
         if amount2 != amount:
             out.find("high", f"the second run pays {amount2}; the same {amount} is due again")
-        statement2 = (
-            "account,value_date,amount,utr,reference,narration,matched_payment_no\n"
-            f"CBA-01,{lib.TODAY},-{amount2},HDFC26122400000178,{pay2},NEFT OUTWARD,\n"
-        )
-        client.post("/api/payment-runs/statement", files={"file": ("s2.csv", statement2.encode(), "text/csv")},
-                    headers=b.person(world, "Finance"))
+        b.post_statement(client, world, [{
+            "account": "CBA-01", "value_date": lib.TODAY, "amount": f"-{amount2}",
+            "utr": "HDFC26122400000178", "reference": pay2, "narration": "NEFT OUTWARD",
+        }])
         reversed_ = client.post(
             f"/api/payments/{pay2}/failed",
             data={"reason": "returned after settlement", "value_date": str(lib.TODAY)},

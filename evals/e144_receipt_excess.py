@@ -48,6 +48,7 @@ def run(ctx) -> Outcome:
     if not b.columns_present(out, db, "goods_receipt", "status", "source", "inspected_by"):
         return out
     client = TestClient(app)
+    buyer = b.org_login(world, "U03", "Buyer")  # the order's own buyer (U03) is who decides its excess
 
     # the oracle: order A's own figures
     rate = D(b.item("RM-03")["gst_rate_before"] or 18)
@@ -120,14 +121,14 @@ def run(ctx) -> Outcome:
     # ---- R2: accept by revision, decided by the band's approver for the new total ----
     if not excess:
         return out
-    open_list = client.get("/api/receipt-excess?open=true", headers=b.person(world, "Buyer"))
+    open_list = client.get("/api/receipt-excess?open=true", headers=buyer)
     ids = [x["id"] for x in open_list.json()] if open_list.status_code == 200 else []
     if excess[0][0] not in ids:
         out.find("high", f"the open excess list is {open_list.status_code} {open_list.text[:120]}; the waiting one is missing")
     asked = client.post(
         f"/api/receipt-excess/{excess[0][0]}/accept",
         json={"version": 1, "reason": "the extra castings are usable"},
-        headers=b.person(world, "Buyer"),
+        headers=buyer,
     )
     if asked.status_code not in (200, 201, 202):
         out.find("high", f"the buyer could not ask to accept the excess: {asked.status_code} {asked.text[:200]}")
@@ -187,7 +188,7 @@ def run(ctx) -> Outcome:
         world, supplier_code="SUP-001", lines=[{"item": "RM-03", "qty": 200, "price": "220.00", "rate": rate}]
     )
     got = b.receive(client, world, po_b, [{"line": 1, "qty": 210, "rejected": 3, "reason": "chipped vane"}])
-    open_b = client.get("/api/receipt-excess?open=true", headers=b.person(world, "Buyer")).json()
+    open_b = client.get("/api/receipt-excess?open=true", headers=buyer).json()
     mine = [x for x in open_b if x.get("po_no") == po_b]
     if got.status_code != 200 or not mine:
         out.find("high", f"the second receipt's excess is not waiting: {got.status_code}, {mine}")
@@ -195,7 +196,7 @@ def run(ctx) -> Outcome:
     sent_back = client.post(
         f"/api/receipt-excess/{mine[0]['id']}/return",
         json={"reason": "not ordered"},
-        headers=b.person(world, "Buyer"),
+        headers=buyer,
     )
     if sent_back.status_code not in (200, 201):
         out.find("high", f"the buyer could not return the excess: {sent_back.status_code} {sent_back.text[:200]}")

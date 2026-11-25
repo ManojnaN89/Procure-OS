@@ -45,8 +45,9 @@ def run(ctx) -> Outcome:
     made = client.post(
         "/api/invoices",
         json={
-            "kind": "non_po", "supplier_code": "SUP-010", "supplier_invoice_no": "SNL/2627/0458",
-            "invoice_date": str(lib.TODAY), "category_code": "UTL", "cost_centre_code": "CC-ADM",
+            "kind": "non_po", "supplier_code": "SUP-010", "number": "SNL/2627/0458",
+            "date": str(lib.TODAY), "category_code": "UTL", "cost_centre_code": "CC-ADM",
+            "irn": b.irn_for("SUP-010", "SNL/2627/0458", lib.TODAY),
             "documents": [{"id": copy, "kind": "copy"}],
             "lines": [{"description": "internet", "qty": "1", "unit_price": "15000.00", "gst_rate": "18"}],
         },
@@ -58,7 +59,7 @@ def run(ctx) -> Outcome:
     no = made.json().get("invoice")
     no = no.get("no") if isinstance(no, dict) else no
 
-    other = b.second_company(ctx)
+    other = b.second_company(ctx, b.BRIGHTWAVE)  # the IT services company has none of Apex's suppliers or rules
     foreign = b.person(other, "AP")
     if client.get(f"/api/invoices/{no}", headers=foreign).status_code != 404:
         out.find("high", "another company opened an Apex bill")
@@ -69,8 +70,9 @@ def run(ctx) -> Outcome:
     crossed = client.post(
         "/api/invoices",
         json={
-            "kind": "non_po", "supplier_code": "SUP-010", "supplier_invoice_no": "SNL/2627/0458",
-            "invoice_date": str(lib.TODAY), "category_code": "UTL", "cost_centre_code": "CC-ADM",
+            "kind": "non_po", "supplier_code": "SUP-010", "number": "SNL/2627/0458",
+            "date": str(lib.TODAY), "category_code": "UTL", "cost_centre_code": "CC-ADM",
+            "irn": b.irn_for("SUP-010", "SNL/2627/0458", lib.TODAY),
             "documents": [{"id": b.upload(client, other, "x.pdf"), "kind": "copy"}],
             "lines": [{"description": "internet", "qty": "1", "unit_price": "15000.00", "gst_rate": "18"}],
         },
@@ -85,8 +87,9 @@ def run(ctx) -> Outcome:
     second = client.post(
         "/api/invoices",
         json={
-            "kind": "non_po", "supplier_code": "SUP-010", "supplier_invoice_no": "SNL/2627/0459",
-            "invoice_date": str(lib.TODAY), "category_code": "UTL", "cost_centre_code": "CC-ADM",
+            "kind": "non_po", "supplier_code": "SUP-010", "number": "SNL/2627/0459",
+            "date": str(lib.TODAY), "category_code": "UTL", "cost_centre_code": "CC-ADM",
+            "irn": b.irn_for("SUP-010", "SNL/2627/0459", lib.TODAY),
             "documents": [{"id": copy, "kind": "copy"}],
             "lines": [{"description": "internet", "qty": "1", "unit_price": "1000.00", "gst_rate": "18"}],
         },
