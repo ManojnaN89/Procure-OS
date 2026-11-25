@@ -64,6 +64,14 @@ KINDS: dict[str, str] = {
     "tds_to_confirm": "Tax at source to confirm",
     "payment_unsettled": "Payments recorded, not settled",
     "advance_unused": "Advances paid and not used",
+    # WP11: the planning signals and the monitoring items (agents/triggers.py, agents/monitoring.py)
+    "po_late": "Orders supplying the plan are late",
+    "plan_changed": "The ERP plan changed",
+    "below_level": "Items at their reorder level",
+    "need_at_risk": "Need dates that have arrived uncovered",
+    "stock_check_unconfirmed": "Stock checks not confirmed",
+    "stock_discrepancy": "Stock found less than the books",
+    "draft_request": "Draft requests not submitted",
 }
 SOURCING_NEXT: dict[str, tuple[str, str]] = {  # task kind (block 6): the permission that acts, next step
     "rfq_no_response": (
@@ -743,6 +751,38 @@ def _payments(db: Session, today: date, calendar: BusinessCalendar) -> Iterator[
         )
 
 
+def _monitoring(db: Session, today: date, calendar: BusinessCalendar) -> Iterator[Stuck]:
+    """The monitoring capability's items (WP11): a check nobody confirmed, a shelf lower than the books, a draft nobody
+    submitted. The rule is in `agents/monitoring.py`; the sweep gives each row its one case, deadline and escalation."""
+    from p2p.agents import monitoring  # noqa: PLC0415 - the agents' rules read the platform
+
+    for i in monitoring.items(db, today, calendar):
+        yield Stuck(
+            i.kind, i.ref, i.link, i.reason, i.owner, i.next_step, i.since,
+            act=i.act, see=i.see, people=i.people, not_by=i.not_by,
+        )  # fmt: skip
+
+
+def _planning_signals(db: Session) -> Iterator[Stuck]:
+    """The plan signals already raised (WP11): each is one open `planning_signal` task of the planner, and the task is the
+    case (its due time and its escalation are the task's own)."""
+    from p2p.agents import triggers  # noqa: PLC0415 - the triggers read the plan
+
+    for r in triggers.open_signals(db):
+        p = r["payload"] or {}
+        code = org_code_of(db, int(r["assignee"]))
+        act = str(p.get("act") or "mrp.run")
+        since = p.get("since")
+        yield Stuck(
+            str(p.get("signal") or triggers.KIND), str(p.get("ref") or r["id"]), str(p.get("link") or "#/exceptions"),
+            str(r["title"]), f"Planner: {name_of(db, code)}" if code else "Planner",
+            str(p.get("next_step") or ""), date.fromisoformat(str(since)) if since else _day(r["created_at"]),
+            act=act, see=(act, "stock.view", "material.manage"),
+            people=frozenset({code}) if code else frozenset(), task_id=int(r["id"]),
+            case_key=str(r["case_key"] or ""),
+        )  # fmt: skip
+
+
 def collect(db: Session, today: date, calendar: BusinessCalendar) -> list[Stuck]:
     """Every stuck case in the company, whoever must act."""
     return [
@@ -765,6 +805,8 @@ def collect(db: Session, today: date, calendar: BusinessCalendar) -> list[Stuck]
         *_sourcing_cases(db, ORDER_NEXT),
         *_sourcing_cases(db, RECEIPT_NEXT, owner_prefix="Buyer"),
         *_payments(db, today, calendar),
+        *_monitoring(db, today, calendar),
+        *_planning_signals(db),
     ]
 
 

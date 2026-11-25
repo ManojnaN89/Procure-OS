@@ -62,8 +62,9 @@ CAPABILITIES: dict[str, Capability] = {
             owner_titles=("Purchase Manager",),
         ),
         Capability(
-            "planning", "Explains shortages", ("planning.explain",), ("planning_explain",), ("Store", "Buyer"),
-            drain=_drop_planning, hands_over=False, owner_titles=("Storekeeper",),
+            "planning", "Explains shortages and raises the plan signals", ("planning.explain", "planning.trigger"),
+            ("planning_explain",), ("Store", "Buyer"), drain=_drop_planning, hands_over=False,
+            owner_titles=("Storekeeper",),
         ),
         Capability(
             "sourcing", "Reads quotes, prepares RFQs", ("rfq.send", "rfq.award", "quote.read"),
