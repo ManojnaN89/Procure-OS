@@ -303,6 +303,9 @@ def reset_company(
         from p2p.platform import exception_cases  # noqa: PLC0415 - cases build on the platform
 
         exception_cases.schedule(slug)
+        from p2p.agents import triggers  # noqa: PLC0415 - WP11's daily plan signals keep themselves going once started
+
+        triggers.schedule(slug)
         from p2p.invoices import payment_jobs  # noqa: PLC0415 - block 12 schedules the daily run lapse
 
         payment_jobs.schedule(slug, payment_jobs.next_run(datetime.now(UTC)))
