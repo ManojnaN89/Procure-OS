@@ -25,6 +25,7 @@ def _run(ctx: worker.JobContext) -> None:
             log.info("sourcing skipped for %s: %s", ctx.payload.get("request_no"), exc)
     reminders.schedule(ctx.tenant)  # the daily reminder job keeps itself going once it has started
     schedule_reviews(ctx.tenant)  # so do the strategic review detectors
+    schedule_expiry(ctx.tenant)  # and the daily lapse of consolidation proposals
 
 
 @worker.register("award_note")
@@ -86,6 +87,25 @@ def _lapse(ctx: worker.JobContext) -> None:
     with Session(routing.engine_for(ctx.tenant)) as db:
         prospects.lapse_due(db, ctx.tenant, ctx.now.astimezone(IST).date())
     worker.enqueue_unique(ctx.tenant, LAPSE_JOB, {}, reminders.next_run(ctx.now), exclude_id=ctx.id)
+
+
+EXPIRY_JOB = "consolidation_expire_daily"
+
+
+@worker.register(EXPIRY_JOB)
+def _expire_consolidations(ctx: worker.JobContext) -> None:
+    """A consolidation proposal not confirmed within its rule's working days lapses and its lines are released."""
+    from p2p.sourcing import consolidation  # noqa: PLC0415 - the hold's module reads the sourcing world
+
+    with Session(routing.engine_for(ctx.tenant)) as db:
+        consolidation.lapse_expired(db, ctx.now.astimezone(IST).date())
+    worker.enqueue_unique(ctx.tenant, EXPIRY_JOB, {}, reminders.next_run(ctx.now), exclude_id=ctx.id)
+
+
+def schedule_expiry(tenant: str) -> int | None:
+    from datetime import UTC, datetime
+
+    return worker.enqueue_unique(tenant, EXPIRY_JOB, {}, datetime.now(UTC))
 
 
 @worker.register(REVIEW_ITEM_JOB)
