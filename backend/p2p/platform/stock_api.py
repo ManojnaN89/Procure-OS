@@ -96,9 +96,10 @@ def list_batches(
     ctx: Viewer,
     item_code: str | None = None,
     location: str | None = None,
-    open_only: bool = True,
+    open_only: bool = False,
 ) -> dict[str, Any]:
-    """The batches at these places, the one that expires first first, with what is left of each."""
+    """The batches at these places, the one that expires first first, with what is left of each (and what waits in
+    quarantine: a batch whose units are all held is listed too, with nothing usable left of it)."""
     found = batches.lots(db, item=item_code, location=location, open_only=open_only)
     return {"batches": [{k: _shown(v) for k, v in b.items()} for b in found]}
 

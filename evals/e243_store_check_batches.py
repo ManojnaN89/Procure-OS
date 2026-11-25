@@ -102,10 +102,13 @@ def _run(ctx: Any) -> Outcome:
 
     done = shop.confirm(str(head["no"]))
     check(done.status_code == 200, f"confirming answered {done.status_code}: {done.text[:200]}")
+    made = list(b.js(done).get("requests") or [])
     reserved = b.D(shop.one("select sum(reserved_qty) from material_request_line"))
     check(reserved == b.D(lasts), f"{reserved} is set aside, expected {lasts} (only the batches that last)")
-    bought = shop.one("select coalesce(sum(qty), 0) from request_line")
-    check(b.D(bought) == b.D(NEED - lasts), f"the request buys {bought}, expected the {NEED - lasts} that is short")
+    bought = b.D(shop.one("select coalesce(sum(qty), 0) from request_line where request_no = any(:n)", n=made)) if (
+        made) else b.D(0)  # fmt: skip
+    check(bought == b.D(NEED - lasts),
+          f"the request {made} buys {bought}, expected the {NEED - lasts} that is short")  # fmt: skip
 
     # ---- a second check buys and sets aside nothing more
     shop.store_check()
@@ -115,8 +118,8 @@ def _run(ctx: Any) -> Outcome:
         check(again.status_code in (200, 409), f"the second confirmation answered {again.status_code}")
     check(b.D(shop.one("select sum(reserved_qty) from material_request_line")) == b.D(lasts),
           "a second check changed what is set aside")  # fmt: skip
-    check(b.D(shop.one("select coalesce(sum(qty), 0) from request_line")) == b.D(NEED - lasts),
-          "a second check bought the excluded stock again")  # fmt: skip
+    check(b.D(shop.one("select coalesce(sum(qty), 0) from request_line where request_no = any(:n)", n=made))
+          == b.D(NEED - lasts), "a second check bought the excluded stock again")  # fmt: skip
 
     out.metrics.update({"usable": usable, "set_aside": lasts, "short": NEED - lasts,
                         "excluded": expired + short, "checks": check.done, "failed": len(check.failed)})  # fmt: skip

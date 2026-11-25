@@ -77,7 +77,7 @@ def _run(ctx: Any) -> Outcome:
     second = shop.receive(po, line, "10", batch="B-2", mfg="2026-03-01", expiry="2026-12-31")
     check(second.status_code == 200, f"the second receipt answered {second.status_code}: {second.text[:200]}")
 
-    lines = shop.lots(item)
+    r = shop.lots(item)
     want = {
         "B-1": ("2026-02-01", "2027-01-31", "10"),
         "B-2": ("2026-03-01", "2026-12-31", "10"),
@@ -88,7 +88,7 @@ def _run(ctx: Any) -> Outcome:
             str(row["expiry_date"])[:10],
             b.fq(b.D(row["on_hand"])),
         )
-        for batch, row in lines.items()
+        for batch, row in r.items()
     }
     check(got == want, f"the batches are {got}, expected each with its own dates and 10 (this eval's own figures)")
     listed = [str(row["batch_no"]) for row in
@@ -97,9 +97,10 @@ def _run(ctx: Any) -> Outcome:
     on_hand = b.D(shop.one("select on_hand from stock_level where item_code = :i and location_code = :l",
                            i=item, l=loc))  # fmt: skip
     check(on_hand == b.D(20), f"the shelf says {on_hand}, expected the 20 the two batches hold")
-    per_lot = shop.q("select lot_id, sum(qty) from stock_movement where item_code = :i group by lot_id", i=item)
+    per_lot = shop.q("select lot_id, sum(qty) from stock_movement where item_code = :i and source = 'platform' "
+                     "group by lot_id", i=item)  # fmt: skip
     check(len(per_lot) == 2 and all(b.D(q) == b.D(10) for _, q in per_lot),
-          f"the movements carry {per_lot}, expected one batch of 10 each")  # fmt: skip
+          f"the movements of the two receipts carry {per_lot}, expected one batch of 10 each")  # fmt: skip
     receipt_line = shop.q("select batch_no, mfg_date, expiry_date, lot_id from gr_line where po_no = :p", p=po)
     check(len(receipt_line) == 2 and all(r[0] and r[1] and r[2] and r[3] for r in receipt_line),
           f"the receipt lines keep {receipt_line}, expected a batch, both dates and its lot on every line")  # fmt: skip
@@ -120,7 +121,7 @@ def _run(ctx: Any) -> Outcome:
     check(shop.one("select count(*) from stock_lot where item_code = :i", i=str(other)) == 0,
           "a receipt of an item not kept by batch made a batch")  # fmt: skip
 
-    out.metrics.update({"batches": len(lines), "checks": check.done, "failed": len(check.failed)})
+    out.metrics.update({"batches": len(want), "checks": check.done, "failed": len(check.failed)})
     out.notes += [
         "The order is planted (a sent order and the request line it came from), as the earlier evals plant the dataset's "
         "own orders: walking request to order would buy nothing E06 and E33 do not already prove.",

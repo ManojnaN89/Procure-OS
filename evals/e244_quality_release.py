@@ -88,7 +88,7 @@ def _run(ctx: Any) -> Outcome:
     )
     check(up.status_code == 201, f"the upload answered {up.status_code}: {up.text[:200]}")
     document = b.js(up).get("id")
-    lot_id = int(shop.one("select lot_id from stock_lot where gr_no = :g", g=receipt))
+    lot_id = int(shop.one("select id from stock_lot where gr_no = :g", g=receipt))
     r = shop.call("Quality", "POST", f"/api/inventory/batches/{lot_id}/certificate",
                   {"document_id": document, "number": "COA-9"})  # fmt: skip
     check(r.status_code == 200, f"linking the certificate answered {r.status_code}: {r.text[:200]}")

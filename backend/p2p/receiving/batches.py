@@ -202,11 +202,19 @@ def exclusions(db: Session, item: str, location: str, *, need_by: date, today: d
 
 @dataclass
 class Shelf:
-    """How much of a place's stock still lasts to a need date: the batches that fit, less what the lines with an earlier
-    need already took (the earliest need takes the earliest expiry, `formulas.stock.fefo`)."""
+    """How much of a place's stock still lasts to a need date: the batches that fit, less what the material requests of
+    this place already have set aside and what the lines of this run took before it (the earliest need takes the earliest
+    expiry, `formulas.stock.fefo`).
+
+    A reservation is kept as a quantity on the material request line, never against a batch, so what is already set aside
+    is taken off the fitting stock as a whole. The shelf therefore errs on the safe side: a line can stay short while a
+    batch that would fit it is still on the shelf, when an earlier reservation of another batch was counted against it.
+    The other way round would promise a batch that expires before the need.
+    """
 
     lots: list[rules.Lot]
     spare: Decimal  # stock no batch accounts for: it never expires
+    reserved: Decimal  # set aside for the open material requests of this place before this run
     today: date
     taken: Decimal = field(default=ZERO)
 
@@ -215,7 +223,14 @@ class Shelf:
         """The shelf of a place, or None when the item is not kept by batch (nothing to weigh)."""
         if not kept_by_batch(db, item):
             return None
-        return cls(lots_at(db, item, location), max(unbatched(db, item, location), ZERO), today)
+        already = db.execute(
+            text(
+                "select coalesce(sum(reserved_qty), 0) from material_request_line "
+                "where status = 'open' and item_code = :i and location_code = :l"
+            ),
+            {"i": item, "l": location},
+        ).scalar_one()
+        return cls(lots_at(db, item, location), max(unbatched(db, item, location), ZERO), Decimal(already), today)
 
     def fit(self, need_by: date | None, take: Decimal, over: Decimal) -> tuple[Decimal, Decimal]:
         """Trim what a line would take to what still lasts to its need date. Returns the take and the part a request
@@ -224,7 +239,7 @@ class Shelf:
         fitting = sum(
             (lot.qty for lot in self.lots if rules.lot_fit(lot, need_by=need, today=self.today) is None), ZERO
         )
-        room = max(fitting + self.spare - self.taken, ZERO)
+        room = max(fitting + self.spare - self.reserved - self.taken, ZERO)
         if take + over > room:
             over = min(over, room)
             take = min(take, room - over)

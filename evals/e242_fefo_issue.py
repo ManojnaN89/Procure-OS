@@ -79,7 +79,12 @@ def _run(ctx: Any) -> Outcome:
         return out
 
     def shelf() -> dict[str, int]:
-        return {batch: int(b.D(row["on_hand"])) for batch, row in shop.lots(item).items()}
+        """What the batches hold, a batch with nothing left of it left out."""
+        return {
+            batch: int(b.D(row["on_hand"]))
+            for batch, row in shop.lots(item).items()
+            if b.D(row["on_hand"]) > 0
+        }
 
     def holds() -> dict[str, int]:
         return {k: v for k, v in left.items() if v}
@@ -91,9 +96,9 @@ def _run(ctx: Any) -> Outcome:
     check(want == [("B-SOON", 10), ("B-LATE", 2)], f"the oracle takes {want}, expected 10 of the soonest, 2 of the later")
     check(shelf() == holds(), f"after issuing 12 the batches are {shelf()}, expected {holds()} (the eval's own take)")
     issued = shop.q("select lot_id, sum(qty) from stock_movement where item_code = :i and type = 'issue' "
-                    "group by lot_id", i=item)  # fmt: skip
+                    "and source = 'platform' group by lot_id", i=item)  # fmt: skip
     check(len(issued) == 2 and sum(b.D(q) for _, q in issued) == b.D(12),
-          f"the issue wrote {issued}, expected two batches adding to 12")  # fmt: skip
+          f"the third issue wrote {issued}, expected two batches adding to 12")  # fmt: skip
 
     # ---- 3 more, then the last good 5; the expired batch is never touched
     for qty in (3, 5):
