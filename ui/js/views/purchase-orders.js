@@ -1,3 +1,16 @@
+/**
+ * Purchase orders: the register, and the order document.
+ *
+ * The register says what is on order, from which supplier, for which request, who has to approve it and where it is.
+ * The document shows the order as the supplier has it (lines, tax, terms), where it stands in the chain, who approved it
+ * and under which rule, the supplier's answer and confirmation, what has arrived, every version with a comparison, and
+ * the few changes a buyer may still make. Monitoring reads the same record: each line's due date and what came in, the
+ * goods receipts, the confirmation and its reminders.
+ *
+ * Every figure and every permission comes from the server (`GET /api/purchase-orders…`, `/controls`,
+ * `/versions`, `/supplier-answer`); nothing here computes a price, a total or an approval. An action is offered only when
+ * the API's `can_*` says this person may take it, so a read-only role sees the document and nothing else.
+ */
 const PurchaseOrdersView = {
   esc(value) {
     return String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -8,47 +21,75 @@ const PurchaseOrdersView = {
     return this.renderList(container);
   },
 
+  // ------------------------------------------------------------------ the register
+
   async renderList(container) {
     container.innerHTML = `
-      <div class="page-header">
-        <h1>Purchase orders</h1>
-        <p>What has been ordered from suppliers, and where each order is</p>
+      <div class="page-header page-header-row">
+        <div>
+          <h1>Purchase orders</h1>
+          <p>What is on order with suppliers, who has to approve each order, and where the goods are</p>
+        </div>
       </div>
-      <div class="table-wrap" id="tableWrap"><div class="empty-state">Loading…</div></div>
-    `;
+      <div id="poSummary" class="cell-muted" style="margin-bottom:10px;"></div>
+      <div id="tableWrap">${UI.loadingState(4, "Loading the purchase orders…")}</div>`;
+    let rows;
     try {
-      const rows = await API.listPurchaseOrders();
-      const wrap = document.getElementById("tableWrap");
-      if (!wrap) return; // the person has already gone to another page
-      if (!rows.length) {
-        wrap.innerHTML = `<div class="empty-next"><strong>No purchase orders yet.</strong><br>An order is made when an approved request has a contract price or an awarded quotation.<br>Next: <a href="#/rfqs" style="color:var(--accent-tint);">see the quotations</a>.</div>`;
-        return;
-      }
-      wrap.innerHTML = `
-        <table class="data-table">
-          <thead><tr><th>NUMBER</th><th>SUPPLIER</th><th>FOR REQUEST</th><th>DELIVER TO</th><th>AMOUNT</th><th>TIER</th><th>STATUS</th></tr></thead>
-          <tbody>
-            ${rows.map((r) => `
-              <tr data-id="${this.esc(r.id)}">
-                <td class="cell-muted" style="white-space:nowrap;">${this.esc(r.id)}</td>
-                <td>${this.esc(r.supplier)}<div class="cell-muted" style="font-size:11px;">${this.esc(r.supplier_code)}</div></td>
-                <td class="cell-muted" style="white-space:nowrap;">${this.esc(r.request_no)}</td>
-                <td class="cell-muted">${this.esc(r.ship_to_name || r.ship_to)}</td>
-                <td>${formatCurrency(r.amount)}</td>
-                <td>${this.tierCell(r)}</td>
-                <td>${statusBadge(r.status)}${r.waiting_for ? `<div class="cell-muted" style="font-size:11px;margin-top:3px;">waiting for ${this.esc(r.waiting_for)}</div>` : ""}${r.held ? `<div style="font-size:11px;margin-top:3px;color:var(--warning-text);">held: price above the estimate</div>` : ""}</td>
-              </tr>
-            `).join("")}
-          </tbody>
-        </table>
-      `;
-      wrap.querySelectorAll("tr[data-id]").forEach((tr) => {
-        tr.addEventListener("click", () => { window.location.hash = `#/purchase-orders/${tr.dataset.id}`; });
-      });
+      rows = await API.listPurchaseOrders();
     } catch {
-      const gone = document.getElementById("tableWrap");
-      if (gone) gone.innerHTML = `<div class="empty-state">Couldn't load purchase orders.</div>`;
+      const wrap = document.getElementById("tableWrap");
+      if (wrap) wrap.innerHTML = UI.errorState({ title: "The purchase orders could not load", text: "Reload the page to try again." });
+      return;
     }
+    const wrap = document.getElementById("tableWrap");
+    if (!wrap) return; // the person has already gone to another page
+    if (!rows.length) {
+      wrap.innerHTML = UI.emptyState({
+        title: "No purchase orders yet",
+        text: "An order is made when an approved request has a contract price or an awarded quotation.",
+        next: "open the quotations",
+        actions: `<a class="btn btn-sm" href="#/rfqs">See the quotations</a>`,
+        icon: "ti-file-invoice",
+      });
+      return;
+    }
+    this.summary(rows);
+    wrap.innerHTML = `
+      <table class="data-table">
+        <thead><tr><th>Order</th><th>Supplier</th><th>For request</th><th>Deliver to</th><th>Amount</th><th>Approval</th><th>Status</th></tr></thead>
+        <tbody>${rows.map((r) => this.listRow(r)).join("")}</tbody>
+      </table>`;
+    wrap.querySelectorAll("tr[data-id]").forEach((tr) => {
+      tr.addEventListener("click", () => { window.location.hash = `#/purchase-orders/${tr.dataset.id}`; });
+    });
+  },
+
+  /** One quiet line over the register: how many are waiting for approval, with a supplier, or on hold. */
+  summary(rows) {
+    const box = document.getElementById("poSummary");
+    if (!box) return;
+    const waiting = rows.filter((r) => String(r.status) === "pending").length;
+    const withSupplier = rows.filter((r) => ["sent", "acknowledged", "part_received"].includes(String(r.status))).length;
+    const onHold = rows.filter((r) => r.held).length;
+    const parts = [plural(rows.length, "order")];
+    if (waiting) parts.push(`${waiting} waiting for approval`);
+    if (withSupplier) parts.push(`${withSupplier} with a supplier`);
+    if (onHold) parts.push(`${onHold} on hold`);
+    box.textContent = parts.join(" · ");
+  },
+
+  listRow(r) {
+    const status = String(r.status || "");
+    return `<tr data-id="${this.esc(r.id)}">
+      <td><span class="doc-no">${this.esc(r.id)}</span><div class="cell-muted">${formatDate(r.created_at)}</div></td>
+      <td>${this.esc(r.supplier)}<div class="cell-muted">${this.esc(r.supplier_code)}</div></td>
+      <td><span class="doc-no">${this.esc(r.request_no)}</span></td>
+      <td>${this.esc(r.ship_to_name || r.ship_to)}<div class="cell-muted">${this.esc(r.ship_to)}</div></td>
+      <td>${formatCurrency(r.amount)}</td>
+      <td>${this.tierCell(r)}</td>
+      <td>${statusBadge(status)}
+        ${r.held ? `<div class="cell-muted" style="color:var(--color-warning-text);">On hold: price above the estimate</div>` : ""}</td>
+    </tr>`;
   },
 
   TIER_LABEL: { buyer: "Touchless", purchase_manager: "Purchase manager", director: "Director", cfo: "CFO" },
@@ -57,230 +98,713 @@ const PurchaseOrdersView = {
     return this.TIER_LABEL[tier] || String(tier || "").replace(/_/g, " ");
   },
 
-  // The tier, who approves at it, and the Touchless badge with its reason on hover
+  /** The approval tier, and who it waits on; the Touchless badge where the system issued it. */
   tierCell(po) {
     if (!po.tier) return "";
-    const badge = po.touchless ? ` <span class="badge badge-approved" title="${this.esc(po.touchless_note)}">Touchless</span>` : "";
-    return `${this.esc(this.tierLabel(po.tier))}${badge}${po.approver ? `<div class="cell-muted" style="font-size:11px;">${this.esc(po.approver)}</div>` : ""}`;
+    const badge = po.touchless ? ` ${UI.pill("Touchless", "done")}` : "";
+    const who = po.waiting_for ? `waiting for ${this.esc(po.waiting_for)}` : po.touchless ? "" : this.esc(po.approver || "");
+    return `${this.esc(this.tierLabel(po.tier))}${badge}${who ? `<div class="cell-muted">${who}</div>` : ""}`;
   },
 
-  touchlessPanel(po) {
-    if (!po.touchless_note) return "";
-    const checks = (po.touchless_checks || []).map((c) => `
-      <div style="font-size:12px;padding:3px 0;"><i class="ti ti-${c.passed ? "check" : "x"}" style="color:var(${c.passed ? "--success-text" : "--warning-text"});"></i> ${this.esc(c.detail)}</div>`).join("");
+  // ------------------------------------------------------------------ the document
+
+  async renderDetail(container, id) {
+    container.innerHTML = `
+      <div class="page-header">
+        ${UI.backLink("#/purchase-orders", "Purchase orders")}
+        <h1><span class="doc-no">${this.esc(id)}</span></h1>
+      </div>
+      <div class="card"><div class="card-body">${UI.loadingState(5, "Loading the purchase order…")}</div></div>`;
+    let po;
+    let controls = null;
+    try {
+      [po, controls] = await Promise.all([API.getPurchaseOrder(id), this.controls(id)]);
+    } catch {
+      if (!document.body.contains(container)) return;
+      container.innerHTML = `
+        <div class="page-header">${UI.backLink("#/purchase-orders", "Purchase orders")}<h1><span class="doc-no">${this.esc(id)}</span></h1></div>
+        ${UI.errorState({ title: "This purchase order could not load", text: "It may not exist, or you may not have access to it. Reload the page to try again." })}`;
+      return;
+    }
+    if (!document.body.contains(container)) return; // the person has already gone to another page
+    this.po = po;
+    this.poControls = controls;
+    container.innerHTML = this.document(po, controls);
+    this.wire(po, controls);
+    this.mountVersions(po);
+    if (po.sent_at) this.mountSupplierAnswer(po);
+    const messages = document.getElementById("supplierMessagesBox");
+    if (messages && po.sent_at) SupplierMessages.mount(messages, "orders", po.id);
+    TracePanel.mount(document.getElementById("poTraceBox"), po.id).then(() => this.fitTrace());
+    const flash = this.takeFlash();
+    if (flash) UI.toast(flash.text, flash.kind);
+  },
+
+  /** `GET /controls` is optional for drawing: a person who may not change an order still reads the document. */
+  async controls(id) {
+    try {
+      const res = await Auth.fetch(`${API.base}/api/purchase-orders/${encodeURIComponent(id)}/controls`);
+      return res.ok ? await res.json() : null;
+    } catch {
+      return null;
+    }
+  },
+
+  /** The order trace is a wide table: it scrolls inside its panel rather than squeezing a name onto a letter a line. */
+  fitTrace() {
+    const box = document.getElementById("poTraceBox");
+    const table = box && box.querySelector("table");
+    if (!table || !box.isConnected) return;
+    box.style.overflowX = "auto";
+    table.style.minWidth = "1080px";
+  },
+
+  document(po, controls) {
+    const c = controls || {};
     return `
-      <div class="panel" style="margin-bottom:12px;">
-        <div class="panel-title">${po.touchless ? 'Issued without a buyer <span class="badge badge-approved">Touchless</span>' : "Touchless check"}</div>
-        <p style="margin:0 0 8px;font-size:12.5px;color:var(--text-secondary);">${this.esc(po.touchless_note)}</p>
-        <details class="more"><summary>The facts checked${po.touchless_rule ? ` (${this.esc(ruleName(po.touchless_rule))})` : ""}</summary>${checks}</details>
-      </div>`;
+      ${this.pageHeader(po)}
+      ${po.cancel_reason ? UI.callout("danger", "", `<p><strong>Cancelled:</strong> ${this.esc(po.cancel_reason)}</p>`) : ""}
+      ${po.hold_reason ? UI.callout("warning", "On hold until a person accepts the price", `<p>${this.esc(po.hold_reason)}</p>`) : ""}
+      ${this.stageStrip(po)}
+      <div class="doc-layout">
+        <div class="doc-main">
+          ${this.decisionBar(po, c)}
+          <div id="poChangeForm" hidden></div>
+          <div id="poChangeNote" class="cell-muted" role="status" style="display:none;color:var(--color-warning-text);"></div>
+          ${this.linesCard(po)}
+          ${this.monitoringCard(po)}
+          ${this.acknowledgeCard(po)}
+          <div id="poAnswerBox"></div>
+          <div id="supplierMessagesBox"></div>
+        </div>
+        <div class="doc-side">
+          ${this.detailsCard(po)}
+          ${this.approvalCard(po)}
+          ${this.historyCard(po, c)}
+          <div id="poVersionsBox"></div>
+        </div>
+      </div>
+      <div id="poTraceBox" style="margin-top:var(--space-3);"></div>`;
+  },
+
+  pageHeader(po) {
+    const links = [];
+    if (po.request_no) links.push(`for <a class="doc-no" href="#/requisitions/${encodeURIComponent(po.request_no)}">${this.esc(po.request_no)}</a>`);
+    if (po.rfq_no) links.push(`<a class="doc-no" href="#/rfqs/${encodeURIComponent(po.rfq_no)}">${this.esc(po.rfq_no)}</a>`);
+    if (po.contract_code) links.push(`contract <span class="doc-no">${this.esc(po.contract_code)}</span>`);
+    return `<div class="page-header page-header-row">
+      <div style="min-width:0;">
+        ${UI.backLink("#/purchase-orders", "Purchase orders")}
+        <h1><span class="doc-no">${this.esc(po.id)}</span>
+          <span class="cell-muted" style="font-weight:var(--weight-medium);">· ${this.esc(po.supplier)}</span></h1>
+        <p style="display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;">
+          ${statusBadge(po.status)}
+          ${po.touchless ? UI.pill("Touchless", "done") : ""}
+          <span>${formatCurrency(po.total)}</span>
+          <span class="cell-muted">${links.join(" · ")}</span>
+        </p>
+      </div>
+      <div class="page-actions">
+        <button type="button" class="btn btn-sm" id="poPdf"><i class="ti ti-file-text" aria-hidden="true"></i>Order document</button>
+      </div>
+    </div>`;
+  },
+
+  /** Where the order is: request, approval, sent, confirmed, goods — with the record behind each step. */
+  stageStrip(po) {
+    const s = String(po.status || "").toLowerCase();
+    const ended = s === "cancelled" || s === "rejected";
+    const approved = ["approved", "sent", "acknowledged", "part_received", "received", "closed"].includes(s);
+    const sent = !!po.sent_at;
+    const confirmed = !!po.acknowledged_at;
+    const arrival = (po.receipts || []).length;
+    const arrived = s === "received" || s === "closed";
+    const at = !ended && !approved ? 1 : !ended && !sent ? 2 : !ended && !confirmed ? 3 : !ended && !arrived ? 4 : -1;
+    const request = po.request_no
+      ? { name: "Request", meta: po.request_no, state: "done", current: false, href: `#/requisitions/${encodeURIComponent(po.request_no)}` }
+      : { name: "Request", meta: "", state: "done", current: false };
+    const stages = [
+      request,
+      {
+        name: "Approval",
+        meta: approved ? `version ${po.approved_version || po.version} approved` : ended ? "stopped" : po.waiting_for ? `waiting for ${po.waiting_for}` : "not approved yet",
+        state: approved ? "done" : ended ? "blocked" : "waiting",
+        current: at === 1,
+      },
+      {
+        name: "Sent to supplier",
+        meta: sent ? formatDate(po.sent_at) : approved ? "not sent" : "",
+        state: sent ? "done" : approved && !ended ? "waiting" : "todo",
+        current: at === 2,
+      },
+      {
+        name: "Supplier confirmed",
+        meta: confirmed ? formatDate(po.acknowledged_at) : sent ? "waiting" : "",
+        state: confirmed ? "done" : sent && !ended ? "waiting" : "todo",
+        current: at === 3,
+      },
+      {
+        name: "Goods received",
+        meta: arrived ? "all received" : arrival ? plural(arrival, "receipt") : confirmed ? "waiting" : "",
+        state: arrived ? "done" : confirmed || arrival ? "waiting" : "todo",
+        current: at === 4,
+      },
+    ];
+    return UI.stageStrip({ stages, note: this.nowNote(po), label: `Where order ${po.id} is` });
+  },
+
+  /** One sentence: who acts next, or what happened last. */
+  nowNote(po) {
+    const s = String(po.status || "").toLowerCase();
+    const esc = (v) => this.esc(v);
+    if (s === "cancelled") return "This order was cancelled; nothing more is expected against it.";
+    if (s === "rejected") return "This order was rejected; no supplier was sent it.";
+    if (po.hold_reason) return esc(po.hold_reason);
+    if (s === "pending" || s === "submitted") {
+      return po.waiting_for
+        ? `Waiting for ${esc(po.waiting_for)} to approve version ${esc(po.version)}.`
+        : `Waiting for an approver for version ${esc(po.version)}.`;
+    }
+    if (s === "approved") return "Approved: a buyer sends it to the supplier.";
+    if (s === "sent") {
+      const due = po.ack_due_on ? ` The confirmation was due on ${formatDate(po.ack_due_on)}.` : "";
+      if (po.ack_overdue) return `The supplier has not confirmed this order yet.${due}`;
+      return `Sent to the supplier on ${formatDate(po.sent_at)}; waiting for it to confirm the delivery dates.${due}`;
+    }
+    if (s === "acknowledged") return `The supplier confirmed version ${esc(po.acknowledged_version)} on ${formatDate(po.acknowledged_at)}; waiting for the goods.`;
+    if (s === "part_received") return "Part of the goods have arrived; the store receives the rest.";
+    if (s === "received") return "All the goods have arrived.";
+    if (s === "closed") return "Closed: what was still to come was closed.";
+    return "";
+  },
+
+  // ------------------------------------------------------------------ the one action bar
+
+  /** Which actions the server allows this person right now (never from the person's role on the screen). */
+  actions(po, c) {
+    const a = po.approval || {};
+    return {
+      approve: !!a.can_act,
+      needsCode: !!a.needs_code,
+      send: !!po.can_send,
+      acknowledge: !!po.can_acknowledge,
+      resend: !!po.can_resend_link,
+      revise: !!c.can_revise,
+      cancel: !!c.can_cancel,
+      close: !!c.can_close_balance,
+    };
+  },
+
+  decisionBar(po, c) {
+    const may = this.actions(po, c);
+    const any = may.approve || may.send || may.resend || may.revise || may.cancel || may.close || may.acknowledge;
+    if (!any) return "";
+    const btn = (id, label, cls, icon) => `<button type="button" class="${cls}" id="${id}">${icon ? `<i class="ti ${icon}" aria-hidden="true"></i>` : ""}${label}</button>`;
+    const buttons = [];
+    if (may.approve) {
+      buttons.push(btn("poReject", "Reject", "btn btn-danger", "ti-x"));
+      buttons.push(btn("poApprove", "Approve", "btn btn-primary", "ti-check"));
+    }
+    if (may.send) buttons.push(btn("poSend", "Send to supplier", "btn btn-primary", "ti-send"));
+    if (may.resend) buttons.push(btn("poResend", "Send it again", "btn", "ti-mail-forward"));
+    if (may.revise) buttons.push(btn("poReviseOpen", "Change the order", "btn", "ti-edit"));
+    if (may.cancel) buttons.push(btn("poCancelOpen", "Cancel the order", "btn btn-danger", "ti-x"));
+    if (may.close) buttons.push(btn("poCloseOpen", "Close what is still to come", "btn", "ti-lock"));
+    const fields = [];
+    if (may.approve) {
+      fields.push(`<label class="field">Reason (needed to reject)
+        <textarea id="poReason" rows="2" placeholder="Why you reject it"></textarea></label>`);
+      if (may.needsCode) {
+        fields.push(`<div class="field"><span class="cell-muted">This order is above ${formatCurrency(po.approval.code_above)}: approving needs a one-time code.</span>
+          <div class="btn-row" style="margin-top:4px;">
+            <button type="button" class="btn btn-sm" id="poCodeAsk"><i class="ti ti-mail" aria-hidden="true"></i>Email me a code</button>
+            <label class="sr-only" for="poCode">Six-digit code</label>
+            <input id="poCode" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="Six-digit code" style="width:130px;">
+            <span id="poCodeSent" class="cell-muted" role="status"></span>
+          </div></div>`);
+      }
+    }
+    if (!fields.length && !buttons.length) return "";
+    return UI.decisionBar({
+      note: this.actionNote(po, may),
+      fields: fields.join(""),
+      actions: buttons.join(""),
+      label: "What you can do with this order",
+    });
+  },
+
+  actionNote(po, may) {
+    if (may.approve) return `Version ${this.esc(po.version)} is on your desk. Approving it is recorded against this version; a revision since you opened it is refused.`;
+    if (may.send) return "Approved. Sending it gives the supplier its own link to confirm the delivery dates.";
+    if (may.acknowledge) return "The supplier has not confirmed this order yet. When it does, record the dates it gave for each line below.";
+    if (may.close && may.revise) return "The supplier still owes part of this order. Change a line, or close what will not come.";
+    if (may.close) return "The supplier still owes part of this order; close what will not come.";
+    if (may.revise) return "A change makes a new version; a higher price or quantity goes for approval again.";
+    return "";
+  },
+
+  // ------------------------------------------------------------------ the panels
+
+  linesCard(po) {
+    const source = (l) => {
+      const what = l.source === "contract"
+        ? `Contract ${this.esc(l.source_ref)}${l.contract ? ` · version ${this.esc(l.contract.version)}` : ""}`
+        : l.source === "direct"
+          ? `Direct buy · ${this.esc(String(l.source_ref || "").replace(/_/g, " "))}`
+          : `Quotation ${this.esc(l.source_ref)}`;
+      return what;
+    };
+    const lineRows = (po.lines || []).map((l) => {
+      const status = String(l.status || "open").toLowerCase();
+      const received = status === "cancelled"
+        ? "Line cancelled"
+        : status === "part_received"
+          ? `${this.esc(formatQty(l.received_qty))} of ${this.esc(formatQty(l.qty))} received`
+          : `${this.esc(formatQty(l.received_qty))} received`;
+      const origin = l.item_code ? `${this.esc(l.item_code)}${l.source ? " · " : ""}` : "";
+      return `<tr>
+        <td>${this.esc(l.name)}<div class="cell-muted">${origin}${l.source ? source(l) : ""}</div></td>
+        <td>${this.esc(formatQty(l.qty))} <span class="cell-muted">${this.esc(l.uom)}</span>
+          <div class="cell-muted">${received}</div>
+          ${l.due ? `<div class="cell-muted">Due ${formatDate(l.due)} (${l.due_source === "promised" ? "promised" : "needed"})</div>` : ""}</td>
+        <td>${formatCurrency(l.unit_price)}${l.est_price && l.est_price !== l.unit_price ? `<div class="cell-muted">Estimate ${formatCurrency(l.est_price)}</div>` : ""}</td>
+        <td class="cell-muted">${this.esc(l.gst_rate)}%</td>
+        <td>${formatCurrency(l.taxable)}</td>
+      </tr>`;
+    }).join("");
+    const chargeRows = (po.charges || []).map((c) => `<tr>
+      <td>${c.type === "freight" ? "Freight" : "Packing and forwarding"}</td>
+      <td></td><td></td>
+      <td class="cell-muted">${this.esc(c.gst_rate)}%</td>
+      <td>${formatCurrency(c.amount)}</td>
+    </tr>`).join("");
+    return `<section class="card">
+      <div class="card-head">
+        <div><h2 class="card-title">Lines and tax</h2>
+          <p class="card-sub">${plural((po.lines || []).length, "line")} for ${this.esc(po.ship_to_name || po.ship_to)}</p></div>
+        <div class="card-actions"><span class="cell-muted">${this.esc(this.taxNote(po))}</span></div>
+      </div>
+      <table class="data-table">
+        <thead><tr><th>Item</th><th>Quantity</th><th>Rate</th><th>GST</th><th>Amount</th></tr></thead>
+        <tbody>${lineRows}${chargeRows}</tbody>
+      </table>
+      <div class="card-foot">
+        <span>All amounts as charged on the order</span>
+        ${UI.totals([["Taxable", po.taxable], ["IGST", po.igst], ["CGST", po.cgst], ["SGST", po.sgst], ["Total", po.total]])}
+      </div>
+    </section>`;
+  },
+
+  /** Which tax was charged, in the fewest words (an intra-state order has CGST and SGST, an inter-state one IGST). */
+  taxNote(po) {
+    if (Number(po.igst) > 0) return "Inter-state: IGST";
+    if (Number(po.cgst) > 0 || Number(po.sgst) > 0) return "Within the state: CGST and SGST";
+    return "No tax charged";
+  },
+
+  ACK_VIA: { link: "by its link", app: "in the app", email: "by email" },
+
+  /** The supplier's confirmation as one sentence: how it came, who sent it (or who recorded it), and when. */
+  acknowledgement(po) {
+    if (!po.acknowledged_at) return "";
+    const ack = po.ack || {};
+    const who = ack.address || ack.by || "";
+    const how = ack.via === "app"
+      ? `recorded in the app${who ? ` by ${who}` : ""}`
+      : ack.via === "email"
+        ? `by email${who ? ` from ${who}` : ""}`
+        : `${who ? `from ${who} ` : ""}through its own link`;
+    return `Acknowledged version ${this.esc(po.acknowledged_version)} on ${formatDate(po.acknowledged_at)} (${this.esc(how)}${ack.with_code ? ", with a one-time code" : ""}).${po.ack_note ? ` “${this.esc(po.ack_note)}”` : ""}`;
+  },
+
+  INSPECTION_WORD: { not_required: "No inspection needed", pending: "Waiting for inspection", passed: "Inspection passed", failed: "Some rejected" },
+
+  monitoringCard(po) {
+    const esc = (v) => this.esc(v);
+    const receipts = po.receipts || [];
+    const prompts = [];
+    if (po.ack_due_on && !po.acknowledged_at) prompts.push(["Confirmation due", formatDate(po.ack_due_on)]);
+    if (po.promised_date) prompts.push(["Last line promised", formatDate(po.promised_date)]);
+    const open = (po.lines || []).filter((l) => ["open", "part_received"].includes(String(l.status || "open")));
+    if (open.length) {
+      const due = open.map((l) => l.due).filter(Boolean).sort().slice(-1)[0];
+      prompts.push(["Still to come", `${plural(open.length, "line")}${due ? `, due by ${formatDate(due)}` : ""}`]);
+    }
+    if (!prompts.length) prompts.push(["Goods", (po.receipts || []).length ? `${plural(po.receipts.length, "receipt")} recorded` : "Nothing received yet"]);
+    const reminders = po.chasers || [];
+    const reminderRows = reminders.map((c) => `<div class="cell-muted">Reminder ${this.esc(c.number)} for version ${this.esc(c.version)}, ${formatDate(c.at)}${c.how ? ` (${esc(c.how)})` : ""}</div>`).join("");
+    const receiptRows = receipts.map((g) => `<tr>
+      <td><a class="doc-no" href="#/receiving/${encodeURIComponent(g.id)}">${this.esc(g.id)}</a></td>
+      <td>${esc(this.INSPECTION_WORD[g.inspection] || "Received")}</td>
+      <td>${formatDate(g.at)}</td>
+    </tr>`).join("");
+    return `<section class="card">
+      <div class="card-head">
+        <div><h2 class="card-title">Monitoring</h2>
+          <p class="card-sub">What the supplier has said, what has arrived, and what is still to come</p></div>
+        <div class="card-actions">${open.length ? UI.pill(`${open.length} to come`, "waiting") : UI.pill("Nothing to come", "done")}</div>
+      </div>
+      <div class="card-body" style="padding-bottom:0;">
+        ${this.dispatchSentence(po)}
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:var(--space-3) var(--space-5);">
+          ${prompts.map(([label, value]) => `<div><div class="kpi-label">${esc(label)}</div><div>${value}</div></div>`).join("")}
+        </div>
+        ${reminderRows ? `<div style="margin-top:var(--space-3);"><div class="kpi-label">Acknowledgement reminders</div>${reminderRows}</div>` : ""}
+      </div>
+      <div class="card-body" style="padding-top:var(--space-3);">
+        <div class="kpi-label" style="margin-bottom:4px;">Goods receipts</div>
+        ${receipts.length ? `<table class="data-table">
+          <thead><tr><th>Receipt</th><th>Inspection</th><th>Arrived</th></tr></thead>
+          <tbody>${receiptRows}</tbody></table>`
+        : `<p class="cell-muted" style="margin:0;">Nothing has arrived yet.</p>`}
+      </div>
+      <div class="card-foot"><span>Invoices against this order are not available on this screen yet.</span></div>
+    </section>`;
+  },
+
+  /** What was sent, when, and what the supplier has said since — in words, the way a buyer would say it. */
+  dispatchSentence(po) {
+    if (!po.sent_at) {
+      return po.status === "approved"
+        ? `<p style="margin:0 0 var(--space-3);">Approved, not sent to the supplier yet.</p>`
+        : "";
+    }
+    let text = `Sent to ${this.esc(po.sent_to)} on ${formatDate(po.sent_at)}.`;
+    if (po.acknowledged_at) {
+      text += ` ${this.acknowledgement(po)}`;
+      if (po.promised_date) text += ` Last line promised ${formatDate(po.promised_date)}.`;
+    } else {
+      const chasers = (po.chasers || []).filter((c) => c.version === po.version).length;
+      text += ` Waiting for the supplier to confirm version ${this.esc(po.version)}${po.ack_due_on ? `, due ${formatDate(po.ack_due_on)}` : ""}, ${plural(chasers, "reminder")} sent.`;
+    }
+    if (po.ack_overdue) text += ` <strong style="color:var(--color-danger-text);">The supplier is overdue.</strong>`;
+    return `<p style="margin:0 0 var(--space-3);">${text}</p>`;
+  },
+
+  acknowledgeCard(po) {
+    if (!po.can_acknowledge) return "";
+    const open = (po.lines || []).filter((l) => ["open", "part_received"].includes(String(l.status || "open")));
+    if (!open.length) return "";
+    const dates = open.map((l) => `<label style="display:flex;flex-direction:column;gap:6px;font-size:var(--text-sm);font-weight:var(--weight-medium);">Line ${this.esc(l.line_no)}: ${this.esc(l.name)}
+      <input class="po-ack-date" data-line="${this.esc(l.line_no)}" type="date" value="${this.esc(l.due || "")}"
+        aria-label="Delivery date the supplier gave for line ${this.esc(l.line_no)}"></label>`).join("");
+    return `<section class="card">
+      <div class="card-head"><div>
+        <h2 class="card-title">Record the supplier's confirmation</h2>
+        <p class="card-sub">The date the supplier gave for each line, and how it confirmed. Its own link does this by itself; use this after a phone call or a letter.</p>
+      </div></div>
+      <div class="card-body">
+        <div style="display:grid;grid-template-columns:repeat(auto-fill,230px);gap:var(--space-3) var(--space-4);">${dates}</div>
+        <label class="field" style="margin-top:var(--space-3);">How the supplier confirmed (required)
+          <input id="poAckNote" placeholder="For example: confirmed by phone with Mr Rao"></label>
+        <div class="card-actions">
+          <button type="button" class="btn btn-primary" id="poAck">Record the confirmation</button>
+          <span id="poDispatchNote" class="cell-muted" role="status"></span>
+        </div>
+      </div>
+    </section>`;
+  },
+
+  detailsCard(po) {
+    const terms = (this.poControls && this.poControls.options && this.poControls.options.payment_terms) || [];
+    const term = terms.find((t) => t.code === po.payment_terms);
+    return `<section class="card">
+      <div class="card-head"><div><h2 class="card-title">Order details</h2>
+        <p class="card-sub">The order as the supplier has it</p></div></div>
+      <div class="card-body">${UI.facts([
+        ["Supplier", `${this.esc(po.supplier)}<div class="cell-muted">GSTIN ${this.esc(po.supplier_gstin || "none")}</div>`],
+        ["Deliver to", `${this.esc(po.ship_to_name || po.ship_to)} <span class="doc-no">(${this.esc(po.ship_to)})</span><div class="cell-muted">our GSTIN ${this.esc(po.buyer_gstin || "none")}</div>`],
+        ["Payment terms", this.esc(term ? term.name : po.payment_terms || "none")],
+        ["Delivery terms", this.esc(String(po.delivery_terms || "none").replace(/_/g, " "))],
+        ["Order date", formatDate(po.created_at)],
+      ])}</div>
+    </section>`;
   },
 
   STEP_LABEL: { pending: "Waiting", waiting: "Later", approved: "Approved", rejected: "Rejected", cancelled: "Cancelled" },
 
-  approvalPanel(po) {
+  approvalCard(po) {
     const a = po.approval || {};
-    return `
-      <div class="panel" style="margin-bottom:12px;">
-        <div class="panel-title">Approval${po.tier ? ` · ${this.esc(this.tierLabel(po.tier))} tier` : ""}</div>
-        ${po.approver ? `<p style="margin:0 0 10px;font-size:12.5px;color:var(--text-secondary);">Approver: ${this.esc(po.approver)}</p>` : ""}
-        ${po.hold_reason ? UI.callout("warning", "On hold until a person accepts the price", `<p>${this.esc(po.hold_reason)}</p>`) : ""}
-        ${a.decision ? `<p style="margin:0 0 10px;font-size:12.5px;color:var(--text-secondary);">${this.esc(a.decision)}</p>` : ""}
+    const tier = po.tier ? this.tierLabel(po.tier) : "";
+    return `<section class="card">
+      <div class="card-head"><div><h2 class="card-title">Approval</h2>
+        <p class="card-sub">${tier ? `${this.esc(tier)} tier${po.approver && !po.touchless ? ` · ${this.esc(po.approver)}` : ""}` : "Who signs this order"}</p></div>
+        <div class="card-actions">${a.can_act ? UI.pill(`Version ${po.version}`, "waiting") : ""}</div></div>
+      <div class="card-body">
+        ${a.decision ? `<p style="margin:0 0 var(--space-3);">${this.esc(a.decision)}</p>` : ""}
         ${UI.approvalSteps(a.steps, this.STEP_LABEL)}
-        ${a.rule_code ? `<div class="cell-muted" style="font-size:11.5px;margin:10px 0;">Rule ${this.esc(a.rule_code)} version ${this.esc(a.rule_version)}</div>` : ""}
-        ${a.can_act ? `<p style="margin:0 0 8px;font-size:12.5px;color:var(--text-secondary);">Approving version ${this.esc(po.version)}</p>` : ""}
-        ${a.can_act && a.needs_code ? `<div id="poCodeBox" style="margin:0 0 10px;font-size:12.5px;color:var(--text-secondary);">
-            <p style="margin:0 0 6px;">This order is above ${formatCurrency(a.code_above)}: approving needs a one-time code.</p>
-            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-              <div class="btn btn-sm" id="poCodeAsk"><i class="ti ti-mail"></i>Email me a code</div>
-              <input id="poCode" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="Six-digit code" style="padding:6px;width:130px;">
-              <span id="poCodeSent" class="cell-muted" style="font-size:11.5px;"></span>
-            </div></div>` : ""}
-        ${a.can_act ? `<div class="btn-row"><div class="btn btn-primary" id="poApprove"><i class="ti ti-check"></i>Approve</div><div class="btn btn-danger" id="poReject"><i class="ti ti-x"></i>Reject</div></div>` : ""}
-        <div id="poNote" style="font-size:12px;color:var(--warning-text);margin-top:8px;"></div>
-        <div id="poReasonBox" style="display:none;margin-top:10px;">
-          <textarea id="poReason" rows="2" placeholder="Reason (required)" style="width:100%;background:var(--surface-sunken);border:1px solid var(--border);color:var(--text-primary);border-radius:8px;padding:8px;font-size:12.5px;"></textarea>
-          <div style="display:flex;gap:8px;margin-top:8px;"><div class="btn btn-primary btn-sm" id="poReasonOk">Confirm</div><div class="btn btn-sm" id="poReasonCancel">Cancel</div></div>
-        </div>
-      </div>`;
+        ${a.rule_code ? `<div class="cell-muted" style="margin-top:var(--space-3);">Rule ${this.esc(a.rule_code)}, version ${this.esc(a.rule_version)}${po.hold_reason ? " · a price above the estimate waits for a person" : ""}</div>` : ""}
+        ${po.touchless_note ? `<div class="cell-muted" style="margin-top:var(--space-2);">${this.esc(po.touchless_note)}</div>` : ""}
+        ${(po.touchless_checks || []).length ? `<details class="more" style="margin-top:var(--space-2);"><summary>The facts checked${po.touchless_rule ? ` (${this.esc(ruleName(po.touchless_rule))})` : ""}</summary>
+          ${po.touchless_checks.map((chk) => `<div class="cell-muted" style="padding:3px 0;"><i class="ti ti-${chk.passed ? "check" : "x"}" aria-hidden="true" style="color:var(${chk.passed ? "--color-success-text" : "--color-warning-text"});"></i> ${this.esc(chk.detail)}</div>`).join("")}
+        </details>` : ""}
+      </div>
+    </section>`;
   },
 
-  dispatchPanel(po) {
-    if (!["approved", "sent", "acknowledged", "part_received", "received", "closed"].includes(po.status) && !po.sent_at) return "";
-    const sent = po.sent_at ? `Sent to ${this.esc(po.sent_to)} on ${formatDate(po.sent_at)}.` : "Approved, not sent to the supplier yet.";
-    const chasers = (po.chasers || []).filter((c) => c.version === po.version).length;
-    const ack = po.acknowledged_at && po.acknowledged_version === po.version
-      ? ` Acknowledged version ${this.esc(po.acknowledged_version)}${po.ack ? ` by ${this.esc(po.ack.address || po.ack.by)} (${this.esc(po.ack.via === "app" ? "recorded in the app" : po.ack.via)}${po.ack.with_code ? ", with a code" : ""})` : ""} on ${formatDate(po.acknowledged_at)}${po.promised_date ? `, last line due ${formatDate(po.promised_date)}` : ""}.${po.ack_note ? ` “${this.esc(po.ack_note)}”` : ""}`
-      : (po.sent_at && po.status === "sent"
-          ? ` Waiting for acknowledgement of version ${this.esc(po.version)}${po.ack_due_on ? `, due ${formatDate(po.ack_due_on)}` : ""}, ${plural(chasers, "reminder")}.`
-          : "")
-        + (po.ack_overdue ? ' <span style="color:var(--warning-text);">The supplier is overdue.</span>' : "");
-    const open = (po.lines || []).filter((l) => ["open", "part_received"].includes(l.status || "open"));
-    const dates = open.map((l) => `
-      <label>Line ${this.esc(l.line_no)}: ${this.esc(l.name)}<input class="po-ack-date" data-line="${this.esc(l.line_no)}" type="date" value="${this.esc(l.due || "")}"></label>`).join("");
-    return `
-      <div class="panel" style="margin-bottom:12px;">
-        <div class="panel-title">Supplier</div>
-        <p style="margin:0 0 10px;font-size:12.5px;color:var(--text-secondary);">${sent}${ack}</p>
-        ${po.can_send ? `<div class="btn btn-primary" id="poSend"><i class="ti ti-send"></i>Send to supplier</div>` : ""}
-        ${po.can_resend_link ? `<div class="btn btn-sm" id="poResend" style="margin-bottom:8px;"><i class="ti ti-mail-forward"></i>Send the order again</div>` : ""}
-        ${po.can_acknowledge ? `<div id="poAckBox" class="form-grid" style="grid-template-columns:repeat(auto-fit,minmax(180px,1fr));">
-            <div class="cell-muted" style="grid-column:1/-1;font-size:12px;">Record version ${this.esc(po.version)}'s acknowledgement: the delivery date of each line the supplier confirmed, and how it confirmed.</div>
-            ${dates}
-            <label style="grid-column:1/-1;">How the supplier confirmed (required)<input id="poAckNote" placeholder="For example: confirmed by phone with Mr Rao"></label>
-            <div class="btn btn-primary" id="poAck">Record acknowledgement</div></div>` : ""}
-        <div id="poDispatchNote" style="font-size:12px;color:var(--warning-text);margin-top:8px;"></div>
-      </div>`;
+  /** The order's version and every change made to it, with the reason and the total before and after. */
+  historyCard(po, c) {
+    const version = c.version || po.version;
+    const rows = (c.history || []).map((h) => `<div style="padding:8px 0;border-top:1px solid var(--color-border);">
+      <div><strong>Version ${this.esc(h.version)}</strong> <span class="cell-muted">· ${formatDate(h.at)} · ${this.esc(h.by)}</span></div>
+      ${(h.said || []).length ? `<div>${this.esc(h.said.join("; "))}</div>` : ""}
+      <div class="cell-muted">${this.esc(h.reason)} · total ${formatCurrency(h.total_before)} → ${formatCurrency(h.total_after)}${h.outcome ? ` · ${this.esc(h.outcome)}` : ""}</div>
+      ${h.acknowledged ? `<div class="cell-muted">${this.esc(h.acknowledged)}</div>` : ""}
+    </div>`).join("");
+    return `<section class="card" id="poChangesBox">
+      <div class="card-head"><div><h2 class="card-title">Order document and changes</h2>
+        <p class="card-sub">Version ${this.esc(version)} · the document the supplier has is the PDF at the top of this page</p></div></div>
+      <div class="card-body">
+        ${rows || `<p class="cell-muted" style="margin:0;">Nothing has been changed since the order was made.</p>`}
+      </div>
+    </section>`;
   },
 
-  wire(po) {
+  // ------------------------------------------------------------------ what a person does
+
+  flash: null,
+
+  say(text, kind = "success") {
+    this.flash = { text, kind };
+  },
+
+  takeFlash() {
+    const flash = this.flash;
+    this.flash = null;
+    return flash;
+  },
+
+  note(text) {
+    const box = document.getElementById("poChangeNote");
+    if (!box) return;
+    box.textContent = text || "";
+    box.style.display = text ? "block" : "none";
+  },
+
+  reload(po) {
+    return this.renderDetail(document.getElementById("appContent"), po.id);
+  },
+
+  wire(po, controls) {
+    const id = encodeURIComponent(po.id);
+    const url = (verb) => `/api/purchase-orders/${id}/${verb}`;
     const act = async (verb, body) => {
-      const res = await API.postJSON(`/api/purchase-orders/${encodeURIComponent(po.id)}/${verb}`, body);
-      if (res.ok) return this.renderDetail(document.getElementById("appContent"), po.id);
-      const note = document.getElementById("poNote");
-      if (note) note.textContent = res.data.detail || "That did not work.";
+      const res = await API.postJSON(url(verb), body);
+      if (res.ok) return this.reload(po);
+      this.note(res.data.detail || "That did not work.");
     };
-    const on = (id, fn) => { const el = document.getElementById(id); if (el) el.addEventListener("click", fn); };
+    const on = (elementId, fn) => {
+      const el = document.getElementById(elementId);
+      if (el) el.addEventListener("click", fn);
+    };
+
+    on("poPdf", async () => {
+      const res = await Auth.fetch(`${API.base}${url("pdf")}`);
+      if (res.ok) window.open(URL.createObjectURL(await res.blob()), "_blank");
+      else this.note("The order document could not be opened.");
+    });
+
     // the approver says which version they saw: a revision since then is refused, never approved unseen
     on("poApprove", () => {
       const code = document.getElementById("poCode");
-      act("approve", { version: po.version, ...(code && code.value ? { code: code.value.trim() } : {}) });
+      const reason = document.getElementById("poReason");
+      const body = { version: po.version };
+      if (code && code.value.trim()) body.code = code.value.trim();
+      if (reason && reason.value.trim()) body.comment = reason.value.trim();
+      act("approve", body);
+    });
+    on("poReject", () => {
+      const reason = document.getElementById("poReason");
+      act("reject", { version: po.version, reason: reason ? reason.value : "" });
     });
     on("poCodeAsk", async () => {
-      const res = await API.postJSON(`/api/purchase-orders/${encodeURIComponent(po.id)}/approval-code`, {});
+      const res = await API.postJSON(url("approval-code"), {});
       const sent = document.getElementById("poCodeSent");
       if (res.ok && sent) sent.textContent = `Sent to ${res.data.sent_to}. It works once and expires in ${res.data.expires_minutes} minutes.`;
-      else { const note = document.getElementById("poNote"); if (note) note.textContent = res.data.detail || "That did not work."; }
+      else this.note(res.data.detail || "The code could not be sent.");
     });
+
     on("poSend", () => act("send", {}));
+    on("poResend", async () => {
+      const res = await API.postJSON(url("resend-link"), {});
+      const box = document.getElementById("poDispatchNote");
+      const text = res.ok
+        ? `Version ${res.data.version} sent again to ${res.data.sent_to}.`
+        : res.data.detail || "That did not work.";
+      if (box) box.textContent = text;
+      else if (res.ok) UI.toast(text, "success");
+      else this.note(text);
+    });
+
+    // a confirmation typed in after a phone call: the version on screen goes with it, so a later one is never acknowledged unseen
     on("poAck", async () => {
       const lines = {};
       document.querySelectorAll(".po-ack-date").forEach((el) => { if (el.value) lines[el.dataset.line] = el.value; });
-      const res = await API.postJSON(`/api/purchase-orders/${encodeURIComponent(po.id)}/acknowledge`, {
-        version: po.version, // the version on screen: a later one is refused, never acknowledged unseen
-        lines,
-        note: document.getElementById("poAckNote").value,
-      });
-      if (res.ok && !(res.data.warnings || []).length) return this.renderDetail(document.getElementById("appContent"), po.id);
-      const note = document.getElementById("poDispatchNote");
-      if (note) note.textContent = res.ok ? `Recorded. Later than ordered: ${res.data.warnings.join("; ")}` : (res.data.detail || "That did not work.");
+      const note = document.getElementById("poAckNote");
+      const res = await API.postJSON(url("acknowledge"), { version: po.version, lines, note: note ? note.value : "" });
+      if (!res.ok) {
+        const box = document.getElementById("poDispatchNote");
+        if (box) box.textContent = res.data.detail || "That did not work.";
+        else this.note(res.data.detail || "That did not work.");
+        return;
+      }
+      const warnings = res.data.warnings || [];
+      this.say(
+        warnings.length ? `Recorded version ${res.data.version}. Later than ordered: ${warnings.join("; ")}` : `Recorded the supplier's confirmation of version ${res.data.version}.`,
+        warnings.length ? "error" : "success",
+      );
+      this.reload(po);
     });
-    on("poResend", async () => {
-      const res = await API.postJSON(`/api/purchase-orders/${encodeURIComponent(po.id)}/resend-link`, {});
-      const note = document.getElementById("poDispatchNote");
-      if (note) note.textContent = res.ok ? `Version ${res.data.version} sent again to ${res.data.sent_to}.` : (res.data.detail || "That did not work.");
-    });
-    on("poReject", () => { document.getElementById("poReasonBox").style.display = "block"; document.getElementById("poReason").focus(); });
-    on("poReasonCancel", () => { document.getElementById("poReasonBox").style.display = "none"; });
-    on("poReasonOk", () => act("reject", { reason: document.getElementById("poReason").value, version: po.version }));
+
+    on("poReviseOpen", () => this.reviseForm(po, controls));
+    on("poCancelOpen", () => this.cancelForm(po));
+    on("poCloseOpen", () => this.closeForm(po));
   },
 
-  // The order document, its version and history, and what a buyer may change after the order was made.
-  async mountChanges(po) {
-    const box = document.getElementById("poChangesBox");
+  /** The change form sits under the one action bar: shown by one of its buttons, and closed again without a change. */
+  showForm(html) {
+    const box = document.getElementById("poChangeForm");
     if (!box) return;
-    const res = await Auth.fetch(`${API.base}/api/purchase-orders/${encodeURIComponent(po.id)}/controls`);
-    if (!res.ok) return;
-    const c = await res.json();
-    const open = po.lines;
-    const history = (c.history || []).map((h) => `
-      <div style="padding:6px 0;border-bottom:1px solid var(--border);font-size:12px;">
-        <b>Version ${this.esc(h.version)}</b> · ${formatDate(h.at)} · ${this.esc(h.by)}
-        ${(h.said || []).length ? `<div>${this.esc(h.said.join("; "))}</div>` : ""}
-        <div class="cell-muted">${this.esc(h.reason)} · total ${formatCurrency(h.total_before)} → ${formatCurrency(h.total_after)}${h.outcome ? ` · ${this.esc(h.outcome)}` : ""}</div>
-        ${h.acknowledged ? `<div class="cell-muted">${this.esc(h.acknowledged)}</div>` : ""}
-      </div>`).join("");
-    box.innerHTML = `
-      <div class="panel" style="margin-bottom:12px;">
-        <div class="panel-title">Order document and changes</div>
-        <p style="margin:0 0 10px;font-size:12.5px;color:var(--text-secondary);">Version ${this.esc(c.version)}.
-          <a href="#" id="poPdf" style="color:var(--accent-tint);">Open the order document (PDF)</a></p>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;">
-          ${c.can_revise ? `<div class="btn btn-sm" id="poReviseOpen"><i class="ti ti-edit"></i>Change the order</div>` : ""}
-          ${c.can_cancel ? `<div class="btn btn-sm" id="poCancelOpen"><i class="ti ti-x"></i>Cancel this order</div>` : ""}
-          ${c.can_close_balance ? `<div class="btn btn-sm" id="poCloseOpen"><i class="ti ti-lock"></i>Close what is still to come</div>` : ""}
-        </div>
-        <div id="poChangeForm" style="display:none;margin-top:10px;"></div>
-        <div id="poChangeNote" style="font-size:12px;color:var(--warning-text);margin-top:8px;"></div>
-        ${history ? `<div style="margin-top:12px;"><div class="cell-muted" style="font-size:11.5px;margin-bottom:4px;">HISTORY</div>${history}</div>` : ""}
-      </div>`;
-    const reload = () => this.renderDetail(document.getElementById("appContent"), po.id);
-    const form = document.getElementById("poChangeForm");
-    const show = (html) => { form.innerHTML = html; form.style.display = "block"; };
-    const reason = `<textarea id="poChangeReason" rows="2" placeholder="Reason (required)" style="width:100%;background:var(--surface-sunken);border:1px solid var(--border);color:var(--text-primary);border-radius:8px;padding:8px;font-size:12.5px;margin-top:8px;"></textarea>`;
-    const on = (id, fn) => { const el = document.getElementById(id); if (el) el.addEventListener("click", fn); };
-    const send = async (verb, body) => {
-      const r = await API.postJSON(`/api/purchase-orders/${encodeURIComponent(po.id)}/${verb}`, { ...body, reason: document.getElementById("poChangeReason").value });
-      if (r.ok) return reload();
-      document.getElementById("poChangeNote").textContent = r.data.detail || "That did not work.";
-    };
-    on("poPdf", async (e) => {
-      e.preventDefault();
-      const r = await Auth.fetch(`${API.base}/api/purchase-orders/${encodeURIComponent(po.id)}/pdf`);
-      if (r.ok) window.open(URL.createObjectURL(await r.blob()), "_blank");
-    });
-    on("poReviseOpen", () => {
-      const o = c.options || { locations: [], payment_terms: [] };
-      const places = o.locations.filter((l) => l.code !== po.ship_to)
-        .map((l) => `<option value="${this.esc(l.code)}">${this.esc(l.name || l.code)} (${this.esc(l.code)}, state ${this.esc(l.state)})</option>`).join("");
-      const terms = o.payment_terms.filter((t) => t.code !== po.payment_terms)
-        .map((t) => `<option value="${this.esc(t.code)}">${this.esc(t.name || t.code)}${t.advance_pct ? ` (${this.esc(t.advance_pct)}% advance)` : ""}</option>`).join("");
-      const rows = open.filter((l) => ["open", "part_received"].includes(l.status || "open")).map((l) => `
-        <tr data-line="${this.esc(l.line_no)}">
-          <td>${this.esc(l.line_no)}. ${this.esc(l.name)}<div class="cell-muted" style="font-size:11px;">${this.esc(l.qty)} ${this.esc(l.uom || "")}${l.need_by ? ` · needed by ${formatDate(l.need_by)}` : ""}</div></td>
-          <td><input class="rev-qty" type="number" min="0" step="any" placeholder="New quantity" aria-label="New quantity for line ${this.esc(l.line_no)}" style="padding:6px;width:120px;"></td>
-          <td><input class="rev-date" type="date" aria-label="New date needed for line ${this.esc(l.line_no)}" style="padding:6px;"></td>
-          <td>${l.source === "contract" ? `<label style="font-size:12px;"><input type="checkbox" class="rev-reprice"> Use the contract price in force</label>` : ""}</td>
-        </tr>`).join("");
-      show(`<div class="form-grid" style="grid-template-columns:repeat(auto-fit,minmax(180px,1fr));">
+    box.innerHTML = html;
+    box.hidden = false;
+    this.note("");
+    const discard = document.getElementById("poChangeDiscard");
+    if (discard) discard.addEventListener("click", () => this.hideForm());
+    box.scrollIntoView({ block: "nearest" });
+  },
+
+  hideForm() {
+    const box = document.getElementById("poChangeForm");
+    if (!box) return;
+    box.hidden = true;
+    box.innerHTML = "";
+    this.note("");
+  },
+
+  reasonField(placeholder) {
+    return `<label class="field" style="grid-column:1/-1;">Reason (required)
+      <textarea id="poChangeReason" rows="2" placeholder="${this.esc(placeholder)}"></textarea></label>`;
+  },
+
+  formFoot(primaryId, primaryLabel) {
+    return `<div class="card-actions" style="margin-top:var(--space-3);">
+      <button type="button" class="btn btn-primary" id="${primaryId}">${primaryLabel}</button>
+      <button type="button" class="btn" id="poChangeDiscard">Discard</button>
+      <span class="cell-muted">The change is recorded with your name and the reason.</span>
+    </div>`;
+  },
+
+  /** A new version: quantity, needed date and price of each open line, and the delivery place, terms or payment terms. */
+  reviseForm(po, controls) {
+    const options = (controls && controls.options) || { locations: [], payment_terms: [] };
+    const open = (po.lines || []).filter((l) => ["open", "part_received"].includes(String(l.status || "open")));
+    const places = (options.locations || []).filter((l) => l.code !== po.ship_to).map((l) =>
+      `<option value="${this.esc(l.code)}">${this.esc(l.name || l.code)} (${this.esc(l.code)}, state ${this.esc(l.state)})</option>`).join("");
+    const terms = (options.payment_terms || []).filter((t) => t.code !== po.payment_terms).map((t) =>
+      `<option value="${this.esc(t.code)}">${this.esc(t.name || t.code)}${t.advance_pct ? ` (${this.esc(t.advance_pct)}% advance)` : ""}</option>`).join("");
+    const rows = open.map((l) => `<tr data-line="${this.esc(l.line_no)}">
+      <td>${this.esc(l.line_no)}. ${this.esc(l.name)}
+        <div class="cell-muted">${this.esc(formatQty(l.qty))} ${this.esc(l.uom || "")} ordered${l.need_by ? ` · needed by ${formatDate(l.need_by)}` : ""}</div></td>
+      <td><label class="sr-only" for="rev-qty-${this.esc(l.line_no)}">New quantity for line ${this.esc(l.line_no)}</label>
+        <input class="rev-qty" id="rev-qty-${this.esc(l.line_no)}" type="number" min="0" step="any" placeholder="New quantity" style="width:120px;"></td>
+      <td><label class="sr-only" for="rev-date-${this.esc(l.line_no)}">New date needed for line ${this.esc(l.line_no)}</label>
+        <input class="rev-date" id="rev-date-${this.esc(l.line_no)}" type="date"></td>
+      <td>${l.source === "contract" ? `<label style="font-size:var(--text-sm);display:inline-flex;gap:6px;align-items:center;"><input type="checkbox" class="rev-reprice"> Use the contract price in force</label>` : ""}</td>
+    </tr>`).join("");
+    this.showForm(`<section class="card">
+      <div class="card-head"><div><h2 class="card-title">Change the order</h2>
+        <p class="card-sub">A change makes a new version, which the supplier confirms again.</p></div></div>
+      <div class="card-body">
+        <div class="form-grid">
           <label>Delivery place<select id="poHdrPlace"><option value="">Unchanged: ${this.esc(po.ship_to_name || po.ship_to)}</option>${places}</select></label>
           <label>Payment terms<select id="poHdrTerms"><option value="">Unchanged: ${this.esc(po.payment_terms || "none")}</option>${terms}</select></label>
-          <label>Delivery terms<input id="poHdrDelivery" maxlength="200" placeholder="${this.esc(String(po.delivery_terms || "").replace(/_/g, " ") || "none")}"></label>
+          <label>Delivery terms<input id="poHdrDelivery" maxlength="200" placeholder="Unchanged: ${this.esc(String(po.delivery_terms || "none").replace(/_/g, " "))}"></label>
         </div>
-        <div class="table-wrap" style="margin-top:8px;"><table class="data-table">
-          <thead><tr><th>LINE</th><th>QUANTITY</th><th>DATE NEEDED</th><th>PRICE</th></tr></thead><tbody>${rows}</tbody></table></div>
-        ${reason}
-        <div class="btn btn-primary btn-sm" id="poRevGo" style="margin-top:8px;display:inline-block;">Make a new version</div>
-        <span class="cell-muted" style="font-size:11.5px;"> Delivery place, payment terms, a higher price or quantity, a date beyond the tolerance or a higher total go for approval again; delivery terms and other changes need only the supplier's new acknowledgement.</span>`);
-      on("poRevGo", () => {
-        const lines = [];
-        form.querySelectorAll("tr[data-line]").forEach((tr) => {
-          const line = { line_no: Number(tr.dataset.line) };
-          const q = tr.querySelector(".rev-qty").value, d = tr.querySelector(".rev-date").value, r = tr.querySelector(".rev-reprice");
-          if (q) line.qty = q;
-          if (d) line.need_by = d;
-          if (r && r.checked) line.reprice = true;
-          if (Object.keys(line).length > 1) lines.push(line);
-        });
-        const header = {};
-        const place = document.getElementById("poHdrPlace").value, pay = document.getElementById("poHdrTerms").value;
-        const delivery = document.getElementById("poHdrDelivery").value.trim();
-        if (place) header.ship_to_location = place;
-        if (pay) header.payment_terms_code = pay;
-        if (delivery) header.delivery_terms = delivery;
-        // the version on screen goes with the change: a later one is refused, never changed unseen
-        send("revise", { version: po.version, lines, ...(Object.keys(header).length ? { header } : {}) });
+        <div class="table-wrap" style="margin-top:var(--space-2);"><table class="data-table">
+          <thead><tr><th>Line</th><th>New quantity</th><th>New date needed</th><th>Price</th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table></div>
+        <div class="form-grid" style="margin-top:var(--space-3);">${this.reasonField("Why the order changes")}</div>
+        <p class="cell-muted" style="margin:var(--space-2) 0 0;">Delivery place, payment terms, a higher price or quantity, a date beyond the tolerance or a higher total go for approval again; delivery terms and other changes need only the supplier's new acknowledgement.</p>
+        ${this.formFoot("poRevGo", "Make a new version")}
+      </div>
+    </section>`);
+    const go = document.getElementById("poRevGo");
+    if (go) go.addEventListener("click", () => {
+      const box = document.getElementById("poChangeForm");
+      const lines = [];
+      box.querySelectorAll("tr[data-line]").forEach((tr) => {
+        const line = { line_no: Number(tr.dataset.line) };
+        const qty = tr.querySelector(".rev-qty").value;
+        const date = tr.querySelector(".rev-date").value;
+        const reprice = tr.querySelector(".rev-reprice");
+        if (qty) line.qty = qty;
+        if (date) line.need_by = date;
+        if (reprice && reprice.checked) line.reprice = true;
+        if (Object.keys(line).length > 1) lines.push(line);
       });
-    });
-    on("poCancelOpen", () => {
-      show(`${reason}
-        <label style="font-size:12.5px;display:block;margin-top:8px;"><input type="checkbox" id="poCancelAgain"> Order these lines again (a different supplier or price is wanted)</label>
-        <div class="btn btn-primary btn-sm" id="poCancelGo" style="margin-top:8px;display:inline-block;">Cancel the order</div>`);
-      on("poCancelGo", () => send("cancel", { reorder: document.getElementById("poCancelAgain").checked }));
-    });
-    on("poCloseOpen", () => {
-      show(`<p style="margin:0;font-size:12.5px;color:var(--text-secondary);">The part the supplier has not delivered is closed. It no longer counts as stock on the way, and the supplier is told.</p>${reason}
-        <div class="btn btn-primary btn-sm" id="poCloseGo" style="margin-top:8px;display:inline-block;">Close what is still to come</div>`);
-      on("poCloseGo", () => send("close-balance", {}));
+      const header = {};
+      const place = document.getElementById("poHdrPlace").value;
+      const pay = document.getElementById("poHdrTerms").value;
+      const delivery = document.getElementById("poHdrDelivery").value.trim();
+      if (place) header.ship_to_location = place;
+      if (pay) header.payment_terms_code = pay;
+      if (delivery) header.delivery_terms = delivery;
+      this.change("revise", { version: po.version, lines, ...(Object.keys(header).length ? { header } : {}) });
     });
   },
 
+  cancelForm(po) {
+    this.showForm(`<section class="card">
+      <div class="card-head"><div><h2 class="card-title">Cancel the order</h2>
+        <p class="card-sub">${this.esc(po.id)} is ended; the supplier is told and nothing more is expected against it.</p></div></div>
+      <div class="card-body">
+        <div class="form-grid">${this.reasonField("Why the order is cancelled")}
+          <label style="grid-column:1/-1;display:flex;flex-direction:row;gap:8px;align-items:center;">
+            <input type="checkbox" id="poCancelAgain"> Order these lines again (a different supplier or price is wanted)</label>
+        </div>
+        ${this.formFoot("poCancelGo", "Cancel the order")}
+      </div>
+    </section>`);
+    const go = document.getElementById("poCancelGo");
+    if (go) go.addEventListener("click", () => this.change("cancel", { reorder: !!document.getElementById("poCancelAgain").checked }));
+  },
+
+  closeForm(po) {
+    this.showForm(`<section class="card">
+      <div class="card-head"><div><h2 class="card-title">Close what is still to come</h2>
+        <p class="card-sub">The part the supplier has not delivered is closed. It stops counting as stock on the way, and the supplier is told.</p></div></div>
+      <div class="card-body">
+        <div class="form-grid">${this.reasonField("Why the rest will not come")}</div>
+        ${this.formFoot("poCloseGo", "Close what is still to come")}
+      </div>
+    </section>`);
+    const go = document.getElementById("poCloseGo");
+    if (go) go.addEventListener("click", () => this.change("close-balance", {}));
+  },
+
+  /** A revise, cancel or close: the reason on the form goes with it; a refusal stays on the form so it can be fixed. */
+  async change(verb, body) {
+    const po = this.po;
+    const reason = document.getElementById("poChangeReason");
+    const res = await API.postJSON(`/api/purchase-orders/${encodeURIComponent(po.id)}/${verb}`, { ...body, reason: reason ? reason.value : "" });
+    if (!res.ok) {
+      this.note(res.data.detail || "That did not work.");
+      return;
+    }
+    if (verb === "cancel") this.say(`${po.id} is cancelled.`);
+    else if (verb === "close-balance") this.say("What was still to come is closed.");
+    else this.say(`Version ${res.data.version} made${res.data.after_total ? `, ${formatCurrency(res.data.after_total)}` : ""}.`);
+    this.reload(po);
+  },
+
+  // ------------------------------------------------------------------ versions, and any two side by side
+
   APPROVAL_LABEL: { approved: "Approved", carried: "Approval carried", waiting: "Waiting for approval" },
-  ACK_VIA: { link: "by link", app: "in the app", email: "by email" },
   MONEY_FIELDS: ["taxable", "cgst", "sgst", "igst", "total", "unit_price", "amount"],
 
-  // Every version of the order: who made it and why, its approval, when it went to the supplier and the document as
-  // sent, how it was acknowledged; and any two versions side by side.
+  /** Every version of the order: who made it and why, its approval, when it went to the supplier and the document as
+   * sent, how it was acknowledged; and any two versions side by side. */
   async mountVersions(po) {
     const box = document.getElementById("poVersionsBox");
     if (!box) return;
@@ -290,35 +814,41 @@ const PurchaseOrdersView = {
     if (!box.isConnected) return; // the page was drawn again meanwhile; its own call fills the new box
     if (!rows.length) { box.innerHTML = ""; return; }
     const options = (pick) => rows.map((v) => `<option value="${this.esc(v.version)}"${v.version === pick ? " selected" : ""}>Version ${this.esc(v.version)}</option>`).join("");
-    // by default the current version against the one last approved (what an approver needs), else the one before it
+    // the current version against the one last approved (what an approver needs), else the one before it
     const current = rows[0].version;
     const approved = po.approved_version && po.approved_version !== current ? po.approved_version : null;
     const from = approved || (rows[1] ? rows[1].version : current);
-    box.innerHTML = `
-      <div class="panel" style="margin-bottom:12px;">
-        <div class="panel-title">Versions</div>
-        ${rows.map((v) => `
-          <div style="padding:6px 0;border-bottom:1px solid var(--border);font-size:12px;">
-            <b>Version ${this.esc(v.version)}</b>${v.current ? " (current)" : ""} · ${formatDate(v.made_at)} · ${this.esc(v.made_by_name)}
-            ${v.approval ? ` · ${this.esc(this.APPROVAL_LABEL[v.approval] || v.approval)}` : ""}
-            ${v.document ? ` · <a href="#" class="po-ver-pdf" data-version="${this.esc(v.version)}" style="color:var(--accent-tint);">PDF</a>` : ""}
-            <div class="cell-muted">${v.reason ? `${this.esc(v.reason)} · ` : ""}${v.sent_at ? `sent ${formatDate(v.sent_at)} to ${this.esc(v.sent_to)}` : "not sent"} · ${v.acknowledged_at ? `acknowledged ${this.esc(this.ACK_VIA[v.ack_via] || "")}${v.ack_with_code ? " with a code" : ""}${v.ack_address ? ` by ${this.esc(v.ack_address)}` : ""} on ${formatDate(v.acknowledged_at)}${Object.keys(v.ack_lines || {}).length ? ` (${Object.entries(v.ack_lines).map(([n, d]) => `line ${this.esc(n)} ${formatDate(d)}`).join(", ")})` : ""}${v.ack_note ? ` “${this.esc(v.ack_note)}”` : ""}` : "not acknowledged"}${(v.material || []).length ? ` · material: ${this.esc(v.material.join("; "))}` : ""}</div>
-          </div>`).join("")}
-        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px;font-size:12.5px;">
-          <label for="poCmpFrom">Compare</label> <select id="poCmpFrom" style="padding:6px;">${options(from)}</select>
-          <label for="poCmpTo">with</label> <select id="poCmpTo" style="padding:6px;">${options(current)}</select>
-          <div class="btn btn-sm" id="poCmpGo">Compare</div></div>
-        <div id="poCmpOut" style="margin-top:8px;"></div>
-      </div>`;
+    const list = rows.map((v) => `<div style="padding:8px 0;border-top:1px solid var(--color-border);">
+      <div><strong>Version ${this.esc(v.version)}</strong>${v.current ? " (current)" : ""}
+        <span class="cell-muted">· ${formatDate(v.made_at)} · ${this.esc(v.made_by_name)}${v.approval ? ` · ${this.esc(this.APPROVAL_LABEL[v.approval] || v.approval)}` : ""}</span>
+        ${v.document ? `· <a href="#" class="po-ver-pdf doc-no" data-version="${this.esc(v.version)}">PDF</a>` : ""}</div>
+      <div class="cell-muted">${v.reason ? `${this.esc(v.reason)} · ` : ""}${v.sent_at ? `sent ${formatDate(v.sent_at)} to ${this.esc(v.sent_to)}` : "not sent"} · ${v.acknowledged_at
+        ? `acknowledged ${this.esc(this.ACK_VIA[v.ack_via] || "")}${v.ack_with_code ? " with a code" : ""}${v.ack_address ? ` by ${this.esc(v.ack_address)}` : ""} on ${formatDate(v.acknowledged_at)}${Object.keys(v.ack_lines || {}).length ? ` (${Object.entries(v.ack_lines).map(([n, d]) => `line ${this.esc(n)} ${formatDate(d)}`).join(", ")})` : ""}${v.ack_note ? ` “${this.esc(v.ack_note)}”` : ""}`
+        : "not acknowledged"}${(v.material || []).length ? ` · material: ${this.esc(v.material.join("; "))}` : ""}</div>
+    </div>`).join("");
+    box.innerHTML = `<section class="card">
+      <div class="card-head"><div><h2 class="card-title panel-title">Versions</h2>
+        <p class="card-sub">Every version, and any two of them side by side</p></div></div>
+      <div class="card-body">
+        ${list}
+        <div class="filter-bar" style="margin-top:var(--space-3);margin-bottom:0;">
+          <label for="poCmpFrom">Compare</label><select id="poCmpFrom">${options(from)}</select>
+          <label for="poCmpTo">with</label><select id="poCmpTo">${options(current)}</select>
+          <button type="button" class="btn btn-sm" id="poCmpGo">Compare</button>
+        </div>
+        <div id="poCmpOut" style="margin-top:var(--space-3);"></div>
+      </div>
+    </section>`;
     box.querySelectorAll(".po-ver-pdf").forEach((a) => a.addEventListener("click", async (e) => {
       e.preventDefault();
       const r = await Auth.fetch(`${API.base}/api/purchase-orders/${encodeURIComponent(po.id)}/versions/${a.dataset.version}/pdf`);
       if (r.ok) window.open(URL.createObjectURL(await r.blob()), "_blank");
     }));
     const compare = () => {
-      const a = box.querySelector("#poCmpFrom").value, b = box.querySelector("#poCmpTo").value;
+      const a = box.querySelector("#poCmpFrom").value;
+      const b = box.querySelector("#poCmpTo").value;
       if (a !== b) return this.showComparison(po, a, b, box.querySelector("#poCmpOut"));
-      box.querySelector("#poCmpOut").innerHTML = `<div class="cell-muted" style="font-size:12px;">${rows.length > 1 ? "Pick two different versions." : "This is the only version so far: nothing to compare yet."}</div>`;
+      box.querySelector("#poCmpOut").innerHTML = `<div class="cell-muted">${rows.length > 1 ? "Pick two different versions." : "This is the only version so far: nothing to compare yet."}</div>`;
     };
     box.querySelector("#poCmpGo").addEventListener("click", compare);
     compare();
@@ -333,11 +863,11 @@ const PurchaseOrdersView = {
 
   async showComparison(po, a, b, out) {
     if (!out) return;
-    const r = await Auth.fetch(`${API.base}/api/purchase-orders/${encodeURIComponent(po.id)}/versions/compare?from=${encodeURIComponent(a)}&to=${encodeURIComponent(b)}`);
-    const data = await r.json();
+    const res = await Auth.fetch(`${API.base}/api/purchase-orders/${encodeURIComponent(po.id)}/versions/compare?from=${encodeURIComponent(a)}&to=${encodeURIComponent(b)}`);
+    const data = await res.json();
     if (!out.isConnected) return;
-    if (!r.ok) { out.innerHTML = `<div class="cell-muted" style="font-size:12px;">${this.esc(data.detail || "These versions cannot be compared.")}</div>`; return; }
-    const changed = "background:var(--warning-bg, rgba(255,196,0,.12));font-weight:600;";
+    if (!res.ok) { out.innerHTML = `<div class="cell-muted">${this.esc(data.detail || "These versions cannot be compared.")}</div>`; return; }
+    const changed = "background:var(--color-warning-soft);font-weight:var(--weight-semibold);";
     const row = (what, f) => `<tr><td>${what}</td><td>${this.cmpValue(f.field, f.before)}</td><td style="${changed}">${this.cmpValue(f.field, f.after)}</td></tr>`;
     const body = [
       ...data.header.map((f) => row(this.esc(f.label), f)),
@@ -345,139 +875,71 @@ const PurchaseOrdersView = {
       ...data.charges.flatMap((c) => c.fields.map((f) => row(`${c.type === "freight" ? "Freight" : "Packing and forwarding"}: ${this.esc(f.label)}`, f))),
     ].join("");
     out.innerHTML = body
-      ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>WHAT</th><th>VERSION ${this.esc(data.from)}</th><th>VERSION ${this.esc(data.to)}</th></tr></thead><tbody>${body}</tbody></table></div>`
-      : '<div class="cell-muted" style="font-size:12px;">Nothing on the order differs between these versions.</div>';
+      ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>What</th><th>Version ${this.esc(data.from)}</th><th>Version ${this.esc(data.to)}</th></tr></thead><tbody>${body}</tbody></table></div>`
+      : '<div class="cell-muted">Nothing on the order differs between these versions.</div>';
   },
 
-  CHANGE_STATUS: { proposed: "To decide", waiting_approval: "Waiting", accepted: "Accepted", rejected: "Rejected", withdrawn: "Withdrawn", stale: "Stale: the order changed since" },
+  // ------------------------------------------------------------------ the supplier's answer
 
-  // What the supplier asked for (old value to new, a buyer accepts or rejects) and what it says it has shipped.
+  CHANGE_STATUS: { proposed: "To decide", waiting_approval: "Waiting", accepted: "Accepted", rejected: "Rejected", withdrawn: "Withdrawn", stale: "Stale: the order changed since" },
+  CHANGE_TONE: { proposed: "waiting", waiting_approval: "waiting", accepted: "done", rejected: "blocked", withdrawn: "draft", stale: "draft" },
+
+  /** What the supplier asked for (old value to new, which a buyer accepts or rejects) and what it says it has shipped. */
   async mountSupplierAnswer(po) {
     const box = document.getElementById("poAnswerBox");
     if (!box) return;
     const res = await Auth.fetch(`${API.base}/api/purchase-orders/${encodeURIComponent(po.id)}/supplier-answer`);
     if (!res.ok) return;
-    const a = await res.json();
-    if (!a.changes.length && !a.dispatch_notes.length) { box.innerHTML = ""; return; }
-    const changes = a.changes.map((c) => `
-      <div style="padding:8px 0;border-bottom:1px solid var(--border);font-size:12.5px;" data-change="${this.esc(c.id)}">
-        <div style="display:flex;justify-content:space-between;gap:12px;">
-          <div><span style="color:var(--text-primary);">${this.esc(c.what)}</span>
-            <span class="cell-muted"> · by ${c.source === "email" ? "email" : "the supplier's link"} · ${formatDate(c.at)}</span>
-            ${c.kind === "price" && c.rise_pct !== null && c.rise_pct !== undefined ? `<div class="cell-muted" style="font-size:11.5px;">${this.esc(c.rise_pct)}% above the first approved price ${formatCurrency(c.base_value)}</div>` : ""}
-            ${c.kind === "price" && c.status === "proposed" ? `<div class="cell-muted" style="font-size:11.5px;">${c.within_tolerance ? "Within the price tolerance: yours to accept" : "Above the price tolerance: accepting sends it to the purchase manager"}</div>` : ""}
-            ${c.reason ? `<div class="cell-muted" style="font-size:11.5px;">“${this.esc(c.reason)}”</div>` : ""}
-            ${c.waiting_for ? `<div class="cell-muted" style="font-size:11.5px;">Waiting for ${this.esc(c.waiting_for)}</div>` : ""}
-            ${c.decision_note ? `<div class="cell-muted" style="font-size:11.5px;">${this.esc(c.decision_note)}</div>` : ""}
-            ${c.version_made ? `<div class="cell-muted" style="font-size:11.5px;">Made version ${this.esc(c.version_made)}</div>` : ""}
+    const answer = await res.json();
+    if (!box.isConnected) return;
+    if (!answer.changes.length && !answer.dispatch_notes.length) { box.innerHTML = ""; return; }
+    const changes = answer.changes.map((c) => `
+      <div style="padding:8px 0;border-top:1px solid var(--color-border);" data-change="${this.esc(c.id)}">
+        <div style="display:flex;justify-content:space-between;gap:var(--space-3);">
+          <div style="min-width:0;">
+            <div>${this.esc(c.what)}</div>
+            <div class="cell-muted">${c.source === "email" ? "By email" : "Through its link"} · ${formatDate(c.at)}</div>
+            ${c.kind === "price" && c.rise_pct !== null && c.rise_pct !== undefined ? `<div class="cell-muted">${this.esc(c.rise_pct)}% above the first approved price ${formatCurrency(c.base_value)}</div>` : ""}
+            ${c.kind === "price" && c.status === "proposed" ? `<div class="cell-muted">${c.within_tolerance ? "Within the price tolerance: yours to accept" : "Above the price tolerance: accepting sends it to the purchase manager"}</div>` : ""}
+            ${c.reason ? `<div class="cell-muted">“${this.esc(c.reason)}”</div>` : ""}
+            ${c.waiting_for ? `<div class="cell-muted">Waiting for ${this.esc(c.waiting_for)}</div>` : ""}
+            ${c.decision_note ? `<div class="cell-muted">${this.esc(c.decision_note)}</div>` : ""}
+            ${c.version_made ? `<div class="cell-muted">Made version ${this.esc(c.version_made)}</div>` : ""}
           </div>
-          <span class="badge badge-${c.status === "accepted" ? "approved" : c.status === "rejected" ? "rejected" : "waiting"}" style="white-space:nowrap;align-self:flex-start;">${this.esc(this.CHANGE_STATUS[c.status] || c.status)}</span>
+          ${UI.pill(this.CHANGE_STATUS[c.status] || c.status, this.CHANGE_TONE[c.status] || "draft")}
         </div>
-        ${c.can_decide ? `<div style="display:flex;gap:8px;margin-top:6px;align-items:center;flex-wrap:wrap;">
-          <input class="chg-note" placeholder="Reason (needed to reject)" style="padding:6px;font-size:12.5px;flex:1;min-width:160px;">
-          <div class="btn btn-primary btn-sm chg-yes">Accept</div><div class="btn btn-sm chg-no">Reject</div></div>` : ""}
+        ${c.can_decide ? `<div class="card-actions" style="margin-top:var(--space-2);">
+          <label class="sr-only" for="chg-note-${this.esc(c.id)}">Reason</label>
+          <input class="chg-note" id="chg-note-${this.esc(c.id)}" placeholder="Reason (needed to reject)">
+          <button type="button" class="btn btn-primary btn-sm chg-yes">Accept</button>
+          <button type="button" class="btn btn-sm chg-no">Reject</button></div>` : ""}
       </div>`).join("");
-    const notes = a.dispatch_notes.map((n) => `
-      <div style="padding:6px 0;border-bottom:1px solid var(--border);font-size:12.5px;">
-        Shipped ${formatDate(n.shipped_on)}: ${n.lines.map((l) => `${this.esc(l.qty)} ${this.esc(l.uom || "")} ${this.esc(l.name)}`).join(", ")}
-        <div class="cell-muted" style="font-size:11.5px;">${[n.vehicle && `vehicle ${this.esc(n.vehicle)}`, n.lr_no && `LR/AWB ${this.esc(n.lr_no)}`, n.invoice_no && `invoice ${this.esc(n.invoice_no)}`, n.expected_on && `expected ${formatDate(n.expected_on)}`].filter(Boolean).join(" · ")}</div>
+    const notes = answer.dispatch_notes.map((n) => `
+      <div style="padding:8px 0;border-top:1px solid var(--color-border);">
+        Shipped ${formatDate(n.shipped_on)}: ${n.lines.map((l) => `${this.esc(formatQty(l.qty))} ${this.esc(l.uom || "")} ${this.esc(l.name)}`).join(", ")}
+        <div class="cell-muted">${[n.vehicle && `vehicle ${this.esc(n.vehicle)}`, n.lr_no && `LR/AWB ${this.esc(n.lr_no)}`, n.invoice_no && `invoice ${this.esc(n.invoice_no)}`, n.expected_on && `expected ${formatDate(n.expected_on)}`].filter(Boolean).join(" · ")}</div>
       </div>`).join("");
-    box.innerHTML = `
-      <div class="panel" style="margin-bottom:12px;">
-        <div class="panel-title">Supplier's answer</div>
-        ${changes ? `<div class="cell-muted" style="font-size:11.5px;margin-bottom:4px;">CHANGES ASKED FOR</div>${changes}` : ""}
-        ${notes ? `<div class="cell-muted" style="font-size:11.5px;margin:10px 0 4px;">DISPATCHED</div>${notes}` : ""}
-        <div id="poAnswerNote" style="font-size:12px;color:var(--warning-text);margin-top:8px;"></div>
-      </div>`;
+    box.innerHTML = `<section class="card">
+      <div class="card-head"><div><h2 class="card-title">Supplier's answer</h2>
+        <p class="card-sub">What the supplier asked to change, and what it says it has shipped</p></div></div>
+      <div class="card-body">
+        ${changes ? `<div class="kpi-label">Changes asked for</div>${changes}` : ""}
+        ${notes ? `<div class="kpi-label" style="margin-top:var(--space-3);">Dispatched</div>${notes}` : ""}
+        <div id="poAnswerNote" class="cell-muted" role="status" style="color:var(--color-warning-text);"></div>
+      </div>
+    </section>`;
     const decide = async (row, accept) => {
-      const r = await API.postJSON(`/api/supplier-changes/${row.dataset.change}/decide`, { accept, note: row.querySelector(".chg-note").value });
-      if (r.ok) return this.renderDetail(document.getElementById("appContent"), po.id);
-      document.getElementById("poAnswerNote").textContent = r.data.detail || "That did not work.";
+      const note = row.querySelector(".chg-note");
+      const r = await API.postJSON(`/api/supplier-changes/${row.dataset.change}/decide`, { accept, note: note ? note.value : "" });
+      if (r.ok) return this.reload(po);
+      const target = document.getElementById("poAnswerNote");
+      if (target) target.textContent = r.data.detail || "That did not work.";
     };
     box.querySelectorAll("[data-change]").forEach((row) => {
-      const yes = row.querySelector(".chg-yes"), no = row.querySelector(".chg-no");
+      const yes = row.querySelector(".chg-yes");
+      const no = row.querySelector(".chg-no");
       if (yes) yes.addEventListener("click", () => decide(row, true));
       if (no) no.addEventListener("click", () => decide(row, false));
     });
-  },
-
-  async renderDetail(container, id) {
-    container.innerHTML = `<div class="page-header"><h1>${this.esc(id)}</h1></div><div class="panel">Loading…</div>`;
-    try {
-      const po = await API.getPurchaseOrder(id);
-      if (po.error) { container.innerHTML = `<div class="empty-state">${this.esc(po.error)}</div>`; return; }
-      const taxCols = Number(po.igst) > 0 ? ["IGST"] : (Number(po.cgst) > 0 ? ["CGST", "SGST"] : []);
-      const taxCell = (l) => (Number(po.igst) > 0 ? `<td>${formatCurrency(l.igst)}</td>` : (Number(po.cgst) > 0 ? `<td>${formatCurrency(l.cgst)}</td><td>${formatCurrency(l.sgst)}</td>` : ""));
-      // what someone has to do on this order comes first; the record of what happened sits at the side
-      const approvalActs = (po.approval || {}).can_act || !!po.hold_reason;
-      const dispatchActs = po.can_send || po.can_acknowledge;
-      container.innerHTML = `
-        <div class="page-header">
-          ${UI.backLink("#/purchase-orders", "Purchase orders")}
-          <h1>${this.esc(po.id)} · ${this.esc(po.supplier)}</h1>
-          <p>${statusBadge(po.status)}${po.touchless ? ' <span class="badge badge-approved">Touchless</span>' : ""} · ${formatCurrency(po.total)} · for <a href="#/requisitions/${this.esc(po.request_no)}">${this.esc(po.request_no)}</a>
-             ${po.rfq_no ? ` · <a href="#/rfqs/${this.esc(po.rfq_no)}">${this.esc(po.rfq_no)}</a>` : ""}
-             ${po.contract_code ? ` · contract ${this.esc(po.contract_code)}` : ""}</p>
-        </div>
-        ${FlowStrip.forOrder(po)}
-        ${po.cancel_reason ? UI.callout("danger", "", `<p><strong>Cancelled:</strong> ${this.esc(po.cancel_reason)}</p>`) : ""}
-        <div class="doc-layout">
-        <div class="doc-main">
-        ${approvalActs ? this.approvalPanel(po) : ""}
-        ${dispatchActs ? this.dispatchPanel(po) : ""}
-        <div id="poAnswerBox"></div>
-        <div class="table-wrap" style="margin-bottom:12px;">
-          <table class="data-table">
-            <thead><tr><th>ITEM</th><th>QTY</th><th>PRICE</th><th>GST</th><th>TAXABLE</th>${taxCols.map((c) => `<th>${c}</th>`).join("")}</tr></thead>
-            <tbody>
-              ${po.lines.map((l) => `
-                <tr>
-                  <td>${this.esc(l.name)}<div class="cell-muted" style="font-size:11px;">${this.esc(l.item_code || "")} · ${l.source === "contract" ? `contract ${this.esc(l.source_ref)}${l.contract ? ` version ${this.esc(l.contract.version)}` : ""}` : l.source === "direct" ? `direct buy (${this.esc(String(l.source_ref || "").replace("_", " "))})` : `quote ${this.esc(l.source_ref)}`}</div></td>
-                  <td>${this.esc(l.qty)} <span class="cell-muted">${this.esc(l.uom)}</span>${l.due ? `<div class="cell-muted" style="font-size:11px;">due ${formatDate(l.due)} (${l.due_source === "promised" ? "promised" : "needed"})</div>` : ""}</td>
-                  <td>${formatCurrency(l.unit_price)}${l.est_price ? `<div class="cell-muted" style="font-size:11px;">estimate ${formatCurrency(l.est_price)}</div>` : ""}</td>
-                  <td class="cell-muted">${this.esc(l.gst_rate)}%</td>
-                  <td>${formatCurrency(l.taxable)}</td>
-                  ${taxCell(l)}
-                </tr>`).join("")}
-              ${po.charges.map((c) => `
-                <tr>
-                  <td>${c.type === "freight" ? "Freight" : "Packing and forwarding"}</td><td></td><td></td>
-                  <td class="cell-muted">${this.esc(c.gst_rate)}%</td><td>${formatCurrency(c.amount)}</td>
-                  ${Number(po.igst) > 0 ? `<td>${formatCurrency(c.igst)}</td>` : (Number(po.cgst) > 0 ? `<td>${formatCurrency(c.cgst)}</td><td>${formatCurrency(c.sgst)}</td>` : "")}
-                </tr>`).join("")}
-            </tbody>
-          </table>
-          <div class="table-foot">${UI.totals([["Taxable", po.taxable], ["IGST", po.igst], ["CGST", po.cgst], ["SGST", po.sgst], ["Total", po.total]])}</div>
-        </div>
-        <div id="supplierMessagesBox"></div>
-        </div>
-        <div class="doc-side">
-        <div class="panel">
-          <div class="panel-title">Order details</div>
-          ${UI.facts([
-            ["Supplier", `${this.esc(po.supplier)}<div class="cell-muted">GSTIN ${this.esc(po.supplier_gstin || "none")}</div>`],
-            ["Deliver to", `${this.esc(po.ship_to_name || po.ship_to)} (${this.esc(po.ship_to)})<div class="cell-muted">our GSTIN ${this.esc(po.buyer_gstin || "none")}</div>`],
-            ["Payment terms", this.esc(po.payment_terms || "")],
-            ["Delivery terms", this.esc(String(po.delivery_terms || "").replace(/_/g, " "))],
-          ])}
-        </div>
-        ${approvalActs ? "" : this.approvalPanel(po)}
-        ${dispatchActs ? "" : this.dispatchPanel(po)}
-        ${this.touchlessPanel(po)}
-        <div id="poChangesBox"></div>
-        <div id="poVersionsBox"></div>
-        </div>
-        </div>
-        <div id="poTraceBox" style="margin-top:12px;"></div>
-      `;
-      this.wire(po);
-      TracePanel.mount(document.getElementById("poTraceBox"), po.id);
-      this.mountChanges(po);
-      this.mountVersions(po);
-      if (po.sent_at) this.mountSupplierAnswer(po);
-      if (po.sent_at) SupplierMessages.mount(document.getElementById("supplierMessagesBox"), "orders", po.id);
-    } catch {
-      container.innerHTML = `<div class="empty-state">Couldn't load this purchase order.</div>`;
-    }
   },
 };
