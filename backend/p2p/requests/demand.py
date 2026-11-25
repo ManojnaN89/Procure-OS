@@ -318,20 +318,25 @@ def import_demand(
 
 @dataclass(frozen=True)
 class Requirement:
-    """Material still wanted: from a production order's components or an MRP result."""
+    """One need, whatever raised it: a production order's component, an MRP or ERP plan line, a joiner's kit, a person's
+    own request or a restock."""
 
     id: int
-    source_kind: str  # production_order or mrp
-    source_doc_no: str  # the ERP's document number (MO-1, or the MRP plan)
+    source_kind: str  # production_order, mrp, joiner, erp_pr, manual or replenishment
+    source_doc_no: str  # the ERP's document number (MO-1, the MRP plan, the requisition), or the request raised for it
     item_code: str
-    qty: Decimal  # in `unit`, as the ERP gave it
+    qty: Decimal  # in `unit`, as it was given
     unit: str
     base_qty: Decimal  # in the item's base unit
     need_by: date
     location_code: str
+    requirement_kind: str = "stock"  # stock, non_stock, service or replenishment
+    status: str = "open"  # open, issued, cancelled, or raised (an order met it; the store never covers it)
 
 
-_REQUIREMENT_COLUMNS = "id, source_kind, source_doc_no, item_code, qty, unit, base_qty, need_by, location_code"
+_REQUIREMENT_COLUMNS = (
+    "id, source_kind, source_doc_no, item_code, qty, unit, base_qty, need_by, location_code, requirement_kind, status"
+)
 
 
 def open_requirements(db: Session, *, location: str | None = None, item: str | None = None) -> list[Requirement]:
@@ -349,6 +354,22 @@ def open_requirements(db: Session, *, location: str | None = None, item: str | N
     sql = f"select {_REQUIREMENT_COLUMNS} from material_requirement where {where} order by need_by, id"  # noqa: S608
     rows = db.execute(text(sql), params).mappings()
     return [Requirement(**r) for r in rows]
+
+
+def requirement_links(db: Session, *, source_kind: str | None = None) -> list[Requirement]:
+    """Every need that is still live - `open` (the store may still cover it) or `raised` (an order met it, so the store
+    never will) - in the order it was recorded. The reader a general demand link works from (WP9 9.5): a service or a
+    non-stock need raised by a person's request is here beside the components of a production order."""
+    clauses = ["status in ('open', 'raised')"]
+    params: dict[str, Any] = {}
+    if source_kind:
+        clauses.append("source_kind = :k")
+        params["k"] = source_kind
+    sql = (
+        f"select {_REQUIREMENT_COLUMNS} from material_requirement where {' and '.join(clauses)} "  # noqa: S608
+        "order by source_kind, source_doc_no, id"
+    )
+    return [Requirement(**r) for r in db.execute(text(sql), params).mappings()]
 
 
 def summary(report: DemandReport) -> str:

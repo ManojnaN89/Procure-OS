@@ -774,9 +774,13 @@ def _create(
             split_notes.append(f"{li.name}: {split}")
 
     nos: list[str] = []
+    demand_import: int | None = None  # the entry's own import row, made once, for what the store never meets
     for category, entries in sorted(groups.items()):
         value = Decimal(0)
         rows: list[dict[str, Any]] = []
+        # how each line is met: None for a line with no catalogue item (nothing to name in the requirement), else the
+        # item's kind - a service or a non-stock item is bought, so its need is recorded `raised` beside the request
+        met_by: list[str | None] = []
         for _, cand, li in entries:
             row_info = info.get(cand.code) if cand else None
             estimate = (
@@ -797,6 +801,7 @@ def _create(
             )
             value += round_money(li.qty * est)
             lead = int(row_info["default_lead_days"] or 0) if row_info else 0
+            met_by.append(kinds.get(str(cand.code)) if cand else None)
             rows.append(
                 {
                     "item": li.item_code, "free": None if li.item_code else li.phrase, "qty": li.qty, "uom": li.uom,
@@ -844,6 +849,31 @@ def _create(
                 "cost_centre": cost_centre,
             },
         )  # fmt: skip
+        # what the store never meets is still demand: a service or a non-stock item is recorded `raised` beside its
+        # purchase request, so one table holds every need and a general demand link (WP9 9.5) can start here
+        for r, met in zip(rows, met_by, strict=True):
+            if met not in ("service", "non_stock") or r["item"] is None:
+                continue
+            if demand_import is None:
+                demand_import = demand_sources.opening(
+                    db, AGENT, f"Request from {person['name']} by {channel} on {today:%d %b %Y}", len(rows)
+                )
+            demand_sources.record(
+                db,
+                import_id=demand_import,
+                source_kind="manual",
+                source_doc_no=no,
+                line_key=str(r["item"]),
+                requirement_kind=met,
+                item_code=str(r["item"]),
+                qty=Decimal(r["qty"]),
+                unit=str(r["uom"]),
+                base_qty=Decimal(r["base"]),
+                need_by=r["need"],
+                location_code=location,
+                department_code=person.get("department_code"),
+                status="raised",
+            )
         nos.append(no)
 
     material_request: str | None = None

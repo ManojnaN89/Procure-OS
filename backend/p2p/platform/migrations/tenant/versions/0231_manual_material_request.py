@@ -1,8 +1,13 @@
-"""Material requests from the new demand sources: a person's manual request, a restock run, the ERP's own requisitions
+"""Material requests from the new demand sources: a person's manual request and the ERP's own requisitions
 
 A material request has so far come from a production order, a joiner plan or an MRP plan. A manual request (a person's
-own, from the form or the plain-words intake) and a restock run may now have one too; an ERP purchase requisition is
-kept the way the ERP sent it and its material request is `manual` as well, since no production order stands behind it.
+own, from the form or the plain-words intake) has one now too, and an ERP purchase requisition is kept the way the ERP
+sent it and gets a material request of its own kind, `erp_pr` (the `order_no` is the ERP's requisition number, not the
+platform's). A person's manual request answers no ERP document, so `order_no` is its own number.
+
+The check also allows `manual` and `replenishment` beside them; nothing writes a material request of kind `replenishment`
+today: a restock run records its requirement and writes its purchase request directly (the store never covers a restock).
+
 `order_no` is the document the request answers - the ERP's, or the request's own number when no ERP document exists.
 
 Revision ID: 0231

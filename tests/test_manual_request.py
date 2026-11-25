@@ -19,6 +19,7 @@ from p2p.agents import intake
 from p2p.formulas.calendar import business_today
 from p2p.main import app
 from p2p.platform.sod import user
+from p2p.requests import demand
 
 client = TestClient(app)
 D = Decimal
@@ -175,6 +176,74 @@ def test_a_date_written_as_words_is_asked_to_be_made_firm(apex: Apex) -> None:
     assert done.status == "drafted"
     (head,) = _material_requests(apex)
     assert head["need_by"] == date(2026, 12, 20)
+
+
+def test_a_service_request_records_its_need_as_raised_and_asks_nothing_of_the_store(apex: Apex) -> None:
+    made = intake.create_from_form(
+        apex.db, apex.uid("production"), [("SV-01", D(2))], NEED, PLANT, "calibration after the overhaul",
+        today=business_today(),
+    )  # fmt: skip
+
+    # the service is bought now, and its need is in the one demand table, raised: the store will never meet it
+    assert made.request_nos and made.material_request_nos == []
+    (no,) = made.request_nos
+    (need,) = demand.requirement_links(apex.db, source_kind="manual")
+    assert (need.requirement_kind, need.status, need.item_code) == ("service", "raised", "SV-01")
+    assert (need.source_doc_no, str(need.need_by), need.location_code) == (no, NEED.isoformat(), PLANT)
+    assert D(need.qty) == D(2) and D(need.base_qty) == D(2)
+    key = apex.db.execute(
+        text("select demand_key from material_requirement where id = :i"), {"i": need.id}
+    ).scalar_one()
+    assert key == f"manual:{no}:SV-01"
+    # nothing of it is on a material request, and the reader the store works from does not offer it
+    assert apex.db.execute(text("select count(*) from material_request")).scalar_one() == 0
+    assert demand.open_requirements(apex.db) == []
+
+
+def test_a_service_named_in_plain_words_records_the_same_raised_need(apex: Apex) -> None:
+    gw, _ = gateway(reading([("Test bench calibration", 2)], need_by=NEED.isoformat()))
+
+    made = intake.handle(
+        apex.db, apex.slug, apex.uid("production"), f"need 2 test bench calibration by 20 Dec 2026 at {PLANT}", gw
+    )
+
+    assert made.status == "drafted" and made.request_nos and made.material_request_nos == [], made.message
+    (need,) = demand.requirement_links(apex.db, source_kind="manual")
+    assert (need.requirement_kind, need.status, need.item_code, need.source_doc_no) == (
+        "service", "raised", "SV-01", made.request_nos[0],
+    )  # fmt: skip
+    assert D(need.qty) == D(2)
+
+
+def test_a_mixed_request_records_a_stock_need_and_the_raised_needs_beside_it(apex: Apex) -> None:
+    made = intake.create_from_form(
+        apex.db,
+        apex.uid("production"),
+        [("RM-01", D(5)), ("SV-01", D(1)), ("PMP-100", D(1))],
+        NEED,
+        PLANT,
+        "eval: the overhaul",
+        today=business_today(),
+    )
+
+    # one material request for what the store can supply, purchase requests for the rest
+    assert len(made.material_request_nos) == 1 and len(made.request_nos) == 2
+    kinds = {(need.requirement_kind, need.item_code) for need in demand.requirement_links(apex.db)}
+    assert kinds == {("stock", "RM-01"), ("service", "SV-01"), ("non_stock", "PMP-100")}
+    # only the stock need reaches the store's own reader; the two bought ones are raised and never covered
+    assert {need.item_code for need in demand.open_requirements(apex.db)} == {"RM-01"}
+    asked = {str(r[0]) for r in apex.db.execute(text("select item_code from material_request_line"))}
+    assert asked == {"RM-01"}
+    # the stock need's key names the material request, the other two name the purchase request that bought them
+    keys = {
+        need.item_code: apex.db.execute(
+            text("select demand_key from material_requirement where id = :i"), {"i": need.id}
+        ).scalar_one()
+        for need in demand.requirement_links(apex.db)
+    }  # fmt: skip
+    assert keys["RM-01"] == f"manual:{made.material_request_nos[0]}:RM-01"
+    assert sorted(keys) == ["PMP-100", "RM-01", "SV-01"]
+    assert len(set(keys.values())) == 3
 
 
 def test_a_file_uploaded_with_the_request_is_kept_on_what_the_store_was_asked(apex: Apex) -> None:
