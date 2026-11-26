@@ -133,7 +133,7 @@ MENUS: dict[str, dict[str, list[str]]] = {
         "Stores": ["Shortages", "Stock"],
         "Buy": ["Requests", "Purchase orders"],
         "Approvals": ["Decisions", "Exceptions", "Control tower"],
-        "Pay": ["Invoices", "Payments", "Reconciliation"],
+        "Pay": ["Invoices", "Payments", "Reconciliation", "Close"],
         "Masters": ["Items", "Bills of material", "Suppliers", "Locations"],
         "Admin": ["ERP connection", "Settings", "Setup"],
     },
@@ -1258,7 +1258,8 @@ def test_the_mrp_screen_shows_the_netting_with_the_rule_behind_it_and_the_plan_l
     page.locator("#appContent .why summary").first.click()
     why = page.locator("#appContent .why-pop").first
     expect(why).to_be_visible()
-    expect(why).to_contain_text("MRP rule, version 1 (mrp v1)")
+    expect(why).to_contain_text(re.compile(r"MRP rule, version \d+"))
+    expect(why).to_contain_text("D-5")
     expect(why).to_contain_text("max(0, gross + safety")
     said = page.locator("#appContent").inner_text().lower()
     assert "confidence" not in said and "% sure" not in said

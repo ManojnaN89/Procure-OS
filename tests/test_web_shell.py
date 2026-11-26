@@ -313,6 +313,7 @@ def test_company_setup_opens_every_tab_for_the_admin(company: Company, browser: 
             "Touchless orders",
             "Forward buying",  # block 3: the forward-buy rule, like the touchless rule
             "Price thresholds",
+            "Bills without an order",
             "Single-source items",
             "Policies",
             "History",
@@ -446,15 +447,17 @@ def test_automation_controls_set_a_level_with_a_reason_and_the_locked_ones_stay_
     page.get_by_role("link", name="Automation").click()
     expect(page.get_by_role("heading", name="Automation controls")).to_be_visible()
 
-    # paying, activating a supplier, releasing a block and sending an RFQ (D42) have no level to choose
-    expect(page.get_by_text("person only")).to_have_count(4)
+    # paying, activating a supplier, releasing a block, sending an RFQ (D42) and entering a read invoice (D54)
+    # have no level to choose
+    expect(page.get_by_text("person only")).to_have_count(5)
     for locked in (
         "Approve a payment run",
         "Activate or block a supplier",
         "Release a payment block on an invoice",
         "Send a request for quotation",
+        "Enter an invoice read from a document",
     ):
-        row = _row(page, locked)
+        row = page.get_by_text(locked, exact=True).locator("xpath=ancestor::tr")
         assert row.get_by_role("combobox").count() == 0 and row.get_by_role("button", name="Save").count() == 0
 
     quote = _row(page, "Accept a quote read from an email")

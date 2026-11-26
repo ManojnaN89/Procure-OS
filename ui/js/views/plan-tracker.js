@@ -241,4 +241,3 @@ const PlanTrackerView = {
     </tr>`;
   },
 };
-
