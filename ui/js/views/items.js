@@ -262,12 +262,14 @@ const ItemsView = {
 
   async list(container) {
     container.innerHTML = `
-      <div class="page-header">
-        <h1>Items</h1>
-        <p>The item master the ERP sends: what we make, what we buy, and what is on the shelf at the plant</p>
-        <div class="filter-bar" style="margin:var(--space-2) 0 0;">
-          <div id="itemSource"></div>
-          ${Master.readOnly("the ERP keeps the item master; nothing is changed on this screen, and the platform's own fields are edited in Settings.")}
+      <div class="page-header page-header-row">
+        <div style="min-width:0;">
+          <h1>Items</h1>
+          <p>The item master the ERP sends: what we make, what we buy, and what is on the shelf at the plant</p>
+          <div class="filter-bar" style="margin:var(--space-2) 0 0;">
+            <div id="itemSource"></div>
+            ${Master.readOnly("the ERP keeps the item master; nothing is changed on this screen. The platform's own fields are shown as recorded; a new standard price is proposed on Close.")}
+          </div>
         </div>
       </div>
       <div class="filter-bar">
@@ -380,7 +382,7 @@ const ItemsView = {
     body.innerHTML = `
       <div class="table-wrap" id="tableWrap">
         <table class="data-table">
-          <thead><tr><th>Item</th><th>Category</th><th>Make or buy</th><th>Lead time</th><th>Minimum lot</th><th>Low level</th><th>On hand</th><th>Standard price</th><th>BOM</th></tr></thead>
+          <thead><tr><th>Item</th><th>Make and level</th><th>Lead and lot</th><th>On hand</th><th>Standard price</th><th>BOM</th></tr></thead>
           <tbody>
             ${this.rows.map((item) => this.row(item)).join("")}
           </tbody>
@@ -448,17 +450,16 @@ const ItemsView = {
     const buys = item.purchase_uom && item.purchase_uom !== item.base_uom
       ? `<div class="cell-muted" style="font-size:11px;">Buys in ${Master.esc(item.purchase_uom)}</div>`
       : "";
+    // Six columns instead of nine: category and buy unit sit with the item, the level with make or buy, the lot with
+    // its lead time. Every field the API sent is still on the row, and each cell is labelled for the phone layout.
     return `<tr class="clickable" data-code="${Master.esc(code)}">
       <td style="height:auto;">
         <a href="#/items/${encodeURIComponent(code)}" class="doc-no">${Master.esc(code)}</a>
         <div class="cell-muted">${Master.esc(item.name || "")}</div>
-        ${buys}
+        <div class="help">${Master.dash(item.category_code)}${buys}</div>
       </td>
-      <td>${Master.dash(item.category_code)}</td>
-      <td>${Master.badge(item.make_or_buy)}</td>
-      <td>${lead}</td>
-      <td>${this.measured(item.lot_size_min, item.base_uom)}</td>
-      <td>${Master.dash(item.low_level_code, (value) => Master.qty(value))}</td>
+      <td>${Master.badge(item.make_or_buy)}<div class="help">Level ${Master.dash(item.low_level_code, (value) => Master.qty(value))}</div></td>
+      <td>${lead}<div class="help">Lot ${this.measured(item.lot_size_min, item.base_uom)}</div></td>
       <td>${this.measured(item.on_hand, item.base_uom)}</td>
       <td>${item.standard_price === null || item.standard_price === undefined ? `<span class="cell-muted">&mdash;</span>` : formatCurrency(item.standard_price)}</td>
       <td>${bomCell}</td>
@@ -504,13 +505,15 @@ const ItemsView = {
       Master.badge(item.make_or_buy),
     ].filter(Boolean).join(" &middot; ");
     return `
-      <div class="page-header">
-        ${UI.backLink("#/items", "Items")}
-        <h1>${Master.esc(item.name || code)}</h1>
-        <p>${where}</p>
-        <div class="filter-bar" style="margin:var(--space-2) 0 0;">
-          <div id="itemSource">${Master.sourceLine(item)}</div>
-          ${Master.readOnly("the ERP keeps the item master; nothing is changed on this screen.")}
+      <div class="page-header page-header-row">
+        <div style="min-width:0;">
+          ${UI.backLink("#/items", "Items")}
+          <h1>${Master.esc(item.name || code)}</h1>
+          <p>${where}</p>
+          <div class="filter-bar" style="margin:var(--space-2) 0 0;">
+            <div id="itemSource">${Master.sourceLine(item)}</div>
+            ${Master.readOnly("the ERP keeps the item master; nothing is changed on this screen.")}
+          </div>
         </div>
       </div>
       ${this.bomCard(item)}
@@ -571,7 +574,7 @@ const ItemsView = {
     });
   },
 
-  /** The fields the platform owns (GST, HSN, standard price, ABC class): shown here, changed only by an Admin in Settings. */
+  /** The fields recorded on the item (GST, HSN, standard price, ABC class): shown here, not edited on this page. */
   ownedCard(item) {
     const gst = item.gst_rate ?? item.gst_rate_override ?? item.gst_rate_pct;
     const rows = [
@@ -583,7 +586,7 @@ const ItemsView = {
     if (!rows.length) return "";
     return UI.card({
       title: "Fields the platform owns",
-      sub: "The ERP never changes these; an Admin edits them in Settings.",
+      sub: "Recorded on the item and read here only; a new standard price is proposed on Close.",
       body: `<dl class="facts">${rows
         .map(([label, value]) => `<div><dt>${Master.esc(label)}</dt><dd>${value}</dd></div>`)
         .join("")}</dl>`,
