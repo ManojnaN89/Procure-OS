@@ -10,7 +10,7 @@ const NotificationHistoryView = {
   rows: [],
 
   LABELS: {
-    exception_flagged: "Exception flagged",
+    exception_flagged: "Exception",
     vendor_risk: "Supplier risk",
     stale_requisition: "Stuck request",
     budget_overrun: "Budget overrun",
@@ -42,10 +42,10 @@ const NotificationHistoryView = {
         </div>
         <div class="card-body">
           <div class="filter-bar" role="group" aria-label="Filter the notifications">
-            <label class="field"><span class="sr-only">Type</span>
+            <label class="field" style="margin:0;"><span class="sr-only">Type</span>
               <select id="typeFilter" aria-label="Type"><option value="">All types</option></select>
             </label>
-            <label class="field"><span class="sr-only">Status</span>
+            <label class="field" style="margin:0;"><span class="sr-only">Status</span>
               <select id="statusFilter" aria-label="Status">
                 <option value="all">All</option>
                 <option value="unresolved" selected>Unresolved</option>
@@ -71,12 +71,14 @@ const NotificationHistoryView = {
       rows = await API.listNotifications({ limit: 200, unresolved_only: false });
     } catch {
       if (list) list.innerHTML = UI.errorState({ title: "The notifications could not load", text: "Reload the page to try again." });
+      const summary = document.getElementById("nhSummary");
+      if (summary) summary.textContent = "The notifications could not load.";
       return;
     }
     if (!document.getElementById("historyList")) return;
-    this.rows = rows;
+    this.rows = Array.isArray(rows) ? rows : [];
     const select = document.getElementById("typeFilter");
-    const kinds = [...new Set(rows.map((n) => n.type))].sort();
+    const kinds = [...new Set(this.rows.map((n) => n.type))].sort();
     select.innerHTML = `<option value="">All types</option>` +
       kinds.map((k) => `<option value="${this.esc(k)}">${this.esc(this.label(k))}</option>`).join("");
     this.draw();
@@ -107,11 +109,15 @@ const NotificationHistoryView = {
     const summary = document.getElementById("nhSummary");
     if (summary) {
       summary.textContent = rows.length
-        ? `${plural(rows.length, "notice")} shown of ${this.rows.length}. Newest first.`
+        ? `${plural(rows.length, "notice")} shown of ${plural(this.rows.length, "notice")}. Newest first.`
         : `No notice of ${this.rows.length ? "this filter" : "any kind"} yet.`;
     }
     if (!rows.length) {
-      list.innerHTML = `<div class="empty-state">${this.rows.length ? "No notification matches this filter." : "No notification has been raised for you yet."}</div>`;
+      list.innerHTML = UI.emptyState({
+        title: this.rows.length ? "No notices match this filter" : "No notices yet",
+        text: this.rows.length ? "Choose another type or status to see more notices." : "A notice the system raises for you appears here.",
+        icon: "ti-bell",
+      });
       return;
     }
     list.innerHTML = `<div style="display:flex;flex-direction:column;gap:var(--space-2);" role="list">
@@ -121,6 +127,14 @@ const NotificationHistoryView = {
       el.addEventListener("click", () => {
         const n = this.rows.find((r) => String(r.id) === el.dataset.id);
         if (n) Notifications.handleClick(n);
+      });
+    });
+    list.querySelectorAll('.nh-open[role="button"]').forEach((el) => {
+      el.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          el.click();
+        }
       });
     });
     list.querySelectorAll("[data-read]").forEach((b) => {
@@ -134,8 +148,8 @@ const NotificationHistoryView = {
   row(n) {
     const tone = n.severity === "high" ? "blocked" : n.severity === "medium" ? "waiting" : "info";
     const state = n.resolved ? UI.pill("Resolved", "done", { dot: false }) : n.read ? UI.pill("Read", "draft", { dot: false }) : UI.pill("Unread", "waiting", { dot: false });
-    return `<article class="attention-row" role="listitem" style="align-items:flex-start;flex-wrap:wrap;${n.resolved ? "opacity:0.72;" : ""}">
-      <div class="attention-row-icon" aria-hidden="true" style="background:var(--color-surface-sunken);"><i class="ti ti-bell"></i></div>
+    return `<article class="attention-row" role="listitem" style="align-items:flex-start;flex-wrap:wrap;">
+      <div class="attention-row-icon" aria-hidden="true"><i class="ti ti-bell"></i></div>
       <div class="attention-row-body nh-open" data-id="${this.esc(n.id)}" role="button" tabindex="0" style="cursor:pointer;">
         <div style="display:flex;gap:var(--space-2);align-items:center;flex-wrap:wrap;margin-bottom:2px;">
           ${UI.pill(this.label(n.type), tone, { dot: false }).replace('class="pill', 'style="text-transform:none;letter-spacing:0;" class="pill')}${state}
@@ -153,7 +167,8 @@ const NotificationHistoryView = {
 
   async markRead(id) {
     try {
-      await API.markNotificationRead(id);
+      const out = await API.markNotificationRead(id);
+      if (!out || out.error) throw new Error("Notification not found");
     } catch {
       UI.toast("The notification was not marked read.", "danger");
       return;
@@ -166,7 +181,8 @@ const NotificationHistoryView = {
 
   async resolve(id) {
     try {
-      await API.resolveNotification(id);
+      const out = await API.resolveNotification(id);
+      if (!out || out.error) throw new Error("Notification not found");
     } catch {
       UI.toast("The notification was not resolved.", "danger");
       return;

@@ -44,7 +44,7 @@ const AssistantPageView = {
               <input type="file" id="assistantFileInput" accept=".pdf,.xlsx,.xls,.csv" style="display:none;" />
               <i class="ti ti-paperclip composer-attach-btn" id="assistantAttachBtn" title="Attach a quote or a CSV" role="button" tabindex="0" aria-label="Attach a quote or a CSV"></i>
               <input type="text" id="assistantInput" placeholder="Ask a question, or say what you need…" autocomplete="off" aria-label="Ask the assistant">
-              <button class="send-btn" id="assistantSendBtn" aria-label="Send"><i class="ti ti-arrow-right" aria-hidden="true"></i></button>
+              <button type="button" class="send-btn" id="assistantSendBtn" aria-label="Send"><i class="ti ti-arrow-right" aria-hidden="true"></i></button>
             </div>
             <div id="assistantPrompts" class="filter-bar" style="margin-top:var(--space-3);" role="group" aria-label="Example questions"></div>
           </div>
@@ -68,7 +68,13 @@ const AssistantPageView = {
           </div>
         </div>
         <div class="card">
-          <div class="card-head"><div><h2 class="card-title">Agent trail</h2><p class="card-sub">The last steps it took for you.</p></div></div>
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">Agent trail</h2>
+              <p class="card-sub">The last steps it took for you.</p>
+            </div>
+            <div class="card-actions"><a class="btn btn-sm" id="openTrailBtn" href="#/trail"><i class="ti ti-history" aria-hidden="true"></i>Open agent trail</a></div>
+          </div>
           <div class="card-body"><div class="trail-list" id="miniTrailList"></div></div>
         </div>
         </div>
@@ -87,8 +93,15 @@ const AssistantPageView = {
       document.getElementById("assistantFileInput"),
       document.getElementById("assistantAttachChip"),
     );
-    document.getElementById("assistantAttachBtn").addEventListener("click", () => {
+    const attachBtn = document.getElementById("assistantAttachBtn");
+    attachBtn.addEventListener("click", () => {
       document.getElementById("assistantFileInput").click();
+    });
+    attachBtn.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        document.getElementById("assistantFileInput").click();
+      }
     });
 
     const submit = () => {
@@ -120,7 +133,12 @@ const AssistantPageView = {
     const renderMiniTrail = () => {
       miniTrail.innerHTML = "";
       if (!Trail.recent.length) {
-        miniTrail.innerHTML = `<div class="empty-state">No activity yet. The steps the assistant takes appear here.</div>`;
+        miniTrail.innerHTML = UI.emptyState({
+          title: "No agent activity yet",
+          text: "The steps the assistant takes appear here.",
+          compact: true,
+          icon: "ti-route",
+        });
         return;
       }
       Trail.recent.slice(0, 6).forEach((evt, i) => {

@@ -41,18 +41,18 @@ const GuideMeView = {
     const lines = md.replace(/\r\n/g, "\n").split("\n");
     const html = [];
     let i = 0;
-    const cell = (c) => `<td style="padding:6px 10px;border-top:1px solid var(--color-border);vertical-align:top;">${this.inline(c.trim())}</td>`;
+    const cell = (c) => `<td style="padding:var(--space-2) var(--space-3);border-top:1px solid var(--color-border);vertical-align:top;">${this.inline(c.trim())}</td>`;
     while (i < lines.length) {
       const line = lines[i];
-      if (/^# /.test(line)) { html.push(`<h2 style="margin:0 0 var(--space-2);font-size:var(--text-xl);">${this.inline(line.slice(2))}</h2>`); i++; continue; }
-      if (/^## /.test(line)) { html.push(`<h3 style="margin:var(--space-4) 0 var(--space-1);font-size:var(--text-md);">${this.inline(line.slice(3))}</h3>`); i++; continue; }
+      if (/^# /.test(line)) { html.push(`<h2 style="margin:0 0 var(--space-3);font-size:var(--text-xl);">${this.inline(line.slice(2))}</h2>`); i++; continue; }
+      if (/^## /.test(line)) { html.push(`<h3 style="margin:var(--space-5) 0 var(--space-2);font-size:var(--text-md);">${this.inline(line.slice(3))}</h3>`); i++; continue; }
       if (/^\|/.test(line)) {
         const rows = [];
         while (i < lines.length && /^\|/.test(lines[i])) { rows.push(lines[i]); i++; }
         const split = (r) => r.replace(/^\||\|$/g, "").split("|");
         const head = split(rows[0]);
         const body = rows.slice(2).map(split);
-        html.push(`<div class="table-wrap" style="margin:var(--space-2) 0;"><table class="data-table"><thead><tr>${head.map((h) => `<th>${this.inline(h.trim())}</th>`).join("")}</tr></thead><tbody>${body.map((r) => `<tr>${r.map(cell).join("")}</tr>`).join("")}</tbody></table></div>`);
+        html.push(`<div class="table-wrap" style="margin:var(--space-3) 0;"><table class="data-table"><thead><tr>${head.map((h) => `<th>${this.inline(h.trim())}</th>`).join("")}</tr></thead><tbody>${body.map((r) => `<tr>${r.map(cell).join("")}</tr>`).join("")}</tbody></table></div>`);
         continue;
       }
       if (/^(- |\d+\. )/.test(line)) {
@@ -60,13 +60,13 @@ const GuideMeView = {
         const items = [];
         while (i < lines.length && /^(- |\d+\. )/.test(lines[i])) { items.push(lines[i].replace(/^(- |\d+\. )/, "")); i++; }
         const tag = ordered ? "ol" : "ul";
-        html.push(`<${tag} style="margin:var(--space-1) 0;padding-left:22px;font-size:var(--text-base);line-height:1.7;">${items.map((t) => `<li>${this.inline(t)}</li>`).join("")}</${tag}>`);
+        html.push(`<${tag} style="margin:var(--space-2) 0;padding-left:var(--space-5);font-size:var(--text-base);line-height:1.7;">${items.map((t) => `<li>${this.inline(t)}</li>`).join("")}</${tag}>`);
         continue;
       }
       if (line.trim() === "") { i++; continue; }
       const para = [];
       while (i < lines.length && lines[i].trim() !== "" && !/^(#|\||- |\d+\. )/.test(lines[i])) { para.push(lines[i]); i++; }
-      html.push(`<p style="margin:var(--space-1) 0;font-size:var(--text-base);line-height:1.7;color:var(--color-text-secondary);">${this.inline(para.join(" "))}</p>`);
+      html.push(`<p style="margin:var(--space-2) 0;font-size:var(--text-base);line-height:1.7;color:var(--color-text-secondary);">${this.inline(para.join(" "))}</p>`);
     }
     return html.join("");
   },
@@ -103,6 +103,10 @@ const GuideMeView = {
     } catch {
       const body = document.getElementById("guideBody");
       if (body) body.innerHTML = UI.errorState({ title: "The guides could not load", text: "Reload this page; if it still fails, tell your administrator." });
+      const tabs = document.getElementById("guideTabs");
+      if (tabs) tabs.innerHTML = `<p class="cell-muted" style="margin:0;">The guide list could not load.</p>`;
+      const yours = document.getElementById("yourGuideBody");
+      if (yours) yours.innerHTML = `<p class="cell-muted" style="margin:0;">Your guide could not be opened.</p>`;
       return;
     }
     const wanted = params && params.id && list.guides.some((g) => g.slug === params.id) ? params.id : list.start;
@@ -113,7 +117,7 @@ const GuideMeView = {
     const yours = document.getElementById("yourGuideBody");
     if (yours) {
       yours.innerHTML = mine.length
-        ? `<div class="btn-row">${mine.map((g) => `<a class="btn btn-sm${g.slug === wanted ? " btn-primary" : ""}" href="#/help/${this.esc(g.slug)}">${this.esc(g.title)}</a>`).join("")}</div>
+        ? `<div class="btn-row">${mine.map((g) => `<a class="btn btn-sm" href="#/help/${this.esc(g.slug)}">${this.esc(g.title)}</a>`).join("")}</div>
            <p class="cell-muted" style="margin:var(--space-2) 0 0;font-size:var(--text-sm);">${mine.length === 1 ? "This is the guide for your role." : "These are the guides for your roles."}</p>`
         : `<p style="margin:0;font-size:var(--text-sm);">Your role has no separate guide. Start with <a href="#/help/overview">How a purchase flows</a>.</p>`;
     }

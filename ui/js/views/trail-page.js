@@ -145,7 +145,7 @@ const TrailPageView = {
   stepCard(row) {
     const summary = this.summary(row);
     const proposal = this.proposalLink(row.result) || this.proposalLink(row.args);
-    return `<article class="trail-entry" data-step="${this.esc(row.id)}" style="background:var(--color-surface);border:1px solid var(--color-border);border-radius:var(--radius-lg);padding:var(--space-3) var(--space-4);">
+    return `<article class="trail-entry" data-step="${this.esc(row.id)}" style="cursor:default;background:var(--color-surface);border:1px solid var(--color-border);border-radius:var(--radius-lg);padding:var(--space-3) var(--space-4);">
       <div class="trail-entry-top">
         <span class="trail-agent">${this.esc(this.agentName(row.agent))}</span>
         <span class="trail-time">${this.esc(this.when(row.created_at))}</span>
@@ -185,6 +185,7 @@ const TrailPageView = {
             ? "Every step the assistant and agents took in this company, oldest first. Each step keeps the evidence behind it."
             : "What the assistant did for you, oldest first. Each step keeps the evidence behind it."}</p>
         </div>
+        <div class="page-actions"><a class="btn btn-primary btn-sm" id="openAssistantBtn" href="#/assistant"><i class="ti ti-sparkles" aria-hidden="true"></i>Ask Assistant</a></div>
       </div>
       ${canSeeAll ? "" : UI.callout("info", "Your own trail", "You see the steps of your own assistant session. An administrator, who already holds the audit permission, sees every run.")}
       <div class="tabs" id="trailTabs" role="tablist" aria-label="Agent trail view">
@@ -256,7 +257,7 @@ const TrailPageView = {
     try {
       runs = await API.getJSON("/api/admin/agent-runs?limit=25");
     } catch {
-      box.innerHTML = UI.emptyState({ title: "Runs could not be loaded", text: "The administrator listing did not answer.", icon: "ti-alert-triangle" });
+      box.innerHTML = UI.errorState({ title: "Runs could not be loaded", text: "Reload the trail; if it still fails, tell your administrator." });
       return;
     }
     const ordered = (Array.isArray(runs) ? runs : []).slice().sort((a, b) => Number(a.id) - Number(b.id));
@@ -297,7 +298,7 @@ const TrailPageView = {
     const steps = Array.isArray(d.steps) ? d.steps : [];
     const calls = Array.isArray(d.tool_audit) ? d.tool_audit : [];
     const recs = Array.isArray(d.recommendations) ? d.recommendations : [];
-    const stepRows = steps.map((s) => `<article class="trail-entry" style="padding:var(--space-2) 0;border-top:1px solid var(--color-border);">
+    const stepRows = steps.map((s) => `<article class="trail-entry" style="cursor:default;padding:var(--space-2) 0;border-top:1px solid var(--color-border);">
       <div class="trail-entry-top"><span class="trail-agent">${this.esc(this.agentName(s.kind))}</span><span class="trail-time">${this.esc(this.when(s.at))}</span></div>
       <div class="trail-skill">${this.esc(s.name || "step")}</div>
       <details style="margin-top:var(--space-2);"><summary style="cursor:pointer;color:var(--color-link);font-size:var(--text-sm);">Evidence</summary>
