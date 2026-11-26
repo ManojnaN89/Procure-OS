@@ -15,7 +15,7 @@ this repository becomes LGPL. Everything else is MIT, BSD, Apache-2.0 or a permi
 | sqlalchemy, alembic, psycopg[binary] | MIT, MIT, LGPL-3.0 | Database access and migrations (PostgreSQL) |
 | argon2-cffi, pyjwt, cryptography | MIT, MIT, Apache-2.0 or BSD-3 | Password hashing, login tokens, encrypting tenant connection strings |
 | zen-engine | MIT (GoRules) | Decision tables for the approval rules |
-| openai, anthropic | Apache-2.0 | Model clients (the gateway also talks to Groq, Gemini, NVIDIA and others through the OpenAI-compatible interface) |
+| openai, anthropic | Apache-2.0 | Model clients (the gateway also talks to Groq, Gemini, NVIDIA and others through the OpenAI-compatible interface). Pinned with `httpx2==2.16.0`: `openai==3.46.0` and `anthropic==2.5.0` take an `httpx2` client, while openai 2.x and anthropic 1.x use `httpx` and reject it at runtime (`TypeError: Invalid http_client argument`), so a loose resolve breaks the gateway |
 | langgraph, langgraph-checkpoint-postgres, langchain-core | MIT | The agent tool loop with its state saved in Postgres |
 | docling | MIT (IBM) | Reading PDFs, scans and Office files (with its OCR) |
 | pypdfium2 | BSD-3 / Apache-2.0 (bundles PDFium) | The text layer of a PDF, and page images |
