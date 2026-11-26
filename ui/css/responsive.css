@@ -122,3 +122,17 @@
 @media (max-width: 600px) {
   .dev-switch select { max-width: 92px; font-size: var(--text-xs); }
 }
+
+/* ---------- Phone: the top bar keeps its icons, the page keeps its width ---------- */
+@media (max-width: 600px) {
+  .cx-ask-label { display: none; }
+  #askBtn { padding: 0 10px; }
+  .cx-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2); }
+  .cx-kpi { padding: var(--space-3); }
+  .cx-section-body.flush, .cx-section .table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  .cx-table { min-width: 520px; }
+  .cx-step-actions { width: 100%; }
+  .cx-step-actions .btn { flex: 1; justify-content: center; }
+  .cx-section-head { flex-wrap: wrap; }
+  .cx-tabs { gap: var(--space-4); }
+}

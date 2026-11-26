@@ -1,6 +1,6 @@
 /**
  * Global search in the top bar. Read-only — searches vendors, RFQs,
- * auctions, requisitions, and purchase orders, and routes to the
+ * requisitions and purchase orders, and routes to the
  * matching detail page on click.
  */
 const Search = {
@@ -37,16 +37,22 @@ const Search = {
       return;
     }
     const routeFor = {
-      vendor: "vendors", rfq: "rfqs", auction: "auctions",
+      vendor: "vendors", rfq: "rfqs",
       requisition: "requisitions", purchase_order: "purchase-orders",
     };
+    rows = rows.filter((r) => routeFor[r.type]); // a kind with no page of its own (an old auction) is not offered
+    if (!rows.length) {
+      this.results.innerHTML = `<div class="search-result-item"><span>No matches</span></div>`;
+      this.results.classList.add("open");
+      return;
+    }
     this.results.innerHTML = "";
     rows.forEach((r) => {
       const item = document.createElement("div");
       item.className = "search-result-item";
       item.innerHTML = `<span>${escapeHtml(r.label)}</span><span class="type-badge">${r.type.replace("_", " ")}</span>`;
       item.addEventListener("click", () => {
-        window.location.hash = `#/${routeFor[r.type]}/${escapeHtml(r.id)}`;
+        window.location.hash = `#/${routeFor[r.type]}/${encodeURIComponent(r.id)}`;
         this.close();
         this.input.value = "";
       });
