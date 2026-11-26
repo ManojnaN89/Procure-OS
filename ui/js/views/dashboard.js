@@ -1,3 +1,10 @@
+/**
+ * Dashboard: the person's own work first, then where the purchases in progress stand and the company in figures.
+ *
+ * A13a kit: .page-header/.page-actions, .kpi, .card, .stack-card, .attention-row, .meter, UI.kpi/UI.card/UI.emptyState/
+ * UI.loadingState/UI.errorState. Every figure comes from /api/control-tower, /api/dashboard and /api/notifications; the
+ * block of work that waits on the person is drawn by WorkspaceView from /api/workspace.
+ */
 const Dashboard = {
   mounted: false,
 
@@ -12,47 +19,61 @@ const Dashboard = {
   async render(container) {
     this.mounted = true;
     this.analyticsLoaded = false;
-    const canRaise = Auth.can("request.create");
+    const canRaise = typeof Auth !== "undefined" && Auth.can("request.create");
     container.innerHTML = `
       <div class="page-header page-header-row">
         <div>
           <h1>${escapeHtml(this.greeting())}</h1>
           <p>What needs you today, and where the purchases in progress stand.</p>
         </div>
-        ${canRaise ? `<a class="btn btn-primary" href="#/requisitions/new"><i class="ti ti-plus"></i>New request</a>` : ""}
+        <div class="page-actions">
+          ${canRaise ? `<a class="btn btn-primary" href="#/requisitions/new"><i class="ti ti-plus" aria-hidden="true"></i>New request</a>` : ""}
+          <a class="btn btn-sm" href="#/control-tower"><i class="ti ti-chart-bar" aria-hidden="true"></i>Control tower</a>
+        </div>
       </div>
 
-      <div id="myWork" style="margin-bottom:20px;"></div>
+      <div id="myWork"></div>
 
-      <h2 class="section-title">Where things stand</h2>
-      <div id="stageRow" class="stage-row"><div class="empty-state" style="grid-column:1/-1;padding:16px;">Loading…</div></div>
+      <section class="card" style="margin-top:var(--space-5);">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">Where things stand</h2>
+            <p class="card-sub">What has been ordered and paid, and every case in the flow by stage: how many, what they are worth, and the longest wait in working days.</p>
+          </div>
+          <div class="card-actions"><a class="btn btn-sm" href="#/control-tower">Open the control tower</a></div>
+        </div>
+        <div class="card-body" id="stageRow">${UI.loadingState(3, "Loading where things stand…")}</div>
+      </section>
 
-      <div class="panel" id="attentionPanel" style="margin-bottom:16px;display:none;">
-        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:2px;">
-          <div style="display:flex;align-items:center;gap:8px;">
-            <span class="panel-title" style="margin:0;">Notices</span>
+      <section class="card" id="attentionPanel" style="margin-top:var(--space-4);display:none;">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">Notices</h2>
+            <p class="card-sub">What the system noticed: a stuck request, a budget nearly used, a contract near its end.</p>
+          </div>
+          <div class="card-actions">
             <span id="attentionBadges"></span>
+            <a class="btn btn-sm" href="#/notification-history">All notifications</a>
           </div>
-          <a href="#/notification-history" style="font-size:12.5px;font-weight:500;text-decoration:none;">View all</a>
         </div>
-        <div id="attentionList"></div>
-      </div>
+        <div class="card-body" id="attentionList"></div>
+      </section>
 
-      <details class="more" id="analytics">
-        <summary>The company in figures</summary>
-        <div class="stat-grid" id="headlineGrid" style="margin-bottom:16px;"></div>
-        <div class="two-col">
-          <div class="panel">
-            <div class="panel-row"><span class="panel-title">Requests</span></div>
-            <div id="reqStatusBlock"></div>
+      <details class="card" id="analytics" style="margin-top:var(--space-4);">
+        <summary class="card-head" style="cursor:pointer;list-style:none;">
+          <div>
+            <h2 class="card-title">The company in figures</h2>
+            <p class="card-sub">The requests by state and the spend by category. Open to load.</p>
           </div>
-          <div class="panel">
-            <div class="panel-row"><span class="panel-title">Ordered by category (goods, before tax)</span></div>
-            <div id="spendBlock"></div>
+          <span class="card-actions"><i class="ti ti-chevron-down" aria-hidden="true"></i></span>
+        </summary>
+        <div class="card-body" id="figuresBody">
+          <div class="two-col">
+            <div><h3 class="card-title" style="font-size:var(--text-md);">Requests by state</h3><div id="reqStatusBlock"></div></div>
+            <div><h3 class="card-title" style="font-size:var(--text-md);">Ordered by category (goods, before tax)</h3><div id="spendBlock"></div></div>
           </div>
         </div>
-      </details>
-    `;
+      </details>`;
     if (typeof WorkspaceView !== "undefined") WorkspaceView.mount(document.getElementById("myWork"));
     document.getElementById("analytics").addEventListener("toggle", (e) => {
       if (e.target.open && !this.analyticsLoaded) { this.analyticsLoaded = true; this.load(); }
@@ -61,42 +82,51 @@ const Dashboard = {
     await this.loadAttention();
   },
 
-  // The flow as six counts. Each one opens the screen where that work is done.
   async loadStages() {
     const row = document.getElementById("stageRow");
     if (!row) return;
-    const GROUPS = [
-      { label: "Waiting for approval", keys: ["request_approval"], link: "#/requisitions" },
-      { label: "Being priced", keys: ["sourcing", "rfq_out", "award"], link: "#/rfqs" },
-      { label: "Orders to approve or confirm", keys: ["po_approval", "po_sent"], link: "#/purchase-orders" },
-      { label: "Goods to come", keys: ["awaiting_receipt"], link: "#/receiving" },
-      { label: "Invoices to enter or fix", keys: ["awaiting_invoice", "invoice_blocked"], link: "#/invoices" },
-      { label: "To pay", keys: ["awaiting_payment"], link: "#/payments" },
-    ];
-    try {
-      const t = await API.getJSON("/api/control-tower");
-      if (!document.body.contains(row)) return;
-      const by = Object.fromEntries(t.stages.map((s) => [s.stage, Number(s.count) || 0]));
-      row.innerHTML = GROUPS.map((g) => {
-        const n = g.keys.reduce((sum, k) => sum + (by[k] || 0), 0);
-        return `<a class="stage-chip${n ? " hot" : ""}" href="${g.link}"><div class="n">${n}</div><div class="l">${g.label}</div></a>`;
-      }).join("");
-    } catch {
-      row.style.display = "none"; // a role that may not see the tower just has no strip
-      const title = row.previousElementSibling;
-      if (title && title.classList.contains("section-title")) title.style.display = "none";
+    const [tower, dash] = await Promise.allSettled([
+      API.getJSON("/api/control-tower"),
+      API.getDashboard(),
+    ]);
+    if (!document.getElementById("stageRow")) return;
+    if (tower.status !== "fulfilled") {
+      row.innerHTML = `<div class="empty-state">Where every case stands is shown to the roles that read the flow. Open the <a href="#/my-work">work that waits for you</a>.</div>`;
+      return;
     }
+    const t = tower.value;
+    const d = dash.status === "fulfilled" ? dash.value : null;
+    const stages = t.stages || [];
+    const open = stages.filter((s) => Number(s.count) > 0);
+    const kpis = d ? `<div class="stat-grid" style="grid-template-columns:repeat(auto-fit,minmax(180px,1fr));">
+      ${UI.kpi({ label: "Ordered so far", value: formatCurrency(d.total_po_value), sub: `${plural(d.purchase_orders, "order")} placed`, href: "#/purchase-orders" })}
+      ${UI.kpi({ label: "Paid so far", value: formatCurrency(d.paid_total), sub: `${plural(d.invoices_to_pay, "invoice")} approved and waiting to be paid`, href: "#/payments" })}
+      ${UI.kpi({ label: "Invoices blocked", value: String(d.blocked_invoices), sub: "held back by the match", href: "#/invoices", tone: d.blocked_invoices > 0 ? "danger" : "" })}
+      ${UI.kpi({ label: "Quotations out", value: String(d.open_rfqs), sub: `${plural(d.vendors, "active supplier")}`, href: "#/rfqs" })}
+    </div>` : "";
+    row.innerHTML = `${kpis}
+      ${open.length ? `<div class="table-wrap" style="margin-top:var(--space-3);">
+        <table class="data-table" style="min-width:660px;">
+          <thead><tr><th scope="col">Stage</th><th scope="col" class="num">Cases</th><th scope="col" class="num">Value</th><th scope="col" class="num">Oldest</th></tr></thead>
+          <tbody>${open.map((s) => `<tr>
+            <td><strong>${escapeHtml(s.title)}</strong></td>
+            <td class="num">${escapeHtml(String(s.count))}</td>
+            <td class="num">${escapeHtml(formatCurrency(s.value))}</td>
+            <td class="num">${escapeHtml(plural(s.oldest_days, "working day"))}</td>
+          </tr>`).join("")}</tbody>
+        </table>
+      </div>` : `<div class="empty-state" style="margin-top:var(--space-3);">No case is in these ten stages now. What waits on a role is listed above.</div>`}
+      <p class="cell-muted" style="margin-top:var(--space-3);">As of ${formatDate(t.as_of)}. ${open.length ? `${plural(open.length, "stage")} have a case open; ` : ""}the <a href="#/control-tower">control tower</a> shows them by age and value.</p>`;
   },
 
   async load() {
     try {
       const d = await API.getDashboard();
-      this.renderHeadline(d);
       this.renderReqStatus(d);
       this.renderSpend(d);
-    } catch (err) {
-      const grid = document.getElementById("headlineGrid");
-      if (grid) grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1;">Couldn't load the figures. Reload the page to try again.</div>`;
+    } catch {
+      const box = document.getElementById("reqStatusBlock");
+      if (box) box.innerHTML = `<div class="empty-state">The figures could not load. Reload the page to try again.</div>`;
     }
   },
 
@@ -108,40 +138,22 @@ const Dashboard = {
     }
   },
 
-  // Four figures counted from the real records: what has been ordered, what has been paid, and the two that need a person.
-  renderHeadline(d) {
-    const grid = document.getElementById("headlineGrid");
-    if (!grid) return;
-    const tiles = [
-      { label: "ORDERED SO FAR", value: formatCurrency(d.total_po_value), sub: `${d.purchase_orders} order${d.purchase_orders === 1 ? "" : "s"} placed`, link: "#/purchase-orders" },
-      { label: "PAID SO FAR", value: formatCurrency(d.paid_total), sub: `${d.invoices_to_pay} invoice${d.invoices_to_pay === 1 ? "" : "s"} approved and waiting to be paid`, link: "#/payments" },
-      { label: "INVOICES BLOCKED", value: String(d.blocked_invoices), sub: "held back by the match", link: "#/invoices", hot: d.blocked_invoices > 0 },
-      { label: "QUOTATIONS OUT", value: String(d.open_rfqs), sub: `${d.vendors} active supplier${d.vendors === 1 ? "" : "s"}`, link: "#/rfqs" },
-    ];
-    grid.innerHTML = tiles.map((c) => `
-      <a class="kpi${c.hot ? " is-warning" : ""}" href="${c.link}">
-        <div class="kpi-label">${c.label}</div>
-        <div class="kpi-value">${escapeHtml(c.value)}</div>
-        <div class="kpi-sub">${escapeHtml(c.sub)}</div>
-      </a>`).join("");
-  },
-
   renderReqStatus(d) {
     const el = document.getElementById("reqStatusBlock");
     if (!el) return;
     const rows = [
-      ["Drafts and returned", d.draft_requisitions, "var(--text-muted)"],
-      ["Waiting for approval", d.pending_requisitions, "var(--warning)"],
-      ["Approved", d.approved_requisitions, "var(--success)"],
-      ["Rejected", d.rejected_requisitions, "var(--danger)"],
+      ["Drafts and returned", d.draft_requisitions, "var(--color-text-muted)"],
+      ["Waiting for approval", d.pending_requisitions, "var(--color-warning)"],
+      ["Approved", d.approved_requisitions, "var(--color-success)"],
+      ["Rejected", d.rejected_requisitions, "var(--color-danger)"],
     ];
     const total = rows.reduce((sum, r) => sum + (r[1] || 0), 0);
     if (!total) {
-      el.innerHTML = `<div class="empty-next" style="padding:14px;"><strong>No requests yet.</strong></div>`;
+      el.innerHTML = UI.emptyState({ title: "No requests yet", text: "A purchase request appears here once one is raised.", compact: true, icon: "ti-file-text" });
       return;
     }
     el.innerHTML = `
-      <div class="progress-bar">${rows.map((r) => `<div style="width:${Math.round(((r[1] || 0) / total) * 100)}%;background:${r[2]}"></div>`).join("")}</div>
+      <div class="progress-bar">${rows.map((r) => `<div style="width:${((r[1] || 0) / total) * 100}%;background:${r[2]}" aria-hidden="true"></div>`).join("")}</div>
       <div class="progress-legend">${rows.map((r) => `<div class="row"><span>\u25cf ${r[0]}</span><span>${r[1] || 0}</span></div>`).join("")}</div>`;
   },
 
@@ -150,86 +162,97 @@ const Dashboard = {
     if (!el) return;
     const entries = Object.entries(d.spend_by_category || {});
     if (!entries.length) {
-      el.innerHTML = `<div class="empty-state">Nothing has been ordered yet.</div>`;
+      el.innerHTML = UI.emptyState({ title: "Nothing has been ordered yet", text: "The spend by category appears once an order is made.", compact: true, icon: "ti-chart-pie" });
       return;
     }
     const max = Math.max(...entries.map(([, v]) => Number(v)));
     el.innerHTML = entries.map(([cat, val]) => `
-      <div class="category-row" data-category="${escapeHtml(cat)}" style="margin-bottom:10px;cursor:pointer;" title="Ask the assistant about this category">
-        <div style="display:flex;justify-content:space-between;font-size:11.5px;margin-bottom:4px;">
-          <span style="color:var(--text-secondary)">${escapeHtml(cat)}</span>
-          <span style="color:var(--text-primary)">${formatCurrency(val)}</span>
+      <div class="category-row" data-category="${escapeHtml(cat)}" style="margin-bottom:var(--space-3);cursor:pointer;" title="Ask the assistant about this category" role="button" tabindex="0">
+        <div style="display:flex;justify-content:space-between;font-size:var(--text-sm);margin-bottom:var(--space-1);">
+          <span class="cell-muted">${escapeHtml(cat)}</span>
+          <span>${formatCurrency(val)}</span>
         </div>
-        <div style="background:var(--surface-sunken);border-radius:6px;height:6px;overflow:hidden;">
-          <div style="width:${max ? (Number(val) / max) * 100 : 0}%;background:var(--accent);height:100%;"></div>
+        <div style="background:var(--color-surface-sunken);border-radius:6px;height:6px;overflow:hidden;" aria-hidden="true">
+          <div style="width:${max ? (Number(val) / max) * 100 : 0}%;background:var(--color-primary);height:100%;"></div>
         </div>
-      </div>
-    `).join("");
+      </div>`).join("");
 
     el.querySelectorAll(".category-row").forEach((row) => {
-      row.addEventListener("click", () => {
+      const ask = () => {
         const category = row.dataset.category;
         if (typeof FloatingAssistant !== "undefined") FloatingAssistant.open();
         Conversation.send(`Tell me about ${category} spend`);
-      });
+      };
+      row.addEventListener("click", ask);
+      row.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); ask(); } });
     });
   },
 
   TYPE_ICONS: {
-    exception_flagged: { icon: "ti-alert-triangle", bg: "var(--warning-bg)", fg: "var(--warning-text)" },
-    vendor_risk: { icon: "ti-building-store", bg: "var(--danger-bg)", fg: "var(--danger-text)" },
-    stale_requisition: { icon: "ti-clock", bg: "var(--warning-bg)", fg: "var(--warning-text)" },
-    budget_overrun: { icon: "ti-chart-bar", bg: "var(--warning-bg)", fg: "var(--warning-text)" },
-    contract_expiring: { icon: "ti-file-certificate", bg: "var(--accent-dim)", fg: "var(--accent-tint)" },
+    exception_flagged: "ti-alert-triangle",
+    vendor_risk: "ti-building-store",
+    stale_requisition: "ti-clock",
+    budget_overrun: "ti-chart-bar",
+    contract_expiring: "ti-file-certificate",
+    alert: "ti-bell",
+    task: "ti-checkbox",
+  },
+
+  TYPE_WORDS: {
+    exception_flagged: "Exception",
+    vendor_risk: "Supplier risk",
+    stale_requisition: "Stuck request",
+    budget_overrun: "Budget overrun",
+    contract_expiring: "Contract near its end",
+    alert: "Alert",
+    task: "Task",
   },
 
   async loadAttention() {
     const list = document.getElementById("attentionList");
     const badges = document.getElementById("attentionBadges");
     if (!list) return;
+    let rows;
     try {
       // a task notice repeats what My work already lists, so only the other notices are shown here
-      const rows = (await API.listNotifications({ unresolved_only: true, limit: 20 })).filter((n) => n.type !== "task");
-      const panel = document.getElementById("attentionPanel");
-      if (panel) panel.style.display = rows.length ? "" : "none";
-      if (!rows.length) {
-        list.innerHTML = "";
-        badges.innerHTML = "";
-        return;
-      }
-      const counts = { high: 0, medium: 0, low: 0 };
-      rows.forEach((n) => { counts[n.severity] = (counts[n.severity] || 0) + 1; });
-      badges.innerHTML = ["high", "medium", "low"].filter((s) => counts[s]).map((s) => `
-        <span style="background:${s === "high" ? "var(--danger-bg)" : s === "medium" ? "var(--warning-bg)" : "var(--accent-dim)"};
-                     color:${s === "high" ? "var(--danger-text)" : s === "medium" ? "var(--warning-text)" : "var(--accent-tint)"};
-                     font-size:11px;font-weight:600;padding:2px 8px;border-radius:20px;margin-right:5px;">${counts[s]} ${s}</span>
-      `).join("");
-
-      list.innerHTML = `
-        <div style="display:flex;flex-direction:column;gap:8px;">
-          ${rows.slice(0, 5).map((n) => {
-            const t = this.TYPE_ICONS[n.type] || { icon: "ti-bell", bg: "var(--surface-sunken)", fg: "var(--text-muted)" };
-            return `
-              <div class="attention-row" data-id="${escapeHtml(n.id)}">
-                <div class="attention-row-icon" style="background:${t.bg}"><i class="ti ${t.icon}" style="color:${t.fg}"></i></div>
-                <div class="attention-row-body">
-                  <div class="attention-row-type" style="color:${t.fg}">${Notifications.labelFor(n.type)}</div>
-                  <div class="attention-row-msg">${escapeHtml(n.message)}</div>
-                </div>
-                <i class="ti ti-chevron-right attention-row-chevron"></i>
-              </div>
-            `;
-          }).join("")}
-        </div>
-      `;
-      list.querySelectorAll(".attention-row").forEach((row) => {
-        row.addEventListener("click", () => {
-          const n = rows.find((r) => String(r.id) === row.dataset.id);
-          if (n) Notifications.handleClick(n);
-        });
-      });
+      rows = (await API.listNotifications({ unresolved_only: true, limit: 20 })).filter((n) => n.type !== "task");
     } catch {
-      list.innerHTML = `<div class="empty-state">Couldn't load signals.</div>`;
+      list.innerHTML = `<div class="empty-state">The notices could not load.</div>`;
+      return;
     }
+    if (!document.getElementById("attentionList")) return;
+    const panel = document.getElementById("attentionPanel");
+    if (panel) panel.style.display = rows.length ? "" : "none";
+    if (!rows.length) {
+      list.innerHTML = "";
+      if (badges) badges.innerHTML = "";
+      return;
+    }
+    const counts = { high: 0, medium: 0, low: 0 };
+    rows.forEach((n) => { counts[n.severity] = (counts[n.severity] || 0) + 1; });
+    if (badges) {
+      badges.innerHTML = ["high", "medium", "low"].filter((s) => counts[s])
+        .map((s) => UI.pill(`${counts[s]} ${s}`, s === "high" ? "blocked" : s === "medium" ? "waiting" : "info", { dot: false }))
+        .join(" ");
+    }
+    list.innerHTML = `<div style="display:flex;flex-direction:column;gap:var(--space-2);">
+      ${rows.slice(0, 5).map((n) => `
+        <div class="attention-row" data-id="${escapeHtml(n.id)}" role="button" tabindex="0">
+          <div class="attention-row-icon"><i class="ti ${this.TYPE_ICONS[n.type] || "ti-bell"}" aria-hidden="true"></i></div>
+          <div class="attention-row-body">
+            <div class="attention-row-type" style="text-transform:none;letter-spacing:0;">${escapeHtml(this.TYPE_WORDS[n.type] || n.type.replace(/_/g, " "))}</div>
+            <div class="attention-row-msg">${escapeHtml(n.message)}</div>
+          </div>
+          <i class="ti ti-chevron-right attention-row-chevron" aria-hidden="true"></i>
+        </div>`).join("")}
+    </div>`;
+    list.querySelectorAll(".attention-row").forEach((row) => {
+      const open = () => {
+        const n = rows.find((r) => String(r.id) === row.dataset.id);
+        if (n) Notifications.handleClick(n);
+      };
+      row.addEventListener("click", open);
+      row.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); } });
+    });
   },
 };
