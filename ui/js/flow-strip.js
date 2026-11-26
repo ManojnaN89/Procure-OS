@@ -47,23 +47,25 @@ const FlowStrip = {
     return this.html({ stage: 2, note: "Waiting for the suppliers' quotations; the buyer compares them and awards" });
   },
 
-  forOrder(o) {
+  /** `note` is the page's own sentence when it knows more than this file does (the order page's dates and reasons). */
+  forOrder(o, note = "") {
     const s = String(o.status || "").toLowerCase();
+    const at = (stage, stopped, fallback) => this.html({ stage, stopped, note: note || fallback });
     if (o.hold_reason && ["pending", "submitted", "draft", "approved"].includes(s)) {
-      return this.html({ stage: 3, note: "Held until an approver accepts the price or contract limit" });
+      return at(3, "", "Held until an approver accepts the price or contract limit");
     }
-    if (s === "draft") return this.html({ stage: 3, note: "Being prepared by the buyer" });
+    if (s === "draft") return at(3, "", "Being prepared by the buyer");
     if (s === "pending" || s === "submitted") {
-      return this.html({ stage: 3, note: o.waiting_for ? `Waiting for ${o.waiting_for} to approve the order` : "Waiting for an approver" });
+      return at(3, "", o.waiting_for ? `Waiting for ${o.waiting_for} to approve the order` : "Waiting for an approver");
     }
-    if (s === "approved") return this.html({ stage: 3, note: "Approved: a buyer sends it to the supplier" });
-    if (s === "sent") return this.html({ stage: 3, note: "Sent: waiting for the supplier to confirm and give a delivery date" });
-    if (s === "acknowledged") return this.html({ stage: 4, note: "Confirmed: waiting for the goods to arrive at the store" });
-    if (s === "part_received" || s === "part received") return this.html({ stage: 4, note: "Part of the goods have arrived: the store receives the rest" });
-    if (s === "received") return this.html({ stage: 5, note: "Goods received: waiting for the supplier's invoice" });
-    if (s === "closed") return this.html({ stage: 7, note: "Received, invoiced and paid" });
-    if (s === "cancelled" || s === "rejected") return this.html({ stage: 3, stopped: s === "rejected" ? "Rejected" : "Cancelled" });
-    return this.html({ stage: 3 });
+    if (s === "approved") return at(3, "", "Approved: a buyer sends it to the supplier");
+    if (s === "sent") return at(3, "", "Sent: waiting for the supplier to confirm and give a delivery date");
+    if (s === "acknowledged") return at(4, "", "Confirmed: waiting for the goods to arrive at the store");
+    if (s === "part_received" || s === "part received") return at(4, "", "Part of the goods have arrived: the store receives the rest");
+    if (s === "received") return at(5, "", "Goods received: waiting for the supplier's invoice");
+    if (s === "closed") return at(7, "", "Received, invoiced and paid");
+    if (s === "cancelled" || s === "rejected") return at(3, s === "rejected" ? "Rejected" : "Cancelled", "");
+    return at(3, "", "");
   },
 
   forInvoice(i) {
