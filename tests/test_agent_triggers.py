@@ -11,6 +11,10 @@ from datetime import UTC, date, datetime, time
 from typing import Any
 
 import pytest
+from sqlalchemy import text
+from stock_check_support import confirm_all
+from stock_scenarios_support import Run, drop, scenarios
+
 from p2p.agents import autonomy, capabilities, monitoring, planning, triggers
 from p2p.formulas.calendar import IST, business_today, pin_today
 from p2p.platform import (
@@ -26,9 +30,6 @@ from p2p.platform import (
 from p2p.platform.sod import user
 from p2p.receiving.stock import post_count
 from p2p.requests import stock_check
-from sqlalchemy import text
-from stock_check_support import confirm_all
-from stock_scenarios_support import Run, drop, scenarios
 
 
 @pytest.fixture
@@ -60,10 +61,7 @@ def _signals(r: Run) -> list[dict[str, Any]]:
     return [
         dict(x)
         for x in r.s.execute(
-            text(
-                "select id, case_key, title, assignee, status, due_at, payload from task "
-                "where kind = :k order by id"
-            ),
+            text("select id, case_key, title, assignee, status, due_at, payload from task where kind = :k order by id"),
             {"k": triggers.KIND},
         ).mappings()
     ]
@@ -76,9 +74,7 @@ def _counts(r: Run) -> dict[str, Any]:
         t: r.s.execute(text(f"select count(*) from {t}")).scalar_one()
         for t in ("request", "request_line", "po", "po_line", "demand_change_case")
     }
-    reserved = r.s.execute(
-        text("select coalesce(sum(reserved_qty), 0) from material_request_line")
-    ).scalar()
+    reserved = r.s.execute(text("select coalesce(sum(reserved_qty), 0) from material_request_line")).scalar()
     return {**tables, "reserved": str(reserved)}
 
 
@@ -132,28 +128,15 @@ def test_a_late_order_feeding_the_plan_is_raised_once_for_the_planner(
     got = _signals(r)
     keys = [t["case_key"] for t in got]
     assert "po_late:MO-1" in keys and counts["opened"] == len(keys)
-    assert {k.split(":")[0] for k in keys} <= set(
-        triggers.KINDS
-    )  # nothing else is raised as a signal
+    assert {k.split(":")[0] for k in keys} <= set(triggers.KINDS)  # nothing else is raised as a signal
     task = _task(r, "po_late:MO-1")
-    assert (
-        "PO-CKN-2627-" in task["title"]
-        and "3 Dec 2026" in task["title"]
-        and "MO-1" in task["title"]
-    )
-    assert permissions.can_anywhere(
-        r.s, int(task["assignee"]), "mrp.run"
-    )  # the planner is told
+    assert "PO-CKN-2627-" in task["title"] and "3 Dec 2026" in task["title"] and "MO-1" in task["title"]
+    assert permissions.can_anywhere(r.s, int(task["assignee"]), "mrp.run")  # the planner is told
     assert task["status"] == "open" and task["due_at"] > datetime.now(UTC)
-    assert (
-        task["payload"]["signal"] == "po_late"
-        and task["payload"]["link"] == "#/plan-tracker"
-    )
+    assert task["payload"]["signal"] == "po_late" and task["payload"]["link"] == "#/plan-tracker"
     assert _counts(r) == before  # nothing was asked for, ordered or set aside
 
-    again = triggers.sweep(
-        r.s, r.slug
-    )  # the same day: the same signals, no further task
+    again = triggers.sweep(r.s, r.slug)  # the same day: the same signals, no further task
     assert again["opened"] == 0 and len(_signals(r)) == len(keys)
 
 
@@ -172,12 +155,8 @@ def test_the_plan_signal_is_a_case_the_planner_can_see_and_escalates_in_working_
         {"i": task["id"]},
     ).one()
     assert case[0].startswith("Planner: ") and case[1] == "po_late:MO-1"
-    assert int(case[2][0]) != int(
-        task["assignee"]
-    )  # the planner's manager is the next in the chain
-    rows = exceptions.for_user(
-        r.s, int(task["assignee"]), business_today(), reference.calendar_for(r.s)
-    )
+    assert int(case[2][0]) != int(task["assignee"])  # the planner's manager is the next in the chain
+    rows = exceptions.for_user(r.s, int(task["assignee"]), business_today(), reference.calendar_for(r.s))
     row = next(x for x in rows if x["task_id"] == task["id"])
     assert (
         row["kind"] == "po_late"
@@ -226,9 +205,7 @@ def test_a_person_who_finished_a_signal_that_still_lasts_is_not_told_again(
 
     again = triggers.sweep(r.s, r.slug)
 
-    assert (
-        again["opened"] == 0 and _task(r, "po_late:MO-1")["status"] == "done"
-    )  # dealt with, not re-raised
+    assert again["opened"] == 0 and _task(r, "po_late:MO-1")["status"] == "done"  # dealt with, not re-raised
 
 
 def test_a_plan_change_is_told_to_the_planner_once_per_import(world: Any) -> None:
@@ -252,17 +229,13 @@ def test_a_plan_change_is_told_to_the_planner_once_per_import(world: Any) -> Non
     assert "earlier" in task["title"] and "MO-1" in task["title"]
     assert task["payload"]["mr_no"] == mr_no and task["payload"]["link"] == "#/demand"
     assert permissions.can_anywhere(r.s, int(task["assignee"]), "mrp.run")
-    assert (
-        triggers.sweep(r.s, r.slug)["opened"] == 0
-    )  # the same import is not news twice
+    assert triggers.sweep(r.s, r.slug)["opened"] == 0  # the same import is not news twice
 
 
 def test_an_item_at_its_level_is_told_to_the_buyer_and_nothing_is_raised(
     world: Any,
 ) -> None:
-    r = world(
-        "D1-restock", upto="after_planning"
-    )  # RM-01 planned min/max, nothing requested yet
+    r = world("D1-restock", upto="after_planning")  # RM-01 planned min/max, nothing requested yet
     before = _counts(r)
 
     counts = triggers.sweep(r.s, r.slug)
@@ -291,9 +264,7 @@ def test_the_need_date_of_the_plan_is_at_risk_after_the_day_with_the_engine_figu
         "2026-12-05",
     )
     assert task["payload"]["mr_no"] and "5 Dec 2026" in task["title"]
-    assert next(
-        t for t in _signals(r) if t["case_key"] == "po_late:MO-1"
-    )  # the late order is its own signal
+    assert next(t for t in _signals(r) if t["case_key"] == "po_late:MO-1")  # the late order is its own signal
 
 
 def test_no_explanation_is_asked_for_when_the_planning_capability_is_off(
@@ -317,16 +288,9 @@ def test_the_signal_asks_for_the_planning_capabilitys_own_grounded_explanation(
     triggers.sweep(r.s, r.slug)
     _route_signals(r)
 
-    assert (
-        _jobs(r, planning.JOB) == 1
-    )  # the one explanation job the capability already knows how to run
+    assert _jobs(r, planning.JOB) == 1  # the one explanation job the capability already knows how to run
     r.s.expire_all()
-    assert (
-        r.s.execute(
-            text("select count(*) from workflow where capability = 'planning'")
-        ).scalar_one()
-        == 1
-    )
+    assert r.s.execute(text("select count(*) from workflow where capability = 'planning'")).scalar_one() == 1
 
 
 def test_the_trigger_switch_the_kill_switch_and_the_capability_switch_each_stop_the_signals(
@@ -365,15 +329,11 @@ def test_a_draft_nobody_submitted_reaches_its_owner(world: Any) -> None:
     ).one()
 
     _pin("2026-11-27")  # two working days after the draft was raised
-    item = next(
-        i for i in monitoring.items(r.s) if i.kind == "draft_request" and i.ref == draft
-    )
+    item = next(i for i in monitoring.items(r.s) if i.kind == "draft_request" and i.ref == draft)
 
     assert (item.act, item.people) == ("request.submit", frozenset({owner}))
     assert "submitted" in item.reason and "working day" in item.reason
-    rows = exceptions.for_user(
-        r.s, r.uid(owner), business_today(), reference.calendar_for(r.s)
-    )
+    rows = exceptions.for_user(r.s, r.uid(owner), business_today(), reference.calendar_for(r.s))
     row = next(x for x in rows if x["kind"] == "draft_request" and x["ref"] == draft)
     assert row["mine"] and row["next_step"] and row["link"] == f"#/requisitions/{draft}"
 
@@ -382,22 +342,14 @@ def test_a_check_nobody_confirmed_reaches_the_store_and_its_case_escalates(
     world: Any,
 ) -> None:
     r = world("A0")
-    stock_check.propose(
-        r.s, user(r.uid("U02")), tenant=r.slug, trigger="manual"
-    )  # asked, not answered
+    stock_check.propose(r.s, user(r.uid("U02")), tenant=r.slug, trigger="manual")  # asked, not answered
     check = r.s.execute(
-        text(
-            "select no from stock_check where status = 'proposed' order by id desc limit 1"
-        )
+        text("select no from stock_check where status = 'proposed' order by id desc limit 1")
     ).scalar_one()
 
     _pin("2026-11-25")  # one working day later (24 Nov is a holiday)
     assert monitoring.items(r.s)[0].kind == "stock_check_unconfirmed"
-    item = next(
-        i
-        for i in monitoring.items(r.s)
-        if i.kind == "stock_check_unconfirmed" and i.ref == check
-    )
+    item = next(i for i in monitoring.items(r.s) if i.kind == "stock_check_unconfirmed" and i.ref == check)
 
     assert (item.ref, item.act) == (check, "material.manage")
     assert "Store" == item.owner and item.see == ("material.manage", "stock.view")
@@ -408,19 +360,13 @@ def test_a_check_nobody_confirmed_reaches_the_store_and_its_case_escalates(
     ).one()
     assert permissions.can_anywhere(r.s, int(case[1]), "material.manage")
     due = case[2]
-    tasks._escalate(
-        worker.JobContext(
-            id=-1, tenant=r.slug, payload={"task_id": int(case[0])}, now=due
-        )
-    )
+    tasks._escalate(worker.JobContext(id=-1, tenant=r.slug, payload={"task_id": int(case[0])}, now=due))
     r.s.expire_all()
     moved = r.s.execute(
         text("select assignee, escalation_level from task where id = :i"),
         {"i": int(case[0])},
     ).one()
-    assert (
-        int(moved[0]) != int(case[1]) and moved[1] == 1
-    )  # the one escalation path, to the manager
+    assert int(moved[0]) != int(case[1]) and moved[1] == 1  # the one escalation path, to the manager
 
 
 def test_a_check_confirmed_lower_than_the_books_is_a_discrepancy_until_a_second_person_counts_it(
@@ -429,9 +375,7 @@ def test_a_check_confirmed_lower_than_the_books_is_a_discrepancy_until_a_second_
     r = world("A0")
     stock_check.propose(r.s, user(r.uid("U02")), tenant=r.slug, trigger="manual")
     check_id, check = r.s.execute(
-        text(
-            "select id, no from stock_check where status = 'proposed' order by id desc limit 1"
-        )
+        text("select id, no from stock_check where status = 'proposed' order by id desc limit 1")
     ).one()
     line = next(
         ln
@@ -456,14 +400,8 @@ def test_a_check_confirmed_lower_than_the_books_is_a_discrepancy_until_a_second_
 
     item = next(i for i in monitoring.items(r.s) if i.kind == "stock_discrepancy")
 
-    assert (
-        item.ref == check
-        and "two pallets short" in item.reason
-        and item.act == "stock.adjust"
-    )
-    assert (
-        str(r.uid("U02")) in item.not_by
-    )  # who confirmed the lower figure cannot be the one who counts it
+    assert item.ref == check and "two pallets short" in item.reason and item.act == "stock.adjust"
+    assert str(r.uid("U02")) in item.not_by  # who confirmed the lower figure cannot be the one who counts it
     post_count(
         r.s,
         r.uid("U01"),
@@ -472,6 +410,4 @@ def test_a_check_confirmed_lower_than_the_books_is_a_discrepancy_until_a_second_
         line["usable"] - 5,
         "counted",
     )
-    assert not [
-        i for i in monitoring.items(r.s) if i.kind == "stock_discrepancy"
-    ]  # counted: the row is gone
+    assert not [i for i in monitoring.items(r.s) if i.kind == "stock_discrepancy"]  # counted: the row is gone
