@@ -4,6 +4,7 @@
  * lists what each import brought in. A row sent again with other values is a change: the server applies it and this
  * screen says what it did — requests cut, stock released, or a case for the buyer or the store, which is closed here.
  * The column mapping per kind of file is shown and can be saved as a new version. Every figure is the server's.
+ * Four tabs keep the file job first and the import history, mapping and change work one click away.
  */
 const DemandView = {
   // What the platform calls our columns, in words a person reads. The kind's own title comes from the API.
@@ -42,6 +43,7 @@ const DemandView = {
   mappingEdit: false,
   closing: null, // the task of the case whose outcomes are open
   busy: false,
+  tab: "load", // the tab the person came for, kept through a redraw
 
   esc(value) {
     return String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -56,11 +58,15 @@ const DemandView = {
     this.closing = null;
     this.result = null;
     this.pendingFile = null; // a new visit starts with an empty file chooser
+    this.tab = "load";
     container.innerHTML = `
-      <div class="page-header">
-        <h1>Requirements from ERP</h1>
-        <p>Mode B: the ERP runs its own planning and sends what to buy. Load its files, see every row it refused and every change it made, and close the case a change leaves.</p>
+      <div class="page-header page-header-row">
+        <div>
+          <h1>Requirements from ERP</h1>
+          <p>Mode B: the ERP runs its own planning and sends what to buy. Load its files, see every row it refused and every change it made, and close the case a change leaves.</p>
+        </div>
       </div>
+      <div id="dmStatus" class="cell-muted" role="status" style="margin:calc(-1 * var(--space-2)) 0 var(--space-3);"></div>
       <div id="dmBody">${UI.loadingState(5, "Loading the ERP's requirements…")}</div>`;
     await this.loadAll();
   },
@@ -75,6 +81,8 @@ const DemandView = {
     if (!document.getElementById("dmBody")) return; // the person has already gone to another page
     if (kinds.status === "rejected") {
       const box = document.getElementById("dmBody");
+      const status = document.getElementById("dmStatus");
+      if (status) status.innerHTML = `${UI.pill("Mode B", "info", { dot: false })} · ERP reference unavailable`;
       box.innerHTML = UI.errorState({
         title: "The ERP's kinds of file could not load",
         text: this.mayImport() ? "Reload the page to try again." : "Only someone who imports the ERP's demand may open this screen.",
@@ -97,29 +105,70 @@ const DemandView = {
   draw() {
     const box = document.getElementById("dmBody");
     if (!box || !this.kind) return;
-    box.innerHTML = [
-      this.modeNote(),
-      this.importCard(),
-      this.mappingCard(),
-      this.resultCard(),
-      this.casesCard(),
-      this.changesCard(),
-      this.importsCard(),
-    ].join("");
+    this.drawStatus();
+    const tabs = [
+      { key: "load", label: "Load files", html: this.loadTab() },
+      { key: "loaded", label: "What was loaded", count: this.imports.length || "", html: this.importsCard() },
+      { key: "mapping", label: "Column mapping", html: this.mappingCard() },
+      {
+        key: "changes",
+        label: "Changes and cases",
+        count: this.cases.length || "",
+        hot: this.cases.length > 0,
+        html: this.changesTab(),
+      },
+    ];
+    box.innerHTML = UI.tabs("dmTabs", tabs, this.tab || "load");
     this.wire();
+  },
+
+  /** One quiet status line: where the page is in Mode B and how much history it could read. */
+  drawStatus() {
+    const box = document.getElementById("dmStatus");
+    if (!box) return;
+    const parts = [UI.pill("Mode B", "info", { dot: false }), "the ERP's own requirement"];
+    if (this.importsFailed || this.changesFailed || this.casesFailed) {
+      parts.push("some history could not load");
+    } else {
+      if (this.imports.length) parts.push(plural(this.imports.length, "import"));
+      if (this.changes.length) parts.push(plural(this.changes.length, "change"));
+      if (this.cases.length) parts.push(plural(this.cases.length, "open case"));
+    }
+    const last = this.imports[0];
+    if (last && !this.importsFailed) {
+      parts.push(`last import ${formatDate(last.imported_at)}${this.time(last.imported_at) ? `, ${this.time(last.imported_at)}` : ""}`);
+    }
+    box.innerHTML = parts.join(" · ");
+  },
+
+  /** The first tab is the job the person came for: choose, check and load one ERP file, then read its answer. */
+  loadTab() {
+    return `<div style="display:grid;gap:var(--space-4);">
+      ${this.modeNote()}
+      ${this.importCard()}
+      ${this.resultCard()}
+    </div>`;
+  },
+
+  /** Cases are work to do; the change log below them is the history of what the ERP changed. */
+  changesTab() {
+    return `<div style="display:grid;gap:var(--space-4);">
+      ${this.casesCard()}
+      ${this.changesCard()}
+    </div>`;
   },
 
   // ---------- what this screen is ----------
 
   modeNote() {
-    return `<div style="margin-bottom:var(--space-3);">${UI.callout(
+    return UI.callout(
       "info",
       "Mode B: the ERP's own requirement",
       `This screen takes the requirements the ERP sends as files: production orders and their materials, MRP results,
        sales orders, the demand plan, joiner kits and joiner plans. Each order becomes a material request for its
        <span data-label="location">location</span>, and the flow carries on from there. The company setting that chooses
        between the ERP's plan (Mode A) and its own requirements (Mode B) is not available in this build.`,
-    )}</div>`;
+    );
   },
 
   // ---------- load a file ----------
@@ -165,6 +214,9 @@ const DemandView = {
     const version = k.mapping_version
       ? `Mapping version ${this.esc(k.mapping_version)}, saved for this company.`
       : "No mapping is saved, so the file must use our column names.";
+    const kindOptions = this.kinds
+      .map((item) => `<option value="${this.esc(item.kind)}"${item.kind === k.kind ? " selected" : ""}>${this.esc(item.title)}</option>`)
+      .join("");
     const rows = (k.columns || [])
       .map((column) => {
         const required = (k.required || []).includes(column);
@@ -199,7 +251,13 @@ const DemandView = {
     return UI.card({
       title: `How the columns are read: ${this.esc(k.title)}`,
       sub: version,
-      body: `<div class="table-wrap">
+      body: `<div class="form-grid" style="grid-template-columns:minmax(240px,440px);margin-bottom:var(--space-3);">
+          <label>Kind of file
+            <select id="dmMapKind">${kindOptions}</select>
+            <span class="help">This is the same kind selected on Load files.</span>
+          </label>
+        </div>
+        <div class="table-wrap">
           <table class="data-table">
             <thead><tr><th>Our column</th><th>Needed</th><th>The ERP's column</th></tr></thead>
             <tbody>${rows}</tbody>
@@ -420,11 +478,11 @@ const DemandView = {
 
   importsCard() {
     if (this.importsFailed) {
-      return UI.card({ title: "Imports so far", body: UI.errorState({ title: "The imports could not load", text: "Reload the page to try again." }) });
+      return UI.card({ title: "What was loaded", body: UI.errorState({ title: "The imports could not load", text: "Reload the page to try again." }) });
     }
     if (!this.imports.length) {
       return UI.card({
-        title: "Imports so far",
+        title: "What was loaded",
         body: UI.emptyState({
           title: "Nothing has been imported yet",
           text: "Every load of an ERP file is kept here: what it brought in, and the orders it made.",
@@ -461,7 +519,7 @@ const DemandView = {
       })
       .join("");
     return UI.card({
-      title: "Imports so far",
+      title: "What was loaded",
       sub: "Newest first: the file, what it loaded and the production orders it made",
       body: `<div class="table-wrap">
         <table class="data-table">
@@ -603,11 +661,23 @@ const DemandView = {
   // ---------- wiring ----------
 
   wire() {
+    document.querySelectorAll('button[data-tabs="dmTabs"]').forEach((button) => {
+      button.addEventListener("click", () => { this.tab = button.dataset.tab; });
+    });
     const select = document.getElementById("dmKind");
     if (select) {
       select.addEventListener("change", () => {
         this.kind = this.kinds.find((k) => k.kind === select.value) || this.kind;
         this.pendingFile = null; // another kind of file: its own file has to be chosen
+        this.mappingEdit = false;
+        this.draw();
+      });
+    }
+    const mapKind = document.getElementById("dmMapKind");
+    if (mapKind) {
+      mapKind.addEventListener("change", () => {
+        this.kind = this.kinds.find((k) => k.kind === mapKind.value) || this.kind;
+        this.pendingFile = null;
         this.mappingEdit = false;
         this.draw();
       });
