@@ -11,6 +11,7 @@ from datetime import date
 from decimal import Decimal
 
 import lib
+import material_intake
 from fastapi.testclient import TestClient
 from lib import Outcome
 from sqlalchemy import text
@@ -376,11 +377,23 @@ def brightwave(out: Outcome) -> None:  # noqa: C901 - one scenario, step by step
         out.find("high", f"Brightwave: material requests {made}, expected one per plan and department {expected_mr}")
 
     # the store check buys the kits for the joiner's department, at the estimate
+    w.db.rollback()  # never hold a transaction while the API works on the same database
     resp = client.post("/api/material-requests/check", json={}, headers=store)
     if resp.status_code != 200:
         out.find("high", f"Brightwave: the store check answered {resp.status_code}: {resp.text[:200]}")
     else:
         w.db.rollback()
+        mr_nos = [str(c["no"]) for c in resp.json()["checked"]]
+        _, proposal_problems = material_intake.proposed(w.db, mr_nos)
+        for problem in proposal_problems:
+            out.find("high", f"Brightwave: the store check was not a D-4 proposal: {problem}")
+        if any(c.get("purchase_request") is not None for c in resp.json()["checked"]):
+            out.find("high", "Brightwave: the store check bought before the store confirmed it")
+        _created, confirmation_problems = material_intake.confirm_intake(
+            w.db, w.slug, w.logins["Store"], mr_nos
+        )
+        for problem in confirmation_problems:
+            out.find("high", f"Brightwave: {problem}")
         departments = {
             r[0]: r[1]
             for r in w.db.execute(
@@ -392,6 +405,7 @@ def brightwave(out: Outcome) -> None:  # noqa: C901 - one scenario, step by step
             out.find("high", f"Brightwave: kit purchase requests raised for {departments}, expected the joiner's department")
 
     # the same files again load nothing; planted bad rows are each left out with their reason; a change is reported
+    w.db.rollback()  # the uploads run on the API's own connection
     again = {k: upload(k, body) for k, body in files.items()}
     if any(g["loaded"] or g["rejected"] or g["already_loaded"] != rows_in[k] for k, g in again.items()):
         out.find("high", f"Brightwave: a second import of the same files answered {again}")

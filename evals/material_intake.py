@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import defaultdict
 from typing import Any
 
 from sqlalchemy import text
@@ -51,24 +52,111 @@ def draft_lines(
     return sorted(rows, key=lambda r: (str(r["item_code"] or ""), str(r["kind"])))
 
 
+def pending(db: Any, mr_nos: list[str] | None = None) -> tuple[dict[str, int], list[str]]:
+    """The one proposed check for each named material request (or every request when none are named)."""
+    checks: dict[str, int] = {}
+    problems: list[str] = []
+    params: dict[str, Any] = {}
+    if mr_nos is None:
+        sql = "select mr_no, id, no, status from stock_check order by id"
+    else:
+        if not mr_nos:
+            return {}, []
+        sql = "select mr_no, id, no, status from stock_check where mr_no = any(:n) order by id"
+        params["n"] = mr_nos
+    rows = db.execute(text(sql), params).all()
+    proposed: dict[str, list[Any]] = defaultdict(list)
+    for mr_no, check_id, no, status in rows:
+        if status == "proposed":
+            proposed[str(mr_no)].append((int(check_id), no))
+    for mr_no, found in proposed.items():
+        if len(found) != 1:
+            problems.append(f"{mr_no} has {len(found)} proposed stock checks, one is wanted")
+        else:
+            checks[mr_no] = found[0][0]
+    if mr_nos is not None:
+        for mr_no in mr_nos:
+            if mr_no not in proposed:
+                problems.append(f"{mr_no} has no proposed stock check")
+    return checks, problems
+
+
+_SECOND_STORE: dict[str, int] = {}
+
+
+def _second_store(db: Any, slug: str, store_user_id: int, mr_nos: list[str]) -> int:
+    """A second storekeeper when the same person imported the demand: D-4 forbids self-confirmation."""
+    if not mr_nos:
+        return store_user_id
+    creators = {
+        str(r[0])
+        for r in db.execute(
+            text("select distinct created_by from material_request where no = any(:n)"),
+            {"n": mr_nos},
+        )
+    }
+    if not ({f"user:{store_user_id}", str(store_user_id)} & creators):
+        return store_user_id
+    if slug in _SECOND_STORE:
+        return _SECOND_STORE[slug]
+    from p2p.platform import users
+
+    import lib
+
+    email = f"store2.{slug}@eval.example"
+    found = users.user_id_by_email(slug, email)
+    _SECOND_STORE[slug] = int(found or users.create_user(slug, email, lib.PASSWORD, "Second Storekeeper", "Store"))
+    return _SECOND_STORE[slug]
+
+
+def confirm_intake(
+    db: Any, slug: str, store_user_id: int, mr_nos: list[str]
+) -> tuple[list[str], list[str]]:
+    """Confirm a fresh intake's proposals and return the shortfall drafts they raise."""
+    checks, problems = proposed(db, mr_nos)
+    if problems:
+        return [], problems
+    return _confirm(db, slug, _second_store(db, slug, store_user_id, mr_nos), checks)
+
+
+def confirm_pending(
+    db: Any, slug: str, store_user_id: int, mr_nos: list[str] | None = None
+) -> tuple[list[str], list[str]]:
+    """Confirm every currently proposed check, including one raised later by a stock or demand event."""
+    checks, problems = pending(db, mr_nos)
+    if problems:
+        return [], problems
+    return _confirm(db, slug, _second_store(db, slug, store_user_id, list(checks)), checks)
+
+
+def _confirm(
+    db: Any, slug: str, store_user_id: int, checks: dict[str, int]
+) -> tuple[list[str], list[str]]:
+    from p2p.platform.sod import user
+    from p2p.requests import stock_check
+
+    requests: list[str] = []
+    problems: list[str] = []
+    for mr_no, check_id in checks.items():
+        try:
+            done = stock_check.confirm(db, user(store_user_id), check_id, tenant=slug)
+        except stock_check.StockCheckError as exc:
+            problems.append(f"the store could not confirm {mr_no}: {exc}")
+            continue
+        made = [str(no) for no in done["requests"]]
+        requests += made
+        if done["status"] not in ("confirmed", "corrected"):
+            problems.append(f"the store check for {mr_no} is {done['status']}, not confirmed")
+        if len(made) > 1:
+            problems.append(f"confirming {mr_no} raised {made}, more than one shortfall request")
+    return requests, problems
+
+
 def proposed(db: Any, mr_nos: list[str]) -> tuple[dict[str, int], list[str]]:
     """Each material request has one proposed check, nothing reserved and no purchase request yet."""
     if not mr_nos:
         return {}, []
-    checks: dict[str, int] = {}
-    problems: list[str] = []
-    for mr_no in mr_nos:
-        rows = db.execute(
-            text("select id, no, status from stock_check where mr_no = :m order by id"),
-            {"m": mr_no},
-        ).all()
-        waiting = [r for r in rows if r[2] == "proposed"]
-        if len(waiting) != 1:
-            problems.append(
-                f"{mr_no} has {len(waiting)} proposed stock checks, one is wanted"
-            )
-        else:
-            checks[mr_no] = int(waiting[0][0])
+    checks, problems = pending(db, mr_nos)
     reserved = db.execute(
         text(
             "select coalesce(sum(reserved_qty), 0) from material_request_line where mr_no = any(:n)"
@@ -85,6 +173,22 @@ def proposed(db: Any, mr_nos: list[str]) -> tuple[dict[str, int], list[str]]:
             f"{bought} purchase request(s) exist before the store confirmed"
         )
     return checks, problems
+
+
+def submit_drafts(
+    db: Any, slug: str, request_nos: list[str], actor_user_id: int
+) -> list[str]:
+    """Send confirmed shortfall drafts through approval as the buyer, never as their approver."""
+    from p2p.approvals import workflow
+    from p2p.platform.sod import user
+
+    problems: list[str] = []
+    for no in request_nos:
+        try:
+            workflow.submit(db, slug, no, user(actor_user_id))
+        except Exception as exc:  # noqa: BLE001 - the eval reports the service's refusal
+            problems.append(f"the buyer could not submit {no}: {exc}")
+    return problems
 
 
 def confirm_one(

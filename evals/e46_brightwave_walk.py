@@ -165,6 +165,7 @@ def _run(ctx: Any) -> Outcome:  # noqa: C901 - one story, step by step
 
             # ---------------------------------------------------------------- 1-3. requests on the form
             def raise_request(key: str, item: str, qty: int, why: str) -> str:
+                mr_before = int(one("select coalesce(max(id), 0) from material_request") or 0)
                 with d.step(key, f"opens Requests, New request: {items[item]['name']}, {qty}; Save as draft") as page:
                     d.go(key, "requisitions/new")
                     expect(page.get_by_role("heading", name="New request")).to_be_visible()
@@ -172,8 +173,35 @@ def _run(ctx: Any) -> Outcome:  # noqa: C901 - one story, step by step
                     page.locator(".req-qty").first.fill(str(qty))
                     page.locator("#reqWhy").fill(why)
                     page.locator("#reqSave").click()
-                    expect(page.locator("#appContent")).to_contain_text("Draft")
                 d.sync()
+                shown = d.seen(d.pages[key])
+                c.true(
+                    f"{item}: the saved need is readable to the person who raised it",
+                    items[item]["name"] in shown and "Couldn't load" not in shown,
+                    shown[:180],
+                )
+                mr_no = one("select no from material_request where id > :i order by id desc limit 1", i=mr_before)
+                if mr_no:
+                    check_no = one("select no from stock_check where mr_no = :m and status = 'proposed'", m=mr_no)
+                    c.true(f"{item}: the stocked need has a proposed store check", bool(check_no), str(check_no))
+                    c.same(
+                        f"{item}: nothing is set aside before the store confirms",
+                        one("select coalesce(sum(reserved_qty), 0) from material_request_line where mr_no = :m", m=mr_no),
+                        Decimal(0),
+                    )
+                    c.same(
+                        f"{item}: no purchase request exists before the store confirms",
+                        one("select count(*) from request where source_ref = :m", m=mr_no),
+                        0,
+                    )
+                    demo_ui.confirm_stock_check(d, "store", check_no)
+                    no = one(
+                        "select b.request_no from material_request_buy b join material_request_line l "
+                        "on l.id = b.mr_line_id where l.mr_no = :m limit 1", m=mr_no
+                    )
+                    c.same(f"{item}: confirmation raises a shortfall draft", one("select status from request where no = :n", n=no), "draft")
+                    demo_ui.submit_request(d, "buyer", no)
+                    return no
                 no = one("select no from request order by created_at desc, no desc limit 1")
                 with d.step(key, f"checks {no} and clicks Submit for approval") as page:
                     page.get_by_role("button", name="Submit for approval").click()
@@ -181,17 +209,18 @@ def _run(ctx: Any) -> Outcome:  # noqa: C901 - one story, step by step
                 d.sync()
                 return no
 
-            r_laptop = raise_request("employee", "LP-01", 1, "Laptop for the new engineer")
+            # four laptops needed, three already on the shelf: the store sets those aside and only one is bought
+            r_laptop = raise_request("employee", "LP-01", 4, "Laptops for the new engineer and three replacements")
             d.mark(1)
-            with d.step("employee", f"opens {r_laptop}: the stock check, the estimate and the budget") as page:
-                d.go("employee", f"requisitions/{r_laptop}")
+            with d.step("depthead", f"opens {r_laptop}: the stock check, the estimate and the budget") as page:
+                d.go("depthead", f"requisitions/{r_laptop}")
                 expect(page.locator("#appContent")).to_contain_text("Check before ordering")
                 expect(page.locator("#appContent")).to_contain_text("Budget account")
                 expect(page.locator("#appContent")).to_contain_text(rupees(estimate("LP-01"))[:-3])
                 if "LP-01" in contract:  # the request line says where its estimate came from
                     expect(page.locator("#appContent")).to_contain_text("estimate from contract")
             d.mark(3)
-            r_head = raise_request("employee", "HS-01", 5, "Headsets for the support desk")
+            r_head = raise_request("employee", "HS-01", 10, "Headsets for the support desk and five spares")
             r_house = raise_request("employee", "SV-01", 1, "Housekeeping for the engineering floor in December")
             values = {
                 n: Decimal(one("select total_value from request where no = :n", n=n))
@@ -261,8 +290,8 @@ def _run(ctx: Any) -> Outcome:  # noqa: C901 - one story, step by step
                         d.mark(4)
                     else:
                         with d.step(key, f"opens {no} from My work and clicks Approve") as page:
-                            d.go(key, "dashboard")
-                            expect(page.locator("#myWork")).to_contain_text(no)
+                            d.go(key, "my-work")
+                            expect(page.locator("#myWorkPane")).to_contain_text(no)
                             d.go(key, f"requisitions/{no}")
                             page.locator("#approveBtn").click()
                             page.wait_for_load_state("networkidle")
@@ -398,8 +427,8 @@ def _run(ctx: Any) -> Outcome:  # noqa: C901 - one story, step by step
                     in (403, 409, 422),
                 )
                 with d.step("cfo", f"opens {no} from My work: Orders waiting for my approval; clicks Approve") as page:
-                    d.go("cfo", "dashboard")
-                    expect(page.locator("#myWork")).to_contain_text(no)
+                    d.go("cfo", "my-work")
+                    expect(page.locator("#myWorkPane")).to_contain_text(no)
                     d.go("cfo", f"purchase-orders/{no}")
                     if page.locator("#poCodeAsk").count():  # above Rs 5,00,000 approving needs a code (block 4)
                         page.locator("#poCodeAsk").click()
@@ -581,16 +610,15 @@ def _run(ctx: Any) -> Outcome:  # noqa: C901 - one story, step by step
                 expect(page.locator("#appContent")).to_contain_text("Waiting for the person")
             d.sync()
             run_no = one("select no from payment_run")
-            pid = int(one("select id from proposal where action = 'payment_run.approve' and status = 'pending'"))
             c.same(
                 "finance cannot approve its own run",
                 demo_ui.api("POST", f"/api/payment-runs/{run_no}/approve", token("finance"), json={"code": "000000"}).status_code,
                 403,
             )
             with d.step("cfo", "opens the run from My work, emails itself a code and approves") as page:
-                d.go("cfo", "dashboard")
-                expect(page.locator("#myWork")).to_contain_text("Payment runs to approve")
-                page.locator("#myWork a", has_text=run_no).first.click()
+                d.go("cfo", "my-work")
+                expect(page.locator("#myWorkPane")).to_contain_text("Payment runs to approve")
+                page.locator("#myWorkPane a", has_text=run_no).first.click()
                 page.wait_for_load_state("networkidle")
                 before = len(box.sent)
                 page.locator("#sendCode").click()
@@ -633,7 +661,7 @@ def _run(ctx: Any) -> Outcome:  # noqa: C901 - one story, step by step
                 expect(page.locator("#appContent .fs-note")).to_contain_text("The bank has paid")
             d.sync()
             with d.step("employee", "sees in the notifications that the orders are paid and closed") as page:
-                d.go("employee", "dashboard")
+                d.go("employee", "my-work")
                 page.locator("#notificationBellBtn").click()
                 expect(page.locator(".notif-row", has_text="paid and closed").first).to_be_visible()
             d.mark(13)

@@ -50,7 +50,6 @@ def restock(usable: Decimal, reserved: Decimal, on_order: Decimal, point: Decima
 
 def _run(ctx: Any) -> Outcome:
     from fastapi.testclient import TestClient
-
     from p2p.main import app
 
     out = Outcome(True)
@@ -74,6 +73,7 @@ def _run(ctx: Any) -> Outcome:
     co.advance_po(po)
     r = co.acknowledge(po, date(2026, 12, 8), ACK_DAY)
     check(r.status_code == 200, f"D1: the acknowledgement answered {r.status_code}")
+    co.confirm_checks()
     asked, approved = co.planning("RM-01", CKN, reorder_policy="minmax", reorder_point="20", max_qty="60")
     check(asked.status_code == 202 and approved is not None and approved.status_code == 200, f"D1: the planning change "
           f"answered {asked.status_code} / {getattr(approved, 'status_code', None)}")  # fmt: skip

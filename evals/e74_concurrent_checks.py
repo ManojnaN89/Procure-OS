@@ -21,6 +21,7 @@ import block1 as b
 import block2 as s2
 import env
 import lib
+import material_intake
 from lib import Outcome
 
 ID = "E74"
@@ -43,7 +44,6 @@ def run(ctx: Any) -> Outcome:
 
 def _run(ctx: Any) -> Outcome:
     from fastapi.testclient import TestClient
-
     from p2p.main import app
 
     out = Outcome(True)
@@ -98,6 +98,12 @@ def _round(out: Outcome, check: b.Checker, co: s2.Co, n: int, app: Any) -> None:
         t.join(timeout=300)
     check(all(a in (200, 409) for a in answers[:2]) and 200 in answers[:2] and answers[2] == 200,
           f"round {n}: the calls answered {answers} (checks 200 or 409, at least one 200; count 200)")  # fmt: skip
+    _pending, proposal_problems = material_intake.pending(co.db)
+    for problem in proposal_problems:
+        check(False, f"round {n}: the concurrent checks did not leave one clean proposal per request: {problem}")
+    early = int(co.one("select count(*) from request where source_ref in (select no from material_request)") or 0)
+    check(early == 0, f"round {n}: {early} shortfall draft(s) existed before the store confirmed the concurrent checks")
+    co.confirm_checks()
     co.first_requests = {x for (x,) in co.q("select distinct request_no from material_request_buy")}
     rank = {label: i for i, (label, _, _) in enumerate(co.mr_labels())}
     st = s2.Stock(co.dataset, s2.RIGHT2, rank)

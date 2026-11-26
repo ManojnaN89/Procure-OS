@@ -56,7 +56,6 @@ def run(ctx: Any) -> Outcome:
 
 def _run(ctx: Any) -> Outcome:
     from fastapi.testclient import TestClient
-
     from p2p.main import app
 
     out = Outcome(True)
@@ -132,6 +131,7 @@ def _q3(check: b.Checker, co: s2.Co, st: s2.Stock) -> None:
     body = b.js(r)
     given = st.hold("RM-10", CKN, Decimal(10), "blocked")
     check(r.status_code == 201, f"Q3: the hold answered {r.status_code}: {r.text[:200]}")
+    co.confirm_checks()
     check(given == {b.MRP_CKN: Decimal(10)}, f"Q3: the oracle gives back {given}, spec: the MRP plan 10 (self-check)",
           "medium")  # fmt: skip
     mr_no = dict((lbl, n) for lbl, n, _ in co.mr_labels()).get(b.MRP_CKN)
@@ -181,6 +181,7 @@ def _q1(check: b.Checker, co: s2.Co, st: s2.Stock) -> None:
     r = co.decide(store, lot["id"], "14", "6", "Seal face check passed; six with a cut lip")
     body = b.js(r)
     st.decide("RM-07", CKN, "quarantine", Decimal(14), Decimal(6))
+    co.confirm_checks()
     check(r.status_code == 200, f"Q1: the decision answered {r.status_code}: {r.text[:200]}")
     mo2_no = dict((lbl, n) for lbl, n, _ in co.mr_labels()).get("MO-2")
     now = {k: {i: b.dec(q) for i, q in (v or {}).items()} for k, v in (body.get("reserved_now") or {}).items()}
@@ -208,6 +209,7 @@ def _count(check: b.Checker, co: s2.Co, st: s2.Stock) -> None:
     r = co.call(co.role("store"), "POST", "/api/inventory/count",
                 {"item_code": "RM-06", "location": CKN, "counted_qty": "41", "reason": "Cycle count"})  # fmt: skip
     check(r.status_code == 200, f"count of RM-06 answered {r.status_code}: {r.text[:200]}")
+    co.confirm_checks()
     st.count("RM-06", CKN, Decimal(41))
     s2.check_positions(check, "count RM-06", co, st, [("RM-06", CKN)])
     s2.agree2(check, "count RM-06", st, co, only=[(lbl, "RM-06") for lbl in ("MO-1", "MO-2", b.MRP_CKN)])
@@ -253,6 +255,7 @@ def _inspection(check: b.Checker, co: s2.Co, st: s2.Stock) -> None:
     body = b.js(r)
     check(r.status_code == 200 and body.get("pending_inspection"), f"inspection: the receipt answered {r.status_code} "
           f"{str(body)[:200]}, expected goods pending inspection")  # fmt: skip
+    co.confirm_checks()
     gr = body.get("receipt")
     st.held[("RM-01", CKN, "quarantine")] += Decimal(50)
     s2.check_positions(check, "inspection receipt", co, st, [("RM-01", CKN)])
@@ -271,6 +274,7 @@ def _inspection(check: b.Checker, co: s2.Co, st: s2.Stock) -> None:
     st.held[("RM-01", CKN, "quarantine")] -= Decimal(50)
     st.held[("RM-01", CKN, "blocked")] += Decimal(6)
     st.arrive("MO-1", "RM-01", Decimal(44))
+    co.confirm_checks()
     s2.check_positions(check, "after inspection", co, st, [("RM-01", CKN)])
     s2.agree2(check, "after inspection", st, co, fields=("need", "reserved", "issued"), only=[("MO-1", "RM-01")])
     received2 = b.D(co.one("select received_qty from po_line where po_no = :p and line_no = :l", p=po, l=line))
@@ -339,6 +343,7 @@ def _q2(check: b.Checker, co: s2.Co, st: s2.Stock) -> None:
     r = co.decide(store, lot["id"], "2", "0", "Burn-in test passed")
     check(r.status_code == 200, f"Q2: the decision answered {r.status_code}: {r.text[:200]}")
     st.decide("MN-01", BLR, "quarantine", Decimal(2), b.Z)
+    co.confirm_checks()
     obs = st.observe2()
     check((obs[(b.ENG, "MN-01")]["reserved"], obs[(b.ENG, "MN-01")]["requested"]) == (Decimal(2), Decimal(2)),
           "Q2: the oracle does not give engineering's monitors 2 / 2 (self-check)", "medium")  # fmt: skip

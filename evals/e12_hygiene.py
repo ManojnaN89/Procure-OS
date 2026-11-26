@@ -47,7 +47,7 @@ SECRET_PATTERNS = [
 ]
 
 
-NOT_MONEY = {"calendar.py", "duplicates.py", "document.py"}  # hours and days; a ratio of two wordings; page layout (line widths in points)
+NOT_MONEY = {"calendar.py", "duplicates.py", "document.py", "rfq_document.py"}  # time, wording and PDF layout (colours, line widths)
 
 
 def float_uses() -> list[str]:

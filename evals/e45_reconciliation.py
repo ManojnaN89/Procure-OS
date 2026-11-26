@@ -11,9 +11,9 @@ The oracle then works out, from the dataset's own CSV files with exact fractions
   days agreed in writing up to `msme_max_days`, else `msme_no_agreement_days`, from the latest acceptance before the
   invoice came), with the days late; and the day-45 / day-46 edge through the API;
 * every line of the dataset's own supplier statements (an invoice the supplier says it sent that we never got is only on
-  theirs) and of a planted statement (same number written differently, a paisa more, an unknown number, a credit note, a
-  line twice, the payment by its bank reference): matched, amount differs, only theirs or only ours; a second import of
-  the same file adds nothing;
+  theirs; a live document it names is matched even when it reached our books after the statement period) and of a planted
+  statement (same number written differently, a paisa more, an unknown number, a credit note, a line twice, the payment by
+  its bank reference): matched, amount differs, only theirs or only ours; a second import of the same file adds nothing;
 * one full trace (request, quotation request, order, receipts, invoices, payment) against the raw files.
 """
 
@@ -52,9 +52,8 @@ def norm(number: str) -> str:
 
 
 def run(ctx) -> Outcome:  # noqa: C901 - one story, told in order
-    from p2p.invoices import payment, runs
+    from p2p.invoices import runs
     from p2p.main import app
-    from p2p.platform import proposals
 
     out = Outcome(True)
     world = lib.build_world("e45", with_stock=False)
@@ -226,7 +225,7 @@ def run(ctx) -> Outcome:  # noqa: C901 - one story, told in order
         out.find("medium", "the dataset has no small-supplier invoice to check")
 
     # ---- 3. pay what is due (so payments are on the books for the statements and the trace) ----
-    finance, owner = world.logins["Finance"], world.logins["Approver"]
+    finance = world.logins["Finance"]
     last_due = db.execute(text("select max(due_date) from invoice where status = 'approved'")).scalar()
     run_date = last_due + timedelta(days=1)
     run_no = runs.propose_run(db, run_date, finance, window_days=0)["run"]
@@ -272,7 +271,7 @@ def run(ctx) -> Outcome:  # noqa: C901 - one story, told in order
         named = set()
         for n, x in enumerate(lines_, start=2):
             mine = x["our_invoice_no"]
-            if mine and mine in live and day(invoices[mine]["received_on"]) <= end:
+            if mine and mine in live:
                 named.add(r.platform_no[mine])
                 want = "matched" if F(invoices[mine]["total"]) == F(x["amount"]) else "amount_differs"
             else:

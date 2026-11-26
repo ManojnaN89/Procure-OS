@@ -85,9 +85,10 @@ MATRIX = [
     ("POST", "/api/contracts/NOPE/prices", {"item_code": "A", "price": "1"}, {"Buyer", "Approver"}),
     ("POST", "/api/contracts/NOPE/activate", {}, {"Approver"}),
     ("POST", "/api/alerts/run", None, {"Admin", "Buyer"}),
-    ("PUT", "/api/demand/mappings/NOPE", {"columns": {}}, {"Store"}),
-    ("POST", "/api/demand/import/NOPE", None, {"Store"}),
+    ("PUT", "/api/demand/mappings/NOPE", {"columns": {}}, {"Store", "Admin"}),  # demand.import: store or ERP administrator
+    ("POST", "/api/demand/import/NOPE", None, {"Store", "Admin"}),
     ("POST", "/api/material-requests/check", {"location": "NOPE"}, {"Store"}),
+    ("POST", "/api/store-checks/NOPE/confirm", {}, {"Store"}),
     ("POST", "/api/material-requests/make", None, {"Store"}),
     ("POST", "/api/material-requests/NOPE/issue", {}, {"Store"}),
     ("POST", "/api/material-requests/NOPE/cancel", {"reason": "x"}, {"Store"}),
@@ -121,6 +122,13 @@ MATRIX = [
         {"Admin"},
     ),
 ]
+# Who may read each list, from the plan's role table (B-blueprint 4.2: "Sees after login" and typical permissions).
+# A path not named here is a company-wide list every signed-in person may read.
+READERS = {
+    "/api/invoices": {"Admin", "Approver", "AP", "Finance"},  # invoice.view, invoice.match or invoice.approve
+    "/api/invoice-drafts": {"Admin", "AP", "Finance"},  # invoice.view or invoice.book: the AP desk's intake drafts
+}
+
 READS = [
     "/api/requisitions",
     "/api/rfqs",
@@ -169,9 +177,16 @@ def run(ctx) -> Outcome:
             elif should and not passed_gate:
                 under.append(f"{role} cannot {method} {path} (status {resp.status_code})")
     anon_reads = [p for p in READS if client.get(p).status_code != 401]
-    signed_in_reads = [
-        (r, p) for r in ROLES for p in READS if client.get(p, headers=world.headers(r)).status_code != 200
-    ]
+    refused_reads: list[tuple[str, str, int]] = []
+    over_reads: list[tuple[str, str]] = []
+    for role in ROLES:
+        for path in READS:
+            status = client.get(path, headers=world.headers(role)).status_code
+            if role in READERS.get(path, set(ROLES)):
+                if status != 200:
+                    refused_reads.append((role, path, status))
+            elif status != 403:
+                over_reads.append((role, path))
     out.metrics = {
         "actions": len(MATRIX),
         "roles tried": len(ROLES) + 1,
@@ -179,6 +194,8 @@ def run(ctx) -> Outcome:
         "too permissive": len(over),
         "too strict": len(under),
         "reads open without login": len(anon_reads),
+        "reads refused to a role the plan allows": len(refused_reads),
+        "reads served to a role it does not": len(over_reads),
     }
     if over:
         out.find(
@@ -192,9 +209,11 @@ def run(ctx) -> Outcome:
         )
     if anon_reads:
         out.find("high", f"these read endpoints answer without a login: {anon_reads}")
-    if signed_in_reads:
+    if refused_reads:
         out.find(
-            "low",
-            f"some read endpoints fail for a signed-in role: {signed_in_reads[:4]}",
+            "high",
+            f"a role the plan lets read is refused, e.g. {refused_reads[0]}; all: {refused_reads[:8]}",
         )
+    if over_reads:
+        out.find("high", f"a role the plan does not let read is served: {over_reads[:8]}")
     return out

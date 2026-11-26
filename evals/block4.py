@@ -588,14 +588,13 @@ class Co(s2.Co):
         prod, buyer = self.designation("Production Manager"), self.buyer()
         body = {"lines": [{"item_code": WIRE, "qty": str(kg)}], "need_by": NEED_BY.isoformat(), "location": LOC,
                 "reason": "Winding wire"}  # fmt: skip
-        r = self.call(prod, "POST", "/api/requisitions", body)
-        no = str(js(r).get("id") or "")
-        if not check(r.status_code == 200 and bool(no), f"{label}: the request was not made: {r.status_code} {r.text[:200]}"):
+        no = self.purchase_request(prod, body, check, label)
+        if not no:
             return ""
-        r = self.call(prod, "POST", f"/api/requisitions/{no}/submit", {"override_reason": f"{label}: a separate case"})
+        r = self.call(buyer, "POST", f"/api/requisitions/{no}/submit", {"override_reason": f"{label}: a separate case"})
         if r.status_code == 409 and "repeat" in r.text.lower():  # the same item as an earlier case: a separate need
-            self.call(prod, "POST", f"/api/requisitions/{no}/duplicate-override", {"reason": f"{label}: a separate case"})
-            r = self.call(prod, "POST", f"/api/requisitions/{no}/submit", {})
+            self.call(buyer, "POST", f"/api/requisitions/{no}/duplicate-override", {"reason": f"{label}: a separate case"})
+            r = self.call(buyer, "POST", f"/api/requisitions/{no}/submit", {})
         check(r.status_code == 200, f"{label}: submitting {no} answered {r.status_code} {r.text[:200]}")
         status = self.approve(no)
         check(status == "approved", f"{label}: request {no} is {status} after its approvers acted, not approved")
@@ -644,13 +643,13 @@ class Co(s2.Co):
     def contract_order(self, check: b.Checker, item: str, qty: int, label: str) -> str:
         """A request for a contract item, approved by its rule or approver, and the order the worker makes from it."""
         prod = self.designation("Production Manager")
+        buyer = self.buyer()
         body = {"lines": [{"item_code": item, "qty": str(qty)}], "need_by": NEED_BY.isoformat(), "location": LOC,
                 "reason": "Shafts for the 0.5 HP pumps"}  # fmt: skip
-        r = self.call(prod, "POST", "/api/requisitions", body)
-        no = str(js(r).get("id") or "")
-        if not check(r.status_code == 200 and bool(no), f"{label}: the request was not made: {r.status_code} {r.text[:200]}"):
+        no = self.purchase_request(prod, body, check, label)
+        if not no:
             return ""
-        self.call(prod, "POST", f"/api/requisitions/{no}/submit", {"override_reason": f"{label}: a separate case"})
+        self.call(buyer, "POST", f"/api/requisitions/{no}/submit", {"override_reason": f"{label}: a separate case"})
         self.approve(no)
         self.work()
         orders = [x[0] for x in self.q("select distinct po_no from po_line where request_no = :r order by 1", r=no)]

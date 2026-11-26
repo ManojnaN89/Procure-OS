@@ -349,6 +349,7 @@ def _use(
 ) -> None:
     """P1-use: on 4 Jan 2027 production asks for 120 kg; the director approves; the worker sources and orders."""
     prod, pm = co.login("production"), co.login("purchasemanager")
+    buyer = co.login("buyer")
     want = oracle.award_value([(f.WIRE, 120, "880.00")], "SUP-005", f.LOC)
     rule, approver = oracle.approver(want["total"], frozenset({co.login("buyer")}))
     f.self_check(check, oracle, "P1-use", want, rule, approver)
@@ -359,15 +360,11 @@ def _use(
         )
         body = {"lines": [{"item_code": f.WIRE, "qty": "120"}], "need_by": "2027-01-20", "location": f.LOC,
                 "reason": "E117 winding wire on the new contract"}  # fmt: skip
-        r = co.call(prod, "POST", "/api/requisitions", body)
-        no = str(js(r).get("id") or "")
-        if not check(
-            r.status_code == 200 and bool(no),
-            f"P1-use: the request was not made: {r.status_code} {r.text[:200]}",
-        ):
+        no = co.purchase_request(prod, body, check, "P1-use")
+        if not no:
             return
         co.call(
-            prod,
+            buyer,
             "POST",
             f"/api/requisitions/{no}/submit",
             {"override_reason": "E117: a separate case"},

@@ -57,7 +57,6 @@ def run(ctx: Any) -> Outcome:
 
 def _run(ctx: Any) -> Outcome:
     from fastapi.testclient import TestClient
-
     from p2p.main import app
 
     out = Outcome(True)
@@ -114,6 +113,7 @@ def _ordered(check: b.Checker, co: s2.Co, mr: str, item: str) -> tuple[s2.Stock,
 def _ack(check: b.Checker, co: s2.Co, st: s2.Stock, po: str, mr: str, items: list[str], promised: date) -> None:
     r = co.acknowledge(po, promised, ACK_DAY)
     check(r.status_code == 200, f"{co.name}: acknowledging {po} answered {r.status_code}: {r.text[:200]}")
+    co.confirm_checks()
     st.today = ACK_DAY
     for item in items:
         st.promise(mr, item, promised)
@@ -253,6 +253,7 @@ def _t1_t2(out: Outcome, check: b.Checker, co: s2.Co, other: s2.Co) -> None:
         r = co.call(co.role("store"), "POST", "/api/inventory/count",
                     {"item_code": "RM-01", "location": CKN, "counted_qty": "20", "reason": "Found in bay 4"})  # fmt: skip
     check(r.status_code == 200, f"T2: the count answered {r.status_code}: {r.text[:200]}")
+    co.confirm_checks()
     blind = s2.copy_state(st, s2.Wrong(date_blind=True))
     st.count("RM-01", CKN, Decimal(20))
     blind.count("RM-01", CKN, Decimal(20))
@@ -271,6 +272,7 @@ def _t1_t2(out: Outcome, check: b.Checker, co: s2.Co, other: s2.Co) -> None:
     check(r.status_code == 200, f"T2: the receipt answered {r.status_code}: {r.text[:200]}")
     st.today = arrive
     st.arrive("MO-1", "RM-01", Decimal(50))
+    co.confirm_checks()
     obs = st.observe2()
     check(obs[("MO-1", "RM-01")]["reserved"] == 50 and (obs[(b.MRP_CKN, "RM-01")]["reserved"],
           obs[(b.MRP_CKN, "RM-01")]["requested"]) == (20, 100), "T2: the oracle does not give MO-1 50, MRP 20 / 100 "
@@ -313,6 +315,7 @@ def _t1b_t3(out: Outcome, check: b.Checker, co: s2.Co) -> None:
         asked, approved = co.policy("receiving_buffer_days", "1")
     check(asked.status_code == 202 and approved is not None and approved.status_code == 200, f"T3: the buffer change "
           f"answered {asked.status_code} / {getattr(approved, 'status_code', None)}")  # fmt: skip
+    co.confirm_checks()
     st.buffer = 1
     st.store_check({(ln.item, ln.loc) for ln in st.lines}, automatic=True)
     obs = st.observe2()
@@ -364,6 +367,7 @@ def _t4(check: b.Checker, co: s2.Co) -> None:
     states = []
     for d, risk in ((date(2026, 12, 4), 0), (date(2026, 12, 7), 50)):
         taken = co.run_job(d)
+        co.confirm_checks()
         check(taken >= 1, f"T4: the store_check job did not run on {d}")
         st.today = d
         st.store_check(None, automatic=True)
@@ -403,6 +407,7 @@ def _bt1(out: Outcome, check: b.Checker, co: s2.Co, other: s2.Co) -> None:
     check(r.status_code == 200, f"BT1: the burn-in decision answered {r.status_code}: {r.text[:200]}")
     st.decide("MN-01", BLR, "quarantine", Decimal(2), b.Z)
     blind.decide("MN-01", BLR, "quarantine", Decimal(2), b.Z)
+    co.confirm_checks()
     obs = st.observe2()
     check((obs[(b.ENG, "MN-01")]["reserved"], obs[(b.ENG, "MN-01")]["at_risk"]) == (2, 2), "BT1: the oracle does not "
           "give engineering's monitors 2 set aside, at risk 2 (self-check)", "medium")  # fmt: skip
@@ -425,6 +430,7 @@ def _bt2(out: Outcome, check: b.Checker, co: s2.Co) -> None:
         asked, approved = co.policy("receiving_buffer_days", "2")
     check(asked.status_code == 202 and approved is not None and approved.status_code == 200, f"BT2: the buffer change "
           f"answered {asked.status_code} / {getattr(approved, 'status_code', None)}")  # fmt: skip
+    co.confirm_checks()
     cal = s2.copy_state(st, s2.Wrong(calendar_buffer=True))
     for s in (st, cal):
         s.buffer = 2

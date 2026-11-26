@@ -20,6 +20,7 @@ from typing import Any
 
 import env
 import lib
+import material_intake
 import yaml
 from lib import Outcome
 
@@ -27,8 +28,8 @@ ID = "E33"
 # Block 13 (spec 10.1): an order is received after supply and closes only on settlement, with closed_at (D-12).
 TITLE = "The main demo company completes the whole flow, from low stock to a paid invoice, with separate people for each job"
 REQUIREMENT = (
-    "Phase 1: request, approval, price or quotation, order with GST, receipt, invoice match, payment run, closing; "
-    "requester, approver, receiver, invoice enterer and payer differ for the same case; "
+    "Phase 1: request, store confirmation, approval, price or quotation, order with GST, receipt, invoice match, "
+    "payment run, closing; requester, approver, receiver, invoice enterer and payer differ for the same case; "
     "Rs 10,000 approves itself, up to Rs 1,00,000 the plant head, above that the director; orders above Rs 1,00,000 the "
     "purchase manager; payment runs the director"
 )
@@ -39,7 +40,7 @@ CENT = Decimal("0.01")
 ASKED = 3  # suppliers asked for a quotation (the platform's default `rfq_supplier_count`)
 # what the production manager asks for: impellers (on the castings contract), seals (inspected on arrival) and copper
 # winding wire (enough to go above the plant head's limit)
-WANTED = {"RM-03": Decimal(100), "RM-07": Decimal(100), "RM-08": Decimal(120)}
+WANTED = {"RM-03": Decimal(100), "RM-07": Decimal(100), "RM-08": Decimal(170)}
 QUOTES = {  # the buyer types these in: supplier -> item -> price
     "SUP-002": {"RM-07": "94"},
     "SUP-003": {"RM-07": "97", "RM-08": "915"},
@@ -64,7 +65,7 @@ def _run(ctx: Any) -> Outcome:
     from fastapi.testclient import TestClient
     from p2p.formulas.calendar import pin_today
     from p2p.main import app
-    from p2p.platform import demo, routing, worker
+    from p2p.platform import demo, routing, users, worker
     from sqlalchemy import text
     from sqlalchemy.orm import Session
 
@@ -91,7 +92,7 @@ def _run(ctx: Any) -> Outcome:
         found = re.match(r"^(\S+@\S+)\s+(\S+)\s+#\s*(.+) \((\w+)\)$", line)
         if found:
             people[found.group(3)] = (found.group(1), found.group(2))
-    check(len(people) == 11, f"expected 11 logins (nine roles, quality and a second administrator), found {len(people)}")
+    check(len(people) == 12, f"expected 12 logins (nine roles, quality, planner and a second administrator), found {len(people)}")
     tokens: dict[str, dict[str, str]] = {}
 
     def who(designation: str) -> dict[str, str]:
@@ -208,7 +209,16 @@ def _run(ctx: Any) -> Outcome:
         )
 
     # ---- 2. the production manager's request, approved by the person the band names -------------
-    value = sum((qty * lib.D(items[c]["standard_price"]) for c, qty in WANTED.items()), Decimal(0))
+    # the store first sets aside what the shelf holds; only the shortfall becomes the purchase request
+    contract_row = next(p for p in prices if p["item_code"] == "RM-03" and p["contract_code"])
+    bought = {
+        c: max(qty - on_hand.get(c, Decimal(0)), Decimal(0)) for c, qty in WANTED.items()
+    }
+    bought = {c: max(qty, lib.D(items[c]["moq"] or "0")) for c, qty in bought.items() if qty > 0}
+    value = sum(
+        (qty * (lib.D(contract_row["price"]) if c == "RM-03" else lib.D(items[c]["standard_price"]))
+         for c, qty in bought.items()), Decimal(0)
+    )  # fmt: skip
     raised = call(
         REQUESTER,
         "POST",
@@ -220,8 +230,22 @@ def _run(ctx: Any) -> Outcome:
             "reason": "Materials for the November pumps",
         },
     ).json()
-    request_no = str(raised.get("id"))
-    call(REQUESTER, "POST", f"/api/requisitions/{request_no}/submit", {})
+    request_no = str(raised.get("id") or "")
+    if not request_no:
+        mr_nos = [str(n) for n in raised.get("material_request_nos") or []]
+        requests, problems = material_intake.confirm_intake(
+            db, slug, int(users.user_id_by_email(slug, "store@apexpumps.example") or 0), mr_nos
+        )
+        for problem in problems:
+            check(False, f"the store confirmation failed: {problem}")
+        if len(requests) != 1:
+            check(False, f"the stocked request raised {requests}, expected one shortfall draft")
+            return out
+        request_no = requests[0]
+    if not request_no:
+        check(False, "the production request made neither a purchase request nor a material request")
+        return out
+    call(BUYER, "POST", f"/api/requisitions/{request_no}/submit", {})
     stored = q("select total_value, status from request where no = :n", n=request_no)
     check(
         bool(stored) and money(stored[0][0]) == money(value),
@@ -248,7 +272,7 @@ def _run(ctx: Any) -> Outcome:
     contract_pos = q("select no, supplier_code, taxable from po where contract_code is not null")
     check(
         [(c[1], money(c[2])) for c in contract_pos]
-        == [(contract["supplier_code"], money(100 * lib.D(contract["price"])))],
+        == [(contract["supplier_code"], money(bought["RM-03"] * lib.D(contract["price"])))],
         f"the impellers should be ordered from the contract supplier at its price: {[tuple(c) for c in contract_pos]}",
     )
     rfqs = {r[1]: r[0] for r in q("select no, request_no from rfq order by no")}
@@ -334,9 +358,9 @@ def _run(ctx: Any) -> Outcome:
         r[1]: r for r in q("select no, supplier_code, status, taxable, cgst, sgst, igst, total from po order by no")
     }
     expected_lines = {
-        contract["supplier_code"]: ("RM-03", WANTED["RM-03"], lib.D(contract["price"])),
-        cheapest["RM-07"]: ("RM-07", WANTED["RM-07"], Decimal(QUOTES[cheapest["RM-07"]]["RM-07"])),
-        cheapest["RM-08"]: ("RM-08", WANTED["RM-08"], Decimal(QUOTES[cheapest["RM-08"]]["RM-08"])),
+        contract["supplier_code"]: ("RM-03", bought.get("RM-03", Decimal(0)), lib.D(contract["price"])),
+        cheapest["RM-07"]: ("RM-07", bought.get("RM-07", Decimal(0)), Decimal(QUOTES[cheapest["RM-07"]]["RM-07"])),
+        cheapest["RM-08"]: ("RM-08", bought.get("RM-08", Decimal(0)), Decimal(QUOTES[cheapest["RM-08"]]["RM-08"])),
         BELT_QUOTE[0]: ("SP-01", restock.get("SP-01", Decimal(0)), Decimal(BELT_QUOTE[1])),
     }
     check(sorted(orders) == sorted(expected_lines), f"one order per supplier expected, found {sorted(orders)}")
@@ -480,9 +504,9 @@ def _run(ctx: Any) -> Outcome:
     plan_run = call(FINANCE, "POST", "/api/payment-runs", {"run_date": PAY_DAY.isoformat(), "window_days": 7}).json()
     run_no = plan_run.get("run") or plan_run.get("id") or plan_run.get("no")
     check(bool(run_no), f"no run number in {plan_run}")
-    rows = q("select supplier_code, amount from payment where run_no = :r order by supplier_code", r=run_no)
+    rows = q("select no, supplier_code, amount from payment where run_no = :r order by supplier_code", r=run_no)
     check(
-        [r[0] for r in rows] == sorted(orders),
+        [r[1] for r in rows] == sorted(orders),
         f"one payment per supplier expected: {[tuple(r) for r in rows]}",
     )
     check(
@@ -506,7 +530,7 @@ def _run(ctx: Any) -> Outcome:
     bank_file = call(FINANCE, "POST", f"/api/payment-runs/{run_no}/file").json()
     lines = [ln for ln in bank_file["file"].splitlines() if ln.strip()]
     check(len(lines) >= 5, f"the bank file should list four payments below its header: {len(lines)} lines")
-    paid_total = sum((lib.D(r[1]) for r in rows), Decimal(0))
+    paid_total = sum((lib.D(r[2]) for r in rows), Decimal(0))
     check(
         paid_total
         == sum(
@@ -515,7 +539,7 @@ def _run(ctx: Any) -> Outcome:
         "the run should pay exactly what the four invoices add up to (no tax at source below the threshold)",
     )
     statement = ["date,utr,narration,debit,credit"]
-    for n, (pay_no, amount) in enumerate(rows, start=1):
+    for n, (pay_no, _supplier, amount) in enumerate(rows, start=1):
         utr = f"HDFC{PAY_DAY:%y%m%d}{n:08d}"
         recorded = client.post(
             f"/api/payments/{pay_no}/record",

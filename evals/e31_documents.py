@@ -201,7 +201,8 @@ def run(ctx) -> Outcome:
     for r in rows("history", "invoice_line"):
         csv_lines[r["invoice_no"]].append(r)
     key_wrong = 0
-    for d in invoices:
+    linked = [d for d in invoices if d["dataset_invoice"] in csv_inv]
+    for d in linked:
         row, e = csv_inv[d["dataset_invoice"]], d["expected"]
         same = (e["invoice_number"], e["invoice_date"], D(e["total"]), e["supplier_gstin"], e["buyer_gstin"], bool(e["irn"])) == (
             row["supplier_invoice_no"], row["invoice_date"], D(row["total"]), row["supplier_gstin"], row["buyer_gstin"], bool(row["irn"])
@@ -220,11 +221,11 @@ def run(ctx) -> Outcome:
             for r in rows("history", "email_message")
             if r["kind"] in ("quote_cover", "decline_rfq") and r["direction"] == "in"
         )
-        out.metrics["files vs rows"] = f"invoices {len(invoices)}/{want_inv}, replies {len(replies)}/{want_mail}"
-        if (len(invoices), len(replies)) != (want_inv, want_mail):
+        out.metrics["files vs rows"] = f"invoices {len(linked)}/{want_inv}, replies {len(replies)}/{want_mail}"
+        if (len(linked), len(replies)) != (want_inv, want_mail):
             out.find(
                 "high",
-                f"documents are missing: invoices {len(invoices)} of {want_inv}, replies {len(replies)} of {want_mail}",
+                f"documents are missing: invoices {len(linked)} of {want_inv}, replies {len(replies)} of {want_mail}",
             )
     missing = [d["file"] for d in documents if not (docs_dir / d["file"]).is_file()]
     if missing:

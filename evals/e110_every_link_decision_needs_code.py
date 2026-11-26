@@ -28,7 +28,7 @@ import block1 as b
 import block4 as k
 import env
 import lib
-from block1 import D, js
+from block1 import D
 from lib import Outcome
 from sqlalchemy import text
 
@@ -124,11 +124,10 @@ def request_chain(co: k.Co, oracle: k.Oracle, item: str, value: Decimal, request
 
 def make_request(check: b.Checker, co: k.Co, by: str, item: str, qty: int, loc: str, label: str) -> str:
     body = {"lines": [{"item_code": item, "qty": str(qty)}], "need_by": NEED_BY, "location": loc, "reason": label}
-    r = co.call(by, "POST", "/api/requisitions", body)
-    no = str(js(r).get("id") or "")
-    if not check(r.status_code == 200 and bool(no), f"{label}: the request was not made: {r.status_code} {r.text[:200]}"):
+    no = co.purchase_request(by, body, check, label)
+    if not no:
         return ""
-    r = co.call(by, "POST", f"/api/requisitions/{no}/submit", {"override_reason": f"{label}: a separate case"})
+    r = co.call(co.login("buyer"), "POST", f"/api/requisitions/{no}/submit", {"override_reason": f"{label}: a separate case"})
     check(r.status_code == 200, f"{label}: submitting {no} answered {r.status_code} {r.text[:200]}")
     co.work()
     return no

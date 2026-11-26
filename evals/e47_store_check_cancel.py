@@ -15,6 +15,7 @@ from collections import defaultdict
 from decimal import Decimal
 
 import lib
+import material_intake
 from e37_material_requests import on_hand_at_cutoff
 from e38_combined_budget import upload
 from fastapi.testclient import TestClient
@@ -24,7 +25,8 @@ from sqlalchemy import text
 ID = "E47"
 TITLE = "Cancelling a production order releases its stock to the next order at once, never stocked and bought twice"
 REQUIREMENT = (
-    "Plan P1-30 and step 2 of the flow: cancelling an order releases its reservation (a reason is needed; only the "
+    "Plan P1-30 and step 2 of the flow (D-4): Run store check proposes the allocation and the storekeeper confirms it "
+    "before anything is set aside or bought; cancelling an order releases its reservation (a reason is needed; only the "
     "store; once); the freed stock is set aside at once for the open orders earliest need-by first, each up to what it "
     "still lacks, never more than is on the shelf; a purchase request still open for that shortfall is cut by as much "
     "(set aside plus timely coming never exceeds the need, rule Q17) and the next check buys nothing; purchase requests made only for "
@@ -181,11 +183,30 @@ def run(ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
         out.find("high", f"the stock loaded differs from the replayed history for {differ}")
 
     # 1. the first check
+    db.rollback()
     resp = client.post("/api/material-requests/check", json={}, headers=store)
     if resp.status_code != 200:
         out.find("high", f"the store check answered {resp.status_code}: {resp.text[:200]}")
         return out
-    made = {c["order_no"]: (c["purchase_request"] or {}).get("no") for c in resp.json()["checked"]}
+    mr_nos = list(by_order.values())
+    _, proposal_problems = material_intake.proposed(db, mr_nos)
+    for problem in proposal_problems:
+        out.find("high", f"the first store check was not a D-4 proposal: {problem}")
+    if any(c.get("purchase_request") is not None for c in resp.json()["checked"]):
+        out.find("high", "the first store check bought before the store confirmed it")
+    _created, confirmation_problems = material_intake.confirm_intake(
+        db, world.slug, world.logins["Store"], mr_nos
+    )
+    for problem in confirmation_problems:
+        out.find("high", problem)
+    made: dict[str, str] = {}
+    for order, request_no in db.execute(
+        text(
+            "select m.order_no, b.request_no from material_request_buy b "
+            "join material_request_line l on l.id = b.mr_line_id join material_request m on m.no = l.mr_no"
+        )
+    ):
+        made[str(order)] = str(request_no)
     wrong_first = compare("first check", want_first)
     over_shelf("first check")
 
@@ -204,12 +225,16 @@ def run(ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
 
     # 3. the cancel: everything it held goes back; its purchase request, not yet with the buyer, is cut to nothing and
     # cancelled (Q21, decided 20 Nov; before, it stayed for the buyer)
+    db.rollback()
     resp = client.post(
         f"/api/material-requests/{mr}/cancel", json={"reason": "The customer called the order off"}, headers=store
     )
     if resp.status_code != 200:
         out.find("high", f"cancelling {mr} answered {resp.status_code}: {resp.text[:200]}")
         return out
+    _, event_problems = material_intake.confirm_pending(db, world.slug, world.logins["Store"])
+    for problem in event_problems:
+        out.find("high", problem)
     left = resp.json()["purchase_requests_left"]
     if left or resp.json().get("cases"):
         out.find("high", f"the cancel left purchase requests {left} for the buyer; none was with the buyer")
@@ -245,10 +270,16 @@ def run(ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
     }  # every shortfall was requested by the first check, so what stock does not cover stays requested
     cut_wrong = cover_wrong(want_coming)
     requests_before = db.execute(text("select count(*) from request")).scalar_one()
+    db.rollback()
     resp = client.post("/api/material-requests/check", json={}, headers=store)
     if resp.status_code != 200:
         out.find("high", f"the store check after the cancel answered {resp.status_code}: {resp.text[:200]}")
         return out
+    _, second_problems = material_intake.confirm_pending(
+        db, world.slug, world.logins["Store"], [str(c["no"]) for c in resp.json()["checked"]]
+    )
+    for problem in second_problems:
+        out.find("high", problem)
     db.rollback()
     if compare("the check after the cancel", want_second) or cover_wrong(want_coming):
         out.find("high", "the store check after the cancel moved stock or cover again")
@@ -286,6 +317,7 @@ def run(ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
         {"n": nxt_mr},
     ).one()
     before = dict(db.execute(text("select item_code, on_hand from stock_level")).all())
+    db.rollback()
     too_much = client.post(
         f"/api/material-requests/{nxt_mr}/issue", json={"lines": {str(line_no): str(reserved + 1)}}, headers=store
     ).status_code
