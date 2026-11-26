@@ -10,7 +10,7 @@ the database. The company must have no requests yet, and the database must be on
 What it leaves behind (dates are relative to today):
 
     a quotation request from the stock check waiting to be sent,
-    a draft, a request waiting for the plant head, one waiting for the director,
+    a draft, a request the store's check found short waiting for the plant head, one waiting for the director,
     a quotation request sent with quotes in and waiting for an award,
     an order made from an award and waiting for the purchase manager, an approved order waiting to be sent,
     a sent and acknowledged order at version 2 (its delivery terms changed: the versions can be compared), a
@@ -35,10 +35,12 @@ from sqlalchemy.orm import Session
 
 import p2p.platform.demo as demo
 from p2p.agents import autonomy
+from p2p.formulas import material as material_rules
 from p2p.formulas.calendar import business_today, pin_today, today_is_pinned
 from p2p.invoices import bank_statement, settlement
 from p2p.main import app
 from p2p.platform import audit, routing, tenants, users, worker
+from p2p.receiving import stock as stock_service
 from p2p.requests import replenishment
 from p2p.sourcing import closing
 
@@ -145,19 +147,49 @@ class _Run:
 
     # ---- requests -------------------------------------------------------------------------------------
 
-    def request(self, lines: list[tuple[str, int]], why: str, *, submit: bool = True, gap: int = 0) -> str:
+    def free_stock(self, item: str) -> Decimal:
+        """What the store can set aside of an item at the plant now: the figure a check works from (usable stock less what
+        other open material requests hold, less the safety stock)."""
+        found = stock_service.stock_levels(self.db, location=LOCATION, item=item)
+        if not found:
+            return Decimal(0)
+        level = found[0]
+        return max(material_rules.free_stock(level.on_hand, level.reserved, level.safety_stock), Decimal(0))
+
+    def stocked_request(self, lines: list[tuple[str, int]], why: str, *, submit: bool = True, gap: int = 0) -> str:
+        """A request for stocked items, made the way the people make it: the production manager asks the store (a material
+        request and the check it proposes), a storekeeper confirms what is in stock, and the draft request for the rest is
+        submitted. `lines` is what is to be bought: the store is asked for that much more than it holds, so its check
+        leaves exactly that to buy. Returns the request number."""
+        wanted = [(code, qty + int(self.free_stock(code))) for code, qty in lines]
         made = self.call(
             REQUESTER,
             "POST",
             "/api/requisitions",
             {
-                "lines": [{"item_code": code, "qty": str(qty)} for code, qty in lines],
+                "lines": [{"item_code": code, "qty": str(qty)} for code, qty in wanted],
                 "need_by": self.day(7 + gap * GAP),
                 "location": LOCATION,
                 "reason": why,
             },
         )
-        no = str(made["id"])
+        asked = list(made.get("material_request_nos") or [])
+        if len(asked) != 1:
+            raise demo.DemoError(f"{why} should ask the store for one material request, asked {asked}")
+        checks = self.call(STORE, "GET", f"/api/store-checks?mr_no={asked[0]}")
+        if len(checks) != 1:
+            raise demo.DemoError(f"{asked[0]} should have one stock check waiting, has {len(checks)}")
+        confirmed = self.call(STORE, "POST", f"/api/store-checks/{checks[0]['no']}/confirm", {})
+        left = list(confirmed.get("requests") or [])
+        if len(left) != 1:
+            raise demo.DemoError(f"the store check on {asked[0]} should leave one draft request, left {left}")
+        no = str(left[0])
+        bought = {
+            str(row[0]): int(Decimal(row[1]))
+            for row in self.q("select item_code, qty from request_line where request_no = :n", n=no)
+        }
+        if bought != dict(lines):
+            raise demo.DemoError(f"the store check on {asked[0]} should leave {lines} to buy, left {bought}")
         if submit:
             self.call(REQUESTER, "POST", f"/api/requisitions/{no}/submit", {"override_reason": "A separate job"})
         return no
@@ -184,7 +216,7 @@ class _Run:
         """A request for a contract item, approved, and the order the worker makes from the contract price. A later
         request for an item already used is dated a fortnight further on, so it is not taken for a repeat."""
         self._used[item] = self._used.get(item, -1) + 1
-        no = self.request([(item, qty)], why, gap=self._used[item])
+        no = self.stocked_request([(item, qty)], why, gap=self._used[item])
         self.approve_request(no)
         self.work()
         orders = self.orders_of(no)
@@ -282,6 +314,16 @@ class _Run:
         self.send_order(po)
         self.receive(po)
         return po
+
+    def close_balance(self, po: str, reason: str) -> None:
+        """The buyer closes what is still to come. Supply is often still needed by a production order, so the rules name a
+        person and the purchase manager approves it; the balance must end closed, not waiting for someone."""
+        asked = self.call(BUYER, "POST", f"/api/purchase-orders/{po}/close-balance", {"reason": reason})
+        if asked.get("status") == "waiting_approval":
+            self.call(PURCHASE_MANAGER, "POST", f"/api/admin/proposals/{asked['proposal_id']}/approve", {})
+        closed = self.q("select status from po_short_close where po_no = :p order by id desc limit 1", p=po)
+        if not closed or closed[0][0] != "closed":
+            raise demo.DemoError(f"the balance of {po} should close, is {closed}")
 
     # ---- invoices and payment ---------------------------------------------------------------------------
 
@@ -444,13 +486,14 @@ def _early(run: _Run) -> None:
             {"item_code": item, "location": LOCATION, "qty": "22", "reference": "Used on the line"},
         )
 
-    # New requests by the production manager: one kept as a draft, one for each approver
-    _stage(run, EARLY[1], run.request([("RM-06", 100)], "Bearings for the 1 HP pumps", submit=False))
-    _stage(run, EARLY[2], run.request([("RM-08", 20)], "Winding wire for the rewinding job"))
-    _stage(run, EARLY[3], run.request([("RM-01", 200)], "Motor bodies for the next quarter"))
+    # New requests by the production manager, each checked by the store: what its check finds short waits as the store
+    # leaves it (a draft), for the plant head, and for the director
+    _stage(run, EARLY[1], run.stocked_request([("RM-06", 100)], "Bearings for the 1 HP pumps", submit=False))
+    _stage(run, EARLY[2], run.stocked_request([("RM-08", 20)], "Winding wire for the rewinding job"))
+    _stage(run, EARLY[3], run.stocked_request([("RM-01", 200)], "Motor bodies for the next quarter"))
 
     # A small request approves itself; its quotation request is sent, suppliers answer, nobody has awarded it yet
-    no = run.request([("RM-09", 50)], "Capacitors for the 1 HP pumps")
+    no = run.stocked_request([("RM-09", 50)], "Capacitors for the 1 HP pumps")
     run.work()
     rfq, proposal = run.rfq_of(no)
     run.send_rfq(rfq, proposal)
@@ -462,7 +505,7 @@ def _early(run: _Run) -> None:
 def _later(run: _Run) -> None:
     # Copper wire: a large request the director approves, a quotation request sent, quotes from the suppliers asked,
     # one awarded; the order is above the purchase manager's threshold and waits for her
-    no = run.request([("RM-08", 120)], "Winding wire for the December production")
+    no = run.stocked_request([("RM-08", 120)], "Winding wire for the December production")
     run.approve_request(no)
     run.work()
     rfq, proposal = run.rfq_of(no)
@@ -513,14 +556,14 @@ def _later(run: _Run) -> None:
     run.work()
     _stage(run, LATER[9], first["invoice"])
 
-    # Block 13: a part-delivered contract order whose balance the buyer closes below the limit; supply is complete and
-    # the money is still open, so the order waits for its invoice and settlement
+    # Block 13: a part-delivered contract order whose balance the buyer closes (the purchase manager approves it, since
+    # the production order still needs it); supply is complete and the money is still open, so the order waits for its
+    # invoice and settlement
     _, po = run.contract_order("RM-05", 10, "Shafts for the January service kits")
     run.approve_order(po)
     run.send_order(po)
     run.receive(po, Decimal("0.5"))
-    run.call(BUYER, "POST", f"/api/purchase-orders/{po}/close-balance",
-             {"reason": "The supplier cannot make the rest this quarter"})  # fmt: skip
+    run.close_balance(po, "The supplier cannot make the rest this quarter")
     _stage(run, LATER[13], po)
 
     po = run.received_order("RM-04", 10, "Impellers for the service centre")
@@ -568,17 +611,13 @@ def _later(run: _Run) -> None:
         raise demo.DemoError(f"the two bearings above {po} should wait for the buyer")
     _stage(run, LATER[13], po)
 
-    # A short-closed order: part came, the balance closed at once (the rule's first band), and the invoice for what came
-    # waits unpaid: supply done, money open (block 13)
+    # A short-closed order: part came, the balance closed (the purchase manager approves it, since the production order
+    # still needs it), and the invoice for what came waits unpaid: supply done, money open (block 13)
     _, po = run.contract_order("RM-05", 10, "Seals for the service team")
     run.approve_order(po)
     run.send_order(po)
     run.receive(po, Decimal("0.6"))
-    closed = run.call(
-        BUYER, "POST", f"/api/purchase-orders/{po}/close-balance", {"reason": "The supplier stopped making the rest"}
-    )
-    if closed.get("status") != "closed":
-        raise demo.DemoError(f"the balance of {po} should close at once, is {closed.get('status')}")
+    run.close_balance(po, "The supplier stopped making the rest")
     if run.invoice(po, qty=Decimal("6")).get("status") != "approved":
         raise demo.DemoError(f"the invoice for the part received on {po} should be approved")
     _stage(run, LATER[15], po)
@@ -606,7 +645,7 @@ def _period(run: _Run) -> None:
 def _quotes(run: _Run) -> None:
     """Block 6: copper wire quoted above the last price paid (a negotiation brief for the buyer), and a quotation
     request sent a fortnight ago that closed with one quote of three (the morning job's case for the buyer)."""
-    no = run.request([("RM-08", 500)], "Winding wire for the January production", gap=2)
+    no = run.stocked_request([("RM-08", 500)], "Winding wire for the January production", gap=2)
     run.approve_request(no)
     run.work()
     rfq, proposal = run.rfq_of(no)
@@ -623,7 +662,7 @@ def _quotes(run: _Run) -> None:
     was = business_today() if today_is_pinned() else None
     pin_today(run.today - timedelta(days=14))
     try:
-        short = run.request([("RM-08", 100)], "Winding wire for the export order", gap=3)
+        short = run.stocked_request([("RM-08", 100)], "Winding wire for the export order", gap=3)
         run.approve_request(short)
         run.work()
         rfq, proposal = run.rfq_of(short)

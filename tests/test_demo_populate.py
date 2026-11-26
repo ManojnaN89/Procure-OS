@@ -10,8 +10,8 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from p2p.formulas.calendar import business_today
-from p2p.platform import demo, mail, routing, tenants
-from p2p.platform.demo_cases import EARLY, LATER, STAGES, Populated, populate
+from p2p.platform import demo, mail, routing, tenants, users
+from p2p.platform.demo_cases import EARLY, LATER, REQUESTER, STAGES, STORE, Populated, populate
 
 
 @dataclass
@@ -63,6 +63,14 @@ def pending_approver(f: Filled, no: str) -> tuple[object, ...]:
     )
 
 
+def login_of(f: Filled, designation: str) -> int:
+    """The login that acts as this person: what the audit rows name as the actor."""
+    email = str(one(f, "select email from org_user where designation = :d", d=designation)[0])
+    found = users.user_id_by_email(f.slug, email)
+    assert found is not None, f"{designation} has no login"
+    return found
+
+
 def test_the_stock_check_made_a_quotation_request_that_waits_for_a_buyer(filled: Filled) -> None:
     rfq = first_number(filled, EARLY[0])
     status, proposal_status = one(
@@ -75,6 +83,45 @@ def test_the_new_requests_are_a_draft_one_for_the_plant_head_and_one_for_the_dir
     assert one(filled, "select status from request where no = :n", n=filled.result.cases[EARLY[1]]) == ("draft",)
     assert pending_approver(filled, filled.result.cases[EARLY[2]]) == ("submitted", "U07")  # the plant head
     assert pending_approver(filled, filled.result.cases[EARLY[3]]) == ("submitted", "U09")  # the director
+
+
+def test_the_request_for_the_plant_head_is_what_the_store_check_left_short(filled: Filled) -> None:
+    """The store is asked for the wire (a material request), a storekeeper confirms the check it proposed, and the draft
+    for what is short is the request the production manager submits: none of it is typed or cut by the demo."""
+    no = filled.result.cases[EARLY[2]]
+    mr_no, source, status, confirmed_by, set_aside, short = one(
+        filled,
+        "select m.no, r.source_ref, c.status, c.confirmed_by, l.from_stock, l.uncovered "
+        "from request r join material_request_buy b on b.request_no = r.no "
+        "join material_request_line ml on ml.id = b.mr_line_id join material_request m on m.no = ml.mr_no "
+        "join stock_check c on c.mr_no = m.no join stock_check_line l on l.check_id = c.id "
+        "where r.no = :n",
+        n=no,
+    )
+    assert (source, status) == (mr_no, "confirmed")  # cut for the material request, from the check it was confirmed on
+    assert confirmed_by == f"user:{login_of(filled, STORE)}"
+    assert set_aside > 0 and short > 0  # type: ignore[operator]
+    assert one(filled, "select qty from request_line where request_no = :n", n=no) == (short,)  # exactly what was short
+
+
+def test_the_store_proposed_and_confirmed_while_the_requester_submitted(filled: Filled) -> None:
+    """Every step is written by the person the walk-through shows doing it: the system proposes the check, the storekeeper
+    confirms it and cuts the draft, the production manager submits that draft."""
+    no = filled.result.cases[EARLY[2]]
+    mr_no = str(one(filled, "select source_ref from request where no = :n", n=no)[0])
+
+    def actor(action: str, entity_id: str) -> tuple[object, ...]:
+        return one(
+            filled,
+            "select actor_type, actor_id from audit_event where action = :a and entity_id = :e order by id desc limit 1",
+            a=action,
+            e=entity_id,
+        )
+
+    assert actor("stock_check.propose", mr_no) == ("service", "system")
+    assert actor("stock_check.confirm", mr_no) == ("user", str(login_of(filled, STORE)))
+    assert actor("request.create", no) == ("user", str(login_of(filled, STORE)))  # the draft the confirmation cut
+    assert actor("request.submit", no) == ("user", str(login_of(filled, REQUESTER)))
 
 
 def test_one_quotation_request_is_sent_with_quotes_in_and_not_awarded(filled: Filled) -> None:
