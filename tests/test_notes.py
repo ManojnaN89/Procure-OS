@@ -7,9 +7,10 @@ from datetime import date
 from decimal import Decimal
 
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy import text
 from sqlalchemy.orm import Session
-from test_invoices import TODAY, _goods, _invoice, _row, ledger  # noqa: F401 - fixtures
+from test_invoices import BUYER_GSTIN, S1_GSTIN, TODAY, _goods, _headers, _invoice, _row, ledger  # noqa: F401 - fixtures
 from test_orders import shop  # noqa: F401 - fixtures
 from test_payments import (
     _due_on,
@@ -22,8 +23,10 @@ from test_sourcing import Outbox, db, outbox  # noqa: F401 - fixtures
 
 from p2p.invoices import notes
 from p2p.invoices.service import InvoiceError
+from p2p.main import app
 
 D = Decimal
+client = TestClient(app)
 
 
 def _credit_note(ledger_: Session, ref: str, qty: str, price: str, *, number: str = "CN-9") -> str:
@@ -117,3 +120,39 @@ def test_a_debit_note_from_a_recovery_claim_is_named_on_the_claim_and_settles_it
 
 
 # ---- the API and its reads --------------------------------------------------------------------
+
+
+def test_an_unlinked_credit_note_uses_header_amounts_and_waits_for_a_second_person(
+    ledger: Session, outbox: Outbox
+) -> None:  # noqa: F811
+    finance, _, ap = _people(ledger)
+    payload = {
+        "supplier_code": "S1",
+        "supplier_invoice_no": "CN-UNLINKED",
+        "invoice_date": str(TODAY),
+        "type": "credit_note",
+        "supplier_gstin": S1_GSTIN,
+        "buyer_gstin": BUYER_GSTIN,
+        "lines": [],
+        "taxable": "1000.00",
+        "cgst": "0.00",
+        "sgst": "0.00",
+        "igst": "180.00",
+        "total": "1180.00",
+    }
+
+    entered = client.post("/api/invoices", json=payload, headers=_headers(ledger.info["slug"], ap, "AP"))
+
+    assert entered.status_code in (200, 201)
+    no = entered.json()["invoice"]
+    assert ledger.execute(text("select status, taxable, total from invoice where no = :n"), {"n": no}).one() == (
+        "received",
+        D("1000.00"),
+        D("1180.00"),
+    )
+    own = client.post(f"/api/invoices/{no}/approve", json={}, headers=_headers(ledger.info["slug"], ap, "AP"))
+    assert own.status_code == 403
+    approved = client.post(
+        f"/api/invoices/{no}/approve", json={}, headers=_headers(ledger.info["slug"], finance, "Finance")
+    )
+    assert approved.status_code == 200 and approved.json()["status"] == "approved"

@@ -101,11 +101,16 @@ def _open_advances(db: Session, po_no: str) -> list[rules.OpenAdvance]:
 
 
 def _open_notes(db: Session, po_no: str) -> list[rules.OpenNote]:
+    """The supplier's notes that still have to be applied: those linked to this order, and an unlinked one (no order
+    line of ours on it) because nobody has said yet which order or invoice it corrects."""
     rows = db.execute(
         text(
-            "select distinct i.type, i.no from invoice i join invoice_line l on l.invoice_no = i.no "
-            "where l.po_no = :p and i.type in ('credit_note', 'debit_note') "
-            "and i.status not in ('paid', 'cancelled') order by i.no"
+            "select i.type, i.no from invoice i join po p on p.no = :p "
+            "where i.supplier_code = p.supplier_code and i.type in ('credit_note', 'debit_note') "
+            "and i.status not in ('paid', 'cancelled') and ("
+            "exists (select 1 from invoice_line l where l.invoice_no = i.no and l.po_no = :p) "
+            "or not exists (select 1 from invoice_line l where l.invoice_no = i.no and l.po_no is not null)) "
+            "order by i.no"
         ),
         {"p": po_no},
     ).all()
