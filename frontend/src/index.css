@@ -1,24 +1,74 @@
 @import "tailwindcss";
 
-/* The same tokens as the main app (ui/css/tokens.css): light, calm, one brand blue. See docs/ui-guide.md. */
+/* Geist (SIL Open Font License), the same files the main app serves from ui/vendor/geist — same origin, so the
+   admin gets the same face; the system fonts stand in when they are not there (for example `vite dev`). */
+@font-face {
+	font-family: "Geist";
+	font-style: normal;
+	font-weight: 400;
+	font-display: swap;
+	src: url("/vendor/geist/geist-sans-latin-400-normal.woff2") format("woff2");
+}
+@font-face {
+	font-family: "Geist";
+	font-style: normal;
+	font-weight: 500;
+	font-display: swap;
+	src: url("/vendor/geist/geist-sans-latin-500-normal.woff2") format("woff2");
+}
+@font-face {
+	font-family: "Geist";
+	font-style: normal;
+	font-weight: 600;
+	font-display: swap;
+	src: url("/vendor/geist/geist-sans-latin-600-normal.woff2") format("woff2");
+}
+@font-face {
+	font-family: "Geist";
+	font-style: normal;
+	font-weight: 700;
+	font-display: swap;
+	src: url("/vendor/geist/geist-sans-latin-700-normal.woff2") format("woff2");
+}
+@font-face {
+	font-family: "Geist Mono";
+	font-style: normal;
+	font-weight: 400;
+	font-display: swap;
+	src: url("/vendor/geist/geist-mono-latin-400-normal.woff2") format("woff2");
+}
+
+/* The same tokens as the main app (ui/css/tokens.css): a quiet working look — Geist, a warm paper canvas, white
+   cards with hairline borders, 14 px text, one teal for commitments. See docs/ui-guide.md. */
 :root {
 	color-scheme: light;
-	--canvas: #f4f6f9;
+	--canvas: #f6f6f3;
 	--background: #ffffff;
-	--foreground: #141c2b;
-	--muted: #edf0f4;
-	--muted-foreground: #5f6b7a;
-	--border: #e1e5eb;
-	--primary: #2453c7;
-	--primary-hover: #1c45ab;
+	--foreground: #1b1d1f;
+	--muted: #efefeb;
+	--muted-foreground: #62686f;
+	--border: #e2e2dc;
+	--border-strong: #cfcfc7;
+	--surface-muted: #fbfbf9;
+	--primary: #0b5f6a;
+	--primary-hover: #094f58;
 	--primary-foreground: #ffffff;
-	--danger: #b42318;
-	--success: #13683a;
-	--warning: #844600;
-	--ring: rgba(47, 107, 255, 0.35);
+	--danger: #b8322a;
+	--danger-soft: #fae5e2;
+	--danger-text: #a1261e;
+	--success: #1f7a44;
+	--success-soft: #e3f1e7;
+	--success-text: #1a6b3a;
+	--warning: #b26b00;
+	--warning-soft: #faeed3;
+	--warning-text: #855000;
+	--info: #2f64a8;
+	--info-soft: #e4edf8;
+	--info-text: #25508a;
+	--ring: rgba(11, 95, 106, 0.35);
 	--font-sans:
-		-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue",
-		Arial, "Noto Sans", sans-serif;
+		"Geist", "Segoe UI", system-ui, -apple-system, Roboto, Arial, "Noto Sans",
+		sans-serif;
 }
 
 @theme inline {
@@ -27,12 +77,23 @@
 	--color-muted: var(--muted);
 	--color-muted-foreground: var(--muted-foreground);
 	--color-border: var(--border);
+	--color-border-strong: var(--border-strong);
+	--color-surface-muted: var(--surface-muted);
 	--color-primary: var(--primary);
 	--color-primary-hover: var(--primary-hover);
 	--color-primary-foreground: var(--primary-foreground);
 	--color-danger: var(--danger);
+	--color-danger-soft: var(--danger-soft);
+	--color-danger-text: var(--danger-text);
 	--color-success: var(--success);
+	--color-success-soft: var(--success-soft);
+	--color-success-text: var(--success-text);
 	--color-warning: var(--warning);
+	--color-warning-soft: var(--warning-soft);
+	--color-warning-text: var(--warning-text);
+	--color-info: var(--info);
+	--color-info-soft: var(--info-soft);
+	--color-info-text: var(--info-text);
 	--font-sans: var(--font-sans);
 }
 
@@ -60,7 +121,7 @@ a.text-primary,
 
 /* one visible focus ring for every control, for keyboard use */
 :focus-visible {
-	outline: 2px solid #2f6bff;
+	outline: 2px solid var(--primary);
 	outline-offset: 2px;
 }
 

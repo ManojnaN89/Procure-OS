@@ -1,11 +1,12 @@
 import { cn } from "../../lib/utils";
 
+// the status soft/text pairs of the main app's tokens (ui/css/tokens.css)
 const tones: Record<string, string> = {
-	neutral: "bg-[#eef1f5] text-[#3b4554]",
-	success: "bg-[#e5f4eb] text-success",
-	danger: "bg-[#fdecec] text-danger",
-	warning: "bg-[#fff4de] text-warning",
-	info: "bg-[#e8effd] text-[#1c45ab]",
+	neutral: "bg-muted text-foreground",
+	success: "bg-success-soft text-success-text",
+	danger: "bg-danger-soft text-danger-text",
+	warning: "bg-warning-soft text-warning-text",
+	info: "bg-info-soft text-info-text",
 };
 
 const byStatus: Record<string, string> = {

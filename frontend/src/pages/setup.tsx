@@ -7,6 +7,7 @@ import { Field, Input } from "../components/ui/input";
 import { Table, Td, Th } from "../components/ui/table";
 import { api } from "../lib/api";
 import { can, useMe } from "../lib/me";
+import { cn } from "../lib/utils";
 import { ApprovalChains, Approvers } from "./setup-approvals";
 import {
 	BuyingRoute,
@@ -47,30 +48,61 @@ type Roles = {
 	permissions: { action: string; label: string; admin_only: boolean }[];
 };
 
-const TABS = [
-	{ id: "people", label: "People", need: ["admin.users"] },
-	{ id: "roles", label: "Roles", need: ["admin.users"] },
-	{ id: "approvers", label: "Approvers", need: ["admin.rules"] },
-	{ id: "chains", label: "Approval chains", need: ["admin.rules"] },
-	{ id: "route", label: "Buying route", need: ["admin.rules"] },
-	{ id: "selection", label: "Supplier selection", need: ["admin.rules"] },
-	{ id: "touchless", label: "Touchless orders", need: ["admin.rules"] },
-	{ id: "forward-buy", label: "Forward buying", need: ["admin.rules"] },
-	{ id: "thresholds", label: "Price thresholds", need: ["admin.rules"] },
-	{ id: "non-po", label: "Bills without an order", need: ["admin.rules"] },
-	{ id: "single", label: "Single-source items", need: ["admin.rules"] },
-	{ id: "policies", label: "Policies", need: ["admin.settings"] },
-	{ id: "history", label: "History", need: ["audit.view", "admin.settings"] },
+// The fourteen tabs, in four groups so the page reads as four jobs. The tabs keep one order (People first, the
+// buying rules together, History before Go-live); the group titles are labels, not tabs themselves.
+const TAB_GROUPS: {
+	title: string;
+	tabs: { id: string; label: string; need: string[] }[];
+}[] = [
 	{
-		id: "golive",
-		label: "Go-live",
-		need: ["admin.users", "admin.rules", "admin.settings", "audit.view"],
+		title: "People and roles",
+		tabs: [
+			{ id: "people", label: "People", need: ["admin.users"] },
+			{ id: "roles", label: "Roles", need: ["admin.users"] },
+		],
+	},
+	{
+		title: "Approval and buying rules",
+		tabs: [
+			{ id: "approvers", label: "Approvers", need: ["admin.rules"] },
+			{ id: "chains", label: "Approval chains", need: ["admin.rules"] },
+			{ id: "route", label: "Buying route", need: ["admin.rules"] },
+			{ id: "selection", label: "Supplier selection", need: ["admin.rules"] },
+			{ id: "touchless", label: "Touchless orders", need: ["admin.rules"] },
+			{ id: "forward-buy", label: "Forward buying", need: ["admin.rules"] },
+			{ id: "thresholds", label: "Price thresholds", need: ["admin.rules"] },
+			{ id: "non-po", label: "Bills without an order", need: ["admin.rules"] },
+			{ id: "single", label: "Single-source items", need: ["admin.rules"] },
+		],
+	},
+	{
+		title: "Policies",
+		tabs: [{ id: "policies", label: "Policies", need: ["admin.settings"] }],
+	},
+	{
+		title: "History",
+		tabs: [
+			{
+				id: "history",
+				label: "History",
+				need: ["audit.view", "admin.settings"],
+			},
+			{
+				id: "golive",
+				label: "Go-live",
+				need: ["admin.users", "admin.rules", "admin.settings", "audit.view"],
+			},
+		],
 	},
 ];
 
 export function SetupPage() {
 	const me = useMe();
-	const tabs = TABS.filter((t) => can(me.data, ...t.need));
+	const groups = TAB_GROUPS.map((g) => ({
+		...g,
+		tabs: g.tabs.filter((t) => can(me.data, ...t.need)),
+	})).filter((g) => g.tabs.length > 0);
+	const tabs = groups.flatMap((g) => g.tabs);
 	const [tab, setTab] = useState("");
 	const [reason, setReason] = useState("");
 	const [error, setError] = useState("");
@@ -86,7 +118,7 @@ export function SetupPage() {
 				Company setup
 			</PageTitle>
 			<Card className="mb-4">
-				<CardBody className="space-y-3">
+				<CardBody>
 					<Field label="Reason for the change you are about to make (needed for every change)">
 						<Input
 							value={reason}
@@ -94,22 +126,6 @@ export function SetupPage() {
 							placeholder="For example: new buyer joined, tolerance reviewed with finance"
 						/>
 					</Field>
-					<div className="flex flex-wrap gap-2" role="tablist">
-						{tabs.map((t) => (
-							<Button
-								key={t.id}
-								role="tab"
-								aria-selected={active === t.id}
-								variant={active === t.id ? "default" : "outline"}
-								onClick={() => {
-									setTab(t.id);
-									setError("");
-								}}
-							>
-								{t.label}
-							</Button>
-						))}
-					</div>
 				</CardBody>
 			</Card>
 			{error ? (
@@ -123,20 +139,62 @@ export function SetupPage() {
 					You do not have access to the company setup. It is for the Admin.
 				</p>
 			) : null}
-			{active === "people" ? <PeopleTab {...shared} /> : null}
-			{active === "roles" ? <RolesTab {...shared} /> : null}
-			{active === "approvers" ? <Approvers {...shared} /> : null}
-			{active === "chains" ? <ApprovalChains {...shared} /> : null}
-			{active === "route" ? <BuyingRoute {...shared} /> : null}
-			{active === "selection" ? <SupplierSelection {...shared} /> : null}
-			{active === "touchless" ? <Touchless {...shared} /> : null}
-			{active === "forward-buy" ? <ForwardBuying {...shared} /> : null}
-			{active === "thresholds" ? <PriceThresholds {...shared} /> : null}
-			{active === "non-po" ? <NonPoRules {...shared} /> : null}
-			{active === "single" ? <SingleSource {...shared} /> : null}
-			{active === "policies" ? <Policies {...shared} /> : null}
-			{active === "history" ? <History /> : null}
-			{active === "golive" ? <GoLive {...shared} /> : null}
+			<div className="grid items-start gap-6 lg:grid-cols-[200px_minmax(0,1fr)]">
+				<nav
+					aria-label="Setup sections"
+					className="lg:sticky lg:top-[72px] lg:pr-1"
+				>
+					{groups.map((g) => (
+						<div key={g.title} className="mb-4 last:mb-0">
+							<div className="mb-1 px-2 text-xs text-muted-foreground">
+								{g.title}
+							</div>
+							<div
+								className="flex flex-wrap gap-1 lg:flex-col"
+								role="tablist"
+								aria-label={g.title}
+							>
+								{g.tabs.map((t) => (
+									<button
+										key={t.id}
+										type="button"
+										role="tab"
+										aria-selected={active === t.id}
+										onClick={() => {
+											setTab(t.id);
+											setError("");
+										}}
+										className={cn(
+											"cursor-pointer rounded-md px-3 py-1.5 text-left text-sm min-h-9 transition-colors",
+											active === t.id
+												? "bg-primary/10 font-medium text-primary"
+												: "border border-border bg-background text-foreground hover:bg-muted lg:border-transparent lg:bg-transparent",
+										)}
+									>
+										{t.label}
+									</button>
+								))}
+							</div>
+						</div>
+					))}
+				</nav>
+				<div className="min-w-0">
+					{active === "people" ? <PeopleTab {...shared} /> : null}
+					{active === "roles" ? <RolesTab {...shared} /> : null}
+					{active === "approvers" ? <Approvers {...shared} /> : null}
+					{active === "chains" ? <ApprovalChains {...shared} /> : null}
+					{active === "route" ? <BuyingRoute {...shared} /> : null}
+					{active === "selection" ? <SupplierSelection {...shared} /> : null}
+					{active === "touchless" ? <Touchless {...shared} /> : null}
+					{active === "forward-buy" ? <ForwardBuying {...shared} /> : null}
+					{active === "thresholds" ? <PriceThresholds {...shared} /> : null}
+					{active === "non-po" ? <NonPoRules {...shared} /> : null}
+					{active === "single" ? <SingleSource {...shared} /> : null}
+					{active === "policies" ? <Policies {...shared} /> : null}
+					{active === "history" ? <History /> : null}
+					{active === "golive" ? <GoLive {...shared} /> : null}
+				</div>
+			</div>
 		</>
 	);
 }

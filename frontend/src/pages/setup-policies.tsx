@@ -42,12 +42,40 @@ function since(c: LastChange): string {
 	return c ? `Last changed ${c.at.slice(0, 10)}: ${c.reason}` : "Never changed";
 }
 
+// The settings grouped by topic, so the one long table reads in sections. A key no topic names lands under
+// "Everything else", so a setting added later is never lost.
+const TOPICS: [string, RegExp][] = [
+	[
+		"Approvals and budgets",
+		/^(budget_|approval_|auto_approve|demand_change_case_days)/,
+	],
+	[
+		"Quotations and suppliers",
+		/^(rfq_|min_quotes_|default_rfq|identity_check|prospect_|public_mail|bank_verification|score_weight|low_price)/,
+	],
+	[
+		"Orders and delivery",
+		/^(po_terms|po_send|price_band|supplier_ack|supplier_date|delivery_)/,
+	],
+	["Payments and tax", /^(payment_run_|tds_|rtgs_|msme_)/],
+	[
+		"Stock and planning",
+		/^(combine_|auto_replenish|receiving_buffer|stock_freshness|late_supply|case_due|auto_store|store_check|inventory_owner)/,
+	],
+	["Mail and AI", /(_mailbox$|mail_authserv|^ai_)/],
+];
+
+function topicOf(key: string): string {
+	return TOPICS.find(([, re]) => re.test(key))?.[0] ?? "Everything else";
+}
+
 export function Policies(shared: Shared) {
 	const data = useQuery({
 		queryKey: ["setup-policies"],
 		queryFn: () => api<PoliciesData>("/api/setup/policies"),
 	});
 	const [edits, setEdits] = useState<Record<string, string>>({});
+	const [query, setQuery] = useState("");
 	const [tol, setTol] = useState({
 		key: "price_pct",
 		category: "ANY",
@@ -69,6 +97,22 @@ export function Policies(shared: Shared) {
 	if (!d) return null;
 	const inForce = d.versions.find((v) => v.version === d.in_force);
 
+	// the search box filters the rows by their words; with no text every setting shows, in its topic
+	const q = query.trim().toLowerCase();
+	const byTopic = new Map<string, PolicyRow[]>();
+	for (const p of d.settings) {
+		if (q && !`${p.label} ${p.help} ${p.key}`.toLowerCase().includes(q))
+			continue;
+		const t = topicOf(p.key);
+		const rows = byTopic.get(t);
+		if (rows) rows.push(p);
+		else byTopic.set(t, [p]);
+	}
+	const topics = [...TOPICS.map(([t]) => t), "Everything else"].filter(
+		(t) => (byTopic.get(t)?.length ?? 0) > 0,
+	);
+	const shown = [...byTopic.values()].flat().length;
+
 	async function saveSetting(key: string) {
 		if (!shared.reason.trim()) {
 			shared.fail("Write the reason for the change at the top first.");
@@ -87,100 +131,106 @@ export function Policies(shared: Shared) {
 		}
 	}
 
+	const row = (p: PolicyRow) => {
+		const value = edits[p.key] ?? p.value;
+		return (
+			<tr key={p.key}>
+				<Td>
+					{p.label}
+					{p.help ? (
+						<div className="text-xs text-muted-foreground">{p.help}</div>
+					) : null}
+				</Td>
+				<Td className={p.kind === "text" ? "w-[28rem]" : "w-56"}>
+					{p.kind === "bool" || p.kind === "choice" ? (
+						<select
+							className={select}
+							value={value}
+							onChange={(e) => setEdits({ ...edits, [p.key]: e.target.value })}
+						>
+							{(p.kind === "bool" ? ["true", "false"] : p.choices).map((c) => (
+								<option key={c}>{c}</option>
+							))}
+						</select>
+					) : p.kind === "text" ? (
+						<Textarea
+							rows={12}
+							value={value}
+							onChange={(e) => setEdits({ ...edits, [p.key]: e.target.value })}
+						/>
+					) : (
+						<Input
+							inputMode={
+								p.kind === "email"
+									? "email"
+									: p.kind === "host"
+										? "url"
+										: "decimal"
+							}
+							placeholder={
+								p.kind === "email" || p.kind === "host" ? "none" : undefined
+							}
+							value={value}
+							onChange={(e) => setEdits({ ...edits, [p.key]: e.target.value })}
+						/>
+					)}
+					<div className="text-xs text-muted-foreground">
+						{p.set ? "" : "default · "}
+						{p.min !== null ? `from ${p.min}` : ""}
+						{p.max !== null ? ` to ${p.max}` : ""}
+					</div>
+				</Td>
+				<Td className="text-xs text-muted-foreground">
+					{since(p.last_change)}
+				</Td>
+				<Td>
+					<Button
+						variant="outline"
+						disabled={edits[p.key] === undefined || value === p.value}
+						onClick={() => saveSetting(p.key)}
+					>
+						Save
+					</Button>
+				</Td>
+			</tr>
+		);
+	};
+
 	return (
 		<>
-			<Card className="mb-4">
-				<CardHeader className="font-medium">Policies</CardHeader>
-				<Table>
-					<thead>
-						<tr>
-							<Th>Policy</Th>
-							<Th>Value</Th>
-							<Th>History</Th>
-							<Th />
-						</tr>
-					</thead>
-					<tbody>
-						{d.settings.map((p) => {
-							const value = edits[p.key] ?? p.value;
-							return (
-								<tr key={p.key}>
-									<Td>
-										{p.label}
-										{p.help ? (
-											<div className="text-xs text-muted-foreground">
-												{p.help}
-											</div>
-										) : null}
-									</Td>
-									<Td className={p.kind === "text" ? "w-[28rem]" : "w-56"}>
-										{p.kind === "bool" || p.kind === "choice" ? (
-											<select
-												className={select}
-												value={value}
-												onChange={(e) =>
-													setEdits({ ...edits, [p.key]: e.target.value })
-												}
-											>
-												{(p.kind === "bool"
-													? ["true", "false"]
-													: p.choices
-												).map((c) => (
-													<option key={c}>{c}</option>
-												))}
-											</select>
-										) : p.kind === "text" ? (
-											<Textarea
-												rows={12}
-												value={value}
-												onChange={(e) =>
-													setEdits({ ...edits, [p.key]: e.target.value })
-												}
-											/>
-										) : (
-											<Input
-												inputMode={
-													p.kind === "email"
-														? "email"
-														: p.kind === "host"
-															? "url"
-															: "decimal"
-												}
-												placeholder={
-													p.kind === "email" || p.kind === "host"
-														? "none"
-														: undefined
-												}
-												value={value}
-												onChange={(e) =>
-													setEdits({ ...edits, [p.key]: e.target.value })
-												}
-											/>
-										)}
-										<div className="text-xs text-muted-foreground">
-											{p.set ? "" : "default · "}
-											{p.min !== null ? `from ${p.min}` : ""}
-											{p.max !== null ? ` to ${p.max}` : ""}
-										</div>
-									</Td>
-									<Td className="text-xs text-muted-foreground">
-										{since(p.last_change)}
-									</Td>
-									<Td>
-										<Button
-											variant="outline"
-											disabled={edits[p.key] === undefined || value === p.value}
-											onClick={() => saveSetting(p.key)}
-										>
-											Save
-										</Button>
-									</Td>
-								</tr>
-							);
-						})}
-					</tbody>
-				</Table>
-			</Card>
+			<div className="mb-4 max-w-sm">
+				<Field label="Search policies">
+					<Input
+						type="search"
+						value={query}
+						onChange={(e) => setQuery(e.target.value)}
+						placeholder="For example: mailbox, reminder, TDS"
+					/>
+				</Field>
+				{q ? (
+					<p className="mt-1 text-xs text-muted-foreground">
+						{shown} of {d.settings.length} settings
+					</p>
+				) : null}
+			</div>
+			{topics.map((t) => (
+				<Card key={t} className="mb-4">
+					<CardHeader className="font-medium">
+						{t} ({byTopic.get(t)?.length ?? 0})
+					</CardHeader>
+					<Table>
+						<thead>
+							<tr>
+								<Th>Policy</Th>
+								<Th>Value</Th>
+								<Th>History</Th>
+								<Th />
+							</tr>
+						</thead>
+						<tbody>{(byTopic.get(t) ?? []).map(row)}</tbody>
+					</Table>
+				</Card>
+			))}
 			<RuleFrame
 				title="Tolerances"
 				current={

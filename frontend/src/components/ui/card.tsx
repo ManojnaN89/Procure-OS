@@ -20,7 +20,7 @@ export function CardHeader({
 	return (
 		<div
 			className={cn(
-				"border-b border-border bg-[#fafbfc] px-5 py-3 font-semibold",
+				"border-b border-border bg-surface-muted px-5 py-3 font-semibold",
 				className,
 			)}
 			{...props}

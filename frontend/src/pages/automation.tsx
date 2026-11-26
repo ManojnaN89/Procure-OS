@@ -7,6 +7,7 @@ import { Field, Input } from "../components/ui/input";
 import { Table, Td, Th } from "../components/ui/table";
 import { api } from "../lib/api";
 import { can, useMe } from "../lib/me";
+import { cn } from "../lib/utils";
 import { CapabilitiesCard } from "./automation-capabilities";
 import { PendingChanges, select } from "./setup-shared";
 
@@ -47,6 +48,9 @@ export function AutomationPage() {
 	const [reason, setReason] = useState("");
 	const [error, setError] = useState("");
 	const [edits, setEdits] = useState<Record<string, Partial<Decision>>>({});
+	// Two of the three jobs are tabs; the kill switch stays above them: an emergency stop is never hidden
+	// behind a tab.
+	const [tab, setTab] = useState("decisions");
 
 	async function call(path: string, json: unknown) {
 		if (!reason.trim()) {
@@ -125,125 +129,154 @@ export function AutomationPage() {
 				</p>
 			) : null}
 			<PendingChanges />
-			<CapabilitiesCard reason={reason} />
-			<Card>
-				<CardHeader className="font-medium">Decisions</CardHeader>
-				<Table>
-					<thead>
-						<tr>
-							<Th>Decision</Th>
-							<Th>Level</Th>
-							<Th>Value cap (₹)</Th>
-							<Th>Confidence at least</Th>
-							<Th>Wrong rate at most</Th>
-							<Th>Last 30 days</Th>
-							<Th />
-						</tr>
-					</thead>
-					<tbody>
-						{d.decisions.map((row) => {
-							const edit = edits[row.decision_type] ?? {};
-							const level = edit.level ?? row.level;
-							const cap = edit.value_cap ?? row.value_cap ?? "";
-							const conf = edit.min_confidence ?? row.min_confidence ?? "";
-							const wrong = edit.max_wrong_rate ?? row.max_wrong_rate ?? "";
-							const set = (patch: Partial<Decision>) =>
-								setEdits({
-									...edits,
-									[row.decision_type]: { ...edit, ...patch },
-								});
-							return (
-								<tr key={row.decision_type}>
-									<Td>
-										{row.label}
-										<div className="text-xs text-muted-foreground">
-											{row.locked ? row.note : row.help}
-										</div>
-									</Td>
-									<Td className="w-64">
-										{row.locked ? (
-											<Badge tone="info">person only</Badge>
-										) : (
-											<select
-												className={select}
-												value={level}
-												onChange={(e) => set({ level: e.target.value })}
-											>
-												{row.levels.map((l) => (
-													<option key={l} value={l}>
-														{LEVEL_LABEL[l] ?? l}
-													</option>
-												))}
-											</select>
-										)}
-									</Td>
-									{row.locked || row.decision_type === "po.send" ? (
-										<Td colSpan={3} className="text-xs text-muted-foreground">
-											{row.note}
+			<div
+				className="mb-4 flex flex-wrap gap-2"
+				role="tablist"
+				aria-label="Automation jobs"
+			>
+				{[
+					{ id: "decisions", label: "Decision levels" },
+					{ id: "capabilities", label: "AI capabilities" },
+				].map((t) => (
+					<button
+						key={t.id}
+						type="button"
+						role="tab"
+						aria-selected={tab === t.id}
+						onClick={() => setTab(t.id)}
+						className={cn(
+							"cursor-pointer rounded-md px-3 py-1.5 text-sm min-h-9 transition-colors",
+							tab === t.id
+								? "bg-primary/10 font-medium text-primary"
+								: "border border-border bg-background text-foreground hover:bg-muted",
+						)}
+					>
+						{t.label}
+					</button>
+				))}
+			</div>
+			{tab === "decisions" ? (
+				<Card>
+					<CardHeader className="font-medium">Decisions</CardHeader>
+					<Table>
+						<thead>
+							<tr>
+								<Th>Decision</Th>
+								<Th>Level</Th>
+								<Th>Value cap (₹)</Th>
+								<Th>Confidence at least</Th>
+								<Th>Wrong rate at most</Th>
+								<Th>Last 30 days</Th>
+								<Th />
+							</tr>
+						</thead>
+						<tbody>
+							{d.decisions.map((row) => {
+								const edit = edits[row.decision_type] ?? {};
+								const level = edit.level ?? row.level;
+								const cap = edit.value_cap ?? row.value_cap ?? "";
+								const conf = edit.min_confidence ?? row.min_confidence ?? "";
+								const wrong = edit.max_wrong_rate ?? row.max_wrong_rate ?? "";
+								const set = (patch: Partial<Decision>) =>
+									setEdits({
+										...edits,
+										[row.decision_type]: { ...edit, ...patch },
+									});
+								return (
+									<tr key={row.decision_type}>
+										<Td>
+											{row.label}
+											<div className="text-xs text-muted-foreground">
+												{row.locked ? row.note : row.help}
+											</div>
 										</Td>
-									) : (
-										<>
-											<Td>
-												<Input
-													inputMode="decimal"
-													value={cap}
-													placeholder="no cap"
-													onChange={(e) => set({ value_cap: e.target.value })}
-												/>
+										<Td className="w-64">
+											{row.locked ? (
+												<Badge tone="info">person only</Badge>
+											) : (
+												<select
+													className={select}
+													value={level}
+													onChange={(e) => set({ level: e.target.value })}
+												>
+													{row.levels.map((l) => (
+														<option key={l} value={l}>
+															{LEVEL_LABEL[l] ?? l}
+														</option>
+													))}
+												</select>
+											)}
+										</Td>
+										{row.locked || row.decision_type === "po.send" ? (
+											<Td colSpan={3} className="text-xs text-muted-foreground">
+												{row.note}
 											</Td>
-											<Td>
-												<Input
-													inputMode="decimal"
-													value={conf}
-													onChange={(e) =>
-														set({ min_confidence: e.target.value })
-													}
-												/>
-											</Td>
-											<Td>
-												<Input
-													inputMode="decimal"
-													value={wrong}
-													onChange={(e) =>
-														set({ max_wrong_rate: e.target.value })
-													}
-												/>
-											</Td>
-										</>
-									)}
-									<Td>
-										{row.record.automatic} automatic
-										{row.record.wrong ? (
-											<span className="text-danger">
-												, {row.record.wrong} wrong
-											</span>
-										) : null}
-									</Td>
-									<Td>
-										{row.locked ? null : (
-											<Button
-												variant="outline"
-												disabled={!edits[row.decision_type]}
-												onClick={() =>
-													call(`/api/setup/automation/${row.decision_type}`, {
-														level,
-														value_cap: cap === "" ? null : cap,
-														min_confidence: conf === "" ? "0.9" : conf,
-														max_wrong_rate: wrong === "" ? "0.02" : wrong,
-														reason: reason.trim(),
-													})
-												}
-											>
-												Save
-											</Button>
+										) : (
+											<>
+												<Td>
+													<Input
+														inputMode="decimal"
+														value={cap}
+														placeholder="no cap"
+														onChange={(e) => set({ value_cap: e.target.value })}
+													/>
+												</Td>
+												<Td>
+													<Input
+														inputMode="decimal"
+														value={conf}
+														onChange={(e) =>
+															set({ min_confidence: e.target.value })
+														}
+													/>
+												</Td>
+												<Td>
+													<Input
+														inputMode="decimal"
+														value={wrong}
+														onChange={(e) =>
+															set({ max_wrong_rate: e.target.value })
+														}
+													/>
+												</Td>
+											</>
 										)}
-									</Td>
-								</tr>
-							);
-						})}
-					</tbody>
-				</Table>
-			</Card>
+										<Td>
+											{row.record.automatic} automatic
+											{row.record.wrong ? (
+												<span className="text-danger">
+													, {row.record.wrong} wrong
+												</span>
+											) : null}
+										</Td>
+										<Td>
+											{row.locked ? null : (
+												<Button
+													variant="outline"
+													disabled={!edits[row.decision_type]}
+													onClick={() =>
+														call(`/api/setup/automation/${row.decision_type}`, {
+															level,
+															value_cap: cap === "" ? null : cap,
+															min_confidence: conf === "" ? "0.9" : conf,
+															max_wrong_rate: wrong === "" ? "0.02" : wrong,
+															reason: reason.trim(),
+														})
+													}
+												>
+													Save
+												</Button>
+											)}
+										</Td>
+									</tr>
+								);
+							})}
+						</tbody>
+					</Table>
+				</Card>
+			) : (
+				<CapabilitiesCard reason={reason} />
+			)}
 		</>
 	);
 }

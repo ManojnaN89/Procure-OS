@@ -23,7 +23,7 @@ export function Th({
 	return (
 		<th
 			className={cn(
-				"border-b border-border bg-[#fafbfc] px-3 py-2.5 text-left text-[11px] font-semibold uppercase tracking-wide text-muted-foreground whitespace-nowrap",
+				"border-b border-border bg-surface-muted px-3 py-2.5 text-left text-[11px] font-semibold uppercase tracking-wide text-muted-foreground whitespace-nowrap",
 				className,
 			)}
 			{...props}
