@@ -45,6 +45,7 @@ SEE = {  # the kind: permissions that let a role see it (the screen's specificat
     "receipt_excess": {"po.create"},
     "return_outcome": {"po.create"},
     "held_stock": {"stock.view", "stock.quality"},
+    "tds_to_confirm": {"tds.confirm", "payment.view"},
 }
 SUPPLIER_ACT = {"rfq": "rfq.create", "ack": "po.send", "late": "po.create"}
 
@@ -295,6 +296,16 @@ def oracle(db: Any, today: date) -> dict[tuple[str, str], dict[str, Any]]:
             "act": SUPPLIER_ACT["late"],
             "since": p["oldest"],
         }
+    for t in q(
+        "select t.invoice_no, t.booked_on from tds_entry t where t.status = 'proposed' and t.booked_on <= :d",
+        d=today,
+    ):
+        if _working_days(_day(t["booked_on"]), today, closed) > 2:
+            want[("tds_to_confirm", t["invoice_no"])] = {
+                "owner": "Tax owner",
+                "act": "tds.confirm",
+                "since": _day(t["booked_on"]),
+            }
     for v in want.values():
         v["age"] = _working_days(v["since"], today, closed)
     return want
@@ -485,7 +496,7 @@ def _plant(world: Any, client: TestClient, out: Outcome) -> dict[str, str]:
                 "t": title,
                 "a": world.org_logins["U07"],
                 "due": datetime.now(IST) - timedelta(days=2),
-                "p": f'{{"invoice_no": "E44-BILL", "person": "U07", "calendar_location": "PLT-CKN"}}',
+                "p": '{"invoice_no": "E44-BILL", "person": "U07", "calendar_location": "PLT-CKN"}',
                 "created": datetime.now(IST) - timedelta(days=3),
             },
         )

@@ -29,6 +29,7 @@ from typing import Any
 import block0c as z
 import env
 import lib
+import material_intake
 from block1 import cli
 from lib import Outcome
 from sqlalchemy import text
@@ -286,7 +287,7 @@ def _flow(out: Outcome, check: Callable[..., bool], slug: str) -> None:
     from sqlalchemy.orm import Session
 
     client = TestClient(app)
-    who = {"production": "Requester", "planthead": "Approver", "director": "Approver", "buyer": "Buyer"}
+    who = {"production": "Requester", "planthead": "Approver", "director": "Approver", "buyer": "Buyer", "store": "Store"}
     uid = {k: int(users.user_id_by_email(slug, f"{k}@{DOMAIN}") or 0) for k in who}
     h = {k: {"Authorization": f"Bearer {create_access_token(uid[k], slug, r)}"} for k, r in who.items()}
     db = Session(routing.engine_for(slug))
@@ -299,8 +300,14 @@ def _flow(out: Outcome, check: Callable[..., bool], slug: str) -> None:
                                                   "reason": "E67"}, headers=h["production"])  # fmt: skip
     if not check(made.status_code == 200, f"typing a request in answered {made.status_code} {made.text[:200]}"):
         return
-    no = made.json()["id"]
-    sub = client.post(f"/api/requisitions/{no}/submit", json={}, headers=h["production"])
+    mr_nos = [str(n) for n in made.json().get("material_request_nos") or []]
+    requests, problems = material_intake.confirm_intake(db, slug, uid["store"], mr_nos)
+    for problem in problems:
+        check(False, problem)
+    if not check(len(requests) == 1, f"the store confirmation raised {requests}, expected one shortfall draft"):
+        return
+    no = requests[0]
+    sub = client.post(f"/api/requisitions/{no}/submit", json={}, headers=h["buyer"])
     check(sub.status_code == 200, f"submitting {no} answered {sub.status_code} {sub.text[:200]}")
     approved_by = []
     for person in ("planthead", "director"):

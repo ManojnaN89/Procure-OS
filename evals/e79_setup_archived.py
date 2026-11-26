@@ -28,6 +28,7 @@ from typing import Any
 
 import env
 import lib
+import material_intake
 from block0d import (
     Company,
     D,
@@ -277,7 +278,17 @@ def _run(ctx: lib.Ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
     if co.state() == "live":
         made = co.call("production", "POST", "/api/requisitions",
                        {"lines": [{"item_code": item, "qty": "1"}], "need_by": "2026-11-30", "location": loc, "reason": "first"})  # fmt: skip
-        no = str(js(made).get("id") or js(made).get("no") or "")
+        data = js(made)
+        no = str(data.get("id") or data.get("no") or "")
+        if not no:
+            requests, problems = material_intake.confirm_intake(
+                co.db, co.slug, co.uid(co.holders("store")[0]),
+                [str(n) for n in data.get("material_request_nos") or []],
+            )
+            if len(requests) == 1:
+                no = requests[0]
+            else:
+                check(False, f"the first live stock check raised {requests}: {problems}")
         check(no.endswith("00001"), f"the first request number in live is {no!r}; numbers restart at cutover")
 
     # mutation 1: transactions carried (the company goes back to setup, makes a request, cutover with request carried)

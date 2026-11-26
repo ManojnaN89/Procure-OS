@@ -502,17 +502,16 @@ class Co6(f.Co5):
             loc: str = LOC) -> str:  # fmt: skip
         """A request made, submitted (a repeat of an earlier case is a separate need) and approved through its chain."""
         who = by or self.login("production")
+        buyer = self.login("buyer")
         body = {"lines": [{"item_code": item, "qty": str(qty)}], "need_by": need_by.isoformat(), "location": loc,
                 "reason": f"{label}: eval"}  # fmt: skip
-        r = self.call(who, "POST", "/api/requisitions", body)
-        no = str(js(r).get("id") or js(r).get("no") or "")
-        if not check(r.status_code in (200, 201) and bool(no), f"{label}: the request was not made: {r.status_code} "
-                     f"{r.text[:200]}"):  # fmt: skip
+        no = self.purchase_request(who, body, check, label)
+        if not no:
             return ""
-        r = self.call(who, "POST", f"/api/requisitions/{no}/submit", {"override_reason": f"{label}: a separate case"})
+        r = self.call(buyer, "POST", f"/api/requisitions/{no}/submit", {"override_reason": f"{label}: a separate case"})
         if r.status_code == 409 and "repeat" in r.text.lower():
-            self.call(who, "POST", f"/api/requisitions/{no}/duplicate-override", {"reason": f"{label}: a separate case"})
-            r = self.call(who, "POST", f"/api/requisitions/{no}/submit", {})
+            self.call(buyer, "POST", f"/api/requisitions/{no}/duplicate-override", {"reason": f"{label}: a separate case"})
+            r = self.call(buyer, "POST", f"/api/requisitions/{no}/submit", {})
         check(r.status_code == 200, f"{label}: submitting {no} answered {r.status_code} {r.text[:200]}", "medium")
         status = self.approve(no)
         check(status == "approved", f"{label}: request {no} is {status} after its approvers acted, not approved", "medium")

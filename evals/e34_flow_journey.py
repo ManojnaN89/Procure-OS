@@ -75,10 +75,10 @@ GUIDE_OF = {  # key -> (guide, the heading of the first task that role does from
     "finance": ("finance", ""),
     "admin": ("admin", ""),
 }
-WANTED = [  # what the production manager asks for on the form: item, quantity, why
-    ("RM-08", 120, "Winding wire for the December pumps"),
-    ("RM-07", 120, "Seals for the 1 HP pumps"),
-    ("RM-03", 200, "Impellers for the 1 HP pumps"),
+WANTED = [  # the production need on the form: it includes the shelf stock the store will set aside first
+    ("RM-08", 170, "Winding wire for the December pumps"),
+    ("RM-07", 180, "Seals for the 1 HP pumps"),
+    ("RM-03", 260, "Impellers for the 1 HP pumps"),
 ]
 BELT_REPLY = ("SUP-006", "205")  # the only spares supplier answers the V-belt quotation request by email
 SEAL_QUOTES = {"SUP-002": "94", "SUP-001": "99", "SUP-003": "97"}  # typed in by the buyer
@@ -213,7 +213,6 @@ def _run(ctx: Any) -> Outcome:
         return out
 
     from e30_demo_runs import MODEL, RoundedSpec, invoice_answer, model_gateway
-
     from p2p.platform import tenants
 
     with tenants.control_engine().begin() as conn:  # jobs the evals before this one left queued are not ours to run
@@ -351,7 +350,9 @@ def _run(ctx: Any) -> Outcome:
             made: dict[str, str] = {}
             for item, qty, why in WANTED:
                 name = items[item]["name"]
-                value = money(Decimal(qty) * Decimal(items[item]["standard_price"]))
+                bought_qty = max(Decimal(qty) - on_hand.get(item, Decimal(0)), Decimal(0))
+                bought_qty = max(bought_qty, Decimal(items[item]["moq"] or 0)) if bought_qty > 0 else Decimal(0)
+                value = money(bought_qty * Decimal(items[item]["standard_price"]))
                 waits = names_by_designation["Director" if value > 100000 else "Plant Head"]
                 with d.step("production", "opens Requests and clicks New request") as page:
                     d.go("production", "requisitions")
@@ -362,21 +363,36 @@ def _run(ctx: Any) -> Outcome:
                     page.locator(".req-qty").first.fill(str(qty))
                     page.locator("#reqWhy").fill(why)
                     page.locator("#reqSave").click()
-                    expect(page.locator("#appContent")).to_contain_text(name)
-                    expect(page.locator("#appContent")).to_contain_text("Draft")
                 d.sync()
-                made[item] = one("select no from request where no <> all(:known)", known=[r_belts, *made.values()])
+                shown = d.seen(d.pages["production"])
+                c.true(
+                    f"the saved {name} need is readable to the production manager who raised it",
+                    name in shown and "Couldn't load" not in shown,
+                    shown[:180],
+                )
+                mr_no = one("select no from material_request order by created_at desc, no desc limit 1")
+                check_no = one("select no from stock_check where mr_no = :m and status = 'proposed'", m=mr_no)
                 c.same(
-                    f"the form made a draft of {name}",
+                    f"the stocked {name} need first asks the store: nothing is set aside",
+                    one("select coalesce(sum(reserved_qty), 0) from material_request_line where mr_no = :m", m=mr_no),
+                    Decimal(0),
+                )
+                c.same(
+                    f"the stocked {name} need raises no purchase request before confirmation",
+                    one("select count(*) from request where source_ref = :m", m=mr_no),
+                    0,
+                )
+                demo_ui.confirm_stock_check(d, "store", check_no)
+                made[item] = one(
+                    "select b.request_no from material_request_buy b join material_request_line l "
+                    "on l.id = b.mr_line_id where l.mr_no = :m limit 1", m=mr_no
+                )
+                c.same(
+                    f"the store confirmation raises {made[item]} as a draft of {name}",
                     q("select status from request where no = :n", n=made[item])[0][0],
                     "draft",
                 )
-                with d.step(
-                    "production", f"checks the line and clicks Submit for approval: it waits for {waits}"
-                ) as page:
-                    page.get_by_role("button", name="Submit for approval").click()
-                    expect(page.locator("#appContent")).to_contain_text(f"Waiting for {waits}")
-                d.sync()
+                demo_ui.submit_request(d, "buyer", made[item])
                 c.same(
                     f"{made[item]} of {value} waits for {waits} (the dataset's rule for that value)",
                     q("select status, total_value from request where no = :n", n=made[item])[0],
@@ -388,16 +404,16 @@ def _run(ctx: Any) -> Outcome:
             work()
 
             # ---------------------------------------------------------------- 3. the plant head approves two at once; the director by emailed link
-            with d.step("planthead", "opens Dashboard: Requests waiting for my approval lists both") as page:
-                d.go("planthead", "dashboard")
-                expect(page.locator("#myWork")).to_contain_text("Requests waiting for my approval")
+            with d.step("planthead", "opens My work: Requests waiting for my approval lists both") as page:
+                d.go("planthead", "my-work")
+                expect(page.locator("#myWorkPane")).to_contain_text("Requests waiting for my approval")
                 for no in (r_seal, r_imp):
-                    expect(page.locator("#myWork")).to_contain_text(no)
+                    expect(page.locator("#myWorkPane")).to_contain_text(no)
             with d.step(
                 "planthead",
                 f"clicks {r_seal} in My work: Approve, Approve less, Return for changes and Reject are offered",
             ) as page:
-                page.locator("#myWork a", has_text=r_seal).first.click()
+                page.locator("#myWorkPane a", has_text=r_seal).first.click()
                 page.wait_for_load_state("networkidle")
                 for label in ("Approve", "Approve less", "Return for changes", "Reject"):
                     expect(page.get_by_role("button", name=re.compile(label)).first).to_be_visible()
@@ -491,7 +507,7 @@ def _run(ctx: Any) -> Outcome:
             )
             work()
             with d.step("production", "sees in the notifications that the copper wire request was approved") as page:
-                d.go("production", "dashboard")
+                d.go("production", "my-work")
                 page.locator("#notificationBellBtn").click()
                 expect(page.locator(".notif-row", has_text=r_copper).first).to_be_visible()
             c.true(
@@ -560,13 +576,13 @@ def _run(ctx: Any) -> Outcome:
             if contract_alone:
                 with d.step(
                     "buyer",
-                    f"opens Dashboard: Sent orders waiting for the supplier's acknowledgement includes {imp_po}; opens it",
+                    f"opens My work: Sent orders waiting for the supplier's acknowledgement includes {imp_po}; opens it",
                 ) as page:
-                    d.go("buyer", "dashboard")
-                    expect(page.locator("#myWork")).to_contain_text(
+                    d.go("buyer", "my-work")
+                    expect(page.locator("#myWorkPane")).to_contain_text(
                         "Sent orders waiting for the supplier's acknowledgement"
                     )
-                    page.locator("#myWork a", has_text=imp_po).first.click()
+                    page.locator("#myWorkPane a", has_text=imp_po).first.click()
                     page.wait_for_load_state("networkidle")
                 with d.step("buyer", f"sees {imp_po} marked Touchless, with why, and sent with no buyer") as page:
                     content = page.locator("#appContent")
@@ -577,10 +593,10 @@ def _run(ctx: Any) -> Outcome:
                     expect(page.locator("#poSend")).to_have_count(0)
             # D42 (block 5): the buyer confirms each new RFQ as buyer.md says, one from its page ("Confirm and send")
             # and the others together from the list ("Confirm and send selected")
-            with d.step("buyer", f"opens Dashboard: RFQs waiting to be sent includes {belts_rfq}") as page:
-                d.go("buyer", "dashboard")
-                expect(page.locator("#myWork")).to_contain_text("RFQs waiting to be sent")
-                page.locator("#myWork a", has_text=belts_rfq).first.click()
+            with d.step("buyer", f"opens My work: RFQs waiting to be sent includes {belts_rfq}") as page:
+                d.go("buyer", "my-work")
+                expect(page.locator("#myWorkPane")).to_contain_text("RFQs waiting to be sent")
+                page.locator("#myWorkPane a", has_text=belts_rfq).first.click()
                 page.wait_for_load_state("networkidle")
             with d.step("buyer", f"opens {belts_rfq} and clicks Confirm and send") as page:
                 d.go("buyer", f"rfqs/{belts_rfq}")
@@ -748,7 +764,7 @@ def _run(ctx: Any) -> Outcome:
                 copper_winner: ("RM-08", Decimal(120), Decimal(COPPER_QUOTES[copper_winner])),
             }
             c.same("one order per supplier awarded", sorted(by_supplier), sorted(expected))
-            for supplier, (item, qty, price) in expected.items():
+            for supplier, (_item, qty, price) in expected.items():
                 taxable = money(qty * price)
                 c.same(
                     f"{suppliers[supplier]['trade_name']}: {qty} x {price} before tax",
@@ -771,11 +787,11 @@ def _run(ctx: Any) -> Outcome:
             for no in [n for n, row in pos.items() if row[2] == "submitted"]:
                 refused("buyer", "POST", f"/api/purchase-orders/{no}/approve", {})
                 with d.step(
-                    "purchasemanager", f"opens Dashboard: Orders waiting for my approval includes {no}"
+                    "purchasemanager", f"opens My work: Orders waiting for my approval includes {no}"
                 ) as page:
-                    d.go("purchasemanager", "dashboard")
-                    expect(page.locator("#myWork")).to_contain_text("Orders waiting for my approval")
-                    page.locator("#myWork a", has_text=no).first.click()
+                    d.go("purchasemanager", "my-work")
+                    expect(page.locator("#myWorkPane")).to_contain_text("Orders waiting for my approval")
+                    page.locator("#myWorkPane a", has_text=no).first.click()
                     page.wait_for_load_state("networkidle")
                 with d.step("purchasemanager", f"checks {no} and clicks Approve") as page:
                     expect(page.locator("#poPdf")).to_be_visible()
@@ -886,11 +902,11 @@ def _run(ctx: Any) -> Outcome:
                         expect(page.locator("#poSend")).to_have_count(0)
                 else:
                     with d.step(
-                        "buyer", f"opens Dashboard: Approved orders to send includes {no}; clicks Send to supplier"
+                        "buyer", f"opens My work: Approved orders to send includes {no}; clicks Send to supplier"
                     ) as page:
-                        d.go("buyer", "dashboard")
-                        expect(page.locator("#myWork")).to_contain_text("Approved orders to send to the supplier")
-                        page.locator("#myWork a", has_text=no).first.click()
+                        d.go("buyer", "my-work")
+                        expect(page.locator("#myWorkPane")).to_contain_text("Approved orders to send to the supplier")
+                        page.locator("#myWorkPane a", has_text=no).first.click()
                         page.wait_for_load_state("networkidle")
                         page.locator("#poSend").click()
                         expect(page.locator("#appContent")).to_contain_text("Sent to")
@@ -923,8 +939,8 @@ def _run(ctx: Any) -> Outcome:
                     "store",
                     f"opens Goods receipt, clicks Receive goods on {po}, enters {', '.join(str(x) for x in qtys)} and clicks Post receipt",
                 ) as page:
-                    d.go("store", "dashboard")
-                    expect(page.locator("#myWork")).to_contain_text("Orders with goods to come")
+                    d.go("store", "my-work")
+                    expect(page.locator("#myWorkPane")).to_contain_text("Orders with goods to come")
                     d.go("store", "receiving")
                     card = page.locator("#waitingWrap .panel", has_text=po)
                     expect(card).to_be_visible()
@@ -936,7 +952,7 @@ def _run(ctx: Any) -> Outcome:
                     expect(page.locator("#appContent .page-header")).to_contain_text(f"for {po}")
                 d.sync()
 
-            for supplier, nos in sorted(by_supplier.items()):
+            for _supplier, nos in sorted(by_supplier.items()):
                 for po in nos:
                     lines = q("select qty from po_line where po_no = :n order by line_no", n=po)
                     for who in ("buyer", "ap"):
@@ -959,7 +975,7 @@ def _run(ctx: Any) -> Outcome:
                             on_hand["RM-03"] + 120,
                         )
                         with d.step("buyer", "is told in the app that part of the goods arrived") as page:
-                            d.go("buyer", "dashboard")
+                            d.go("buyer", "my-work")
                             page.locator("#notificationBellBtn").click()
                             expect(page.locator(".notif-row", has_text=f"Goods arrived for {po}").first).to_be_visible()
                         receive(po, [Decimal(80)], "DC/2611/0002")
@@ -984,7 +1000,7 @@ def _run(ctx: Any) -> Outcome:
                         d.sync()
                     c.same(f"{po} is fully received", q("select status from po where no = :n", n=po)[0][0], "received")
             with d.step("production", "is told in the app that the goods for their request arrived") as page:
-                d.go("production", "dashboard")
+                d.go("production", "my-work")
                 page.locator("#notificationBellBtn").click()
                 page.wait_for_timeout(800)
                 expect(page.locator(".notif-row", has_text=re.compile(r"Goods arrived for")).first).to_be_visible()
@@ -1033,10 +1049,10 @@ def _run(ctx: Any) -> Outcome:
                 calls = MODEL.calls
                 with d.step(
                     "ap",
-                    f"opens Dashboard (goods waiting for an invoice), then Invoices: Upload an invoice, {path.name} with its e-invoice QR code",
+                    f"opens My work (goods waiting for an invoice), then Invoices: Upload an invoice, {path.name} with its e-invoice QR code",
                 ) as page:
-                    d.go("ap", "dashboard")
-                    expect(page.locator("#myWork")).to_contain_text("Goods received, waiting for an invoice")
+                    d.go("ap", "my-work")
+                    expect(page.locator("#myWorkPane")).to_contain_text("Goods received, waiting for an invoice")
                     d.go("ap", "invoices")
                     page.set_input_files("#invFile", str(path))
                     expect(page.locator("#invDrafts")).to_contain_text("Invoices read from documents")
@@ -1135,11 +1151,11 @@ def _run(ctx: Any) -> Outcome:
                 403,
             )
             with d.step(
-                "purchasemanager", "opens Dashboard: Price variances to accept; clicks Approve"
+                "purchasemanager", "opens My work: Price variances to accept; clicks Approve"
             ) as page:
-                d.go("purchasemanager", "dashboard")
-                expect(page.locator("#myWork")).to_contain_text("Price variances to accept")
-                page.locator("#myWork a", has_text=seal_inv).first.click()
+                d.go("purchasemanager", "my-work")
+                expect(page.locator("#myWorkPane")).to_contain_text("Price variances to accept")
+                page.locator("#myWorkPane a", has_text=seal_inv).first.click()
                 page.wait_for_load_state("networkidle")
                 if "/admin/approvals" not in page.url:
                     d.go_admin("purchasemanager", "approvals")
@@ -1175,10 +1191,10 @@ def _run(ctx: Any) -> Outcome:
             small_suppliers(d, c, token, expect, by_supplier, suppliers, inv_rows)
             with d.step(
                 "finance",
-                "opens Dashboard: Invoices due: plan a payment run; Payments, See what is due, Send the run for approval",
+                "opens My work: Invoices due: plan a payment run; Payments, See what is due, Send the run for approval",
             ) as page:
-                d.go("finance", "dashboard")
-                expect(page.locator("#myWork")).to_contain_text("Invoices due: plan a payment run")
+                d.go("finance", "my-work")
+                expect(page.locator("#myWorkPane")).to_contain_text("Invoices due: plan a payment run")
                 d.go("finance", "payments")
                 page.locator("#runDate").fill(PAY_DAY.isoformat())
                 page.locator("#runWindow").fill("7")
@@ -1198,9 +1214,6 @@ def _run(ctx: Any) -> Outcome:
                 one("select supplier_code from payment where run_no = :r order by no limit 1", r=run_no),
                 seal_winner,
             )
-            run_proposal = int(
-                one("select id from proposal where action = 'payment_run.approve' and status = 'pending'")
-            )
             c.same(
                 "the proposer cannot approve the run",
                 demo_ui.api(
@@ -1214,11 +1227,11 @@ def _run(ctx: Any) -> Outcome:
                 409,
             )
             with d.step(
-                "director", "opens Dashboard: Payment runs to approve; the run page; emails itself a code and approves"
+                "director", "opens My work: Payment runs to approve; the run page; emails itself a code and approves"
             ) as page:
-                d.go("director", "dashboard")
-                expect(page.locator("#myWork")).to_contain_text("Payment runs to approve")
-                page.locator("#myWork a", has_text=run_no).first.click()
+                d.go("director", "my-work")
+                expect(page.locator("#myWorkPane")).to_contain_text("Payment runs to approve")
+                page.locator("#myWorkPane a", has_text=run_no).first.click()
                 page.wait_for_load_state("networkidle")
                 page.locator("#sendCode").click()
                 found = re.search(
@@ -1233,11 +1246,11 @@ def _run(ctx: Any) -> Outcome:
             c.same("the run is approved", q("select status from payment_run where no = :n", n=run_no)[0][0], "approved")
             with d.step(
                 "finance",
-                "opens Dashboard: Approved runs: make the bank file; clicks Make the bank file and Show the bank file",
+                "opens My work: Approved runs: make the bank file; clicks Make the bank file and Show the bank file",
             ) as page:
-                d.go("finance", "dashboard")
-                expect(page.locator("#myWork")).to_contain_text("Approved runs: make the bank file")
-                page.locator("#myWork a", has_text=run_no).first.click()
+                d.go("finance", "my-work")
+                expect(page.locator("#myWorkPane")).to_contain_text("Approved runs: make the bank file")
+                page.locator("#myWorkPane a", has_text=run_no).first.click()
                 page.wait_for_load_state("networkidle")
                 page.locator("#makeFile").click()
                 page.locator("#showFile").click()
@@ -1285,7 +1298,7 @@ def _run(ctx: Any) -> Outcome:
                 sorted(contacts[s].lower() for s in by_supplier),
             )
             with d.step("buyer", "sees in the notifications that the orders are paid and closed") as page:
-                d.go("buyer", "dashboard")
+                d.go("buyer", "my-work")
                 page.locator("#notificationBellBtn").click()
                 expect(page.locator(".notif-row", has_text="paid and closed").first).to_be_visible()
             d.mark(13)
@@ -1317,7 +1330,7 @@ def _run(ctx: Any) -> Outcome:
             with d.step(
                 "admin", "opens Admin, Company setup, Policies; saves 'Days suppliers get to quote' with a reason"
             ) as page:
-                d.go("admin", "dashboard")
+                d.go("admin", "my-work")
                 page.get_by_role("link", name="Admin").click()  # the Admin link in the menu opens the admin area
                 page.wait_for_load_state("networkidle")
                 page.get_by_role("link", name="Company setup").click()
@@ -1687,11 +1700,36 @@ def production_orders(
         sorted(o[0] for o in orders),
     )
 
-    # step 2: the store check
-    with d.step("store", "clicks Run store check: what is short goes for approval") as page:
+    # step 2: the store check is proposed, then the storekeeper confirms each material request
+    with d.step("store", "clicks Run store check: proposals wait for the storekeeper") as page:
         page.locator("#mrCheck").click()
-        expect(page.locator("#mrNote")).to_contain_text("Store check done")
+        expect(page.locator("#mrNote")).to_contain_text("Nothing is set aside and nothing is bought until the storekeeper confirms it")
     d.mark(2)
+    d.sync()
+    c.same(
+        "the proposed checks set nothing aside",
+        [r[0] for r in q(
+            "select sum(l.reserved_qty) from material_request_line l where l.mr_no = any(:n) group by l.mr_no",
+            n=list(by_order.values()),
+        ) if Decimal(r[0]) != 0],
+        [],
+    )
+    c.same(
+        "the proposed checks raise no shortfall draft",
+        q("select count(*) from request where source_ref = any(:n)", n=list(by_order.values()))[0][0],
+        0,
+    )
+    check_nos = [r[0] for r in q("select no from stock_check where status = 'proposed' order by no")]
+    for check_no in check_nos:
+        demo_ui.confirm_stock_check(d, "store", check_no)
+    shortfalls = [
+        r[0] for r in q(
+            "select distinct r.no from request r where r.source_ref = any(:n) order by r.no",
+            n=list(by_order.values()),
+        )
+    ]
+    for request_no in shortfalls:
+        demo_ui.submit_request(d, "buyer", request_no)
     work()  # the approval emails go out from the job worker
     got = {}
     for order, item, reserved in q(
@@ -1826,7 +1864,10 @@ def sweep(d: Journey, c: Any, out: Outcome, emails: dict[str, str], expect: Any)
     visited = 0
     for key in emails:
         page = d.pages[key]
-        d.go(key, "dashboard")
+        d.go(key, "my-work")
+        more = page.locator("#navMoreGroup")
+        if more.count() and more.is_visible():
+            more.evaluate("el => el.open = true")
         links = page.locator("#navList a.nav-item[data-route]").evaluate_all(
             "els => els.filter(e => e.offsetParent !== null).map(e => [e.dataset.route, e.textContent.trim()])"
         )

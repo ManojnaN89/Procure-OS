@@ -184,9 +184,8 @@ class Company:
     """A demo company (`demo reset`) in a tenant of its own; its people act through the API with their own logins."""
 
     def __init__(self, profile: str, prefix: str, client: Any) -> None:
-        from sqlalchemy.orm import Session
-
         from p2p.platform import demo, routing
+        from sqlalchemy.orm import Session
 
         self.name = profile
         self.folder = Path(tempfile.mkdtemp(prefix=f"{prefix}_{profile}_"))
@@ -300,15 +299,18 @@ class Company:
 
     # the flow, as people do it
     def request(self, by: str, item: str, qty: str, location: str, need_by: str = "2026-12-15") -> str:
-        """A request made, submitted and approved by whoever each step names; returns its number."""
+        """A stocked need is checked and confirmed by the store, then the buyer submits its shortfall draft."""
         body = {"lines": [{"item_code": item, "qty": qty}], "need_by": need_by, "location": location, "reason": "eval"}
-        no = str(js(self.call(by, "POST", "/api/requisitions", body)).get("id"))
-        r = self.call(by, "POST", f"/api/requisitions/{no}/submit", {})
+        no = self.purchase_request(by, body, label="eval request")
+        if not no:
+            return ""
+        buyer = self.holders("buyer")[0]
+        r = self.call(buyer, "POST", f"/api/requisitions/{no}/submit", {})
         if r.status_code == 409 and "repeat" in r.text:  # same item as an earlier case: a separate need
-            self.call(by, "POST", f"/api/requisitions/{no}/duplicate-override", {"reason": "a separate eval case"})
-            self.call(by, "POST", f"/api/requisitions/{no}/submit", {})
+            self.call(buyer, "POST", f"/api/requisitions/{no}/duplicate-override", {"reason": "a separate eval case"})
+            self.call(buyer, "POST", f"/api/requisitions/{no}/submit", {})
         for _ in range(4):
-            steps = pick(js(self.call(by, "GET", f"/api/requisitions/{no}")).get("approval") or {}, "steps", default=[])
+            steps = pick(js(self.call(buyer, "GET", f"/api/requisitions/{no}")).get("approval") or {}, "steps", default=[])
             waiting = [s for s in steps if s.get("status") == "pending" and s.get("name") in self.code_of_name]
             if not waiting:
                 break

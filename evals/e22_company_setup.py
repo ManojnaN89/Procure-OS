@@ -6,8 +6,8 @@ never gains a business permission; and every setting the screen offers is really
 import random
 import re
 from datetime import timedelta
-from types import SimpleNamespace
 from decimal import Decimal
+from types import SimpleNamespace
 
 import lib
 from fastapi.testclient import TestClient
@@ -23,7 +23,7 @@ REQUIREMENT = (
 
 BACKEND = lib.ROOT / "backend" / "p2p"
 SETUP = "/api/setup"
-LOCKED = ("payment_run.approve", "payment.record", "payment.fail", "advance.approve", "tds.confirm", "supplier.set_status", "invoice.release_block", "rfq.send")
+LOCKED = ("payment_run.approve", "payment.record", "payment.fail", "advance.approve", "tds.confirm", "supplier.set_status", "invoice.release_block", "rfq.send", "stock_check.confirm")
 BUSINESS = (
     "po.approve",
     "po.create",

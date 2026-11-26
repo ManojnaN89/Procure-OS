@@ -54,7 +54,6 @@ def run(ctx: Any) -> Outcome:
 
 def _run(ctx: Any) -> Outcome:
     from fastapi.testclient import TestClient
-
     from p2p.main import app
 
     out = Outcome(True)
@@ -200,6 +199,7 @@ def _s1(out: Outcome, check: b.Checker, co: s2.Co, st: s2.Stock) -> None:
     check(r.status_code == 200 and (body.get("result") or {}).get("movement"), f"S1: the plant head approving answered "
           f"{r.status_code} {body}")  # fmt: skip
     st.issue_by_hand("SP-01", CKN, Decimal(3))
+    co.confirm_checks()
     s2.check_positions(check, "S1", co, st, [("SP-01", CKN)])
     line = co.inventory().get(("SP-01", CKN), {})
     check(line.get("status") == "below_safety", f"S1: SP-01 status {line.get('status')}, expected below_safety")
@@ -261,6 +261,7 @@ def _s2_override(check: b.Checker, co: s2.Co, st: s2.Stock) -> None:
     check(r.status_code == 200 and "reserved" in result, f"S2 override: the plant head approving answered "
           f"{r.status_code} {b.js(r)}")  # fmt: skip
     took = st.override("MO-1", "RM-03", Decimal(10))
+    co.confirm_checks()
     obs = st.observe2()
     check(took == 10 and (obs[("MO-1", "RM-03")]["reserved"], obs[("MO-1", "RM-03")]["requested"]) == (50, 0),
           f"S2 override: the oracle took {took}, MO-1 RM-03 {obs[('MO-1', 'RM-03')]} (self-check)", "medium")  # fmt: skip

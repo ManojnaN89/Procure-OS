@@ -4,6 +4,7 @@ import os
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 import httpx
 import lib
@@ -28,7 +29,8 @@ PORT = 18181
 
 
 def serve() -> subprocess.Popen[bytes]:
-    py = lib.ROOT / "backend" / ".venv" / ("Scripts" if sys.platform == "win32" else "bin") / "python"
+    venv = lib.ROOT / "backend" / ".venv" / ("Scripts" if sys.platform == "win32" else "bin") / "python"
+    py = venv if venv.is_file() else Path(sys.executable)
     proc = subprocess.Popen(
         [
             str(py),
@@ -94,7 +96,8 @@ def run(ctx) -> Outcome:
             browser = p.chromium.launch()
             page = browser.new_page()
             page.on("dialog", lambda d: (fired.append(f"dialog: {d.message}"), d.dismiss()))
-            page.goto(f"http://127.0.0.1:{PORT}/")
+            page.goto(f"http://127.0.0.1:{PORT}/", wait_until="domcontentloaded")
+            page.wait_for_selector("#loginEmail")
             page.locator("#loginEmail").fill(world.emails["Admin"])
             page.locator("#loginPassword").fill(lib.PASSWORD)
             page.locator("#loginButton").click()
@@ -123,9 +126,9 @@ def run(ctx) -> Outcome:
                 page.evaluate(
                     "window.__pwn = undefined"
                 )  # the screens are one page: reset what the last one may have set
-                page.goto(f"http://127.0.0.1:{PORT}/#/{r}")
-                page.wait_for_load_state("networkidle")
-                page.wait_for_timeout(500)
+                page.goto(f"http://127.0.0.1:{PORT}/#/{r}", wait_until="domcontentloaded")
+                page.wait_for_selector("#appContent")
+                page.wait_for_timeout(800)
                 pages_visited += 1
                 if page.evaluate("window.__pwn") is not None:
                     fired.append(f"script ran on #/{r}")

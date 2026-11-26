@@ -154,17 +154,14 @@ def _engine(co: f.Co5) -> Any:
 def _operational(check: b.Checker, co: f.Co5, m: k.Mutations) -> str:
     """Production asks for 120 kg of wire (Rs 1,10,400 at the standard price, the director), approved, sourced."""
     prod = co.login("production")
+    buyer = co.login("buyer")
     body = {"lines": [{"item_code": f.WIRE, "qty": "120"}], "need_by": "2026-12-14", "location": f.LOC,
             "reason": "E112 winding wire"}  # fmt: skip
-    r = co.call(prod, "POST", "/api/requisitions", body)
-    no = str(js(r).get("id") or "")
-    if not check(
-        r.status_code == 200 and bool(no),
-        f"operational: the request was not made: {r.status_code} {r.text[:200]}",
-    ):
+    no = co.purchase_request(prod, body, check, "operational")
+    if not no:
         return ""
     co.call(
-        prod,
+        buyer,
         "POST",
         f"/api/requisitions/{no}/submit",
         {"override_reason": "E112: a separate case"},

@@ -167,6 +167,9 @@ def _scope(out: Outcome, check: b.Checker, co: b.Company, plant: b.Plant, rank: 
         return
     mo2 = co.request_of("MO-2")
     for no in mo2:
+        if co.request(no).get("status") == "draft":
+            submitted = co.call(co.holders("buyer")[0], "POST", f"/api/requisitions/{no}/submit", {})
+            check(submitted.status_code == 200, f"scope probe: submitting {no} answered {submitted.status_code}")
         for code in co.holders("approver"):
             if (
                 co.call(
@@ -180,6 +183,7 @@ def _scope(out: Outcome, check: b.Checker, co: b.Company, plant: b.Plant, rank: 
                  "medium"):  # fmt: skip
         return
     plant.drop_covers("MO-2")
+    co.confirm_checks()
     b.agree(check, "scope probe after the rejection", plant, co)
     requests_before = {n for (n,) in co.q("select no from request")}
     summary = b.import_change(co, check, "A4 (scope probe)", raw)

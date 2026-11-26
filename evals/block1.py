@@ -35,6 +35,7 @@ from zoneinfo import ZoneInfo
 
 import env
 import lib
+import material_intake
 from sqlalchemy import text
 
 Z = Decimal(0)
@@ -1085,21 +1086,84 @@ class Company:
 
     # ---- the flow, as people do it ----
     def store_check(self) -> Any:
+        """Propose the D-4 checks, prove they did nothing, then confirm them as the storekeeper."""
+        before_reserved = {
+            r[0]: D(r[1]) for r in self.q("select mr_no, sum(reserved_qty) from material_request_line group by mr_no")
+        }
+        before_requests = {r[0] for r in self.q("select no from request")}
         r = self.call(self.holders("store")[0], "POST", "/api/material-requests/check", {})
+        if r.status_code != 200:
+            return r
+        body = js(r)
+        mr_nos = [str(c["no"]) for c in body.get("checked") or []]
+        if any(c.get("purchase_request") is not None for c in body.get("checked") or []):
+            raise AssertionError("Run store check raised a purchase request before the store confirmed it")
+        after_reserved = {
+            r[0]: D(r[1]) for r in self.q("select mr_no, sum(reserved_qty) from material_request_line group by mr_no")
+        }
+        if after_reserved != before_reserved or {r[0] for r in self.q("select no from request")} != before_requests:
+            raise AssertionError("the proposed stock check reserved stock or raised a draft before confirmation")
+        self.confirm_checks(mr_nos)
         return r
 
+    def confirm_checks(self, mr_nos: list[str] | None = None) -> list[str]:
+        """Answer checks raised by this call or by a later stock/demand event, as the storekeeper."""
+        requests, problems = material_intake.confirm_pending(
+            self.db, self.slug, self.user_id(self.holders("store")[0]), mr_nos
+        )
+        if problems:
+            raise AssertionError("; ".join(problems))
+        return requests
+
+    def purchase_request(
+        self, by: str, body: dict[str, Any], check: Any = None, label: str = "request"
+    ) -> str:
+        """A form intake through D-4: non-stock lines are drafts; stocked lines ask the store first."""
+        r = self.call(by, "POST", "/api/requisitions", body)
+
+        def fail(message: str) -> None:
+            if check is None:
+                raise AssertionError(message)
+            check(False, message)
+
+        if r.status_code not in (200, 201):
+            fail(f"{label}: the intake answered {r.status_code}: {r.text[:200]}")
+            return ""
+        data = js(r)
+        if data.get("id"):
+            return str(data["id"])
+        mr_nos = [str(n) for n in data.get("material_request_nos") or []]
+        requests, problems = material_intake.confirm_intake(
+            self.db, self.slug, self.user_id(self.holders("store")[0]), mr_nos
+        )
+        for problem in problems:
+            fail(f"{label}: {problem}")
+        if len(requests) != 1:
+            fail(f"{label}: confirming {mr_nos} raised {requests}, expected one shortfall draft")
+            return ""
+        return requests[0]
+
     def base_state(self) -> Any:
-        """The base state of every scenario: demo reset, then Run store check (A0 / B0). Remembers the requests made."""
+        """The base state of every scenario: propose and confirm the store check (A0 / B0)."""
         r = self.store_check()
         self.first_requests = {n for (n,) in self.q("select distinct request_no from material_request_buy")}
         return r
 
     def approve(self, no: str) -> str:
-        """A request approved through its chain, each step by whoever may approve it."""
+        """A draft is submitted by the buyer, then approved through its chain by whoever may approve it."""
         approvers = self.holders("approver")
         status = ""
         for _ in range(6):
             status = str(self.one("select status from request where no = :n", n=no) or "")
+            if status == "draft":
+                buyer = self.holders("buyer")[0]
+                r = self.call(buyer, "POST", f"/api/requisitions/{no}/submit", {})
+                if r.status_code == 409 and "repeat" in r.text.lower():
+                    self.call(buyer, "POST", f"/api/requisitions/{no}/duplicate-override", {"reason": "eval: separate case"})
+                    r = self.call(buyer, "POST", f"/api/requisitions/{no}/submit", {})
+                if r.status_code != 200:
+                    break
+                continue
             if status != "submitted":
                 break
             for code in approvers:
@@ -1666,6 +1730,8 @@ def import_change(co: Company, check: Checker, label: str, raw: dict[str, bytes]
             f"{label}: importing {a['kind']}{' (dry run)' if dry_run else ''} answered {a['status']}: "
             f"{str(a.get('text', ''))[:200]}",
         )
+    if not dry_run:
+        co.confirm_checks()
     return summary_of(answers)
 
 

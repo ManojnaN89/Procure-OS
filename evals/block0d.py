@@ -31,6 +31,7 @@ from typing import Any
 
 import env
 import lib
+import material_intake
 from block1 import cli, js, read_csv
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import URL, Connection, make_url
@@ -263,10 +264,9 @@ class Company:
         """A demo company from its profile. `state="setup"` is the spec's `--state setup` (4.8); None is a plain reset,
         which the spec says ends live."""
         from fastapi.testclient import TestClient
-        from sqlalchemy.orm import Session
-
         from p2p.main import app
         from p2p.platform import demo, routing
+        from sqlalchemy.orm import Session
 
         slug = env.slug(prefix)
         folder = Path(tempfile.mkdtemp(prefix=f"{prefix}_"))
@@ -499,6 +499,9 @@ def test_flow(co: Company, when: str, wrong: list[str], qty: Decimal = Decimal(2
     location = locs[0]["location_code"] if locs else master(co.dataset, "location")[0]["code"]
     requester = co.holders("requester")
     who = next((k for k in requester if co.people[k]["code"] == "U01"), requester[0])
+    on_hand = D(co.one("select coalesce(max(on_hand), 0) from stock_level where item_code = :i and location_code = :l",
+                       i=item, l=location) or 0)
+    qty = max(qty, on_hand + Decimal(2))  # the test must exercise a real shortfall, not an all-covered check
     made: dict[str, str] = {}
     r = co.call(
         who,
@@ -511,12 +514,24 @@ def test_flow(co: Company, when: str, wrong: list[str], qty: Decimal = Decimal(2
             "reason": f"eval {when}",
         },
     )
-    no = str(js(r).get("id") or js(r).get("no") or "")
+    data = js(r)
+    no = str(data.get("id") or data.get("no") or "")
+    if r.status_code != 200 or not no:
+        mr_nos = [str(n) for n in data.get("material_request_nos") or []]
+        requests, problems = material_intake.confirm_intake(
+            co.db, co.slug, co.uid(co.holders("store")[0]), mr_nos
+        )
+        wrong += [f"{when}: {problem}" for problem in problems]
+        if len(requests) == 1:
+            no = requests[0]
+            if co.one("select status from request where no = :n", n=no) != "draft":
+                wrong.append(f"{when}: the confirmed shortfall {no} was not a draft")
     if r.status_code != 200 or not no:
         wrong.append(f"{when}: the request was not made: {r.status_code} {r.text[:200]}")
         return made
     made["request"] = no
-    co.call(who, "POST", f"/api/requisitions/{no}/submit", {})
+    buyer = co.holders("buyer")[0]
+    co.call(buyer, "POST", f"/api/requisitions/{no}/submit", {})
     for _ in range(4):  # each step by the person the chain names
         waiting = co.q("select approver from approval_step where request_no = :n and status = 'pending'", n=no)
         if not waiting:

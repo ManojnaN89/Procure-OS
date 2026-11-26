@@ -27,6 +27,7 @@ from typing import Any
 
 import env
 import lib
+import material_intake
 import yaml
 from lib import Outcome
 
@@ -166,7 +167,7 @@ def run(ctx: Any) -> Outcome:
 def _run(ctx: Any) -> Outcome:
     from fastapi.testclient import TestClient
     from p2p.main import app
-    from p2p.platform import demo, routing, worker
+    from p2p.platform import demo, routing, users, worker
     from sqlalchemy.orm import Session
 
     out = Outcome(True)
@@ -297,30 +298,37 @@ def _run(ctx: Any) -> Outcome:
 
     # ---- building blocks ----------------------------------------------------------------------------------------------
     def request(item: str, qty: str) -> str:
-        r = call(
-            PROD,
-            "POST",
-            "/api/requisitions",
-            {
-                "lines": [{"item_code": item, "qty": qty}],
-                "need_by": NEED_BY,
-                "location": "PLT-CKN",
-                "reason": "E54",
-            },
+        body = {
+            "lines": [{"item_code": item, "qty": qty}],
+            "need_by": NEED_BY,
+            "location": "PLT-CKN",
+            "reason": "E54",
+        }
+        made = call(PROD, "POST", "/api/requisitions", body)
+        data = made.json()
+        if made.status_code != 200:
+            check(False, f"E54: the intake answered {made.status_code}: {made.text[:200]}")
+            return ""
+        mr_nos = [str(n) for n in data.get("material_request_nos") or []]
+        requests, problems = material_intake.confirm_intake(
+            db, slug, int(users.user_id_by_email(slug, "store@apexpumps.example") or 0), mr_nos
         )
-        no = str(r.json().get("id"))
-        r = call(PROD, "POST", f"/api/requisitions/{no}/submit", {}, expect=None)
+        no = requests[0] if len(requests) == 1 else ""
+        if problems or not no:
+            check(False, f"E54: the store confirmation raised {requests}: {problems}")
+            return ""
+        r = call(BUYER, "POST", f"/api/requisitions/{no}/submit", {}, expect=None)
         if (
             r.status_code == 409 and "repeat" in r.text
         ):  # same item as an earlier case: a separate need
             call(
-                PROD,
+                BUYER,
                 "POST",
                 f"/api/requisitions/{no}/duplicate-override",
                 {"reason": "a separate case of E54"},
             )
-            r = call(PROD, "POST", f"/api/requisitions/{no}/submit", {})
-        for step in call(PROD, "GET", f"/api/requisitions/{no}").json()["approval"][
+            r = call(BUYER, "POST", f"/api/requisitions/{no}/submit", {})
+        for step in call(BUYER, "GET", f"/api/requisitions/{no}").json()["approval"][
             "steps"
         ]:
             if step["status"] == "pending":

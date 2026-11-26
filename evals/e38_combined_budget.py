@@ -8,6 +8,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 
 import lib
+import material_intake
 from e37_material_requests import contract_price, on_hand_at_cutoff
 from fastapi.testclient import TestClient
 from lib import D, Outcome, rows
@@ -16,12 +17,13 @@ from sqlalchemy import text
 ID = "E38"
 TITLE = "Shortfalls of several orders combine into one line, and the budget is checked per location"
 REQUIREMENT = (
-    "Plan P1-31 and step 3 of the flow: shortfall lines for the same item and delivery location needed within the "
-    "combining window (setting, default 7 days) become one requisition line that keeps each order's own quantity; lines "
+    "Plan P1-31 and step 3 of the flow (D-4): Run store check proposes the shortfalls and confirms nothing until the "
+    "storekeeper answers; confirmation raises draft lines for the same item and delivery location needed within the "
+    "combining window (setting, default 7 days), keeps each order's own quantity, and the buyer submits them; lines "
     "further apart stay separate; cancelling one order takes its part off the combined line (and the stock it held "
-    "covers, earliest need-by first, the parts of the others, which are cut by as much); the budget is checked per "
-    "department and per location (decision D36: warn at 90% used, over above 100%), naming the location, the department "
-    "and the months of the financial year it counted; every combination and reduction is audited"
+    "covers, earliest need-by first, the parts of the others, which are cut by as much); the budget is checked for the "
+    "cost centre at the location and for the location (decision D36: warn at 90% used, over above 100%), naming the "
+    "holder and the months of the financial year it counted; every combination and reduction is audited"
 )
 EXTRA_ORDERS = [("MO-1B", 3, "20"), ("MO-1C", 8, "10")]  # (order, days after MO-1, pumps of MO-1's product)
 
@@ -170,10 +172,22 @@ def run(ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
     by_order = dict(db.execute(text("select order_no, no from material_request")).all())
 
     # 2. the store check
+    db.rollback()
     resp = client.post("/api/material-requests/check", json={}, headers=store)
     if resp.status_code != 200:
         out.find("high", f"the store check answered {resp.status_code}: {resp.text[:200]}")
         return out
+    mr_nos = list(by_order.values())
+    _, proposal_problems = material_intake.proposed(db, mr_nos)
+    for problem in proposal_problems:
+        out.find("high", f"the store check was not a D-4 proposal: {problem}")
+    if any(c.get("purchase_request") is not None for c in resp.json()["checked"]):
+        out.find("high", "the store check made a purchase request before confirmation")
+    created, confirmation_problems = material_intake.confirm_intake(db, world.slug, world.logins["Store"], mr_nos)
+    for problem in confirmation_problems:
+        out.find("high", problem)
+    for problem in material_intake.submit_drafts(db, world.slug, created, world.logins["Buyer"]):
+        out.find("high", problem)
 
     # 3. the requisition lines against the oracle: one line per combination, each order with its own quantity
     got_lines = []
@@ -250,10 +264,17 @@ def run(ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
                 out.find("medium", f"{no} GL {gl}: {entry['used_pct']}% used, expected {used:.2f}")
             if "FY 2026-27" not in entry["period"] or entry["holder"] != f"location {location}":
                 out.find("medium", f"{no}: the check does not say whose budget and which months: {entry}")
-            dept = next((c for c in checks or [] if c["level"] == "department" and c["gl_code"] == gl), None)
-            if dept is None or dept["location"] != location:
+            held_by = next(
+                (
+                    c
+                    for c in checks or []
+                    if c["gl_code"] == gl and c["level"] != "location" and c["location"] == location
+                ),
+                None,
+            )
+            if held_by is None:
                 out.find(
-                    "high", f"{no} GL {gl}: no check of the department's budget at {location} beside the location's"
+                    "high", f"{no} GL {gl}: no cost-centre check at {location} beside the location's"
                 )
         for gl, value in asked.items():
             committed[gl] += value
@@ -267,9 +288,13 @@ def run(ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
     reduced = 0
     if victim:
         cuts = freed_cuts(want, orders, victim)
+        db.rollback()
         resp = client.post(f"/api/material-requests/{by_order[victim]}/cancel", json={"reason": "eval"}, headers=store)
         if resp.status_code != 200:
             out.find("high", f"cancelling {victim} answered {resp.status_code}: {resp.text[:200]}")
+        _, event_problems = material_intake.confirm_pending(db, world.slug, world.logins["Store"])
+        for problem in event_problems:
+            out.find("high", problem)
         for ln in combined:
             if victim not in ln["for"]:
                 continue

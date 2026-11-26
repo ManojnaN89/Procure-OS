@@ -105,7 +105,8 @@ def run(ctx) -> Outcome:
 
     scores = scoring.score_all(db, as_of)
     truth = {r["supplier_code"]: r for r in rows("truth", "truth_supplier")}
-    active = [c for c in scores if c in truth]
+    # the dataset gives no behaviour for a supplier that never trades (`profile` not_trading): there is no rate to correlate
+    active = [c for c in scores if c in truth and truth[c]["profile"] != "not_trading"]
     out.metrics["suppliers scored"] = len(scores)
 
     # ---- A. the delivery and quality scores follow the behaviour the dataset gave each supplier

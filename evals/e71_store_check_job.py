@@ -55,7 +55,6 @@ def run(ctx: Any) -> Outcome:
 
 def _run(ctx: Any) -> Outcome:
     from fastapi.testclient import TestClient
-
     from p2p.main import app
 
     out = Outcome(True)
@@ -120,6 +119,7 @@ def _job(check: b.Checker, co: s2.Co) -> None:
     # on: the job at 05:30 gives A0, as drafts
     before = co.requests_now()
     co.run_job(lib.TODAY)
+    co.confirm_checks()
     co.first_requests = {n for (n,) in co.q("select distinct request_no from material_request_buy")}
     rank = {label: i for i, (label, _, _) in enumerate(co.mr_labels())}
     st = s2.Stock(co.dataset, s2.RIGHT2, rank)
@@ -150,6 +150,7 @@ def _job(check: b.Checker, co: s2.Co) -> None:
     snap = co.snapshot2()
     runs = co.audit_count("store_check.run")
     co.run_job(lib.TODAY + timedelta(days=1))
+    co.confirm_checks()
     again = co.snapshot2()
     moved = [k for k in again if k != "audit" and again[k] != snap[k]]
     check(not moved, f"job: a second run changed {moved}")
@@ -172,6 +173,7 @@ def _t1(check: b.Checker, co: s2.Co) -> tuple[s2.Stock, str | None, int]:
     tasks = len(co.risks())
     r = co.acknowledge(po, date(2026, 12, 8), ACK_DAY)
     check(r.status_code == 200, f"T1: the acknowledgement answered {r.status_code}: {r.text[:200]}")
+    co.confirm_checks()
     st.today = ACK_DAY
     st.promise("MO-1", "RM-01", date(2026, 12, 8))
     st.store_check({("RM-01", CKN)}, automatic=True)
@@ -208,6 +210,7 @@ def _e1(out: Outcome, check: b.Checker, co: s2.Co) -> None:
                     f"/api/admin/proposals/{asked.get('proposal_id')}/approve", {})  # fmt: skip
     check(r.status_code == 200, f"E1: the purchase manager approving the short-close answered {r.status_code}: "
           f"{r.text[:200]}")  # fmt: skip
+    co.confirm_checks()
     made = st.drop_order("MO-1", "RM-01")
     quiet.drop_order("MO-1", "RM-01")
     check(made == {("MO-1", "RM-01"): Decimal(20)}, f"E1: the oracle buys {made}, spec MO-1 RM-01 20 (self-check)",
@@ -241,6 +244,7 @@ def _cancel(check: b.Checker, co: s2.Co) -> None:
         r = co.call(co.role("buyer"), "POST", f"/api/purchase-orders/{po}/cancel",
                     {"reason": "Supplier cannot cast this month", "reorder": False})  # fmt: skip
     check(r.status_code == 200, f"PO cancel: answered {r.status_code}: {r.text[:200]}")
+    co.confirm_checks()
     made = st.drop_order("MO-1", "RM-01")
     check(made == {("MO-1", "RM-01"): Decimal(50)}, f"PO cancel: the oracle buys {made} (self-check)", "medium")
     new = co.requests_now() - before
@@ -261,11 +265,16 @@ def _e2(out: Outcome, check: b.Checker, co: s2.Co) -> None:
     director = co.designation("Director")
     before = co.requests_now()
     for no in mo2:
+        if co.request_head(no).get("status") == "draft":
+            submitted = co.call(co.role("buyer"), "POST", f"/api/requisitions/{no}/submit", {})
+            check(submitted.status_code == 200, f"E2: submitting {no} answered {submitted.status_code}: {submitted.text[:200]}")
         r = co.call(director, "POST", f"/api/requisitions/{no}/reject", {"reason": "Demand plan to be reviewed"})
         check(r.status_code == 200, f"E2: the director rejecting {no} answered {r.status_code}: {r.text[:200]}")
     st.reject("MO-2")
+    co.confirm_checks()
     rebuy = s2.copy_state(st, s2.Wrong(rebuy_rejected=True))
     co.run_job(lib.TODAY)
+    co.confirm_checks()
     st.store_check(None, automatic=True)
     rebuy.store_check(None, automatic=True)
     s2.mutation(check, out, "the job re-raising a rejected request", s2.told(st.observe2(), rebuy.observe2()))

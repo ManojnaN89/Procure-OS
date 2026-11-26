@@ -303,3 +303,26 @@ class Demo:
 def api(method: str, path: str, headers: dict[str, str], **kw: Any) -> httpx.Response:
     """A direct call to the running app, to check what it refuses (the screens never offer these actions)."""
     return httpx.request(method, f"{URL}{path}", headers=headers, timeout=30, **kw)
+
+
+def confirm_stock_check(d: Demo, key: str, check_no: str) -> None:
+    """The storekeeper reads the D-4 proposal and confirms it on the Store check screen."""
+    from playwright.sync_api import expect
+
+    with d.step(key, f"confirms stock check {check_no}: stock is set aside and shortfall drafts are raised") as page:
+        d.go(key, f"store-check/{check_no}")
+        expect(page.locator("#scConfirm")).to_be_visible()
+        page.locator("#scConfirm").click()
+        expect(page.locator("#scNote")).to_contain_text("Confirmed")
+    d.sync()
+
+
+def submit_request(d: Demo, key: str, request_no: str) -> None:
+    """The buyer submits a confirmed shortfall draft; the screen names the approver it is waiting for."""
+    from playwright.sync_api import expect
+
+    with d.step(key, f"opens {request_no} and clicks Submit for approval") as page:
+        d.go(key, f"requisitions/{request_no}")
+        page.get_by_role("button", name="Submit for approval").click()
+        expect(page.locator("#appContent")).to_contain_text(re.compile(r"Waiting for|Approved"))
+    d.sync()

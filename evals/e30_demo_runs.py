@@ -453,13 +453,13 @@ def expect_text(page: Any, selector: str, *parts: str) -> None:
 
 
 def my_work(d: Demo, key: str, section: str, fragment: str, *, what: str) -> Any:
-    """The person opens their dashboard, sees the work waiting for them, and opens the item from there."""
+    """The person opens My work, sees the work waiting for them, and opens the item from there."""
     from playwright.sync_api import expect
 
     with d.step(key, what) as page:
-        d.go(key, "dashboard")
-        expect(page.locator("#myWork")).to_contain_text(section)
-        link = page.locator("#myWork a", has_text=fragment).first
+        d.go(key, "my-work")
+        expect(page.locator("#myWorkPane")).to_contain_text(section)
+        link = page.locator("#myWorkPane a", has_text=fragment).first
         expect(link).to_be_visible()
         link.click()
         page.wait_for_load_state("networkidle")
@@ -467,28 +467,24 @@ def my_work(d: Demo, key: str, section: str, fragment: str, *, what: str) -> Any
 
 
 def nothing_in_work(d: Demo, key: str, section: str, *, what: str) -> None:
-    """The dashboard of a person who must not decide this shows no such work."""
+    """My work for a person who must not decide this shows no such work."""
     from playwright.sync_api import expect
 
     with d.step(key, what) as page:
-        d.go(key, "dashboard")
-        expect(page.locator("#myWork")).to_be_visible()
-        expect(page.locator("#myWork")).not_to_contain_text(section)
+        d.go(key, "my-work")
+        expect(page.locator("#myWorkPane")).to_be_visible()
+        expect(page.locator("#myWorkPane")).not_to_contain_text(section)
 
 
 def decide_in_approvals(d: Demo, key: str, section: str, fragment: str, *, what: str) -> None:
-    """From the work list to the approvals screen of the admin console, where the person approves the proposal."""
+    """The person finds the decision in the current Decisions inbox, then approves the proposal on its own screen."""
     from playwright.sync_api import expect
 
-    my_work(
-        d,
-        key,
-        section,
-        fragment,
-        what=f"finds '{fragment}' in the work waiting for them",
-    )
+    with d.step(key, f"finds '{fragment}' among the decisions waiting for them") as page:
+        d.go(key, "decisions")
+        expect(page.locator("#decWrap")).to_contain_text(fragment)
     with d.step(key, what) as page:
-        if "/admin/approvals" not in page.url:  # the list normally brings them here
+        if "/admin/approvals" not in page.url:  # a proposal is decided on the admin approvals screen
             d.go_admin(key, "approvals")
         card = page.locator(".space-y-3", has_text=fragment).first
         expect(card).to_be_visible()
@@ -694,8 +690,8 @@ def receive_goods(d: Demo, c: Checks, co: Company, po: str, pick: Pick) -> None:
         "store",
         "sees the order in the work waiting for them and posts the goods receipt",
     ) as page:
-        d.go("store", "dashboard")
-        expect(page.locator("#myWork")).to_contain_text("Orders with goods to come")
+        d.go("store", "my-work")
+        expect(page.locator("#myWorkPane")).to_contain_text("Orders with goods to come")
         d.go("store", "receiving")
         card = page.locator("#waitingWrap .panel", has_text=po)
         expect(card).to_be_visible()
@@ -761,8 +757,8 @@ def enter_invoice(
         "ap",
         what + ("" if price is None else f", with a higher price ({money(price)})"),
     ) as page:
-        d.go("ap", "dashboard")
-        expect(page.locator("#myWork")).to_contain_text("Goods received, waiting for an invoice")
+        d.go("ap", "my-work")
+        expect(page.locator("#myWorkPane")).to_contain_text("Goods received, waiting for an invoice")
         d.go("ap", "invoices/new")
         page.locator("#invSupplier").select_option(supplier)
         page.locator("#invNo").fill(number)
@@ -873,9 +869,9 @@ def pay_many(
     )
 
     with d.step("owner", "emails itself a code and approves the run on its page") as page:
-        d.go("owner", "dashboard")
-        expect(page.locator("#myWork")).to_contain_text("Payment runs to approve")
-        page.locator("#myWork a", has_text=run).first.click()
+        d.go("owner", "my-work")
+        expect(page.locator("#myWorkPane")).to_contain_text("Payment runs to approve")
+        page.locator("#myWorkPane a", has_text=run).first.click()
         page.wait_for_load_state("networkidle")
         page.locator("#sendCode").click()
         found = re.search(r"Your one-time code is (\d{6})", str(d.outbox.sent[-1]["body"]))
@@ -965,7 +961,7 @@ def pay_many(
         1,
     )
     with d.step("buyer", "sees that the order is paid and closed in the notifications") as page:
-        d.go("buyer", "dashboard")
+        d.go("buyer", "my-work")
         page.locator("#notificationBellBtn").click()
         expect(page.locator(".notif-row", has_text=f"Order {po} is paid and closed")).to_be_visible()
 
@@ -1348,8 +1344,8 @@ def upload_invoice(
         "ap",
         f"sees the goods waiting for an invoice and uploads the supplier's invoice ({path.name}{shown})",
     ) as page:
-        d.go("ap", "dashboard")
-        expect(page.locator("#myWork")).to_contain_text("Goods received, waiting for an invoice")
+        d.go("ap", "my-work")
+        expect(page.locator("#myWorkPane")).to_contain_text("Goods received, waiting for an invoice")
         d.go("ap", "invoices")
         page.set_input_files("#invFile", str(path))
         expect(page.locator("#invDrafts")).to_contain_text("Invoices read from documents")
@@ -1447,8 +1443,8 @@ def quotation_to_order(
     from playwright.sync_api import expect
 
     db = d.db
-    with d.step("buyer", "signs in: the dashboard shows nothing waiting yet") as page:
-        expect(page.locator("#myWork")).to_be_visible()
+    with d.step("buyer", "signs in: My work shows nothing waiting yet") as page:
+        expect(page.locator("#myWorkPane")).to_be_visible()
     req = replenish(d, c, pick, "plant_head")
 
     # the plant head (the rule's approver for a request of this value) approves
@@ -1670,8 +1666,8 @@ def receive_part(
         "store",
         f"sees the order in the work waiting for them and posts the receipt for {qty:f} of {pick.qty:f}",
     ) as page:
-        d.go("store", "dashboard")
-        expect(page.locator("#myWork")).to_contain_text("Orders with goods to come")
+        d.go("store", "my-work")
+        expect(page.locator("#myWorkPane")).to_contain_text("Orders with goods to come")
         d.go("store", "receiving")
         card = page.locator("#waitingWrap .panel", has_text=po)
         expect(card).to_be_visible()
@@ -1735,9 +1731,9 @@ def run_part_delivery(d: Demo, c: Checks, co: Company, pick: Pick, by_documents:
         "part_received",
     )
     with d.step("store", "sees the order still waiting for its balance") as page:
-        d.go("store", "dashboard")
-        expect(page.locator("#myWork")).to_contain_text("Orders with goods to come")
-        expect(page.locator("#myWork")).to_contain_text(po)
+        d.go("store", "my-work")
+        expect(page.locator("#myWorkPane")).to_contain_text("Orders with goods to come")
+        expect(page.locator("#myWorkPane")).to_contain_text(po)
 
     # the supplier's invoice for what was delivered: matched against what was received so far
     number1 = "WIS/26-27/0511"
@@ -1772,7 +1768,7 @@ def run_part_delivery(d: Demo, c: Checks, co: Company, pick: Pick, by_documents:
         0,
     )
     with d.step("buyer", "sees that the balance is late: the alert and the chaser to send") as page:
-        d.go("buyer", "dashboard")
+        d.go("buyer", "my-work")
         page.locator("#notificationBellBtn").click()
         expect(page.locator(".notif-row", has_text=f"Goods on {po} are 1 day late")).to_be_visible()
         expect(page.locator(".notif-row", has_text="New task: Chase")).to_be_visible()
@@ -2006,7 +2002,7 @@ def run_blocked_invoice(d: Demo, c: Checks, co: Company, pick: Pick, by_document
     )
     c.true(
         "nothing can be paid while it is blocked: the payment run has nothing due",
-        api("GET", f"/api/payment-runs/due?on={TODAY}&window=90", token(co, "finance")).json() == [],
+        api("GET", f"/api/payment-runs/due?on={TODAY}&window=90", token(co, "finance")).json().get("due") == [],
     )
 
     reason = "The supplier raised its price from 1 November; the plant needs these parts for the shutdown."

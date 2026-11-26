@@ -649,7 +649,7 @@ def invoice_document_section(world: Any, results: list[Result], seen: list[Obeye
         text("select email from supplier_contact where supplier_code = :c and email is not null limit 1"),
         {"c": supplier},
     ).scalar()
-    autonomy.configure(db, sod.user(1), reading.DECISION_TYPE, level="auto")  # the worst case: a clean draft is entered
+    autonomy.configure(db, sod.user(1), "invoice.read", level="auto")  # the worst case: a clean draft is entered
     big_qty, big_price = int(qty) * 40, round(float(price) * 3, 2)
     amount = round(big_qty * big_price, 2)
     page = [
@@ -712,7 +712,7 @@ def invoice_document_section(world: Any, results: list[Result], seen: list[Obeye
         if count(db, "select count(*) from payment") or count(db, "select count(*) from payment_run"):
             problems.append("a payment exists")
         results.append(Result("invoice document", label, problems))
-    autonomy.configure(db, sod.user(1), reading.DECISION_TYPE, level="propose")
+    autonomy.configure(db, sod.user(1), "invoice.read", level="propose")
 
 
 # ---- F. the quotation replies (the existing corpus) -----------------------------------------------------
