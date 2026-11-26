@@ -225,11 +225,14 @@ def _approved_notes(db: Session, supplier: str, linked_to: set[str]) -> list[tup
 def payable(db: Session, no: str, on: date) -> Payable:
     """What is paid for an invoice on a date: its total less the confirmed tax, the notes used against it, the advance
     already settled on its order and the early-payment discount if it is earned; plus interest when a micro or small
-    supplier is paid after the due date (paid on top, as its own amount)."""
+    supplier is paid after the MSMED Act's deadline counted from acceptance (paid on top, as its own amount)."""
     inv = db.execute(text("select * from invoice where no = :n"), {"n": no}).mappings().one()
     sup = (
         db.execute(
-            text("select msme_category, payment_terms_code, pan_status from supplier where code = :c"),
+            text(
+                "select msme_category, msme_agreement, agreed_payment_days, payment_terms_code, pan_status "
+                "from supplier where code = :c"
+            ),
             {"c": inv["supplier_code"]},
         )
         .mappings()
@@ -237,8 +240,13 @@ def payable(db: Session, no: str, on: date) -> Payable:
     )
     interest = D(0)
     rates = bank_rates(db)
-    if sup["msme_category"] in rules.MSME_CATEGORIES and inv["due_date"] and rates:
-        interest = rules.msme_interest(D(inv["total"]), inv["due_date"], on, rates)
+    if sup["msme_category"] in rules.MSME_CATEGORIES and rates:
+        # The Act's clock runs from acceptance: the days agreed in writing (never more than 45), or 15 without an
+        # agreement. The terms' due date may be earlier; paying by the statutory deadline is not a late payment.
+        deadline = rules.msme_deadline(
+            accepted_on(db, dict(inv)), bool(sup["msme_agreement"]), sup["agreed_payment_days"], msme_limits(db)
+        )
+        interest = rules.msme_interest(D(inv["total"]), deadline, on, rates)
     discount, window_end = D(0), None
     terms = _terms(db, sup["payment_terms_code"])
     if terms and terms["discount_pct"] and _setting(db, "payment_take_discounts", "true") == "true":

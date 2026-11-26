@@ -3,7 +3,7 @@ recording with evidence, settlement by the bank statement, failure and reversal,
 each test; the arithmetic itself is in test_payment_formulas.py."""
 
 import re
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 
 from fastapi.testclient import TestClient
@@ -14,7 +14,7 @@ from test_orders import _logins, shop  # noqa: F401 - fixtures
 from test_receiving import store  # noqa: F401 - fixtures
 from test_sourcing import PASSWORD, Outbox, db, outbox  # noqa: F401 - fixtures
 
-from p2p.invoices import runs
+from p2p.invoices import payment, runs
 from p2p.main import app
 from p2p.platform import users
 
@@ -131,6 +131,29 @@ def _earlier_purchase(ledger_: Session, taxable: str, section: str = "194Q") -> 
         {"c": section},
     )
     ledger_.commit()
+
+
+def test_a_small_suppliers_interest_runs_from_the_msmed_deadline_not_an_earlier_terms_date(
+    ledger: Session,
+) -> None:
+    # given a micro supplier with a written 45-day agreement whose Net 30 terms fall due earlier,
+    # when it is paid on the statutory deadline, then nothing is late and no interest is due;
+    # one day after the deadline the interest starts
+    _, inv_no = _two_suppliers(ledger)
+    ledger.execute(
+        text(
+            "update supplier set msme_category = 'micro', msme_agreement = true, agreed_payment_days = 45 "
+            "where code = 'S1'"
+        )
+    )
+    ledger.execute(text("insert into ref_rbi_bank_rate (effective_from, rate_pct) values ('2024-11-01', 5.75)"))
+    ledger.commit()
+    inv = ledger.execute(text("select * from invoice where no = :n"), {"n": inv_no}).mappings().one()
+    deadline = payment.accepted_on(ledger, dict(inv)) + timedelta(days=45)
+    assert inv["due_date"] < deadline
+
+    assert payment.payable(ledger, inv_no, deadline).interest == D("0")
+    assert payment.payable(ledger, inv_no, deadline + timedelta(days=1)).interest > D("0")
 
 
 # ---- TDS at booking ---------------------------------------------------------------------------
