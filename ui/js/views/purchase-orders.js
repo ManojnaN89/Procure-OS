@@ -24,6 +24,51 @@ const PurchaseOrdersView = {
 
   // ------------------------------------------------------------------ the register
 
+  /**
+   * The register's saved views, one tab each: the whole register first (the view nobody renames), then the desks an
+   * order sits on — approval, sending, the supplier, a hold — and finally what is finished. The view a person last
+   * chose is remembered; a view with no rows is left out (except "All" and the one open now), so a tab always has
+   * something to show.
+   */
+  VIEWS: [
+    { key: "all", label: "All", test: () => true },
+    {
+      key: "approve", label: "To approve", test: (r) => ["pending", "submitted"].includes(String(r.status)),
+      emptyTitle: "Nothing is waiting for approval",
+      emptyText: "An order comes here when the approval rule sends it to a person instead of issuing it touchless.",
+    },
+    {
+      key: "send", label: "To send", test: (r) => String(r.status) === "approved" && !r.held,
+      emptyTitle: "Nothing is waiting to be sent",
+      emptyText: "An approved order waits here until a buyer sends it to the supplier.",
+    },
+    {
+      key: "supplier", label: "With supplier", test: (r) => ["sent", "acknowledged", "part_received"].includes(String(r.status)),
+      emptyTitle: "No order is with a supplier",
+      emptyText: "Sent orders appear here while the supplier confirms the dates and the goods arrive.",
+    },
+    {
+      key: "hold", label: "On hold", test: (r) => !!r.held,
+      emptyTitle: "No order is on hold",
+      emptyText: "An order whose price is above the estimate waits here for the person who accepts the price.",
+    },
+    {
+      key: "done", label: "Finished", test: (r) => ["received", "closed", "cancelled", "rejected"].includes(String(r.status)),
+      emptyTitle: "No order is finished yet",
+      emptyText: "Received, closed, cancelled and rejected orders collect here.",
+    },
+  ],
+
+  VIEW_KEY: "procureos_purchase_orders_view",
+
+  savedView() {
+    try { return localStorage.getItem(this.VIEW_KEY); } catch { return null; }
+  },
+
+  rememberView(key) {
+    try { localStorage.setItem(this.VIEW_KEY, key); } catch { /* storage blocked; the tab still works */ }
+  },
+
   async renderList(container) {
     container.innerHTML = `
       <div class="page-header page-header-row">
@@ -32,8 +77,9 @@ const PurchaseOrdersView = {
           <p>What is on order with suppliers, who has to approve each order, and where the goods are</p>
         </div>
       </div>
-      <div id="poSummary" class="cell-muted" style="margin-bottom:10px;"></div>
-      <div id="tableWrap">${UI.loadingState(4, "Loading the purchase orders…")}</div>`;
+      <div id="poSummary" class="cell-muted" role="status" aria-live="polite" style="margin-bottom:10px;"></div>
+      <div class="tabs" id="poViews" role="tablist" aria-label="Order views"></div>
+      <div class="table-wrap" id="tableWrap">${UI.loadingState(4, "Loading the purchase orders…")}</div>`;
     let rows;
     try {
       rows = await API.listPurchaseOrders();
@@ -44,32 +90,71 @@ const PurchaseOrdersView = {
     }
     const wrap = document.getElementById("tableWrap");
     if (!wrap) return; // the person has already gone to another page
+    this.rows = rows;
+    this.summary(rows);
+    this.drawRows();
+  },
+
+  /** The tab strip and the table are drawn together, so a tab's count and the rows under it never disagree. */
+  drawRows() {
+    const wrap = document.getElementById("tableWrap");
+    const tabs = document.getElementById("poViews");
+    if (!wrap || !tabs) return;
+    const rows = this.rows || [];
+    const counts = Object.fromEntries(this.VIEWS.map((view) => [view.key, rows.filter(view.test).length]));
+    if (!this.view || counts[this.view] === undefined) {
+      const saved = this.savedView();
+      this.view = saved && counts[saved] !== undefined && (saved === "all" || counts[saved]) ? saved : "all";
+    }
     if (!rows.length) {
+      tabs.innerHTML = "";
       wrap.innerHTML = UI.emptyState({
         title: "No purchase orders yet",
         text: "An order is made when an approved request has a contract price or an awarded quotation.",
         next: "open the quotations",
-        actions: `<a class="btn btn-sm" href="#/rfqs">See the quotations</a>`,
+        actions: `<a class="btn btn-primary btn-sm" href="#/rfqs">See the quotations</a>`,
         icon: "ti-file-invoice",
       });
       return;
     }
-    this.summary(rows);
+    tabs.innerHTML = this.VIEWS
+      .filter((view) => view.key === "all" || counts[view.key] || view.key === this.view)
+      .map((view) => `<button type="button" class="tab${view.key === this.view ? " active" : ""}" role="tab" aria-selected="${view.key === this.view}" data-view="${view.key}">${view.label}<span class="count">${counts[view.key]}</span></button>`)
+      .join("");
+    tabs.querySelectorAll(".tab").forEach((el) => el.addEventListener("click", () => {
+      this.view = el.dataset.view;
+      this.rememberView(this.view);
+      this.drawRows();
+    }));
+    const view = this.VIEWS.find((v) => v.key === this.view);
+    const shown = rows.filter(view.test);
+    if (!shown.length) {
+      wrap.innerHTML = UI.emptyState({
+        title: view.emptyTitle || "Nothing in this list",
+        text: view.emptyText || "Try another tab above.",
+        compact: true,
+        icon: "ti-file-invoice",
+      });
+      return;
+    }
     wrap.innerHTML = `
       <table class="data-table">
         <thead><tr><th>Order</th><th>Supplier</th><th>For request</th><th>Deliver to</th><th>Amount</th><th>Approval</th><th>Status</th></tr></thead>
-        <tbody>${rows.map((r) => this.listRow(r)).join("")}</tbody>
+        <tbody>${shown.map((r) => this.listRow(r)).join("")}</tbody>
       </table>`;
     wrap.querySelectorAll("tr[data-id]").forEach((tr) => {
-      tr.addEventListener("click", () => { window.location.hash = `#/purchase-orders/${tr.dataset.id}`; });
+      const open = () => { window.location.hash = `#/purchase-orders/${encodeURIComponent(tr.dataset.id)}`; };
+      tr.addEventListener("click", () => open());
+      tr.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); } });
     });
+    UI.enhanceTables(wrap);
   },
 
   /** One quiet line over the register: how many are waiting for approval, with a supplier, or on hold. */
   summary(rows) {
     const box = document.getElementById("poSummary");
     if (!box) return;
-    const waiting = rows.filter((r) => String(r.status) === "pending").length;
+    const waiting = rows.filter((r) => ["pending", "submitted"].includes(String(r.status))).length;
     const withSupplier = rows.filter((r) => ["sent", "acknowledged", "part_received"].includes(String(r.status))).length;
     const onHold = rows.filter((r) => r.held).length;
     const parts = [plural(rows.length, "order")];
@@ -81,7 +166,11 @@ const PurchaseOrdersView = {
 
   listRow(r) {
     const status = String(r.status || "");
-    return `<tr data-id="${this.esc(r.id)}">
+    const waits = this.waitsFor(r);
+    const hold = r.held
+      ? `<div class="cell-muted" style="color:var(--color-warning-text);"><strong>held:</strong> price above the estimate</div>`
+      : "";
+    return `<tr data-id="${this.esc(r.id)}" tabindex="0" aria-label="Open order ${this.esc(r.id)}">
       <td><span class="doc-no">${this.esc(r.id)}</span><div class="cell-muted">${formatDate(r.created_at)}</div></td>
       <td>${this.esc(r.supplier)}<div class="cell-muted">${this.esc(r.supplier_code)}</div></td>
       <td><span class="doc-no">${this.esc(r.request_no)}</span></td>
@@ -89,8 +178,27 @@ const PurchaseOrdersView = {
       <td>${formatCurrency(r.amount)}</td>
       <td>${this.tierCell(r)}</td>
       <td>${statusBadge(status)}
-        ${r.held ? `<div class="cell-muted" style="color:var(--color-warning-text);">On hold: price above the estimate</div>` : ""}</td>
+        ${waits ? `<div class="cell-muted">${waits}</div>` : ""}
+        ${hold}</td>
     </tr>`;
+  },
+
+  /**
+   * Who the order waits for, in words, from its status and the approval's own answer (never from the person's role).
+   * The badge carries finished and stopped states, so those add nothing here.
+   */
+  waitsFor(r) {
+    const status = String(r.status || "").toLowerCase();
+    if (r.held) return ""; // the hold line says what stops it
+    if (status === "pending" || status === "submitted") {
+      return r.waiting_for ? `waiting for ${this.esc(r.waiting_for)}` : "waiting for an approver";
+    }
+    if (status === "approved") return "waiting for a buyer to send it";
+    if (status === "sent") return "waiting for the supplier to confirm";
+    if (status === "acknowledged") return "waiting for the goods";
+    if (status === "part_received") return "waiting for the rest of the goods";
+    if (status === "received") return "waiting for the invoice";
+    return "";
   },
 
   TIER_LABEL: { buyer: "Touchless", purchase_manager: "Purchase manager", director: "Director", cfo: "CFO" },
@@ -99,11 +207,11 @@ const PurchaseOrdersView = {
     return this.TIER_LABEL[tier] || String(tier || "").replace(/_/g, " ");
   },
 
-  /** The approval tier, and who it waits on; the Touchless badge where the system issued it. */
+  /** The approval tier, and the person or the system that signs it; the Touchless badge where the system issued it. */
   tierCell(po) {
     if (!po.tier) return "";
     const badge = po.touchless ? ` ${UI.pill("Touchless", "done")}` : "";
-    const who = po.waiting_for ? `waiting for ${this.esc(po.waiting_for)}` : po.touchless ? "" : this.esc(po.approver || "");
+    const who = po.waiting_for ? this.esc(po.waiting_for) : po.touchless ? "" : this.esc(po.approver || "");
     return `${this.esc(this.tierLabel(po.tier))}${badge}${who ? `<div class="cell-muted">${who}</div>` : ""}`;
   },
 
