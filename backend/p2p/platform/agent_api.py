@@ -8,7 +8,6 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from p2p.agents import invoice_exceptions
-from p2p.invoices import service as invoices
 from p2p.platform import ratelimit, routing
 from p2p.platform.permissions import can_anywhere
 
@@ -55,6 +54,23 @@ async def explain_invoice(no: str, ctx: Ctx) -> dict[str, Any]:
 def last_diagnosis(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
     if db.execute(text("select 1 from invoice where no = :n"), {"n": no}).first() is None:
         raise HTTPException(404, "Not found")
-    if not invoices.can_read(db, ctx.user_id, no):
-        raise HTTPException(403, "Not allowed: invoice.view, invoice.match or invoice.approve")
-    return {"diagnosis": invoice_exceptions.latest(db, no)}
+    if not (can_anywhere(db, ctx.user_id, "invoice.match") or can_anywhere(db, ctx.user_id, "invoice.approve")):
+        raise HTTPException(403, "Not allowed: invoice.match or invoice.approve")
+    current = invoice_exceptions.diagnose(db, no)
+    if current is None:
+        return {"diagnosis": None}
+    stored = invoice_exceptions.latest(db, no)
+    found = (
+        stored
+        if stored and stored.get("cause") == current.cause
+        else {
+            "cause": current.cause,
+            "fix": current.fix,
+            "explanation": current.explanation,
+            "vendor_subject": current.vendor_subject,
+            "vendor_body": current.vendor_body,
+            "source": current.source,
+            "created_at": None,
+        }
+    )
+    return {**found, "diagnosis": found}

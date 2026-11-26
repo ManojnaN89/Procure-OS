@@ -20,7 +20,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from p2p.approvals.workflow import name_of, org_code_of
-from p2p.formulas.calendar import IST, BusinessCalendar, sla_due
+from p2p.formulas.calendar import IST, BusinessCalendar, business_now, sla_due
 from p2p.platform import audit, exceptions, notifications, permissions, reference, settings, tasks, tenants, worker
 from p2p.platform.rows import rows as _rows
 from p2p.platform.sod import Actor
@@ -38,6 +38,11 @@ class CaseError(Exception):
 
 class CasePermission(Exception):
     pass
+
+
+def _now() -> datetime:
+    """The sweep's clock: the pinned business day opens at 09:00, so a child CLI sees the same deadline."""
+    return business_now()
 
 
 def _key(s: exceptions.Stuck) -> str:
@@ -191,7 +196,7 @@ def sweep(db: Session, tenant: str, now: datetime | None = None) -> dict[str, in
     A row nobody may act on is reported and left for a person (a company still being set up has no administrator): it
     never fails the sweep, so the cases that do have an owner keep being made and resolved.
     """
-    now = now or datetime.now(UTC)
+    now = now or _now()
     today = now.astimezone(IST).date()
     cal = _calendar(db)
     sla = _sla(db)
@@ -316,7 +321,7 @@ def _row_for(db: Session, key: str, today: Any, cal: BusinessCalendar) -> except
 
 def recheck(db: Session, tenant: str, task_id: int, now: datetime | None = None) -> str:
     """Run the row's source again: gone means resolved; still there is refused with its reason (Rev l.442)."""
-    now = now or datetime.now(UTC)
+    now = now or _now()
     task = _case(db, task_id)
     if task[1] not in CASE_KINDS:
         raise CaseError("this case is closed by its own outcome, not by a re-check")
@@ -353,7 +358,7 @@ def reassign(
     """The assignee, or someone above them in the case's chain, gives it to a person who may act on it (N-3)."""
     if not reason.strip():
         raise CaseError("a reason is needed")
-    now = now or datetime.now(UTC)
+    now = now or _now()
     task = _case(db, task_id)
     me = org_code_of(db, by)
     if not _in_chain(db, task, by, me):
@@ -390,7 +395,7 @@ def reassign(
 
 def candidates(db: Session, task_id: int, now: datetime | None = None) -> list[dict[str, Any]]:
     """The people who may take the case: every active login that may act on its row."""
-    now = now or datetime.now(UTC)
+    now = now or _now()
     task = _case(db, task_id)
     if not task[2]:
         return []
@@ -408,7 +413,7 @@ def candidates(db: Session, task_id: int, now: datetime | None = None) -> list[d
 
 def requeue(db: Session, task_id: int, by: int, now: datetime | None = None) -> dict[str, Any]:
     """Run a failed job again: queued, no attempts used, due now (5.4)."""
-    now = now or datetime.now(UTC)
+    now = now or _now()
     task = _case(db, task_id)
     if task[1] != "job_failed":
         raise CaseError("this is not a failed job")
@@ -441,7 +446,7 @@ def close_email_failed(db: Session, task_id: int, outcome: str, note: str, by: i
     task = _case(db, task_id)
     if task[1] != "email_failed":
         raise CaseError("only a failed email is closed here")
-    now = now or datetime.now(UTC)
+    now = now or _now()
     db.execute(
         text(
             "update task set status = 'done', resolution = :r, completed_at = :n, completed_by = :u "
@@ -458,7 +463,7 @@ def open_job_failure(
     tenant: str, job_id: int, kind: str, attempts: int, error: str, now: datetime | None = None
 ) -> int | None:
     """The worker's last attempt failed: one case for the first administrator, its payload counting the failures."""
-    now = now or datetime.now(UTC)
+    now = now or _now()
     from p2p.platform import routing  # noqa: PLC0415 - routing imports the platform, not the other way
 
     key = f"job:{job_id}"
@@ -515,7 +520,7 @@ def schedule(tenant: str, run_at: datetime | None = None) -> int | None:
 
 def cases_for(db: Session, tenant: str, now: datetime | None = None) -> list[dict[str, Any]]:
     """The open cases, for a screen that wants them apart from the exceptions list."""
-    now = now or datetime.now(UTC)
+    now = now or _now()
     out = []
     for r in _rows(
         db,

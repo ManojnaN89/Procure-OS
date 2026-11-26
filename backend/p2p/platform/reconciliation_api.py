@@ -7,6 +7,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, UploadFile
 from fastapi.responses import Response
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from p2p.formulas.calendar import business_today
@@ -176,8 +177,14 @@ def resolve_statement_line(
     ctx: Annotated[routing.TenantContext, Depends(require("invoice.book"))],
 ) -> dict[str, Any]:
     """AP marks a difference on a supplier's statement explained, with a note (R3.2)."""
+    row_id = db.execute(
+        text("select id from vendor_statement_line where statement_id = :s and row_no = :r"),
+        {"s": statement_id, "r": line_id},
+    ).scalar()
+    if row_id is None:
+        raise HTTPException(404, f"line {line_id} is not on statement {statement_id}")
     try:
-        return wire(vendor_statement.resolve(db, statement_id, line_id, payload.get("note"), ctx.user_id))  # type: ignore[no-any-return]
+        return wire(vendor_statement.resolve(db, statement_id, int(row_id), payload.get("note"), ctx.user_id))  # type: ignore[no-any-return]
     except InvoiceError as exc:
         message = str(exc)
         raise HTTPException(

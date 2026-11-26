@@ -325,13 +325,25 @@ def failed(
         raise InvoiceError("a reason is needed")
     if value_date > business_today():
         raise InvoiceError("the value date cannot be in the future")
-    if bank_line_id is None and evidence is None:
-        raise InvoiceError("give the bank's credit line or a proof of the return")
     pay = db.execute(text("select * from payment where no = :n for update"), {"n": payment_no}).mappings().first()
     if pay is None:
         raise InvoiceError(f"payment {payment_no} does not exist")
+    if pay["status"] == "settled":
+        return reversed(
+            db,
+            payment_no,
+            user_id,
+            reason=reason,
+            bank_line_id=bank_line_id,
+            evidence=evidence,
+            require_evidence=False,
+            as_failure=True,
+            tenant=tenant,
+        )
     if pay["status"] not in ("in_file", RECORDED):
         raise InvoiceError(f"{payment_no} is {pay['status']}; only a payment the bank has not settled can fail")
+    if bank_line_id is None and evidence is None:
+        raise InvoiceError("give the bank's credit line or a proof of the return")
     _recorder_ok(db, payment_no, user_id)
     doc_id = None
     if evidence is not None:
@@ -411,6 +423,9 @@ def reversed(
     reason: str,
     bank_line_id: int | None = None,
     evidence: Evidence | None = None,
+    require_evidence: bool = True,
+    as_failure: bool = False,
+    tenant: str | None = None,
 ) -> dict[str, Any]:
     """A settlement is undone: the invoices are open, the budget is taken back, the closed order lines reopen."""
     if not reason.strip():
@@ -421,7 +436,7 @@ def reversed(
     if pay["status"] != "settled":
         raise InvoiceError(f"{payment_no} is {pay['status']}; only a settled payment is reversed")
     _recorder_ok(db, payment_no, user_id)
-    if bank_line_id is None and evidence is None:
+    if require_evidence and bank_line_id is None and evidence is None:
         raise InvoiceError("give the bank's line or a proof of the reversal")
     doc_id = None
     if evidence is not None:
@@ -453,10 +468,17 @@ def reversed(
             )
     db.execute(
         text(
-            "update payment set status = 'reversed', fail_reason = :r, failed_by = :by, failed_at = now(), "
+            "update payment set status = :st, fail_reason = :r, failed_by = :by, failed_at = now(), "
             "fail_line_id = :l, evidence_document_id = coalesce(:e, evidence_document_id) where no = :n"
         ),
-        {"r": reason.strip(), "by": str(user_id), "l": bank_line_id, "e": doc_id, "n": payment_no},
+        {
+            "st": "failed" if as_failure else "reversed",
+            "r": reason.strip(),
+            "by": str(user_id),
+            "l": bank_line_id,
+            "e": doc_id,
+            "n": payment_no,
+        },
     )
     invoices = _reopen(db, payment_no)
     actor = user(user_id)
@@ -477,13 +499,37 @@ def reversed(
         db.execute(text("update advance_request set status = 'approved' where id = :i"), {"i": request_id})
         tds.remove_advance(db, payment_no)
     audit.record(
-        db, actor, "payment.reverse", "payment", payment_no, after={"reason": reason.strip(), "invoices": invoices}
+        db,
+        actor,
+        "payment.fail" if as_failure else "payment.reverse",
+        "payment",
+        payment_no,
+        after={"reason": reason.strip(), "invoices": invoices},
     )
+    if as_failure:
+        supplier = db.execute(
+            text("select coalesce(trade_name, legal_name) from supplier where code = :c"),
+            {"c": pay["supplier_code"]},
+        ).scalar()
+        _return_notice(db, payment_no, reason.strip())
+        if tenant:
+            tasks.create_task(
+                db,
+                tenant,
+                kind="payment_failed",
+                title=f"Pay {supplier} again: {reason.strip()}",
+                assignee=users.first_with_role(db, "Finance", "AP"),
+                sla_hours=24,
+                payload={"payment": payment_no, "supplier": pay["supplier_code"], "reason": reason.strip()},
+                actor=actor,
+            )
     db.commit()
     from p2p.orders import closure  # noqa: PLC0415 - closure reads payments
 
     closure.recheck(db, orders, f"payment {payment_no} reversed", actor)
-    return {"status": "reversed", "payment": payment_no, "invoices": invoices}
+    if as_failure:
+        emails.commit_and_send(db)
+    return {"status": "failed" if as_failure else "reversed", "payment": payment_no, "invoices": invoices}
 
 
 def _orders_of(db: Session, invoice_no: str) -> list[str]:

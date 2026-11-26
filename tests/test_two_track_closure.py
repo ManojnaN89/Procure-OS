@@ -13,6 +13,7 @@ from test_sourcing import Outbox, db, outbox  # noqa: F401 - fixtures
 
 from p2p.formulas.calendar import pin_today
 from p2p.invoices import bank_statement
+from p2p.invoices import service as invoices
 from p2p.orders import closure
 
 D = Decimal
@@ -90,6 +91,41 @@ def test_given_an_order_closed_then_a_credit_note_when_booked_then_it_reopens_an
     ledger.commit()
     closed_again = closure.check(ledger, po_no, tenant=ledger.info["slug"])
     assert closed_again["closed"] is True and _status(ledger, po_no)[0] == "closed"
+
+
+def test_an_unlinked_credit_note_reopens_the_suppliers_closed_order_and_blocks_it_until_applied(
+    ledger: Session, outbox: Outbox
+) -> None:  # noqa: F811
+    finance, owner, _ = _people(ledger)
+    po_no, _ = _goods(ledger, qty="10", price="100")
+    _invoice(ledger, po_no, "10", "100")
+    _settled(ledger, outbox, finance, owner)
+    assert _status(ledger, po_no)[0] == "closed"
+
+    invoices.enter_invoice(
+        ledger,
+        invoices.InvoiceIn(
+            supplier_code="S1",
+            supplier_invoice_no="CN-FREE",
+            invoice_date=date(2026, 11, 13),
+            type="credit_note",
+            supplier_gstin="27AAAAA0000A1Z2",
+            buyer_gstin="29BBBBB0000B1ZP",
+            lines=[
+                invoices.InvLine(
+                    None, None, D("1"), D("264.00"), taxable=D("264.00"), gst_rate=D("18"), igst=D("47.52"),
+                )
+            ],
+            igst=D("47.52"),
+            total=D("311.52"),
+        ),
+        1,
+        as_of=date(2026, 11, 13),
+    )  # fmt: skip
+
+    assert _status(ledger, po_no)[0] == "received"
+    assert ledger.execute(text("select count(*) from audit_event where action = 'po.reopen'")).scalar_one() == 1
+    assert [b["code"] for b in closure.state(ledger, po_no)["blockers"]] == ["credit_open"]
 
 
 def test_given_goods_still_to_come_when_the_invoiced_part_is_paid_then_the_order_never_closes(
