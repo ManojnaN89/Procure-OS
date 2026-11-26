@@ -842,10 +842,16 @@ class Walk:
         """
         self.login(self.p.planner)
         deadline = time.monotonic() + WORKER_WAIT_SECONDS
+        first = True
         while time.monotonic() < deadline:
+            if not first:  # let the browser finish its in-flight work before reloading again
+                self.page.wait_for_timeout(5000)
+            first = False
             self.page.evaluate("() => { location.hash = '#/plan-tracker'; }")
-            self._app_ready()
-            self.page.reload(wait_until="domcontentloaded")
+            try:
+                self.page.reload(wait_until="networkidle", timeout=30000)
+            except Exception:  # noqa: BLE001 - a reload race is retried on the next pass
+                self.page.goto(f"{self.url}/#/plan-tracker", wait_until="domcontentloaded", timeout=30000)
             self._app_ready()
             self.wait_text("plan line", where="Plan to RFQ", timeout=20000)
             found = re.search(r"RFQ-\d{4}-\d{5}", self.text())
