@@ -47,6 +47,7 @@ LABELS = {
     "supplier.remind": "Chase a supplier by email",
     "planning.explain": "Explain a material request's shortages",
     "stock_check.confirm": "Confirm a stock check without a person",
+    "planning.trigger": "Raise a planning signal (a late order, a plan change, an item below its level, a date at risk)",
     "payment_run.approve": "Approve a payment run",
     "supplier.set_status": "Activate or block a supplier",
     "invoice.release_block": "Release a payment block on an invoice",
