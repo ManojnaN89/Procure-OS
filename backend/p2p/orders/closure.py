@@ -89,11 +89,18 @@ def _failed_payments(db: Session, po_no: str) -> list[rules.FailedPayment]:
     return [rules.FailedPayment(str(r[0]), r[1]) for r in rows if r[1] is not None]
 
 
-def _open_advances(db: Session, po_no: str) -> list[rules.OpenAdvance]:
+def open_advances(db: Session, po_no: str) -> list[rules.OpenAdvance]:
+    """Every advance H12-3 calls open: approved, in a run, paid with something left, or recovering."""
     rows = db.execute(
         text(
-            "select payment_no, gross - coalesce(used_gross, 0) from advance "
-            "where po_no = :p and paid_on is not null and gross - coalesce(used_gross, 0) > 0 order by payment_no"
+            "select x.no, x.left_amount from ("
+            "select a.payment_no as no, a.gross - coalesce(a.used_gross, 0) as left_amount "
+            "from advance a where a.po_no = :p and a.gross - coalesce(a.used_gross, 0) > 0 "
+            "union all "
+            "select 'request ' || r.id as no, r.gross as left_amount from advance_request r "
+            "where r.po_no = :p and r.status in ('approved', 'in_run', 'paid', 'recovering') "
+            "and not exists (select 1 from advance a where a.request_id = r.id)) x "
+            "where x.left_amount > 0 order by x.no"
         ),
         {"p": po_no},
     ).all()
@@ -197,7 +204,7 @@ def state(db: Session, po_no: str) -> dict[str, Any]:
         lines,
         invoices=_open_invoices(db, po_no),
         failed_payments=_failed_payments(db, po_no),
-        advances=_open_advances(db, po_no),
+        advances=open_advances(db, po_no),
         notes=_open_notes(db, po_no),
         returns=_open_returns(db, po_no),
         excesses=_open_excesses(db, po_no),
