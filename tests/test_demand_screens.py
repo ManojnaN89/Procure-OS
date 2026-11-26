@@ -2,12 +2,13 @@
 a list is exported as a file, and the store issues stock and corrects it after a count."""
 
 import re
+import uuid
 from typing import Any
 
 from playwright.sync_api import expect
 from sqlalchemy import text
 from test_main_ui import LAPTOP, clear_stock_and_approvals, open_app, seed_stock_and_approvals, sign_in
-from test_web_shell import URL, Company, browser, company, server  # noqa: F401 - fixtures
+from test_web_shell import PASSWORD, URL, Company, browser, company, server  # noqa: F401 - fixtures
 
 
 def _person(company: Company) -> None:
@@ -22,6 +23,12 @@ def _person(company: Company) -> None:
     company.db.commit()
 
 
+def _non_stock(company: Company) -> None:
+    """A5 sends a stocked need to Material requests; these screens test a directly bought item's request lifecycle."""
+    company.db.execute(text("update item set stocked = false where code = 'A'"))
+    company.db.commit()
+
+
 def _status(page: Any) -> Any:
     return page.locator("#appContent .page-header p").first
 
@@ -32,6 +39,7 @@ def test_a_requester_raises_withdraws_cancels_and_copies_a_request_and_exports_t
     seed_stock_and_approvals(
         company, price=100
     )  # 200 x 100 = 20,000: above the automatic band, so the stores head decides
+    _non_stock(company)  # A5: a stocked item would be a material request, not this purchase-request lifecycle
     _person(company)
     try:
         page = open_app(browser, LAPTOP)
@@ -100,6 +108,8 @@ def test_a_requester_raises_withdraws_cancels_and_copies_a_request_and_exports_t
     finally:
         company.db.rollback()
         clear_stock_and_approvals(company)
+        company.db.execute(text("delete from demand_import"))
+        company.db.commit()
 
 
 def test_the_store_issues_stock_and_corrects_it_after_a_count_and_nobody_else_is_offered_it(
@@ -159,7 +169,11 @@ def test_the_store_issues_stock_and_corrects_it_after_a_count_and_nobody_else_is
 def test_the_store_checks_a_production_order_buys_the_shortfall_and_issues_the_rest(
     company: Company, browser: Any, tmp_path: Any
 ) -> None:  # noqa: F811
+    from p2p.platform import users
+
     seed_stock_and_approvals(company, price=100)  # 5 on hand of item A
+    company.emails["Store2"] = f"store2{uuid.uuid4().hex[:5]}@example.com"
+    users.create_user(company.slug, company.emails["Store2"], PASSWORD, "Second Storekeeper", "Store")
     # no safety stock here, so all 5 are free to set aside (C4 keeps safety stock back; it has its own tests)
     company.db.execute(text("update item_location set safety_stock = null where item_code = 'A'"))
     company.db.commit()
@@ -191,14 +205,67 @@ def test_the_store_checks_a_production_order_buys_the_shortfall_and_issues_the_r
         company.db.rollback()
         assert company.db.execute(text("select count(*) from production_order")).scalar_one() == 1
 
-        # the check sets the 5 on the shelf aside and buys the 3 missing (Rs 300 approves itself)
+        # A8: the check is only a proposal. Nothing is reserved or bought until the storekeeper confirms it.
         store.locator("#mrCheck").click()
-        expect(store.locator("#mrNote")).to_contain_text("approved at once")
+        expect(store.locator("#mrNote")).to_contain_text(
+            "Nothing is set aside and nothing is bought until the storekeeper confirms it"
+        )
+        expect(store.locator("#mrNote")).to_contain_text("1 line short")
+        check_link = store.locator("#mrNote a[href^='#/store-check/']")
+        expect(check_link).to_have_count(1)
+        expect(check_link).to_have_text(re.compile(r"^SC-\d+$"))
+        check_no = check_link.inner_text()
+        company.db.rollback()
+        assert company.db.execute(
+            text("select status from stock_check where no = :n"), {"n": check_no}
+        ).scalar_one() == ("proposed")
+        assert (
+            company.db.execute(
+                text("select reserved_qty from material_request_line where item_code = 'A'")
+            ).scalar_one()
+            == 0
+        )
+        assert company.db.execute(text("select count(*) from request")).scalar_one() == 0
+        row = store.locator("#mrList tbody tr").first
+        expect(row.locator("td").nth(2)).to_have_text("0")
+        expect(row.locator("td").nth(4)).to_have_text("8")
+        expect(row.locator("td").nth(5)).to_have_text("—")
+
+        # A8 segregation of duties: the storekeeper who imported the demand cannot confirm its own check.
+        confirmer = open_app(browser, LAPTOP)
+        sign_in(confirmer, company.emails["Store2"])
+        confirmer.goto(f"{URL}/#/store-check/{check_no}")
+        expect(confirmer.locator("#scBody")).to_contain_text("Confirm: set this aside")
+        expect(confirmer.locator("#scBody")).to_contain_text("From stock")
+        expect(confirmer.locator("#scBody")).to_contain_text("Short")
+        confirmer.locator("#scConfirm").click()
+        expect(confirmer.locator("#scNote")).to_contain_text(f"Confirmed {check_no}")
+        expect(confirmer.locator("#scNote")).to_contain_text("Stock set aside: 5.0000 A")
+        expect(confirmer.locator("#scNote")).to_contain_text("Draft request: REQ-")
+        draft_link = confirmer.locator("#scNote a[href^='#/requisitions/']")
+        expect(draft_link).to_have_count(1)
+        request_no = draft_link.inner_text()
+        company.db.rollback()
+        assert company.db.execute(text("select status from request where no = :n"), {"n": request_no}).scalar_one() == (
+            "draft"
+        )
+
+        # A buyer submits the planning draft; the Approver role has no request.submit. Rs 300 then approves itself.
+        submitter = open_app(browser, LAPTOP)
+        sign_in(submitter, company.emails["Buyer"])
+        submitter.goto(f"{URL}/{draft_link.get_attribute('href')}")
+        expect(_status(submitter)).to_contain_text(re.compile("draft", re.I))
+        submitter.locator("#submitBtn").click()
+        expect(_status(submitter)).to_contain_text(re.compile("approved", re.I))
+
+        # confirmation sets the 5 on the shelf aside and asks for the 3 missing
+        store.goto(f"{URL}/#/material-requests")
+        store.reload(wait_until="domcontentloaded")
         row = store.locator("#mrList tbody tr").first
         expect(row.locator("td").nth(2)).to_have_text("5")
         # SHORT is what nothing covers (block 2); the request raised for the 3 covers them
         expect(row.locator("td").nth(4)).to_have_text("0")
-        expect(row.locator("td").nth(5)).to_contain_text("3 on REQ-")
+        expect(row.locator("td").nth(5)).to_contain_text(f"3 on {request_no}")
 
         # production starts: the 5 are issued
         store.get_by_text("Issue for production", exact=True).click()
@@ -224,7 +291,7 @@ def test_the_store_checks_a_production_order_buys_the_shortfall_and_issues_the_r
         expect(store.locator(".exc-row[data-kind='demand']")).to_have_count(0)
         company.db.rollback()
         assert company.db.execute(text("select outcome from demand_change_case")).scalar_one() == "returned_to_stock"
-        assert store.problems == []  # type: ignore[attr-defined]
+        assert store.problems == [] and confirmer.problems == [] and submitter.problems == []  # type: ignore[attr-defined]
 
         # a requester has no material requests in the menu
         requester = open_app(browser, LAPTOP)
@@ -235,7 +302,18 @@ def test_the_store_checks_a_production_order_buys_the_shortfall_and_issues_the_r
         company.db.execute(text("delete from demand_change_case"))
         company.db.execute(text("delete from task where kind = 'demand_change'"))
         company.db.execute(text("delete from demand_change"))
-        for table in ("material_request_buy", "material_request_line", "material_request", "material_requirement"):
+        # A8: checks, pegs and reservation advice belong to the material lines and must go first.
+        for table in (
+            "stock_count_proposal",
+            "stock_check_line",
+            "stock_check",
+            "supply_peg",
+            "reservation_post",
+            "material_request_buy",
+            "material_request_line",
+            "material_request",
+            "material_requirement",
+        ):
             company.db.execute(text(f"delete from {table}"))  # noqa: S608
         for table in ("production_order", "demand_import", "stock_movement"):
             company.db.execute(text(f"delete from {table}"))  # noqa: S608
@@ -250,6 +328,7 @@ def test_the_requester_reminds_the_approver_who_approves_less_and_then_several_a
     from p2p.platform import sod
 
     seed_stock_and_approvals(company, price=100)
+    _non_stock(company)  # A5: keep the approval-screen scenario on a directly bought item
     _person(company)
     try:
         # two requests of 20,000 are waiting for the stores head: one raised on the form, one made ready here
@@ -316,3 +395,5 @@ def test_the_requester_reminds_the_approver_who_approves_less_and_then_several_a
     finally:
         company.db.rollback()
         clear_stock_and_approvals(company)
+        company.db.execute(text("delete from demand_import"))
+        company.db.commit()

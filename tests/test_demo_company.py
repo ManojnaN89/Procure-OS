@@ -127,7 +127,7 @@ def test_six_suppliers_can_all_be_used_one_is_a_micro_enterprise_and_one_has_the
     assert tuple(micro) == ("micro", True, 45, "24")  # in Gujarat: IGST
     contracts = db.execute(text("select code, supplier_code, status from contract")).all()
     assert [tuple(c) for c in contracts] == [("CNT-0001", "SUP-001", "active")]
-    by_status = dict(
+    by_status: dict[str, int] = dict(
         db.execute(
             text("select status, count(*) from price_record where contract_code = 'CNT-0001' group by status")
         ).all()
@@ -191,7 +191,7 @@ def test_making_the_company_twice_leaves_one_company_and_one_set_of_logins(apex:
 def test_the_company_is_not_made_on_a_database_that_is_not_on_this_machine(
     host: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(demo.tenants, "control_url", lambda: make_url(f"postgresql+psycopg://u:p@{host}:5432/control"))
+    monkeypatch.setattr(tenants, "control_url", lambda: make_url(f"postgresql+psycopg://u:p@{host}:5432/control"))
 
     with pytest.raises(demo.DemoError, match="only made on this machine"):
         demo.reset_company(
@@ -203,6 +203,67 @@ def test_the_company_is_not_made_on_a_database_that_is_not_on_this_machine(
 
 @pytest.mark.parametrize("host", ["127.0.0.1", "localhost"])
 def test_a_local_database_is_accepted(host: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(demo.tenants, "control_url", lambda: make_url(f"postgresql+psycopg://u:p@{host}:5440/control"))
+    monkeypatch.setattr(tenants, "control_url", lambda: make_url(f"postgresql+psycopg://u:p@{host}:5440/control"))
 
     demo.require_local_database()
+
+
+def test_the_demo_order_confirms_the_stock_proposal_and_leaves_an_approved_request_and_rfq(apex: Apex) -> None:
+    # Reuse the module's tenant: demo emails are unique across the control database.
+    apex.db.close()
+    result = demo.reset_company(
+        demo.company("apex"), apex.dataset, credentials=apex.credentials, slug=apex.slug, with_order=True
+    )
+    assert result.order is not None
+    with Session(routing.engine_for(apex.slug)) as db:
+        store_id = users.user_id_by_email(apex.slug, "store@apexpumps.example")
+        assert store_id is not None
+        material = db.execute(
+            text(
+                "select m.no, m.requested_by, l.need_qty, l.reserved_qty from material_request m "
+                "join material_request_line l on l.mr_no = m.no where l.item_code = 'RM-07'"
+            )
+        ).one()
+        assert material[1] == "U01"
+        assert (material[2], material[3]) == (Decimal("30"), Decimal("5"))
+        check = db.execute(
+            text("select status, confirmed_by from stock_check where mr_no = :m and status = 'confirmed'"),
+            {"m": material[0]},
+        ).one()
+        assert check[0] == "confirmed" and check[1] == f"user:{store_id}"
+        request = db.execute(
+            text(
+                "select r.no, r.status, r.decision_reason, sum(l.qty) from request r "
+                "join material_request_buy b on b.request_no = r.no "
+                "join request_line l on l.request_no = r.no and l.line_no = b.request_line_no "
+                "where b.mr_line_id = (select id from material_request_line where mr_no = :m and item_code = 'RM-07') "
+                "group by r.no, r.status, r.decision_reason"
+            ),
+            {"m": material[0]},
+        ).one()
+        assert request[1] == "closed" and "Auto-approved" in request[2]
+        assert request[3] == Decimal("25")
+        assert (
+            db.execute(
+                text("select count(*) from audit_event where action = 'request.auto_approve' and entity_id = :r"),
+                {"r": request[0]},
+            ).scalar_one()
+            == 1
+        )
+        rfq = db.execute(
+            text(
+                "select r.no, r.status, r.sent_at from rfq r join rfq_line l on l.rfq_no = r.no where l.request_no = :r"
+            ),
+            {"r": request[0]},
+        ).one()
+        assert rfq[1] == "awarded" and rfq[2] is not None
+        assert db.execute(text("select status from po where no = :p"), {"p": result.order}).scalar_one() == (
+            "acknowledged"
+        )
+        confirmation = db.execute(
+            text(
+                "select actor_type, actor_id from audit_event where action = 'stock_check.confirm' and entity_id = :m"
+            ),
+            {"m": material[0]},
+        ).one()
+        assert confirmation == ("user", str(store_id))
