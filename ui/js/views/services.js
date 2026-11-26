@@ -1,92 +1,194 @@
 /**
- * Confirm services: the requester says how much of a service they asked for was done (percent, quantity or amount).
- * The confirmation is the service's receipt; the supplier's invoice is matched against it.
+ * Confirm services: the requester records what was done by percent, quantity or amount.
+ *
+ * A13a kit: tabs, cards, pills, tables, one decision bar and empty/loading/error states. Ordered, confirmed, remaining,
+ * amount and signed-link status all come from the API; the screen never calculates a service value.
  */
 const ServicesView = {
   esc(value) {
-    return String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    return escapeHtml(value);
   },
 
   async render(container) {
     container.innerHTML = `
-      <div class="page-header">
-        <h1>Confirm services</h1>
-        <p>Services you asked for that the supplier has started. Confirm what was done; the supplier is paid only for what you confirm.</p>
+      <div class="page-header page-header-row">
+        <div><h1>Confirm services</h1><p>Services you asked for that the supplier has delivered. Your confirmation is the service receipt.</p></div>
       </div>
-      <div id="svcWrap"><div class="empty-state">Loading…</div></div>
-      <h2 class="section-title" style="margin-top:22px;">Your confirmations</h2>
-      <div class="table-wrap" id="svcDone"></div>
-    `;
-    let data;
+      <div class="tabs" id="serviceTabs">
+        <button type="button" class="tab active" data-tab="todo">To confirm</button>
+        <button type="button" class="tab" data-tab="done">Your confirmations</button>
+      </div>
+      <div id="serviceBody">${UI.loadingState(4, "Loading services…")}</div>`;
+    document.querySelectorAll("#serviceTabs .tab").forEach((button) => {
+      button.addEventListener("click", () => {
+        document.querySelectorAll("#serviceTabs .tab").forEach((tab) => tab.classList.toggle("active", tab === button));
+        this.show(button.dataset.tab);
+      });
+    });
+    this.show("todo");
+  },
+
+  show(tab) {
+    const body = document.getElementById("serviceBody");
+    if (!body) return;
+    this.activeTab = tab;
+    tab === "todo" ? this.toConfirm(body) : this.confirmations(body);
+  },
+
+  async load() {
     try {
-      data = await API.getJSON("/api/services/to-confirm");
+      return await API.getJSON("/api/services/to-confirm");
     } catch {
-      const w = document.getElementById("svcWrap");
-      if (w) w.innerHTML = `<div class="empty-state">Couldn't load the services to confirm.</div>`;
+      return null;
+    }
+  },
+
+  async toConfirm(body) {
+    body.innerHTML = UI.loadingState(5, "Loading services waiting for confirmation…");
+    const data = await this.load();
+    if (!data) {
+      body.innerHTML = UI.errorState({ title: "Services could not load", text: "Reload the page to try again." });
       return;
     }
-    const w = document.getElementById("svcWrap");
-    if (!w) return; // the person has already gone to another page
-    w.innerHTML = data.lines.length
-      ? data.lines.map((l) => this.card(l)).join("")
-      : `<div class="empty-next"><strong>Nothing is waiting for your confirmation.</strong><br>A service appears here once its order has been sent to the supplier.</div>`;
-    document.getElementById("svcDone").innerHTML = data.entries.length
-      ? `<table class="data-table"><thead><tr><th>ENTRY</th><th>ORDER</th><th>SERVICE</th><th>CONFIRMED</th><th>AMOUNT</th><th>ON</th><th>HOW</th><th></th></tr></thead><tbody>
-          ${data.entries.map((e) => `<tr><td class="cell-muted">${this.esc(e.id)}</td><td><a href="#/purchase-orders/${this.esc(e.po_no)}" style="color:var(--accent-tint);">${this.esc(e.po_no)}</a></td><td>${this.esc(e.name)}<div class="cell-muted" style="font-size:11px;">${this.esc(e.supplier)}</div></td><td>${this.esc(e.qty)} <span class="cell-muted">${this.esc(e.uom || "")}</span></td><td>${formatCurrency(e.amount)}</td><td class="cell-muted">${formatDate(e.on)}</td><td class="cell-muted">${e.status === "reversed" ? `reversed on ${formatDate(e.reversed_on)}` : this.esc(e.via === "app" ? "in the app" : "by email")}</td><td>${e.can_reverse ? `<input class="svc-rev-why" placeholder="Why reverse it?" style="width:120px;"><div class="btn btn-secondary btn-sm svc-rev" data-id="${this.esc(e.id)}" style="margin-top:4px;">Reverse</div>` : ""}</td></tr>`).join("")}
-        </tbody></table><div id="svcRevNote" style="font-size:12px;color:var(--warning-text);margin-top:6px;"></div>`
-      : `<div class="empty-state">You have not confirmed a service yet.</div>`;
-    w.querySelectorAll(".svc-send").forEach((btn) => btn.addEventListener("click", () => this.send(btn.dataset.key)));
-    document.querySelectorAll(".svc-rev").forEach((btn) => btn.addEventListener("click", async () => {
-      const why = btn.parentElement.querySelector(".svc-rev-why").value.trim();
-      const res = await API.postJSON(`/api/services/entries/${encodeURIComponent(btn.dataset.id)}/reverse`, { reason: why });
-      if (res.ok && !res.data.proposal_id) return this.render(document.getElementById("appContent"));
-      const note = document.getElementById("svcRevNote");
-      if (note) note.textContent = res.ok ? `Asked the purchase manager (proposal ${res.data.proposal_id}).` : (res.data.detail || "The entry was not reversed.");
-    }));
-  },
-
-  card(l) {
-    const key = `${l.po_no}-${l.line_no}`;
-    return `
-      <div class="panel" style="margin-bottom:12px;" id="svc-${this.esc(key)}" data-po="${this.esc(l.po_no)}" data-line="${this.esc(l.line_no)}">
-        <div style="display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;">
-          <div>
-            <strong>${this.esc(l.name)}</strong>
-            <div class="cell-muted" style="font-size:12px;">${this.esc(l.supplier)} · <a href="#/purchase-orders/${this.esc(l.po_no)}" style="color:var(--accent-tint);">${this.esc(l.po_no)}</a> · ordered ${this.esc(l.ordered)} ${this.esc(l.uom || "")} for ${formatCurrency(l.amount)}</div>
-          </div>
-          <div class="cell-muted" style="font-size:12px;">confirmed so far ${this.esc(l.confirmed)} (${formatCurrency(l.confirmed_amount)}), ${this.esc(l.left)} left</div>
-        </div>
-        <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-          <select class="svc-basis" style="padding:6px;">
-            <option value="pct">Percent of the order</option>
-            <option value="qty">Quantity</option>
-            <option value="amount">Amount (lump sum)</option>
-          </select>
-          <input class="svc-value" type="number" min="0" step="any" placeholder="e.g. 100" style="width:110px;padding:6px;">
-          <input class="svc-from" type="date" title="Period from" style="padding:6px;">
-          <input class="svc-to" type="date" title="Period to" style="padding:6px;">
-          <input class="svc-remarks" placeholder="Remarks" style="padding:6px;flex:1;min-width:140px;">
-          <div class="btn btn-primary btn-sm svc-send" data-key="${this.esc(key)}">Confirm</div>
-        </div>
-        <div class="svc-note" style="font-size:12px;color:var(--warning-text);margin-top:6px;"></div>
-      </div>`;
-  },
-
-  async send(key) {
-    const box = document.getElementById(`svc-${key}`);
-    const note = box.querySelector(".svc-note");
-    const value = box.querySelector(".svc-value").value;
-    if (value === "" || Number(value) <= 0) { note.textContent = "Say how much was done."; return; }
-    const res = await API.postJSON("/api/services/confirm", {
-      po_no: box.dataset.po,
-      line_no: Number(box.dataset.line),
-      basis: box.querySelector(".svc-basis").value,
-      value,
-      period_from: box.querySelector(".svc-from").value || null,
-      period_to: box.querySelector(".svc-to").value || null,
-      remarks: box.querySelector(".svc-remarks").value,
+    if (!data.lines.length) {
+      body.innerHTML = UI.emptyState({ title: "Nothing is waiting for your confirmation", text: "A service appears here after its order has been sent to the supplier.", icon: "ti-clipboard-check" });
+      return;
+    }
+    body.innerHTML = `<section class="card"><div class="card-head"><div><h2 class="card-title">Services to confirm</h2><p class="card-sub">Select one service, then say how much was done</p></div></div>
+      <div class="table-wrap"><table class="data-table"><thead><tr><th></th><th>Service</th><th>Supplier</th><th>Order</th><th>Ordered</th><th>Confirmed so far</th><th>Left</th><th>Need by</th></tr></thead>
+      <tbody>${data.lines.map((line) => `<tr><td><input type="radio" name="serviceLine" value="${this.esc(`${line.po_no}-${line.line_no}`)}" aria-label="Confirm ${this.esc(line.name)}"></td>
+        <td>${this.esc(line.name)}<div class="cell-muted">${this.esc(line.uom || "")}</div></td><td>${this.esc(line.supplier)}</td><td><a class="doc-no" href="#/purchase-orders/${encodeURIComponent(line.po_no)}">${this.esc(line.po_no)}</a> line ${this.esc(line.line_no)}</td>
+        <td>${this.esc(formatQty(line.ordered))} ${this.esc(line.uom || "")}<div class="cell-muted">${formatCurrency(line.amount)}</div></td><td>${this.esc(formatQty(line.confirmed))}<div class="cell-muted">${formatCurrency(line.confirmed_amount)}</div></td><td>${this.esc(formatQty(line.left))}</td><td>${formatDate(line.need_by)}</td></tr>`).join("")}</tbody></table></div></section>
+      <div id="serviceAction"></div>`;
+    body.querySelectorAll('input[name="serviceLine"]').forEach((input) => {
+      input.addEventListener("change", () => this.serviceAction(data.lines.find((line) => `${line.po_no}-${line.line_no}` === input.value)));
     });
-    if (res.ok) { this.render(document.getElementById("appContent")); return; }
-    note.textContent = res.data.detail || "The confirmation was not recorded.";
+    this.serviceAction(null);
+  },
+
+  serviceAction(line) {
+    const box = document.getElementById("serviceAction");
+    if (!box) return;
+    if (!line) {
+      box.innerHTML = UI.decisionBar({ note: "Select a service to confirm it. The API converts your percent, quantity or amount into the accepted service quantity and value.", label: "Service confirmation" });
+      return;
+    }
+    box.innerHTML = UI.decisionBar({
+      note: `${this.esc(line.name)} · ${this.esc(line.supplier)} · ${this.esc(formatQty(line.left))} ${this.esc(line.uom || "")} left`,
+      fields: `<label class="field">Basis<select id="serviceBasis"><option value="pct">Percent of the order</option><option value="qty">Quantity</option><option value="amount">Amount in rupees</option></select></label>
+        <label class="field">Value<input id="serviceValue" inputmode="decimal" min="0" step="any"></label>
+        <label class="field">Period from (optional)<input id="serviceFrom" type="date"></label>
+        <label class="field">Period to (optional)<input id="serviceTo" type="date"></label>
+        <label class="field">Remarks (optional)<input id="serviceRemarks" autocomplete="off"></label>`,
+      actions: `<button type="button" class="btn btn-primary" id="serviceGo"><i class="ti ti-check" aria-hidden="true"></i>Confirm service</button>`,
+      label: `Confirm ${line.name}`,
+    });
+    document.getElementById("serviceGo").addEventListener("click", async () => this.confirm(line));
+  },
+
+  async confirm(line) {
+    const basis = document.getElementById("serviceBasis").value;
+    const value = document.getElementById("serviceValue").value;
+    if (value === "" || Number(value) <= 0) {
+      this.serviceNote("Say how much of the service was done.");
+      return;
+    }
+    const button = document.getElementById("serviceGo");
+    button.disabled = true;
+    const result = await API.postJSON("/api/services/confirm", {
+      po_no: line.po_no,
+      line_no: Number(line.line_no),
+      basis,
+      value,
+      period_from: document.getElementById("serviceFrom").value || null,
+      period_to: document.getElementById("serviceTo").value || null,
+      remarks: document.getElementById("serviceRemarks").value,
+    });
+    button.disabled = false;
+    if (!result.ok) {
+      this.serviceNote(result.data.detail || "The confirmation was not recorded.");
+      return;
+    }
+    UI.toast(`Service confirmed as ${this.esc(result.data.entry)} for ${formatCurrency(result.data.amount)}.`, "success");
+    this.show("todo");
+  },
+
+  serviceNote(text) {
+    let note = document.getElementById("serviceNote");
+    if (!note) {
+      const box = document.getElementById("serviceAction");
+      box.insertAdjacentHTML("beforeend", `<div id="serviceNote" class="field-error" role="alert"></div>`);
+      note = document.getElementById("serviceNote");
+    }
+    note.textContent = text;
+  },
+
+  async confirmations(body) {
+    body.innerHTML = UI.loadingState(5, "Loading your service confirmations…");
+    const data = await this.load();
+    if (!data) {
+      body.innerHTML = UI.errorState({ title: "Service confirmations could not load", text: "Reload the page to try again." });
+      return;
+    }
+    if (!data.entries.length) {
+      body.innerHTML = UI.emptyState({ title: "You have not confirmed a service yet", text: "Confirm a service on the To confirm tab and it will appear here.", icon: "ti-history" });
+      return;
+    }
+    body.innerHTML = `<section class="card"><div class="card-head"><div><h2 class="card-title">Your confirmations</h2><p class="card-sub">How each confirmation arrived and whether it can still be reversed</p></div></div>
+      <div class="table-wrap"><table class="data-table"><thead><tr><th></th><th>Entry</th><th>Order</th><th>Service</th><th>Confirmed</th><th>Amount</th><th>On</th><th>How</th><th>Status</th></tr></thead>
+      <tbody>${data.entries.map((entry) => `<tr><td>${entry.can_reverse ? `<input type="radio" name="serviceEntry" value="${this.esc(entry.id)}" aria-label="Reverse ${this.esc(entry.id)}">` : ""}</td><td class="doc-no">${this.esc(entry.id)}</td><td><a class="doc-no" href="#/purchase-orders/${encodeURIComponent(entry.po_no)}">${this.esc(entry.po_no)}</a> line ${this.esc(entry.line_no)}</td><td>${this.esc(entry.name)}<div class="cell-muted">${this.esc(entry.supplier)}</div></td><td>${this.esc(formatQty(entry.qty))} ${this.esc(entry.uom || "")}</td><td>${formatCurrency(entry.amount)}</td><td>${formatDate(entry.on)}</td><td>${this.via(entry)}${entry.period_from || entry.period_to ? `<div class="cell-muted">${entry.period_from ? formatDate(entry.period_from) : "—"} to ${entry.period_to ? formatDate(entry.period_to) : "—"}</div>` : ""}</td><td>${statusBadge(entry.status)}${entry.reversed_on ? `<div class="cell-muted">reversed ${formatDate(entry.reversed_on)}</div>` : ""}</td></tr>`).join("")}</tbody></table></div></section><div id="serviceReverseAction"></div>`;
+    body.querySelectorAll('input[name="serviceEntry"]').forEach((input) => {
+      input.addEventListener("change", () => this.reverseAction(data.entries.find((entry) => String(entry.id) === input.value)));
+    });
+    this.reverseAction(null);
+  },
+
+  via(entry) {
+    if (entry.status === "reversed") return "Reversed";
+    if (entry.via === "emailed link") return "Confirmed through the emailed link";
+    if (entry.via === "app") return "Confirmed in the app";
+    return this.esc(entry.via || "Confirmation recorded");
+  },
+
+  reverseAction(entry) {
+    const box = document.getElementById("serviceReverseAction");
+    if (!box) return;
+    if (!entry || !entry.can_reverse) {
+      box.innerHTML = UI.decisionBar({ note: entry ? "This confirmation can no longer be reversed." : "Select a confirmation to reverse it. The API decides whether it is inside the correction window or needs approval.", label: "Reverse service confirmation" });
+      return;
+    }
+    box.innerHTML = UI.decisionBar({
+      note: `${this.esc(entry.id)} · ${this.esc(entry.name)} · ${formatCurrency(entry.amount)}`,
+      fields: `<label class="field">Reason for reversal<input id="serviceReverseReason" autocomplete="off"></label>`,
+      actions: `<button type="button" class="btn btn-danger" id="serviceReverseGo">Reverse confirmation</button>`,
+      label: `Reverse ${entry.id}`,
+    });
+    document.getElementById("serviceReverseGo").addEventListener("click", async () => {
+      const reason = document.getElementById("serviceReverseReason").value.trim();
+      if (!reason) {
+        this.reverseNote("Say why the confirmation is reversed.");
+        return;
+      }
+      const button = document.getElementById("serviceReverseGo");
+      button.disabled = true;
+      const result = await API.postJSON(`/api/services/entries/${encodeURIComponent(entry.id)}/reverse`, { reason });
+      button.disabled = false;
+      if (!result.ok) {
+        this.reverseNote(result.data.detail || "The confirmation was not reversed.");
+        return;
+      }
+      if (result.data.proposal_id) UI.toast(`Reversal proposed for approval (proposal ${result.data.proposal_id}).`, "success");
+      else UI.toast("Service confirmation reversed.", "success");
+      this.show("done");
+    });
+  },
+
+  reverseNote(text) {
+    let note = document.getElementById("serviceReverseNote");
+    if (!note) {
+      document.getElementById("serviceReverseAction").insertAdjacentHTML("beforeend", `<div id="serviceReverseNote" class="field-error" role="alert"></div>`);
+      note = document.getElementById("serviceReverseNote");
+    }
+    note.textContent = text;
   },
 };

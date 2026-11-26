@@ -1,9 +1,21 @@
+/**
+ * Goods receipt and quality release.
+ *
+ * A13a kit: page header, cards, status pills, data tables, stage strip, decision bar and empty/loading/error states.
+ * Every figure and permission comes from the API. Batch fields are offered only as the optional fields the receipt
+ * endpoint accepts; a posted receipt shows the batch, expiry, serials and holds the API returns.
+ */
 const ReceivingView = {
   esc(value) {
-    return String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    return escapeHtml(value);
   },
 
-  INSPECTION: { not_required: "", pending: "waiting for inspection", passed: "inspection passed", failed: "inspection: some rejected" },
+  INSPECTION: {
+    not_required: "No inspection needed",
+    pending: "Waiting for inspection",
+    passed: "Inspection passed",
+    failed: "Inspection: some rejected",
+  },
 
   async render(container, params) {
     if (params && params.id) return this.renderDetail(container, params.id);
@@ -12,179 +24,375 @@ const ReceivingView = {
 
   async renderList(container) {
     container.innerHTML = `
-      <div class="page-header">
-        <h1>Goods receipt</h1>
-        <p>Goods that suppliers still have to deliver, and what has been received</p>
+      <div class="page-header page-header-row">
+        <div>
+          <h1>Goods receipt</h1>
+          <p>Orders still to arrive, receipts already posted, and the quality decision kept with each receipt</p>
+        </div>
       </div>
-      <div id="waitingWrap"><div class="empty-state">Loading…</div></div>
-      <h2 class="section-title" style="margin-top:22px;">Receipts already booked</h2>
-      <div class="table-wrap" id="receiptsWrap"></div>
-    `;
+      <div id="waitingWrap">${UI.loadingState(4, "Loading the goods still to come…")}</div>
+      <h2 class="section-title">Receipts already booked</h2>
+      <div class="table-wrap" id="receiptsWrap">${UI.loadingState(4, "Loading the receipts…")}</div>`;
+    let waiting;
+    let receipts;
     try {
-      const [waiting, receipts] = await Promise.all([API.getJSON("/api/receiving/waiting"), API.getJSON("/api/receipts")]);
-      const w = document.getElementById("waitingWrap");
-      if (!w) return; // the person has already gone to another page
-      w.innerHTML = waiting.length
-        ? waiting.map((o) => this.orderCard(o)).join("")
-        : `<div class="empty-next"><strong>Nothing is waiting to be received.</strong><br>Orders appear here once they have been sent to the supplier and confirmed.</div>`;
-      document.getElementById("receiptsWrap").innerHTML = receipts.length
-        ? `<table class="data-table"><thead><tr><th>RECEIPT</th><th>ORDER</th><th>SUPPLIER</th><th>WHEN</th><th>STATUS</th></tr></thead><tbody>
-            ${receipts.map((r) => `<tr data-id="${this.esc(r.id)}"><td class="cell-muted">${this.esc(r.id)}</td><td>${this.esc(r.po_no)}</td><td>${this.esc(r.supplier)}</td><td class="cell-muted">${formatDate(r.received_at)}</td><td>${r.status === "reversed" ? "reversed" : this.esc(this.INSPECTION[r.inspection] || "received")}${r.source && r.source !== "platform" ? ` <span class="cell-muted">(${this.esc(r.source)})</span>` : ""}</td></tr>`).join("")}
-          </tbody></table>`
-        : `<div class="empty-state">No goods have been received yet.</div>`;
-      document.querySelectorAll("#receiptsWrap tr[data-id]").forEach((tr) => {
-        tr.addEventListener("click", () => { window.location.hash = `#/receiving/${tr.dataset.id}`; });
-      });
-      w.querySelectorAll(".recv-open").forEach((btn) => {
-        btn.addEventListener("click", () => {
-          const box = document.getElementById(`recv-${btn.dataset.po}`);
-          box.style.display = box.style.display === "none" ? "block" : "none";
-        });
-      });
-      w.querySelectorAll(".recv-send").forEach((btn) => btn.addEventListener("click", () => this.send(btn.dataset.po)));
-      w.querySelectorAll(".recv-serials").forEach((input) => input.addEventListener("input", () => {
-        const box = input.closest("tr").querySelector(".recv-serialbox");
-        const numbers = input.value.split(/[,\n]/).map((s) => s.trim()).filter(Boolean);
-        box.innerHTML = numbers.length
-          ? `<span class="cell-muted">Rejected:</span> ${numbers.map((s) => `<label style="margin-right:8px;"><input type="checkbox" value="${this.esc(s)}"> ${this.esc(s)}</label>`).join("")}`
-          : "";
-      }));
+      [waiting, receipts] = await Promise.all([
+        API.getJSON("/api/receiving/waiting"),
+        API.getJSON("/api/receipts"),
+      ]);
     } catch {
-      const w = document.getElementById("waitingWrap");
-      if (w) w.innerHTML = `<div class="empty-state">Couldn't load the goods to come.</div>`;
+      const wrap = document.getElementById("waitingWrap");
+      if (wrap) wrap.innerHTML = UI.errorState({ title: "Goods receipt could not load", text: "Reload the page to try again." });
+      const booked = document.getElementById("receiptsWrap");
+      if (booked) booked.innerHTML = "";
+      return;
     }
+    const wrap = document.getElementById("waitingWrap");
+    if (!wrap) return;
+    if (!waiting.length) {
+      wrap.innerHTML = UI.emptyState({
+        title: "Nothing is waiting to be received",
+        text: "An order appears here after it has been sent to the supplier and still has goods to come.",
+        icon: "ti-truck-delivery",
+      });
+    } else {
+      wrap.innerHTML = waiting.map((order) => this.orderCard(order)).join("");
+      wrap.querySelectorAll(".recv-open").forEach((button) => {
+        button.addEventListener("click", () => this.openOrder(button.dataset.po));
+      });
+    }
+    this.paintReceipts(receipts);
   },
 
-  // The earliest line still due, and how many lines are late: each line has its own date (promised, else needed).
-  firstDue(o) {
-    const due = o.lines.map((l) => l.due).filter(Boolean).sort()[0];
-    const late = o.lines.filter((l) => l.late).length;
-    return `${due ? ` · first line due ${formatDate(due)}` : ""}${late ? ` · <span style="color:var(--warning-text);">${plural(late, "line")} late</span>` : ""}`;
+  paintReceipts(rows) {
+    const wrap = document.getElementById("receiptsWrap");
+    if (!wrap) return;
+    if (!rows.length) {
+      wrap.innerHTML = UI.emptyState({ title: "No goods have been received yet", icon: "ti-package-import", compact: true });
+      return;
+    }
+    wrap.innerHTML = `<table class="data-table">
+      <thead><tr><th>Receipt</th><th>Order</th><th>Supplier</th><th>Received</th><th>Quality</th><th>Status</th></tr></thead>
+      <tbody>${rows.map((row) => `<tr data-id="${this.esc(row.id)}">
+        <td><a class="doc-no" href="#/receiving/${encodeURIComponent(row.id)}">${this.esc(row.id)}</a><div class="cell-muted">${this.esc(row.location)}</div></td>
+        <td><a class="doc-no" href="#/purchase-orders/${encodeURIComponent(row.po_no)}">${this.esc(row.po_no)}</a></td>
+        <td>${this.esc(row.supplier)}</td>
+        <td>${formatDate(row.received_at)}<div class="cell-muted">${this.esc(row.received_by)}</div></td>
+        <td>${this.esc(this.INSPECTION[row.inspection] || row.inspection || "Received")}</td>
+        <td>${statusBadge(row.status)}${row.source && row.source !== "platform" ? `<div class="cell-muted">Source: ${this.esc(row.source)}</div>` : ""}</td>
+      </tr>`).join("")}</tbody></table>`;
   },
 
-  orderCard(o) {
-    return `
-      <div class="panel recv-card" style="margin-bottom:12px;">
-        <div style="display:flex;justify-content:space-between;gap:12px;align-items:center;">
-          <div>
-            <a class="recv-po" href="#/purchase-orders/${this.esc(o.id)}">${this.esc(o.id)}</a>
-            <div class="cell-muted">${this.esc(o.supplier)} · deliver to ${this.esc(o.ship_to)}${this.firstDue(o)}</div>
-          </div>
-          <div class="btn btn-primary recv-open" data-po="${this.esc(o.id)}"><i class="ti ti-package-import" aria-hidden="true"></i>Receive goods</div>
+  firstDue(order) {
+    const due = order.lines.map((line) => line.due).filter(Boolean).sort()[0];
+    const late = order.lines.filter((line) => line.late).length;
+    return [
+      due ? `First line due ${formatDate(due)}` : "",
+      late ? `${plural(late, "line")} late` : "",
+    ].filter(Boolean).join(" · ");
+  },
+
+  orderCard(order) {
+    const dispatch = (order.dispatches || []).map((note) => `
+      <div class="cell-muted">
+        <i class="ti ti-truck" aria-hidden="true"></i> On the way: shipped ${formatDate(note.shipped_on)}${note.expected_on ? `, expected ${formatDate(note.expected_on)}` : ""}
+        ${note.vehicle ? ` · vehicle ${this.esc(note.vehicle)}` : ""}${note.lr_no ? ` · LR/AWB ${this.esc(note.lr_no)}` : ""}
+      </div>`).join("");
+    return `<section class="card panel recv-card" data-po="${this.esc(order.id)}">
+      <div class="card-head">
+        <div>
+          <h2 class="card-title"><a class="doc-no" href="#/purchase-orders/${encodeURIComponent(order.id)}">${this.esc(order.id)}</a></h2>
+          <p class="card-sub">${this.esc(order.supplier)} · deliver to ${this.esc(order.ship_to)}${this.firstDue(order) ? ` · ${this.esc(this.firstDue(order))}` : ""}</p>
         </div>
-        ${(o.dispatches || []).map((n) => `
-          <div style="font-size:12px;margin-top:6px;color:var(--text-secondary);"><i class="ti ti-truck"></i> On the way: shipped ${formatDate(n.shipped_on)}${n.expected_on ? `, expected ${formatDate(n.expected_on)}` : ""} · ${n.lines.map((l) => `${this.esc(l.qty)} ${this.esc(l.uom || "")} ${this.esc(l.name)}`).join(", ")}${n.vehicle ? ` · vehicle ${this.esc(n.vehicle)}` : ""}${n.lr_no ? ` · LR/AWB ${this.esc(n.lr_no)}` : ""}${n.invoice_no ? ` · invoice ${this.esc(n.invoice_no)}` : ""}</div>`).join("")}
-        <div id="recv-${this.esc(o.id)}" style="display:none;margin-top:12px;">
-          <table class="data-table"><thead><tr><th>ITEM</th><th>ORDERED</th><th>RECEIVED SO FAR</th><th>ARRIVED NOW</th><th>REJECTED</th><th>REASON FOR REJECTION</th></tr></thead><tbody>
-            ${o.lines.map((l) => `
-              <tr data-line="${this.esc(l.line_no)}">
-                <td>${this.esc(l.name)}<div class="cell-muted" style="font-size:11px;">${this.esc(l.item_code || "")}${l.due ? ` · due ${formatDate(l.due)} (${l.due_source === "promised" ? "promised" : "needed"})` : ""}${l.late ? ' · <span style="color:var(--warning-text);font-weight:600;">late</span>' : ""}</div>${l.serialised ? `<input class="recv-serials" placeholder="Serial numbers, one per unit, commas between" aria-label="Serial numbers: ${this.esc(l.name)}" style="width:100%;margin-top:4px;"><div class="recv-serialbox" style="font-size:11px;margin-top:2px;" aria-label="Serials rejected: ${this.esc(l.name)}"></div>` : ""}</td>
-                <td data-label="Ordered">${this.esc(l.ordered)} <span class="cell-muted">${this.esc(l.uom)}</span></td>
-                <td data-label="Received so far">${this.esc(l.received)}</td>
-                <td data-label="Arrived now"><input class="recv-qty" type="number" inputmode="decimal" min="0" step="any" aria-label="Arrived now: ${this.esc(l.name)}" style="width:100px;"></td>
-                <td data-label="Rejected"><input class="recv-rej" type="number" inputmode="decimal" min="0" step="any" aria-label="Rejected: ${this.esc(l.name)}" style="width:90px;"></td>
-                <td data-label="Reason for rejection"><input class="recv-why" aria-label="Reason for rejection: ${this.esc(l.name)}" style="width:100%;"></td>
-              </tr>`).join("")}
-          </tbody></table>
-          <div class="form-grid recv-fields" style="margin-top:12px;">
-            <label>Delivery challan no.<input class="recv-challan" placeholder="For example: DC/2611/0412"></label>
-            <label>Supplier invoice no.<input class="recv-invoice" placeholder="If it came with the goods"></label>
-            <label>Vehicle no.<input class="recv-vehicle" placeholder="For example: MH 12 XX 0000"></label>
-            <label>Remarks<input class="recv-remarks" placeholder="Anything to note"></label>
-          </div>
-          <div class="form-actions"><div class="btn btn-primary recv-send" data-po="${this.esc(o.id)}"><i class="ti ti-check" aria-hidden="true"></i>Post receipt</div></div>
-          <div class="recv-note" style="font-size:12.5px;color:var(--warning-text);margin-top:6px;"></div>
-        </div>
-      </div>`;
+        ${Auth.can("grn.create") ? `<div class="card-actions"><button type="button" class="btn btn-primary recv-open" data-po="${this.esc(order.id)}"><i class="ti ti-package-import" aria-hidden="true"></i>Receive goods</button></div>` : ""}
+      </div>
+      ${dispatch ? `<div class="card-body">${dispatch}</div>` : ""}
+      <div class="recv-editor"></div>
+    </section>`;
   },
 
-  async send(po) {
-    const box = document.getElementById(`recv-${po}`);
+  async openOrder(poNo) {
+    const editor = document.querySelector(`.recv-card[data-po="${CSS.escape(poNo)}"] .recv-editor`);
+    if (!editor) return;
+    let order;
+    try {
+      order = (await API.getJSON("/api/receiving/waiting")).find((row) => row.id === poNo);
+    } catch {
+      editor.innerHTML = UI.errorState({ title: "This order could not load", text: "Reload the page to try again." });
+      return;
+    }
+    if (!order) return;
+    editor.innerHTML = `<section class="card" id="recv-${this.esc(poNo)}">
+      <div class="card-head">
+        <div><h2 class="card-title">Receive ${this.esc(poNo)}</h2><p class="card-sub">Enter what arrived. The API decides what is accepted, rejected or held above the order.</p></div>
+        <div class="card-actions"><button type="button" class="btn btn-sm" id="recvClose">Close</button></div>
+      </div>
+      <div class="card-body">
+        <div class="table-wrap"><table class="data-table">
+          <thead><tr><th>Item</th><th>Ordered</th><th>Received so far</th><th>Arrived now</th><th>Rejected</th><th>Reason for rejection</th></tr></thead>
+          <tbody>${order.lines.map((line) => this.receiveLine(line)).join("")}</tbody>
+        </table></div>
+        <div class="form-grid" style="margin-top:var(--space-4);">
+          <label>Delivery challan number<input class="recv-challan" autocomplete="off"></label>
+          <label>Supplier invoice number<input class="recv-invoice" autocomplete="off"></label>
+          <label>E-way bill number<input class="recv-eway" autocomplete="off"></label>
+          <label>Vehicle number<input class="recv-vehicle" autocomplete="off"></label>
+          <label>Remarks<input class="recv-remarks" autocomplete="off"></label>
+        </div>
+      </div>
+      ${UI.decisionBar({
+        note: "Posting records the quantities you entered. Anything above the order stays in quarantine until a buyer decides.",
+        actions: `<button type="button" class="btn btn-primary recv-send" data-po="${this.esc(poNo)}"><i class="ti ti-check" aria-hidden="true"></i>Post receipt</button>`,
+        label: `Post the receipt for ${poNo}`,
+      })}
+      <div class="card-body recv-note field-error" role="alert"></div>
+    </section>`;
+    document.getElementById("recvClose").addEventListener("click", () => { editor.innerHTML = ""; });
+    editor.querySelectorAll(".recv-serials").forEach((input) => {
+      input.addEventListener("input", () => {
+        const row = input.closest("tr");
+        const serials = input.value.split(/[,\n]/).map((value) => value.trim()).filter(Boolean);
+        row.querySelector(".recv-serialbox").innerHTML = serials.length
+          ? `<span class="field-label">Serials rejected</span>${serials.map((serial) => `<label class="field-label"><input type="checkbox" value="${this.esc(serial)}"> ${this.esc(serial)}</label>`).join("")}`
+          : "";
+      });
+    });
+    editor.querySelector(".recv-send").addEventListener("click", () => this.send(poNo));
+    editor.scrollIntoView({ behavior: "smooth", block: "start" });
+  },
+
+  receiveLine(line) {
+    const batch = `<details class="why"><summary>Batch and expiry</summary><div class="why-pop">
+      <div class="form-grid">
+        <label class="field">Batch number<input class="recv-batch" autocomplete="off"></label>
+        <label class="field">Manufactured on<input class="recv-mfg" type="date"></label>
+        <label class="field">Expiry date<input class="recv-expiry" type="date"></label>
+      </div>
+      <div class="why-note">Fill these when the item is batch-controlled. The API validates the dates.</div>
+    </div></details>`;
+    return `<tr data-line="${this.esc(line.line_no)}">
+      <td>${this.esc(line.name)}<div class="cell-muted doc-no">${this.esc(line.item_code || "")}</div>
+        ${line.due ? `<div class="cell-muted">Due ${formatDate(line.due)} (${line.due_source === "promised" ? "promised" : "needed"})${line.late ? " · late" : ""}</div>` : ""}
+        ${line.serialised ? `<label class="field" style="margin-top:var(--space-2);">Serial numbers<input class="recv-serials" autocomplete="off" placeholder="One per unit, separated by commas"></label><div class="recv-serialbox"></div>` : batch}
+      </td>
+      <td data-label="Ordered">${this.esc(formatQty(line.ordered))} <span class="cell-muted">${this.esc(line.uom)}</span></td>
+      <td data-label="Received so far">${this.esc(formatQty(line.received))}</td>
+      <td data-label="Arrived now"><input class="recv-qty" type="number" inputmode="decimal" min="0" step="any" aria-label="Arrived now: ${this.esc(line.name)}"></td>
+      <td data-label="Rejected"><input class="recv-rej" type="number" inputmode="decimal" min="0" step="any" value="0" aria-label="Rejected: ${this.esc(line.name)}"></td>
+      <td data-label="Reason for rejection"><input class="recv-why" aria-label="Reason for rejection: ${this.esc(line.name)}"></td>
+    </tr>`;
+  },
+
+  async send(poNo) {
+    const box = document.getElementById(`recv-${poNo}`);
+    if (!box) return;
     const note = box.querySelector(".recv-note");
-    const lines = [...box.querySelectorAll("tr[data-line]")]
-      .map((tr) => ({
-        line_no: Number(tr.dataset.line),
-        qty_received: tr.querySelector(".recv-qty").value,
-        qty_rejected: tr.querySelector(".recv-rej").value,
-        reject_reason: tr.querySelector(".recv-why").value,
-        serials: tr.querySelector(".recv-serials") ? tr.querySelector(".recv-serials").value.split(/[,\n]/).map((s) => s.trim()).filter(Boolean) : undefined,
-        rejected_serials: tr.querySelector(".recv-serialbox") ? [...tr.querySelectorAll(".recv-serialbox input:checked")].map((i) => i.value) : undefined,
-      }))
-      .filter((l) => l.qty_received !== "" && Number(l.qty_received) > 0);
-    if (!lines.length) { note.textContent = "Enter the quantity that arrived on at least one line."; return; }
-    const res = await API.postJSON(`/api/purchase-orders/${encodeURIComponent(po)}/receive`, {
+    const lines = [...box.querySelectorAll("tr[data-line]")].map((row) => ({
+      line_no: Number(row.dataset.line),
+      qty_received: row.querySelector(".recv-qty").value,
+      qty_rejected: row.querySelector(".recv-rej").value,
+      reject_reason: row.querySelector(".recv-why").value,
+      serials: row.querySelector(".recv-serials") ? row.querySelector(".recv-serials").value.split(/[,\n]/).map((value) => value.trim()).filter(Boolean) : undefined,
+      rejected_serials: row.querySelector(".recv-serialbox") ? [...row.querySelectorAll(".recv-serialbox input:checked")].map((input) => input.value) : undefined,
+      batch_no: row.querySelector(".recv-batch")?.value || undefined,
+      mfg_date: row.querySelector(".recv-mfg")?.value || undefined,
+      expiry_date: row.querySelector(".recv-expiry")?.value || undefined,
+    })).filter((line) => line.qty_received !== "" && Number(line.qty_received) > 0);
+    if (!lines.length) {
+      note.textContent = "Enter the quantity that arrived on at least one line.";
+      return;
+    }
+    const button = box.querySelector(".recv-send");
+    button.disabled = true;
+    const result = await API.postJSON(`/api/purchase-orders/${encodeURIComponent(poNo)}/receive`, {
       lines,
       challan: box.querySelector(".recv-challan").value,
       invoice_ref: box.querySelector(".recv-invoice").value,
+      eway_bill: box.querySelector(".recv-eway").value,
       vehicle: box.querySelector(".recv-vehicle").value,
       remarks: box.querySelector(".recv-remarks").value,
     });
-    if (res.ok) { window.location.hash = `#/receiving/${res.data.receipt}`; return; }
-    note.textContent = res.data.detail || "The receipt was not posted.";
+    button.disabled = false;
+    if (!result.ok) {
+      note.textContent = result.data.detail || "The receipt was not posted.";
+      return;
+    }
+    window.location.hash = `#/receiving/${encodeURIComponent(result.data.receipt)}`;
   },
 
   async renderDetail(container, id) {
-    container.innerHTML = `<div class="page-header"><h1>${this.esc(id)}</h1></div><div class="panel">Loading…</div>`;
+    container.innerHTML = `<div class="page-header">${UI.backLink("#/receiving", "Goods receipt")}<h1><span class="doc-no">${this.esc(id)}</span></h1></div>
+      <div class="card"><div class="card-body">${UI.loadingState(5, "Loading the receipt…")}</div></div>`;
+    let receipt;
+    let order;
     try {
-      const g = await API.getJSON(`/api/receipts/${encodeURIComponent(id)}`);
-      const pending = g.inspection === "pending";
-      const rejected = (l) => l.serials.filter((s) => s.status === "received");
-      container.innerHTML = `
-        <div class="page-header">
-          <a href="#/receiving" style="color:var(--text-muted);font-size:12px;text-decoration:none;">← Goods receipt</a>
-          <h1 style="margin-top:6px;">${this.esc(g.id)}</h1>
-          <p>for <a href="#/purchase-orders/${this.esc(g.po_no)}" style="color:var(--accent-tint)">${this.esc(g.po_no)}</a> · ${formatDate(g.received_at)} · received by ${this.esc(g.received_by)}${g.status === "reversed" ? ' · <strong style="color:var(--warning-text);">reversed</strong>' : this.INSPECTION[g.inspection] ? ` · ${this.esc(this.INSPECTION[g.inspection])}` : ""}${g.source !== "platform" ? ` · ${this.esc(g.source)}${g.external_ref ? ` ${this.esc(g.external_ref)}` : ""}` : ""}${g.inspected_by ? ` · inspected by ${this.esc(g.inspected_by)}` : ""}</p>
-        </div>
-        <div class="panel" style="margin-bottom:12px;font-size:12.5px;color:var(--text-secondary);">
-          ${g.challan ? `Challan ${this.esc(g.challan)} · ` : ""}${g.invoice_ref ? `supplier invoice ${this.esc(g.invoice_ref)} · ` : ""}${g.vehicle ? `vehicle ${this.esc(g.vehicle)} · ` : ""}deliver to ${this.esc(g.location)}${g.remarks ? `<div style="margin-top:6px;">${this.esc(g.remarks)}</div>` : ""}
-          ${g.status === "reversed" ? `<div style="margin-top:6px;color:var(--warning-text);">Reversed on ${formatDate(g.reversed_on)}: ${this.esc(g.reversal_reason || "")}</div>` : ""}
-          ${g.returns.length ? `<div style="margin-top:6px;">Returns: ${g.returns.map((r) => `<a href="#/returns/${this.esc(r.no)}" style="color:var(--accent-tint)">${this.esc(r.no)}</a> (${this.esc(r.status)})`).join(", ")}</div>` : ""}
-        </div>
-        <div class="table-wrap"><table class="data-table"><thead><tr><th>ITEM</th><th>RECEIVED</th><th>ACCEPTED</th><th>REJECTED</th><th>ABOVE THE ORDER</th></tr></thead><tbody>
-          ${g.lines.map((l) => `<tr data-line="${this.esc(l.line_no)}"><td>${this.esc(l.name)}<div class="cell-muted" style="font-size:11px;">${this.esc(l.item_code || "")}</div></td>
-            <td>${this.esc(l.received)} <span class="cell-muted">${this.esc(l.uom)}</span></td>
-            <td>${pending && g.can_inspect ? `<input class="insp-acc" type="number" min="0" step="any" value="${this.esc(l.received)}" style="width:90px;padding:5px;">` : this.esc(l.accepted ?? "waiting")}</td>
-            <td>${pending && g.can_inspect ? `<input class="insp-rej" type="number" min="0" step="any" value="0" style="width:80px;padding:5px;"> <input class="insp-why" placeholder="Reason" style="padding:5px;">${rejected(l).length ? `<div class="insp-serialbox" style="font-size:11px;margin-top:4px;"><span class="cell-muted">Rejected serials:</span> ${rejected(l).map((s) => `<label style="margin-right:8px;"><input type="checkbox" value="${this.esc(s.serial)}"> ${this.esc(s.serial)}</label>`).join("")}</div>` : ""}` : `${this.esc(l.rejected ?? "")}${l.reason ? ` <span class="cell-muted">“${this.esc(l.reason)}”</span>` : ""}`}</td>
-            <td>${this.esc(l.excess || "0")}${l.excess_status ? ` <span class="cell-muted">${this.esc(l.excess_status)}</span>` : ""}</td></tr>`).join("")}
-        </tbody></table></div>
-        ${pending && g.can_inspect ? `<div style="margin-top:10px;"><div class="btn btn-primary btn-sm" id="inspectBtn">Record inspection</div><div id="inspectNote" style="font-size:12px;color:var(--warning-text);margin-top:6px;"></div></div>` : ""}
-        ${g.can_reverse ? `<div class="panel" style="margin-top:12px;"><h3 style="margin-top:0;">${g.reverse_by === "proposal" ? "Ask the purchase manager to reverse it" : "Reverse this receipt"}</h3>
-          <p class="cell-muted" style="font-size:12px;">The whole receipt is reversed. ${g.reverse_by === "proposal" ? `The correction window ended on ${formatDate(g.window_end)}: a purchase manager must approve.` : `Inside the window (until ${formatDate(g.window_end)}).`}</p>
-          <input class="rev-reason" placeholder="Why is the receipt reversed?" style="width:100%">
-          <div style="margin-top:8px;"><div class="btn btn-secondary btn-sm" id="reverseBtn">${g.reverse_by === "proposal" ? "Propose the reversal" : "Reverse"}</div></div>
-          <div id="reverseNote" style="font-size:12px;color:var(--warning-text);margin-top:6px;"></div></div>` : ""}
-      `;
-      const btn = document.getElementById("inspectBtn");
-      if (btn) {
-        btn.addEventListener("click", async () => {
-          const lines = [...container.querySelectorAll("tr[data-line]")].map((tr) => ({
-            line_no: Number(tr.dataset.line),
-            qty_accepted: tr.querySelector(".insp-acc").value,
-            qty_rejected: tr.querySelector(".insp-rej").value || "0",
-            reason: tr.querySelector(".insp-why").value,
-            rejected_serials: [...tr.querySelectorAll(".insp-serialbox input:checked")].map((i) => i.value),
-          }));
-          const res = await API.postJSON(`/api/receipts/${encodeURIComponent(id)}/inspect`, { lines });
-          if (res.ok) return this.renderDetail(container, id);
-          document.getElementById("inspectNote").textContent = res.data.detail || "The inspection was not recorded.";
-        });
-      }
-      const reverse = document.getElementById("reverseBtn");
-      if (reverse) {
-        reverse.addEventListener("click", async () => {
-          const res = await API.postJSON(`/api/receipts/${encodeURIComponent(id)}/reverse`, {
-            reason: container.querySelector(".rev-reason").value.trim(),
-          });
-          if (!res.ok) { document.getElementById("reverseNote").textContent = res.data.detail || "The receipt was not reversed."; return; }
-          if (res.data.proposal_id) {
-            document.getElementById("reverseNote").textContent = `Asked the purchase manager (proposal ${res.data.proposal_id}).`;
-            return;
-          }
-          return this.renderDetail(container, id);
-        });
-      }
+      receipt = await API.getJSON(`/api/receipts/${encodeURIComponent(id)}`);
+      order = await API.getJSON(`/api/purchase-orders/${encodeURIComponent(receipt.po_no)}`);
+      receipt.supplier = order.supplier;
     } catch {
-      container.innerHTML = `<div class="empty-state">Couldn't load this receipt.</div>`;
+      container.innerHTML = `<div class="page-header">${UI.backLink("#/receiving", "Goods receipt")}<h1><span class="doc-no">${this.esc(id)}</span></h1></div>
+        ${UI.errorState({ title: "This receipt could not load", text: "It may not exist, or you may not have access to it." })}`;
+      return;
+    }
+    if (!document.body.contains(container)) return;
+    container.innerHTML = this.document(receipt);
+    this.wireDetail(receipt);
+    if (Auth.can("stock.view")) this.mountHolds(container, receipt);
+  },
+
+  stageStrip(receipt) {
+    const reversed = receipt.status === "reversed";
+    const inspected = receipt.inspection !== "pending";
+    const accepted = inspected && !reversed;
+    const stages = [
+      { name: "Received", meta: formatDate(receipt.received_at), state: "done" },
+      { name: "Inspection", meta: reversed ? "reversed" : this.INSPECTION[receipt.inspection] || "not required", state: reversed ? "blocked" : inspected ? "done" : "waiting", current: !reversed && !inspected },
+      { name: "Quality holds", meta: reversed ? "reversed" : inspected ? "decisions remain on the held lots" : "waiting for inspection", state: reversed ? "blocked" : inspected ? "current" : "todo", current: inspected && !reversed },
+      { name: "Receipt complete", meta: reversed ? `reversed ${formatDate(receipt.reversed_on)}` : accepted ? "accepted figures recorded" : "not complete", state: reversed ? "blocked" : accepted ? "done" : "todo" },
+    ];
+    return UI.stageStrip({ stages, note: this.nowNote(receipt), label: `Where receipt ${receipt.id} is` });
+  },
+
+  nowNote(receipt) {
+    if (receipt.status === "reversed") return `Reversed on ${formatDate(receipt.reversed_on)}: ${this.esc(receipt.reversal_reason || "")}`;
+    if (receipt.inspection === "pending") return receipt.can_inspect
+      ? "A quality person other than the receiver records the accepted and rejected quantities."
+      : "Waiting for a quality person who did not receive or make this order.";
+    return "The accepted and rejected figures below are the figures recorded by the API.";
+  },
+
+  document(receipt) {
+    const facts = [
+      ["Purchase order", `<a class="doc-no" href="#/purchase-orders/${encodeURIComponent(receipt.po_no)}">${this.esc(receipt.po_no)}</a>`],
+      ["Supplier", this.esc(receipt.supplier || "See the purchase order")],
+      [Labels.term("location"), this.esc(receipt.location)],
+      ["Received by", this.esc(receipt.received_by)],
+      ["Delivery challan", this.esc(receipt.challan || "none")],
+      ["Supplier invoice", this.esc(receipt.invoice_ref || "none")],
+      ["E-way bill", this.esc(receipt.eway_bill || "none")],
+      ["Vehicle", this.esc(receipt.vehicle || "none")],
+      ["Source", receipt.source === "platform" ? "ProcureOS" : this.esc(receipt.source)],
+      ["External reference", this.esc(receipt.external_ref || "none")],
+    ];
+    return `<div class="page-header page-header-row">
+      <div>
+        ${UI.backLink("#/receiving", "Goods receipt")}
+        <h1><span class="doc-no">${this.esc(receipt.id)}</span> <span class="cell-muted">· ${this.esc(receipt.po_no)}</span></h1>
+        <p>${statusBadge(receipt.status)} ${UI.pill(this.INSPECTION[receipt.inspection] || receipt.inspection, receipt.inspection === "pending" ? "waiting" : "done")} · ${formatDate(receipt.received_at)}</p>
+      </div>
+    </div>
+    ${this.stageStrip(receipt)}
+    <div class="doc-layout">
+      <div class="doc-main">
+        ${this.decisionBar(receipt)}
+        ${receipt.remarks ? UI.callout("info", "Receipt remarks", `<p>${this.esc(receipt.remarks)}</p>`) : ""}
+        <section class="card">
+          <div class="card-head"><div><h2 class="card-title">Received lines</h2><p class="card-sub">Accepted, rejected and above-order quantities as recorded by the API</p></div></div>
+          <div class="table-wrap"><table class="data-table">
+            <thead><tr><th>Item</th><th>Received</th><th>Accepted</th><th>Rejected</th><th>Above the order</th><th>Batch / serials</th></tr></thead>
+            <tbody>${receipt.lines.map((line) => this.detailLine(receipt, line)).join("")}</tbody>
+          </table></div>
+        </section>
+        <div id="receiptHolds"></div>
+        ${receipt.returns.length ? `<section class="card" style="margin-top:var(--space-3);"><div class="card-head"><div><h2 class="card-title">Supplier returns</h2></div></div>
+          <div class="card-body">${receipt.returns.map((row) => `<a class="doc-no" href="#/returns/${encodeURIComponent(row.no)}">${this.esc(row.no)}</a> ${statusBadge(row.status)}${row.dispatched_on ? ` · ${formatDate(row.dispatched_on)}` : ""}`).join("<br>")}</div></section>` : ""}
+      </div>
+      <div class="doc-side"><section class="card"><div class="card-head"><div><h2 class="card-title">Receipt facts</h2></div></div><div class="card-body">${UI.facts(facts)}</div></section></div>
+    </div>`;
+  },
+
+  detailLine(receipt, line) {
+    const editing = receipt.inspection === "pending" && receipt.can_inspect;
+    const serials = line.serials.map((row) => `${this.esc(row.serial)} (${this.esc(row.status)})`).join(", ");
+    const batch = line.batch_no
+      ? `${this.esc(line.batch_no)}${line.mfg_date ? ` · made ${formatDate(line.mfg_date)}` : ""}${line.expiry_date ? ` · expires ${formatDate(line.expiry_date)}` : ""}${line.lot_id ? ` · lot ${this.esc(line.lot_id)}` : ""}`
+      : "Not batch-controlled";
+    return `<tr data-line="${this.esc(line.line_no)}">
+      <td>${this.esc(line.name)}<div class="cell-muted doc-no">${this.esc(line.item_code || "")}</div></td>
+      <td data-label="Received">${this.esc(formatQty(line.received))} <span class="cell-muted">${this.esc(line.uom)}</span></td>
+      <td data-label="Accepted">${editing ? `<input class="insp-acc" type="number" min="0" step="any" value="${this.esc(line.received)}" aria-label="Accepted: ${this.esc(line.name)}">` : this.esc(formatQty(line.accepted ?? "waiting"))}</td>
+      <td data-label="Rejected">${editing ? `<input class="insp-rej" type="number" min="0" step="any" value="0" aria-label="Rejected: ${this.esc(line.name)}"><input class="insp-why" placeholder="Reason" aria-label="Rejection reason: ${this.esc(line.name)}">${line.serials.some((row) => row.status === "received") ? `<div class="insp-serialbox">${line.serials.filter((row) => row.status === "received").map((row) => `<label class="field-label"><input type="checkbox" value="${this.esc(row.serial)}"> ${this.esc(row.serial)}</label>`).join("")}</div>` : ""}` : `${this.esc(formatQty(line.rejected ?? ""))}${line.reason ? `<div class="cell-muted">${this.esc(line.reason)}</div>` : ""}`}</td>
+      <td data-label="Above the order">${this.esc(formatQty(line.excess || "0"))}${line.excess_status ? `<div class="cell-muted">${this.esc(line.excess_status)}</div>` : ""}</td>
+      <td data-label="Batch / serials">${batch}${serials ? `<div class="cell-muted">${serials}</div>` : ""}</td>
+    </tr>`;
+  },
+
+  decisionBar(receipt) {
+    const fields = [];
+    const actions = [];
+    if (receipt.can_inspect) {
+      actions.push(`<button type="button" class="btn btn-primary" id="inspectBtn"><i class="ti ti-clipboard-check" aria-hidden="true"></i>Record inspection</button>`);
+      fields.push(`<div class="field"><span class="help">Accepted and rejected quantities are decided above. The receiver, buyer, approver and requester cannot inspect this receipt.</span></div>`);
+    }
+    if (receipt.can_reverse) {
+      fields.push(`<label class="field">Reason for reversal<input id="revReason" autocomplete="off"></label>`);
+      actions.push(`<button type="button" class="btn btn-danger" id="reverseBtn">${receipt.reverse_by === "proposal" ? "Propose reversal" : "Reverse receipt"}</button>`);
+    }
+    if (!actions.length) return "";
+    const note = receipt.can_reverse
+      ? `The whole receipt is reversed. ${receipt.reverse_by === "proposal" ? `The correction window ended on ${formatDate(receipt.window_end)}; the purchase manager approves it.` : `The correction window runs until ${formatDate(receipt.window_end)}.`}`
+      : "The quality decision releases usable stock and creates blocked stock only for the quantities entered.";
+    return UI.decisionBar({ note, fields: fields.join(""), actions: actions.join(""), label: "Receipt decision" })
+      + `<div id="receiptNote" class="field-error" role="alert"></div>`;
+  },
+
+  wireDetail(receipt) {
+    const inspect = document.getElementById("inspectBtn");
+    if (inspect) {
+      inspect.addEventListener("click", async () => {
+        const lines = [...document.querySelectorAll("#appContent tr[data-line]")].map((row) => ({
+          line_no: Number(row.dataset.line),
+          qty_accepted: row.querySelector(".insp-acc").value,
+          qty_rejected: row.querySelector(".insp-rej").value || "0",
+          reason: row.querySelector(".insp-why").value,
+          rejected_serials: [...row.querySelectorAll(".insp-serialbox input:checked")].map((input) => input.value),
+        }));
+        inspect.disabled = true;
+        const result = await API.postJSON(`/api/receipts/${encodeURIComponent(receipt.id)}/inspect`, { lines });
+        inspect.disabled = false;
+        if (!result.ok) {
+          document.getElementById("receiptNote").textContent = result.data.detail || "The inspection was not recorded.";
+          return;
+        }
+        this.renderDetail(document.getElementById("appContent"), receipt.id);
+      });
+    }
+    const reverse = document.getElementById("reverseBtn");
+    if (reverse) {
+      reverse.addEventListener("click", async () => {
+        const reason = document.getElementById("revReason").value.trim();
+        if (!reason) {
+          document.getElementById("receiptNote").textContent = "Say why the receipt is reversed.";
+          return;
+        }
+        reverse.disabled = true;
+        const result = await API.postJSON(`/api/receipts/${encodeURIComponent(receipt.id)}/reverse`, { reason });
+        reverse.disabled = false;
+        if (!result.ok) {
+          document.getElementById("receiptNote").textContent = result.data.detail || "The receipt was not reversed.";
+          return;
+        }
+        if (result.data.proposal_id) {
+          UI.toast(`Reversal proposed for approval (proposal ${result.data.proposal_id}).`, "success");
+          return;
+        }
+        this.renderDetail(document.getElementById("appContent"), receipt.id);
+      });
+    }
+  },
+
+  async mountHolds(container, receipt) {
+    const box = document.getElementById("receiptHolds");
+    if (!box) return;
+    try {
+      const payload = await API.getJSON("/api/inventory/holds");
+      const holds = payload.holds.filter((hold) => hold.gr_no === receipt.id);
+      if (!holds.length) return;
+      box.innerHTML = `<section class="card" style="margin-top:var(--space-3);"><div class="card-head"><div><h2 class="card-title">Quality holds</h2><p class="card-sub">Open stock held against this receipt</p></div></div>
+        <div class="table-wrap"><table class="data-table"><thead><tr><th>Item</th><th>Quality</th><th>Held</th><th>Left</th><th>Reason</th></tr></thead>
+        <tbody>${holds.map((hold) => `<tr><td>${this.esc(hold.item_name)}<div class="cell-muted doc-no">${this.esc(hold.item_code)}</div></td><td>${this.esc(hold.quality)}</td><td>${this.esc(formatQty(hold.qty))}</td><td>${this.esc(formatQty(hold.left_qty))}</td><td>${this.esc(hold.reason)}</td></tr>`).join("")}</tbody></table></div></section>`;
+    } catch {
+      box.innerHTML = "";
     }
   },
 };
