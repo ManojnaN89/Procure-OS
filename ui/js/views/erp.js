@@ -152,14 +152,10 @@ const ErpView = {
       });
       return;
     }
-    const overview = this.mayManage()
-      ? `<div class="two-col">${this.connectionCard()}${this.planChangeCard()}</div>`
-      : this.connectionCard();
-    box.innerHTML = [
-      overview,
-      this.latestCard(),
-      this.syncLogCard(),
-    ].join("");
+    const parts = [this.connectionCard(), this.latestCard(), this.syncLogCard()];
+    // the demo's "change made in the ERP" is a test tool, not the page's job: it sits below the connection's own record
+    if (this.mayManage()) parts.push(this.planChangeCard());
+    box.innerHTML = parts.join("");
     this.wireList();
   },
 

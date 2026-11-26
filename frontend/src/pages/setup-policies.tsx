@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { Button } from "../components/ui/button";
-import { Card, CardHeader } from "../components/ui/card";
+import { Card, CardBody, CardHeader } from "../components/ui/card";
 import { Field, Input, Textarea } from "../components/ui/input";
 import { Table, Td, Th } from "../components/ui/table";
 import { api } from "../lib/api";
@@ -94,7 +94,14 @@ export function Policies(shared: Shared) {
 		}),
 	);
 	const d = data.data;
-	if (!d) return null;
+	if (!d)
+		return (
+			<CardBody className={data.isError ? "text-danger" : undefined}>
+				{data.isError
+					? "The policies could not load. Reload the page to try again."
+					: "Loading."}
+			</CardBody>
+		);
 	const inForce = d.versions.find((v) => v.version === d.in_force);
 
 	// the search box filters the rows by their words; with no text every setting shows, in its topic
@@ -213,6 +220,13 @@ export function Policies(shared: Shared) {
 					</p>
 				) : null}
 			</div>
+			{q && shown === 0 ? (
+				<Card className="mb-4">
+					<CardBody>
+						No policies match this search. Clear it to see all settings.
+					</CardBody>
+				</Card>
+			) : null}
 			{topics.map((t) => (
 				<Card key={t} className="mb-4">
 					<CardHeader className="font-medium">

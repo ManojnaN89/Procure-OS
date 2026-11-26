@@ -75,7 +75,19 @@ export function AutomationPage() {
 				Automation controls
 			</PageTitle>
 		);
-	if (!d) return null;
+	if (!d)
+		return (
+			<>
+				<PageTitle sub="How much the platform may do without a person.">
+					Automation controls
+				</PageTitle>
+				<CardBody className={data.isError ? "text-danger" : undefined}>
+					{data.isError
+						? "The automation controls could not load. Reload the page to try again."
+						: "Loading."}
+				</CardBody>
+			</>
+		);
 
 	return (
 		<>

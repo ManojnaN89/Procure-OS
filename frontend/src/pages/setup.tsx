@@ -449,7 +449,9 @@ function PeopleTab(shared: Shared) {
 								}
 							/>
 						</Field>
-						<Button onClick={() => giveRole.mutate()}>Give role</Button>
+						<Button variant="outline" onClick={() => giveRole.mutate()}>
+							Give role
+						</Button>
 					</CardBody>
 				</Card>
 				<Card>
@@ -482,7 +484,9 @@ function PeopleTab(shared: Shared) {
 								}
 							/>
 						</Field>
-						<Button onClick={() => setLimitMutation.mutate()}>Set limit</Button>
+						<Button variant="outline" onClick={() => setLimitMutation.mutate()}>
+							Set limit
+						</Button>
 					</CardBody>
 				</Card>
 				<Card>
@@ -509,7 +513,10 @@ function PeopleTab(shared: Shared) {
 								))}
 							</select>
 						</Field>
-						<Button onClick={() => setManagerMutation.mutate()}>
+						<Button
+							variant="outline"
+							onClick={() => setManagerMutation.mutate()}
+						>
 							Set manager
 						</Button>
 					</CardBody>
@@ -540,7 +547,14 @@ function RolesTab(shared: Shared) {
 		queryFn: () => api<Roles>("/api/setup/roles"),
 	});
 	const [drafts, setDrafts] = useState<Record<string, string[]>>({});
-	if (!data.data) return null;
+	if (!data.data)
+		return (
+			<CardBody className={data.isError ? "text-danger" : undefined}>
+				{data.isError
+					? "The roles could not load. Reload the page to try again."
+					: "Loading."}
+			</CardBody>
+		);
 	const perms = data.data.permissions;
 
 	async function saveRole(role: string) {

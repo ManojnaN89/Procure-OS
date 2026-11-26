@@ -35,7 +35,7 @@ export function LoginPage() {
 	}
 
 	return (
-		<div className="flex min-h-screen items-center justify-center bg-gradient-to-b from-[#eaf0fc] to-[var(--canvas)] to-[320px] p-4">
+		<div className="flex min-h-screen items-center justify-center bg-gradient-to-b from-[var(--surface-muted)] to-[var(--canvas)] to-[320px] p-4">
 			<Card className="w-full max-w-sm shadow-lg">
 				<CardBody className="p-8">
 					<div className="mb-6 flex items-center gap-2.5">

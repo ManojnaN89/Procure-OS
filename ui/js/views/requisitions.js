@@ -138,7 +138,7 @@ const RequisitionsView = {
         </div>
         <div class="page-actions">
           ${canRun ? `<button type="button" class="btn" id="replenishBtn"><i class="ti ti-refresh" aria-hidden="true"></i>Check stock levels</button>` : ""}
-          ${canRaise ? `<a class="btn btn-primary" href="#/requisitions/new"><i class="ti ti-plus" aria-hidden="true"></i>New request</a>` : ""}
+          ${canRaise ? `<a class="btn btn-primary" id="newRequestBtn" href="#/requisitions/new"><i class="ti ti-plus" aria-hidden="true"></i>New request</a>` : ""}
         </div>
       </div>
       <div id="replenishPanel"></div>
@@ -254,19 +254,29 @@ const RequisitionsView = {
       const n = boxes().filter((b) => b.checked).length;
       btn.disabled = !n;
       btn.lastChild.textContent = n ? `Approve selected (${n})` : "Approve selected";
+      // one primary action: while requests are ticked, approving them is it
+      const create = document.getElementById("newRequestBtn");
+      if (create) create.classList.toggle("btn-primary", n === 0);
     };
     wrap.querySelectorAll(".pickReq").forEach((b) => b.addEventListener("change", refresh));
     document.getElementById("selAll").addEventListener("change", (e) => { boxes().forEach((b) => { b.checked = e.target.checked; }); refresh(); });
     btn.addEventListener("click", async () => {
       const requests = boxes().filter((b) => b.checked).map((b) => b.value);
-      const res = await API.postJSON("/api/requisitions/bulk-approve", { requests });
-      if (!res.ok) { note.textContent = res.data.detail || "That did not work."; return; }
-      const refused = Object.entries(res.data.refused || {});
-      if (refused.length) {
-        note.textContent = `${res.data.approved.length} approved. Left alone: ${refused.map(([no, why]) => `${no} (${why})`).join("; ")}`;
-        setTimeout(() => this.loadList(), 4000);
-      } else {
-        await this.loadList();  // redraw the rows, keeping the search box and Export on the page
+      btn.disabled = true;
+      try {
+        const res = await API.postJSON("/api/requisitions/bulk-approve", { requests });
+        if (!res.ok) { note.textContent = res.data.detail || "That did not work."; return; }
+        const refused = Object.entries(res.data.refused || {});
+        if (refused.length) {
+          note.textContent = `${res.data.approved.length} approved. Left alone: ${refused.map(([no, why]) => `${no} (${why})`).join("; ")}`;
+          setTimeout(() => this.loadList(), 4000);
+        } else {
+          await this.loadList();  // redraw the rows, keeping the search box and Export on the page
+        }
+      } catch {
+        note.textContent = "The requests could not be approved. Check the connection and try again.";
+      } finally {
+        btn.disabled = false;
       }
     });
   },

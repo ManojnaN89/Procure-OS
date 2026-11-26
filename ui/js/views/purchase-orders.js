@@ -197,7 +197,7 @@ const PurchaseOrdersView = {
     if (status === "sent") return "waiting for the supplier to confirm";
     if (status === "acknowledged") return "waiting for the goods";
     if (status === "part_received") return "waiting for the rest of the goods";
-    if (status === "received") return "waiting for the invoice";
+    if (status === "received") return "nothing left to deliver";
     return "";
   },
 

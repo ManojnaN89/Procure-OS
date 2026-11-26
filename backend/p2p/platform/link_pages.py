@@ -63,8 +63,7 @@ STYLE = (
     "ul{margin:0 0 12px;padding-left:20px}li{margin-bottom:4px}"
     # Tables: a quiet working table, amounts right, a fact list with the amount prominent.
     "table{width:100%;border-collapse:collapse;margin:8px 0 16px;font-size:14px;font-variant-numeric:tabular-nums}"
-    "th{background:var(--surface-muted);color:var(--muted);font-size:12px;font-weight:600;text-transform:uppercase;"
-    "letter-spacing:.04em}"
+    "th{background:var(--surface-muted);color:var(--muted);font-size:12px;font-weight:600}"
     "td,th{padding:9px 10px;border-bottom:1px solid var(--border);text-align:left;vertical-align:top}"
     "td:last-child,th:last-child{text-align:right}"
     "table.facts td{border:0;padding:4px 12px 4px 0;text-align:left;vertical-align:top}"

@@ -204,7 +204,8 @@ const RfqsView = {
     if (status === "draft") return "waiting for a buyer to invite the suppliers";
     if (status === "sent") {
       const still = Number(r.vendor_count) - Number(r.quote_count);
-      return still > 0 ? `waiting for ${plural(still, "supplier")} to reply` : "quotes in from every supplier asked";
+      // the count of suppliers asked includes any that declined, so only the fully answered case can be stated as fact
+      return still > 0 ? "waiting for supplier replies" : "quotes in from every supplier asked";
     }
     if (status === "award_proposed") return "waiting for the award's approver";
     if (status === "awarded") return "the order is made from the chosen quotations";
@@ -222,22 +223,32 @@ const RfqsView = {
       const n = picked().length;
       bar.hidden = n === 0;
       if (note) note.textContent = n ? `${plural(n, "request")} will be sent to their suppliers once you confirm.` : "";
+      // one primary action on the page: while rows are selected, sending them is it
+      const create = document.getElementById("newPeriodRfq");
+      if (create) create.classList.toggle("btn-primary", n === 0);
     };
     wrap.querySelectorAll(".sendPick").forEach((el) => el.addEventListener("change", refresh));
     refresh();
     button.addEventListener("click", async () => {
       const chosen = picked();
       if (!chosen.length) return;
-      const res = await API.postJSON("/api/rfqs/confirm-send", { rfqs: chosen });
       const box = document.getElementById("confirmNote");
-      if (!res.ok) { if (box) box.textContent = res.data.detail || "Nothing was sent."; return; }
-      const refused = res.data.results.filter((x) => x.status !== "sent");
-      await this.loadRows();
-      const after = document.getElementById("confirmNote");
-      if (after) {
-        if (refused.length) after.textContent = refused.map((x) => `${x.rfq_no}: ${x.reason}`).join("; ");
-        else if (chosen.length === 1) UIFlow.next("rfq", chosen[0], after);
-        else after.textContent = `${plural(chosen.length, "request")} sent to their suppliers.`;
+      button.disabled = true;
+      try {
+        const res = await API.postJSON("/api/rfqs/confirm-send", { rfqs: chosen });
+        if (!res.ok) { if (box) box.textContent = res.data.detail || "Nothing was sent."; return; }
+        const refused = res.data.results.filter((x) => x.status !== "sent");
+        await this.loadRows();
+        const after = document.getElementById("confirmNote");
+        if (after) {
+          if (refused.length) after.textContent = refused.map((x) => `${x.rfq_no}: ${x.reason}`).join("; ");
+          else if (chosen.length === 1) UIFlow.next("rfq", chosen[0], after);
+          else after.textContent = `${plural(chosen.length, "request")} sent to their suppliers.`;
+        }
+      } catch {
+        if (box) box.textContent = "The quotations could not be sent. Check the connection and try again.";
+      } finally {
+        button.disabled = false;
       }
     });
   },
@@ -246,13 +257,20 @@ const RfqsView = {
   async periodForm() {
     const box = document.getElementById("periodForm");
     if (!box) return;
-    const form = await API.getJSON("/api/rfqs/period/form");
+    box.innerHTML = UI.loadingState(2, "Loading the period form…");
+    let form;
+    try {
+      form = await API.getJSON("/api/rfqs/period/form");
+    } catch {
+      box.innerHTML = UI.callout("warning", "The period form could not load", "Check the connection and try again.");
+      return;
+    }
     if (form.error || form.detail) { box.innerHTML = UI.callout("warning", "A period request cannot be made here", this.esc(form.detail || form.error)); return; }
-    const input = "background:var(--surface-sunken);border:1px solid var(--border);color:var(--text-primary);border-radius:6px;padding:6px 8px;font-size:12.5px;";
+    const input = "background:var(--surface-sunken);border:1px solid var(--border);color:var(--text-primary);border-radius:var(--radius-md);padding:var(--space-1) var(--space-2);font-size:var(--text-sm);";
     const items = form.items.map((i) => `<option value="${this.esc(i.code)}">${this.esc(i.code)} · ${this.esc(i.name)} (${this.esc(i.uom)})</option>`).join("");
     const line = () => `<tr class="pLine"><td><select class="pItem" style="${input}" aria-label="Item">${items}</select></td>
       <td><input type="number" min="0" step="0.001" class="pQty" style="${input}width:110px;" aria-label="Quantity"></td>
-      <td><button type="button" class="btn btn-sm pSuggest">Suggest</button></td><td class="cell-muted pWords" style="font-size:11.5px;"></td></tr>`;
+      <td><button type="button" class="btn btn-sm pSuggest">Suggest</button></td><td class="cell-muted pWords" style="font-size:var(--text-xs);"></td></tr>`;
     box.innerHTML = UI.card({
       title: "New period request",
       sub: "Prices for a period, with no request behind them. The quantities are an estimate, not a commitment; a buyer confirms sending.",
@@ -277,7 +295,13 @@ const RfqsView = {
     const wireLine = (tr) => tr.querySelector(".pSuggest").addEventListener("click", async () => {
       const q = new URLSearchParams({ item_code: tr.querySelector(".pItem").value, location_code: document.getElementById("pLocation").value,
         period_from: document.getElementById("pFrom").value, period_to: document.getElementById("pTo").value });
-      const got = await API.getJSON(`/api/rfqs/period/suggest?${q}`);
+      let got;
+      try {
+        got = await API.getJSON(`/api/rfqs/period/suggest?${q}`);
+      } catch {
+        tr.querySelector(".pWords").textContent = "The suggestion could not be loaded. Try again.";
+        return;
+      }
       if (got.suggested_qty === undefined) { tr.querySelector(".pWords").textContent = got.detail || "Give the period first."; return; }
       tr.querySelector(".pQty").value = got.suggested_qty;
       tr.querySelector(".pWords").textContent = got.suggestion;
@@ -290,10 +314,15 @@ const RfqsView = {
     document.getElementById("pCancel").addEventListener("click", () => { box.innerHTML = ""; });
     document.getElementById("pSave").addEventListener("click", async () => {
       const lines = [...box.querySelectorAll(".pLine")].map((tr) => ({ item_code: tr.querySelector(".pItem").value, qty: tr.querySelector(".pQty").value }));
-      const res = await API.postJSON("/api/rfqs/period", { location_code: document.getElementById("pLocation").value,
-        period_from: document.getElementById("pFrom").value, period_to: document.getElementById("pTo").value, lines });
-      if (res.ok) { window.location.hash = `#/rfqs/${res.data.rfq_no}`; return; }
-      document.getElementById("pNote").textContent = res.data.detail || "The period request was not made.";
+      const note = document.getElementById("pNote");
+      try {
+        const res = await API.postJSON("/api/rfqs/period", { location_code: document.getElementById("pLocation").value,
+          period_from: document.getElementById("pFrom").value, period_to: document.getElementById("pTo").value, lines });
+        if (res.ok) { window.location.hash = `#/rfqs/${res.data.rfq_no}`; return; }
+        note.textContent = res.data.detail || "The period request was not made.";
+      } catch {
+        note.textContent = "The period request was not made: check the connection and try again.";
+      }
     });
   },
   // ------------------------------------------------------------------ one request for quotation
