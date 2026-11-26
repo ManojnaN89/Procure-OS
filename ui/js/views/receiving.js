@@ -197,7 +197,7 @@ const ReceivingView = {
     </div></details>`;
     return `<tr data-line="${this.esc(line.line_no)}" data-name="${this.esc(line.name)}"
         data-uom="${this.esc(line.uom || "")}" data-ordered="${this.esc(line.ordered)}"
-        data-received="${this.esc(line.received)}" data-over="${line.over_pct == null ? "" : this.esc(line.over_pct)}">
+        data-received="${this.esc(line.received)}">
       <td>${this.esc(line.name)}<div class="cell-muted doc-no">${this.esc(line.item_code || "")}</div>
         ${line.due ? `<div class="cell-muted">Due ${formatDate(line.due)} (${line.due_source === "promised" ? "promised" : "needed"})${line.late ? " · late" : ""}</div>` : ""}
         ${line.serialised ? `<label class="field" style="margin-top:var(--space-2);">Serial numbers<input class="recv-serials" autocomplete="off" placeholder="One per unit, separated by commas"></label><div class="recv-serialbox"></div>` : batch}
@@ -222,16 +222,14 @@ const ReceivingView = {
     const arrived = Number(raw) || 0;
     const rejected = Number(row.querySelector(".recv-rej").value) || 0;
     const over = Math.max(received + arrived - ordered, 0);
-    const pct = row.dataset.over === "" ? null : Number(row.dataset.over);
     let text;
     if (!raw || arrived <= 0) {
       text = `${formatQty(Math.max(ordered - received, 0))} ${uom} still to come.`;
     } else if (over <= 0) {
-      text = `${formatQty(arrived)} of ${formatQty(ordered)} ${uom} · inside the order.`;
-    } else if (pct != null && Number.isFinite(pct) && received + arrived <= ordered * (1 + pct / 100) + 0.0001) {
-      text = `${formatQty(over)} ${uom} above the order, inside the company's ${formatQty(pct)}% over-delivery.`;
+      text = `${formatQty(arrived)} of ${formatQty(ordered)} ${uom} inside the order.`;
     } else {
-      text = `${formatQty(over)} ${uom} above the order: held for a buyer to accept or return.`;
+      // above the order the company's over-delivery rule decides, not this screen
+      text = `${formatQty(over)} ${uom} more than the order: the over-delivery rule decides whether it is accepted.`;
     }
     if (rejected > 0) text += ` ${formatQty(rejected)} ${uom} marked rejected.`;
     note.textContent = text;

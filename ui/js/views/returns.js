@@ -34,7 +34,7 @@ const ReturnsView = {
     this.holdsRows = (holds.rows && holds.rows.holds) || []; // /api/inventory/holds wraps the rows in { holds }
     this.excessRows = (excess.rows || []).filter((row) => row.status === "waiting");
     body.innerHTML = UI.tabs("returnTabs", [
-      { key: "holds", label: "Held stock", count: holds.rows ? holds.rows.length : 0, html: this.holdsPanel(holds) },
+      { key: "holds", label: "Held stock", count: this.holdsRows.length, html: this.holdsPanel(holds) },
       { key: "excess", label: "Above the order", count: this.excessRows.length, hot: !!this.excessRows.length, html: this.excessPanel(excess) },
       { key: "returns", label: "Returns", count: returns.rows ? returns.rows.length : 0, html: this.returnsPanel(returns) },
       { key: "claims", label: "Recovery claims", count: claims.rows ? claims.rows.length : 0, html: this.claimsPanel(claims) },
