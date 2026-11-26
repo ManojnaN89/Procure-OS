@@ -24,6 +24,7 @@ from typing import Any
 
 import env
 import lib
+import material_intake
 from lib import D, Outcome
 from sqlalchemy import text
 
@@ -109,9 +110,9 @@ def _run(ctx: lib.Ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
     demo.reset_company(demo.company("apex"), folder / "dataset", credentials=None, slug=slug)
     db = Session(routing.engine_for(slug))
     client = TestClient(app)
-    who = ("production", "buyer", "planthead", "purchasemanager", "director")
+    who = ("production", "buyer", "store", "planthead", "purchasemanager", "director")
     uid = {k: int(users.user_id_by_email(slug, f"{k}@{DOMAIN}") or 0) for k in who}
-    role = {"production": "Requester", "buyer": "Buyer"}
+    role = {"production": "Requester", "buyer": "Buyer", "store": "Store"}
     h = {
         k: {"Authorization": f"Bearer {create_access_token(v, slug, role.get(k, 'Approver'))}"} for k, v in uid.items()
     }
@@ -153,7 +154,13 @@ def _run(ctx: lib.Ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
         made = intake.create_from_form(
             db, uid["production"], [(item, D(2))], on + timedelta(days=14), None, "E50", today=lib.TODAY
         )
-        no = made.request_nos[0]
+        lines = material_intake.material_lines(db, made.material_request_nos)
+        if [(r["item_code"], D(r["need_qty"])) for r in lines] != [(item, D(2))]:
+            return f"the material request lines are {lines}, expected 2 of {item}"
+        request_nos, problems = material_intake.confirm_shortfall(db, slug, uid["store"], made)
+        if problems or not request_nos:
+            return "; ".join(problems) or "the confirmed check raised no shortfall request"
+        no = request_nos[0]
         sub = approvals.submit(db, slug, no, sod.user(uid["production"]), today=lib.TODAY)
         if sub.status != "approved":
             return f"{no} is {sub.status}"

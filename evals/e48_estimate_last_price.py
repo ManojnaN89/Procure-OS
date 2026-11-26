@@ -16,6 +16,7 @@ from pathlib import Path
 
 import env
 import lib
+import material_intake
 from e37_material_requests import contract_price, expected, first_approver, on_hand_at_cutoff
 from fastapi.testclient import TestClient
 from lib import D, Outcome
@@ -29,9 +30,9 @@ REQUIREMENT = (
     "approver"
 )
 BUYS = [  # (item, quantity, price quoted); the cartons are cancelled afterwards
-    ("RM-06", "20", "41.00"),  # bearings three times: the highest first, the lowest next ...
-    ("RM-06", "20", "37.75"),
-    ("RM-06", "20", "39.50"),  # ... and the latest, neither the first, the lowest nor the highest: it counts
+    ("RM-06", "50", "41.00"),  # bearings three times: the highest first, the lowest next ...
+    ("RM-06", "50", "37.75"),
+    ("RM-06", "50", "39.50"),  # ... and the latest, neither the first, the lowest nor the highest: it counts
     ("PK-01", "30", "47.25"),  # cartons: ordered, then cancelled, so no price paid at all
     ("RM-01", "5", "660.00"),  # castings bought by quotation above the contract: the contract still wins
 ]
@@ -48,17 +49,17 @@ def run(ctx) -> Outcome:
 
 
 def _run(ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
-    from sqlalchemy.orm import Session
-
     from p2p.agents import intake
     from p2p.approvals import workflow as approvals
     from p2p.formulas.orders import current_gst_rate
     from p2p.main import app
     from p2p.orders import changes, quotes
     from p2p.orders import service as orders
-    from p2p.platform import demo, proposals, routing, sod, users
+    from p2p.platform import demo, notifications, proposals, routing, sod, users
     from p2p.platform.tokens import create_access_token
+    from p2p.requests import material
     from p2p.sourcing import service as sourcing
+    from sqlalchemy.orm import Session
 
     out = Outcome(True)
     lib.capture_mail()
@@ -88,7 +89,14 @@ def _run(ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
         made = intake.create_from_form(
             db, uid["production"], [(item, D(qty))], lib.TODAY + timedelta(days=7), None, "E48 planted order"
         )
-        no = made.request_nos[0]
+        lines = material_intake.material_lines(db, made.material_request_nos)
+        if [(r["item_code"], D(r["need_qty"])) for r in lines] != [(item, D(qty))]:
+            problems.append(f"{item}: the material request lines are {lines}, expected {qty}")
+        request_nos, confirmed_problems = material_intake.confirm_shortfall(db, slug, uid["store"], made)
+        problems.extend(confirmed_problems)
+        if not request_nos:
+            return None
+        no = request_nos[0]
         sub = approvals.submit(db, slug, no, sod.user(uid["production"]), today=lib.TODAY)
         if sub.status != "approved":
             problems.append(f"{no} ({item}) is {sub.status}, expected approved under the automatic limit")
@@ -134,6 +142,14 @@ def _run(ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
             problems.append(f"{no} ({item}) made orders {result.pos} ({result.skipped})")
             return None
         settle_holds(result.pos[0])
+        # The order now buys the shortfall; release the eval's temporary stock reservation so the later
+        # production-order oracle still starts from the dataset's own shelf.
+        try:
+            material.cancel(
+                db, uid["production"], made.material_request_nos[0], "E48: order placed for the shortfall", tenant=slug
+            )
+        except material.MaterialError as exc:
+            problems.append(f"{made.material_request_nos[0]} could not release its reservation: {exc}")
         return result.pos[0]
 
     placed: dict[str, list[str]] = {}
@@ -190,15 +206,46 @@ def _run(ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
         out.find("high", f"the store check answered {resp.status_code}: {resp.text[:200]}")
         return out
     checked = {c["order_no"]: c for c in resp.json()["checked"]}
+    mr_nos = [c["no"] for c in checked.values()]
+    _, proposed_problems = material_intake.proposed(db, mr_nos)
+    for problem in proposed_problems:
+        out.find("high", f"the production store check was not a proposal: {problem}")
+    for mr_no in mr_nos:
+        _, confirm_problems = material_intake.confirm_one(db, slug, uid["store"], mr_no)
+        for problem in confirm_problems:
+            out.find("high", problem)
+    links: dict[str, list[str]] = {}
+    for order, request_no in db.execute(
+        text(
+            "select m.order_no, b.request_no from material_request_buy b "
+            "join material_request_line l on l.id = b.mr_line_id "
+            "join material_request m on m.no = l.mr_no where m.no = any(:n)"
+        ),
+        {"n": mr_nos},
+    ):
+        links.setdefault(str(order), []).append(str(request_no))
     bases: dict[str, str] = {}
     wrong: list[str] = []
     for order, want in buy_want.items():
-        pr = checked.get(order, {}).get("purchase_request")
+        request_nos = sorted(set(links.get(order, [])))
         if not want:
+            if request_nos:
+                wrong.append(f"{order}: nothing is short but it bought {request_nos}")
             continue
-        if not pr:
-            wrong.append(f"{order}: no purchase request for {sorted(want)}")
+        if len(request_nos) != 1:
+            wrong.append(f"{order}: expected one shortfall request, got {request_nos}")
             continue
+        no = request_nos[0]
+        pr = {
+            "no": no,
+            "total_value": db.execute(text("select total_value from request where no = :n"), {"n": no}).scalar_one(),
+        }
+        owner = db.execute(text("select owner_code from request where no = :n"), {"n": no}).scalar()
+        submitter = notifications.login_of(db, slug, str(owner)) if owner else None
+        if submitter is None:
+            wrong.append(f"{order}: {no} has no owner login to submit it")
+            continue
+        approvals.submit(db, slug, no, sod.user(submitter), today=lib.TODAY)
         got = {
             r[0]: (D(r[1]), D(r[2]))
             for r in db.execute(
@@ -234,7 +281,9 @@ def _run(ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
         "estimate basis per short item": bases,
         "disagreements": len(wrong),
         "purchase request value per order": {
-            o: c["purchase_request"]["total_value"] for o, c in checked.items() if c["purchase_request"]
+            o: str(db.execute(text("select total_value from request where no = :n"), {"n": min(set(nos))}).scalar_one())
+            for o, nos in links.items()
+            if len(set(nos)) == 1
         },
     }
     db.close()

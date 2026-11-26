@@ -18,6 +18,7 @@ from datetime import date, timedelta
 from typing import Any
 
 import lib
+import material_intake
 import yaml
 from lib import Outcome, pct, rows
 from sqlalchemy import text
@@ -385,30 +386,28 @@ def run(ctx: lib.Ctx) -> Outcome:
                         f"{case.id}: a {kind} request was not made as a free-text line of type {kind}: {got_rows}"
                     )
             elif final.status == "drafted":
-                made = db.execute(
-                    text(
-                        "select l.item_code, l.qty, l.need_by, r.ship_to_location, r.status from request_line l join request r on r.no = l.request_no "
-                        "where r.no = any(:n)"
-                    ),
-                    {"n": final.request_nos},
-                ).all()
+                _, material_problems = material_intake.proposed(db, final.material_request_nos)
+                for problem in material_problems:
+                    silent += 1
+                    wrong_drafts.append(f"{case.id}: {problem}")
+                made = material_intake.draft_lines(db, final.request_nos, final.material_request_nos)
                 truth = {(c, qty) for c, _, qty in case.items if c}
-                got = {(m[0], int(m[1])) for m in made if m[0]}
+                got = {(m["item_code"], int(m["qty"])) for m in made if m["item_code"]}
                 lines_total += len(truth)
                 lines_right += len(truth & got)
-                wrong = (got - truth) or (case.items and not truth and bool(made))
-                if case.need_by and any(m[2] != case.need_by for m in made):
-                    wrong = wrong or True
-                if case.answer_date and any(m[2] != case.answer_date for m in made):
-                    wrong = wrong or True
-                if case.location and any(m[3] != case.location for m in made):
-                    wrong = wrong or True
-                if any(m[4] != "draft" for m in made):
-                    wrong = wrong or True
+                wrong = got != truth
+                if case.need_by and any(m["need_by"] != case.need_by for m in made):
+                    wrong = True
+                if case.answer_date and any(m["need_by"] != case.answer_date for m in made):
+                    wrong = True
+                if case.location and any(m["delivery_location"] != case.location for m in made):
+                    wrong = True
+                if any(m["status"] != ("open" if m["kind"] == "material_request" else "draft") for m in made):
+                    wrong = True
                 if wrong and not any(c == "" for c, _, _ in case.items):
                     silent += 1
                     wrong_drafts.append(
-                        f"{case.id}: a draft with values that are not the requester's: {sorted(got)} vs {sorted(truth)}, dates {[m[2] for m in made]}, place {[m[3] for m in made]}"
+                        f"{case.id}: a draft with values that are not the requester's: {sorted(got)} vs {sorted(truth)}, dates {[m['need_by'] for m in made]}, place {[m['delivery_location'] for m in made]}"
                     )
             elif case.items:
                 lines_total += len([1 for c, _, _ in case.items if c]) if final.status == "drafted" else 0

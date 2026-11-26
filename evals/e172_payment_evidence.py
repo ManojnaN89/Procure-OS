@@ -2,10 +2,11 @@
 
 `POST /payment-runs/{no}/paid` is gone (410). Recording needs the run's file, a value date and a UTR or a proof; the
 recorder may not be the run's approver; a UTR is unique. A recorded payment settles nothing - the invoice stays approved and
-the budget is untouched - until the bank's statement line is imported, and a line without a UTR leaves the payment's own
-empty rather than inventing one.
+no new budget actual is posted - until the bank's statement line is imported, and a line without a UTR leaves the payment's own
+empty rather than inventing one. RM-05 is stocked, so D-10 posts its one actual at receipt; payment must not post another.
 
-Mutations this eval must catch: an invoice paid at recording; a UTR written that nobody gave.
+Mutations this eval must catch: an invoice paid at recording; a UTR written that nobody gave; a stocked item's actual posted
+again at payment.
 """
 
 import blocks913 as b
@@ -33,8 +34,8 @@ def run(ctx) -> Outcome:
         return out
     out.notes.append("mutation it must catch: the invoice marked paid when its payment is only recorded")
     out.notes.append("mutation it must catch: a UTR invented for a statement line that has none")
+    out.notes.append("mutation it must catch: D-10 stock actual posted a second time when the payment settles")
     from fastapi.testclient import TestClient
-
     from p2p.main import app
 
     b.at(lib.TODAY)
@@ -46,7 +47,11 @@ def run(ctx) -> Outcome:
     po = b.plant_order(world, supplier_code="SUP-001", lines=[
         {"item": "RM-05", "qty": 10, "price": "180.00", "rate": 5},
     ])
-    b.receive(client, world, po, [{"line": 1, "qty": 10}])
+    received = b.receive(client, world, po, [{"line": 1, "qty": 10}])
+    if received.status_code != 200:
+        out.find("high", f"the receipt was refused: {received.status_code} {received.text[:160]}")
+        return out
+    gr = received.json()["receipt"]
     inv = b.enter_invoice(
         client, world, supplier_code="SUP-001", number="DCC/2612/0888", on=str(lib.TODAY),
         lines=[{"po_no": po, "po_line_no": 1, "qty": 10, "unit_price": "180.00", "gst_rate": 5}],
@@ -56,6 +61,18 @@ def run(ctx) -> Outcome:
         return out
     no = inv.json().get("invoice")
     no = no.get("no") if isinstance(no, dict) else no
+
+    def actuals() -> list[tuple[str, str | None, D]]:
+        return [
+            (str(source), gr_no, D(amount))
+            for source, gr_no, amount in b.all_rows(
+                world, "select source, gr_no, amount from budget_actual where po_no = :p order by id", p=po
+            )
+        ]
+
+    wanted_actuals = [("receipt", gr, D("1800.00"))]
+    if actuals() != wanted_actuals:
+        out.find("high", f"D-10 did not leave one receipt actual at the order price: {actuals()}, expected {wanted_actuals}")
     box = lib.capture_mail()
     made = client.post("/api/payment-runs", json={"run_date": str(lib.TODAY), "window_days": 365},
                        headers=b.person(world, "Finance"))
@@ -101,14 +118,14 @@ def run(ctx) -> Outcome:
     db.expire_all()
     state = b.all_rows(world, "select status, utr from payment where no = :p", p=payment)[0]
     inv_state = b.all_rows(world, "select status from invoice where no = :n", n=no)[0][0]
-    spent = D(b.one(world, "select coalesce(sum(amount), 0) from budget_actual where invoice_no = :n", n=no))
+    spent = actuals()
     out.metrics["after recording"] = f"payment {state[0]}, invoice {inv_state}, budget {spent}"
     if state[0] != "recorded" or state[1] != "HDFC26122400000101":
         out.find("high", f"the payment is {state}; recorded with the UTR it was given is due")
     if inv_state == "paid":
         out.find("high", "the invoice was paid when its payment was only recorded")
-    if spent != 0:
-        out.find("high", f"the budget took {spent} before the bank settled anything")
+    if spent != wanted_actuals:
+        out.find("high", f"recording changed the stock actual: {spent}, expected {wanted_actuals}")
     twice = client.post(
         f"/api/payments/{payment}/record",
         data={"utr": "HDFC26122400000101", "value_date": str(lib.TODAY)},
@@ -131,8 +148,8 @@ def run(ctx) -> Outcome:
     inv_state = b.all_rows(world, "select status from invoice where no = :n", n=no)[0][0]
     if state != "settled" or inv_state != "paid":
         out.find("high", f"the bank line left the payment {state} and the invoice {inv_state}")
-    if D(b.one(world, "select coalesce(sum(amount), 0) from budget_actual where invoice_no = :n", n=no)) == 0:
-        out.find("high", "settling the payment posted nothing to the budget")
+    if actuals() != wanted_actuals:
+        out.find("high", f"settling posted a duplicate stock actual: {actuals()}, expected only {wanted_actuals}")
     invented = b.all_rows(world, "select no, utr from payment where utr is null or utr = ''")
     if invented:
         out.notes.append(f"{len(invented)} payment(s) carry no UTR (they were given none); no value was made up")

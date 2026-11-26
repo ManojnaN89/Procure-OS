@@ -1,13 +1,15 @@
 """E183: the reconciliation gaps and the company boundary (block 13 RC1, RC2, TN1, R3).
 
-A supplier's statement covering February carries a January invoice and a payment dated 2 March: both are matched, not left
-"only theirs", and each carries the note that it falls outside the statement's period. A bank charge nobody of ours paid is
-open until a person marks it "not ours" with a reason, which closes its task. The order trace shows the closure state, and
-nothing of one company is visible to the other.
+A supplier's statement covering February carries a January invoice and a real payment dated 2 March: both are matched, not
+left "only theirs", and each carries the note that it falls outside the statement's period. A separate unknown payment is
+only theirs and AP explains it. A bank charge nobody of ours paid is open until a person marks it "not ours" with a reason,
+which closes its task. The order trace shows the closure state, and nothing of one company is visible to the other.
 
 Mutations this eval must catch: a payment dated outside the period left as only theirs; a closure query without the
 company in it.
 """
+
+from datetime import date
 
 import blocks913 as b
 import lib
@@ -35,7 +37,6 @@ def run(ctx) -> Outcome:
     out.notes.append("mutation it must catch: a line dated outside the statement's period left as only theirs")
     out.notes.append("mutation it must catch: the trace's closure query without the company in it")
     from fastapi.testclient import TestClient
-
     from p2p.main import app
 
     b.at(lib.TODAY)
@@ -58,9 +59,31 @@ def run(ctx) -> Outcome:
     no = inv.json().get("invoice")
     no = no.get("no") if isinstance(no, dict) else no
     total = D(b.one(world, "select total from invoice where no = :n", n=no))
+
+    # A real payment dated outside the statement's period, settled through the bank service.
+    from p2p.invoices import runs
+
+    paid_on = date(2026, 3, 2)
+    b.at(paid_on)
+    try:
+        run_no = runs.propose_run(db, paid_on, world.logins["Finance"], window_days=0)["run"]
+        lib.approve_run(world, run_no)
+        runs.generate_file(db, run_no, world.logins["Finance"])
+        payment_no = b.one(world, "select no from payment where run_no = :r order by no limit 1", r=run_no)
+        if payment_no is None:
+            out.find("high", "the payment run made no payment for the outside-period statement line")
+            return out
+        lib.settle_run(world, run_no, paid_on)
+        amount = D(b.one(world, "select amount from payment where no = :p", p=payment_no))
+        if b.one(world, "select status from payment where no = :p", p=payment_no) != "settled":
+            out.find("high", "the outside-period payment was not settled by its bank line")
+    finally:
+        b.at(lib.TODAY)
+
     statement = (
         "date,type,document_no,amount,reference\n"
         f"2026-01-14,invoice,SWAE/2627/0301,{total},\n"
+        f"2026-03-02,payment,NEFT,{amount},{payment_no}\n"
         "2026-03-02,payment,NEFT,1000.00,PAY-UNKNOWN\n"
     )
     uploaded = client.post(
@@ -79,10 +102,18 @@ def run(ctx) -> Outcome:
     elif "period" not in str(first.get("flag", "")) + str(first.get("note", "")):
         out.find("medium", f"the January line is not flagged as outside the period: {first}")
     payment = next((r for r in results if r.get("row_no") == 3), None)
-    if payment and payment.get("outcome") == "only_theirs":
-        out.find("high", "a payment dated outside the statement's period was left as only theirs")
+    if payment is None or payment.get("outcome") != "matched":
+        out.find(
+            "high",
+            f"the real payment outside the February statement is {payment and payment.get('outcome')}, not matched",
+        )
+    elif "period" not in str(payment.get("flag", "")) + str(payment.get("note", "")):
+        out.find("medium", f"the payment line is not flagged as outside the period: {payment}")
+    unknown = next((r for r in results if r.get("row_no") == 4), None)
+    if unknown is None or unknown.get("outcome") != "only_theirs":
+        out.find("high", f"the unknown payment is {unknown and unknown.get('outcome')}, not only_theirs")
     explained = client.post(
-        f"/api/reconciliation/vendor-statements/{uploaded.json().get('id')}/lines/3/resolve",
+        f"/api/reconciliation/vendor-statements/{uploaded.json().get('id')}/lines/4/resolve",
         json={"note": "the supplier's own payment, not ours"},
         headers=b.person(world, "AP"),
     )

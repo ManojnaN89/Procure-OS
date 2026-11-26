@@ -42,7 +42,6 @@ def run(ctx) -> Outcome:
     out.notes.append("mutation it must catch: the reversal window counted in calendar days or on Mon-Fri")
     out.notes.append("mutation it must catch: a reversal of goods an invoice already covers")
     from fastapi.testclient import TestClient
-
     from p2p.main import app
 
     world = lib.build_world("e148")
@@ -51,6 +50,10 @@ def run(ctx) -> Outcome:
         return out
     client = TestClient(app)
     window = int(b.setting("grn_edit_window_days", "3"))
+    if (window, received_on, edge, outside) != (3, date(2026, 12, 7), date(2026, 12, 10), date(2026, 12, 11)):
+        out.find("high", "the eval's Mon-Sat window fixture is no longer three working days from 7 Dec to 10 Dec")
+        return out
+    out.metrics["receipt correction window"] = f"{received_on} through {edge} ({window} working days); {outside} needs approval"
 
     def planted() -> str:
         return b.plant_order(
@@ -110,24 +113,38 @@ def run(ctx) -> Outcome:
             out.find("medium", f"the refusal does not name the invoice: {refused.text[:160]}")
 
     # ---- R6d: the window on the receipt's own calendar ----
-    b.at(edge)
+    b.at(received_on)
     po3 = planted()
     got3 = b.receive(client, world, po3, [{"line": 1, "qty": 100}])
     if got3.status_code not in (200, 201):
         out.find("high", f"the third receipt was refused: {got3.status_code}")
         return out
     gr3 = got3.json()["receipt"]
+    posted = b.one(world, "select gate_entry_at from goods_receipt where no = :g", g=gr3)
+    out.metrics["third receipt posted"] = str(posted)
+    if str(posted)[:10] != received_on.isoformat():
+        out.find("high", f"the third receipt was posted on {posted}, not the intended {received_on}")
+        return out
     b.at(outside)
+    from p2p.formulas.calendar import business_today
+
+    out.metrics["business date at late reversal"] = str(business_today())
+    if business_today() != outside:
+        out.find("high", f"the late reversal ran on {business_today()}, not the intended {outside}")
+        return out
     late = client.post(f"/api/receipts/{gr3}/reverse", json={"reason": "found late"},
                        headers=b.person(world, "Store"))
-    if late.status_code != 202:
+    if late.status_code not in (200, 202) or not late.json().get("proposal_id"):
         out.find(
             "high",
-            f"a reversal on {outside} answered {late.status_code}: {window} working days from {received_on} end on "
-            f"{edge} on a Mon-Sat calendar, so this one waits for a proposal",
+            f"a reversal on {outside} answered {late.status_code} without a proposal: {window} working days from "
+            f"{received_on} end on {edge} on a Mon-Sat calendar, so this one waits for a proposal",
         )
     else:
-        pid = late.json().get("proposal_id")
+        pid = late.json()["proposal_id"]
+        window_end = b.one(world, "select payload->>'window_end' from proposal where id = :i", i=pid)
+        if window_end != edge.isoformat():
+            out.find("high", f"the reversal proposal ends on {window_end}, the receiving calendar says {edge}")
         refused = client.post(f"/api/admin/proposals/{pid}/approve", json={}, headers=b.person(world, "Store"))
         if refused.status_code != 403:
             out.find("high", f"the proposer approved his own late reversal: {refused.status_code}")
