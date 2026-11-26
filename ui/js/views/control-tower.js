@@ -1,11 +1,13 @@
 /**
  * Control tower: where every case stands, how long it has waited in working days, and the company's key figures.
+ * Read only. Month locks, year close and budget adjustments belong to Close now; this page only reads the budget
+ * position and the period status the API sends.
  *
- * A13a kit: .page-header/.page-actions, .kpi, .card, .filter-bar/.chip, .table-wrap > table.data-table, .pill,
- * .doc-no, UI.kpi/UI.card/UI.pill/UI.emptyState/UI.loadingState/UI.errorState/UI.why/UI.meter.
+ * Kit: .cx-step, .card-grid/.kpi, .card, .filter-bar/.chip, .table-wrap > table.data-table, .pill, .doc-no,
+ * UI.kpi/UI.card/UI.pill/UI.emptyState/UI.loadingState/UI.errorState/UI.why.
  * Every figure comes from /api/dashboard, /api/control-tower, /api/control-tower/{stage}, /api/kpis and (for a finance
  * person) /api/budgets/variance and /api/budgets/periods. Nothing is calculated here except counts of the rows the API
- * sent. Read only, except the month locks and budget adjustments the budget endpoints allow.
+ * sent.
  */
 const ControlTowerView = {
   esc(value) {
@@ -31,17 +33,17 @@ const ControlTowerView = {
       <div class="page-header page-header-row">
         <div>
           <h1>Control tower</h1>
-          <p>Where every case stands, how long it has waited in working days, and the figures behind the flow.</p>
+          <p>Read only: where every case stands, how long it has waited in working days, and the figures behind the flow.</p>
         </div>
         <div class="page-actions">
           <label class="field" style="min-width:180px;">
             <span class="sr-only"><span data-label="location">${UI.label("location", "Place")}</span></span>
             <select id="ctLocation" aria-label="Filter by place"><option value="">All places</option></select>
           </label>
-          <a class="btn btn-sm" href="#/exceptions"><i class="ti ti-alert-triangle" aria-hidden="true"></i>Exceptions</a>
+          <a class="btn btn-primary" href="#/exceptions"><i class="ti ti-alert-triangle" aria-hidden="true"></i>Exceptions</a>
         </div>
       </div>
-      <div id="ctKpis">${UI.loadingState(2, "Loading the key figures…")}</div>
+      <div id="ctKpis">${UI.loadingState(4, "Loading the key figures…")}</div>
       <div id="ctBody">${UI.loadingState(6, "Loading the control tower…")}</div>
       <div id="ctQuality"></div>
       ${typeof Auth !== "undefined" && Auth.can("budget.view") ? `<div id="ctBudgets">${UI.loadingState(3, "Loading the budgets…")}</div>` : ""}`;
@@ -73,7 +75,14 @@ const ControlTowerView = {
       return;
     }
     if (!document.getElementById("ctKpis")) return;
-    box.innerHTML = `<div class="stat-grid" style="grid-template-columns:repeat(auto-fit,minmax(190px,1fr));">
+    box.innerHTML = `<div class="cx-step">
+      <div class="cx-step-body">
+        <div class="cx-eyebrow">The flow at a glance</div>
+        <div class="cx-step-title"><strong>${this.esc(formatCurrency(d.total_po_value))}</strong><span>ordered so far</span></div>
+        <div class="cx-step-sub">${plural(d.purchase_orders, "order")} placed - ${plural(d.open_rfqs, "quotation")} out - ${plural(d.blocked_invoices, "invoice")} blocked by the match.</div>
+      </div>
+    </div>
+    <div class="card-grid">
       ${UI.kpi({ label: "Ordered so far", value: formatCurrency(d.total_po_value), sub: `${plural(d.purchase_orders, "order")} placed`, href: "#/purchase-orders" })}
       ${UI.kpi({ label: "Paid so far", value: formatCurrency(d.paid_total), sub: `${plural(d.invoices_to_pay, "invoice")} approved and waiting to be paid`, href: "#/payments" })}
       ${UI.kpi({ label: "Invoices blocked", value: String(d.blocked_invoices), sub: "held back by the match", href: "#/invoices", tone: d.blocked_invoices > 0 ? "danger" : "" })}
@@ -197,7 +206,7 @@ const ControlTowerView = {
               <td class="nowrap">${formatDate(r.since)}</td>
               <td class="num">${this.esc(plural(r.age_days, "working day"))}</td>
             </tr>`).join("")}</tbody>
-          </table></div>` : `<div class="empty-state">No case is in that age band now.</div>`}
+          </table></div>` : UI.emptyState({ title: "No case is in that age band now", text: "Pick another age band or stage; the counts above come from the records.", icon: "ti-calendar", compact: true })}
         </div>
       </div>`;
     document.getElementById("ctDrillClose")?.addEventListener("click", () => this.closeDrill());
@@ -237,7 +246,7 @@ const ControlTowerView = {
           </div>
         </div>
         <div class="card-body">
-          <div class="stat-grid" style="grid-template-columns:repeat(auto-fit,minmax(190px,1fr));">
+          <div class="card-grid">
             ${cards.map(([key, value, sub]) => UI.kpi({ label: this.KPI_LABELS[key], value, sub })).join("")}
             ${UI.kpi({ label: "Saving, potential", value: formatCurrency(k.savings.potential), sub: `realised ${formatCurrency(k.savings.realised)} · ${plural(k.savings.awards, "award")}` })}
           </div>
@@ -275,9 +284,7 @@ const ControlTowerView = {
       </div>`;
   },
 
-  // ---------------------------------------------------------------- budgets (a finance person only)
-
-  FIELD: "min-width:120px;",
+  // ---------------------------------------------------------------- budgets (a finance person only, read only)
 
   budgetRows(rows, holder) {
     return rows.map((r) => `<tr>
@@ -313,15 +320,12 @@ const ControlTowerView = {
       return;
     }
     const head = (first) => `<thead><tr><th scope="col">${first}</th><th scope="col">Account</th><th scope="col" class="num">Budget</th><th scope="col" class="num">Held by requests</th><th scope="col" class="num">Held by orders</th><th scope="col" class="num">Spent</th><th scope="col" class="num">Left</th></tr></thead>`;
-    const manage = typeof Auth !== "undefined" && Auth.can("budget.manage");
-    const f = this.FIELD;
-    const lockLabel = p && p.can_lock ? ((p.periods.find((m) => m.period === p.can_lock) || {}).label || p.can_lock) : "";
     box.innerHTML = `
       <div class="card" style="margin-top:var(--space-4);">
         <div class="card-head">
           <div>
             <h2 class="card-title">Budgets, this financial year so far</h2>
-            <p class="card-sub">What each cost centre and account holds, and what is left of it. Money is held by a request or an order and spent when it is paid.</p>
+            <p class="card-sub">What each cost centre and account holds, and what is left of it. Money is held by a request or an order and spent when it is paid. Read only: month locks, the year close and adjustments are on <a href="#/close">Close</a>.</p>
           </div>
         </div>
         <div class="card-body">
@@ -334,61 +338,7 @@ const ControlTowerView = {
           ${b.unassigned.length ? `<p class="cell-muted" style="margin-top:var(--space-3);">Also held against a place with no cost centre: ${b.unassigned.map((u) => `${this.esc(u.gl_code)} at ${this.esc(u.location)} ${formatCurrency(u.committed)}`).join("; ")}</p>` : ""}
           ${p ? `<div class="filter-bar" style="margin-top:var(--space-3);"><strong class="cell-muted">Periods, FY ${this.esc(p.fy)}${p.year_closed ? " (closed)" : ""}:</strong>
             ${p.periods.map((m) => `<span class="badge badge-${m.status === "locked" ? "draft" : m.status === "open" ? "approved" : "draft"}" title="${this.esc(m.status === "locked" ? `Locked by ${m.locked_by}: ${m.reason}` : m.status === "open" ? "Open" : "Not ended")}">${m.status === "locked" ? '<i class="ti ti-lock" aria-hidden="true"></i> ' : ""}${this.esc(m.label)}</span>`).join("")}</div>` : ""}
-          ${manage && p ? `<div class="btn-row" style="margin-top:var(--space-3);flex-wrap:wrap;">
-            ${p.can_lock ? `<input id="ctLockReason" placeholder="Why lock it (for example, month-end close)" style="${f}min-width:240px;">` : ""}
-            ${p.can_lock ? `<button type="button" class="btn btn-sm" id="ctLock"><i class="ti ti-lock" aria-hidden="true"></i>Close the month ${this.esc(lockLabel)}</button>` : ""}
-            ${p.can_close ? `<button type="button" class="btn btn-sm" id="ctClose">Close FY ${this.esc(p.fy)}</button>` : ""}
-            <button type="button" class="btn btn-sm" id="ctAdjustOpen">Adjust a budget</button>
-          </div>
-          <div id="ctAdjust" style="display:none;margin-top:var(--space-3);">
-            <div class="callout callout-info"><i class="ti ti-info-circle" aria-hidden="true"></i><div>An adjustment is a proposal: another finance person approves it.</div></div>
-            <div class="form-grid" style="margin-top:var(--space-3);">
-              <label>Kind<select id="adjKind"><option value="supplement">Supplement</option><option value="return">Return</option><option value="transfer">Transfer</option></select></label>
-              <label>Account<input id="adjGl" placeholder="Account"></label>
-              <label>Cost centre<input id="adjCc" placeholder="Cost centre"></label>
-              <label>or place<input id="adjLoc" placeholder="Place"></label>
-              <label>Month<input id="adjPeriod" placeholder="2026-12"></label>
-              <label>Amount<input id="adjAmount" placeholder="Amount"></label>
-              <label>Transfer to<input id="adjToCc" placeholder="Cost centre"></label>
-              <label>Reason<input id="adjReason" placeholder="Required"></label>
-            </div>
-            <div class="btn-row" style="margin-top:var(--space-3);"><button type="button" class="btn btn-primary btn-sm" id="adjSend">Send for approval</button></div>
-            <div id="adjMsg" class="cell-muted" style="margin-top:var(--space-2);"></div>
-          </div>` : ""}
         </div>
       </div>`;
-    this.wireBudgetActions(p);
-  },
-
-  wireBudgetActions(p) {
-    const fail = (res, what) => UI.toast(res.data.detail || what, "danger");
-    document.getElementById("ctLock")?.addEventListener("click", async () => {
-      const reason = document.getElementById("ctLockReason").value.trim();
-      if (!reason) { UI.toast("Say why the month is locked.", "warning"); return; }
-      const res = await API.postJSON(`/api/budgets/periods/${p.can_lock}/lock`, { reason });
-      if (!res.ok) { fail(res, "The month was not locked."); return; }
-      UI.toast(`${res.data.period} is closed.`, "success");
-      this.loadBudgets();
-    });
-    document.getElementById("ctClose")?.addEventListener("click", async () => {
-      const res = await API.postJSON(`/api/budgets/years/${p.fy}/close`, { note: "" });
-      if (!res.ok) { fail(res, "The year was not closed."); return; }
-      UI.toast(`FY ${res.data.fy} closed; ${formatCurrency(res.data.carried_total)} carried into the new year.`, "success");
-      this.loadBudgets();
-    });
-    document.getElementById("ctAdjustOpen")?.addEventListener("click", () => {
-      const box = document.getElementById("ctAdjust");
-      box.style.display = box.style.display === "none" ? "" : "none";
-    });
-    document.getElementById("adjSend")?.addEventListener("click", async () => {
-      const v = (id) => document.getElementById(id).value.trim() || null;
-      const kind = v("adjKind");
-      const body = { kind, gl_code: v("adjGl"), cost_centre_code: v("adjCc"), location_code: v("adjLoc"), period: v("adjPeriod"), amount: v("adjAmount"), reason: v("adjReason") };
-      if (kind === "transfer") body.to = { cost_centre_code: v("adjToCc") };
-      const res = await API.postJSON("/api/budgets/adjustments", body);
-      document.getElementById("adjMsg").textContent = res.ok
-        ? `Sent: proposal ${res.data.proposal_id} waits for another finance person.`
-        : (res.data.detail || "The adjustment was not sent.");
-    });
   },
 };

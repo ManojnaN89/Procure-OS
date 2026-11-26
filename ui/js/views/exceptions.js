@@ -1,15 +1,19 @@
 /**
  * Exceptions: one list of everything that is stuck and needs a person (blocked invoices, goods without an order,
  * services not confirmed, approvals past their reminder, decisions waiting, supply promised too late, held stock),
- * oldest first, with the reason, who must act, what they do next, and its working-day age. The server shows only the
- * rows this person's roles may see and marks the ones they may act on; a row is closed on its own screen, or here where
- * the case itself is the action (re-check, reassign, close, run a failed job again).
+ * nearest deadline first, with the reason, who must act, what they do next, and its working-day age. Rows with no
+ * deadline come after them, oldest first. The server shows only the rows this person's roles may see and marks the
+ * ones they may act on; a row is closed on its own screen, or here where the case itself is the action (re-check,
+ * reassign, close, run a failed job again).
  *
- * A13a kit: .page-header/.page-actions, .kpi, .card, .filter-bar, .table-wrap > table.data-table, .pill, .doc-no,
- * UI.kpi/UI.pill/UI.emptyState/UI.loadingState/UI.errorState.
+ * Kit: .cx-step, .card-grid/.kpi tiles, .card, .filter-bar, .table-wrap > table.data-table, .pill, .doc-no,
+ * UI.kpi/UI.pill/UI.emptyState/UI.loadingState/UI.errorState. The tiles and the kind select filter the one list
+ * the server sent; no figure is calculated here except the days left before a case's deadline.
  */
 const ExceptionsView = {
   rows: [],
+  all: [],
+  asOf: "",
 
   esc(value) {
     return String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -18,19 +22,22 @@ const ExceptionsView = {
   async render(container) {
     this.kind = "";
     this.mine = false;
+    this.all = [];
+    this.rows = [];
     container.innerHTML = `
       <div class="page-header page-header-row">
         <div>
           <h1>Exceptions</h1>
-          <p>Everything that is stuck and needs a person, oldest first. Age is in working days; a row opens the screen where
-             it is worked, and “Check again” runs its source once more.</p>
+          <p>Everything that is stuck and needs a person. The shortest time left comes first; age is in working days.
+             A row opens the screen where it is worked, and “Check again” runs its source once more.</p>
         </div>
         <div class="page-actions">
-          <a class="btn btn-sm" href="#/decisions"><i class="ti ti-checks" aria-hidden="true"></i>Decisions</a>
+          <a class="btn btn-primary" href="#/decisions"><i class="ti ti-checks" aria-hidden="true"></i>Decisions</a>
         </div>
       </div>
-      <div id="excKpis"></div>
-      <div class="card">
+      <div id="excKpis">${UI.loadingState(4, "Loading the exceptions…")}</div>
+      <div id="excTiles"></div>
+      <section class="card" id="excCard">
         <div class="card-head">
           <div>
             <h2 class="card-title">Stuck work</h2>
@@ -48,45 +55,139 @@ const ExceptionsView = {
           </div>
           <div id="excList">${UI.loadingState(5, "Loading the exceptions…")}</div>
         </div>
-      </div>`;
-    document.getElementById("excKind").addEventListener("change", (e) => { this.kind = e.target.value; this.load(); });
-    document.getElementById("excMine").addEventListener("change", (e) => { this.mine = e.target.checked; this.load(); });
-    await this.load(true);
+      </section>`;
+    document.getElementById("excKind").addEventListener("change", (e) => { this.kind = e.target.value; this.apply(); this.tiles(); });
+    document.getElementById("excMine").addEventListener("change", (e) => { this.mine = e.target.checked; this.apply(); this.tiles(); });
+    await this.load();
   },
 
-  async load(first) {
+  async load() {
     const box = document.getElementById("excList");
     if (!box) return;
-    const q = new URLSearchParams();
-    if (this.kind) q.set("kind", this.kind);
-    if (this.mine) q.set("mine", "true");
     let data;
     try {
-      data = await API.getJSON(`/api/exceptions${q.toString() ? `?${q}` : ""}`);
+      data = await API.getJSON("/api/exceptions");
     } catch {
-      if (box) box.innerHTML = `<div class="card">${UI.errorState({ title: "The exceptions could not load", text: "Reload the page to try again." })}</div>`;
+      if (box) box.innerHTML = UI.errorState({ title: "The exceptions could not load", text: "Reload the page to try again." });
+      const kpis = document.getElementById("excKpis");
+      if (kpis) kpis.innerHTML = "";
+      const tiles = document.getElementById("excTiles");
+      if (tiles) tiles.innerHTML = "";
       return;
     }
     if (!document.getElementById("excList")) return; // the person has already gone to another page
-    if (first) {
-      const select = document.getElementById("excKind");
-      if (select) {
-        select.innerHTML = `<option value="">All kinds</option>` +
-          data.kinds.map((k) => `<option value="${this.esc(k.key)}">${this.esc(k.title)}</option>`).join("");
-      }
+    const select = document.getElementById("excKind");
+    if (select) {
+      select.innerHTML = `<option value="">All kinds</option>` +
+        (data.kinds || []).map((k) => `<option value="${this.esc(k.key)}">${this.esc(k.title)}</option>`).join("");
+      select.value = this.kind;
     }
-    this.rows = data.rows || [];
+    this.all = data.rows || [];
+    this.rows = this.all;
+    this.asOf = data.as_of;
     this.kpis();
+    this.tiles();
+    this.apply();
+  },
+
+  /** One list, filtered here so a tile and the kind select stay in step without a second request. */
+  apply() {
+    const box = document.getElementById("excList");
+    if (!box) return;
+    const select = document.getElementById("excKind");
+    if (select) select.value = this.kind;
+    this.rows = this.all.filter((r) => (!this.kind || r.kind === this.kind) && (!this.mine || r.mine))
+      .sort((a, b) => this.order(a, b));
     const summary = document.getElementById("excSummary");
     if (summary) {
+      const first = this.rows[0];
+      const next = first && this.deadline(first) !== Infinity ? `Closest deadline: ${this.dueWords(first)}. ` : "";
       summary.textContent = this.rows.length
-        ? `${plural(this.rows.length, "case")}${this.mine ? " on you" : ""}${this.kind ? " of this kind" : ""}, oldest first. As of ${formatDate(data.as_of)}.`
-        : `Nothing is stuck${this.mine ? " on you" : ""} as of ${formatDate(data.as_of)}.`;
+        ? `${plural(this.rows.length, "case")}${this.mine ? " on you" : ""}${this.kind ? " of this kind" : ""}, shortest time left first. ${next}As of ${formatDate(this.asOf)}.`
+        : `Nothing is stuck${this.mine ? " on you" : ""} as of ${formatDate(this.asOf)}.`;
     }
-    box.innerHTML = this.rows.length ? this.table() : `<div class="empty-state">${
-      this.mine ? "Nothing is stuck on you." : "Nothing is stuck. Blocked invoices, goods without an order, services not confirmed and decisions that wait appear here."
-    }</div>`;
+    box.innerHTML = this.rows.length ? this.table() : UI.emptyState({
+      title: this.mine ? "Nothing is stuck on you." : "Nothing is stuck.",
+      text: this.mine
+        ? "Turn off Only mine to see the other cases, or pick another kind."
+        : "Blocked invoices, goods without an order, services not confirmed and decisions that wait appear here.",
+      icon: "ti-checks",
+    });
     this.wire();
+  },
+
+  /** Cases with a deadline first, the least time left at the top; those without one follow, oldest first. */
+  deadline(row) {
+    const at = Date.parse((row.case || {}).due_at || "");
+    return Number.isFinite(at) ? at : Infinity;
+  },
+
+  order(a, b) {
+    const da = this.deadline(a);
+    const db = this.deadline(b);
+    if (da !== db) return da - db;
+    return (Number(b.age_days) || 0) - (Number(a.age_days) || 0)
+      || String(a.since || "").localeCompare(String(b.since || ""))
+      || String(a.ref || "").localeCompare(String(b.ref || ""));
+  },
+
+  dueWords(row) {
+    const raw = (row.case || {}).due_at;
+    const at = Date.parse(raw || "");
+    if (!Number.isFinite(at)) return "no deadline";
+    if ((row.case || {}).overdue || at < Date.now()) return `overdue, was due ${formatDate(raw)}`;
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const day = new Date(at);
+    day.setHours(0, 0, 0, 0);
+    const days = Math.round((day - today) / 86400000);
+    if (days <= 0) return "due today";
+    if (days === 1) return "due tomorrow";
+    return `due in ${plural(days, "day")}`;
+  },
+
+  dueCell(row) {
+    const raw = (row.case || {}).due_at;
+    const at = Date.parse(raw || "");
+    if (!Number.isFinite(at)) return `<span class="cell-muted">No deadline</span>`;
+    if ((row.case || {}).overdue || at < Date.now()) {
+      return `${UI.pill("Overdue", "blocked")}<div class="cell-muted">due ${formatDate(raw)}</div>`;
+    }
+    const words = this.dueWords(row);
+    return words === "due today" || words === "due tomorrow"
+      ? UI.pill(words === "due today" ? "Due today" : "Due tomorrow", "waiting")
+      : `${this.esc(words)}<div class="cell-muted">due ${formatDate(raw)}</div>`;
+  },
+
+  /** Tiles for the busiest kinds; the select still reaches every kind the server sent. */
+  tiles() {
+    const box = document.getElementById("excTiles");
+    if (!box) return;
+    const counts = new Map();
+    this.all.forEach((row) => {
+      const entry = counts.get(row.kind) || { title: row.kind_title, n: 0, mine: 0 };
+      entry.n += 1;
+      if (row.mine) entry.mine += 1;
+      counts.set(row.kind, entry);
+    });
+    const top = [...counts.entries()]
+      .sort((a, b) => b[1].n - a[1].n || String(a[1].title).localeCompare(String(b[1].title)))
+      .slice(0, 7);
+    if (this.kind && !top.some(([key]) => key === this.kind) && counts.has(this.kind)) {
+      top.push([this.kind, counts.get(this.kind)]);
+    }
+    const mine = this.all.filter((r) => r.mine).length;
+    box.innerHTML = `<div class="card-grid" role="group" aria-label="Filter the exceptions by kind">
+      <button type="button" class="kpi" data-exc-kind="" aria-pressed="${this.kind ? "false" : "true"}" style="font:inherit;text-align:left;cursor:pointer;">
+        <span class="kpi-label">All kinds</span><span class="kpi-value" style="display:block;">${this.all.length}</span>
+        <span class="kpi-sub" style="display:block;">${plural(mine, "case")} on you</span></button>
+      ${top.map(([key, entry]) => `<button type="button" class="kpi" data-exc-kind="${this.esc(key)}" aria-pressed="${this.kind === key ? "true" : "false"}" style="font:inherit;text-align:left;cursor:pointer;">
+        <span class="kpi-label">${this.esc(entry.title)}</span><span class="kpi-value" style="display:block;">${entry.n}</span>
+        <span class="kpi-sub" style="display:block;">${entry.mine ? `${plural(entry.mine, "case")} on you` : "none on you"}</span></button>`).join("")}
+    </div>`;
+    box.querySelectorAll("[data-exc-kind]").forEach((button) => {
+      button.addEventListener("click", () => { this.kind = button.dataset.excKind; this.tiles(); this.apply(); });
+    });
   },
 
   kpis() {
@@ -100,7 +201,16 @@ const ExceptionsView = {
     const oldest = this.rows.reduce((a, b) => (Number(b.age_days) > Number(a.age_days) ? b : a), this.rows[0]);
     const kinds = new Set(this.rows.map((r) => r.kind)).size;
     const owned = this.rows.filter((r) => r.case && r.case.assignee_name).length;
-    box.innerHTML = `<div class="stat-grid" style="grid-template-columns:repeat(auto-fit,minmax(190px,1fr));">
+    const next = this.all.slice().sort((a, b) => this.order(a, b))[0];
+    box.innerHTML = `${next ? `<div class="cx-step">
+      <div class="cx-step-body">
+        <div class="cx-eyebrow">Next up - ${this.esc(this.dueWords(next))}</div>
+        <div class="cx-step-title"><strong>${this.esc(next.ref)}</strong><span>${this.esc(next.kind_title)}</span></div>
+        <div class="cx-step-sub">${this.esc(next.reason)} - ${this.esc(next.next_step)}</div>
+      </div>
+      <div class="cx-step-actions"><a class="btn btn-sm" href="${this.esc(next.link)}">Open</a></div>
+    </div>` : ""}
+    <div class="card-grid">
       ${UI.kpi({ label: "Stuck cases", value: String(this.rows.length), sub: `${plural(kinds, "kind")} of work` })}
       ${UI.kpi({ label: "On you", value: String(mine), sub: mine ? "you may act on these" : "none is yours to act on", tone: mine ? "warning" : "" })}
       ${UI.kpi({ label: "Oldest", value: plural(oldest.age_days, "working day"), sub: `${this.esc(oldest.kind_title)}: ${this.esc(oldest.ref)}`, tone: Number(oldest.age_days) >= 8 ? "danger" : "warning" })}
@@ -110,11 +220,12 @@ const ExceptionsView = {
 
   table() {
     return `<div class="table-wrap">
-      <table class="data-table" style="min-width:820px;">
+      <table class="data-table" style="min-width:920px;">
         <thead><tr>
           <th scope="col">What</th>
           <th scope="col">Reason</th>
           <th scope="col">Who acts</th>
+          <th scope="col">Time left</th>
           <th scope="col">Assigned to</th>
           <th scope="col">Next step</th>
           <th scope="col" class="num">Age</th>
@@ -128,8 +239,8 @@ const ExceptionsView = {
   row(r) {
     const c = r.case || {};
     const assigned = c.assignee_name
-      ? `${this.esc(c.assignee_name)}${c.level ? `<div class="cell-muted">level ${this.esc(c.level)}</div>` : ""}${c.due_at ? `<div class="cell-muted">due ${formatDate(c.due_at)}${c.overdue ? ` ${UI.pill("Overdue", "blocked")}` : ""}</div>` : ""}`
-      : `<span class="cell-muted">a role</span>${c.due_at ? `<div class="cell-muted">due ${formatDate(c.due_at)}${c.overdue ? ` ${UI.pill("Overdue", "blocked")}` : ""}</div>` : ""}`;
+      ? `${this.esc(c.assignee_name)}${c.level ? `<div class="cell-muted">level ${this.esc(c.level)}</div>` : ""}`
+      : `<span class="cell-muted">a role</span>`;
     const actions = r.mine && c.task_id ? `
       <div class="btn-row" style="margin-top:var(--space-1);flex-wrap:wrap;">
         ${c.outcomes ? `<button type="button" class="btn btn-sm" data-close="${this.esc(c.task_id)}">Close the case</button>` : ""}
@@ -145,6 +256,7 @@ const ExceptionsView = {
       </td>
       <td style="overflow-wrap:break-word;">${this.esc(r.reason)}</td>
       <td>${this.esc(r.owner)}${r.mine ? ` ${UI.pill("You", "info", { dot: false })}` : ""}</td>
+      <td class="nowrap">${this.dueCell(r)}</td>
       <td>${assigned}</td>
       <td style="overflow-wrap:break-word;">${this.esc(r.next_step)}${actions}</td>
       <td class="num">${this.esc(plural(r.age_days, "working day"))}${r.since ? `<div class="cell-muted">since ${formatDate(r.since)}</div>` : ""}</td>
@@ -179,10 +291,11 @@ const ExceptionsView = {
 
   /** A small form under the case's row, so the person stays where they were. */
   formRow(button, html) {
+    const tr = button.closest("tr"); // find the row before the button is detached from it
     button.closest("div.btn-row")?.remove();
-    const tr = button.closest("tr");
+    if (!tr) return null;
     const panel = document.createElement("tr");
-    panel.innerHTML = `<td colspan="7"><div class="callout callout-info" style="margin:var(--space-2) 0;">
+    panel.innerHTML = `<td colspan="8"><div class="callout callout-info" style="margin:var(--space-2) 0;">
       <i class="ti ti-info-circle" aria-hidden="true"></i><div style="flex:1;">${html}</div></div></td>`;
     tr.after(panel);
     return panel;
