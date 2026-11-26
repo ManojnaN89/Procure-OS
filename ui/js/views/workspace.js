@@ -110,63 +110,83 @@ const WorkspaceView = {
         }
         w.sections = sections;
       }
-      const alerts = (w.alerts || []).map((a) => `
-        <a class="todo-row" href="${this.href(a.link)}">
-          <span><span class="badge ${this.SEVERITY[a.severity] || ""}">${this.esc(a.severity)}</span>
-            <span style="margin-left:8px;">${this.esc(a.title)}</span>
-            <div class="sub">${this.esc(a.detail)}</div></span>
-          <span class="go">Open ›</span>
-        </a>`).join("");
       const viewing = (w.roles || []).join() === "Admin" && !!w.flow; // the administrator only watches
-      const sections = (w.sections || []).filter((s) => s.count > 0).map((s) => {
-        const verb = viewing ? "View" : "Next";
-        // the stage this work belongs to, in the one vocabulary the tracker and the strips use
-        const chip = stageChip(workStage(s.key), "waiting");
-        return `
-        <div class="todo-group">
-          <div class="todo-head">
-            <h2>${this.esc(s.title)} <span class="todo-count">${this.esc(s.count)}</span></h2>
-            <a class="btn btn-sm" href="${this.href(s.link)}">See all</a>
+      const open = (w.sections || []).filter((s) => s.count > 0);
+      const total = open.reduce((n, s) => n + s.count, 0);
+      const verbFor = (s) => (viewing ? "View" : this.VERBS[s.key] || "Open");
+
+      // 1. Next up: the first kind of work waiting, one primary action
+      const first = open.find((s) => s.rows.length);
+      const step = !viewing && first ? `
+        <div class="cx-step">
+          <div class="cx-step-body">
+            <div class="cx-eyebrow">Next up · ${this.esc(total)} thing${total === 1 ? "" : "s"} waiting for you</div>
+            <div class="cx-step-title"><strong>${this.esc(first.title)}</strong><span>${this.esc(first.count)} waiting</span></div>
+            <div class="cx-step-sub">Start with ${this.esc(first.rows[0].label)}${first.rows[0].sub ? ` · ${this.esc(first.key === "drafts" ? this.amount(first.rows[0].sub) : this.money(first.rows[0].sub))}` : ""}</div>
           </div>
-          ${s.rows.map((r) => {
-            const canSubmit = r.submit || s.key === "drafts";
-            const amount = s.key === "drafts" ? this.amount(r.sub) : this.money(r.sub);
-            const body = `${chip ? `${chip} ` : ""}${this.esc(r.label)}${r.sub ? `<span class="sub"> · ${this.esc(amount)}</span>` : ""}`;
-            // a draft gets the verb that changes it: Submit, here, not another page's button
-            if (canSubmit && !viewing) {
-              return `<div class="todo-row">
-                <a href="${this.href(r.link)}" style="color:inherit;text-decoration:none;min-width:0;">${body}</a>
-                <button type="button" class="btn btn-sm btn-primary draft-submit" data-no="${this.esc(r.id)}">Submit</button>
-              </div>`;
-            }
-            return `<a class="todo-row" href="${this.href(r.link)}">
-              <span>${body}</span>
-              <span class="go">${this.esc(verb)} ›</span></a>`;
-          }).join("")}
-          ${s.count > s.rows.length ? `<div class="todo-more">and ${this.esc(s.count - s.rows.length)} more</div>` : ""}
-        </div>`;
+          <div class="cx-step-actions">
+            <a class="btn" href="${this.href(first.link)}">See all</a>
+            <a class="btn btn-primary" href="${this.href(first.rows[0].link)}">${this.esc(verbFor(first))}<i class="ti ti-arrow-right" aria-hidden="true"></i></a>
+          </div>
+        </div>` : "";
+
+      // 2. One KPI card per kind of waiting work (at most four)
+      const kpis = open.length ? `<div class="cx-kpis">${open.slice(0, 4).map((s, i) => `
+        <a class="cx-kpi${i === 0 ? " is-attention" : ""}" href="${this.href(s.link)}">
+          <span class="cx-kpi-label">${this.esc(s.title)}</span>
+          <span class="cx-kpi-value">${this.esc(s.count)}</span>
+          <span class="cx-kpi-sub">${this.esc(workStage(s.key) ? workStage(s.key).name : "Waiting")}</span>
+          <span class="cx-kpi-link">Open →</span>
+        </a>`).join("")}</div>` : "";
+
+      // 3. My tasks: every waiting row in one table, with its inline action
+      const rows = open.flatMap((s) => s.rows.map((r) => ({ s, r })));
+      const taskRows = rows.map(({ s, r }) => {
+        const amount = r.sub ? (s.key === "drafts" ? this.amount(r.sub) : this.money(r.sub)) : "";
+        const isMoney = /₹|Rs|\d[\d,]*\.\d{2}/.test(amount);
+        const canSubmit = (r.submit || s.key === "drafts") && !viewing;
+        const action = canSubmit
+          ? `<button type="button" class="btn btn-sm btn-primary draft-submit" data-no="${this.esc(r.id)}">Submit</button>`
+          : `<a class="btn btn-sm" href="${this.href(r.link)}">${this.esc(verbFor(s))}</a>`;
+        return `<tr>
+          <td class="cx-type">${stageChip(workStage(s.key), "waiting") || this.esc(s.title)}</td>
+          <td><a href="${this.href(r.link)}">${this.esc(r.label)}</a><span class="cx-item-sub">${this.esc(s.title)}${amount && !isMoney ? ` · ${this.esc(amount)}` : ""}</span></td>
+          <td class="num">${isMoney ? this.esc(amount) : ""}</td>
+          <td class="cx-act">${action}</td>
+        </tr>`;
       }).join("");
+      const more = open.reduce((n, s) => n + Math.max(0, s.count - s.rows.length), 0);
+      const tasks = rows.length ? `
+        <div class="cx-section">
+          <div class="cx-section-head"><h2>${viewing ? "Everything in the flow" : "My tasks"}</h2><span class="cx-count">${this.esc(total)}</span><span class="cx-spacer"></span><a class="btn btn-sm" href="#/decisions">All decisions</a></div>
+          <div class="cx-section-body flush"><table class="cx-table">
+            <thead><tr><th>Stage</th><th>Item</th><th class="num">Value</th><th></th></tr></thead>
+            <tbody>${taskRows}</tbody></table></div>
+          ${more ? `<div class="todo-more" style="padding:10px 16px;">and ${this.esc(more)} more in the lists above</div>` : ""}
+        </div>` : "";
+
+      // 4. Collapsible: alerts and the plan lines waiting on this person
+      const alerts = (w.alerts || []).length ? `
+        <details class="cx-collapse"${open.length ? "" : " open"}>
+          <summary>Alerts <span class="cx-meta">${this.esc(w.alerts.length)} open</span><span class="cx-show">Show</span></summary>
+          <div class="cx-collapse-body"><table class="cx-table"><tbody>${w.alerts.map((a) => `<tr>
+            <td style="width:90px"><span class="badge ${this.SEVERITY[a.severity] || ""}">${this.esc(a.severity)}</span></td>
+            <td><a href="${this.href(a.link)}">${this.esc(a.title)}</a><span class="cx-item-sub">${this.esc(a.detail)}</span></td>
+            <td class="cx-act"><a class="btn btn-sm" href="${this.href(a.link)}">Open</a></td></tr>`).join("")}</tbody></table></div>
+        </details>` : "";
+      const planHtml = this.planSection(planLines);
+      const plan = planHtml ? `<details class="cx-collapse" open><summary>Plan lines waiting for you<span class="cx-show">Show</span></summary><div class="cx-collapse-body">${planHtml}</div></details>` : "";
+
       const role = (w.roles || [])[0];
       const next = this.NEXT[role];
-      const start = viewing ? "" : this.startHere(w);
-      const plan = this.planSection(planLines);
-      const empty = !sections && !alerts && !plan
-        ? `<div class="next-up"><strong>Nothing is waiting for you.</strong><br>${next ? `When you have a moment: ${this.esc(next.text)}.<br><a class="btn btn-primary" href="${this.href(next.link)}">${this.esc(next.label)}</a>` : "Everything in your area is up to date."}</div>`
+      const empty = !rows.length && !alerts && !plan
+        ? `<div class="cx-step"><div class="cx-step-body"><div class="cx-eyebrow">All clear</div><div class="cx-step-title"><strong>Nothing is waiting for you</strong></div>${next ? `<div class="cx-step-sub">When you have a moment: ${this.esc(next.text)}.</div>` : ""}</div>${next ? `<div class="cx-step-actions"><a class="btn btn-primary" href="${this.href(next.link)}">${this.esc(next.label)}</a></div>` : ""}</div>`
         : "";
       const strip = w.flow
         ? `<div class="flow-steps">${w.flow.map((f, i) => `<a class="flow-step${f.count ? " has" : ""}" href="${this.href(f.link)}"><span class="n">${this.esc(f.count)}</span><span class="t">${i + 1}. ${this.esc(f.title)}</span></a>`).join("")}</div>`
         : "";
-      const title = heading
-        ? `<h2 class="section-title">${viewing ? "Everything in the flow" : "My work"}${(w.roles || []).length ? ` <span class="cell-muted" style="font-weight:400;">· ${this.esc(w.roles.join(", "))}</span>` : ""}</h2>`
-        : "";
-      container.innerHTML = `
-        ${strip}
-        ${title}
-        ${start}
-        ${plan}
-        ${alerts ? `<div class="todo-group"><div class="todo-head"><h2>Alerts <span class="todo-count">${this.esc((w.alerts || []).length)}</span></h2></div>${alerts}</div>` : ""}
-        ${sections}${empty}
-        ${!viewing ? `<p class="cell-muted" style="margin-top:16px;">Everything waiting for a decision from you, one list: <a href="#/decisions">Decisions</a>.</p>` : ""}`;
+      const title = heading ? `<h2 class="section-title">${viewing ? "Everything in the flow" : "My work"}</h2>` : "";
+      container.innerHTML = `${strip}${title}${step}${empty}${kpis}${tasks}${plan}${alerts}`;
       container.querySelectorAll(".draft-submit").forEach((btn) => btn.addEventListener("click", async () => {
         const no = btn.dataset.no;
         btn.disabled = true;

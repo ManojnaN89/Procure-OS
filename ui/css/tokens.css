@@ -1,21 +1,29 @@
+/* IBM Plex (SIL Open Font License), served from ui/vendor/plex so the app needs no font service. */
+@font-face { font-family: "IBM Plex Sans"; font-style: normal; font-weight: 400; font-display: swap; src: url("../vendor/plex/ibm-plex-sans-latin-400-normal.woff2") format("woff2"); }
+@font-face { font-family: "IBM Plex Sans"; font-style: normal; font-weight: 500; font-display: swap; src: url("../vendor/plex/ibm-plex-sans-latin-500-normal.woff2") format("woff2"); }
+@font-face { font-family: "IBM Plex Sans"; font-style: normal; font-weight: 600; font-display: swap; src: url("../vendor/plex/ibm-plex-sans-latin-600-normal.woff2") format("woff2"); }
+@font-face { font-family: "IBM Plex Sans"; font-style: normal; font-weight: 700; font-display: swap; src: url("../vendor/plex/ibm-plex-sans-latin-700-normal.woff2") format("woff2"); }
+@font-face { font-family: "IBM Plex Mono"; font-style: normal; font-weight: 400; font-display: swap; src: url("../vendor/plex/ibm-plex-mono-latin-400-normal.woff2") format("woff2"); }
+@font-face { font-family: "IBM Plex Mono"; font-style: normal; font-weight: 500; font-display: swap; src: url("../vendor/plex/ibm-plex-mono-latin-500-normal.woff2") format("woff2"); }
+
 /* Design tokens: the one place for colour, type, spacing, radius and shadow. See docs/ui-guide.md.
-   The palette, the type scale and the 4 px grid follow design/stitch/procureos_enterprise_system/DESIGN.md:
-   a cool slate canvas, one institutional blue for commitments, and four status tones. Light and dark. */
+   A calm planning-console look: IBM Plex, a navy side menu, white cards with hairline borders on a light canvas, dense
+   13 px text, one brand blue for commitments and four status tones. Light and dark. */
 :root {
   color-scheme: light;
 
   /* ---------- Neutrals (cool slate) ---------- */
   --c-white: #FFFFFF;
-  --c-gray-25: #FAFCFF;
-  --c-gray-50: #F5F8FC;
-  --c-gray-100: #F1F5F9;
-  --c-gray-200: #E2E8F0;
-  --c-gray-300: #CBD5E1;
-  --c-gray-400: #94A3B8;
-  --c-gray-500: #64748B;
-  --c-gray-600: #475569;
-  --c-gray-700: #334155;
-  --c-gray-900: #0F172A;
+  --c-gray-25: #FAFBFD;
+  --c-gray-50: #F4F6F9;
+  --c-gray-100: #EEF1F5;
+  --c-gray-200: #E3E8EF;
+  --c-gray-300: #CDD5E0;
+  --c-gray-400: #8A94AA;
+  --c-gray-500: #6B7489;
+  --c-gray-600: #465061;
+  --c-gray-700: #2E3645;
+  --c-gray-900: #0F1419;
 
   /* ---------- Brand ---------- */
   --c-brand: #2453C7;
@@ -27,9 +35,9 @@
   /* ---------- Roles of colour ---------- */
   --color-bg: var(--c-gray-50);           /* the canvas behind cards */
   --color-surface: var(--c-white);        /* cards, tables, the shell */
-  --color-surface-muted: #F8FAFC;         /* table headers, quiet blocks */
+  --color-surface-muted: #FAFBFD;         /* table headers, quiet blocks */
   --color-surface-sunken: var(--c-gray-100);
-  --color-hover: #F1F5FB;
+  --color-hover: #F3F5F9;
   --color-border: var(--c-gray-200);
   --color-border-strong: var(--c-gray-300);
   --color-text: var(--c-gray-900);
@@ -65,25 +73,25 @@
   --color-ai-text: #3730A3;
 
   /* ---------- Type: Inter if the machine has it, else the system sans ---------- */
-  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans", sans-serif;
-  --font-code: ui-monospace, SFMono-Regular, "Cascadia Mono", Consolas, "Liberation Mono", monospace;
-  --text-xs: 11px;
-  --text-sm: 12px;
-  --text-base: 13.5px;
-  --text-md: 14.5px;
-  --text-lg: 17px;
+  --font-sans: "IBM Plex Sans", "Segoe UI", system-ui, -apple-system, Roboto, Arial, sans-serif;
+  --font-code: "IBM Plex Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
+  --text-xs: 10.5px;
+  --text-sm: 11.5px;
+  --text-base: 13px;
+  --text-md: 13.5px;
+  --text-lg: 16px;
   --text-xl: 20px;
-  --text-2xl: 26px;
+  --text-2xl: 22px;
   --leading: 1.45;
   --weight-medium: 500;
   --weight-semibold: 600;
   /* The named steps of the scale (DESIGN.md headline-xl down to label-sm) */
-  --type-h1: 26px;   --type-h1-line: 32px;
-  --type-h2: 20px;   --type-h2-line: 26px;
-  --type-h3: 16px;   --type-h3-line: 22px;
-  --type-body: 13.5px; --type-body-line: 20px;
-  --type-small: 12px;  --type-small-line: 18px;
-  --type-label: 11px;  --type-label-line: 14px;
+  --type-h1: 22px;   --type-h1-line: 28px;
+  --type-h2: 16px;   --type-h2-line: 22px;
+  --type-h3: 13.5px; --type-h3-line: 19px;
+  --type-body: 13px; --type-body-line: 19px;
+  --type-small: 11.5px; --type-small-line: 16px;
+  --type-label: 10.5px; --type-label-line: 14px;
 
   /* ---------- Spacing (4 px steps) ---------- */
   --space-1: 4px;
@@ -99,24 +107,33 @@
 
   /* ---------- Radius, shadow (crisp borders, not theatre) ---------- */
   --radius-sm: 4px;
-  --radius-md: 4px;
-  --radius-lg: 8px;
+  --radius-md: 7px;
+  --radius-lg: 10px;
   --radius-xl: 12px;
   --radius-pill: 999px;
-  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.06);
-  --shadow-md: 0 1px 3px rgba(15, 23, 42, 0.08), 0 1px 2px -1px rgba(15, 23, 42, 0.08);
+  --shadow-sm: none;
+  --shadow-md: none;
   --shadow-lg: 0 12px 24px -4px rgba(15, 23, 42, 0.12), 0 4px 6px -2px rgba(15, 23, 42, 0.04);
   --ring: 0 0 0 3px rgba(47, 107, 255, 0.3);
 
   /* ---------- Density ---------- */
-  --row-h: 36px;          /* a dense working table */
+  --row-h: 38px;          /* a dense working table */
   --row-h-comfy: 44px;    /* a table read rather than worked */
-  --th-h: 32px;
+  --th-h: 30px;
   --panel-pad: 16px;
   --decision-bar-h: 56px;
 
   /* ---------- Shell ---------- */
-  --sidebar-w: 240px;
+  --sidebar-w: 232px;
+  /* the side menu is navy in both themes */
+  --sidebar-bg: #111726;
+  --sidebar-bg-hover: #182033;
+  --sidebar-bg-active: #1B2741;
+  --sidebar-border: #1F2636;
+  --sidebar-fg: #A3ACBF;
+  --sidebar-fg-muted: #6B7489;
+  --sidebar-fg-strong: #F2F4F8;
+  --sidebar-accent: #7C9CFF;
   --topbar-h: 56px;
   --content-max: 1320px;
   --trace-w: 380px;
