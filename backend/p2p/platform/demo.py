@@ -47,6 +47,7 @@ from p2p.platform import audit, company_state, readiness, routing, tenants, user
 from p2p.platform.sod import user
 from p2p.receiving import quality, stock
 from p2p.requests import jobs as request_jobs
+from p2p.requests import stock_check
 from p2p.requests.demand import DemandReport, import_demand
 from p2p.requests.demand_files import KINDS as DEMAND_KINDS
 from p2p.sourcing import order_history
@@ -441,12 +442,36 @@ def start_order(db: Session, demo: DemoCompany, slug: str) -> str | None:
         return None
     today = business_today()
     item, qty = str(block["item"]), Decimal(block["qty"])
-    requester, buyer = _person(db, slug, "requester"), _person(db, slug, "buyer")
+    requester, buyer, store = _person(db, slug, "requester"), _person(db, slug, "buyer"), _person(db, slug, "store")
     made = intake.create_from_form(
-        db, requester, [(item, qty)], date.fromisoformat(block["need_by"]), str(block["location"]),
+        db,
+        requester,
+        [(item, qty)],
+        date.fromisoformat(block["need_by"]),
+        str(block["location"]),
         block.get("reason") or "",
-    )  # fmt: skip
-    no = made.request_nos[0]
+        today=today,
+        tenant=slug,
+    )
+    if not made.material_request_nos:
+        raise DemoError(f"{item} did not make a material request; the demo order needs the store to check its stock")
+    mr_no = made.material_request_nos[0]
+    proposed = stock_check.pending(db, mr_no=mr_no)
+    if len(proposed) != 1:
+        raise DemoError(
+            f"{mr_no} has {count(len(proposed), 'stock check')} waiting; the demo order needs one to confirm"
+        )
+    check_no = str(proposed[0]["no"])
+    check_id = db.execute(text("select id from stock_check where no = :n"), {"n": check_no}).scalar_one()
+    try:
+        confirmed = stock_check.confirm(db, user(store), int(check_id), tenant=slug, today=today, submit=False)
+    except (stock_check.Stale, stock_check.StockCheckError) as exc:
+        raise DemoError(f"{check_no} could not be confirmed: {exc}") from exc
+    if len(confirmed["requests"]) != 1:
+        raise DemoError(
+            f"{check_no} made {count(len(confirmed['requests']), 'draft request')}; the demo order needs one"
+        )
+    no = str(confirmed["requests"][0])
     approved = approvals.submit(db, slug, no, user(requester), today=today)
     if approved.status != "approved":
         raise DemoError(f"{no} waits for an approver; the demo order needs an approved request")
