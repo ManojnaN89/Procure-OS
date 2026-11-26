@@ -42,6 +42,7 @@ from typing import Any
 import block0c as z
 import env
 import lib
+import material_intake
 from block1 import cli
 from lib import D, Outcome
 from sqlalchemy import column, func, select, table, text
@@ -538,7 +539,7 @@ def _run(ctx: lib.Ctx) -> Outcome:
     # in setup: a live company also locks opening stock and bank accounts (block 0d, D-02), which E82 covers
     demo.reset_company(demo.company("apex"), folder / "dataset", credentials=None, slug=slug, state="setup")
     who = {"admin": "Admin", "admin2": "Admin", "director": "Approver", "buyer": "Buyer", "planthead": "Approver",
-           "production": "Requester"}  # fmt: skip
+           "production": "Requester", "store": "Store"}  # fmt: skip
     uid = {k: int(users.user_id_by_email(slug, f"{k}@{DOMAIN}") or 0) for k in who}
     h = {k: {"Authorization": f"Bearer {create_access_token(uid[k], slug, r)}"} for k, r in who.items()}
     if not check(all(uid.values()), f"the demo company lacks a login the eval needs: {uid}"):
@@ -611,7 +612,17 @@ def _scenario(
     facts: dict[str, Any] = {}
     made = intake.create_from_form(db, uid["production"], [(CONTRACT_ITEM, D(2))], date(2026, 11, 30), None, "E66",
                                    today=lib.TODAY)  # fmt: skip
-    no = made.request_nos[0]
+    lines = material_intake.material_lines(db, made.material_request_nos)
+    check(
+        [(r["item_code"], D(r["need_qty"])) for r in lines] == [(CONTRACT_ITEM, D(2))],
+        f"the material request lines are {lines}, expected 2 of {CONTRACT_ITEM}",
+    )
+    request_nos, material_problems = material_intake.confirm_shortfall(db, slug, uid["store"], made)
+    for problem in material_problems:
+        check(False, problem)
+    if not request_nos:
+        return
+    no = request_nos[0]
     sub = approvals.submit(db, slug, no, sod.user(uid["production"]), today=lib.TODAY)
     po_no = None
     if sub.status == "approved":
