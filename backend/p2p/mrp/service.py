@@ -26,6 +26,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
+from itertools import groupby
 from typing import Any
 
 from sqlalchemy import text
@@ -44,25 +45,28 @@ ZERO = Decimal(0)
 RULE_VERSION = "mrp v2 (D-5)"
 ACKNOWLEDGED = ("acknowledged", "part_received")  # the supplier has said yes: the goods are expected and dated
 
-# an order line or a requirement that is already pegged to an open material request line, or to a stock check's
-# confirmation, is not incoming any more: it is spoken for
-_PEGGED = """
+# an order source whose request line is already pegged to an open material request line, or the line it is on when a
+# stock check's confirmation pegged it, is not incoming any more: it is spoken for. Pegging is per `po_line_source`
+# (6.3): a consolidated line may carry one request-driven source that is spoken for and one manual source that is not.
+_PEGGED_SOURCE = """
     exists (
         select 1 from material_request_buy b
         join material_request_line ml on ml.id = b.mr_line_id
-        join request_line rl on rl.request_no = b.request_no and rl.line_no = b.request_line_no
-        where rl.request_no = pl.request_no and rl.line_no = pl.request_line_no
+        where b.request_no = s.request_no and b.request_line_no = s.request_line_no
           and ml.status = 'open' and b.qty > 0)
-    or exists (select 1 from supply_peg sp where sp.po_no = pl.po_no and sp.po_line_no = pl.line_no)
 """
 
-# acknowledged order lines at the place that nothing has pegged yet: the D-5 pool MRP may count
-_SUPPLY = (
-    "select pl.item_code, pl.promised_date, pl.qty, coalesce(pl.base_qty, pl.qty) as base_qty, "
-    "pl.received_qty, coalesce(pl.short_closed_qty, 0) as short_closed "
-    "from po_line pl join po p on p.no = pl.po_no "
-    "where p.status = any(:ack) and p.ship_to_location = :loc and pl.status in ('open', 'part_received') "
-    "and pl.promised_date is not null and pl.item_code is not null and pl.qty > 0 and not (" + _PEGGED + ")"
+# acknowledged order sources at the place that nothing has pegged yet: the D-5 pool MRP may count
+_SUPPLY = (  # noqa: S608 - the only fragment is _PEGGED_SOURCE, written here
+    "select s.po_no, s.po_line_no, pl.item_code, pl.promised_date, s.qty, s.received_qty, s.need_by, "  # noqa: S608
+    "pl.qty as line_qty, coalesce(pl.base_qty, pl.qty) as line_base, coalesce(pl.short_closed_qty, 0) as short_closed, "
+    "coalesce((select sum(sp.qty) from supply_peg sp where sp.po_no = s.po_no and sp.po_line_no = s.po_line_no), 0) "
+    "as pegged "
+    "from po_line_source s join po_line pl on pl.po_no = s.po_no and pl.line_no = s.po_line_no "
+    "join po p on p.no = s.po_no "
+    "where p.status = any(:ack) and p.ship_to_location = :loc and s.status in ('open', 'part_received') "
+    "and pl.promised_date is not null and pl.item_code is not null and s.qty > 0 and not (" + _PEGGED_SOURCE + ") "
+    "order by s.po_no, s.po_line_no, coalesce(s.need_by, pl.need_by), s.request_no, s.request_line_no"
 )
 
 
@@ -207,27 +211,36 @@ def _on_hand(db: Session, location: str) -> dict[str, Decimal]:
 
 
 def _supply(db: Session, location: str, today: date) -> list[Incoming]:
-    """Acknowledged order lines at the place that nothing has pegged yet, plus the requirements an earlier released run
-    is still buying: the incoming MRP may count, dated as it is promised."""
+    """Acknowledged order sources at the place that nothing has pegged yet, plus the requirements an earlier released
+    run is still buying: the incoming MRP may count, dated as it is promised.
+
+    Each `po_line_source` is counted on its own (6.3): a consolidated line's request-driven source that a material
+    request already relies on is left out while its manual source still counts. What a short close or a stock check's
+    confirmation pegged for the line is taken off in need order, before anything is counted."""
     found: list[Incoming] = []
-    rows = db.execute(
-        text(_SUPPLY),
-        {"ack": list(ACKNOWLEDGED), "loc": location},
-    ).mappings()
-    for r in rows:
-        qty = Decimal(r["qty"])
-        per = Decimal(r["base_qty"]) / qty
-        left = max(qty - Decimal(r["received_qty"]) - Decimal(r["short_closed"]), ZERO)
-        if left > 0:
-            found.append(
-                Incoming(
-                    str(r["item_code"]),
-                    mrp.quantity(left * per),
-                    rules.supply_date(r["promised_date"], r["promised_date"], today),
-                    f"order {r['item_code']}",
+    rows = [dict(r) for r in db.execute(text(_SUPPLY), {"ack": list(ACKNOWLEDGED), "loc": location}).mappings()]
+    for _, group in groupby(rows, key=lambda r: (r["po_no"], r["po_line_no"])):
+        sources = list(group)
+        line = sources[0]
+        line_qty = Decimal(line["line_qty"])
+        per = Decimal(line["line_base"]) / line_qty if line_qty else Decimal(1)
+        # a short close is the line's, and a peg names the line: both come off earliest need first
+        taken = Decimal(line["short_closed"]) * per + Decimal(line["pegged"])
+        for r in sources:
+            left = max(Decimal(r["qty"]) - Decimal(r["received_qty"]), ZERO) * per
+            off = min(left, taken)
+            taken -= off
+            left -= off
+            if left > 0:
+                found.append(
+                    Incoming(
+                        str(r["item_code"]),
+                        mrp.quantity(left),
+                        rules.supply_date(r["promised_date"], r["promised_date"], today),
+                        f"order {r['item_code']}",
+                    )
                 )
-            )
-    for r in db.execute(
+    for req in db.execute(
         text(
             "select l.item_code, l.need_by, l.need_qty, l.issued_qty, l.reserved_qty, m.no "
             "from material_request_line l join material_request m on m.no = l.mr_no "
@@ -236,9 +249,11 @@ def _supply(db: Session, location: str, today: date) -> list[Incoming]:
         ),
         {"loc": location},
     ).mappings():
-        left = max(Decimal(r["need_qty"]) - Decimal(r["issued_qty"]) - Decimal(r["reserved_qty"]), ZERO)
+        left = max(Decimal(req["need_qty"]) - Decimal(req["issued_qty"]) - Decimal(req["reserved_qty"]), ZERO)
         if left > 0:  # what an earlier release is still buying for this place
-            found.append(Incoming(str(r["item_code"]), mrp.quantity(left), r["need_by"], f"requirement {r['no']}"))
+            found.append(
+                Incoming(str(req["item_code"]), mrp.quantity(left), req["need_by"], f"requirement {req['no']}")
+            )
     return found
 
 

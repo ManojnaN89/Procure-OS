@@ -44,13 +44,20 @@ _LINKS = """
 """
 
 _ORDER_LINES = """
-    select pl.request_no, pl.request_line_no, pl.po_no, pl.line_no, pl.qty, coalesce(pl.base_qty, pl.qty) as base,
-           pl.received_qty, pl.short_closed_qty, pl.status, pl.promised_date, pl.need_by, pl.unit_price,
-           p.buyer, p.supplier_code, s.legal_name as supplier
-    from po_line pl join po p on p.no = pl.po_no left join supplier s on s.code = p.supplier_code
-    where (pl.request_no, pl.request_line_no) in (select unnest(cast(:r as text[])), unnest(cast(:l as int[])))
-      and pl.status <> 'cancelled' and p.status <> 'cancelled' and pl.qty > 0
-    order by pl.po_no, pl.line_no
+    select s.request_no, s.request_line_no, pl.po_no, pl.line_no, s.qty, s.received_qty,
+           coalesce(round(coalesce(pl.base_qty, pl.qty) * s.qty / nullif(pl.qty, 0), 4), s.qty) as base,
+           case when row_number() over (partition by pl.po_no, pl.line_no
+                                        order by coalesce(s.need_by, pl.need_by), s.request_no, s.request_line_no) = 1
+                then coalesce(pl.short_closed_qty, 0) else 0 end as short_closed_qty,
+           pl.status, pl.promised_date, pl.need_by, pl.unit_price,
+           p.buyer, p.supplier_code, sup.legal_name as supplier
+    from po_line_source s
+    join po_line pl on pl.po_no = s.po_no and pl.line_no = s.po_line_no
+    join po p on p.no = pl.po_no
+    left join supplier sup on sup.code = p.supplier_code
+    where (s.request_no, s.request_line_no) in (select unnest(cast(:r as text[])), unnest(cast(:l as int[])))
+      and s.status <> 'cancelled' and pl.status <> 'cancelled' and p.status <> 'cancelled' and s.qty > 0
+    order by pl.po_no, pl.line_no, s.request_no, s.request_line_no
 """
 
 _RFQS = """

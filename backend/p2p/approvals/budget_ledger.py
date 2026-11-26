@@ -20,10 +20,12 @@ from sqlalchemy.orm import Session
 
 from p2p.formulas.allocations import split_value
 from p2p.formulas.budget import post_period, receipt_actual, receipt_reversal_actual
+from p2p.formulas.sources import Share
 from p2p.platform import audit
 from p2p.platform.sod import Actor
 
 D = Decimal
+ZERO = Decimal(0)
 
 
 def locked_periods(db: Session) -> set[str]:
@@ -73,11 +75,97 @@ def _line(db: Session, po_no: str, line_no: int) -> dict[str, Any] | None:
     return dict(found) if found else None
 
 
-def _pots(db: Session, ln: dict[str, Any], amount: Decimal) -> list[tuple[str | None, str | None, int | None, Decimal]]:
+Pot = tuple[str | None, int | None, str | None, str | None, int | None, Decimal]
+# (request_no, request_line_no, cost centre, GL account, allocation seq, amount)
+
+
+def _source_parts(db: Session, ln: dict[str, Any], shares: list[Share]) -> list[list[dict[str, Any]]] | None:
+    """Each source's own allocation parts, for the shares given.
+
+    The parts were carried source by source, in the order the order line's sources are read (earliest need first), one
+    row for each part of that request line's split (`pr_line_allocation`, which A9 keeps as the order was placed). All
+    the line's sources are walked, cancelled ones included, because their parts were carried too; a share only takes
+    what belongs to its own request line. Where the counts no longer add up to the rows on the order line, the split
+    cannot be trusted and None is returned, so each source is charged where its own request line says."""
+    rows = [
+        dict(r)
+        for r in db.execute(
+            text(
+                "select seq, cost_centre_code, gl_code, amount from po_line_allocation "
+                "where po_no = :p and line_no = :l order by seq"
+            ),
+            {"p": ln["po_no"], "l": ln["line_no"]},
+        ).mappings()
+    ]
+    carried: dict[tuple[str, int], list[dict[str, Any]]] = {}
+    at = 0
+    for source in db.execute(
+        text(
+            "select request_no, request_line_no from po_line_source where po_no = :p and po_line_no = :l "
+            "order by coalesce(need_by, 'infinity'::date), request_no, request_line_no"
+        ),
+        {"p": ln["po_no"], "l": ln["line_no"]},
+    ).all():
+        key = (str(source[0]), int(source[1]))
+        count = int(
+            db.execute(
+                text("select count(*) from pr_line_allocation where request_no = :r and line_no = :l"),
+                {"r": key[0], "l": key[1]},
+            ).scalar_one()
+        )
+        carried[key] = rows[at : at + count]
+        at += count
+    if at != len(rows):
+        return None
+    return [carried.get((share.request_no, share.line_no), []) for share in shares]
+
+
+def _pots(db: Session, ln: dict[str, Any], amount: Decimal, shares: list[Share] | None = None) -> list[Pot]:
     """How an order line's spend is put on the books: one pot for each of its allocations, or one for the line.
 
     The parts come from the order line's own copy (`po_line_allocation`), which was made when the order was placed, so
-    a request changed later cannot move money that is already spent."""
+    a request changed later cannot move money that is already spent. A consolidated line is charged once for each
+    request line it serves (`shares`), and each of those is split again by that source's own allocation parts."""
+    if not shares:
+        return [
+            (ln["request_no"], ln["request_line_no"], cost_centre, gl_code, seq, part)
+            for cost_centre, gl_code, seq, part in _line_pots(db, ln, amount)
+        ]
+    out: list[Pot] = []
+    weights = [share.qty for share in shares]
+    by_source = _source_parts(db, ln, shares)
+    for index, (share, part_amount) in enumerate(zip(shares, split_value(weights, amount), strict=True)):
+        parts = by_source[index] if by_source is not None else []
+        if not parts:
+            out.append(
+                (
+                    share.request_no,
+                    share.line_no,
+                    share.cost_centre_code or ln["cost_centre_code"],
+                    share.gl_code or ln["gl_code"],
+                    None,
+                    part_amount,
+                )
+            )
+            continue
+        for p, sub in zip(parts, split_value([D(p["amount"]) for p in parts], part_amount), strict=True):  # fmt: skip
+            out.append(
+                (
+                    share.request_no,
+                    share.line_no,
+                    p["cost_centre_code"] or share.cost_centre_code or ln["cost_centre_code"],
+                    p["gl_code"] or share.gl_code or ln["gl_code"],
+                    int(p["seq"]),
+                    sub,
+                )
+            )
+    return out
+
+
+def _line_pots(
+    db: Session, ln: dict[str, Any], amount: Decimal
+) -> list[tuple[str | None, str | None, int | None, Decimal]]:
+    """The order line's allocation parts (one row each), or a single pot for a line that was not split."""
     parts = [
         dict(r)
         for r in db.execute(
@@ -97,15 +185,45 @@ def _pots(db: Session, ln: dict[str, Any], amount: Decimal) -> list[tuple[str | 
     ]
 
 
+def shares_of(db: Session, po_no: str, line_no: int) -> list[Share]:
+    """The request lines an order line serves, earliest need first, each with its cost centre and GL account (the
+    order's own copy, `po_line_source`)."""
+    return [
+        Share(
+            str(r["request_no"]),
+            int(r["request_line_no"]),
+            D(r["qty"]),
+            r["cost_centre_code"],
+            r["gl_code"],
+        )
+        for r in db.execute(
+            text(
+                "select request_no, request_line_no, qty, cost_centre_code, gl_code from po_line_source "
+                "where po_no = :p and po_line_no = :l and status <> 'cancelled' "
+                "order by coalesce(need_by, 'infinity'::date), request_no, request_line_no"
+            ),
+            {"p": po_no, "l": line_no},
+        ).mappings()
+    ]
+
+
 def post_receipt(
-    db: Session, gr_no: str, po_no: str, line_no: int, accepted: Decimal, as_of: date, actor: Actor
+    db: Session,
+    gr_no: str,
+    po_no: str,
+    line_no: int,
+    accepted: Decimal,
+    as_of: date,
+    actor: Actor,
+    shares: list[Share] | None = None,
 ) -> dict[str, Any] | None:
     """A stocked line's goods were accepted: what they cost at the order price is spent, in the month of acceptance.
     Nothing for a line that is not a stocked item. The caller commits.
 
-    A line whose request was split between cost centres is spent per part: one row for each, at that part's cost
-    centre and GL account, shared to the paisa by `formulas/allocations.split_value`. A line that was not split is
-    one row, as it always was."""
+    A consolidated line is spent once for each request line it serves (`shares`, the accepted quantity already shared
+    to them earliest need first), at that source's cost centre and GL account. A source whose request was split
+    between cost centres is spent per part (`po_line_allocation`), shared to the paisa by
+    `formulas/allocations.split_value`. A line with one source that was not split is one row, as it always was."""
     ln = _line(db, po_no, line_no)
     if ln is None or not ln["stocked"]:
         return None
@@ -113,7 +231,7 @@ def post_receipt(
     if amount is None:
         return None
     rows = []
-    for cost_centre, gl_code, seq, part in _pots(db, ln, amount):
+    for request_no, request_line_no, cost_centre, gl_code, seq, part in _pots(db, ln, amount, shares):
         rows.append(
             _insert(
                 db,
@@ -124,8 +242,8 @@ def post_receipt(
                     "gr_no": gr_no,
                     "po_no": po_no,
                     "po_line_no": line_no,
-                    "request_no": ln["request_no"],
-                    "request_line_no": ln["request_line_no"],
+                    "request_no": request_no,
+                    "request_line_no": request_line_no,
                     "cost_centre_code": cost_centre,
                     "gl_code": gl_code,
                     "location_code": ln["ship_to_location"],
@@ -142,47 +260,59 @@ def post_receipt(
 
 
 def post_reversal(
-    db: Session, gr_no: str | None, po_no: str, line_no: int, qty: Decimal, as_of: date, source: str, actor: Actor
+    db: Session,
+    gr_no: str | None,
+    po_no: str,
+    line_no: int,
+    qty: Decimal,
+    as_of: date,
+    source: str,
+    actor: Actor,
+    shares: list[Share] | None = None,
 ) -> dict[str, Any] | None:
     """A receipt reversal or a counted return takes back what a stocked line spent: minus at the order price in the
-    month of the event (`source` receipt_reversal or return). Nothing for a line that is not stocked. The caller
-    commits."""
+    month of the event (`source` receipt_reversal or return). Nothing for a line that is not stocked. What a
+    consolidated line took back is charged off the request lines it came from (`shares`). The caller commits."""
     ln = _line(db, po_no, line_no)
     if ln is None or not ln["stocked"]:
         return None
     amount = receipt_reversal_actual(qty, D(ln["unit_price"]))
     if amount is None:
         return None
-    row = _insert(
-        db,
-        actor,
-        {
-            "invoice_no": None,
-            "source": source,
-            "gr_no": gr_no,
-            "po_no": po_no,
-            "po_line_no": line_no,
-            "request_no": ln["request_no"],
-            "request_line_no": ln["request_line_no"],
-            "cost_centre_code": ln["cost_centre_code"],
-            "gl_code": ln["gl_code"],
-            "location_code": ln["ship_to_location"],
-            "event_period": _month(as_of),
-            "amount": amount,
-            "allocation_seq": None,
-        },
-        _month(as_of),
-        locked_periods(db),
-    )
+    rows = []
+    for request_no, request_line_no, cost_centre, gl_code, seq, part in _pots(db, ln, amount, shares):
+        rows.append(
+            _insert(
+                db,
+                actor,
+                {
+                    "invoice_no": None,
+                    "source": source,
+                    "gr_no": gr_no,
+                    "po_no": po_no,
+                    "po_line_no": line_no,
+                    "request_no": request_no,
+                    "request_line_no": request_line_no,
+                    "cost_centre_code": cost_centre,
+                    "gl_code": gl_code,
+                    "location_code": ln["ship_to_location"],
+                    "event_period": _month(as_of),
+                    "amount": part,
+                    "allocation_seq": seq,
+                },  # fmt: skip
+                _month(as_of),
+                locked_periods(db),
+            )
+        )
     audit.record(
         db,
         actor,
         "budget.actual",
         "goods_receipt" if gr_no else "po_line",
         gr_no or f"{po_no}/{line_no}",
-        after={"rows": [row]},
+        after={"rows": rows},
     )
-    return row
+    return rows[0] if len(rows) == 1 else {**rows[0], "rows": rows}
 
 
 def _bill_lines(db: Session, invoice_no: str, actor: Actor, paid_on: date, received_on: date) -> list[dict[str, Any]]:
@@ -256,7 +386,8 @@ def post_payment(db: Session, invoice_no: str, actor: Actor, paid_on: date) -> l
         first = first or ln
         if ln["stocked"]:
             continue  # stock was spent when it was accepted (D-10)
-        for cost_centre, gl_code, seq, part in _pots(db, ln, D(il["amount"])):
+        shares = shares_of(db, ln["po_no"], int(ln["line_no"]))
+        for request_no, request_line_no, cost_centre, gl_code, seq, part in _pots(db, ln, D(il["amount"]), shares):
             rows.append(
                 _insert(
                     db,
@@ -267,8 +398,8 @@ def post_payment(db: Session, invoice_no: str, actor: Actor, paid_on: date) -> l
                         "gr_no": None,
                         "po_no": ln["po_no"],
                         "po_line_no": ln["line_no"],
-                        "request_no": ln["request_no"],
-                        "request_line_no": ln["request_line_no"],
+                        "request_no": request_no,
+                        "request_line_no": request_line_no,
                         "cost_centre_code": cost_centre,
                         "gl_code": gl_code,
                         "location_code": ln["ship_to_location"],
@@ -286,6 +417,17 @@ def post_payment(db: Session, invoice_no: str, actor: Actor, paid_on: date) -> l
         ).scalar_one()
     ) - D(inv[2] or 0)
     if charges and first is not None:  # freight and packing are spent too; a discount is spent less
+        target = first
+        if first["request_no"] is None:  # a consolidated line names no request: freight goes to its first source
+            found = shares_of(db, first["po_no"], int(first["line_no"]))
+            if found:
+                target = {
+                    **first,
+                    "request_no": found[0].request_no,
+                    "request_line_no": found[0].line_no,
+                    "cost_centre_code": found[0].cost_centre_code or first["cost_centre_code"],
+                    "gl_code": found[0].gl_code or first["gl_code"],
+                }
         rows.append(
             _insert(
                 db,
@@ -294,13 +436,13 @@ def post_payment(db: Session, invoice_no: str, actor: Actor, paid_on: date) -> l
                     "invoice_no": invoice_no,
                     "source": "payment",
                     "gr_no": None,
-                    "po_no": first["po_no"],
+                    "po_no": target["po_no"],
                     "po_line_no": None,
-                    "request_no": first["request_no"],
-                    "request_line_no": first["request_line_no"],
-                    "cost_centre_code": first["cost_centre_code"],
-                    "gl_code": first["gl_code"],
-                    "location_code": first["ship_to_location"],
+                    "request_no": target["request_no"],
+                    "request_line_no": target["request_line_no"],
+                    "cost_centre_code": target["cost_centre_code"],
+                    "gl_code": target["gl_code"],
+                    "location_code": target["ship_to_location"],
                     "event_period": event,
                     "amount": charges,
                     "allocation_seq": None,

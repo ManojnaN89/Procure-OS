@@ -139,7 +139,9 @@ def tell_people(db: Session, tenant: str | None, po_no: str, title: str, body: s
         r[0]
         for r in db.execute(
             text(
-                "select distinct r.requester from po_line l join request r on r.no = l.request_no "
+                "select r.requester from po_line_source s join request r on r.no = s.request_no "
+                "where s.po_no = :p and r.requester is not null "
+                "union select r.requester from po_line l join request r on r.no = l.request_no "
                 "where l.po_no = :p and r.requester is not null"
             ),
             {"p": po_no},
@@ -207,7 +209,12 @@ def cancel(
         raise ChangeError(f"an invoice has been entered against {po_no}: it cannot be cancelled")
     was = po["status"]
     lines = db.execute(
-        text("select request_no, request_line_no from po_line where po_no = :n and status <> 'cancelled'"),
+        text(
+            "select s.request_no, s.request_line_no from po_line_source s where s.po_no = :n "
+            "and s.status <> 'cancelled' "
+            "union select l.request_no, l.request_line_no from po_line l "
+            "where l.po_no = :n and l.status <> 'cancelled' and l.request_no is not null"
+        ),
         {"n": po_no},
     ).all()
     from p2p.invoices import advances  # noqa: PLC0415 - block 12 adds the advance check to cancelling (12.6.5)
