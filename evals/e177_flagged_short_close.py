@@ -39,7 +39,6 @@ def run(ctx) -> Outcome:
     out.notes.append("mutation it must catch: a flagged balance closed at once just because it is small")
     out.notes.append("mutation it must catch: an order closed while an advance is still open")
     from fastapi.testclient import TestClient
-
     from p2p.main import app
 
     b.at(lib.TODAY)
