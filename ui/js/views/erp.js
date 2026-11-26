@@ -46,12 +46,18 @@ const ErpView = {
     this.eventResult = "";
     const detail = Boolean(this.runId);
     container.innerHTML = `
-      <div class="page-header">
-        ${detail ? UI.backLink("#/erp", "ERP connection") : ""}
-        <h1>${detail ? `Sync run ${this.esc(this.runId)}` : "ERP connection"}</h1>
-        <p>${detail
-          ? "Every row this sync pulled, in the order it was written, and what was left out."
-          : "The system this company pulls its item master, bills of material, stock and production plan from, and what each sync took in"}</p>
+      <div class="page-header page-header-row">
+        <div>
+          ${detail ? UI.backLink("#/erp", "ERP connection") : ""}
+          <div style="display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap;">
+            <h1>${detail ? `Sync run ${this.esc(this.runId)}` : "ERP connection"}</h1>
+            <span id="erpHeaderStatus">${UI.pill(detail ? "Loading" : "Checking", "draft")}</span>
+          </div>
+          <p>${detail
+            ? "Every row this sync pulled, in the order it was written, and what was left out."
+            : "The system this company pulls its item master, bills of material, stock and production plan from, and what each sync took in"}</p>
+        </div>
+        <div class="page-actions" id="erpActions"></div>
       </div>
       <div id="erpBody">${UI.loadingState(detail ? 3 : 5, detail ? "Loading the sync run…" : "Loading the ERP connection…")}</div>`;
     if (detail) await this.loadRun();
@@ -105,6 +111,8 @@ const ErpView = {
   /** Neither the connection nor the log answered: say who may open this screen, not just "failed". */
   refused(title) {
     const box = document.getElementById("erpBody");
+    const status = document.getElementById("erpHeaderStatus");
+    if (status) status.innerHTML = UI.pill("Unavailable", "blocked");
     if (!box) return;
     const text = this.mayManage()
       ? "Reload the page to try again. If it still fails, the platform logs say why."
@@ -116,6 +124,19 @@ const ErpView = {
     if (this.runId) return; // a sync that finished after a run was opened never paints the list over that run
     const box = document.getElementById("erpBody");
     if (!box) return;
+    const status = document.getElementById("erpHeaderStatus");
+    if (status) {
+      status.innerHTML = this.connectionsFailed
+        ? UI.pill("Unavailable", "blocked")
+        : this.connection
+          ? this.statusPill(this.connection.status)
+          : UI.pill("Not connected", "draft");
+    }
+    const actions = document.getElementById("erpActions");
+    if (actions) actions.innerHTML = this.connection && this.mayManage()
+      ? `<button type="button" class="btn" id="erpTest"><i class="ti ti-plug-connected" aria-hidden="true"></i>Test connection</button>
+         <button type="button" class="btn btn-primary" id="erpSync"><i class="ti ti-refresh" aria-hidden="true"></i>Sync now</button>`
+      : "";
     if (this.connectionsFailed && !this.runsFailed) {
       box.innerHTML = UI.errorState({
         title: "The ERP connection could not load",
@@ -131,11 +152,13 @@ const ErpView = {
       });
       return;
     }
+    const overview = this.mayManage()
+      ? `<div class="two-col">${this.connectionCard()}${this.planChangeCard()}</div>`
+      : this.connectionCard();
     box.innerHTML = [
-      this.connectionCard(),
+      overview,
       this.latestCard(),
       this.syncLogCard(),
-      this.planChangeCard(),
     ].join("");
     this.wireList();
   },
@@ -155,15 +178,11 @@ const ErpView = {
           <div><dt>Schedule</dt><dd>${this.esc(c.schedule || "—")}</dd></div>
           <div><dt>Last sync</dt><dd>${this.lastSync(c.last_sync_at)}</dd></div>
         </dl>
+        <p class="help">The ERP is read here, never written to. A sync pulls the five entities below; a row it refuses is listed in the log with the reason.</p>
         ${this.testResultHtml()}
         ${this.syncNote}`,
       foot: this.mayManage()
-        ? UI.decisionBar({
-            label: "ERP connection actions",
-            note: "The ERP is read here, never written to. A sync pulls the five entities below; a row it refuses is listed in the log with the reason.",
-            actions: `<button type="button" class="btn" id="erpTest"><i class="ti ti-plug-connected" aria-hidden="true"></i>Test connection</button>
-                      <button type="button" class="btn btn-primary" id="erpSync"><i class="ti ti-refresh" aria-hidden="true"></i>Sync now</button>`,
-          })
+        ? ""
         : UI.callout("info", "Read only", "An ERP administrator runs a sync and tests the connection."),
     });
   },
@@ -180,7 +199,7 @@ const ErpView = {
 
   lastSync(iso) {
     if (!iso) return `<span class="cell-muted">never</span>`;
-    return `${this.esc(this.relative(iso))}<div class="cell-muted" style="font-size:var(--text-xs);">${this.esc(this.exact(iso))}</div>`;
+    return `${this.esc(this.relative(iso))}<div class="help">${this.esc(this.exact(iso))}</div>`;
   },
 
   testResultHtml() {
@@ -198,6 +217,16 @@ const ErpView = {
   // ---------- what the latest run took in ----------
 
   latestCard() {
+    if (this.runsFailed) {
+      return UI.card({
+        title: "What the latest sync brought in",
+        body: UI.errorState({
+          title: "The latest sync could not load",
+          text: "The connection is available, but its sync history did not answer. Reload the page to try again.",
+          compact: true,
+        }),
+      });
+    }
     const latest = this.runs[0] || null;
     const columns = this.entityColumns();
     const cards = columns
@@ -206,8 +235,8 @@ const ErpView = {
         if (!counts || typeof counts !== "object") {
           return UI.kpi({ label, value: "—", sub: latest ? "not in this run" : "no sync yet" });
         }
-        const sub = [`${this.esc(this.text(counts.updated))} updated`];
-        sub.push(Number(counts.rejected || 0) > 0 ? `${this.esc(this.text(counts.rejected))} left out` : "none left out");
+        const sub = [`${plural(Number(counts.updated) || 0, "row")} updated`];
+        sub.push(Number(counts.rejected || 0) > 0 ? `${plural(Number(counts.rejected), "row")} left out` : "none left out");
         return UI.kpi({
           label,
           value: this.text(counts.loaded),
@@ -249,7 +278,7 @@ const ErpView = {
       .map(
         (run) => `<tr>
           <td><a class="doc-no" href="#/erp/${encodeURIComponent(run.id)}">Run ${this.esc(run.id)}</a></td>
-          <td class="nowrap">${this.esc(this.exact(run.started_at))}<div class="cell-muted" style="font-size:var(--text-xs);">${this.esc(this.relative(run.started_at))}</div></td>
+          <td class="nowrap">${this.esc(this.exact(run.started_at))}<div class="help">${this.esc(this.relative(run.started_at))}</div></td>
           <td>${this.esc(this.word(run.trigger))}</td>
           <td>${this.runPill(run.status)}</td>
           <td>${this.esc(this.runSentence(run))}</td>
@@ -291,7 +320,7 @@ const ErpView = {
       title: "A change made in the ERP",
       sub: "Demo: the ERP raises the quantity on its first open production order, and the next MRP run is what sees it",
       body: `
-        <p class="cell-muted" style="margin:0 0 var(--space-3);font-size:var(--text-sm);">
+        <p class="help" style="margin:0 0 var(--space-3);">
           This is the inbound direction only: the ERP changes its plan and the platform reads it again. No document is posted back to the ERP.
         </p>
         <button type="button" class="btn" id="erpPlanChange"><i class="ti ti-arrows-diff" aria-hidden="true"></i>Change the plan in the ERP</button>
@@ -305,6 +334,8 @@ const ErpView = {
     const box = document.getElementById("erpBody");
     if (!box) return;
     if (!this.run) {
+      const status = document.getElementById("erpHeaderStatus");
+      if (status) status.innerHTML = UI.pill("Not found", "blocked");
       box.innerHTML = UI.errorState({
         title: "That sync run was not found",
         text: "It may have been opened from an old link. The sync log lists every run.",
@@ -313,6 +344,8 @@ const ErpView = {
       return;
     }
     const run = this.run;
+    const status = document.getElementById("erpHeaderStatus");
+    if (status) status.innerHTML = this.runPill(run.status);
     const records = Array.isArray(run.records) ? run.records : [];
     const rejected = records.filter((r) => String(r.outcome).toLowerCase() === "rejected").length;
     const ordered = records
@@ -330,6 +363,7 @@ const ErpView = {
       .join("");
     box.innerHTML = `
       ${this.runCard(run, rejected)}
+      <div id="erpRunNote"></div>
       ${UI.card({
         title: "Rows this run touched",
         sub: `${plural(records.length, "row")}${rejected ? `, ${plural(rejected, "row")} left out; the ones left out come first` : ", none left out"}`,
@@ -463,8 +497,8 @@ const ErpView = {
     if (!res.ok) {
       this.testResult = null;
       this.runCardNote = UI.callout("danger", "The retry did not run", this.esc((res.data || {}).detail || "The ERP connection refused it."));
-      const box = document.getElementById("erpBody");
-      if (box) box.insertAdjacentHTML("afterbegin", this.runCardNote);
+      const note = document.getElementById("erpRunNote");
+      if (note) note.innerHTML = this.runCardNote;
       return;
     }
     const made = (res.data || {}).run_id;
@@ -496,7 +530,7 @@ const ErpView = {
 
   async planChange() {
     const btn = document.getElementById("erpPlanChange");
-    this.eventResult = `<div class="cell-muted" style="margin-top:var(--space-2);font-size:var(--text-sm);" role="status">Asking the ERP to change its plan…</div>`;
+    this.eventResult = `<div class="help" style="margin-top:var(--space-2);" role="status">Asking the ERP to change its plan…</div>`;
     this.drawList();
     const again = document.getElementById("erpPlanChange");
     if (again) {
