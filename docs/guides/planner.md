@@ -6,7 +6,7 @@ You decide what the plant must make and what must be bought, and by when, so pro
 
 **My work** is where you land: the plan lines whose next step is yours, each with the stage it waits at, and a button to
 that record. **Decisions** is one list of anything waiting for your decision. **Plan to RFQ** shows every line from the
-ERP sync to the RFQ; **MRP** is where a run starts and its figures are read. **Items**, **BOMs** and **Locations** are in
+ERP sync to the RFQ; **MRP** is where a run starts and its figures are read. **Items**, **Bills of material** and **Locations** are in
 the Master data group below those seven, and show what the ERP sent, read only.
 
 ## The ERP sync is not yours
@@ -27,7 +27,7 @@ Free stock is what can be used: quarantine and blocked stock never count, and sa
 
 ## Release the buy lines
 
-On a run that is not yet released, click **Release buy items to the store check**. It raises a material request for each buy line, with the quantity MRP netted and the need-by date, and makes a **Store check** for the storekeeper. It sets no stock aside and buys nothing: the storekeeper confirms the check.
+On a run that is not yet released, click **Release** (the button names how many buy items). It raises a material request for each buy line, with the quantity MRP netted and the need-by date, and makes a **Store check** for the storekeeper. It sets no stock aside and buys nothing: the storekeeper confirms the check.
 
 After that confirmation, **Shortages** lists what the shelf could not cover, and the draft request goes for approval. Once approved, **Quotations** holds the requests for quotation until the buyer confirms and sends them; the buyer takes it from there.
 
