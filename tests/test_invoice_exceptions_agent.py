@@ -90,6 +90,9 @@ def _blocked(world: Session, kind: str) -> str:
     if kind == "qty":
         _receive(world, po_no, "6")
         return _invoice(world, po_no, "10")
+    if kind == "gst":
+        _receive(world, po_no, "10")
+        return _invoice(world, po_no, "10", tax=False)
     if kind == "rejected":
         _receive(world, po_no, "10", rejected="4", reason="Cracked housings")
         return _invoice(world, po_no, "10")
@@ -121,6 +124,7 @@ def _blocked(world: Session, kind: str) -> str:
 CASES = [
     ("price", "price_mismatch", "corrected_invoice", ["180", "100", "80"]),
     ("qty", "qty_mismatch", "wait_for_receipt", ["10", "6"]),
+    ("gst", "gst_mismatch", "corrected_invoice", ["GST"]),
     ("rejected", "rejected_qty_invoiced", "credit_note", ["10", "4", "6"]),
     ("notreceived", "goods_not_received", "wait_for_receipt", ["10"]),
     ("gstin", "wrong_gstin", "corrected_invoice", ["29ZZZZZ9999Z1Z4", OUR_GSTIN]),
@@ -326,6 +330,21 @@ def test_looking_into_an_invoice_never_releases_or_changes_it(books: Session) ->
 
 
 # ---- the endpoint ------------------------------------------------------------------------------
+
+
+def test_the_diagnosis_read_returns_the_rules_cause_without_running_a_model(books: Session) -> None:  # noqa: F811
+    no = _blocked(books, "gst")
+    slug, sfx = books.info["slug"], books.info["sfx"]
+    ap = users.create_user(slug, f"ap{sfx}@x.example", PASSWORD, "Accounts", "AP")
+    buyer = users.create_user(slug, f"buyer3{sfx}@x.example", PASSWORD, "A Buyer", "Buyer")
+
+    got = client.get(f"/api/invoices/{no}/diagnosis", headers=_headers(slug, ap, "AP"))
+
+    assert got.status_code == 200
+    assert (got.json()["cause"], got.json()["fix"]) == ("gst_mismatch", "corrected_invoice")
+    assert got.json()["diagnosis"]["cause"] == "gst_mismatch"
+    assert books.execute(text("select count(*) from invoice_diagnosis")).scalar_one() == 0
+    assert client.get(f"/api/invoices/{no}/diagnosis", headers=_headers(slug, buyer, "Buyer")).status_code == 403
 
 
 def test_the_endpoint_explains_a_blocked_invoice_for_accounts_and_nobody_else(books: Session, outbox: Outbox) -> None:  # noqa: F811

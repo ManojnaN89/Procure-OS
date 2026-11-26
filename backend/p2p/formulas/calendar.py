@@ -1,5 +1,6 @@
 """Business calendar: working days, holidays and working hours. Used for due times and SLAs (FR41)."""
 
+import os
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
@@ -11,23 +12,39 @@ from p2p.formulas.money import to_decimal
 IST = ZoneInfo("Asia/Kolkata")
 
 _pinned_today: date | None = None
+_PINNED_ENV = "P2P_PINNED_BUSINESS_DATE"
 
 
 def business_today() -> date:
     """Today's date in India. Everything that needs 'today' for a business decision (which approval rule is in force,
     how many days late a delivery is, a financial year) asks here, so the answer is the same everywhere and is the
     calendar day people in India see, not the UTC day. Tests pin it with pin_today()."""
-    return _pinned_today or datetime.now(IST).date()
+    if _pinned_today is not None:
+        return _pinned_today
+    pinned = os.environ.get(_PINNED_ENV)
+    return date.fromisoformat(pinned) if pinned else datetime.now(IST).date()
 
 
 def pin_today(day: date | None) -> None:
+    """Pin the business day for this process and its child commands (CLI scenarios and evals)."""
     global _pinned_today
     _pinned_today = day
+    if day is None:
+        os.environ.pop(_PINNED_ENV, None)
+    else:
+        os.environ[_PINNED_ENV] = day.isoformat()
 
 
 def today_is_pinned() -> bool:
     """True while a test or a scenario has pinned the business date (even to the real calendar day)."""
-    return _pinned_today is not None
+    return _pinned_today is not None or _PINNED_ENV in os.environ
+
+
+def business_now() -> datetime:
+    """The current instant, or 09:00 on a pinned business day so tests and child CLIs use one clock."""
+    if today_is_pinned():
+        return datetime.combine(business_today(), time(9), tzinfo=IST)
+    return datetime.now(IST)
 
 
 @dataclass(frozen=True)
