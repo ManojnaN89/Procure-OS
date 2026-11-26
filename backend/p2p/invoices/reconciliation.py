@@ -4,7 +4,8 @@ per order line and by supplier, and invoices of micro and small suppliers that a
 A receipt counts what was accepted (goods: the accepted quantity at the order price, on the day it was accepted; a
 service: the confirmed amount on the day it was confirmed), so rejected and returned goods never count. An invoice counts
 its taxable value on the day it was received; a credit note on the line takes value off, a cancelled invoice counts
-nothing. The arithmetic is formulas/reconciliation.py.
+nothing. A bill without an order has no order line to reconcile, so it is not part of this view. The arithmetic is
+formulas/reconciliation.py.
 """
 
 from collections import defaultdict
@@ -59,6 +60,7 @@ def received_vs_invoiced(db: Session, as_of: date, supplier: str | None = None) 
         "case when i.type = 'credit_note' then -l.qty else l.qty end as qty, "
         "case when i.type = 'credit_note' then -l.taxable else l.taxable end as value "
         "from invoice_line l join invoice i on i.no = l.invoice_no where i.status <> 'cancelled' and i.received_on <= :d "
+        "and l.po_no is not null and l.po_line_no is not null "
         "and (cast(:s as text) is null or i.supplier_code = :s)",
         p,
     )
