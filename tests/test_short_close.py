@@ -14,7 +14,7 @@ from test_receiving import _sent, store  # noqa: F401 - fixtures
 from test_reconciliation import _production_order
 from test_sourcing import Outbox, db, outbox  # noqa: F401 - fixtures
 
-from p2p.orders import short_close
+from p2p.orders import closure, short_close
 from p2p.platform import proposals
 from p2p.platform.sod import user
 
@@ -121,6 +121,26 @@ def test_given_an_open_advance_when_previewed_then_it_is_a_flag_and_goes_to_a_pe
     assert seen["risk"] == "high"
     assert [f["code"] for f in seen["flags"]] == ["advance_open"]
     assert "not yet used" in seen["flags"][0]["words"]
+
+
+def test_given_an_approved_advance_request_not_yet_paid_when_previewed_then_it_is_open(short: Session) -> None:
+    """H12-3: approved, in_run, paid and recovering advances are all open; a payment is not needed to flag it."""
+    po_no, _logins = _goods(short, qty="100", price="220", received="40")
+    short.execute(
+        text(
+            "insert into advance_request (po_no, po_version, pct, gross, taxable, status, requested_by) "
+            "values (:p, 1, 30, 5000.00, 4237.29, 'approved', 'U1')"
+        ),
+        {"p": po_no},
+    )
+    short.commit()
+
+    seen = short_close.preview(short, po_no)
+
+    assert seen["risk"] == "high"
+    assert [f["code"] for f in seen["flags"]] == ["advance_open"]
+    assert "not yet used" in seen["flags"][0]["words"]
+    assert any(b["code"] == "advance_open" for b in closure.state(short, po_no)["blockers"])
 
 
 def test_given_a_waiting_short_close_when_the_asker_takes_it_back_then_it_is_withdrawn(short: Session) -> None:

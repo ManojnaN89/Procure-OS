@@ -50,19 +50,41 @@ def run(ctx) -> Outcome:
         return out
     client = TestClient(app)
     terms = [r for r in b.master("payment_terms") if D(r["advance_pct"]) > 0]
-    po = b.plant_order(world, supplier_code="SUP-001", terms=terms[0]["code"] if terms else None, lines=[
+    if not terms:
+        out.find("high", "the short-close setup has no payment terms with an advance")
+        return out
+    po = b.plant_order(world, supplier_code="SUP-001", terms=terms[0]["code"], lines=[
         {"item": "RM-01", "qty": 50, "price": "650.00", "rate": 18},
     ])
     got = b.receive(client, world, po, [{"line": 1, "qty": 30}])
     if got.status_code != 200:
         out.find("high", f"the receipt was refused: {got.status_code} {got.text[:160]}")
         return out
-    if terms:
-        asked = client.post(f"/api/purchase-orders/{po}/advance", json={"pct": terms[0]["advance_pct"], "reason": "up front"},
-                            headers=b.person(world, "Buyer"))
-        proposal = b.one(world, "select id from proposal where action = 'advance.approve' order by id desc limit 1")
-        if asked.status_code in (200, 201) and proposal:
-            client.post(f"/api/admin/proposals/{proposal}/approve", json={}, headers=b.org_login(world, "U08"))
+    asked = client.post(f"/api/purchase-orders/{po}/advance", json={"pct": terms[0]["advance_pct"], "reason": "up front"},
+                        headers=b.person(world, "Buyer"))
+    if asked.status_code not in (200, 201):
+        out.find("high", f"the advance was refused by the setup: {asked.status_code} {asked.text[:200]}")
+        return out
+    request = asked.json()
+    proposal = request.get("proposal")
+    if proposal is None:
+        out.find("high", "the advance setup made no approval proposal")
+        return out
+    approved = client.post(f"/api/admin/proposals/{proposal}/approve", json={}, headers=b.org_login(world, "U08"))
+    if approved.status_code != 200:
+        out.find("high", f"the advance setup could not approve its proposal: {approved.status_code} {approved.text[:200]}")
+        return out
+    db.expire_all()
+    advance = b.all_rows(
+        world,
+        "select status, gross, taxable from advance_request where id = :i",
+        i=request["id"],
+    )
+    out.metrics["the advance"] = str(advance)
+    if not advance or advance[0][0] not in ("approved", "in_run", "paid") or D(advance[0][1]) <= 0:
+        out.find("high", f"the short-close setup left no open advance: {advance}")
+        return out
+    out.metrics["the advance is open before the short-close"] = str(advance[0])
     closed = client.post(f"/api/purchase-orders/{po}/close-balance",
                          json={"reason": "the rest will not come", "lines": [1]}, headers=b.person(world, "Buyer"))
     if closed.status_code not in (200, 201):
