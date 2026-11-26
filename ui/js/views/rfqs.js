@@ -262,29 +262,26 @@ const RfqsView = {
     return bits.join("");
   },
 
+  /**
+   * One page, several jobs, so tabs: the first view is the job the person came for (replies to check sit above the
+   * comparison, because a reply counts only once a buyer confirms it). A draft opens on the letter,
+   * because Send must never sit above an unread letter (D42); a sent one opens on its quotes, which are what the
+   * person came to compare and award. Every card stays in the page, so nothing else changes.
+   */
   page(r) {
-    // A draft opens on the letter, because Send must never sit above an unread letter; a sent one opens on its quotes,
-    // which are what the person came to compare and award.
     const draft = r.status === "draft";
-    const middle = draft
-      ? [this.letterCard(r), this.suppliersCard(r), this.linesCard(r), this.comparisonCard(r)]
-      : [this.comparisonCard(r), this.suppliersCard(r), this.linesCard(r)];
+    const tabs = [
+      { key: "quotes", label: "Quotes", html: `${this.noResponseCard(r)}${this.draftsPanel(r)}${this.comparisonCard(r)}${this.notePanel("Why this ranking", (r.recommendations || {}).ranking)}${this.awardPanel(r)}${this.briefsPanel(r)}${this.quoteForm(r)}` },
+      { key: "suppliers", label: "Suppliers and letter", html: `${this.letterCard(r)}${this.suppliersCard(r)}${this.whySuppliersCard(r)}${this.extendCard(r)}` },
+      { key: "lines", label: "Lines asked for", html: this.linesCard(r) },
+      { key: "messages", label: "Messages", html: '<div id="supplierMessagesBox"></div>' },
+      { key: "history", label: "History", html: `${this.quotesCame(r)}${this.sideCards(r)}` },
+    ];
+    const remembered = this.tabOf && this.tabOf.id === r.id ? this.tabOf.key : null;
     return `
       ${this.head(r)}
       ${this.notices(r)}
-      ${this.noResponseCard(r)}
-      ${middle.join("")}
-      ${this.whySuppliersCard(r)}
-      ${this.notePanel("Why this ranking", (r.recommendations || {}).ranking)}
-      ${this.extendCard(r)}
-      ${this.quotesCame(r)}
-      ${draft ? "" : this.letterCard(r)}
-      ${this.draftsPanel(r)}
-      ${this.awardPanel(r)}
-      ${this.briefsPanel(r)}
-      ${this.sideCards(r)}
-      ${this.quoteForm(r)}
-      <div id="supplierMessagesBox"></div>`;
+      ${UI.tabs("rfqTabs", tabs, remembered || (draft ? "suppliers" : "quotes"))}`;
   },
 
   // ---- the letter each supplier gets, first on the page, and the one action that sends it (D42)
@@ -725,7 +722,7 @@ const RfqsView = {
       }
       const confirmable = d.status === "pending" && (d.intent === "quote" || d.intent === "decline");
       return `<div style="padding:10px 0;border-top:1px solid var(--color-border);">
-        <p style="margin:0 0 4px;"><strong>${who}</strong> <span class="cell-muted">· ${this.esc(d.subject || "")} · read as ${this.esc(d.intent || "unclear")}${d.confidence ? ` (${Math.round(Number(d.confidence) * 100)}% sure)` : ""}</span></p>
+        <p style="margin:0 0 4px;"><strong>${who}</strong> <span class="cell-muted">· ${this.esc(d.subject || "")} · read as ${this.esc(d.intent || "unclear")}${d.confidence && Number(d.confidence) < 0.8 ? " · the reader was unsure, so check every figure" : ""}</span></p>
         ${body}
         ${problems ? `<ul style="margin:6px 0;padding-left:18px;font-size:11.5px;color:var(--color-danger-text);">${problems}</ul>` : ""}
         ${notes ? `<ul style="margin:6px 0;padding-left:18px;font-size:11.5px;color:var(--color-warning-text);">${notes}</ul>` : ""}
@@ -908,6 +905,9 @@ const RfqsView = {
     const on = (id, fn) => { const el = document.getElementById(id); if (el) el.addEventListener("click", fn); };
     const rerender = () => this.renderDetail(document.getElementById("appContent"), r.id);
     const say = (id, words) => { const el = document.getElementById(id); if (el) el.textContent = words; };
+    // the tab the person was on survives a redraw of this same request
+    const tabs = document.getElementById("rfqTabs");
+    if (tabs) tabs.addEventListener("click", (e) => { const b = e.target.closest("button[data-tab]"); if (b) this.tabOf = { id: r.id, key: b.dataset.tab }; });
 
     on("extendBtn", async () => {
       const res = await API.postJSON(`/api/rfqs/${encodeURIComponent(r.id)}/extend`, {
@@ -925,7 +925,7 @@ const RfqsView = {
 
     on("addQuoteBtn", () => {
       const form = document.getElementById("quoteForm");
-      if (form) { form.style.display = "block"; form.scrollIntoView({ behavior: "smooth", block: "center" }); }
+      if (form) { UI.showTabOf(form); form.style.display = "block"; form.scrollIntoView({ behavior: "smooth", block: "center" }); }
     });
     on("cancelQuote", () => { const form = document.getElementById("quoteForm"); if (form) form.style.display = "none"; });
     on("saveQuote", async () => {
@@ -985,7 +985,7 @@ const RfqsView = {
     on("previewLetter", () => {
       if (pick) this.letter(r, pick.value, pick.selectedOptions[0] ? pick.selectedOptions[0].dataset.name : "");
       const box = document.getElementById("rfqPreview");
-      if (box) box.scrollIntoView({ behavior: "smooth", block: "center" });
+      if (box) { UI.showTabOf(box); box.scrollIntoView({ behavior: "smooth", block: "center" }); }
     });
     document.querySelectorAll(".rfqPreview").forEach((a) => a.addEventListener("click", (e) => {
       e.preventDefault();
@@ -993,7 +993,7 @@ const RfqsView = {
       if (chosen) chosen.value = a.dataset.supplier;
       this.letter(r, a.dataset.supplier, a.dataset.name);
       const box = document.getElementById("rfqPreview");
-      if (box) box.scrollIntoView({ behavior: "smooth", block: "center" });
+      if (box) { UI.showTabOf(box); box.scrollIntoView({ behavior: "smooth", block: "center" }); }
     }));
     document.querySelectorAll(".rfqPdf").forEach((a) => a.addEventListener("click", (e) => {
       e.preventDefault();

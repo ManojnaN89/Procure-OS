@@ -1067,7 +1067,8 @@ def test_the_buyer_checks_a_reply_read_from_email_corrects_one_value_and_confirm
         sign_in(buyer, company.emails["Buyer"])
         buyer.goto(f"{URL}/#/rfqs/RFQ-D")
         panel = buyer.locator("#appContent .panel", has_text="Replies read from email")
-        expect(panel).to_contain_text("read as quote (93% sure)")
+        expect(panel).to_contain_text("read as quote")
+        expect(panel).not_to_contain_text("% sure")  # no confidence percentage on the face
         expect(panel).to_contain_text("GST rate not stated; the item's rate 18% was assumed")
         expect(panel).to_contain_text("Re: quote <i>now</i>")  # shown as typed
         assert buyer.locator("#appContent .panel i:not(.ti)").count() == 0

@@ -1,7 +1,7 @@
 # UI guide
 
-One look for the main app (`ui/`), the admin app (`frontend/`), the emails and the no-login pages: light, calm, one brand
-blue, system fonts. Build a new screen from the pieces below; do not add colours, fonts or one-off styles.
+One look for the main app (`ui/`), the admin app (`frontend/`), the emails and the no-login pages: light, calm, one
+teal for commitments, violet only for the assistant, Geist served from `ui/vendor/geist`, 14 px text and nothing under 12. Build a new screen from the pieces below; do not add colours, fonts or one-off styles.
 
 ## Stylesheets (`ui/css/`, loaded in this order)
 
@@ -19,7 +19,7 @@ blue, system fonts. Build a new screen from the pieces below; do not add colours
 ## Tokens
 
 - Colour roles: `--color-bg`, `--color-surface`, `--color-border`, `--color-text`, `--color-text-secondary`,
-  `--color-text-muted`, `--color-primary` (#2453C7), `--color-success | warning | danger` with `-soft` and `-text`.
+  `--color-text-muted`, `--color-primary` (#0B5F6A), `--color-success | warning | danger` with `-soft` and `-text`.
 - Document status, one tone each: `--status-{draft, waiting, approved, sent, received, held, paid, rejected}-{bg, fg, dot}`.
 - Type: `--font-sans` (system), `--text-xs` 11.5 to `--text-2xl` 24 px. Space: `--space-1` (4 px) to `--space-10`.
   Radius `--radius-sm|md|lg|xl`, shadow `--shadow-sm|md|lg`, focus `--ring`.
@@ -63,6 +63,7 @@ its permissions, and a group with nothing in it is not shown. Add a screen by pu
 | One AI suggestion (never applied by itself) | `UI.aiCard({title, text, evidence, acceptId, dismissId})`, then wire the two buttons |
 | The one action bar of a screen | `UI.decisionBar({note, actions})`; never also at the top, never a fixed footer |
 | The side panel of a record | `UI.tracePanel({title, rows})` |
+| A page with several jobs | `UI.tabs(id, [{key, label, count, hot, html}], active)`: the first tab is the job the person came for; an empty tab is left out; every panel stays in the page, so ids and wiring do not change. `UI.showTabOf(el)` opens the tab an element sits in |
 | Nothing / loading / broken | `UI.emptyState({title, text, actions})`, `UI.loadingState()`, `UI.errorState({title, text})` |
 
 ## A new screen, step by step

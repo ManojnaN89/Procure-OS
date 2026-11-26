@@ -42,7 +42,7 @@
 }
 .cx-step-body { flex: 1; min-width: 0; }
 .cx-eyebrow {
-  font-size: var(--type-label); font-weight: var(--weight-semibold); letter-spacing: 0.08em; text-transform: uppercase;
+  font-size: var(--type-label); font-weight: var(--weight-semibold);
   color: var(--color-text-secondary); margin-bottom: var(--space-2);
 }
 .cx-step-title { display: flex; align-items: baseline; flex-wrap: wrap; gap: var(--space-3); }
@@ -63,9 +63,9 @@
   text-decoration: none; color: inherit;
 }
 a.cx-kpi:hover { border-color: var(--color-border-strong); border-top-color: var(--color-primary); }
-.cx-kpi.is-attention { border-top-color: #F59E0B; }
-.cx-kpi.is-risk { border-top-color: #FDA4AF; }
-.cx-kpi.is-good { border-top-color: #6EE7B7; }
+.cx-kpi.is-attention { border-top-color: var(--color-warning); }
+.cx-kpi.is-risk { border-top-color: var(--color-danger); }
+.cx-kpi.is-good { border-top-color: var(--color-success); }
 .cx-kpi-label { font-size: var(--text-sm); font-weight: var(--weight-medium); color: var(--color-text-secondary); }
 .cx-kpi-value { font-size: var(--type-h1); line-height: var(--type-h1-line); font-weight: 700; color: var(--color-text); font-variant-numeric: tabular-nums; }
 .cx-kpi-sub { font-size: var(--text-sm); color: var(--color-text-secondary); }
@@ -106,7 +106,7 @@ details.cx-collapse > .cx-collapse-body { padding: 0 var(--space-4) var(--space-
   text-align: left; padding: 8px var(--space-2);
   background: var(--color-surface-muted);
   border-top: 1px solid var(--color-border); border-bottom: 1px solid var(--color-border);
-  font-size: var(--type-label); font-weight: var(--weight-semibold); letter-spacing: 0.04em; text-transform: uppercase;
+  font-size: var(--type-label); font-weight: var(--weight-semibold);
   color: var(--color-text-secondary); white-space: nowrap;
 }
 .cx-table th:first-child, .cx-table td:first-child { padding-left: var(--space-4); }
@@ -179,3 +179,24 @@ details.cx-collapse > .cx-collapse-body { padding: 0 var(--space-4) var(--space-
 .cx-ask:hover { background: var(--color-primary-soft); border-color: var(--color-primary); color: var(--color-primary-press); }
 #assistantFab { display: none; }
 .topbar { min-height: 56px; }
+
+/* ---------- Quiet shell: menu items are rounded rows, no coloured stripes on cards ---------- */
+.nav-item { margin: 0 var(--space-2); padding: 0 10px; border-radius: 6px; }
+.nav-item.active { color: var(--sidebar-accent); }
+.nav-item.active::before { display: none; }
+.nav-more .nav-section-title { padding-left: 18px; }
+.cx-step { border-left: 1px solid var(--color-border); }
+.cx-kpi, .cx-kpi.is-attention, .cx-kpi.is-risk, .cx-kpi.is-good { border-top: 1px solid var(--color-border); }
+.cx-kpi.is-attention .cx-kpi-value { color: var(--color-warning-text); }
+.cx-kpi.is-risk .cx-kpi-value { color: var(--color-danger-text); }
+.cx-detail { border-top: 1px solid var(--color-border); }
+.cx-step-title strong { font-size: 18px; line-height: 24px; font-weight: 600; }
+.page-header h1, .cx-kpi-value, .cx-detail h2 { font-weight: 600; }
+
+/* ---------- Page tabs (UI.tabs): a count beside the label; "hot" when something there waits for the person ---------- */
+.cx-tabs { margin-top: var(--space-4); gap: var(--space-5); overflow-x: auto; }
+.cx-tabs button { white-space: nowrap; display: inline-flex; align-items: center; gap: 6px; }
+.cx-tabs .is-active { color: var(--color-primary); }
+.cx-tab-count { min-width: 20px; padding: 0 6px; border-radius: var(--radius-pill); background: var(--color-surface-sunken); color: var(--color-text-secondary); font-size: var(--text-xs); line-height: 18px; text-align: center; font-weight: var(--weight-medium); }
+.cx-tab-count.is-hot { background: var(--color-warning-soft); color: var(--color-warning-text); }
+[role="tabpanel"][hidden] { display: none; }

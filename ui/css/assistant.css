@@ -6,7 +6,7 @@
 .chat-msg.user { justify-content: flex-end; }
 .chat-avatar {
   width: 24px; height: 24px; border-radius: var(--radius-md); flex-shrink: 0;
-  background: var(--color-primary); color: #fff; font-size: 11px; font-weight: 700;
+  background: var(--color-primary); color: #fff; font-size: 12px; font-weight: 700;
   display: flex; align-items: center; justify-content: center;
 }
 .chat-bubble { font-size: var(--text-sm); line-height: 1.55; padding: 10px 14px; border-radius: var(--radius-xl); max-width: 78%; }
@@ -26,7 +26,7 @@
 .bubble-signal-text { flex: 1; }
 .bubble-signal-action { flex-shrink: 0; font-size: 0.9em; color: var(--color-link); text-decoration: underline; white-space: nowrap; }
 .bubble-section { margin-top: 10px; }
-.bubble-section-label { font-size: 10.5px; color: var(--color-text-muted); text-transform: uppercase; letter-spacing: 0.05em; font-weight: var(--weight-semibold); margin-bottom: 4px; }
+.bubble-section-label { font-size: 12px; color: var(--color-text-muted); font-weight: var(--weight-semibold); margin-bottom: 4px; }
 
 .chat-composer { display: flex; gap: 10px; align-items: center; padding: var(--space-3) 0 0; border-top: 1px solid var(--color-border); margin-top: var(--space-3); }
 .chat-composer input {
@@ -78,7 +78,7 @@
 .bubble-progress-bar-track { height: 6px; border-radius: 3px; overflow: hidden; display: flex; background: var(--color-surface-sunken); }
 .bubble-progress-bar-fill { background: var(--color-primary); height: 100%; }
 .bubble-progress-bar-remainder { background: var(--color-warning); height: 100%; opacity: 0.6; }
-.bubble-progress-card-sub { font-size: 11px; color: var(--color-text-muted); margin-top: 5px; }
+.bubble-progress-card-sub { font-size: 12px; color: var(--color-text-muted); margin-top: 5px; }
 .bubble-expandable { margin-top: 8px; }
 .bubble-expandable-toggle { display: inline-flex; align-items: center; gap: 4px; color: var(--color-link); font-size: var(--text-xs); cursor: pointer; text-decoration: underline; }
 .bubble-expandable-toggle i { font-size: 10px; transition: transform 0.15s ease; }
@@ -121,7 +121,7 @@
 .floating-panel.open { display: block; animation: panelIn 0.2s ease-out; }
 .floating-panel-header { padding: var(--space-3) var(--space-4); border-bottom: 1px solid var(--color-border); display: flex; align-items: center; justify-content: space-between; }
 .floating-panel-title { display: flex; align-items: center; gap: 8px; }
-.floating-panel-title .mark { width: 22px; height: 22px; font-size: 11px; }
+.floating-panel-title .mark { width: 22px; height: 22px; font-size: 12px; }
 .floating-panel-title span.name { font-size: var(--text-sm); font-weight: var(--weight-semibold); color: var(--color-text); }
 .floating-panel-body { padding: var(--space-3) var(--space-4); max-height: 300px; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; background: var(--color-surface-muted); }
 .floating-panel-composer { padding: 10px var(--space-4); border-top: 1px solid var(--color-border); display: flex; gap: 8px; align-items: center; }
@@ -139,10 +139,10 @@
 }
 .trail-entry-top { display: flex; justify-content: space-between; margin-bottom: 3px; }
 .trail-agent { font-size: var(--text-xs); font-weight: var(--weight-semibold); }
-.trail-time { font-size: 11px; color: var(--color-text-muted); }
+.trail-time { font-size: 12px; color: var(--color-text-muted); }
 .trail-skill { font-size: var(--text-xs); color: var(--color-text); margin-bottom: 2px; font-family: var(--font-code); }
-.trail-meta { font-size: 11px; color: var(--color-text-muted); }
-.trail-detail { margin-top: 7px; padding-top: 7px; border-top: 1px dashed var(--color-border); font-size: 11px; font-family: var(--font-code); color: var(--color-text-secondary); white-space: pre-wrap; display: none; }
+.trail-meta { font-size: 12px; color: var(--color-text-muted); }
+.trail-detail { margin-top: 7px; padding-top: 7px; border-top: 1px dashed var(--color-border); font-size: 12px; font-family: var(--font-code); color: var(--color-text-secondary); white-space: pre-wrap; display: none; }
 .trail-entry.expanded .trail-detail { display: block; }
 .trail-drawer {
   position: fixed; top: 0; right: 0; height: 100vh; width: 360px;

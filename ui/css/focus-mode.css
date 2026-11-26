@@ -130,9 +130,9 @@ body.focus-mode-active {
   padding: 8px 16px 8px 0;
   color: var(--text-muted);
   font-weight: 600;
-  font-size: 11px;
+  font-size: 12px;
   letter-spacing: 0.4px;
-  text-transform: uppercase;
+ 
   border-bottom: 1px solid var(--border-strong);
 }
 .fm-answer td {
@@ -180,9 +180,9 @@ body.focus-mode-active {
   gap: 10px;
 }
 .fm-sparkline-title {
-  font-size: 10.5px;
+  font-size: 12px;
   color: var(--text-muted);
-  text-transform: uppercase;
+ 
   letter-spacing: 0.4px;
   white-space: nowrap;
 }
@@ -194,7 +194,7 @@ body.focus-mode-active {
   gap: 5px;
   white-space: nowrap;
 }
-.fm-sparkline-values i { font-size: 11px; color: var(--text-muted); }
+.fm-sparkline-values i { font-size: 12px; color: var(--text-muted); }
 .fm-spark-up { color: var(--success-text); font-weight: 600; }
 .fm-spark-down { color: var(--danger-text); font-weight: 600; }
 .fm-sparkline-canvas-box { height: 90px; }
@@ -212,9 +212,9 @@ body.focus-mode-active {
 /* ---------- Briefing section labels â€” quiet, matching the sparkline
    title treatment, not bold headers, per the report's calm typography ---------- */
 .fm-section-label {
-  font-size: 10.5px;
+  font-size: 12px;
   color: var(--text-muted);
-  text-transform: uppercase;
+ 
   letter-spacing: 0.4px;
   margin-bottom: 8px;
 }
@@ -325,7 +325,7 @@ body.focus-mode-active {
 .fm-hint {
   position: absolute; top: 20px; left: 50%; transform: translateX(-50%);
   z-index: 3;
-  font-family: var(--font-mono); font-size: 10.5px; color: var(--text-muted);
+  font-family: var(--font-mono); font-size: 12px; color: var(--text-muted);
   opacity: 0.55;
 }
 .fm-hint span {
@@ -439,7 +439,7 @@ body.focus-mode-active {
 }
 .fm-progress-bar-fill { background: var(--accent); height: 100%; }
 .fm-progress-bar-remainder { background: var(--warning); height: 100%; }
-.fm-progress-card-sub { font-size: 10.5px; color: var(--text-muted); margin-top: 6px; }
+.fm-progress-card-sub { font-size: 12px; color: var(--text-muted); margin-top: 6px; }
 
 /* ---------- Expandable inline detail list ---------- */
 .fm-expandable { margin: 6px 0 20px; }
@@ -454,7 +454,7 @@ body.focus-mode-active {
   text-decoration-color: var(--accent-dim);
 }
 .fm-expandable-toggle:hover { color: var(--color-primary-press); }
-.fm-expandable-toggle i { font-size: 11px; transition: transform 0.15s ease; }
+.fm-expandable-toggle i { font-size: 12px; transition: transform 0.15s ease; }
 .fm-expandable.open .fm-expandable-toggle i { transform: rotate(90deg); }
 .fm-expandable-body { display: none; margin-top: 10px; padding-left: 2px; }
 .fm-expandable.open .fm-expandable-body { display: block; }
