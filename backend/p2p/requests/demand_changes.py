@@ -530,7 +530,8 @@ class Applier:
     # -- after the commit ---------------------------------------------------------------------------
 
     def finish(self) -> None:
-        """Requests cut to nothing are cancelled and requesters told; each case is opened. Commits."""
+        """Requests cut to nothing are cancelled and requesters told; each case is opened; the order source of a request
+        line the ERP cancelled stops (WP10 6.4). Commits."""
         cancelled = set(reservation.settle(self.db, self.tenant, self.cuts, why="The ERP's demand changed"))
         by_id = {c.id: c for c in self.changes}
         for change in self.changes:
@@ -549,6 +550,15 @@ class Applier:
                 {"e": _json(change.effects()), "m": change.mr_no, "i": change.id},
             ).scalar_one()
             change.applied_at = row.isoformat()
+        self.db.commit()
+        # a request line the cut cancelled takes its order source with it: the order waits for the buyer's proposal
+        from p2p.orders import sources as po_sources  # noqa: PLC0415 - orders build on requests
+
+        stopped = {(c.request_no, c.line_no) for c in self.cuts if c.qty_after == 0}
+        for request_no, line_no in sorted(stopped):
+            po_sources.request_line_cancelled(
+                self.db, request_no, line_no, "the ERP's demand changed", tenant=self.tenant
+            )
         self.db.commit()
 
 

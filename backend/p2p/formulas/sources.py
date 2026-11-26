@@ -34,6 +34,18 @@ class Source:
         return self.qty - self.received
 
 
+@dataclass(frozen=True)
+class Share:
+    """A quantity of one receipt or payment that belongs to one request line behind an order line, and where it is
+    charged: that source's cost centre and GL account."""
+
+    request_no: str
+    line_no: int
+    qty: Decimal
+    cost_centre_code: str | None = None
+    gl_code: str | None = None
+
+
 def spread(qty: Decimal, sources: Sequence[Source], order: str = EARLIEST) -> list[Allocation]:
     """Share `qty` received over the sources, each up to what it still needs: earliest need first by default. A source
     that receives nothing is left out."""

@@ -147,6 +147,7 @@ PROPOSALS = {
     "supplier.set_bank": ("Supplier bank change", "#/vendors"),
     "supplier.approve_category": ("Supplier category", "#/vendors"),
     "po.accept_variance": ("Order variance", "#/purchase-orders"),
+    "po.reduce_source": ("Reduce an order line", "#/purchase-orders"),
     "po.supplier_price": ("Supplier price change", "#/purchase-orders"),
     "contract.price_version": ("Contract price change", "#/contracts"),
     "receipt.unordered": ("Goods without an order", "#/receive-without-order"),

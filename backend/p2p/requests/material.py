@@ -541,7 +541,7 @@ def places_of(db: Session, *, po_no: str | None = None, request_no: str | None =
             "join material_request_line m on m.id = b.mr_line_id "
             "where m.status = 'open' and ((cast(:r as text) is not null and b.request_no = :r) or "
             "(cast(:p as text) is not null and (b.request_no, b.request_line_no) in "
-            "(select request_no, request_line_no from po_line where po_no = :p)))"
+            "(select request_no, request_line_no from po_line_source where po_no = :p and status <> 'cancelled')))"
         ),
         {"r": request_no, "p": po_no},
     ).all()

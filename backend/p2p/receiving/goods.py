@@ -31,6 +31,7 @@ from p2p.formulas import receiving as rules
 from p2p.formulas.calendar import IST, business_today
 from p2p.formulas.money import format_qty
 from p2p.invoices import tolerances
+from p2p.orders import sources as po_sources
 from p2p.platform import audit, notifications, numbering, reference, tasks
 from p2p.platform.sod import Actor, user
 from p2p.receiving import batches, quality
@@ -210,8 +211,9 @@ def count_accepted(
 ) -> None:
     """What was accepted (or confirmed, for a service) counts against the order line, and stocked goods go into stock
     (unless they are there already, in quarantine: `in_stock`). A stocked line's accepted goods are spent against its
-    budget now, at the order price (D-10). `move_stock` is False for a receipt from the ERP: its stock comes through the
-    stock import (OP-17). The movement carries the line's batch, when it has one."""
+    budget now, at the order price (D-10), one charge for each request line behind the order line (`po_line_source`).
+    `move_stock` is False for a receipt from the ERP: its stock comes through the stock import (OP-17). The movement
+    carries the line's batch, when it has one."""
     if accepted <= 0:
         return
     total = Decimal(line["received_qty"]) + accepted
@@ -238,7 +240,9 @@ def count_accepted(
                 "lot": lot_id,
             },
         )
-    budget_ledger.post_receipt(db, gr_no, po["no"], int(line["line_no"]), accepted, as_of, actor)
+    # the accepted quantity is shared to the request lines behind the order line, earliest need first (6.2)
+    shares = po_sources.receive(db, po["no"], int(line["line_no"]), accepted)
+    budget_ledger.post_receipt(db, gr_no, po["no"], int(line["line_no"]), accepted, as_of, actor, shares=shares)
 
 
 def refresh_order(db: Session, po_no: str, *, fallback_to: str | None = None) -> str:
@@ -269,14 +273,15 @@ def uncount(
     actor: Actor,
 ) -> Decimal:
     """Take a counted quantity back off the order line (a counted return, or a receipt reversal): the line and the order
-    take their status from the lines, and the budget takes back what the goods spent. The caller commits. Returns the
-    quantity the line has received now."""
+    take their status from the lines, the request lines behind it give the quantity back latest need first, and the
+    budget takes back what the goods spent. The caller commits. Returns the quantity the line has received now."""
     left = max(Decimal(line["received_qty"]) - qty, Decimal(0))
     db.execute(
         text("update po_line set received_qty = :t, status = :s where po_no = :p and line_no = :l"),
         {"t": left, "s": rules.line_status(Decimal(line["qty"]), left), "p": po["no"], "l": line["line_no"]},
     )
-    budget_ledger.post_reversal(db, gr_no, po["no"], int(line["line_no"]), qty, as_of, source, actor)
+    shares = po_sources.take_back(db, po["no"], int(line["line_no"]), qty)
+    budget_ledger.post_reversal(db, gr_no, po["no"], int(line["line_no"]), qty, as_of, source, actor, shares=shares)
     return left
 
 
@@ -876,9 +881,13 @@ def tell_requesters(db: Session, tenant: str, gr_no: str, *, inspected: bool = F
         rows = (
             db.execute(
                 text(
-                    "select g.po_line_no, l.description, l.uom, l.request_no, g.qty_received, g.qty_accepted, g.qty_rejected, "
-                    "g.qty_excess from gr_line g join po_line l on l.po_no = g.po_no and l.line_no = g.po_line_no "
-                    "where g.gr_no = :n order by g.po_line_no"
+                    "select g.po_line_no, l.description, l.uom, s.request_no, s.qty as source_qty, "
+                    "g.qty_received, g.qty_accepted, g.qty_rejected, g.qty_excess, "
+                    "count(*) over (partition by g.po_line_no) as sources "
+                    "from gr_line g join po_line l on l.po_no = g.po_no and l.line_no = g.po_line_no "
+                    "left join po_line_source s on s.po_no = g.po_no and s.po_line_no = g.po_line_no "
+                    "and s.status <> 'cancelled' "
+                    "where g.gr_no = :n order by g.po_line_no, s.need_by, s.request_no"
                 ),
                 {"n": gr_no},
             )
@@ -887,7 +896,7 @@ def tell_requesters(db: Session, tenant: str, gr_no: str, *, inspected: bool = F
         )
         po = db.execute(text("select buyer, status from po where no = :p"), {"p": gr["po_no"]}).mappings().one()
         told = 0
-        wanted = {r["request_no"] for r in rows}
+        wanted = {str(r["request_no"]) for r in rows if r["request_no"]}
         people: dict[str, list[Any]] = {}
         for request_no in sorted(wanted):
             who = db.execute(text("select requester from request where no = :r"), {"r": request_no}).scalar()
@@ -899,10 +908,15 @@ def tell_requesters(db: Session, tenant: str, gr_no: str, *, inspected: bool = F
             uid = notifications.login_of(db, tenant, code)
             if uid is None:
                 continue
-            lines = []
+            by_line: dict[int, dict[str, Any]] = {}
             for r in rows:
                 if r["request_no"] not in mine:
                     continue
+                entry = by_line.setdefault(int(r["po_line_no"]), {"row": r, "shares": []})
+                entry["shares"].append((str(r["request_no"]), r["source_qty"]))
+            lines = []
+            for entry in by_line.values():
+                r = entry["row"]
                 what = f"{r['description'] or 'Item'} ({r['uom'] or 'units'})"
                 if r["qty_accepted"] is None:
                     lines.append(f"- {what}: {format_qty(r['qty_received'])} received, waiting for inspection")
@@ -912,6 +926,8 @@ def tell_requesters(db: Session, tenant: str, gr_no: str, *, inspected: bool = F
                     )
                 else:
                     lines.append(f"- {what}: {format_qty(r['qty_accepted'])} accepted")
+                if int(r["sources"]) > 1:  # a consolidated line: say how much of it was for which request
+                    lines.append("  " + ", ".join(f"{format_qty(qty or 0)} for {no}" for no, qty in entry["shares"]))
                 if Decimal(r["qty_excess"] or 0) > 0:
                     lines.append(
                         f"  {format_qty(r['qty_excess'])} above the order held in quarantine; the buyer decides"

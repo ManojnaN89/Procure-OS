@@ -760,3 +760,11 @@ order line per quote, which is why the "ordered once" key is `(request_no, reque
 request line. `po_line.request_no` / `request_line_no` stay and mean the earliest-need source, NULL when a line serves
 several; `po.request_no` stays the leading request. The view `po_request` (po_no, request_no, qty) is the truth of every
 request a purchase order serves, and a cancelled source stays as history but counts in neither.
+
+A receipt on a consolidated line is shared to its sources earliest need first, each up to what it still needs, and a
+rejection (a return, a reversal, or the quantity an inspection rejects) is taken back latest need first
+(`formulas/sources.spread`, `return_of`), so a source's `received_qty` is that request line's own quantity; the stock
+is posted once at the item and place. `budget_actual` is written once for each source at its own cost centre and GL
+account, split again by that source's allocation parts, and the rows add up to the accepted value. A source whose
+request line is cancelled stops without touching the order: the order line is reduced only when a person approves the
+proposal `po.reduce_source` (a source that has all arrived closes instead).
