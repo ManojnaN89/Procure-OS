@@ -328,7 +328,11 @@ def rfq_document(db: Session, rfq_no: str, supplier_code: str) -> bytes:
     )
     doc.space(3)
 
-    rows: list[list[Any]] = [["#", "Item", "Description and specification", "Qty", "Unit", "Needed by", "Deliver to"]]
+    rows: list[list[Any]] = [
+        ["#", "Item"]
+        + (["Request"] if rfq["type"] == "combined" else [])
+        + ["Description and specification", "Qty", "Unit", "Needed by", "Deliver to"]
+    ]
     for ln in lines_:
         detail = [str(ln["description"] or "")]
         if ln["specification"]:
@@ -341,6 +345,7 @@ def rfq_document(db: Session, rfq_no: str, supplier_code: str) -> bytes:
             [
                 str(ln["line_no"]),
                 ln["item_code"] or "",
+                *([str(ln["request_no"] or "")] if rfq["type"] == "combined" else []),
                 doc.p("\n".join(detail), doc.small),
                 format_qty(ln["qty"]),
                 ln["uom"] or "",
@@ -348,7 +353,10 @@ def rfq_document(db: Session, rfq_no: str, supplier_code: str) -> bytes:
                 place,
             ]
         )
-    doc.lines(rows, [7, 20, 75, 16, 11, 22, 29], (3, 5))
+    if rfq["type"] == "combined":  # the lines come from several requests: each shows the request it buys for
+        doc.lines(rows, [7, 18, 16, 61, 16, 11, 22, 29], (4, 6))
+    else:
+        doc.lines(rows, [7, 20, 75, 16, 11, 22, 29], (3, 5))
 
     doc.add(
         doc.p(f"Delivery terms: {rfq['delivery_terms'] or 'delivered to the address above'}"),

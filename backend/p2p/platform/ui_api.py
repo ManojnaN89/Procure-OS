@@ -1128,10 +1128,13 @@ def change_route(
         raise HTTPException(409, str(exc)) from None
 
 
-def _rfq_for(r: dict[str, Any]) -> str:
-    """What an RFQ asks prices for: its request, or (a period RFQ) its period."""
+def _rfq_for(r: dict[str, Any], requests: int | None = None) -> str:
+    """What an RFQ asks prices for: its request, its period (a period RFQ), or its several requests (a combined one)."""
     if r.get("kind") == "period" and r.get("period_from") and r.get("period_to"):
         return f"{r['period_from']:%d %b %Y} to {r['period_to']:%d %b %Y}"
+    if r.get("type") == "combined":
+        how_many = requests if requests is not None else int(r.get("requests") or 0)
+        return count(how_many, "request")
     return str(r["request_no"])
 
 
@@ -1139,10 +1142,11 @@ def _rfq_for(r: dict[str, Any]) -> str:
 def list_rfqs(db: Db, ctx: Ctx, kind: str | None = None) -> list[dict[str, Any]]:
     rows = _rows(
         db,
-        "select r.no, r.status, r.due_date, r.request_no, r.created_at, r.proposal_id, r.kind, r.period_from, "
-        "r.period_to, r.confirmed_by, r.confirmed_at, r.review_task_id, c.name as category, "
+        "select r.no, r.status, r.due_date, r.request_no, r.created_at, r.proposal_id, r.kind, r.type, "
+        "r.period_from, r.period_to, r.confirmed_by, r.confirmed_at, r.review_task_id, c.name as category, "
         "(select p.status from proposal p where p.id = r.proposal_id) as proposal_status, "
         "(select count(*) from rfq_line l where l.rfq_no = r.no) as items, "
+        "(select count(distinct l.request_no) from rfq_line l where l.rfq_no = r.no) as requests, "
         "(select count(*) from rfq_supplier s where s.rfq_no = r.no) as vendors, "
         "(select count(distinct q.supplier_code) from quote q where q.rfq_no = r.no) as quoted "
         "from rfq r left join item_category c on c.code = r.category_code "
@@ -1154,6 +1158,7 @@ def list_rfqs(db: Db, ctx: Ctx, kind: str | None = None) -> list[dict[str, Any]]
             "id": r["no"],
             "title": f"{r['category'] or 'Quotation request'}: {count(r['items'], 'item')} for {_rfq_for(r)}",
             "kind": r["kind"],
+            "type": r["type"],
             "period_from": r["period_from"].isoformat() if r["period_from"] else None,
             "period_to": r["period_to"].isoformat() if r["period_to"] else None,
             "confirmed_by": r["confirmed_by"],
@@ -1183,7 +1188,9 @@ def get_rfq(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
     r = rows[0]
     lines = _rows(
         db,
-        "select l.*, d.suggested_qty, d.suggestion, sd.route, sd.route_rule, sd.reason "
+        "select l.*, d.suggested_qty, d.suggestion, sd.route, sd.route_rule, sd.reason, "
+        "(select c.proposal_id from consolidation_line c where c.request_no = l.request_no "
+        "and c.request_line_no = l.request_line_no order by c.proposal_id desc limit 1) as consolidation_proposal_id "
         "from rfq_line l left join period_demand_line d on d.id = l.period_line_id "
         "left join sourcing_decision sd on sd.request_no = l.request_no and sd.line_no = l.request_line_no "
         "where l.rfq_no = :n order by l.line_no",
@@ -1223,8 +1230,10 @@ def get_rfq(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
 
     return {
         "id": r["no"],
-        "title": f"{r['category'] or 'Quotation request'}: {count(len(lines), 'item')} for {_rfq_for(r)}",
+        "title": f"{r['category'] or 'Quotation request'}: {count(len(lines), 'item')} for "
+        f"{_rfq_for(r, len({line['request_no'] for line in lines if line['request_no']}))}",
         "kind": r["kind"],
+        "type": r["type"],
         "period_from": r["period_from"].isoformat() if r["period_from"] else None,
         "period_to": r["period_to"].isoformat() if r["period_to"] else None,
         "review_task_id": r["review_task_id"],
@@ -1258,6 +1267,7 @@ def get_rfq(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
                 "suggestion": line["suggestion"],
                 "request_no": line["request_no"],
                 "request_line_no": line["request_line_no"],
+                "consolidation_proposal_id": line["consolidation_proposal_id"],
                 "route": line["route"],
                 "route_rule": line["route_rule"],
                 "reason": line["reason"],

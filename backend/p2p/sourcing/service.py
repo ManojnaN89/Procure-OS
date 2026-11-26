@@ -611,6 +611,77 @@ def _path_changed(db: Session, tenant: str, request_no: str, line_no: int, rec_i
     worker.enqueue(tenant, "order_request", {"request_no": request_no})
 
 
+@dataclass(frozen=True)
+class DraftLine:
+    """One line a new request for quotation asks about, and the request line behind it (none for a period RFQ)."""
+
+    request_no: str | None
+    request_line_no: int | None
+    item_code: str | None
+    description: str | None
+    qty: Decimal
+    uom: str | None
+    need_by: date | None
+
+
+def write_rfq(
+    db: Session,
+    actor: Actor,
+    *,
+    no: str,
+    buyer: str | None,
+    request_no: str | None,
+    category: str | None,
+    due: date,
+    note: str | None,
+    min_quotes: int,
+    min_rule: str | None,
+    location: str | None,
+    lines: list[DraftLine],
+    suppliers: list[Invitee],
+    rfq_type: str = "commercial",
+    after: dict[str, Any] | None = None,
+) -> None:
+    """Write a request for quotation with its lines and the suppliers asked, and record it. Does not commit or send.
+
+    `request_no` is the request when one request is quoted; None for a period RFQ and for a combined one, whose lines
+    each carry their own request. `rfq_type` is 'combined' when the lines come from several requests.
+    """
+    db.execute(
+        text(
+            "insert into rfq (no, buyer, request_no, category_code, due_date, status, note, min_quotes, min_quotes_rule, "
+            "delivery_location, type) values (:no, :buyer, :req, :cat, :due, 'draft', :note, :mq, :mqr, :loc, :type)"
+        ),
+        {
+            "no": no, "buyer": buyer, "req": request_no, "cat": category, "due": due, "note": note, "mq": min_quotes,
+            "mqr": min_rule, "loc": location, "type": rfq_type,
+        },
+    )  # fmt: skip
+    for n, line in enumerate(lines, start=1):
+        db.execute(
+            text(
+                "insert into rfq_line (rfq_no, line_no, request_no, request_line_no, item_code, description, qty, uom, need_by) "
+                "values (:r, :n, :req, :rl, :item, :d, :q, :u, :need)"
+            ),
+            {
+                "r": no, "n": n, "req": line.request_no, "rl": line.request_line_no, "item": line.item_code,
+                "d": line.description, "q": line.qty, "u": line.uom, "need": line.need_by,
+            },
+        )  # fmt: skip
+    for s in suppliers:
+        db.execute(
+            text("insert into rfq_supplier (rfq_no, supplier_code, email) values (:r, :s, :e)"),
+            {"r": no, "s": s.code, "e": s.email},
+        )
+    audit.record(
+        db, actor, "rfq.create", "rfq", no,
+        after={
+            **(after or {}), "category": category, "lines": len(lines),
+            "suppliers": [s.code for s in suppliers], "due_date": due,
+        },
+    )  # fmt: skip
+
+
 def _quotation(
     db: Session,
     req: dict[str, Any],
@@ -658,62 +729,18 @@ def _quotation(
     if invited and len(invited) < min_quotes:
         note = f"Only {count(len(invited), 'supplier')} {'is' if len(invited) == 1 else 'are'} approved for {category}; at least {min_quotes} quotes are wanted"
         result.notes.append(note)
-    db.execute(
-        text(
-            "insert into rfq (no, buyer, request_no, category_code, due_date, status, note, min_quotes, "
-            "min_quotes_rule, delivery_location) values (:no, :buyer, :req, :cat, :due, 'draft', :note, :mq, :mqr, :loc)"
-        ),
-        {
-            "no": rfq_no,
-            "buyer": cat[2] if cat else None,
-            "req": req["no"],
-            "cat": category,
-            "due": due,
-            "note": note,
-            "mq": min_quotes,
-            "mqr": min_rule,
-            "loc": location,
-        },
-    )
-    for n, (line, outcome) in enumerate(group, start=1):
-        db.execute(
-            text(
-                "insert into rfq_line (rfq_no, line_no, request_no, request_line_no, item_code, description, qty, uom, need_by) "
-                "values (:r, :n, :req, :rl, :item, :d, :q, :u, :need)"
-            ),
-            {
-                "r": rfq_no,
-                "n": n,
-                "req": req["no"],
-                "rl": line["line_no"],
-                "item": line["item_code"],
-                "d": line["name"],
-                "q": line["qty"],
-                "u": line["uom"],
-                "need": line["need_by"],
-            },
-        )
+    write_rfq(
+        db, actor, no=rfq_no, buyer=cat[2] if cat else None, request_no=req["no"], category=category, due=due,
+        note=note, min_quotes=min_quotes, min_rule=min_rule, location=location,
+        lines=[
+            DraftLine(req["no"], line["line_no"], line["item_code"], line["name"], line["qty"], line["uom"], line["need_by"])
+            for line, _ in group
+        ],
+        suppliers=invited, after={"request": req["no"]},
+    )  # fmt: skip
+    for _, outcome in group:
         outcome.rfq_no, outcome.min_quotes = rfq_no, min_quotes
         outcome.reason = f"{outcome.reason}; quotes asked from {len(invited)} suppliers in {rfq_no}"
-    for s in invited:
-        db.execute(
-            text("insert into rfq_supplier (rfq_no, supplier_code, email) values (:r, :s, :e)"),
-            {"r": rfq_no, "s": s.code, "e": s.email},
-        )
-    audit.record(
-        db,
-        actor,
-        "rfq.create",
-        "rfq",
-        rfq_no,
-        after={
-            "request": req["no"],
-            "category": category,
-            "lines": len(group),
-            "suppliers": [s.code for s in invited],
-            "due_date": due,
-        },
-    )
     result.rfqs.append(rfq_no)
 
 
@@ -1023,7 +1050,9 @@ def confirm_send(db: Session, rfq_no: str, actor: Actor) -> None:
     """Ask a buyer to confirm sending an RFQ that went out to nobody yet, once someone is invited to it."""
     row = db.execute(
         text(
-            "select q.request_no, r.total_value from rfq q left join request r on r.no = q.request_no where q.no = :n"
+            "select q.request_no, coalesce(r.total_value, (select sum(x.total_value) from request x "
+            "join rfq_line l on l.request_no = x.no where l.rfq_no = q.no)) "
+            "from rfq q left join request r on r.no = q.request_no where q.no = :n"
         ),
         {"n": rfq_no},
     ).one()
@@ -1094,10 +1123,21 @@ def items_text(rfq: dict[str, Any], lines: list[dict[str, Any]]) -> str:
 
 
 def rfq_lines(db: Session, rfq_no: str) -> list[dict[str, Any]]:
-    """The RFQ's lines as stored, in order: what the invitation mail, the Excel quote form and the pages read."""
+    """The RFQ's lines as stored, in order: what the invitation mail, the Excel quote form and the pages read.
+
+    A line of a combined RFQ keeps its own request; `consolidation_proposal_id` names the group it was taken from when
+    a consolidation proposal held it (the link is read from `consolidation_line`, never stored on the RFQ).
+    """
     return [
         dict(r)
-        for r in db.execute(text("select * from rfq_line where rfq_no = :n order by line_no"), {"n": rfq_no}).mappings()
+        for r in db.execute(
+            text(
+                "select l.*, (select c.proposal_id from consolidation_line c where c.request_no = l.request_no "
+                "and c.request_line_no = l.request_line_no order by c.proposal_id desc limit 1) as consolidation_proposal_id "
+                "from rfq_line l where l.rfq_no = :n order by l.line_no"
+            ),
+            {"n": rfq_no},
+        ).mappings()
     ]
 
 
