@@ -675,12 +675,14 @@ def test_a_document_named_by_the_statement_is_ours_even_when_it_reached_our_book
 def test_given_a_difference_when_ap_explains_it_then_who_and_why_are_kept_and_a_matched_line_is_refused(
     ledger: Session, outbox: Outbox
 ) -> None:  # noqa: F811
+    _finance, _, ap = _people(ledger)
     po_no, _ = _goods(ledger, qty="10", price="100")
     inv = _invoice(ledger, po_no, number="S1-99")
     data = (
         "date,type,document_no,amount,reference\n"
         f"2026-11-06,invoice,S1-99,{ledger.execute(text('select total from invoice where no = :n'), {'n': inv.no}).scalar_one()},\n"
         "2026-11-06,invoice,NOPE,100.00,\n"
+        "2026-11-06,invoice,NOPE-API,200.00,\n"
     ).encode()
     got = vendor_statement.import_statement(ledger, "S1", data, "s.csv", 1,
                                             period_from=date(2026, 11, 1), period_to=date(2026, 11, 30))  # fmt: skip
@@ -692,6 +694,13 @@ def test_given_a_difference_when_ap_explains_it_then_who_and_why_are_kept_and_a_
     assert _audit(ledger, "vendor_statement.resolve") == 1
     with pytest.raises(InvoiceError, match="already"):
         vendor_statement.resolve(ledger, got["id"], line["id"], "again", 4)
+    api_line = next(r for r in got["results"] if r["doc_no"] == "NOPE-API")
+    explained = client.post(
+        f"/api/reconciliation/vendor-statements/{got['id']}/lines/{api_line['row_no']}/resolve",
+        json={"note": "Supplier's own charge"},
+        headers=_headers(ledger.info["slug"], ap, "AP"),
+    )
+    assert explained.status_code == 200 and explained.json()["resolved_by"] == str(ap)
 
 
 def test_given_a_bank_line_that_is_no_payment_of_ours_when_marked_then_it_leaves_the_open_list(

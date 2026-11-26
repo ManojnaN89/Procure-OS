@@ -14,6 +14,7 @@ from test_orders import _headers, shop  # noqa: F401 - fixtures
 from test_receiving import _receive, store  # noqa: F401 - fixtures
 from test_sourcing import PASSWORD, Outbox, db, outbox  # noqa: F401 - fixtures
 
+from p2p.formulas.calendar import IST, business_now, pin_today
 from p2p.invoices import service as invoices
 from p2p.platform import (
     exception_cases,
@@ -132,6 +133,23 @@ def test_given_a_price_block_a_held_lot_a_failed_mail_and_a_failed_job_when_the_
 
     assert (second["created"], second["moved"], second["resolved"]) == (0, 0, 0)
     assert len(_cases(ledger)) == len(cases)  # one case per key
+
+
+def test_the_default_sweep_opens_a_case_on_the_pinned_business_day(ledger: Session, outbox: Outbox) -> None:  # noqa: F811
+    po_no, _ = _goods(ledger, qty="10", price="1000")
+    ap = _ap(ledger)
+    held = _invoice(ledger, po_no, "10", "1060", number="SW-PIN", user=ap)
+    pin_today(TODAY)
+    try:
+        assert business_now() == datetime(2026, 11, 6, 9, tzinfo=IST)
+        exception_cases.sweep(ledger, ledger.info["slug"])
+    finally:
+        pin_today(None)
+
+    case = _case_for(ledger, f"invoice:{held.no}")
+    assert case["due_at"].astimezone(IST).date() == date(2026, 11, 9)
+    opened = ledger.execute(text("select created_at from task where id = :i"), {"i": case["id"]}).scalar_one()
+    assert opened.astimezone(IST).date() == TODAY
 
 
 def test_when_the_next_step_changes_the_case_moves_and_its_deadline_restarts(ledger: Session, outbox: Outbox) -> None:  # noqa: F811

@@ -328,8 +328,8 @@ def enter_invoice(
     try:
         data = invoices.InvoiceIn(
             supplier_code=str(payload["supplier_code"]),
-            supplier_invoice_no=str(payload["number"]),
-            invoice_date=_date(payload["date"], "date"),
+            supplier_invoice_no=str(payload.get("number") or payload["supplier_invoice_no"]),
+            invoice_date=_date(payload.get("date") or payload["invoice_date"], "date"),
             type=str(payload.get("type") or "invoice"),
             supplier_gstin=payload.get("supplier_gstin") or None,
             buyer_gstin=payload.get("buyer_gstin") or None,
@@ -496,10 +496,10 @@ def release(
 
 
 @router.post("/invoices/{no}/query")
-def send_query(
-    no: str, payload: dict[str, Any], db: Db, ctx: Annotated[routing.TenantContext, Depends(require("invoice.match"))]
-) -> dict[str, Any]:
+def send_query(no: str, payload: dict[str, Any], db: Db, ctx: Ctx) -> dict[str, Any]:
     """AP sends its edited query to the supplier: through the outbox, never from the agent (11.9.2)."""
+    if not (can_anywhere(db, ctx.user_id, "invoice.match") or can_anywhere(db, ctx.user_id, "invoice.approve")):
+        raise HTTPException(403, "Not allowed: invoice.match or invoice.approve")
     subject = str(payload.get("subject") or "").strip()
     body = str(payload.get("body") or "").strip()
     if not subject or not body:

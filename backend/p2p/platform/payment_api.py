@@ -6,7 +6,7 @@ from datetime import date
 from decimal import Decimal
 from typing import Annotated, Any, TypeVar
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
@@ -383,11 +383,9 @@ def failed(
     proof: Annotated[UploadFile | None, File()] = None,
 ) -> dict[str, Any]:
     on = _date(value_date or business_today().isoformat(), "value_date")
-    evidence = _proof(proof, need=bank_line_id is None)
+    evidence = _proof(proof, need=False)
     if not reason.strip():
         raise HTTPException(422, "a reason is needed")
-    if bank_line_id is None and evidence is None:
-        raise HTTPException(422, "give the bank's line or a proof")
     return _call(lambda: settlement.failed(
         db, no, ctx.user_id, reason=reason, value_date=on, bank_line_id=bank_line_id,
         evidence=evidence, tenant=ctx.slug,
@@ -412,13 +410,33 @@ def reverse(
 
 
 @router.post("/payment-runs/statement")
-def import_bank_statement(
-    payload: dict[str, Any], db: Db, ctx: Annotated[routing.TenantContext, Depends(require("payment.propose"))]
+async def import_bank_statement(
+    request: Request,
+    db: Db,
+    ctx: Annotated[routing.TenantContext, Depends(require("payment.propose"))],
 ) -> dict[str, Any]:
-    """The bank's statement as CSV text. A debit line settles its own payment; credits that may be returns are listed."""
-    csv_text = payload.get("csv")
+    """The bank's statement as CSV text or an uploaded CSV. A debit settles its payment; possible returns are listed."""
+    content_type = request.headers.get("content-type", "")
+    if content_type.startswith("multipart/form-data"):
+        form = await request.form()
+        upload = form.get("file")
+        if upload is None or not hasattr(upload, "read"):
+            raise HTTPException(422, "upload the statement in 'file'")
+        data = await upload.read(2_000_001)
+        if len(data) > 2_000_000:
+            raise HTTPException(422, "the statement is too large")
+        try:
+            csv_text = data.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            raise HTTPException(422, "the statement must be a UTF-8 CSV file") from None
+    else:
+        try:
+            payload = await request.json()
+        except ValueError:
+            raise HTTPException(422, "send the statement as JSON or upload a CSV file") from None
+        csv_text = payload.get("csv") if isinstance(payload, dict) else None
     if not isinstance(csv_text, str) or not csv_text.strip():
-        raise HTTPException(422, "send the statement as CSV text in 'csv'")
+        raise HTTPException(422, "send the statement as CSV text in 'csv' or upload a CSV file")
     if len(csv_text) > 2_000_000:
         raise HTTPException(422, "the statement is too large")
     try:

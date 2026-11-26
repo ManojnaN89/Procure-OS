@@ -95,8 +95,20 @@ def test_a_signed_bank_charge_nobody_paid_is_kept_for_a_person(ledger: Session, 
     assert (got["lines"], got["skipped"]) == (1, 0) and got["settled"] == []
     assert got["for_a_person"] and got["for_a_person"][0]["amount"] == "17.70"
     assert ledger.execute(
-        text("select direction, amount, status from bank_statement_line where utr is null")
-    ).one() == ("debit", D("17.70"), "open")
+        text("select direction, narration, amount, status from bank_statement_line where utr is null")
+    ).one() == ("debit", "CHG000001 BANK CHARGES", D("17.70"), "open")
+
+
+def test_a_signed_credit_return_keeps_both_reference_and_narration() -> None:
+    lines, bad, skipped = statement.parse(
+        "date,amount,reference,narration\n2026-11-13,1180.00,PAY-1,NEFT RTN BENEFICIARY A/C CLOSED\n"
+    )
+
+    assert (len(lines), bad, skipped) == (1, [], 0)
+    line = lines[0]
+    assert line.direction == "credit" and line.reference == "PAY-1"
+    assert line.narration == "NEFT RTN BENEFICIARY A/C CLOSED"
+    assert "PAY-1" in line.text and "BENEFICIARY" in line.text
 
 
 def test_the_same_statement_twice_changes_nothing_the_second_time(ledger: Session, outbox: Outbox) -> None:  # noqa: F811
@@ -237,5 +249,9 @@ def test_finance_imports_the_statement_over_the_api_and_others_cannot(ledger: Se
     done = client.post("/api/payment-runs/statement", json={"csv": csv}, headers=h_fin)
 
     assert done.status_code == 200 and [s["payment"] for s in done.json()["settled"]] == [pay_no]
+    uploaded = client.post(
+        "/api/payment-runs/statement", files={"file": ("statement.csv", csv.encode(), "text/csv")}, headers=h_fin
+    )
+    assert uploaded.status_code == 200 and uploaded.json()["already_paid"]
     assert client.post("/api/payment-runs/statement", json={"csv": csv}).status_code == 401
     assert _code and TODAY

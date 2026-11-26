@@ -272,8 +272,16 @@ def enter_invoice(
         raise InvoiceInputError("the kind must be po or non_po")
     if not data.supplier_invoice_no.strip():
         raise InvoiceError("the supplier's invoice number is needed")
-    if data.type == "invoice" and not data.lines:
-        raise InvoiceError("an invoice needs at least one line")
+    if not data.lines:
+        if data.type == "invoice":
+            raise InvoiceError("an invoice needs at least one line")
+        if data.taxable is None:
+            raise InvoiceInputError("an unlinked note needs its taxable value")
+        note_amounts = [data.taxable, data.cgst or D(0), data.sgst or D(0), data.igst or D(0)]
+        if data.total is not None:
+            note_amounts.append(data.total)
+        if min(note_amounts) < 0:
+            raise InvoiceInputError("a note's amounts cannot be negative")
     # A debit note may be unlinked: block 12 raises one for an advance recovered (no invoice exists) and settles a
     # refund against it; when it does name an invoice, that invoice must be the supplier's (checked below).
     bill = data.kind == "non_po" and data.type == "invoice"  # a note is never a bill without an order
@@ -530,6 +538,15 @@ def enter_invoice(
             from p2p.orders import closure  # noqa: PLC0415 - closure reads invoices
 
             noted = {ln.po_no for ln in data.lines if ln.po_no}
+            if not data.lines or any(ln.po_no is None for ln in data.lines):
+                # an unlinked note may correct any of this supplier's settled orders: reopen those it still blocks
+                noted |= {
+                    str(r[0])
+                    for r in db.execute(
+                        text("select no from po where supplier_code = :s and status = 'closed'"),
+                        {"s": data.supplier_code},
+                    )
+                }
             closure.recheck(db, sorted(noted), f"{data.type.replace('_', ' ')} {no}", actor)
         return Entered(no, "received", None, kind=data.kind)
     if bill:

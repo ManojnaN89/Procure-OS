@@ -10,7 +10,7 @@ read only.
 
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import date, datetime
 from decimal import Decimal
 from functools import partial
 from typing import Any
@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session
 
 from p2p.approvals.workflow import name_of, org_code_of
 from p2p.formulas import matching
-from p2p.formulas.calendar import IST, BusinessCalendar
+from p2p.formulas.calendar import IST, BusinessCalendar, business_now
 from p2p.formulas.kpis import working_days_between
 from p2p.formulas.money import format_inr
 from p2p.invoices.service import asked_or_confirmed
@@ -748,7 +748,7 @@ def collect(db: Session, today: date, calendar: BusinessCalendar) -> list[Stuck]
     return [
         *_invoices(db),
         *_receipts(db),
-        *_invoice_tasks(db, datetime.now(UTC)),
+        *_invoice_tasks(db, business_now()),
         *_unordered(db),
         *_services(db, today),
         *_approvals(db),
@@ -812,7 +812,7 @@ def _case_fields(db: Session, s: Stuck) -> dict[str, Any] | None:
         "assignee": code or label or f"user:{row[1]}",
         "assignee_name": label or f"login {row[1]}",
         "due_at": due.isoformat() if hasattr(due, "isoformat") else str(due),
-        "overdue": row[3] == "overdue" or due < datetime.now(UTC),
+        "overdue": row[3] == "overdue" or due < business_now(),
         "level": row[4],
     }
 
