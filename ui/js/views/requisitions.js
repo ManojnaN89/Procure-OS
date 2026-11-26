@@ -96,13 +96,36 @@ const RequisitionsView = {
     return this.renderList(container);
   },
 
-  TABS: [
-    { key: "needs_me", label: "Needs my decision", test: (r) => r.needs_me },
-    { key: "mine", label: "My requests", test: (r) => r.mine },
+  /**
+   * The list's saved views, one tab each, in the order the work comes: what waits for this person's decision first,
+   * then their own requests, then the register as a whole. A view with no rows is left out (except "All" and the open
+   * one), and the view the person last chose is remembered for their next visit.
+   */
+  VIEWS: [
+    {
+      key: "needs_me", label: "Needs my decision", test: (r) => r.needs_me,
+      emptyTitle: "Nothing is waiting for your decision",
+      emptyText: "A request the approval rule sends to you appears here; the other tabs hold the rest.",
+    },
+    {
+      key: "mine", label: "My requests", test: (r) => r.mine,
+      emptyTitle: "You have raised no request",
+      emptyText: "Everything you raise, in every state, is listed here.",
+    },
     { key: "approved", label: "Approved", test: (r) => r.status === "approved" },
     { key: "waiting", label: "Waiting for approval", test: (r) => r.status === "pending" },
     { key: "all", label: "All", test: () => true },
   ],
+
+  VIEW_KEY: "procureos_requests_view",
+
+  savedView() {
+    try { return localStorage.getItem(this.VIEW_KEY); } catch { return null; }
+  },
+
+  rememberView(key) {
+    try { localStorage.setItem(this.VIEW_KEY, key); } catch { /* storage blocked; the tab still works */ }
+  },
 
   async renderList(container) {
     const canRun = Auth.can("replenishment.run");
@@ -113,14 +136,14 @@ const RequisitionsView = {
           <h1>Requests</h1>
           <p>What people have asked for, and where each request is in approval</p>
         </div>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;">
-          ${canRun ? `<div class="btn" id="replenishBtn"><i class="ti ti-refresh"></i>Check stock levels</div>` : ""}
-          ${canRaise ? `<a class="btn btn-primary" href="#/requisitions/new"><i class="ti ti-plus"></i>New request</a>` : ""}
+        <div class="page-actions">
+          ${canRun ? `<button type="button" class="btn" id="replenishBtn"><i class="ti ti-refresh" aria-hidden="true"></i>Check stock levels</button>` : ""}
+          ${canRaise ? `<a class="btn btn-primary" href="#/requisitions/new"><i class="ti ti-plus" aria-hidden="true"></i>New request</a>` : ""}
         </div>
       </div>
       <div id="replenishPanel"></div>
-      <div class="tabs" id="reqTabs"></div>
-      <div class="table-wrap" id="tableWrap"><div class="empty-state">Loading…</div></div>
+      <div class="tabs" id="reqTabs" role="tablist" aria-label="Request views"></div>
+      <div class="table-wrap" id="tableWrap">${UI.loadingState(4, "Loading the requests…")}</div>
     `;
     if (canRun) document.getElementById("replenishBtn").addEventListener("click", () => this.previewReplenishment());
     await this.loadList();
@@ -129,57 +152,97 @@ const RequisitionsView = {
   async loadList() {
     try {
       this.rows = await API.listRequisitions();
-      if (!document.getElementById("tableWrap")) return; // the person has already gone to another page
-      const counts = Object.fromEntries(this.TABS.map((t) => [t.key, this.rows.filter(t.test).length]));
-      if (!this.tab || (this.tab !== "all" && !counts[this.tab])) {
-        this.tab = (this.TABS.find((t) => t.key !== "all" && counts[t.key]) || { key: "all" }).key;
-      }
-      this.drawList(counts);
     } catch {
       const gone = document.getElementById("tableWrap");
-      if (gone) gone.innerHTML = `<div class="empty-state">Couldn't load the requests. Reload the page to try again.</div>`;
+      if (gone) gone.innerHTML = UI.errorState({ title: "The requests could not load", text: "Reload the page to try again." });
+      return;
     }
+    if (!document.getElementById("tableWrap")) return; // the person has already gone to another page
+    const counts = Object.fromEntries(this.VIEWS.map((t) => [t.key, this.rows.filter(t.test).length]));
+    if (!this.tab || (this.tab !== "all" && !counts[this.tab])) {
+      const saved = this.savedView();
+      this.tab = (saved && (saved === "all" || counts[saved]))
+        || (this.VIEWS.find((t) => t.key !== "all" && counts[t.key]) || { key: "all" }).key;
+    }
+    this.drawList(counts);
   },
 
   drawList(counts) {
     const tabs = document.getElementById("reqTabs");
     const wrap = document.getElementById("tableWrap");
     if (!tabs || !wrap) return;
-    tabs.innerHTML = this.TABS.filter((t) => t.key === "all" || counts[t.key] || t.key === this.tab)
-      .map((t) => `<button class="tab${t.key === this.tab ? " active" : ""}" data-tab="${t.key}">${t.label}<span class="count">${counts[t.key]}</span></button>`).join("");
-    tabs.querySelectorAll(".tab").forEach((el) => el.addEventListener("click", () => { this.tab = el.dataset.tab; this.drawList(counts); }));
-    const test = this.TABS.find((t) => t.key === this.tab).test;
-    const rows = this.rows.filter(test);
+    tabs.innerHTML = this.VIEWS.filter((t) => t.key === "all" || counts[t.key] || t.key === this.tab)
+      .map((t) => `<button type="button" class="tab${t.key === this.tab ? " active" : ""}" role="tab" aria-selected="${t.key === this.tab}" data-tab="${t.key}">${t.label}<span class="count">${counts[t.key]}</span></button>`).join("");
+    tabs.querySelectorAll(".tab").forEach((el) => el.addEventListener("click", () => {
+      this.tab = el.dataset.tab;
+      this.rememberView(this.tab);
+      this.drawList(counts);
+    }));
+    const view = this.VIEWS.find((t) => t.key === this.tab);
+    const rows = this.rows.filter(view.test);
     if (!rows.length) {
       wrap.innerHTML = this.rows.length
-        ? `<div class="empty-next"><strong>Nothing in this list.</strong><br>Try another tab above.</div>`
-        : `<div class="empty-next"><strong>No requests yet.</strong><br>${Auth.can("request.create") ? `Next: <a href="#/requisitions/new" style="color:var(--accent-tint);">raise a new request</a>${Auth.can("replenishment.run") ? ", or check the stock levels." : "."}` : Auth.can("replenishment.run") ? "Next: click <strong>Check stock levels</strong> to see what has fallen to its reorder point." : "Stock that falls to its reorder point creates requests automatically."}</div>`;
+        ? UI.emptyState({
+            title: view.emptyTitle || "Nothing in this list",
+            text: view.emptyText || "Try another tab above.",
+            compact: true,
+          })
+        : UI.emptyState({ title: "No requests yet", text: this.emptyWords(), icon: "ti-clipboard-text" });
       return;
     }
     const pick = this.tab === "needs_me" && Auth.can("request.approve");  // approve several at once from the inbox
     wrap.innerHTML = `
-      ${pick ? `<div style="display:flex;gap:10px;align-items:center;margin-bottom:8px;">
-        <div class="btn btn-primary btn-sm" id="bulkApprove" style="display:inline-flex;opacity:.5;pointer-events:none;"><i class="ti ti-checks"></i>Approve selected</div>
-        <span class="cell-muted" id="bulkNote" style="font-size:12px;"></span></div>` : ""}
+      ${pick ? `<div class="filter-bar" role="group" aria-label="Approve several at once">
+        <button type="button" class="btn btn-primary btn-sm" id="bulkApprove" disabled><i class="ti ti-checks" aria-hidden="true"></i>Approve selected</button>
+        <span class="cell-muted" id="bulkNote" role="status"></span></div>` : ""}
       <table class="data-table">
-        <thead><tr>${pick ? `<th style="width:28px;"><input type="checkbox" id="selAll" title="Select all"></th>` : ""}<th>REQUEST</th><th>AMOUNT</th><th>REQUESTED BY</th><th>STATUS</th></tr></thead>
-        <tbody>
-          ${rows.map((r) => `
-            <tr data-id="${this.esc(r.id)}">
-              ${pick ? `<td><input type="checkbox" class="pickReq" value="${this.esc(r.id)}"></td>` : ""}
-              <td>${this.esc(r.title)}${r.priority === "urgent" ? ' <span class="badge badge-rejected" style="font-size:10px;">urgent</span>' : ""}
-                  <div class="cell-muted" style="margin-top:2px;">${this.esc(r.id)}${r.items > 1 ? ` \u00b7 ${r.items} items` : ""}</div></td>
-              <td style="white-space:nowrap;">${formatCurrency(r.amount)}</td>
-              <td class="cell-muted">${this.esc(r.requested_by)}${r.owner_name && r.owner_name !== r.requested_by ? `<div class="cell-muted" style="font-size:11px;">raised for ${this.esc(r.owner_name)}</div>` : ""}</td>
-              <td>${statusBadge(r.status)}${r.waiting_for ? `<div class="cell-muted" style="font-size:11px;margin-top:3px;">waiting for ${this.esc(r.waiting_for)}</div>` : ""}</td>
-            </tr>
-          `).join("")}
-        </tbody>
+        <thead><tr>${pick ? `<th><input type="checkbox" id="selAll" title="Select all" aria-label="Select all"></th>` : ""}<th>Request</th><th class="num">Amount</th><th>Requested by</th><th>Status</th></tr></thead>
+        <tbody>${rows.map((r) => this.listRow(r, pick)).join("")}</tbody>
       </table>`;
     wrap.querySelectorAll("tr[data-id]").forEach((tr) => {
-      tr.addEventListener("click", (e) => { if (e.target.closest("input")) return; window.location.hash = `#/requisitions/${tr.dataset.id}`; });
+      const open = () => { window.location.hash = `#/requisitions/${tr.dataset.id}`; };
+      tr.addEventListener("click", (e) => { if (e.target.closest("input")) return; open(); });
+      tr.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); } });
     });
     if (pick) this.wireBulk(wrap);
+    UI.enhanceTables(wrap);
+  },
+
+  /** One row: the request and its lines, what it is worth, who raised it, and who it waits for. */
+  listRow(r, pick) {
+    const waits = this.waitsFor(r);
+    return `<tr data-id="${this.esc(r.id)}" tabindex="0" aria-label="Open request ${this.esc(r.id)}">
+      ${pick ? `<td data-label="Select"><input type="checkbox" class="pickReq" value="${this.esc(r.id)}" aria-label="Select ${this.esc(r.id)}"></td>` : ""}
+      <td>${this.esc(r.title)}${r.priority === "urgent" ? ` ${statusBadge("urgent")}` : ""}
+          <div class="cell-muted"><span class="doc-no">${this.esc(r.id)}</span>${r.items > 1 ? ` · ${plural(r.items, "item")}` : ""}</div></td>
+      <td class="num" data-label="Amount">${formatCurrency(r.amount)}</td>
+      <td data-label="Requested by"><span class="cell-muted">${this.esc(r.requested_by)}</span>${r.owner_name && r.owner_name !== r.requested_by ? `<div class="cell-muted">raised for ${this.esc(r.owner_name)}</div>` : ""}</td>
+      <td data-label="Status">${statusBadge(r.status)}${waits ? `<div class="cell-muted">${waits}</div>` : ""}</td>
+    </tr>`;
+  },
+
+  /** Who the request waits for, in words: the person whose desk it is on, or the step it has reached. */
+  waitsFor(r) {
+    const status = String(r.status || "").toLowerCase();
+    if (status === "pending" || status === "submitted") {
+      return r.waiting_for ? `waiting for ${this.esc(r.waiting_for)}` : "waiting for an approver";
+    }
+    if (status === "draft") return "waiting for the requester to submit it";
+    if (status === "returned") return "waiting for the requester to correct it";
+    if (status === "approved") return "waiting for a buyer";
+    if (status === "rejected") return "nothing will be bought for this request";
+    return "";  // cancelled: the badge says it
+  },
+
+  /** The no-requests words, by what this person can do from here. */
+  emptyWords() {
+    const canRaise = Auth.can("request.create");
+    const canRun = Auth.can("replenishment.run");
+    if (canRaise) {
+      return `Next: <a href="#/requisitions/new">raise a new request</a>${canRun ? ", or check the stock levels." : "."}`;
+    }
+    if (canRun) return "Next: click <strong>Check stock levels</strong> to see what has fallen to its reorder point.";
+    return "Stock that falls to its reorder point creates requests automatically.";
   },
 
   // Select requests in the inbox and approve them together. Each is decided on its own; what is refused is listed.
@@ -189,8 +252,7 @@ const RequisitionsView = {
     const boxes = () => [...wrap.querySelectorAll(".pickReq")];
     const refresh = () => {
       const n = boxes().filter((b) => b.checked).length;
-      btn.style.opacity = n ? "1" : ".5";
-      btn.style.pointerEvents = n ? "auto" : "none";
+      btn.disabled = !n;
       btn.lastChild.textContent = n ? `Approve selected (${n})` : "Approve selected";
     };
     wrap.querySelectorAll(".pickReq").forEach((b) => b.addEventListener("change", refresh));
@@ -202,9 +264,9 @@ const RequisitionsView = {
       const refused = Object.entries(res.data.refused || {});
       if (refused.length) {
         note.textContent = `${res.data.approved.length} approved. Left alone: ${refused.map(([no, why]) => `${no} (${why})`).join("; ")}`;
-        setTimeout(() => this.renderList(document.getElementById("appContent")), 4000);
+        setTimeout(() => this.loadList(), 4000);
       } else {
-        this.renderList(document.getElementById("appContent"));
+        await this.loadList();  // redraw the rows, keeping the search box and Export on the page
       }
     });
   },
@@ -339,21 +401,21 @@ const RequisitionsView = {
         <div class="panel" style="margin-bottom:12px;">
           <div class="panel-title">Stock check</div>
           ${r.requests.length
-            ? `<p style="margin:0 0 6px;font-size:12.5px;color:var(--text-secondary);">
+            ? `<p class="cell-muted" style="margin:0 0 6px;">
                  ${r.line_count} item${r.line_count === 1 ? "" : "s"} at or below their reorder point would become
                  ${r.requests.length} request${r.requests.length === 1 ? "" : "s"}, about ${formatCurrency(r.total_value)} in all.
                </p>
-               <p style="margin:0 0 10px;font-size:12.5px;color:var(--text-secondary);">Of these: ${this.esc(routes)}.</p>`
-            : `<p style="margin:0 0 10px;font-size:12.5px;color:var(--text-secondary);">Nothing needs ordering right now.</p>`}
+               <p class="cell-muted" style="margin:0 0 10px;">Of these: ${this.esc(routes)}.</p>`
+            : `<p class="cell-muted" style="margin:0 0 10px;">Nothing needs ordering right now.</p>`}
           ${blocked.length
-            ? `<div style="font-size:12px;color:var(--warning-text);margin-bottom:10px;">${this.esc(blocked[0].route)}. These stay as drafts.</div>`
+            ? `<div class="note-line">${this.esc(blocked[0].route)}. These stay as drafts.</div>`
             : ""}
           ${skipped.length
-            ? `<div style="font-size:12px;color:var(--text-muted);margin-bottom:10px;">Left out: ${skipped.map(([why, n]) => `${n} — ${this.esc(why)}`).join("; ")}</div>`
+            ? `<div class="cell-muted" style="margin-bottom:10px;">Left out: ${skipped.map(([why, n]) => `${n} — ${this.esc(why)}`).join("; ")}</div>`
             : ""}
-          <div style="display:flex;gap:8px;">
-            ${r.requests.length ? `<div class="btn btn-primary btn-sm" id="createDraftsBtn"><i class="ti ti-check"></i>Create and submit</div>` : ""}
-            <div class="btn btn-sm" id="closeReplenishBtn">Close</div>
+          <div class="btn-row">
+            ${r.requests.length ? `<button type="button" class="btn btn-primary btn-sm" id="createDraftsBtn"><i class="ti ti-check" aria-hidden="true"></i>Create and submit</button>` : ""}
+            <button type="button" class="btn btn-sm" id="closeReplenishBtn">Close</button>
           </div>
         </div>`;
       document.getElementById("closeReplenishBtn").addEventListener("click", () => { panel.innerHTML = ""; });

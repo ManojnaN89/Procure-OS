@@ -41,6 +41,45 @@ const RfqsView = {
 
   // ------------------------------------------------------------------ the list
 
+  /**
+   * The list's saved views, one tab each, in the order the work arrives: sends to confirm, quotes to chase, awards to
+   * approve, then what is done. The view a person last chose is remembered; a view with no rows is left out (except
+   * "All" and the open one), so the page always opens on something there is work to do on.
+   */
+  VIEWS: {
+    to_send: {
+      label: "To send", rows: (r) => r.waiting_to_send,
+      emptyTitle: "Nothing is waiting to be sent",
+      emptyText: "A request for quotation waits here until a buyer confirms sending it to the suppliers.",
+    },
+    open: {
+      label: "Awaiting quotes", rows: (r) => r.status === "sent",
+      emptyTitle: "Nothing is waiting for quotes",
+      emptyText: "Every request sent to the suppliers has its quotations in, or has moved on to an award.",
+    },
+    award: {
+      label: "Award waiting", rows: (r) => r.status === "award_proposed",
+      emptyTitle: "No award is waiting for approval",
+      emptyText: "When the buyer selects suppliers, the award is shown here for the person who decides it.",
+    },
+    awarded: {
+      label: "Awarded", rows: (r) => r.status === "awarded",
+      emptyTitle: "Nothing is awarded yet",
+      emptyText: "A request moves here once the buyer has selected its suppliers.",
+    },
+    all: { label: "All", rows: () => true },
+  },
+
+  VIEW_KEY: "procureos_quotations_view",
+
+  savedView() {
+    try { return localStorage.getItem(this.VIEW_KEY); } catch { return null; }
+  },
+
+  rememberView(key) {
+    try { localStorage.setItem(this.VIEW_KEY, key); } catch { /* storage blocked; the tab still works */ }
+  },
+
   async renderList(container) {
     const canSend = Auth.can("rfq.send");
     const canCreate = Auth.can("rfq.create");
@@ -56,14 +95,20 @@ const RfqsView = {
       </div>
       <div id="periodForm"></div>
       <div id="confirmNote" class="note-line" role="status"></div>
+      <div class="tabs" id="rfqTabs" role="tablist" aria-label="Quotation views"></div>
+      <div class="table-wrap" id="tableWrap">${UI.loadingState(3, "Loading the quotations…")}</div>
       ${canSend ? `<div class="filter-bar" id="sendBar" hidden>
         <button type="button" class="btn btn-primary btn-sm" id="confirmSelected"><i class="ti ti-send" aria-hidden="true"></i>Confirm and send selected</button>
         <span class="cell-muted" id="sendPickNote"></span>
       </div>` : ""}
-      <div id="tableWrap"><div class="card">${UI.loadingState(3, "Loading the quotations…")}</div></div>
     `;
     const periodButton = document.getElementById("newPeriodRfq");
     if (periodButton) periodButton.addEventListener("click", () => this.periodForm());
+    await this.loadRows();
+  },
+
+  /** Re-read the register and redraw the views; used on entry and after a send, keeping the search box and Export in place. */
+  async loadRows() {
     try {
       const rows = await API.listRfqs();
       if (!document.getElementById("tableWrap")) return; // the person has already gone to another page
@@ -77,22 +122,43 @@ const RfqsView = {
 
   drawRows() {
     const wrap = document.getElementById("tableWrap");
+    const tabs = document.getElementById("rfqTabs");
     const rows = this.rows || [];
     if (!wrap) return;
-    if (!rows.length) {
-      wrap.innerHTML = `<div class="card">${UI.emptyState({
-        title: "No quotations yet",
-        text: "When an approved request has items with no contract price, a request for quotation is made here.",
-        next: "open the approved requests",
-        icon: "ti-file-search",
-        actions: `<a class="btn" href="#/requisitions">Approved requests</a>`,
-      })}</div>`;
+    const counts = Object.fromEntries(Object.entries(this.VIEWS).map(([key, view]) => [key, rows.filter(view.rows).length]));
+    if (!this.view || (this.view !== "all" && !counts[this.view])) {
+      const saved = this.savedView();
+      this.view = (saved && (saved === "all" || counts[saved]))
+        || Object.keys(this.VIEWS).find((key) => key !== "all" && counts[key]) || "all";
+    }
+    if (tabs) {
+      tabs.innerHTML = Object.entries(this.VIEWS)
+        .filter(([key]) => key === "all" || counts[key] || key === this.view)
+        .map(([key, view]) => `<button type="button" class="tab${key === this.view ? " active" : ""}" role="tab" aria-selected="${key === this.view}" data-s="${key}">${view.label}<span class="count">${counts[key]}</span></button>`).join("");
+      tabs.querySelectorAll(".tab").forEach((el) => el.addEventListener("click", () => {
+        this.view = el.dataset.s;
+        this.rememberView(this.view);
+        this.drawRows();
+      }));
+    }
+    const view = this.VIEWS[this.view];
+    const shown = rows.filter(view.rows);
+    if (!shown.length) {
+      wrap.innerHTML = `<div class="card">${rows.length
+        ? UI.emptyState({ title: view.emptyTitle || "Nothing in this list", text: view.emptyText || "Try another tab above.", compact: true })
+        : UI.emptyState({
+            title: "No quotations yet",
+            text: "When an approved request has items with no contract price, a request for quotation is made here.",
+            next: "open the approved requests",
+            icon: "ti-file-search",
+            actions: `<a class="btn" href="#/requisitions">Approved requests</a>`,
+          })}</div>`;
+      this.wireBulkSend(wrap);
       return;
     }
     const canSend = Auth.can("rfq.send");
     wrap.innerHTML = `
-      <div class="table-wrap">
-      <table class="table">
+      <table class="data-table">
         <thead><tr>
           ${canSend ? `<th><span class="sr-only">Select to send</span></th>` : ""}
           ${this.th("rfq", "Request")}
@@ -102,28 +168,47 @@ const RfqsView = {
           ${this.th("quotes", "Quotes")}
           ${this.th("status", "Status")}
         </tr></thead>
-        <tbody>
-          ${rows.map((r) => `
-            <tr data-id="${this.esc(r.id)}">
-              ${canSend ? `<td>${r.waiting_to_send ? `<input type="checkbox" class="sendPick" value="${this.esc(r.id)}" aria-label="Select ${this.esc(r.id)} to send">` : ""}</td>` : ""}
-              <td><a class="doc-no" href="#/rfqs/${this.esc(r.id)}">${this.esc(r.id)}</a>
-                <div class="cell-muted" style="font-size:11.5px;">${this.esc(r.title)}</div></td>
-              <td class="cell-muted">${r.kind === "period" ? "A period's prices" : "A request's lines"}</td>
-              <td class="cell-muted">${plural(r.vendor_count, "supplier")}</td>
-              <td class="cell-muted">${formatDate(r.due_date)}</td>
-              <td class="cell-muted">${this.esc(r.quote_count)} of ${this.esc(r.vendor_count)}</td>
-              <td>${statusBadge(r.status)}${r.waiting_to_send ? `<div class="cell-muted" style="font-size:11.5px;margin-top:3px;">waiting for a buyer to confirm sending</div>` : ""}</td>
-            </tr>`).join("")}
-        </tbody>
-      </table>
-      </div>`;
+        <tbody>${shown.map((r) => this.listRow(r, canSend)).join("")}</tbody>
+      </table>`;
     wrap.querySelectorAll("tr[data-id]").forEach((tr) => {
+      const open = () => { window.location.hash = `#/rfqs/${tr.dataset.id}`; };
       tr.addEventListener("click", (e) => {
         if (e.target.closest("a, input")) return;
-        window.location.hash = `#/rfqs/${tr.dataset.id}`;
+        open();
       });
+      tr.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); } });
     });
     this.wireBulkSend(wrap);
+    UI.enhanceTables(wrap);
+  },
+
+  /** One row: the request, what it asks for, the suppliers and replies, and who it waits for. */
+  listRow(r, canSend) {
+    const waits = this.waitsFor(r);
+    return `<tr data-id="${this.esc(r.id)}" tabindex="0" aria-label="Open ${this.esc(r.id)}">
+      ${canSend ? `<td>${r.waiting_to_send ? `<input type="checkbox" class="sendPick" value="${this.esc(r.id)}" aria-label="Select ${this.esc(r.id)} to send">` : ""}</td>` : ""}
+      <td><a class="doc-no" href="#/rfqs/${this.esc(r.id)}">${this.esc(r.id)}</a>
+        <div class="cell-muted">${this.esc(r.title)}</div></td>
+      <td class="cell-muted">${r.kind === "period" ? "A period's prices" : "A request's lines"}</td>
+      <td class="cell-muted">${plural(r.vendor_count, "supplier")}</td>
+      <td class="cell-muted">${formatDate(r.due_date)}</td>
+      <td class="cell-muted">${this.esc(r.quote_count)} of ${this.esc(r.vendor_count)}</td>
+      <td>${statusBadge(r.status)}${waits ? `<div class="cell-muted">${waits}</div>` : ""}</td>
+    </tr>`;
+  },
+
+  /** Who the request waits for, in words: the buyer, the suppliers asked, or the person deciding an award. */
+  waitsFor(r) {
+    if (r.waiting_to_send) return "waiting for a buyer to confirm sending";
+    const status = String(r.status || "").toLowerCase();
+    if (status === "draft") return "waiting for a buyer to invite the suppliers";
+    if (status === "sent") {
+      const still = Number(r.vendor_count) - Number(r.quote_count);
+      return still > 0 ? `waiting for ${plural(still, "supplier")} to reply` : "quotes in from every supplier asked";
+    }
+    if (status === "award_proposed") return "waiting for the award's approver";
+    if (status === "awarded") return "the order is made from the chosen quotations";
+    return "";
   },
 
   /** Several requests go out in one go: each is confirmed on its own and what is refused is named. */
@@ -147,7 +232,7 @@ const RfqsView = {
       const box = document.getElementById("confirmNote");
       if (!res.ok) { if (box) box.textContent = res.data.detail || "Nothing was sent."; return; }
       const refused = res.data.results.filter((x) => x.status !== "sent");
-      await this.renderList(document.getElementById("appContent"));
+      await this.loadRows();
       const after = document.getElementById("confirmNote");
       if (after) {
         if (refused.length) after.textContent = refused.map((x) => `${x.rfq_no}: ${x.reason}`).join("; ");
