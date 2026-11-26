@@ -14,6 +14,15 @@ sources carry.
 from datetime import date
 from decimal import Decimal
 
+from sqlalchemy import text
+from sqlalchemy.orm import Session
+from test_consolidation_confirm import (  # noqa: F401 - the same three-line world
+    _buyer,
+    _proposal,
+    shop,
+)
+from test_sourcing import outbox  # noqa: F401 - the mail server, stood in
+
 from p2p.agents import assistant
 from p2p.agents.assistant import ByNumber
 from p2p.approvals import budget
@@ -25,14 +34,6 @@ from p2p.orders import dispatch, workflow
 from p2p.platform import control_tower, exceptions, reference, sod, workspace_api
 from p2p.receiving import goods
 from p2p.sourcing import consolidation
-from sqlalchemy import text
-from sqlalchemy.orm import Session
-from test_consolidation_confirm import (  # noqa: F401 - the same three-line world
-    _buyer,
-    _proposal,
-    shop,
-)
-from test_sourcing import outbox  # noqa: F401 - the mail server, stood in
 
 D = Decimal
 TODAY = date(2026, 11, 25)
@@ -58,11 +59,7 @@ def _stages(db: Session, no: str) -> dict[str, list[dict]]:
 
 
 def _rows(db: Session, kind: str) -> list:
-    return [
-        s
-        for s in exceptions.collect(db, TODAY, reference.calendar_for(db))
-        if s.kind == kind
-    ]
+    return [s for s in exceptions.collect(db, TODAY, reference.calendar_for(db)) if s.kind == kind]
 
 
 def test_the_order_trace_names_every_source_and_each_request_trace_finds_the_order(
@@ -79,9 +76,7 @@ def test_the_order_trace_names_every_source_and_each_request_trace_finds_the_ord
         ("PR-2", 1, QTY["PR-2"], D("0"), D("0"), NEEDS["PR-2"], "open"),
         ("PR-3", 1, QTY["PR-3"], D("0"), D("0"), NEEDS["PR-3"], "open"),
     ]  # fmt: skip
-    assert all(
-        s["line_qty"] == D("210") and s["po_line_no"] == 1 for s in order["sources"]
-    )
+    assert all(s["line_qty"] == D("210") and s["po_line_no"] == 1 for s in order["sources"])
     assert "3 requests, 1 delivery" in order["detail"]
 
     for no in ("PR-1", "PR-2", "PR-3"):
@@ -97,9 +92,7 @@ def test_the_order_trace_names_every_source_and_each_request_trace_finds_the_ord
         assert "1 request, 1 delivery" in one["po"][0]["detail"]
 
     assert shop.execute(
-        text(
-            "select request_no, qty from po_request where po_no = :p order by request_no"
-        ),
+        text("select request_no, qty from po_request where po_no = :p order by request_no"),
         {"p": po["no"]},
     ).all() == [("PR-1", QTY["PR-1"]), ("PR-2", QTY["PR-2"]), ("PR-3", QTY["PR-3"])]
 
@@ -121,13 +114,9 @@ def test_the_readers_count_every_request_the_order_serves(shop: Session) -> None
     registry = assistant.build_registry(shop, shop.info["logins"]["buyer"])
     get_request, get_order = registry.get("get_request"), registry.get("get_order")
     assert get_request is not None and get_order is not None
-    seen = get_request.fn(
-        shop, ByNumber(no="PR-2"), sod.user(shop.info["logins"]["buyer"])
-    )
+    seen = get_request.fn(shop, ByNumber(no="PR-2"), sod.user(shop.info["logins"]["buyer"]))
     assert [(o["no"], o["status"]) for o in seen["orders"]] == [(po["no"], "submitted")]
-    order = get_order.fn(
-        shop, ByNumber(no=po["no"]), sod.user(shop.info["logins"]["buyer"])
-    )
+    order = get_order.fn(shop, ByNumber(no=po["no"]), sod.user(shop.info["logins"]["buyer"]))
     assert [(r["request_no"], r["qty"]) for r in order["requests"]] == [
         ("PR-1", "60"), ("PR-2", "50"), ("PR-3", "100"),
     ]  # fmt: skip
@@ -147,9 +136,7 @@ def test_the_readers_count_every_request_the_order_serves(shop: Session) -> None
     assert [r["ref"] for r in manager] == ["PR-1/1", "PR-2/1", "PR-3/1"]
     for r in manager:
         assert r["mine"] is True and r["owner"] == "Approver: Priya Manager"
-        assert r["age_days"] == working_days_between(
-            date.fromisoformat(r["since"]), TODAY, calendar
-        )
+        assert r["age_days"] == working_days_between(date.fromisoformat(r["since"]), TODAY, calendar)
 
     # the buyer's home shows the order waiting, with its sources, beside the other work to do
     sections = {s["key"]: s for s in workspace_api._buyer(shop)}
@@ -198,10 +185,7 @@ def test_a_receipt_is_attributed_to_each_source_it_fills(
     # what A11.5's receipt service posts per source: 110 of 210 fills PR-1 (60) and PR-2 (50), none of PR-3
     allocations = fs.spread(
         D("110"),
-        [
-            fs.Source(no, 1, QTY[no], D("0"), NEEDS[no])
-            for no in ("PR-1", "PR-2", "PR-3")
-        ],
+        [fs.Source(no, 1, QTY[no], D("0"), NEEDS[no]) for no in ("PR-1", "PR-2", "PR-3")],
     )
     assert allocations == [("PR-1", 1, D("60")), ("PR-2", 1, D("50"))]
     for no, line, qty in allocations:
@@ -217,10 +201,7 @@ def test_a_receipt_is_attributed_to_each_source_it_fills(
 
     stages = _stages(shop, po["no"])
     order, (receipt,) = stages["po"][0], stages["goods_receipt"]
-    assert [
-        (s["request_no"], s["received"], s["invoiced"], s["status"])
-        for s in order["sources"]
-    ] == [
+    assert [(s["request_no"], s["received"], s["invoiced"], s["status"]) for s in order["sources"]] == [
         ("PR-1", D("60"), D("0"), "received"),
         ("PR-2", D("50"), D("0"), "received"),
         ("PR-3", D("0"), D("0"), "open"),
@@ -248,25 +229,16 @@ def test_a_receipt_is_attributed_to_each_source_it_fills(
     assert _rows(shop, "consolidated_source") == []
     sections = {s["key"]: s for s in workspace_api._buyer(shop)}
     assert sections["consolidated_waiting"]["rows"] == []
-    assert (
-        control_tower.tower(shop, TODAY, BusinessCalendar(frozenset()))["stages"][6][
-            "count"
-        ]
-        == 1
-    )  # part received
+    assert control_tower.tower(shop, TODAY, BusinessCalendar(frozenset()))["stages"][6]["count"] == 1  # part received
 
 
 def test_a_single_source_order_reads_exactly_as_before(shop: Session) -> None:  # noqa: F811
     proposal_id = _proposal(shop)
-    consolidation.confirm(
-        shop, _buyer(shop), proposal_id, "C", "keep each delivery date"
-    )
+    consolidation.confirm(shop, _buyer(shop), proposal_id, "C", "keep each delivery date")
     po = dict(shop.execute(text("select * from po")).mappings().one())
 
     lines = shop.execute(
-        text(
-            "select line_no, request_no, request_line_no, qty from po_line where po_no = :p order by line_no"
-        ),
+        text("select line_no, request_no, request_line_no, qty from po_line where po_no = :p order by line_no"),
         {"p": po["no"]},
     ).all()
     assert [tuple(r) for r in lines] == [
@@ -276,32 +248,22 @@ def test_a_single_source_order_reads_exactly_as_before(shop: Session) -> None:  
     ]  # the old shape: one line, one request
 
     order = _stages(shop, po["no"])["po"][0]
-    assert [
-        (s["request_no"], s["po_line_no"], s["qty"], s["line_qty"])
-        for s in order["sources"]
-    ] == [
+    assert [(s["request_no"], s["po_line_no"], s["qty"], s["line_qty"]) for s in order["sources"]] == [
         ("PR-1", 1, QTY["PR-1"], QTY["PR-1"]),
         ("PR-2", 2, QTY["PR-2"], QTY["PR-2"]),
         ("PR-3", 3, QTY["PR-3"], QTY["PR-3"]),
     ]
     assert "3 requests, 3 deliveries" in order["detail"]
     own = _stages(shop, "PR-2")["po"][0]["sources"]
-    assert [(s["request_no"], s["po_line_no"], s["qty"]) for s in own] == [
-        ("PR-2", 2, QTY["PR-2"])
-    ]
-    assert (
-        control_tower.kpis(shop, reference.calendar_for(shop))["touchless"]["requests"]
-        == 3
-    )
+    assert [(s["request_no"], s["po_line_no"], s["qty"]) for s in own] == [("PR-2", 2, QTY["PR-2"])]
+    assert control_tower.kpis(shop, reference.calendar_for(shop))["touchless"]["requests"] == 3
 
 
 def test_the_cost_centre_charge_is_still_read_from_the_request_line_a_single_order_carries(
     shop: Session,  # noqa: F811
 ) -> None:
     proposal_id = _proposal(shop)  # the three request lines exist from here
-    shop.execute(
-        text("update request_line set gl_code = '5000', cost_centre_code = 'CC-MNT'")
-    )
+    shop.execute(text("update request_line set gl_code = '5000', cost_centre_code = 'CC-MNT'"))
     shop.commit()
     consolidation.confirm(shop, _buyer(shop), proposal_id, "B", None)
     po = dict(shop.execute(text("select * from po")).mappings().one())
