@@ -212,6 +212,34 @@ def _locks(co: Company, check: Checker, out: Outcome) -> None:
     banks = sorted(map(str, co.q("select * from supplier_bank_account where supplier_code = 'SUP-003'")))
     on_hand = _stock(co)
     audit_changes = len(co.audit("masters.row_change"))
+
+    # WP12: the rename case is a platform write, so hand only item.name over through the audited ownership
+    # service first. Opening stock, bank accounts and all other field owners remain untouched.
+    from p2p.erp import ownership
+    from p2p.platform.sod import user
+
+    ownership.set_owner(
+        co.db,
+        user(co.uid("admin")),
+        "item",
+        "name",
+        "platform",
+        reason="E82: the platform owns the item name for the live reimport scenario",
+    )
+    co.db.commit()
+    check(
+        co.one("select owner from field_owner where entity = 'item' and field = 'name'") == "platform",
+        "live setup: item.name was not handed to the platform",
+    )
+    owner_audit = [
+        r for r in co.audit("erp.field_owner")
+        if r.get("entity") == "item.name" and r.get("entity_id") == "name"
+    ]
+    check(
+        any((r.get("after") or {}).get("owner") == "platform" for r in owner_audit),
+        "live setup: the item.name handoff wrote no erp.field_owner audit row",
+    )
+
     copy, plant = _planted(co, free[0], "000988000003")
     code, said = co.cli("import", "masters", co.slug, str(copy))
     check(
