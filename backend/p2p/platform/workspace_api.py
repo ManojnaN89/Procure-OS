@@ -285,6 +285,32 @@ def _buyer(db: Session) -> list[dict[str, Any]]:
             ],
         )
     )
+    # a consolidated order's sources while the order itself waits (held, to submit or to approve); once it is approved
+    # and sent the sections above take over
+    waiting: dict[str, dict[str, Any]] = {}
+    for r in exceptions.waiting_consolidated(db):
+        submitted = r["status"] == "submitted"
+        slot = waiting.setdefault(
+            str(r["po_no"]),
+            {"sources": 0, "who": str(r["approver"] if submitted and r["approver"] else r["buyer"] or "")},
+        )
+        slot["sources"] += 1
+    out.append(
+        _section(
+            "consolidated_waiting",
+            "Consolidated orders waiting",
+            "#/purchase-orders",
+            [
+                _row(
+                    no,
+                    no,
+                    f"#/purchase-orders/{no}",
+                    count(v["sources"], "source") + (f" · {name_of(db, v['who'])}" if v["who"] else ""),
+                )
+                for no, v in sorted(waiting.items())
+            ],
+        )
+    )
     return out
 
 

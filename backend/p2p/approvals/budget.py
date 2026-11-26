@@ -16,6 +16,7 @@ counts in none of the parts. A check warns at `budget_warn_pct` of the budget us
 The check runs at submit, at each approval step, and again when the order is made, on its final prices.
 """
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
@@ -48,10 +49,10 @@ _USE_CHARGED = """exists (select 1 from cost_centre cc where cc.code = any(:cc) 
     or (u.cost_centre_code is null and cc.active and cc.location_code = u.charge_location
         and (cc.department_code = u.department_code or not exists (select 1 from cost_centre d where d.active
             and d.location_code = cc.location_code and d.department_code = u.department_code)))))"""
-# what the other documents use of an account: the three parts, the request checked left out
+# what the other documents use of an account: the three parts, the requests checked left out
 _USED = (
     "select u.part, coalesce(sum(u.amount), 0) from budget_use u where u.gl_code = :g "
-    "and u.request_no is distinct from :n and (u.part <> 'spent' or u.period between :a and :b) and "
+    "and coalesce(u.request_no, '') <> all(:n) and (u.part <> 'spent' or u.period between :a and :b) and "
 )
 LEVELS = {
     "cost_centre": "cost centre",
@@ -89,7 +90,12 @@ class GroupCheck:
     @property
     def what(self) -> str:
         """Which lines and parts of the request a split line's check covers, in words."""
-        return ", ".join(f"line {a.split('/')[0]} part {a.split('/')[1]}" for a in self.allocations)
+        out = []
+        for a in self.allocations:
+            bits = a.split("/")
+            line, part = (f"{bits[0]} line {bits[1]}", bits[2]) if len(bits) == 3 else (f"line {bits[0]}", bits[1])
+            out.append(f"{line} part {part}")
+        return ", ".join(out)
 
     def as_json(self) -> dict[str, Any]:
         used = self.check.used_pct
@@ -128,22 +134,30 @@ def period_words(today: date) -> str:
     return f"{start:%b %Y} to {today:%b %Y} (FY {financial_year(today)})"
 
 
-def _lines(db: Session, request_no: str, final_prices: bool) -> list[dict[str, Any]]:
-    """The request's lines with a GL account: value, where each is charged and where it spends.
+def _lines(db: Session, requests: Sequence[str], final_prices: bool) -> list[dict[str, Any]]:
+    """The requests' lines with a GL account: value, where each is charged and where it spends.
 
     A line with allocations gives one row for each part, at that part's cost centre, GL account and amount, so the
     budget is checked against the cost centre that will actually pay. The amounts are the ones `structure` shared
-    out (to the paisa), and at the order's prices they are the parts the order itself carries."""
+    out (to the paisa), and at the order's prices they are the parts the order itself carries.
+
+    A consolidated order line serves several request lines (`po_line_source`), so the order's price and its allocations
+    are found through the source, never through `po_line.request_no` (NULL when a line serves several)."""
     price = (
-        "coalesce((select pl.unit_price from po_line pl where pl.request_no = l.request_no "
-        "and pl.request_line_no = l.line_no and pl.status <> 'cancelled' limit 1), l.est_price, 0)"
+        "coalesce((select pl.unit_price from po_line_source s join po_line pl on pl.po_no = s.po_no "
+        "and pl.line_no = s.po_line_no where s.request_no = l.request_no and s.request_line_no = l.line_no "
+        "and s.status <> 'cancelled' and pl.status <> 'cancelled' limit 1), l.est_price, 0)"
         if final_prices
         else "coalesce(l.est_price, 0)"
     )
     carried = (
+        # a line the order carries whole keeps its own allocation; one merged with others takes its share by value
         "coalesce((select pla.amount from po_line_allocation pla join po_line pl3 on pl3.po_no = pla.po_no "  # noqa: S608
-        "and pl3.line_no = pla.line_no where pl3.request_no = l.request_no "
-        "and pl3.request_line_no = l.line_no and pl3.status <> 'cancelled' and pla.seq = a.seq limit 1), "
+        "and pl3.line_no = pla.line_no "
+        "join po_line_source s3 on s3.po_no = pl3.po_no and s3.po_line_no = pl3.line_no "
+        "where s3.request_no = l.request_no and s3.request_line_no = l.line_no and pl3.status <> 'cancelled' "
+        "and (select count(*) from po_line_source x where x.po_no = pl3.po_no and x.po_line_no = pl3.line_no "
+        "and x.status <> 'cancelled') = 1 and pla.seq = a.seq limit 1), "
         "case when l.est_price > 0 then round(a.amount * "
         f"({price}) / l.est_price, 2) else a.amount end)"
         if final_prices
@@ -152,17 +166,17 @@ def _lines(db: Session, request_no: str, final_prices: bool) -> list[dict[str, A
     sql = (
         f"select coalesce(a.gl_code, l.gl_code) as gl_code, "  # noqa: S608 - fixed fragments only
         f"coalesce(a.cost_centre_code, l.cost_centre_code) as cost_centre_code, r.department_code, "
-        f"{_LOCATION_OF} as location, l.line_no, a.seq as allocation_seq, "
+        f"{_LOCATION_OF} as location, l.request_no, l.line_no, a.seq as allocation_seq, "
         f"case when a.seq is null then l.qty * {price} else {carried} end as value, "
         f"array(select cc.code from cost_centre cc where {_CHARGED_TO} order by cc.code) as scope, "
         "exists (select 1 from cost_centre d where d.active and d.department_code = r.department_code "
         "and d.location_code = coalesce(l.delivery_location, r.ship_to_location)) as department_has_one "
         "from request_line l join request r on r.no = l.request_no "
         "left join pr_line_allocation a on a.request_no = l.request_no and a.line_no = l.line_no "
-        "where l.request_no = :n and l.status <> 'cancelled' "
-        "and coalesce(a.gl_code, l.gl_code) is not null order by l.line_no, a.seq"
+        "where l.request_no = any(:n) and l.status <> 'cancelled' "
+        "and coalesce(a.gl_code, l.gl_code) is not null order by l.request_no, l.line_no, a.seq"
     )
-    return [dict(r) for r in db.execute(text(sql), {"n": request_no}).mappings()]
+    return [dict(r) for r in db.execute(text(sql), {"n": list(requests)}).mappings()]
 
 
 def _used(db: Session, where: str, params: dict[str, Any]) -> tuple[Decimal, Decimal, Decimal]:
@@ -178,18 +192,24 @@ def check_request(db: Session, request_no: str, today: date, *, final_prices: bo
 
     With `final_prices` a line that has been ordered is valued at the order's price instead of the estimate: that is the
     check an order makes on its final amount."""
+    return _check(db, [request_no], today, final_prices=final_prices)
+
+
+def _check(db: Session, requests: Sequence[str], today: date, *, final_prices: bool = False) -> list[GroupCheck]:
+    """The same check over one request or every request an order serves (a consolidated order serves several)."""
     start, _ = fy_bounds(today)
     months = {"a": start.strftime("%Y-%m"), "b": today.strftime("%Y-%m")}
     warn_pct = settings.number(db, "budget_warn_pct", str(WARN_PCT))
     block_pct = settings.number(db, "budget_block_pct", str(BLOCK_PCT))
     period = period_words(today)
-    common = {"n": request_no, **months}
+    common = {"n": list(requests), **months}
     setting_blocks = _policy_setting(db) == "block"
+    many = len(requests) > 1
 
     charged: dict[tuple[str, tuple[str, ...], str, str | None, str | None], Decimal] = {}
     covered: dict[tuple[str, tuple[str, ...], str, str | None, str | None], list[str]] = {}
     at_location: dict[tuple[str, str], Decimal] = {}
-    for ln in _lines(db, request_no, final_prices):
+    for ln in _lines(db, requests, final_prices):
         level = (
             "cost_centre" if ln["cost_centre_code"] else "department" if ln["department_has_one"] else "cost_centres"
         )
@@ -198,7 +218,9 @@ def check_request(db: Session, request_no: str, today: date, *, final_prices: bo
         charged[key] = charged.get(key, Decimal(0)) + Decimal(ln["value"])
         # which line, and which of its parts, this check covers: a split line is reported part by part
         if ln["allocation_seq"] is not None:
-            covered.setdefault(key, []).append(f"{ln['line_no']}/{ln['allocation_seq']}")
+            # the same line number can be on two requests an order serves: name the request then
+            which = f"{ln['request_no']}/{ln['line_no']}" if many else str(ln["line_no"])
+            covered.setdefault(key, []).append(f"{which}/{ln['allocation_seq']}")
         if ln["location"]:
             at_location[(ln["gl_code"], ln["location"])] = at_location.get(
                 (ln["gl_code"], ln["location"]), Decimal(0)
@@ -265,9 +287,18 @@ def check_request(db: Session, request_no: str, today: date, *, final_prices: bo
 
 
 def check_order(db: Session, po_no: str, today: date) -> list[GroupCheck]:
-    """The budget check again, on the order's final prices: the request's other lines count at their estimates."""
-    request_no = db.execute(text("select request_no from po where no = :n"), {"n": po_no}).scalar()
-    return check_request(db, str(request_no), today, final_prices=True) if request_no else []
+    """The budget check again, on the order's final prices, over every request the order serves (`po_request`: a
+    consolidated order serves several; each request's other lines count at their estimates)."""
+    requests = [
+        str(r[0])
+        for r in db.execute(
+            text("select request_no from po_request where po_no = :n order by request_no"), {"n": po_no}
+        )
+    ]
+    if not requests:  # an order line with no source yet: the leading request, as before
+        lead = db.execute(text("select request_no from po where no = :n"), {"n": po_no}).scalar()
+        requests = [str(lead)] if lead else []
+    return _check(db, requests, today, final_prices=True) if requests else []
 
 
 BILL_HELD = ("awaiting_approval", "approved", "part_paid")  # a bill counts in budget_use in these states
@@ -313,7 +344,7 @@ def check_invoice(db: Session, invoice_no: str, today: date) -> list[GroupCheck]
             .mappings()
             .one()
         )
-        parts = _used(db, _USE_CHARGED, {"n": invoice_no, "g": gl, "cc": [cc], **months})
+        parts = _used(db, _USE_CHARGED, {"n": [invoice_no], "g": gl, "cc": [cc], **months})
         if in_view:
             parts = (parts[0], max(parts[1] - amount, Decimal(0)), parts[2])
         check = check_budget(
@@ -342,7 +373,7 @@ def check_invoice(db: Session, invoice_no: str, today: date) -> list[GroupCheck]
         )
         if not held_loc["n"]:
             continue
-        parts = _used(db, "u.location_code = :l", {"n": invoice_no, "g": gl, "l": location, **months})
+        parts = _used(db, "u.location_code = :l", {"n": [invoice_no], "g": gl, "l": location, **months})
         if in_view:
             parts = (parts[0], max(parts[1] - amount, Decimal(0)), parts[2])
         check = check_budget(
