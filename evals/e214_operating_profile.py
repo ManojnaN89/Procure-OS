@@ -16,13 +16,12 @@ import lib
 from block1 import Checker, js
 from fastapi.testclient import TestClient
 from lib import Outcome
-from sqlalchemy import text
-from sqlalchemy.orm import Session
-
 from p2p.main import app
 from p2p.masters.importer import import_masters
 from p2p.platform import routing, tenants, users
 from p2p.platform.tokens import create_access_token
+from sqlalchemy import text
+from sqlalchemy.orm import Session
 
 ID = "E214"
 TITLE = "A company is held to the setup work its operating profile needs, and changes it only by maker-checker"
@@ -37,14 +36,15 @@ MANDATORY = "mandatory"
 OPTIONAL = "optional"
 ORACLE = {
     "manufacturing_erp": {area: MANDATORY for area in (
-        "masters", "admins", "approval_bands", "approvers", "separation", "duties", "pending_changes", "company_bank",
-        "supplier_bank", "holidays", "cutover_import", "stock_position")},
+        "masters", "admins", "approval_bands", "approvers", "non_po_rules", "separation", "duties", "pending_changes",
+        "company_bank", "supplier_bank", "payment_payers", "holidays", "close_ready", "cutover_import", "stock_position")},
     "manufacturing_standalone": {},  # the same as the ERP one
     "services_trading": {area: MANDATORY for area in (
-        "masters", "admins", "approval_bands", "approvers", "separation", "duties", "pending_changes", "company_bank",
-        "supplier_bank", "holidays", "cutover_import")} | {"stock_position": OPTIONAL},
+        "masters", "admins", "approval_bands", "approvers", "non_po_rules", "separation", "duties", "pending_changes",
+        "company_bank", "supplier_bank", "payment_payers", "holidays", "close_ready", "cutover_import")} | {"stock_position": OPTIONAL},
 }  # fmt: skip
 ORACLE["manufacturing_standalone"] = dict(ORACLE["manufacturing_erp"])
+ADDED_AREAS = ("non_po_rules", "payment_payers", "close_ready")
 NO_STOCK = "no opening stock and no stock history loaded"
 NO_STORE = "no location holds stock"
 
@@ -123,10 +123,15 @@ def _run(ctx: lib.Ctx) -> Outcome:
         started == ORACLE[default],
         f"the matrix for {default} is {started}, the review's is {ORACLE[default]}",
     )
+    check(len(started) == 15, f"the setup matrix has {len(started)} areas, C5 has 15")
+    for area in ADDED_AREAS:
+        check(started.get(area) == MANDATORY, f"the setup matrix does not require {area}: {started.get(area)}")
     out.metrics["the matrix"] = f"{len(started)} areas, {sum(1 for v in started.values() if v == MANDATORY)} mandatory"
 
     # 2. no stock: a manufacturer's stock position blocks, and a services company's does not
     before = readiness()
+    for area in ADDED_AREAS:
+        check(check_of(before, area).get("code") == area, f"readiness has no {area} check")
     stock = check_of(before, "stock_position")
     check(
         stock.get("severity") == "blocker" and stock.get("ok") is False,

@@ -19,6 +19,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 from test_masters_import import dataset  # noqa: F401 - the fixture
 
+from p2p.erp import ownership
 from p2p.formulas.gstin import gstin_check_char
 from p2p.masters import supplier_status, suppliers
 from p2p.masters.importer import import_masters
@@ -369,6 +370,76 @@ def test_a_department_head_stays_while_its_name_changes(db: Session, dataset: Pa
     assert _warned(report) == [
         "PRD: head_user stays U01; who approves is changed on the setup screen (another administrator approves)"
     ]
+
+
+def test_an_item_name_changes_only_when_the_platform_owns_it(
+    db: Session,
+    dataset: Path,
+    tmp_path: Path,  # noqa: F811
+) -> None:
+    slug, sfx = db.info["slug"], uuid.uuid4().hex[:5]
+    admin = users.create_user(slug, f"o{sfx}@x.example", PASSWORD, "An Admin", "Admin")
+    folder = _variant(
+        dataset,
+        tmp_path,
+        item=_set(
+            "RM-05",
+            name="Pump shaft E66",
+            description="The ERP's new description",
+            standard_price="999.00",
+            gst_rate_before="18",
+        ),
+    )
+    assert ownership.owner_of(db, "item", "name") == "erp"
+
+    first = import_masters(db, folder)
+
+    db.expire_all()
+    assert tuple(
+        db.execute(
+            text("select name, description, standard_price, gst_rate_before from item where code = 'RM-05'")
+        ).one()
+    ) == ("Pump shaft", "Stainless steel pump shaft", Decimal("180.00"), 18)
+    assert set(_warned(first)) == {
+        "RM-05: name stays as the ERP keeps it; an import does not change what the ERP owns",
+        "RM-05: description stays as the ERP keeps it; an import does not change what the ERP owns",
+        "RM-05: standard_price stays as the ERP keeps it; an import does not change what the ERP owns",
+    }
+    assert _audit(db, "masters.row_change") == [("item", "RM-05", {"gst_rate_before": 12}, {"gst_rate_before": 18})]
+
+    ownership.set_owner(
+        db,
+        user(admin),
+        "item",
+        "name",
+        "platform",
+        reason="the platform maintains the display name",
+    )
+    second = import_masters(db, folder)
+
+    db.expire_all()
+    assert tuple(
+        db.execute(
+            text("select name, description, standard_price, gst_rate_before from item where code = 'RM-05'")
+        ).one()
+    ) == ("Pump shaft E66", "Stainless steel pump shaft", Decimal("180.00"), 18)
+    assert set(_warned(second)) == {
+        "RM-05: description stays as the ERP keeps it; an import does not change what the ERP owns",
+        "RM-05: standard_price stays as the ERP keeps it; an import does not change what the ERP owns",
+    }
+    assert _audit(db, "masters.row_change") == [
+        ("item", "RM-05", {"gst_rate_before": 12}, {"gst_rate_before": 18}),
+        ("item", "RM-05", {"name": "Pump shaft"}, {"name": "Pump shaft E66"}),
+    ]
+    assert {
+        field: ownership.owner_of(db, "item", field)
+        for field in ("name", "description", "standard_price", "gst_rate_before")
+    } == {
+        "name": "platform",
+        "description": "erp",
+        "standard_price": "erp",
+        "gst_rate_before": "platform",
+    }
 
 
 def test_opening_stock_is_loaded_once(db: Session, dataset: Path, tmp_path: Path) -> None:  # noqa: F811

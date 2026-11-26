@@ -67,9 +67,9 @@ def replay(
     `suppliers` and `goods_only` restrict it to the orders (and what follows from them) of
     those suppliers that carry no service line; `advances` pays the dataset's advances (through a payment run approved by
     the Approver login) on the day it paid them, so that invoices received later can take them off."""
-    from p2p.invoices import advances, payment, runs
+    from p2p.invoices import advances, runs
     from p2p.invoices import service as invoices
-    from p2p.platform import proposals, sod
+    from p2p.platform import proposals
 
     ds = dataset or lib.DATASET
     ap = world.logins["AP"]
@@ -264,13 +264,23 @@ def replay(
         platform_no[key] = done.no
         entered[key] = done
         if release_blocked and done.status == "blocked" and r["status"] not in ("cancelled", "received", "blocked"):
-            # the dataset resolved this one by accepting it: a person other than the one who entered it releases the block
-            invoices._release(
-                db,
-                {"invoice": done.no, "reason": "accepted, as the dataset records"},
-                sod.user(world.logins["Finance"]),
-            )
-            released.add(key)
+            # The dataset resolved this one by accepting it: ask through the audited release service, then a
+            # different person approves. A release failure must not stop the rest of the history from replaying.
+            try:
+                pid = invoices.request_release(
+                    db, done.no, "accepted, as the dataset records", finance, tenant=world.slug
+                )
+                payload = db.execute(text("select payload from proposal where id = :i"), {"i": pid}).mappings().one()
+                named = payload["payload"].get("delegate") or payload["payload"].get("approver")
+                approver = world.org_logins.get(str(named)) or owner
+                proposals.approve(db, int(pid), approver)
+                execution = db.execute(text("select execution from proposal where id = :i"), {"i": pid}).scalar_one()
+                if execution != "ok":
+                    raise RuntimeError(f"release proposal {pid} finished {execution}")
+                released.add(key)
+            except Exception as exc:  # noqa: BLE001 - recorded, and independent evals can still judge what replayed
+                db.rollback()
+                errors.append(f"{key} release: {exc}")
 
     return SimpleNamespace(
         entered=entered,

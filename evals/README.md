@@ -226,6 +226,10 @@ When they were first written, their branch had none of blocks 9-13. The latest r
 (`88fd50a`) is in `evals/results/a2b-head-final.md` (30 of 40 pass); each remaining row there is a product finding, not
 an eval-support problem.
 
+E-INT support exclusion: E177's raw stale-sentence finding is excluded. Block 13 R1.6/SC3 now follows D-4: short-close
+approval sends the need back as a proposed stock check; the storekeeper confirms it, and that confirmation raises the
+"Short for ..." request. E177's advance, risk and closure checks remain independent product checks.
+
 The planning capability (task 11b.1) is switched on for a company only after its eval passes with the scripted model and
 a live run (`--live`) meets this threshold, written before switch-on (D54 check 3, OP-24): over 20 live cases, 100% of
 accepted answers grounded (every number, date and document number in a tool result, causes equal to the engine's),

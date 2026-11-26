@@ -40,10 +40,8 @@ def run(ctx: object) -> Outcome:
     if why:
         return org_flow.skip(out, why)
     import pipeline
+    from p2p.invoices import runs
     from replay import replay
-
-    from p2p.invoices import payment
-    from p2p.platform import proposals
 
     (company,) = lib.rows("master", "company")
     flow = org_flow.build(PREFIX + "f")
@@ -58,11 +56,10 @@ def run(ctx: object) -> Outcome:
         replay(history, release_blocked=True, goods_only=True)
         history.db.commit()
         last_due = history.db.execute(text("select max(due_date) from invoice where status = 'approved'")).scalar()
-        run_no = payment.propose_run(history.db, last_due + timedelta(days=1), history.logins["Finance"], window_days=0)
-        proposal_id = history.db.execute(
-            text("select proposal_id from payment_run where no = :n"), {"n": run_no}
-        ).scalar_one()
-        proposals.approve(history.db, int(proposal_id), history.logins["Approver"])
+        run_no = runs.propose_run(history.db, last_due + timedelta(days=1), history.logins["Finance"], window_days=0)[
+            "run"
+        ]
+        lib.approve_run(history, run_no)
         history.db.commit()
         history_counts = _check_documents(out, history.db, HISTORY_TABLES, company)
 
