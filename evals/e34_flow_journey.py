@@ -1782,6 +1782,7 @@ def production_orders(
     with d.step("store", "clicks Issue for production on MO-1, then Issue what is set aside") as page:
         d.go("store", "material-requests")
         page.locator("#mrList .panel", has_text=by_order["MO-1"]).first.locator("[data-mr=issue]").click()
+        page.once("dialog", lambda d: d.accept())
         page.locator("#mrSave").click()
         expect(page.locator("#mrNote")).to_contain_text("Issued")
     d.sync()

@@ -10,6 +10,19 @@ const StoreCheckView = {
     return String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
   },
 
+  triggerWords(value) {
+    const words = {
+      change: "Demand changed",
+      job: "Morning run",
+      manual: "Run by the store",
+      check: "Store check",
+      event: "Stock changed",
+      import: "ERP import",
+      schedule: "Scheduled run",
+    };
+    return words[value] || value || "—";
+  },
+
   async render(container, params) {
     container.innerHTML = `
       <div class="page-header page-header-row">
@@ -26,7 +39,8 @@ const StoreCheckView = {
     try {
       this.checks = await API.getJSON("/api/store-checks");
     } catch {
-      document.getElementById("scBody").innerHTML = UI.errorState({ title: "The stock checks could not load", text: "Reload the page to try again." });
+      const box = document.getElementById("scBody");
+      if (box) box.innerHTML = UI.errorState({ title: "The stock checks could not load", text: "Reload the page to try again." });
       return;
     }
     if (params && params.id) await this.detail(params.id);
@@ -35,7 +49,7 @@ const StoreCheckView = {
 
   note(html) {
     const box = document.getElementById("scNote");
-    if (box) box.innerHTML = html ? `<div class="panel" style="margin-bottom:12px;">${html}</div>` : "";
+    if (box) box.innerHTML = html ? `<div class="panel" role="status">${html}</div>` : "";
   },
 
   list() {
@@ -53,15 +67,19 @@ const StoreCheckView = {
     const rows = this.checks
       .map(
         (c) => `<tr>
-          <td><a href="#/store-check/${encodeURIComponent(c.no)}">${this.esc(c.no)}</a></td>
+          <td><a class="doc-no" href="#/store-check/${encodeURIComponent(c.no)}">${this.esc(c.no)}</a></td>
           <td>${this.esc(c.order_no)}<div class="cell-muted">${this.esc(c.mr_no)}</div></td>
-          <td>${c.short_lines ? UI.pill(`${c.short_lines} short`, "waiting") : UI.pill("all covered", "done")}</td>
+          <td>${c.short_lines ? UI.pill(`${plural(c.short_lines, "line")} short`, "waiting") : UI.pill("All covered", "done")}</td>
           <td>${formatDate(c.as_of)}</td>
-          <td>${this.esc(c.trigger)}</td>
+          <td>${this.esc(this.triggerWords(c.trigger))}</td>
         </tr>`,
       )
       .join("");
-    box.innerHTML = `<div class="table-wrap"><table class="data-table"><thead><tr><th>Check</th><th>Order</th><th>Short</th><th>As of</th><th>Why</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+    box.innerHTML = UI.card({
+      title: "Waiting for confirmation",
+      sub: plural(this.checks.length, "check"),
+      body: `<div class="table-wrap"><table class="data-table"><thead><tr><th scope="col">Check</th><th scope="col">Order</th><th scope="col">Short</th><th scope="col">As of</th><th scope="col">Why</th></tr></thead><tbody>${rows}</tbody></table></div>`,
+    });
   },
 
   async detail(no) {
@@ -75,43 +93,65 @@ const StoreCheckView = {
       }
     }
     if (!check) {
-      document.getElementById("scBody").innerHTML = `<div class="empty-state">That check is not waiting any more.</div>`;
+      const box = document.getElementById("scBody");
+      if (box) box.innerHTML = UI.emptyState({
+        title: "That check is not waiting any more",
+        text: "Open Store checks to pick one that still needs confirmation.",
+        icon: "ti-clipboard-check",
+        actions: `<a class="btn btn-primary" href="#/store-check">Store checks</a>`,
+      });
       return;
     }
     const lines = check.lines
       .map(
         (ln) => `<tr>
-          <td>${this.esc(ln.item_code)}<div class="cell-muted" style="font-size:11px;">${this.esc(ln.item_name)}</div></td>
-          <td>${this.esc(formatQty(ln.need_qty))} ${this.esc(ln.uom)}</td>
+          <td><span class="doc-no">${this.esc(ln.item_code)}</span><div class="cell-muted">${this.esc(ln.item_name)}</div></td>
+          <td class="num">${this.esc(formatQty(ln.need_qty))} <span class="cell-muted">${this.esc(ln.uom)}</span></td>
           <td>${formatDate(ln.need_by)}</td>
-          <td>${this.esc(formatQty(ln.usable))}${ln.quarantine > 0 ? `<div class="cell-muted" style="font-size:11px;">${this.esc(formatQty(ln.quarantine))} in quarantine</div>` : ""}${ln.blocked > 0 ? `<div class="cell-muted" style="font-size:11px;">${this.esc(formatQty(ln.blocked))} blocked</div>` : ""}</td>
-          <td>${this.esc(formatQty(ln.safety))}</td>
-          <td>${this.esc(formatQty(ln.free))}</td>
-          <td>${this.esc(formatQty(ln.timely))}${ln.late > 0 ? `<div class="cell-muted" style="font-size:11px;">${this.esc(formatQty(ln.late))} late</div>` : ""}</td>
-          <td><strong>${this.esc(formatQty(ln.counted_qty ?? ln.from_stock))}</strong>${ln.counted_qty !== null ? `<div class="cell-muted" style="font-size:11px;">counted</div>` : ""}</td>
-          <td>${ln.uncovered > 0 ? `<span class="badge badge-waiting">${this.esc(formatQty(ln.uncovered))}</span>` : "0"}</td>
-          <td>${ln.counted_qty === null ? `<span class="btn btn-sm" data-correct="${this.esc(ln.mr_line_id)}">Correct</span>` : `<span class="cell-muted" style="font-size:11px;">${this.esc(ln.correction_reason || "")}</span>`}</td>
+          <td class="num">${this.esc(formatQty(ln.usable))}${Number(ln.quarantine) > 0 ? `<div class="cell-muted">${this.esc(formatQty(ln.quarantine))} in quarantine</div>` : ""}${Number(ln.blocked) > 0 ? `<div class="cell-muted">${this.esc(formatQty(ln.blocked))} blocked</div>` : ""}</td>
+          <td class="num">${this.esc(formatQty(ln.safety))}</td>
+          <td class="num">${this.esc(formatQty(ln.free))}</td>
+          <td class="num">${this.esc(formatQty(ln.timely))}${Number(ln.late) > 0 ? `<div class="cell-muted">${this.esc(formatQty(ln.late))} late</div>` : ""}</td>
+          <td class="num"><strong>${this.esc(formatQty(ln.counted_qty ?? ln.from_stock))}</strong>${ln.counted_qty !== null ? `<div class="cell-muted">counted</div>` : ""}</td>
+          <td>${Number(ln.uncovered) > 0 ? UI.pill(formatQty(ln.uncovered), "waiting", { dot: false }) : `<span class="cell-muted">0</span>`}</td>
+          <td>${ln.counted_qty === null ? `<button type="button" class="btn btn-sm" data-correct="${this.esc(ln.mr_line_id)}">Correct</button>` : `<span class="cell-muted">${this.esc(ln.correction_reason || "")}</span>`}</td>
         </tr>`,
       )
       .join("");
     document.getElementById("scBody").innerHTML = `
-      <div class="panel" style="margin-bottom:12px;">
-        <div class="panel-title">${this.esc(check.no)} · ${this.esc(check.order_no)} <span class="cell-muted" style="font-weight:var(--weight-medium);">(${this.esc(check.mr_no)})</span></div>
-        <p class="cell-muted" style="margin:0 0 10px;">Read on ${formatDate(check.as_of)}. Confirming sets the stock aside and raises the draft request for what is still short.</p>
+      <section class="panel">
+        ${UI.backLink("#/store-check", "Store checks")}
+        <div class="card-head-row">
+          <div>
+            <h2 class="panel-title">${this.esc(check.no)} <span class="cell-muted">·</span> ${this.esc(check.order_no)} <span class="cell-muted">(${this.esc(check.mr_no)})</span></h2>
+            <p class="card-sub">Read on ${formatDate(check.as_of)} · ${UI.pill("Waiting for you", "waiting")}${check.department ? ` · ${this.esc(check.department)}` : ""}${check.location_name ? ` · ${this.esc(check.location_name)}` : ""}</p>
+          </div>
+        </div>
+        <p class="cell-muted">Confirming sets the stock aside and raises the draft request for what is still short.</p>
         <div class="table-wrap">
-        <table class="data-table">
-          <thead><tr><th>Item</th><th>Need</th><th>Needed by</th><th>Usable</th><th>Safety</th><th>Free</th><th>Coming in time</th><th>From stock</th><th>Short</th><th></th></tr></thead>
-          <tbody>${lines}</tbody>
-        </table>
+          <table class="data-table">
+            <thead><tr><th scope="col">Item</th><th scope="col" class="num">Need</th><th scope="col">Needed by</th><th scope="col" class="num">Usable</th><th scope="col" class="num">Safety</th><th scope="col" class="num">Free</th><th scope="col" class="num">Coming in time</th><th scope="col" class="num">From stock</th><th scope="col">Short</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
+            <tbody>${lines}</tbody>
+          </table>
         </div>
         <div id="scCorrection"></div>
+        ${UI.why({
+          title: "How the stock check is worked out",
+          rule: check.rule_version ? UI.ruleWords(check.rule_version) : "",
+          rows: [
+            ["Free", "Usable − already set aside − safety stock"],
+            ["Coming in time", "Supply that will be usable by the need-by, after the receiving buffer"],
+            ["From stock", "What this check can set aside now"],
+          ],
+          note: "The figures are calculated by the store check; the storekeeper may lower a line with a reason.",
+        })}
         ${UI.decisionBar({
           note: "Confirming sets this stock aside for the request. Nothing is set aside until you do.",
           label: "Confirm the store check",
           actions: `<button type="button" class="btn" id="scBack">Back</button>
                     <button type="button" class="btn btn-primary" id="scConfirm">Confirm: set this aside</button>`,
         })}
-      </div>`;
+      </section>`;
     document.getElementById("scBack").addEventListener("click", () => Router.go("store-check"));
     document.getElementById("scConfirm").addEventListener("click", () => this.confirm(check.no));
     FlowStrip.planFor("check", check.no, "scPlan");
@@ -123,20 +163,28 @@ const StoreCheckView = {
   correctForm(no, lineId) {
     const box = document.getElementById("scCorrection");
     box.innerHTML = `
-      <div class="panel" style="margin-top:10px;">
+      <div class="panel">
         <div class="panel-title">Correct this line downwards</div>
-        <p class="cell-muted" style="margin:0 0 8px;font-size:12px;">Only lower than the system figure, with a reason. More stock is a stock count, not this screen.</p>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;">
-          <input id="scCounted" type="number" min="0" step="0.0001" placeholder="Counted quantity" style="padding:6px;">
-          <input id="scWhy" placeholder="Why (required)" style="padding:6px;min-width:280px;">
-          <span class="btn btn-sm" id="scCorrectionGo">Save the correction</span>
+        <p class="cell-muted">Only lower than the system figure, with a reason. More stock is a stock count, not this screen.</p>
+        <div class="form-grid">
+          <label class="field">Counted quantity
+            <input id="scCounted" type="number" min="0" step="0.0001" autocomplete="off">
+          </label>
+          <label class="field">Why (required)
+            <input id="scWhy" autocomplete="off">
+          </label>
         </div>
-        <div id="scCorrectionErr" style="font-size:12px;color:var(--warning-text);margin-top:6px;"></div>
+        <div class="form-actions"><button type="button" class="btn btn-sm" id="scCorrectionGo">Save the correction</button></div>
+        <div id="scCorrectionErr" class="note-line" role="alert"></div>
       </div>`;
+    document.getElementById("scCounted").focus();
     document.getElementById("scCorrectionGo").addEventListener("click", async () => {
       const counted = document.getElementById("scCounted").value;
       const reason = document.getElementById("scWhy").value;
+      const save = document.getElementById("scCorrectionGo");
+      save.disabled = true;
       const res = await API.postJSON(`/api/store-checks/${encodeURIComponent(no)}/lines/${lineId}/correct`, { counted, reason });
+      save.disabled = false;
       if (!res.ok) {
         document.getElementById("scCorrectionErr").textContent = res.data.detail || "The correction was refused.";
         return;
@@ -146,7 +194,13 @@ const StoreCheckView = {
   },
 
   async confirm(no) {
+    const check = this.checks.find((c) => c.no === no);
+    const setAside = (check?.lines || []).map((l) => `${formatQty(l.counted_qty ?? l.from_stock)} ${l.item_code}`).filter((s) => !s.startsWith("0 ")).join(", ");
+    if (!window.confirm(`Confirm ${no}? This sets ${setAside || "the stock"} aside and raises a draft request for anything still short.`)) return;
+    const button = document.getElementById("scConfirm");
+    if (button) button.disabled = true;
     const res = await API.postJSON(`/api/store-checks/${encodeURIComponent(no)}/confirm`, {});
+    if (button) button.disabled = false;
     if (!res.ok) {
       await this.render(document.getElementById("appContent"), { id: no });
       this.note(this.esc(res.data.detail || "The check was not confirmed."));
@@ -155,7 +209,7 @@ const StoreCheckView = {
     const data = res.data;
     await this.render(document.getElementById("appContent"), {});
     this.note(
-      `Confirmed ${this.esc(no)}. Stock set aside: ${Object.entries(data.set_aside || {}).map(([k, v]) => `${this.esc(v)} ${this.esc(k)}`).join(", ") || "nothing"}.` +
+      `Confirmed ${this.esc(no)}. Stock set aside: ${Object.entries(data.set_aside || {}).map(([k, v]) => `${this.esc(formatQty(v))} ${this.esc(k)}`).join(", ") || "nothing"}.` +
         (data.requests && data.requests.length ? ` Draft request: ${data.requests.map((n) => `<a href="#/requisitions/${encodeURIComponent(n)}">${this.esc(n)}</a>`).join(", ")}.` : ""),
     );
     // what happens next, in the server's words, with the button to that screen

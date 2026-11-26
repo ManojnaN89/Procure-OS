@@ -13,7 +13,7 @@ const MaterialRequestsView = {
   changeWords(c) {
     if (c.what.includes("cancelled")) return "cancelled";
     const parts = [];
-    if (c.before.qty !== c.after.qty) parts.push(`${this.esc(c.before.qty)} -> ${this.esc(c.after.qty)}`);
+    if (c.before.qty !== c.after.qty) parts.push(`${this.esc(formatQty(c.before.qty))} -> ${this.esc(formatQty(c.after.qty))}`);
     if (c.before.need_by !== c.after.need_by && c.after.need_by) parts.push(`need-by ${formatDate(c.before.need_by)} -> ${formatDate(c.after.need_by)}`);
     return parts.join(", ") || c.what.map((w) => this.WHAT[w] || w).join(", ");
   },
@@ -23,8 +23,8 @@ const MaterialRequestsView = {
     const req = (n) => `<a href="#/requisitions/${encodeURIComponent(n)}">${this.esc(n)}</a>`;
     const out = [];
     const released = Object.entries(c.released || {});
-    if (released.length) out.push(`released ${released.map(([k, v]) => `${this.esc(v)} ${this.esc(k)}`).join(", ")}`);
-    (c.requests_cut || []).forEach((x) => out.push(`${req(x.request_no)} line ${this.esc(x.line_no)} ${this.esc(x.qty_before)} -> ${this.esc(x.qty_after)}`));
+    if (released.length) out.push(`released ${released.map(([k, v]) => `${this.esc(formatQty(v))} ${this.esc(k)}`).join(", ")}`);
+    (c.requests_cut || []).forEach((x) => out.push(`${req(x.request_no)} line ${this.esc(x.line_no)} ${this.esc(formatQty(x.qty_before))} -> ${this.esc(formatQty(x.qty_after))}`));
     (c.requests_cancelled || []).forEach((n) => out.push(`${req(n)} cancelled`));
     (c.need_by_moved || []).forEach((x) => out.push(`${req(x.request_no)} line ${this.esc(x.line_no)} need-by ${formatDate(x.to)}`));
     (c.cases || []).forEach((x) => out.push(`<a href="#/exceptions">case for ${this.esc(x.assignee)}</a> (${this.esc(x.doc_no)}), due ${formatDate(x.due_at.slice(0, 10))}`));
@@ -38,13 +38,15 @@ const MaterialRequestsView = {
 
   async render(container) {
     container.innerHTML = `
-      <div class="page-header">
-        <h1>Material requests</h1>
-        <p>What each production order needs from the store: set aside, issued, and still short</p>
+      <div class="page-header page-header-row">
+        <div>
+          <h1>Material requests</h1>
+          <p>What each production order needs from the store: set aside, issued, and still short</p>
+        </div>
       </div>
       <div id="mrAction"></div>
       <div id="mrNote"></div>
-      <div id="mrList"><div class="empty-state">Loading…</div></div>
+      <div id="mrList">${UI.loadingState(3, "Loading the material requests…")}</div>
     `;
     await this.load();
   },
@@ -55,7 +57,7 @@ const MaterialRequestsView = {
       data = await API.getJSON("/api/material-requests");
     } catch {
       const gone = document.getElementById("mrList");
-      if (gone) gone.innerHTML = `<div class="empty-state">Couldn't load material requests.</div>`;
+      if (gone) gone.innerHTML = UI.errorState({ title: "Couldn't load material requests", text: "Reload the page to try again." });
       return;
     }
     const list = document.getElementById("mrList");
@@ -63,10 +65,10 @@ const MaterialRequestsView = {
     const action = document.getElementById("mrAction");
     const open = data.requests.filter((r) => r.status === "open");
     action.innerHTML = (data.can_manage && open.length) || data.can_import
-      ? `<div style="display:flex;gap:8px;margin-bottom:12px;align-items:center;flex-wrap:wrap;">
-           ${data.can_manage && open.length ? `<span class="btn btn-primary btn-sm" id="mrCheck">Run store check</span>
-           <span class="cell-muted" style="font-size:12.5px;">Sets free stock aside, earliest need-by first, and sends what is short for approval.</span>` : ""}
-           ${data.can_import ? `<span class="btn btn-sm" id="mrLoad">Load from the ERP</span>` : ""}
+      ? `<div class="filter-bar">
+           ${data.can_manage && open.length ? `<button type="button" class="btn btn-primary btn-sm" id="mrCheck">Run store check</button>
+           <span class="cell-muted">Sets free stock aside, earliest need-by first, and sends what is short for approval.</span>` : ""}
+           ${data.can_import ? `<button type="button" class="btn btn-sm" id="mrLoad">Load from the ERP</button>` : ""}
          </div>`
       : "";
     const check = document.getElementById("mrCheck");
@@ -74,7 +76,14 @@ const MaterialRequestsView = {
     const load = document.getElementById("mrLoad");
     if (load) load.addEventListener("click", () => this.loadForm());
     if (!data.requests.length) {
-      list.innerHTML = `<div class="empty-state">No material requests yet. They are made when production orders are loaded from the ERP${data.can_import ? ": click Load from the ERP" : ""}.</div>`;
+      list.innerHTML = `<div class="panel">${UI.emptyState({
+        title: "No material requests yet",
+        text: "They are made when production orders are loaded from the ERP.",
+        icon: "ti-clipboard-list",
+        actions: data.can_import ? `<button type="button" class="btn btn-primary" id="mrEmptyLoad">Load from the ERP</button>` : "",
+      })}</div>`;
+      const emptyLoad = document.getElementById("mrEmptyLoad");
+      if (emptyLoad) emptyLoad.addEventListener("click", () => this.loadForm());
       return;
     }
     this.requests = data.requests;
@@ -92,77 +101,96 @@ const MaterialRequestsView = {
   },
 
   card(r, i, canManage) {
-    const anySetAside = r.lines.some((l) => l.reserved_qty !== "0");
-    const lacking = r.lines.some((l) => l.status === "open" && (l.short !== "0" || l.at_risk_qty !== "0"));
-    const buttons = (r.status === "open" && lacking ? `<span class="btn btn-sm" data-explain="${i}">Explain</span>` : "")
+    const anySetAside = r.lines.some((l) => Number(l.reserved_qty) !== 0);
+    const lacking = r.lines.some((l) => l.status === "open" && (Number(l.short) !== 0 || Number(l.at_risk_qty) !== 0));
+    const buttons = (r.status === "open" && lacking ? `<button type="button" class="btn btn-sm" data-explain="${i}"><i class="ti ti-sparkles" aria-hidden="true"></i>Explain</button>` : "")
       + (canManage && r.status === "open"
-        ? `${anySetAside ? `<span class="btn btn-sm" data-mr="issue" data-i="${i}">Issue for production</span>` : ""}
-         <span class="btn btn-sm" data-mr="cancel" data-i="${i}">Cancel</span>`
+        ? `${anySetAside ? `<button type="button" class="btn btn-sm" data-mr="issue" data-i="${i}">Issue for production</button>` : ""}
+         <button type="button" class="btn btn-sm" data-mr="cancel" data-i="${i}">Cancel</button>`
         : "");
+    const status = UI.pill(this.STATUS[r.status] || r.status, r.status === "issued" ? "done" : r.status === "open" ? "waiting" : "muted");
     return `
-      <div class="panel" style="margin-bottom:12px;">
-        <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;align-items:center;">
-          <div class="panel-title" style="margin:0;">${this.esc(r.no)} · ${this.esc(r.order_no)}${r.source_kind === "mrp" ? " · MRP plan" : ` (${this.esc(r.product_code)})`} · need by ${formatDate(r.need_by)}
-            <span class="badge ${this.BADGE[r.status] || ""}">${this.esc(this.STATUS[r.status] || r.status)}</span>${r.at_risk ? ' <span class="badge badge-pending">at risk</span>' : ""}</div>
-          <div style="white-space:nowrap;">${buttons}</div>
+      <section class="panel">
+        <div class="card-head-row">
+          <div>
+            <h2 class="panel-title">${this.esc(r.no)} <span class="cell-muted">·</span> ${this.esc(r.order_no)}${r.source_kind === "mrp" ? ` <span class="cell-muted">· MRP plan</span>` : r.product_code ? ` <span class="cell-muted">(${this.esc(r.product_code)})</span>` : ""}</h2>
+            <p class="card-sub">Need by ${formatDate(r.need_by)} · ${status}${r.at_risk ? ` ${UI.pill("At risk", "waiting")}` : ""}</p>
+          </div>
+          <div class="card-actions">${buttons}</div>
         </div>
-        ${(r.changes || []).map((c) => `<p class="cell-muted" style="font-size:12.5px;margin:4px 0 0;">Changed on ${formatDate(c.at.slice(0, 10))}: ${this.changeWords(c)}</p>`).join("")}
-        ${r.cancel_reason ? `<p class="cell-muted" style="font-size:12.5px;">Cancelled: ${this.esc(r.cancel_reason)}</p>` : ""}
+        ${(r.changes || []).map((c) => `<p class="cell-muted">Changed on ${formatDate(c.at.slice(0, 10))}: ${this.changeWords(c)}</p>`).join("")}
+        ${r.cancel_reason ? `<p class="cell-muted">Cancelled: ${this.esc(r.cancel_reason)}</p>` : ""}
         <div id="mrExplain${i}">${r.explanation ? this.explanationHtml(r.explanation) : ""}</div>
-        <div class="table-wrap" style="margin-top:8px;">
+        <div class="table-wrap">
           <table class="data-table">
-            <thead><tr><th>ITEM</th><th>NEEDED</th><th>SET ASIDE</th><th>ISSUED</th><th>SHORT</th><th>ASKED FOR</th></tr></thead>
+            <thead><tr><th scope="col">Item</th><th scope="col" class="num">Needed</th><th scope="col" class="num">Set aside</th><th scope="col" class="num">Issued</th><th scope="col">Short</th><th scope="col">Asked for</th></tr></thead>
             <tbody>
               ${r.lines.map((l) => `
                 <tr>
-                  <td>${this.esc(l.item_name)}<div class="cell-muted" style="font-size:11px;">${this.esc(l.item_code)}</div></td>
-                  <td>${this.esc(l.need_qty)} <span class="cell-muted">${this.esc(l.uom)}${l.basis === "net" ? " net" : ""}</span></td>
-                  <td>${this.esc(l.reserved_qty)}</td>
-                  <td>${this.esc(l.issued_qty)}</td>
-                  <td>${l.short === "0" ? `<span class="cell-muted">0</span>` : `<strong>${this.esc(l.short)}</strong>`}${l.at_risk_qty && l.at_risk_qty !== "0" ? ` <span class="badge badge-pending">at risk ${this.esc(l.at_risk_qty)}</span>` : ""}${canManage && r.status === "open" && (l.causes || []).includes("safety_stock") ? `<div><span class="btn btn-sm" data-safety="${i}:${l.line_no}" style="margin-top:4px;">Use safety stock</span></div>` : ""}</td>
-                  <td class="cell-muted">${this.askedFor(l)}${l.last_rejected ? `<div style="font-size:11px;">${this.esc(l.last_rejected)} was rejected: not bought again until the store check is run</div>` : ""}</td>
+                  <td>${this.esc(l.item_name)}<div class="cell-muted">${this.esc(l.item_code)}</div></td>
+                  <td class="num">${this.esc(formatQty(l.need_qty))} <span class="cell-muted">${this.esc(l.uom)}${l.basis === "net" ? " net" : ""}</span></td>
+                  <td class="num">${this.esc(formatQty(l.reserved_qty))}</td>
+                  <td class="num">${this.esc(formatQty(l.issued_qty))}</td>
+                  <td>${Number(l.short) === 0 ? `<span class="cell-muted">0</span>` : `<strong>${this.esc(formatQty(l.short))}</strong>`}${Number(l.at_risk_qty) !== 0 ? ` ${UI.pill(`At risk ${formatQty(l.at_risk_qty)}`, "waiting")}` : ""}${canManage && r.status === "open" && (l.causes || []).includes("safety_stock") ? `<div><button type="button" class="btn btn-sm" data-safety="${i}:${l.line_no}">Use safety stock</button></div>` : ""}</td>
+                  <td class="cell-muted">${this.askedFor(l)}${l.last_rejected ? `<div>${this.esc(l.last_rejected)} was rejected: not bought again until the store check is run</div>` : ""}</td>
                 </tr>`).join("")}
             </tbody>
           </table>
         </div>
-      </div>`;
+      </section>`;
   },
 
   // What is still coming for a line: each document with its date, and whether it comes in time.
   askedFor(l) {
-    if (l.requested_qty === "0") return "—";
+    if (Number(l.requested_qty) === 0) return "—";
     const link = (s) => s.doc_type === "po" ? `#/purchase-orders/${encodeURIComponent(s.doc_no)}`
       : s.doc_type === "rfq" ? `#/rfqs/${encodeURIComponent(s.doc_no)}` : `#/requisitions/${encodeURIComponent(s.doc_no)}`;
     const when = { promised: "promised", need_by: "due", today: "overdue, counted as" };
     if (!(l.supply || []).length) {
-      return `${this.esc(l.requested_qty)} on ${l.requests.map((n) => `<a href="#/requisitions/${encodeURIComponent(n)}">${this.esc(n)}</a>`).join(", ")}`;
+      return `${this.esc(formatQty(l.requested_qty))} on ${l.requests.map((n) => `<a href="#/requisitions/${encodeURIComponent(n)}">${this.esc(n)}</a>`).join(", ")}`;
     }
-    return l.supply.map((s) => `${this.esc(s.qty)} on <a href="${link(s)}">${this.esc(s.doc_no)}</a>, ${when[s.date_kind] || ""} ${formatDate(s.date)}${s.timely ? "" : " (late)"}`).join("<br>");
+    return l.supply.map((s) => `${this.esc(formatQty(s.qty))} on <a href="${link(s)}">${this.esc(s.doc_no)}</a>, ${when[s.date_kind] || ""} ${formatDate(s.date)}${s.timely ? "" : " (late)"}`).join("<br>");
   },
 
   explanationHtml(e) {
-    if (e.status === "off") return `<p class="cell-muted" style="font-size:12.5px;">Explanations are switched off. The figures are in the table.</p>`;
+    if (e.status === "off") return `<p class="cell-muted">Explanations are switched off. The figures are in the table.</p>`;
     if (e.status !== "accepted") {
-      const facts = (e.facts || []).map((f) => `${this.esc(f.item_code)}: needs ${this.esc(f.need)}, set aside ${this.esc(f.set_aside)}, in time ${this.esc(f.timely)}, late ${this.esc(f.late)}, at risk ${this.esc(f.at_risk)}, short ${this.esc(f.short)} (${(f.causes || []).map((c) => this.esc(c.replace(/_/g, " "))).join(", ")})`);
-      return `<div class="cell-muted" style="font-size:12.5px;margin-top:6px;">The figures, without an explanation:${facts.length ? `<br>${facts.join("<br>")}` : ""}</div>`;
+      const facts = (e.facts || []).map((f) => `${this.esc(f.item_code)}: needs ${this.esc(formatQty(f.need))}, set aside ${this.esc(formatQty(f.set_aside))}, in time ${this.esc(formatQty(f.timely))}, late ${this.esc(formatQty(f.late))}, at risk ${this.esc(formatQty(f.at_risk))}, short ${this.esc(formatQty(f.short))} (${(f.causes || []).map((c) => this.esc(c.replace(/_/g, " "))).join(", ")})`);
+      return `<div class="cell-muted">The figures, without an explanation:${facts.length ? `<br>${facts.join("<br>")}` : ""}</div>`;
     }
-    return `<div style="font-size:12.5px;margin-top:6px;">${this.esc(e.summary)}${(e.lines || []).map((ln) => `<div class="cell-muted">Line ${this.esc(ln.line_no)}: ${this.esc(ln.text)}</div>`).join("")}</div>`;
+    return `<div class="ai-card" role="note">
+      <i class="ti ti-sparkles" aria-hidden="true"></i>
+      <div class="ai-card-body">
+        <div class="ai-card-head"><strong>The assistant's reading</strong>${UI.pill("Written by the assistant", "ai", { dot: false })}</div>
+        <div class="ai-card-text">${this.esc(e.summary)}${(e.lines || []).map((ln) => `<div class="cell-muted">Line ${this.esc(ln.line_no)}: ${this.esc(ln.text)}</div>`).join("")}</div>
+        <div class="ai-card-evidence">The figures are from the store check; the words are the assistant's.</div>
+      </div>
+    </div>`;
   },
 
   async explain(r, button) {
     const i = this.requests.indexOf(r);
     const box = document.getElementById(`mrExplain${i}`);
+    const label = button.innerHTML;
     button.textContent = "Explaining…";
-    const res = await API.postJSON(`/api/material-requests/${encodeURIComponent(r.no)}/explain`, {});
-    button.textContent = "Explain";
-    if (box) box.innerHTML = res.ok ? this.explanationHtml(res.data) : `<p class="cell-muted">${this.esc(res.data.detail || "That did not work.")}</p>`;
+    button.disabled = true;
+    try {
+      const res = await API.postJSON(`/api/material-requests/${encodeURIComponent(r.no)}/explain`, {});
+      if (box) box.innerHTML = res.ok ? this.explanationHtml(res.data) : `<p class="cell-muted">${this.esc(res.data.detail || "That did not work.")}</p>`;
+    } catch {
+      if (box) box.innerHTML = `<p class="cell-muted">The assistant could not explain this request. Try again.</p>`;
+    } finally {
+      button.innerHTML = label;
+      button.disabled = false;
+    }
   },
 
   // A line short only because of safety stock: ask the manager to use it for this line.
   useSafety(r, lineNo, button) {
     const line = r.lines.find((l) => l.line_no === lineNo);
     const cell = button.parentElement;
-    cell.innerHTML = `<input placeholder="Why (required)" style="width:140px;padding:4px;font-size:12px;"> <span class="btn btn-sm">Ask</span>`;
+    cell.innerHTML = `<label class="field">Why (required)<input aria-label="Why safety stock is needed"></label> <button type="button" class="btn btn-sm">Ask</button>`;
+    cell.querySelector("input").focus();
     cell.querySelector(".btn").addEventListener("click", async () => {
       const res = await API.postJSON("/api/inventory/safety-overrides", {
         kind: "material", mr_no: r.no, line_no: lineNo, qty: line.lacking_qty,
@@ -174,7 +202,7 @@ const MaterialRequestsView = {
 
   note(html) {
     const box = document.getElementById("mrNote");
-    if (box) box.innerHTML = html ? `<div class="panel" style="margin-bottom:12px;font-size:12.5px;">${html}</div>` : "";
+    if (box) box.innerHTML = html ? `<div class="panel" role="status">${html}</div>` : "";
   },
 
   async runCheck() {
@@ -207,16 +235,22 @@ const MaterialRequestsView = {
       return;
     }
     box.innerHTML = `
-      <div class="panel" style="margin-bottom:12px;">
+      <div class="panel">
         <div class="panel-title">Load from the ERP</div>
-        <p class="cell-muted" style="margin:0 0 10px;font-size:12.5px;">A CSV or Excel file in our template or with your ERP's column names. Rows loaded before are skipped; every row left out is listed with its reason. A production order gets its material request.</p>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-          <select id="mrKind" aria-label="Kind of file" style="padding:6px;">${kinds.map((k) => `<option value="${this.esc(k.kind)}">${this.esc(k.title)}</option>`).join("")}</select>
-          <input type="file" id="mrFile" accept=".csv,.xlsx" aria-label="The ERP's file">
-          <span class="btn btn-primary btn-sm" id="mrLoadGo">Load the file</span>
-          <span class="btn btn-sm" id="mrBack">Back</span>
+        <p class="cell-muted">A CSV or Excel file in our template or with your ERP's column names. Rows loaded before are skipped; every row left out is listed with its reason. A production order gets its material request.</p>
+        <div class="form-grid">
+          <label class="field">Kind of file
+            <select id="mrKind" aria-label="Kind of file">${kinds.map((k) => `<option value="${this.esc(k.kind)}">${this.esc(k.title)}</option>`).join("")}</select>
+          </label>
+          <label class="field">The ERP's file
+            <input type="file" id="mrFile" accept=".csv,.xlsx" aria-label="The ERP's file">
+          </label>
         </div>
-        <div id="mrErr" style="font-size:12.5px;color:var(--warning-text);margin-top:8px;"></div>
+        <div class="form-actions">
+          <button type="button" class="btn btn-primary btn-sm" id="mrLoadGo">Load the file</button>
+          <button type="button" class="btn btn-sm" id="mrBack">Back</button>
+        </div>
+        <div id="mrErr" class="note-line" role="alert"></div>
       </div>`;
     document.getElementById("mrBack").addEventListener("click", () => this.load());
     document.getElementById("mrLoadGo").addEventListener("click", async () => {
@@ -240,32 +274,39 @@ const MaterialRequestsView = {
   act(kind, r) {
     const box = document.getElementById("mrAction");
     if (!box) return;
-    const field = 'style="background:var(--surface-sunken);border:1px solid var(--border);color:var(--text-primary);border-radius:8px;padding:7px 10px;font-size:12.5px;"';
     const issue = kind === "issue";
     box.innerHTML = `
-      <div class="panel" style="margin-bottom:12px;">
+      <div class="panel">
         <div class="panel-title">${issue ? "Issue for production" : "Cancel"}: ${this.esc(r.no)} (${this.esc(r.order_no)})</div>
-        <p class="cell-muted" style="margin:0 0 10px;font-size:12.5px;">${issue
+        <p class="cell-muted">${issue
           ? "Everything set aside for this order is issued. What is still short stays on the request until it arrives."
           : "The stock set aside goes back to the shelf. Purchase requests not yet with the buyer are cut; the buyer gets a case for anything already ordered or asked for."}</p>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-          ${issue ? "" : `<input id="mrWhy" placeholder="Why it is cancelled (required)" style="min-width:260px;" ${field}>`}
-          <span class="btn btn-primary btn-sm" id="mrSave">${issue ? "Issue what is set aside" : "Cancel the request"}</span>
-          <span class="btn btn-sm" id="mrBack">Back</span>
+        ${issue ? "" : `<label class="field">Why it is cancelled (required)<input id="mrWhy" autocomplete="off"></label>`}
+        <div class="form-actions">
+          <button type="button" class="btn btn-primary btn-sm" id="mrSave">${issue ? "Issue what is set aside" : "Cancel the request"}</button>
+          <button type="button" class="btn btn-sm" id="mrBack">Back</button>
         </div>
-        <div id="mrErr" style="font-size:12.5px;color:var(--warning-text);margin-top:8px;"></div>
+        <div id="mrErr" class="note-line" role="alert"></div>
       </div>`;
     document.getElementById("mrBack").addEventListener("click", () => this.load());
-    document.getElementById("mrSave").addEventListener("click", async () => {
+    const save = document.getElementById("mrSave");
+    save.addEventListener("click", async () => {
+      if (issue) {
+        const setAside = r.lines.filter((l) => Number(l.reserved_qty) !== 0)
+          .map((l) => `${formatQty(l.reserved_qty)} ${l.item_code}`).join(", ");
+        if (!window.confirm(`Issue ${setAside || "the set-aside stock"} to ${r.order_no}? This moves it out of the store and cannot be undone here.`)) return;
+      }
+      save.disabled = true;
       const res = issue
         ? await API.postJSON(`/api/material-requests/${encodeURIComponent(r.no)}/issue`, {})
         : await API.postJSON(`/api/material-requests/${encodeURIComponent(r.no)}/cancel`, { reason: document.getElementById("mrWhy").value });
+      save.disabled = false;
       if (!res.ok) {
         document.getElementById("mrErr").textContent = res.data.detail || "That did not work.";
         return;
       }
       this.note(issue
-        ? `Issued: ${Object.entries(res.data.issued).map(([k, v]) => `${this.esc(k)} ${this.esc(v)}`).join(", ")}.`
+        ? `Issued: ${Object.entries(res.data.issued).map(([k, v]) => `${this.esc(k)} ${this.esc(formatQty(v))}`).join(", ")}.`
         : `${this.esc(r.no)} cancelled; its stock is free again.${res.data.requests_cancelled.length ? ` Cancelled ${this.esc(res.data.requests_cancelled.join(", "))}.` : ""}${res.data.cases.length ? ` The buyer has ${plural(res.data.cases.length, "case")} for ${this.esc(res.data.purchase_requests_left.join(", "))}.` : ""}`);
       await this.load();
     });

@@ -312,6 +312,7 @@ def confirm_stock_check(d: Demo, key: str, check_no: str) -> None:
     with d.step(key, f"confirms stock check {check_no}: stock is set aside and shortfall drafts are raised") as page:
         d.go(key, f"store-check/{check_no}")
         expect(page.locator("#scConfirm")).to_be_visible()
+        page.once("dialog", lambda d: d.accept())
         page.locator("#scConfirm").click()
         expect(page.locator("#scNote")).to_contain_text("Confirmed")
     d.sync()
