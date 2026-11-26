@@ -559,7 +559,7 @@ def _advance_rows(db: Session, supplier_code: str, po_no: str, taxable: Decimal,
     by_section: dict[str, Decimal] = {}
     for ln, sh in zip(lines, shares, strict=True):
         if ln.section is not None:
-            by_section[ln.section] = by_section.get(ln.section, D(0)) + ln.taxable - sh
+            by_section[ln.section] = by_section.get(ln.section, D(0)) + sh
     out: list[Row] = []
     for code, base in by_section.items():
         if code == "194Q" and settings.value(db, "tds_applicable_on_goods", "true") != "true":
@@ -570,7 +570,7 @@ def _advance_rows(db: Session, supplier_code: str, po_no: str, taxable: Decimal,
             rule, base, before, _po_value(db, po_no),
             pan_inoperative=str(supplier["pan_status"] or "") == "inoperative",
         )  # fmt: skip
-        out.append(Row(code, tds.section, tds.base, tds.rate, tds.amount, rule.id))
+        out.append(Row(code, tds.section, base, tds.rate, tds.amount, rule.id))
     return out
 
 

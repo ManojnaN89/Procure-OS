@@ -166,6 +166,42 @@ def test_a_reversed_settlement_takes_the_budget_back_and_reopens_the_order_line(
     assert ledger.execute(text("select count(*) from audit_event where action = 'po.reopen'")).scalar_one() == 1
 
 
+def test_the_failure_endpoint_also_undoes_a_settlement_and_asks_for_payment_again(
+    ledger: Session, outbox: Outbox
+) -> None:  # noqa: F811
+    pin_today(date(2026, 11, 12))
+    finance, approver, _ = _people(ledger)
+    ledger.execute(text("update item set stocked = false where code = 'A'"))
+    ledger.commit()
+    _, inv_no = _two_suppliers(ledger)
+    _due_on(ledger, inv_no, date(2026, 11, 12))
+    run_no = _propose(ledger, finance, date(2026, 11, 12))
+    _file(ledger, outbox, run_no, finance, approver)
+    pay_no = ledger.execute(text("select no from payment where run_no = :r"), {"r": run_no}).scalar_one()
+    pin_today(date(2026, 11, 13))
+    bank_statement.import_statement(
+        ledger, _statement_for(ledger, run_no), finance, today=date(2026, 11, 13), tenant=ledger.info["slug"]
+    )
+
+    done = settlement.failed(
+        ledger,
+        pay_no,
+        finance,
+        reason="returned after settlement",
+        value_date=date(2026, 11, 13),
+        tenant=ledger.info["slug"],
+    )
+
+    assert done["status"] == "failed"
+    assert ledger.execute(text("select status from payment where no = :n"), {"n": pay_no}).scalar_one() == "failed"
+    assert _row(ledger, inv_no)["status"] == "approved"
+    assert ledger.execute(
+        text("select coalesce(sum(amount), 0) from budget_actual where invoice_no = :n"), {"n": inv_no}
+    ).scalar_one() == D(0)
+    assert ledger.execute(text("select count(*) from task where kind = 'payment_failed'")).scalar_one() == 1
+    assert ledger.execute(text("select count(*) from audit_event where action = 'payment.fail'")).scalar_one() == 1
+
+
 # ---- notes ------------------------------------------------------------------------------------
 
 

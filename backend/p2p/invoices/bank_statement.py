@@ -36,6 +36,7 @@ DEBIT_COLUMNS = ("debit", "debit amount", "withdrawal", "withdrawal amt")
 CREDIT_COLUMNS = ("credit", "credit amount", "deposit", "deposit amount")
 AMOUNT_COLUMNS = ("amount",)
 MAX_LINES = 5000
+_CREDIT_WORDS = re.compile(r"\b(?:RTN|RETURN|CREDIT|DEPOSIT|REFUND)\b", re.I)
 
 
 @dataclass
@@ -43,9 +44,15 @@ class Line:
     row: int
     paid_on: date | None
     utr: str
+    reference: str
     narration: str
     amount: D
     direction: str = "debit"
+
+    @property
+    def text(self) -> str:
+        """Both bank columns: a payment may be named by either one."""
+        return " ".join(part for part in (self.reference, self.narration) if part)
 
 
 @dataclass
@@ -101,10 +108,10 @@ def parse(csv_text: str) -> tuple[list[Line], list[dict[str, Any]], int]:
         raise InvoiceError("the statement is empty")
     header = [c.strip().lower().replace("_", " ") for c in rows[0]]
     c_date, c_utr = _column(header, DATE_COLUMNS), _column(header, UTR_COLUMNS)
-    c_text = _column(header, TEXT_COLUMNS)
+    c_text = [header.index(name) for name in TEXT_COLUMNS if name in header]
     c_debit, c_credit = _column(header, DEBIT_COLUMNS), _column(header, CREDIT_COLUMNS)
     c_amount = _column(header, AMOUNT_COLUMNS)
-    if c_date is None or (c_text is None and c_utr is None):
+    if c_date is None or (not c_text and c_utr is None):
         raise InvoiceError("the statement needs a date column and a reference (or narration) column")
     if c_debit is None and c_credit is None and c_amount is None:
         raise InvoiceError("the statement needs an amount (or debit and credit) column")
@@ -114,14 +121,16 @@ def parse(csv_text: str) -> tuple[list[Line], list[dict[str, Any]], int]:
     bad: list[dict[str, Any]] = []
     skipped = 0
     for n, r in enumerate(rows[1:], start=2):
+        reference = _cell(r, c_text[0]) if c_text else ""
+        narration = " ".join(_cell(r, i) for i in c_text[1:] if _cell(r, i))
         debit = read_amount(_cell(r, c_debit)) if c_debit is not None else None
         credit = read_amount(_cell(r, c_credit)) if c_credit is not None else None
         if c_debit is None and c_credit is None:
             amount = read_amount(_cell(r, c_amount))
-            if (
-                amount is not None and amount < 0
-            ):  # a bank that signs its one amount column: minus is out of the account
+            if amount is not None and amount < 0:
                 debit, credit = -amount, None
+            elif amount is not None and amount > 0 and _CREDIT_WORDS.search(f"{reference} {narration}"):
+                debit, credit = None, amount
             else:
                 debit, credit = amount, None
         if debit and debit > 0 and (credit is None or credit <= 0):
@@ -132,7 +141,7 @@ def parse(csv_text: str) -> tuple[list[Line], list[dict[str, Any]], int]:
             skipped += 1
             continue
         paid_on = read_date(_cell(r, c_date))
-        lines.append(Line(n, paid_on, _cell(r, c_utr), _cell(r, c_text), amount, direction))
+        lines.append(Line(n, paid_on, _cell(r, c_utr), reference, narration, amount, direction))
         if paid_on is None:
             bad.append({"row": n, "amount": str(amount), "why": f"the date '{_cell(r, c_date)}' cannot be read"})
     return lines, bad, skipped
@@ -153,7 +162,7 @@ def _payments(db: Session) -> list[dict[str, Any]]:
 
 def _key(line: Line, seen: dict[str, int]) -> str:
     """The same bank line, in this statement or an overlapping one, has the same key (identical lines are counted)."""
-    base = f"{line.direction}|{line.paid_on}|{line.utr.upper()}|{line.narration.upper()}|{line.amount}"
+    base = f"{line.direction}|{line.paid_on}|{line.utr.upper()}|{line.text.upper()}|{line.amount}"
     seen[base] = seen.get(base, 0) + 1
     return hashlib.sha256(f"{base}|{seen[base]}".encode()).hexdigest()
 
@@ -177,7 +186,7 @@ def _keep(
             "why = excluded.why, row_no = excluded.row_no where bank_statement_line.status in ('open', 'waiting')"
         ),
         {
-            "k": key, "r": line.row, "d": line.paid_on, "u": line.utr or None, "n": line.narration[:500] or None,
+            "k": key, "r": line.row, "d": line.paid_on, "u": line.utr or None, "n": line.text[:500] or None,
             "a": line.amount, "s": status, "p": payment, "w": why, "by": str(user_id), "dir": line.direction,
         },
     )  # fmt: skip
@@ -216,10 +225,10 @@ def import_statement(
             "row": line.row,
             "date": line.paid_on.isoformat() if line.paid_on else None,
             "amount": str(line.amount),
-            "reference": (line.narration or line.utr)[:80],
+            "reference": (line.reference or line.narration or line.utr)[:80],
             "direction": line.direction,
         }
-        haystack = f"{line.narration} {line.utr}".upper()
+        haystack = f"{line.text} {line.utr}".upper()
         named = [
             p
             for p in pool

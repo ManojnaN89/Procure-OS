@@ -113,6 +113,10 @@ def test_the_invoice_takes_the_settled_advance_off_and_its_tax_base_with_it(ledg
         finance, today=date(2026, 12, 2), tenant=ledger.info["slug"],
     )  # fmt: skip
     _receive(ledger, po_no, "50")
+    assert ledger.execute(
+        text("select section_code, base, amount, status from tds_entry where payment_no = :p"),
+        {"p": pay_no},
+    ).one() == ("194Q", D("9750.00"), D("0.00"), "confirmed")
     inv = _invoice(ledger, po_no, "50", "650", number="ADV-INV-1", on=date(2026, 12, 10))
     booked = _row(ledger, inv.no)
     assert (booked["advance_used"], booked["advance_taxable_used"]) == (D("11505.00"), D("9750.00"))
