@@ -198,9 +198,12 @@ def downgrade() -> None:
         "p2p_set_request_line_state",
         "p2p_request_line_state",
     ):
-        op.execute(
-            f"drop function {fn}()"
-            if fn != "p2p_request_line_state"
-            else f"drop function {fn}(text, integer, timestamptz, text)"
-        )  # noqa: S608, E501
+        if fn == "p2p_request_line_state":
+            op.execute(f"drop function {fn}(text, integer, timestamptz, text)")
+        elif fn == "p2p_set_request_stage":
+            op.execute(f"drop function {fn}(text)")
+        elif fn == "p2p_set_request_line_state":
+            op.execute(f"drop function {fn}(text, integer)")
+        else:
+            op.execute(f"drop function {fn}()")  # noqa: S608 - fixed names
     op.execute("alter table request_line drop column state_declared, drop column cancelled_at")

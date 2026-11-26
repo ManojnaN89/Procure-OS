@@ -335,12 +335,21 @@ def attachments(db: Session, request_no: str) -> list[dict[str, Any]]:
 
 
 def carry_to_po(
-    db: Session, po_no: str, po_line_no: int, request_no: str, request_line_no: int, qty: Decimal, price: Decimal
+    db: Session,
+    po_no: str,
+    po_line_no: int,
+    request_no: str,
+    request_line_no: int,
+    qty: Decimal,
+    price: Decimal,
+    *,
+    start_seq: int = 1,
 ) -> int:
     """Give an order line its own copy of the request line's allocations, at the order's quantity and price.
 
-    A copy, not a view: a request revised later must not move an order that is already placed. Returns how many
-    parts were carried (none for a line that was not split). The caller commits."""
+    A copy, not a view: a request revised later must not move an order that is already placed. `start_seq` appends a
+    consolidated line's sources after the parts already carried. Returns how many parts were carried (none for a line
+    that was not split). The caller commits."""
     rows = allocations(db, request_no, request_line_no)
     if not rows:
         return 0
@@ -351,7 +360,7 @@ def carry_to_po(
         amounts = formula.split(parts, Decimal(str(line["qty"])), value)
     except AllocationError as exc:  # the request line changed under the split: refuse rather than charge nobody
         raise StructureError(f"{request_no} line {request_line_no}: {exc}") from None
-    for seq, (row, part, amount) in enumerate(zip(rows, parts, amounts, strict=True), start=1):
+    for seq, (row, part, amount) in enumerate(zip(rows, parts, amounts, strict=True), start=start_seq):
         carried = None
         if part.qty is not None and Decimal(str(line["qty"])) > 0:
             carried = (part.qty * qty / Decimal(str(line["qty"]))).quantize(QTY)

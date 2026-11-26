@@ -7,14 +7,15 @@ from decimal import Decimal
 from typing import Any
 
 import pytest
-from p2p.agents import autonomy, capabilities
-from p2p.ai_steps.gateway import Gateway
-from p2p.platform import routing, sod, tenants
-from p2p.sourcing import consolidation, consolidation_notes
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 from test_ai_steps import Scripted
 from test_consolidation_pricing import TODAY, _freight, _stored, _three, _world
+
+from p2p.agents import autonomy, capabilities
+from p2p.ai_steps.gateway import Gateway
+from p2p.platform import routing, sod, tenants
+from p2p.sourcing import consolidation, consolidation_notes
 
 GOOD = (
     "Option B, under consolidation rule company v1, costs Rs 9,303.25 against Rs 13,080.00 bought separately, "
@@ -47,9 +48,7 @@ def _gateway(*answers: str) -> tuple[Gateway, Scripted]:
     ), provider
 
 
-def _answer(
-    note: str = GOOD, *, option: str = "B", causes: list[str] | None = None
-) -> str:
+def _answer(note: str = GOOD, *, option: str = "B", causes: list[str] | None = None) -> str:
     return json.dumps({"note": note, "option": option, "causes": causes or []})
 
 
@@ -122,12 +121,7 @@ def test_a_faithful_note_is_kept_without_touching_the_figures_or_duplicating_the
         .one()
     )
     assert rec["ai_note"] == GOOD and rec["ai_note_model"] == "fake/cheap"
-    assert (
-        shop.execute(
-            text("select count(*) from recommendation where kind = 'consolidation'")
-        ).scalar_one()
-        == 1
-    )
+    assert shop.execute(text("select count(*) from recommendation where kind = 'consolidation'")).scalar_one() == 1
     accepted = shop.execute(
         text(
             "select entity, entity_id, model from audit_event where action = 'ai_step.accepted' order by id desc limit 1"
@@ -146,9 +140,7 @@ def test_an_invented_number_keeps_the_template_and_is_recorded(shop: Session) ->
     row = _row(shop, proposal_id)
     assert (row["explanation"], row["explanation_source"]) == (template, "template")
     rejected = shop.execute(
-        text(
-            "select reason from audit_event where action = 'ai_step.rejected' order by id desc limit 1"
-        )
+        text("select reason from audit_event where action = 'ai_step.rejected' order by id desc limit 1")
     ).scalar_one()
     assert "number 9999" in rejected
 
@@ -156,18 +148,14 @@ def test_an_invented_number_keeps_the_template_and_is_recorded(shop: Session) ->
 def test_a_wrong_cause_keeps_the_template_and_is_recorded(shop: Session) -> None:
     proposal_id = _proposal(shop)
     template = _row(shop, proposal_id)["explanation"]
-    gateway, _ = _gateway(
-        _answer(causes=["the store has no capacity for the combined lot"])
-    )
+    gateway, _ = _gateway(_answer(causes=["the store has no capacity for the combined lot"]))
 
     assert consolidation_notes.explain(shop, proposal_id, gateway) == "template"
 
     row = _row(shop, proposal_id)
     assert (row["explanation"], row["explanation_source"]) == (template, "template")
     rejected = shop.execute(
-        text(
-            "select reason from audit_event where action = 'ai_step.rejected' order by id desc limit 1"
-        )
+        text("select reason from audit_event where action = 'ai_step.rejected' order by id desc limit 1")
     ).scalar_one()
     assert "the cause" in rejected and "is not in the proposal" in rejected
 
@@ -186,9 +174,7 @@ def test_a_model_failure_keeps_the_template_and_is_recorded(shop: Session) -> No
     row = _row(shop, proposal_id)
     assert (row["explanation"], row["explanation_source"]) == (template, "template")
     reason = shop.execute(
-        text(
-            "select reason from audit_event where action = 'ai_step.rejected' order by id desc limit 1"
-        )
+        text("select reason from audit_event where action = 'ai_step.rejected' order by id desc limit 1")
     ).scalar_one()
     assert "RuntimeError: no model available" in reason
 
@@ -202,9 +188,7 @@ def test_a_different_option_or_a_ranking_is_refused(shop: Session) -> None:
 
     assert _row(shop, proposal_id)["explanation"] == template
     reason = shop.execute(
-        text(
-            "select reason from audit_event where action = 'ai_step.rejected' order by id desc limit 1"
-        )
+        text("select reason from audit_event where action = 'ai_step.rejected' order by id desc limit 1")
     ).scalar_one()
     assert "names other options C instead of only B" in reason
 
@@ -212,9 +196,7 @@ def test_a_different_option_or_a_ranking_is_refused(shop: Session) -> None:
 def test_the_sourcing_switch_off_makes_no_model_call(shop: Session) -> None:
     proposal_id = _proposal(shop)
     template = _row(shop, proposal_id)["explanation"]
-    capabilities.switch_off(
-        shop, shop.info["slug"], sod.user(1), "sourcing", "testing the switch"
-    )
+    capabilities.switch_off(shop, shop.info["slug"], sod.user(1), "sourcing", "testing the switch")
     gateway, provider = _gateway(_answer())
 
     assert consolidation_notes.explain(shop, proposal_id, gateway) == "template"
@@ -227,24 +209,11 @@ def test_the_sourcing_switch_off_makes_no_model_call(shop: Session) -> None:
         template,
         "template",
     )
+    assert shop.execute(text("select count(*) from model_call where step = 'consolidation_note'")).scalar_one() == 0
     assert (
-        shop.execute(
-            text("select count(*) from model_call where step = 'consolidation_note'")
-        ).scalar_one()
-        == 0
+        shop.execute(text("select status from recommendation where kind = 'consolidation'")).scalar_one() == "proposed"
     )
-    assert (
-        shop.execute(
-            text("select status from recommendation where kind = 'consolidation'")
-        ).scalar_one()
-        == "proposed"
-    )
-    assert (
-        shop.execute(
-            text("select count(*) from task where kind = 'ai_handover'")
-        ).scalar_one()
-        == 0
-    )
+    assert shop.execute(text("select count(*) from task where kind = 'ai_handover'")).scalar_one() == 0
 
 
 def test_the_kill_switch_makes_no_model_call(shop: Session) -> None:
@@ -256,12 +225,7 @@ def test_the_kill_switch_makes_no_model_call(shop: Session) -> None:
 
     assert provider.calls == []
     assert _row(shop, proposal_id)["explanation_source"] == "template"
-    assert (
-        shop.execute(
-            text("select count(*) from model_call where step = 'consolidation_note'")
-        ).scalar_one()
-        == 0
-    )
+    assert shop.execute(text("select count(*) from model_call where step = 'consolidation_note'")).scalar_one() == 0
 
 
 def test_a_missing_template_is_rebuilt_only_from_stored_figures(shop: Session) -> None:

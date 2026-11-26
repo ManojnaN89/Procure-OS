@@ -933,6 +933,10 @@ def test_rejecting_an_order_cancels_it_and_makes_its_lines_ready_to_order_again(
         "Procure Vikram: Wrong supplier",
     )
     assert shop.execute(text("select status from po_line")).scalars().all() == ["cancelled", "cancelled"]
+    assert shop.execute(text("select status from po_line_source order by po_line_no")).scalars().all() == [
+        "cancelled",
+        "cancelled",
+    ]
     assert shop.execute(text("select status from request_line order by line_no")).scalars().all() == [
         "sourcing",
         "sourcing",

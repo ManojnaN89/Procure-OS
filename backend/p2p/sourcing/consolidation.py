@@ -28,7 +28,10 @@ a model never computes one (rule 2), and the words may later be reworded by the 
 When the cheapest workable way is buying the lines as they are, or the saving is below the rule's minimum, nothing is
 proposed: the group is written to the audit log with its figures and the lines are left free.
 
-A11.4 confirms one option and makes the order. Nothing here makes a purchase order or writes a price.
+A11.4 confirms one feasible option and makes the order: the basis is worked out again under the same advisory lock, a
+stale proposal is superseded and priced afresh, and a fresh one makes one order line per delivery date with every request
+line, allocation and lane charge carried onto it. The confirming buyer becomes a maker and the order is directed, never
+touchless. Nothing here makes a purchase order or writes a price until a person confirms.
 """
 
 import json
@@ -45,13 +48,15 @@ from p2p.agents import autonomy, recommendations
 from p2p.approvals import budget, rules
 from p2p.formulas import consolidation as fc
 from p2p.formulas import touchless as tl
-from p2p.formulas.calendar import IST
+from p2p.formulas.calendar import IST, business_today
 from p2p.formulas.combining import within_window
 from p2p.formulas.money import format_inr, format_qty, round_money
 from p2p.formulas.orders import current_gst_rate
 from p2p.formulas.words import count
 from p2p.masters import regions
-from p2p.platform import audit, reference, settings
+from p2p.orders import service as ordering
+from p2p.orders import workflow as order_workflow
+from p2p.platform import audit, permissions, reference, settings, tenants, worker, workflows
 from p2p.platform.sod import Actor
 from p2p.sourcing import documents
 
@@ -375,6 +380,9 @@ _CANDIDATES = """
     ) a on true
     where r.status = 'approved' and rl.status = 'sourcing' and rl.item_code is not null
       and (cast(:loc as text) is null or coalesce(rl.delivery_location, r.ship_to_location) = cast(:loc as text))
+      and (cast(:proposal as bigint) is null or exists (select 1 from consolidation_line c
+           where c.proposal_id = cast(:proposal as bigint) and c.request_no = rl.request_no
+             and c.request_line_no = rl.line_no and c.state = 'held'))
 """
 
 
@@ -456,7 +464,7 @@ def candidates(db: Session, as_of: date, location: str | None = None) -> Candida
     switch_on = hold_touchless(db)
     lanes: dict[tuple[str, str | None, str, str | None, str], list[Candidate]] = {}
     out = CandidateSet()
-    for row in db.execute(text(_CANDIDATES), {"loc": location}).mappings():
+    for row in db.execute(text(_CANDIDATES), {"loc": location, "proposal": None}).mappings():
         if row["ordered"] or row["held"]:
             continue
         line, why = _candidate(db, row, as_of, switch_on)
@@ -683,18 +691,22 @@ def _orders(option: fc.Option, basis: fc.PriceBasis, rate: Decimal | None) -> li
         if basis.freight_included or basis.freight_per_delivery is None
         else round_money(basis.freight_per_delivery)
     )
+    groups: list[tuple[Sequence[fc.Delivery], Decimal, Decimal]]
     if option.code == "A":
-        goods = [
-            sum((round_money(line.qty * fc.price_at(basis.breaks, delivery.qty)) for line in delivery.lines), ZERO)
-            for delivery in option.deliveries
+        groups = [
+            ((delivery,), each_freight, fc.price_at(basis.breaks, delivery.qty)) for delivery in option.deliveries
         ]
-        freights = [each_freight] * len(goods)
     else:
-        goods, freights = [option.goods], [option.freight]
+        groups = [(option.deliveries, option.freight, fc.price_at(basis.breaks, option.order_qty))]
     out: list[tuple[Decimal, Decimal, Decimal]] = []
-    for value, freight in zip(goods, freights, strict=True):
-        taxable = value + freight
-        tax = round_money(taxable * rate / 100) if rate is not None else ZERO
+    for deliveries, freight, price in groups:
+        goods = [round_money(line.qty * price) for delivery in deliveries for line in delivery.lines]
+        taxable = sum(goods, ZERO) + freight
+        tax = (
+            sum((round_money(value * rate / 100) for value in goods), ZERO) + round_money(freight * rate / 100)
+            if rate is not None
+            else ZERO
+        )
         out.append((taxable, tax, taxable + tax))
     return out
 
@@ -1180,6 +1192,407 @@ def suggest(db: Session, as_of: date, *, location: str | None = None, actor: Act
     return result
 
 
+# ---- confirming and ordering -------------------------------------------------------------------
+
+
+def _tenant(db: Session) -> str:
+    slug = db.info.get("slug")
+    if not slug:
+        slug = tenants.slug_of(str(db.get_bind().engine.url.database or ""))
+    if not slug:
+        raise RuntimeError("a consolidation confirmation needs its company's database context")
+    return str(slug)
+
+
+def _requeue_released(db: Session, proposal_id: int) -> int:
+    """Released lines are ordered normally, without the engine immediately holding the same group again."""
+    numbers = list(
+        db.execute(
+            text(
+                "select distinct request_no from consolidation_line where proposal_id = :p and state = 'released' "
+                "order by request_no"
+            ),
+            {"p": proposal_id},
+        ).scalars()
+    )
+    for request_no in numbers:
+        worker.enqueue(
+            _tenant(db),
+            "order_request",
+            {"request_no": request_no, "order_normally": True},
+            key=f"consolidation-release:{proposal_id}:{request_no}",
+        )
+    return len(numbers)
+
+
+def _held_group(db: Session, proposal: Any, on: date) -> tuple[Lane | None, list[Candidate], list[str]]:
+    """The proposal's held lines as they stand now, and every reason the old basis no longer describes them."""
+    held = db.execute(
+        text(
+            "select request_no, request_line_no from consolidation_line where proposal_id = :p and state = 'held' "
+            "order by need_by, request_no, request_line_no"
+        ),
+        {"p": proposal["id"]},
+    ).all()
+    rows = db.execute(text(_CANDIDATES), {"loc": None, "proposal": proposal["id"]}).mappings().all()
+    problems: list[str] = []
+    seen: set[tuple[str, int]] = set()
+    group: list[Candidate] = []
+    for row in rows:
+        key = (str(row["request_no"]), int(row["line_no"]))
+        seen.add(key)
+        line, why = _candidate(db, row, on, switch_on=True)
+        if why is not None:
+            problems.append(f"{key[0]}/{key[1]}: {why}")
+        elif line is not None:
+            if (
+                line.item_code != proposal["item_code"]
+                or line.location != proposal["location_code"]
+                or line.supplier_code != proposal["supplier_code"]
+                or line.uom != proposal["uom"]
+            ):
+                problems.append(f"{key[0]}/{key[1]} no longer belongs to this consolidation group")
+            else:
+                group.append(line)
+    for request_no, line_no in held:
+        if (str(request_no), int(line_no)) not in seen:
+            problems.append(f"{request_no}/{line_no} is no longer an approved line awaiting sourcing")
+    group.sort(key=lambda line: (line.need_by, line.request_no, line.line_no))
+    if not group:
+        problems.append("none of the held lines can be bought as proposed")
+    first = group[0] if group else None
+    lane = (
+        Lane(
+            str(proposal["item_code"]),
+            proposal["uom"],
+            str(proposal["location_code"]),
+            str(proposal["supplier_code"]),
+            proposal["legal_entity_code"],
+            tuple(group),
+        )
+        if first is not None
+        else None
+    )
+    return lane, group, problems
+
+
+@workflows.basis(KIND)
+def _basis(db: Session, key: str) -> workflows.Basis:
+    """Work the proposal's figures out again from the held lines, prices, freight, facts and rules now on record."""
+    waiting = None
+    for row in db.execute(text("select * from consolidation_proposal where status = 'proposed'")).mappings():
+        lane_key = _key(
+            Lane(
+                str(row["item_code"]),
+                row["uom"],
+                str(row["location_code"]),
+                str(row["supplier_code"]),
+                row["legal_entity_code"],
+                (),
+            )
+        )
+        if lane_key == key:
+            waiting = row
+            break
+    if waiting is None:
+        return workflows.Basis(workflows.hash_of({}), {}, [f"no consolidation proposal waits for {key}"])
+    on = business_today()
+    lane, group, problems = _held_group(db, waiting, on)
+    if lane is None:
+        return workflows.Basis(workflows.hash_of({}), {}, problems)
+    try:
+        rule = rule_for(db, lane.item_code, group[0].category, lane.location, on)
+        facts = _facts(db, lane, group[0], on)
+        if facts.gst_rate is None:
+            problems.append("the item has no GST rate, so the order cannot be made")
+        priced = price_group(db, lane, group, rule, on)
+    except ConsolidationError as exc:
+        problems.append(str(exc))
+        return workflows.Basis(workflows.hash_of({}), {}, problems)
+    return workflows.Basis(workflows.hash_of(priced.figures), priced.figures, problems)
+
+
+def _source_of(line: Candidate) -> tuple[str, str | None, str | None]:
+    if line.quote_no:
+        return "award", line.quote_no, line.quote_no
+    return "direct", line.contract_code or line.route, None
+
+
+def place_consolidated(
+    db: Session,
+    tenant: str,
+    proposal: Any,
+    option: str,
+    group: Sequence[Candidate],
+    actor: Actor,
+    *,
+    as_of: date,
+) -> ordering.OrderResult:
+    """Make the chosen option's orders from the ordinary order writer, then send each for its approval.
+
+    B, C and D make one order with one line per delivery date. A deliberately makes one order per line, exactly as buying
+    separately would. Every line carries its request sources and allocations; lane freight is a PO charge, while ordering
+    and holding costs never reach an order."""
+    if not group:
+        raise ConsolidationError("the consolidation group has no lines to order")
+    lane = Lane(
+        str(proposal["item_code"]),
+        proposal["uom"],
+        str(proposal["location_code"]),
+        str(proposal["supplier_code"]),
+        proposal["legal_entity_code"],
+        tuple(group),
+    )
+    rule = rule_for(db, lane.item_code, group[0].category, lane.location, as_of)
+    facts = _facts(db, lane, group[0], as_of)
+    if facts.gst_rate is None:
+        raise ConsolidationError("the item has no GST rate, so the order cannot be made", 422)
+    basis = price_basis(db, lane, group, facts, as_of)
+    candidates = [
+        fc.Candidate(line.request_no, line.line_no, line.qty, line.need_by, line.price, facts.shelf_life_days,
+                     line.cost_centre_code, line.gl_code)
+        for line in group
+    ]  # fmt: skip
+    deliveries = fc.deliveries(option, candidates, group_days=rule.group_days)
+    po_groups = [[delivery] for delivery in deliveries] if option == "A" else [list(deliveries)]
+    by_line = {(line.request_no, line.line_no): line for line in group}
+    first_request = min(group, key=lambda line: (line.need_by, line.request_no, line.line_no))
+    req = dict(
+        db.execute(text("select * from request where no = :n"), {"n": first_request.request_no}).mappings().one()
+    )
+    result = ordering.OrderResult(first_request.request_no)
+    created: list[tuple[str, bool]] = []
+    for po_deliveries in po_groups:
+        order_qty = sum((delivery.qty for delivery in po_deliveries), ZERO)
+        unit_price = fc.price_at(basis.breaks, order_qty)
+        freight = (
+            ZERO
+            if basis.freight_included or basis.freight_per_delivery is None
+            else round_money(basis.freight_per_delivery * len(po_deliveries))
+        )
+        ready: list[ordering.ReadyLine] = []
+        for delivery in po_deliveries:
+            sources: list[ordering.ReadySource] = []
+            for delivered in delivery.lines:
+                line = by_line[(delivered.request_no, delivered.line_no)]
+                source, source_ref, quote_no = _source_of(line)
+                sources.append(
+                    ordering.ReadySource(
+                        line.request_no,
+                        line.line_no,
+                        line.qty,
+                        line.need_by,
+                        line.est_price,
+                        line.cost_centre_code,
+                        line.gl_code,
+                        source,
+                        source_ref,
+                        quote_no,
+                    )
+                )
+            leading = min(
+                sources, key=lambda source: (source.need_by or date.max, source.request_no, source.request_line_no)
+            )
+            kinds = {source.source for source in sources}
+            refs = {source.source_ref for source in sources}
+            only_ref = next(iter(refs)) if len(refs) == 1 else None
+            quotes = {source.quote_no for source in sources if source.quote_no}
+            gls = {source.gl_code for source in sources}
+            base_qtys = [by_line[(line.request_no, line.line_no)].base_qty for line in delivery.lines]
+            ready.append(
+                ordering.ReadyLine(
+                    request_no=leading.request_no,
+                    request_line_no=leading.request_line_no,
+                    item_code=lane.item_code,
+                    name=group[0].name,
+                    qty=delivery.qty,
+                    uom=lane.uom,
+                    base_qty=(
+                        sum((value for value in base_qtys if value is not None), ZERO)
+                        if any(value is not None for value in base_qtys)
+                        else None
+                    ),
+                    est_price=leading.est_price,
+                    need_by=delivery.date,
+                    gl_code=next(iter(gls)) if len(gls) == 1 else None,
+                    category=group[0].category,
+                    location=lane.location,
+                    supplier_code=lane.supplier_code,
+                    unit_price=unit_price,
+                    gst_rate=facts.gst_rate,
+                    source=next(iter(kinds)) if len(kinds) == 1 else "direct",
+                    source_ref=only_ref or "",
+                    quote_no=next(iter(quotes)) if len(quotes) == 1 else None,
+                    price_record_id=group[0].price_record_id,
+                    delivery_date=delivery.date,
+                    sources=tuple(sources),
+                    consolidation_proposal_id=int(proposal["id"]),
+                    buyer_user=int(actor.id),
+                    charges=(("freight", freight),) if delivery is po_deliveries[0] and freight > 0 else (),
+                    quote_charges=False,
+                )
+            )
+        outcome = ordering._create_po(  # noqa: SLF001 - the shared writer owns PO, source, allocation and audit writes
+            db, tenant, req, lane.supplier_code, ready, as_of, actor, result
+        )
+        if outcome is None:
+            db.rollback()
+            raise ConsolidationError("; ".join(result.skipped) or "the consolidated order could not be made", 422)
+        created.append(outcome)
+    expected = Decimal(proposal["options"][option]["order_total"])
+    actual = sum(
+        (
+            Decimal(row[0])
+            for row in db.execute(text("select total from po where no = any(:p)"), {"p": [p for p, _ in created]})
+        ),
+        ZERO,
+    )
+    if actual != expected:
+        db.rollback()
+        raise ConsolidationError(
+            f"the order total {format_inr(actual)} no longer matches option {option}'s {format_inr(expected)}"
+        )
+    db.commit()
+    for po_no, held in created:
+        if held:
+            continue
+        status = order_workflow.submit(db, tenant, po_no, actor, today=as_of)
+        (result.approved if status == "approved" else result.held if status == "held" else result.waiting).append(po_no)
+    return result
+
+
+def confirm(db: Session, actor: Actor, proposal_id: int, option: str, reason: str | None) -> ordering.OrderResult:
+    """A buyer confirms one feasible option; stale figures are superseded and priced again, never ordered."""
+    chosen = (option or "").strip().upper()
+    why = (reason or "").strip()
+    if actor.kind != "user" or not actor.id.isdigit():
+        db.rollback()
+        raise ConsolidationError("only a buyer may confirm a consolidation proposal", 403)
+    user_id = int(actor.id)
+    db.execute(text("select pg_advisory_xact_lock(hashtext('consolidation'))"))
+    row = (
+        db.execute(text("select * from consolidation_proposal where id = :i for update"), {"i": proposal_id})
+        .mappings()
+        .first()
+    )
+    if row is None:
+        db.rollback()
+        raise ConsolidationError(f"consolidation proposal {proposal_id} does not exist", 404)
+    if row["status"] != "proposed":
+        db.rollback()
+        raise ConsolidationError(f"consolidation proposal {proposal_id} is {row['status']}", 409)
+    if chosen not in ("A", "B", "C", "D"):
+        db.rollback()
+        raise ConsolidationError("option X cannot be confirmed; choose A, B, C or D", 422)
+    selected = row["options"].get(chosen)
+    if selected is None or not selected["feasible"]:
+        db.rollback()
+        raises = "; ".join(selected["reasons"]) if selected else "unknown option"
+        raise ConsolidationError(f"option {chosen} cannot be bought: {raises}", 409)
+    if chosen != row["recommended"] and not why:
+        db.rollback()
+        raise ConsolidationError(f"a reason is needed to choose {chosen} when {row['recommended']} is recommended", 422)
+    if not permissions.can(db, user_id, "po.create", location=row["location_code"]):
+        db.rollback()
+        raise ConsolidationError("your role does not allow po.create at this delivery location", 403)
+    from p2p.approvals.workflow import org_code_of  # noqa: PLC0415 - the organisation link belongs to approvals
+
+    me = org_code_of(db, user_id)
+    requested = db.execute(
+        text(
+            "select distinct r.requester from request r join consolidation_line c on c.request_no = r.no "
+            "where c.proposal_id = :p and c.state = 'held' and r.requester = :me"
+        ),
+        {"p": proposal_id, "me": me},
+    ).first()
+    if requested:
+        db.rollback()
+        raise ConsolidationError("the buyer who requested a held line cannot confirm its consolidation", 409)
+    rec = recommendations.get(db, int(row["recommendation_id"])) if row["recommendation_id"] else None
+    key = _key(
+        Lane(
+            str(row["item_code"]),
+            row["uom"],
+            str(row["location_code"]),
+            str(row["supplier_code"]),
+            row["legal_entity_code"],
+            (),
+        )
+    )
+    expected_hash = str(rec["basis_hash"]) if rec else workflows.hash_of(row["figures"] or {})
+    fresh = workflows.revalidate(db, KIND, key, expected_hash)
+    if isinstance(fresh, workflows.Stale):
+        if rec:
+            recommendations.mark_stale(db, int(rec["id"]), fresh.reason)
+        _release(db, row, "superseded", actor, fresh.reason)
+        suggest(db, business_today(), actor=actor)
+        fresh_id = db.execute(
+            text(
+                "select id from consolidation_proposal where status = 'proposed' and item_code = :i "
+                "and location_code = :l and supplier_code = :s order by id desc limit 1"
+            ),
+            {"i": row["item_code"], "l": row["location_code"], "s": row["supplier_code"]},
+        ).scalar()
+        if fresh_id is not None:
+            db.execute(
+                text("update consolidation_proposal set superseded_by = :n where id = :i"),
+                {"n": fresh_id, "i": proposal_id},
+            )
+        db.commit()
+        _requeue_released(db, proposal_id)
+        raise ConsolidationError(f"the consolidation proposal is stale: {fresh.reason}", 409)
+    lane, group, problems = _held_group(db, row, business_today())
+    if lane is None or problems:
+        db.rollback()
+        raise ConsolidationError("; ".join(problems) or "the held lines cannot be ordered", 409)
+    as_of = business_today()
+    rule = rule_for(db, lane.item_code, group[0].category, lane.location, as_of)
+    current = price_group(db, lane, group, rule, as_of).options[chosen]
+    if not current["feasible"]:
+        db.rollback()
+        raise ConsolidationError(f"option {chosen} cannot be bought: {'; '.join(current['reasons'])}", 409)
+    selected = current
+    saving = None if selected["saving"] is None else Decimal(selected["saving"])
+    db.execute(
+        text(
+            "update consolidation_proposal set status = 'confirmed', chosen = :c, saving = :s, confirmed_by_user = :u, "
+            "confirmed_at = now(), decision_reason = :r where id = :i"
+        ),
+        {"c": chosen, "s": saving, "u": user_id, "r": why or None, "i": proposal_id},
+    )
+    db.execute(
+        text("update consolidation_line set state = 'ordered' where proposal_id = :p and state = 'held'"),
+        {"p": proposal_id},
+    )
+    if rec:
+        recommendations.decide(db, int(rec["id"]), user_id, accepted=True, note=why or None)
+    audit.record(
+        db,
+        actor,
+        "sourcing.consolidation_confirmed",
+        "consolidation_proposal",
+        proposal_id,
+        after={
+            "chosen": chosen,
+            "recommended": row["recommended"],
+            "saving": saving,
+            "comparison_total": selected["total"],
+            "order_total": selected["order_total"],
+            "goods": selected["goods"],
+            "freight": selected["freight"],
+            "gst": selected["gst"],
+            "deliveries": selected["deliveries"],
+        },
+        reason=why or None,
+        rule_version=row["settings"].get("rule"),
+    )
+    try:
+        return place_consolidated(db, _tenant(db), row, chosen, group, actor, as_of=as_of)
+    except Exception:
+        db.rollback()
+        raise
+
+
 # ---- letting go -------------------------------------------------------------------------------
 
 
@@ -1198,6 +1611,8 @@ def _release(db: Session, proposal: Any, status: str, actor: Actor, reason: str)
         text("update consolidation_proposal set status = :s, decision_reason = :r where id = :i"),
         {"s": status, "r": reason, "i": proposal["id"]},
     )
+    if proposal["recommendation_id"] is not None:
+        recommendations.withdraw(db, int(proposal["recommendation_id"]), reason)
     audit.record(
         db,
         actor,
@@ -1229,6 +1644,7 @@ def reject(db: Session, proposal_id: int, actor: Actor, reason: str) -> int:
         raise ConsolidationError(f"consolidation proposal {proposal_id} is {row['status']}", 409)
     released = _release(db, row, "rejected", actor, why)
     db.commit()
+    _requeue_released(db, row["id"])
     return released
 
 
@@ -1255,4 +1671,6 @@ def lapse_expired(db: Session, as_of: date) -> list[int]:
             )
             lapsed.append(int(row["id"]))
     db.commit()
+    for proposal_id in lapsed:
+        _requeue_released(db, proposal_id)
     return lapsed

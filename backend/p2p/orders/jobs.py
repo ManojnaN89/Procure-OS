@@ -20,6 +20,7 @@ def _run(ctx: worker.JobContext) -> None:
             ctx.tenant,
             str(ctx.payload["request_no"]),
             as_of=business_today(),  # the business date (a pinned day)
+            consolidate=not bool(ctx.payload.get("order_normally")),
         )
         for note in made.skipped:
             log.info("ordering %s: %s", made.request_no, note)

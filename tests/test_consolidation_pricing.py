@@ -221,6 +221,20 @@ def test_the_four_totals_are_the_design_s_and_b_is_recommended(shop: Session) ->
     )
 
 
+def test_tax_is_rounded_per_delivery_line_like_the_order_writer(shop: Session) -> None:
+    shop.execute(text("update price_record set price = 1.00"))
+    shop.commit()
+    _freight(shop, "0")
+    for no, need in (("PR-1", "2026-12-05"), ("PR-2", "2026-12-10"), ("PR-3", "2026-12-15")):
+        _line(shop, no, need=need, qty="0.01", price="1.00")
+    consolidation.suggest(shop, TODAY)
+    shop.commit()
+    _, options = _stored(shop)
+
+    # three taxable paise are three 0.01 lines: each line's 18% rounds to zero, not one paisa on the aggregate
+    assert (options["C"]["taxable"], options["C"]["gst"], options["C"]["order_total"]) == ("0.03", "0.00", "0.03")
+
+
 def test_the_stored_table_is_exactly_what_the_pure_engine_worked_out(shop: Session) -> None:
     _freight(shop, "1200")
     _three(shop)
