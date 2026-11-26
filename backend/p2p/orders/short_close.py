@@ -140,17 +140,9 @@ def _flags(db: Session, po: dict[str, Any], lines: list[dict[str, Any]]) -> list
                     ),
                 )
             )
-    advance = db.execute(
-        text(
-            "select payment_no, gross - coalesce(used_gross, 0) from advance where po_no = :p "
-            "and paid_on is not null and gross - coalesce(used_gross, 0) > 0 order by payment_no limit 1"
-        ),
-        {"p": po["no"]},
-    ).first()
-    if advance:
-        out.append(
-            closure_rules.Flag("advance_open", closure_rules.advance_words(str(advance[0]), Decimal(advance[1])))
-        )
+    advances = closure.open_advances(db, po["no"])
+    if advances:
+        out.append(closure_rules.Flag("advance_open", closure_rules.advance_words(advances[0].no, advances[0].amount)))
     transit = db.execute(
         text(
             "select coalesce(sum(greatest(d.qty - pl.received_qty, 0)), 0), max(n.shipped_on) "

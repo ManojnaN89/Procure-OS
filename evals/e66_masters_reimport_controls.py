@@ -555,6 +555,7 @@ def _scenario(
 ) -> None:  # fmt: skip
     from p2p.agents import intake
     from p2p.approvals import workflow as approvals
+    from p2p.erp import ownership
     from p2p.masters.importer import import_masters
     from p2p.orders import service as orders
     from p2p.platform import routing, settings, sod, tenants, users
@@ -663,6 +664,27 @@ def _scenario(
     check([b[0] for b in bank_after_change] == ["000100000902"],
           f"changing {BANK}'s account: {r.status_code} {r.text[:150]}, approval {done.status_code}, accounts "
           f"{bank_after_change}; the bank check is not tested")  # fmt: skip
+
+    # WP12: item.name is ERP-owned by default. Hand only that field to the platform through the audited
+    # ownership service before asking a masters reimport to rename it; every other field keeps its owner.
+    ownership.set_owner(
+        db,
+        sod.user(uid["admin"]),
+        "item",
+        "name",
+        "platform",
+        reason="E66: the platform owns the item name for this reimport scenario",
+    )
+    db.commit()
+    check(ownership.owner_of(db, "item", "name") == "platform", "item.name was not handed to the platform")
+    owner_audit = audit_rows(0, "erp.field_owner")
+    check(
+        any(
+            r["entity"] == "item.name" and r["entity_id"] == "name" and (r["after"] or {}).get("owner") == "platform"
+            for r in owner_audit
+        ),
+        "the item.name ownership handoff wrote no erp.field_owner audit row",
+    )
 
     # ---- 3. the changed copy and the oracle's expectations ------------------------------------------------------------
     copy = Copy(base, folder / "changed", schema)
