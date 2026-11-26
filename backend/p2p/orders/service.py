@@ -39,6 +39,22 @@ from p2p.requests import structure
 SERVICE = Actor("service", "ordering")
 
 
+@dataclass(frozen=True)
+class ReadySource:
+    """One request line served by an order line, with the quantity and charge target it accounts for."""
+
+    request_no: str
+    request_line_no: int
+    qty: Decimal
+    need_by: date | None
+    est_price: Decimal | None
+    cost_centre_code: str | None
+    gl_code: str | None
+    source: str
+    source_ref: str | None
+    quote_no: str | None = None
+
+
 @dataclass
 class ReadyLine:
     request_no: str
@@ -60,11 +76,37 @@ class ReadyLine:
     source_ref: str  # the contract code (price_list when there is none), the route or the quote number
     quote_no: str | None = None
     price_record_id: int | None = None  # the contract price version a contract line was bought at
+    delivery_date: date | None = None
+    sources: tuple[ReadySource, ...] = ()
+    consolidation_proposal_id: int | None = None
+    buyer_user: int | None = None
+    charges: tuple[tuple[str, Decimal], ...] = ()
+    quote_charges: bool = True
 
 
 def _contract_of(line: ReadyLine) -> str | None:
     """The contract a line is bought on; a price-list line has none."""
     return line.source_ref if line.source == "contract" and line.source_ref != PRICE_LIST else None
+
+
+def _sources_of(line: ReadyLine) -> tuple[ReadySource, ...]:
+    """The request lines an order line serves; an ordinary line serves exactly itself."""
+    if line.sources:
+        return line.sources
+    return (
+        ReadySource(
+            line.request_no,
+            line.request_line_no,
+            line.qty,
+            line.need_by,
+            line.est_price,
+            None,
+            line.gl_code,
+            line.source,
+            line.source_ref,
+            line.quote_no,
+        ),
+    )
 
 
 @dataclass
@@ -92,20 +134,25 @@ def ready_lines(db: Session, request_no: str, as_of: date) -> tuple[list[ReadyLi
             "d.method, d.supplier_code as d_supplier, d.contract_code, d.price as d_price, d.rfq_no, d.route, d.price_record_id, "
             "(not d.needs_agreement or exists (select 1 from proposal p where p.id = d.proposal_id "
             "and p.status in ('approved', 'edited'))) as agreed, "
-            "i.gst_rate_before, i.gst_rate_after, i.gst_rate_change_date "
+            "i.gst_rate_before, i.gst_rate_after, i.gst_rate_change_date, "
+            "exists (select 1 from consolidation_line c where c.request_no = rl.request_no "
+            "and c.request_line_no = rl.line_no and c.state = 'held') as held "
             "from request_line rl join request r on r.no = rl.request_no "
             "join sourcing_decision d on d.request_no = rl.request_no and d.line_no = rl.line_no "
             "left join item i on i.code = rl.item_code "
             "where rl.request_no = :n and rl.status = 'sourcing' and d.method in ('contract', 'direct', 'rfq') "
             "and (d.path_case is null or d.path_case <> 'waiting') "
-            "and (d.method = 'rfq' or not exists (select 1 from po_line p where p.request_no = rl.request_no "
-            "and p.request_line_no = rl.line_no and p.status <> 'cancelled')) order by rl.line_no"
+            "and (d.method = 'rfq' or not exists (select 1 from po_line_source s where s.request_no = rl.request_no "
+            "and s.request_line_no = rl.line_no and s.status <> 'cancelled')) order by rl.line_no"
         ),
         {"n": request_no},
     ).mappings()
     ready: list[ReadyLine] = []
     notes: list[str] = []
     for r in rows:
+        if r["held"]:
+            notes.append(f"line {r['line_no']} ({r['name']}): held while a consolidation proposal waits")
+            continue
         common: dict[str, Any] = {
             "request_no": request_no,
             "request_line_no": r["line_no"],
@@ -153,8 +200,8 @@ def ready_lines(db: Session, request_no: str, as_of: date) -> tuple[list[ReadyLi
                 "join rfq_line l on l.rfq_no = a.rfq_no and l.line_no = a.rfq_line_no "
                 "join quote_line ql on ql.quote_no = a.quote_no and ql.rfq_line_no = a.rfq_line_no "
                 "where a.rfq_no = :r and a.status = 'final' and l.request_no = :n and l.request_line_no = :l and not exists ("
-                "select 1 from po_line p where p.request_no = :n and p.request_line_no = :l "
-                "and p.source_ref = a.quote_no and p.status <> 'cancelled') order by a.qty desc, a.supplier_code"
+                "select 1 from po_line_source s where s.request_no = :n and s.request_line_no = :l "
+                "and s.source_ref = a.quote_no and s.status <> 'cancelled') order by a.qty desc, a.supplier_code"
             ),
             {"r": r["rfq_no"], "n": request_no, "l": r["line_no"]},
         ):
@@ -189,14 +236,29 @@ def ready_lines(db: Session, request_no: str, as_of: date) -> tuple[list[ReadyLi
     return ready, notes
 
 
-def order_request(db: Session, tenant: str, request_no: str, actor: Actor = SERVICE, *, as_of: date) -> OrderResult:
-    """Make a purchase order for each supplier of the request's ready lines."""
+def order_request(
+    db: Session,
+    tenant: str,
+    request_no: str,
+    actor: Actor = SERVICE,
+    *,
+    as_of: date,
+    consolidate: bool = True,
+) -> OrderResult:
+    """Make a purchase order for each supplier of the request's ready lines.
+
+    Unless `consolidate` is false (a released hold that must be ordered normally), approved lines are offered to the
+    consolidation engine first. Its holds are then skipped by `ready_lines`."""
     db.execute(text("select pg_advisory_xact_lock(hashtext('ordering'))"))
     req = db.execute(text("select * from request where no = :n for update"), {"n": request_no}).mappings().first()
     result = OrderResult(request_no)
     if req is None:
         db.rollback()
         return result
+    if consolidate and req["status"] == "approved":
+        from p2p.sourcing import consolidation  # noqa: PLC0415 - sourcing builds on orders
+
+        consolidation.suggest(db, as_of, actor=actor)
     expired = expired_awards(db, request_no, as_of)
     lines, notes = ready_lines(db, request_no, as_of)
     result.skipped.extend(notes)
@@ -222,8 +284,8 @@ def expired_awards(db: Session, request_no: str, as_of: date) -> list[dict[str, 
                 "join quote q on q.no = a.quote_no join supplier s on s.code = a.supplier_code "
                 "join rfq_line l on l.rfq_no = a.rfq_no and l.line_no = a.rfq_line_no "
                 "where l.request_no = :n and a.status = 'final' and a.lapsed_at is null and q.valid_until < :d "
-                "and not exists (select 1 from po_line p where p.source_ref = a.quote_no and p.request_no = :n "
-                "and p.request_line_no = l.request_line_no and p.status <> 'cancelled') order by a.rfq_no, a.rfq_line_no"
+                "and not exists (select 1 from po_line_source s where s.source_ref = a.quote_no and s.request_no = :n "
+                "and s.request_line_no = l.request_line_no and s.status <> 'cancelled') order by a.rfq_no, a.rfq_line_no"
             ),
             {"n": request_no, "d": as_of},
         ).mappings()
@@ -332,16 +394,27 @@ def _create_po(
         )
         return None
     registration = Registration(sup["gst_reg_type"] or "regular")
+    all_sources = [source for line in lines for source in _sources_of(line)]
+    leading = min(all_sources, key=lambda s: (s.need_by or date.max, s.request_no, s.request_line_no))
+    request_no = leading.request_no
+    proposal_id = next((line.consolidation_proposal_id for line in lines if line.consolidation_proposal_id), None)
 
     amounts: list[LineAmounts] = [
         line_amounts(ln.qty, ln.unit_price, ln.gst_rate, supplier_state, supply_state, registration) for ln in lines
     ]
     charge_parts: list[tuple[str, Decimal, Decimal, LineAmounts]] = []
     rate = charge_rate([ln.gst_rate for ln in lines])
-    for quote_no in sorted({ln.quote_no for ln in lines if ln.quote_no}):
-        q = db.execute(text("select freight, packing_forwarding from quote where no = :n"), {"n": quote_no}).one()
-        for kind, amount in (("freight", q[0]), ("packing_forwarding", q[1])):
-            if amount and amount > 0:
+    if any(line.quote_charges for line in lines):
+        for quote_no in sorted({ln.quote_no for ln in lines if ln.quote_no}):
+            q = db.execute(text("select freight, packing_forwarding from quote where no = :n"), {"n": quote_no}).one()
+            for kind, amount in (("freight", q[0]), ("packing_forwarding", q[1])):
+                if amount and amount > 0:
+                    charge_parts.append(
+                        (kind, amount, rate, line_amounts(1, amount, rate, supplier_state, supply_state, registration))
+                    )
+    for line in lines:
+        for kind, amount in line.charges:
+            if amount > 0:
                 charge_parts.append(
                     (kind, amount, rate, line_amounts(1, amount, rate, supplier_state, supply_state, registration))
                 )
@@ -352,19 +425,25 @@ def _create_po(
     terms = _terms(db, lines, contract_code, sup["payment_terms_code"])
     rfqs = {
         r[0]
-        for ln in lines
-        if ln.quote_no
-        for r in db.execute(text("select rfq_no from quote where no = :n"), {"n": ln.quote_no})
+        for source in all_sources
+        if source.quote_no
+        for r in db.execute(text("select rfq_no from quote where no = :n"), {"n": source.quote_no})
     }
-    buyer = db.execute(text("select buyer_user from item_category where code = :c"), {"c": lines[0].category}).scalar()
+    buyer = (
+        lines[0].buyer_user
+        or db.execute(text("select buyer_user from item_category where code = :c"), {"c": lines[0].category}).scalar()
+    )
     po_no = numbering.next_number(db, "po", as_of, location_code=ship_to)
 
     band = Decimal(_org_setting(db, "price_band_pct", "15"))
     over: list[str] = []
-    for ln in lines:
-        v = variance_pct(ln.unit_price, ln.est_price) if ln.est_price else None
-        if v is not None and v > band:
-            over.append(f"{ln.name}: {format_inr(ln.unit_price)} is {v}% above the estimate {format_inr(ln.est_price)}")
+    for line in lines:
+        for source in _sources_of(line):
+            v = variance_pct(line.unit_price, source.est_price) if source.est_price else None
+            if v is not None and v > band:
+                over.append(
+                    f"{line.name}: {format_inr(line.unit_price)} is {v}% above the estimate {format_inr(source.est_price)}"
+                )
     holds = ["Price above the estimate by more than " + f"{band}%: " + "; ".join(over)] if over else []
     for code in sorted(c for c in contracts if c):
         use = contract_usage.usage(db, code)
@@ -380,8 +459,9 @@ def _create_po(
     db.execute(
         text(
             "insert into po (no, po_type, supplier_code, supplier_gstin, buyer_gstin, ship_to_location, buyer, request_no, "
-            "rfq_no, contract_code, payment_terms_code, delivery_terms, taxable, cgst, sgst, igst, total, status, hold_reason) "
-            "values (:no, :type, :sup, :sg, :bg, :loc, :buyer, :req, :rfq, :cc, :pt, :dt, :tx, :cg, :sg2, :ig, :tot, 'draft', :hold)"
+            "rfq_no, contract_code, payment_terms_code, delivery_terms, taxable, cgst, sgst, igst, total, status, hold_reason, "
+            "consolidation_proposal_id) values (:no, :type, :sup, :sg, :bg, :loc, :buyer, :req, :rfq, :cc, :pt, :dt, "
+            ":tx, :cg, :sg2, :ig, :tot, 'draft', :hold, :proposal)"
         ),
         {
             "no": po_no,
@@ -390,8 +470,8 @@ def _create_po(
             "sg": sup["gstin"],
             "bg": buyer_gstin,
             "loc": ship_to,
-            "buyer": buyer,
-            "req": req["no"],
+            "buyer": str(buyer) if buyer is not None else None,
+            "req": request_no,
             "rfq": next(iter(rfqs)) if len(rfqs) == 1 else None,
             "cc": contract_code,
             "pt": terms[0],
@@ -402,9 +482,16 @@ def _create_po(
             "ig": totals.igst,
             "tot": totals.total,
             "hold": hold,
+            "proposal": proposal_id,
         },
     )
     for n, (ln, amt) in enumerate(zip(lines, amounts, strict=True), start=1):
+        sources = _sources_of(ln)
+        only = sources[0] if len(sources) == 1 else None
+        kinds = {source.source for source in sources}
+        refs = {source.source_ref for source in sources}
+        line_source = next(iter(kinds)) if len(kinds) == 1 else "direct"
+        line_ref = next(iter(refs)) if len(refs) == 1 else None
         db.execute(
             text(
                 "insert into po_line (po_no, line_no, request_no, request_line_no, item_code, description, qty, uom, base_qty, "
@@ -414,33 +501,65 @@ def _create_po(
             {
                 "po": po_no,
                 "n": n,
-                "req": ln.request_no,
-                "rl": ln.request_line_no,
+                "req": only.request_no if only else None,
+                "rl": only.request_line_no if only else None,
                 "item": ln.item_code,
                 "d": ln.name,
                 "q": ln.qty,
                 "u": ln.uom,
                 "bq": ln.base_qty,
                 "p": ln.unit_price,
-                "est": ln.est_price,
+                "est": only.est_price if only else ln.est_price,
                 "g": ln.gst_rate,
                 "tx": amt.taxable,
                 "cg": amt.cgst,
                 "sg": amt.sgst,
                 "ig": amt.igst,
-                "need": ln.need_by,
-                "gl": ln.gl_code,
-                "src": ln.source,
-                "ref": ln.source_ref,
+                "need": ln.delivery_date or ln.need_by,
+                "gl": (only.gl_code if only else None) or ln.gl_code,
+                "src": line_source,
+                "ref": line_ref,
                 "prid": ln.price_record_id,
             },
         )
-        db.execute(
-            text("update request_line set status = 'ordered' where request_no = :n and line_no = :l"),
-            {"n": ln.request_no, "l": ln.request_line_no},
-        )
-        # the order line keeps the request line's split (its own copy, at this order's quantity and price)
-        structure.carry_to_po(db, po_no, n, ln.request_no, ln.request_line_no, ln.qty, ln.unit_price)
+        allocation_seq = 1
+        for source in sources:
+            db.execute(
+                text(
+                    "insert into po_line_source (po_no, po_line_no, request_no, request_line_no, qty, need_by, "
+                    "cost_centre_code, gl_code, source_ref) values (:po, :n, :r, :l, :q, :need, "
+                    "coalesce(:cc, (select r.cost_centre_code from request_line r where r.request_no = :r and r.line_no = :l)), "
+                    "coalesce(:gl, (select coalesce(r.gl_code, p.gl_code) from request_line r "
+                    "left join po_line p on p.po_no = :po and p.line_no = :n "
+                    "where r.request_no = :r and r.line_no = :l)), :ref)"
+                ),
+                {
+                    "po": po_no,
+                    "n": n,
+                    "r": source.request_no,
+                    "l": source.request_line_no,
+                    "q": source.qty,
+                    "need": source.need_by,
+                    "cc": source.cost_centre_code,
+                    "gl": source.gl_code,
+                    "ref": source.source_ref,
+                },
+            )
+            db.execute(
+                text("update request_line set status = 'ordered' where request_no = :n and line_no = :l"),
+                {"n": source.request_no, "l": source.request_line_no},
+            )
+            carried = structure.carry_to_po(
+                db,
+                po_no,
+                n,
+                source.request_no,
+                source.request_line_no,
+                source.qty,
+                ln.unit_price,
+                start_seq=allocation_seq,
+            )
+            allocation_seq += carried
     for kind, amount, charge_rate_pct, amt in charge_parts:
         db.execute(
             text(
@@ -457,9 +576,11 @@ def _create_po(
         "po",
         po_no,
         after={
-            "request": req["no"],
+            "request": request_no,
             "supplier": supplier_code,
             "lines": len(lines),
+            "sources": len(all_sources),
+            "consolidation_proposal": proposal_id,
             "taxable": totals.taxable,
             "tax": totals.cgst + totals.sgst + totals.igst,
             "total": totals.total,
@@ -558,8 +679,10 @@ def sweep(db: Session, tenant: str, *, as_of: date, actor: Actor = SERVICE) -> l
         for r in db.execute(
             text(
                 "select distinct rl.request_no from request_line rl where rl.status = 'sourcing' "
-                "and not exists (select 1 from po_line p where p.request_no = rl.request_no "
-                "and p.request_line_no = rl.line_no and p.status <> 'cancelled') order by 1"
+                "and not exists (select 1 from po_line_source s where s.request_no = rl.request_no "
+                "and s.request_line_no = rl.line_no and s.status <> 'cancelled') "
+                "and not exists (select 1 from consolidation_line c where c.request_no = rl.request_no "
+                "and c.request_line_no = rl.line_no and c.state = 'held') order by 1"
             )
         )
     ]

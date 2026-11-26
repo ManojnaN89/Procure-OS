@@ -48,20 +48,27 @@ select r.changed_by from po_revision r
 union
 select a.actor_id from audit_event a
   join rfq_line q on q.rfq_no = a.entity_id
-  join po_line l on l.request_no = q.request_no and l.request_line_no = q.request_line_no
- where a.actor_type = 'user' and a.entity = 'rfq' and a.action = 'rfq.award' and l.po_no = :n
+  join po_line_source s on s.request_no = q.request_no and s.request_line_no = q.request_line_no
+ where a.actor_type = 'user' and a.entity = 'rfq' and a.action = 'rfq.award' and s.po_no = :n
+   and s.status <> 'cancelled'
 union
 select a.actor_id from audit_event a
-  join po_line l on a.entity_id = l.request_no || '/' || l.request_line_no
- where a.actor_type = 'user' and a.entity = 'request' and l.po_no = :n
+  join po_line_source s on a.entity_id = s.request_no || '/' || s.request_line_no
+ where a.actor_type = 'user' and a.entity = 'request' and s.po_no = :n
+   and s.status <> 'cancelled'
    and (a.action = 'sourcing.route_change_proposed' or a.action = 'sourcing.path'
         or (a.action = 'sourcing.route_change' and a.after ->> 'route' = 'rfq'))
+union
+select c.confirmed_by_user::text from po p
+  join consolidation_proposal c on c.id = p.consolidation_proposal_id
+ where p.no = :n and c.confirmed_by_user is not null
 """
 
 
 def makers(db: Session, po: dict[str, Any]) -> frozenset[str]:
     """Who made the order: its buyer, who submitted or revised it, who awarded its quotation, who changed its lines'
-    buying route and who chose path A or B for a line (D43). None of them approves it or its price, at any value, by any path (C1)."""
+    buying route, who chose path A or B for a line (D43), and who confirmed its consolidation. None of them approves it
+    or its price, at any value, by any path (C1)."""
     people = {str(po["buyer"])} if po["buyer"] else set()
     for (uid,) in db.execute(text(_MAKERS_SQL), {"n": po["no"]}):
         code = org_code_of(db, int(uid)) if str(uid).isdigit() else None
@@ -518,7 +525,15 @@ def cancel_order(db: Session, po_no: str, reason: str) -> None:
         text("update po set status = 'cancelled', cancel_reason = :r, decision_reason = :r where no = :n"),
         {"n": po_no, "r": reason},
     )
-    lines = db.execute(text("select request_no, request_line_no from po_line where po_no = :n"), {"n": po_no}).all()
+    lines = db.execute(
+        text(
+            "select request_no, request_line_no from po_line_source where po_no = :n and status <> 'cancelled' "
+            "union select request_no, request_line_no from po_line where po_no = :n and request_no is not null "
+            "and request_line_no is not null"
+        ),
+        {"n": po_no},
+    ).all()
+    db.execute(text("update po_line_source set status = 'cancelled' where po_no = :n"), {"n": po_no})
     db.execute(text("update po_line set status = 'cancelled' where po_no = :n"), {"n": po_no})
     for request_no, line_no in lines:
         db.execute(

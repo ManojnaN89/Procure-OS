@@ -718,8 +718,9 @@ are cancelled and the audit row `request.approval_stale` says what moved. Submit
 approver who lowers a quantity decides on a new version, and the next approver is given that one.
 
 **The stage is derived.** `request_line.status` (`open`, `sourcing`, `ordered`, `cancelled`) is a projection of the facts,
-computed by `p2p_request_line_state` (migration 0250): cancelled when a person cancelled the line (`cancelled_at`),
-ordered when a purchase order line for it is not cancelled, sourcing when a sourcing decision exists, open otherwise. Two
+computed by `p2p_request_line_state` (migration 0250, source-aware from 0260): cancelled when a person cancelled the line
+(`cancelled_at`), ordered when a non-cancelled `po_line_source` (or legacy `po_line`) exists for it, sourcing when a
+sourcing decision exists, open otherwise. Two
 facts are recorded by the writer and are not derived: a cancellation, and a stage that arrived already decided from
 another system (`state_declared`: a migrated line, a line from a receipt without an order). A request is `closed` when
 every line on it is ordered or cancelled, and back to `approved` when one is freed again (an order cancelled, a supplier's

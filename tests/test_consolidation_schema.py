@@ -1,8 +1,9 @@
 """Consolidation at sourcing (WP10, A11.1): the schema a later step builds on, and the history it keeps.
 
 The tables are 0257-0259: the versioned rule and the freight lane, the proposal and the lines it holds, and
-`po_line_source` â€” one row per request line an order line serves â€” which the existing order lines are backfilled from.
-The tests here prove the migration goes down and up again, that the backfill gives every historical order line exactly
+`po_line_source` — one row per request line an order line serves — which the existing order lines are backfilled from.
+Migration 0260 makes A9's derived request stage read those sources, including a consolidated line with no request of its
+own. The tests here prove the migration goes down and up again, that the backfill gives every historical order line exactly
 one source and adds nothing when it runs a second time, that a request line cannot be ordered twice (the guarantee the
 dropped `po_line` index carried), and that `po_request` shows every request a purchase order serves.
 """
@@ -22,7 +23,7 @@ from sqlalchemy.orm import Session
 
 from p2p.platform import routing, tenants
 
-HEAD = "0259"
+HEAD = "0260"
 BEFORE = "0254"
 BACKFILL = importlib.import_module("p2p.platform.migrations.tenant.versions.0259_po_line_sources").BACKFILL
 
@@ -89,7 +90,14 @@ def _historic(db: Session, *, split: bool = False) -> None:
                 "('PO-1', :l, 'PR-1', 1, 'casting', :q, '100.00', 18, :tx, :nb, :rq, 0, '5100', 'direct', :ref, "
                 "'part_received')"
             ),
-            {"l": line_no, "q": qty, "tx": qty * 100, "nb": date(2026, 12, 5), "rq": received, "ref": ref},
+            {
+                "l": line_no,
+                "q": qty,
+                "tx": qty * 100,
+                "nb": date(2026, 12, 5),
+                "rq": received,
+                "ref": ref,
+            },
         )
     db.commit()
 
@@ -154,7 +162,7 @@ def test_an_item_keeps_for_a_time_and_a_place_holds_so_much(company: str) -> Non
         assert db.execute(
             text("select shelf_life_days from item where code in ('IT-1', 'IT-2') order by code")
         ).scalars().all() == [None, 180]
-        assert Decimal(db.scalar(text("select storage_capacity from item_location"))) == Decimal("400")
+        assert Decimal(db.scalar(text("select storage_capacity from item_location"))) == Decimal(400)
         with pytest.raises(IntegrityError, match="shelf_life_days_check"):
             db.execute(text("update item set shelf_life_days = -1 where code = 'IT-2'"))
         db.rollback()
@@ -232,7 +240,15 @@ def test_a_lane_has_one_live_proposal(company: str) -> None:
 # ---- the link from an order line back to every request it serves --------------------------------
 
 
-def _ordered(db: Session, request: str, line_no: int, *, qty: str, ref: str | None, status: str = "open") -> None:
+def _ordered(
+    db: Session,
+    request: str,
+    line_no: int,
+    *,
+    qty: str,
+    ref: str | None,
+    status: str = "open",
+) -> None:
     db.execute(
         text(
             "insert into po (no, supplier_code, ship_to_location) values ('PO-2', 'SUP-1', 'L1') on conflict do nothing"
@@ -251,7 +267,14 @@ def _ordered(db: Session, request: str, line_no: int, *, qty: str, ref: str | No
             "insert into po_line_source (po_no, po_line_no, request_no, request_line_no, qty, need_by, source_ref, "
             "status) values ('PO-2', :l, :r, 1, :q, :nb, :ref, :s)"
         ),
-        {"l": line_no, "r": request, "q": qty, "nb": date(2026, 12, 5), "ref": ref, "s": status},
+        {
+            "l": line_no,
+            "r": request,
+            "q": qty,
+            "nb": date(2026, 12, 5),
+            "ref": ref,
+            "s": status,
+        },
     )
 
 
@@ -269,7 +292,9 @@ def test_a_request_line_cannot_be_ordered_twice_on_one_source(company: str) -> N
         assert db.scalar(text("select count(*) from po_line_source")) == 2
 
 
-def test_a_cancelled_order_line_frees_the_request_line_to_be_ordered_again(company: str) -> None:
+def test_a_cancelled_order_line_frees_the_request_line_to_be_ordered_again(
+    company: str,
+) -> None:
     with _db(company) as db:
         _request_line(db)
         _ordered(db, "PR-1", 1, qty="10", ref="price_list", status="cancelled")
@@ -279,6 +304,34 @@ def test_a_cancelled_order_line_frees_the_request_line_to_be_ordered_again(compa
             "cancelled",
             "open",
         ]
+
+
+def test_a_consolidated_source_orders_the_request_and_cancelling_it_frees_the_line(
+    company: str,
+) -> None:
+    with _db(company) as db:
+        _request_line(db)
+        db.execute(text("insert into po (no, supplier_code, ship_to_location) values ('PO-3', 'SUP-1', 'L1')"))
+        db.execute(
+            text(
+                "insert into po_line (po_no, line_no, request_no, request_line_no, description, qty, unit_price, gst_rate, "
+                "taxable, source, status) values ('PO-3', 1, null, null, 'casting', 10, '100.00', 18, 1000, 'direct', 'open')"
+            )
+        )
+        db.execute(
+            text(
+                "insert into po_line_source (po_no, po_line_no, request_no, request_line_no, qty, source_ref, status) "
+                "values ('PO-3', 1, 'PR-1', 1, 10, 'reorder', 'open')"
+            )
+        )
+        db.commit()
+        assert db.execute(text("select status from request_line where request_no = 'PR-1'")).scalar_one() == "ordered"
+        assert db.execute(text("select status from request where no = 'PR-1'")).scalar_one() == "closed"
+
+        db.execute(text("update po_line_source set status = 'cancelled' where po_no = 'PO-3'"))
+        db.commit()
+        assert db.execute(text("select status from request_line where request_no = 'PR-1'")).scalar_one() == "sourcing"
+        assert db.execute(text("select status from request where no = 'PR-1'")).scalar_one() == "approved"
 
 
 def test_the_po_request_view_names_every_request_an_order_serves(company: str) -> None:
@@ -304,7 +357,10 @@ def test_the_po_request_view_names_every_request_an_order_serves(company: str) -
         served = db.execute(
             text("select request_no, qty from po_request where po_no = 'PO-2' order by request_no")
         ).all()
-    assert [(r, Decimal(q)) for r, q in served] == [("PR-1", Decimal("6")), ("PR-2", Decimal("4"))]
+    assert [(r, Decimal(q)) for r, q in served] == [
+        ("PR-1", Decimal(6)),
+        ("PR-2", Decimal(4)),
+    ]
 
 
 # ---- the history the migration carries over ----------------------------------------------------
@@ -326,9 +382,33 @@ def test_every_order_line_before_the_migration_gains_one_source(company: str) ->
         assert db.scalar(text("select count(*) from po_line")) == 1
         assert db.scalar(text("select request_no from po_request")) == "PR-1"
     assert len(sources) == 1
-    po, line, request, request_line, qty, received, invoiced, need_by, cc, gl, ref, status = sources[0]
-    assert (po, line, request, request_line, status, ref) == ("PO-1", 1, "PR-1", 1, "part_received", "price_list")
-    assert (Decimal(qty), Decimal(received), Decimal(invoiced)) == (Decimal("10"), Decimal("4"), Decimal("0"))
+    (
+        po,
+        line,
+        request,
+        request_line,
+        qty,
+        received,
+        invoiced,
+        need_by,
+        cc,
+        gl,
+        ref,
+        status,
+    ) = sources[0]
+    assert (po, line, request, request_line, status, ref) == (
+        "PO-1",
+        1,
+        "PR-1",
+        1,
+        "part_received",
+        "price_list",
+    )
+    assert (Decimal(qty), Decimal(received), Decimal(invoiced)) == (
+        Decimal(10),
+        Decimal(4),
+        Decimal(0),
+    )
     assert (need_by, cc, gl) == (date(2026, 12, 5), "CC-PRD", "5100")
 
 
@@ -340,8 +420,8 @@ def test_a_split_order_keeps_both_of_its_sources(company: str) -> None:
     with _db(company) as db:
         sources = db.execute(text("select po_line_no, qty, source_ref from po_line_source order by po_line_no")).all()
     assert [(int(n), Decimal(q), r) for n, q, r in sources] == [
-        (1, Decimal("10"), "price_list"),
-        (2, Decimal("2"), "QT-9"),
+        (1, Decimal(10), "price_list"),
+        (2, Decimal(2), "QT-9"),
     ]
 
 
@@ -384,7 +464,12 @@ def test_the_revision_goes_down_and_up_again(company: str) -> None:
     _upgrade(company)
     with _db(company) as db:
         tables = set(db.execute(text("select tablename from pg_tables where schemaname = 'public'")).scalars())
-        assert {"consolidation_rule", "freight_rate", "consolidation_proposal", "consolidation_line"} <= tables
+        assert {
+            "consolidation_rule",
+            "freight_rate",
+            "consolidation_proposal",
+            "consolidation_line",
+        } <= tables
         assert db.scalar(text("select count(*) from consolidation_rule")) == 1
         assert (
             db.scalar(
