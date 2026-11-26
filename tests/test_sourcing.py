@@ -461,7 +461,7 @@ def test_lines_nobody_can_be_asked_about_are_left_for_a_buyer_with_the_reason(db
     statuses = [
         r[0] for r in db.execute(text("select status from request_line where request_no = 'R-9' order by line_no"))
     ]
-    assert statuses == ["open", "open"]  # still open: someone has to deal with them
+    assert statuses == ["sourcing", "sourcing"]  # derived: the buyer has them, with the reason below
     reasons = {r[0] for r in db.execute(text("select reason from sourcing_decision"))}
     assert "No active supplier approved for category C3 with an email address" in reasons
     assert any("No category" in r for r in reasons)
