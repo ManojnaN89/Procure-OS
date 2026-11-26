@@ -2,10 +2,14 @@
 who acted. Read only; it follows the links the tables already keep.
 
 Production order -> material request -> purchase request (material_request_buy) -> quotation request (rfq_line) ->
-purchase order (po_line.request_no, po.rfq_no) -> goods receipt / service entry -> invoice (invoice_line, credit notes by
-ref_invoice_no) -> payment (payment_allocation, advances by po_no).
+purchase order (po_line_source: every request line a line serves, WP10) -> goods receipt / service entry -> invoice
+(invoice_line, credit notes by ref_invoice_no) -> payment (payment_allocation, advances by po_no).
+
+A consolidated order line serves several request lines. The request and order hops therefore read `po_line_source`, and
+each order, receipt, invoice and payment names the sources it serves, so the chain reads the same from either end.
 """
 
+from collections import defaultdict
 from collections.abc import Iterable
 from decimal import Decimal
 from typing import Any
@@ -109,8 +113,10 @@ def chain(db: Session, no: str) -> dict[str, Any] | None:
     if kind is None:
         return None
     requests, pos = _seeds(db, kind, no)
-    requests |= _set(db, "select request_no from po_line where po_no = any(:p)", p=list(pos))
-    pos |= _set(db, "select po_no from po_line where request_no = any(:r)", r=list(requests))
+    requests |= _set(db, "select request_no from po_line_source where po_no = any(:p) and status <> 'cancelled'", p=list(pos))  # fmt: skip
+    pos |= _set(db, "select po_no from po_line_source where request_no = any(:r) and status <> 'cancelled'", r=list(requests))  # fmt: skip
+    # one request's trace shows the lines and sources that carry that request, not its neighbours on a consolidated order
+    focus = frozenset({no}) if kind == "request" else None
     who = People(db)
     mrs = _set(
         db,
@@ -129,7 +135,7 @@ def chain(db: Session, no: str) -> dict[str, Any] | None:
         "material_request": _material_requests(db, mrs, who),
         "request": _requests(db, requests, who),
         "rfq": _rfqs(db, requests, pos, who),
-        "po": _orders(db, pos, who),
+        "po": _orders(db, pos, who, focus),
         "goods_receipt": _receipts(db, pos, who),
         "service_entry": _service_entries(db, pos, who),
         "invoice": _invoices(db, invoices, who),
@@ -146,8 +152,54 @@ def _rows(db: Session, sql: str, **params: Any) -> list[dict[str, Any]]:
     return [dict(r) for r in db.execute(text(sql), params).mappings()]
 
 
-def _item(no: Any, date: Any, status: Any, *, qty: Any = None, amount: Any = None, who: Any = None, detail: str = "") -> dict[str, Any]:  # fmt: skip
-    return {"no": no, "date": date, "status": status, "qty": qty, "amount": amount, "who": who, "detail": detail}
+def _item(
+    no: Any,
+    date: Any,
+    status: Any,
+    *,
+    qty: Any = None,
+    amount: Any = None,
+    who: Any = None,
+    detail: str = "",
+    sources: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    out = {"no": no, "date": date, "status": status, "qty": qty, "amount": amount, "who": who, "detail": detail}
+    if sources:
+        out["sources"] = sources  # the request lines a consolidated document serves (WP10)
+    return out
+
+
+def _sources(db: Session, pos: set[str]) -> list[dict[str, Any]]:
+    """Every request line the orders' lines serve, with what each has received and been invoiced for."""
+    return _rows(
+        db,
+        "select s.po_no, s.po_line_no, s.request_no, s.request_line_no, s.qty, s.received_qty, s.invoiced_qty, "
+        "s.need_by, s.status, l.qty as line_qty from po_line_source s "
+        "join po_line l on l.po_no = s.po_no and l.line_no = s.po_line_no where s.po_no = any(:p) "
+        "order by s.po_no, s.po_line_no, s.need_by nulls last, s.request_no, s.request_line_no",
+        p=list(pos),
+    )
+
+
+def _shown(rows: list[dict[str, Any]], focus: frozenset[str] | None) -> list[dict[str, Any]]:
+    """The sources a trace shows: all of them, or only those of the request it starts from."""
+    return [s for s in rows if focus is None or s["request_no"] in focus]
+
+
+def _source_row(s: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "request_no": s["request_no"], "line_no": s["request_line_no"], "po_line_no": s["po_line_no"],
+        "qty": s["qty"], "line_qty": s["line_qty"], "received": s["received_qty"], "invoiced": s["invoiced_qty"],
+        "need_by": s["need_by"], "status": s["status"],
+    }  # fmt: skip
+
+
+def _linked(db: Session, sql: str, **params: Any) -> dict[str, list[dict[str, Any]]]:
+    """The request lines behind each document of one stage, by the document's number."""
+    out: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for r in _rows(db, sql, **params):
+        out[str(r["no"])].append({"request_no": r["request_no"], "line_no": r["request_line_no"]})
+    return out
 
 
 def _approvals(db: Session, table: str, column: str, nos: Iterable[str], who: People) -> dict[str, str]:
@@ -234,23 +286,36 @@ def _rfqs(db: Session, requests: set[str], pos: set[str], who: People) -> list[d
     return out
 
 
-def _orders(db: Session, pos: set[str], who: People) -> list[dict[str, Any]]:
-    """Each order with what is still open on it, its closure state and its short-closes (R3.5, R2.7)."""
+def _orders(db: Session, pos: set[str], who: People, focus: frozenset[str] | None = None) -> list[dict[str, Any]]:
+    """Each order with what is still open on it, its closure state and its short-closes (R3.5, R2.7), and each request
+    line its lines serve (one order line may serve several, WP10)."""
     from p2p.orders import closure  # noqa: PLC0415 - the closure check builds on the order tables
 
     approved = _approvals(db, "po_approval_step", "po_no", pos, who)
+    by_order: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for s in _sources(db, pos):
+        by_order[s["po_no"]].append(s)
     out = []
     for r in _rows(
         db,
         "select po.no, po.created_at, po.approved_at, po.status, po.total, po.buyer, po.version, po.touchless, "
         "coalesce(s.trade_name, s.legal_name) as supplier, sum(l.qty) as qty, "
+        "count(distinct l.line_no) filter (where l.status <> 'cancelled') as deliveries, "
         "sum(case when l.status = 'cancelled' then 0 else greatest(l.qty - l.received_qty - l.short_closed_qty, 0) end) as to_receive, "
         "sum(greatest(l.received_qty - l.invoiced_qty, 0)) as to_invoice "
         "from po join supplier s on s.code = po.supplier_code join po_line l on l.po_no = po.no where po.no = any(:p) "
         "group by po.no, s.trade_name, s.legal_name order by po.no",
         p=list(pos),
     ):
-        parts = [f"{r['supplier']}, version {r['version']}", approved.get(r["no"], "")]
+        shown = _shown(by_order.get(r["no"], []), focus)
+        live = [s for s in shown if s["status"] != "cancelled"]
+        requests = len({s["request_no"] for s in live})
+        deliveries = len({s["po_line_no"] for s in live}) if focus else int(r["deliveries"] or 0)
+        parts = [
+            f"{r['supplier']}, version {r['version']}, "
+            f"{count(requests, 'request')}, {count(deliveries, 'delivery', 'deliveries')}",
+            approved.get(r["no"], ""),
+        ]
         parts.append("issued without a buyer (touchless)" if r["touchless"] else "")
         parts.append(f"{r['to_receive']:f} still to receive" if r["to_receive"] else "")
         parts.append(f"{r['to_invoice']:f} received, not invoiced" if r["to_invoice"] else "")
@@ -261,18 +326,28 @@ def _orders(db: Session, pos: set[str], who: People) -> list[dict[str, Any]]:
         )
         out.append(
             {**_item(r["no"], r["approved_at"] or r["created_at"], r["status"], qty=r["qty"], amount=r["total"],
-                     who=who(r["buyer"]), detail="; ".join(x for x in parts if x)),
+                     who=who(r["buyer"]), detail="; ".join(x for x in parts if x),
+                     sources=[_source_row(s) for s in shown]),
              "to_receive": r["to_receive"], "to_invoice": r["to_invoice"], "closure": state}
         )  # fmt: skip
     return out
 
 
 def _receipts(db: Session, pos: set[str], who: People) -> list[dict[str, Any]]:
+    serves = _linked(
+        db,
+        "select distinct g.no, s.request_no, s.request_line_no from goods_receipt g "
+        "join gr_line l on l.gr_no = g.no "
+        "join po_line_source s on s.po_no = l.po_no and s.po_line_no = l.po_line_no "
+        "where g.po_no = any(:p) and s.status <> 'cancelled' order by g.no, s.request_no, s.request_line_no",
+        p=list(pos),
+    )
     return [
         _item(r["no"], r["accepted_on"] or r["gate_entry_at"], r["status"] if r["status"] == "reversed"
               else r["inspection_status"], qty=r["accepted"], amount=r["value"], who=who(r["received_by"]),
               detail=f"for {r['po_no']}; {r['received']} received, {r['rejected']} rejected"
-              + (f"; reversed on {r['reversed_on']:%d %b %Y}: {r['reversal_reason']}" if r["reversed_on"] else ""))
+              + (f"; reversed on {r['reversed_on']:%d %b %Y}: {r['reversal_reason']}" if r["reversed_on"] else ""),
+              sources=serves.get(r["no"]))
         for r in _rows(
             db,
             "select g.no, g.po_no, g.accepted_on, g.gate_entry_at, g.inspection_status, g.received_by, g.status, "
@@ -287,11 +362,19 @@ def _receipts(db: Session, pos: set[str], who: People) -> list[dict[str, Any]]:
 
 
 def _service_entries(db: Session, pos: set[str], who: People) -> list[dict[str, Any]]:
+    serves = _linked(
+        db,
+        "select distinct e.no, s.request_no, s.request_line_no from service_entry e "
+        "join po_line_source s on s.po_no = e.po_no and s.po_line_no = e.po_line_no "
+        "where e.po_no = any(:p) and s.status <> 'cancelled' order by e.no, s.request_no, s.request_line_no",
+        p=list(pos),
+    )
     return [
         _item(r["no"], r["accepted_on"], r["status"] if r["status"] == "reversed" else "confirmed",
               qty=r["qty_accepted"], amount=r["amount_accepted"], who=who(r["accepted_by"]),
               detail=f"for {r['po_no']} line {r['po_line_no']}, by {r['via']}"
-              + (f"; reversed on {r['reversed_on']:%d %b %Y}" if r["reversed_on"] else ""))
+              + (f"; reversed on {r['reversed_on']:%d %b %Y}" if r["reversed_on"] else ""),
+              sources=serves.get(r["no"]))
         for r in _rows(
             db,
             "select no, po_no, po_line_no, accepted_on, qty_accepted, amount_accepted, accepted_by, via, status, "
@@ -302,6 +385,14 @@ def _service_entries(db: Session, pos: set[str], who: People) -> list[dict[str, 
 
 
 def _invoices(db: Session, invoices: set[str], who: People) -> list[dict[str, Any]]:
+    serves = _linked(
+        db,
+        "select distinct i.no, s.request_no, s.request_line_no from invoice i "
+        "join invoice_line l on l.invoice_no = i.no "
+        "join po_line_source s on s.po_no = l.po_no and s.po_line_no = l.po_line_no "
+        "where i.no = any(:i) and s.status <> 'cancelled' order by i.no, s.request_no, s.request_line_no",
+        i=list(invoices),
+    )
     out = []
     for r in _rows(
         db,
@@ -321,16 +412,29 @@ def _invoices(db: Session, invoices: set[str], who: People) -> list[dict[str, An
             parts.append(f"GSTR-2B: {str(r['gstr2b']).replace('_', ' ')}")
         out.append(
             _item(r["no"], r["invoice_date"], r["status"], qty=r["qty"], amount=r["total"], who=who(r["entered_by"]),
-                  detail="; ".join(parts))
+                  detail="; ".join(parts), sources=serves.get(r["no"]))
         )  # fmt: skip
     return out
 
 
 def _payments(db: Session, invoices: set[str], pos: set[str], who: People) -> list[dict[str, Any]]:
+    serves = _linked(
+        db,
+        "select distinct p.no, s.request_no, s.request_line_no from payment p "
+        "left join payment_allocation pa on pa.payment_no = p.no "
+        "left join invoice_line il on il.invoice_no = pa.invoice_no "
+        "join po_line_source s on (s.po_no = il.po_no and s.po_line_no = il.po_line_no) "
+        "or (s.po_no = p.po_no and p.po_no is not null) "
+        "where (p.no in (select payment_no from payment_allocation where invoice_no = any(:i)) "
+        "or p.po_no = any(:p)) and s.status <> 'cancelled' order by p.no, s.request_no, s.request_line_no",
+        i=list(invoices),
+        p=list(pos),
+    )
     return [
         _item(r["no"], r["paid_on"] or r["run_date"], "paid" if r["paid_on"] else r["run_status"], amount=r["amount"],
               who=who(r["approved_by"]),
-              detail="; ".join(x for x in (f"{r['type']} in {r['run_no']}", f"bank reference {r['utr']}" if r["utr"] else "") if x))
+              detail="; ".join(x for x in (f"{r['type']} in {r['run_no']}", f"bank reference {r['utr']}" if r["utr"] else "") if x),
+              sources=serves.get(r["no"]))
         for r in _rows(
             db,
             "select p.no, p.type, p.run_no, p.amount, p.utr, p.paid_on, r.run_date, r.status as run_status, r.approved_by "

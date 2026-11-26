@@ -42,6 +42,7 @@ KINDS: dict[str, str] = {
     "proposal": "Decisions waiting",
     "supplier": "Suppliers to chase",
     "order": "Orders nobody may approve",
+    "consolidated_source": "Consolidated orders waiting",
     "demand": "Demand changes to act on",
     "late_supply": "Supply promised too late",
     "ai_handover": "AI work handed to a person",
@@ -249,8 +250,10 @@ def _invoices(db: Session) -> Iterator[Stuck]:
                 str(c)
                 for p in _rows(
                     db,
-                    "select distinct q.requester, q.on_behalf_of from invoice_line il join po_line pl on pl.po_no = il.po_no "
-                    "and pl.line_no = il.po_line_no join request q on q.no = pl.request_no where il.invoice_no = :n",
+                    "select distinct q.requester, q.on_behalf_of from invoice_line il "
+                    "join po_line pl on pl.po_no = il.po_no and pl.line_no = il.po_line_no "
+                    "join po_line_source s on s.po_no = pl.po_no and s.po_line_no = pl.line_no "
+                    "and s.status <> 'cancelled' join request q on q.no = s.request_no where il.invoice_no = :n",
                     n=no,
                 )
                 for c in (p["requester"], p["on_behalf_of"])
@@ -386,6 +389,51 @@ def _orders(db: Session) -> Iterator[Stuck]:
             "order", r["no"], f"#/purchase-orders/{r['no']}", str(r["hold_reason"]), "Admin (the approval rules)",
             "Name an approver who did not make the order, then submit it again", _day(r["created_at"]),
             amount=Decimal(r["total"]), act="admin.rules", see=("admin.rules", "po.create"),
+        )  # fmt: skip
+
+
+def waiting_consolidated(db: Session) -> list[dict[str, Any]]:
+    """The sources of a consolidated order that wait for the order itself: still to approve, still to submit, or held.
+
+    One row per `po_line_source` (a consolidated line serves several request lines, WP10), so the same source is never
+    reported twice. The order is the thing to act on; the request line is what waits for it."""
+    return _rows(
+        db,
+        "select s.po_no, s.po_line_no, s.request_no, s.request_line_no, s.qty, s.need_by, l.unit_price, "
+        "p.status, p.hold_reason, p.buyer, p.created_at, "
+        "(select a.approver from po_approval_step a where a.po_no = p.no and a.status = 'pending' "
+        "and a.round = p.approval_round order by a.step limit 1) as approver "
+        "from po_line_source s join po p on p.no = s.po_no "
+        "join po_line l on l.po_no = s.po_no and l.line_no = s.po_line_no "
+        "where p.consolidation_proposal_id is not null and s.status in ('open', 'part_received') "
+        "and (p.status in ('draft', 'submitted') or p.hold_reason is not null) "
+        "order by p.no, s.po_line_no, s.need_by nulls last, s.request_no, s.request_line_no",
+    )
+
+
+def _consolidated(db: Session) -> Iterator[Stuck]:
+    """A consolidated order's sources while the order waits: blocked by a hold, or waiting for approval or submission.
+    One row per source; the order is whose person acts."""
+    for r in waiting_consolidated(db):
+        held = r["hold_reason"] is not None
+        submitted = r["status"] == "submitted"
+        code = str(r["approver"] if submitted and r["approver"] else r["buyer"] or "")
+        owner = name_of(db, code) if code else "Buyer"
+        need = f", needed by {r['need_by']:%d %b %Y}" if r["need_by"] else ""
+        reason = (
+            f"{r['request_no']} line {r['request_line_no']} ({r['qty']}{need}) waits for consolidated order "
+            f"{r['po_no']}, which "
+            + (f"is held: {r['hold_reason']}" if held else "waits for approval" if submitted else "is still a draft")
+        )
+        yield Stuck(
+            "consolidated_source", f"{r['request_no']}/{r['request_line_no']}",
+            f"#/purchase-orders/{r['po_no']}", reason, f"Buyer: {owner}" if not submitted else f"Approver: {owner}",
+            "Clear the hold and submit the order again, or cancel it" if held
+            else "Approve the order, then send it: the source gets its goods once it is sent" if submitted
+            else "Submit the order for approval",
+            _day(r["created_at"]), amount=(Decimal(r["qty"]) * Decimal(r["unit_price"])).quantize(Decimal("0.01")),
+            act="po.approve" if submitted else "po.create", people=frozenset({code}) if code else frozenset(),
+            see=("po.create", "po.approve"),
         )  # fmt: skip
 
 
@@ -795,6 +843,7 @@ def collect(db: Session, today: date, calendar: BusinessCalendar) -> list[Stuck]
         *_proposals(db),
         *_suppliers(db, today, calendar),
         *_orders(db),
+        *_consolidated(db),
         *_demand(db),
         *_late_supply(db),
         *_ai_handover(db),

@@ -248,7 +248,8 @@ def cycle_times(db: Session, calendar: BusinessCalendar) -> dict[str, dict[str, 
     cases = _rows(
         db,
         "select r.no, r.created_at, r.decided_at, min(po.created_at) as po_created, max(po.approved_at) as po_approved, "
-        "min(po.sent_at) as sent, array_agg(po.no) as pos from request r join po on po.request_no = r.no "
+        "min(po.sent_at) as sent, array_agg(po.no) as pos from request r "
+        "join po_request pr on pr.request_no = r.no join po on po.no = pr.po_no "
         "where po.status <> 'cancelled' group by r.no, r.created_at, r.decided_at",
     )
     for c in cases:
@@ -315,9 +316,10 @@ def kpis(db: Session, calendar: BusinessCalendar) -> dict[str, Any]:
     touched = db.execute(
         text(
             "select count(*) filter (where users = 0), count(*) from (select r.no, (select count(*) from audit_event a where a.actor_type = 'user' and "
-            "((a.entity = 'request' and a.entity_id = r.no) or (a.entity = 'po' and a.entity_id in (select po.no from po where po.request_no = r.no)) "
+            "((a.entity = 'request' and a.entity_id = r.no) or (a.entity = 'po' and a.entity_id in (select po.no from po join po_request pr on pr.po_no = po.no where pr.request_no = r.no)) "
             "or (a.entity = 'rfq' and a.entity_id in (select f.no from rfq f where f.request_no = r.no)))) as users "
-            "from request r where exists (select 1 from po where po.request_no = r.no and po.status <> 'cancelled')) x"
+            "from request r where exists (select 1 from po_request pr where pr.request_no = r.no "
+            "and exists (select 1 from po where po.no = pr.po_no and po.status <> 'cancelled'))) x"
         )
     ).one()
     out["touchless"] = {"requests": int(touched[1]), "pct": _s(rules.share(int(touched[0]), int(touched[1])))}

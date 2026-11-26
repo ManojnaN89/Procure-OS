@@ -153,7 +153,14 @@ def build_registry(db: Session, user_id: int) -> ToolRegistry:
                 m=MAX_ROWS,
             )
         )
-        orders = _clean(_rows(db, "select no, status, total from po where request_no = :n order by no", n=p.no))
+        orders = _clean(
+            _rows(
+                db,
+                "select po.no, po.status, po.total from po join po_request pr on pr.po_no = po.no "
+                "where pr.request_no = :n order by po.no",
+                n=p.no,
+            )
+        )
         return {**_clean(head)[0], "lines": lines, "orders": orders}
 
     def get_rfq(db: Session, p: ByNumber, actor: Actor) -> dict[str, Any]:
@@ -230,8 +237,18 @@ def build_registry(db: Session, user_id: int) -> ToolRegistry:
                 m=MAX_ROWS,
             )
         )
+        requests = _clean(
+            _rows(
+                db,
+                "select request_no, request_line_no as line_no, po_line_no, qty, received_qty as received "
+                "from po_line_source where po_no = :n and status <> 'cancelled' "
+                "order by po_line_no, need_by nulls last, request_no, request_line_no limit :m",
+                n=p.no,
+                m=MAX_ROWS,
+            )
+        )
         tax = head[0]["cgst"] + head[0]["sgst"] + head[0]["igst"]  # worked out here so the model never has to add
-        return {**_clean(head)[0], "total_tax": format_qty(tax), "lines": lines}
+        return {**_clean(head)[0], "total_tax": format_qty(tax), "lines": lines, "requests": requests}
 
     def stock_status(db: Session, p: ItemQuery, actor: Actor) -> dict[str, Any]:
         like = f"%{p.query.strip()}%"
