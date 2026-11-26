@@ -1,21 +1,54 @@
 /**
  * Exceptions: one list of everything that is stuck and needs a person (blocked invoices, goods without an order,
- * services not confirmed, approvals past their reminder, decisions waiting, suppliers to chase), oldest first,
- * with the reason, who must act and what they do next. Read only: the link opens the screen where it is worked.
+ * services not confirmed, approvals past their reminder, decisions waiting, supply promised too late, held stock),
+ * oldest first, with the reason, who must act, what they do next, and its working-day age. The server shows only the
+ * rows this person's roles may see and marks the ones they may act on; a row is closed on its own screen, or here where
+ * the case itself is the action (re-check, reassign, close, run a failed job again).
+ *
+ * A13a kit: .page-header/.page-actions, .kpi, .card, .filter-bar, .table-wrap > table.data-table, .pill, .doc-no,
+ * UI.kpi/UI.pill/UI.emptyState/UI.loadingState/UI.errorState.
  */
 const ExceptionsView = {
+  rows: [],
+
+  esc(value) {
+    return String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  },
+
   async render(container) {
     this.kind = "";
     this.mine = false;
     container.innerHTML = `
       <div class="page-header page-header-row">
-        <div><h1>Exceptions</h1><p>Everything that is stuck and needs a person, oldest first. Age is in working days.</p></div>
-        <div style="display:flex;gap:10px;align-items:center;">
-          <select id="excKind" style="padding:6px;"><option value="">All kinds</option></select>
-          <label style="font-size:13px;"><input type="checkbox" id="excMine"> Only mine</label>
+        <div>
+          <h1>Exceptions</h1>
+          <p>Everything that is stuck and needs a person, oldest first. Age is in working days; a row opens the screen where
+             it is worked, and “Check again” runs its source once more.</p>
+        </div>
+        <div class="page-actions">
+          <a class="btn btn-sm" href="#/decisions"><i class="ti ti-checks" aria-hidden="true"></i>Decisions</a>
         </div>
       </div>
-      <div class="table-wrap" id="excList"><div class="empty-state">Loading…</div></div>`;
+      <div id="excKpis"></div>
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">Stuck work</h2>
+            <p class="card-sub" id="excSummary">Loading…</p>
+          </div>
+        </div>
+        <div class="card-body">
+          <div class="filter-bar" role="group" aria-label="Filter the exceptions">
+            <label class="field"><span class="sr-only">Kind</span>
+              <select id="excKind" aria-label="Filter by kind"><option value="">All kinds</option></select>
+            </label>
+            <label class="field" style="flex-direction:row;align-items:center;gap:var(--space-2);">
+              <input type="checkbox" id="excMine"><span>Only mine</span>
+            </label>
+          </div>
+          <div id="excList">${UI.loadingState(5, "Loading the exceptions…")}</div>
+        </div>
+      </div>`;
     document.getElementById("excKind").addEventListener("change", (e) => { this.kind = e.target.value; this.load(); });
     document.getElementById("excMine").addEventListener("change", (e) => { this.mine = e.target.checked; this.load(); });
     await this.load(true);
@@ -23,6 +56,7 @@ const ExceptionsView = {
 
   async load(first) {
     const box = document.getElementById("excList");
+    if (!box) return;
     const q = new URLSearchParams();
     if (this.kind) q.set("kind", this.kind);
     if (this.mine) q.set("mine", "true");
@@ -30,35 +64,99 @@ const ExceptionsView = {
     try {
       data = await API.getJSON(`/api/exceptions${q.toString() ? `?${q}` : ""}`);
     } catch {
-      if (box) box.innerHTML = `<div class="empty-state">Couldn't load the exceptions.</div>`;
+      if (box) box.innerHTML = `<div class="card">${UI.errorState({ title: "The exceptions could not load", text: "Reload the page to try again." })}</div>`;
       return;
     }
-    if (!box || !document.body.contains(box)) return; // the person has already gone to another page
+    if (!document.getElementById("excList")) return; // the person has already gone to another page
     if (first) {
-      document.getElementById("excKind").innerHTML = `<option value="">All kinds</option>` +
-        data.kinds.map((k) => `<option value="${escapeHtml(k.key)}">${escapeHtml(k.title)}</option>`).join("");
+      const select = document.getElementById("excKind");
+      if (select) {
+        select.innerHTML = `<option value="">All kinds</option>` +
+          data.kinds.map((k) => `<option value="${this.esc(k.key)}">${this.esc(k.title)}</option>`).join("");
+      }
     }
-    box.innerHTML = data.rows.length
-      ? `<table class="data-table"><thead><tr><th>WHAT</th><th>REASON</th><th>OWNER</th><th>ASSIGNED TO</th><th>DUE</th><th>NEXT STEP</th><th>AGE</th><th>AMOUNT</th></tr></thead><tbody>
-        ${data.rows.map((r) => { const c = r.case || {}; return `<tr class="exc-row" data-kind="${escapeHtml(r.kind)}" data-ref="${escapeHtml(r.ref)}">
-          <td><a href="${escapeHtml(r.link)}" style="color:var(--accent-tint);">${escapeHtml(r.ref)}</a><div class="cell-muted" style="font-size:11px;">${escapeHtml(r.kind_title)}</div></td>
-          <td>${escapeHtml(r.reason)}</td>
-          <td>${escapeHtml(r.owner)}${r.mine ? ` <span class="badge badge-pending">You</span>` : ""}</td>
-          <td>${c.assignee_name ? escapeHtml(c.assignee_name) : '<span class="cell-muted">—</span>'}${c.level ? `<div class="cell-muted" style="font-size:11px;">level ${escapeHtml(c.level)}</div>` : ""}</td>
-          <td>${c.due_at ? formatDate(c.due_at) : '<span class="cell-muted">—</span>'}${c.overdue ? ` <span class="badge badge-held">Overdue</span>` : ""}</td>
-          <td>${escapeHtml(r.next_step)}</td>
-          <td>${escapeHtml(r.age_days)} days<div class="cell-muted" style="font-size:11px;">since ${formatDate(r.since)}</div></td>
-          <td>${r.amount === null ? '<span class="cell-muted">—</span>' : formatCurrency(r.amount)}
-            ${c.task_id && r.mine ? `<div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:4px;">
-              ${r.case.outcomes ? `<span class="btn btn-sm" data-close="${escapeHtml(c.task_id)}">Close</span>` : ""}
-              <span class="btn btn-sm" data-recheck="${escapeHtml(c.task_id)}">Check again</span>
-              <span class="btn btn-sm" data-reassign="${escapeHtml(c.task_id)}">Reassign</span>
-              ${r.kind === "job_failed" ? `<span class="btn btn-sm" data-requeue="${escapeHtml(c.task_id)}">Run again</span>` : ""}
-              ${r.kind === "email_failed" ? `<span class="btn btn-sm" data-close-email="${escapeHtml(c.task_id)}">Close</span>` : ""}</div>` : ""}</td></tr>`; }).join("")}
-        </tbody></table>`
-      : `<div class="empty-next"><strong>Nothing is stuck${this.mine ? " on you" : ""}.</strong><br>Blocked invoices, goods without an order, services not confirmed and decisions that wait appear here.</div>`;
+    this.rows = data.rows || [];
+    this.kpis();
+    const summary = document.getElementById("excSummary");
+    if (summary) {
+      summary.textContent = this.rows.length
+        ? `${plural(this.rows.length, "case")}${this.mine ? " on you" : ""}${this.kind ? " of this kind" : ""}, oldest first. As of ${formatDate(data.as_of)}.`
+        : `Nothing is stuck${this.mine ? " on you" : ""} as of ${formatDate(data.as_of)}.`;
+    }
+    box.innerHTML = this.rows.length ? this.table() : `<div class="empty-state">${
+      this.mine ? "Nothing is stuck on you." : "Nothing is stuck. Blocked invoices, goods without an order, services not confirmed and decisions that wait appear here."
+    }</div>`;
+    this.wire();
+  },
+
+  kpis() {
+    const box = document.getElementById("excKpis");
+    if (!box) return;
+    if (!this.rows.length) {
+      box.innerHTML = "";
+      return;
+    }
+    const mine = this.rows.filter((r) => r.mine).length;
+    const oldest = this.rows.reduce((a, b) => (Number(b.age_days) > Number(a.age_days) ? b : a), this.rows[0]);
+    const kinds = new Set(this.rows.map((r) => r.kind)).size;
+    const owned = this.rows.filter((r) => r.case && r.case.assignee_name).length;
+    box.innerHTML = `<div class="stat-grid" style="grid-template-columns:repeat(auto-fit,minmax(190px,1fr));">
+      ${UI.kpi({ label: "Stuck cases", value: String(this.rows.length), sub: `${plural(kinds, "kind")} of work` })}
+      ${UI.kpi({ label: "On you", value: String(mine), sub: mine ? "you may act on these" : "none is yours to act on", tone: mine ? "warning" : "" })}
+      ${UI.kpi({ label: "Oldest", value: plural(oldest.age_days, "working day"), sub: `${this.esc(oldest.kind_title)}: ${this.esc(oldest.ref)}`, tone: Number(oldest.age_days) >= 8 ? "danger" : "warning" })}
+      ${UI.kpi({ label: "With a person", value: String(owned), sub: owned === this.rows.length ? "every case has someone" : `${this.rows.length - owned} wait for a role` })}
+    </div>`;
+  },
+
+  table() {
+    return `<div class="table-wrap">
+      <table class="data-table" style="min-width:820px;">
+        <thead><tr>
+          <th scope="col">What</th>
+          <th scope="col">Reason</th>
+          <th scope="col">Who acts</th>
+          <th scope="col">Assigned to</th>
+          <th scope="col">Next step</th>
+          <th scope="col" class="num">Age</th>
+          <th scope="col" class="num">Amount</th>
+        </tr></thead>
+        <tbody>${this.rows.map((r) => this.row(r)).join("")}</tbody>
+      </table>
+    </div>`;
+  },
+
+  row(r) {
+    const c = r.case || {};
+    const assigned = c.assignee_name
+      ? `${this.esc(c.assignee_name)}${c.level ? `<div class="cell-muted">level ${this.esc(c.level)}</div>` : ""}${c.due_at ? `<div class="cell-muted">due ${formatDate(c.due_at)}${c.overdue ? ` ${UI.pill("Overdue", "blocked")}` : ""}</div>` : ""}`
+      : `<span class="cell-muted">a role</span>${c.due_at ? `<div class="cell-muted">due ${formatDate(c.due_at)}${c.overdue ? ` ${UI.pill("Overdue", "blocked")}` : ""}</div>` : ""}`;
+    const actions = r.mine && c.task_id ? `
+      <div class="btn-row" style="margin-top:var(--space-1);flex-wrap:wrap;">
+        ${c.outcomes ? `<button type="button" class="btn btn-sm" data-close="${this.esc(c.task_id)}">Close the case</button>` : ""}
+        <button type="button" class="btn btn-sm" data-recheck="${this.esc(c.task_id)}">Check again</button>
+        <button type="button" class="btn btn-sm" data-reassign="${this.esc(c.task_id)}">Reassign</button>
+        ${r.kind === "job_failed" ? `<button type="button" class="btn btn-sm" data-requeue="${this.esc(c.task_id)}">Run again</button>` : ""}
+        ${r.kind === "email_failed" ? `<button type="button" class="btn btn-sm" data-close-email="${this.esc(c.task_id)}">Close the case</button>` : ""}
+      </div>` : "";
+    return `<tr class="exc-row" data-kind="${this.esc(r.kind)}" data-ref="${this.esc(r.ref)}">
+      <td>
+        <a class="doc-no" href="${this.esc(r.link)}">${this.esc(r.ref)}</a>
+        <div class="cell-muted">${this.esc(r.kind_title)}</div>
+      </td>
+      <td style="overflow-wrap:break-word;">${this.esc(r.reason)}</td>
+      <td>${this.esc(r.owner)}${r.mine ? ` ${UI.pill("You", "info", { dot: false })}` : ""}</td>
+      <td>${assigned}</td>
+      <td style="overflow-wrap:break-word;">${this.esc(r.next_step)}${actions}</td>
+      <td class="num">${this.esc(plural(r.age_days, "working day"))}${r.since ? `<div class="cell-muted">since ${formatDate(r.since)}</div>` : ""}</td>
+      <td class="num">${r.amount === null || r.amount === undefined ? `<span class="cell-muted">—</span>` : formatCurrency(r.amount)}</td>
+    </tr>`;
+  },
+
+  wire() {
+    const box = document.getElementById("excList");
+    if (!box) return;
     box.querySelectorAll("[data-close]").forEach((b) => {
-      b.addEventListener("click", () => this.closeForm(b, data.rows.find((r) => r.case && String(r.case.task_id) === b.dataset.close)));
+      b.addEventListener("click", () => this.closeForm(b, this.rows.find((r) => r.case && String(r.case.task_id) === b.dataset.close)));
     });
     box.querySelectorAll("[data-recheck]").forEach((b) => {
       b.addEventListener("click", () => this.recheck(b.dataset.recheck));
@@ -69,7 +167,8 @@ const ExceptionsView = {
     box.querySelectorAll("[data-requeue]").forEach((b) => {
       b.addEventListener("click", async () => {
         const res = await API.postJSON(`/api/cases/${encodeURIComponent(b.dataset.requeue)}/requeue`, {});
-        if (!res.ok) { alert(res.data.detail || "That did not work."); return; }
+        if (!res.ok) { UI.toast(res.data.detail || "The job was not run again.", "danger"); return; }
+        UI.toast("The job was run again.", "success");
         await this.load();
       });
     });
@@ -78,9 +177,21 @@ const ExceptionsView = {
     });
   },
 
+  /** A small form under the case's row, so the person stays where they were. */
+  formRow(button, html) {
+    button.closest("div.btn-row")?.remove();
+    const tr = button.closest("tr");
+    const panel = document.createElement("tr");
+    panel.innerHTML = `<td colspan="7"><div class="callout callout-info" style="margin:var(--space-2) 0;">
+      <i class="ti ti-info-circle" aria-hidden="true"></i><div style="flex:1;">${html}</div></div></td>`;
+    tr.after(panel);
+    return panel;
+  },
+
   async recheck(taskId) {
     const res = await API.postJSON(`/api/cases/${encodeURIComponent(taskId)}/recheck`, {});
-    if (!res.ok) { alert(res.data.detail || "That did not work."); return; }
+    if (!res.ok) { UI.toast(res.data.detail || "The check was refused: the case is still stuck.", "warning"); return; }
+    UI.toast("The case is resolved.", "success");
     await this.load();
   },
 
@@ -89,61 +200,88 @@ const ExceptionsView = {
     try {
       candidates = await API.getJSON(`/api/cases/${encodeURIComponent(button.dataset.reassign)}/candidates`);
     } catch {
-      alert("That did not work.");
+      UI.toast("The people who may take this case could not load.", "danger");
       return;
     }
-    const tr = button.closest("tr");
-    const panel = document.createElement("tr");
-    panel.innerHTML = `<td colspan="8"><div class="panel" style="margin:4px 0;display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-      <select id="excTo" style="padding:6px;">${candidates.map((p) => `<option value="${escapeHtml(p.user_id)}">${escapeHtml(p.name)}</option>`).join("")}</select>
-      <input id="excWhy" placeholder="Why is it moving?" style="min-width:240px;padding:6px;">
-      <span class="btn btn-primary btn-sm" id="excReassign">Reassign</span>
-      <div id="excReErr" style="font-size:12.5px;color:var(--warning-text);"></div></div></td>`;
-    tr.after(panel);
-    document.getElementById("excReassign").addEventListener("click", async () => {
+    const panel = this.formRow(button, `
+      <div class="card-title" style="font-size:var(--text-base);">Move this case</div>
+      <div class="btn-row" style="margin-top:var(--space-2);flex-wrap:wrap;">
+        <label class="field"><span class="sr-only">Person</span>
+          <select id="excTo">${candidates.map((p) => `<option value="${this.esc(p.user_id)}">${this.esc(p.name)}</option>`).join("")}</select>
+        </label>
+        <label class="field" style="flex:1;"><span class="sr-only">Why it is moving</span>
+          <input id="excWhy" placeholder="Why is it moving? (required)" style="min-width:240px;">
+        </label>
+        <button type="button" class="btn btn-primary btn-sm" id="excReassign">Reassign</button>
+        <button type="button" class="btn btn-sm" id="excReassignCancel">Cancel</button>
+      </div>
+      <div id="excReErr" class="cell-muted" style="margin-top:var(--space-2);"></div>`);
+    panel.querySelector("#excReassignCancel")?.addEventListener("click", () => panel.remove());
+    panel.querySelector("#excReassign")?.addEventListener("click", async () => {
       const done = await API.postJSON(`/api/cases/${encodeURIComponent(button.dataset.reassign)}/reassign`, {
-        to: document.getElementById("excTo").value, reason: document.getElementById("excWhy").value,
+        to: panel.querySelector("#excTo").value,
+        reason: panel.querySelector("#excWhy").value,
       });
-      if (!done.ok) { document.getElementById("excReErr").textContent = done.data.detail || "That did not work."; return; }
+      if (!done.ok) { panel.querySelector("#excReErr").textContent = done.data.detail || "The case was not moved."; return; }
+      UI.toast("The case was moved.", "success");
       await this.load();
     });
   },
 
   closeEmailForm(button) {
-    const tr = button.closest("tr");
-    const panel = document.createElement("tr");
-    panel.innerHTML = `<td colspan="8"><div class="panel" style="margin:4px 0;display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-      <input id="excNote" placeholder="What was done instead? (needed)" style="min-width:280px;padding:6px;">
-      <span class="btn btn-primary btn-sm" id="excCloseEmail">Close the case</span>
-      <div id="excEmErr" style="font-size:12.5px;color:var(--warning-text);"></div></div></td>`;
-    tr.after(panel);
-    document.getElementById("excCloseEmail").addEventListener("click", async () => {
+    const panel = this.formRow(button, `
+      <div class="card-title" style="font-size:var(--text-base);">Close an email that could not be sent</div>
+      <p class="cell-muted" style="margin:var(--space-1) 0 var(--space-2);">Say what was done instead; the case closes on that note.</p>
+      <div class="btn-row" style="flex-wrap:wrap;">
+        <label class="field" style="flex:1;"><span class="sr-only">What was done instead</span>
+          <input id="excNote" placeholder="What was done instead? (required)" style="min-width:280px;">
+        </label>
+        <button type="button" class="btn btn-primary btn-sm" id="excCloseEmail">Close the case</button>
+        <button type="button" class="btn btn-sm" id="excCloseEmailCancel">Cancel</button>
+      </div>
+      <div id="excEmErr" class="cell-muted" style="margin-top:var(--space-2);"></div>`);
+    panel.querySelector("#excCloseEmailCancel")?.addEventListener("click", () => panel.remove());
+    panel.querySelector("#excCloseEmail")?.addEventListener("click", async () => {
       const res = await API.postJSON(`/api/cases/${encodeURIComponent(button.dataset.closeEmail)}/close`, {
-        outcome: "handled_otherwise", note: document.getElementById("excNote").value,
+        outcome: "handled_otherwise",
+        note: panel.querySelector("#excNote").value,
       });
-      if (!res.ok) { document.getElementById("excEmErr").textContent = res.data.detail || "That did not work."; return; }
+      if (!res.ok) { panel.querySelector("#excEmErr").textContent = res.data.detail || "The case was not closed."; return; }
+      UI.toast("The case is closed.", "success");
       await this.load();
     });
   },
 
   // A case for a person (a change in the ERP's demand, supply promised too late): say what was done, then it is closed.
   closeForm(button, row) {
-    const words = { reduced: "Order reduced", cancelled: "Order cancelled", kept_for_stock: "Kept for stock", expedited: "Supplier asked to deliver earlier", not_possible: "Not possible", returned_to_stock: "Returned to stock", kept_for_production: "Kept for production", accepted_late: "Accepted late", bought_elsewhere: "Bought elsewhere" };
-    const tr = button.closest("tr");
-    const panel = document.createElement("tr");
-    panel.innerHTML = `<td colspan="8"><div class="panel" style="margin:4px 0;">
-      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-        <select id="excOutcome" aria-label="What was done" style="padding:6px;">${row.case.outcomes.map((o) => `<option value="${escapeHtml(o)}">${escapeHtml(words[o] || o)}</option>`).join("")}</select>
-        <input id="excNote" placeholder="Note (needed for ${escapeHtml(row.case.note_needed.map((o) => (words[o] || o).toLowerCase()).join(" or "))})" style="min-width:260px;padding:6px;">
-        <span class="btn btn-primary btn-sm" id="excSave">Close the case</span>
-      </div><div id="excErr" style="font-size:12.5px;color:var(--warning-text);margin-top:8px;"></div></div></td>`;
-    tr.after(panel);
-    button.remove();
-    document.getElementById("excSave").addEventListener("click", async () => {
+    if (!row || !row.case) return;
+    const words = {
+      reduced: "Order reduced", cancelled: "Order cancelled", kept_for_stock: "Kept for stock",
+      expedited: "Supplier asked to deliver earlier", not_possible: "Not possible", returned_to_stock: "Returned to stock",
+      kept_for_production: "Kept for production", accepted_late: "Accepted late", bought_elsewhere: "Bought elsewhere",
+    };
+    const needs = (row.case.note_needed || []).map((o) => (words[o] || o).toLowerCase()).join(" or ");
+    const panel = this.formRow(button, `
+      <div class="card-title" style="font-size:var(--text-base);">Close ${this.esc(row.ref)}</div>
+      <div class="btn-row" style="margin-top:var(--space-2);flex-wrap:wrap;">
+        <label class="field"><span class="sr-only">What was done</span>
+          <select id="excOutcome" aria-label="What was done">${(row.case.outcomes || []).map((o) => `<option value="${this.esc(o)}">${this.esc(words[o] || o)}</option>`).join("")}</select>
+        </label>
+        <label class="field" style="flex:1;"><span class="sr-only">Note</span>
+          <input id="excNote" placeholder="Note${needs ? ` (needed for ${needs})` : ""}" style="min-width:260px;">
+        </label>
+        <button type="button" class="btn btn-primary btn-sm" id="excSave">Close the case</button>
+        <button type="button" class="btn btn-sm" id="excSaveCancel">Cancel</button>
+      </div>
+      <div id="excErr" class="cell-muted" style="margin-top:var(--space-2);"></div>`);
+    panel.querySelector("#excSaveCancel")?.addEventListener("click", () => panel.remove());
+    panel.querySelector("#excSave")?.addEventListener("click", async () => {
       const res = await API.postJSON(row.case.close_url || `/api/demand/cases/${encodeURIComponent(row.case.task_id)}/close`, {
-        outcome: document.getElementById("excOutcome").value, note: document.getElementById("excNote").value,
+        outcome: panel.querySelector("#excOutcome").value,
+        note: panel.querySelector("#excNote").value,
       });
-      if (!res.ok) { document.getElementById("excErr").textContent = res.data.detail || "That did not work."; return; }
+      if (!res.ok) { panel.querySelector("#excErr").textContent = res.data.detail || "The case was not closed."; return; }
+      UI.toast("The case is closed.", "success");
       await this.load();
     });
   },
