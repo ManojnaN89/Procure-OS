@@ -274,10 +274,19 @@ def draft_figures(db: Session, rfq_no: str, on: date) -> tuple[dict[str, Any], l
     problems = []
     if rfq["status"] not in ("draft", "sent"):  # a sent RFQ may still invite a prospect (D-03)
         problems.append(f"{rfq_no} is {rfq['status']}")
-    if rfq["request_no"]:
-        status = db.execute(text("select status from request where no = :n"), {"n": rfq["request_no"]}).scalar()
+    asked = (
+        [rfq["request_no"]]
+        if rfq["request_no"]
+        else [
+            r[0] for r in db.execute(text("select distinct request_no from rfq_line where rfq_no = :n"), {"n": rfq_no})
+        ]
+    )
+    for request_no in asked:
+        if not request_no:
+            continue
+        status = db.execute(text("select status from request where no = :n"), {"n": request_no}).scalar()
         if status != "approved":
-            problems.append(f"request {rfq['request_no']} is {status}")
+            problems.append(f"request {request_no} is {status}")
     return _plain(figures), problems
 
 

@@ -763,7 +763,9 @@ def award(
     split), and when a line has fewer qualifying quotes than the route asked for. A selection is final for a line; the
     purchase orders follow from it, one per supplier.
     """
-    rfq = db.execute(text("select status, request_no, kind from rfq where no = :n for update"), {"n": rfq_no}).first()
+    rfq = db.execute(
+        text("select status, request_no, kind, type from rfq where no = :n for update"), {"n": rfq_no}
+    ).first()
     if rfq is None:
         raise QuoteError(f"{rfq_no} does not exist")
     if rfq[0] == "award_proposed":
@@ -773,6 +775,8 @@ def award(
     wanted: dict[int, Parts] = {**{k: [(v, Decimal(0))] for k, v in choices.items()}, **(splits or {})}
     if not wanted:
         raise QuoteError("choose a supplier for at least one line")
+    if rfq[3] == "combined":  # the lines of several requests: one that moved since the mailing makes the choice stale
+        _refuse_changed(db, rfq_no, list(wanted))
     comp = comparison(db, rfq_no, as_of)
     by_line = {line.rfq_line_no: line for line in comp.lines}
     overridden: list[int] = []
@@ -916,7 +920,8 @@ def award(
     if complete:
         _settle(db, rfq_no, "every line has a supplier selected")
     if tenant:
-        worker.enqueue(tenant, "order_request", {"request_no": rfq[1]})
+        for request_no in _source_requests(db, rfq_no, list(chosen)):
+            worker.enqueue(tenant, "order_request", {"request_no": request_no})
     return AwardResult(
         rfq_no, {k: ", ".join(o.supplier_code for o, _ in picked) for k, picked in chosen.items()}, overridden, complete
     )
@@ -950,6 +955,40 @@ def _needs_agreement(db: Session, rfq_no: str, chosen: dict[int, list[tuple[Offe
         (round_money(q * o.net_price) if q else o.value for picked in chosen.values() for o, q in picked), Decimal(0)
     )
     return f"{format_inr(value)} is above {format_inr(limit)}" if value > limit else ""
+
+
+def _source_requests(db: Session, rfq_no: str, line_nos: list[int]) -> list[str]:
+    """The requests the orders for these lines are made for: the RFQ's one, or each line's own on a combined RFQ."""
+    return sorted(
+        {
+            str(r[0])
+            for r in db.execute(
+                text(
+                    "select request_no from rfq_line where rfq_no = :n and line_no = any(:lines) "
+                    "and request_no is not null"
+                ),
+                {"n": rfq_no, "lines": line_nos},
+            )
+        }
+    )
+
+
+def _refuse_changed(db: Session, rfq_no: str, line_nos: list[int]) -> None:
+    """A combined RFQ asks for several requests' lines: one whose request or line moved is stale, and it is refused."""
+    for line_no, request_no, request_status, line_status in db.execute(
+        text(
+            "select l.line_no, l.request_no, r.status, rl.status from rfq_line l "
+            "join request r on r.no = l.request_no "
+            "join request_line rl on rl.request_no = l.request_no and rl.line_no = l.request_line_no "
+            "where l.rfq_no = :n and l.line_no = any(:lines) order by l.line_no"
+        ),
+        {"n": rfq_no, "lines": line_nos},
+    ):
+        if request_status != "approved" or line_status != "sourcing":
+            raise QuoteError(
+                f"line {line_no} of {rfq_no}: {request_no} is {request_status} and its line is {line_status} since the "
+                "quotation request went out; it is stale, so the line is asked for again"
+            )
 
 
 @proposals.executor(SHORT_ACTION)

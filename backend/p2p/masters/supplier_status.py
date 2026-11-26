@@ -128,8 +128,10 @@ def _order_waiting_awards(db: Session, tenant: str, code: str) -> None:
 
     for (request_no,) in db.execute(
         text(
-            "select distinct r.request_no from award a join rfq r on r.no = a.rfq_no "
-            "where a.supplier_code = :c and a.conditional and a.lapsed_at is null and a.status = 'final'"
+            "select distinct l.request_no from award a "
+            "join rfq_line l on l.rfq_no = a.rfq_no and l.line_no = a.rfq_line_no "
+            "where a.supplier_code = :c and a.conditional and a.lapsed_at is null and a.status = 'final' "
+            "and l.request_no is not null"
         ),
         {"c": code},
     ):

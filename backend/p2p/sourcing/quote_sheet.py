@@ -34,9 +34,15 @@ HEADERS = [
 FOR_SUPPLIER = HEADERS[5:]  # the columns the supplier fills in
 
 
-def item_text(line: dict[str, Any]) -> str:
-    """The item as both documents name it: its description, its code, and the specification and drawing it carries."""
+def item_text(line: dict[str, Any], *, request: bool = False) -> str:
+    """The item as both documents name it: its description, its code, and the specification and drawing it carries.
+
+    A combined RFQ's line also names the request it buys for, inside the item cell: the heading row is the quote
+    reader's contract and stays as it is.
+    """
     text = str(line["description"] or "") + (f" ({line['item_code']})" if line["item_code"] else "")
+    if request and line.get("request_no"):
+        text += f"\nFor {line['request_no']}"
     for extra in (line.get("specification"), f"Drawing/spec: {line['drawing']}" if line.get("drawing") else None):
         if extra:
             text += f"\n{extra}"
@@ -62,11 +68,12 @@ def build(
     for cell in ws[ws.max_row]:
         cell.font = Font(bold=True)
     yellow = PatternFill("solid", fgColor="FFF2CC")
+    combined = rfq.get("type") == "combined"
     for ln in lines:
         ws.append(
             [
                 ln["line_no"],
-                item_text(ln),
+                item_text(ln, request=combined),
                 format_qty(ln["qty"]),
                 ln["uom"] or "",
                 f"{ln['need_by']:%d %b %Y}" if ln["need_by"] else "",

@@ -84,9 +84,11 @@ def stage_items(db: Session, stage: str) -> list[Item]:
         quoted = stage == "award"
         for r in _rows(
             db,
-            "select f.no, r.ship_to_location, r.total_value, "  # noqa: S608 - fixed fragments only
+            "select f.no, coalesce(f.delivery_location, r.ship_to_location) as ship_to_location, "  # noqa: S608 - fixed fragments only
+            "coalesce(r.total_value, (select sum(x.total_value) from request x join rfq_line l "
+            "  on l.request_no = x.no where l.rfq_no = f.no), 0) as total_value, "
             "coalesce((select min(q.received_at) from quote q where q.rfq_no = f.no), f.sent_at, f.created_at) as since "
-            "from rfq f join request r on r.no = f.request_no where f.status = 'sent' and "
+            "from rfq f left join request r on r.no = f.request_no where f.status = 'sent' and "
             + ("exists" if quoted else "not exists")
             + " (select 1 from quote q where q.rfq_no = f.no)",
         ):
