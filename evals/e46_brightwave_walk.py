@@ -518,6 +518,7 @@ def _run(ctx: Any) -> Outcome:  # noqa: C901 - one story, step by step
                         card.locator(".recv-serials").first.fill(SERIAL)
                     card.locator(".recv-challan").fill(f"DC/{no[-4:]}")
                     card.locator(".recv-send").click()
+                    card.locator("#recvPost").click()
                     expect(page.locator("#appContent")).to_contain_text("GRN-")
                 if no == head_po:
                     c.same(

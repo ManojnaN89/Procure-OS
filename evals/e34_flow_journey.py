@@ -876,6 +876,7 @@ def _run(ctx: Any) -> Outcome:
                     box = page.locator("#poAnswerBox")
                     expect(box).to_contain_text("Supplier's answer")
                     expect(box).to_contain_text(f"{new_date:%d %b %Y}")
+                    page.locator("#poTabs-tab-supplier").click()  # the change waits on its own tab
                     box.locator(".chg-yes").first.click()
                     expect(page.locator("#poAnswerBox")).to_contain_text("Made version 2")
                 d.mark(8)
@@ -920,6 +921,7 @@ def _run(ctx: Any) -> Outcome:
                     "clicks Record acknowledgement: each line on the date ordered, a note of how the supplier "
                     "confirmed",
                 ) as page:
+                    page.locator("#poTabs-tab-delivery").click()  # the confirmation is recorded with the delivery
                     page.locator("#poAckNote").fill("Confirmed by phone with the sales desk")
                     page.locator("#poAck").click()
                     expect(page.locator("#appContent")).to_contain_text("Acknowledged version")
@@ -949,6 +951,7 @@ def _run(ctx: Any) -> Outcome:
                         card.locator(".recv-qty").nth(i).fill(str(qty))
                     card.locator(".recv-challan").fill(challan)
                     card.locator(".recv-send").click()
+                    card.locator("#recvPost").click()
                     expect(page.locator("#appContent .page-header")).to_contain_text(f"for {po}")
                 d.sync()
 

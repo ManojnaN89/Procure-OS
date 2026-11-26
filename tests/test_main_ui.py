@@ -927,6 +927,7 @@ def test_the_buyer_compares_quotes_and_awards_and_the_approver_signs_the_purchas
         buyer.goto(f"{URL}/#/purchase-orders/{po_no}")
         buyer.locator("#poSend").click()  # the buyer sends the approved order
         expect(buyer.locator("#appContent")).to_contain_text("Sent to s1@supplier.example")
+        buyer.locator("#poTabs-tab-delivery").click()  # the confirmation is recorded with the delivery
         buyer.locator("#poAckNote").fill("Confirmed by phone")  # each line on the date ordered; how it confirmed
         buyer.locator("#poAck").click()
         expect(buyer.locator("#appContent")).to_contain_text("Acknowledged version 1")
@@ -955,6 +956,7 @@ def test_the_buyer_compares_quotes_and_awards_and_the_approver_signs_the_purchas
         expect(panel).to_contain_text("Needs a person to read it")
         expect(panel).to_contain_text("Suggested reply (not sent)")
         expect(panel).to_contain_text("Thank you, please confirm the date in writing.")
+        buyer.locator("#poTabs-tab-supplier").click()  # the supplier's mail sits with its answer
         panel.get_by_text("Chase suppliers now").click()
         expect(buyer.locator("#chaseNote")).to_contain_text(re.compile(r"\d+ reminders? emailed"))
 
@@ -967,6 +969,7 @@ def test_the_buyer_compares_quotes_and_awards_and_the_approver_signs_the_purchas
         card.locator(".recv-qty").fill("10")
         card.locator(".recv-challan").fill("DC/9")
         card.locator(".recv-send").click()
+        store.locator("#recvPost").click()
         expect(store.locator("#appContent")).to_contain_text("GRN-BLR-")
         expect(store.locator("#appContent")).to_contain_text("DC/9")
         store.goto(f"{URL}/#/purchase-orders/{po_no}")

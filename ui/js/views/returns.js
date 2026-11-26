@@ -1,8 +1,7 @@
 /**
- * Quality holds and supplier returns.
- *
- * A13a kit: cards, pills, tables, document facts and one decision bar for the selected workflow. Holds, return lines,
- * excess, recovery claims and batch details are all read from the API; the screen never works out a quantity or amount.
+ * Quality holds and supplier returns: one tab per job (hold, above-order excess, returns, claims) and one decision bar
+ * for the row selected in that tab. The store dispatches a draft return only after checking what it sends. Holds, lines,
+ * excess, claims and batch details all come from the API; the screen never works out a quantity or amount.
  */
 const ReturnsView = {
   esc(value) {
@@ -20,58 +19,75 @@ const ReturnsView = {
     if (params && params.id) return this.renderDetail(container, params.id);
     container.innerHTML = `
       <div class="page-header page-header-row">
-        <div><h1>Quality hold and returns</h1><p>Stock held from use, goods above an order, supplier returns and the claims they create</p></div>
+        <div><h1>Quality hold and returns</h1>
+          <p>Four jobs: what is held from use, what came above an order, what went back, and what was claimed back</p></div>
       </div>
-      <div class="tabs" id="returnTabs">${this.TABS.map(([key, label], index) => `<button type="button" class="tab${index === 0 ? " active" : ""}" data-tab="${key}">${label}</button>`).join("")}</div>
       <div id="returnBody">${UI.loadingState(4, "Loading quality holds and returns…")}</div>`;
-    document.querySelectorAll("#returnTabs .tab").forEach((button) => {
-      button.addEventListener("click", () => {
-        document.querySelectorAll("#returnTabs .tab").forEach((tab) => tab.classList.toggle("active", tab === button));
-        this.show(button.dataset.tab);
-      });
-    });
+    const [holds, excess, returns, claims] = await Promise.all([
+      this.load("/api/inventory/holds", "Held stock"),
+      this.load("/api/receipt-excess?open=true", "Goods above the order"),
+      this.load("/api/returns", "Supplier returns"),
+      this.load("/api/recovery-claims", "Recovery claims"),
+    ]);
+    const body = document.getElementById("returnBody");
+    if (!body || !document.body.contains(body)) return;
+    this.holdsRows = (holds.rows && holds.rows.holds) || []; // /api/inventory/holds wraps the rows in { holds }
+    this.excessRows = (excess.rows || []).filter((row) => row.status === "waiting");
+    body.innerHTML = UI.tabs("returnTabs", [
+      { key: "holds", label: "Held stock", count: holds.rows ? holds.rows.length : 0, html: this.holdsPanel(holds) },
+      { key: "excess", label: "Above the order", count: this.excessRows.length, hot: !!this.excessRows.length, html: this.excessPanel(excess) },
+      { key: "returns", label: "Returns", count: returns.rows ? returns.rows.length : 0, html: this.returnsPanel(returns) },
+      { key: "claims", label: "Recovery claims", count: claims.rows ? claims.rows.length : 0, html: this.claimsPanel(claims) },
+    ], "holds");
     this.activeTab = "holds";
-    this.show("holds");
+    this.wireHolds(this.holdsRows);
+    this.wireExcess(this.excessRows);
+  },
+
+  /** One tab failing must not hide the other three jobs. */
+  async load(url, what) {
+    try {
+      return { rows: await API.getJSON(url) };
+    } catch {
+      return { error: UI.errorState({ title: `${what} could not load`, text: "Reload the page to try again." }) };
+    }
   },
 
   show(tab) {
-    const body = document.getElementById("returnBody");
-    if (!body) return;
+    UI.showTab("returnTabs", tab);
     this.activeTab = tab;
-    ({ holds: () => this.holds(body), excess: () => this.excess(body), returns: () => this.returns(body), claims: () => this.claims(body) }[tab])();
   },
 
-  async holds(body) {
-    body.innerHTML = UI.loadingState(5, "Loading held stock…");
-    let payload;
-    try {
-      payload = await API.getJSON("/api/inventory/holds");
-    } catch {
-      body.innerHTML = UI.errorState({ title: "Held stock could not load", text: "Reload the page to try again." });
-      return;
-    }
-    const rows = payload.holds || [];
+  holdsPanel(result) {
+    if (result.error) return result.error;
+    const rows = result.rows.holds || [];
     if (!rows.length) {
-      body.innerHTML = UI.emptyState({ title: "No stock is held", text: "Quarantine and blocked stock appears here with its reason and the receipt it came from.", icon: "ti-package-off" });
-      return;
+      return UI.emptyState({ title: "No stock is held", text: "Quarantine and blocked stock appears here with its reason and the receipt it came from.", icon: "ti-package-off" });
     }
-    body.innerHTML = `<section class="card">
-      <div class="card-head"><div><h2 class="card-title">Open quality holds</h2><p class="card-sub">Select one hold, then choose the action the API permits</p></div></div>
+    return `<section class="card">
+      <div class="card-head"><div><h2 class="card-title">Open quality holds</h2>
+        <p class="card-sub">${plural(rows.length, "hold", "holds")} · select one, then choose the action the API permits</p></div></div>
       <div class="table-wrap"><table class="data-table">
-        <thead><tr><th></th><th>Item</th><th>Location</th><th>Quality</th><th>Held</th><th>Left</th><th>Reason</th><th>From</th></tr></thead>
+        <thead><tr><th></th><th>Item</th><th>Location</th><th>Quality</th><th class="num">Held</th><th class="num">Left</th><th>Reason</th><th>From</th></tr></thead>
         <tbody>${rows.map((hold) => `<tr data-hold="${this.esc(hold.id)}">
           <td><input type="radio" name="holdChoice" value="${this.esc(hold.id)}" aria-label="Select hold ${this.esc(hold.id)}"></td>
           <td>${this.esc(hold.item_name)}<div class="cell-muted doc-no">${this.esc(hold.item_code)}</div></td>
           <td>${this.esc(hold.location_code)}</td>
           <td>${UI.pill(hold.quality, hold.quality === "blocked" ? "blocked" : "waiting", { dot: false })}</td>
-          <td>${this.esc(formatQty(hold.qty))}</td><td>${this.esc(formatQty(hold.left_qty))}</td>
+          <td class="num">${this.esc(formatQty(hold.qty))}</td><td class="num">${this.esc(formatQty(hold.left_qty))}</td>
           <td>${this.esc(hold.reason)}</td>
           <td>${hold.gr_no ? `<a class="doc-no" href="#/receiving/${encodeURIComponent(hold.gr_no)}">${this.esc(hold.gr_no)}</a> line ${this.esc(hold.gr_line_no)}` : this.esc(hold.source)}<div class="cell-muted">${formatDate(hold.held_at)}</div></td>
         </tr>`).join("")}</tbody>
       </table></div>
     </section><div id="holdAction"></div>`;
-    body.querySelectorAll('input[name="holdChoice"]').forEach((input) => {
-      input.addEventListener("change", () => this.holdAction(rows.find((hold) => String(hold.id) === input.value)));
+  },
+
+  wireHolds(rows) {
+    document.querySelectorAll('input[name="holdChoice"]').forEach((input) => {
+      input.addEventListener("change", () => {
+        UI.showTabOf(input);
+        this.holdAction(rows.find((hold) => String(hold.id) === input.value));
+      });
     });
     this.holdAction(null);
   },
@@ -82,7 +98,11 @@ const ReturnsView = {
     const mayReturn = Auth.can("grn.create");
     const mayQuality = Auth.can("stock.quality");
     if (!hold || (!mayReturn && !mayQuality)) {
-      box.innerHTML = UI.decisionBar({ note: hold ? "Your role may read this hold but cannot change it." : "Select a hold to return it, scrap blocked stock, or record a quality decision.", actions: "", label: "Quality hold action" });
+      box.innerHTML = UI.decisionBar({
+        note: hold ? `Now: a store person returns or scraps this hold, or a quality person decides it. Your role may read it but cannot change it.`
+          : "Now: select a hold. The store returns it or scraps blocked stock; quality releases it or moves it to blocked.",
+        actions: "", label: "Quality hold action",
+      });
       return;
     }
     const actions = [`<option value="return">Return to supplier</option>`];
@@ -95,7 +115,7 @@ const ReturnsView = {
       ? `<label class="field">Receipt number<input id="holdGr" class="doc-no" autocomplete="off"></label><label class="field">Receipt line<input id="holdLine" type="number" min="1"></label>`
       : "";
     box.innerHTML = UI.decisionBar({
-      note: `${this.esc(hold.item_name)} · ${this.esc(formatQty(hold.left_qty))} left · ${this.esc(hold.quality)}`,
+      note: `Now: you decide this hold. ${this.esc(hold.item_name)} · ${this.esc(formatQty(hold.left_qty))} left · ${this.esc(hold.quality)}`,
       fields: `<label class="field">Action<select id="holdActionKind">${actions.join("")}</select></label>
         <label class="field">Quantity<input id="holdQty" inputmode="decimal" value="${this.esc(hold.left_qty)}"></label>
         <label class="field">Reason<input id="holdReason" autocomplete="off"></label>${manual}`,
@@ -143,28 +163,27 @@ const ReturnsView = {
     });
   },
 
-  async excess(body) {
-    body.innerHTML = UI.loadingState(4, "Loading goods above the order…");
-    let rows;
-    try {
-      rows = await API.getJSON("/api/receipt-excess?open=true");
-    } catch {
-      body.innerHTML = UI.errorState({ title: "Goods above the order could not load", text: "Reload the page to try again." });
-      return;
-    }
-    const waiting = rows.filter((row) => row.status === "waiting");
+  excessPanel(result) {
+    if (result.error) return result.error;
+    const waiting = (result.rows || []).filter((row) => row.status === "waiting");
     if (!waiting.length) {
-      body.innerHTML = UI.emptyState({ title: "No goods above an order are waiting", text: "Excess goods stay in quarantine until a buyer accepts them by revision or returns them.", icon: "ti-alert-circle" });
-      return;
+      return UI.emptyState({ title: "No goods above an order are waiting", text: "Excess goods stay in quarantine until a buyer accepts them by revision or returns them.", icon: "ti-alert-circle" });
     }
-    body.innerHTML = `<section class="card"><div class="card-head"><div><h2 class="card-title">Above the order</h2><p class="card-sub">Select one excess to accept by revision or send back</p></div></div>
-      <div class="table-wrap"><table class="data-table"><thead><tr><th></th><th>Item</th><th>Quantity</th><th>Order</th><th>Receipt</th><th>Supplier</th><th>Status</th></tr></thead>
+    return `<section class="card"><div class="card-head"><div><h2 class="card-title">Above the order</h2>
+      <p class="card-sub">${plural(waiting.length, "lot", "lots")} waiting · select one to accept by revision or send back</p></div></div>
+      <div class="table-wrap"><table class="data-table"><thead><tr><th></th><th>Item</th><th class="num">Quantity</th><th>Order</th><th>Receipt</th><th>Supplier</th><th>Status</th></tr></thead>
       <tbody>${waiting.map((row) => `<tr data-excess="${this.esc(row.id)}"><td><input type="radio" name="excessChoice" value="${this.esc(row.id)}" aria-label="Select excess ${this.esc(row.id)}"></td>
-        <td>${this.esc(row.item)}<div class="cell-muted doc-no">${this.esc(row.item_code)}</div></td><td>${this.esc(formatQty(row.qty))} ${this.esc(row.uom || "")}</td>
+        <td>${this.esc(row.item)}<div class="cell-muted doc-no">${this.esc(row.item_code)}</div></td><td class="num">${this.esc(formatQty(row.qty))} ${this.esc(row.uom || "")}</td>
         <td><a class="doc-no" href="#/purchase-orders/${encodeURIComponent(row.po_no)}">${this.esc(row.po_no)}</a></td><td><a class="doc-no" href="#/receiving/${encodeURIComponent(row.gr_no)}">${this.esc(row.gr_no)}</a></td>
         <td>${this.esc(row.supplier)}</td><td>${statusBadge(row.status)}</td></tr>`).join("")}</tbody></table></div></section><div id="excessAction"></div>`;
-    body.querySelectorAll('input[name="excessChoice"]').forEach((input) => {
-      input.addEventListener("change", () => this.excessAction(waiting.find((row) => String(row.id) === input.value)));
+  },
+
+  wireExcess(rows) {
+    document.querySelectorAll('input[name="excessChoice"]').forEach((input) => {
+      input.addEventListener("change", () => {
+        UI.showTabOf(input);
+        this.excessAction(rows.find((row) => String(row.id) === input.value));
+      });
     });
     this.excessAction(null);
   },
@@ -173,11 +192,15 @@ const ReturnsView = {
     const box = document.getElementById("excessAction");
     if (!box) return;
     if (!row || !Auth.can("po.create")) {
-      box.innerHTML = UI.decisionBar({ note: row ? "Your role may read this excess but cannot decide it." : "Select an excess to decide. Accepting it creates a revision for approval; returning it creates a draft supplier return.", label: "Excess decision" });
+      box.innerHTML = UI.decisionBar({
+        note: row ? "Now: a buyer decides this excess; your role may read it but cannot decide it."
+          : "Now: select an excess. A buyer accepts it by revision (which goes for approval) or sends it back as a draft return.",
+        label: "Excess decision",
+      });
       return;
     }
     box.innerHTML = UI.decisionBar({
-      note: `${this.esc(row.qty)} ${this.esc(row.uom || "")} of ${this.esc(row.item)} above ${this.esc(row.po_no)}`,
+      note: `Now: you decide this excess. ${this.esc(row.qty)} ${this.esc(row.uom || "")} of ${this.esc(row.item)} above ${this.esc(row.po_no)}`,
       fields: `<label class="field">Reason<input id="excessReason" autocomplete="off"></label>`,
       actions: `<button type="button" class="btn btn-primary" data-excess-act="accept">Accept by revision</button><button type="button" class="btn" data-excess-act="return">Return to supplier</button>`,
       label: `Decision for excess ${row.id}`,
@@ -202,43 +225,36 @@ const ReturnsView = {
     });
   },
 
-  async returns(body) {
-    body.innerHTML = UI.loadingState(4, "Loading supplier returns…");
-    let rows;
-    try {
-      rows = await API.getJSON("/api/returns");
-    } catch {
-      body.innerHTML = UI.errorState({ title: "Supplier returns could not load", text: "Reload the page to try again." });
-      return;
+  returnsPanel(result) {
+    if (result.error) return result.error;
+    const rows = result.rows || [];
+    if (!rows.length) {
+      return UI.emptyState({ title: "No supplier returns yet", text: "Select blocked or excess stock on Held stock and create a draft return.", icon: "ti-arrow-back-up" });
     }
-    body.innerHTML = rows.length ? `<section class="card"><div class="card-head"><div><h2 class="card-title">Supplier returns</h2><p class="card-sub">Drafts, dispatched returns and their replacement decision</p></div></div>
-      <div class="table-wrap"><table class="data-table"><thead><tr><th>Return</th><th>Supplier</th><th>Location</th><th>Quantity</th><th>Reason</th><th>Status</th><th>Dispatched</th></tr></thead>
+    return `<section class="card"><div class="card-head"><div><h2 class="card-title">Supplier returns</h2>
+      <p class="card-sub">${plural(rows.length, "return", "returns")} · the store dispatches a draft, the buyer records replacements</p></div></div>
+      <div class="table-wrap"><table class="data-table"><thead><tr><th>Return</th><th>Supplier</th><th>Location</th><th class="num">Quantity</th><th>Reason</th><th>Status</th><th>Dispatched</th></tr></thead>
       <tbody>${rows.map((row) => `<tr><td><a class="doc-no" href="#/returns/${encodeURIComponent(row.no)}">${this.esc(row.no)}</a><div class="cell-muted">${this.esc(row.source)}</div></td>
         <td>${this.esc(row.supplier)}<div class="cell-muted doc-no">${this.esc(row.supplier_code)}</div></td><td>${this.esc(row.location)}</td>
-        <td>${this.esc(formatQty(row.qty))}</td><td>${this.esc(row.reason)}</td><td>${statusBadge(row.status)}</td><td>${row.dispatched_on ? formatDate(row.dispatched_on) : "—"}</td></tr>`).join("")}</tbody></table></div></section>`
-      : UI.emptyState({ title: "No supplier returns yet", text: "Select blocked or excess stock on Held stock and create a draft return.", icon: "ti-arrow-back-up" });
+        <td class="num">${this.esc(formatQty(row.qty))}</td><td>${this.esc(row.reason)}</td><td>${statusBadge(row.status)}</td><td>${row.dispatched_on ? formatDate(row.dispatched_on) : "—"}</td></tr>`).join("")}</tbody></table></div></section>`;
   },
 
-  async claims(body) {
-    body.innerHTML = UI.loadingState(4, "Loading recovery claims…");
+  claimsPanel(result) {
     if (!Auth.can("invoice.view", "po.create")) {
-      body.innerHTML = UI.emptyState({ title: "Recovery claims are not shown to your role", text: "AP and buying roles can read the claims raised by counted returns.", icon: "ti-lock" });
-      return;
+      return UI.emptyState({ title: "Recovery claims are not shown to your role", text: "AP and buying roles can read the claims raised by counted returns.", icon: "ti-lock" });
     }
-    let rows;
-    try {
-      rows = await API.getJSON("/api/recovery-claims");
-    } catch {
-      body.innerHTML = UI.errorState({ title: "Recovery claims could not load", text: "Reload the page to try again." });
-      return;
+    if (result.error) return result.error;
+    const rows = result.rows || [];
+    if (!rows.length) {
+      return UI.emptyState({ title: "No recovery claims", text: "A claim appears when counted goods are returned without a replacement.", icon: "ti-file-invoice" });
     }
-    body.innerHTML = rows.length ? `<section class="card"><div class="card-head"><div><h2 class="card-title">Recovery claims</h2><p class="card-sub">What a counted return claims back from the supplier</p></div></div>
-      <div class="table-wrap"><table class="data-table"><thead><tr><th>Claim</th><th>Supplier</th><th>Order</th><th>Quantity</th><th>Taxable</th><th>IGST</th><th>CGST</th><th>SGST</th><th>Total</th><th>Status</th></tr></thead>
+    return `<section class="card"><div class="card-head"><div><h2 class="card-title">Recovery claims</h2>
+      <p class="card-sub">${plural(rows.length, "claim", "claims")} · what a counted return claims back from the supplier</p></div></div>
+      <div class="table-wrap"><table class="data-table"><thead><tr><th>Claim</th><th>Supplier</th><th>Order</th><th class="num">Quantity</th><th class="num">Taxable</th><th class="num">IGST</th><th class="num">CGST</th><th class="num">SGST</th><th class="num">Total</th><th>Status</th></tr></thead>
       <tbody>${rows.map((row) => `<tr><td><span class="doc-no">${this.esc(row.no)}</span><div class="cell-muted">from <a class="doc-no" href="#/returns/${encodeURIComponent(row.return_no)}">${this.esc(row.return_no)}</a></div></td>
         <td>${this.esc(row.supplier)}</td><td><a class="doc-no" href="#/purchase-orders/${encodeURIComponent(row.po_no)}">${this.esc(row.po_no)}</a> line ${this.esc(row.line)}</td>
-        <td>${this.esc(formatQty(row.qty))}</td><td>${formatCurrency(row.taxable)}</td><td>${formatCurrency(row.igst)}</td><td>${formatCurrency(row.cgst)}</td><td>${formatCurrency(row.sgst)}</td>
-        <td>${formatCurrency(row.total)}</td><td>${statusBadge(row.status)}${row.debit_note_no ? `<div class="cell-muted doc-no">${this.esc(row.debit_note_no)}</div>` : ""}</td></tr>`).join("")}</tbody></table></div></section>`
-      : UI.emptyState({ title: "No recovery claims", text: "A claim appears when counted goods are returned without a replacement.", icon: "ti-file-invoice" });
+        <td class="num">${this.esc(formatQty(row.qty))}</td><td class="num">${formatCurrency(row.taxable)}</td><td class="num">${formatCurrency(row.igst)}</td><td class="num">${formatCurrency(row.cgst)}</td><td class="num">${formatCurrency(row.sgst)}</td>
+        <td class="num">${formatCurrency(row.total)}</td><td>${statusBadge(row.status)}${row.debit_note_no ? `<div class="cell-muted doc-no">${this.esc(row.debit_note_no)}</div>` : ""}</td></tr>`).join("")}</tbody></table></div></section>`;
   },
 
   async renderDetail(container, id) {
@@ -287,11 +303,12 @@ const ReturnsView = {
       ], note: detail.status === "draft" ? "The store dispatches the return with its challan and vehicle." : detail.status === "dispatched" ? "The buyer records whether each counted line is replaced." : "This return is closed.", label: `Where return ${detail.no} is` })}
       <div class="doc-layout"><div class="doc-main">
         ${this.detailDecisionBar(detail)}
+        <div id="returnDispatchConfirm" hidden></div>
+        <div id="returnNote" class="field-error" role="alert"></div>
         <section class="card"><div class="card-head"><div><h2 class="card-title">Return lines</h2><p class="card-sub">The lot, serials, counted quantity and replacement outcome recorded by the API</p></div></div>
-          <div class="table-wrap"><table class="data-table"><thead><tr><th>Item</th><th>Quantity</th><th>Quality</th><th>Receipt / order</th><th>Lot / serials</th><th>Outcome</th><th>Claim</th></tr></thead>
+          <div class="table-wrap"><table class="data-table"><thead><tr><th>Item</th><th class="num">Quantity</th><th>Quality</th><th>Receipt / order</th><th>Lot / serials</th><th>Outcome</th><th>Claim</th></tr></thead>
           <tbody>${detail.lines.map((line) => this.detailLine(detail, line)).join("")}</tbody></table></div></section>
-      </div><div class="doc-side"><section class="card"><div class="card-head"><div><h2 class="card-title">Return facts</h2></div></div><div class="card-body">${UI.facts(facts)}</div></section></div></div>
-      <div id="returnNote" class="field-error" role="alert"></div>`;
+      </div><div class="doc-side"><section class="card"><div class="card-head"><div><h2 class="card-title">Return facts</h2></div></div><div class="card-body">${UI.facts(facts)}</div></section></div></div>`;
   },
 
   detailLine(detail, line) {
@@ -308,15 +325,15 @@ const ReturnsView = {
   detailDecisionBar(detail) {
     if (detail.status === "draft" && Auth.can("grn.create")) {
       return UI.decisionBar({
-        note: "Dispatching sends the goods back and removes the held quantity. A counted return may raise a recovery claim.",
-        fields: `<label class="field">Return challan number<input id="returnChallan" autocomplete="off"></label><label class="field">Vehicle number<input id="returnVehicle" autocomplete="off"></label><label class="field">Cancellation reason<input id="returnCancelReason" autocomplete="off"></label>`,
-        actions: `<button type="button" class="btn btn-primary" id="returnDispatch"><i class="ti ti-send" aria-hidden="true"></i>Dispatch return</button><button type="button" class="btn btn-danger" id="returnCancel">Cancel draft</button>`,
+        note: `Now: the store dispatches this draft after checking what goes back. Dispatching removes the held quantity; a counted return may raise a recovery claim.`,
+        fields: `<label class="field">Return challan number<input id="returnChallan" autocomplete="off"></label><label class="field">Vehicle number<input id="returnVehicle" autocomplete="off"></label><label class="field">Cancellation reason (needed only if you cancel)<input id="returnCancelReason" autocomplete="off"></label>`,
+        actions: `<button type="button" class="btn btn-danger" id="returnCancel">Cancel draft</button><button type="button" class="btn btn-primary" id="returnDispatch"><i class="ti ti-send" aria-hidden="true"></i>Dispatch return</button>`,
         label: `Actions for return ${detail.no}`,
       });
     }
     if (detail.status === "dispatched" && detail.lines.some((line) => line.po_no && !line.outcome) && Auth.can("po.create")) {
       return UI.decisionBar({
-        note: "Choose replace or no replacement for each counted line. A no-replacement return can raise a recovery claim.",
+        note: "Now: the buyer chooses replace or no replacement for each counted line. A no-replacement return can raise a recovery claim.",
         actions: `<button type="button" class="btn btn-primary" id="returnOutcome">Save replacement decision</button>`,
         label: `Replacement decision for return ${detail.no}`,
       });
@@ -327,23 +344,7 @@ const ReturnsView = {
   wireDetail(detail) {
     const dispatch = document.getElementById("returnDispatch");
     if (dispatch) {
-      dispatch.addEventListener("click", async () => {
-        const challan = document.getElementById("returnChallan").value.trim();
-        const vehicle = document.getElementById("returnVehicle").value.trim();
-        if (!challan || !vehicle) {
-          document.getElementById("returnNote").textContent = "A return challan and vehicle are needed.";
-          return;
-        }
-        dispatch.disabled = true;
-        const result = await API.postJSON(`/api/returns/${encodeURIComponent(detail.no)}/dispatch`, { challan, vehicle });
-        dispatch.disabled = false;
-        if (!result.ok) {
-          document.getElementById("returnNote").textContent = result.data.detail || "The return was not dispatched.";
-          return;
-        }
-        UI.toast(result.data.claims.length ? `Return dispatched; claims raised: ${result.data.claims.join(", ")}.` : "Return dispatched.", "success");
-        this.renderDetail(document.getElementById("appContent"), detail.no);
-      });
+      dispatch.addEventListener("click", () => this.reviewDispatch(detail));
     }
     const cancel = document.getElementById("returnCancel");
     if (cancel) {
@@ -383,5 +384,47 @@ const ReturnsView = {
         this.renderDetail(document.getElementById("appContent"), detail.no);
       });
     }
+  },
+
+  /** Dispatch is a one-way step: read back what goes out before the API moves the stock. */
+  reviewDispatch(detail) {
+    const challan = document.getElementById("returnChallan").value.trim();
+    const vehicle = document.getElementById("returnVehicle").value.trim();
+    const note = document.getElementById("returnNote");
+    if (!challan || !vehicle) {
+      note.textContent = "A return challan and vehicle are needed.";
+      return;
+    }
+    note.textContent = "";
+    const box = document.getElementById("returnDispatchConfirm");
+    box.hidden = false;
+    const lines = detail.lines.map((line) => `<div>${this.esc(line.name)}: <strong>${formatQty(line.qty)} ${this.esc(line.uom || "")}</strong>${line.counted ? " · counted return" : ""}</div>`).join("");
+    box.innerHTML = UI.callout("warning", `Check dispatch of ${detail.no}`, `<p>${plural(detail.lines.length, "line", "lines")} go back to ${this.esc(detail.supplier)}. The held quantity is removed and a counted return may raise a claim.</p>${lines}`)
+      + UI.decisionBar({
+        note: `Challan ${this.esc(challan)} · vehicle ${this.esc(vehicle)}. Nothing is dispatched until you confirm.`,
+        actions: `<button type="button" class="btn" id="returnDispatchBack">Back to the draft</button>
+          <button type="button" class="btn btn-primary" id="returnDispatchGo"><i class="ti ti-send" aria-hidden="true"></i>Dispatch return</button>`,
+        label: `Confirm dispatch of ${detail.no}`,
+      });
+    document.getElementById("returnDispatchBack").addEventListener("click", () => { box.hidden = true; box.innerHTML = ""; });
+    document.getElementById("returnDispatchGo").addEventListener("click", () => this.dispatch(detail, challan, vehicle));
+    box.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  },
+
+  async dispatch(detail, challan, vehicle) {
+    const button = document.getElementById("returnDispatchGo");
+    if (!button) return;
+    button.disabled = true;
+    const opener = document.getElementById("returnDispatch");
+    if (opener) opener.disabled = true;
+    const result = await API.postJSON(`/api/returns/${encodeURIComponent(detail.no)}/dispatch`, { challan, vehicle });
+    button.disabled = false;
+    if (opener) opener.disabled = false;
+    if (!result.ok) {
+      document.getElementById("returnNote").textContent = result.data.detail || "The return was not dispatched.";
+      return;
+    }
+    UI.toast(result.data.claims.length ? `Return dispatched; claims raised: ${result.data.claims.join(", ")}.` : "Return dispatched.", "success");
+    this.renderDetail(document.getElementById("appContent"), detail.no);
   },
 };
