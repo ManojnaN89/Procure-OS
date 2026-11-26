@@ -476,7 +476,7 @@ const RequisitionsView = {
   standCell(l, r) {
     const s = l.source || {};
     if (l.status === "cancelled") return UI.pill("Cancelled", "blocked");
-    if (s.po_no) return `${UI.pill("Ordered", "done")}<a class="doc-no" href="#/purchase-orders/${this.esc(s.po_no)}">${this.esc(s.po_no)}</a>`;
+    if (s.po_no) return `${UI.pill("ordered", "done")}<a class="doc-no" href="#/purchase-orders/${this.esc(s.po_no)}">${this.esc(s.po_no)}</a>`;
     if (s.method === "rfq") return `${UI.pill("Quotes waiting", "waiting")}<a class="doc-no" href="#/rfqs/${this.esc(s.rfq_no)}">${this.esc(s.rfq_no)}</a>`;
     if (s.method === "contract" || s.method === "direct") return UI.pill("Ready to order", "info");
     if (s.method) return UI.pill("Waiting for the buyer", "waiting");

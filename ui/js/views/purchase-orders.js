@@ -698,8 +698,12 @@ const PurchaseOrdersView = {
     if (!po.touchless && !checks.length && !po.touchless_note) return "";
     const title = po.touchless ? "Why the system issued this order without a buyer" : "Why this order went to a person";
     const rows = checks.map((chk) => [chk.detail, chk.passed ? "Passed" : "Not met"]);
-    // the order's own sentence is in the card, so the panel carries only what the card does not say
-    const note = po.touchless_note || po.touchless ? "" : "One test did not pass, so a person issues this order.";
+    // the order's own sentence is in the card, so the panel carries only what the card does not say; a failed test is
+    // named only when the order's own checks say one failed
+    const failed = checks.filter((chk) => !chk.passed).length;
+    const note = po.touchless_note || po.touchless || !failed
+      ? ""
+      : `${plural(failed, "test")} did not pass, so a person issues this order.`;
     return `<section class="card">
       <div class="card-head">
         <div><h2 class="card-title">The touchless order rule</h2>
@@ -1292,7 +1296,9 @@ const PurchaseOrdersView = {
       ? `<div class="cell-muted">${this.esc(c.rise_pct)}% above the first approved price ${formatCurrency(c.base_value)}</div>`
       : "";
     const tolerance = c.kind === "price" && c.status === "proposed"
-      ? `<div class="cell-muted">${c.within_tolerance ? "Within the price tolerance: yours to accept" : "Above the price tolerance: accepting sends it to the purchase manager"}</div>`
+      ? `<div class="cell-muted">${c.within_tolerance
+        ? (c.can_decide ? "Within the price tolerance: yours to accept" : "Within the price tolerance")
+        : "Above the price tolerance: accepting sends it to the purchase manager"}</div>`
       : "";
     const decision = c.can_decide
       ? UI.decisionBar({
