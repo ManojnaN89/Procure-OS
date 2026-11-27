@@ -741,6 +741,8 @@ def test_an_approved_request_is_sourced_and_its_rfq_shows_the_suppliers_waiting_
         expect(page.locator("#sourceBtn")).to_have_count(0)  # nothing left to decide
         link = page.locator('#appContent a[href^="#/rfqs/"]', has_text="RFQ-")
         expect(link.first).to_be_visible()  # the number may appear in both the line and the flow strip
+        destinations = set(link.evaluate_all("(links) => links.map(link => link.getAttribute('href'))"))
+        assert len(destinations) == 1
 
         page.goto(f"{URL}/#/rfqs")
         row = page.locator("#tableWrap tbody tr")
@@ -748,6 +750,7 @@ def test_an_approved_request_is_sourced_and_its_rfq_shows_the_suppliers_waiting_
         expect(row).to_contain_text("3 suppliers")
         expect(row).to_contain_text("waiting for a buyer to confirm sending")  # D42
         row.click()
+        expect(page).to_have_url(f"{URL}/{next(iter(destinations))}")
         expect(page.locator("#appContent")).to_contain_text(
             "Not sent yet: a buyer confirms every new RFQ before it goes out"
         )
@@ -974,9 +977,12 @@ def test_the_buyer_compares_quotes_and_awards_and_the_approver_signs_the_purchas
         expect(store.locator("#appContent")).to_contain_text("DC/9")
         store.goto(f"{URL}/#/purchase-orders/{po_no}")
         expect(store.locator("#appContent")).to_contain_text("Received")
-        expect(store.locator("#supplierMessagesPanel")).to_contain_text(
-            "Only buyers read and chase supplier mail."
-        )  # the store may not read the supplier's mail
+        store.locator("#poTabs-tab-supplier").click()
+        store_mail = store.locator("#supplierMessagesPanel")
+        expect(store_mail.get_by_text("Only buyers read and chase supplier mail.")).to_be_visible()
+        expect(store_mail.get_by_text("Re: delivery date")).to_have_count(0)
+        expect(store_mail.get_by_text("Suggested reply (not sent)")).to_have_count(0)
+        expect(store_mail.get_by_text("Chase suppliers now")).to_have_count(0)
         assert (
             db.execute(text("select coalesce(sum(qty), 0) from stock_movement where source = 'platform'")).scalar_one()
             == 10

@@ -241,7 +241,7 @@ def test_the_store_checks_a_production_order_buys_the_shortfall_and_issues_the_r
         confirmer.once("dialog", lambda d: d.accept())
         confirmer.locator("#scConfirm").click()
         expect(confirmer.locator("#scNote")).to_contain_text(f"Confirmed {check_no}")
-        expect(confirmer.locator("#scNote")).to_contain_text("Stock set aside: 5")
+        expect(confirmer.locator("#scNote")).to_contain_text("Stock set aside: 5 A.")
         expect(confirmer.locator("#scNote")).to_contain_text("Draft request: REQ-")
         draft_link = confirmer.locator("#scNote a[href^='#/requisitions/']")
         expect(draft_link).to_have_count(1)

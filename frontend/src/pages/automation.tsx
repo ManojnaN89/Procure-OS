@@ -53,23 +53,27 @@ export function AutomationPage() {
 	const [tab, setTab] = useState("decisions");
 
 	const [busy, setBusy] = useState(false);
+	const [killBusy, setKillBusy] = useState(false);
+	const killPath = "/api/setup/automation-kill-switch";
 	async function call(path: string, json: unknown) {
 		if (!reason.trim()) {
 			setError("Write the reason for the change first.");
 			return;
 		}
-		setBusy(true);
+		const isKillSwitch = path === killPath;
+		const setPending = isKillSwitch ? setKillBusy : setBusy;
+		setPending(true);
 		try {
 			await api(path, { method: "PUT", json });
 			setError("");
-			setEdits({});
+			if (!isKillSwitch) setEdits({});
 			await queryClient.invalidateQueries({ queryKey: ["setup-automation"] });
 			await queryClient.invalidateQueries({ queryKey: ["setup-history"] });
 			await queryClient.invalidateQueries({ queryKey: ["setup-pending"] });
 		} catch (e) {
 			setError((e as Error).message);
 		} finally {
-			setBusy(false);
+			setPending(false);
 		}
 	}
 	const d = data.data;
@@ -117,9 +121,9 @@ export function AutomationPage() {
 					</div>
 					<Button
 						variant={d.kill_switch ? "outline" : "danger"}
-						disabled={busy}
+						disabled={killBusy}
 						onClick={() =>
-							call("/api/setup/automation-kill-switch", {
+							call(killPath, {
 								on: !d.kill_switch,
 								reason: reason.trim(),
 							})
