@@ -299,20 +299,16 @@ const PurchaseOrdersView = {
       <div id="poFlow">${FlowStrip.forOrder(po, this.nowNote(po))}</div>
       ${this.decisionBar(po, c)}
       <div id="poNoteHome"><div id="poChangeNote" class="cell-muted u-warning" role="status" hidden></div></div>
-      ${UI.tabs("poTabs", tabs, remembered || this.firstTab(po, c))}`;
+      ${UI.tabs("poTabs", tabs, remembered || this.firstTab())}`;
   },
 
   /**
-   * The tab the person came for: recording the supplier's confirmation is done on Delivery; a person with nothing to
-   * decide on an order that is out with the supplier (or already in) comes to see where the goods are; everyone else
-   * reads the order itself.
+   * Every role lands on the same tab: the order as the supplier has it, so two people opening the same order see the
+   * same first screen. The tab a person chose is remembered for this order (`document`), and that is the only thing
+   * that moves the landing tab; neither the role nor the order's status does.
    */
-  firstTab(po, c) {
-    const may = this.actions(po, c);
-    if (may.acknowledge) return "delivery";
-    const decides = may.approve || may.send || may.resend || may.revise || may.cancel || may.close;
-    const out = ["sent", "acknowledged", "part_received", "received"].includes(String(po.status || "").toLowerCase());
-    return !decides && out ? "delivery" : "order";
+  firstTab() {
+    return "order";
   },
 
   /** The order as the supplier has it: its lines and tax, the order's terms, who signed it, why it was or was not touchless. */
@@ -427,6 +423,7 @@ const PurchaseOrdersView = {
       needsCode: !!a.needs_code,
       send: !!po.can_send,
       acknowledge: !!po.can_acknowledge,
+      receive: !!po.can_receive,
       resend: !!po.can_resend_link,
       revise: !!c.can_revise,
       cancel: !!c.can_cancel,
@@ -436,7 +433,7 @@ const PurchaseOrdersView = {
 
   decisionBar(po, c) {
     const may = this.actions(po, c);
-    const any = may.approve || may.send || may.resend || may.revise || may.cancel || may.close || may.acknowledge;
+    const any = may.approve || may.send || may.resend || may.revise || may.cancel || may.close || may.acknowledge || may.receive;
     if (!any) {
       // what a person may not do is said in words, from the server's own flags and the person it waits for
       return UI.decisionBar({ note: this.noActionNote(po), label: "What you can do with this order" });
@@ -451,6 +448,10 @@ const PurchaseOrdersView = {
     // the confirmation form lives on the Delivery tab (its button is the primary one); this takes the person there
     if (may.acknowledge && this.openLines(po).length) {
       buttons.push(btn("poAckOpen", "Record the supplier's confirmation", "btn", "ti-clipboard-check"));
+    }
+    // the goods are recorded on Goods receipt, where an order is opened from the list of what is still to come
+    if (may.receive) {
+      buttons.push(`<a class="btn btn-primary" id="poReceive" href="#/receiving" aria-label="Receive goods on ${this.esc(po.id)}"><i class="ti ti-package-import" aria-hidden="true"></i>Receive goods</a>`);
     }
     if (may.resend) buttons.push(btn("poResend", "Send it again", "btn", "ti-mail-forward"));
     if (may.revise) buttons.push(btn("poReviseOpen", "Change the order", "btn", "ti-edit"));
@@ -486,6 +487,8 @@ const PurchaseOrdersView = {
     if (may.close && may.revise) return "The supplier still owes part of this order. Change a line, or close what will not come.";
     if (may.close) return "The supplier still owes part of this order; close what will not come.";
     if (may.revise) return "A change makes a new version; a higher price or quantity goes for approval again.";
+    // the store's job: Goods receipt, where this order is opened from what is still to come
+    if (may.receive) return `What arrives on ${this.esc(po.id)} is recorded on Goods receipt: open it and receive this order.`;
     return "";
   },
 
@@ -766,12 +769,20 @@ const PurchaseOrdersView = {
     </section>`;
   },
 
-  /** Advances are a payment concern: a role with no payment or advance right neither sees the panel nor calls its API. */
+  /**
+   * Advances are a payment concern. The card is drawn for every role, so the page looks the same to everyone; a role
+   * with no payment or advance right gets its title and explanation and one line saying so, instead of the form, and
+   * its ids (the panel, the box the form is drawn in) belong only to the roles that may use them.
+   */
   advanceCard(po) {
-    if (!Auth.can("advance.request", "payment.view", "payment.approve", "po.send")) return "";
-    return `<section class="card" id="advancePanel">
-      <div class="card-head"><div><h2 class="card-title">Advance</h2>
-        <p class="card-sub">An advance against ${this.esc(po.id)} is proposed, approved and paid through the payment controls.</p></div></div>
+    const head = `<div class="card-head"><div><h2 class="card-title">Advance</h2>
+        <p class="card-sub">An advance against ${this.esc(po.id)} is proposed, approved and paid through the payment controls.</p></div></div>`;
+    if (!Auth.can("advance.request", "payment.view", "payment.approve", "po.send")) {
+      return `<section class="card" id="advanceReadOnlyCard">${head}
+        <div class="card-body"><p class="cell-muted u-m-0">Only finance or a buyer sees advances on this order.</p></div>
+      </section>`;
+    }
+    return `<section class="card" id="advancePanel">${head}
       <div class="card-body" id="advanceBox">${UI.loadingState(1, "Reading the advance…")}</div>
     </section>`;
   },
