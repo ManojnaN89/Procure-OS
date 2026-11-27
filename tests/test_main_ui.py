@@ -62,8 +62,10 @@ def give_documents(db, code: str, *, gst: bool = False) -> None:  # type: ignore
         )
 
 
-def open_app(browser: Any, size: dict[str, int], *, focus_mode: bool = False, theme: str | None = None) -> Page:
-    ctx = browser.new_context(viewport=size, color_scheme=theme or "light")
+def open_app(
+    browser: Any, size: dict[str, int], *, focus_mode: bool = False, theme: str | None = None, base_url: str = URL
+) -> Page:
+    ctx = browser.new_context(viewport=size, color_scheme=theme or "light", base_url=base_url)
     boot = f"localStorage.setItem('procureos_launch_focus_mode', '{str(focus_mode).lower()}')"
     if theme:
         boot += f"; localStorage.setItem('procureos_theme', '{theme}')"
@@ -92,8 +94,8 @@ def open_app(browser: Any, size: dict[str, int], *, focus_mode: bool = False, th
     return page
 
 
-def sign_in(page: Page, email: str, password: str = PASSWORD) -> None:
-    page.goto(f"{URL}/")
+def sign_in(page: Page, email: str, password: str = PASSWORD, *, base_url: str = URL) -> None:
+    page.goto(f"{base_url}/")
     page.locator("#loginEmail").fill(email)
     page.locator("#loginPassword").fill(password)
     page.locator("#loginButton").click()
