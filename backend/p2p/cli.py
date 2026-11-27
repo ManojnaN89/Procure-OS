@@ -335,7 +335,7 @@ def main(argv: list[str] | None = None) -> int:
     sweep.add_argument("tenant")
     demo = sub.add_parser("demo").add_subparsers(dest="cmd", required=True)
     reset = demo.add_parser("reset")
-    reset.add_argument("name", help="a company with a profile in datagen/catalog (apex, brightwave)")
+    reset.add_argument("name", help="a company with a profile in datagen/catalog (apex, brightwave, veridian)")
     reset.add_argument("--dataset")
     reset.add_argument("--state", choices=("setup", "live"), default="live", help="setup: for a go-live rehearsal")
     reset.add_argument(

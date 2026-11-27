@@ -288,3 +288,34 @@ It refuses a company that already has requests. To go back to the empty company 
 ## Check that it still works
 
 `python evals/run.py --only E34` runs the journey in a real browser, then follows each role's guide, then opens every screen of every role at laptop and phone width (about three minutes). `python evals/run.py --only E33` does the money side through the API against the dataset's own files. `tests/test_demo_company.py` and `tests/test_demo_populate.py` check the company and the cases in flight.
+
+## The FMCG company: Veridian Consumer Foods (biscuits)
+
+`python -m p2p.cli demo reset veridian --mrp` builds **Veridian Consumer Foods Pvt Ltd**: one biscuit plant at
+Bengaluru (two lines) and a co-packer store at Tumakuru, thirteen people, twenty-five raw materials, fifteen packaging
+materials, four SKUs and four doughs, and twelve months of history. The formula (recipe) bill of materials is the new
+part: a dough is planned in 250 kg batches and a SKU in batches of cases, each batch losing its `yield_pct` (96%) to
+baking and packing, so the plan is rounded up to whole batches and every material is claimed once per batch started.
+Packaging is part of the SKU's own bill, bought by quotation because the artwork is specific.
+
+| Log in as (`@veridian.example`) | Role | Does |
+|---|---|---|
+| admin@ | Admin (ERP administrator) | Syncs the ERP, reads the master data |
+| planner@ | Planner | Runs MRP, releases the buy items to the store |
+| store@ | Store (RM and PM stores) | Confirms the stock check, receives, releases batches |
+| qa@ | Quality | Releases a batch against its COA |
+| rmbuyer@ / pmbuyer@ | Buyer | Sources commodities against the rate contracts, packaging by RFQ |
+| planthead@ | Approver (Plant Head) | Approves requests from ?10,000 to ?1,00,000 |
+| purchasehead@ | Approver (Purchase Head) | Approves orders to ?5,00,000, price variances |
+| cfo@ | Approver (CFO) | Requests and orders above ?1,00,000 / ?5,00,000 |
+| ap@ | AP | Enters invoices |
+| finance@ | Finance (Finance Controller) | Plans and pays |
+
+**What is in the company.** A four-week December plan: 900 cases of choco chip 75 g (due 10 Dec), 520 of butter 150 g
+(14 Dec), 640 of glucose 250 g family pack (17 Dec) and 360 of cashew 100 g (21 Dec). The opening stock is deliberately
+short of maida, sugar, palm oil, cartons and laminate. Sugar, palm oil and maida are on rate contracts (each with a
+draft revision from 1 Jan 2027); cartons and laminate go to quotation. A batch of maida expires on 28 November and
+cannot serve the December need; 30 kg of cocoa is in quarantine for want of a COA and 20 kg of butter is blocked.
+
+The worked figures (independent of the engine) are in `data/datasets/veridian-v1/erp/mrp_expected.csv` and
+`truth/truth_mrp_oracle.csv`; `python evals/run.py --only E262,E263` checks the arithmetic and the path.

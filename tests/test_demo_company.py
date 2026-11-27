@@ -71,7 +71,7 @@ def _logins(path: Path) -> dict[str, tuple[str, str]]:
 
 
 def test_the_main_demo_company_is_apex() -> None:
-    assert demo.MAIN == "apex" and demo.profiled_companies() == ["apex", "brightwave"]
+    assert demo.MAIN == "apex" and demo.profiled_companies() == ["apex", "brightwave", "veridian"]
     with pytest.raises(demo.DemoError, match="no demo company 'flow'"):
         demo.company("flow")
 

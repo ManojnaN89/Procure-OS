@@ -4,6 +4,9 @@ One row per component line, the way SAP's BOM tables read (`parent_item_code,ver
 component_item_code,qty_per,uom,scrap_pct`). The header is the (parent, version) pair; the lines under it are upserted by
 line number, so sending the same BOM again changes nothing and a corrected quantity is an update.
 
+A formula bill also carries `bom_type=formula`, `batch_qty` (what one batch holds) and `yield_pct` (the share of it the
+process turns into good output) on every line of the parent; absent, a bill is an assembly bill and nothing else changes.
+
 A line whose component is not an item of the company is refused with the reason, never half-written: a BOM that points
 at something the store cannot hold would make MRP plan a purchase nobody can place.
 """
@@ -21,6 +24,7 @@ from p2p.platform import audit
 from p2p.platform.sod import Actor
 
 STATUSES = ("draft", "active", "obsolete")
+BOM_TYPES = ("assembly", "formula")
 SOURCE = "erp"
 QTY = Decimal("0.0001")
 
@@ -79,10 +83,13 @@ class _Header:
     version: int
     effective_from: date
     status: str
+    bom_type: str = "assembly"
+    batch_qty: Decimal | None = None
+    yield_pct: Decimal = Decimal("100")
     lines: list[_Line] = field(default_factory=list)
 
 
-def _header(row: dict[str, Any]) -> tuple[str, int, date, str]:
+def _header(row: dict[str, Any]) -> tuple[str, int, date, str, str, Decimal | None, Decimal]:
     parent, version = _text(row, "parent_item_code"), _text(row, "version")
     if not parent:
         raise ValueError("parent_item_code is missing")
@@ -99,7 +106,21 @@ def _header(row: dict[str, Any]) -> tuple[str, int, date, str]:
     status = _text(row, "status") or "active"
     if status not in STATUSES:
         raise ValueError(f"status '{status}' must be draft, active or obsolete")
-    return parent, number, starts, status
+    bom_type = _text(row, "bom_type") or "assembly"
+    if bom_type not in BOM_TYPES:
+        raise ValueError(f"bom_type '{bom_type}' must be assembly or formula")
+    batch = _text(row, "batch_qty")
+    batch_qty = _number(batch, name="batch_qty") if batch else None
+    if batch_qty is not None and batch_qty <= 0:
+        raise ValueError("batch_qty must be above zero")
+    if bom_type == "formula" and batch_qty is None:
+        raise ValueError("a formula bill needs the batch_qty one batch holds")
+    if bom_type == "assembly" and batch_qty is not None:
+        raise ValueError("an assembly bill is per unit: batch_qty belongs to a formula bill")
+    yield_pct = _number(_text(row, "yield_pct") or "100", name="yield_pct", scale=Decimal("0.0001"))
+    if yield_pct <= 0 or yield_pct > 100:
+        raise ValueError("yield_pct must be above zero and at most 100")
+    return parent, number, starts, status, bom_type, batch_qty, yield_pct
 
 
 def _line(row: dict[str, Any], index: int) -> _Line:
@@ -133,7 +154,7 @@ def import_bom(db: Session, actor: Actor, rows: list[dict[str, Any]]) -> BomCoun
     items = {str(r[0]): str(r[1]) for r in db.execute(text("select code, coalesce(make_or_buy, 'buy') from item"))}
     for index, row in enumerate(rows, start=2):
         try:
-            parent, version, starts, status = _header(row)
+            parent, version, starts, status, bom_type, batch_qty, yield_pct = _header(row)
             line = _line(row, index)
             if parent not in items:
                 raise ValueError(f"parent {parent} is not an item")
@@ -142,7 +163,14 @@ def import_bom(db: Session, actor: Actor, rows: list[dict[str, Any]]) -> BomCoun
         except ValueError as exc:
             counts.rows.append((_text(row, "parent_item_code") or f"row {index}", "rejected", str(exc)))
             continue
-        header = headers.setdefault((parent, version), _Header(parent, version, starts, status))
+        header = headers.setdefault(
+            (parent, version), _Header(parent, version, starts, status, bom_type, batch_qty, yield_pct)
+        )
+        if (header.bom_type, header.batch_qty, header.yield_pct) != (bom_type, batch_qty, yield_pct):
+            counts.rows.append(
+                (line.key, "rejected", f"the lines of {parent} v{version} disagree on the bill's batch and yield")
+            )
+            continue
         header.lines.append(line)
 
     graph = _graph(db, headers, items)
@@ -167,7 +195,9 @@ def import_bom(db: Session, actor: Actor, rows: list[dict[str, Any]]) -> BomCoun
             "bom",
             f"{parent} v{version}",
             after={"status": header.status, "effective_from": header.effective_from.isoformat(),
-                   "lines": len(header.lines), "source": SOURCE},
+                   "lines": len(header.lines), "source": SOURCE, "bom_type": header.bom_type,
+                   "batch_qty": str(header.batch_qty) if header.batch_qty is not None else None,
+                   "yield_pct": str(header.yield_pct)},
             reason="the ERP sent this bill of materials",
         )  # fmt: skip
     db.commit()
@@ -203,8 +233,8 @@ def _upsert_header(db: Session, header: _Header) -> int:
         return int(
             db.execute(
                 text(
-                    "insert into bom (parent_item_code, version, effective_from, status, source) "
-                    "values (:p, :v, :f, :s, :src) returning id"
+                    "insert into bom (parent_item_code, version, effective_from, status, source, bom_type, batch_qty, "
+                    "yield_pct) values (:p, :v, :f, :s, :src, :t, :b, :y) returning id"
                 ),
                 {
                     "p": header.parent,
@@ -212,12 +242,26 @@ def _upsert_header(db: Session, header: _Header) -> int:
                     "f": header.effective_from,
                     "s": header.status,
                     "src": SOURCE,
+                    "t": header.bom_type,
+                    "b": header.batch_qty,
+                    "y": header.yield_pct,
                 },
             ).scalar_one()
         )
     db.execute(
-        text("update bom set effective_from = :f, status = :s, source = :src, updated_at = now() where id = :id"),
-        {"f": header.effective_from, "s": header.status, "src": SOURCE, "id": found},
+        text(
+            "update bom set effective_from = :f, status = :s, source = :src, bom_type = :t, batch_qty = :b, "
+            "yield_pct = :y, updated_at = now() where id = :id"
+        ),
+        {
+            "f": header.effective_from,
+            "s": header.status,
+            "src": SOURCE,
+            "t": header.bom_type,
+            "b": header.batch_qty,
+            "y": header.yield_pct,
+            "id": found,
+        },
     )
     return int(found)
 

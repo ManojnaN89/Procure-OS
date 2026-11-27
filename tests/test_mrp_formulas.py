@@ -1,16 +1,17 @@
-"""MRP arithmetic on its own: netting, minimum lots, the lead-time offset and a small three-level explosion."""
+"""MRP arithmetic on its own: netting, minimum lots, the lead-time offset, a small three-level explosion and the
+formula (batch, yield) bill of materials a process plant keeps beside its assembly bills."""
 
 from datetime import date
 from decimal import Decimal
 
 import pytest
-
 from p2p.formulas.calendar import BusinessCalendar
 from p2p.formulas.mrp import (
     BomPart,
     Bucket,
     Demand,
     ItemFacts,
+    batches_started,
     explode,
     net_requirement,
     offset,
@@ -175,3 +176,83 @@ def test_a_loop_in_the_bill_of_materials_is_refused_not_hung():
     parts = [BomPart("A", "B", dec("1")), BomPart("B", "A", dec("1"))]
     with pytest.raises(ValueError):
         explode([Demand("A", dec("1"), d("2026-12-10"))], parts, items, {}, CAL)
+
+
+# ---- a formula bill: whole batches, the yield of the process, components per batch ------------------------------
+
+
+def test_a_formula_batch_is_raised_to_whole_batches_of_good_output():
+    # 250 kg a batch at 96% yield gives 240 kg good; 500 kg needs three batches, not two and a bit
+    assert planned_quantity(dec("500"), dec("0"), dec("250"), dec("96")) == dec("720")
+    assert planned_quantity(dec("480"), dec("0"), dec("250"), dec("96")) == dec("480")  # exactly two
+    assert planned_quantity(dec("240"), dec("0"), dec("250"), dec("96")) == dec("240")
+    # the boundary: one gram over two batches is a third batch
+    assert planned_quantity(dec("240.0001"), dec("0"), dec("250"), dec("96")) == dec("480")
+    assert planned_quantity(dec("480.0001"), dec("0"), dec("250"), dec("96")) == dec("720")
+    # nothing needed, nothing mixed; a full yield is one batch per batch_size
+    assert planned_quantity(dec("0"), dec("0"), dec("250"), dec("96")) == dec("0")
+    assert planned_quantity(dec("251"), dec("0"), dec("250"), dec("100")) == dec("500")
+
+
+def test_the_minimum_lot_is_a_floor_before_the_batches():
+    # a bought part still never orders less than its minimum lot; a formula item's lot is a batch figure
+    assert planned_quantity(dec("7"), dec("10")) == dec("10")
+    assert planned_quantity(dec("7"), dec("10"), dec("250"), dec("96")) == dec("240")
+
+
+def test_a_batch_count_is_whole_and_the_yield_is_the_good_share():
+    assert batches_started(dec("720"), dec("250"), dec("96")) == dec("3")
+    assert batches_started(dec("240"), dec("250"), dec("96")) == dec("1")
+    # a quantity that is not a whole number of batches still starts the batch it is in
+    assert batches_started(dec("241"), dec("250"), dec("96")) == dec("2")
+    # not a formula item: the count is the quantity itself, for the assembly arithmetic
+    assert batches_started(dec("12.5"), dec("0")) == dec("12.5")
+
+
+def test_a_formula_explosion_claims_every_component_once_per_batch_started():
+    items = {
+        "FG-COOKIE": ItemFacts(
+            "FG-COOKIE", "CTN", "make", 2, low_level=0, batch_size=dec("125"), yield_pct=dec("96")
+        ),  # 120 cases good a batch
+        "SF-DOUGH": ItemFacts(
+            "SF-DOUGH", "KGS", "make", 1, low_level=1, batch_size=dec("250"), yield_pct=dec("96")
+        ),  # 240 kg good a batch
+        "RM-MAIDA": ItemFacts("RM-MAIDA", "KGS", "buy", 7, dec("500"), low_level=2),
+    }
+    parts = [
+        BomPart("FG-COOKIE", "SF-DOUGH", dec("225")),  # kg a batch (125 cases x 24 x 75 g)
+        BomPart("FG-COOKIE", "PK-CARTON", dec("3000")),  # one carton a pack, 24 packs a case
+        BomPart("SF-DOUGH", "RM-MAIDA", dec("120")),  # kg a 250 kg dough batch
+    ]
+    plan = [Demand("FG-COOKIE", dec("900"), d("2026-12-10"), order_no="MO-1")]
+    lines = {line.item: line for line in explode(plan, parts, items, {}, CAL)}
+
+    cookie = lines["FG-COOKIE"]
+    assert cookie.batches == dec("8")  # 900 cases is 7.5 batches of 120 good cases, so eight
+    assert cookie.planned_qty == dec("960")  # eight batches x 120 good cases
+    assert lines["SF-DOUGH"].gross == dec("1800")  # eight batches x 225 kg
+    assert lines["SF-DOUGH"].planned_qty == dec("1920")  # 1800 kg is 7.5 dough batches of 240 kg
+    assert lines["SF-DOUGH"].batches == dec("8")
+    assert lines["RM-MAIDA"].gross == dec("960")  # eight dough batches x 120 kg
+    # a bought component of the formula bill is claimed per batch too, and its own minimum lot still applies
+    assert lines["PK-CARTON"].gross == dec("24000")
+    assert lines["PK-CARTON"].planned_qty == dec("24000")
+
+
+def test_a_formula_item_covered_by_stock_mixes_no_batch():
+    items = {
+        "FG-COOKIE": ItemFacts("FG-COOKIE", "CTN", "make", 0, low_level=0, batch_size=dec("125"), yield_pct=dec("96")),
+        "RM-MAIDA": ItemFacts("RM-MAIDA", "KGS", "buy", 0, low_level=1),
+    }
+    parts = [BomPart("FG-COOKIE", "RM-MAIDA", dec("120"))]
+    plan = [Demand("FG-COOKIE", dec("120"), d("2026-12-10"))]
+    lines = explode(plan, parts, items, {"FG-COOKIE": Bucket(on_hand=dec("120"))}, CAL)
+    assert [line.item for line in lines] == ["FG-COOKIE"]
+    assert lines[0].planned_qty == dec("0")
+    assert lines[0].batches == dec("0")
+
+
+def test_a_zero_yield_batch_is_a_refused_bill_not_a_division_by_zero():
+    items = {"FG": ItemFacts("FG", "KGS", "make", 0, low_level=0, batch_size=dec("100"), yield_pct=dec("0"))}
+    with pytest.raises(ValueError):
+        explode([Demand("FG", dec("10"), d("2026-12-10"))], [BomPart("FG", "RM", dec("1"))], items, {}, CAL)

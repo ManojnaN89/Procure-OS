@@ -2,6 +2,7 @@
 
     python -m p2p.cli demo reset apex          # the main demo company, described by datagen/catalog/apex/company.yaml
     python -m p2p.cli demo reset brightwave    # the second one
+    python -m p2p.cli demo reset veridian      # the FMCG company: a biscuit plant with recipe bills of materials
 
 Drops the company (if it is there), makes it again, loads its generated dataset (the master data, then the stock
 history), sets who approves what, gives each person a login with the same throwaway development password, and loads the
@@ -59,7 +60,7 @@ from p2p.sourcing import service as sourcing
 DEV_PASSWORD = "flow123456"  # noqa: S105 - deliberate: see the comment above
 LOCAL_HOSTS = ("127.0.0.1", "localhost", "::1")
 
-MAIN = "apex"  # the main demo company; `brightwave` is the second
+MAIN = "apex"  # the main demo company; `brightwave` and `veridian` (FMCG) are the others
 CREDENTIALS = REPO_ROOT / ".dev-credentials"
 GENERATORS = REPO_ROOT / "datagen" / "generator"
 CATALOG = REPO_ROOT / "datagen" / "catalog"

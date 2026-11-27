@@ -23,7 +23,7 @@ each part out once. The store check asks the same functions.
 
 import json
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from decimal import Decimal
 from typing import Any
@@ -128,11 +128,13 @@ def _orders(db: Session, plan: str | None) -> list[dict[str, Any]]:
     return orders
 
 
-def _parts(db: Session, today: date) -> tuple[list[mrp.BomPart], dict[str, int]]:
-    """The components of every active bill of materials in force today, the highest version per parent."""
+def _parts(db: Session, today: date) -> tuple[list[mrp.BomPart], dict[str, int], dict[str, tuple[Decimal, Decimal]]]:
+    """The components of every active bill of materials in force today, the highest version per parent, and the batch
+    facts of a formula bill (what one batch holds, the yield of the process) — an assembly bill has none."""
     rows = db.execute(
         text(
-            "select b.parent_item_code, b.version, l.component_item_code, l.qty_per, l.scrap_pct, l.uom "
+            "select b.parent_item_code, b.version, b.bom_type, b.batch_qty, b.yield_pct, "
+            "l.component_item_code, l.qty_per, l.scrap_pct, l.uom "
             "from bom b join bom_line l on l.bom_id = b.id "
             "where b.status = 'active' and b.effective_from <= :d and (b.effective_to is null or b.effective_to >= :d) "
             "and b.version = (select max(b2.version) from bom b2 where b2.parent_item_code = b.parent_item_code "
@@ -144,8 +146,11 @@ def _parts(db: Session, today: date) -> tuple[list[mrp.BomPart], dict[str, int]]
     ).mappings()
     parts: list[mrp.BomPart] = []
     versions: dict[str, int] = {}
+    formula: dict[str, tuple[Decimal, Decimal]] = {}
     for r in rows:
         versions[str(r["parent_item_code"])] = int(r["version"])
+        if str(r["bom_type"]) == "formula" and r["batch_qty"] is not None:
+            formula[str(r["parent_item_code"])] = (Decimal(r["batch_qty"]), Decimal(r["yield_pct"] or 100))
         parts.append(
             mrp.BomPart(
                 parent=str(r["parent_item_code"]),
@@ -155,7 +160,7 @@ def _parts(db: Session, today: date) -> tuple[list[mrp.BomPart], dict[str, int]]
                 uom=str(r["uom"]) if r["uom"] else None,
             )
         )
-    return parts, versions
+    return parts, versions, formula
 
 
 def _items(db: Session, location: str) -> tuple[dict[str, mrp.ItemFacts], dict[str, str]]:
@@ -245,8 +250,12 @@ def _supply(db: Session, location: str, today: date) -> list[Incoming]:
 def _read(db: Session, plan: str | None, today: date) -> Plan:
     orders = _orders(db, plan)
     location = str(orders[0]["location_code"])
-    parts, versions = _parts(db, today)
+    parts, versions, formula = _parts(db, today)
     items, names = _items(db, location)
+    for code, (batch_qty, yield_pct) in formula.items():  # a formula bill is planned in whole batches
+        facts = items.get(code)
+        if facts is not None:
+            items[code] = replace(facts, batch_size=batch_qty, yield_pct=yield_pct)
     places = [(code, location) for code in items]
     return Plan(
         orders=orders,
@@ -777,10 +786,12 @@ def item_view(db: Session, code: str) -> dict[str, Any] | None:
 
 def _bom_tree(db: Session, code: str, seen: frozenset[str] = frozenset(), depth: int = 0) -> dict[str, Any] | None:
     """The active bill of materials of an item, nested: each component with its quantity per parent, its scrap and its
-    own bill. A bill that comes round again stops rather than looping."""
+    own bill. A bill that comes round again stops rather than looping. A formula bill also says what one batch holds and
+    the share of it the process turns into good output."""
     rows = db.execute(
         text(
-            "select b.version, b.effective_from, b.effective_to, l.component_item_code, coalesce(i.name, l.component_item_code) "
+            "select b.version, b.effective_from, b.effective_to, b.bom_type, b.batch_qty, b.yield_pct, "
+            "l.component_item_code, coalesce(i.name, l.component_item_code) "
             "as component_name, l.qty_per, l.scrap_pct, l.uom, coalesce(i.make_or_buy, 'buy') as make_or_buy "
             "from bom b join bom_line l on l.bom_id = b.id "
             "left join item i on i.code = l.component_item_code "
@@ -800,6 +811,9 @@ def _bom_tree(db: Session, code: str, seen: frozenset[str] = frozenset(), depth:
         "version": int(found[0]["version"]),
         "effective_from": found[0]["effective_from"].isoformat(),
         "effective_to": found[0]["effective_to"].isoformat() if found[0]["effective_to"] else None,
+        "bom_type": str(found[0]["bom_type"]),
+        "batch_qty": _q(found[0]["batch_qty"]) if found[0]["batch_qty"] else None,
+        "yield_pct": _q(found[0]["yield_pct"]),
         "level": depth,
         "lines": [
             {
@@ -823,7 +837,8 @@ def boms(db: Session) -> list[dict[str, Any]]:
     rows = db.execute(
         text(
             "select b.parent_item_code, coalesce(i.name, b.parent_item_code) as parent_name, b.version, b.status, "
-            "b.effective_from, b.effective_to, (select count(*) from bom_line l where l.bom_id = b.id) as lines "
+            "b.effective_from, b.effective_to, b.bom_type, b.batch_qty, b.yield_pct, "
+            "(select count(*) from bom_line l where l.bom_id = b.id) as lines "
             "from bom b left join item i on i.code = b.parent_item_code "
             "order by b.parent_item_code, b.version desc"
         )
@@ -836,6 +851,9 @@ def boms(db: Session) -> list[dict[str, Any]]:
             "status": str(r["status"]),
             "effective_from": r["effective_from"].isoformat(),
             "effective_to": r["effective_to"].isoformat() if r["effective_to"] else None,
+            "bom_type": str(r["bom_type"]),
+            "batch_qty": _q(r["batch_qty"]) if r["batch_qty"] else None,
+            "yield_pct": _q(r["yield_pct"]),
             "lines": int(r["lines"]),
         }
         for r in rows

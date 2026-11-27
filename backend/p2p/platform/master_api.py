@@ -509,7 +509,7 @@ def _active_bom(db: Session, parent: str, today: date) -> Any:
     return (
         db.execute(
             text(
-                "select id, parent_item_code, version, status, effective_from from bom "
+                "select id, parent_item_code, version, status, effective_from, bom_type, batch_qty, yield_pct from bom "
                 "where parent_item_code = :p and status = 'active' and effective_from <= :d "
                 "and (effective_to is null or effective_to >= :d) order by version desc limit 1"
             ),
@@ -531,6 +531,9 @@ def _bom_tree(db: Session, parent: str, today: date) -> dict[str, Any] | None:
         "version": head["version"],
         "status": head["status"],
         "effective_from": head["effective_from"],
+        "bom_type": head["bom_type"],
+        "batch_qty": _q4(head["batch_qty"]) if head["batch_qty"] else None,
+        "yield_pct": _q4(head["yield_pct"]),
         "lines": lines,
     }
 
