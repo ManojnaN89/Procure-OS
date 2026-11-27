@@ -886,7 +886,7 @@ def pay_many(
     with d.step("owner", "emails itself a code and approves the run on its page") as page:
         d.go("owner", "my-work")
         expect(page.locator("#myWorkPane")).to_contain_text("Payment runs to approve")
-        page.locator("#myWorkPane a", has_text=run).first.click()
+        page.locator(f'#myWorkPane a[href="#/payments/{run}"]').first.click()
         page.wait_for_load_state("networkidle")
         first_mail = len(d.outbox.sent)
         click_post(page, page.locator("#sendCode"), f"/api/payment-runs/{run}/code")
@@ -1460,7 +1460,8 @@ def type_quotes(d: Demo, pick: Pick, rfq: str, prices: dict[str, tuple[str, str 
             row.locator(".qDays").fill("5")
             click_post(page, page.locator("#saveQuote"), f"/api/rfqs/{rfq}/quotes")
             expect(page.locator("#quoteForm")).to_be_hidden()
-            expect(page.locator("#appContent")).to_contain_text(re.compile(rf"\b{n} of \d+ suppliers have replied"))
+            reply_count = page.locator("#appContent .card-sub").filter(has_text=re.compile("suppliers have replied"))
+            expect(reply_count).to_have_text(re.compile(rf"^{n} of \d+ suppliers have replied"))
 
 
 def quotation_to_order(
