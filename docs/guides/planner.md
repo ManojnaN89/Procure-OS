@@ -7,11 +7,11 @@ You decide what the plant must make and what must be bought, and by when, so pro
 **My work** is where you land: the plan lines whose next step is yours, each with the stage it waits at, and a button to
 that record. **Decisions** is one list of anything waiting for your decision. **Plan to RFQ** shows every line from the
 ERP sync to the RFQ; **MRP** is where a run starts and its figures are read. **Items**, **Bills of material** and **Locations** are in
-the Master data group below those seven, and show what the ERP sent, read only.
+the **Masters** group after **Pay**, and show what the ERP sent, read only.
 
 ## The ERP sync is not yours
 
-The Admin owns the **ERP connection**: connecting, testing it, syncing it now and reading its log. You read what it sent. Items, bills of materials, stock and the production plan arrive from it; the screens mark them "Source: ERP (simulated) · synced …" and nothing on them is edited. A wrong lead time, make-or-buy flag, minimum lot or BOM line is the Admin's to correct, not yours.
+The Admin owns the **Data** page: connecting, testing it, syncing it now and reading its log. You read what it sent. Items, bills of materials, stock and the production plan arrive from it; the screens mark them "Source: ERP (simulated) · synced …" and nothing on them is edited. A wrong lead time, make-or-buy flag, minimum lot or BOM line is the Admin's to correct, not yours.
 
 ## Run MRP
 
