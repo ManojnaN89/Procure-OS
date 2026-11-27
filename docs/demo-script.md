@@ -305,8 +305,8 @@ only.
 |---|---|---|
 | admin@ | Admin (ERP administrator) | Syncs the ERP, reads the master data |
 | planner@ | Planner, Requester | Runs MRP, releases the buy items to the store, and requests and confirms co-packing |
-| store@ | Store (RM and PM stores) | Confirms the stock check, receives, releases batches |
-| qa@ / quality@ | Quality | Releases a batch against its COA |
+| store@ | Store (RM and PM stores) | Confirms stock checks and posts goods receipts |
+| quality@ / qa@ | Quality | The analyst attaches the COA; the QA manager verifies it and passes inspection |
 | operator@ | Requester (line operator) | Raises requests for the biscuit lines |
 | rmbuyer@ / pmbuyer@ | Buyer | Sources commodities against the rate contracts, packaging by RFQ |
 | planthead@ | Approver (Plant Head) | Approves requests from ?10,000 to ?1,00,000 |
@@ -353,7 +353,7 @@ The runner prints one line per case; the document numbers it returns follow thes
 | packaging: RFQ awarded and order sent | the RFQ number, then the PO number | the line operator requests printed laminate (PK-LAM-CC); the packaging buyer runs the RFQ and sends the order after the Purchase Head approves it |
 | sugar receipt: verified COA lot | the GR number, then the batch (`SUG-<yymm>-0001`) | a batch with its expiry, quarantined at receipt, a synthetic COA attached by the quality analyst and verified by the QA manager, then released by inspection |
 | co-pack: service confirmed by the planner | the PO number, then the service-entry number | SV-01 at COP-TMK; the planner who asked for it confirms it, never the store |
-| invoice: matched and approved | the invoice number (`INV-<yymm>-nnn`) | matched to the sugar receipt and order |
+| invoice: matched and approved | the platform invoice number (`PI-<fy>-<sequence>`) | matched to the sugar receipt and order; the supplier's number has the `INV-<yymm>-nnn` pattern |
 | payment run: approved and filed | the payment-run number | the CFO approves it, the Finance Controller files the bank file |
 | payment run: settled from a synthetic statement | the same payment-run number | each payment gets a UTR and a synthetic bank line settles it |
 
@@ -363,3 +363,38 @@ helper cannot settle (for example, a missing Finance login or a bank line that d
 stops at the filed run and reports why in its `stopped` note: the invoice, the bank file and the trace stay in place, but
 the invoice is not shown as paid. `tests/test_demo_veridian.py` checks the cases on a scratch company; run it when the
 browser suite is idle (it shares the test control database).
+
+### Walk the sugar order in the browser
+
+Use an isolated synthetic Veridian company. For the exact quantities below, start with the standard reset's opening
+balances; a previous receipt, reservation or ERP sync can change the quantity available to set aside.
+
+1. **Planner (`planner@`)** — Open **Requests → New request**, pick **Refined cane sugar (powdered)** (`RM-SUGAR`),
+   enter **1,700 KGS** for **Biscuit plant, Bengaluru** (`PLT-BLR`), and **Save as draft**. Under **My material needs**,
+   record the `MR-…` number. It initially says **Waiting for the store to check**.
+2. **Store (`store@`)** — Open the proposed **Store check** for that material number and confirm it. The verified
+   fixture sets aside **700 KGS** and makes one draft purchase request for **1,000 KGS**. Record the `REQ-…` number.
+3. **Planner** — Reload **Requests** to see **Checked by the store**. Open the linked requisition by its number and
+   select **Submit for approval**. **Plant Head (`planthead@`)** opens the request and selects **Approve**.
+4. **System → raw-material buyer (`rmbuyer@`)** — Let the job worker run. Open the linked **Purchase order** and
+   check **Touchless**, supplier **Tungabhadra Sugar Works**, `CNT-0001`, and **₹48,300** including GST. The system
+   issues and sends the order; the buyer does not have to confirm dispatch.
+
+```text
+Planner saves material need → Store confirms 700 KGS from stock → Draft PR for 1,000 KGS
+    → Planner submits → Plant Head approves → System issues and sends the ₹48,300 PO
+```
+
+To show the ERP separately, sign in as `admin@`, open **Data → Integrations**, select **SAP S/4HANA (simulated)**,
+then **Test connection → Sync now**. Review the five entities and the two refused stock rows in the sync run. The
+simulation reads the synthetic ERP export; no manual ERP upload or live SAP credentials are involved.
+
+To review the rest of the populated flow, follow the printed document numbers. `pmbuyer@` opens the awarded
+**Quotations** record; `store@` opens **Goods receipt**; `qa@` opens **Stock → Batches** to see the verified certificate;
+`planner@` opens **Confirm services → Your confirmations**; `ap@` opens the paid invoice and `finance@` opens the
+payment run showing **Settled by the bank**. The bank statement is a separate step: recording the UTR alone leaves
+the payment open.
+
+The browser run exercised the sugar request through dispatch, and confirmed that the populated downstream records
+are visible to the named roles. The API-driven populate tests verify the downstream writes; opening those records in
+the browser does not constitute replaying the transaction actions.
