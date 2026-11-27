@@ -531,6 +531,41 @@ def test_the_api_lets_a_store_person_receive_and_nobody_else(store: Session, out
     assert client.get("/api/receipts").status_code == 401
 
 
+def test_the_waiting_lines_say_which_goods_need_a_batch_and_a_certificate(
+    store: Session,
+    outbox: Outbox,  # noqa: F811
+) -> None:
+    """RM lots need a certificate, PM lots do not, and goods kept without a batch ask for none of it."""
+    # given three goods still to receive: a batch-controlled RM, a batch-controlled PM and an ordinary line
+    store.execute(text("update item_category set certificate_required = true where code = 'C1'"))
+    store.execute(text("update item set batch_controlled = true, shelf_life_days = 180 where code = 'A'"))
+    store.execute(text("update item set batch_controlled = true where code = 'D'"))
+    store.commit()
+    _sent(store, item="A", qty="10", price="100", cat="C1")
+    _sent(store, item="D", qty="11", price="120", cat="C2")
+    _sent(store, item="B", qty="12", price="130", cat="C1")
+    slug, sfx = store.info["slug"], store.info["sfx"]
+    keeper = users.create_user(slug, f"keeper{sfx}@x.example", PASSWORD, "A Store", "Store")
+    h_store = _headers(slug, keeper, "Store")
+
+    waiting = client.get("/api/receiving/waiting", headers=h_store).json()
+    lines = {ln["item_code"]: ln for w in waiting for ln in w["lines"]}
+
+    # then the goods receipt can see what each line will ask for, without losing anything it read before
+    assert len(lines) == 3
+    assert {
+        item: (ln["batch_controlled"], ln["certificate_required"], ln["shelf_life_days"]) for item, ln in lines.items()
+    } == {
+        "A": (True, True, 180),
+        "D": (True, False, None),
+        "B": (False, False, None),
+    }
+    assert all(
+        {"line_no", "item_code", "ordered", "received", "uom", "serialised", "due", "late"} <= ln.keys()
+        for ln in lines.values()
+    )
+
+
 @pytest.mark.parametrize(
     ("body", "code"),
     [

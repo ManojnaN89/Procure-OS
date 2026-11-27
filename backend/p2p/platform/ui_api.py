@@ -1932,7 +1932,10 @@ def goods_waiting(db: Db, ctx: Ctx) -> list[dict[str, Any]]:
         lines = _rows(
             db,
             "select l.line_no, l.description, l.item_code, l.qty, l.uom, l.received_qty, l.promised_date, l.need_by, "
-            "coalesce(i.serialised, false) as serialised from po_line l left join item i on i.code = l.item_code "
+            "coalesce(i.serialised, false) as serialised, coalesce(i.batch_controlled, false) as batch_controlled, "
+            "coalesce(c.certificate_required, false) as certificate_required, i.shelf_life_days "
+            "from po_line l left join item i on i.code = l.item_code "
+            "left join item_category c on c.code = i.category_code "
             "where l.po_no = :n and l.status in ('open', 'part_received') order by l.line_no",
             n=o["no"],
         )
@@ -1957,6 +1960,10 @@ def goods_waiting(db: Db, ctx: Ctx) -> list[dict[str, Any]]:
                         "received": _qty(ln["received_qty"]),
                         "uom": ln["uom"],
                         "serialised": bool(ln["serialised"]),
+                        # a certificate belongs to a batch, so a non-batch line never asks for one
+                        "batch_controlled": bool(ln["batch_controlled"]),
+                        "certificate_required": bool(ln["batch_controlled"]) and bool(ln["certificate_required"]),
+                        "shelf_life_days": None if ln["shelf_life_days"] is None else int(ln["shelf_life_days"]),
                         **_due(ln),
                         "late": _late(ln, today),
                     }
