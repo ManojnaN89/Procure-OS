@@ -1,6 +1,6 @@
 // What suppliers wrote about an order or a quotation request, what the system took it to be, and what it did.
-// Shown on the order and the RFQ page. Without po.send the panel stays with one line saying who may read the mail;
-// a buyer's panel is filled from the server, which still refuses the read to anyone else.
+// Shown on the order and the RFQ page. The card and the promised dates are read-only for every role; the mail itself
+// is a buyer's, and the server still refuses that read to anyone else.
 //
 // The reading's confidence is never printed beside the message: it is a property of the model that read it, not a
 // decision figure, so it lives inside "Why?" with the evidence. Every sentence here is words the server sent or a
@@ -87,14 +87,53 @@ const SupplierMessages = {
     return `${Math.round(value * 100)}%`;
   },
 
-  /** Fills `box` with the panel for an order ("orders") or a quotation request ("rfqs"). Without po.send the panel stays, with one line saying who reads the mail. */
+  /** The promise table, one shape for every role: the dates a supplier gave for each line of an order. */
+  promiseTable(commitments, always = false) {
+    if (!commitments.length && !always) return "";
+    return `<div style="margin-top:var(--space-4);">
+        <h3 class="card-title" style="font-size:var(--text-sm);">What the supplier promised</h3>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead><tr><th>Line</th><th>Promised date</th><th>Quantity</th><th>Note</th></tr></thead>
+            <tbody>${commitments.length ? commitments.map((c) => `<tr>
+              <td>${c.po_line_no ? this.esc(c.po_line_no) : "—"}</td>
+              <td>${c.promised_date ? this.esc(formatDate(c.promised_date)) : "—"}</td>
+              <td class="num">${c.promised_qty !== null && c.promised_qty !== undefined && c.promised_qty !== "" ? this.esc(formatQty(c.promised_qty)) : "—"}</td>
+              <td>${c.note ? `“${this.esc(c.note)}”` : ""}</td>
+            </tr>`).join("") : '<tr><td colspan="4" class="cell-muted">No date has been promised for this order yet.</td></tr>'}</tbody>
+          </table>
+        </div>
+      </div>`;
+  },
+
+  /**
+   * The line dates already on the order page. The mail endpoint is buyer-only, so a role that may read the order but
+   * not the mail gets those dates from the document already loaded there, with no second request and no invented
+   * quantity or note.
+   */
+  orderPromises(ref) {
+    const view = typeof PurchaseOrdersView !== "undefined" ? PurchaseOrdersView : null;
+    const po = view && view.po && String(view.po.id || view.po.no) === String(ref) ? view.po : null;
+    return (po && Array.isArray(po.lines) ? po.lines : []).filter((line) => line.promised_date).map((line) => ({
+      po_line_no: line.line_no,
+      promised_date: line.promised_date,
+      promised_qty: null,
+      note: null,
+    }));
+  },
+
+  /** Fills `box` with the panel for an order ("orders") or a quotation request ("rfqs"). Only the mail is buyer-only. */
   async mount(box, kind, ref) {
     if (!box) return;
     if (!Auth.can("po.send")) {
-      // the panel is on screen for everyone; only the mail inside it is a buyer's
+      // the card and the promise table stay for every role; the mail list and chase controls do not
       box.innerHTML = `<section class="card" id="supplierMessagesPanel" aria-labelledby="supplierMessagesTitle">
-        <div class="card-head"><div><h2 class="card-title" id="supplierMessagesTitle">Supplier messages</h2></div></div>
-        <div class="card-body"><p class="cell-muted">Only buyers read and chase supplier mail.</p></div>
+        <div class="card-head"><div><h2 class="card-title" id="supplierMessagesTitle">Supplier messages</h2>
+          <p class="card-sub">What the supplier wrote, how it was read and what the system did. Nothing is sent without a person.</p></div></div>
+        <div class="card-body">
+          ${kind === "orders" ? this.promiseTable(this.orderPromises(ref), true) : ""}
+          <p class="cell-muted" style="margin-top:var(--space-4);">Only buyers read and chase supplier mail.</p>
+        </div>
       </section>`;
       return;
     }
@@ -130,22 +169,7 @@ const SupplierMessages = {
     }
 
     const rows = messages.map((m) => this.message(m)).join("");
-    const promises = commitments.length
-      ? `<div style="margin-top:var(--space-4);">
-          <h3 class="card-title" style="font-size:var(--text-sm);">What the supplier promised</h3>
-          <div class="table-wrap">
-            <table class="data-table">
-              <thead><tr><th>Line</th><th>Promised date</th><th>Quantity</th><th>Note</th></tr></thead>
-              <tbody>${commitments.map((c) => `<tr>
-                <td>${c.po_line_no ? this.esc(c.po_line_no) : "—"}</td>
-                <td>${c.promised_date ? this.esc(formatDate(c.promised_date)) : "—"}</td>
-                <td class="num">${c.promised_qty !== null && c.promised_qty !== undefined && c.promised_qty !== "" ? this.esc(formatQty(c.promised_qty)) : "—"}</td>
-                <td>${c.note ? `“${this.esc(c.note)}”` : ""}</td>
-              </tr>`).join("")}</tbody>
-            </table>
-          </div>
-        </div>`
-      : "";
+    const promises = this.promiseTable(commitments);
     const chases = chasers.length
       ? `<div style="margin-top:var(--space-4);">
           <h3 class="card-title" style="font-size:var(--text-sm);">Reminders sent</h3>
@@ -186,6 +210,7 @@ const SupplierMessages = {
             compact: true,
             icon: "ti-mail",
           })}
+          <p class="cell-muted" style="margin-top:var(--space-4);font-size:var(--text-sm);">Only buyers read and chase supplier mail.</p>
           ${promises}
           ${chases}
           ${quoteNote}

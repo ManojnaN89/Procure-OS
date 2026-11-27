@@ -329,12 +329,12 @@ const VendorsView = {
           ${this.FIELDS.map(([key, label, kind]) => this.field(key, label, kind, fields[key], terms, !profile.can_edit || frozen.has(key))).join("")}
         </div>
         ${frozen.size ? '<p class="help">PAN, GST and MSME details are locked while the supplier is in use. Put it under review first.</p>' : ""}
-        ${profile.can_edit ? '<div class="form-actions"><button type="submit" class="btn btn-primary" id="saveSupplierDetails">Save details</button><span id="detailsNote" class="field-error" role="alert"></span></div>' : ""}
+        <div class="form-actions">${profile.can_edit ? '<button type="submit" class="btn btn-primary" id="saveSupplierDetails">Save details</button>' : ""}<span id="detailsNote" class="field-error" role="alert"></span></div>
       </form>
       <p class="help">The bank account this supplier is paid into is its own tab, with its own checks. Additional registered contacts are kept by the supplier master import; the primary contact above is the one this record edits.</p>`,
     });
     const form = box.querySelector("#supplierDetailsForm");
-    if (form) form.addEventListener("submit", async (event) => {
+    if (form && profile.can_edit) form.addEventListener("submit", async (event) => {
       event.preventDefault();
       const note = box.querySelector("#detailsNote");
       const button = box.querySelector("#saveSupplierDetails");
@@ -368,27 +368,27 @@ const VendorsView = {
           <div><dt>IFSC</dt><dd>${this.esc(bank.ifsc)}</dd></div>
           <div><dt>State</dt><dd>${verified}</dd></div>
         </dl>` : '<p class="cell-muted">No bank account is on file.</p>'}
-        ${profile.can_verify_bank && bank ? `<div class="form-actions"><button type="button" class="btn" id="openBankVerify" aria-expanded="false" aria-controls="bankVerifyWrap">Verify this account</button></div>
+        ${bank ? `<div class="form-actions">${profile.can_verify_bank ? '<button type="button" class="btn" id="openBankVerify" aria-expanded="false" aria-controls="bankVerifyWrap">Verify this account</button>' : ""}</div>
         <div id="bankVerifyWrap" hidden>
-          <form id="bankVerifyForm" class="form-grid">
+          ${profile.can_verify_bank ? `<form id="bankVerifyForm" class="form-grid">
             <label>How it was checked<select name="bankMethod">${(profile.bank_methods || []).map((method) => `<option value="${this.esc(method)}">${this.esc(String(method).replace(/_/g, " "))}</option>`).join("")}</select></label>
             <label>Proof the account was checked against<input type="file" name="proof" accept=".pdf,.png,.jpg,.jpeg" required></label>
             <div class="form-actions"><button type="submit" class="btn btn-primary" id="verifySupplierBank">Verify bank account</button></div>
-            <span id="bankVerifyNote" class="field-error" role="alert"></span>
-          </form>
+          </form>` : ""}
+          <span id="bankVerifyNote" class="field-error" role="alert"></span>
           <p class="help">A person other than the one who recorded the account checks it, and the proof is kept with the record.</p>
         </div>` : ""}
-        ${profile.can_edit ? `<div class="form-actions"><button type="button" class="btn" id="openBankChange" aria-expanded="false" aria-controls="bankChangeWrap">${supplier.status === "draft" ? "Set a bank account" : "Ask to change the account"}</button></div>
+        <div class="form-actions">${profile.can_edit ? `<button type="button" class="btn" id="openBankChange" aria-expanded="false" aria-controls="bankChangeWrap">${supplier.status === "draft" ? "Set a bank account" : "Ask to change the account"}</button>` : ""}</div>
         <div id="bankChangeWrap" hidden>
-          <form id="bankChangeForm" class="form-grid">
+          ${profile.can_edit ? `<form id="bankChangeForm" class="form-grid">
             <label>New account number<input name="account_no" autocomplete="off" required></label>
             <label>IFSC<input name="ifsc" autocomplete="off" required></label>
             ${supplier.status !== "draft" ? '<label>Reason for the change<input name="reason" required></label>' : ""}
             <div class="form-actions"><button type="submit" class="btn" id="changeSupplierBank">${supplier.status === "draft" ? "Set bank account" : "Ask to change bank account"}</button></div>
-            <span id="bankChangeNote" class="field-error" role="alert"></span>
-          </form>
+          </form>` : ""}
+          <span id="bankChangeNote" class="field-error" role="alert"></span>
           ${supplier.status !== "draft" ? '<p class="help">For a supplier in use, another person approves the change and the new proof is checked again.</p>' : ""}
-        </div>` : ""}`,
+        </div>`,
     });
     this.revealOn(box.querySelector("#openBankVerify"), "bankVerifyWrap");
     this.revealOn(box.querySelector("#openBankChange"), "bankChangeWrap");
@@ -455,16 +455,16 @@ const VendorsView = {
       actions: supplier.can_add_documents ? '<button type="button" class="btn btn-sm" id="openDocumentAdd" aria-expanded="false" aria-controls="documentAddWrap">Add document</button>' : "",
       body: `${problemHtml}
         ${rows ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Document</th><th>Number</th><th>Expires</th><th>Scan</th><th>Check</th></tr></thead><tbody>${rows}</tbody></table></div>` : '<p class="cell-muted">No documents are on file.</p>'}
-        ${supplier.can_add_documents ? `<div id="documentAddWrap" hidden style="margin-top:var(--space-3);">
-          <form id="documentAddForm" class="form-grid">
+        <div id="documentAddWrap" hidden style="margin-top:var(--space-3);">
+          ${supplier.can_add_documents ? `<form id="documentAddForm" class="form-grid">
             <label>Document type<select name="type"><option value="pan">PAN card</option><option value="gst_cert">GST certificate</option><option value="udyam">Udyam certificate</option><option value="cancelled_cheque">Bank proof</option><option value="msme_agreement">MSME agreement</option><option value="iso">ISO certificate</option><option value="licence">Licence</option><option value="insurance">Insurance</option></select></label>
             <label>Number<input name="number"></label>
             <label>Expires on<input type="date" name="expires_on"></label>
             <div class="form-actions"><button type="submit" class="btn btn-primary" id="addSupplierDocument">Add document</button></div>
-            <span id="documentNote" class="field-error" role="alert"></span>
-          </form>
+          </form>` : ""}
+          <span id="documentNote" class="field-error" role="alert"></span>
           <p class="help">Add the document, then attach its scan. A person other than the one who added it verifies it against the original.</p>
-        </div>` : ""}`,
+        </div>`,
     });
     const note = (text) => this.showNote(box, "documentNote", text);
     this.revealOn(box.querySelector("#openDocumentAdd"), "documentAddWrap");
@@ -561,7 +561,7 @@ const VendorsView = {
       title: "Category and region scope",
       sub: "Where this supplier is approved to quote, and from when.",
       body: `${rows.length ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Category</th><th>From</th><th>Where</th></tr></thead><tbody>${rows.map((row) => `<tr><td>${this.esc(row.code)}</td><td>${row.approved_from ? this.esc(formatDate(row.approved_from)) : "—"}</td><td>${this.esc(row.where)}</td></tr>`).join("")}</tbody></table></div>` : '<p class="cell-muted">Not approved for any category. It cannot be asked to quote.</p>'}
-        ${supplier.can_propose ? '<div style="margin-top:var(--space-3);"><button type="button" class="btn" id="openSupplierScope">Ask for a scope change</button></div><div id="supplierScopeForm"></div>' : ""}`,
+        <div style="margin-top:var(--space-3);">${supplier.can_propose ? '<button type="button" class="btn" id="openSupplierScope">Ask for a scope change</button>' : ""}</div><div id="supplierScopeForm"></div>`,
     });
     const open = box.querySelector("#openSupplierScope");
     if (!open) return;
@@ -619,7 +619,7 @@ const VendorsView = {
           <td>${this.esc(price.where || "everywhere")}</td>
           <td>${price.valid_from ? this.esc(formatDate(price.valid_from)) : "—"} → ${price.valid_to ? this.esc(formatDate(price.valid_to)) : "—"}</td>
           <td>${this.esc(price.version)} ${price.status === "draft" ? UI.pill("Draft", "waiting") : price.status === "active" ? UI.pill("In force", "done") : this.esc(price.status)}</td>
-          <td>${this.may("price.view") ? `<button type="button" class="btn btn-sm supplier-price-view" data-item="${this.esc(price.item_code)}" data-location="${this.esc(price.location_code || "")}">Price view</button>` : `<span class="cell-muted">—</span>`}</td>
+          <td><button type="button" class="btn btn-sm supplier-price-view" data-item="${this.esc(price.item_code)}" data-location="${this.esc(price.location_code || "")}"${this.may("price.view") ? "" : ' disabled title="Only a role with price view can open this."'}>Price view</button></td>
         </tr>`).join("")}</tbody></table></div>`
       : UI.emptyState({ title: "No price records yet", text: "The contract exists, but no price version has been entered.", compact: true, icon: "ti-file-invoice" });
     box.innerHTML = UI.card({ title: "Contract prices", sub: "Each price type stays separate. A draft version is not in force.", body: `${results.some((result) => result.status === "rejected") ? UI.callout("warning", "Some contracts could not load", "The prices that did load are shown below.") : ""}${body}<div id="supplierPriceView"></div>` });
@@ -668,16 +668,25 @@ const VendorsView = {
     if (!box) return;
     const transitions = ({ draft: [["active", "Activate"]], active: [["blocked", "Block"], ["draft", "Put under review"]], blocked: [["active", "Reactivate"]], prospect: [["active", "Activate"], ["blocked", "Block"]] })[supplier.status] || [];
     const pending = supplier.pending_change;
-    const actions = supplier.can_propose && !pending && transitions.length
+    // one bar for every role: the fields and button belong to a person who may propose, the bar belongs to the page
+    const canChange = supplier.can_propose && !pending && transitions.length > 0;
+    const actions = canChange
       ? `<label class="field" for="supplierStatusTo"><span>Requested status</span><select id="supplierStatusTo">${transitions.map(([value, label]) => `<option value="${value}">${label}</option>`).join("")}</select></label>
          <label class="field" for="supplierStatusReason"><span>Reason</span><input id="supplierStatusReason" required></label>`
       : "";
-    const buttons = supplier.can_propose && !pending && transitions.length ? '<button type="button" class="btn btn-primary" id="sendSupplierStatus">Send for approval</button>' : "";
+    const buttons = canChange ? '<button type="button" class="btn btn-primary" id="sendSupplierStatus">Send for approval</button>' : "";
+    const note = !supplier.can_propose
+      ? "You do not have permission to propose a supplier status change."
+      : pending
+        ? "A change is waiting for approval. Nothing can be proposed again until it is decided."
+        : transitions.length
+          ? "Another person with the right permission approves this change."
+          : "No status change is available for the current state.";
     box.innerHTML = UI.card({
       title: "Supplier status",
       sub: "A status change is a proposal. It never applies itself.",
       body: `${pending ? UI.callout("warning", "Waiting for approval", `${this.esc(pending.summary)}. Approve it in the <a href="/admin/approvals">Admin approvals</a> screen.`) : ""}
-        ${actions ? UI.decisionBar({ label: "Supplier status decision", note: "Another person with the right permission approves this change.", fields: actions, actions: buttons }) : supplier.can_propose ? '<p class="cell-muted">No status change is available for the current state.</p>' : UI.callout("info", "Read only", "You do not have permission to propose a supplier status change.")}
+        ${UI.decisionBar({ label: "Supplier status decision", note, fields: actions, actions: buttons })}
         <div id="supplierStatusNote" class="field-error" role="alert"></div>`,
     });
     const send = box.querySelector("#sendSupplierStatus");

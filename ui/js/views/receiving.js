@@ -28,23 +28,13 @@ const ReceivingView = {
     return UI.pill(this.QUALITY[quality] || String(quality || "").replace(/_/g, " "), quality === "blocked" ? "blocked" : "waiting", { dot: false });
   },
 
-  /** Place names by code, read once from the masters when the role may read them; a code stays a code otherwise. */
-  async placeNames() {
-    if (this.places) return this.places;
-    const names = {};
-    if (Auth.can("master.view")) {
-      try {
-        (await API.getJSON("/api/masters/locations")).forEach((row) => { names[row.code] = row.name; });
-      } catch { /* the code is shown instead */ }
-    }
-    this.places = names;
-    return names;
-  },
-
-  /** A place as people read it: its name, with the code quietly after it. */
+  /**
+   * A place is shown as its code on every screen and for every role. The receipt reads give the code, not the name,
+   * and the full name would need the masters, which a quality person may not read; one wording keeps the page the
+   * same for the store, the buyer and quality without another request.
+   */
   place(code) {
-    const name = (this.places || {})[code];
-    return name ? `${this.esc(name)} <span class="cell-muted doc-no">${this.esc(code)}</span>` : this.esc(code || "");
+    return this.esc(code || "");
   },
 
   async render(container, params) {
@@ -72,7 +62,6 @@ const ReceivingView = {
       [waiting, receipts] = await Promise.all([
         API.getJSON("/api/receiving/waiting"),
         API.getJSON("/api/receipts"),
-        this.placeNames(),
       ]);
     } catch {
       const wrap = document.getElementById("waitingWrap");
@@ -369,7 +358,6 @@ const ReceivingView = {
       receipt = await API.getJSON(`/api/receipts/${encodeURIComponent(id)}`);
       [order] = await Promise.all([
         API.getJSON(`/api/purchase-orders/${encodeURIComponent(receipt.po_no)}`).catch(() => ({})),
-        this.placeNames(),
       ]);
       receipt.supplier = order.supplier;
     } catch {
