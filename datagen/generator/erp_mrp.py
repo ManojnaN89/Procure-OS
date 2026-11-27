@@ -61,7 +61,7 @@ BOM = [
     "parent_item_code", "version", "effective_from", "status", "line_no", "component_item_code", "qty_per", "uom",
     "scrap_pct", "bom_type", "batch_qty", "yield_pct",
 ]  # fmt: skip
-STOCK = ["item_code", "location_code", "qty"]
+STOCK = ["item_code", "location_code", "qty", "uom"]
 OPEN_POS = [
     "po_no",
     "supplier_code",
@@ -231,19 +231,30 @@ def _incoming(profile: Any) -> dict[str, list[tuple[date, Decimal]]]:
     return promised
 
 
+def _demo_refusals(profile: Any) -> list[dict[str, Any]]:
+    """Rows the demo plants in ERP files for the platform to refuse; the oracle never reads them as stock."""
+    return list((profile.data.get("demo_refusals") or {}).get("stock_on_hand") or [])
+
+
 def _stock(profile: Any) -> list[dict[str, str]]:
     """Usable stock on hand at the plant, item by item: quarantine and blocked lots are not stock the planner can use."""
     plant = str(profile["mrp"]["plant"])
-    usable = _usable(profile)
-    return [
+    usable, facts = _usable(profile), _facts(profile)
+    rows = [
         {
             "item_code": item["code"],
             "location_code": plant,
             "qty": _q(usable[item["code"]]),
+            "uom": facts[item["code"]]["uom"],
         }
         for item in profile["items"]
         if item["code"] in profile["mrp"]["items"] and usable.get(item["code"], Decimal(0)) > 0
     ]
+    rows += [
+        {"item_code": str(row["item_code"]), "location_code": plant, "qty": str(row["qty"]), "uom": str(row["uom"])}
+        for row in _demo_refusals(profile)
+    ]
+    return rows
 
 
 def _open_pos(profile: Any) -> list[dict[str, str]]:
@@ -418,7 +429,9 @@ def problems(out: Path, profile: Any) -> list[str]:
         # a file with no rows is a file with no data (`bom.csv` of a company that buys everything), and still has to
         # carry the contract's header
         first = (folder / f"{name}.csv").read_text(encoding="utf-8").splitlines()[:1]
-        if not first or [cell.strip() for cell in first[0].split(",")] != header:
+        # the unit of a stock row is optional: files written before it was added still have the three-column header
+        accepted = (header, header[:-1]) if name == "stock_on_hand" else (header,)
+        if not first or [cell.strip() for cell in first[0].split(",")] not in accepted:
             found.append(f"erp/{name}.csv does not have the contract's header")
     known = {row["code"] for row in t["items"]}
     facts = _facts(profile)
@@ -448,9 +461,17 @@ def problems(out: Path, profile: Any) -> list[str]:
             found.append(f"erp/bom.csv: {row['parent_item_code']} has a yield outside 0 to 100")
         if Decimal(row["qty_per"]) <= 0 or not Decimal(0) <= Decimal(row["scrap_pct"]) < 100:
             found.append(f"erp/bom.csv: {row['parent_item_code']} line {row['line_no']} has no quantity or bad scrap")
+    planted = {(str(r["item_code"]), str(r["qty"]), str(r["uom"])) for r in _demo_refusals(profile)}
+    seen_refusals = set()
     for row in t["stock_on_hand"]:
+        key = (row["item_code"], row["qty"], row.get("uom", ""))
+        if key in planted:  # a row the demo plants for the platform to refuse: not stock for the oracle
+            seen_refusals.add(key)
+            continue
         if row["item_code"] not in known or Decimal(row["qty"]) <= 0:
             found.append(f"erp/stock_on_hand.csv: {row['item_code']} {row['qty']} is not usable stock of an item")
+    for key in sorted(planted - seen_refusals):
+        found.append(f"erp/stock_on_hand.csv: the planted refusal {key} is missing")
     for row in t["open_pos"]:
         if row["item_code"] not in known or row["status"] != "acknowledged":
             found.append(f"erp/open_pos.csv: {row['po_no']} is not an acknowledged order for an item of the plan")

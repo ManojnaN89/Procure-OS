@@ -292,19 +292,22 @@ It refuses a company that already has requests. To go back to the empty company 
 ## The FMCG company: Veridian Consumer Foods (biscuits)
 
 `python -m p2p.cli demo reset veridian --mrp` builds **Veridian Consumer Foods Pvt Ltd**: one biscuit plant at
-Bengaluru (two lines) and a co-packer store at Tumakuru, thirteen people, twenty-five raw materials, fifteen packaging
-materials, four SKUs and four doughs, and a year of buying history from 1 November 2025 to 31 October 2026. The
-formula (recipe) bill of materials is the new part: a dough is planned in 250 kg batches and a SKU in batches of cases,
-each batch losing its `yield_pct` (96%) to
-baking and packing, so the plan is rounded up to whole batches and every material is claimed once per batch started.
-Packaging is part of the SKU's own bill, bought by quotation because the artwork is specific.
+Bengaluru (two lines) and a co-packer store at Tumakuru, fourteen people, twenty-five raw materials, fifteen packaging
+materials, four batch-controlled SKUs and four batch-controlled doughs, and a year of buying history from 1 November 2025
+to 31 October 2026. The formula (recipe) bill of materials is the new part: a dough is planned in 250 kg batches and a SKU
+in batches of cases, each batch losing its `yield_pct` (96%) to baking and packing, so the plan is rounded up to whole
+batches and every material is claimed once per batch started. Packaging is part of the SKU's own bill, bought by
+quotation because the artwork is specific. Raw materials belong to the raw-material buyer and packaging to the
+packaging buyer; both the quality analyst and the QA manager sign in as Quality, and the line operator is a requester
+only.
 
 | Log in as (`@veridian.example`) | Role | Does |
 |---|---|---|
 | admin@ | Admin (ERP administrator) | Syncs the ERP, reads the master data |
 | planner@ | Planner | Runs MRP, releases the buy items to the store |
 | store@ | Store (RM and PM stores) | Confirms the stock check, receives, releases batches |
-| qa@ | Quality | Releases a batch against its COA |
+| qa@ / quality@ | Quality | Releases a batch against its COA |
+| operator@ | Requester (line operator) | Raises requests for the biscuit lines |
 | rmbuyer@ / pmbuyer@ | Buyer | Sources commodities against the rate contracts, packaging by RFQ |
 | planthead@ | Approver (Plant Head) | Approves requests from ?10,000 to ?1,00,000 |
 | purchasehead@ | Approver (Purchase Head) | Approves orders to ?5,00,000, price variances |
@@ -327,6 +330,11 @@ not the stock history. The store starts with 30 kg of cocoa in quarantine for wa
 after a cold-store failure, alongside eight dated batches, one of them expiring on 28 November 2026; the QA release of
 the cocoa is worked out in `truth/stock_scenarios.json` and `truth/truth_stock_position.csv`. No invoice problems are
 planted in the history, and the cutover carries the unpaid invoices and the tax adviser's YTD services but no advance.
+
+Two verified market benchmarks, one for sugar and one for palm, give the price review evidence to compare the contracts
+against. The ERP's `stock_on_hand.csv` now carries each row's unit and two planted rows the sync refuses: maida at
+`2.0000 MTS`, for which no conversion to KGS exists, and sugar at `-1.0000 KGS`, a negative count. The worked MRP figures
+use the good stock, not those rows.
 
 The worked figures (independent of the engine) are in `data/datasets/veridian-v1/erp/mrp_expected.csv` and
 `truth/truth_mrp_oracle.csv`; `python evals/run.py --only E262,E263` checks the arithmetic and the path.

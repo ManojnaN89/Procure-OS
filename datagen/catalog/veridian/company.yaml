@@ -69,6 +69,7 @@ departments:
 # login is the part of the email before the @; roles are the jobs held in the organisation's own table
 people:
   - {code: U13, name: Nandini Rao, designation: Demand and Production Planner, department: PRD, manager: U02, limit: "0.00", login: planner, roles: [requester, planner]}
+  - {code: U14, name: Ramesh Kumar, designation: Biscuit Line Operator, department: PRD, manager: U02, limit: "0.00", login: operator, roles: [requester]}
   - {code: U02, name: Suresh Gowda, designation: Plant Head, department: MGT, manager: U09, limit: "500000.00", login: planthead, roles: [requester, approver]}
   - {code: U03, name: Kavya Shetty, designation: Raw Material Buyer, department: PUR, manager: U08, limit: "0.00", login: rmbuyer, roles: [requester, buyer]}
   - {code: U04, name: Arvind Kamath, designation: Packaging Buyer, department: PUR, manager: U08, limit: "0.00", login: pmbuyer, roles: [requester, buyer]}
@@ -80,7 +81,7 @@ people:
   - {code: U10, name: Divya Prasad, designation: AP Executive, department: FIN, manager: U07, limit: "0.00", login: ap, roles: [requester, ap]}
   - {code: U11, name: Kiran Bhat, designation: ERP Administrator, department: FIN, manager: U07, limit: "0.00", login: admin, roles: [requester, admin]}
   - {code: U12, name: Anitha Kulkarni, designation: Systems Administrator, department: MGT, manager: U07, limit: "0.00", login: admin2, roles: [requester, admin]}
-  - {code: U01, name: Vinay Kumar, designation: Quality Analyst, department: QA, manager: U06, limit: "0.00", login: quality, roles: [requester]}
+  - {code: U01, name: Vinay Kumar, designation: Quality Analyst, department: QA, manager: U06, limit: "0.00", login: quality, roles: [requester, quality]}
 
 approver_roles:
   - [plant_head, location_head, null]
@@ -209,13 +210,13 @@ budgets:
 
 categories:
   # inspection: every goods receipt is checked before its batch is used; certificate: the batch arrives with a COA
-  - {code: RM, name: Raw materials, kind: goods, gl: 1410, stocked: true, approval_category: materials, tds: 194Q, inspection: true, certificate: true, docs: "gst_cert;pan;fssai_licence"}
-  - {code: PM, name: Packaging materials, kind: goods, gl: 1420, stocked: true, approval_category: materials, tds: 194Q, inspection: true, docs: "gst_cert;pan;fssai_licence"}
-  - {code: FGM, name: Finished goods and dough, kind: goods, gl: 1410, stocked: true, approval_category: materials, tds: 194Q}
-  - {code: MRO, name: Engineering spares, kind: goods, gl: 1430, stocked: true, approval_category: mro, tds: 194Q}
-  - {code: SRV, name: Job work and services, kind: service, gl: 5240, stocked: false, approval_category: services, tds: 194C}
-  - {code: UTL, name: Utilities and telecom, kind: service, gl: 5460, stocked: false, approval_category: services, tds: 194J(a)}
-  - {code: PRF, name: Professional fees, kind: service, gl: 5410, stocked: false, approval_category: services, tds: 194J(b)}
+  - {code: RM, name: Raw materials, kind: goods, gl: 1410, stocked: true, approval_category: materials, tds: 194Q, buyer: U03, inspection: true, certificate: true, docs: "gst_cert;pan;fssai_licence"}
+  - {code: PM, name: Packaging materials, kind: goods, gl: 1420, stocked: true, approval_category: materials, tds: 194Q, buyer: U04, inspection: true, docs: "gst_cert;pan;fssai_licence"}
+  - {code: FGM, name: Finished goods and dough, kind: goods, gl: 1410, stocked: true, approval_category: materials, tds: 194Q, buyer: U03}
+  - {code: MRO, name: Engineering spares, kind: goods, gl: 1430, stocked: true, approval_category: mro, tds: 194Q, buyer: U03}
+  - {code: SRV, name: Job work and services, kind: service, gl: 5240, stocked: false, approval_category: services, tds: 194C, buyer: U03}
+  - {code: UTL, name: Utilities and telecom, kind: service, gl: 5460, stocked: false, approval_category: services, tds: 194J(a), buyer: U04}
+  - {code: PRF, name: Professional fees, kind: service, gl: 5410, stocked: false, approval_category: services, tds: 194J(b), buyer: U08}
 
 non_po_rules:
   - {category: UTL, version: 1, effective_from: "2025-04-01", enabled: true, max_value: "50000.00", supporting_doc: "", note: Broadband at the plant}
@@ -271,14 +272,14 @@ items:
   - {code: PK-PLATE-CC, name: Printing cylinder, choco chip 75 g artwork, description: Engraved gravure cylinder for the CC-75 laminate, category: PM, gl: 5320, unit: NOS, hsn: "844250", gst: [18, 18], price: "9800.00", lead: 21}
 
   # ---- made items: four SKUs and their doughs (not stocked: the store holds materials) ----
-  - {code: FG-CC-75, name: Choco chip cookies 75 g (case of 24), description: Retail case of 24 x 75 g packs, category: FGM, unit: CTN, hsn: "1905", gst: [18, 5], price: "780.00", lead: 2}
-  - {code: FG-BT-150, name: Butter cookies 150 g (case of 12), description: Retail case of 12 x 150 g packs, category: FGM, unit: CTN, hsn: "1905", gst: [18, 5], price: "1080.00", lead: 2}
-  - {code: FG-CS-100, name: Cashew cookies 100 g (case of 24), description: Retail case of 24 x 100 g packs, category: FGM, unit: CTN, hsn: "1905", gst: [18, 5], price: "900.00", lead: 2}
-  - {code: FG-GL-250, name: Glucose biscuits 250 g family pack (case of 12), description: Retail case of 12 x 250 g family packs, category: FGM, unit: CTN, hsn: "1905", gst: [18, 5], price: "640.00", lead: 2}
-  - {code: SF-CC, name: Choco chip dough, description: Mixed dough for the choco chip line, per kg, category: FGM, unit: KGS, hsn: "1901", gst: [18, 5], price: "95.00", lead: 1}
-  - {code: SF-BT, name: Butter dough, description: Mixed dough for the butter cookie line, per kg, category: FGM, unit: KGS, hsn: "1901", gst: [18, 5], price: "160.00", lead: 1}
-  - {code: SF-CS, name: Cashew dough, description: Mixed dough for the cashew cookie line, per kg, category: FGM, unit: KGS, hsn: "1901", gst: [18, 5], price: "120.00", lead: 1}
-  - {code: SF-GL, name: Glucose dough, description: Mixed dough for the glucose biscuit line, per kg, category: FGM, unit: KGS, hsn: "1901", gst: [18, 5], price: "62.00", lead: 1}
+  - {code: FG-CC-75, name: Choco chip cookies 75 g (case of 24), description: Retail case of 24 x 75 g packs, category: FGM, unit: CTN, hsn: "1905", gst: [18, 5], price: "780.00", lead: 2, batch: true}
+  - {code: FG-BT-150, name: Butter cookies 150 g (case of 12), description: Retail case of 12 x 150 g packs, category: FGM, unit: CTN, hsn: "1905", gst: [18, 5], price: "1080.00", lead: 2, batch: true}
+  - {code: FG-CS-100, name: Cashew cookies 100 g (case of 24), description: Retail case of 24 x 100 g packs, category: FGM, unit: CTN, hsn: "1905", gst: [18, 5], price: "900.00", lead: 2, batch: true}
+  - {code: FG-GL-250, name: Glucose biscuits 250 g family pack (case of 12), description: Retail case of 12 x 250 g family packs, category: FGM, unit: CTN, hsn: "1905", gst: [18, 5], price: "640.00", lead: 2, batch: true}
+  - {code: SF-CC, name: Choco chip dough, description: Mixed dough for the choco chip line, per kg, category: FGM, unit: KGS, hsn: "1901", gst: [18, 5], price: "95.00", lead: 1, batch: true}
+  - {code: SF-BT, name: Butter dough, description: Mixed dough for the butter cookie line, per kg, category: FGM, unit: KGS, hsn: "1901", gst: [18, 5], price: "160.00", lead: 1, batch: true}
+  - {code: SF-CS, name: Cashew dough, description: Mixed dough for the cashew cookie line, per kg, category: FGM, unit: KGS, hsn: "1901", gst: [18, 5], price: "120.00", lead: 1, batch: true}
+  - {code: SF-GL, name: Glucose dough, description: Mixed dough for the glucose biscuit line, per kg, category: FGM, unit: KGS, hsn: "1901", gst: [18, 5], price: "62.00", lead: 1, batch: true}
 
   # ---- services ----
   - {code: SV-01, name: Co-packing of the glucose family pack, description: Co-packing job work at Tumakuru, per case, category: SRV, kind: service, unit: CTN, hsn: "998873", gst: [18, 18], gst_confidence: SECONDARY, price: "34.00", lead: 5}
@@ -361,6 +362,29 @@ price_records:
   - {supplier: SUP-013, lead: 5, region: KA, prices: {SV-01: "34.00"}}
   - {supplier: SUP-014, lead: 1, prices: {SV-04: "24000.00"}}
   - {supplier: SUP-015, lead: 5, prices: {SV-05: "150000.00"}}
+
+# Market evidence for the price review (D52): monthly, effective on the month's last day, entered by the raw-material
+# buyer and verified by the purchase head. The sources and the numbers are fictional, made up for the demo.
+benchmarks:
+  entered_by: U03
+  verified_by: U08
+  series:
+    - item: RM-SUGAR
+      uom: KGS
+      basis: delivered
+      region: KA
+      source_kind: index
+      source_name: Karnataka sugar mill gate price (monthly average), Bengaluru commodities bulletin
+      source_ref: Bengaluru sugar bulletin {month}
+      prices: ["45.10", "45.40", "45.20", "45.80", "46.10", "45.90", "46.30", "46.00", "46.40", "46.20", "46.60", "46.50"]
+    - item: RM-PALM
+      uom: KGS
+      basis: delivered
+      region: KA
+      source_kind: price_list
+      source_name: Palm shortening import parity list, Mangaluru traders
+      source_ref: Mangaluru palm list {month}
+      prices: ["109.50", "110.20", "109.80", "111.00", "111.80", "111.20", "112.00", "112.60", "112.10", "113.40", "113.00", "113.80"]
 
 # the ERP's own production plan for four December weeks: production orders as the platform's demand import reads them
 mrp_runs:
@@ -746,7 +770,7 @@ history:
   payment_day: Thu
   planned_buy_by: "2026-09-30"
   people: {requester: U13, receiver: U05, ap: U10, payer: U07, buyer: U03}
-  cost_centre: {RM: CC-RM, PM: CC-RM, FGM: CC-PRD, MRO: CC-MNT, SRV: CC-MNT, UTL: CC-ADM, PRF: CC-ADM}
+  cost_centre: {RM: CC-RM, PM: CC-RM, FGM: CC-PRD, MRO: CC-MNT, SRV: CC-MNT, UTL: CC-ADM, PRF: CC-ADM, SV-01: CC-PRD}
   route:
     reorder_within_days: 90
     reorder_on_time_pct: 80
@@ -784,3 +808,10 @@ history:
     - {item: SV-02, months: all}  # plant housekeeping
     - {item: SV-04, months: all}  # broadband and leased line
   planted: {}
+
+# Two ERP stock rows the platform must refuse: a unit with no conversion for the item, and a negative count. They are
+# planted in the demo file only; the worked MRP answer nets the good stock, never these rows.
+demo_refusals:
+  stock_on_hand:
+    - {item_code: RM-MAIDA, qty: "2.0000", uom: MTS, reason: "MTS has no conversion to KGS for maida"}
+    - {item_code: RM-SUGAR, qty: "-1.0000", uom: KGS, reason: "A stock count cannot be negative"}

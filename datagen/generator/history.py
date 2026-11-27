@@ -137,7 +137,7 @@ class History(Buying):
             for c in self.m["cost_centre"]:
                 if c["department_code"] == department:
                     return c["code"]
-        return str(self.h["cost_centre"][self.items[item]["category_code"]])
+        return str(self.h["cost_centre"].get(item, self.h["cost_centre"][self.items[item]["category_code"]]))
 
     def department_of(self, cc: str) -> str:
         return next(c["department_code"] for c in self.m["cost_centre"] if c["code"] == cc)

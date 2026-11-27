@@ -407,7 +407,7 @@ class MasterWriter:
                     "stocked": str(c["stocked"]).lower(),
                     "capex": "false",
                     "min_quotes": "2",
-                    "buyer_user": buyer,
+                    "buyer_user": c.get("buyer", buyer),
                     "approval_category": c["approval_category"],
                     "required_attributes": "",
                     "required_supplier_docs": c.get("docs", "gst_cert;pan"),

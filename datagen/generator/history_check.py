@@ -320,8 +320,14 @@ class HistoryCheck:
         receivers = defaultdict(set)
         for g in self.t["goods_receipt"]:
             receivers[g["po_no"]].add(g["received_by"])
+        # a service is confirmed by the person who asked for it, not received by the store: it is the requester's
+        # duty, not a second one, so it does not join the receiver in the four-way separation check
+        request_line_of = {(r["po_no"], r["line_no"]): r["request_no"] for r in self.t["po_line"]}
+        asker_of = {r["no"]: r.get("on_behalf_of") or r["requester"] for r in self.t["request"]}
         for s in self.t["service_receipt"]:
-            receivers[s["po_no"]].add(s["accepted_by"])
+            asker = asker_of.get(request_line_of.get((s["po_no"], s["po_line_no"]), ""))
+            if s["accepted_by"] != asker:
+                self.bad(f"service {s['no']} is accepted by {s['accepted_by']}, not its requester {asker}")
         proposer = {r["no"]: r["proposed_by"] for r in self.t["payment_run"]}
         payers = defaultdict(set)
         for p in self.t["payment"]:
