@@ -2,6 +2,7 @@
 revalidates it; a correction may only lower a line; and one company never sees another's checks."""
 
 import uuid
+from datetime import timedelta
 from decimal import Decimal
 
 import pytest
@@ -9,10 +10,12 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 from test_material_requests import APEX, MO1, Apex, _orders, apex, company  # noqa: F401 - fixtures
 
-from p2p.platform import demo, routing, tenants, workspace_api
+from p2p.approvals import workflow
+from p2p.formulas.calendar import business_today
+from p2p.platform import demo, notifications, routing, tenants, workspace_api
 from p2p.platform.sod import user
 from p2p.receiving.stock import post_count
-from p2p.requests import material, stock_check
+from p2p.requests import demand_sources, material, stock_check
 
 D = Decimal
 
@@ -65,6 +68,97 @@ def test_confirming_sets_the_stock_aside_and_raises_the_draft_request(apex: Apex
     assert stock_check.pending(apex.db) == []
     audited = set(apex.db.execute(text("select action from audit_event")).scalars())
     assert {"stock_check.propose", "stock_check.confirm"} <= audited
+
+
+@pytest.mark.parametrize("also_pr_requester", [False, True])
+def test_final_approval_queues_one_notice_per_linked_manual_requester(apex: Apex, also_pr_requester: bool) -> None:
+    db, slug = apex.db, apex.slug
+    today = business_today()
+    store = user(apex.uid("store"))
+    # Three manual needs share a purchase line; another person's need is not linked to the purchase request.
+    manual_nos: list[str] = []
+    for role in ("planner", "planner", "quality", "buyer"):
+        uid = apex.uid(role)
+        code = workflow.org_code_of(db, uid)
+        assert code is not None
+        mr = demand_sources.manual(
+            db,
+            user(uid),
+            person_code=code,
+            department_code="PRD",
+            location_code="PLT-CKN",
+            need_by=today + timedelta(days=14),
+            lines=[demand_sources.ManualLine("RM-08", D(120), "KGS", D(120))],
+            source="Approval notification test",
+            today=today,
+        )
+        db.commit()
+        manual_nos.append(mr.no)
+        if role != "buyer":
+            check = stock_check.propose_one(db, user(uid), mr.no, tenant=slug, today=today)
+            assert check is not None
+            stock_check.confirm(db, store, _id(apex, check), tenant=slug, today=today, submit=False)
+
+    links = db.execute(
+        text(
+            "select b.request_no, b.request_line_no, l.mr_no from material_request_buy b "
+            "join material_request_line l on l.id = b.mr_line_id where b.qty > 0"
+        )
+    ).all()
+    ((no, _),) = {(r[0], r[1]) for r in links}
+    assert {r[2] for r in links} == set(manual_nos[:3])
+    requester, owner = db.execute(text("select requester, owner_code from request where no = :n"), {"n": no}).one()
+    assert requester is None and owner == workflow.org_code_of(db, apex.uid("production"))
+    if also_pr_requester:
+        db.execute(
+            text("update request set requester = :r where no = :n"),
+            {"r": workflow.org_code_of(db, apex.uid("planner")), "n": no},
+        )
+        db.commit()
+
+    # Use the real approval and notification services, rather than asserting on a mocked send call.
+    submitted = workflow.submit(db, slug, no, user(apex.uid("buyer")), today=today)
+    assert submitted.status == "submitted" and submitted.approvers
+    mail_cutoff = db.scalar(text("select coalesce(max(id), 0) from email_message"))
+    note_cutoff = db.scalar(text("select coalesce(max(id), 0) from notification"))
+    for index, approver in enumerate(submitted.approvers, start=1):
+        login = notifications.login_of(db, slug, approver)
+        assert login is not None
+        expected = "approved" if index == len(submitted.approvers) else "submitted"
+        assert workflow.approve(db, slug, no, login) == expected
+
+    params = {"title": f"Request {no} approved", "cutoff": mail_cutoff}
+    mails = db.execute(
+        text(
+            "select to_addr, status, body_text, message_id from email_message "
+            "where id > :cutoff and subject = :title and direction = 'out' order by to_addr"
+        ),
+        params,
+    ).all()
+    assert [(mail.to_addr, mail.status) for mail in mails] == [
+        ("planner@apexpumps.example", "queued"),
+        ("quality@apexpumps.example", "queued"),
+    ]
+    safe_body = "The purchase request for your material shortfall was approved."
+    assert mails[1].body_text == safe_body
+    if also_pr_requester:
+        assert mails[0].body_text.endswith("The buyer takes it from here.")
+    else:
+        assert mails[0].body_text == safe_body
+    queued = db.execute(
+        text("select count(*) from audit_event where action = 'email.queue' and entity_id = any(:ids)"),
+        {"ids": [mail.message_id for mail in mails]},
+    ).scalar_one()
+    assert queued == 2
+    notes = db.execute(
+        text("select user_id, link from notification where id > :cutoff and kind = 'request' and title = :title"),
+        {**params, "cutoff": note_cutoff},
+    ).all()
+    assert len(notes) == 2
+    assert dict(notes) == {
+        apex.uid("quality"): None,
+        apex.uid("planner"): f"#/requisitions/{no}" if also_pr_requester else None,
+    }
 
 
 def test_a_check_whose_stock_moved_is_replaced_and_not_confirmed(apex: Apex) -> None:

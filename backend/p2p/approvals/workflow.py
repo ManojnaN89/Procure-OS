@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 from p2p.approvals import budget, rules
 from p2p.formulas.calendar import business_today
 from p2p.formulas.money import format_inr
-from p2p.platform import audit, notifications, permissions, tasks, users, worker
+from p2p.platform import audit, notifications, permissions, tasks, worker
 from p2p.platform.sod import Actor
 from p2p.requests import structure, versions
 
@@ -58,19 +58,52 @@ def notify_person(
     db: Session, tenant: str | None, code: str | None, kind: str, title: str, body: str = "", *, link: str | None = None
 ) -> bool:
     """Tell a person of the organisation (in the app and by email) if they have a login. False if nobody was told."""
-    if not tenant or not code:
+    if not tenant:
         return False
-    email = db.execute(text("select email from org_user where code = :c and active"), {"c": code}).scalar()
-    user_id = users.user_id_by_email(tenant, str(email)) if email else None
+    user_id = notifications.login_of(db, tenant, code)
     if user_id is None:
         return False
     notifications.notify(db, tenant, user_id, kind, title, body, link=link)
     return True
 
 
-def _tell_requester(db: Session, tenant: str | None, req: dict[str, Any], title: str, body: str) -> None:
-    """The requester hears how their request went; an automatic restock request has no requester and tells nobody."""
-    notify_person(db, tenant, req["requester"], "request", title, body, link=f"#/requisitions/{req['no']}")
+def _tell_requesters(
+    db: Session, tenant: str | None, req: dict[str, Any], title: str, body: str, *, decision: str
+) -> None:
+    """Tell the PR requester and the people whose own material needs the request buys for."""
+    if not tenant:
+        return
+    no = req["no"]
+    requester = notifications.login_of(db, tenant, req["requester"])
+    told: set[int] = set()
+    if requester is not None:
+        notifications.notify(db, tenant, requester, "request", title, body, link=f"#/requisitions/{no}")
+        told.add(requester)
+
+    origins = db.execute(
+        text(
+            "select distinct m.requested_by from material_request_buy b "
+            "join material_request_line l on l.id = b.mr_line_id "
+            "join material_request m on m.no = l.mr_no "
+            "join request_line r on r.request_no = b.request_no and r.line_no = b.request_line_no "
+            "where b.request_no = :n and b.qty > 0 and m.source_kind = 'manual' and m.requested_by is not null "
+            "and m.status <> 'cancelled' and l.status <> 'cancelled' and r.status <> 'cancelled'"
+        ),
+        {"n": no},
+    )
+    for code in origins.scalars().all():
+        login = notifications.login_of(db, tenant, code)
+        if login is not None and login not in told:
+            # A grouped PR may contain other people's lines or decision details, and the originator may not open it.
+            notifications.notify(
+                db,
+                tenant,
+                login,
+                "request",
+                f"Request {no} {decision}",
+                f"The purchase request for your material shortfall was {decision}.",
+            )
+            told.add(login)
 
 
 def _locked(db: Session, no: str) -> dict[str, Any]:
@@ -186,12 +219,13 @@ def submit(db: Session, tenant: str, no: str, actor: Actor, *, today: date | Non
         db.commit()
         worker.enqueue(tenant, "source_request", {"request_no": no})
         queue_forward_buy(db, tenant, no)
-        _tell_requester(
+        _tell_requesters(
             db,
             tenant,
             req,
             f"Request {no} approved",
             "It was within the automatic limit, so it was approved at once. The buyer takes it from here.",
+            decision="approved",
         )
         return Submitted(no, "approved", rule.code, rule.version, reason, [])
 
@@ -440,7 +474,7 @@ def _stale(db: Session, tenant: str, req: dict[str, Any], step: dict[str, Any], 
     db.commit()
     if step["task_id"]:
         tasks.complete_task(db, int(step["task_id"]), user_id)
-    _tell_requester(db, tenant, req, f"Request {no} came back for changes", why)
+    _tell_requesters(db, tenant, req, f"Request {no} came back for changes", why, decision="returned for changes")
     return why
 
 
@@ -546,7 +580,9 @@ def approve(
         tasks.complete_task(db, int(step["task_id"]), user_id)
     if following is None:
         worker.enqueue(tenant, "source_request", {"request_no": no})
-        _tell_requester(db, tenant, req, f"Request {no} approved", f"{who}. The buyer takes it from here.")
+        _tell_requesters(
+            db, tenant, req, f"Request {no} approved", f"{who}. The buyer takes it from here.", decision="approved"
+        )
     if following is not None:
         _open_step(db, tenant, no, req["total_value"], int(following[0]), int(req["approval_round"]))
     return "submitted" if following is not None else "approved"
@@ -688,7 +724,8 @@ def _stop(
     if step["task_id"]:
         tasks.complete_task(db, int(step["task_id"]), user_id)
     verb = "rejected" if status == "rejected" else "returned to you for changes"
-    _tell_requester(db, tenant, req, f"Request {no} {verb}", f"{name_of(db, me)}: {reason}")
+    decision = "rejected" if status == "rejected" else "returned for changes"
+    _tell_requesters(db, tenant, req, f"Request {no} {verb}", f"{name_of(db, me)}: {reason}", decision=decision)
     return status
 
 

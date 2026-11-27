@@ -19,6 +19,7 @@ The system picks the approvers from the company's rules. You do not choose them.
 - You do not need it any more: click **Cancel request** and give a reason. It stops for good, unless the buyer has already started buying it. Then ask the buyer.
 - You need the same again: open the old request (cancelled or not) and click **Copy as a new request**. You get a new draft with the same lines, to check and submit.
 You are told, in the app and by email, when your request is approved, rejected or returned.
+If the store raises a purchase request for your material shortfall, you are also told how that purchase request was decided, without details of anyone else's needs.
 ## Confirm a service
 For a service you asked for (cleaning, maintenance, consulting), you say when it was done. Open **Confirm services**, give the percent done, a quantity or an amount, and click **Confirm**. You can confirm part now and the rest later. At the end of a period you may get an email with a link that does the same; it works once. The supplier is paid only for what you confirm, and someone else approves the invoice.
 ## If it comes back
