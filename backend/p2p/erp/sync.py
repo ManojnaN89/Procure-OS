@@ -72,12 +72,14 @@ class Outcome:
 # ---- the connection ---------------------------------------------------------------------------------------------
 
 
-def _default_dataset() -> Path | None:
-    """The demo dataset the way `platform/demo.py` finds it (its profile's folder), or None when there is no profile."""
+def _default_dataset(slug: str | None) -> Path | None:
+    """The dataset of the demo company this tenant is, or None when no profile describes it. Never another company's."""
+    if not slug:
+        return None
     try:
         from p2p.platform import demo  # noqa: PLC0415 - the generators are not loaded unless a connection is made
 
-        return demo.company(demo.MAIN).dataset
+        return demo.dataset_for(slug)
     except Exception:  # noqa: BLE001 - no profile, no dataset: the caller sets the folder instead
         return None
 
@@ -91,10 +93,10 @@ def ensure_connection(
     name: str | None = None,
     system: str | None = None,
 ) -> int:
-    """The company's ERP connection, made once. Nothing passed: the demo dataset's folder, as the demo resolves it.
+    """The company's ERP connection, made once. Nothing passed: this tenant's own demo dataset, when it has one.
     `name` and `system` label the connection; without them it is called after its connector, never after a demo company."""
     found = db.execute(text("select id, kind, config from erp_connection order by id limit 1")).mappings().first()
-    folder = Path(dataset) if dataset is not None else _default_dataset()
+    folder = Path(dataset) if dataset is not None else _default_dataset(slug)
     if found is not None:
         # the dataset is the simulated ERP's folder; a real connection's own config is never overwritten by it
         if folder is not None and found["kind"] == "simulated" and not (found["config"] or {}).get("dataset"):
@@ -486,7 +488,8 @@ def _stock(db: Session, actor: Actor, rows: list[dict[str, Any]]) -> list[Outcom
             ).scalar()
             have = Decimal(on_hand) if on_hand is not None else Decimal(0)
             if have == qty:
-                out.append(Outcome("stock", key, "loaded", "the shelf already agrees"))
+                # the record's outcome is one of the three the table allows; the reason says nothing was written
+                out.append(Outcome("stock", key, "updated", "the shelf already agrees"))
                 continue
             stock_service.post_count(db, person, item, location, qty, "ERP stock on hand, synced")
             out.append(Outcome("stock", key, "updated", f"{_shown(have)} on the books, {_shown(qty)} at the ERP"))
@@ -602,30 +605,41 @@ def _plan(db: Session, actor: Actor, rows: list[dict[str, Any]], *, source: str)
 # ---- the plan-change event --------------------------------------------------------------------------------------
 
 
-def plan_change(db: Session, actor: Actor, *, product_code: str, qty_delta: Decimal | str) -> dict[str, Any]:
-    """The demo event: the ERP raised (or lowered) how much of a product it wants. The next MRP run shows it."""
+def _open_orders(db: Session) -> str:
+    """The open orders in plain words, so a message can say which ones the event could change instead."""
+    return ", ".join(
+        f"{row[0]} ({row[1]})"
+        for row in db.execute(
+            text("select order_no, product_code from production_order where status = 'open' order by need_by, order_no")
+        )
+    )
+
+
+def plan_change(
+    db: Session, actor: Actor, *, product_code: str | None = None, qty_delta: Decimal | str
+) -> dict[str, Any]:
+    """The demo event: the ERP raised (or lowered) how much of a product it wants. The next MRP run shows it.
+
+    With no product named it changes the first open order, so a plain reset has one the event can change.
+    """
     product = str(product_code or "").strip()
-    if not product:
-        raise ErpError("say which product the plan changed for")
     try:
         delta = to_decimal(qty_delta).quantize(QTY)
     except (InvalidOperation, ValueError, TypeError):
         raise ErpError("the change must be a quantity") from None
     if delta == 0:
         raise ErpError("the change is nothing: say how many more or fewer")
-    found = (
-        db.execute(
-            text(
-                "select id, order_no, qty from production_order where product_code = :p and status = 'open' "
-                "order by need_by, order_no limit 1"
-            ),
-            {"p": product},
-        )
-        .mappings()
-        .first()
-    )
+    sql = "select order_no, qty, product_code from production_order where status = 'open'"
+    params: dict[str, Any] = {}
+    if product:
+        sql += " and product_code = :p"
+        params["p"] = product
+    found = db.execute(text(sql + " order by need_by, order_no limit 1"), params).mappings().first()
     if found is None:
-        raise ErpError(f"there is no open production order for {product}")
+        if not product:
+            raise ErpError("the plan has no open production order to change")
+        raise ErpError(f"there is no open production order for {product}; the open ones are {_open_orders(db)}")
+    product = str(found["product_code"])
     was = Decimal(found["qty"])
     now_qty = (was + delta).quantize(QTY)
     if now_qty <= 0:
@@ -731,7 +745,7 @@ def _counts_from_records(records: list[dict[str, Any]]) -> dict[str, dict[str, i
 
 
 def retry(db: Session, actor: Actor, run_id: int) -> dict[str, Any]:
-    """Pull again only the entities that left rows out in this run, as a new run."""
+    """Pull each entity with a refused row again in full (every row of it), as a new run."""
     found = db.execute(text("select connection_id from erp_sync_run where id = :i"), {"i": run_id}).mappings().first()
     if found is None:
         raise ErpError("there is no such sync run")
