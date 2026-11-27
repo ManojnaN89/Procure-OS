@@ -121,7 +121,7 @@ const ContractsView = {
     const prices = this.may("price.view");
     if (!prices) this.tab = "contracts";
     const tabs = [{ key: "contracts", label: "Contracts", html: `<div id="contractForm"></div><div id="tableWrap">${UI.loadingState(5, "Loading contracts.")}</div>` }];
-    if (prices) tabs.push({ key: "market", label: "Market prices", html: `<div id="marketWrap">${UI.loadingState(5, "Loading market prices.")}</div>` });
+    tabs.push({ key: "market", label: "Market prices", html: `<div id="marketWrap">${UI.loadingState(5, "Loading market prices.")}</div>` });
     container.innerHTML = `
       <div class="page-header page-header-row">
         <div><h1>Contracts</h1><p>Rate contracts, agreed terms, price versions and the room left under each ceiling</p></div>
@@ -218,6 +218,10 @@ const ContractsView = {
   /** Market prices: the benchmarks on file, and (for a person who enters them) a form and an upload, folded away. */
   async market(wrap) {
     if (!wrap) return;
+    if (!this.may("price.view")) {
+      wrap.innerHTML = UI.callout("info", "Read only", "Only a person with market price access can see these prices. Market evidence never changes a contract price.");
+      return;
+    }
     let data;
     try { data = await API.getJSON("/api/benchmarks"); }
     catch { if (document.body.contains(wrap)) wrap.innerHTML = UI.errorState({ title: "Market prices could not load", text: "Reload the page to try again." }); return; }
@@ -236,15 +240,15 @@ const ContractsView = {
         ${data.can_verify && benchmark.status === "unverified" ? `<div class="btn-row u-mt-2"><button type="button" class="btn btn-sm benchmark-verify" data-id="${e(benchmark.id)}">Verify</button><button type="button" class="btn btn-sm benchmark-reject" data-id="${e(benchmark.id)}">Reject</button></div><div id="benchmarkReject-${e(benchmark.id)}" hidden><label class="field"><span>Reason for rejection</span><input class="benchmark-reason" data-id="${e(benchmark.id)}"></label><button type="button" class="btn btn-sm benchmark-reject-send" data-id="${e(benchmark.id)}">Reject benchmark</button></div>` : ""}</td>
       <td>${benchmark.counts ? "Yes" : `No: ${e(benchmark.why)}`}</td>
     </tr>`).join("");
-    const entry = data.can_enter ? `<details class="more" id="benchmarkEntry"${data.benchmarks.length ? "" : " open"}><summary>Add or upload benchmarks</summary>
-      ${UI.card({ title: "Add a benchmark", sub: "A second person verifies it. It is evidence only.", body: `<form id="benchmarkAddForm" class="form-grid">
+    const entry = `<details class="more" id="benchmarkEntry"${data.benchmarks.length ? "" : " open"}><summary>Add or upload benchmarks</summary>
+      ${UI.card({ title: "Add a benchmark", sub: "A second person verifies it. It is evidence only.", body: data.can_enter ? `<form id="benchmarkAddForm" class="form-grid">
         <label>Item code<input name="item_code" required></label><label>Price before GST<input name="price" type="number" min="0" step="any" required></label><label>Unit<input name="uom" required></label>
         <label>Basis<select name="basis"><option value="delivered">Delivered</option><option value="ex_works">Ex works</option></select></label><label>Effective date<input name="effective_date" type="date" required></label><label>Region code<input name="region_code" placeholder="Empty: national"></label>
         <label>Source kind<select name="source_kind">${kinds.map(([value, label]) => `<option value="${value}">${label}</option>`).join("")}</select></label><label>Source name<input name="source_name" required></label><label>Source reference<input name="source_ref" placeholder="URL or document"></label><label>Note<input name="note"></label>
         <div class="form-actions"><button type="submit" class="btn btn-primary" id="addBenchmark">Add benchmark</button></div><span id="benchmarkNote" class="field-error" role="alert"></span>
-      </form>` })}
-      ${UI.card({ title: "Upload a sheet", sub: "A faster way to add several benchmarks; each one is still unverified until a second person checks it.", body: `<div class="btn-row"><button type="button" class="btn" id="benchmarkTemplate">Download template</button><label class="btn">Choose sheet<input type="file" id="benchmarkFile" accept=".csv,.xlsx" hidden></label><button type="button" class="btn" id="benchmarkUpload">Upload</button></div><div id="benchmarkUploadResult" class="u-mt-2" role="status"></div>` })}
-    </details>` : "";
+      </form>` : `<p class="cell-muted">Only a person who enters market evidence can add a benchmark.</p>` })}
+      ${UI.card({ title: "Upload a sheet", sub: "A faster way to add several benchmarks; each one is still unverified until a second person checks it.", body: data.can_enter ? `<div class="btn-row"><button type="button" class="btn" id="benchmarkTemplate">Download template</button><label class="btn">Choose sheet<input type="file" id="benchmarkFile" accept=".csv,.xlsx" hidden></label><button type="button" class="btn" id="benchmarkUpload">Upload</button></div><div id="benchmarkUploadResult" class="u-mt-2" role="status"></div>` : `<p class="cell-muted">Only a person who enters market evidence can upload a sheet.</p>` })}
+    </details>`;
     wrap.innerHTML = `${entry}
       <div id="benchmarkListNote" class="field-error" role="alert"></div>
       ${data.benchmarks.length ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Item</th><th>Price and date</th><th>Region and basis</th><th>Source</th><th>Status</th><th>Counts</th></tr></thead><tbody>${rows}</tbody></table></div>` : UI.emptyState({ title: "No market prices on file", text: data.can_enter ? "Add one above or upload the template." : "A buyer or administrator enters market evidence.", icon: "ti-chart-line" })}`;
@@ -321,10 +325,9 @@ const ContractsView = {
       container.innerHTML = `${head(`Contract ${this.esc(id)}`)}${UI.errorState({ title: "This contract could not load", text: contract.error, action: '<a class="btn" href="#/contracts">Back to contracts</a>' })}`;
       return;
     }
-    const market = contract.status === "active" && this.may("price.view");
     const tabs = [
       { key: "usage", label: "Used against ceiling", html: `<div class="doc-layout"><div class="doc-main"><div id="contractUsage"></div></div><div class="doc-side"><div id="contractTerm"></div></div></div>` },
-      { key: "prices", label: "Prices", html: `<div class="u-stack"><div id="contractPrices"></div>${market ? `<div id="contractMarket">${UI.loadingState(3, "Loading market evidence.")}</div>` : ""}</div>` },
+      { key: "prices", label: "Prices", html: `<div class="u-stack"><div id="contractPrices"></div><div id="contractMarket">${UI.loadingState(3, "Loading market evidence.")}</div></div>` },
       { key: "versions", label: "Versions", html: `<div id="contractVersions">${UI.loadingState(3, "Reading the price versions.")}</div>` },
       { key: "orders", label: "Orders", html: `<div id="contractOrders"></div>` },
     ];
@@ -348,7 +351,7 @@ const ContractsView = {
     this.priceList(document.getElementById("contractPrices"), id, contract);
     this.versions(document.getElementById("contractVersions"), contract);
     this.orderHistory(document.getElementById("contractOrders"), contract);
-    if (market) this.marketPanel(document.getElementById("contractMarket"), id);
+    this.marketPanel(document.getElementById("contractMarket"), id);
   },
 
   /**
@@ -397,7 +400,7 @@ const ContractsView = {
       <td><a href="#/items/${encodeURIComponent(price.item_code)}">${this.esc(price.name || price.item_code)}</a><div class="help doc-no">${this.esc(price.item_code)} · ${this.esc(price.where || "everywhere")}</div></td>
       <td>${formatCurrency(price.price)} <span class="cell-muted">${this.esc(price.uom || "unit")}</span><div class="help">From ${this.esc(formatQty(price.min_qty ?? "0"))}${price.lead_days !== null && price.lead_days !== undefined ? ` · ${plural(price.lead_days, "day")} lead time` : ""}</div></td>
       <td>${price.valid_from ? this.esc(formatDate(price.valid_from)) : "—"} → ${price.valid_to ? this.esc(formatDate(price.valid_to)) : "—"}<div class="help">Version ${this.esc(price.version)} ${price.status === "draft" ? UI.pill("Draft", "waiting") : price.status === "active" ? UI.pill("In force", "done") : this.esc(price.status)}</div></td>
-      ${this.may("price.view") ? `<td><button type="button" class="btn btn-sm contract-price-view" data-item="${this.esc(price.item_code)}" data-location="${this.esc(price.location_code || "")}" aria-label="Price view of ${this.esc(price.name || price.item_code)}">Price view</button></td>` : ""}
+      <td>${this.may("price.view") ? `<button type="button" class="btn btn-sm contract-price-view" data-item="${this.esc(price.item_code)}" data-location="${this.esc(price.location_code || "")}" aria-label="Price view of ${this.esc(price.name || price.item_code)}">Price view</button>` : `<span class="cell-muted">—</span>`}</td>
     </tr>`).join("");
     const regions = contract.regions || [];
     const places = regions.flatMap((region) => [[`r:${region.code}`, `${region.name} (region)`], ...(region.locations || []).map((location) => [`l:${location.code}`, location.name])]);
@@ -405,7 +408,7 @@ const ContractsView = {
     box.innerHTML = UI.card({
       title: "Price list",
       sub: contract.status === "active" ? "A new price is a draft of the next version and is used only after another person activates it." : "Prices on a draft contract become part of its first version.",
-      body: `${rows ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Item and where</th><th>Price from</th><th>Valid and version</th>${this.may("price.view") ? "<th><span class=\"sr-only\">Price view</span></th>" : ""}</tr></thead><tbody>${rows}</tbody></table></div>` : '<p class="cell-muted">No prices yet.</p>'}
+      body: `${rows ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Item and where</th><th>Price from</th><th>Valid and version</th><th><span class="sr-only">Price view</span></th></tr></thead><tbody>${rows}</tbody></table></div>` : '<p class="cell-muted">No prices yet.</p>'}
         ${contract.can_manage ? `<details class="more"${rows ? "" : " open"}><summary>Add a price</summary><form id="contractPriceForm" class="form-grid">
           <label>Item code<input name="item_code" required></label><label>Unit<input name="uom"></label><label>Price before GST<input name="price" type="number" min="0" step="any" required></label>
           <label>From quantity<input name="min_qty" type="number" min="0" step="any"></label><label>Lead time (days)<input name="lead_days" type="number" min="0"></label>
@@ -523,6 +526,10 @@ const ContractsView = {
 
   async marketPanel(box, id) {
     if (!box) return;
+    if (!this.may("price.view")) {
+      box.innerHTML = UI.callout("info", "Read only", "Only a person with market price access can see this evidence. A benchmark never changes this contract's price.");
+      return;
+    }
     let market;
     try { market = await API.getJSON(`/api/contracts/${encodeURIComponent(id)}/market`); }
     catch { if (document.body.contains(box)) box.innerHTML = UI.card({ title: "Market evidence", body: UI.errorState({ title: "Market evidence could not load", text: "The contract remains valid. Reload to try this panel again." }) }); return; }
