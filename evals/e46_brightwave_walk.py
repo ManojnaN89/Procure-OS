@@ -162,6 +162,8 @@ def _run(ctx: Any) -> Outcome:  # noqa: C901 - one story, step by step
                 code = next(k for k, v in CODE_OF.items() if v == key)
                 who, designation = people[code]["name"], people[code]["designation"]
                 d.sign_in(key, f"{key}@{DOMAIN}", f"{who}, {designation} ({key}@)")
+            who, designation = people["U02"]["name"], people["U02"]["designation"]
+            d.sign_in("store", f"facilities@{DOMAIN}", f"{who}, {designation} (store@)")
 
             # ---------------------------------------------------------------- 1-3. requests on the form
             def raise_request(key: str, item: str, qty: int, why: str) -> str:
@@ -189,6 +191,16 @@ def _run(ctx: Any) -> Outcome:  # noqa: C901 - one story, step by step
                 mr_nos = [str(no) for no in saved.get("material_request_nos") or []]
                 request_nos = [str(no) for no in saved.get("request_nos") or []]
                 stocked = item in ("LP-01", "HS-01")
+                if stocked and mr_nos:
+                    mr_no = mr_nos[0]
+                    with d.step(key, f"reloads Requests and reads saved material need {mr_no}") as page:
+                        d.go(key, "requisitions")
+                        need = page.locator(f'#myMaterialNeeds [data-material-need="{mr_no}"]')
+                        expect(need).to_be_visible()
+                        expect(need).to_contain_text(items[item]["name"])
+                        expect(need).to_contain_text(re.compile(rf"\b{qty}\b"))
+                        expect(need).to_contain_text("Waiting for the store to check")
+                    d.sync()
                 c.same(
                     f"{item}: save returns exactly the expected document branch",
                     (len(mr_nos), len(request_nos)),
@@ -209,6 +221,11 @@ def _run(ctx: Any) -> Outcome:  # noqa: C901 - one story, step by step
                         0,
                     )
                     demo_ui.confirm_stock_check(d, "store", check_no)
+                    with d.step(key, f"sees that the store checked {mr_no}") as page:
+                        d.go(key, "requisitions")
+                        need = page.locator(f'#myMaterialNeeds [data-material-need="{mr_no}"]')
+                        expect(need).to_contain_text("Checked by the store")
+                    d.sync()
                     buys = q(
                         "select b.request_no from material_request_buy b join material_request_line l "
                         "on l.id = b.mr_line_id where l.mr_no = :m", m=mr_no
