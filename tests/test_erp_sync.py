@@ -282,7 +282,10 @@ def test_a_second_sync_updates_and_adds_nothing(shop: Shop) -> None:
     again = shop.sync()
     assert again["counts"]["item_master"] == {"loaded": 0, "updated": 4, "rejected": 0}
     assert again["counts"]["bom"] == {"loaded": 0, "updated": 3, "rejected": 0}
-    assert again["counts"]["stock"] == {"loaded": 2, "updated": 0, "rejected": 0}
+    assert again["counts"]["stock"] == {"loaded": 0, "updated": 2, "rejected": 0}
+    assert {r["reason"] for r in shop.records(again["run_id"]) if r["entity"] == "stock"} == {
+        "the shelf already agrees"
+    }
     assert again["counts"]["production_plan"] == {"loaded": 0, "updated": 1, "rejected": 0}
     after = {
         table: shop.db.execute(text(f"select count(*) from {table}")).scalar()  # noqa: S608
@@ -301,6 +304,35 @@ def test_a_second_sync_updates_and_adds_nothing(shop: Shop) -> None:
         str(shop.db.execute(text("select qty from production_order where order_no = 'MO-9001'")).scalar()) == "60.0000"
     )
     assert shop.db.execute(text("select count(*) from production_order")).scalar() == 1
+
+
+def _connection_for(slug: str) -> tuple[Session, int]:
+    """A company with no connection yet, so the dataset the connector gets is the one under test."""
+    assert tenants.create_tenant(slug, load_reference=False).ok
+    db = Session(routing.engine_for(slug))
+    admin = users.create_user(slug, f"admin{uuid.uuid4().hex[:6]}@example.com", PASSWORD, "Admin Person", "Admin")
+    return db, int(sync.ensure_connection(db, user(admin), slug=slug))
+
+
+def test_a_second_company_never_points_at_the_apex_dataset(control_db: str) -> None:
+    db, connection = _connection_for("brightwave")
+    try:
+        config = db.execute(text("select config from erp_connection where id = :i"), {"i": connection}).scalar()
+        assert str(config.get("dataset") or "").endswith("brightwave-v1")
+        assert "apex-v1" not in str(config)
+    finally:
+        db.close()
+        routing.clear_engine_cache()
+
+
+def test_a_company_no_profile_describes_gets_no_dataset(control_db: str) -> None:
+    db, connection = _connection_for("x" + uuid.uuid4().hex[:8])
+    try:
+        config = db.execute(text("select config from erp_connection where id = :i"), {"i": connection}).scalar()
+        assert not (config or {}).get("dataset")
+    finally:
+        db.close()
+        routing.clear_engine_cache()
 
 
 def test_the_connection_answers_or_says_why_it_cannot(shop: Shop) -> None:
@@ -338,6 +370,28 @@ def test_the_plan_change_event_raises_the_open_order(shop: Shop) -> None:
         sync.plan_change(shop.db, user(shop.admin), product_code="PMP-200", qty_delta=Decimal("5"))
 
 
+def test_the_plan_change_event_takes_the_first_open_order_when_none_is_named(shop: Shop) -> None:
+    earlier = {**PLAN[0], "order_no": "MO-9002", "need_by": "2026-12-05"}
+    later = {**PLAN[0], "need_by": "2026-12-20"}
+    _write(shop.folder, plan=[later, earlier])
+    shop.sync(entities=["item_master", "production_plan"])
+    moved = sync.plan_change(shop.db, user(shop.admin), qty_delta=Decimal("10"))
+    assert moved["order_no"] == "MO-9002" and moved["product_code"] == "PMP-100"
+    assert moved["qty"] == "60"
+    assert sync.plan_change(shop.db, user(shop.admin), product_code="  ", qty_delta=Decimal("5"))["qty"] == "65"
+
+
+def test_the_plan_change_event_names_the_open_orders_when_it_cannot_change_one(shop: Shop) -> None:
+    shop.sync()
+    with pytest.raises(sync.ErpError, match="there is no open production order for PMP-200") as refused:
+        sync.plan_change(shop.db, user(shop.admin), product_code="PMP-200", qty_delta=Decimal("5"))
+    assert "MO-9001 (PMP-100)" in str(refused.value)
+    shop.db.execute(text("update production_order set status = 'cancelled'"))
+    shop.db.commit()
+    with pytest.raises(sync.ErpError, match="the plan has no open production order to change"):
+        sync.plan_change(shop.db, user(shop.admin), qty_delta=Decimal("5"))
+
+
 def test_a_retry_pulls_again_only_what_was_left_out(shop: Shop) -> None:
     _write(shop.folder, stock=[*STOCK, BAD_STOCK])
     first = shop.sync()
@@ -346,9 +400,22 @@ def test_a_retry_pulls_again_only_what_was_left_out(shop: Shop) -> None:
     second = sync.retry(shop.db, user(shop.admin), first["run_id"])
     assert second["run_id"] != first["run_id"]
     assert set(second["counts"]) == {"stock"}
-    assert second["counts"]["stock"] == {"loaded": 2, "updated": 0, "rejected": 0}
+    assert second["counts"]["stock"] == {"loaded": 0, "updated": 2, "rejected": 0}
     with pytest.raises(sync.ErpError, match="nothing to retry"):
         sync.retry(shop.db, user(shop.admin), second["run_id"])
+
+
+def test_a_retry_pulls_every_row_of_the_entity_not_only_the_refused_one(shop: Shop) -> None:
+    _write(shop.folder, stock=[*STOCK, BAD_STOCK])
+    first = shop.sync()
+    assert first["counts"]["stock"]["rejected"] == 1
+    # the ERP is fixed, and one row it had already sent has changed: a retry reads the whole stock file
+    _write(shop.folder, stock=[{**STOCK[0], "qty": "90.0000"}, STOCK[1]])
+    again = sync.retry(shop.db, user(shop.admin), first["run_id"])
+    rows = {r["key"]: r for r in shop.records(again["run_id"])}
+    assert {key: row["outcome"] for key, row in rows.items()} == {"RM-06@PLT": "updated", "RM-07@PLT": "updated"}
+    assert "90" in rows["RM-06@PLT"]["reason"]  # a row the first run already took in was read again
+    assert rows["RM-07@PLT"]["reason"] == "the shelf already agrees"  # and one that did not change says so
 
 
 def test_an_order_the_erp_sends_is_written_as_an_acknowledged_order(shop: Shop) -> None:
@@ -457,4 +524,6 @@ def test_the_endpoints_the_screens_call_need_the_erp_permission(shop: Shop) -> N
         "/api/erp/events/plan-change", json={"product_code": "PMP-100", "qty_delta": "10"}, headers=admin
     ).json()
     assert moved["qty"] == "60"
+    no_product = client.post("/api/erp/events/plan-change", json={"qty_delta": "5"}, headers=admin)
+    assert no_product.status_code == 200 and no_product.json()["order_no"] == "MO-9001"
     assert client.post("/api/erp/sync", json={"entities": ["nonsense"]}, headers=admin).status_code == 422

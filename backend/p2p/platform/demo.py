@@ -64,6 +64,7 @@ MAIN = "apex"  # the main demo company; `brightwave` is the second
 CREDENTIALS = REPO_ROOT / ".dev-credentials"
 GENERATORS = REPO_ROOT / "datagen" / "generator"
 CATALOG = REPO_ROOT / "datagen" / "catalog"
+DATASETS = REPO_ROOT / "data" / "datasets"
 
 
 class DemoError(Exception):
@@ -143,7 +144,7 @@ def company(name: str) -> DemoCompany:
     return DemoCompany(
         slug=profile.tenant,
         name=profile["company"]["legal_name"],
-        dataset=REPO_ROOT / "data" / "datasets" / profile.dataset,
+        dataset=DATASETS / profile.dataset,
         approver_roles=profile.approver_roles,
         replenishment_department=profile["replenishment_department"],
         build=build,
@@ -155,6 +156,16 @@ def company(name: str) -> DemoCompany:
         operating_profile=str(profile.data.get("operating_profile") or "manufacturing_standalone"),
         data=dict(profile.data),
     )
+
+
+def dataset_for(tenant: str) -> Path | None:
+    """The demo dataset of this tenant, or None when no profile describes a company with that tenant."""
+    gen = _generator(GENERATORS / "company_profile.py")
+    for name in profiled_companies():
+        profile = gen.CompanyProfile.named(name)
+        if profile.tenant == tenant:
+            return DATASETS / str(profile.dataset)
+    return None
 
 
 def ensure_dataset(dataset: Path, demo: DemoCompany) -> Path:

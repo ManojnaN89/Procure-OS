@@ -79,7 +79,7 @@ def run_detail(run_id: int, db: Db, ctx: Manager) -> dict[str, Any]:
 
 @router.post("/runs/{run_id}/retry")
 def retry(run_id: int, db: Db, ctx: Manager) -> dict[str, Any]:
-    """Pull again only what was left out, as a new run."""
+    """Pull each entity with a refused row again in full, not just the row, as a new run."""
     try:
         return syncing.retry(db, user(ctx.user_id), run_id)
     except syncing.ErpError as exc:
@@ -88,7 +88,8 @@ def retry(run_id: int, db: Db, ctx: Manager) -> dict[str, Any]:
 
 @router.post("/events/plan-change")
 def plan_change(payload: dict[str, Any], db: Db, ctx: Manager) -> dict[str, Any]:
-    """The demo event "ERP changed the plan": more (or fewer) of one product on its open order."""
+    """The demo event "ERP changed the plan": more (or fewer) of one product on its open order. No product named:
+    the first open order is used."""
     if payload.get("qty_delta") is None:
         raise HTTPException(422, "say how much the plan changed by, in qty_delta")
     try:
