@@ -17,7 +17,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from p2p.formulas import closure as rules
-from p2p.formulas.calendar import IST
+from p2p.formulas.calendar import IST, business_today
 from p2p.platform import audit, routing, worker
 from p2p.platform.sod import Actor
 
@@ -252,7 +252,7 @@ def check(
         if commit:
             db.rollback()
         return {"po_no": po_no, "status": po["status"], "closed": False, **before}
-    settled_on = as_of or datetime.now(UTC).date()
+    settled_on = as_of or business_today()
     db.execute(text("update po set status = 'closed', closed_at = now() where no = :n"), {"n": po_no})
     db.execute(text("update po_line set status = 'closed' where po_no = :n and status <> 'cancelled'"), {"n": po_no})
     audit.record(

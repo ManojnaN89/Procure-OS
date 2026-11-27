@@ -56,6 +56,30 @@ def test_given_supply_complete_and_an_invoice_paid_when_the_bank_settles_it_then
     assert _status(ledger, po_no) == ("closed", ["closed"])
 
 
+def test_a_closure_with_no_date_records_the_indian_calendar_day_not_the_utc_one(
+    ledger: Session, outbox: Outbox
+) -> None:  # noqa: F811
+    """Rule 9: from 18:30 UTC India is already on the next day, so a closure with no date given must not take the UTC
+    day. The settlement passes its own date; a short close and a recheck do not."""
+    finance, owner, _ = _people(ledger)
+    po_no, _ = _goods(ledger, qty="10", price="100")
+    _invoice(ledger, po_no, "10", "100")
+    _settled(ledger, outbox, finance, owner)
+
+    closure.reopen(ledger, po_no, "test: closed again by the platform's own day", tenant=ledger.info["slug"])
+    pin_today(date(2026, 11, 20))
+    closed = closure.check(ledger, po_no, tenant=ledger.info["slug"])
+
+    assert closed["closed"] is True
+    assert (
+        ledger.execute(
+            text("select after->>'settled_on' from audit_event where action = 'po.close' order by id desc limit 1")
+        ).scalar_one()
+        == "2026-11-20"
+    )
+    pin_today(None)
+
+
 def test_given_an_order_closed_then_a_credit_note_when_booked_then_it_reopens_and_closes_again(
     ledger: Session, outbox: Outbox
 ) -> None:  # noqa: F811
