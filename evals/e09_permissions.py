@@ -85,8 +85,8 @@ MATRIX = [
     ("POST", "/api/contracts/NOPE/prices", {"item_code": "A", "price": "1"}, {"Buyer", "Approver"}),
     ("POST", "/api/contracts/NOPE/activate", {}, {"Approver"}),
     ("POST", "/api/alerts/run", None, {"Admin", "Buyer"}),
-    ("PUT", "/api/demand/mappings/NOPE", {"columns": {}}, {"Store", "Admin"}),  # demand.import: store or ERP administrator
-    ("POST", "/api/demand/import/NOPE", None, {"Store", "Admin"}),
+    ("PUT", "/api/demand/mappings/NOPE", {"columns": {}}, {"Store"}),  # demand.import: the store's (0051, OP-3)
+    ("POST", "/api/demand/import/NOPE", None, {"Store"}),
     ("POST", "/api/material-requests/check", {"location": "NOPE"}, {"Store"}),
     ("POST", "/api/store-checks/NOPE/confirm", {}, {"Store"}),
     ("POST", "/api/material-requests/make", None, {"Store"}),

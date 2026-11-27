@@ -32,6 +32,8 @@ LOCKED = frozenset(
         "invoice.release_block",
         "rfq.send",
         "invoice.read",
+        # G12: a storekeeper confirms a stock check; Phase 2 may decide otherwise, Phase 1 never does
+        "stock_check.confirm",
     }
 )
 

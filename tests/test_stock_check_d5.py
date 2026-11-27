@@ -528,26 +528,32 @@ def test_a_correction_opens_a_case_and_a_count_no_one_changes_the_balance_withou
 # ---- the exception-only gate, off in Phase 1 (G12) -------------------------------------------------
 
 
-def test_a_check_is_never_confirmed_without_a_person_even_when_the_gate_is_switched_on(world: World) -> None:
+def test_a_check_is_never_confirmed_without_a_person_whatever_the_table_says(world: World) -> None:
     from p2p.agents import autonomy
 
     # given a check waiting
     _orders(world, {"MO-1": (NEED, MO1)})
     check = _propose(world)
 
-    # then the gate exists and leaves it to a person
+    # then the gate exists, the decision is one only a person makes, and it leaves every check to a person
     row = world.db.execute(text("select level from autonomy_setting where decision_type = 'stock_check.confirm'")).one()
     assert row[0] == "propose"
+    assert "stock_check.confirm" in autonomy.LOCKED
     assert "person" in stock_check.confirm_without_person(world.db, _id(world, str(check["no"])))
 
-    # and an administrator switching it on still cannot let a corrected check through
-    autonomy.configure(world.db, user(world.uid("admin")), "stock_check.confirm", level="auto")
+    # and nobody can switch it on: not through the gate's own settings...
+    with pytest.raises(ValueError, match="always decided by a person"):
+        autonomy.configure(world.db, user(world.uid("admin")), "stock_check.confirm", level="auto")
+
+    # ... and not by editing the table by hand: a corrected check stays with people either way
+    world.db.execute(text("update autonomy_setting set level = 'auto' where decision_type = 'stock_check.confirm'"))
+    world.db.commit()
     line = _line(check, "RM-06")
     stock_check.correct(
         world.db, user(world.uid("store")), _id(world, str(check["no"])), int(line["mr_line_id"]), D(30),
         "ten missing", tenant=world.slug,
     )  # fmt: skip
-    assert "corrected" in stock_check.confirm_without_person(world.db, _id(world, str(check["no"])))
+    assert "person" in stock_check.confirm_without_person(world.db, _id(world, str(check["no"])))
 
 
 # ---- two confirmations at once (Q12, concurrency) ---------------------------------------------------

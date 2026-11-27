@@ -254,10 +254,10 @@ def test_every_permission_a_role_holds_can_be_set_on_the_roles_page(s: Setup) ->
     assert held <= set(PERMISSIONS), sorted(held - set(PERMISSIONS))
 
 
-@pytest.mark.parametrize("action", ["master.view", "mrp.run", "mrp.release", "erp.manage"])
+@pytest.mark.parametrize("action", ["master.view", "mrp.run", "mrp.release"])
 def test_a_permission_a_newer_migration_grants_can_be_set_on_the_roles_page(s: Setup, action: str) -> None:
     """The roles page must know every permission some role holds: one it does not know cannot be granted, and asking left
-    the page answering 422 (migrations 0214 and 0215 added these four)."""
+    the page answering 422 (migration 0214 added these; 0263 took them off Admin)."""
     page = client.get("/api/setup/roles", headers=s.a).json()
     assert action in {p["action"] for p in page["permissions"]}
     current = next(r["permissions"] for r in page["roles"] if r["role"] == "Buyer")

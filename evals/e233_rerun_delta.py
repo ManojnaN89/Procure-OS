@@ -70,7 +70,7 @@ def _run(ctx: Any) -> Outcome:
 
         # when the planner runs MRP and releases the plan
         first = _run_mrp(check, client, world)
-        released = client.post(f"/api/mrp/runs/{first}/release", headers=world.headers("Admin"))
+        released = client.post(f"/api/mrp/runs/{first}/release", headers=world.role_headers("Planner"))
         check(
             released.status_code == 200,
             f"releasing the first run answered {released.status_code}: {released.text[:300]}",
@@ -83,13 +83,13 @@ def _run(ctx: Any) -> Outcome:
 
         # and when run 2 is released, nothing is bought again
         second = _run_mrp(check, client, world)
-        detail = client.get(f"/api/mrp/runs/{second}", headers=world.headers("Admin")).json()
+        detail = client.get(f"/api/mrp/runs/{second}", headers=world.role_headers("Planner")).json()
         line = next(ln for ln in detail["lines"] if ln["item_code"] == ITEM)
         check(
             (D(line["incoming"]), D(line["net"])) == (want, D(0)),
             f"run 2: incoming {line['incoming']}, net {line['net']}; expected {want} (the open requirement) and 0",
         )
-        again = client.post(f"/api/mrp/runs/{second}/release", headers=world.headers("Admin"))
+        again = client.post(f"/api/mrp/runs/{second}/release", headers=world.role_headers("Planner"))
         check(
             again.status_code == 422 and "nothing new is short" in again.text,
             f"releasing run 2 answered {again.status_code}: {again.text[:200]}",
@@ -104,13 +104,13 @@ def _run(ctx: Any) -> Outcome:
         report = demand.import_demand(world.db, folder, tenant=world.slug)
         check(report.rejected == [], f"the raised plan was not loaded: {report.rejected[:3]}")
         third = _run_mrp(check, client, world)
-        detail = client.get(f"/api/mrp/runs/{third}", headers=world.headers("Admin")).json()
+        detail = client.get(f"/api/mrp/runs/{third}", headers=world.role_headers("Planner")).json()
         line = next(ln for ln in detail["lines"] if ln["item_code"] == ITEM)
         check(
             (D(line["incoming"]), D(line["net"])) == (want, D(10)),
             f"run 3: incoming {line['incoming']}, net {line['net']}; expected {want} and 10",
         )
-        out_of = client.post(f"/api/mrp/runs/{third}/release", headers=world.headers("Admin"))
+        out_of = client.post(f"/api/mrp/runs/{third}/release", headers=world.role_headers("Planner"))
         check(out_of.status_code == 200, f"releasing run 3 answered {out_of.status_code}: {out_of.text[:300]}")
         check(
             _requirements(world, ITEM) == D(60) - shelf,
@@ -129,7 +129,7 @@ def _run(ctx: Any) -> Outcome:
 
 
 def _run_mrp(check: b.Checker, client: Any, world: lib.World) -> str:
-    run = client.post("/api/mrp/run", headers=world.headers("Admin"), json={})
+    run = client.post("/api/mrp/run", headers=world.role_headers("Planner"), json={})
     check(run.status_code == 200, f"MRP answered {run.status_code}: {run.text[:200]}")
     return str(run.json()["no"])
 

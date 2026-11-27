@@ -148,6 +148,16 @@ class World:
 
         return {"Authorization": f"Bearer {create_access_token(self.org_logins[code], self.slug, 'Approver')}"}
 
+    def role_headers(self, role: str) -> dict[str, str]:
+        """A token for a role whose work an eval drives but whose login the world above does not make (the Planner):
+        made the way the platform makes one, once."""
+        from p2p.platform import users
+
+        if role not in self.logins:
+            own = f"{role.lower()}.{uuid.uuid4().hex[:6]}@eval.example"
+            self.logins[role] = users.create_user(self.slug, own, PASSWORD, f"{role} Person", role)
+        return self.headers(role)
+
 
 def build_world(prefix: str = "ev", *, with_stock: bool = True, dataset: Path = DATASET) -> World:
     """A company with the dataset's masters and stock history, a login for every role, and a login for every person in

@@ -89,7 +89,7 @@ PERMISSIONS: dict[str, str] = {
     "master.view": "See the master data: items, bills of material, suppliers, contracts and places",
     "mrp.run": "Run MRP over the open demand",
     "mrp.release": "Release what MRP plans to buy to the store's check",
-    "erp.manage": "Set up the ERP connection and run its sync",
+    "admin.erp": "Set up the ERP connection and run its sync",
     "invoice.view": "See invoices",
     "invoice.book": "Enter invoices",
     "invoice.match": "Work on blocked invoices",
@@ -111,8 +111,9 @@ PERMISSIONS: dict[str, str] = {
     "audit.view": "See the audit log",
     "company.cutover": "Load open documents at cutover",
 }
-ADMIN_ONLY = {"admin.users", "admin.rules", "admin.settings"}
-ADMIN_REQUIRED = ADMIN_ONLY | {"audit.view"}  # without these nobody could run the setup any more
+ADMIN_ONLY = {"admin.users", "admin.rules", "admin.settings", "admin.erp"}
+# without these nobody could run the setup any more (the ERP connection is setup work too, but not needed from day one)
+ADMIN_REQUIRED = {"admin.users", "admin.rules", "admin.settings", "audit.view"}
 APPROVER_SOURCES = ("requester_manager", "department_head", "department_head_of", "designation", "location_head")
 
 
@@ -667,11 +668,20 @@ _HELP = {
 DECISIONS: dict[str, tuple[str, str]] = {dt: (autonomy.LABELS[dt], help_) for dt, help_ in _HELP.items()}
 LOCKED_LABELS = {
     dt: autonomy.LABELS[dt]
-    for dt in ("rfq.send", "payment_run.approve", "supplier.set_status", "invoice.release_block", "invoice.read")
+    for dt in (
+        "rfq.send",
+        "payment_run.approve",
+        "supplier.set_status",
+        "invoice.release_block",
+        "invoice.read",
+        "stock_check.confirm",
+    )
 }
 LOCKED_NOTES = {
     "rfq.send": "D42: a buyer confirms every new RFQ before it goes out. Reminders on a confirmed RFQ run by themselves.",
     "invoice.read": "D54: AP confirms every invoice read from a document",
+    "stock_check.confirm": "G12: a storekeeper confirms every stock check in Phase 1, and a discrepancy is always "
+    "decided by people.",
 }
 LOCKED_NOTE = "Always decided by a person. It can never be set to act alone."
 LEVELS = ("off", "propose", "auto")
