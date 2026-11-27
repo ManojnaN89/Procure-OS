@@ -352,7 +352,7 @@ def _write(db: Session, actor: Actor, po_no: str, rows: list[dict[str, Any]]) ->
         db.execute(
             text(
                 "insert into po_line_source (po_no, po_line_no, request_no, request_line_no, qty, need_by, source_ref) "
-                "values (:po, :n, :n, :n, :q, :need, :ref)"
+                "values (:po, :n, :po, :n, :q, :need, :ref)"
             ),
             {"po": po_no, "n": line_no, "q": line.qty, "need": line.promised, "ref": SOURCE_REF},
         )
