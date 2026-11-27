@@ -55,6 +55,11 @@ const ReconciliationView = {
     return escapeHtml(value);
   },
 
+  note(id, text) {
+    const el = document.getElementById(id);
+    if (el) el.textContent = text;
+  },
+
   TABS: [
     ["trace", "Order trace"],
     ["grni", "Received not invoiced"],

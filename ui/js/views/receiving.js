@@ -383,7 +383,7 @@ const ReceivingView = {
     const complete = inspected && !reversed && !held;
     const stages = [
       { name: "Received", meta: formatDate(receipt.received_at), state: "done" },
-      { name: "Inspection", meta: reversed ? "reversed" : this.INSPECTION[receipt.inspection] || "not required", state: reversed ? "blocked" : inspected ? "done" : "current" },
+      { name: "Inspection", meta: reversed ? "reversed" : String(this.INSPECTION[receipt.inspection] || "not required").toLowerCase(), state: reversed ? "blocked" : inspected ? "done" : "current" },
       { name: "Above the order", meta: reversed ? "reversed" : held ? `${plural(held, "line")} waiting for the buyer` : "nothing waiting", state: reversed ? "blocked" : held ? (inspected ? "current" : "waiting") : inspected ? "done" : "todo" },
       { name: "Receipt complete", meta: reversed ? `reversed ${formatDate(receipt.reversed_on)}` : complete ? "accepted figures recorded" : "not complete", state: reversed ? "blocked" : complete ? "done" : "todo" },
     ];
