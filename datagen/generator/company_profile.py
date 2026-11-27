@@ -76,6 +76,8 @@ DATASETS = REPO / "data" / "datasets"
 TOP = "999999999.00"  # the open upper end of an approval band
 QTY = Decimal("0.001")
 GST_CHANGE = "2025-09-22"
+# history/stock_movement.csv's header; a company with batches but no stock history still writes the file, with no rows
+MOVEMENT_HEADER = ["id", "item_code", "location_code", "date", "type", "qty", "unit_cost", "cost_centre_code", "ref_doc"]
 
 
 class CompanyProfile:
@@ -368,11 +370,16 @@ class MasterWriter:
             "company_bank_account",
             [{"code": "CBA-01", **bank, "purpose": "payments", "payment_file_format": "generic_csv"}],
         )
-        self.put(
-            "gst_registration",
-            [
+        registrations: list[dict[str, object]] = []
+        seen_gstin: set[str] = set()
+        for place in self.p.places:
+            gstin_of_place = gstin(place["state_code"], self.p["company"]["pan"])
+            if gstin_of_place in seen_gstin:  # two places in one state share the registration
+                continue
+            seen_gstin.add(gstin_of_place)
+            registrations.append(
                 {
-                    "gstin": gstin(place["state_code"], self.p["company"]["pan"]),
+                    "gstin": gstin_of_place,
                     "state_code": place["state_code"],
                     "legal_address": self.p["company"]["registered_address"]
                     if place is loc
@@ -380,9 +387,8 @@ class MasterWriter:
                     "pincode": place["pincode"],
                     "is_default": str(place is loc).lower(),
                 }
-                for place in self.p.places
-            ],
-        )
+            )
+        self.put("gst_registration", registrations)
         self.put("budget", budget_rows(self.p))  # this year's plan, and next year's risen (block 3)
         self.put("budget_period_lock", lock_rows(self.p))
 
@@ -404,10 +410,11 @@ class MasterWriter:
                     "buyer_user": buyer,
                     "approval_category": c["approval_category"],
                     "required_attributes": "",
-                    "required_supplier_docs": "gst_cert;pan",
-                    "inspection_required": "false",
+                    "required_supplier_docs": c.get("docs", "gst_cert;pan"),
+                    "inspection_required": str(c.get("inspection", False)).lower(),
                     "default_tds_section": c["tds"],
                     "reverse_charge_default": "false",
+                    "certificate_required": str(c.get("certificate", False)).lower(),
                 }
                 for c in cats.values()
             ],
@@ -449,6 +456,7 @@ class MasterWriter:
                     "default_lead_days": it["lead"],
                     "attributes": "{}",
                     "active": "true",
+                    "batch_controlled": str(it.get("batch", False)).lower(),
                 }
             )
             if not stocked:
@@ -517,6 +525,7 @@ class MasterWriter:
                 address=s.get("address", ""),
                 phone=s.get("phone", ""),
                 contact_email=s.get("contact_email", ""),
+                extra_docs=tuple(tuple(d) for d in (s.get("documents") or ())),
             )
             for s in self.p["suppliers"]
         ]
@@ -721,6 +730,11 @@ def build(profile: CompanyProfile, out: Path) -> dict[str, dict[str, int]]:
     inputs = write_inputs(profile, out)
     erp = write_erp(profile, out)
     history = write_history(profile, out) if "history" in profile.data else {}
+    if not history and ("lots" in profile.data or "held" in profile.data):
+        # no stock history, but the batches and held stock the store holds at the opening date: an empty movement
+        # file is written so `import stock` runs and loads them through the same service
+        write_csv(out / "history" / "stock_movement.csv", MOVEMENT_HEADER, [])
+        write_stock(profile.data, out)
     changes = write_scenarios(profile.data, out) if history else {}  # the oracle replays the stock history
     if history:
         write_stock(profile.data, out)  # held stock and the stock check scenarios, after the demand truth
@@ -951,6 +965,23 @@ def check(out: Path, profile: CompanyProfile | None = None) -> list[str]:
         if not h["reason"].strip():
             problems.append(f"held stock {h['id']}: no reason")
 
+    # the batches the store holds at the cutoff: of a stocked item at that place, with dates that run forward
+    lots_file = out / "history" / "stock_lots.csv"
+    seen_batches: set[tuple[str, str, str]] = set()
+    for batch in read(lots_file) if lots_file.exists() else []:
+        key = (batch["item_code"], batch["location_code"], batch["batch_no"])
+        if key[:2] not in places:
+            problems.append(f"batch {batch['id']}: {batch['item_code']} is not stocked at {batch['location_code']}")
+        if key in seen_batches:
+            problems.append(f"batch {batch['id']}: {batch['batch_no']} is used twice for {batch['item_code']}")
+        seen_batches.add(key)
+        if batch["state"] not in ("released", "quarantine", "blocked"):
+            problems.append(f"batch {batch['id']}: state {batch['state']} is not released, quarantine or blocked")
+        if Decimal(batch["qty"] or "0") <= 0:
+            problems.append(f"batch {batch['id']}: quantity {batch['qty']} is not above zero")
+        if batch["mfg_date"] and batch["expiry_date"] and batch["expiry_date"] < batch["mfg_date"]:
+            problems.append(f"batch {batch['id']}: expires before it was made")
+
     # prices: in the item's unit, from a supplier approved for its category, within the contract's dates
     item_of = {r["code"]: r for r in t["item"]}
     approved = {(r["supplier_code"], r["category_code"]) for r in t["supplier_category"]}
@@ -1071,11 +1102,12 @@ def _close_problems(t: dict[str, list[dict[str, str]]]) -> list[str]:
 
 
 def _gstr2b_problems(out: Path) -> list[str]:
-    """Every GSTR-2B document traces to a history invoice, except the one planted only in 2B (G5)."""
+    """Every GSTR-2B document traces to a history invoice, except the one planted only in 2B (G5). A company with no
+    stock history has no GSTR-2B files, and nothing to check."""
     truth = out / "truth" / "truth_gstr2b.csv"
     files = sorted((out / "gst").glob("gstr2b_*.json")) if (out / "gst").is_dir() else []
     if not truth.exists() or not files:
-        return ["the GSTR-2B files or their truth file are missing"]
+        return [] if not (out / "history" / "invoice.csv").exists() else ["the GSTR-2B files or their truth file are missing"]
     known = {
         "".join(c for c in r["supplier_invoice_no"].upper() if c.isalnum())
         for r in read(out / "history" / "invoice.csv")

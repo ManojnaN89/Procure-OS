@@ -48,6 +48,7 @@ CENT = Decimal("0.01")
 LIVE = ("draft", "submitted", "approved", "returned")
 CASE_DAYS = 2
 HELD = ["id", "item_code", "location_code", "date", "quality", "qty", "reason", "reference"]
+LOTS = ["id", "item_code", "location_code", "batch_no", "mfg_date", "expiry_date", "qty", "state"]
 CHECK = [
     "scenario", "step", "mr_order_no", "item_code", "location_code", "need", "issued", "reserved", "timely", "late",
     "at_risk", "short", "open_request_qty", "causes",
@@ -68,12 +69,15 @@ def _money(value: Decimal) -> str:
 
 
 def write_stock(profile_data: dict[str, Any], out: Path) -> dict[str, int]:
-    """history/stock_held.csv, then the scenarios and their truth. Reads the dataset already written."""
+    """history/stock_held.csv and history/stock_lots.csv, then the scenarios and their truth. Reads the dataset
+    already written."""
     held = [dict(zip(HELD, [str(v) for v in row], strict=True)) for row in profile_data.get("held") or []]
     write_csv(out / "history" / "stock_held.csv", HELD, list(held))
+    lots = [dict(zip(LOTS, [str(v) for v in row], strict=True)) for row in profile_data.get("lots") or []]
+    write_csv(out / "history" / "stock_lots.csv", LOTS, lots)
     scenarios = profile_data.get("stock_scenarios") or []
     if not scenarios:
-        return {"held": len(held)}
+        return {"held": len(held), "lots": len(lots)}
     by_name = {s["name"]: s for s in scenarios}
     company = profile_data["tenant"]
     spelled: list[dict[str, Any]] = []
@@ -98,7 +102,7 @@ def write_stock(profile_data: dict[str, Any], out: Path) -> dict[str, int]:
     write_csv(out / "truth" / "truth_stock_check.csv", CHECK, list(truth["check"]))
     write_csv(out / "truth" / "truth_stock_position.csv", POSITION, list(truth["position"]))
     write_csv(out / "truth" / "truth_stock_requests.csv", REQUESTS, list(truth["requests"]))
-    return {"held": len(held), "scenarios": len(scenarios), **{k: len(v) for k, v in truth.items()}}
+    return {"held": len(held), "lots": len(lots), "scenarios": len(scenarios), **{k: len(v) for k, v in truth.items()}}
 
 
 def _step(raw: dict[str, Any], *, own: bool) -> dict[str, Any]:
