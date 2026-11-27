@@ -122,9 +122,10 @@ def test_an_approved_advance_is_paid_first_in_a_run_and_its_tax_is_booked_when_t
     row = ledger.execute(
         text("select section_code, base, amount, booked_on, status from tds_entry where payment_no = :p"), {"p": pay.no}
     ).one()
+    # The base records the advance's full allocated taxable share, not just the amount above the threshold.
     assert (row.section_code, row.base, row.amount, row.booked_on, row.status) == (
         "194Q",
-        D("0"),
+        D("9750.00"),
         D("0.00"),
         date(2026, 12, 2),
         "confirmed",
