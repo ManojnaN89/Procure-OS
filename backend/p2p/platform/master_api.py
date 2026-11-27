@@ -442,9 +442,13 @@ _ITEM_FIELDS = (
     "il.safety_stock, coalesce((select sum(s.on_hand) from stock_level s where s.item_code = i.code "
     "and (:loc = '' or s.location_code = :loc)), 0) as on_hand, "
     "exists (select 1 from bom b where b.parent_item_code = i.code and b.status = 'active' "
-    "and b.effective_from <= :today and (b.effective_to is null or b.effective_to >= :today)) as has_bom"
+    "and b.effective_from <= :today and (b.effective_to is null or b.effective_to >= :today)) as has_bom, "
+    "i.batch_controlled, coalesce(c.certificate_required, false) as certificate_required, i.shelf_life_days"
 )
-_ITEM_FROM = " from item i left join item_location il on il.item_code = i.code and il.location_code = :loc"
+_ITEM_FROM = (
+    " from item i left join item_location il on il.item_code = i.code and il.location_code = :loc "
+    "left join item_category c on c.code = i.category_code"
+)
 
 
 def _q4(value: Any) -> str | None:
@@ -458,6 +462,7 @@ def _money(value: Any) -> str | None:
 
 def _marked(row: Any, source: str | None, synced_at: str | None, today: date) -> dict[str, Any]:
     """One item as the screens read it. The platform-owned fields (GST rate, HSN, ABC class) are shown, not edited."""
+    batch = bool(row["batch_controlled"])
     return {
         "code": row["code"],
         "name": row["name"],
@@ -480,6 +485,10 @@ def _marked(row: Any, source: str | None, synced_at: str | None, today: date) ->
         "safety_stock": _q4(row["safety_stock"]),
         "on_hand": _q4(row["on_hand"]),
         "has_bom": row["has_bom"],
+        # a certificate belongs to a batch, so a non-batch item never asks for one
+        "batch_controlled": batch,
+        "certificate_required": batch and bool(row["certificate_required"]),
+        "shelf_life_days": None if row["shelf_life_days"] is None else int(row["shelf_life_days"]),
         "source": source,
         "synced_at": synced_at,
     }
@@ -576,7 +585,7 @@ def list_items(
     page: Annotated[int, Query(ge=1)] = 1,
     size: Annotated[int, Query(ge=1, le=200)] = 50,
 ) -> dict[str, Any]:
-    """The item master: make or buy, the lead time at the plant, what is on hand (usable only) and whether it has a BOM."""
+    """The item master: make or buy, lead time, usable stock, BOM, batch control and its certificate requirement."""
     today = business_today()
     place = _plant(db, location)
     where = ["i.active is not false"]

@@ -1,5 +1,6 @@
-"""What the master-data screens read: items with make/buy, lead time and usable stock, a bill of materials level by level
-with its quantities as text, nowhere to see an unknown item or an empty BOM, and one company never seeing another's."""
+"""What the master-data screens read: items with make/buy, lead time, usable stock and batch/certificate requirements,
+a bill of materials level by level with its quantities as text, nowhere to see an unknown item or an empty BOM, and one
+company never seeing another's."""
 
 import uuid
 from collections.abc import Iterator
@@ -89,6 +90,28 @@ def _masters(db: Session) -> None:
     db.commit()
 
 
+def _batch_masters(db: Session) -> None:
+    """An RM lot whose category needs a certificate, a PM lot whose category does not, and an ordinary item."""
+    db.execute(
+        text(
+            "insert into item_category (code, name, kind, stocked, certificate_required) values "
+            "('RM', 'Raw materials', 'goods', true, true), "
+            "('PM', 'Packing materials', 'goods', true, false), "
+            "('STD', 'General supplies', 'goods', true, false)"
+        )
+    )
+    db.execute(
+        text(
+            "insert into item (code, name, category_code, kind, base_uom, stocked, batch_controlled, "
+            "shelf_life_days, active) values "
+            "('RM-10', 'Steel casting', 'RM', 'goods', 'KGS', true, true, 180, true), "
+            "('PM-10', 'Carton', 'PM', 'goods', 'NOS', true, true, null, true), "
+            "('ST-10', 'Printer paper', 'STD', 'goods', 'NOS', true, false, null, true)"
+        )
+    )
+    db.commit()
+
+
 @pytest.fixture(scope="module")
 def company(control_db: str) -> Iterator[tuple[str, Session]]:
     slug, db = _company()
@@ -100,6 +123,16 @@ def company(control_db: str) -> Iterator[tuple[str, Session]]:
 @pytest.fixture(scope="module")
 def reader(company: tuple[str, Session]) -> dict[str, str]:
     return _headers(company[0])
+
+
+@pytest.fixture(scope="module")
+def batch_headers(control_db: str) -> Iterator[dict[str, str]]:
+    slug, db = _company()
+    try:
+        _batch_masters(db)
+        yield _headers(slug)
+    finally:
+        db.close()
 
 
 def test_an_item_carries_make_or_buy_the_lead_time_at_the_plant_and_usable_stock(
@@ -267,3 +300,74 @@ def test_one_company_never_sees_another_s_items(company: tuple[str, Session]) ->
         assert client.get("/api/bom/PMP-100", headers=other_reader).status_code == 404
     finally:
         other_db.close()
+
+
+def test_a_batch_controlled_rm_item_reports_its_certificate_and_shelf_life(batch_headers: dict[str, str]) -> None:
+    # given a batch-controlled raw material in a category whose every batch needs a certificate
+    listed = client.get("/api/masters/items", headers=batch_headers).json()["items"]
+    detail = client.get("/api/masters/items/RM-10", headers=batch_headers).json()
+
+    # then both the list and the detail show what the goods receipt needs to ask for
+    for item in (next(i for i in listed if i["code"] == "RM-10"), detail):
+        assert item["batch_controlled"] is True
+        assert item["certificate_required"] is True
+        assert item["shelf_life_days"] == 180
+
+
+def test_a_pm_item_reports_its_own_certificate_requirement(batch_headers: dict[str, str]) -> None:
+    # given a batch-controlled packing material whose category does not ask for a certificate
+    listed = client.get("/api/masters/items", headers=batch_headers).json()["items"]
+    detail = client.get("/api/masters/items/PM-10", headers=batch_headers).json()
+
+    # then it does not inherit the raw material's requirement, and has no shelf life to report
+    for item in (next(i for i in listed if i["code"] == "PM-10"), detail):
+        assert item["batch_controlled"] is True
+        assert item["certificate_required"] is False
+        assert item["shelf_life_days"] is None
+
+
+def test_a_non_batch_item_keeps_its_existing_fields_and_defaults_the_new_ones(
+    batch_headers: dict[str, str],
+) -> None:
+    listed = client.get("/api/masters/items", headers=batch_headers).json()["items"]
+    item = next(i for i in listed if i["code"] == "ST-10")
+    detail = client.get("/api/masters/items/ST-10", headers=batch_headers).json()
+
+    # then the batch fields are harmless defaults, and nothing an existing screen reads has changed
+    assert {k: item[k] for k in ("batch_controlled", "certificate_required", "shelf_life_days")} == {
+        "batch_controlled": False,
+        "certificate_required": False,
+        "shelf_life_days": None,
+    }
+    expected = {
+        "code": "ST-10",
+        "name": "Printer paper",
+        "description": None,
+        "category_code": "STD",
+        "kind": "goods",
+        "base_uom": "NOS",
+        "purchase_uom": None,
+        "moq": None,
+        "standard_price": None,
+        "gst_rate": None,
+        "hsn_sac": None,
+        "abc_class": None,
+        "make_or_buy": "buy",
+        "lead_days": None,
+        "lot_size_min": None,
+        "low_level_code": None,
+        "safety_stock": None,
+        "on_hand": "0.0000",
+        "has_bom": False,
+        "source": None,
+        "synced_at": None,
+    }
+    assert {
+        k: v for k, v in item.items() if k not in ("batch_controlled", "certificate_required", "shelf_life_days")
+    } == expected
+    assert {k: v for k, v in detail.items() if k != "bom"} == {
+        **expected,
+        "batch_controlled": False,
+        "certificate_required": False,
+        "shelf_life_days": None,
+    }
