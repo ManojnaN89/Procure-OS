@@ -1,5 +1,6 @@
 // What suppliers wrote about an order or a quotation request, what the system took it to be, and what it did.
-// Shown to buyers on the order and the RFQ page. A person without the right sees nothing (the server refuses).
+// Shown on the order and the RFQ page. Without po.send the panel stays with one line saying who may read the mail;
+// a buyer's panel is filled from the server, which still refuses the read to anyone else.
 //
 // The reading's confidence is never printed beside the message: it is a property of the model that read it, not a
 // decision figure, so it lives inside "Why?" with the evidence. Every sentence here is words the server sent or a
@@ -86,9 +87,17 @@ const SupplierMessages = {
     return `${Math.round(value * 100)}%`;
   },
 
-  /** Fills `box` with the panel for an order ("orders") or a quotation request ("rfqs"). Leaves it empty when there is nothing to show. */
+  /** Fills `box` with the panel for an order ("orders") or a quotation request ("rfqs"). Without po.send the panel stays, with one line saying who reads the mail. */
   async mount(box, kind, ref) {
-    if (!box || !Auth.can("po.send")) return; // only a buyer may read the supplier's mail: nobody else is even asked
+    if (!box) return;
+    if (!Auth.can("po.send")) {
+      // the panel is on screen for everyone; only the mail inside it is a buyer's
+      box.innerHTML = `<section class="card" id="supplierMessagesPanel" aria-labelledby="supplierMessagesTitle">
+        <div class="card-head"><div><h2 class="card-title" id="supplierMessagesTitle">Supplier messages</h2></div></div>
+        <div class="card-body"><p class="cell-muted">Only buyers read and chase supplier mail.</p></div>
+      </section>`;
+      return;
+    }
     box.innerHTML = UI.loadingState(3, "Loading supplier messages…");
     let res;
     try {

@@ -1,6 +1,7 @@
 // The agent trail: what the assistant and agents did, oldest first, with the evidence behind each step.
 // A person sees their own assistant session. An administrator, who already holds audit.view, sees every run in the
-// company. Nothing is shown from another person's session without that permission.
+// company. Without that permission the Runs and Recommendations tabs stay on screen with one line saying who sees
+// them; nothing is shown from another person's session.
 const TrailPageView = {
   esc(value) {
     return escapeHtml(value);
@@ -188,14 +189,16 @@ const TrailPageView = {
         <div class="page-actions"><a class="btn btn-primary btn-sm" id="openAssistantBtn" href="#/assistant"><i class="ti ti-sparkles" aria-hidden="true"></i>Ask Assistant</a></div>
       </div>
       <div id="trailBody">${UI.loadingState(4, "Loading the trail…")}</div>`;
+    // The tabs stay for everyone; only what is inside them is withheld.
+    const withheld = `<p class="cell-muted u-text-sm">Only an auditor sees every agent run.</p>`;
     const [steps, runs, recs] = await Promise.all([
       this.stepsHtml(canSeeAll),
-      canSeeAll ? this.runsHtml() : { html: "" },
-      canSeeAll ? this.recommendationsHtml() : { html: "" },
+      canSeeAll ? this.runsHtml() : { html: `<div id="fullTrailRuns">${withheld}</div>` },
+      canSeeAll ? this.recommendationsHtml() : { html: `<div id="fullTrailRecommendations">${withheld}</div>` },
     ]);
     const body = document.getElementById("trailBody");
     if (!body) return; // the person has gone to another page
-    // the steps tab is always drawn (the list is the page's job); the other two are for an administrator
+    // every tab is drawn; without audit.view the last two hold a quiet line instead of the records
     body.innerHTML = UI.tabs("trailTabs", [
       { key: "steps", label: "Steps", count: steps.count, html: steps.html },
       { key: "runs", label: "Runs", count: runs.count, html: runs.html },

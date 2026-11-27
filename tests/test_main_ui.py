@@ -135,7 +135,7 @@ MENUS: dict[str, dict[str, list[str]]] = {
         "Approvals": ["Decisions", "Exceptions", "Control tower"],
         "Pay": ["Invoices", "Payments", "Reconciliation", "Close"],
         "Masters": ["Items", "Bills of material", "Suppliers", "Locations"],
-        "Admin": ["ERP connection", "Settings", "Setup"],
+        "Admin": ["Data", "Settings", "Setup"],
     },
     "Requester": {
         "Home": ["My work", "Dashboard", "Assistant", "Agent trail", "Notifications", "Help"],
@@ -974,7 +974,7 @@ def test_the_buyer_compares_quotes_and_awards_and_the_approver_signs_the_purchas
         expect(store.locator("#appContent")).to_contain_text("DC/9")
         store.goto(f"{URL}/#/purchase-orders/{po_no}")
         expect(store.locator("#appContent")).to_contain_text("Received")
-        expect(store.locator("#supplierMessagesPanel")).to_have_count(0)  # the store may not read the supplier's mail
+        expect(store.locator("#supplierMessagesPanel")).to_contain_text("Only buyers read and chase supplier mail.")  # the store may not read the supplier's mail
         assert (
             db.execute(text("select coalesce(sum(qty), 0) from stock_movement where source = 'platform'")).scalar_one()
             == 10

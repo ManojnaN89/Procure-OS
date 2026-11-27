@@ -2,7 +2,7 @@
  * Receive without order: goods that arrived with no purchase order stay a flagged exception, out of stock. The banner
  * says there is no order; the action bar says who acts next (purchase manager, buyer, then store). Tabs, cards, pills,
  * tables, the decision bar and the empty/loading/error states come from the kit; every figure and action flag is API data.
- * The Record goods tab is there only for a role that may record them (grn.create).
+ * The Record goods tab is there for everyone; without grn.create it holds one line saying who records the goods.
  */
 const UnorderedView = {
   esc(value) {
@@ -28,7 +28,7 @@ const UnorderedView = {
         "<p><strong>They are not in stock.</strong> The purchase manager approves or rejects the exception; the buyer raises the after-the-fact order; only then does the store post the normal goods receipt on that order. A rejected exception goes back to the supplier.</p>")}
       <div id="unorderedBody">${UI.tabs("unorderedTabs", [
         { key: "list", label: "Exceptions", html: `<div id="unorderedList">${UI.loadingState(4, "Loading receipts without an order…")}</div>` },
-        { key: "new", label: "Record goods", html: Auth.can("grn.create") ? '<div id="unorderedRecord"></div>' : "" },
+        { key: "new", label: "Record goods", html: '<div id="unorderedRecord"></div>' },
       ], "list")}</div>`;
     this.recordForm();
     this.load();
@@ -219,6 +219,10 @@ const UnorderedView = {
   recordForm() {
     const body = document.getElementById("unorderedRecord");
     if (!body) return;
+    if (!Auth.can("grn.create")) {
+      body.innerHTML = `<p class="cell-muted">Only the store records goods without an order.</p>`;
+      return;
+    }
     body.innerHTML = `<section class="card"><div class="card-head"><div><h2 class="card-title">Record goods that arrived without an order</h2><p class="card-sub">This records the exception only. There is no order, so it does not put stock on the shelf.</p></div></div>
       <div class="card-body">${UI.decisionBar({
         note: "Supplier, item, quantity, location and the reason are needed. Serial numbers are one per unit for a serialised item.",
