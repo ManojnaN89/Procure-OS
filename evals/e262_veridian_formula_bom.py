@@ -1,0 +1,315 @@
+"""E262: the formula (recipe) bill of materials, checked against an independent explosion of the ERP's own files.
+
+The oracle below is written from the raw CSVs alone: it reads the ERP's item master, its bills of materials, the stock it
+sent and its open orders, and explodes the production plan with its own arithmetic (whole batches, the yield of each
+process, components per batch). It never imports `p2p.formulas.mrp`, so a mistake in the engine cannot hide in the check.
+"""
+
+from __future__ import annotations
+
+import uuid
+from collections import defaultdict
+from dataclasses import dataclass
+from datetime import date, timedelta
+from decimal import ROUND_CEILING, Decimal
+
+import lib
+from lib import Outcome
+from sqlalchemy.orm import Session
+
+ID = "E262"
+TITLE = "A recipe bill of materials plans whole batches at the process yield, packaging included"
+REQUIREMENT = (
+    "Stream M: a formula bill is per batch by weight with a yield; MRP rounds the plan to whole batches of good "
+    "output and claims every material once per batch; a packaging bill is part of the SKU's own bill"
+)
+DATASET = lib.ROOT / "data" / "datasets" / "veridian-v1"
+QTY = Decimal("0.0001")
+
+
+def _q(value: Decimal) -> Decimal:
+    return value.quantize(QTY)
+
+
+def _rows(folder: str, name: str) -> list[dict[str, str]]:
+    return lib.rows(folder, name, dataset=DATASET)
+
+
+@dataclass(frozen=True)
+class Spec:
+    lot: Decimal
+    level: int
+    make: bool
+    batch: Decimal
+    yield_pct: Decimal
+    uom: str
+
+
+def _specs() -> dict[str, Spec]:
+    """Each planned item: its smallest lot and level from the item master, its batch and yield from its own bill."""
+    bill = defaultdict(lambda: (Decimal(0), Decimal(100)))
+    for row in _rows("erp", "bom"):
+        bill[row["parent_item_code"]] = (
+            Decimal(row["batch_qty"] or 0),
+            Decimal(row["yield_pct"]),
+        )
+    return {
+        row["code"]: Spec(
+            lot=Decimal(row["lot_size_min"] or 0),
+            level=int(row["low_level_code"]),
+            make=row["make_or_buy"] == "make",
+            batch=bill[row["code"]][0],
+            yield_pct=bill[row["code"]][1],
+            uom=row["base_uom"],
+        )
+        for row in _rows("erp", "items")
+    }
+
+
+def _usable() -> dict[str, Decimal]:
+    return {r["item_code"]: Decimal(r["qty"]) for r in _rows("erp", "stock_on_hand")}
+
+
+def _safety() -> dict[str, Decimal]:
+    return {
+        r["item_code"]: Decimal(r["safety_stock"] or 0)
+        for r in _rows("master", "item_location")
+    }
+
+
+def _incoming() -> dict[str, list[tuple[date, Decimal]]]:
+    out: dict[str, list[tuple[date, Decimal]]] = defaultdict(list)
+    for r in _rows("erp", "open_pos"):
+        out[r["item_code"]].append(
+            (date.fromisoformat(r["promised_date"]), Decimal(r["qty"]))
+        )
+    return out
+
+
+def _good(spec: Spec) -> Decimal:
+    return _q(spec.batch * spec.yield_pct / 100)
+
+
+def _planned(spec: Spec, net: Decimal) -> Decimal:
+    wanted = max(net, spec.lot)
+    if spec.batch <= 0:
+        return _q(wanted)
+    good = _good(spec)
+    return _q((wanted / good).to_integral_value(rounding=ROUND_CEILING) * good)
+
+
+def _holidays() -> set[date]:
+    """The plant's closed days: the central list and Karnataka's, the two lists the platform loads into ref_holiday."""
+    days: set[date] = set()
+    reference = lib.ROOT / "data" / "reference"
+    for name, column in (
+        ("holidays_central_2024_2025.csv", None),
+        ("holidays_2026_central_gazetted.csv", None),
+        ("holidays_state_MH_GJ_KA_2024_2026.csv", "state_code"),
+    ):
+        path = reference / name
+        for row in _csv(path):
+            scope = row[column] if column else "central"
+            if scope in ("central", "29") and (row.get("type") or "closed") == "closed":
+                days.add(date.fromisoformat(row["date"]))
+    return days
+
+
+def _csv(path: Path) -> list[dict[str, str]]:
+    import csv
+
+    with path.open(encoding="utf-8-sig", newline="") as f:
+        return list(csv.DictReader(f))
+
+
+def _days_before(day: date, lead: int, holidays: set[date]) -> date:
+    """Working days before, Monday to Saturday (the plant's week) less the days it is closed."""
+    while lead > 0:
+        day -= timedelta(days=1)
+        if day.weekday() != 6 and day not in holidays:
+            lead -= 1
+    return day
+
+
+def oracle() -> list[dict[str, object]]:
+    specs = _specs()
+    children: dict[str, list[tuple[str, Decimal, Decimal]]] = defaultdict(list)
+    for r in _rows("erp", "bom"):
+        children[r["parent_item_code"]].append(
+            (r["component_item_code"], Decimal(r["qty_per"]), Decimal(r["scrap_pct"]))
+        )
+    usable, safety, incoming, holidays = _usable(), _safety(), _incoming(), _holidays()
+    leads = {r["code"]: int(r["default_lead_days"]) for r in _rows("erp", "items")}
+    claims: dict[str, list[tuple[Decimal, date]]] = defaultdict(list)
+    for r in _rows("erp", "production_plan"):
+        claims[r["product_code"]].append(
+            (Decimal(r["qty"]), date.fromisoformat(r["need_by"]))
+        )
+
+    lines: dict[str, dict[str, object]] = {}
+    for level in sorted({s.level for s in specs.values()}):
+        for code in sorted(c for c in claims if specs[c].level == level):
+            spec = specs[code]
+            gross = _q(sum((qty for qty, _ in claims[code]), Decimal(0)))
+            need = min(day for _, day in claims[code])
+            on_hand = usable.get(code, Decimal(0))
+            keep = safety.get(code, Decimal(0))
+            arrivals = _q(
+                sum((q for day, q in incoming.get(code, []) if day <= need), Decimal(0))
+            )
+            net = max(Decimal(0), gross + keep - on_hand - arrivals)
+            planned = _planned(spec, _q(net)) if net > 0 else Decimal(0)
+            batches = (
+                (planned / _good(spec)).to_integral_value(rounding=ROUND_CEILING)
+                if spec.batch > 0
+                else planned
+            )
+            order_by = _days_before(need, leads[code], holidays)
+            lines[code] = {
+                "gross": gross,
+                "on_hand": _q(on_hand),
+                "incoming": arrivals,
+                "net": _q(net),
+                "planned": planned,
+                "batches": Decimal(batches),
+                "need": need,
+                "order_by": order_by,
+            }
+            if spec.make and planned > 0:
+                for component, per_batch, scrap in children[code]:
+                    claims[component].append(
+                        (batches * per_batch * (1 + scrap / 100), order_by)
+                    )
+    return [{"item": code, **figures} for code, figures in lines.items()]
+
+
+def _build(ctx: lib.Ctx) -> tuple[str, object]:
+    cached = ctx.cache.get("veridian-e262")
+    if cached:
+        return cached
+    from p2p.platform import demo, routing
+
+    if not (DATASET / "manifest.json").is_file():
+        problems = demo.company("veridian").build(DATASET)
+        if problems:
+            raise AssertionError(
+                "the veridian dataset is not as designed: " + "; ".join(problems)
+            )
+    slug = f"a17e262{uuid.uuid4().hex[:6]}"
+    demo.reset_company(
+        demo.company("veridian"),
+        DATASET,
+        credentials=None,
+        slug=slug,
+        state="setup",
+        with_mrp=True,
+    )
+    ctx.cache["veridian-e262"] = (slug, Session(routing.engine_for(slug)))
+    return ctx.cache["veridian-e262"]
+
+
+def run(ctx: lib.Ctx) -> Outcome:
+    from p2p.mrp import service
+    from p2p.platform import users
+    from p2p.platform.sod import user
+    from sqlalchemy.orm import Session
+
+    out = Outcome(True)
+    slug, db = _build(ctx)
+    assert isinstance(db, Session)
+    planner = users.user_id_by_email(slug, "planner@veridian.example")
+    assert planner
+    made = service.run(db, user(planner), today=lib.TODAY)
+
+    expected = {line["item"]: line for line in oracle()}
+    lines = {line["item_code"]: line for line in made["lines"]}
+    if set(lines) != set(expected):
+        out.find(
+            "high",
+            f"the run has {len(lines)} items, the oracle {len(expected)}: {sorted(set(expected) ^ set(lines))}",
+        )
+    for code, want in sorted(expected.items()):
+        got = lines.get(code)
+        if got is None:
+            continue
+        for key, field in (
+            ("gross", "gross"),
+            ("net", "net"),
+            ("planned", "planned_qty"),
+            ("on_hand", "on_hand"),
+            ("incoming", "incoming"),
+        ):
+            if Decimal(str(got[field])) != want[key]:
+                out.find(
+                    "high", f"{code} {field}: engine {got[field]}, oracle {want[key]}"
+                )
+        if got["order_by"] != want["order_by"].isoformat():
+            out.find(
+                "high",
+                f"{code} order_by: engine {got['order_by']}, oracle {want['order_by']}",
+            )
+
+    # the arithmetic the recipe exists for, stated as figures a person can read (gross = what the batches take,
+    # planned = what is left short after the shelf and the incoming orders)
+    cases = {
+        "FG-CC-75": (
+            Decimal(900),
+            Decimal(960),
+            Decimal(8),
+        ),  # 7.5 batches of 120 good cases -> 8
+        "FG-BT-150": (Decimal(520), Decimal(576), Decimal(6)),  # 5.4 batches of 96 -> 6
+        "SF-CC": (
+            Decimal(1800),
+            Decimal(1920),
+            Decimal(8),
+        ),  # 8 x 225 kg dough -> 7.5 batches of 240 kg -> 8
+        "PK-CART-CC": (
+            Decimal(24120),
+            Decimal(14120),
+            None,
+        ),  # 8 batches x 3000 cartons + 0.5% scrap
+        "PK-LAM-CC": (
+            Decimal("355.52"),
+            Decimal("255.52"),
+            None,
+        ),  # 8 x 44 kg + 1% scrap
+        "PK-TRAY": (
+            Decimal(2675),
+            Decimal(2075),
+            None,
+        ),  # the four SKUs' trays, per batch
+    }
+    for code, (gross, planned, batches) in cases.items():
+        got = lines.get(code)
+        if got is None:
+            out.find("high", f"{code} is missing from the run")
+            continue
+        if Decimal(str(got["gross"])) != gross:
+            out.find(
+                "high",
+                f"{code} gross {got['gross']}, the hand-worked answer is {gross}",
+            )
+        if Decimal(str(got["planned_qty"])) != planned:
+            out.find(
+                "high",
+                f"{code} planned {got['planned_qty']}, the hand-worked answer is {planned}",
+            )
+        if batches is not None:
+            spec = _specs()[code]
+            started = Decimal(str(got["planned_qty"])) / _good(spec)
+            if started != batches:
+                out.find(
+                    "high",
+                    f"{code} starts {started} batches, the hand-worked answer is {batches}",
+                )
+
+    out.metrics = {
+        "items": len(lines),
+        "short": sum(
+            1 for line in made["lines"] if Decimal(str(line["planned_qty"])) > 0
+        ),
+        "cc_cases": lines.get("FG-CC-75", {}).get("planned_qty"),
+        "cc_dough": lines.get("SF-CC", {}).get("planned_qty"),
+        "cc_cartons": lines.get("PK-CART-CC", {}).get("gross"),
+    }
+    return out
