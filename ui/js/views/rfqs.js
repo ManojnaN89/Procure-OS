@@ -445,8 +445,8 @@ const RfqsView = {
       { key: "quotes", label: "Quotes", count: toCheck || c.quotes_received || "", hot: !!toCheck, html: `${this.noResponseCard(r)}${this.draftsPanel(r)}${this.comparisonCard(r)}${this.notePanel("Why this ranking", (r.recommendations || {}).ranking)}${this.awardPanel(r)}${this.briefsPanel(r)}${this.quoteForm(r)}` },
       { key: "suppliers", label: "Suppliers and letter", count: (r.suppliers || []).length, html: `${this.letterCard(r)}${this.suppliersCard(r)}${this.whySuppliersCard(r)}${this.extendCard(r)}` },
       { key: "lines", label: "Lines asked for", count: (r.lines || []).length, html: this.linesCard(r) },
-      // only a buyer may read the supplier's mail, so nobody else gets a tab that would stay empty
-      Auth.can("po.send") ? { key: "messages", label: "Messages", html: '<div id="supplierMessagesBox"></div>' } : null,
+      // every role gets the tab; the panel inside it says in words who may read the mail
+      { key: "messages", label: "Messages", html: '<div id="supplierMessagesBox"></div>' },
       { key: "history", label: "History", html: `${this.quotesCame(r)}${this.sideCards(r)}` },
     ];
     const remembered = this.tabOf && this.tabOf.id === r.id ? this.tabOf.key : null;
@@ -485,7 +485,7 @@ const RfqsView = {
         </div>`
       : "";
     const body = `${picker}<div id="rfqPreview" aria-live="polite">${
-      canPreview ? UI.loadingState(2, "Drawing the letter…") : UI.callout("info", "The letter is shown to a buyer", "Sending a request for quotation is a buyer's action; your role can read the request and its quotes.")
+      canPreview ? UI.loadingState(2, "Drawing the letter…") : this.letterSummary(r, asked)
     }</div>`;
     return UI.card({
       title,
@@ -494,6 +494,19 @@ const RfqsView = {
         : `${plural(asked.length, "supplier")} asked.`,
       body,
     }) + this.sendBar(r);
+  },
+
+  /**
+   * The letter in words for a role the server refuses it to: who it is addressed to, what it asks for and when an answer
+   * is due, then the sentence naming whose action the sending and the letter are. Nothing downloadable sits here.
+   */
+  letterSummary(r, asked) {
+    return `<div class="u-mb-3">${UI.facts([
+      ["To", asked.map((s) => this.esc(s.name)).join(", ")],
+      ["Reply by", formatDate(r.due_date)],
+      ["Asks for", `${plural((r.lines || []).length, "line")}${r.delivery_location_name ? ` delivered to ${this.esc(r.delivery_location_name)}` : ""}`],
+      ["Sent", r.sent_at ? formatDate(r.sent_at) : "not yet"],
+    ])}</div>${UI.callout("info", "The letter is shown to a buyer", "Sending a request for quotation is a buyer's action; your role can read the request and its quotes.")}`;
   },
 
   // ---- who was asked, and the printed page of each
@@ -662,9 +675,10 @@ const RfqsView = {
       ? `<p class="cell-muted" style="font-size:12px;margin:0 0 10px;">Still to reply: ${c.waiting_for.map((s) => this.esc(s)).join(", ")}</p>`
       : "";
     const sub = this.esc(replied + wanted + counted);
+    // the way in stays on the card's head for every role: a button for a buyer, one line naming whose job it is otherwise
     const actions = c.can_quote
       ? `<button type="button" class="btn btn-sm" id="addQuoteBtn"><i class="ti ti-plus" aria-hidden="true"></i>${c.quotes_received ? "Enter another quote" : "Enter a quote"}</button>`
-      : "";
+      : `<span class="cell-muted">Entering a quote is a buyer's job; your role can read the quotes.</span>`;
     if (!c.quotes_received) {
       return UI.card({
         title: "Quotes received",
@@ -706,7 +720,7 @@ const RfqsView = {
     const nameOf = (code) => (c.suppliers.find((s) => s.code === code) || {}).name || code;
     const quoteOf = (code) => c.suppliers.find((s) => s.code === code) || {};
     const open = c.can_award && !l.awarded;
-    const cols = open ? 9 : 8;
+    const cols = 9; // the Select column is on every screen: a radio for the buyer, a dash for a role that cannot award
     const offers = l.offers.map((o) => this.offerRow(c, l, o, open, quoteOf(o.supplier_code))).join("");
     const split = l.split ? this.splitRow(l, open, cols, nameOf) : "";
     const awarded = l.awarded
@@ -718,7 +732,7 @@ const RfqsView = {
       ${awarded}
       <div class="table-wrap"><table class="table">
         <thead><tr>
-          ${open ? `<th><span class="sr-only">Select</span></th>` : ""}
+          <th><span class="sr-only">Select</span></th>
           ${this.th("supplier", "Supplier")}${this.th("rank", "Rank")}${this.th("quoted_price", "Quoted price")}${this.th("charges", "Freight & packing")}${this.th("gst", "GST")}${this.th("total_cost", "Total cost")}${this.th("delivery", "Delivery")}${this.th("checks", "Must-haves")}
         </tr></thead>
         <tbody>${offers}${split}</tbody>
@@ -734,7 +748,7 @@ const RfqsView = {
       ? UI.pill("Passes", "done")
       : `${UI.pill("Does not comply", "blocked", { dot: false })}<div class="cell-muted">${this.esc((o.flags || []).join("; "))}</div>`;
     return `<tr>
-      ${open ? `<td><input type="radio" name="pick-${l.rfq_line_no}" value="${this.esc(o.supplier_code)}" ${o.supplier_code === l.recommended ? "checked" : ""}${o.counts === false ? " disabled" : ""} aria-label="Select ${this.esc(name)}"></td>` : ""}
+      ${open ? `<td><input type="radio" name="pick-${l.rfq_line_no}" value="${this.esc(o.supplier_code)}" ${o.supplier_code === l.recommended ? "checked" : ""}${o.counts === false ? " disabled" : ""} aria-label="Select ${this.esc(name)}"></td>` : `<td class="cell-muted">—</td>`}
       <td>${this.esc(name)}
         <div class="cell-muted" style="font-size:11.5px;"><span class="doc-no">${this.esc(o.supplier_code)}${quote.quote_no ? ` · ${this.esc(quote.quote_no)}` : ""}</span></div>
         <div class="cell-muted" style="font-size:11.5px;">${o.payment_days ? `pays in ${this.esc(o.payment_days)} days` : ""}${o.payment_days && quote.valid_until ? " · " : ""}${quote.valid_until ? `valid until ${formatDate(quote.valid_until)}` : ""}</div>
@@ -761,13 +775,13 @@ const RfqsView = {
   /** The rule's advice to share the line between suppliers: a choice a person makes, never automatic. */
   splitRow(l, open, cols, nameOf) {
     const s = l.split;
-    const span = open ? cols - 1 : cols;
+    const span = cols - 1; // the Select cell is on every screen, so the row spans the others
     const money = [
       s.saving ? `${formatCurrency(s.saving)} saved` : "",
       s.extra_freight ? `${formatCurrency(s.extra_freight)} extra freight` : "",
     ].filter(Boolean).join(", ");
     return `<tr>
-      ${open ? `<td><input type="radio" name="pick-${l.rfq_line_no}" value="__split__" data-parts='${this.esc(JSON.stringify(s.parts.map((p) => [p.supplier_code, p.qty])))}' ${s.worthwhile ? "checked" : ""} aria-label="Share this line between suppliers"></td>` : ""}
+      ${open ? `<td><input type="radio" name="pick-${l.rfq_line_no}" value="__split__" data-parts='${this.esc(JSON.stringify(s.parts.map((p) => [p.supplier_code, p.qty])))}' ${s.worthwhile ? "checked" : ""} aria-label="Share this line between suppliers"></td>` : `<td class="cell-muted">—</td>`}
       <td colspan="${span}" style="font-size:12px;">
         <strong>Share this line:</strong> ${s.parts.map((p) => `${this.esc(nameOf(p.supplier_code))} ${this.esc(p.qty)}`).join(" + ")}
         ${s.worthwhile ? UI.pill("Worth splitting", "approved", { dot: false }) : UI.pill("Not worth splitting", "muted", { dot: false })}
@@ -779,7 +793,11 @@ const RfqsView = {
   /** The screen's one decision: the suppliers chosen per line, with the reason a departure from the rule needs. */
   awardBar(r) {
     const c = r.comparison;
-    if (!c || !c.can_award) return "";
+    if (!c) return "";
+    // the bar is on the page for every role: the decision and its fields for a buyer, one line naming who decides otherwise
+    if (!c.can_award) {
+      return UI.decisionBar({ label: "Select the suppliers", note: "The buyer selects the supplier; your role can read the comparison." });
+    }
     if ((r.award_decision || {}).status === "waiting") return "";
     if (!c.lines.some((l) => !l.awarded)) return `<p class="note-line" id="awardNote" role="status"></p>`;
     return `${UI.decisionBar({
@@ -859,7 +877,14 @@ const RfqsView = {
   /** A D-03 prospect of the category may be asked; its quote counts once its identity is checked. */
   invitePanel(r) {
     const c = r.comparison;
-    if (!c || !c.can_quote || !(r.prospects_to_invite || []).length) return "";
+    if (!c || !(r.prospects_to_invite || []).length) return "";
+    // the panel stays for every role; only a buyer may invite, and the line inside says so
+    if (!c.can_quote) {
+      return `<div class="filter-bar" style="margin-bottom:12px;">
+        <span style="font-size:12px;color:var(--text-muted);">Invite a prospect</span>
+        <span class="cell-muted">Inviting a prospect is a buyer's job; your role can read the request.</span>
+      </div>`;
+    }
     return `<div class="filter-bar" style="margin-bottom:12px;">
       <label style="font-size:12px;color:var(--text-muted);">Invite a prospect
         <select id="prospectPick">${r.prospects_to_invite.map((p) => `<option value="${this.esc(p.code)}">${this.esc(p.name)} (${this.esc(p.code)})${p.checked ? "" : ", identity not checked"}</option>`).join("")}</select>
@@ -1001,16 +1026,20 @@ const RfqsView = {
   },
 
   extendCard(r) {
-    if (r.status !== "sent" || !Auth.can("rfq.send")) return "";
+    if (r.status !== "sent") return "";
+    const canExtend = Auth.can("rfq.send");
     return UI.card({
       title: "Close later",
       sub: `Replies close on ${formatDate(r.due_date)}. A later date is a reason and a date; every supplier not declined is told.`,
-      body: `<div class="form-grid">
+      // the card stays for every role; only a buyer moves the date, and the line inside says so
+      body: canExtend
+        ? `<div class="form-grid">
         <label>New closing date<input type="date" id="extendDate"></label>
         <label>Reason<input type="text" id="extendReason" placeholder="Why the date moves"></label>
       </div>
       <div class="form-actions"><button type="button" class="btn btn-sm" id="extendBtn">Move the closing date</button></div>
-      <p class="note-line" id="extendNote" role="status"></p>`,
+      <p class="note-line" id="extendNote" role="status"></p>`
+        : `<p class="cell-muted" style="margin:0;">Moving the closing date is a buyer's job; your role can read this request.</p>`,
     });
   },
 
