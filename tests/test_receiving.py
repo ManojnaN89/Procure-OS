@@ -541,11 +541,11 @@ def test_the_waiting_lines_say_which_goods_need_a_batch_and_a_certificate(
     store.execute(text("update item set batch_controlled = true, shelf_life_days = 180 where code = 'A'"))
     store.execute(text("update item set batch_controlled = true where code = 'D'"))
     store.commit()
-    _sent(store, item="A", qty="10", price="100", cat="C1")
-    _sent(store, item="D", qty="11", price="120", cat="C2")
-    _sent(store, item="B", qty="12", price="130", cat="C1")
+    _, logins = _sent(store, item="A", qty="10", price="100", cat="C1")
+    _sent(store, item="D", qty="11", price="120", cat="C2", logins=logins)
+    _sent(store, item="B", qty="12", price="130", cat="C1", logins=logins)
     slug, sfx = store.info["slug"], store.info["sfx"]
-    keeper = users.create_user(slug, f"keeper{sfx}@x.example", PASSWORD, "A Store", "Store")
+    keeper = users.create_user(slug, f"store{sfx}@x.example", PASSWORD, "A Store", "Store")
     h_store = _headers(slug, keeper, "Store")
 
     waiting = client.get("/api/receiving/waiting", headers=h_store).json()
