@@ -8,6 +8,8 @@
  * Every quantity comes from /api/inventory, /api/inventory/batches or /api/inventory/holds, or from the issue, count,
  * hold, decide and safety-override calls. The screen never works a quantity out: a batch column appears only because
  * /api/inventory/batches sent that batch, and the reorder suggestion shows the rule's own inputs, not a guess.
+ * A certificate is uploaded with /api/files and linked or verified by /api/inventory/batches; the uploader never
+ * verifies it, and only someone who can inspect goods sees those actions.
  */
 const InventoryView = {
   // worst first, so the page opens on what needs attention
@@ -35,6 +37,9 @@ const InventoryView = {
   // the statuses that need a person to look at the item: a covered line waits for supply, not for a decision
   REORDER_STATUSES: ["negative", "stockout", "below_safety", "reorder", "covered"],
   POLICY: { minmax: "Min/max", rop: "Reorder point", none: "No reorder policy" },
+  // The batches read sends dates, not an expiry state or a warning window. This only marks a row for a person; no
+  // decision reads it. An API-supplied expiry state takes precedence when one is present.
+  NEAR_EXPIRY_DAYS: 30,
 
   esc(value) {
     return String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -538,7 +543,13 @@ const InventoryView = {
   batchesCard() {
     const box = document.getElementById("invBatches");
     if (!box) return;
-    const rows = this.batches.filter((b) => !this.filter.location || b.location_code === this.filter.location);
+    const rows = (this.batches || []).filter((b) => !this.filter.location || b.location_code === this.filter.location);
+    // FEFO from the API's dates: earliest expiry first, then its receipt order and lot id. No quantity is worked out.
+    rows.sort((a, b) =>
+      String(a.expiry_date || "9999-12-31").localeCompare(String(b.expiry_date || "9999-12-31")) ||
+      String(a.created_at || "").localeCompare(String(b.created_at || "")) ||
+      Number(a.lot_id || 0) - Number(b.lot_id || 0));
+    this.batchRows = rows;
     if (!rows.length) {
       box.innerHTML = this.batchesFailed ? "" : `
         <section class="card">
@@ -556,7 +567,8 @@ const InventoryView = {
     const has = (key) => rows.some((b) => b[key] !== null && b[key] !== undefined && b[key] !== "");
     const made = has("mfg_date");
     const expires = has("expiry_date");
-    const certificate = has("certificate_no");
+    const certificate = rows.some((b) => "certificate_no" in b || "certificate_verified_at" in b);
+    const canCertify = typeof Auth !== "undefined" && Auth.can("grn.inspect");
     box.innerHTML = `
       <section class="card">
         <div class="card-head"><div>
@@ -575,23 +587,173 @@ const InventoryView = {
               <th scope="col">Quality</th>
               ${certificate ? `<th scope="col">Certificate</th>` : ""}
             </tr></thead>
-            <tbody>${rows.map((b) => `<tr>
+            <tbody>${rows.map((b, i) => `<tr data-lot="${this.esc(b.lot_id)}">
               <td><span class="doc-no">${this.esc(b.batch_no)}</span>${b.gr_no ? `<div class="cell-muted"><span class="doc-no">${this.esc(b.gr_no)}</span></div>` : ""}</td>
               <td>${this.esc(b.item_name)}<div class="cell-muted"><span class="doc-no">${this.esc(b.item_code)}</span></div></td>
               <td>${this.place(b.location_code)}</td>
               ${made ? `<td class="nowrap">${b.mfg_date ? this.esc(formatDate(b.mfg_date)) : `<span class="cell-muted">—</span>`}</td>` : ""}
-              ${expires ? `<td class="nowrap">${b.expiry_date ? this.esc(formatDate(b.expiry_date)) : `<span class="cell-muted">—</span>`}</td>` : ""}
+              ${expires ? `<td class="nowrap">${b.expiry_date ? this.esc(formatDate(b.expiry_date)) : `<span class="cell-muted">—</span>`} ${this.expiryPill(b)}</td>` : ""}
               <td class="num">${this.qty(b.on_hand, b.uom)}</td>
               <td>${UI.pill(this.batchQuality(b.status), b.status === "quarantine" ? "waiting" : b.status === "released" ? "done" : "info", { dot: false })}</td>
-              ${certificate ? `<td>${b.certificate_no ? `<span class="doc-no">${this.esc(b.certificate_no)}</span> ${b.certificate_verified_at ? UI.pill("Verified", "done", { dot: false }) : UI.pill("Not verified", "waiting", { dot: false })}` : `<span class="cell-muted">—</span>`}</td>` : ""}
+              ${certificate ? `<td>${this.certificateCell(b, canCertify, i)}</td>` : ""}
             </tr>`).join("")}</tbody>
           </table>
-        </div></div>
+        </div>
+        <p class="cell-muted u-mt-2">The batch read gives usable quantity only: it sends no quarantine or blocked quantity per lot, so held stock is on the Held and quarantine tab. Expiry warnings are marked from the expiry date; an expiry state from the API is used when one is sent.${certificate ? "" : " No certificate state was sent either."}</p>
+        </div>
       </section>`;
+    box.querySelectorAll("[data-coa]").forEach((button) => {
+      button.addEventListener("click", () => {
+        const lot = this.batchRows[Number(button.dataset.i)];
+        if (lot) this.openCoaForm(lot, button.dataset.coa, button);
+      });
+    });
   },
 
   batchQuality(status) {
     return { received: "Received", quarantine: "Waiting for inspection", released: "Released" }[status] || status;
+  },
+
+  /** Expiry marker: the API's state when it has one, else its date against today. No decision uses this marker. */
+  expiryPill(lot) {
+    const state = String(lot.expiry_state || lot.expiry_status || lot.expiry_flag || "")
+      .toLowerCase().replace(/_/g, " ").trim();
+    if (state === "expired" || state === "blocked") return UI.pill("Expired", "blocked", { dot: false });
+    if (["near expiry", "expiring soon", "near", "warning", "expiring"].includes(state)) return UI.pill("Near expiry", "waiting", { dot: false });
+    if (state) return ""; // an expiry state this screen does not know: do not invent a verdict
+    const day = String(lot.expiry_date || "");
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return "";
+    const now = new Date();
+    const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    const soon = new Date(now.getFullYear(), now.getMonth(), now.getDate() + this.NEAR_EXPIRY_DAYS);
+    if (day < iso(now)) return UI.pill("Expired", "blocked", { dot: false });
+    if (day <= iso(soon)) return UI.pill("Near expiry", "waiting", { dot: false });
+    return "";
+  },
+
+  /** The certificate cell is drawn for every role: the actions for the inspector, a line naming them for anyone else. */
+  certificateCell(lot, canCertify, index) {
+    const parts = [];
+    if (lot.certificate_no) {
+      const file = lot.certificate_document_id
+        ? `<a href="/api/files/${encodeURIComponent(lot.certificate_document_id)}" target="_blank" rel="noopener">Open COA</a>`
+        : "";
+      parts.push(`<div><span class="doc-no">${this.esc(lot.certificate_no)}</span>${file ? ` · ${file}` : ""}</div>`);
+    } else {
+      parts.push(`<div class="cell-muted">No certificate on file</div>`);
+    }
+    parts.push(`<div>${lot.certificate_verified_at ? UI.pill("Verified", "done", { dot: false }) : UI.pill("Not verified", "waiting", { dot: false })}</div>`);
+    if (!canCertify) {
+      parts.push(`<div class="cell-muted">Only the Quality person or a storekeeper who inspects goods attaches and verifies a certificate</div>`);
+      return parts.join("");
+    }
+    const actions = [
+      `<button type="button" class="btn btn-sm btn-ghost" data-coa="attach" data-i="${index}">Attach COA</button>`,
+    ];
+    if (lot.certificate_document_id && !lot.certificate_verified_at) {
+      actions.push(`<button type="button" class="btn btn-sm btn-ghost" data-coa="verify" data-i="${index}">Verify COA</button>`);
+    }
+    parts.push(`<div class="u-nowrap">${actions.join(" ")}</div>`);
+    return parts.join("");
+  },
+
+  /** One form at a time, opened from a lot's row: upload then link, or verify a certificate already on file. */
+  openCoaForm(lot, kind, button) {
+    const previous = document.getElementById("coaFormRow");
+    if (previous) previous.remove();
+    const row = button.closest("tr");
+    if (!row) return;
+    const attach = kind === "attach";
+    const cols = row.closest("table")?.querySelectorAll("thead th").length || 1;
+    const form = document.createElement("tr");
+    form.id = "coaFormRow";
+    form.innerHTML = `<td colspan="${cols}">
+      <div class="callout callout-info u-mt-2 u-mb-2">
+        <i class="ti ti-file-certificate" aria-hidden="true"></i>
+        <div>
+          <div class="card-title">${attach ? "Attach a certificate of analysis" : "Verify the certificate"}: ${this.esc(lot.batch_no)}</div>
+          <p class="cell-muted u-mb-2">${attach
+            ? "Upload the COA, then give the number it carries. Another person verifies it; the uploader cannot."
+            : "Check the certificate against the original. The person who uploaded it cannot verify it."}</p>
+          ${attach ? `<form class="form-grid" id="coaForm">
+            <label class="field">Certificate file (required)<input type="file" id="coaFile" accept=".pdf,.png,.jpg,.jpeg,.tif,.tiff" required></label>
+            <label class="field">Certificate number<input id="coaNumber" autocomplete="off" placeholder="For example COA-9"></label>
+            <div class="form-actions">
+              <button type="submit" class="btn btn-primary btn-sm" id="coaSave">Attach COA</button>
+              <button type="button" class="btn btn-sm" id="coaCancel">Cancel</button>
+            </div>
+          </form>` : `<div class="form-actions">
+            <button type="button" class="btn btn-primary btn-sm" id="coaVerify">Verify COA</button>
+            <button type="button" class="btn btn-sm" id="coaCancel">Cancel</button>
+          </div>`}
+          <div id="coaNote" class="field-error u-mt-2" role="status"></div>
+        </div>
+      </div></td>`;
+    row.after(form);
+    form.querySelector("#coaCancel").addEventListener("click", () => form.remove());
+    if (attach) {
+      form.querySelector("#coaFile").focus();
+      form.querySelector("#coaForm").addEventListener("submit", (e) => {
+        e.preventDefault();
+        this.attachCoa(lot, form);
+      });
+    } else {
+      form.querySelector("#coaVerify").addEventListener("click", () => this.verifyCoa(lot, form));
+    }
+  },
+
+  async attachCoa(lot, form) {
+    const note = form.querySelector("#coaNote");
+    const file = form.querySelector("#coaFile").files[0];
+    if (!file) { note.textContent = "Choose the certificate file."; return; }
+    const save = form.querySelector("#coaSave");
+    save.disabled = true;
+    let uploaded;
+    try {
+      const data = new FormData();
+      data.append("file", file);
+      uploaded = await API.postForm("/api/files?doc_type=lot_certificate", data);
+    } catch {
+      uploaded = { ok: false, data: { detail: "The screen could not reach the server just now. Try again." } };
+    }
+    if (!uploaded.ok) {
+      save.disabled = false;
+      note.textContent = uploaded.data.detail || "The certificate file could not be uploaded.";
+      return;
+    }
+    let res;
+    try {
+      res = await API.postJSON(`/api/inventory/batches/${encodeURIComponent(lot.lot_id)}/certificate`, {
+        document_id: uploaded.data.id,
+        number: form.querySelector("#coaNumber").value,
+      });
+    } catch {
+      res = { ok: false, data: { detail: "The screen could not reach the server just now. Try again." } };
+    } finally {
+      if (document.getElementById("coaFormRow")) save.disabled = false;
+    }
+    if (!res.ok) { note.textContent = res.data.detail || "The certificate was not attached."; return; }
+    UI.toast("The certificate is attached.", "success");
+    await this.refresh();
+  },
+
+  async verifyCoa(lot, form) {
+    const button = form.querySelector("#coaVerify");
+    button.disabled = true;
+    let res;
+    try {
+      res = await API.postJSON(`/api/inventory/batches/${encodeURIComponent(lot.lot_id)}/certificate/verify`, {});
+    } catch {
+      res = { ok: false, data: { detail: "The screen could not reach the server just now. Try again." } };
+    } finally {
+      if (document.getElementById("coaFormRow")) button.disabled = false;
+    }
+    if (!res.ok) {
+      form.querySelector("#coaNote").textContent = res.data.detail || "The certificate was not verified.";
+      return;
+    }
+    UI.toast("The certificate is verified.", "success");
+    await this.refresh();
   },
 
   // ---------------------------------------------------------------- quality holds
