@@ -42,7 +42,8 @@ const ServicesView = {
     if (!data.lines.length) {
       return UI.emptyState({ title: "Nothing is waiting for your confirmation", text: "A service you asked for appears here once its order has been sent to the supplier.", icon: "ti-clipboard-check" });
     }
-    return `<div class="u-stack">${data.lines.map((line) => this.card(line, data.lines.length === 1)).join("")}</div>`;
+    return `<div class="u-stack">${data.lines.map((line) => this.card(line, data.lines.length === 1)).join("")}</div>
+      ${data.lines.length === 500 ? `<div class="card-foot cell-muted">Showing the first 500. Use the search or a view to narrow it.</div>` : ""}`;
   },
 
   /** One service waiting: what was ordered and confirmed so far (the API's figures), and the form to confirm more.
@@ -120,7 +121,8 @@ const ServicesView = {
       ? `<section class="card"><div class="card-head"><div><h2 class="card-title">Your confirmations</h2>
       <p class="card-sub">${plural(data.entries.length, "confirmation", "confirmations")} · select one inside its correction window to reverse it</p></div></div>
       <div class="table-wrap"><table class="data-table"><thead><tr><th><span class="sr-only">Select</span></th><th>Entry</th><th>Order</th><th>Service</th><th class="num">Confirmed</th><th class="num">Amount</th><th>On</th><th>How</th><th>Status</th></tr></thead>
-      <tbody>${data.entries.map((entry) => `<tr><td>${entry.can_reverse ? `<input type="radio" name="serviceEntry" value="${this.esc(entry.id)}" aria-label="Reverse ${this.esc(entry.id)}">` : ""}</td><td class="doc-no">${this.esc(entry.id)}</td><td><a class="doc-no" href="#/purchase-orders/${encodeURIComponent(entry.po_no)}">${this.esc(entry.po_no)}</a> line ${this.esc(entry.line_no)}</td><td>${this.esc(entry.name)}<div class="cell-muted">${this.esc(entry.supplier)}</div></td><td class="num">${this.esc(formatQty(entry.qty))} ${this.esc(entry.uom || "")}</td><td class="num">${formatCurrency(entry.amount)}</td><td>${formatDate(entry.on)}</td><td>${this.via(entry)}${entry.period_from || entry.period_to ? `<div class="cell-muted">${entry.period_from ? formatDate(entry.period_from) : "—"} to ${entry.period_to ? formatDate(entry.period_to) : "—"}</div>` : ""}</td><td>${statusBadge(entry.status)}${entry.reversed_on ? `<div class="cell-muted">reversed ${formatDate(entry.reversed_on)}</div>` : ""}</td></tr>`).join("")}</tbody></table></div></section><div id="serviceReverseAction"></div>`
+      <tbody>${data.entries.map((entry) => `<tr><td>${entry.can_reverse ? `<input type="radio" name="serviceEntry" value="${this.esc(entry.id)}" aria-label="Reverse ${this.esc(entry.id)}">` : `<span class="cell-muted text-xs">Cannot be reversed</span>`}</td><td class="doc-no">${this.esc(entry.id)}</td><td><a class="doc-no" href="#/purchase-orders/${encodeURIComponent(entry.po_no)}">${this.esc(entry.po_no)}</a> line ${this.esc(entry.line_no)}</td><td>${this.esc(entry.name)}<div class="cell-muted">${this.esc(entry.supplier)}</div></td><td class="num">${this.esc(formatQty(entry.qty))} ${this.esc(entry.uom || "")}</td><td class="num">${formatCurrency(entry.amount)}</td><td>${formatDate(entry.on)}</td><td>${this.via(entry)}${entry.period_from || entry.period_to ? `<div class="cell-muted">${entry.period_from ? formatDate(entry.period_from) : "—"} to ${entry.period_to ? formatDate(entry.period_to) : "—"}</div>` : ""}</td><td>${statusBadge(entry.status)}${entry.reversed_on ? `<div class="cell-muted">reversed ${formatDate(entry.reversed_on)}</div>` : ""}</td></tr>`).join("")}</tbody></table></div>
+      ${data.entries.length === 500 ? `<div class="card-foot cell-muted">Showing the first 500. Use the search or a view to narrow it.</div>` : ""}</section><div id="serviceReverseAction"></div>`
       : UI.emptyState({ title: "You have not confirmed a service yet", text: "Confirm a service on the To confirm tab and it will appear here.", icon: "ti-history" });
     return `<div id="svcDone">${list}</div>`;
   },

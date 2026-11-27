@@ -158,15 +158,16 @@ const InvoicesView = {
   },
 
   async renderList(container) {
+    // the action area stays in the page for every role; a role that may not enter an invoice reads who does
     const actions = this.canBook()
       ? `<button type="button" class="btn" id="uploadInvoice"><i class="ti ti-upload" aria-hidden="true"></i>Upload an invoice</button>
          <button type="button" class="btn btn-primary" id="newInvoice"><i class="ti ti-plus" aria-hidden="true"></i>Enter an invoice</button>
          <input type="file" id="invFile" accept=".pdf,.png,.jpg,.jpeg,.tif,.tiff,.bmp" class="sr-only" aria-label="Invoice document">`
-      : "";
+      : `<span class="help">Only AP enters an invoice</span>`;
     container.innerHTML = `
       <div class="page-header page-header-row">
         <div><h1>${this.pluralLabel("invoice", "Invoices")}</h1><p>Supplier invoices checked against the order and the accepted goods or confirmed service.</p></div>
-        ${actions ? `<div class="page-actions">${actions}</div>` : ""}
+        <div class="page-actions">${actions}</div>
       </div>
       <div id="invDrafts"></div>
       <div id="claimWrap"></div>
@@ -192,7 +193,10 @@ const InvoicesView = {
         if (!document.body.contains(wrap)) return;
         this.paintCounts(rows);
         const mine = rows.filter(view.rows);
-        wrap.innerHTML = mine.length
+        const limitNote = rows.length === 500
+          ? `<div class="card-foot cell-muted">Showing the first 500. Use the search or a view to narrow it.</div>`
+          : "";
+        const shown = mine.length
           ? `<table class="data-table"><thead><tr><th>Invoice</th><th>${this.supplierWord()}</th><th>Supplier's number</th><th>Date</th><th>Amount</th><th>Status and next step</th></tr></thead><tbody>
               ${mine.map((r) => this.listRow(r)).join("")}</tbody></table>`
           : UI.emptyState({
@@ -201,6 +205,7 @@ const InvoicesView = {
               next: rows.length ? "" : "enter a supplier invoice for accepted goods, or upload the document.",
               icon: "ti-file-invoice",
             });
+        wrap.innerHTML = shown + limitNote;
         wrap.querySelectorAll("tr[data-id]").forEach((tr) => {
           const open = () => { window.location.hash = `#/invoices/${encodeURIComponent(tr.dataset.id)}`; };
           tr.addEventListener("click", open);
@@ -307,7 +312,7 @@ const InvoicesView = {
           <div class="cell-muted text-xs">${d.path === "model" ? `${UI.pill("Read by the assistant", "ai", { dot: false })} ` : ""}${this.esc(WAY[d.path] || "Read from the document")} · ${this.esc(d.source)}${d.kind === "non_po" ? " · without an order" : ""}${d.received_on ? ` · received ${formatDate(d.received_on)}` : ""}</div>
           ${d.problems.map((p) => `<div class="field-error">${this.esc(p)}</div>`).join("")}
           ${d.assumptions.map((p) => `<div class="cell-muted text-xs">Assumed: ${this.esc(p)}</div>`).join("")}
-          ${this.canBook() ? `<div class="btn-row u-mt-2"><button type="button" class="btn btn-primary btn-sm" data-review="${this.esc(d.id)}" data-act="confirm">Check and enter</button><button type="button" class="btn btn-sm" data-dismiss="${this.esc(d.id)}" data-act="dismiss">Dismiss</button></div>` : ""}
+          <div class="btn-row u-mt-2">${this.canBook() ? `<button type="button" class="btn btn-primary btn-sm" data-review="${this.esc(d.id)}" data-act="confirm">Check and enter</button><button type="button" class="btn btn-sm" data-dismiss="${this.esc(d.id)}" data-act="dismiss">Dismiss</button>` : `<span class="help">Only AP enters an invoice</span>`}</div>
           <div class="draft-note field-error text-xs" role="status"></div>
         </div>`).join(""),
       });
@@ -410,7 +415,11 @@ const InvoicesView = {
 
   async renderEntry(container) {
     if (!this.canBook()) {
-      container.innerHTML = UI.errorState({ title: "You cannot enter invoices", text: "This screen is read only for your role." });
+      // the two sections of the entry page stay; only the person who may enter an invoice gets the forms
+      container.innerHTML = `
+        <div class="page-header">${UI.backLink("#/invoices", this.pluralLabel("invoice", "Invoices"))}<h1>Enter an invoice</h1><p>Choose the supplier, then enter what the supplier's document says. The platform matches it immediately.</p></div>
+        ${UI.card({ title: "What is the invoice against?", body: `<p class="help">Only AP enters an invoice</p>` })}
+        <div id="entryBox">${UI.card({ title: "Invoice details", body: `<p class="help">Only AP enters an invoice</p>` })}</div>`;
       return;
     }
     container.innerHTML = `
@@ -692,7 +701,9 @@ const InvoicesView = {
       actions.push(`<button type="button" class="btn" id="invCredit">Credit note</button>`);
       actions.push(`<button type="button" class="btn" id="invDebit">Debit note</button>`);
     }
-    if (!actions.length) return "";
+    if (!actions.length) {
+      return UI.decisionBar({ label: "Invoice actions", note: "Only accounts payable and invoice approvers act on this invoice; your role can read it." });
+    }
     const decides = Boolean(i.can_authorise || i.can_approve || noteApprove || i.can_act);
     const fields = `${decides ? `<label class="field">Decision note or reason<textarea id="invReason" rows="2" placeholder="Needed to reject, cancel or request a release"></textarea></label>` : ""}
         ${i.kind === "non_po" && (i.can_authorise || i.can_approve) ? `<label class="field">Over-budget reason (when asked)<input id="invBudgetReason"></label>` : ""}
@@ -869,7 +880,11 @@ const InvoicesView = {
     if (!document.body.contains(container)) return;
     const next = document.getElementById("invHeldNext");
     if (next && nextAction) { next.innerHTML = `<strong>Next:</strong> ${this.esc(nextAction)}.`; next.hidden = false; }
-    if (!Auth.can("invoice.match", "invoice.approve")) return;
+    if (!Auth.can("invoice.match", "invoice.approve")) {
+      const advice = document.getElementById("invAdvice");
+      if (advice) advice.innerHTML = `<p class="help">Only AP or an invoice approver reads the diagnosis.</p>`;
+      return;
+    }
     try {
       const result = await API.getJSON(`/api/invoices/${encodeURIComponent(id)}/diagnosis`);
       if (document.body.contains(container) && result.diagnosis) this.showInvoiceAdvice(result.diagnosis, id);
@@ -1021,7 +1036,7 @@ const InvoicesView = {
   showInvoiceAdvice(diagnosis, id) {
     const box = document.getElementById("invAdvice");
     if (!box || !diagnosis) return;
-    const canQuery = this.canMatch();
+    const canQuery = this.canMatch() || Auth.can("invoice.approve");
     const body = `<p>${this.esc(diagnosis.explanation)}</p>
       <p>Only a person can release the block; this is advice.</p>
       ${canQuery ? `<details><summary>Draft a query to the supplier</summary><form id="invoiceQueryForm" class="u-stack u-mt-2">
@@ -1029,7 +1044,7 @@ const InvoicesView = {
         <label class="field">Message<textarea id="invQBody" rows="6" required>${this.esc((diagnosis.vendor_email || {}).body || diagnosis.vendor_body || "")}</textarea></label>
         <div class="form-actions"><button type="submit" class="btn btn-sm" id="invQSend">Send query to supplier</button></div>
         <div id="invQNote" class="text-sm" role="status"></div>
-      </form></details>` : `<p class="help">Your role can read the diagnosis but cannot send a supplier query.</p>`}`;
+      </form></details>` : `<p class="help">Only AP or an invoice approver sends a supplier query; your role can read the diagnosis.</p>`}`;
     const byAssistant = diagnosis.source && diagnosis.source !== "rules";
     box.innerHTML = byAssistant
       ? UI.aiCard({ title: "What to do", text: body, evidence: "The assistant's wording, checked against the rule-based diagnosis." })
@@ -1053,7 +1068,11 @@ const InvoicesView = {
 
   async loadInvoiceTds(id) {
     const box = document.getElementById("invTds");
-    if (!box || !Auth.can("tds.confirm")) return;
+    if (!box) return;
+    if (!Auth.can("tds.confirm")) {
+      box.innerHTML = `<p class="help">Only finance confirms tax at source.</p>`;
+      return;
+    }
     try {
       const rows = (await API.getJSON("/api/tds?status=proposed")).filter((row) => row.invoice === id);
       if (!rows.length || !document.body.contains(box)) return;
@@ -1093,7 +1112,11 @@ const InvoicesView = {
 
   async loadInvoiceAudit(container, id) {
     const box = document.getElementById("invoiceAudit");
-    if (!box || !Auth.can("audit.view")) return;
+    if (!box) return;
+    if (!Auth.can("audit.view")) {
+      box.innerHTML = `<p class="help">Only an administrator reads the audit trail.</p>`;
+      return;
+    }
     try {
       const rows = await API.getJSON(`/api/admin/audit?entity=invoice&entity_id=${encodeURIComponent(id)}&limit=100`);
       if (!document.body.contains(box)) return;

@@ -19,15 +19,15 @@ const ReturnsView = {
     container.innerHTML = `
       <div class="page-header page-header-row">
         <div><h1>Quality hold and returns</h1>
-          <p>${seeHolds ? "What is held from use, what came above an order, what went back to the supplier" : "What came above an order and what went back to the supplier"}${seeClaims ? ", and what was claimed back" : ""}.</p></div>
+          <p>What is held from use, what came above an order, what went back to the supplier, and what was claimed back.</p></div>
       </div>
       <div id="returnBody">${UI.loadingState(4, "Loading quality holds and returns…")}</div>`;
-    const skipped = { rows: null };
+    const withheld = (what) => ({ rows: null, reason: `${what} is not open to your role` });
     const [holds, excess, returns, claims] = await Promise.all([
-      seeHolds ? this.load("/api/inventory/holds", "Held stock") : skipped,
+      seeHolds ? this.load("/api/inventory/holds", "Held stock") : withheld("Held stock"),
       this.load("/api/receipt-excess?open=true", "Goods above the order"),
       this.load("/api/returns", "Supplier returns"),
-      seeClaims ? this.load("/api/recovery-claims", "Recovery claims") : skipped,
+      seeClaims ? this.load("/api/recovery-claims", "Recovery claims") : withheld("Recovery claims"),
       ReceivingView.placeNames(),
     ]);
     const body = document.getElementById("returnBody");
@@ -37,25 +37,30 @@ const ReturnsView = {
     // the job the person came for: the store and quality decide held stock, a buyer decides goods above the order
     const first = seeHolds && (this.holdsRows.length || !this.excessRows.length) ? "holds" : "excess";
     body.innerHTML = UI.tabs("returnTabs", [
-      { key: "holds", label: "Held stock", count: this.holdsRows.length, html: seeHolds ? this.holdsPanel(holds) : "" },
+      { key: "holds", label: "Held stock", count: this.holdsRows.length, html: this.holdsPanel(holds) },
       { key: "excess", label: "Above the order", count: this.excessRows.length, hot: !!this.excessRows.length, html: this.excessPanel(excess) },
       { key: "returns", label: "Returns", count: returns.rows ? returns.rows.length : 0, html: this.returnsPanel(returns) },
-      { key: "claims", label: "Recovery claims", count: claims.rows ? claims.rows.length : 0, html: seeClaims ? this.claimsPanel(claims) : "" },
+      { key: "claims", label: "Recovery claims", count: claims.rows ? claims.rows.length : 0, html: this.claimsPanel(claims) },
     ], first);
     this.wireHolds(this.holdsRows);
     this.wireExcess(this.excessRows);
   },
 
-  /** One tab failing must not hide the other jobs; a list the role may not read says so instead of failing. */
+  /** One tab failing must not hide the other jobs; a list the role may not read gives a reason for its empty table. */
   async load(url, what) {
     try {
       return { rows: await API.getJSON(url) };
     } catch (err) {
-      if (/\(403\)/.test(String(err && err.message))) {
-        return { error: UI.emptyState({ title: `${what} is not open to your role`, text: "Ask your administrator if you need to see it.", icon: "ti-lock" }) };
-      }
-      return { error: UI.errorState({ title: `${what} could not load`, text: "Reload the page to try again." }) };
+      if (/\(403\)/.test(String(err && err.message))) return { reason: `${what} is not open to your role` };
+      return { reason: `${what} could not load` };
     }
+  },
+
+  /** The one line under a capped list, used by every tab so the tables keep the same shape. */
+  limitNote(rows) {
+    return rows.length === 500
+      ? `<div class="card-foot cell-muted">Showing the first 500. Use the search or a view to narrow it.</div>`
+      : "";
   },
 
   /** After a decision, draw the page again from the server so every tab and count is current, on the same tab. */
@@ -75,17 +80,10 @@ const ReturnsView = {
   },
 
   holdsPanel(result) {
-    if (result.error) return result.error;
-    const rows = result.rows.holds || [];
-    if (!rows.length) {
-      return UI.emptyState({ title: "No stock is held", text: "Quarantine and blocked stock appears here with its reason and the receipt it came from.", icon: "ti-package-off" });
-    }
-    return `<section class="card">
-      <div class="card-head"><div><h2 class="card-title">Open quality holds</h2>
-        <p class="card-sub">${plural(rows.length, "hold", "holds")} · select one to return, scrap, release or block it</p></div></div>
-      <div class="table-wrap"><table class="data-table">
-        <thead><tr><th></th><th>Item</th><th>Location</th><th>Quality</th><th class="num">Held</th><th class="num">Left</th><th>Reason</th><th>From</th></tr></thead>
-        <tbody>${rows.map((hold) => `<tr data-hold="${this.esc(hold.id)}">
+    const rows = (result.rows && result.rows.holds) || [];
+    // the columns stay whatever the role may read; the reason takes the place of rows it may not read
+    const body = rows.length
+      ? rows.map((hold) => `<tr data-hold="${this.esc(hold.id)}">
           <td><input type="radio" name="holdChoice" value="${this.esc(hold.id)}" aria-label="Select hold ${this.esc(hold.id)}"></td>
           <td>${this.esc(hold.item_name)}<div class="cell-muted doc-no">${this.esc(hold.item_code)}</div></td>
           <td>${ReceivingView.place(hold.location_code)}</td>
@@ -93,8 +91,16 @@ const ReturnsView = {
           <td class="num">${this.esc(formatQty(hold.qty))}</td><td class="num">${this.esc(formatQty(hold.left_qty))}</td>
           <td>${this.esc(hold.reason)}</td>
           <td>${hold.gr_no ? `<a class="doc-no u-nowrap" href="#/receiving/${encodeURIComponent(hold.gr_no)}">${this.esc(hold.gr_no)}</a> <span class="u-nowrap">line ${this.esc(hold.gr_line_no)}</span>` : this.esc(this.SOURCES[hold.source] || hold.source)}<div class="cell-muted">${formatDate(hold.held_at)}${hold.reference ? ` · ${this.esc(hold.reference)}` : ""}</div></td>
-        </tr>`).join("")}</tbody>
+        </tr>`).join("")
+      : `<tr><td colspan="8" class="cell-muted">${this.esc(result.reason || "No stock is held")}</td></tr>`;
+    return `<section class="card">
+      <div class="card-head"><div><h2 class="card-title">Open quality holds</h2>
+        <p class="card-sub">${plural(rows.length, "hold", "holds")} · select one to return, scrap, release or block it</p></div></div>
+      <div class="table-wrap"><table class="data-table">
+        <thead><tr><th></th><th>Item</th><th>Location</th><th>Quality</th><th class="num">Held</th><th class="num">Left</th><th>Reason</th><th>From</th></tr></thead>
+        <tbody>${body}</tbody>
       </table></div>
+      ${this.limitNote(rows)}
     </section><div id="holdAction"></div>`;
   },
 
@@ -121,12 +127,15 @@ const ReturnsView = {
       });
       return;
     }
-    const actions = [`<option value="return">Return to supplier</option>`];
-    if (hold.quality === "blocked") actions.push(`<option value="scrap">Scrap blocked stock</option>`);
+    const actions = [];
+    if (mayReturn) actions.push(`<option value="return">Return to supplier</option>`);
+    if (mayReturn && hold.quality === "blocked") actions.push(`<option value="scrap">Scrap blocked stock</option>`);
     if (mayQuality) {
       actions.push(`<option value="usable">Release to usable stock</option>`);
       if (hold.quality !== "blocked") actions.push(`<option value="blocked">Move to blocked stock</option>`);
     }
+    // an action the role may not take keeps its place with the reason, not a hidden button
+    const withheld = `${!mayReturn ? `<span class="help">Only the store returns or scraps a hold.</span>` : ""}${!mayQuality ? `<span class="help">Only quality releases or blocks a hold.</span>` : ""}`;
     const manual = hold.source === "manual"
       ? `<label class="field">Receipt number<input id="holdGr" class="doc-no" autocomplete="off"></label><label class="field">Receipt line<input id="holdLine" type="number" min="1"></label>`
       : "";
@@ -135,7 +144,7 @@ const ReturnsView = {
       fields: `<label class="field">Action<select id="holdActionKind">${actions.join("")}</select></label>
         <label class="field">Quantity<input id="holdQty" inputmode="decimal" value="${this.esc(formatQty(hold.left_qty))}"></label>
         <label class="field">Reason<input id="holdReason" autocomplete="off"></label>${manual}`,
-      actions: `<button type="button" class="btn btn-primary" id="holdGo">Apply quality action</button>`,
+      actions: `<button type="button" class="btn btn-primary" id="holdGo">Apply quality action</button>${withheld}`,
       label: `Action for hold ${hold.id}`,
     });
     document.getElementById("holdGo").addEventListener("click", async () => {
@@ -186,18 +195,19 @@ const ReturnsView = {
   },
 
   excessPanel(result) {
-    if (result.error) return result.error;
     const waiting = (result.rows || []).filter((row) => row.status === "waiting");
-    if (!waiting.length) {
-      return UI.emptyState({ title: "No goods above an order are waiting", text: "When a delivery brings more than the order, the extra stays in quarantine here until a buyer accepts it by revision or sends it back.", icon: "ti-alert-circle" });
-    }
+    const body = waiting.length
+      ? waiting.map((row) => `<tr data-excess="${this.esc(row.id)}"><td><input type="radio" name="excessChoice" value="${this.esc(row.id)}" aria-label="Select excess ${this.esc(row.id)}"></td>
+        <td>${this.esc(row.item)}<div class="cell-muted doc-no">${this.esc(row.item_code)}</div></td><td class="num">${this.esc(formatQty(row.qty))} ${this.esc(row.uom || "")}</td>
+        <td><a class="doc-no" href="#/purchase-orders/${encodeURIComponent(row.po_no)}">${this.esc(row.po_no)}</a></td><td><a class="doc-no" href="#/receiving/${encodeURIComponent(row.gr_no)}">${this.esc(row.gr_no)}</a></td>
+        <td>${this.esc(row.supplier)}</td><td>${statusBadge(row.status)}</td></tr>`).join("")
+      : `<tr><td colspan="7" class="cell-muted">${this.esc(result.reason || "No goods above an order are waiting")}</td></tr>`;
     return `<section class="card"><div class="card-head"><div><h2 class="card-title">Above the order</h2>
       <p class="card-sub">${plural(waiting.length, "lot", "lots")} waiting · select one to accept by revision or send back</p></div></div>
       <div class="table-wrap"><table class="data-table"><thead><tr><th></th><th>Item</th><th class="num">Quantity</th><th>Order</th><th>Receipt</th><th>Supplier</th><th>Status</th></tr></thead>
-      <tbody>${waiting.map((row) => `<tr data-excess="${this.esc(row.id)}"><td><input type="radio" name="excessChoice" value="${this.esc(row.id)}" aria-label="Select excess ${this.esc(row.id)}"></td>
-        <td>${this.esc(row.item)}<div class="cell-muted doc-no">${this.esc(row.item_code)}</div></td><td class="num">${this.esc(formatQty(row.qty))} ${this.esc(row.uom || "")}</td>
-        <td><a class="doc-no" href="#/purchase-orders/${encodeURIComponent(row.po_no)}">${this.esc(row.po_no)}</a></td><td><a class="doc-no" href="#/receiving/${encodeURIComponent(row.gr_no)}">${this.esc(row.gr_no)}</a></td>
-        <td>${this.esc(row.supplier)}</td><td>${statusBadge(row.status)}</td></tr>`).join("")}</tbody></table></div></section><div id="excessAction"></div>`;
+      <tbody>${body}</tbody></table></div>
+      ${this.limitNote(result.rows || [])}
+      </section><div id="excessAction"></div>`;
   },
 
   wireExcess(rows) {
@@ -261,32 +271,34 @@ const ReturnsView = {
   },
 
   returnsPanel(result) {
-    if (result.error) return result.error;
     const rows = result.rows || [];
-    if (!rows.length) {
-      return UI.emptyState({ title: "No supplier returns yet", text: "A return is drafted from a held lot or from goods above an order.", icon: "ti-arrow-back-up" });
-    }
+    const body = rows.length
+      ? rows.map((row) => `<tr><td><a class="doc-no" href="#/returns/${encodeURIComponent(row.no)}">${this.esc(row.no)}</a><div class="cell-muted">${this.esc(this.SOURCES[row.source] || row.source)}</div></td>
+        <td>${this.esc(row.supplier)}<div class="cell-muted doc-no">${this.esc(row.supplier_code)}</div></td><td>${ReceivingView.place(row.location)}</td>
+        <td class="num">${this.esc(formatQty(row.qty))}</td><td>${this.esc(row.reason)}</td><td>${statusBadge(row.status)}</td><td>${row.dispatched_on ? formatDate(row.dispatched_on) : "—"}</td></tr>`).join("")
+      : `<tr><td colspan="7" class="cell-muted">${this.esc(result.reason || "No supplier returns yet")}</td></tr>`;
     return `<section class="card"><div class="card-head"><div><h2 class="card-title">Supplier returns</h2>
       <p class="card-sub">${plural(rows.length, "return", "returns")} · the store dispatches a draft, the buyer records replacements</p></div></div>
       <div class="table-wrap"><table class="data-table"><thead><tr><th>Return</th><th>Supplier</th><th>Location</th><th class="num">Quantity</th><th>Reason</th><th>Status</th><th>Dispatched</th></tr></thead>
-      <tbody>${rows.map((row) => `<tr><td><a class="doc-no" href="#/returns/${encodeURIComponent(row.no)}">${this.esc(row.no)}</a><div class="cell-muted">${this.esc(this.SOURCES[row.source] || row.source)}</div></td>
-        <td>${this.esc(row.supplier)}<div class="cell-muted doc-no">${this.esc(row.supplier_code)}</div></td><td>${ReceivingView.place(row.location)}</td>
-        <td class="num">${this.esc(formatQty(row.qty))}</td><td>${this.esc(row.reason)}</td><td>${statusBadge(row.status)}</td><td>${row.dispatched_on ? formatDate(row.dispatched_on) : "—"}</td></tr>`).join("")}</tbody></table></div></section>`;
+      <tbody>${body}</tbody></table></div>
+      ${this.limitNote(rows)}
+      </section>`;
   },
 
   claimsPanel(result) {
-    if (result.error) return result.error;
     const rows = result.rows || [];
-    if (!rows.length) {
-      return UI.emptyState({ title: "No recovery claims", text: "A claim appears when counted goods are returned without a replacement.", icon: "ti-file-invoice" });
-    }
+    const body = rows.length
+      ? rows.map((row) => `<tr><td><span class="doc-no">${this.esc(row.no)}</span><div class="cell-muted">from <a class="doc-no" href="#/returns/${encodeURIComponent(row.return_no)}">${this.esc(row.return_no)}</a></div></td>
+        <td>${this.esc(row.supplier)}</td><td><a class="doc-no" href="#/purchase-orders/${encodeURIComponent(row.po_no)}">${this.esc(row.po_no)}</a> line ${this.esc(row.line)}</td>
+        <td class="num">${this.esc(formatQty(row.qty))}</td><td class="num">${formatMoney(row.taxable)}</td><td class="num">${formatMoney(row.igst)}</td><td class="num">${formatMoney(row.cgst)}</td><td class="num">${formatMoney(row.sgst)}</td>
+        <td class="num">${formatMoney(row.total)}</td><td>${statusBadge(row.status)}${row.debit_note_no ? `<div class="cell-muted doc-no">${this.esc(row.debit_note_no)}</div>` : ""}</td></tr>`).join("")
+      : `<tr><td colspan="10" class="cell-muted">${this.esc(result.reason || "No recovery claims")}</td></tr>`;
     return `<section class="card"><div class="card-head"><div><h2 class="card-title">Recovery claims</h2>
       <p class="card-sub">${plural(rows.length, "claim", "claims")} · what a counted return claims back from the supplier</p></div></div>
       <div class="table-wrap"><table class="data-table"><thead><tr><th>Claim</th><th>Supplier</th><th>Order</th><th class="num">Quantity</th><th class="num">Taxable</th><th class="num">IGST</th><th class="num">CGST</th><th class="num">SGST</th><th class="num">Total</th><th>Status</th></tr></thead>
-      <tbody>${rows.map((row) => `<tr><td><span class="doc-no">${this.esc(row.no)}</span><div class="cell-muted">from <a class="doc-no" href="#/returns/${encodeURIComponent(row.return_no)}">${this.esc(row.return_no)}</a></div></td>
-        <td>${this.esc(row.supplier)}</td><td><a class="doc-no" href="#/purchase-orders/${encodeURIComponent(row.po_no)}">${this.esc(row.po_no)}</a> line ${this.esc(row.line)}</td>
-        <td class="num">${this.esc(formatQty(row.qty))}</td><td class="num">${formatMoney(row.taxable)}</td><td class="num">${formatMoney(row.igst)}</td><td class="num">${formatMoney(row.cgst)}</td><td class="num">${formatMoney(row.sgst)}</td>
-        <td class="num">${formatMoney(row.total)}</td><td>${statusBadge(row.status)}${row.debit_note_no ? `<div class="cell-muted doc-no">${this.esc(row.debit_note_no)}</div>` : ""}</td></tr>`).join("")}</tbody></table></div></section>`;
+      <tbody>${body}</tbody></table></div>
+      ${this.limitNote(rows)}
+      </section>`;
   },
 
   async renderDetail(container, id) {
@@ -344,9 +356,12 @@ const ReturnsView = {
   },
 
   detailLine(detail, line) {
-    const outcome = detail.status === "dispatched" && line.po_no && !line.outcome && Auth.can("po.create")
+    const pending = detail.status === "dispatched" && line.po_no && !line.outcome;
+    const outcome = pending && Auth.can("po.create")
       ? `<select class="return-outcome" data-line="${this.esc(line.line_no)}"><option value="">Choose</option><option value="replace">Replace</option><option value="no_replacement">No replacement</option></select>`
-      : this.esc(line.outcome ? line.outcome.replace(/_/g, " ") : "not decided");
+      : pending
+        ? `<div class="cell-muted text-xs">Only a buyer records the replacement</div>`
+        : this.esc(line.outcome ? line.outcome.replace(/_/g, " ") : "not decided");
     const lot = line.lot ? `${this.esc(line.lot.batch_no)}${line.lot.expiry_date ? ` · expires ${formatDate(line.lot.expiry_date)}` : ""}<div class="cell-muted">${this.esc(line.lot.status)} · ${this.esc(formatQty(line.lot.on_hand))} ${this.esc(line.lot.uom || "")} usable</div>` : "No batch recorded";
     return `<tr><td>${this.esc(line.name)}<div class="cell-muted doc-no">${this.esc(line.item_code)}</div></td>
       <td>${this.esc(formatQty(line.qty))} ${this.esc(line.uom || "")}${line.counted ? `<div class="cell-muted">counted return</div>` : ""}</td><td>${this.esc(line.quality)}</td>
@@ -355,20 +370,26 @@ const ReturnsView = {
   },
 
   detailDecisionBar(detail) {
-    if (detail.status === "draft" && Auth.can("grn.create")) {
-      return UI.decisionBar({
-        note: "You dispatch this draft after checking what goes back. Dispatching removes the held quantity; a counted return may raise a recovery claim.",
-        fields: `<label class="field">Return challan number<input id="returnChallan" autocomplete="off"></label><label class="field">Vehicle number<input id="returnVehicle" autocomplete="off"></label><label class="field">Cancellation reason (needed only if you cancel)<input id="returnCancelReason" autocomplete="off"></label>`,
-        actions: `<button type="button" class="btn btn-danger" id="returnCancel">Cancel draft</button><button type="button" class="btn btn-primary" id="returnDispatch"><i class="ti ti-send" aria-hidden="true"></i>Dispatch return</button>`,
-        label: `Actions for return ${detail.no}`,
-      });
+    if (detail.status === "draft") {
+      if (Auth.can("grn.create")) {
+        return UI.decisionBar({
+          note: "You dispatch this draft after checking what goes back. Dispatching removes the held quantity; a counted return may raise a recovery claim.",
+          fields: `<label class="field">Return challan number<input id="returnChallan" autocomplete="off"></label><label class="field">Vehicle number<input id="returnVehicle" autocomplete="off"></label><label class="field">Cancellation reason (needed only if you cancel)<input id="returnCancelReason" autocomplete="off"></label>`,
+          actions: `<button type="button" class="btn btn-danger" id="returnCancel">Cancel draft</button><button type="button" class="btn btn-primary" id="returnDispatch"><i class="ti ti-send" aria-hidden="true"></i>Dispatch return</button>`,
+          label: `Actions for return ${detail.no}`,
+        });
+      }
+      return UI.decisionBar({ note: "Only the store dispatches a draft return. Your role can read it.", label: `Actions for return ${detail.no}` });
     }
-    if (detail.status === "dispatched" && detail.lines.some((line) => line.po_no && !line.outcome) && Auth.can("po.create")) {
-      return UI.decisionBar({
-        note: "Choose replace or no replacement for each counted line below. A no-replacement return can raise a recovery claim.",
-        actions: `<button type="button" class="btn btn-primary" id="returnOutcome">Save replacement decision</button>`,
-        label: `Replacement decision for return ${detail.no}`,
-      });
+    if (detail.status === "dispatched" && detail.lines.some((line) => line.po_no && !line.outcome)) {
+      if (Auth.can("po.create")) {
+        return UI.decisionBar({
+          note: "Choose replace or no replacement for each counted line below. A no-replacement return can raise a recovery claim.",
+          actions: `<button type="button" class="btn btn-primary" id="returnOutcome">Save replacement decision</button>`,
+          label: `Replacement decision for return ${detail.no}`,
+        });
+      }
+      return UI.decisionBar({ note: "Only a buyer records the replacement decision for counted lines.", label: `Replacement decision for return ${detail.no}` });
     }
     return "";
   },
