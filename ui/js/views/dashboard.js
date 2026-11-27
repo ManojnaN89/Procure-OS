@@ -1,8 +1,9 @@
 /**
- * Dashboard: a short view of what waits on the person, then the company figures and the flow by stage and age.
- * My work owns the task table and its inline actions; this page only links to those lists.
+ * Dashboard: the whole application at a glance, every detail one click away. A greeting, five key figures, the flow in
+ * one row, the one thing that needs this person now, and only the notices that are really waiting; the company figures
+ * stay folded at the bottom. My work owns the task table and its actions, Exceptions the stuck cases.
  *
- * A13a kit: .page-header/.page-actions, .kpi, .card, .todo-head/.todo-row, .attention-row, UI.kpi/UI.card/
+ * A13a kit: .page-header/.page-actions, .kpi/.stat-grid, .card, .flow-step, .attention-row, UI.kpi/UI.card/
  * UI.emptyState/UI.loadingState/UI.errorState. Figures come from /api/dashboard and /api/control-tower, the work summary
  * from /api/workspace, and notices from /api/notifications. Nothing on this page changes a record.
  */
@@ -10,59 +11,54 @@ const Dashboard = {
   mounted: false,
   analyticsLoaded: false,
 
-  // What waits on you is a summary here. My work has the full queue, the stages and the inline actions.
+  // One line, no paragraph: the greeting (from the clock) and the company the person works for.
+  greeting() {
+    const me = (typeof Auth !== "undefined" && Auth.me) || {};
+    const hour = new Date().getHours();
+    const part = hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening";
+    const first = String(me.display_name || "").trim().split(/\s+/)[0];
+    return first ? `${part}, ${first}` : part;
+  },
+
   async render(container) {
     this.mounted = true;
     this.analyticsLoaded = false;
+    const me = (typeof Auth !== "undefined" && Auth.me) || {};
     const canRaise = typeof Auth !== "undefined" && Auth.can("request.create");
     container.innerHTML = `
       <div class="page-header page-header-row">
-        <div>
-          <h1>Dashboard</h1>
-          <p>What waits on you, where the purchases in progress stand, and what the system noticed.</p>
-        </div>
+        <h1 class="u-m-0">${escapeHtml(this.greeting())}<span class="muted u-text-sm"> · ${escapeHtml(me.tenant_name || "Your company")}</span></h1>
         <div class="page-actions">
           ${canRaise ? `<a class="btn btn-primary" href="#/requisitions/new"><i class="ti ti-plus" aria-hidden="true"></i>New request</a>` : ""}
         </div>
       </div>
 
-      <section class="card" aria-labelledby="waitingTitle">
+      <section class="stat-grid" id="dashKpis" aria-label="The company at a glance">${UI.loadingState(2, "Loading the figures…")}</section>
+
+      <section class="card" aria-labelledby="flowTitle">
         <div class="card-head">
-          <div>
-            <h2 class="card-title" id="waitingTitle">Waiting on you</h2>
-            <p class="card-sub">A short list of what needs your attention. Open My work for the full queue and its actions.</p>
-          </div>
-          <div class="card-actions">
-            <span id="waitingCount"></span>
-            <a class="btn btn-sm" href="#/my-work">Open My work</a>
-          </div>
+          <div><h2 class="card-title" id="flowTitle">The flow at a glance</h2></div>
+          <div class="card-actions"><a class="btn btn-sm" href="#/control-tower">Control tower</a></div>
         </div>
-        <div id="myWork" class="cx-section-body flush">${UI.loadingState(4, "Loading what waits on you…")}</div>
+        <div class="card-body" id="stageRow">${UI.loadingState(2, "Loading where things stand…")}</div>
       </section>
 
-      <section class="card u-mt-4">
+      <section class="card u-mt-4" aria-labelledby="needsYouTitle">
         <div class="card-head">
-          <div>
-            <h2 class="card-title">Where things stand</h2>
-            <p class="card-sub">What has been ordered and paid, and every case in the flow by stage: how many, what they are worth, and the longest wait in working days.</p>
-          </div>
-          <div class="card-actions"><a class="btn btn-sm" href="#/control-tower">Open the control tower</a></div>
+          <div><h2 class="card-title" id="needsYouTitle">Needs you</h2></div>
+          <div class="card-actions"><a class="btn btn-sm" href="#/my-work">See all in My work</a></div>
         </div>
-        <div class="card-body" id="stageRow">${UI.loadingState(5, "Loading where things stand…")}</div>
+        <div class="card-body" id="myWork">${UI.loadingState(2, "Loading what waits on you…")}</div>
       </section>
 
       <section class="card u-mt-4" id="attentionPanel" hidden>
         <div class="card-head">
-          <div>
-            <h2 class="card-title">Notices</h2>
-            <p class="card-sub">What the system noticed: a stuck request, a budget nearly used, a contract near its end.</p>
-          </div>
+          <div><h2 class="card-title">Attention</h2></div>
           <div class="card-actions">
-            <span id="attentionBadges"></span>
-            <a class="btn btn-sm" href="#/notification-history">All notifications</a>
+            <a class="btn btn-sm" href="#/exceptions">Open Exceptions</a>
           </div>
         </div>
-        <div class="card-body" id="attentionList"></div>
+        <div class="card-body" id="attentionList">${UI.loadingState(2, "Loading the notices…")}</div>
       </section>
 
       <details class="cx-collapse u-mt-4" id="analytics">
@@ -84,24 +80,24 @@ const Dashboard = {
         this.load();
       }
     });
+    this.loadOverview();
     this.loadWork();
-    this.loadStages();
     await this.loadAttention();
   },
 
-  workVerb(key, viewing) {
-    if (viewing) return "View";
-    return typeof WorkspaceView !== "undefined" && WorkspaceView.VERBS[key] ? WorkspaceView.VERBS[key] : "Open";
+  // The row's amount and words, split as My work reads them; the amount is the server's, only formatted here.
+  facts(sub) {
+    if (typeof WorkspaceView === "undefined") return { value: "", note: String(sub || "") };
+    return WorkspaceView.rowFacts(sub);
   },
 
-  // The row's amount and words as My work reads them; the amount is the server's, only formatted here.
-  workSub(sub) {
-    if (typeof WorkspaceView === "undefined") return String(sub ?? "");
-    const { value, note } = WorkspaceView.rowFacts(sub);
-    return [value, note].filter(Boolean).join(" · ");
+  shorten(text, max) {
+    const s = String(text || "").trim();
+    return s.length > max ? `${s.slice(0, max - 1).trimEnd()}…` : s;
   },
 
-  // A compact, link-only summary. Section titles and record links stay stable: the evals open cases from here.
+  // One line, never the queue: the count the workspace sends and the first item, which My work itself puts first.
+  // The full list stays in My work, one click away.
   async loadWork() {
     const box = document.getElementById("myWork");
     if (!box) return;
@@ -114,63 +110,91 @@ const Dashboard = {
     }
     if (!document.body.contains(box)) return; // the person has already gone to another page
     const sections = (w.sections || []).filter((s) => Number(s.count) > 0);
-    const total = sections.reduce((n, s) => n + (Number(s.count) || 0), 0);
-    const viewing = (w.roles || []).join() === "Admin" && !!w.flow;
-    const title = document.getElementById("waitingTitle");
-    const count = document.getElementById("waitingCount");
-    if (title) title.textContent = viewing ? "Everything in the flow" : "Waiting on you";
-    if (count) count.innerHTML = total ? UI.pill(plural(total, "item"), "waiting", { dot: false }) : UI.pill("All clear", "done", { dot: false });
-    if (!sections.length) {
-      box.innerHTML = UI.emptyState({
-        title: "Nothing is waiting for you",
-        text: viewing ? "Nothing is in the flow now. The figures below show what the company has completed." : "Nothing needs your attention now. My work will show each item when it reaches you.",
-        icon: "ti-checks",
-      });
+    const sent = w.total === null || w.total === undefined ? NaN : Number(w.total);
+    const total = Number.isFinite(sent) ? sent : sections.reduce((n, s) => n + (Number(s.count) || 0), 0);
+    const viewing = (w.roles || []).join() === "Admin" && !!w.flow; // the administrator only watches
+    if (!sections.length || !total) {
+      box.innerHTML = `<p class="u-m-0 muted">${viewing ? "Nothing is in the flow now." : "Nothing is waiting for you now."}</p>`;
       return;
     }
-    box.innerHTML = sections.map((s) => {
-      const href = s.link || "#/my-work";
-      const rows = s.rows || [];
-      const verb = this.workVerb(s.key, viewing);
-      const items = rows.map((r) => {
-        const sub = r.sub ? this.workSub(r.sub) : "";
-        return `<a class="todo-row" href="${escapeHtml(r.link || href)}">
-          <span><strong>${escapeHtml(r.label || r.id || "Open")}</strong>${sub ? `<span class="sub"> · ${escapeHtml(sub)}</span>` : ""}</span>
-          <span class="go">${escapeHtml(verb)}<i class="ti ti-arrow-right" aria-hidden="true"></i></span>
-        </a>`;
-      }).join("");
-      const more = Math.max(0, Number(s.count) - rows.length);
-      return `<div class="todo-head">
-          <h2>${escapeHtml(s.title)} <span class="todo-count" aria-label="${escapeHtml(plural(Number(s.count), "item"))}">${escapeHtml(s.count)}</span></h2>
-          <a class="btn btn-sm" href="${escapeHtml(href)}">See all</a>
-        </div>
-        ${items}
-        ${more ? `<div class="todo-more">and ${escapeHtml(more)} more in <a href="#/my-work">My work</a></div>` : ""}`;
-    }).join("");
+    const first = sections.find((s) => (s.rows || []).length);
+    const row = first ? first.rows[0] : null;
+    const { value, note } = row ? this.facts(row.sub) : { value: "", note: "" };
+    const said = value || this.shorten(note, 90);
+    box.innerHTML = `<p class="u-m-0"><strong>${escapeHtml(plural(total, "item"))}</strong> ${viewing ? "in the flow" : "waiting"}${row ? ` · start with <a href="${escapeHtml(row.link || first.link || "#/my-work")}">${escapeHtml(row.label || row.id || "Open")}</a>${said ? ` <span class="muted">· ${escapeHtml(said)}</span>` : ""}` : ""}</p>`;
   },
 
-  async loadStages() {
-    const row = document.getElementById("stageRow");
-    if (!row) return;
-    const [tower, dash] = await Promise.allSettled([
-      API.getJSON("/api/control-tower"),
+  // The five key figures of the whole company and the page that owns each; no delta, no share (the API sends neither).
+  // figures(d) below is the control tower's headline set and stays as it is.
+  kpiTiles(d) {
+    const tiles = [
+      UI.kpi({ label: "Requests waiting", value: String(d.pending_requisitions), href: "#/requisitions" }),
+      UI.kpi({ label: "Quotations open", value: String(d.open_rfqs), href: "#/rfqs" }),
+      UI.kpi({ label: "Purchase orders", value: String(d.purchase_orders), sub: formatCurrency(d.total_po_value), href: "#/purchase-orders" }),
+      UI.kpi({ label: "Invoices blocked", value: String(d.blocked_invoices), href: "#/invoices", tone: Number(d.blocked_invoices) > 0 ? "danger" : "" }),
+      UI.kpi({ label: "Invoices to pay", value: String(d.invoices_to_pay), href: "#/payments" }),
+    ];
+    const quiet = ["pending_requisitions", "open_rfqs", "purchase_orders", "blocked_invoices", "invoices_to_pay"]
+      .every((key) => !Number(d[key])) && !Number(d.total_po_value);
+    return `<div class="stat-grid">${tiles.join("")}</div>
+      ${quiet ? `<p class="cell-muted u-mt-2">Nothing has been raised, ordered or paid yet.</p>` : ""}`;
+  },
+
+  // The flow in one row of small figures, each linking to its page: order to paid. The counts are the control tower's
+  // stage counts grouped; the paid figure is the dashboard's own total. No money is worked out here, only formatted.
+  stageStrip(t, d) {
+    const stages = t.stages || [];
+    const count = (...keys) => keys.reduce((n, key) => {
+      const found = stages.find((s) => s.stage === key);
+      return n + (found ? Number(found.count) || 0 : 0);
+    }, 0);
+    const orders = count("po_approval", "po_sent");
+    const goods = count("awaiting_receipt");
+    const toPay = count("awaiting_payment");
+    const paid = d ? Number(d.paid_total) : null;
+    if (!orders && !goods && !toPay && !paid) {
+      return UI.emptyState({
+        title: "Nothing is in the flow now",
+        text: "Requests, orders, receipts and invoices appear here as they move from one stage to the next.",
+        icon: "ti-checks",
+        compact: true,
+      });
+    }
+    const step = (href, n, label) => `<a class="flow-step${n ? " has" : ""}" href="${href}"><span class="n">${escapeHtml(String(n))}</span><span>${escapeHtml(label)}</span></a>`;
+    return `<div class="flow-steps u-mb-0">
+        ${step("#/purchase-orders", orders, "Orders in flight")}
+        ${step("#/receiving", goods, "Goods to receive")}
+        ${step("#/payments", toPay, "Invoices to pay")}
+        <a class="flow-step${paid ? " has" : ""}" href="#/payments"><span class="n">${paid === null ? "—" : escapeHtml(formatCurrency(paid))}</span><span>Paid</span></a>
+      </div>
+      <p class="cell-muted u-mt-3">As of ${escapeHtml(formatDate(t.as_of))}. The <a href="#/control-tower">control tower</a> shows every stage, what it is worth and its oldest wait.</p>`;
+  },
+
+  // Both reads at once, each drawn only when it comes back; a failure says so in the place it would have filled.
+  async loadOverview() {
+    const [dash, tower] = await Promise.allSettled([
       API.getDashboard(),
+      API.getJSON("/api/control-tower"),
     ]);
-    if (!document.body.contains(row)) return;
-    const figures = dash.status === "fulfilled"
-      ? this.figures(dash.value)
+    const kpis = document.getElementById("dashKpis");
+    if (!document.body.contains(kpis)) return;
+    const d = dash.status === "fulfilled" ? dash.value : null;
+    const t = tower.status === "fulfilled" ? tower.value : null;
+    kpis.innerHTML = d
+      ? this.kpiTiles(d)
       : UI.errorState({ title: "The company figures could not load", text: "Reload the page to try again." });
-    const stages = tower.status === "fulfilled"
-      ? this.stageAgeing(tower.value)
-      : UI.emptyState({
-          title: "Where every case stands could not load",
-          text: "This view needs the control tower read. Reload the page, or open the work that waits for you.",
-          actions: `<a class="btn" href="#/my-work">Work that waits for you</a>`,
-          icon: "ti-chart-bar",
+    const row = document.getElementById("stageRow");
+    if (!document.body.contains(row)) return;
+    row.innerHTML = t
+      ? this.stageStrip(t, d)
+      : UI.errorState({
+          title: "Where things stand could not load",
+          text: "This view needs the control tower read. Reload the page, or open the control tower yourself.",
+          action: `<a class="btn btn-sm" href="#/control-tower">Open the control tower</a>`,
         });
-    row.innerHTML = figures + stages;
   },
 
+  // The control tower's headline figures. Kept for ControlTowerView, which draws them as its own KPI row.
   figures(d) {
     return `<div class="stat-grid">
       ${UI.kpi({ label: "Ordered so far", value: formatCurrency(d.total_po_value), sub: `${plural(d.purchase_orders, "order")} placed`, href: "#/purchase-orders" })}
@@ -178,30 +202,6 @@ const Dashboard = {
       ${UI.kpi({ label: "Invoices blocked", value: String(d.blocked_invoices), sub: "held back by the match", href: "#/invoices", tone: d.blocked_invoices > 0 ? "danger" : "" })}
       ${UI.kpi({ label: "Quotations out", value: String(d.open_rfqs), sub: `${plural(d.vendors, "active supplier")}`, href: "#/rfqs" })}
     </div>`;
-  },
-
-  stageAgeing(t) {
-    const open = (t.stages || []).filter((s) => Number(s.count) > 0);
-    if (!open.length) {
-      return UI.emptyState({
-        title: "No case is in these ten stages now",
-        text: "What waits on a role is listed above.",
-        icon: "ti-checks",
-        compact: true,
-      });
-    }
-    return `<div class="table-wrap u-mt-3">
-        <table class="data-table">
-          <thead><tr><th scope="col">Stage</th><th scope="col" class="num">Cases</th><th scope="col" class="num">Value</th><th scope="col" class="num">Oldest</th></tr></thead>
-          <tbody>${open.map((s) => `<tr>
-            <td><strong>${escapeHtml(s.title)}</strong></td>
-            <td class="num">${escapeHtml(String(s.count))}</td>
-            <td class="num">${escapeHtml(formatCurrency(s.value))}</td>
-            <td class="num">${escapeHtml(plural(s.oldest_days, "working day"))}</td>
-          </tr>`).join("")}</tbody>
-        </table>
-      </div>
-      <p class="cell-muted u-mt-3">As of ${formatDate(t.as_of)}. ${plural(open.length, "stage")} with a case open; the <a href="#/control-tower">control tower</a> shows them by age and value.</p>`;
   },
 
   async load() {
@@ -220,8 +220,8 @@ const Dashboard = {
   refreshIfMounted() {
     if (this.mounted && document.getElementById("stageRow")) {
       if (this.analyticsLoaded) this.load();
+      this.loadOverview();
       this.loadWork();
-      this.loadStages();
       this.loadAttention();
     }
   },
@@ -271,19 +271,8 @@ const Dashboard = {
     task: "ti-checkbox",
   },
 
-  TYPE_WORDS: {
-    exception_flagged: "Exception",
-    vendor_risk: "Supplier risk",
-    stale_requisition: "Stuck request",
-    budget_overrun: "Budget overrun",
-    contract_expiring: "Contract near its end",
-    alert: "Alert",
-    task: "Task",
-  },
-
   async loadAttention() {
     const list = document.getElementById("attentionList");
-    const badges = document.getElementById("attentionBadges");
     if (!list) return;
     let rows;
     try {
@@ -292,7 +281,6 @@ const Dashboard = {
     } catch {
       const panel = document.getElementById("attentionPanel");
       if (panel) panel.hidden = false;
-      if (badges) badges.innerHTML = "";
       if (document.body.contains(list)) list.innerHTML = UI.errorState({ title: "The notices could not load", text: "Reload the page to try again." });
       return;
     }
@@ -300,23 +288,14 @@ const Dashboard = {
     const panel = document.getElementById("attentionPanel");
     if (panel) panel.hidden = !rows.length;
     if (!rows.length) {
-      list.innerHTML = "";
-      if (badges) badges.innerHTML = "";
+      list.innerHTML = ""; // nothing waits: the card itself stays hidden
       return;
     }
-    const counts = { high: 0, medium: 0, low: 0 };
-    rows.forEach((n) => { counts[n.severity] = (counts[n.severity] || 0) + 1; });
-    if (badges) {
-      badges.innerHTML = ["high", "medium", "low"].filter((s) => counts[s])
-        .map((s) => UI.pill(`${counts[s]} ${s}`, s === "high" ? "blocked" : s === "medium" ? "waiting" : "info", { dot: false }))
-        .join(" ");
-    }
     list.innerHTML = `<div class="u-stack-sm">
-      ${rows.slice(0, 5).map((n) => `
+      ${rows.slice(0, 3).map((n) => `
         <div class="attention-row" data-id="${escapeHtml(n.id)}" role="button" tabindex="0">
           <div class="attention-row-icon"><i class="ti ${this.TYPE_ICONS[n.type] || "ti-bell"}" aria-hidden="true"></i></div>
           <div class="attention-row-body">
-            <div class="attention-row-type">${escapeHtml(this.TYPE_WORDS[n.type] || n.type.replace(/_/g, " "))}</div>
             <div class="attention-row-msg">${escapeHtml(n.message)}</div>
           </div>
           <i class="ti ti-chevron-right attention-row-chevron" aria-hidden="true"></i>

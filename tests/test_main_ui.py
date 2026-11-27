@@ -948,7 +948,7 @@ def test_the_buyer_compares_quotes_and_awards_and_the_approver_signs_the_purchas
             {"e": email_id, "p": po_no},
         )
         db.commit()
-        buyer.goto(f"{URL}/#/dashboard")
+        buyer.goto(f"{URL}/#/my-work")  # the queue lives in My work; the Dashboard only links to it
         expect(buyer.locator("#appContent")).to_contain_text("Supplier messages to read")
         buyer.locator("#appContent").get_by_text(f"{po_no}: Re: delivery date").click()
         panel = buyer.locator("#supplierMessagesPanel")
