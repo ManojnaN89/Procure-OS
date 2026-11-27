@@ -75,16 +75,25 @@ def _line(db: Session, request_no: str, line_no: int, *, lock: bool = False) -> 
     return dict(row)
 
 
-def _known(db: Session, cost_centre: str | None, gl_code: str | None, project_code: str | None) -> None:
+def _known(db: Session, part: Split, request_scope: tuple[str | None, str | None] | None) -> None:
     """A part must name something that exists: a cost centre, a GL account or a project, and nothing made up."""
-    if cost_centre is None and gl_code is None and project_code is None:
+    cost_centre, gl_code = part.cost_centre_code, part.gl_code
+    if cost_centre is None and gl_code is None and part.project_code is None:
         raise StructureError("an allocation says where it is charged: a cost centre, a GL account or a project")
     if cost_centre is not None:
-        row = db.execute(text("select active from cost_centre where code = :c"), {"c": cost_centre}).first()
+        row = db.execute(
+            text("select active, department_code, location_code from cost_centre where code = :c"), {"c": cost_centre}
+        ).first()
         if row is None:
             raise StructureError(f"cost centre {cost_centre} does not exist")
         if not row[0]:
             raise StructureError(f"cost centre {cost_centre} is not active")
+        if request_scope is not None:
+            department, location = request_scope
+            if department is None or row[1] != department:
+                raise StructureError(f"cost centre {cost_centre} is not in the request department")
+            if location is None or row[2] != location:
+                raise StructureError(f"cost centre {cost_centre} is not at the delivery place {location}")
     if gl_code is not None and not db.execute(text("select 1 from gl_account where code = :g"), {"g": gl_code}).first():
         raise StructureError(f"GL account {gl_code} does not exist")
 
@@ -111,12 +120,15 @@ def set_line(
     actor: Actor,
     *,
     reason: str | None = None,
+    commit: bool = True,
+    restrict_to_request_scope: bool = False,
 ) -> list[dict[str, Any]]:
     """Charge a line to one place, or split it between several, while it is still a draft (a change after it is
     submitted is a new version, so it has to be returned first). An empty list removes the split.
 
     The money of each part comes from the line's quantity and estimate; the parts add up to the line to the paisa or
-    the change is refused. The caller commits."""
+    the change is refused. Pass `commit=False` when the line is part of a larger write. The direct PR form
+    restricts cost centres to the request department and delivery place."""
     req = _request(db, request_no)
     if req["status"] not in OPEN_FOR_CHANGES:
         raise StructureError(
@@ -124,12 +136,17 @@ def set_line(
             "been returned for changes (a change after submission is a new version)"
         )
     line = _line(db, request_no, line_no, lock=True)
+    request_scope = (
+        (req["department_code"], line["delivery_location"] or req["ship_to_location"])
+        if restrict_to_request_scope
+        else None
+    )
     before = allocations(db, request_no, line_no)
     value = formula.line_value(Decimal(str(line["qty"])), line["est_price"])
     if parts:
         seen: set[tuple[str | None, str | None, str | None]] = set()
         for part in parts:
-            _known(db, part.cost_centre_code, part.gl_code, part.project_code)
+            _known(db, part, request_scope)
             key = (part.cost_centre_code, part.gl_code, part.project_code)
             if key in seen:
                 raise StructureError(
@@ -197,7 +214,8 @@ def set_line(
         },  # fmt: skip
         reason=reason,
     )
-    db.commit()
+    if commit:
+        db.commit()
     return after
 
 

@@ -2,12 +2,18 @@
 
 import json
 import re
+import uuid
+from collections.abc import Iterator
+from decimal import Decimal
 from typing import Any
 
 import pytest
 from playwright.sync_api import Page, expect
 from sqlalchemy import text
+from sqlalchemy.orm import Session
 from test_web_shell import PASSWORD, URL, Company, browser, company, server, shot  # noqa: F401 - fixtures
+
+from p2p.platform import demo, routing, tenants
 
 LAPTOP = {"width": 1366, "height": 800}
 PHONE = {"width": 390, "height": 844}
@@ -104,6 +110,81 @@ def sign_in(page: Page, email: str, password: str = PASSWORD, *, base_url: str =
     refused = page.locator("#loginError").filter(has_text=re.compile(r"\S"))
     expect(named.or_(refused)).to_have_count(1)
     assert refused.count() == 0, f"the login was refused: {refused.text_content()}"
+
+
+@pytest.fixture
+def veridian_request_company(control_db: str, server: Any) -> Iterator[str]:
+    slug = "vreq" + uuid.uuid4().hex[:8]
+    try:
+        demo.reset_company(demo.company("veridian"), credentials=None, slug=slug)
+        yield slug
+    finally:
+        routing.clear_engine_cache()
+        tenants.drop_tenant(slug)
+
+
+def test_veridian_operator_saves_a_direct_purchase_split_hidden_from_another_requester(
+    veridian_request_company: str, browser: Any
+) -> None:
+    page = open_app(browser, LAPTOP)
+    sign_in(page, "operator@veridian.example", demo.DEV_PASSWORD)
+    page.goto(f"{URL}/#/requisitions/new")
+    page.locator("#reqLoc").select_option("PLT-BLR")
+    line = page.locator(".req-line")
+    item = line.get_by_label("Item")
+    split = line.locator(".req-allocation")
+    item.select_option("RM-SUGAR")
+    expect(split).to_be_hidden()
+    item.select_option("SV-03")
+    expect(split).to_be_visible()
+    line.get_by_label("Quantity", exact=True).fill("1")
+    split.get_by_text("Split across cost centres", exact=True).click()
+    expect(split.get_by_label("Split by")).to_have_value("pct")
+    for centre, share in (("CC-PRD", "60"), ("CC-MNT", "40")):
+        split.get_by_role("button", name="Add cost centre").click()
+        part = split.locator(".req-part").last
+        choices = part.get_by_label("Cost centre")
+        assert choices.locator("option").evaluate_all("options => options.map(option => option.value)") == [
+            "",
+            "CC-MNT",
+            "CC-PRD",
+            "CC-RM",
+        ]
+        choices.select_option(centre)
+        part.get_by_label("Percentage").fill(share)
+
+    with page.expect_response(lambda r: r.url == f"{URL}/api/requisitions" and r.request.method == "POST") as saved:
+        page.get_by_role("button", name="Save as draft").click()
+    response = saved.value
+    assert response.ok, response.text()
+    result = response.json()
+    (no,) = result["request_nos"]
+    assert result["material_request_nos"] == []
+    page.wait_for_url(f"{URL}/#/requisitions/{no}")
+    breakdown = page.get_by_text(re.compile("Cost-centre split:.*CC-PRD.*CC-MNT"))
+    expect(breakdown).to_be_visible()
+    page.reload()
+    expect(breakdown).to_be_visible()
+
+    other = open_app(browser, LAPTOP)
+    sign_in(other, "planner@veridian.example", demo.DEV_PASSWORD)
+    for alias in ("requisitions", "requests"):
+        route = f"/api/{alias}/{no}"
+        owner_detail = page.evaluate("route => API.getJSON(route)", route)
+        (stored_line,) = owner_detail["lines"]
+        assert stored_line["item_code"] == "SV-03"
+        assert stored_line["allocations"] == [
+            {"cost_centre_code": "CC-PRD", "amount": "10800.00"},
+            {"cost_centre_code": "CC-MNT", "amount": "7200.00"},
+        ]
+        assert other.evaluate("route => API.getJSON(route)", route)["lines"][0]["allocations"] == []
+
+    with Session(routing.engine_for(veridian_request_company)) as db:
+        persisted = db.execute(
+            text("select cost_centre_code, pct, qty from pr_line_allocation where request_no = :no order by seq"),
+            {"no": no},
+        ).all()
+        assert persisted == [("CC-PRD", Decimal("60.0000"), None), ("CC-MNT", Decimal("40.0000"), None)]
 
 
 def test_the_main_interface_asks_for_a_login_and_shows_who_is_signed_in(company: Company, browser: Any) -> None:

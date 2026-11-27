@@ -40,13 +40,14 @@ from p2p.orders import dispatch, dispatch_notes, quotes, supplier_links, version
 from p2p.orders import service as orders  # noqa: F401 - registers the price-variance proposal executor
 from p2p.orders import workflow as po_workflow
 from p2p.platform import audit, quote_api, ratelimit, routing, sod
-from p2p.platform.permissions import PermissionDenied, can_anywhere, need, need_any, require
+from p2p.platform.permissions import PermissionDenied, can, can_anywhere, need, need_any, require
 from p2p.platform.rows import rows as _rows
 from p2p.platform.tokens import decode_access_token
 from p2p.receiving import goods
 from p2p.receiving.kinds import service_lines
 from p2p.receiving.stock import SafetyStockError, StockError, post_count, post_issue, stock_levels
-from p2p.requests import combining, duplicates, jobs, lifecycle, replenishment, reservation
+from p2p.requests import combining, demand_sources, duplicates, jobs, lifecycle, replenishment, reservation
+from p2p.requests import structure as request_structure
 from p2p.sourcing import award_approval, quote_sheet, replies, rfq_document
 from p2p.sourcing import documents as supplier_documents
 from p2p.sourcing import prospects as rfq_prospects
@@ -639,12 +640,14 @@ def requisition_form(
         db.execute(text("select department_code from org_user where code = :c"), {"c": me}).scalar() if me else None
     )
     places = _rows(db, "select code, name from location where is_stock_location order by code")
+    items = _rows(
+        db,
+        "select code, name, coalesce(purchase_uom, base_uom) as uom, category_code as category from item "
+        "where coalesce(active, true) order by name",
+    )
+    kinds = demand_sources.item_kinds(db, [item["code"] for item in items])
     return {
-        "items": _rows(
-            db,
-            "select code, name, coalesce(purchase_uom, base_uom) as uom, category_code as category from item "
-            "where coalesce(active, true) order by name",
-        ),
+        "items": [{**item, "direct_purchase": kinds.get(item["code"], "stock") != "stock"} for item in items],
         "locations": places,
         "cost_centres": _rows(
             db,
@@ -655,6 +658,46 @@ def requisition_form(
         "location": own if any(p["code"] == own for p in places) else (places[0]["code"] if len(places) == 1 else None),
         "need_by": (business_today() + timedelta(days=7)).isoformat(),
     }
+
+
+def _request_decimal(raw: Any) -> Decimal:
+    if isinstance(raw, bool) or not isinstance(raw, (str, int, float)):
+        raise ValueError("Quantities and percentages must be numbers.")
+    try:
+        value = Decimal(str(raw))
+    except InvalidOperation:
+        raise ValueError("Quantities and percentages must be numbers.") from None
+    scale = value.as_tuple().exponent
+    if not isinstance(scale, int):
+        raise ValueError("Quantities and percentages must be finite numbers.")
+    if scale < -4:
+        raise ValueError("Quantities and percentages may have at most four decimal places.")
+    if value and value.adjusted() > 13:
+        raise ValueError("Quantities and percentages are too large.")
+    return value
+
+
+def _form_allocations(raw: Any) -> list[request_structure.Split]:
+    if not isinstance(raw, list):
+        raise ValueError("Allocations must be a list of cost centres and shares.")
+    parts = []
+    for part in raw:
+        if not isinstance(part, dict) or set(part) not in (
+            {"cost_centre_code", "qty"},
+            {"cost_centre_code", "pct"},
+        ):
+            raise ValueError("Each allocation needs a cost centre and either a quantity or a percentage.")
+        centre = part["cost_centre_code"]
+        if not isinstance(centre, str) or not centre.strip():
+            raise ValueError("Each allocation needs a cost centre.")
+        mode = "qty" if "qty" in part else "pct"
+        share = _request_decimal(part[mode])
+        parts.append(
+            request_structure.Split(
+                cost_centre_code=centre, qty=share if mode == "qty" else None, pct=share if mode == "pct" else None
+            )
+        )
+    return parts
 
 
 @router.post("/requisitions")
@@ -668,14 +711,25 @@ def create_requisition(
     if not isinstance(raw, list):
         raise HTTPException(422, "lines must be a list of items and quantities")
     lines: list[tuple[str, Decimal]] = []
+    allocations_by_item: dict[str, list[request_structure.Split]] = {}
     try:
         for entry in raw:
-            lines.append((str(entry["item_code"]), Decimal(str(entry["qty"]))))
+            if not isinstance(entry, dict):
+                raise ValueError("Each line must be an object.")
+            code = entry.get("item_code")
+            if not isinstance(code, str) or not code.strip():
+                raise ValueError("Each line needs an item_code.")
+            lines.append((code, _request_decimal(entry.get("qty"))))
+            if parts := _form_allocations(entry.get("allocations", [])):
+                allocations_by_item[code] = parts
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+    try:
         need_by = date.fromisoformat(str(payload.get("need_by")))
-    except (KeyError, TypeError, ValueError, InvalidOperation):
-        raise HTTPException(
-            422, "each line needs an item_code and a number qty, and need_by must be a date like 2026-11-20"
-        ) from None
+    except ValueError:
+        raise HTTPException(422, "need_by must be a date like 2026-11-20") from None
+    if allocations_by_item and not can_anywhere(db, ctx.user_id, "request.allocate"):
+        raise HTTPException(403, "Your role may not split request lines between cost centres.")
     documents = payload.get("attachment_ids") or []
     if not isinstance(documents, list):
         raise HTTPException(422, "attachment_ids must be a list of file ids")
@@ -691,8 +745,9 @@ def create_requisition(
             cost_centre=payload.get("cost_centre") or None,
             gl_code=payload.get("gl_code") or None,
             attachment_ids=[int(i) for i in documents],
+            allocations_by_item=allocations_by_item,
         )
-    except (intake.FormError, ValueError) as exc:
+    except (intake.FormError, ValueError, request_structure.StructureError) as exc:
         db.rollback()
         raise HTTPException(422, str(exc)) from None
     return {
@@ -742,6 +797,14 @@ def _forward_buy_of(db: Session, no: str, source_ref: str | None, user_id: int) 
     return {"forward_buy": shown, "forward_buy_of": made_by}
 
 
+def _may_view_allocations(db: Db, user_id: int, req: dict[str, Any]) -> bool:
+    scope = {"location": req["ship_to_location"], "department": req["department_code"]}
+    if can(db, user_id, "request.view", **scope):
+        return True
+    me = approvals.org_code_of(db, user_id)
+    return bool(me and me == (req["requester"] or req["owner_code"]) and can(db, user_id, "request.view_own", **scope))
+
+
 @router.get("/requests/{no}")  # the same page by the name the block 6 interface uses
 @router.get("/requisitions/{no}")
 def get_requisition(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
@@ -773,6 +836,24 @@ def get_requisition(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
         n=no,
     )
     bought_for = combining.sources(db, no)
+    allocations_by_line: dict[int, list[dict[str, str | None]]] = {}
+    budget_check = rows[0]["budget_check"] or []
+    decision = rows[0]["decision_reason"]
+    if _may_view_allocations(db, ctx.user_id, rows[0]):
+        for allocation in _rows(
+            db,
+            "select line_no, cost_centre_code, amount from pr_line_allocation where request_no = :n order by line_no, seq",
+            n=no,
+        ):
+            allocations_by_line.setdefault(allocation["line_no"], []).append(
+                {"cost_centre_code": allocation["cost_centre_code"], "amount": str(allocation["amount"])}
+            )
+    else:
+        # Approval snapshots and the decision summary can repeat the same cost-centre breakdown.
+        ordinary_checks = [check for check in budget_check if not check.get("allocations")]
+        if len(ordinary_checks) != len(budget_check):
+            decision = None
+        budget_check = ordinary_checks
     return {
         **_requisition(rows[0]),
         "owner": rows[0]["owner_code"],
@@ -810,6 +891,7 @@ def get_requisition(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
                 "est_price": str(line["est_price"]) if line["est_price"] is not None else None,
                 "est_source": line["est_source"],
                 "cost_centre_code": line["cost_centre_code"],
+                "allocations": allocations_by_line.get(int(line["line_no"]), []),
                 "value": str(round_money(line["qty"] * line["est_price"])) if line["est_price"] is not None else None,
                 "need_by": line["need_by"].isoformat() if line["need_by"] else None,
                 "reason": line["reason"],
@@ -845,8 +927,8 @@ def get_requisition(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
         "approval": {
             "rule_code": rows[0]["rule_code"],
             "rule_version": rows[0]["rule_version"],
-            "decision": rows[0]["decision_reason"],
-            "budget": rows[0]["budget_check"] or [],
+            "decision": decision,
+            "budget": budget_check,
             "steps": [
                 {
                     "step": s["step"],

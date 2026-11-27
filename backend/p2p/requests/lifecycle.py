@@ -3,7 +3,7 @@
 Deterministic. Every change writes an audit row. Only the requester withdraws or cancels their own request (permission
 `request.cancel_own`); while the requester is away the deputy they named for draft requests does it for them
 (`approvals/deputies.py`), and the audit row keeps who it was for. A restock request made by the planning run has no
-requester, so a buyer (`replenishment.run`) may cancel it. Anyone who may raise requests may copy one.
+requester, so a buyer (`replenishment.run`) may cancel it. Anyone who may raise requests may copy an unallocated one.
 """
 
 import json
@@ -253,6 +253,11 @@ def copy(db: Session, user_id: int, no: str, need_by: date | None = None, *, tod
     )
     if not lines:
         raise LifecycleError(f"request {no} has no lines left to copy")
+    if db.execute(
+        text("select 1 from pr_line_allocation where request_no = :n and line_no = any(:lines) limit 1"),
+        {"n": no, "lines": [r["line_no"] for r in lines]},
+    ).first():
+        raise LifecycleError("This request has line allocations. Raise a new request and enter its allocations again.")
     total = sum(
         (round_money(Decimal(r["qty"]) * Decimal(r["est_price"])) for r in lines if r["est_price"] is not None),
         Decimal(0),

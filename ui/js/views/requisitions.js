@@ -358,6 +358,12 @@ const RequisitionsView = {
     return `${centres.length ? '<option value="">Choose…</option>' : ""}${centres.map((c) => `<option value="${this.esc(c.code)}"${chosen && c.code === chosen.code ? " selected" : ""}>${this.esc(c.name)} (${this.esc(c.code)})</option>`).join("")}`;
   },
 
+  /** Cost-centre choices for a split stay at the line's delivery place. */
+  allocationCostCentreOptions(place) {
+    const centres = (this.formCostCentres || []).filter((c) => c.location_code === place);
+    return `<option value="">Choose cost centre…</option>${centres.map((c) => `<option value="${this.esc(c.code)}">${this.esc(c.name)} (${this.esc(c.code)})</option>`).join("")}`;
+  },
+
   /** "40 on hand, 120 on order at Plant, Chakan: 10 may not be needed" under the quantity, before Save. */
   availability(row) {
     const box = row.querySelector(".req-avail");
@@ -404,8 +410,9 @@ const RequisitionsView = {
     this.stock = new Map();
     this.stockPlace = "";
     await this.loadStock(form.location || (this.formLocations[0] || {}).code);
-    const itemOptions = `<option value="">Choose an item…</option>${form.items.map((i) => `<option value="${this.esc(i.code)}" data-uom="${this.esc(i.uom || "")}">${this.esc(i.name)} (${this.esc(i.code)})</option>`).join("")}`;
+    const itemOptions = `<option value="">Choose an item…</option>${form.items.map((i) => `<option value="${this.esc(i.code)}" data-uom="${this.esc(i.uom || "")}" data-direct-purchase="${i.direct_purchase ? "yes" : "no"}">${this.esc(i.name)} (${this.esc(i.code)})</option>`).join("")}`;
     // the line's own grid: a wide item, a short quantity, its unit and the remove button (no kit class has these widths)
+    const canAllocate = Auth.can("request.allocate");
     const row = () => `<div class="req-line u-mb-3">
         <div class="form-grid" style="grid-template-columns:minmax(0,3fr) minmax(80px,1fr) auto auto;">
           <label>Item<select class="req-item">${itemOptions}</select></label>
@@ -413,6 +420,13 @@ const RequisitionsView = {
           <label>Unit<span class="req-uom cell-muted">\u2014</span></label>
           <button type="button" class="btn btn-ghost btn-sm req-remove" title="Remove this line" aria-label="Remove this line"><i class="ti ti-x" aria-hidden="true"></i></button>
         </div>
+        ${canAllocate ? `<details class="req-allocation u-mt-2" hidden>
+          <summary>Split across cost centres</summary>
+          <div class="cell-muted u-mt-2">Use a full quantity split or percentages totalling 100%. The server checks the total and keeps the rounding.</div>
+          <label class="u-mt-2">Split by<select class="req-split-mode"><option value="pct">Percentage</option><option value="qty">Quantity</option></select></label>
+          <div class="req-parts u-stack u-mt-2"></div>
+          <button type="button" class="btn btn-sm req-add-part u-mt-2">Add cost centre</button>
+        </details>` : ""}
         <div class="req-avail cell-muted u-mt-2" role="status" hidden></div>
       </div>`;
     container.innerHTML = `${head}
@@ -432,12 +446,44 @@ const RequisitionsView = {
     const wire = () => {
       lines.querySelectorAll(".req-line").forEach((el) => {
         const item = el.querySelector(".req-item");
-        item.onchange = (e) => {
-          el.querySelector(".req-uom").textContent = e.target.selectedOptions[0].dataset.uom || "\u2014";
+        const split = el.querySelector(".req-allocation");
+        item.onchange = () => {
+          const { uom, directPurchase } = item.selectedOptions[0].dataset;
+          el.querySelector(".req-uom").textContent = uom || "\u2014";
+          if (split) {
+            split.hidden = directPurchase !== "yes";
+            if (split.hidden) {
+              split.open = false;
+              split.querySelector(".req-parts").replaceChildren();
+            }
+          }
           this.availability(el);
         };
         el.querySelector(".req-qty").oninput = () => this.availability(el);
         el.querySelector(".req-remove").onclick = () => { if (lines.children.length > 1) el.remove(); };
+        if (split) {
+          const parts = split.querySelector(".req-parts");
+          const addPart = () => {
+            const mode = split.querySelector(".req-split-mode").value;
+            const field = mode === "qty" ? "qty" : "pct";
+            const label = mode === "qty" ? "Quantity" : "Percentage";
+            parts.insertAdjacentHTML("beforeend", `<div class="form-grid req-part" style="grid-template-columns:minmax(0,2fr) minmax(100px,1fr) auto;">
+              <label>Cost centre<select class="req-part-centre">${this.allocationCostCentreOptions(document.getElementById("reqLoc").value)}</select></label>
+              <label>${label}<input class="req-part-share" type="number" min="0" step="any" inputmode="decimal" aria-label="${label}"></label>
+              <button type="button" class="btn btn-ghost btn-sm req-part-remove" aria-label="Remove cost-centre part">Remove</button>
+            </div>`);
+            parts.lastElementChild.querySelector(".req-part-remove").onclick = (event) => event.currentTarget.closest(".req-part").remove();
+          };
+          split.querySelector(".req-add-part").onclick = addPart;
+          split.querySelector(".req-split-mode").onchange = () => {
+            const old = [...parts.querySelectorAll(".req-part")].map((part) => part.querySelector(".req-part-centre").value);
+            parts.innerHTML = "";
+            old.forEach((centre) => {
+              addPart();
+              parts.lastElementChild.querySelector(".req-part-centre").value = centre;
+            });
+          };
+        }
         this.availability(el);
       });
     };
@@ -445,6 +491,11 @@ const RequisitionsView = {
     document.getElementById("addLine").onclick = () => { lines.insertAdjacentHTML("beforeend", row()); wire(); };
     document.getElementById("reqLoc").addEventListener("change", async (e) => {
       document.getElementById("reqCostCentre").innerHTML = this.costCentreOptions(e.target.value);
+      lines.querySelectorAll(".req-part-centre").forEach((select) => {
+        const previous = select.value;
+        select.innerHTML = this.allocationCostCentreOptions(e.target.value);
+        if ([...select.options].some((option) => option.value === previous)) select.value = previous;
+      });
       await this.loadStock(e.target.value);
       lines.querySelectorAll(".req-line").forEach((el) => this.availability(el));
     });
@@ -452,13 +503,30 @@ const RequisitionsView = {
     save.onclick = async () => {
       const note = document.getElementById("reqNote");
       note.textContent = "";
-      const picked = [...lines.querySelectorAll(".req-line")].map((el) => ({ item_code: el.querySelector(".req-item").value, qty: el.querySelector(".req-qty").value })).filter((l) => l.item_code || l.qty);
+      const picked = [...lines.querySelectorAll(".req-line")].map((el) => {
+        const line = { item_code: el.querySelector(".req-item").value, qty: el.querySelector(".req-qty").value };
+        const parts = el.querySelectorAll(".req-part");
+        if (parts.length) {
+          const mode = el.querySelector(".req-split-mode").value;
+          line.allocation_unit = mode;
+          line.allocations = [...parts].map((part) => ({
+            cost_centre_code: part.querySelector(".req-part-centre").value,
+            [mode]: part.querySelector(".req-part-share").value,
+          }));
+        }
+        return line;
+      }).filter((l) => l.item_code || l.qty);
       if (!picked.length) { note.textContent = "Choose at least one item."; return; }
       if (picked.some((l) => !l.item_code || !(Number(l.qty) > 0))) { note.textContent = "Every line needs an item and a quantity above zero."; return; }
+      if (picked.some((l) => l.allocations && (l.allocations.length < 2 || l.allocations.some((a) => !a.cost_centre_code || !a[l.allocation_unit]) || new Set(l.allocations.map((a) => a.cost_centre_code)).size !== l.allocations.length))) {
+        note.textContent = "Add at least two parts; choose a cost centre and a share for each, using each cost centre once.";
+        return;
+      }
+      const requestLines = picked.map(({ allocation_unit, ...line }) => line);
       save.disabled = true;
       try {
         const res = await API.postJSON("/api/requisitions", {
-          lines: picked, need_by: document.getElementById("reqNeed").value, location: document.getElementById("reqLoc").value || null,
+          lines: requestLines, need_by: document.getElementById("reqNeed").value, location: document.getElementById("reqLoc").value || null,
           reason: document.getElementById("reqWhy").value,
           cost_centre: document.getElementById("reqCostCentre").value || null,
         });
@@ -971,14 +1039,18 @@ const RequisitionsView = {
       const estimate = [unit, source].filter(Boolean).join(", ");
       const ids = [
         l.item_code ? `<span class="doc-no">${this.esc(l.item_code)}</span>` : "",
-        l.cost_centre_code ? `cost centre ${this.esc(l.cost_centre_code)}` : "",
+        !(l.allocations || []).length && l.cost_centre_code ? `cost centre ${this.esc(l.cost_centre_code)}` : "",
         l.item_code ? `<a href="#" class="price-view" data-item="${this.esc(l.item_code)}" data-loc="${this.esc(l.delivery_location || r.ship_to || "")}">prices</a>` : "",
       ].filter(Boolean).join(" · ");
+      const allocations = (l.allocations || []).map((part) =>
+        `${this.esc(part.cost_centre_code || "Unassigned")}: ${this.esc(formatCurrency(part.amount))}`
+      ).join(" · ");
       const ownDate = l.need_by && l.need_by !== r.need_by ? `<div class="cell-muted">needed by ${formatDate(l.need_by)}</div>` : "";
       return `
       <tr>
         <td><div>${this.esc(l.name)}</div>
           ${ids ? `<div class="cell-muted">${ids}</div>` : ""}
+          ${allocations ? `<div class="cell-muted">Cost-centre split: ${allocations}</div>` : ""}
           ${estimate ? `<div class="est-source cell-muted">${estimate}</div>` : ""}
           ${ownDate}${this.boughtFor(l.bought_for)}</td>
         <td class="num u-nowrap">${this.esc(formatQty(l.qty))} <span class="cell-muted">${this.esc(l.uom)}</span></td>

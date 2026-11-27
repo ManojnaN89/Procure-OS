@@ -40,9 +40,10 @@ from p2p.approvals import workflow as approvals
 from p2p.formulas.calendar import business_today
 from p2p.formulas.money import format_inr, format_qty, round_money
 from p2p.formulas.words import count
-from p2p.platform import audit, numbering, permissions, routing, tenants, worker
+from p2p.platform import audit, numbering, permissions, routing, sod, tenants, worker
 from p2p.platform.sod import Actor
 from p2p.requests import demand_sources, estimates
+from p2p.requests import structure as request_structure
 
 AGENT = Actor("agent", "intake")
 PROMPT_VERSION = "1"
@@ -528,6 +529,7 @@ def create_from_form(
     cost_centre: str | None = None,
     gl_code: str | None = None,
     attachment_ids: list[int] | None = None,
+    allocations_by_item: dict[str, list[request_structure.Split]] | None = None,
 ) -> IntakeResult:
     """A request filled in on the Requests screen: catalogue items and quantities, with no model involved. It is a draft
     exactly like one the assistant makes, so the same checks (open requests, split orders) and the same audit row apply:
@@ -574,6 +576,20 @@ def create_from_form(
     place = location if location else _location(db, None, person)[0]
     if place not in places:
         raise FormError("Choose where it is to be delivered.")
+    if allocations_by_item:
+        permissions.need(
+            db, user_id, "request.allocate", location=str(place), department=person["department_code"] or None
+        )
+        for item_code, parts in allocations_by_item.items():
+            if len(parts) < 2:
+                raise FormError(f"{item_code}: a cost-centre split needs at least two parts.")
+        kinds = demand_sources.item_kinds(db, list(allocations_by_item))
+        unsupported = sorted(code for code in allocations_by_item if kinds.get(code, "stock") == "stock")
+        if unsupported:
+            raise FormError(
+                f"Cost-centre splits are only supported for purchase request lines; "
+                f"{', '.join(unsupported)} is handled by the store."
+            )
     cost_centre = (
         _checked_cost_centre(db, cost_centre) or _cost_centre(db, None, person.get("department_code"), str(place))[0]
     )
@@ -606,6 +622,7 @@ def create_from_form(
         cost_centre=cost_centre,
         gl_code=gl_code,
         attachment_ids=attachment_ids or [],
+        allocations_by_item=allocations_by_item or {},
     )
 
 
@@ -694,6 +711,7 @@ def _create(
     cost_centre: str | None = None,
     gl_code: str | None = None,
     attachment_ids: list[int] | None = None,
+    allocations_by_item: dict[str, list[request_structure.Split]] | None = None,
 ) -> IntakeResult:
     """The demand entry a reading makes: what the store can supply becomes one material request (so the store checks it),
     what it cannot (a service, a capital item, a thing the company does not stock) becomes one draft purchase request.
@@ -840,6 +858,17 @@ def _create(
                 ),
                 {**r, "no": no, "n": n, "loc": location},
             )
+            if allocations_by_item and r["item"] in allocations_by_item:
+                request_structure.set_line(
+                    db,
+                    tenant,
+                    no,
+                    n,
+                    allocations_by_item[str(r["item"])],
+                    sod.user(user_id),
+                    commit=False,
+                    restrict_to_request_scope=True,
+                )
         audit.record(
             db,
             AGENT,

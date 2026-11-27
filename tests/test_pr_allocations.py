@@ -7,13 +7,14 @@ from dataclasses import dataclass
 from decimal import Decimal
 
 import pytest
+from httpx import Response
 from sqlalchemy import text
 from sqlalchemy.orm import Session
-from test_approvals import TODAY, _org, _request
+from test_approvals import PASSWORD, TODAY, Logins, _headers, _make_logins, _org, _request, client
 
 from p2p.approvals import budget, budget_ledger
 from p2p.formulas import allocations as formula
-from p2p.platform import routing, tenants
+from p2p.platform import routing, tenants, users
 from p2p.platform.sod import Actor
 from p2p.requests import structure
 
@@ -79,29 +80,39 @@ def test_an_order_takes_each_parts_share_of_a_smaller_quantity() -> None:
 class Shop:
     slug: str
     db: Session
+    logins: Logins
+    other: int
 
 
 @pytest.fixture(scope="module")
 def shop(control_db: str) -> Iterator[Shop]:
-    """One company for the module. CC1-CC6 are at the store; G1 has a budget for CC1 and CC2, G2 for CC3 and CC4,
+    """One company for the module. CC1-CC6 are at the store; 5101 has a budget for CC1 and CC2, G2 for CC3 and CC4,
     so a test's budget figures are its own."""
     slug = "a9a" + uuid.uuid4().hex[:6]
     assert tenants.create_tenant(slug, load_reference=False).ok
     db = Session(routing.engine_for(slug))
-    _org(db, uuid.uuid4().hex[:6])
+    sfx = uuid.uuid4().hex[:6]
+    _org(db, sfx)
+    db.execute(
+        text(
+            "insert into number_series (document_type, prefix, scope, format, reset) values "
+            "('request', 'REQ', 'location', '{prefix}-{loc}-{fy4}-{seq:05d}', 'fy')"
+        )
+    )
     db.execute(
         text(
             "insert into location (code, name, is_stock_location) values ('WH-BLR', 'Store', true), ('HO', 'Office', false)"
         )
     )
-    db.execute(text("insert into gl_account (code, name) values ('G1', 'Materials'), ('G2', 'Maintenance'), ('G3', 'Other')"))  # fmt: skip
+    db.execute(text("insert into gl_account (code, name) values ('5101', 'Materials'), ('G2', 'Maintenance'), ('G3', 'Other')"))  # fmt: skip
     db.execute(
         text(
             "insert into cost_centre (code, name, location_code, department_code, active) values "
             "('CC1', 'Production', 'WH-BLR', 'LOG', true), ('CC2', 'Packing', 'WH-BLR', 'LOG', true), "
             "('CC3', 'Maintenance', 'WH-BLR', 'LOG', true), ('CC4', 'Utilities', 'WH-BLR', 'LOG', true), "
             "('CC5', 'Projects', 'WH-BLR', 'LOG', true), ('CC6', 'Workshop', 'WH-BLR', 'LOG', true), "
-            "('CC9', 'Office', 'HO', 'FIN', true)"
+            "('CC9', 'Office', 'HO', 'FIN', true), ('CC10', 'Office stores', 'HO', 'LOG', true), "
+            "('CC11', 'Plant finance', 'WH-BLR', 'FIN', true)"
         )
     )
     db.execute(text("insert into item_category (code, name) values ('BRG', 'Bearings')"))
@@ -116,7 +127,7 @@ def shop(control_db: str) -> Iterator[Shop]:
     # 125 a month, so the eight months from April to November that a check counts come to 1,000
     for month in range(12):
         year, mon = (2026, 4 + month) if month < 9 else (2027, month - 8)
-        for gl, centres in (("G1", ("CC1", "CC2")), ("G2", ("CC3", "CC4"))):
+        for gl, centres in (("5101", ("CC1", "CC2")), ("G2", ("CC3", "CC4"))):
             for cc in centres:
                 db.execute(
                     text(
@@ -128,8 +139,23 @@ def shop(control_db: str) -> Iterator[Shop]:
     db.execute(
         text("insert into supplier (code, legal_name, status, state_code) values ('S1', 'Bearing Co', 'active', '27')")
     )
+    db.execute(text("update item set default_gl = 5101 where code = 'IT-2'"))
+    db.execute(text("insert into item_category (code, name) values ('MRO', 'Maintenance')"))
+    db.execute(
+        text(
+            "insert into item (code, name, category_code, base_uom, active, stocked, standard_price, default_gl, "
+            "gst_rate_before, gst_rate_after) values ('IT-3', 'Workshop equipment', 'MRO', 'NOS', true, false, 100, "
+            "5101, 18, 18)"
+        )
+    )
     db.commit()
-    yield Shop(slug, db)
+    logins = _make_logins(slug, sfx)
+    other = users.create_user(slug, f"pur{sfx}@x.example", PASSWORD, "Another requester", "Requester")
+    db.execute(
+        text("insert into user_role (user_id, role, scope_location) values (:u, 'Approver', 'HO')"), {"u": other}
+    )
+    db.commit()
+    yield Shop(slug, db, logins, other)
     db.close()
     routing.clear_engine_cache()
 
@@ -141,7 +167,7 @@ def _line(
     qty: str = "1",
     price: str = "100",
     item: str | None = None,
-    gl: str = "G1",
+    gl: str = "5101",
 ) -> str:
     """A draft request for one line at the given quantity and estimate."""
     _request(db, no, str(D(qty) * D(price)), requester="U4", kind="goods")
@@ -160,7 +186,7 @@ def _line(
     return no
 
 
-def _two(cc1: str = "CC1", cc2: str = "CC2", gl: str = "G1") -> list[structure.Split]:
+def _two(cc1: str = "CC1", cc2: str = "CC2", gl: str = "5101") -> list[structure.Split]:
     """The 60/40 split a person types."""
     return [
         structure.Split(cost_centre_code=cc1, gl_code=gl, pct=D("60")),
@@ -198,35 +224,35 @@ def test_one_part_puts_its_cost_centre_and_gl_on_the_line_too(shop: Shop) -> Non
         shop.slug,
         "ALLOC-2",
         1,
-        [structure.Split(cost_centre_code="CC2", gl_code="G1", qty=D("2"))],
+        [structure.Split(cost_centre_code="CC2", gl_code="5101", qty=D("2"))],
         BOT,
     )
 
     assert [a["amount"] for a in got] == [D("1000.00")]
     # everything that charges a line to one cost centre (the order, the budget ledger, the screens) still reads it
-    assert shop.db.execute(text("select cost_centre_code, gl_code from request_line where request_no = 'ALLOC-2'")).one() == ("CC2", "G1")  # fmt: skip
+    assert shop.db.execute(text("select cost_centre_code, gl_code from request_line where request_no = 'ALLOC-2'")).one() == ("CC2", "5101")  # fmt: skip
 
 
 @pytest.mark.parametrize(
     ("parts", "why"),
     [
         (
-            [structure.Split(cost_centre_code="CC1", gl_code="G1", pct=D("60"))],
+            [structure.Split(cost_centre_code="CC1", gl_code="5101", pct=D("60"))],
             "not 100%",
         ),
         (
-            [structure.Split(cost_centre_code="CC1", gl_code="G1", qty=D("5"))],
+            [structure.Split(cost_centre_code="CC1", gl_code="5101", qty=D("5"))],
             "the line is for",
         ),
         (
             [
-                structure.Split(cost_centre_code="CC1", gl_code="G1", pct=D("50")),
-                structure.Split(cost_centre_code="CC1", gl_code="G1", pct=D("50")),
+                structure.Split(cost_centre_code="CC1", gl_code="5101", pct=D("50")),
+                structure.Split(cost_centre_code="CC1", gl_code="5101", pct=D("50")),
             ],
             "same place twice",
         ),
         (
-            [structure.Split(cost_centre_code="NOPE", gl_code="G1", pct=D("100"))],
+            [structure.Split(cost_centre_code="NOPE", gl_code="5101", pct=D("100"))],
             "does not exist",
         ),
         ([structure.Split(pct=D("100"))], "says where it is charged"),
@@ -277,8 +303,8 @@ def test_each_part_is_checked_against_the_cost_centre_that_pays_it(shop: Shop) -
     checks = budget.check_request(shop.db, "ALLOC-6", TODAY)
 
     assert {(c.gl_code, c.cost_centres, c.check.requested) for c in checks} == {
-        ("G1", ("CC1",), D("600.00")),
-        ("G1", ("CC2",), D("400.00")),
+        ("5101", ("CC1",), D("600.00")),
+        ("5101", ("CC2",), D("400.00")),
     }
     assert all(c.check.status == "ok" for c in checks)
     assert sum(c.check.requested for c in checks) == D("1000.00")  # to the paisa
@@ -329,8 +355,8 @@ def _order(shop: Shop, no: str, *, qty: str, price: str) -> None:
         no,
         1,
         [
-            structure.Split(cost_centre_code="CC1", gl_code="G1", qty=D("6")),
-            structure.Split(cost_centre_code="CC2", gl_code="G1", qty=D("4")),
+            structure.Split(cost_centre_code="CC1", gl_code="5101", qty=D("6")),
+            structure.Split(cost_centre_code="CC2", gl_code="5101", qty=D("4")),
         ],
         BOT,
     )
@@ -345,7 +371,7 @@ def _order(shop: Shop, no: str, *, qty: str, price: str) -> None:
         text(
             "insert into po_line (po_no, line_no, request_no, request_line_no, item_code, description, qty, uom, "
             "unit_price, gst_rate, taxable, status, gl_code, source) values "
-            "(:p, 1, :n, 1, 'IT-1', 'Bearing', :q, 'NOS', :up, 18, 0, 'open', 'G1', 'award')"
+            "(:p, 1, :n, 1, 'IT-1', 'Bearing', :q, 'NOS', :up, 18, 0, 'open', '5101', 'award')"
         ),
         {"p": "PO-" + no, "n": no, "q": D(qty), "up": D(price)},
     )
@@ -383,7 +409,7 @@ def test_what_is_received_is_booked_against_each_part(shop: Shop) -> None:
             "where po_no = 'PO-CARRY-2' order by allocation_seq"
         )
     ).all()
-    assert rows == [("CC1", "G1", 1, D("360.00")), ("CC2", "G1", 2, D("240.00"))]
+    assert rows == [("CC1", "5101", 1, D("360.00")), ("CC2", "5101", 2, D("240.00"))]
     assert sum(r[3] for r in rows) == D("600.00")  # what was accepted, to the paisa
     assert got is not None and got["amount"] == "360.00"
 
@@ -437,3 +463,153 @@ def test_every_change_of_the_split_is_in_the_audit_log_with_its_reason(
     ).one()
     assert event[0] == "production and maintenance share this one"
     assert len(event[1]["parts"]) == 2 and event[1]["total"] == "100.00"
+
+
+def _parts(centre: str = "CC2", share: str = "40") -> list[dict[str, str]]:
+    return [{"cost_centre_code": "CC1", "pct": "60"}, {"cost_centre_code": centre, "pct": share}]
+
+
+def _post_form(shop: Shop, lines: list[dict[str, object]]) -> Response:
+    return client.post(
+        "/api/requisitions",
+        headers=_headers(shop.slug, shop.logins.keeper, "Requester"),
+        json={"lines": lines, "location": "WH-BLR", "need_by": "2026-11-20"},
+    )
+
+
+def _counts(db: Session) -> tuple[int, ...]:
+    return tuple(
+        db.execute(text(sql)).scalar_one()
+        for sql in (
+            "select count(*) from request",
+            "select count(*) from request_line",
+            "select count(*) from material_request",
+            "select count(*) from demand_import",
+            "select count(*) from material_requirement",
+            "select count(*) from pr_line_allocation",
+            "select count(*) from audit_event",
+            "select coalesce(sum(last_seq), 0) from number_counter",
+        )
+    )
+
+
+def test_a_later_invalid_split_rolls_back_the_entire_mixed_entry(shop: Shop) -> None:
+    before = _counts(shop.db)
+    response = _post_form(
+        shop,
+        [
+            {"item_code": "IT-1", "qty": "1"},
+            {"item_code": "IT-2", "qty": "10", "allocations": _parts()},
+            {"item_code": "IT-3", "qty": "10", "allocations": _parts(share="39")},
+        ],
+    )
+    assert response.status_code == 422 and "not 100%" in response.json()["detail"]
+    assert _counts(shop.db) == before
+
+
+def test_stock_lines_still_cannot_be_split_on_the_purchase_request_form(shop: Shop) -> None:
+    response = _post_form(shop, [{"item_code": "IT-1", "qty": "10", "allocations": _parts()}])
+    assert response.status_code == 422 and "handled by the store" in response.json()["detail"]
+
+
+@pytest.mark.parametrize(("centre", "why"), [("CC10", "delivery place"), ("CC11", "request department")])
+def test_direct_pr_refuses_cost_centres_outside_its_scope(shop: Shop, centre: str, why: str) -> None:
+    response = _post_form(shop, [{"item_code": "IT-2", "qty": "10", "allocations": _parts(centre)}])
+    assert response.status_code == 422 and why in response.json()["detail"]
+
+
+def test_direct_pr_allocation_scope_uses_header_place_when_line_has_none(shop: Shop) -> None:
+    no = _line(shop.db, "ALLOC-HEADER")
+    assert (
+        shop.db.execute(
+            text("select delivery_location from request_line where request_no = :n"), {"n": no}
+        ).scalar_one()
+        is None
+    )
+    parts = structure.set_line(shop.db, shop.slug, no, 1, _two(), BOT, restrict_to_request_scope=True)
+    assert [part["cost_centre_code"] for part in parts] == ["CC1", "CC2"]
+
+
+@pytest.mark.parametrize(
+    ("fields", "why"),
+    [
+        ({"allocations": {}}, "must be a list"),
+        ({"allocations": None}, "must be a list"),
+        ({"allocations": ["CC1", "CC2"]}, "Each allocation needs"),
+        ({"allocations": [{"cost_centre_code": "CC1", "pct": "100", "qty": "10"}]}, "either"),
+        ({"allocations": [{"cost_centre_code": [], "pct": "100"}]}, "needs a cost centre"),
+        ({"allocations": _parts(share="40.00001")}, "four decimal places"),
+        (
+            {
+                "allocations": [
+                    {"cost_centre_code": "CC1", "qty": "6.00001"},
+                    {"cost_centre_code": "CC2", "qty": "3.99999"},
+                ]
+            },
+            "four decimal places",
+        ),
+        ({"qty": "10.00001", "allocations": _parts()}, "four decimal places"),
+        ({"qty": "1e99999", "allocations": _parts()}, "too large"),
+    ],
+)
+def test_direct_pr_rejects_malformed_allocations_and_extra_decimal_places(
+    shop: Shop, fields: dict[str, object], why: str
+) -> None:
+    response = _post_form(shop, [{"item_code": "IT-2", "qty": "10", **fields}])
+    assert response.status_code == 422 and why in response.json()["detail"]
+
+
+def test_direct_pr_checks_split_budgets_and_protects_the_breakdown_on_both_aliases(shop: Shop) -> None:
+    shop.db.execute(
+        text(
+            "insert into approval_rule (rule_code, document, min_value, max_value, category_code, department_code, "
+            "spend_type, approver_chain, version, effective_from) "
+            "values ('REQ-BRG', 'request', 0, 15000, 'BRG', 'LOG', 'opex', 'manager', 1, '2026-04-01')"
+        )
+    )
+    shop.db.commit()
+    response = _post_form(shop, [{"item_code": "IT-2", "qty": "10", "allocations": _parts(share="40.0000")}])
+    assert response.status_code == 200, response.text
+    no = response.json()["id"]
+    owner = _headers(shop.slug, shop.logins.keeper, "Requester")
+    viewer = _headers(shop.slug, shop.logins.stores, "Approver")
+    unrelated = _headers(shop.slug, shop.other, "Requester")
+    submitted = client.post(f"/api/requisitions/{no}/submit", headers=owner)
+    assert submitted.status_code == 200 and submitted.json()["status"] == "submitted", submitted.text
+    approved = client.post(f"/api/requisitions/{no}/approve", headers=viewer, json={"comment": "Approved split"})
+    assert approved.status_code == 200 and approved.json()["status"] == "approved", approved.text
+    assert shop.db.execute(
+        text("select actor_type, actor_id from audit_event where action = 'request.allocate' and entity_id = :n"),
+        {"n": no},
+    ).one() == ("user", str(shop.logins.keeper))
+    for alias in ("requisitions", "requests"):
+        for authorised in (owner, viewer):
+            detail = client.get(f"/api/{alias}/{no}", headers=authorised).json()
+            assert detail["lines"][0]["allocations"] == [
+                {"cost_centre_code": "CC1", "amount": "300.00"},
+                {"cost_centre_code": "CC2", "amount": "200.00"},
+            ]
+            checks = detail["approval"]["budget"]
+            assert {(c["gl_code"], c["holder"], c["requested"], tuple(c["allocations"])) for c in checks} == {
+                ("5101", "cost centre CC1", "300.00", ("1/1",)),
+                ("5101", "cost centre CC2", "200.00", ("1/2",)),
+            }
+        detail = client.get(f"/api/{alias}/{no}", headers=unrelated).json()
+        assert detail["lines"][0]["allocations"] == []
+        assert detail["approval"]["budget"] == [] and detail["approval"]["decision"] is None
+
+
+def test_copy_refuses_allocated_lines_without_creating_an_unsplit_draft(shop: Shop) -> None:
+    no = _line(shop.db, "ALLOC-COPY")
+    structure.set_line(shop.db, shop.slug, no, 1, _two(), BOT)
+    owner = _headers(shop.slug, shop.logins.keeper, "Requester")
+    before = _counts(shop.db)
+    response = client.post(f"/api/requisitions/{no}/copy", headers=owner)
+    assert response.status_code == 409 and "enter its allocations again" in response.json()["detail"]
+    assert _counts(shop.db) == before
+    normal = _line(shop.db, "UNSPLIT-COPY")
+    copied = client.post(f"/api/requisitions/{normal}/copy", headers=owner)
+    assert copied.status_code == 200, copied.text
+    for alias in ("requisitions", "requests"):
+        detail = client.get(f"/api/{alias}/{copied.json()['id']}", headers=owner)
+        assert detail.status_code == 200 and detail.json()["lines"][0]["allocations"] == []
