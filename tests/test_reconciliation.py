@@ -257,6 +257,43 @@ def test_given_an_invoice_for_more_than_was_received_when_listed_then_it_is_invo
     assert reconciliation.received_vs_invoiced(ledger, TODAY, supplier="S2")["lines"] == []
 
 
+def test_given_a_bill_without_an_order_on_the_26th_when_reconciled_on_that_day_and_after_then_it_is_not_an_order_line(
+    ledger: Session, outbox: Outbox
+) -> None:  # noqa: F811
+    po_no, _ = _goods(ledger, qty="10", price="100", received="4")
+    day = date(2026, 11, 26)
+    ledger.execute(
+        text(
+            "insert into invoice (no, type, supplier_code, supplier_invoice_no, dedupe_key, invoice_date, fy, "
+            "received_on, taxable, total, status, kind) values ('PI-BILL-1', 'invoice', 'S1', 'BILL-1', 'BILL1', "
+            ":d, '2026-27', :d, 15000.00, 17700.00, 'received', 'non_po')"
+        ),
+        {"d": day},
+    )
+    ledger.execute(
+        text(
+            "insert into invoice_line (invoice_no, line_no, qty, unit_price, taxable, category_code, cost_centre_code, "
+            "gl_code) values ('PI-BILL-1', 1, 1, 15000, 15000.00, 'CAT-1', 'CC-1', '1410')"
+        )
+    )
+    ledger.commit()
+
+    before = reconciliation.received_vs_invoiced(ledger, day - timedelta(days=1))
+    on = reconciliation.received_vs_invoiced(ledger, day)
+    after = reconciliation.received_vs_invoiced(ledger, day + timedelta(days=1))
+
+    def open_lines(found: dict) -> list[tuple[str, int, Decimal, Decimal, Decimal, Decimal]]:
+        return [
+            (x["po_no"], x["line_no"], x["received_qty"], x["invoiced_qty"], x["not_invoiced"], x["not_received"])
+            for x in found["lines"]
+        ]
+
+    assert open_lines(before) == open_lines(on) == open_lines(after)
+    (line,) = on["lines"]
+    assert (line["po_no"], line["not_invoiced"], line["not_received"]) == (po_no, D("400.00"), D(0))
+    assert on["not_invoiced"] == D("400.00") and on["not_received"] == D(0)
+
+
 # ---- the order trace ------------------------------------------------------------------------------
 
 
