@@ -184,8 +184,9 @@ const ReconciliationView = {
     ({ trace: () => this.trace(body), grni: () => this.grni(body), msme: () => this.msme(body), statements: () => this.statements(body), bank: () => this.bank(body) }[tab])();
   },
 
-  denied(title = "This reconciliation is not shown to your role") {
-    return UI.emptyState({ title, text: "AP, finance and buying roles see only the reconciliation their permissions allow.", icon: "ti-lock" });
+  /** The line in place of a list the role may not read; the tab and its cards stay. */
+  withheld(headline) {
+    return `<p class="cell-muted">${this.esc(headline)} AP, finance and buying roles see only the reconciliation their permissions allow.</p>`;
   },
 
   error(title) {
@@ -208,8 +209,10 @@ const ReconciliationView = {
   },
 
   async grni(body) {
+    // The card stays for every role; the position needs invoice.view or payment.view.
     if (!Auth.can("invoice.view", "payment.view")) {
-      body.innerHTML = this.denied();
+      body.innerHTML = `<section class="card"><div class="card-head"><div><h2 class="card-title">Received not invoiced</h2><p class="card-sub">Accepted goods and confirmed services against invoices received by the date, before tax</p></div></div>
+        <div class="card-body">${this.purpose("See what arrived without an invoice, and what was invoiced beyond what arrived.")}${this.withheld("Received not invoiced is not shown to your role.")}</div></section>`;
       return;
     }
     await this.loadVendors();
@@ -266,8 +269,10 @@ const ReconciliationView = {
   },
 
   async msme(body) {
+    // The card stays for every role; the deadlines need invoice.view or payment.view.
     if (!Auth.can("invoice.view", "payment.view")) {
-      body.innerHTML = this.denied();
+      body.innerHTML = `<section class="card"><div class="card-head"><div><h2 class="card-title">Small suppliers</h2><p class="card-sub">MSMED Act deadlines from the company settings, or the 31 March year-end position</p></div></div>
+        <div class="card-body">${this.purpose("Find invoices past the legal payment deadline, or review the year-end interest position.")}${this.withheld("Small supplier deadlines are not shown to your role.")}</div></section>`;
       return;
     }
     body.innerHTML = `<section class="card" style="margin-bottom:var(--space-3);"><div class="card-head"><div><h2 class="card-title">Small suppliers</h2><p class="card-sub">MSMED Act deadlines from the company settings, or the 31 March year-end position</p></div></div>
@@ -348,8 +353,9 @@ const ReconciliationView = {
   // ---------------------------------------------------------------- supplier statements
 
   async statements(body) {
+    // The card stays for every role; the imported statements need invoice.view or payment.view.
     if (!Auth.can("invoice.view", "payment.view")) {
-      body.innerHTML = this.denied();
+      body.innerHTML = `${this.purpose("Import a supplier's statement, match every line, and explain only the differences that remain.")}<section class="card"><div class="card-head"><div><h2 class="card-title">Import a supplier statement</h2><p class="card-sub">CSV or Excel with date, type, document number, amount and reference</p></div></div><div class="card-body">${this.withheld("Only AP imports a supplier statement.")}</div></section><section class="card" style="margin-top:var(--space-3);"><div class="card-head"><div><h2 class="card-title">Statements imported</h2></div></div><div class="card-body">${this.withheld("Supplier statements are not shown to your role.")}</div></section>`;
       return;
     }
     await this.loadVendors();
@@ -518,8 +524,9 @@ const ReconciliationView = {
   // ---------------------------------------------------------------- bank lines
 
   async bank(body) {
+    // The card stays for every role; the queue needs payment.view or payment.propose.
     if (!Auth.can("payment.view", "payment.propose", "payment.record")) {
-      body.innerHTML = this.denied("Bank lines are not shown to your role");
+      body.innerHTML = `<section class="card"><div class="card-head"><div><h2 class="card-title">Open bank lines</h2><p class="card-sub">Imported on a payment run; confirm a payment, record a return, or mark the line not ours</p></div></div><div class="card-body">${this.purpose("This is the one queue for bank lines that still need a person; payment runs link here.")}${this.withheld("Bank lines are not shown to your role.")}</div></section>`;
       return;
     }
     body.innerHTML = `<section class="card"><div class="card-head"><div><h2 class="card-title">Open bank lines</h2><p class="card-sub">Imported on a payment run; confirm a payment, record a return, or mark the line not ours</p></div><div class="card-actions"><a class="btn btn-sm" href="#/payments">Payment runs</a></div></div><div class="card-body">${this.purpose("This is the one queue for bank lines that still need a person; payment runs link here.")}</div><div id="bankBox">${UI.loadingState(4, "Loading open bank lines…")}</div></section><div id="bankAction"></div>`;

@@ -137,6 +137,11 @@ const CloseView = {
     if (box) box.textContent = text;
   },
 
+  /** One quiet line in place of content a role may not read; the card around it stays. */
+  withheld(text) {
+    return `<p class="cell-muted">${this.esc(text)}</p>`;
+  },
+
   money(value) {
     return value == null ? "—" : formatCurrency(value);
   },
@@ -296,15 +301,25 @@ const CloseView = {
   },
 
   async month(body) {
-    if (!Auth.can("payment.view")) {
-      body.innerHTML = UI.emptyState({ title: "Month-end close is not shown to your role", text: "Finance and close roles can read the periods.", icon: "ti-lock" });
+    // The tab and its cards stay for every role; the periods themselves need payment.view.
+    const mayRead = Auth.can("payment.view");
+    body.innerHTML = `<section class="card" style="margin-bottom:var(--space-3);"><div class="card-head"><div><h2 class="card-title">Financial year</h2><p class="card-sub">Choose the year whose months you want to review</p></div></div>
+      <div class="card-body">${this.purpose("Freeze received-not-invoiced and the accounts export for a month, with its budget lock and adjustments beside it.")}${mayRead ? UI.decisionBar({ fields: `<label class="field">Financial year<input id="closeFy" value="${this.currentFy()}" autocomplete="off"></label>`, actions: `<button type="button" class="btn btn-primary" id="closeLoad">Show the months</button>`, label: "Load close periods" }) : this.withheld("Month-end close is not shown to your role: finance and close roles can read the periods and close a month.")}</div></section>
+      <div id="closeMonths"></div><div id="closeBudget"></div><div id="closePreview"></div>`;
+    if (!mayRead) {
+      this.withheldBudgetCard();
       return;
     }
-    body.innerHTML = `<section class="card" style="margin-bottom:var(--space-3);"><div class="card-head"><div><h2 class="card-title">Financial year</h2><p class="card-sub">Choose the year whose months you want to review</p></div></div>
-      <div class="card-body">${this.purpose("Freeze received-not-invoiced and the accounts export for a month, with its budget lock and adjustments beside it.")}${UI.decisionBar({ fields: `<label class="field">Financial year<input id="closeFy" value="${this.currentFy()}" autocomplete="off"></label>`, actions: `<button type="button" class="btn btn-primary" id="closeLoad">Show the months</button>`, label: "Load close periods" })}</div></section>
-      <div id="closeMonths">${UI.loadingState(4, "Loading the close periods…")}</div><div id="closeBudget"></div><div id="closePreview"></div>`;
     document.getElementById("closeLoad").addEventListener("click", () => this.loadMonths());
     await this.loadMonths();
+  },
+
+  /** The budget card stays without payment.view; the reason sits where the lock history and its actions would be. */
+  withheldBudgetCard() {
+    const box = document.getElementById("closeBudget");
+    if (!box) return;
+    box.innerHTML = `<section class="card" style="margin-top:var(--space-3);"><div class="card-head"><div><h2 class="card-title">Budget month locks and adjustments</h2><p class="card-sub">Month-end close locks the same budget period. This card keeps the lock history, year-end carry-forward and adjustment proposals together.</p></div></div>
+      <div class="card-body">${this.withheld("Only finance and close roles read the lock history; a second finance person approves an adjustment.")}</div></section>`;
   },
 
   async loadMonths() {
@@ -539,18 +554,25 @@ const CloseView = {
   // ---------------------------------------------------------------- GSTR-2B
 
   async gst(body) {
-    if (!Auth.can("invoice.view")) {
-      body.innerHTML = UI.emptyState({ title: "GSTR-2B is not shown to your role", text: "AP and finance roles can compare the portal file with the books.", icon: "ti-lock" });
+    // The tab and its two cards stay for every role; reading the comparisons needs invoice.view.
+    const mayRead = Auth.can("invoice.view");
+    const upload = !mayRead
+      ? this.withheld("GSTR-2B is not shown to your role: AP and finance roles can compare the portal file with the books.")
+      : Auth.can("gst.reconcile")
+        ? UI.decisionBar({
+          note: "One file is one comparison. A repeated file returns the result already kept.",
+          fields: `<label class="field">GSTR-2B file<input id="gstFile" type="file" accept=".json,.csv"></label>`,
+          actions: `<button type="button" class="btn" id="gstTemplate">CSV template</button><button type="button" class="btn btn-primary" id="gstGo">Upload and compare</button>`,
+          label: "GSTR-2B upload",
+        })
+        : `<p class="cell-muted">Your role can read comparisons but cannot upload a portal file.</p>`;
+    body.innerHTML = `<section class="card" style="margin-bottom:var(--space-3);"><div class="card-head"><div><h2 class="card-title">GSTR-2B check</h2><p class="card-sub">Upload the portal JSON or the CSV template. The API compares exact amounts and holds no invoice.</p></div></div>
+      <div class="card-body">${this.purpose("Compare the portal file with the books; a difference is evidence to review, never an invoice hold.")}${upload}</div><div id="gstNote" class="card-body field-error" role="alert"></div></section>
+      <div id="gstList"></div><div id="gstResult"></div>`;
+    if (!mayRead) {
+      document.getElementById("gstList").innerHTML = `<section class="card" style="margin-top:var(--space-3);"><div class="card-head"><div><h2 class="card-title">Comparisons kept</h2></div></div><div class="card-body">${this.withheld("Only AP and finance roles read the comparisons kept.")}</div></section>`;
       return;
     }
-    body.innerHTML = `<section class="card" style="margin-bottom:var(--space-3);"><div class="card-head"><div><h2 class="card-title">GSTR-2B check</h2><p class="card-sub">Upload the portal JSON or the CSV template. The API compares exact amounts and holds no invoice.</p></div></div>
-      <div class="card-body">${this.purpose("Compare the portal file with the books; a difference is evidence to review, never an invoice hold.")}${Auth.can("gst.reconcile") ? UI.decisionBar({
-        note: "One file is one comparison. A repeated file returns the result already kept.",
-        fields: `<label class="field">GSTR-2B file<input id="gstFile" type="file" accept=".json,.csv"></label>`,
-        actions: `<button type="button" class="btn" id="gstTemplate">CSV template</button><button type="button" class="btn btn-primary" id="gstGo">Upload and compare</button>`,
-        label: "GSTR-2B upload",
-      }) : `<p class="cell-muted">Your role can read comparisons but cannot upload a portal file.</p>`}</div><div id="gstNote" class="card-body field-error" role="alert"></div></section>
-      <div id="gstList"></div><div id="gstResult"></div>`;
     document.getElementById("gstTemplate")?.addEventListener("click", () => this.downloadGstTemplate());
     document.getElementById("gstGo")?.addEventListener("click", () => this.uploadGst());
     await this.loadGst();
@@ -644,8 +666,12 @@ const CloseView = {
   // ---------------------------------------------------------------- price measures
 
   async prices(body) {
+    // The tab and its two cards stay for every role; the measures need price.view.
     if (!Auth.can("price.view")) {
-      body.innerHTML = UI.emptyState({ title: "Price measures are not shown to your role", text: "Buying and close roles can read each measure separately.", icon: "ti-lock" });
+      body.innerHTML = `<section class="card" style="margin-bottom:var(--space-3);"><div class="card-head"><div><h2 class="card-title">Price variance and savings</h2><p class="card-sub">Each measure keeps its own reference and total. They are never added together.</p></div></div>
+        <div class="card-body">${this.purpose("Choose one measure to see its own reference and lines; a standard price is proposed separately.")}${this.withheld("Price measures are not shown to your role: buying and close roles can read each measure separately.")}</div></section>
+        <section class="card" style="margin-top:var(--space-3);"><div class="card-head"><div><h2 class="card-title">Standard price versions</h2><p class="card-sub">A new price is a proposal for a second person</p></div></div>
+        <div class="card-body">${this.withheld("Only a buying person reads standard prices and proposes a new one for a second person to approve.")}</div></section>`;
       return;
     }
     await this.loadVendors();
