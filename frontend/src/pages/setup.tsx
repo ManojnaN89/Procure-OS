@@ -201,8 +201,6 @@ function PeopleTab(shared: Shared) {
 		max_value: "",
 	});
 	const [manager, setManager] = useState({ user_id: "", manager_code: "" });
-	// one change at a time: the list first, then the one form the person picks
-	const [job, setJob] = useState("add");
 	const addPerson = useChange(shared, "setup-people", (reason) =>
 		api("/api/setup/people", { method: "POST", json: { ...add, reason } }),
 	);
@@ -364,75 +362,57 @@ function PeopleTab(shared: Shared) {
 					</tbody>
 				</Table>
 			</Card>
-			<Card>
-				<CardHeader className="flex flex-wrap items-center gap-2 font-medium">
-					<span className="mr-2">Change people</span>
-					<fieldset className="flex flex-wrap gap-1">
-						<legend className="sr-only">What to change</legend>
-						{PEOPLE_JOBS.map(([id, label]) => (
-							<button
-								key={id}
-								type="button"
-								aria-pressed={job === id}
-								onClick={() => setJob(id)}
-								className={
-									job === id
-										? "min-h-9 cursor-pointer rounded-md bg-primary/10 px-3 py-1.5 text-sm font-medium text-primary"
-										: "min-h-9 cursor-pointer rounded-md border border-border bg-background px-3 py-1.5 text-sm font-normal hover:bg-muted"
-								}
-							>
-								{label}
-							</button>
-						))}
-					</fieldset>
-				</CardHeader>
-				{job === "add" ? (
-					<CardBody className="grid max-w-3xl gap-3 md:grid-cols-2">
-						<Field label="Email">
-							<Input
-								type="email"
-								value={add.email}
-								onChange={(e) => setAdd({ ...add, email: e.target.value })}
-							/>
-						</Field>
-						<Field label="Name">
-							<Input
-								value={add.display_name}
-								onChange={(e) =>
-									setAdd({ ...add, display_name: e.target.value })
-								}
-							/>
-						</Field>
-						<Field label="Password (at least 10 characters)">
-							<Input
-								type="password"
-								autoComplete="new-password"
-								value={add.password}
-								onChange={(e) => setAdd({ ...add, password: e.target.value })}
-							/>
-						</Field>
-						<Field label="Role">
-							<select
-								className={select}
-								value={add.role}
-								onChange={(e) => setAdd({ ...add, role: e.target.value })}
-							>
-								{(data.data?.roles ?? []).map((r) => (
-									<option key={r}>{r}</option>
-								))}
-							</select>
-						</Field>
-						<div className="md:col-span-2">
-							<Button
-								disabled={addPerson.isPending}
-								onClick={() => addPerson.mutate()}
-							>
-								Add person
-							</Button>
-						</div>
-					</CardBody>
-				) : null}
-				{job === "role" ? (
+			<Card className="mb-4">
+				<CardHeader className="font-medium">Add a person</CardHeader>
+				<CardBody className="grid max-w-3xl gap-3 md:grid-cols-2">
+					<Field label="Email">
+						<Input
+							type="email"
+							value={add.email}
+							onChange={(e) => setAdd({ ...add, email: e.target.value })}
+						/>
+					</Field>
+					<Field label="Name">
+						<Input
+							value={add.display_name}
+							onChange={(e) => setAdd({ ...add, display_name: e.target.value })}
+						/>
+					</Field>
+					<Field label="Password (at least 10 characters)">
+						<Input
+							type="password"
+							autoComplete="new-password"
+							value={add.password}
+							onChange={(e) => setAdd({ ...add, password: e.target.value })}
+						/>
+					</Field>
+					<Field label="Role">
+						<select
+							className={select}
+							value={add.role}
+							onChange={(e) => setAdd({ ...add, role: e.target.value })}
+						>
+							{(data.data?.roles ?? []).map((r) => (
+								<option key={r}>{r}</option>
+							))}
+						</select>
+					</Field>
+					<div className="md:col-span-2">
+						<Button
+							disabled={addPerson.isPending}
+							onClick={() => addPerson.mutate()}
+						>
+							Add person
+						</Button>
+					</div>
+				</CardBody>
+			</Card>
+			<details className="mb-4">
+				<summary className="cursor-pointer font-medium">
+					More people actions
+				</summary>
+				<Card className="mb-3">
+					<CardHeader className="font-medium">Give another role</CardHeader>
 					<CardBody className="grid max-w-3xl gap-3 md:grid-cols-2">
 						<Field label="Person">
 							{userSelect(grant.user_id, (v) =>
@@ -467,8 +447,9 @@ function PeopleTab(shared: Shared) {
 							</Button>
 						</div>
 					</CardBody>
-				) : null}
-				{job === "limit" ? (
+				</Card>
+				<Card className="mb-3">
+					<CardHeader className="font-medium">Set an approval limit</CardHeader>
 					<CardBody className="grid max-w-3xl gap-3 md:grid-cols-2">
 						<Field label="Person">
 							{userSelect(limit.user_id, (v) =>
@@ -508,8 +489,9 @@ function PeopleTab(shared: Shared) {
 							</Button>
 						</div>
 					</CardBody>
-				) : null}
-				{job === "manager" ? (
+				</Card>
+				<Card className="mb-3">
+					<CardHeader className="font-medium">Who they report to</CardHeader>
 					<CardBody className="grid max-w-3xl gap-3 md:grid-cols-2">
 						<Field label="Person">
 							{userSelect(manager.user_id, (v) =>
@@ -541,18 +523,11 @@ function PeopleTab(shared: Shared) {
 							</Button>
 						</div>
 					</CardBody>
-				) : null}
-			</Card>
+				</Card>
+			</details>
 		</>
 	);
 }
-
-const PEOPLE_JOBS: [string, string][] = [
-	["add", "Add a person"],
-	["role", "Give another role"],
-	["limit", "Set an approval limit"],
-	["manager", "Who they report to"],
-];
 
 // The documents an approval limit is set for, in words; a document added later shows its code.
 const DOC_NAMES: Record<string, string> = {
