@@ -362,15 +362,26 @@ def _run(ctx: Any) -> Outcome:
                     page.locator(".req-item").first.select_option(item)
                     page.locator(".req-qty").first.fill(str(qty))
                     page.locator("#reqWhy").fill(why)
-                    page.locator("#reqSave").click()
+                    with page.expect_response(
+                        lambda response: response.request.method == "POST"
+                        and response.url.endswith("/api/requisitions")
+                    ) as saved_response:
+                        page.locator("#reqSave").click()
+                    response = saved_response.value
+                    assert response.ok, f"{item}: requisition save returned {response.status}"
+                    saved = response.json()
+                    numbers = saved["material_request_nos"]
+                    assert len(numbers) == 1 and not saved["request_nos"], f"{item}: expected only one material need"
+                    mr_no = numbers[0]
+                    expect(page).to_have_url(re.compile(r"#/requisitions$"))
+                with d.step("production", f"reloads Requests and reads saved need {mr_no}") as page:
+                    page.reload()
+                    need = page.locator(f'#myMaterialNeeds [data-material-need="{mr_no}"]')
+                    expect(need).to_be_visible()
+                    expect(need).to_contain_text(name)
+                    expect(need).to_contain_text(re.compile(rf"\b{qty}\b"))
+                    expect(need).to_contain_text("Waiting for the store to check")
                 d.sync()
-                shown = d.seen(d.pages["production"])
-                c.true(
-                    f"the saved {name} need is readable to the production manager who raised it",
-                    name in shown and "Couldn't load" not in shown,
-                    shown[:180],
-                )
-                mr_no = one("select no from material_request order by created_at desc, no desc limit 1")
                 check_no = one("select no from stock_check where mr_no = :m and status = 'proposed'", m=mr_no)
                 c.same(
                     f"the stocked {name} need first asks the store: nothing is set aside",
@@ -383,6 +394,10 @@ def _run(ctx: Any) -> Outcome:
                     0,
                 )
                 demo_ui.confirm_stock_check(d, "store", check_no)
+                with d.step("production", f"sees that the store checked {mr_no}") as page:
+                    page.reload()
+                    need = page.locator(f'#myMaterialNeeds [data-material-need="{mr_no}"]')
+                    expect(need).to_contain_text("Checked by the store")
                 made[item] = one(
                     "select b.request_no from material_request_buy b join material_request_line l "
                     "on l.id = b.mr_line_id where l.mr_no = :m limit 1", m=mr_no
@@ -506,14 +521,22 @@ def _run(ctx: Any) -> Outcome:
                 1,
             )
             work()
+            approval_title = f"Request {r_copper} approved"
             with d.step("production", "sees in the notifications that the copper wire request was approved") as page:
                 d.go("production", "my-work")
                 page.locator("#notificationBellBtn").click()
-                expect(page.locator(".notif-row", has_text=r_copper).first).to_be_visible()
+                expect(page.locator(".notif-row", has_text=approval_title).first).to_be_visible()
+            captured = [message for message in mails_to("production") if message["subject"] == approval_title]
+            outbox_states = q(
+                "select lower(to_addr) = :expected, status from email_message "
+                "where direction = 'out' and subject = :subject",
+                expected=EMAILS["production"],
+                subject=approval_title,
+            )
             c.true(
-                "the production manager was also told by email",
-                len(mails_to("production")) >= 1,
-                str(len(mails_to("production"))),
+                "the production manager received the copper request approval email",
+                len(captured) == 1,
+                f"{len(captured)} captured; outbox (intended recipient, status): {outbox_states}",
             )
 
             # ---------------------------------------------------------------- 4. the assistant says where the request is
@@ -683,9 +706,13 @@ def _run(ctx: Any) -> Outcome:
             with d.step("buyer", f"opens {belts_rfq}: the reply read from email is waiting as a draft") as page:
                 d.go("buyer", f"rfqs/{belts_rfq}")
                 expect(page.locator("#appContent")).to_contain_text("Replies read from email")
-                expect(page.locator("#appContent")).to_contain_text("1 to look at")
+                reply_card = page.locator("#appContent .panel").filter(has=page.locator(".draftConfirm"))
+                expect(reply_card).to_contain_text("1 reply to look at")
+                expect(reply_card.locator(".draftConfirm")).to_have_count(1)
             with d.step("buyer", "checks the reply against the email and confirms the quote") as page:
-                page.locator(".draftConfirm").first.click()
+                reply_card = page.locator("#appContent .panel").filter(has=page.locator(".draftConfirm"))
+                reply_card.locator(".draftConfirm").click()
+                expect(reply_card.locator(".draftConfirm")).to_have_count(0)
                 expect(page.locator("#appContent")).to_contain_text("Quotes")
             d.sync()
             c.same(
@@ -1065,9 +1092,20 @@ def _run(ctx: Any) -> Outcome:
                 c.same("the e-invoice was read by code alone: no model call", MODEL.calls - calls, 0)
                 with d.step("ap", "clicks Check and enter") as page:
                     page.locator("#invDrafts .draft-row [data-act=confirm]").first.click()
-                    expect(page.locator("#appContent")).to_contain_text("Taxable")
+                    expect(page.locator("#appContent")).to_contain_text("Check the invoice read from the document")
+                    expect(page.locator("#draftConfirm")).to_be_visible()
+                    expect(page.locator("#drNumber")).to_have_value(number)
+                    page.locator("#draftConfirm").click()
+                    expect(page).to_have_url(re.compile(r"#/invoices/"))
+                    expect(page.locator("#appContent")).to_contain_text(number)
+                    expect(page.locator("#appContent")).to_contain_text("Approved for payment")
                 d.mark(10)
                 d.sync()
+                c.same(
+                    "the QR-read invoice was entered, matched and approved for payment",
+                    q("select status from invoice where supplier_invoice_no = :n", n=number)[0][0],
+                    "approved",
+                )
 
             def type_invoice(supplier: str, po: str, number: str, qty: Decimal, price: Decimal) -> None:
                 with d.step(
