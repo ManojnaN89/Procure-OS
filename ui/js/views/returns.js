@@ -28,7 +28,6 @@ const ReturnsView = {
       this.load("/api/receipt-excess?open=true", "Goods above the order"),
       this.load("/api/returns", "Supplier returns"),
       seeClaims ? this.load("/api/recovery-claims", "Recovery claims") : withheld("Recovery claims"),
-      ReceivingView.placeNames(),
     ]);
     const body = document.getElementById("returnBody");
     if (!body || !document.body.contains(body)) return;
