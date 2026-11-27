@@ -243,7 +243,7 @@ const ReconciliationView = {
     if (supplier) query.set("supplier", supplier);
     try {
       const data = await API.getJSON(`/api/reconciliation/received-not-invoiced?${query}`);
-      this.grni = data;
+      this.grniData = data;  // not `this.grni`: that name is the tab's draw method
       const lines = data.lines || [];
       const notInvoiced = lines.filter((line) => this.grniKinds(line).includes("not_invoiced")).length;
       const notReceived = lines.filter((line) => this.grniKinds(line).includes("not_received")).length;
