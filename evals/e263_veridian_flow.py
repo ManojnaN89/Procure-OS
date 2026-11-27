@@ -39,9 +39,7 @@ def _build(ctx: lib.Ctx) -> tuple[str, Session, dict]:
         return cached
     shared = ctx.cache.get("veridian-e262")
     if shared:
-        slug, db = (
-            shared  # the same company the arithmetic eval made: its logins already exist
-        )
+        slug, db = shared  # the same company the arithmetic eval made: its logins already exist
     else:
         slug = f"a17e263{uuid.uuid4().hex[:6]}"
         demo.reset_company(
@@ -79,9 +77,7 @@ def run(ctx: lib.Ctx) -> Outcome:
 
     # 1. the store check the release proposed, confirmed by the storekeeper
     check_id = db.execute(
-        text(
-            "select id from stock_check where status = 'proposed' order by id desc limit 1"
-        )
+        text("select id from stock_check where status = 'proposed' order by id desc limit 1")
     ).scalar()
     if check_id is None:
         out.find("high", "the released run proposed no stock check")
@@ -94,27 +90,21 @@ def run(ctx: lib.Ctx) -> Outcome:
         today=lib.TODAY,
     )
 
-    no = db.execute(
-        text("select no from request where status = 'draft' order by no desc limit 1")
-    ).scalar()
+    no = db.execute(text("select no from request where status = 'draft' order by no desc limit 1")).scalar()
     if no is None:
         out.find("high", "confirming the check raised no purchase requisition")
         return out
     got = {
         str(r[0]): Decimal(r[1])
         for r in db.execute(
-            text(
-                "select item_code, qty from request_line where request_no = :n and item_code is not null"
-            ),
+            text("select item_code, qty from request_line where request_no = :n and item_code is not null"),
             {"n": no},
         )
     }
     spec = {r["code"]: r for r in _rows("master", "item")}
     made = {r["code"]: r["make_or_buy"] for r in _rows("erp", "items")}
     want = {
-        line["item"]: line["planned"]
-        for line in oracle()
-        if line["planned"] > 0 and made.get(line["item"]) == "buy"
+        line["item"]: line["planned"] for line in oracle() if line["planned"] > 0 and made.get(line["item"]) == "buy"
     }
     if got != want:
         missing, extra = sorted(set(want) - set(got)), sorted(set(got) - set(want))
@@ -134,9 +124,7 @@ def run(ctx: lib.Ctx) -> Outcome:
         (qty * Decimal(spec[item]["standard_price"]) for item, qty in want.items()),
         Decimal(0),
     )
-    total = db.execute(
-        text("select total_value from request where no = :n"), {"n": no}
-    ).scalar_one()
+    total = db.execute(text("select total_value from request where no = :n"), {"n": no}).scalar_one()
     if abs(Decimal(total) - value.quantize(Decimal("0.01"))) > Decimal("0.01"):
         out.find(
             "high",
@@ -145,9 +133,7 @@ def run(ctx: lib.Ctx) -> Outcome:
 
     # 3. it is approved by its tier (the store, who holds no requester of its own, submits it)
     email = db.execute(text("select email from org_user where code = 'U05'")).scalar()
-    status = workflow.submit(
-        db, slug, str(no), user(uid(str(email))), today=lib.TODAY
-    ).status
+    status = workflow.submit(db, slug, str(no), user(uid(str(email))), today=lib.TODAY).status
     for _ in range(8):
         if status not in ("submitted", "pending"):
             break
@@ -165,9 +151,7 @@ def run(ctx: lib.Ctx) -> Outcome:
         if step is None:
             break
         person = str(step["delegate"] or step["approver"])
-        person_email = db.execute(
-            text("select email from org_user where code = :c"), {"c": person}
-        ).scalar()
+        person_email = db.execute(text("select email from org_user where code = :c"), {"c": person}).scalar()
         status = workflow.approve(db, slug, str(no), uid(str(person_email)))
     if status != "approved":
         out.find("high", f"the requisition is {status}, not approved")
@@ -195,9 +179,7 @@ def run(ctx: lib.Ctx) -> Outcome:
         out.find("high", f"{len(quoted)} order(s) were made for lines still waiting for quotes")
 
     rfqs = db.execute(
-        text(
-            "select no, category_code, status from rfq where request_no = :n order by no"
-        ),
+        text("select no, category_code, status from rfq where request_no = :n order by no"),
         {"n": no},
     ).all()
     drafts = [r for r in rfqs if str(r[2]) == "draft"]
@@ -206,11 +188,7 @@ def run(ctx: lib.Ctx) -> Outcome:
             "high",
             f"only {len(drafts)} quotation requests wait for the buyer: packaging and the rest should",
         )
-    contract_items = {
-        r["item_code"]
-        for r in _rows("master", "price_record")
-        if r["contract_code"] in contracts
-    }
+    contract_items = {r["item_code"] for r in _rows("master", "price_record") if r["contract_code"] in contracts}
     for row in drafts:
         invited = {
             str(r[0])
@@ -224,27 +202,17 @@ def run(ctx: lib.Ctx) -> Outcome:
                 "high",
                 f"{row[0]} asks {len(invited)} supplier(s) for a {row[1]} quotation",
             )
-        lines = {
-            str(r[0])
-            for r in db.execute(
-                text("select item_code from rfq_line where rfq_no = :r"), {"r": row[0]}
-            )
-        }
+        lines = {str(r[0]) for r in db.execute(text("select item_code from rfq_line where rfq_no = :r"), {"r": row[0]})}
         on_contract_lines = lines & contract_items
         if on_contract_lines:
             out.find(
                 "high",
                 f"{row[0]} quotes contract items {sorted(on_contract_lines)} instead of the contract",
             )
-        approved = {
-            (r["supplier_code"], r["category_code"])
-            for r in _rows("master", "supplier_category")
-        }
+        approved = {(r["supplier_code"], r["category_code"]) for r in _rows("master", "supplier_category")}
         for supplier in invited:
             if (supplier, str(row[1])) not in approved:
-                out.find(
-                    "high", f"{row[0]} invites {supplier}, not approved for {row[1]}"
-                )
+                out.find("high", f"{row[0]} invites {supplier}, not approved for {row[1]}")
 
     out.metrics = {
         "request": str(no),
@@ -253,7 +221,5 @@ def run(ctx: lib.Ctx) -> Outcome:
         "contract_orders": len(pos),
         "rfqs": len(drafts),
     }
-    out.notes.append(
-        "the store check's late carton order (promised 18 Dec for an 8 Dec need) is a case for the buyer"
-    )
+    out.notes.append("the store check's late carton order (promised 18 Dec for an 8 Dec need) is a case for the buyer")
     return out

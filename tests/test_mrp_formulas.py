@@ -5,6 +5,7 @@ from datetime import date
 from decimal import Decimal
 
 import pytest
+
 from p2p.formulas.calendar import BusinessCalendar
 from p2p.formulas.mrp import (
     BomPart,

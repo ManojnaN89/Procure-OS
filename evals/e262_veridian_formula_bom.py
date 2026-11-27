@@ -12,6 +12,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import ROUND_CEILING, Decimal
+from pathlib import Path
 
 import lib
 from lib import Outcome
@@ -71,18 +72,13 @@ def _usable() -> dict[str, Decimal]:
 
 
 def _safety() -> dict[str, Decimal]:
-    return {
-        r["item_code"]: Decimal(r["safety_stock"] or 0)
-        for r in _rows("master", "item_location")
-    }
+    return {r["item_code"]: Decimal(r["safety_stock"] or 0) for r in _rows("master", "item_location")}
 
 
 def _incoming() -> dict[str, list[tuple[date, Decimal]]]:
     out: dict[str, list[tuple[date, Decimal]]] = defaultdict(list)
     for r in _rows("erp", "open_pos"):
-        out[r["item_code"]].append(
-            (date.fromisoformat(r["promised_date"]), Decimal(r["qty"]))
-        )
+        out[r["item_code"]].append((date.fromisoformat(r["promised_date"]), Decimal(r["qty"])))
     return out
 
 
@@ -142,9 +138,7 @@ def oracle() -> list[dict[str, object]]:
     leads = {r["code"]: int(r["default_lead_days"]) for r in _rows("erp", "items")}
     claims: dict[str, list[tuple[Decimal, date]]] = defaultdict(list)
     for r in _rows("erp", "production_plan"):
-        claims[r["product_code"]].append(
-            (Decimal(r["qty"]), date.fromisoformat(r["need_by"]))
-        )
+        claims[r["product_code"]].append((Decimal(r["qty"]), date.fromisoformat(r["need_by"])))
 
     lines: dict[str, dict[str, object]] = {}
     for level in sorted({s.level for s in specs.values()}):
@@ -154,16 +148,10 @@ def oracle() -> list[dict[str, object]]:
             need = min(day for _, day in claims[code])
             on_hand = usable.get(code, Decimal(0))
             keep = safety.get(code, Decimal(0))
-            arrivals = _q(
-                sum((q for day, q in incoming.get(code, []) if day <= need), Decimal(0))
-            )
+            arrivals = _q(sum((q for day, q in incoming.get(code, []) if day <= need), Decimal(0)))
             net = max(Decimal(0), gross + keep - on_hand - arrivals)
             planned = _planned(spec, _q(net)) if net > 0 else Decimal(0)
-            batches = (
-                (planned / _good(spec)).to_integral_value(rounding=ROUND_CEILING)
-                if spec.batch > 0
-                else planned
-            )
+            batches = (planned / _good(spec)).to_integral_value(rounding=ROUND_CEILING) if spec.batch > 0 else planned
             order_by = _days_before(need, leads[code], holidays)
             lines[code] = {
                 "gross": gross,
@@ -177,9 +165,7 @@ def oracle() -> list[dict[str, object]]:
             }
             if spec.make and planned > 0:
                 for component, per_batch, scrap in children[code]:
-                    claims[component].append(
-                        (batches * per_batch * (1 + scrap / 100), order_by)
-                    )
+                    claims[component].append((batches * per_batch * (1 + scrap / 100), order_by))
     return [{"item": code, **figures} for code, figures in lines.items()]
 
 
@@ -192,9 +178,7 @@ def _build(ctx: lib.Ctx) -> tuple[str, object]:
     if not (DATASET / "manifest.json").is_file():
         problems = demo.company("veridian").build(DATASET)
         if problems:
-            raise AssertionError(
-                "the veridian dataset is not as designed: " + "; ".join(problems)
-            )
+            raise AssertionError("the veridian dataset is not as designed: " + "; ".join(problems))
     slug = f"a17e262{uuid.uuid4().hex[:6]}"
     demo.reset_company(
         demo.company("veridian"),
@@ -209,10 +193,11 @@ def _build(ctx: lib.Ctx) -> tuple[str, object]:
 
 
 def run(ctx: lib.Ctx) -> Outcome:
+    from sqlalchemy.orm import Session
+
     from p2p.mrp import service
     from p2p.platform import users
     from p2p.platform.sod import user
-    from sqlalchemy.orm import Session
 
     out = Outcome(True)
     slug, db = _build(ctx)
@@ -240,9 +225,7 @@ def run(ctx: lib.Ctx) -> Outcome:
             ("incoming", "incoming"),
         ):
             if Decimal(str(got[field])) != want[key]:
-                out.find(
-                    "high", f"{code} {field}: engine {got[field]}, oracle {want[key]}"
-                )
+                out.find("high", f"{code} {field}: engine {got[field]}, oracle {want[key]}")
         if got["order_by"] != want["order_by"].isoformat():
             out.find(
                 "high",
@@ -305,9 +288,7 @@ def run(ctx: lib.Ctx) -> Outcome:
 
     out.metrics = {
         "items": len(lines),
-        "short": sum(
-            1 for line in made["lines"] if Decimal(str(line["planned_qty"])) > 0
-        ),
+        "short": sum(1 for line in made["lines"] if Decimal(str(line["planned_qty"])) > 0),
         "cc_cases": lines.get("FG-CC-75", {}).get("planned_qty"),
         "cc_dough": lines.get("SF-CC", {}).get("planned_qty"),
         "cc_cartons": lines.get("PK-CART-CC", {}).get("gross"),
