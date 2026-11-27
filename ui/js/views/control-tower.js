@@ -48,7 +48,8 @@ const ControlTowerView = {
       ${UI.tabs("ctTabs", [
         { key: "stages", label: "Where cases stand", html: `<div id="ctBody">${UI.loadingState(6, "Loading the control tower…")}</div>` },
         { key: "quality", label: "Quality of the flow", html: `<div id="ctQuality">${UI.loadingState(4, "Loading the quality figures…")}</div>` },
-        budgets ? { key: "budgets", label: "Budgets", html: `<div id="ctBudgets">${UI.loadingState(3, "Loading the budgets…")}</div>` } : null,
+        // the tab is the same for every role; a role without budget.view is told who the budgets are for
+        { key: "budgets", label: "Budgets", html: `<div id="ctBudgets">${budgets ? UI.loadingState(3, "Loading the budgets…") : UI.callout("info", "", "<p>Only Finance and the budget owner see the budgets.</p>")}</div>` },
       ], "stages")}`;
 
     document.getElementById("ctLocation").addEventListener("change", (e) => {

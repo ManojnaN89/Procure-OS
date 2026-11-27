@@ -83,7 +83,7 @@ const PaymentsView = {
       })}
       <div class="tabs" id="paymentTabs" role="tablist" aria-label="Payment views">
         <button type="button" class="tab active" role="tab" aria-selected="true" data-tab="runs">Runs</button>
-        ${Auth.can("tds.confirm") ? `<button type="button" class="tab" role="tab" aria-selected="false" data-tab="tds">TDS to confirm</button>` : ""}
+        <button type="button" class="tab" role="tab" aria-selected="false" data-tab="tds">TDS to confirm</button>
         <button type="button" class="tab" role="tab" aria-selected="false" data-tab="advances">Advances</button>
         <button type="button" class="tab" role="tab" aria-selected="false" data-tab="bank">Bank lines</button>
       </div>
@@ -244,6 +244,11 @@ const PaymentsView = {
   async tds(container) {
     const body = document.getElementById("paymentBody");
     if (!body) return;
+    // The tab is the same for every role; only the tax owner confirms the rows.
+    if (!Auth.can("tds.confirm")) {
+      body.innerHTML = UI.callout("info", "Read only", "<p>Only Finance confirms the tax at source.</p>");
+      return;
+    }
     body.innerHTML = UI.loadingState(3, "Loading tax rows");
     try {
       const rows = await API.getJSON("/api/tds?status=proposed");
@@ -435,12 +440,15 @@ const PaymentsView = {
       actions: actions.join(""),
     }) : "";
 
-    // the statement card appears once the run can be settled from the bank's own file (never to a role that cannot propose)
+    // the statement card is on the run page for every role; only a person who may propose a run gets the form
     const settleable = (run.payments || []).some((payment) => ["in_file", "recorded", "settled"].includes(payment.status));
-    const importCard = canImport && (run.has_file || settleable) ? UI.card({
+    const importBody = canImport
+      ? `<form id="statementForm" class="form-grid"><label>Bank statement CSV<input id="stmtFile" type="file" accept=".csv,text/csv" required></label><div class="form-actions"><button type="submit" class="btn${!canApprove && !canFile ? " btn-primary" : ""}" id="importStmt">Import and reconcile</button></div><div id="stmtResult" class="text-sm" role="status" style="grid-column:1/-1;"></div></form>`
+      : UI.callout("info", "Read only", "<p>Only Finance imports the bank statement and settles the run.</p>");
+    const importCard = run.has_file || settleable ? UI.card({
       title: "Import the bank statement",
       sub: "CSV with a date, bank reference or narration carrying the payment number, and debit/credit amounts. Each debit settles its own payment; a credit is kept for a person.",
-      body: `<form id="statementForm" class="form-grid"><label>Bank statement CSV<input id="stmtFile" type="file" accept=".csv,text/csv" required></label><div class="form-actions"><button type="submit" class="btn${!canApprove && !canFile ? " btn-primary" : ""}" id="importStmt">Import and reconcile</button></div><div id="stmtResult" class="text-sm" role="status" style="grid-column:1/-1;"></div></form>`,
+      body: importBody,
     }) : "";
 
     container.innerHTML = `
