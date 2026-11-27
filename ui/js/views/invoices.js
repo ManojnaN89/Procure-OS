@@ -681,6 +681,31 @@ const InvoicesView = {
     this.drawDetail(container, i);
   },
 
+  /**
+   * The person the server names as the next decider. `release.approver_name` is the named price-release approver;
+   * `release.waiting_for` is used when an API gives it. A pending approval step names its approver (or delegate),
+   * and a non-PO bill names its authoriser. Nothing here invents a role.
+   */
+  deciderOf(i) {
+    const release = i.release || {};
+    const step = (i.steps || []).find((row) => row.status === "pending");
+    const name = release.approver_name
+      || (typeof release.waiting_for === "string" ? release.waiting_for : "")
+      || (step && (step.delegate || step.name))
+      || (i.status === "awaiting_authorisation" ? (i.authoriser_name || i.authoriser) : "");
+    return name ? String(name) : "";
+  },
+
+  /** The read-only sentence: who decides, in the server's own facts, never a list of roles. */
+  readOnlyNote(i) {
+    const name = this.deciderOf(i);
+    if (name) return `${this.esc(name)} decides what happens next on this invoice; your role can read it.`;
+    const why = (i.release || {}).why_not;
+    return why
+      ? `${this.esc(why)}; your role can read this invoice.`
+      : "No person is named as the next decider; your role can read this invoice.";
+  },
+
   /** The action bar: one primary action for the person, a reason field only when an action needs it. */
   detailActions(i) {
     const noteApprove = ["credit_note", "debit_note"].includes(i.type) && i.status === "received" && Auth.can("invoice.approve");
@@ -702,14 +727,14 @@ const InvoicesView = {
       actions.push(`<button type="button" class="btn" id="invDebit">Debit note</button>`);
     }
     if (!actions.length) {
-      return UI.decisionBar({ label: "Invoice actions", note: "Only accounts payable and invoice approvers act on this invoice; your role can read it." });
+      return UI.decisionBar({ label: "Invoice actions", note: this.readOnlyNote(i), fields: this.noteForms(i, true) });
     }
     const decides = Boolean(i.can_authorise || i.can_approve || noteApprove || i.can_act);
     const fields = `${decides ? `<label class="field">Decision note or reason<textarea id="invReason" rows="2" placeholder="Needed to reject, cancel or request a release"></textarea></label>` : ""}
         ${i.kind === "non_po" && (i.can_authorise || i.can_approve) ? `<label class="field">Over-budget reason (when asked)<input id="invBudgetReason"></label>` : ""}
         ${i.release && i.release.allowed ? `<div id="invWhyConfirm" hidden>${UI.callout("info", "", `<p>Asking for a release is a proposal: ${this.esc(i.release.approver_name || "another authorised person")} decides it${i.release.kind === "price" && Number(i.release.variance) ? ` (a variance of ${formatMoney(i.release.variance)})` : ""}, and the invoice stays held until they do. The reason field above goes with it.</p>
             <div class="btn-row"><button type="button" class="btn btn-primary btn-sm" id="invWhyOk">Send the release for approval</button><button type="button" class="btn btn-sm" id="invWhyNo">Cancel</button></div>`)}</div>` : ""}
-        ${notes ? this.noteForms(i) : ""}`;
+        ${this.noteForms(i, !notes)}`;
     const note = noteApprove ? "A second person approves a note. The person who entered it cannot approve it."
       : i.can_act ? "A release is only a proposal; another authorised person decides it."
       : decides ? "Only the actions your role may take are shown."
@@ -717,27 +742,47 @@ const InvoicesView = {
     return UI.decisionBar({ label: "Invoice actions", note, actions: actions.join(""), fields });
   },
 
-  /** The credit and debit note forms, opened inside the action bar. */
-  noteForms(i) {
-    return `<div id="invNoteForms" hidden>
-      <form id="creditNoteForm" class="u-stack" hidden>
-        <div class="form-grid">
+  /**
+   * The credit and debit note forms, opened inside the action bar. A reader gets the same heading and line table,
+   * with the figures as text and the person who decides in place of the controls.
+   */
+  noteForms(i, readOnly = false) {
+    const named = readOnly ? this.deciderOf(i) : "";
+    const help = readOnly ? `<p class="help">The lines are read-only. ${named
+      ? `${this.esc(named)} decides whether a credit or debit note may be entered.`
+      : "No person is named as the next decider for a note."}</p>` : "";
+    const creditFields = readOnly ? "" : `<div class="form-grid">
           <label>Supplier's credit note number<input id="cnNumber" required></label>
           <label>Credit note date<input id="cnDate" type="date" required value="${this.today()}"></label>
-        </div>
-        <div class="table-wrap"><table class="data-table"><thead><tr><th>Order line</th><th>Item</th><th>Quantity</th><th>Unit price</th><th>GST</th></tr></thead><tbody>
-          ${i.lines.map((line) => `<tr data-po="${this.esc(line.po_no)}" data-line="${this.esc(line.po_line_no)}" data-rate="${this.esc(line.gst_rate)}"><td class="u-nowrap">${this.docNo(line.po_no)} / ${this.esc(line.po_line_no)}</td><td>${this.esc(line.name)}</td><td><input class="cn-qty u-w-input-sm" type="number" min="0" step="any" value="${this.esc(line.qty)}" aria-label="Credit quantity for ${this.esc(line.name)}"></td><td><input class="cn-price u-w-input-md" type="number" min="0" step="any" value="${this.esc(line.unit_price)}" aria-label="Credit price for ${this.esc(line.name)}"></td><td>${this.rate(line.gst_rate)}</td></tr>`).join("")}
-        </tbody></table></div>
-        <div class="form-actions"><button type="submit" class="btn btn-primary btn-sm" id="cnSave">Enter credit note</button></div>
-      </form>
-      <form id="debitNoteForm" class="u-stack" hidden>
-        <div class="form-grid">
+        </div>`;
+    const creditSave = readOnly ? "" : `<div class="form-actions"><button type="submit" class="btn btn-primary btn-sm" id="cnSave">Enter credit note</button></div>`;
+    const debitFields = readOnly ? "" : `<div class="form-grid">
           <label>Taxable value<input id="dnTaxable" type="number" min="0" step="any" required></label>
           <label>GST %<input id="dnGst" type="number" min="0" step="any" required></label>
           <label>Source reference<input id="dnSource" value="invoice:${this.esc(i.id)}"></label>
-        </div>
-        <label class="field">Reason<textarea id="dnReason" rows="2" required></textarea></label>
-        <div class="form-actions"><button type="submit" class="btn btn-primary btn-sm" id="dnSave">Raise debit note</button></div>
+        </div>`;
+    const debitReason = readOnly ? "" : `<label class="field">Reason<textarea id="dnReason" rows="2" required></textarea></label>`;
+    const debitSave = readOnly ? "" : `<div class="form-actions"><button type="submit" class="btn btn-primary btn-sm" id="dnSave">Raise debit note</button></div>`;
+    const lines = i.lines.map((line) => {
+      const figures = readOnly
+        ? `<td>${this.esc(line.qty)}</td><td>${this.esc(line.unit_price)}</td>`
+        : `<td><input class="cn-qty u-w-input-sm" type="number" min="0" step="any" value="${this.esc(line.qty)}" aria-label="Credit quantity for ${this.esc(line.name)}"></td><td><input class="cn-price u-w-input-md" type="number" min="0" step="any" value="${this.esc(line.unit_price)}" aria-label="Credit price for ${this.esc(line.name)}"></td>`;
+      return `<tr data-po="${this.esc(line.po_no)}" data-line="${this.esc(line.po_line_no)}" data-rate="${this.esc(line.gst_rate)}"><td class="u-nowrap">${this.docNo(line.po_no)} / ${this.esc(line.po_line_no)}</td><td>${this.esc(line.name)}</td>${figures}<td>${this.rate(line.gst_rate)}</td></tr>`;
+    }).join("");
+    return `<div id="invNoteForms"${readOnly ? "" : " hidden"}>
+      <h2 class="card-title">Credit and debit notes</h2>
+      ${help}
+      <form id="creditNoteForm" class="u-stack"${readOnly ? "" : " hidden"}>
+        ${creditFields}
+        <div class="table-wrap"><table class="data-table"><thead><tr><th>Order line</th><th>Item</th><th>Quantity</th><th>Unit price</th><th>GST</th></tr></thead><tbody>
+          ${lines}
+        </tbody></table></div>
+        ${creditSave}
+      </form>
+      <form id="debitNoteForm" class="u-stack" hidden>
+        ${debitFields}
+        ${debitReason}
+        ${debitSave}
       </form>
     </div>`;
   },
@@ -1075,7 +1120,11 @@ const InvoicesView = {
     }
     try {
       const rows = (await API.getJSON("/api/tds?status=proposed")).filter((row) => row.invoice === id);
-      if (!rows.length || !document.body.contains(box)) return;
+      if (!document.body.contains(box)) return;
+      if (!rows.length) {
+        box.innerHTML = `<p class="help">No tax at source has been proposed for this invoice.</p>`;
+        return;
+      }
       box.innerHTML = UI.card({ title: "Tax at source to confirm", body: `<div class="table-wrap"><table class="data-table"><thead><tr><th>Section</th><th>Base</th><th>Rate</th><th>Amount</th><th>Why</th></tr></thead><tbody>
         ${rows.map((row) => `<tr><td>${this.esc(row.section)}<div class="cell-muted text-xs">${this.esc(row.section_code)}</div></td><td>${formatMoney(row.base)}</td><td>${this.rate(row.rate)}</td><td>${formatMoney(row.amount)}</td><td class="cell-muted text-xs">${this.esc(row.words)}</td></tr>`).join("")}
       </tbody></table></div><p class="help">Confirm or correct these rows on <a href="#/payments">Payments → TDS to confirm</a>. A proposed row holds the invoice out of a payment run.</p>` });

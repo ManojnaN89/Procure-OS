@@ -433,12 +433,14 @@ const PaymentsView = {
       actions.push(`<button type="button" class="btn btn-danger" id="cancelRun">Cancel run</button>`);
       fields.push(`<label class="field">Reason to cancel (needed)<input id="cancelReason"></label>`);
     }
-    const decisionBar = actions.length ? UI.decisionBar({
+    const decisionBar = UI.decisionBar({
       label: "Payment run actions",
-      note: canApprove ? "The server checks again that no approver requested, confirmed or approved an item in this run." : canFile ? "The file is made only for an approved run and only on or before its run date." : "Only the actions your role may take are shown.",
+      note: actions.length
+        ? (canApprove ? "The server checks again that no approver requested, confirmed or approved an item in this run." : canFile ? "The file is made only for an approved run and only on or before its run date." : "Only the actions your role may take are shown.")
+        : "Only Finance or the purchase manager acts on this run; your role can read it.",
       fields: fields.join(""),
       actions: actions.join(""),
-    }) : "";
+    });
 
     // the statement card is on the run page for every role; only a person who may propose a run gets the form
     const settleable = (run.payments || []).some((payment) => ["in_file", "recorded", "settled"].includes(payment.status));
