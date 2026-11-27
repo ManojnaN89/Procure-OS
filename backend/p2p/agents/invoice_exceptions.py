@@ -49,7 +49,7 @@ NEXT_ACTION = {
 }  # what a person does next, in the words the Invoices screen uses
 BY_REASON = {
     "tax_not_allowed": "composition_tax", "irn_missing": "e_invoice_missing", "gstin_mismatch": "wrong_gstin",
-    "arithmetic_mismatch": "arithmetic", "price_variance": "price_mismatch", "gst_mismatch": "gst_mismatch",
+    "tax_head": "gst_mismatch", "price_variance": "price_mismatch", "gst_mismatch": "gst_mismatch",
     "service_not_confirmed": "service_not_confirmed",
 }  # fmt: skip
 
@@ -184,8 +184,9 @@ def _line_cause(ln: dict[str, Any]) -> str:
 def classify(facts: dict[str, Any]) -> tuple[str, dict[str, Any] | None]:
     """The cause, and the invoice line it is about (None for a problem with the invoice as a whole).
 
-    The primary cause follows the invoice header, then service, quantity, GST and price, as the block's spec orders
-    them. The line's own reasons decide which of the line problems it is.
+    The invoice's own reasons decide: a header reason first (a composition supplier, a missing IRN, a wrong GSTIN, the
+    wrong tax head), then the line reasons in the block's order (service, quantity, GST, price). Arithmetic is only the
+    fall-back when every reason the match recorded is just that the invoice does not add up.
     """
     header = _header_reason(facts)
     if header and header in BY_REASON:
@@ -269,10 +270,15 @@ def diagnose(db: Session, invoice_no: str) -> Diagnosis | None:
             f"we have not yet confirmed the service invoiced on order {ln['po_no']}. Our requester will confirm it; "
             "the invoice is matched again by itself after that."
         )
-    elif cause == "gst_mismatch" and ln:
-        detail = ln.get("gst_detail") or "the GST rate or amount does not match the order"
-        why = f"The GST on {where} does not match the order: {detail}."
-        ask = f"the GST on {where} does not match order {ln['po_no']} ({detail}). Please send a corrected invoice with the order's GST."
+    elif cause == "gst_mismatch":
+        if ln:
+            detail = ln.get("gst_detail") or "the GST rate or amount does not match the order"
+            why = f"The GST on {where} does not match the order: {detail}."
+            ask = f"the GST on {where} does not match order {ln['po_no']} ({detail}). Please send a corrected invoice with the order's GST."
+        else:  # the tax head is wrong on the invoice as a whole; its block reason says which head is due
+            detail = inv.get("block_reason") or "the GST charged does not match the order"
+            why = f"The GST on the invoice does not match the order: {detail}."
+            ask = f"the GST charged does not match the order ({detail}). Please send a corrected invoice with the order's GST."
     elif cause == "wrong_gstin":
         mine = facts["order"].get("buyer_gstin")
         which = (

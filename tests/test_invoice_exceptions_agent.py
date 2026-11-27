@@ -93,6 +93,16 @@ def _blocked(world: Session, kind: str) -> str:
     if kind == "gst":
         _receive(world, po_no, "10")
         return _invoice(world, po_no, "10", tax=False)
+    if kind == "taxhead":
+        # S1 is in Maharashtra and we are in Karnataka: CGST and SGST on the invoice are the wrong heads, and the
+        # invoice itself adds up, so only the header's tax reason says what is wrong
+        _receive(world, po_no, "10")
+        data = invoices.InvoiceIn(
+            supplier_code="S1", supplier_invoice_no="INV/77", invoice_date=TODAY, supplier_gstin=SUPPLIER_GSTIN,
+            buyer_gstin=OUR_GSTIN,
+            lines=[invoices.InvLine(po_no, 1, D(10), D(100), taxable=D(1000), cgst=D(90), sgst=D(90))],
+        )  # fmt: skip
+        return invoices.enter_invoice(world, data, 1, as_of=TODAY).no
     if kind == "rejected":
         _receive(world, po_no, "10", rejected="4", reason="Cracked housings")
         return _invoice(world, po_no, "10")
@@ -125,6 +135,7 @@ CASES = [
     ("price", "price_mismatch", "corrected_invoice", ["180", "100", "80"]),
     ("qty", "qty_mismatch", "wait_for_receipt", ["10", "6"]),
     ("gst", "gst_mismatch", "corrected_invoice", ["GST"]),
+    ("taxhead", "gst_mismatch", "corrected_invoice", ["GST"]),
     ("rejected", "rejected_qty_invoiced", "credit_note", ["10", "4", "6"]),
     ("notreceived", "goods_not_received", "wait_for_receipt", ["10"]),
     ("gstin", "wrong_gstin", "corrected_invoice", ["29ZZZZZ9999Z1Z4", OUR_GSTIN]),
@@ -268,6 +279,32 @@ def test_an_explanation_that_names_a_different_cause_is_replaced_by_the_rules(bo
     assert event["said"] == "price_mismatch" and event["rules"] == "rejected_qty_invoiced"
 
 
+def test_a_model_naming_arithmetic_for_a_tax_head_block_is_not_used(books: Session) -> None:  # noqa: F811
+    # a model that answers with the old wrong cause (the invoice "does not add up") must not have its wording used:
+    # the invoice's own match reason is the tax head, which is the GST cause
+    no = _blocked(books, "taxhead")
+    gw, _ = gateway(
+        decision(tool="get_invoice", args={"no": no}),
+        decision(final="The invoice does not add up.\nCause: arithmetic"),
+    )
+
+    got = _ask(books, no, gw)
+
+    assert got.source == "rules" and got.cause == "gst_mismatch" and "GST" in got.explanation
+
+
+def test_a_model_naming_the_tax_head_gst_cause_is_used(books: Session) -> None:  # noqa: F811
+    no = _blocked(books, "taxhead")
+    gw, _ = gateway(
+        decision(tool="get_invoice", args={"no": no}),
+        decision(final="The supply is across states, so IGST is due and not CGST and SGST.\nCause: gst_mismatch"),
+    )
+
+    got = _ask(books, no, gw)
+
+    assert got.source == "agent" and got.cause == "gst_mismatch" and got.explanation.startswith("The supply")
+
+
 def test_an_explanation_with_a_number_no_tool_returned_is_not_used(books: Session) -> None:  # noqa: F811
     no = _blocked(books, "rejected")
     gw, _ = gateway(
@@ -345,6 +382,34 @@ def test_the_diagnosis_read_returns_the_rules_cause_without_running_a_model(book
     assert got.json()["diagnosis"]["cause"] == "gst_mismatch"
     assert books.execute(text("select count(*) from invoice_diagnosis")).scalar_one() == 0
     assert client.get(f"/api/invoices/{no}/diagnosis", headers=_headers(slug, buyer, "Buyer")).status_code == 403
+
+
+def test_stored_model_wording_is_shown_only_while_its_cause_still_matches(books: Session) -> None:  # noqa: F811
+    # a model's wording stored for an earlier cause (arithmetic) is not shown once the invoice's own reasons say
+    # gst_mismatch; a stored wording for the same cause still is
+    no = _blocked(books, "taxhead")
+    slug, sfx = books.info["slug"], books.info["sfx"]
+    ap = users.create_user(slug, f"apd{sfx}@x.example", PASSWORD, "Accounts", "AP")
+    insert = text(
+        "insert into invoice_diagnosis (invoice_no, cause, fix, explanation, vendor_subject, vendor_body, source, "
+        "created_by) values (:n, :c, 'corrected_invoice', :e, 'Query', 'Body', 'agent', 1)"
+    )
+    books.execute(insert, {"n": no, "c": "arithmetic", "e": "The invoice does not add up."})
+    books.commit()
+
+    stale = client.get(f"/api/invoices/{no}/diagnosis", headers=_headers(slug, ap, "AP")).json()
+    assert (stale["cause"], stale["source"]) == ("gst_mismatch", "rules")
+    assert stale["explanation"] != "The invoice does not add up."
+
+    books.execute(insert, {"n": no, "c": "gst_mismatch", "e": "A model's wording for the tax head."})
+    books.commit()
+
+    kept = client.get(f"/api/invoices/{no}/diagnosis", headers=_headers(slug, ap, "AP")).json()
+    assert (kept["cause"], kept["source"], kept["explanation"]) == (
+        "gst_mismatch",
+        "agent",
+        "A model's wording for the tax head.",
+    )
 
 
 def test_the_endpoint_explains_a_blocked_invoice_for_accounts_and_nobody_else(books: Session, outbox: Outbox) -> None:  # noqa: F811
