@@ -473,6 +473,15 @@ def _receipt(run: _Run, po: str, qty: int, batch_no: str) -> None:
     is a condition of releasing a raw material that arrives with one."""
     receipt = run.receive_batch(po, qty, batch_no)
     lot_id = run.lot_of(batch_no)
+    run.call(
+        QUALITY,
+        "POST",
+        f"/api/receipts/{receipt}/inspect",
+        {"lines": [{"line_no": 1, "qty_accepted": str(qty), "qty_rejected": "0"}]},
+        expect=409,
+    )
+    if run.q("select status from stock_lot where id = :i", i=lot_id)[0][0] != "quarantine":
+        raise demo.DemoError(f"batch {batch_no} should stay in quarantine until its COA is verified")
     run.certify(lot_id, batch_no)
     run.inspect(receipt, qty)
     verified, lot_status = run.q("select certificate_verified_at, status from stock_lot where id = :i", i=lot_id)[0]
