@@ -228,7 +228,7 @@ const InventoryView = {
           <th scope="col" class="num">Reorder at</th>
           <th scope="col" class="num">Max</th>
           <th scope="col">Status</th>
-          ${acts ? `<th scope="col" class="u-right"><span class="sr-only">Actions</span></th>` : ""}
+          <th scope="col" class="u-right"><span class="sr-only">Actions</span></th>
         </tr></thead>
         <tbody>
           ${lines.map((l, i) => `
@@ -239,10 +239,11 @@ const InventoryView = {
               <td class="num">${this.esc(formatQty(l.reorder_point))}</td>
               <td class="num">${this.esc(formatQty(l.max_qty))}</td>
               <td>${UI.pill(this.LABELS[l.status] || l.status, this.TONE[l.status] || "draft", { dot: false })}</td>
-              ${acts ? `<td class="u-right u-nowrap">${this.rowActions(l, i)}</td>` : ""}
+              ${acts ? `<td class="u-right u-nowrap">${this.rowActions(l, i)}</td>` : `<td class="u-right"><span class="cell-muted">Only the store can issue or count stock</span></td>`}
             </tr>`).join("")}
         </tbody>
-      </table>`;
+      </table>
+      ${(this.allLines || []).length === 500 ? `<div class="card-foot cell-muted">Showing the first 500. Use the search or a view to narrow it.</div>` : ""}`;
     wrap.querySelectorAll("[data-stock]").forEach((b) => {
       b.addEventListener("click", () => {
         const line = this.lines[Number(b.dataset.i)];
@@ -642,7 +643,7 @@ const InventoryView = {
               <th scope="col" class="num">Left</th>
               <th scope="col">Reason</th>
               <th scope="col">Held</th>
-              ${canDecide ? `<th scope="col" class="u-right">Decision</th>` : ""}
+              <th scope="col" class="u-right">Decision</th>
             </tr></thead>
             <tbody>${rows.map((h) => `<tr data-hold="${this.esc(h.id)}">
               <td>${this.esc(h.item_name || h.item_code)}<div class="cell-muted"><span class="doc-no">${this.esc(h.item_code)}</span></div></td>
@@ -651,7 +652,7 @@ const InventoryView = {
               <td class="num">${this.esc(formatQty(h.left_qty))}</td>
               <td>${this.esc(h.reason)}${h.reference ? `<div class="cell-muted">${this.esc(h.reference)}</div>` : ""}</td>
               <td class="nowrap">${h.held_at ? this.esc(formatDate(h.held_at)) : `<span class="cell-muted">—</span>`}</td>
-              ${canDecide ? `<td class="u-right">${h.source === "receipt" ? `<span class="cell-muted">Decided by the inspection</span>` : `<button type="button" class="btn btn-sm" data-decide="${this.esc(h.id)}">Decide</button>`}</td>` : ""}
+              <td class="u-right">${this.decisionCell(h, canDecide)}</td>
             </tr>`).join("")}</tbody>
           </table>
         </div>
@@ -666,13 +667,20 @@ const InventoryView = {
     });
   },
 
+  /** The Decision cell is drawn for every role: the button for the one who decides, the reason in its place for anyone else. */
+  decisionCell(hold, canDecide) {
+    if (hold.source === "receipt") return `<span class="cell-muted">Decided by the inspection</span>`;
+    if (canDecide) return `<button type="button" class="btn btn-sm" data-decide="${this.esc(hold.id)}">Decide</button>`;
+    return `<span class="cell-muted">Only the storekeeper or quality decides a hold</span>`;
+  },
+
   decideForm(hold, button) {
     const tr = button.closest("tr");
     const cell = button.parentElement;
     const after = button.nextSibling;
     button.remove();
     const row = document.createElement("tr");
-    row.innerHTML = `<td colspan="${typeof Auth !== "undefined" && Auth.can("stock.quality") ? 7 : 6}">
+    row.innerHTML = `<td colspan="7">
       <div class="callout callout-info u-mt-2 u-mb-2">
         <i class="ti ti-info-circle" aria-hidden="true"></i>
         <div>

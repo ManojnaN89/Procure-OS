@@ -110,6 +110,8 @@ const RfqsView = {
 
   async renderList(container) {
     const canCreate = Auth.can("rfq.create");
+    // sending several at once sits above the rows it acts on and appears once a row is ticked
+    const canSend = Auth.can("rfq.send");
     container.innerHTML = `
       <div class="page-header page-header-row">
         <div>
@@ -123,6 +125,10 @@ const RfqsView = {
       <div id="periodForm"></div>
       <div id="confirmNote" class="note-line" role="status"></div>
       <div class="tabs" id="rfqTabs" role="tablist" aria-label="Quotation views"></div>
+      ${canSend ? `<div class="filter-bar" id="sendBar" role="group" aria-label="Send several at once" hidden>
+        <button type="button" class="btn btn-sm" id="confirmSelected" disabled><i class="ti ti-send" aria-hidden="true"></i>Confirm and send selected</button>
+        <span class="cell-muted" id="sendPickNote" role="status"></span>
+      </div>` : ""}
       <div class="table-wrap" id="tableWrap">${UI.loadingState(3, "Loading the quotations…")}</div>
     `;
     const periodButton = document.getElementById("newPeriodRfq");
@@ -180,16 +186,10 @@ const RfqsView = {
       return;
     }
     const canSend = Auth.can("rfq.send");
-    // sending several at once sits above the rows it acts on; it is the primary action only once a row is ticked
-    const sendable = canSend && shown.some((r) => r.waiting_to_send);
     wrap.innerHTML = `
-      ${sendable ? `<div class="filter-bar" id="sendBar" role="group" aria-label="Send several at once">
-        <button type="button" class="btn btn-sm" id="confirmSelected" disabled><i class="ti ti-send" aria-hidden="true"></i>Confirm and send selected</button>
-        <span class="cell-muted" id="sendPickNote" role="status"></span>
-      </div>` : ""}
       <table class="data-table">
         <thead><tr>
-          ${canSend ? `<th><span class="sr-only">Select to send</span></th>` : ""}
+          <th><span class="sr-only">Select to send</span></th>
           ${this.th("rfq", "Request")}
           ${this.th("asks_for", "Asks for")}
           ${this.th("supplier", "Suppliers")}
@@ -198,7 +198,8 @@ const RfqsView = {
           ${this.th("status", "Status")}
         </tr></thead>
         <tbody>${shown.map((r) => this.listRow(r, canSend)).join("")}</tbody>
-      </table>`;
+      </table>
+      ${rows.length === 500 ? `<div class="card-foot cell-muted">Showing the first 500. Use the search or a view to narrow it.</div>` : ""}`;
     wrap.querySelectorAll("tr[data-id]").forEach((tr) => {
       const open = () => { window.location.hash = `#/rfqs/${tr.dataset.id}`; };
       tr.addEventListener("click", (e) => {
@@ -215,7 +216,7 @@ const RfqsView = {
   listRow(r, canSend) {
     const waits = this.waitsFor(r);
     return `<tr data-id="${this.esc(r.id)}" tabindex="0" aria-label="Open ${this.esc(r.id)}">
-      ${canSend ? `<td>${r.waiting_to_send ? `<input type="checkbox" class="sendPick" value="${this.esc(r.id)}" aria-label="Select ${this.esc(r.id)} to send">` : ""}</td>` : ""}
+      <td>${canSend ? (r.waiting_to_send ? `<input type="checkbox" class="sendPick" value="${this.esc(r.id)}" aria-label="Select ${this.esc(r.id)} to send">` : "") : `<span class="cell-muted">—</span>`}</td>
       <td><a class="doc-no" href="#/rfqs/${this.esc(r.id)}">${this.esc(r.id)}</a>
         <div class="cell-muted">${this.esc(r.title)}</div></td>
       <td class="cell-muted">${r.kind === "period" ? "A period's prices" : "A request's lines"}</td>
@@ -250,6 +251,7 @@ const RfqsView = {
     const note = document.getElementById("sendPickNote");
     const refresh = () => {
       const n = picked().length;
+      bar.hidden = n === 0; // the bulk action appears once a row is ticked
       button.disabled = n === 0;
       button.classList.toggle("btn-primary", n > 0);
       if (note) note.textContent = n ? `${plural(n, "request")} will be sent to their suppliers once you confirm.` : "Tick the requests to send; each goes out with the letter shown on its page.";
@@ -259,6 +261,9 @@ const RfqsView = {
     };
     wrap.querySelectorAll(".sendPick").forEach((el) => el.addEventListener("change", refresh));
     refresh();
+    // the bar now sits in the page shell, which outlives a redraw: wire its click once, not once per redraw
+    if (bar.dataset.wired) return;
+    bar.dataset.wired = "1";
     button.addEventListener("click", async () => {
       const chosen = picked();
       if (!chosen.length) return;
