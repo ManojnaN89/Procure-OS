@@ -94,10 +94,12 @@ def _run(ctx: Any) -> Outcome:
 
 
 def _figures(check: b.Checker, client: Any, world: lib.World, *, incoming: Decimal, net: Decimal) -> None:
-    """Run MRP and compare one plan line's incoming and net with the rule's arithmetic."""
-    run = client.post("/api/mrp/run", headers=world.headers("Admin"), json={})
+    """Run MRP and compare one plan line's incoming and net with the rule's arithmetic (the planner's own login: the
+    Admin role is setup only and holds no business permission)."""
+    planner = world.role_headers("Planner")
+    run = client.post("/api/mrp/run", headers=planner, json={})
     check(run.status_code == 200, f"MRP answered {run.status_code}: {run.text[:200]}")
-    detail = client.get(f"/api/mrp/runs/{run.json()['no']}", headers=world.headers("Admin")).json()
+    detail = client.get(f"/api/mrp/runs/{run.json()['no']}", headers=planner).json()
     line = next(ln for ln in detail["lines"] if ln["item_code"] == ITEM)
     check(
         (D(line["gross"]), D(line["on_hand"]), D(line["incoming"]), D(line["net"])) == (D(PLAN), D(0), incoming, net),

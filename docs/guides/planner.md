@@ -39,4 +39,4 @@ There is no shop-floor step here: confirming that an order was built happens in 
 
 ## If you are stuck
 
-Only a planner or an administrator may run MRP or release a run. A run marked superseded has been replaced: release the latest one. A store check nobody confirms leaves its lines short with nothing bought, so ask the storekeeper to confirm it on **Store check**. A refused action says why, in words.
+Only a planner may run MRP or release a run. A run marked superseded has been replaced: release the latest one. A store check nobody confirms leaves its lines short with nothing bought, so ask the storekeeper to confirm it on **Store check**. A refused action says why, in words.

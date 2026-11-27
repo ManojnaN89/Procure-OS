@@ -82,6 +82,7 @@ def test_the_decisions_a_person_always_makes_stay_with_a_person_whatever_the_set
         "invoice.release_block",
         "rfq.send",
         "invoice.read",
+        "stock_check.confirm",
     }
     for decision_type in autonomy.LOCKED:
         with pytest.raises(ValueError, match="always decided by a person"):

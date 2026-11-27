@@ -129,7 +129,7 @@ MENUS: dict[str, dict[str, list[str]]] = {
     # exactly one group. The admin app link and the development Emails link sit at the foot, outside the groups.
     "Admin": {
         "Home": ["My work", "Dashboard", "Assistant", "Agent trail", "Notifications", "Help"],
-        "Plan": ["Plan to RFQ", "MRP", "Demand from ERP"],
+        "Plan": ["Plan to RFQ"],
         "Stores": ["Shortages", "Stock"],
         "Buy": ["Requests", "Purchase orders"],
         "Approvals": ["Decisions", "Exceptions", "Control tower"],

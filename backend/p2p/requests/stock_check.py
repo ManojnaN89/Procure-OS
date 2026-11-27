@@ -838,15 +838,19 @@ def decide_count(
 
 
 def confirm_without_person(db: Session, check_id: int, *, today: date | None = None) -> str:
-    """May this check be confirmed with nobody touching it? Phase 1 says no: the autonomy gate's `stock_check.confirm` is
-    off by default, and even switched on it allows only an exception-free check (no correction, no rejections, fresh
-    stock). Returns the reason it may or may not. Nothing calls this to confirm a check in Phase 1."""
+    """May this check be confirmed with nobody touching it? No: `stock_check.confirm` is one of the decisions a person
+    always makes (G12, Phase 1), so the gate refuses whatever the automation table says. The other tests say why an
+    exception-free check would still not be eligible if Phase 2 ever lets the gate through. Nothing calls this to
+    confirm a check in Phase 1."""
     from p2p.agents import autonomy  # noqa: PLC0415 - the gate reads the automation settings
 
     as_of = today or business_today()
     head, lines = _load(db, check_id)
     if head["status"] != "proposed":
         return f"{head['no']} is {head['status']}, not waiting for a person"
+    decision = autonomy.gate(db, "stock_check.confirm", value=None, confidence=None)
+    if not decision.allowed:
+        return decision.reason
     if any(line["counted_qty"] is not None for line in lines):
         return f"{head['no']} was corrected by a person: a discrepancy is always decided by people"
     if not all(
@@ -854,8 +858,7 @@ def confirm_without_person(db: Session, check_id: int, *, today: date | None = N
         for line in lines
     ):
         return f"{head['no']} rests on stale stock: count it first"
-    decision = autonomy.gate(db, "stock_check.confirm", value=None, confidence=None)
-    return "allowed" if decision.allowed else decision.reason
+    return "allowed"
 
 
 def pending(db: Session, *, mr_no: str | None = None, mine: str | None = None) -> list[dict[str, Any]]:

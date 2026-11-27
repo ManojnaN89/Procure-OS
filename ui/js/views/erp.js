@@ -32,7 +32,7 @@ const ErpView = {
 
   /** The whole screen is the ERP administrator's; without the permission the server refuses every call. */
   mayManage() {
-    return typeof Auth !== "undefined" && typeof Auth.can === "function" && Auth.can("erp.manage");
+    return typeof Auth !== "undefined" && typeof Auth.can === "function" && Auth.can("admin.erp");
   },
 
   async render(container, params) {

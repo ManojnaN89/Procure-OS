@@ -19,7 +19,7 @@ from p2p.platform.sod import user
 
 router = APIRouter(prefix="/api/erp", tags=["erp"])
 Db = Annotated[Session, Depends(routing.tenant_session)]
-Manager = Annotated[routing.TenantContext, Depends(require("erp.manage"))]
+Manager = Annotated[routing.TenantContext, Depends(require("admin.erp"))]
 
 
 def _translate(exc: syncing.ErpError) -> HTTPException:

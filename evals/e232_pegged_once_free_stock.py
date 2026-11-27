@@ -115,7 +115,7 @@ def _run(ctx: Any) -> Outcome:
         _write_plan(folder)
         report = demand.import_demand(world.db, folder, tenant=world.slug)
         check(report.rejected == [], f"the second plan was not loaded: {report.rejected[:3]}")
-        run = client.post("/api/mrp/run", headers=world.headers("Admin"), json={})
+        run = client.post("/api/mrp/run", headers=world.role_headers("Planner"), json={})
         check(run.status_code == 200, f"MRP answered {run.status_code}: {run.text[:200]}")
         mrp_line = next(ln for ln in run.json()["lines"] if ln["item_code"] == ITEM)
         check(
