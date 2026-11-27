@@ -1,8 +1,11 @@
 ﻿/**
- * ERP connection and its sync log: the one system this company pulls master data, stock and the production plan from.
- * Until the client's own API is live it is the simulated connector. The screen says whether that system answers, what
- * the latest sync took in, every run with the rows it left out and why, and lets an ERP administrator sync on demand or
- * pull a failed entity again. Every figure is the server's; nothing here computes one.
+ * Data: the one ERP this company pulls from, what the platform keeps from it, and who owns what.
+ *
+ * Three tabs, one job each. Onboarding walks the four steps from a connection's first test to a matrix that says who
+ * writes each field, every state read from the server. Integrations names the connection in use, the three connectors
+ * the platform really has, and where a connection is changed (this screen cannot change it). Master data holds what the
+ * ERP sent and what the platform added to it: freshness, ownership, unit conversions, the ERP's own keys and the
+ * documents posted out. Every figure is the server's; nothing here computes one.
  */
 const ErpView = {
   ENTITIES: [
@@ -13,15 +16,49 @@ const ErpView = {
     ["production_plan", "Production plan"],
   ],
 
+  // The three connectors `erp/sync.py` can build. Nothing here is a system the platform talks to: it is the kind of
+  // connection, and a kind that is not one of these has no reader at all.
+  KINDS: [
+    {
+      key: "simulated",
+      name: "Simulated ERP",
+      reads: "The five CSV files a dataset's erp/ folder holds, read as if they were a client's export. It stands in until the client's own system can be reached.",
+      posts: "Yes: the document is kept beside the exports and answered with the ERP's own number.",
+    },
+    {
+      key: "sftp",
+      name: "SFTP folder",
+      reads: "The client ERP's nightly export, dropped in a folder mounted on this machine. The same five files, the same run log.",
+      posts: "No: a folder drop only carries the ERP's exports out.",
+    },
+    {
+      key: "api",
+      name: "REST API",
+      reads: "One GET per entity against the client's API, its field names mapped to ours. No live system has been talked to yet.",
+      posts: "When its config gives the address a document is sent to (post_path); it answers with the ERP's own number.",
+    },
+  ],
+
   connections: [],
   connection: null,
   runs: [],
   run: null, // the run opened at #/erp/<id>, with every row it touched
   runId: null,
+  freshness: [], // each entity the ERP sends: when it last came, how old it is, the hours this company allows
+  ownership: [], // who writes each field: the ERP or the platform
+  conversions: [], // the ERP's unit beside the one the item is kept in
+  refs: [], // the ERP's own key for each of our rows
+  postings: [], // the documents posted out to the ERP, one per number and version
+  tab: "onboarding",
   connectionsFailed: false,
   runsFailed: false,
+  freshnessFailed: false,
+  ownershipFailed: false,
+  conversionsFailed: false,
+  refsFailed: false,
+  postingsFailed: false,
   testResult: null, // { ok, message, checked_at } from the last test
-  syncNote: "", // markup under the connection: what a sync did, or why it did not run
+  syncNote: "", // markup above the tabs: what a sync did, or why it did not run
   eventResult: "", // markup under the demo event
   busy: false, // a sync is running; it does not stop a retry on another page
   retrying: false,
@@ -41,6 +78,12 @@ const ErpView = {
     this.connection = null;
     this.runs = [];
     this.run = null;
+    this.freshness = [];
+    this.ownership = [];
+    this.conversions = [];
+    this.refs = [];
+    this.postings = [];
+    this.tab = "onboarding";
     this.testResult = null;
     this.syncNote = "";
     this.eventResult = "";
@@ -48,18 +91,18 @@ const ErpView = {
     container.innerHTML = `
       <div class="page-header page-header-row">
         <div>
-          ${detail ? UI.backLink("#/erp", "ERP connection") : ""}
+          ${detail ? UI.backLink("#/erp", "Data") : ""}
           <div style="display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap;">
-            <h1>${detail ? `Sync run ${this.esc(this.runId)}` : "ERP connection"}</h1>
+            <h1>${detail ? `Sync run ${this.esc(this.runId)}` : "Data"}</h1>
             <span id="erpHeaderStatus">${UI.pill(detail ? "Loading" : "Checking", "draft")}</span>
           </div>
           <p>${detail
             ? "Every row this sync pulled, in the order it was written, and what was left out."
-            : "The system this company pulls its item master, bills of material, stock and production plan from, and what each sync took in"}</p>
+            : "The ERP connection this company pulls its item master, bills of material, stock on hand, open orders and production plan from, and what the platform keeps from it"}</p>
         </div>
         <div class="page-actions" id="erpActions"></div>
       </div>
-      <div id="erpBody">${UI.loadingState(detail ? 3 : 5, detail ? "Loading the sync run…" : "Loading the ERP connection…")}</div>`;
+      <div id="erpBody">${UI.loadingState(detail ? 3 : 5, detail ? "Loading the sync run…" : "Loading the ERP data…")}</div>`;
     if (detail) await this.loadRun();
     else await this.loadAll();
   },
@@ -68,21 +111,36 @@ const ErpView = {
 
   async loadAll() {
     if (!document.getElementById("erpBody")) return; // the person has already gone to another page
-    const [connections, runs] = await Promise.allSettled([
+    this.freshnessFailed = false;
+    this.ownershipFailed = false;
+    this.conversionsFailed = false;
+    this.refsFailed = false;
+    this.postingsFailed = false;
+    const [connections, runs, freshness, ownership, conversions, refs, postings] = await Promise.allSettled([
       API.getJSON("/api/erp/connections"),
       API.getJSON("/api/erp/runs"),
+      API.getJSON("/api/erp/freshness"),
+      API.getJSON("/api/erp/ownership"),
+      API.getJSON("/api/erp/uom"),
+      API.getJSON("/api/erp/external-refs"),
+      API.getJSON("/api/erp/postings"),
     ]);
     if (!document.getElementById("erpBody")) return;
     if (this.runId) return; // a run was opened while this read waited: its page owns the body now
     this.connectionsFailed = connections.status === "rejected";
     this.runsFailed = runs.status === "rejected";
     if (connections.status === "rejected" && runs.status === "rejected") {
-      this.refused("The ERP connection could not load");
+      this.refused("The ERP data could not load");
       return;
     }
-    this.connections = connections.status === "fulfilled" && Array.isArray(connections.value) ? connections.value : [];
+    this.connections = this.rows(connections);
+    this.freshness = this.rows(freshness, "freshnessFailed");
+    this.ownership = this.rows(ownership, "ownershipFailed");
+    this.conversions = this.rows(conversions, "conversionsFailed");
+    this.refs = this.rows(refs, "refsFailed");
+    this.postings = this.rows(postings, "postingsFailed");
     this.connection = this.connections[0] || null;
-    const all = runs.status === "fulfilled" && Array.isArray(runs.value) ? runs.value : [];
+    const all = this.rows(runs);
     const start = (run) => {
       const at = Date.parse(run?.started_at || "");
       return Number.isNaN(at) ? 0 : at;
@@ -93,6 +151,13 @@ const ErpView = {
       .slice()
       .sort((a, b) => start(b) - start(a));
     this.drawList();
+  },
+
+  /** One endpoint's answer as a list; a refusal is remembered so its card can say what did not load. */
+  rows(settled, flag) {
+    if (settled.status === "fulfilled" && Array.isArray(settled.value)) return settled.value;
+    if (flag) this[flag] = true;
+    return [];
   },
 
   async loadRun() {
@@ -132,54 +197,388 @@ const ErpView = {
           ? this.statusPill(this.connection.status)
           : UI.pill("Not connected", "draft");
     }
+    // Test and Sync now act on the connection itself, so they sit in the page's action bar, over every tab
     const actions = document.getElementById("erpActions");
     if (actions) actions.innerHTML = this.connection && this.mayManage()
       ? `<button type="button" class="btn" id="erpTest"><i class="ti ti-plug-connected" aria-hidden="true"></i>Test connection</button>
          <button type="button" class="btn btn-primary" id="erpSync"><i class="ti ti-refresh" aria-hidden="true"></i>Sync now</button>`
       : "";
-    if (this.connectionsFailed && !this.runsFailed) {
-      box.innerHTML = UI.errorState({
-        title: "The ERP connection could not load",
-        text: "The sync log is below, but the connection itself did not answer. Reload the page to try again.",
-      }) + this.syncLogCard();
-      return;
-    }
-    if (!this.connection) {
-      box.innerHTML = UI.emptyState({
-        title: "No ERP connection yet",
-        text: "An ERP administrator adds one in the company's setup; the demo company is made with a simulated one.",
-        icon: "ti-plug-connected",
-      });
-      return;
-    }
-    const parts = [this.connectionCard(), this.latestCard(), this.syncLogCard()];
-    // the demo's "change made in the ERP" is a test tool, not the page's job: it sits below the connection's own record
-    if (this.mayManage()) parts.push(this.planChangeCard());
-    box.innerHTML = parts.join("");
+    box.innerHTML = `${this.testResultHtml()}${this.syncNote}${UI.tabs("erpTabs", [
+      { key: "onboarding", label: "Onboarding", html: this.onboardingPanel() },
+      { key: "integrations", label: "Integrations", html: this.integrationsPanel() },
+      { key: "master-data", label: "Master data", html: this.masterDataPanel() },
+    ], this.tab || "onboarding")}`;
     this.wireList();
   },
 
-  // ---------- the connection ----------
+  // ---------- Onboarding: four steps, each state the server's ----------
+
+  onboardingPanel() {
+    return `<div class="u-stack">
+      ${this.stepConnect()}
+      ${this.stepFirstSync()}
+      ${this.stepFreshness()}
+      ${this.stepOwnership()}
+      ${this.syncLogCard()}
+    </div>`;
+  },
+
+  /** A step's title carries its own state: a step reads done only when what it needs is on the server. */
+  stepTitle(step, title, pill) {
+    return `Step ${step} · ${this.esc(title)} ${pill}`;
+  },
+
+  stepConnect() {
+    if (this.connectionsFailed) {
+      return UI.card({
+        title: this.stepTitle(1, "Connect and test", UI.pill("Unavailable", "blocked")),
+        body: UI.errorState({
+          title: "The ERP connection could not load",
+          text: "Reload the page to try again. If it still fails, the platform logs say why.",
+          compact: true,
+        }),
+      });
+    }
+    const c = this.connection;
+    if (!c) {
+      return UI.card({
+        title: this.stepTitle(1, "Connect and test", UI.pill("Not yet", "draft")),
+        body: UI.emptyState({
+          title: "No ERP connection yet",
+          text: "Nothing is pulled from an ERP. The platform team points the company at one from the command line; Integrations says how.",
+          icon: "ti-plug-connected",
+          compact: true,
+        }),
+      });
+    }
+    const kind = this.kindName(c.kind);
+    const tested = this.testResult && this.testResult.checked_at ? this.exact(this.testResult.checked_at) : null;
+    return UI.card({
+      title: this.stepTitle(1, "Connect and test", this.statusPill(c.status)),
+      sub: "The one system this company pulls from, and whether it answers",
+      body: `<dl class="facts">
+          <div><dt>System</dt><dd>${this.esc(c.system || "—")}</dd></div>
+          <div><dt>Kind</dt><dd>${UI.pill(kind, c.kind === "simulated" ? "info" : "done", { dot: false })}</dd></div>
+          <div><dt>Status</dt><dd>${this.statusPill(c.status)}</dd></div>
+          <div><dt>Last tested</dt><dd>${tested ? this.esc(tested) : `<span class="cell-muted">not tested since this page opened</span>`}</dd></div>
+        </dl>
+        <p class="help" style="margin:var(--space-3) 0 0;">Test connection and Sync now are in the page's action bar; the test's answer, in the ERP's own words, is shown above the tabs.</p>`,
+      foot: this.mayManage() ? "" : UI.callout("info", "Read only", "An ERP administrator tests the connection and runs a sync."),
+    });
+  },
+
+  stepFirstSync() {
+    if (this.runsFailed) {
+      return UI.card({
+        title: this.stepTitle(2, "First sync", UI.pill("Unavailable", "blocked")),
+        body: UI.errorState({ title: "The sync history could not load", text: "Reload the page to try again.", compact: true }),
+      });
+    }
+    const latest = this.runs[0] || null;
+    const body = latest
+      ? `<dl class="facts">
+          <div><dt>Last run</dt><dd><a class="doc-no" href="#/erp/${encodeURIComponent(latest.id)}">Run ${this.esc(latest.id)}</a></dd></div>
+          <div><dt>Started</dt><dd>${this.esc(this.exact(latest.started_at))}<div class="help">${this.esc(this.relative(latest.started_at))}</div></dd></div>
+          <div><dt>Trigger</dt><dd>${this.esc(this.word(latest.trigger))}</dd></div>
+          <div><dt>What it did</dt><dd>${this.esc(this.runSentence(latest))}</dd></div>
+        </dl>
+        <div class="stat-grid" style="margin:var(--space-4) 0 0;">${this.latestGrid(latest)}</div>`
+      : UI.emptyState({
+        title: "No sync has run yet",
+        text: this.mayManage()
+          ? "Sync now pulls the item master, bills of material, stock on hand, open orders and the production plan."
+          : "A sync pulls the item master, bills of material, stock on hand, open orders and the production plan.",
+        next: this.mayManage() ? "use Sync now in the action bar." : "an ERP administrator starts one.",
+        icon: "ti-history",
+        compact: true,
+      });
+    return UI.card({
+      title: this.stepTitle(2, "First sync", latest ? this.runPill(latest.status) : UI.pill("Not yet", "draft")),
+      sub: latest ? "What the latest run brought in, entity by entity, as the server counted it" : "",
+      body,
+    });
+  },
+
+  /** Each entity's counts in the latest run: loaded, then updated or left out, exactly as the server counted them. */
+  latestGrid(latest) {
+    return this.entityColumns()
+      .map(([key, label]) => {
+        const counts = latest && latest.counts ? latest.counts[key] : null;
+        if (!counts || typeof counts !== "object") {
+          return UI.kpi({ label, value: "—", sub: latest ? "not in this run" : "no sync yet" });
+        }
+        const sub = [`${plural(Number(counts.updated) || 0, "row")} updated`];
+        sub.push(Number(counts.rejected || 0) > 0 ? `${plural(Number(counts.rejected), "row")} left out` : "none left out");
+        return UI.kpi({
+          label,
+          value: this.text(counts.loaded),
+          sub: sub.join(" · "),
+          tone: Number(counts.rejected || 0) > 0 ? "danger" : "",
+        });
+      })
+      .join("");
+  },
+
+  stepFreshness() {
+    if (this.freshnessFailed) {
+      return UI.card({
+        title: this.stepTitle(3, "Data freshness", UI.pill("Unavailable", "blocked")),
+        body: UI.errorState({ title: "How old the ERP's data is could not load", text: "Reload the page to try again.", compact: true }),
+      });
+    }
+    const rows = this.freshness;
+    const tracked = rows.filter((r) => r.tracked);
+    const stale = rows.filter((r) => r.stale);
+    const never = rows.filter((r) => !r.tracked);
+    const state = stale.length
+      ? UI.pill(`${plural(stale.length, "entity", "entities")} stale`, "blocked")
+      : tracked.length
+        ? UI.pill("Current", "done")
+        : UI.pill("Not measured", "draft");
+    const lines = [];
+    if (!rows.length) {
+      lines.push("The server named no entity to time.");
+    } else {
+      lines.push(`${tracked.length} of ${rows.length} entities have come from the ERP.`);
+      if (never.length) lines.push(`Not come from the ERP yet: ${never.map((r) => this.entityLabel(r.entity).toLowerCase()).join(", ")}.`);
+      if (stale.length) lines.push(`Past the threshold: ${stale.map((r) => r.reason || this.entityLabel(r.entity)).join("; ")}.`);
+    }
+    return UI.card({
+      title: this.stepTitle(3, "Data freshness", state),
+      sub: "How old each entity is against the hours this company allows it",
+      actions: `<button type="button" class="btn btn-sm" id="erpToMaster">Open Master data</button>`,
+      body: lines.map((line) => `<p class="help" style="margin:0 0 var(--space-2);">${this.esc(line)}</p>`).join(""),
+    });
+  },
+
+  stepOwnership() {
+    const matrix = this.ownership;
+    const conversions = this.conversions;
+    const erp = matrix.filter((r) => r.owner === "erp").length;
+    const platform = matrix.filter((r) => r.owner === "platform").length;
+    const state = this.ownershipFailed || this.conversionsFailed
+      ? UI.pill("Unavailable", "blocked")
+      : matrix.length
+        ? UI.pill("On record", "done")
+        : UI.pill("Not set", "draft");
+    const lines = [];
+    if (this.ownershipFailed) lines.push("The ownership matrix could not load.");
+    else if (!matrix.length) lines.push("The ownership matrix has no row yet: a field with no row is the platform's, except the item fields a sync has always written.");
+    else lines.push(`The ERP writes ${plural(erp, "field")} and the platform writes ${plural(platform, "field")}. A sync writes only what the matrix grants the ERP, and a person cannot change a field the ERP keeps.`);
+    if (this.conversionsFailed) lines.push("The unit conversions could not load.");
+    else if (!conversions.length) lines.push("No unit conversion is on record: a row the ERP sends in a unit the item is not kept in is refused, with the reason in its run.");
+    else lines.push(`${plural(conversions.length, "unit conversion")} on record, so a quantity the ERP sends in another unit is converted to the item's own.`);
+    return UI.card({
+      title: this.stepTitle(4, "Ownership and units", state),
+      sub: "Who writes each field, and the units the ERP sends beside ours",
+      body: lines.map((line) => `<p class="help" style="margin:0 0 var(--space-2);">${this.esc(line)}</p>`).join(""),
+    });
+  },
+
+  // ---------- Integrations: the connection in use, the connectors, and where one is changed ----------
+
+  integrationsPanel() {
+    return `<div class="u-stack">
+      ${this.connectionCard()}
+      ${this.connectorsCard()}
+      ${this.changeConnectionCard()}
+      ${this.mayManage() ? this.planChangeCard() : ""}
+    </div>`;
+  },
 
   connectionCard() {
+    if (this.connectionsFailed) {
+      return UI.card({
+        title: "The connection in use",
+        body: UI.errorState({
+          title: "The ERP connection could not load",
+          text: "Reload the page to try again. If it still fails, the platform logs say why.",
+          compact: true,
+        }),
+      });
+    }
     const c = this.connection;
-    const simulated = c.simulated ?? c.kind === "simulated";
-    const kind = simulated ? "Simulated" : this.word(c.kind);
+    if (!c) {
+      return UI.card({
+        title: "The connection in use",
+        body: UI.emptyState({
+          title: "No ERP connection yet",
+          text: "Until one is made, no item, bill of materials, stock, open order or production order comes from an ERP.",
+          icon: "ti-plug-connected",
+          compact: true,
+        }),
+      });
+    }
+    const kind = this.kindName(c.kind);
     return UI.card({
-      title: `${this.esc(c.system || "ERP")} ${UI.pill(kind, simulated ? "info" : "done", { dot: false })}`,
+      title: `${this.esc(c.system || "ERP")} ${UI.pill(kind, c.kind === "simulated" ? "info" : "done", { dot: false })}`,
       sub: this.esc(c.name && c.name !== c.system ? c.name : "The company's ERP connection"),
       body: `
         <dl class="facts">
-          <div><dt>Status</dt><dd>${this.statusPill(c.status)}</dd></div>
+          <div><dt>System</dt><dd>${this.esc(c.system || "—")}</dd></div>
+          <div><dt>Kind</dt><dd>${this.esc(kind)}</dd></div>
           <div><dt>Schedule</dt><dd>${this.esc(c.schedule || "—")}</dd></div>
+          <div><dt>Status</dt><dd>${this.statusPill(c.status)}</dd></div>
           <div><dt>Last sync</dt><dd>${this.lastSync(c.last_sync_at)}</dd></div>
         </dl>
-        <p class="help">The ERP is read here, never written to. A sync pulls the five entities below; a row it refuses is listed in the log with the reason.</p>
-        ${this.testResultHtml()}
-        ${this.syncNote}`,
+        <p class="help" style="margin:var(--space-3) 0 0;">A sync pulls the five entities below and lists every row it refuses with the reason; nothing else is written from the ERP. Test connection and Sync now act on this connection from the page's action bar.</p>`,
       foot: this.mayManage()
         ? ""
         : UI.callout("info", "Read only", "An ERP administrator runs a sync and tests the connection."),
+    });
+  },
+
+  connectorsCard() {
+    const entities = this.ENTITIES.map(([key]) => `<span class="mono">${this.esc(key)}</span>`).join(", ");
+    const rows = this.KINDS.map((k) => `<tr>
+      <td><strong>${this.esc(k.name)}</strong></td>
+      <td>${this.esc(k.reads)}</td>
+      <td>${k.key === "api" ? `Each entity its config gives a path for: ${entities}` : `All five: ${entities}`}</td>
+      <td>${this.esc(k.posts)}</td>
+    </tr>`);
+    return UI.card({
+      title: "The connectors the platform has",
+      sub: "Three kinds, and a company uses one. Each reads the five entities the ERP sends; only a connector that can take a document back posts one.",
+      body: this.table(["Kind", "What it reads", "Entities it pulls", "Documents back"], rows, ""),
+    });
+  },
+
+  changeConnectionCard() {
+    return UI.card({
+      title: "Changing the connection",
+      sub: "This screen cannot change it: there is no create or update step here, and a company has one connection.",
+      body: `<p class="help" style="margin:0 0 var(--space-2);">The platform team points that connection at another system from the command line, and every change is audited.</p>
+        <pre style="margin:0;">python -m p2p.cli erp connect &lt;company&gt; --kind sftp --folder DIR
+python -m p2p.cli erp connect &lt;company&gt; --kind api --config config.json
+python -m p2p.cli erp connect &lt;company&gt; --kind simulated --dataset DIR</pre>`,
+    });
+  },
+
+  // ---------- Master data: what came from the ERP and what the platform keeps beside it ----------
+
+  masterDataPanel() {
+    return `<div class="u-stack">
+      ${this.freshnessCard()}
+      ${this.ownershipCard()}
+      ${this.conversionsCard()}
+      ${this.refsCard()}
+      ${this.postingsCard()}
+    </div>`;
+  },
+
+  /** The one table each of these cards uses: header cells and body rows, or its empty state in words. */
+  table(headers, rows, empty) {
+    if (!rows.length) return empty;
+    return `<div class="table-wrap"><table class="data-table">
+        <thead><tr>${headers.map((h) => `<th>${h}</th>`).join("")}</tr></thead>
+        <tbody>${rows.join("")}</tbody>
+      </table></div>`;
+  },
+
+  freshnessCard() {
+    const rows = this.freshness.map((r) => `<tr>
+      <td>${this.esc(this.entityLabel(r.entity))}</td>
+      <td class="nowrap">${r.last_synced_at
+        ? `${this.esc(this.exact(r.last_synced_at))}<div class="help">${this.esc(this.relative(r.last_synced_at))}</div>`
+        : `<span class="cell-muted">never</span>`}</td>
+      <td class="num">${this.hours(r.hours_old)}</td>
+      <td class="num">${this.hours(r.threshold_hours)}</td>
+      <td>${!r.tracked ? UI.pill("Not yet", "draft") : r.stale ? UI.pill("Stale", "blocked") : UI.pill("Current", "done")}</td>
+    </tr>`);
+    return UI.card({
+      title: "Freshness per entity",
+      sub: "When each entity last came from the ERP, how old it is and the hours this company allows it. An entity past its threshold is stale, and the steps that act on its figures by themselves wait.",
+      body: this.freshnessFailed
+        ? UI.errorState({ title: "Freshness could not load", text: "Reload the page to try again.", compact: true })
+        : this.table(["Entity", "Last came", "Hours old", "Hours allowed", "State"], rows,
+          UI.emptyState({ title: "No entity is timed", text: "The server named no entity to time.", icon: "ti-clock", compact: true })),
+    });
+  },
+
+  ownershipCard() {
+    const rows = this.ownership.map((r) => `<tr>
+      <td>${this.esc(this.word(r.entity))}</td>
+      <td><span class="mono">${this.esc(r.field)}</span></td>
+      <td>${this.ownerPill(r.owner)}</td>
+    </tr>`);
+    return UI.card({
+      title: "Who owns each field",
+      sub: "A sync writes only the fields the ERP owns; a person, a screen or a masters import writes only the platform's. A field with no row is the platform's.",
+      body: this.ownershipFailed
+        ? UI.errorState({ title: "The ownership matrix could not load", text: "Reload the page to try again.", compact: true })
+        : this.table(["Entity", "Field", "Kept by"], rows,
+          UI.emptyState({ title: "No field-owner row yet", text: "Every field not listed here belongs to the platform, except the item fields a sync has always written.", icon: "ti-lock", compact: true })),
+    });
+  },
+
+  conversionsCard() {
+    const rows = this.conversions.map((r) => `<tr>
+      <td><span class="doc-no">${this.esc(r.item_code)}</span></td>
+      <td>${this.esc(r.from_uom)}</td>
+      <td>${this.esc(r.to_uom)}</td>
+      <td class="num">${this.esc(r.factor)}</td>
+      <td>${r.note ? this.esc(r.note) : `<span class="cell-muted">—</span>`}</td>
+    </tr>`);
+    return UI.card({
+      title: "Unit conversions",
+      sub: "How many of the unit we keep one of the ERP's units is. A pair with no row is refused, with the reason in its run.",
+      body: this.conversionsFailed
+        ? UI.errorState({ title: "The unit conversions could not load", text: "Reload the page to try again.", compact: true })
+        : this.table(["Item", "The ERP sends", "We keep", "Factor", "Note"], rows,
+          UI.emptyState({
+            title: "No unit conversion on record",
+            text: "A conversion is added with POST /api/erp/uom, one row per item and direction; this screen does not add one.",
+            icon: "ti-ruler-measure",
+            compact: true,
+          })),
+    });
+  },
+
+  refsCard() {
+    const rows = this.refs.map((r) => `<tr>
+      <td>${this.esc(this.word(r.entity))}</td>
+      <td><span class="doc-no">${this.esc(r.internal_id)}</span></td>
+      <td><span class="mono">${this.esc(r.external_key)}</span></td>
+      <td>${r.label ? this.esc(r.label) : `<span class="cell-muted">—</span>`}</td>
+      <td>${this.esc(r.system)}</td>
+      <td class="nowrap">${r.last_seen_at ? this.esc(this.exact(r.last_seen_at)) : `<span class="cell-muted">—</span>`}</td>
+    </tr>`);
+    return UI.card({
+      title: "External keys",
+      sub: "The ERP's own key for each of our rows, kept so a later sync resolves the same thing to the same row instead of guessing from a code.",
+      body: this.refsFailed
+        ? UI.errorState({ title: "The external keys could not load", text: "Reload the page to try again.", compact: true })
+        : this.table(["Entity", "Our row", "The ERP's key", "Its name", "System", "Last seen"], rows,
+          UI.emptyState({
+            title: "No external key on record",
+            text: "A key is kept the first time a row arrives under it, and a key that turns up on a second row is refused with both named.",
+            icon: "ti-key",
+            compact: true,
+          })),
+    });
+  },
+
+  postingsCard() {
+    const rows = this.postings.map((r) => `<tr>
+      <td><span class="doc-no">${this.esc(r.document_no)}</span></td>
+      <td class="num">v${this.esc(r.version)}</td>
+      <td>${this.postingPill(r.status)}</td>
+      <td class="num">${this.esc(r.attempts)}</td>
+      <td>${r.erp_document_no ? `<span class="doc-no">${this.esc(r.erp_document_no)}</span>` : `<span class="cell-muted">—</span>`}</td>
+      <td>${r.last_error ? this.esc(r.last_error) : `<span class="cell-muted">—</span>`}</td>
+    </tr>`);
+    return UI.card({
+      title: "Outbound postings",
+      sub: "One row per order and version handed to the ERP. Posted means the ERP answered with its own number, which is what its receipt and invoice will quote; after five failed attempts it gives up and leaves a case on Exceptions.",
+      body: this.postingsFailed
+        ? UI.errorState({ title: "The postings could not load", text: "Reload the page to try again.", compact: true })
+        : this.table(["Order", "Version", "State", "Attempts", "The ERP's number", "Last error"], rows,
+          UI.emptyState({
+            title: "Nothing has been posted to the ERP",
+            text: "A posting is made with POST /api/erp/postings, one per order and version; no screen posts one yet.",
+            icon: "ti-cloud-up",
+            compact: true,
+          })),
     });
   },
 
@@ -210,43 +609,6 @@ const ErpView = {
     )}</div>`;
   },
 
-  // ---------- what the latest run took in ----------
-
-  latestCard() {
-    if (this.runsFailed) {
-      return UI.card({
-        title: "What the latest sync brought in",
-        body: UI.errorState({
-          title: "The latest sync could not load",
-          text: "The connection is available, but its sync history did not answer. Reload the page to try again.",
-          compact: true,
-        }),
-      });
-    }
-    const latest = this.runs[0] || null;
-    const columns = this.entityColumns();
-    const cards = columns
-      .map(([key, label]) => {
-        const counts = latest && latest.counts ? latest.counts[key] : null;
-        if (!counts || typeof counts !== "object") {
-          return UI.kpi({ label, value: "—", sub: latest ? "not in this run" : "no sync yet" });
-        }
-        const sub = [`${plural(Number(counts.updated) || 0, "row")} updated`];
-        sub.push(Number(counts.rejected || 0) > 0 ? `${plural(Number(counts.rejected), "row")} left out` : "none left out");
-        return UI.kpi({
-          label,
-          value: this.text(counts.loaded),
-          sub: sub.join(" · "),
-          tone: Number(counts.rejected || 0) > 0 ? "danger" : "",
-        });
-      })
-      .join("");
-    const sub = latest
-      ? `Run ${this.esc(latest.id)} · ${this.esc(this.relative(latest.started_at))} · loaded, then updated or left out, as the server counted them`
-      : "Nothing has been pulled yet, so every entity is empty";
-    return UI.card({ title: "What the latest sync brought in", sub, body: `<div class="stat-grid" style="margin:0;">${cards}</div>` });
-  },
-
   // ---------- the sync log ----------
 
   syncLogCard() {
@@ -264,7 +626,7 @@ const ErpView = {
           text: this.mayManage()
             ? "Sync now pulls the item master, bills of material, stock on hand, open orders and the production plan."
             : "A sync pulls the item master, bills of material, stock on hand, open orders and the production plan.",
-          next: this.mayManage() ? "use Sync now above." : "an ERP administrator starts one.",
+          next: this.mayManage() ? "use Sync now in the action bar." : "an ERP administrator starts one.",
           icon: "ti-history",
           compact: true,
         }),
@@ -445,7 +807,7 @@ const ErpView = {
       btn.disabled = false;
       btn.removeAttribute("aria-busy");
     }
-    // redraw so the answer sits under the facts; the button comes back in its resting state
+    // redraw so the answer sits above the tabs; the button comes back in its resting state
     this.drawList();
   },
 
@@ -507,7 +869,7 @@ const ErpView = {
     Router.go(`erp/${encodeURIComponent(made)}`);
   },
 
-  /** One sentence under the connection for a sync: what it loaded, or the server's reason it did not. */
+  /** One sentence above the tabs for a sync: what it loaded, or the server's reason it did not. */
   actionNote(ok, data, doneTitle, failTitle) {
     if (!ok) {
       const reason = data.detail || "The ERP connection refused it.";
@@ -517,7 +879,7 @@ const ErpView = {
     const lead = data.run_id !== undefined && data.run_id !== null ? `Run ${this.esc(data.run_id)}: ` : "";
     const counts = this.countsSentence(data.counts);
     const body = `${lead}${counts || "the ERP sent nothing"}.`;
-    const hint = failed || body.includes("left out") ? " The rows it refused are in the log below." : "";
+    const hint = failed || body.includes("left out") ? " The rows it refused are in the sync log on Onboarding." : "";
     const link = data.run_id !== undefined && data.run_id !== null
       ? ` <a href="#/erp/${encodeURIComponent(data.run_id)}">Open the run</a>`
       : "";
@@ -554,6 +916,17 @@ const ErpView = {
   // ---------- wiring ----------
 
   wireList() {
+    // the tab the person is on survives a sync or a test: the page redraws, and they stay where they were
+    const tabs = document.getElementById("erpTabs");
+    if (tabs) tabs.addEventListener("click", (e) => {
+      const btn = e.target.closest ? e.target.closest("button[data-tab]") : null;
+      if (btn && btn.dataset.tabs === "erpTabs") this.tab = btn.dataset.tab;
+    });
+    const toMaster = document.getElementById("erpToMaster");
+    if (toMaster) toMaster.addEventListener("click", () => {
+      this.tab = "master-data";
+      UI.showTab("erpTabs", this.tab);
+    });
     const test = document.getElementById("erpTest");
     if (test) test.addEventListener("click", () => this.testConnection());
     const sync = document.getElementById("erpSync");
@@ -612,6 +985,32 @@ const ErpView = {
   word(value) {
     const words = String(value ?? "").replace(/_/g, " ").trim();
     return words ? words.charAt(0).toUpperCase() + words.slice(1) : "—";
+  },
+
+  /** A connection's kind in the words the Integrations tab uses; a kind with no reader is left as stored. */
+  kindName(kind) {
+    const found = this.KINDS.find((k) => k.key === kind);
+    return found ? found.name : this.word(kind);
+  },
+
+  /** Hours as the server measured them, one decimal; nothing measured is a dash, never a zero. */
+  hours(value) {
+    if (value === null || value === undefined || value === "") return `<span class="cell-muted">—</span>`;
+    const number = Number(value);
+    return Number.isNaN(number) ? this.esc(value) : `${number.toFixed(1)} h`;
+  },
+
+  ownerPill(owner) {
+    const key = String(owner || "").toLowerCase();
+    if (key === "erp") return UI.pill("ERP", "info");
+    if (key === "platform") return UI.pill("Platform", "muted");
+    return UI.pill(this.word(key || "unknown"), "draft");
+  },
+
+  postingPill(status) {
+    const key = String(status || "").toLowerCase();
+    const tone = key === "posted" ? "done" : key === "failed" ? "blocked" : key === "pending" ? "waiting" : "draft";
+    return UI.pill(this.word(key || "unknown"), tone);
   },
 
   relative(iso) {
