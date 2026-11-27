@@ -739,8 +739,8 @@ def test_an_approved_request_is_sourced_and_its_rfq_shows_the_suppliers_waiting_
         page.locator("#sourceBtn").click()  # the worker is not running in this test, so the buyer asks for it
         expect(page.locator("#appContent")).to_contain_text("quotes")
         expect(page.locator("#sourceBtn")).to_have_count(0)  # nothing left to decide
-        link = page.locator("#appContent a", has_text="RFQ-")
-        expect(link).to_have_count(1)
+        link = page.locator('#appContent a[href^="#/rfqs/"]', has_text="RFQ-")
+        expect(link.first).to_be_visible()  # the number may appear in both the line and the flow strip
 
         page.goto(f"{URL}/#/rfqs")
         row = page.locator("#tableWrap tbody tr")
@@ -950,7 +950,7 @@ def test_the_buyer_compares_quotes_and_awards_and_the_approver_signs_the_purchas
         db.commit()
         buyer.goto(f"{URL}/#/my-work")  # the queue lives in My work; the Dashboard only links to it
         expect(buyer.locator("#appContent")).to_contain_text("Supplier messages to read")
-        buyer.locator("#appContent").get_by_text(f"{po_no}: Re: delivery date").click()
+        buyer.locator("#appContent").get_by_role("link", name=f"{po_no}: Re: delivery date").click()
         panel = buyer.locator("#supplierMessagesPanel")
         expect(panel).to_contain_text("Re: delivery date")
         expect(panel).to_contain_text("Needs a person to read it")
