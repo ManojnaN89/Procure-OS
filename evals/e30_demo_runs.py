@@ -452,6 +452,14 @@ def expect_text(page: Any, selector: str, *parts: str) -> None:
         expect(page.locator(selector)).to_contain_text(part)
 
 
+def click_post(page: Any, control: Any, endpoint: str) -> Any:
+    with page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith(endpoint)) as pending:
+        control.click()
+    response = pending.value
+    assert response.ok, f"{endpoint}: HTTP {response.status}"
+    return response
+
+
 def my_work(d: Demo, key: str, section: str, fragment: str, *, what: str) -> Any:
     """The person opens My work, sees the work waiting for them, and opens the item from there."""
     from playwright.sync_api import expect
@@ -801,6 +809,7 @@ def pay_many(
     """Finance plans a payment run, the owner approves it, finance makes the bank file and records the payment. Each
     invoice is (number, amount owed, price before tax, due date); a supplier is paid once, with all that is due to it."""
     from p2p.formulas.calendar import business_today, pin_today
+    from p2p.platform import reference
     from playwright.sync_api import expect
 
     db = d.db
@@ -809,11 +818,13 @@ def pay_many(
     nos = [i[0] for i in invoices]
     owed = sum((i[1] for i in invoices), Decimal(0))
     first_due, last_due = min(i[3] for i in invoices), max(i[3] for i in invoices)
-    run_date = first_due - timedelta(days=7)
-    if several:
-        run_date = max(run_date, business_today())  # time only goes forward
-    window = max(7, (last_due - run_date).days) if several else 7
-    pin_today(run_date)  # the day of the payment run has come: the invoice falls due within the week
+    calendar = reference.calendar_for(db)
+    run_date = max(calendar.on_or_before(first_due - timedelta(days=7)), business_today())
+    if not calendar.is_working_day(run_date):
+        run_date = calendar.next_working_day(run_date)
+    assert run_date <= calendar.on_or_before(first_due), "the run must pay by the earliest invoice's deadline"
+    window = max(7, (last_due - run_date).days)
+    pin_today(run_date)
     d.sync()
     my_work(
         d,
@@ -832,7 +843,7 @@ def pay_many(
         for no, amount, _, _ in invoices:
             expect(page.locator("#duePreview")).to_contain_text(no)
             expect(page.locator("#duePreview")).to_contain_text(money(amount))
-        page.locator("#planRun").click()
+        click_post(page, page.locator("#planRun"), "/api/payment-runs")
         expect(page.locator("#appContent")).to_contain_text("Waiting for the person")
     d.sync()
     run = str(one(db, "select no from payment_run"))
@@ -848,17 +859,19 @@ def pay_many(
         (D(p[0]), p[1], D(p[2]), D(p[3])),
         (owed, supplier, Decimal(0), Decimal(0)),
     )
-    proposal = int(
+    c.same(
+        "one payment run approval is pending",
         one(
             db,
-            "select id from proposal where action = 'payment_run.approve' and status = 'pending'",
-        )
+            "select count(*) from proposal where action = 'payment_run.approve' and status = 'pending'",
+        ),
+        1,
     )
     c.same(
         "the person who proposed the run cannot approve it (refused)",
         api(
             "POST",
-            f"/api/admin/proposals/{proposal}/approve",
+            f"/api/payment-runs/{run}/approve",
             token(co, "finance"),
             json={},
         ).status_code,
@@ -875,12 +888,19 @@ def pay_many(
         expect(page.locator("#myWorkPane")).to_contain_text("Payment runs to approve")
         page.locator("#myWorkPane a", has_text=run).first.click()
         page.wait_for_load_state("networkidle")
-        page.locator("#sendCode").click()
-        found = re.search(r"Your one-time code is (\d{6})", str(d.outbox.sent[-1]["body"]))
+        first_mail = len(d.outbox.sent)
+        click_post(page, page.locator("#sendCode"), f"/api/payment-runs/{run}/code")
+        expect(page.locator("#runNote")).to_contain_text("The code went to")
+        mail = next(
+            m
+            for m in d.outbox.sent[first_mail:]
+            if m["subject"] == f"Your code to approve payment run {run}" and m["to"] == co.emails["owner"]
+        )
+        found = re.search(r"Your one-time code is (\d{6})", str(mail["body"]))
         assert found, "no code was mailed to the run's approver"
         page.locator("#code").fill(found.group(1))
-        page.locator("#approveRun").click()
-        expect(page.locator("#appContent")).to_contain_text("Approved")
+        click_post(page, page.locator("#approveRun"), f"/api/payment-runs/{run}/approve")
+        expect(page.locator("#appContent .page-header")).to_contain_text("Approved")
     d.sync()
     c.same(
         "payment run status after its approver approves",
@@ -1196,16 +1216,19 @@ def confirm_quote_mails(d: Demo, c: Checks, rfq: str, quotes: dict[str, tuple[st
 
     with d.step("buyer", "opens the quotation request: the replies read from email are waiting") as page:
         d.go("buyer", f"rfqs/{rfq}")
+        controls = page.get_by_role("button", name="Confirm this quote", exact=True)
         expect(page.locator("#appContent")).to_contain_text("Replies read from email")
-        expect(page.locator("#appContent")).to_contain_text(f"{len(quotes)} to look at")
+        expect(controls).to_have_count(len(quotes))
         expect(page.locator("#appContent")).to_contain_text("read as quote")
     for n in range(len(quotes)):
         with d.step(
             "buyer",
             f"checks the figures of reply {n + 1} against the supplier's email and confirms the quote",
         ) as page:
-            page.locator(".draftConfirm").first.click()
-            expect(page.locator("#appContent")).to_contain_text("Quotes")
+            confirm = controls.first
+            draft_id = confirm.get_attribute("data-id")
+            click_post(page, confirm, f"/api/quote-drafts/{draft_id}/confirm")
+            expect(controls).to_have_count(len(quotes) - n - 1)
         d.sync()
     got = {
         r[0]: (D(r[1]), D(r[2]))
@@ -1355,12 +1378,13 @@ def upload_invoice(
         expect(page.locator("#invDrafts")).to_contain_text(number)
     d.sync()
     draft = d.db.execute(
-        text("select status, path, source, supplier_code from invoice_draft order by id desc limit 1")
+        text("select id, status, path, source, supplier_code from invoice_draft order by id desc limit 1")
     ).one()
+    draft_id = draft[0]
     c.same(
         "the draft: read from "
         + ("the QR code, by code alone" if qr else "the page by the scripted model, checked against the page"),
-        tuple(draft),
+        tuple(draft[1:]),
         ("pending", "qr" if qr else "model", "upload", supplier),
     )
     c.same(
@@ -1369,12 +1393,15 @@ def upload_invoice(
         0 if qr else 1,
     )
     with d.step("ap", "checks what was read against the invoice and enters it") as page:
-        page.locator("#invDrafts .draft-row [data-act=confirm]").first.click()
+        page.locator(f"#invDrafts [data-review='{draft_id}']").click()
+        expect(page.locator("#draftReviewForm #drNumber")).to_have_value(number)
+        entered = click_post(page, page.locator("#draftConfirm"), f"/api/invoice-drafts/{draft_id}/confirm")
+        expect(page).to_have_url(re.compile(rf"#/invoices/{re.escape(entered.json()['invoice'])}$"))
         expect(page.locator("#appContent")).to_contain_text("Taxable")
     d.sync()
     c.same(
         "the draft is applied once the clerk has entered the invoice",
-        one(d.db, "select status from invoice_draft order by id desc limit 1"),
+        one(d.db, "select status from invoice_draft where id = :i", i=draft_id),
         "applied",
     )
 
@@ -1419,7 +1446,7 @@ def type_quotes(d: Demo, pick: Pick, rfq: str, prices: dict[str, tuple[str, str 
     with d.step("buyer", "opens the quotation request: no quotes yet") as page:
         d.go("buyer", f"rfqs/{rfq}")
         expect(page.locator("#appContent")).to_contain_text("No quotes received yet")
-    for supplier, (price, discount) in prices.items():
+    for n, (supplier, (price, discount)) in enumerate(prices.items(), start=1):
         with d.step(
             "buyer",
             f"enters the quote of {suppliers[supplier]['trade_name']}: {price} less {discount or 0}%",
@@ -1431,8 +1458,9 @@ def type_quotes(d: Demo, pick: Pick, rfq: str, prices: dict[str, tuple[str, str 
             row.locator(".qDisc").fill(discount or "0")
             row.locator(".qGst").fill(f"{item_rate(pick.item):f}")
             row.locator(".qDays").fill("5")
-            page.locator("#saveQuote").click()
-            expect(page.locator("#appContent")).to_contain_text("Quotes")
+            click_post(page, page.locator("#saveQuote"), f"/api/rfqs/{rfq}/quotes")
+            expect(page.locator("#quoteForm")).to_be_hidden()
+            expect(page.locator("#appContent")).to_contain_text(re.compile(rf"\b{n} of \d+ suppliers have replied"))
 
 
 def quotation_to_order(
@@ -1927,6 +1955,12 @@ def run_blocked_invoice(d: Demo, c: Checks, co: Company, pick: Pick, by_document
     from playwright.sync_api import expect
 
     db = d.db
+    # The purchase manager approves the PO; this scratch company's price release names a different approver.
+    db.execute(
+        text("insert into approver_role (role, source, value) values ('invoice_releaser', 'designation', 'Plant Head')")
+    )
+    db.execute(text("update approval_rule set approver_chain = 'invoice_releaser' where document = 'price_variance'"))
+    db.commit()
     sign_in_all(d, co, ("buyer", "proc_head", "store", "ap", "plant_head", "finance", "owner"))
     req = replenish(d, c, pick, "auto")
     d.work()  # the request approved itself: the worker finds the contract price and makes the order
@@ -1985,7 +2019,7 @@ def run_blocked_invoice(d: Demo, c: Checks, co: Company, pick: Pick, by_document
         expect(page.locator("#appContent")).to_contain_text("Blocked")
         expect(page.locator("#appContent")).to_contain_text("Price above the order price")
         script_the_explainer(d, inv_no, po, supplier)
-        page.locator("#invExplain").click()  # the clerk asks for the explanation
+        click_post(page, page.locator("#invExplain"), f"/api/invoices/{inv_no}/explain")
         expect(page.locator("#invAdvice")).to_contain_text("What to do")
         expect(page.locator("#invAdvice")).to_contain_text("Only a person can release")
     d.sync()
@@ -2011,8 +2045,9 @@ def run_blocked_invoice(d: Demo, c: Checks, co: Company, pick: Pick, by_document
     reason = "The supplier raised its price from 1 November; the plant needs these parts for the shutdown."
     with d.step("ap", "asks for the invoice to be paid anyway, giving a reason") as page:
         page.locator("#invRelease").click()
+        expect(page.locator("#invWhyConfirm")).to_contain_text(f"{person('plant_head')} decides it")
         page.locator("#invReason").fill(reason)
-        page.locator("#invWhyOk").click()
+        asked = click_post(page, page.locator("#invWhyOk"), f"/api/invoices/{inv_no}/release")
         expect(page.locator("#appContent")).to_contain_text("Waiting for approval")
     d.sync()
     pid = int(
@@ -2020,6 +2055,11 @@ def run_blocked_invoice(d: Demo, c: Checks, co: Company, pick: Pick, by_document
             db,
             "select id from proposal where action = 'invoice.release_block' and status = 'pending'",
         )
+    )
+    c.same(
+        "the price release is assigned to the named invoice approver",
+        (asked.json()["proposal_id"], asked.json()["approver"]),
+        (pid, co.org["plant_head"]),
     )
     c.same(
         "the invoice is still blocked until someone else decides",
@@ -2103,7 +2143,7 @@ def run_blocked_invoice(d: Demo, c: Checks, co: Company, pick: Pick, by_document
         d, c, co,
         {
             "requester": {"request.submit": "buyer"},
-            "approver": {**order_approver(d), "payment_run.approve": "owner"},
+            "approver": {"po.approve": "proc_head", "payment_run.approve": "owner"},
             "receiver": {"grn.post": "store"},
             "invoice approver": {"invoice.release_block": "plant_head"},
             "payer": {"payment_run.propose": "finance", "payment.record": "finance", "payment.settle": "finance", "payment.remit": "finance"},
@@ -2165,8 +2205,8 @@ def run_held_order(d: Demo, c: Checks, co: Company, pick: Pick) -> None:
     )
     with d.step("buyer", "sees the new order in the list, held: the price is above the estimate") as page:
         d.go("buyer", "purchase-orders")
-        expect(page.locator("#tableWrap")).to_contain_text(po)
-        expect(page.locator("#tableWrap")).to_contain_text("held: price above the estimate")
+        status = page.locator(f"#tableWrap tr[data-id='{po}']").get_by_role("cell").last
+        expect(status).to_contain_text("Held: price above the estimate")
     with d.step(
         "buyer",
         "opens the order: it says why it is on hold, and offers nothing to send",
