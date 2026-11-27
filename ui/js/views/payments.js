@@ -63,22 +63,24 @@ const PaymentsView = {
   // ------------------------------------------------------------------ the list page
 
   async renderList(container) {
+    // The card is the same for every role; only the form inside it is for a person who may propose a run.
+    const mayPropose = this.canPropose();
     container.innerHTML = `
       <div class="page-header page-header-row">
         <div><h1>${this.pluralLabel("payment", "Payments")}</h1><p>What is due, the approval chain for a run, the bank file and the bank's own settlement.</p></div>
       </div>
-      ${this.canPropose() ? UI.card({
+      ${UI.card({
         title: "Plan a payment run",
         sub: "Small suppliers are considered first. The server checks every invoice, advance, tax row and bank account again before approval and before the file is made.",
-        body: `<form id="runPlanForm" class="form-grid">
+        body: mayPropose ? `<form id="runPlanForm" class="form-grid">
           <label>Run date<input id="runDate" type="date" required value="${new Date().toISOString().slice(0, 10)}"></label>
           <label>Pay what is due within (days)<input id="runWindow" type="number" min="0" value="7" required></label>
           <label class="check-field" style="display:flex;flex-direction:row;gap:8px;align-items:center;align-self:end;padding-bottom:9px;"><input id="runAdvances" type="checkbox" checked> Include approved advances</label>
           <div class="form-actions" style="grid-column:1/-1;"><button type="button" class="btn" id="previewRun">See what is due</button><button type="submit" class="btn btn-primary" id="planRun">Send the run for approval</button></div>
           <div id="planNote" class="field-error text-sm" role="status" style="grid-column:1/-1;"></div>
         </form>
-        <div id="duePreview"></div>`,
-      }) : UI.callout("info", "Read only", "<p>Your role can review due invoices and payment runs, but cannot plan a run.</p>")}
+        <div id="duePreview"></div>` : UI.callout("info", "Read only", "<p>Only Finance or the purchase manager can make a payment run.</p>"),
+      })}
       <div class="tabs" id="paymentTabs" role="tablist" aria-label="Payment views">
         <button type="button" class="tab active" role="tab" aria-selected="true" data-tab="runs">Runs</button>
         ${Auth.can("tds.confirm") ? `<button type="button" class="tab" role="tab" aria-selected="false" data-tab="tds">TDS to confirm</button>` : ""}
@@ -405,6 +407,7 @@ const PaymentsView = {
     const canCancel = Boolean(run.can_cancel) && this.canPropose();
     const canShowFile = Boolean(run.has_file) && Auth.can("payment.view");
     const canImport = Boolean(run.can_import_statement) && this.canPropose();
+    const canOpenReconciliation = Auth.can("invoice.view", "payment.view"); // the same permissions the menu item needs
     const note = () => document.getElementById("runNote");
     const reload = () => this.renderRun(container, id);
 
@@ -465,7 +468,7 @@ const PaymentsView = {
             ["Approval rule", run.rule ? this.esc(this.ruleText(run.rule)) : ""],
           ]) })}
           <div id="runAudit"></div>
-          ${canShowFile || canImport ? `<p class="help"><a href="#/reconciliation">Open reconciliation</a> for received-not-invoiced, supplier statements and the same open bank lines.</p>` : ""}
+          <p class="help">${canOpenReconciliation ? `<a href="#/reconciliation">Open reconciliation</a> for` : "Reconciliation holds"} received-not-invoiced, supplier statements and the same open bank lines.</p>
         </div>
       </div>`;
     this.wireRun(container, run, note(), reload);

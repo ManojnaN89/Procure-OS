@@ -541,7 +541,8 @@ const ContractsView = {
       sub: "A benchmark never changes this contract's price. The contract stays valid during a review.",
       body: `${rows ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Item</th><th>Contract and market</th><th>Gap and thresholds</th><th>Review</th></tr></thead><tbody>${rows}</tbody></table></div>` : '<p class="cell-muted">No price is in force today.</p>'}
         ${reviews.length ? `<div class="section-title">Open reviews</div><div class="u-stack-sm">${reviews.map((review) => `<div class="panel u-m-0"><strong>${e(review.title)}</strong>${review.note ? `<div class="help">${e(review.note.ai_note || review.note.summary)}${review.note.ai_note ? ` ${UI.pill("AI wording, checked against the figures", "ai", { dot: false })}` : ""}</div>` : ""}${canReview ? `<button type="button" class="btn btn-sm period-review-start u-mt-2" data-task="${e(review.task_id)}">Start a period RFQ</button>` : ""}</div>`).join("")}</div>` : ""}
-        ${canReview ? `<form id="contractReviewForm" class="form-grid u-mt-3"><label>Why a review?<input name="reason" required></label><div class="form-actions"><button type="submit" class="btn" id="askContractReview">Ask for a review</button></div></form>` : UI.callout("info", "Read only", "A buyer can ask for a strategic review or start a period RFQ.")}
+        <div class="section-title">Ask for a review</div>
+        ${canReview ? `<form id="contractReviewForm" class="form-grid"><label>Why a review?<input name="reason" required></label><div class="form-actions"><button type="submit" class="btn" id="askContractReview">Ask for a review</button></div></form>` : UI.callout("info", "Read only", "Only a buyer can ask for a strategic review or start a period RFQ.")}
         <span id="contractReviewNote" class="field-error" role="alert"></span>`,
     });
     const note = box.querySelector("#contractReviewNote");
