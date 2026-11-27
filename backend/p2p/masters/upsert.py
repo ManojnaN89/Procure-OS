@@ -191,7 +191,12 @@ class _Comparison:
 
     def _existing(self, line: int, row: Row, old: Row) -> str:
         name, key = self.spec.name, key_text(self.spec, row)
-        columns = [c for c, _ in self.spec.columns if not (c in self.absent and row[c] is None)]
+        columns = [
+            c
+            for c, _ in self.spec.columns
+            if not (c in self.absent and row[c] is None)
+            and not (self.spec.name == "item" and c == "shelf_life_days" and row[c] is None)
+        ]
         diff = [c for c in columns if _norm(old[c]) != _norm(row[c])]
         if not diff:
             return "unchanged"

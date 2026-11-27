@@ -69,6 +69,18 @@ def test_each_dataset_is_as_designed(datasets: dict[str, Path], name: str) -> No
     assert problems == []
 
 
+def test_veridian_shelf_days_round_trip_into_the_item_master(tmp_path: Path) -> None:
+    profile = gen.CompanyProfile.named("veridian")
+    folder = tmp_path / "veridian"
+
+    gen.build(profile, folder)
+
+    items = {row["code"]: row for row in _rows(folder / "master" / "item.csv")}
+    source = {row["code"]: row for row in profile["items"]}
+    assert items["RM-MAIDA"]["shelf_life_days"] == str(source["RM-MAIDA"]["shelf_days"]) == "90"
+    assert items["RM-SUGAR"]["shelf_life_days"] == str(source["RM-SUGAR"]["shelf_days"]) == "365"
+
+
 def test_apex_production_order_lines_are_the_bill_of_materials_times_the_pumps_to_make(
     datasets: dict[str, Path],
 ) -> None:

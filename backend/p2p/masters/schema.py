@@ -384,6 +384,7 @@ TABLES: tuple[Table, ...] = (
             ("attributes", "text"),
             ("active", "boolean"),
             ("batch_controlled", "boolean"),
+            ("shelf_life_days", "integer"),
         ),
         ("code",),
         (("category_code", "item_category", "code"),),

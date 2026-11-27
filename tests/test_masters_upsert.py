@@ -442,6 +442,53 @@ def test_an_item_name_changes_only_when_the_platform_owns_it(
     }
 
 
+def test_shelf_life_updates_only_when_supplied_and_respects_ownership(
+    db: Session, dataset: Path, tmp_path: Path
+) -> None:
+    db.execute(text("update item set shelf_life_days = 180 where code = 'RM-05'"))
+    db.commit()
+    changed = import_masters(db, _variant(dataset, tmp_path, item=_set("RM-05", shelf_life_days="90")))
+    assert _one(db, "select shelf_life_days from item where code = 'RM-05'") == 90
+    assert changed.changed["item"] == 1
+
+    blank = _variant(dataset, tmp_path, item=_set("RM-05", shelf_life_days=""))
+    import_masters(db, blank)
+    assert _one(db, "select shelf_life_days from item where code = 'RM-05'") == 90
+
+    legacy = _variant(dataset, tmp_path)
+    path = legacy / "master" / "item.csv"
+    with path.open(encoding="utf-8-sig", newline="") as source:
+        reader = csv.DictReader(source)
+        fields, rows = list(reader.fieldnames or []), list(reader)
+    fields.remove("shelf_life_days")
+    rows = [{key: value for key, value in row.items() if key in fields} for row in rows]
+    with path.open("w", encoding="utf-8", newline="") as target:
+        writer = csv.DictWriter(target, fieldnames=fields)
+        writer.writeheader()
+        writer.writerows(rows)
+    import_masters(db, legacy)
+    assert _one(db, "select shelf_life_days from item where code = 'RM-05'") == 90
+
+    db.execute(
+        text(
+            "insert into field_owner (entity, field, owner) values "
+            "('item', 'shelf_life_days', 'erp') on conflict (entity, field) do update set owner = 'erp'"
+        )
+    )
+    db.commit()
+    held = import_masters(db, _variant(dataset, tmp_path, item=_set("RM-05", shelf_life_days="30")))
+    assert _one(db, "select shelf_life_days from item where code = 'RM-05'") == 90
+    assert any("shelf_life_days stays as the ERP keeps it" in p.reason for p in held.warnings)
+
+
+def test_negative_shelf_life_is_rejected(db: Session, dataset: Path, tmp_path: Path) -> None:
+    report = import_masters(db, _variant(dataset, tmp_path, item=_set("RM-05", shelf_life_days="-1")), dry_run=True)
+
+    assert [(p.table, p.reason) for p in report.rejected if p.table == "item"] == [
+        ("item", "shelf_life_days must not be negative")
+    ]
+
+
 def test_opening_stock_is_loaded_once(db: Session, dataset: Path, tmp_path: Path) -> None:  # noqa: F811
     report = import_masters(db, _variant(dataset, tmp_path, stock_opening=_set("RM-01", qty="99")))
 

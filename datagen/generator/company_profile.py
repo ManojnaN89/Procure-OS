@@ -457,6 +457,7 @@ class MasterWriter:
                     "attributes": "{}",
                     "active": "true",
                     "batch_controlled": str(it.get("batch", False)).lower(),
+                    "shelf_life_days": it.get("shelf_days", ""),
                 }
             )
             if not stocked:

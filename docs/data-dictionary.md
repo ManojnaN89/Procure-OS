@@ -83,7 +83,7 @@ The single reference for every table the platform stores and the generator produ
 
 **category** · code, name, parent_code, kind enum(goods,service), default_gl, stocked, capex, min_quotes, buyer_user, approval_category, spec_template json (required attributes), required_supplier_docs (list), inspection_required, default_tds_section, reverse_charge_default, sac_or_hsn_hint
 
-**item** · code, name, description, category_code, kind, brand, manufacturer, mpn (manufacturer part no.), base_uom, purchase_uom, pack_size, moq, hsn_sac, gst_rate_override, standard_price money, last_price money, attributes json (per spec_template), abc_class enum(A,B,C), stocked, capex, inspection_required, serialised (one serial number per unit on receipt), hazardous, shelf_life_days (healthcare pack only), active
+**item** · code, name, description, category_code, kind, brand, manufacturer, mpn (manufacturer part no.), base_uom, purchase_uom, pack_size, moq, hsn_sac, gst_rate_override, standard_price money, last_price money, attributes json (per spec_template), abc_class enum(A,B,C), stocked, capex, inspection_required, serialised (one serial number per unit on receipt), hazardous, shelf_life_days (days the item keeps; NULL means no limit), active
 
 **uom_conversion** · item_code, from_uom, to_uom, factor qty
 

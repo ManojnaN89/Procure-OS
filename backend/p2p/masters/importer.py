@@ -119,6 +119,8 @@ def _check_item(r: dict[str, Any]) -> str | None:
     for col in ("low_level_code", "lot_size_min"):
         if r.get(col) is not None and r[col] < 0:
             return f"{col} must not be negative"
+    if r.get("shelf_life_days") is not None and r["shelf_life_days"] < 0:
+        return "shelf_life_days must not be negative"
     return None
 
 
@@ -159,7 +161,7 @@ OPTIONAL: dict[str, frozenset[str]] = {
     "tolerance": frozenset({"version"}),
     "location": frozenset({"region_code"}),
     "supplier": frozenset({"registered_by"}),
-    "item": frozenset({"make_or_buy", "low_level_code", "lot_size_min"}),
+    "item": frozenset({"make_or_buy", "low_level_code", "lot_size_min", "shelf_life_days"}),
 }
 # files a dataset may leave out: the table then keeps what it has (tolerance version 1 and the price threshold rule
 # from setting up the company; no regions, scopes, flags or benchmarks)
