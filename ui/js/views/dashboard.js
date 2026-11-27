@@ -10,13 +10,6 @@ const Dashboard = {
   mounted: false,
   analyticsLoaded: false,
 
-  greeting() {
-    const h = new Date().getHours();
-    const part = h < 12 ? "Good morning" : h < 17 ? "Good afternoon" : "Good evening";
-    const name = String((Auth.me && Auth.me.display_name) || "").trim();
-    return name ? `${part}, ${name}` : part;
-  },
-
   // What waits on you is a summary here. My work has the full queue, the stages and the inline actions.
   async render(container) {
     this.mounted = true;
@@ -25,11 +18,10 @@ const Dashboard = {
     container.innerHTML = `
       <div class="page-header page-header-row">
         <div>
-          <h1>${escapeHtml(this.greeting())}</h1>
+          <h1>Dashboard</h1>
           <p>What waits on you, where the purchases in progress stand, and what the system noticed.</p>
         </div>
         <div class="page-actions">
-          <a class="btn" href="#/my-work">My work</a>
           ${canRaise ? `<a class="btn btn-primary" href="#/requisitions/new"><i class="ti ti-plus" aria-hidden="true"></i>New request</a>` : ""}
         </div>
       </div>
@@ -48,7 +40,7 @@ const Dashboard = {
         <div id="myWork" class="cx-section-body flush">${UI.loadingState(4, "Loading what waits on you…")}</div>
       </section>
 
-      <section class="card" style="margin-top:var(--space-5);">
+      <section class="card u-mt-4">
         <div class="card-head">
           <div>
             <h2 class="card-title">Where things stand</h2>
@@ -59,7 +51,7 @@ const Dashboard = {
         <div class="card-body" id="stageRow">${UI.loadingState(5, "Loading where things stand…")}</div>
       </section>
 
-      <section class="card" id="attentionPanel" style="margin-top:var(--space-4);display:none;">
+      <section class="card u-mt-4" id="attentionPanel" hidden>
         <div class="card-head">
           <div>
             <h2 class="card-title">Notices</h2>
@@ -73,18 +65,12 @@ const Dashboard = {
         <div class="card-body" id="attentionList"></div>
       </section>
 
-      <details class="card" id="analytics" style="margin-top:var(--space-4);">
-        <summary class="card-head" style="cursor:pointer;list-style:none;">
-          <div>
-            <h2 class="card-title">The company in figures</h2>
-            <p class="card-sub">The requests by state and the spend by category. Open to load.</p>
-          </div>
-          <span class="card-actions"><i class="ti ti-chevron-down" aria-hidden="true"></i></span>
-        </summary>
-        <div class="card-body" id="figuresBody">
+      <details class="cx-collapse u-mt-4" id="analytics">
+        <summary>The company in figures<span class="cx-meta">The requests by state and the spend by category</span><span class="cx-show">Show</span></summary>
+        <div class="cx-collapse-body" id="figuresBody">
           <div class="two-col">
-            <div><h3 class="card-title" style="font-size:var(--text-md);">Requests by state</h3><div id="reqStatusBlock"></div></div>
-            <div><h3 class="card-title" style="font-size:var(--text-md);">Ordered by category (goods, before tax)</h3><div id="spendBlock"></div></div>
+            <div><h3 class="card-title u-mb-2">Requests by state</h3><div id="reqStatusBlock"></div></div>
+            <div><h3 class="card-title u-mb-2">Ordered by category (goods, before tax)</h3><div id="spendBlock"></div></div>
           </div>
         </div>
       </details>`;
@@ -108,8 +94,11 @@ const Dashboard = {
     return typeof WorkspaceView !== "undefined" && WorkspaceView.VERBS[key] ? WorkspaceView.VERBS[key] : "Open";
   },
 
-  workAmount(value) {
-    return typeof WorkspaceView !== "undefined" && WorkspaceView.money ? WorkspaceView.money(value) : String(value ?? "");
+  // The row's amount and words as My work reads them; the amount is the server's, only formatted here.
+  workSub(sub) {
+    if (typeof WorkspaceView === "undefined") return String(sub ?? "");
+    const { value, note } = WorkspaceView.rowFacts(sub);
+    return [value, note].filter(Boolean).join(" · ");
   },
 
   // A compact, link-only summary. Section titles and record links stay stable: the evals open cases from here.
@@ -144,7 +133,7 @@ const Dashboard = {
       const rows = s.rows || [];
       const verb = this.workVerb(s.key, viewing);
       const items = rows.map((r) => {
-        const sub = r.sub ? this.workAmount(r.sub) : "";
+        const sub = r.sub ? this.workSub(r.sub) : "";
         return `<a class="todo-row" href="${escapeHtml(r.link || href)}">
           <span><strong>${escapeHtml(r.label || r.id || "Open")}</strong>${sub ? `<span class="sub"> · ${escapeHtml(sub)}</span>` : ""}</span>
           <span class="go">${escapeHtml(verb)}<i class="ti ti-arrow-right" aria-hidden="true"></i></span>
@@ -152,10 +141,8 @@ const Dashboard = {
       }).join("");
       const more = Math.max(0, Number(s.count) - rows.length);
       return `<div class="todo-head">
-          <h3 class="card-title"><a href="${escapeHtml(href)}">${escapeHtml(s.title)}</a></h3>
-          <span class="todo-count" aria-label="${escapeHtml(plural(Number(s.count), "item"))}">${escapeHtml(s.count)}</span>
-          <span class="cx-spacer"></span>
-          <a class="cell-muted" href="${escapeHtml(href)}">See all</a>
+          <h2>${escapeHtml(s.title)} <span class="todo-count" aria-label="${escapeHtml(plural(Number(s.count), "item"))}">${escapeHtml(s.count)}</span></h2>
+          <a class="btn btn-sm" href="${escapeHtml(href)}">See all</a>
         </div>
         ${items}
         ${more ? `<div class="todo-more">and ${escapeHtml(more)} more in <a href="#/my-work">My work</a></div>` : ""}`;
@@ -185,7 +172,7 @@ const Dashboard = {
   },
 
   figures(d) {
-    return `<div class="stat-grid" style="grid-template-columns:repeat(auto-fit,minmax(180px,1fr));">
+    return `<div class="stat-grid">
       ${UI.kpi({ label: "Ordered so far", value: formatCurrency(d.total_po_value), sub: `${plural(d.purchase_orders, "order")} placed`, href: "#/purchase-orders" })}
       ${UI.kpi({ label: "Paid so far", value: formatCurrency(d.paid_total), sub: `${plural(d.invoices_to_pay, "invoice")} approved and waiting to be paid`, href: "#/payments" })}
       ${UI.kpi({ label: "Invoices blocked", value: String(d.blocked_invoices), sub: "held back by the match", href: "#/invoices", tone: d.blocked_invoices > 0 ? "danger" : "" })}
@@ -203,8 +190,8 @@ const Dashboard = {
         compact: true,
       });
     }
-    return `<div class="table-wrap" style="margin-top:var(--space-3);">
-        <table class="data-table" style="min-width:660px;">
+    return `<div class="table-wrap u-mt-3">
+        <table class="data-table">
           <thead><tr><th scope="col">Stage</th><th scope="col" class="num">Cases</th><th scope="col" class="num">Value</th><th scope="col" class="num">Oldest</th></tr></thead>
           <tbody>${open.map((s) => `<tr>
             <td><strong>${escapeHtml(s.title)}</strong></td>
@@ -214,7 +201,7 @@ const Dashboard = {
           </tr>`).join("")}</tbody>
         </table>
       </div>
-      <p class="cell-muted" style="margin-top:var(--space-3);">As of ${formatDate(t.as_of)}. ${plural(open.length, "stage")} with a case open; the <a href="#/control-tower">control tower</a> shows them by age and value.</p>`;
+      <p class="cell-muted u-mt-3">As of ${formatDate(t.as_of)}. ${plural(open.length, "stage")} with a case open; the <a href="#/control-tower">control tower</a> shows them by age and value.</p>`;
   },
 
   async load() {
@@ -239,23 +226,21 @@ const Dashboard = {
     }
   },
 
+  // Counts only: the screen draws no share of its own (a share is a figure the server does not send).
   renderReqStatus(d) {
     const el = document.getElementById("reqStatusBlock");
     if (!el) return;
     const rows = [
-      ["Drafts and returned", d.draft_requisitions, "var(--color-text-muted)"],
-      ["Waiting for approval", d.pending_requisitions, "var(--color-warning)"],
-      ["Approved", d.approved_requisitions, "var(--color-success)"],
-      ["Rejected", d.rejected_requisitions, "var(--color-danger)"],
+      ["Drafts and returned", d.draft_requisitions],
+      ["Waiting for approval", d.pending_requisitions],
+      ["Approved", d.approved_requisitions],
+      ["Rejected", d.rejected_requisitions],
     ];
-    const total = rows.reduce((sum, r) => sum + (r[1] || 0), 0);
-    if (!total) {
+    if (!rows.some((r) => Number(r[1]) > 0)) {
       el.innerHTML = UI.emptyState({ title: "No requests yet", text: "A purchase request appears here once one is raised.", compact: true, icon: "ti-file-text" });
       return;
     }
-    el.innerHTML = `
-      <div class="progress-bar">${rows.map((r) => `<div style="width:${((r[1] || 0) / total) * 100}%;background:${r[2]}" aria-hidden="true"></div>`).join("")}</div>
-      <div class="progress-legend">${rows.map((r) => `<div class="row"><span>\u25cf ${r[0]}</span><span>${r[1] || 0}</span></div>`).join("")}</div>`;
+    el.innerHTML = `<div class="progress-legend">${rows.map((r) => `<div class="row"><span>${escapeHtml(r[0])}</span><span>${escapeHtml(String(r[1] || 0))}</span></div>`).join("")}</div>`;
   },
 
   renderSpend(d) {
@@ -266,27 +251,14 @@ const Dashboard = {
       el.innerHTML = UI.emptyState({ title: "Nothing has been ordered yet", text: "The spend by category appears once an order is made.", compact: true, icon: "ti-chart-pie" });
       return;
     }
-    const max = Math.max(...entries.map(([, v]) => Number(v)));
-    el.innerHTML = entries.map(([cat, val]) => `
-      <div class="category-row" data-category="${escapeHtml(cat)}" style="margin-bottom:var(--space-3);cursor:pointer;" title="Ask the assistant about this category" role="button" tabindex="0">
-        <div style="display:flex;justify-content:space-between;font-size:var(--text-sm);margin-bottom:var(--space-1);">
-          <span class="cell-muted">${escapeHtml(cat)}</span>
-          <span>${formatCurrency(val)}</span>
-        </div>
-        <div style="background:var(--color-surface-sunken);border-radius:6px;height:6px;overflow:hidden;" aria-hidden="true">
-          <div style="width:${max ? (Number(val) / max) * 100 : 0}%;background:var(--color-primary);height:100%;"></div>
-        </div>
-      </div>`).join("");
-
-    el.querySelectorAll(".category-row").forEach((row) => {
-      const ask = () => {
-        const category = row.dataset.category;
-        if (typeof FloatingAssistant !== "undefined") FloatingAssistant.open();
-        Conversation.send(`Tell me about ${category} spend`);
-      };
-      row.addEventListener("click", ask);
-      row.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); ask(); } });
-    });
+    el.innerHTML = `<div class="progress-legend">${entries.map(([cat, val]) => `<div class="row">
+        <span>${escapeHtml(cat)} <button type="button" class="btn btn-ghost btn-sm category-ask" data-category="${escapeHtml(cat)}" aria-label="${escapeHtml(`Ask the assistant about ${cat} spend`)}"><i class="ti ti-sparkles" aria-hidden="true"></i>Ask</button></span>
+        <span>${escapeHtml(formatCurrency(val))}</span>
+      </div>`).join("")}</div>`;
+    el.querySelectorAll(".category-ask").forEach((btn) => btn.addEventListener("click", () => {
+      if (typeof FloatingAssistant !== "undefined") FloatingAssistant.open();
+      if (typeof Conversation !== "undefined") Conversation.send(`Tell me about ${btn.dataset.category} spend`);
+    }));
   },
 
   TYPE_ICONS: {
@@ -319,14 +291,14 @@ const Dashboard = {
       rows = (await API.listNotifications({ unresolved_only: true, limit: 20 })).filter((n) => n.type !== "task");
     } catch {
       const panel = document.getElementById("attentionPanel");
-      if (panel) panel.style.display = "";
+      if (panel) panel.hidden = false;
       if (badges) badges.innerHTML = "";
       if (document.body.contains(list)) list.innerHTML = UI.errorState({ title: "The notices could not load", text: "Reload the page to try again." });
       return;
     }
     if (!document.getElementById("attentionList")) return;
     const panel = document.getElementById("attentionPanel");
-    if (panel) panel.style.display = rows.length ? "" : "none";
+    if (panel) panel.hidden = !rows.length;
     if (!rows.length) {
       list.innerHTML = "";
       if (badges) badges.innerHTML = "";
@@ -339,12 +311,12 @@ const Dashboard = {
         .map((s) => UI.pill(`${counts[s]} ${s}`, s === "high" ? "blocked" : s === "medium" ? "waiting" : "info", { dot: false }))
         .join(" ");
     }
-    list.innerHTML = `<div style="display:flex;flex-direction:column;gap:var(--space-2);">
+    list.innerHTML = `<div class="u-stack-sm">
       ${rows.slice(0, 5).map((n) => `
         <div class="attention-row" data-id="${escapeHtml(n.id)}" role="button" tabindex="0">
           <div class="attention-row-icon"><i class="ti ${this.TYPE_ICONS[n.type] || "ti-bell"}" aria-hidden="true"></i></div>
           <div class="attention-row-body">
-            <div class="attention-row-type" style="text-transform:none;letter-spacing:0;">${escapeHtml(this.TYPE_WORDS[n.type] || n.type.replace(/_/g, " "))}</div>
+            <div class="attention-row-type">${escapeHtml(this.TYPE_WORDS[n.type] || n.type.replace(/_/g, " "))}</div>
             <div class="attention-row-msg">${escapeHtml(n.message)}</div>
           </div>
           <i class="ti ti-chevron-right attention-row-chevron" aria-hidden="true"></i>

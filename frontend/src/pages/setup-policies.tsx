@@ -3,8 +3,11 @@ import { useState } from "react";
 import { Button } from "../components/ui/button";
 import { Card, CardBody, CardHeader } from "../components/ui/card";
 import { Field, Input, Textarea } from "../components/ui/input";
+import { Empty, LoadState } from "../components/ui/state";
 import { Table, Td, Th } from "../components/ui/table";
 import { api } from "../lib/api";
+import { formatDateTime } from "../lib/format";
+import { cn } from "../lib/utils";
 import { day, RuleFrame, StartsOn, today, type Version } from "./setup-buying";
 import { type Shared, select, useChange } from "./setup-shared";
 
@@ -76,6 +79,7 @@ export function Policies(shared: Shared) {
 	});
 	const [edits, setEdits] = useState<Record<string, string>>({});
 	const [query, setQuery] = useState("");
+	const [saving, setSaving] = useState("");
 	const [tol, setTol] = useState({
 		key: "price_pct",
 		category: "ANY",
@@ -94,14 +98,7 @@ export function Policies(shared: Shared) {
 		}),
 	);
 	const d = data.data;
-	if (!d)
-		return (
-			<CardBody className={data.isError ? "text-danger" : undefined}>
-				{data.isError
-					? "The policies could not load. Reload the page to try again."
-					: "Loading."}
-			</CardBody>
-		);
+	if (!d) return <LoadState failed={data.isError} what="The policies" />;
 	const inForce = d.versions.find((v) => v.version === d.in_force);
 
 	// the search box filters the rows by their words; with no text every setting shows, in its topic
@@ -125,6 +122,7 @@ export function Policies(shared: Shared) {
 			shared.fail("Write the reason for the change at the top first.");
 			return;
 		}
+		setSaving(key);
 		try {
 			await api(`/api/setup/policies/${key}`, {
 				method: "PUT",
@@ -135,6 +133,8 @@ export function Policies(shared: Shared) {
 			await data.refetch();
 		} catch (e) {
 			shared.fail((e as Error).message);
+		} finally {
+			setSaving("");
 		}
 	}
 
@@ -152,21 +152,29 @@ export function Policies(shared: Shared) {
 					{p.kind === "bool" || p.kind === "choice" ? (
 						<select
 							className={select}
+							aria-label={p.label}
 							value={value}
 							onChange={(e) => setEdits({ ...edits, [p.key]: e.target.value })}
 						>
-							{(p.kind === "bool" ? ["true", "false"] : p.choices).map((c) => (
-								<option key={c}>{c}</option>
-							))}
+							{p.kind === "bool" ? (
+								<>
+									<option value="true">Yes</option>
+									<option value="false">No</option>
+								</>
+							) : (
+								p.choices.map((c) => <option key={c}>{c}</option>)
+							)}
 						</select>
 					) : p.kind === "text" ? (
 						<Textarea
+							aria-label={p.label}
 							rows={12}
 							value={value}
 							onChange={(e) => setEdits({ ...edits, [p.key]: e.target.value })}
 						/>
 					) : (
 						<Input
+							aria-label={p.label}
 							inputMode={
 								p.kind === "email"
 									? "email"
@@ -193,7 +201,11 @@ export function Policies(shared: Shared) {
 				<Td>
 					<Button
 						variant="outline"
-						disabled={edits[p.key] === undefined || value === p.value}
+						disabled={
+							saving === p.key ||
+							edits[p.key] === undefined ||
+							value === p.value
+						}
 						onClick={() => saveSetting(p.key)}
 					>
 						Save
@@ -299,7 +311,8 @@ export function Policies(shared: Shared) {
 						<div className="text-xs">
 							{row.values.map((v) => (
 								<div key={`${v.key}-${v.category}`}>
-									{v.key} ({v.category}): {v.value}
+									{d.tolerances.find((t) => t.key === v.key)?.label ?? v.key} (
+									{v.category}): {v.value}
 								</div>
 							))}
 						</div>
@@ -361,6 +374,31 @@ type Change = {
 	reason: string;
 };
 
+// The areas a change is filed under, in words (the code stays in the row, under the key).
+const AREAS: [string, string][] = [
+	["person", "People added or switched on and off"],
+	["role_grant", "Roles given"],
+	["role_revoke", "Roles removed"],
+	["limit", "Approval limits"],
+	["manager", "Who reports to whom"],
+	["role_permission", "What a role may do"],
+	["approver_role", "Approver roles"],
+	["department_head", "Heads of department"],
+	["approval_rule", "Approval chains"],
+	["buying_route_rule", "Buying route"],
+	["supplier_selection_rule", "Supplier selection"],
+	["touchless_rule", "Touchless orders"],
+	["forward_buy_rule", "Forward buying"],
+	["price_threshold_rule", "Price thresholds"],
+	["non_po_rule", "Bills without an order"],
+	["item_single_source", "Single-source items"],
+	["policy", "Policies"],
+	["tolerance", "Tolerances"],
+	["automation", "Automation"],
+	["company", "Company state"],
+];
+const areaName = (a: string) => AREAS.find(([code]) => code === a)?.[1] ?? a;
+
 export function History() {
 	const [area, setArea] = useState("");
 	const changes = useQuery({
@@ -372,63 +410,76 @@ export function History() {
 	});
 	const show = (v: unknown) =>
 		v === null || v === undefined ? "-" : JSON.stringify(v);
+	const rows = changes.data;
 	return (
 		<Card>
-			<CardHeader className="flex items-center justify-between font-medium">
+			<CardHeader className="flex flex-wrap items-center justify-between gap-3 font-medium">
 				<span>Every change, newest first</span>
 				<select
-					className={`${select} w-48`}
+					className={cn(select, "w-64")}
+					aria-label="Area"
 					value={area}
 					onChange={(e) => setArea(e.target.value)}
 				>
 					<option value="">All areas</option>
-					{[
-						"person",
-						"role_grant",
-						"role_revoke",
-						"limit",
-						"manager",
-						"role_permission",
-						"approver_role",
-						"department_head",
-						"approval_rule",
-						"policy",
-						"tolerance",
-						"automation",
-					].map((a) => (
-						<option key={a}>{a}</option>
+					{AREAS.map(([code, label]) => (
+						<option key={code} value={code}>
+							{label}
+						</option>
 					))}
 				</select>
 			</CardHeader>
-			<Table>
-				<thead>
-					<tr>
-						<Th>When</Th>
-						<Th>Who</Th>
-						<Th>Approved by</Th>
-						<Th>What</Th>
-						<Th>Was</Th>
-						<Th>Now</Th>
-						<Th>Why</Th>
-					</tr>
-				</thead>
-				<tbody>
-					{changes.data?.map((c) => (
-						<tr key={c.id}>
-							<Td>{c.at.slice(0, 16).replace("T", " ")}</Td>
-							<Td>{c.by_name ?? "-"}</Td>
-							<Td>{c.approved_by_name ?? "-"}</Td>
-							<Td>
-								{c.area}
-								<div className="text-xs text-muted-foreground">{c.key}</div>
-							</Td>
-							<Td className="font-mono text-xs">{show(c.old_value)}</Td>
-							<Td className="font-mono text-xs">{show(c.new_value)}</Td>
-							<Td>{c.reason}</Td>
+			{!rows ? (
+				<CardBody
+					className={
+						changes.isError
+							? "text-sm text-danger-text"
+							: "text-sm text-muted-foreground"
+					}
+				>
+					{changes.isError
+						? "The history could not load. Reload the page to try again."
+						: "Loading the history…"}
+				</CardBody>
+			) : rows.length === 0 ? (
+				<Empty>
+					{area
+						? "No change in this area yet. Choose All areas to see the rest."
+						: "No change has been made in the setup yet. Every change made on these tabs, with its reason, will be listed here."}
+				</Empty>
+			) : (
+				<Table>
+					<thead>
+						<tr>
+							<Th>When</Th>
+							<Th>Who</Th>
+							<Th>Approved by</Th>
+							<Th>What</Th>
+							<Th>Was</Th>
+							<Th>Now</Th>
+							<Th>Why</Th>
 						</tr>
-					))}
-				</tbody>
-			</Table>
+					</thead>
+					<tbody>
+						{rows.map((c) => (
+							<tr key={c.id}>
+								<Td className="whitespace-nowrap">{formatDateTime(c.at)}</Td>
+								<Td>{c.by_name ?? "-"}</Td>
+								<Td>{c.approved_by_name ?? "-"}</Td>
+								<Td>
+									{areaName(c.area)}
+									<div className="text-xs text-muted-foreground">
+										{c.area} · {c.key}
+									</div>
+								</Td>
+								<Td className="font-mono text-xs">{show(c.old_value)}</Td>
+								<Td className="font-mono text-xs">{show(c.new_value)}</Td>
+								<Td>{c.reason}</Td>
+							</tr>
+						))}
+					</tbody>
+				</Table>
+			)}
 		</Card>
 	);
 }

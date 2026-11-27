@@ -14,15 +14,43 @@ const RfqsView = {
     return String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
   },
 
-  /** A3's display labels arrive as window.Labels (key to the company's words); until then the English word. */
-  label(key, english) {
-    const words = typeof window !== "undefined" ? window.Labels : null;
-    return words && words[key] ? String(words[key]) : english;
+  /** The server's refusal in words: its `detail` (a sentence, or FastAPI's list of field errors), else the fallback. */
+  failWords(res, fallback) {
+    const d = res && res.data ? (res.data.detail || res.data.error) : "";
+    if (Array.isArray(d)) return d.map((x) => (x && x.msg) || String(x)).join("; ") || fallback;
+    return d ? String(d) : fallback;
   },
 
-  /** A table heading, so the phone layout and A3's labels share one place. */
+  /** Runs one write from a button: the button waits while it runs; a refusal is said in words in `noteId`. */
+  async send(btn, path, body, noteId, fallback) {
+    const note = () => document.getElementById(noteId);
+    if (btn) btn.disabled = true;
+    if (note()) note().textContent = "";
+    try {
+      const res = await API.postJSON(path, body);
+      if (!res.ok && note()) note().textContent = this.failWords(res, fallback);
+      return res;
+    } catch {
+      if (note()) note().textContent = `${fallback} Check the connection and try again.`;
+      return { ok: false, data: {} };
+    } finally {
+      if (btn && btn.isConnected) btn.disabled = false;
+    }
+  },
+
+  /** A table heading in the company's own word when A3 sends one (UI.label), else the plain English one. */
   th(key, english, attrs = "") {
-    return `<th${attrs ? ` ${attrs}` : ""}>${this.esc(this.label(key, english))}</th>`;
+    return `<th${attrs ? ` ${attrs}` : ""}>${UI.label(key, english)}</th>`;
+  },
+
+  /** A supplier's name from its code, as the request lists them; the code when it is not listed. */
+  supplierName(r, code) {
+    return ((r.suppliers || []).find((s) => s.code === code) || {}).name || code;
+  },
+
+  /** Plain text as paragraphs: a blank line starts a new one, a single line break stays. */
+  paras(text) {
+    return String(text || "").split(/\n{2,}/).map((p) => `<p class="u-mt-0 u-mb-2">${this.esc(p).replace(/\n/g, "<br>")}</p>`).join("");
   },
 
   /** A document number never breaks across lines, whatever column it sits in. */
@@ -81,7 +109,6 @@ const RfqsView = {
   },
 
   async renderList(container) {
-    const canSend = Auth.can("rfq.send");
     const canCreate = Auth.can("rfq.create");
     container.innerHTML = `
       <div class="page-header page-header-row">
@@ -97,10 +124,6 @@ const RfqsView = {
       <div id="confirmNote" class="note-line" role="status"></div>
       <div class="tabs" id="rfqTabs" role="tablist" aria-label="Quotation views"></div>
       <div class="table-wrap" id="tableWrap">${UI.loadingState(3, "Loading the quotations…")}</div>
-      ${canSend ? `<div class="filter-bar" id="sendBar" hidden>
-        <button type="button" class="btn btn-primary btn-sm" id="confirmSelected"><i class="ti ti-send" aria-hidden="true"></i>Confirm and send selected</button>
-        <span class="cell-muted" id="sendPickNote"></span>
-      </div>` : ""}
     `;
     const periodButton = document.getElementById("newPeriodRfq");
     if (periodButton) periodButton.addEventListener("click", () => this.periodForm());
@@ -157,7 +180,13 @@ const RfqsView = {
       return;
     }
     const canSend = Auth.can("rfq.send");
+    // sending several at once sits above the rows it acts on; it is the primary action only once a row is ticked
+    const sendable = canSend && shown.some((r) => r.waiting_to_send);
     wrap.innerHTML = `
+      ${sendable ? `<div class="filter-bar" id="sendBar" role="group" aria-label="Send several at once">
+        <button type="button" class="btn btn-sm" id="confirmSelected" disabled><i class="ti ti-send" aria-hidden="true"></i>Confirm and send selected</button>
+        <span class="cell-muted" id="sendPickNote" role="status"></span>
+      </div>` : ""}
       <table class="data-table">
         <thead><tr>
           ${canSend ? `<th><span class="sr-only">Select to send</span></th>` : ""}
@@ -221,8 +250,9 @@ const RfqsView = {
     const note = document.getElementById("sendPickNote");
     const refresh = () => {
       const n = picked().length;
-      bar.hidden = n === 0;
-      if (note) note.textContent = n ? `${plural(n, "request")} will be sent to their suppliers once you confirm.` : "";
+      button.disabled = n === 0;
+      button.classList.toggle("btn-primary", n > 0);
+      if (note) note.textContent = n ? `${plural(n, "request")} will be sent to their suppliers once you confirm.` : "Tick the requests to send; each goes out with the letter shown on its page.";
       // one primary action on the page: while rows are selected, sending them is it
       const create = document.getElementById("newPeriodRfq");
       if (create) create.classList.toggle("btn-primary", n === 0);
@@ -236,7 +266,7 @@ const RfqsView = {
       button.disabled = true;
       try {
         const res = await API.postJSON("/api/rfqs/confirm-send", { rfqs: chosen });
-        if (!res.ok) { if (box) box.textContent = res.data.detail || "Nothing was sent."; return; }
+        if (!res.ok) { if (box) box.textContent = this.failWords(res, "Nothing was sent."); return; }
         const refused = res.data.results.filter((x) => x.status !== "sent");
         await this.loadRows();
         const after = document.getElementById("confirmNote");
@@ -266,22 +296,21 @@ const RfqsView = {
       return;
     }
     if (form.error || form.detail) { box.innerHTML = UI.callout("warning", "A period request cannot be made here", this.esc(form.detail || form.error)); return; }
-    const input = "background:var(--surface-sunken);border:1px solid var(--border);color:var(--text-primary);border-radius:var(--radius-md);padding:var(--space-1) var(--space-2);font-size:var(--text-sm);";
-    const items = form.items.map((i) => `<option value="${this.esc(i.code)}">${this.esc(i.code)} · ${this.esc(i.name)} (${this.esc(i.uom)})</option>`).join("");
-    const line = () => `<tr class="pLine"><td><select class="pItem" style="${input}" aria-label="Item">${items}</select></td>
-      <td><input type="number" min="0" step="0.001" class="pQty" style="${input}width:110px;" aria-label="Quantity"></td>
-      <td><button type="button" class="btn btn-sm pSuggest">Suggest</button></td><td class="cell-muted pWords" style="font-size:var(--text-xs);"></td></tr>`;
-    box.innerHTML = UI.card({
+    const items = form.items.map((i) => `<option value="${this.esc(i.code)}">${this.esc(i.name)} (${this.esc(i.code)}, ${this.esc(i.uom)})</option>`).join("");
+    const line = () => `<tr class="pLine"><td><select class="pItem" aria-label="Item">${items}</select></td>
+      <td class="num"><input type="number" min="0" step="0.001" class="pQty u-w-input-sm" aria-label="Quantity"></td>
+      <td><button type="button" class="btn btn-sm pSuggest">Suggest</button></td><td class="cell-muted pWords" role="status"></td></tr>`;
+    box.innerHTML = `<div class="u-mb-3">${UI.card({
       title: "New period request",
       sub: "Prices for a period, with no request behind them. The quantities are an estimate, not a commitment; a buyer confirms sending.",
       body: `
-        <div class="form-grid" style="margin-bottom:12px;">
-          <label>Location<select id="pLocation" style="${input}">${form.locations.map((l) => `<option value="${this.esc(l.code)}">${this.esc(l.name)}</option>`).join("")}</select></label>
-          <label>From<input type="date" id="pFrom" style="${input}"></label>
-          <label>To<input type="date" id="pTo" style="${input}"></label>
+        <div class="form-grid u-mb-3">
+          <label>Location<select id="pLocation">${form.locations.map((l) => `<option value="${this.esc(l.code)}">${this.esc(l.name)}</option>`).join("")}</select></label>
+          <label>From<input type="date" id="pFrom"></label>
+          <label>To<input type="date" id="pTo"></label>
         </div>
         <div class="table-wrap">
-        <table class="table"><thead><tr>${this.th("item", "Item")}${this.th("quantity", "Quantity")}<th></th>${this.th("suggestion", "The engine's suggestion")}</tr></thead>
+        <table class="table"><thead><tr>${this.th("item", "Item")}${this.th("quantity", "Quantity", 'class="num"')}<th><span class="sr-only">Suggest a quantity</span></th>${this.th("suggestion", "The engine's suggestion")}</tr></thead>
           <tbody id="pLines">${line()}</tbody>
         </table>
         </div>
@@ -291,69 +320,90 @@ const RfqsView = {
           <button type="button" class="btn btn-sm" id="pCancel">Cancel</button>
         </div>
         <div id="pNote" class="note-line" role="status"></div>`,
-    });
-    const wireLine = (tr) => tr.querySelector(".pSuggest").addEventListener("click", async () => {
+    })}</div>`;
+    // one primary action: while the form is open, making the request is it
+    const opener = document.getElementById("newPeriodRfq");
+    if (opener) opener.classList.remove("btn-primary");
+    const wireLine = (tr) => tr.querySelector(".pSuggest").addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      const words = tr.querySelector(".pWords");
       const q = new URLSearchParams({ item_code: tr.querySelector(".pItem").value, location_code: document.getElementById("pLocation").value,
         period_from: document.getElementById("pFrom").value, period_to: document.getElementById("pTo").value });
-      let got;
+      btn.disabled = true;
       try {
-        got = await API.getJSON(`/api/rfqs/period/suggest?${q}`);
+        const got = await API.getJSON(`/api/rfqs/period/suggest?${q}`);
+        if (got.suggested_qty === undefined) { words.textContent = got.detail || "Give the period first."; return; }
+        tr.querySelector(".pQty").value = formatQty(got.suggested_qty);
+        words.textContent = got.suggestion;
       } catch {
-        tr.querySelector(".pWords").textContent = "The suggestion could not be loaded. Try again.";
-        return;
+        words.textContent = "The suggestion could not be loaded. Give the period first, then try again.";
+      } finally {
+        btn.disabled = false;
       }
-      if (got.suggested_qty === undefined) { tr.querySelector(".pWords").textContent = got.detail || "Give the period first."; return; }
-      tr.querySelector(".pQty").value = got.suggested_qty;
-      tr.querySelector(".pWords").textContent = got.suggestion;
     });
     box.querySelectorAll(".pLine").forEach(wireLine);
     document.getElementById("pAdd").addEventListener("click", () => {
       document.getElementById("pLines").insertAdjacentHTML("beforeend", line());
       wireLine(document.getElementById("pLines").lastElementChild);
     });
-    document.getElementById("pCancel").addEventListener("click", () => { box.innerHTML = ""; });
-    document.getElementById("pSave").addEventListener("click", async () => {
+    document.getElementById("pCancel").addEventListener("click", () => {
+      box.innerHTML = "";
+      if (opener) opener.classList.add("btn-primary");
+    });
+    document.getElementById("pSave").addEventListener("click", async (e) => {
       const lines = [...box.querySelectorAll(".pLine")].map((tr) => ({ item_code: tr.querySelector(".pItem").value, qty: tr.querySelector(".pQty").value }));
-      const note = document.getElementById("pNote");
-      try {
-        const res = await API.postJSON("/api/rfqs/period", { location_code: document.getElementById("pLocation").value,
-          period_from: document.getElementById("pFrom").value, period_to: document.getElementById("pTo").value, lines });
-        if (res.ok) { window.location.hash = `#/rfqs/${res.data.rfq_no}`; return; }
-        note.textContent = res.data.detail || "The period request was not made.";
-      } catch {
-        note.textContent = "The period request was not made: check the connection and try again.";
-      }
+      const res = await this.send(e.currentTarget, "/api/rfqs/period", { location_code: document.getElementById("pLocation").value,
+        period_from: document.getElementById("pFrom").value, period_to: document.getElementById("pTo").value, lines }, "pNote", "The period request was not made.");
+      if (res.ok) window.location.hash = `#/rfqs/${res.data.rfq_no}`;
     });
   },
+
   // ------------------------------------------------------------------ one request for quotation
 
   async renderDetail(container, id) {
-    container.innerHTML = `<div class="page-header page-header-row"><div><h1 class="doc-no">${this.esc(id)}</h1></div></div>
-      <div class="card">${UI.loadingState(3, "Loading the request for quotation…")}</div>`;
+    const top = `<div class="page-header">${UI.backLink("#/rfqs", "Quotations")}<h1 class="doc-no">${this.esc(id)}</h1></div>`;
+    container.innerHTML = `${top}<div class="card">${UI.loadingState(3, "Loading the request for quotation…")}</div>`;
+    let r;
     try {
-      const r = await API.getRfq(id);
-      if (r.error) { container.innerHTML = `<div class="card">${UI.emptyState({ title: "That request could not be found", text: this.esc(r.error) })}</div>`; return; }
-      this.rfq = r;
-      container.innerHTML = this.page(r);
-      this.wire(r);
-      FlowStrip.planFor("rfq", r.id, "rfqPlan"); // where this request sits on its plan line
-      SupplierMessages.mount(document.getElementById("supplierMessagesBox"), "rfqs", r.id);
-    } catch {
-      container.innerHTML = `<div class="card">${UI.errorState({ title: "This request could not load", text: "Go back to Quotations and try again." })}</div>`;
+      r = await API.getRfq(id);
+    } catch (err) {
+      if (!document.body.contains(container)) return;
+      container.innerHTML = /\(404\)/.test(String(err && err.message))
+        ? `${top}${UI.emptyState({ title: "That request for quotation could not be found", text: "It may have been mistyped. Open it from Quotations." })}`
+        : `${top}${UI.errorState({ title: "This request for quotation could not load", text: "Go back to Quotations and try again." })}`;
+      return;
     }
+    if (!document.body.contains(container)) return;
+    if (r.error) { container.innerHTML = `${top}${UI.emptyState({ title: "That request for quotation could not be found", text: this.esc(r.error) })}`; return; }
+    this.rfq = r;
+    try {
+      container.innerHTML = this.page(r);
+    } catch {
+      container.innerHTML = `${top}${UI.errorState({ title: "This request for quotation could not be shown", text: "Go back to Quotations and try again; if it still fails, tell your administrator." })}`;
+      return;
+    }
+    this.wire(r);
+    FlowStrip.planFor("rfq", r.id, "rfqPlan"); // where this request sits on its plan line
+    SupplierMessages.mount(document.getElementById("supplierMessagesBox"), "rfqs", r.id);
   },
 
   /** The head: the number as the title, one facts line, and where the case sits. */
   head(r) {
     const forWhat = r.kind === "period"
-      ? `prices for ${formatDate(r.period_from)} to ${formatDate(r.period_to)} (an estimate, not a commitment)${r.review_task_id ? ` · from strategic review <a href="#/contracts">${this.esc(r.review_task_id)}</a>` : ""}`
-      : `for <a href="#/requisitions/${this.esc(r.request_no)}">${this.esc(r.request_no)}</a>`;
-    const closing = r.closed ? `closed on ${formatDate(r.due_date)}` : `replies by ${formatDate(r.due_date)}`;
+      ? `an estimate for a period, not a commitment${r.review_task_id ? ` · from strategic review <a href="#/contracts">${this.esc(r.review_task_id)}</a>` : ""}`
+      : (r.request_no ? `for <a href="#/requisitions/${this.esc(r.request_no)}">${this.esc(r.request_no)}</a>` : "");
+    const closing = r.closed ? `replies closed ${formatDate(r.due_date)}` : `replies by ${formatDate(r.due_date)}`;
     return `
       <div class="page-header page-header-row">
         <div>
+          ${UI.backLink("#/rfqs", "Quotations")}
           <h1 class="doc-no">${this.esc(r.id)}</h1>
-          <p>${statusBadge(r.status)} · ${this.esc(r.title)} · ${forWhat} · ${closing}${r.sent_at ? ` · sent ${formatDate(r.sent_at)}` : ""}${r.delivery_location_name ? ` · deliver to ${this.esc(r.delivery_location_name)}` : ""}</p>
+          <p class="u-row">${statusBadge(r.status)}
+            <span>${this.esc(r.title)}</span>
+            ${forWhat ? `<span>${forWhat}</span>` : ""}
+            <span>${closing}</span>
+            ${r.sent_at ? `<span>sent ${formatDate(r.sent_at)}</span>` : ""}
+            ${r.delivery_location_name ? `<span>deliver to <strong>${this.esc(r.delivery_location_name)}</strong></span>` : ""}</p>
         </div>
       </div>
       ${FlowStrip.forRfq(r)}
@@ -361,18 +411,18 @@ const RfqsView = {
       <div id="rfqNext"></div>`;
   },
 
-  /** The draft notice and the sentence of what happens next, in the server's words where it has them. */
+  /** The draft notice and the note kept with the request, in the server's words. */
   notices(r) {
     const bits = [];
     if (r.status === "draft") {
       bits.push(UI.callout("info", "", `<strong>Not sent yet: a buyer confirms every new RFQ before it goes out.</strong> ${
         r.proposal_id
-          ? "The letter each supplier will get is shown just below; read it, then confirm sending."
+          ? "The letter each supplier will get is on the Suppliers and letter tab; read it, then confirm sending."
           : "Nobody has been asked yet: a request with no supplier to ask waits here."
       }`));
     }
-    if (r.confirmed_at) bits.push(`<p class="cell-muted" style="font-size:12px;margin:0 0 12px;">Sending confirmed ${formatDate(r.confirmed_at)}.</p>`);
-    if (r.note) bits.push(UI.callout("warning", "What the system said", this.esc(r.note)));
+    if (r.confirmed_at) bits.push(`<p class="cell-muted u-mt-0 u-mb-3">Sending confirmed ${formatDate(r.confirmed_at)}.</p>`);
+    if (r.note) bits.push(UI.callout("warning", "Note on this request", this.esc(r.note)));
     return bits.join("");
   },
 
@@ -384,11 +434,14 @@ const RfqsView = {
    */
   page(r) {
     const draft = r.status === "draft";
+    const c = r.comparison || {};
+    const toCheck = (r.drafts || []).filter((d) => d.status === "pending" || d.status === "needs_person").length;
     const tabs = [
-      { key: "quotes", label: "Quotes", html: `${this.noResponseCard(r)}${this.draftsPanel(r)}${this.comparisonCard(r)}${this.notePanel("Why this ranking", (r.recommendations || {}).ranking)}${this.awardPanel(r)}${this.briefsPanel(r)}${this.quoteForm(r)}` },
-      { key: "suppliers", label: "Suppliers and letter", html: `${this.letterCard(r)}${this.suppliersCard(r)}${this.whySuppliersCard(r)}${this.extendCard(r)}` },
-      { key: "lines", label: "Lines asked for", html: this.linesCard(r) },
-      { key: "messages", label: "Messages", html: '<div id="supplierMessagesBox"></div>' },
+      { key: "quotes", label: "Quotes", count: toCheck || c.quotes_received || "", hot: !!toCheck, html: `${this.noResponseCard(r)}${this.draftsPanel(r)}${this.comparisonCard(r)}${this.notePanel("Why this ranking", (r.recommendations || {}).ranking)}${this.awardPanel(r)}${this.briefsPanel(r)}${this.quoteForm(r)}` },
+      { key: "suppliers", label: "Suppliers and letter", count: (r.suppliers || []).length, html: `${this.letterCard(r)}${this.suppliersCard(r)}${this.whySuppliersCard(r)}${this.extendCard(r)}` },
+      { key: "lines", label: "Lines asked for", count: (r.lines || []).length, html: this.linesCard(r) },
+      // only a buyer may read the supplier's mail, so nobody else gets a tab that would stay empty
+      Auth.can("po.send") ? { key: "messages", label: "Messages", html: '<div id="supplierMessagesBox"></div>' } : null,
       { key: "history", label: "History", html: `${this.quotesCame(r)}${this.sideCards(r)}` },
     ];
     const remembered = this.tabOf && this.tabOf.id === r.id ? this.tabOf.key : null;
@@ -418,12 +471,12 @@ const RfqsView = {
     }
     const picker = canPreview
       ? `<div class="filter-bar">
-          <label class="table-search" style="min-width:280px;">${this.esc(this.label("supplier", "Supplier"))}
+          <label class="u-row">${UI.label("supplier", "Supplier")}
             <select id="rqLetterPick" aria-label="The supplier whose letter is shown">
               ${asked.map((s) => `<option value="${this.esc(s.code)}" data-name="${this.esc(s.name)}">${this.esc(s.name)} (${this.esc(s.code)})</option>`).join("")}
             </select>
           </label>
-          <span class="cell-muted" style="font-size:12px;">${this.esc(this.replyBy(r))}</span>
+          <span class="cell-muted">${this.esc(this.replyBy(r))}</span>
         </div>`
       : "";
     const body = `${picker}<div id="rfqPreview" aria-live="polite">${
@@ -446,11 +499,11 @@ const RfqsView = {
     if (!asked.length) return "";
     const rows = asked.map((s) => `
       <tr>
-        <td>${this.esc(s.name)}<div class="cell-muted" style="font-size:11.5px;">${this.docNo(s.code)}</div></td>
+        <td>${this.esc(s.name)}<div class="cell-muted">${this.docNo(s.code)}</div></td>
         <td class="cell-muted">${this.esc(s.email)}</td>
         <td>${UI.pill(s.state, this.STATE_TONE[s.state] || "draft")}
-          ${s.error ? `<div class="cell-muted" style="font-size:11px;">${this.esc(s.error)}</div>` : ""}
-          ${s.reminders ? `<div class="cell-muted" style="font-size:11px;">reminded ${plural(s.reminders, "time")}, last ${formatDate(s.last_reminded_at)}</div>` : ""}</td>
+          ${s.error ? `<div class="cell-muted">${this.esc(s.error)}</div>` : ""}
+          ${s.reminders ? `<div class="cell-muted">reminded ${plural(s.reminders, "time")}, last ${formatDate(s.last_reminded_at)}</div>` : ""}</td>
         <td>${canPreview
           ? `<a href="#" class="rfqPreview" data-supplier="${this.esc(s.code)}" data-name="${this.esc(s.name)}">Show the letter</a>`
           : `<span class="cell-muted">—</span>`}</td>
@@ -486,11 +539,12 @@ const RfqsView = {
   async letter(r, supplier, name) {
     const box = document.getElementById("rfqPreview");
     if (!box) return;
-    box.innerHTML = `<div class="card">${UI.loadingState(2, "Drawing the letter…")}</div>`;
+    box.innerHTML = UI.loadingState(2, "Drawing the letter…");
     try {
       const res = await Auth.fetch(`${API.base}/api/rfqs/${encodeURIComponent(r.id)}/preview/${encodeURIComponent(supplier)}`);
       if (!res.ok) throw new Error("preview");
       const view = await res.json();
+      if (!box.isConnected) return;
       const who = (r.suppliers || []).find((s) => s.code === supplier) || {};
       const files = (view.attachments || []).map((f) => {
         const kind = /pdf/i.test(f.content_type || f.filename || "") ? "PDF" : /sheet|excel/i.test(f.content_type || f.filename || "") ? "Excel form" : "File";
@@ -501,22 +555,37 @@ const RfqsView = {
         title: `What ${this.esc(name || who.name || supplier)} will receive`,
         sub: `${this.docNo(r.id)} · to ${this.esc(who.email || "the supplier's address")} · reply by ${formatDate(r.due_date)}`,
         body: `
-          <p style="margin:0 0 8px;"><strong>Subject:</strong> ${this.esc(view.subject || "")}</p>
-          <div style="white-space:pre-wrap;font-size:12.5px;color:var(--color-text-secondary);margin:0 0 12px;">${this.esc(view.body || "")}</div>
-          <div><strong>Attached</strong><ul style="margin:6px 0 0 18px;">${files}</ul></div>`,
+          <p class="u-mt-0 u-mb-2"><strong>Subject:</strong> ${this.esc(view.subject || "")}</p>
+          <div class="u-muted u-mb-3">${this.paras(view.body)}</div>
+          ${files ? `<div><strong>Attached</strong><ul class="u-list u-mt-2">${files}</ul></div>` : ""}`,
         actions: `<button type="button" class="btn btn-sm rfqPreviewPdf" data-supplier="${this.esc(supplier)}">Open the RFQ (PDF)</button>
                   <button type="button" class="btn btn-sm rfqPreviewClose">Close</button>`,
       });
       box.querySelector(".rfqPreviewClose").addEventListener("click", () => { box.innerHTML = ""; });
       box.querySelector(".rfqPreviewPdf").addEventListener("click", () => this.openPdf(`/api/rfqs/${encodeURIComponent(r.id)}/document/${encodeURIComponent(supplier)}`));
     } catch {
-      box.innerHTML = UI.callout("warning", "That letter could not be drawn", "The request may have no supplier to ask, or the PDF could not be made. Try again, or open the PDF instead.");
+      if (box.isConnected) box.innerHTML = UI.callout("warning", "That letter could not be drawn", "The request may have no supplier to ask, or the PDF could not be made. Try again, or open the PDF instead.");
     }
   },
 
-  async openPdf(path) {
-    const res = await Auth.fetch(`${API.base}${path}`);
-    if (res.ok) window.open(URL.createObjectURL(await res.blob()), "_blank");
+  /** A file the server makes (the RFQ PDF, the Excel quote form): opened or saved, or said in words when it fails. */
+  async openFile(path, saveAs) {
+    try {
+      const res = await Auth.fetch(`${API.base}${path}`);
+      if (!res.ok) throw new Error(String(res.status));
+      const url = URL.createObjectURL(await res.blob());
+      if (!saveAs) { window.open(url, "_blank"); return; }
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = saveAs;
+      link.click();
+    } catch {
+      UI.toast("That file could not be made. Try again in a moment.", "error");
+    }
+  },
+
+  openPdf(path) {
+    return this.openFile(path);
   },
 
   routeWords(l) {
@@ -544,15 +613,15 @@ const RfqsView = {
   sourceCell(l) {
     const sources = l.sources || [];
     if (!sources.length) return `<td class="cell-muted">—</td>`;
-    return `<td class="cell-muted" style="font-size:11.5px;">${sources.map((s) => `For ${this.esc(s.source_doc)} · ${this.esc(s.mr_no)}`).join("<br>")}</td>`;
+    return `<td class="cell-muted">${sources.map((s) => `For ${this.esc(s.source_doc)} · ${this.esc(s.mr_no)}`).join("<br>")}</td>`;
   },
 
   /** The route's reason, kept to a line: the rest of it is a click away and the whole of it is under Why?. */
   reasonCell(l) {
     const text = String(l.reason || "").trim();
     if (!text) return `<td class="cell-muted">—</td>`;
-    if (text.length <= 84) return `<td class="cell-muted" style="font-size:11.5px;">${this.esc(text)}</td>`;
-    return `<td class="cell-muted" style="font-size:11.5px;"><details><summary>${this.esc(text.slice(0, 84))}…</summary>${this.esc(text)}</details></td>`;
+    if (text.length <= 84) return `<td class="cell-muted">${this.esc(text)}</td>`;
+    return `<td class="cell-muted"><details><summary>${this.esc(text.slice(0, 84))}…</summary>${this.esc(text)}</details></td>`;
   },
 
   linesCard(r) {
@@ -560,14 +629,14 @@ const RfqsView = {
     if (!lines.length) return "";
     return UI.card({
       title: "Lines asked for",
-      sub: plural(lines.length, "line") + " with the route each is bought on",
+      sub: `${plural(lines.length, "line")} with the route each is bought on`,
       body: `<div class="table-wrap"><table class="table">
-        <thead><tr>${this.th("item", "Item")}${this.th("quantity", "Quantity")}${this.th("needed_by", "Needed by")}${this.th("route", "How it is bought")}${this.th("reason", "Why this route")}<th>For</th></tr></thead>
+        <thead><tr>${this.th("item", "Item")}${this.th("quantity", "Quantity", 'class="num"')}${this.th("needed_by", "Needed by")}${this.th("route", "How it is bought")}${this.th("reason", "Why this route")}<th>For</th></tr></thead>
         <tbody>${lines.map((l) => `
           <tr>
-            <td>${this.esc(l.name)}<div class="cell-muted" style="font-size:11.5px;">${this.esc(l.item_code || "free text")}</div></td>
-            <td>${this.esc(formatQty(l.qty))} <span class="cell-muted">${this.esc(l.uom || "")}</span>${l.suggestion ? `<div class="cell-muted" style="font-size:11px;">suggested ${this.esc(formatQty(l.suggested_qty))}: ${this.esc(l.suggestion)}</div>` : ""}</td>
-            <td class="cell-muted nowrap">${formatDate(l.need_by)}</td>
+            <td>${this.esc(l.name)}<div class="cell-muted">${this.esc(l.item_code || "free text")}</div></td>
+            <td class="num"><span class="u-nowrap">${this.esc(formatQty(l.qty))} <span class="cell-muted">${this.esc(l.uom || "")}</span></span>${l.suggestion ? `<div class="cell-muted">suggested ${this.esc(formatQty(l.suggested_qty))}: ${this.esc(l.suggestion)}</div>` : ""}</td>
+            <td class="cell-muted u-nowrap">${formatDate(l.need_by)}</td>
             ${this.routeCell(l)}
             ${this.reasonCell(l)}
             ${this.sourceCell(l)}

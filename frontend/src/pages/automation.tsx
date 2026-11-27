@@ -5,9 +5,9 @@ import { Button } from "../components/ui/button";
 import { Card, CardBody, CardHeader, PageTitle } from "../components/ui/card";
 import { Field, Input } from "../components/ui/input";
 import { Table, Td, Th } from "../components/ui/table";
+import { TabPanel, Tabs } from "../components/ui/tabs";
 import { api } from "../lib/api";
 import { can, useMe } from "../lib/me";
-import { cn } from "../lib/utils";
 import { CapabilitiesCard } from "./automation-capabilities";
 import { PendingChanges, select } from "./setup-shared";
 
@@ -52,11 +52,13 @@ export function AutomationPage() {
 	// behind a tab.
 	const [tab, setTab] = useState("decisions");
 
+	const [busy, setBusy] = useState(false);
 	async function call(path: string, json: unknown) {
 		if (!reason.trim()) {
 			setError("Write the reason for the change first.");
 			return;
 		}
+		setBusy(true);
 		try {
 			await api(path, { method: "PUT", json });
 			setError("");
@@ -66,6 +68,8 @@ export function AutomationPage() {
 			await queryClient.invalidateQueries({ queryKey: ["setup-pending"] });
 		} catch (e) {
 			setError((e as Error).message);
+		} finally {
+			setBusy(false);
 		}
 	}
 	const d = data.data;
@@ -113,6 +117,7 @@ export function AutomationPage() {
 					</div>
 					<Button
 						variant={d.kill_switch ? "outline" : "danger"}
+						disabled={busy}
 						onClick={() =>
 							call("/api/setup/automation-kill-switch", {
 								on: !d.kill_switch,
@@ -141,154 +146,160 @@ export function AutomationPage() {
 				</p>
 			) : null}
 			<PendingChanges />
-			<div
-				className="mb-4 flex flex-wrap gap-2"
-				role="tablist"
-				aria-label="Automation jobs"
-			>
-				{[
-					{ id: "decisions", label: "Decision levels" },
-					{ id: "capabilities", label: "AI capabilities" },
-				].map((t) => (
-					<button
-						key={t.id}
-						type="button"
-						role="tab"
-						aria-selected={tab === t.id}
-						onClick={() => setTab(t.id)}
-						className={cn(
-							"cursor-pointer rounded-md px-3 py-1.5 text-sm min-h-9 transition-colors",
-							tab === t.id
-								? "bg-primary/10 font-medium text-primary"
-								: "border border-border bg-background text-foreground hover:bg-muted",
-						)}
-					>
-						{t.label}
-					</button>
-				))}
-			</div>
-			{tab === "decisions" ? (
-				<Card>
-					<CardHeader className="font-medium">Decisions</CardHeader>
-					<Table>
-						<thead>
-							<tr>
-								<Th>Decision</Th>
-								<Th>Level</Th>
-								<Th>Value cap (₹)</Th>
-								<Th>Confidence at least</Th>
-								<Th>Wrong rate at most</Th>
-								<Th>Last 30 days</Th>
-								<Th />
-							</tr>
-						</thead>
-						<tbody>
-							{d.decisions.map((row) => {
-								const edit = edits[row.decision_type] ?? {};
-								const level = edit.level ?? row.level;
-								const cap = edit.value_cap ?? row.value_cap ?? "";
-								const conf = edit.min_confidence ?? row.min_confidence ?? "";
-								const wrong = edit.max_wrong_rate ?? row.max_wrong_rate ?? "";
-								const set = (patch: Partial<Decision>) =>
-									setEdits({
-										...edits,
-										[row.decision_type]: { ...edit, ...patch },
-									});
-								return (
-									<tr key={row.decision_type}>
-										<Td>
-											{row.label}
-											<div className="text-xs text-muted-foreground">
-												{row.locked ? row.note : row.help}
-											</div>
-										</Td>
-										<Td className="w-64">
-											{row.locked ? (
-												<Badge tone="info">person only</Badge>
-											) : (
-												<select
-													className={select}
-													value={level}
-													onChange={(e) => set({ level: e.target.value })}
-												>
-													{row.levels.map((l) => (
-														<option key={l} value={l}>
-															{LEVEL_LABEL[l] ?? l}
-														</option>
-													))}
-												</select>
-											)}
-										</Td>
-										{row.locked || row.decision_type === "po.send" ? (
-											<Td colSpan={3} className="text-xs text-muted-foreground">
-												{row.note}
+			<Tabs
+				id="automation"
+				className="mb-4"
+				label="Automation jobs"
+				groups={[
+					{
+						tabs: [
+							{ id: "decisions", label: "Decision levels" },
+							{ id: "capabilities", label: "AI capabilities" },
+						],
+					},
+				]}
+				active={tab}
+				onChange={setTab}
+			/>
+			<TabPanel id="automation" tab={tab}>
+				{tab === "decisions" ? (
+					<Card>
+						<CardHeader className="font-medium">Decisions</CardHeader>
+						<Table>
+							<thead>
+								<tr>
+									<Th>Decision</Th>
+									<Th>Level</Th>
+									<Th>Value cap (₹)</Th>
+									<Th>Confidence at least</Th>
+									<Th>Wrong rate at most</Th>
+									<Th>Last 30 days</Th>
+									<Th />
+								</tr>
+							</thead>
+							<tbody>
+								{d.decisions.map((row) => {
+									const edit = edits[row.decision_type] ?? {};
+									const level = edit.level ?? row.level;
+									const cap = edit.value_cap ?? row.value_cap ?? "";
+									const conf = edit.min_confidence ?? row.min_confidence ?? "";
+									const wrong = edit.max_wrong_rate ?? row.max_wrong_rate ?? "";
+									const set = (patch: Partial<Decision>) =>
+										setEdits({
+											...edits,
+											[row.decision_type]: { ...edit, ...patch },
+										});
+									return (
+										<tr key={row.decision_type}>
+											<Td>
+												{row.label}
+												<div className="text-xs text-muted-foreground">
+													{row.locked ? row.note : row.help}
+												</div>
 											</Td>
-										) : (
-											<>
-												<Td>
-													<Input
-														inputMode="decimal"
-														value={cap}
-														placeholder="no cap"
-														onChange={(e) => set({ value_cap: e.target.value })}
-													/>
-												</Td>
-												<Td>
-													<Input
-														inputMode="decimal"
-														value={conf}
-														onChange={(e) =>
-															set({ min_confidence: e.target.value })
-														}
-													/>
-												</Td>
-												<Td>
-													<Input
-														inputMode="decimal"
-														value={wrong}
-														onChange={(e) =>
-															set({ max_wrong_rate: e.target.value })
-														}
-													/>
-												</Td>
-											</>
-										)}
-										<Td>
-											{row.record.automatic} automatic
-											{row.record.wrong ? (
-												<span className="text-danger">
-													, {row.record.wrong} wrong
-												</span>
-											) : null}
-										</Td>
-										<Td>
-											{row.locked ? null : (
-												<Button
-													variant="outline"
-													disabled={!edits[row.decision_type]}
-													onClick={() =>
-														call(`/api/setup/automation/${row.decision_type}`, {
-															level,
-															value_cap: cap === "" ? null : cap,
-															min_confidence: conf === "" ? "0.9" : conf,
-															max_wrong_rate: wrong === "" ? "0.02" : wrong,
-															reason: reason.trim(),
-														})
-													}
+											<Td className="w-72">
+												{row.locked ? (
+													<Badge tone="info">person only</Badge>
+												) : (
+													<select
+														className={select}
+														aria-label={`${row.label}: level`}
+														value={level}
+														onChange={(e) => set({ level: e.target.value })}
+													>
+														{row.levels.map((l) => (
+															<option key={l} value={l}>
+																{LEVEL_LABEL[l] ?? l}
+															</option>
+														))}
+													</select>
+												)}
+											</Td>
+											{row.locked || row.decision_type === "po.send" ? (
+												<Td
+													colSpan={3}
+													className="text-xs text-muted-foreground"
 												>
-													Save
-												</Button>
+													{row.note}
+												</Td>
+											) : (
+												<>
+													<Td>
+														<Input
+															inputMode="decimal"
+															className="w-28"
+															aria-label={`${row.label}: value cap`}
+															value={cap}
+															placeholder="no cap"
+															onChange={(e) =>
+																set({ value_cap: e.target.value })
+															}
+														/>
+													</Td>
+													<Td>
+														<Input
+															inputMode="decimal"
+															className="w-28"
+															aria-label={`${row.label}: confidence at least`}
+															value={conf}
+															onChange={(e) =>
+																set({ min_confidence: e.target.value })
+															}
+														/>
+													</Td>
+													<Td>
+														<Input
+															inputMode="decimal"
+															className="w-28"
+															aria-label={`${row.label}: wrong rate at most`}
+															value={wrong}
+															onChange={(e) =>
+																set({ max_wrong_rate: e.target.value })
+															}
+														/>
+													</Td>
+												</>
 											)}
-										</Td>
-									</tr>
-								);
-							})}
-						</tbody>
-					</Table>
-				</Card>
-			) : (
-				<CapabilitiesCard reason={reason} />
-			)}
+											<Td className="whitespace-nowrap">
+												{row.record.automatic} automatic
+												{row.record.wrong ? (
+													<span className="text-danger">
+														, {row.record.wrong} wrong
+													</span>
+												) : null}
+											</Td>
+											<Td>
+												{row.locked ? null : (
+													<Button
+														variant="outline"
+														disabled={busy || !edits[row.decision_type]}
+														onClick={() =>
+															call(
+																`/api/setup/automation/${row.decision_type}`,
+																{
+																	level,
+																	value_cap: cap === "" ? null : cap,
+																	min_confidence: conf === "" ? "0.9" : conf,
+																	max_wrong_rate: wrong === "" ? "0.02" : wrong,
+																	reason: reason.trim(),
+																},
+															)
+														}
+													>
+														Save
+													</Button>
+												)}
+											</Td>
+										</tr>
+									);
+								})}
+							</tbody>
+						</Table>
+					</Card>
+				) : (
+					<CapabilitiesCard reason={reason} />
+				)}
+			</TabPanel>
 		</>
 	);
 }

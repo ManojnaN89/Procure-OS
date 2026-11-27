@@ -131,6 +131,10 @@ export function GoLive(shared: Shared) {
 							</tbody>
 						</Table>
 					</>
+				) : state.isError ? (
+					<p role="alert" className="text-sm text-danger-text">
+						The company state could not load. Reload the page to try again.
+					</p>
 				) : (
 					<p className="text-sm text-muted-foreground">Loading…</p>
 				)}
@@ -145,8 +149,18 @@ export function GoLive(shared: Shared) {
 							{readiness.data.warnings}{" "}
 							{readiness.data.warnings === 1 ? "warning" : "warnings"}.
 						</span>
-					) : null}
-					<Button variant="outline" onClick={() => readiness.refetch()}>
+					) : readiness.isError ? (
+						<span role="alert" className="text-danger-text">
+							Readiness could not be checked. Try again.
+						</span>
+					) : (
+						<span className="text-muted-foreground">Checking…</span>
+					)}
+					<Button
+						variant="outline"
+						disabled={readiness.isFetching}
+						onClick={() => readiness.refetch()}
+					>
 						Check again
 					</Button>
 				</div>
@@ -202,7 +216,7 @@ export function GoLive(shared: Shared) {
 					>
 						{readiness.data?.ready
 							? "Propose going live"
-							: `Not ready: ${readiness.data?.blockers ?? 0} blockers`}
+							: `Not ready: ${readiness.data?.blockers ?? 0} ${readiness.data?.blockers === 1 ? "blocker" : "blockers"}`}
 					</Button>
 				</Section>
 			) : null}

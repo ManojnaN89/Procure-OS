@@ -4,10 +4,12 @@ import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { Card, CardBody, CardHeader, PageTitle } from "../components/ui/card";
 import { Field, Input } from "../components/ui/input";
+import { LoadState } from "../components/ui/state";
 import { Table, Td, Th } from "../components/ui/table";
+import { TabPanel, Tabs } from "../components/ui/tabs";
 import { api } from "../lib/api";
+import { formatInr } from "../lib/format";
 import { can, useMe } from "../lib/me";
-import { cn } from "../lib/utils";
 import { ApprovalChains, Approvers } from "./setup-approvals";
 import {
 	BuyingRoute,
@@ -144,41 +146,18 @@ export function SetupPage() {
 					aria-label="Setup sections"
 					className="lg:sticky lg:top-[72px] lg:pr-1"
 				>
-					{groups.map((g) => (
-						<div key={g.title} className="mb-4 last:mb-0">
-							<div className="mb-1 px-2 text-xs text-muted-foreground">
-								{g.title}
-							</div>
-							<div
-								className="flex flex-wrap gap-1 lg:flex-col"
-								role="tablist"
-								aria-label={g.title}
-							>
-								{g.tabs.map((t) => (
-									<button
-										key={t.id}
-										type="button"
-										role="tab"
-										aria-selected={active === t.id}
-										onClick={() => {
-											setTab(t.id);
-											setError("");
-										}}
-										className={cn(
-											"cursor-pointer rounded-md px-3 py-1.5 text-left text-sm min-h-9 transition-colors",
-											active === t.id
-												? "bg-primary/10 font-medium text-primary"
-												: "border border-border bg-background text-foreground hover:bg-muted lg:border-transparent lg:bg-transparent",
-										)}
-									>
-										{t.label}
-									</button>
-								))}
-							</div>
-						</div>
-					))}
+					<Tabs
+						id="setup"
+						groups={groups}
+						active={active}
+						vertical
+						onChange={(t) => {
+							setTab(t);
+							setError("");
+						}}
+					/>
 				</nav>
-				<div className="min-w-0">
+				<TabPanel id="setup" tab={active} className="min-w-0">
 					{active === "people" ? <PeopleTab {...shared} /> : null}
 					{active === "roles" ? <RolesTab {...shared} /> : null}
 					{active === "approvers" ? <Approvers {...shared} /> : null}
@@ -193,7 +172,7 @@ export function SetupPage() {
 					{active === "policies" ? <Policies {...shared} /> : null}
 					{active === "history" ? <History /> : null}
 					{active === "golive" ? <GoLive {...shared} /> : null}
-				</div>
+				</TabPanel>
 			</div>
 		</>
 	);
@@ -222,6 +201,8 @@ function PeopleTab(shared: Shared) {
 		max_value: "",
 	});
 	const [manager, setManager] = useState({ user_id: "", manager_code: "" });
+	// one change at a time: the list first, then the one form the person picks
+	const [job, setJob] = useState("add");
 	const addPerson = useChange(shared, "setup-people", (reason) =>
 		api("/api/setup/people", { method: "POST", json: { ...add, reason } }),
 	);
@@ -279,6 +260,8 @@ function PeopleTab(shared: Shared) {
 		</select>
 	);
 
+	if (!data.data) return <LoadState failed={data.isError} what="The people" />;
+
 	return (
 		<>
 			<Card className="mb-4">
@@ -330,7 +313,7 @@ function PeopleTab(shared: Shared) {
 									{p.limits.map((l) => (
 										<div key={l.id} className="flex items-center gap-2">
 											<span>
-												{l.document}: ₹{l.max_value}
+												{docName(l.document)}: {formatInr(l.max_value)}
 											</span>
 											<button
 												type="button"
@@ -381,10 +364,30 @@ function PeopleTab(shared: Shared) {
 					</tbody>
 				</Table>
 			</Card>
-			<div className="grid gap-4 lg:grid-cols-2 xl:grid-cols-4">
-				<Card>
-					<CardHeader className="font-medium">Add a person</CardHeader>
-					<CardBody className="space-y-3">
+			<Card>
+				<CardHeader className="flex flex-wrap items-center gap-2 font-medium">
+					<span className="mr-2">Change people</span>
+					<fieldset className="flex flex-wrap gap-1">
+						<legend className="sr-only">What to change</legend>
+						{PEOPLE_JOBS.map(([id, label]) => (
+							<button
+								key={id}
+								type="button"
+								aria-pressed={job === id}
+								onClick={() => setJob(id)}
+								className={
+									job === id
+										? "min-h-9 cursor-pointer rounded-md bg-primary/10 px-3 py-1.5 text-sm font-medium text-primary"
+										: "min-h-9 cursor-pointer rounded-md border border-border bg-background px-3 py-1.5 text-sm font-normal hover:bg-muted"
+								}
+							>
+								{label}
+							</button>
+						))}
+					</fieldset>
+				</CardHeader>
+				{job === "add" ? (
+					<CardBody className="grid max-w-3xl gap-3 md:grid-cols-2">
 						<Field label="Email">
 							<Input
 								type="email"
@@ -419,12 +422,18 @@ function PeopleTab(shared: Shared) {
 								))}
 							</select>
 						</Field>
-						<Button onClick={() => addPerson.mutate()}>Add person</Button>
+						<div className="md:col-span-2">
+							<Button
+								disabled={addPerson.isPending}
+								onClick={() => addPerson.mutate()}
+							>
+								Add person
+							</Button>
+						</div>
 					</CardBody>
-				</Card>
-				<Card>
-					<CardHeader className="font-medium">Give another role</CardHeader>
-					<CardBody className="space-y-3">
+				) : null}
+				{job === "role" ? (
+					<CardBody className="grid max-w-3xl gap-3 md:grid-cols-2">
 						<Field label="Person">
 							{userSelect(grant.user_id, (v) =>
 								setGrant({ ...grant, user_id: v }),
@@ -449,14 +458,18 @@ function PeopleTab(shared: Shared) {
 								}
 							/>
 						</Field>
-						<Button variant="outline" onClick={() => giveRole.mutate()}>
-							Give role
-						</Button>
+						<div className="md:col-span-2">
+							<Button
+								disabled={giveRole.isPending}
+								onClick={() => giveRole.mutate()}
+							>
+								Give role
+							</Button>
+						</div>
 					</CardBody>
-				</Card>
-				<Card>
-					<CardHeader className="font-medium">Set an approval limit</CardHeader>
-					<CardBody className="space-y-3">
+				) : null}
+				{job === "limit" ? (
+					<CardBody className="grid max-w-3xl gap-3 md:grid-cols-2">
 						<Field label="Person">
 							{userSelect(limit.user_id, (v) =>
 								setLimit({ ...limit, user_id: v }),
@@ -471,7 +484,9 @@ function PeopleTab(shared: Shared) {
 								}
 							>
 								{(data.data?.documents ?? []).map((d) => (
-									<option key={d}>{d}</option>
+									<option key={d} value={d}>
+										{docName(d)}
+									</option>
 								))}
 							</select>
 						</Field>
@@ -484,14 +499,18 @@ function PeopleTab(shared: Shared) {
 								}
 							/>
 						</Field>
-						<Button variant="outline" onClick={() => setLimitMutation.mutate()}>
-							Set limit
-						</Button>
+						<div className="md:col-span-2">
+							<Button
+								disabled={setLimitMutation.isPending}
+								onClick={() => setLimitMutation.mutate()}
+							>
+								Set limit
+							</Button>
+						</div>
 					</CardBody>
-				</Card>
-				<Card>
-					<CardHeader className="font-medium">Who they report to</CardHeader>
-					<CardBody className="space-y-3">
+				) : null}
+				{job === "manager" ? (
+					<CardBody className="grid max-w-3xl gap-3 md:grid-cols-2">
 						<Field label="Person">
 							{userSelect(manager.user_id, (v) =>
 								setManager({ ...manager, user_id: v }),
@@ -513,18 +532,36 @@ function PeopleTab(shared: Shared) {
 								))}
 							</select>
 						</Field>
-						<Button
-							variant="outline"
-							onClick={() => setManagerMutation.mutate()}
-						>
-							Set manager
-						</Button>
+						<div className="md:col-span-2">
+							<Button
+								disabled={setManagerMutation.isPending}
+								onClick={() => setManagerMutation.mutate()}
+							>
+								Set manager
+							</Button>
+						</div>
 					</CardBody>
-				</Card>
-			</div>
+				) : null}
+			</Card>
 		</>
 	);
 }
+
+const PEOPLE_JOBS: [string, string][] = [
+	["add", "Add a person"],
+	["role", "Give another role"],
+	["limit", "Set an approval limit"],
+	["manager", "Who they report to"],
+];
+
+// The documents an approval limit is set for, in words; a document added later shows its code.
+const DOC_NAMES: Record<string, string> = {
+	request: "Purchase requests",
+	po: "Purchase orders",
+	invoice: "Invoices",
+	payment_run: "Payment runs",
+};
+const docName = (d: string) => DOC_NAMES[d] ?? d.replace(/_/g, " ");
 
 const GROUPS: [string, string][] = [
 	["request", "Requests"],
@@ -547,14 +584,7 @@ function RolesTab(shared: Shared) {
 		queryFn: () => api<Roles>("/api/setup/roles"),
 	});
 	const [drafts, setDrafts] = useState<Record<string, string[]>>({});
-	if (!data.data)
-		return (
-			<CardBody className={data.isError ? "text-danger" : undefined}>
-				{data.isError
-					? "The roles could not load. Reload the page to try again."
-					: "Loading."}
-			</CardBody>
-		);
+	if (!data.data) return <LoadState failed={data.isError} what="The roles" />;
 	const perms = data.data.permissions;
 
 	async function saveRole(role: string) {

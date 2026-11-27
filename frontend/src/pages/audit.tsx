@@ -3,6 +3,7 @@ import { type FormEvent, Fragment, useState } from "react";
 import { Button } from "../components/ui/button";
 import { Card, CardBody, PageTitle } from "../components/ui/card";
 import { Field, Input } from "../components/ui/input";
+import { ListStatus } from "../components/ui/state";
 import { Table, Td, Th } from "../components/ui/table";
 import { api } from "../lib/api";
 import { formatDateTime } from "../lib/format";
@@ -32,7 +33,7 @@ export function AuditPage() {
 	const query = new URLSearchParams(
 		Object.entries(filters).filter(([, v]) => v),
 	).toString();
-	const { data, isLoading } = useQuery({
+	const { data, isLoading, isError } = useQuery({
 		queryKey: ["audit", query],
 		queryFn: () => api<AuditRow[]>(`/api/admin/audit?${query}`),
 	});
@@ -97,7 +98,7 @@ export function AuditPage() {
 				</CardBody>
 			</Card>
 			<Card>
-				{isLoading ? <CardBody>Loading…</CardBody> : null}
+				<ListStatus loading={isLoading} failed={isError} />
 				<Table>
 					<thead>
 						<tr>

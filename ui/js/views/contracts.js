@@ -3,6 +3,21 @@
  * standard, budget and market evidence each keep their own section. All figures and allowed actions come from the API;
  * a price version changes only through the maker/checker endpoints, never through AI or a browser calculation.
  */
+
+/** A stored percentage as people read it (3.3846 reads 3.4); the figure is the server's, only its digits are cut. */
+function contractPct(value) {
+  if (value === null || value === undefined || value === "") return "—";
+  const n = Number(value);
+  return Number.isFinite(n) ? n.toLocaleString(AppConfig.currencyLocale, { maximumFractionDigits: 1 }) : String(value);
+}
+
+/** A month the API sends as "2026-11", in words ("Nov 2026"). */
+function contractMonth(value) {
+  const found = /^(\d{4})-(\d{2})$/.exec(String(value || ""));
+  if (!found) return String(value || "");
+  return new Date(Number(found[1]), Number(found[2]) - 1, 1).toLocaleDateString(AppConfig.currencyLocale, { month: "short", year: "numeric" });
+}
+
 const PriceView = {
   async open(box, item, location) {
     if (!box) return;
@@ -10,7 +25,7 @@ const PriceView = {
     let price;
     try { price = await API.getJSON(`/api/items/${encodeURIComponent(item)}/prices${location ? `?location=${encodeURIComponent(location)}` : ""}`); }
     catch {
-      if (document.body.contains(box)) box.innerHTML = UI.errorState({ title: "The prices could not load", text: "Reload the page to try again.", compact: true });
+      if (document.body.contains(box)) box.innerHTML = UI.errorState({ title: "The prices could not load", text: "Reload the page to try again." });
       return;
     }
     if (!document.body.contains(box)) return;
@@ -18,20 +33,23 @@ const PriceView = {
     const table = (heads, rows) => `<div class="table-wrap"><table class="data-table"><thead><tr>${heads.map((head) => `<th>${head}</th>`).join("")}</tr></thead><tbody>${rows.join("")}</tbody></table></div>`;
     const section = (title, body, sub = "") => `<div class="section-title">${title}</div>${sub ? `<p class="help">${sub}</p>` : ""}${body}`;
     const empty = (text) => `<p class="cell-muted">${text}</p>`;
+    const gap = (g) => g.gap_inr !== null
+      ? `${formatCurrency(g.gap_inr)} per unit (${e(contractPct(g.gap_pct))}%), ${g.above_thresholds ? "above" : "below"} the thresholds`
+      : e(g.why);
     box.innerHTML = UI.card({
       title: `Prices of ${e(price.item.name)} (${e(price.item.code)})${price.location ? ` at ${e(price.location)}` : ""}`,
       sub: "Evidence only. No screen changes a price from a benchmark or an AI suggestion.",
       actions: '<button type="button" class="btn btn-sm" id="closePriceView">Close</button>',
       body: `${section("Contract prices in force here", price.contract_prices.length ? table(["Contract", "Price", "Market gap"], price.contract_prices.map((contract) => `<tr>
         <td>${e(contract.contract)}<div class="help">Supplier ${e(contract.supplier)} · version ${e(contract.version)} · ${e(contract.where)}</div></td><td>${formatCurrency(contract.price)}</td>
-        <td>${contract.market_gap.gap_inr !== null ? `${formatCurrency(contract.market_gap.gap_inr)} per unit (${e(contract.market_gap.gap_pct)}%), ${contract.market_gap.above_thresholds ? "above" : "below"} the thresholds` : e(contract.market_gap.why)}<div class="help">${e(contract.market_gap.rule)}</div></td>
+        <td>${gap(contract.market_gap)}<div class="help">${e(UI.ruleWords(contract.market_gap.rule))}</div></td>
       </tr>`)) : empty("No contract price applies here."), "The price in force is the active contract version. The market gap is evidence, not a replacement price.")}
       ${section("Confirmed quotes still valid", price.quotes.length ? table(["RFQ and supplier", "Price", "Valid until"], price.quotes.map((quote) => `<tr><td>${e(quote.rfq)}<div class="help">${e(quote.supplier)}</div></td><td>${formatCurrency(quote.price)}</td><td>${quote.valid_until ? e(formatDate(quote.valid_until)) : "—"}</td></tr>`)) : empty("No valid quote."))}
       ${section("Last price paid", price.last_paid ? `<p>${formatCurrency(price.last_paid.price)} on ${e(price.last_paid.order)}${price.last_paid.date ? `, ${e(formatDate(price.last_paid.date))}` : ""}</p>` : empty("Never ordered."))}
-      ${section("Prices paid, last twelve months", price.price_history.length ? table(["Month", "Orders and quantity", "Average", "Range"], price.price_history.map((history) => `<tr><td>${e(history.month)}</td><td>${e(history.orders)} orders<div class="help">${e(history.qty)}</div></td><td>${formatCurrency(history.avg_price)}</td><td>${formatCurrency(history.low)} – ${formatCurrency(history.high)}</td></tr>`)) : empty("No orders in the last twelve months."))}
+      ${section("Prices paid, last twelve months", price.price_history.length ? table(["Month", "Orders and quantity", "Average", "Range"], price.price_history.map((history) => `<tr><td>${e(contractMonth(history.month))}</td><td>${e(plural(history.orders, "order"))}<div class="help">${e(formatQty(history.qty))} ${e(price.item.uom || "")}</div></td><td>${formatCurrency(history.avg_price)}</td><td>${formatCurrency(history.low)} – ${formatCurrency(history.high)}</td></tr>`)) : empty("No orders in the last twelve months."))}
       ${section("Standard price", `<p>${price.standard_price ? formatCurrency(price.standard_price) : "Not set"}</p>`)}
       ${section("Budget or target price", `<p class="cell-muted">${e(price.budget_price || "Not set")}</p>`)}
-      ${section("Market benchmarks", price.benchmarks.length ? table(["Date and region", "Price", "Source and status", "Counts"], price.benchmarks.map((benchmark) => `<tr><td>${e(formatDate(benchmark.effective_date))}<div class="help">${e(benchmark.region_name)}</div></td><td>${formatCurrency(benchmark.price)}<div class="help">${e(benchmark.uom)}</div></td><td>${e(benchmark.source_name)}<div class="help">${e(benchmark.status)}</div></td><td>${benchmark.counts ? "Yes" : `No: ${e(benchmark.why)}`}</td></tr>`)) : empty("No benchmark on file."), "Benchmarks are evidence only and never set an estimate, contract price or order price.")}`,
+      ${section("Market benchmarks", price.benchmarks.length ? table(["Date and region", "Price", "Source and status", "Counts"], price.benchmarks.map((benchmark) => `<tr><td>${e(formatDate(benchmark.effective_date))}<div class="help">${e(benchmark.region_name)}</div></td><td>${formatCurrency(benchmark.price)}<div class="help">${e(benchmark.uom)}</div></td><td>${e(benchmark.source_name)}<div class="help">${e(ContractsView.BENCHMARK_WORDS[benchmark.status] || benchmark.status)}</div></td><td>${benchmark.counts ? "Yes" : `No: ${e(benchmark.why)}`}</td></tr>`)) : empty("No benchmark on file."), "Benchmarks are evidence only and never set an estimate, contract price or order price.")}`,
     });
     box.querySelector("#closePriceView").addEventListener("click", () => { box.innerHTML = ""; });
   },
@@ -40,6 +58,9 @@ const PriceView = {
 const ContractsView = {
   tab: "contracts",
   forming: false,
+
+  BENCHMARK_WORDS: { verified: "Verified", unverified: "Not verified yet", rejected: "Rejected" },
+  BASIS_WORDS: { delivered: "Delivered", ex_works: "Ex works" },
 
   esc(value) {
     return String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -53,7 +74,39 @@ const ContractsView = {
     const tones = { active: "done", draft: "waiting", expired: "blocked", closed: "muted", cancelled: "blocked" };
     const words = { active: "Active", draft: "Draft", expired: "Expired", closed: "Closed", cancelled: "Cancelled" };
     const key = String(status || "draft").toLowerCase();
-    return UI.pill(words[key] || this.esc(key), tones[key] || "draft");
+    return UI.pill(words[key] || key, tones[key] || "draft");
+  },
+
+  /** The server's refusal in words: its `detail` (a sentence, or the list a form check sends), else the fallback. */
+  detailText(data, fallback) {
+    const d = data && data.detail;
+    if (typeof d === "string" && d) return d;
+    if (Array.isArray(d) && d.length) return d.map((x) => (x && x.msg) || String(x)).join("; ");
+    return fallback;
+  },
+
+  /**
+   * One write: the button is disabled while it runs and comes back after; a refusal (an Error with the server's words)
+   * is written in `note`, beside the button.
+   */
+  async run(button, note, fn) {
+    if (!button || button.disabled) return;
+    if (note) note.textContent = "";
+    button.disabled = true;
+    try {
+      await fn();
+    } catch (err) {
+      const text = err instanceof TypeError ? "The server could not be reached. Nothing was changed." : (err && err.message) || "That did not work.";
+      if (note) note.textContent = text;
+    } finally {
+      if (button.isConnected) button.disabled = false;
+    }
+  },
+
+  async post(path, body, fallback) {
+    const result = await API.postJSON(path, body);
+    if (!result.ok) throw new Error(this.detailText(result.data, fallback));
+    return result.data;
   },
 
   async render(container, params) {
@@ -62,25 +115,33 @@ const ContractsView = {
     return this.list(container);
   },
 
+  /** The list, and the market prices beside it for a person who may see prices: one page, two tabs. */
   async list(container) {
     this.forming = false;
-    const market = this.may("price.view") && this.tab === "market";
+    const prices = this.may("price.view");
+    if (!prices) this.tab = "contracts";
+    const tabs = [{ key: "contracts", label: "Contracts", html: `<div id="contractForm"></div><div id="tableWrap">${UI.loadingState(5, "Loading contracts.")}</div>` }];
+    if (prices) tabs.push({ key: "market", label: "Market prices", html: `<div id="marketWrap">${UI.loadingState(5, "Loading market prices.")}</div>` });
     container.innerHTML = `
       <div class="page-header page-header-row">
         <div><h1>Contracts</h1><p>Rate contracts, agreed terms, price versions and the room left under each ceiling</p></div>
-        ${!market && this.may("contract.manage") ? '<div class="page-actions"><button type="button" class="btn btn-primary" id="newContractBtn"><i class="ti ti-plus" aria-hidden="true"></i>Store contract</button></div>' : ""}
+        ${this.may("contract.manage") ? `<div class="page-actions"><button type="button" class="btn btn-primary" id="newContractBtn"${this.tab === "market" ? " hidden" : ""}><i class="ti ti-plus" aria-hidden="true"></i>Store contract</button></div>` : ""}
       </div>
-      <div class="cell-muted" id="contractSummary" role="status" aria-live="polite"></div>
-      <div class="tabs" id="contractTabs" role="tablist" aria-label="Contract views">
-        <button type="button" class="tab${market ? "" : " active"}" data-tab="contracts" role="tab" aria-selected="${!market}">Contracts</button>
-        ${this.may("price.view") ? '<button type="button" class="tab${market ? " active" : ""}" data-tab="market" role="tab" aria-selected="' + market + '">Market prices</button>' : ""}
-      </div>
-      <div id="contractForm"></div>
-      <div id="tableWrap">${UI.loadingState(5, market ? "Loading market prices." : "Loading contracts.")}</div>`;
-    container.querySelectorAll("#contractTabs .tab").forEach((tab) => tab.addEventListener("click", () => { this.tab = tab.dataset.tab; this.list(container); }));
-    if (market) return this.market(document.getElementById("tableWrap"));
+      <div class="cell-muted u-mb-3" id="contractSummary" role="status" aria-live="polite"></div>
+      ${UI.tabs("contractTabs", tabs, this.tab)}`;
     const add = document.getElementById("newContractBtn");
     if (add) add.addEventListener("click", () => this.onboarding(document.getElementById("contractForm")));
+    let marketLoaded = false;
+    const show = (key) => {
+      this.tab = key;
+      if (add) add.hidden = key === "market"; // the market tab has its own primary action
+      if (key === "market" && !marketLoaded) {
+        marketLoaded = true;
+        this.market(document.getElementById("marketWrap"));
+      }
+    };
+    container.querySelectorAll('[data-tabs="contractTabs"]').forEach((button) => button.addEventListener("click", () => show(button.dataset.tab)));
+    if (this.tab === "market") show("market");
     await this.loadList();
   },
 
@@ -142,105 +203,117 @@ const ContractsView = {
     });
     if (!active.length) box.querySelector("#contractCreateForm").insertAdjacentHTML("afterbegin", UI.callout("warning", "No active supplier is available", "Activate a supplier before storing a contract with it."));
     box.querySelector("#cancelContract").addEventListener("click", () => { this.forming = false; box.innerHTML = ""; });
-    box.querySelector("#contractCreateForm").addEventListener("submit", async (event) => {
+    box.querySelector("#contractCreateForm").addEventListener("submit", (event) => {
       event.preventDefault();
       const form = event.currentTarget;
-      const note = box.querySelector("#contractCreateNote");
-      const data = Object.fromEntries(new FormData(form).entries());
-      const result = await API.postJSON("/api/contracts", data).catch(() => ({ ok: false, data: { detail: "The server could not be reached. Nothing was stored." } }));
-      if (!result.ok) { note.textContent = result.data.detail || "The contract was not stored."; return; }
-      this.forming = false;
-      UI.toast("Contract stored as a draft. Add its prices next.", "success");
-      window.location.hash = `#/contracts/${encodeURIComponent(result.data.id)}`;
+      this.run(box.querySelector("#saveContract"), box.querySelector("#contractCreateNote"), async () => {
+        const data = await this.post("/api/contracts", Object.fromEntries(new FormData(form).entries()), "The contract was not stored.");
+        this.forming = false;
+        UI.toast("Contract stored as a draft. Add its prices next.", "success");
+        window.location.hash = `#/contracts/${encodeURIComponent(data.id)}`;
+      });
     });
   },
 
+  /** Market prices: the benchmarks on file, and (for a person who enters them) a form and an upload, folded away. */
   async market(wrap) {
+    if (!wrap) return;
     let data;
     try { data = await API.getJSON("/api/benchmarks"); }
-    catch { wrap.innerHTML = UI.errorState({ title: "Market prices could not load", text: "Reload the page to try again." }); return; }
+    catch { if (document.body.contains(wrap)) wrap.innerHTML = UI.errorState({ title: "Market prices could not load", text: "Reload the page to try again." }); return; }
     if (!document.body.contains(wrap)) return;
     const e = this.esc;
     const tones = { verified: "done", unverified: "waiting", rejected: "blocked" };
     const kinds = [["index", "Index"], ["price_list", "Price list"], ["market_survey", "Market survey"], ["other", "Other"]];
+    const kindWords = Object.fromEntries(kinds);
     // Six columns instead of nine: each quiet line under a cell keeps the field the old table carried.
     const rows = data.benchmarks.map((benchmark) => `<tr>
       <td>${e(benchmark.item_name || benchmark.item_code)}<div class="help doc-no">${e(benchmark.item_code)}</div></td>
       <td>${formatCurrency(benchmark.price)} <span class="cell-muted">${e(benchmark.uom)}</span><div class="help">${e(formatDate(benchmark.effective_date))}</div></td>
-      <td>${e(benchmark.region_name)}<div class="help doc-no">${e(String(benchmark.source_kind).replace(/_/g, " "))}</div></td>
-      <td>${e(benchmark.source_name)}${benchmark.source_ref ? `<div class="help">${e(benchmark.source_ref)}</div>` : ""}<div class="help">${e(plural(benchmark.age_days, "day"))} old</div></td>
-      <td>${UI.pill(e(benchmark.status), tones[benchmark.status] || "draft")}${benchmark.rejected_reason ? `<div class="help">${e(benchmark.rejected_reason)}</div>` : ""}${benchmark.verified_by && benchmark.status === "verified" ? `<div class="help">By ${e(benchmark.verified_by)}</div>` : ""}
-        ${data.can_verify && benchmark.status === "unverified" ? `<div class="btn-row" style="margin-top:var(--space-1);"><button type="button" class="btn btn-sm benchmark-verify" data-id="${benchmark.id}">Verify</button><button type="button" class="btn btn-sm benchmark-reject" data-id="${benchmark.id}">Reject</button></div><div id="benchmarkReject-${benchmark.id}" hidden><label class="field"><span>Reason for rejection</span><input class="benchmark-reason" data-id="${benchmark.id}"></label><button type="button" class="btn btn-sm benchmark-reject-send" data-id="${benchmark.id}">Reject benchmark</button></div>` : ""}</td>
+      <td>${e(benchmark.region_name)}<div class="help">${e(this.BASIS_WORDS[benchmark.basis] || String(benchmark.basis || "").replace(/_/g, " "))}</div></td>
+      <td>${e(benchmark.source_name)}<div class="help">${e(kindWords[benchmark.source_kind] || String(benchmark.source_kind || "").replace(/_/g, " "))}${benchmark.source_ref ? ` · ${e(benchmark.source_ref)}` : ""}</div><div class="help">${e(plural(benchmark.age_days, "day"))} old</div></td>
+      <td>${UI.pill(this.BENCHMARK_WORDS[benchmark.status] || benchmark.status, tones[benchmark.status] || "draft")}${benchmark.rejected_reason ? `<div class="help">${e(benchmark.rejected_reason)}</div>` : ""}${benchmark.verified_by && benchmark.status === "verified" ? `<div class="help">By ${e(benchmark.verified_by)}</div>` : ""}
+        ${data.can_verify && benchmark.status === "unverified" ? `<div class="btn-row u-mt-2"><button type="button" class="btn btn-sm benchmark-verify" data-id="${e(benchmark.id)}">Verify</button><button type="button" class="btn btn-sm benchmark-reject" data-id="${e(benchmark.id)}">Reject</button></div><div id="benchmarkReject-${e(benchmark.id)}" hidden><label class="field"><span>Reason for rejection</span><input class="benchmark-reason" data-id="${e(benchmark.id)}"></label><button type="button" class="btn btn-sm benchmark-reject-send" data-id="${e(benchmark.id)}">Reject benchmark</button></div>` : ""}</td>
       <td>${benchmark.counts ? "Yes" : `No: ${e(benchmark.why)}`}</td>
     </tr>`).join("");
-    wrap.innerHTML = `
-      ${data.can_enter ? UI.card({ title: "Add a benchmark", sub: "A second person verifies it. It is evidence only.", body: `<form id="benchmarkAddForm" class="form-grid">
+    const entry = data.can_enter ? `<details class="more" id="benchmarkEntry"${data.benchmarks.length ? "" : " open"}><summary>Add or upload benchmarks</summary>
+      ${UI.card({ title: "Add a benchmark", sub: "A second person verifies it. It is evidence only.", body: `<form id="benchmarkAddForm" class="form-grid">
         <label>Item code<input name="item_code" required></label><label>Price before GST<input name="price" type="number" min="0" step="any" required></label><label>Unit<input name="uom" required></label>
         <label>Basis<select name="basis"><option value="delivered">Delivered</option><option value="ex_works">Ex works</option></select></label><label>Effective date<input name="effective_date" type="date" required></label><label>Region code<input name="region_code" placeholder="Empty: national"></label>
         <label>Source kind<select name="source_kind">${kinds.map(([value, label]) => `<option value="${value}">${label}</option>`).join("")}</select></label><label>Source name<input name="source_name" required></label><label>Source reference<input name="source_ref" placeholder="URL or document"></label><label>Note<input name="note"></label>
         <div class="form-actions"><button type="submit" class="btn btn-primary" id="addBenchmark">Add benchmark</button></div><span id="benchmarkNote" class="field-error" role="alert"></span>
-      </form>` }) : ""}
-      ${data.can_enter ? UI.card({ title: "Upload a sheet", sub: "A faster way to add several benchmarks; each one is still unverified until a second person checks it.", body: `<div class="btn-row"><button type="button" class="btn" id="benchmarkTemplate">Download template</button><label class="btn">Choose sheet<input type="file" id="benchmarkFile" accept=".csv,.xlsx" hidden></label><button type="button" class="btn" id="benchmarkUpload">Upload</button></div><div id="benchmarkUploadResult" role="status"></div>` }) : ""}
+      </form>` })}
+      ${UI.card({ title: "Upload a sheet", sub: "A faster way to add several benchmarks; each one is still unverified until a second person checks it.", body: `<div class="btn-row"><button type="button" class="btn" id="benchmarkTemplate">Download template</button><label class="btn">Choose sheet<input type="file" id="benchmarkFile" accept=".csv,.xlsx" hidden></label><button type="button" class="btn" id="benchmarkUpload">Upload</button></div><div id="benchmarkUploadResult" class="u-mt-2" role="status"></div>` })}
+    </details>` : "";
+    wrap.innerHTML = `${entry}
+      <div id="benchmarkListNote" class="field-error" role="alert"></div>
       ${data.benchmarks.length ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Item</th><th>Price and date</th><th>Region and basis</th><th>Source</th><th>Status</th><th>Counts</th></tr></thead><tbody>${rows}</tbody></table></div>` : UI.emptyState({ title: "No market prices on file", text: data.can_enter ? "Add one above or upload the template." : "A buyer or administrator enters market evidence.", icon: "ti-chart-line" })}`;
-    const note = (text) => { const target = wrap.querySelector("#benchmarkNote"); if (target) target.textContent = text; };
+    const listNote = wrap.querySelector("#benchmarkListNote");
     const add = wrap.querySelector("#benchmarkAddForm");
-    if (add) add.addEventListener("submit", async (event) => {
+    if (add) add.addEventListener("submit", (event) => {
       event.preventDefault();
-      const result = await API.postJSON("/api/benchmarks", Object.fromEntries(new FormData(add).entries())).catch(() => ({ ok: false, data: { detail: "The server could not be reached." } }));
-      if (!result.ok) { note(result.data.detail || "The benchmark was not added."); return; }
-      UI.toast("Benchmark added. A second person verifies it.", "success");
-      this.market(wrap);
+      this.run(wrap.querySelector("#addBenchmark"), wrap.querySelector("#benchmarkNote"), async () => {
+        await this.post("/api/benchmarks", Object.fromEntries(new FormData(add).entries()), "The benchmark was not added.");
+        UI.toast("Benchmark added. A second person verifies it.", "success");
+        await this.market(wrap);
+      });
     });
     const template = wrap.querySelector("#benchmarkTemplate");
-    if (template) template.addEventListener("click", async () => {
-      try {
-        const response = await Auth.fetch(`${API.base}/api/benchmarks/template`);
-        if (!response.ok) throw new Error("download failed");
-        const url = URL.createObjectURL(await response.blob());
-        const anchor = document.createElement("a"); anchor.href = url; anchor.download = "market_benchmark.csv"; anchor.click();
-        setTimeout(() => URL.revokeObjectURL(url), 10000);
-      } catch { UI.toast("The template could not be downloaded.", "danger"); }
-    });
-    const upload = wrap.querySelector("#benchmarkUpload");
-    if (upload) upload.addEventListener("click", async () => {
-      const file = wrap.querySelector("#benchmarkFile");
-      const out = wrap.querySelector("#benchmarkUploadResult");
-      if (!file.files.length) { out.textContent = "Choose a CSV or Excel sheet first."; return; }
-      const form = new FormData(); form.append("file", file.files[0]);
-      upload.disabled = true; out.textContent = "Uploading…";
-      const result = await API.postForm("/api/benchmarks/upload", form).catch(() => ({ ok: false, data: { detail: "The server could not be reached." } }));
-      upload.disabled = false;
-      if (!result.ok) { out.textContent = result.data.detail || "The sheet was not loaded."; return; }
-      this.uploadReport = result.data;
-      await this.market(wrap);
-      const again = wrap.querySelector("#benchmarkUploadResult");
-      if (again) again.innerHTML = this.uploadReportHtml(result.data);
-    });
-    wrap.querySelectorAll(".benchmark-verify").forEach((button) => button.addEventListener("click", async () => {
-      const result = await API.postJSON(`/api/benchmarks/${button.dataset.id}/verify`, { note: "" }).catch(() => ({ ok: false, data: { detail: "The server could not be reached." } }));
-      if (!result.ok) { note(result.data.detail || "The benchmark was not verified."); return; }
-      UI.toast("Benchmark verified.", "success"); this.market(wrap);
+    if (template) template.addEventListener("click", () => this.run(template, wrap.querySelector("#benchmarkUploadResult"), async () => {
+      const response = await Auth.fetch(`${API.base}/api/benchmarks/template`);
+      if (!response.ok) throw new Error("The template could not be downloaded. Reload the page to try again.");
+      const url = URL.createObjectURL(await response.blob());
+      const anchor = document.createElement("a"); anchor.href = url; anchor.download = "market_benchmark.csv"; anchor.click();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
     }));
+    const upload = wrap.querySelector("#benchmarkUpload");
+    if (upload) upload.addEventListener("click", () => {
+      const out = wrap.querySelector("#benchmarkUploadResult");
+      const file = wrap.querySelector("#benchmarkFile");
+      if (!file.files.length) { out.textContent = "Choose a CSV or Excel sheet first."; return; }
+      this.run(upload, out, async () => {
+        out.textContent = "Uploading…";
+        const form = new FormData(); form.append("file", file.files[0]);
+        const result = await API.postForm("/api/benchmarks/upload", form);
+        if (!result.ok) throw new Error(this.detailText(result.data, "The sheet was not loaded."));
+        await this.market(wrap);
+        const again = wrap.querySelector("#benchmarkUploadResult");
+        if (again) {
+          again.innerHTML = this.uploadReportHtml(result.data);
+          const details = wrap.querySelector("#benchmarkEntry");
+          if (details) details.open = true;
+        }
+      });
+    });
+    wrap.querySelectorAll(".benchmark-verify").forEach((button) => button.addEventListener("click", () => this.run(button, listNote, async () => {
+      await this.post(`/api/benchmarks/${encodeURIComponent(button.dataset.id)}/verify`, { note: "" }, "The benchmark was not verified.");
+      UI.toast("Benchmark verified.", "success");
+      await this.market(wrap);
+    })));
     wrap.querySelectorAll(".benchmark-reject").forEach((button) => button.addEventListener("click", () => {
       const form = wrap.querySelector(`#benchmarkReject-${button.dataset.id}`); form.hidden = !form.hidden;
       if (!form.hidden) form.querySelector("input").focus();
     }));
-    wrap.querySelectorAll(".benchmark-reject-send").forEach((button) => button.addEventListener("click", async () => {
+    wrap.querySelectorAll(".benchmark-reject-send").forEach((button) => button.addEventListener("click", () => this.run(button, listNote, async () => {
       const reason = wrap.querySelector(`.benchmark-reason[data-id="${button.dataset.id}"]`).value.trim();
-      if (!reason) { note("A reason is needed to reject a benchmark."); return; }
-      const result = await API.postJSON(`/api/benchmarks/${button.dataset.id}/reject`, { reason }).catch(() => ({ ok: false, data: { detail: "The server could not be reached." } }));
-      if (!result.ok) { note(result.data.detail || "The benchmark was not rejected."); return; }
-      UI.toast("Benchmark rejected.", "success"); this.market(wrap);
-    }));
+      if (!reason) throw new Error("A reason is needed to reject a benchmark.");
+      await this.post(`/api/benchmarks/${encodeURIComponent(button.dataset.id)}/reject`, { reason }, "The benchmark was not rejected.");
+      UI.toast("Benchmark rejected.", "success");
+      await this.market(wrap);
+    })));
   },
 
+  /**
+   * The contract page: the decision (when there is one) above four tabs: how much of the ceiling is used with its term
+   * and agreed terms; the prices with the market evidence behind them; the price versions; the orders placed on it.
+   */
   async detail(container, id) {
     const head = (title) => `<div class="page-header page-header-row"><div>${UI.backLink("#/contracts", "Contracts")}<h1>${title}</h1></div></div>`;
     container.innerHTML = `${head(`Contract ${this.esc(id)}`)}<div class="card"><div class="card-body">${UI.loadingState(5, "Loading this contract.")}</div></div>`;
     let contract;
     try { contract = await API.getContract(id); }
     catch {
-      container.innerHTML = `${head(`Contract ${this.esc(id)}`)}${UI.errorState({ title: "This contract could not load", text: "It may not be in the contract master, or the code in the address is not right.", action: '<a class="btn" href="#/contracts">Back to contracts</a>' })}`;
+      if (document.body.contains(container)) container.innerHTML = `${head(`Contract ${this.esc(id)}`)}${UI.errorState({ title: "This contract could not load", text: "It may not be in the contract master, or the code in the address is not right.", action: '<a class="btn" href="#/contracts">Back to contracts</a>' })}`;
       return;
     }
     if (!document.body.contains(container)) return;
@@ -248,23 +321,19 @@ const ContractsView = {
       container.innerHTML = `${head(`Contract ${this.esc(id)}`)}${UI.errorState({ title: "This contract could not load", text: contract.error, action: '<a class="btn" href="#/contracts">Back to contracts</a>' })}`;
       return;
     }
-    // One job at a time: how much of the ceiling is used, then its prices, versions, orders and the evidence behind them.
+    const market = contract.status === "active" && this.may("price.view");
     const tabs = [
       { key: "usage", label: "Used against ceiling", html: `<div class="doc-layout"><div class="doc-main"><div id="contractUsage"></div></div><div class="doc-side"><div id="contractTerm"></div></div></div>` },
-      { key: "prices", label: "Prices", html: `<div id="contractPrices"></div>` },
+      { key: "prices", label: "Prices", html: `<div class="u-stack"><div id="contractPrices"></div>${market ? `<div id="contractMarket">${UI.loadingState(3, "Loading market evidence.")}</div>` : ""}</div>` },
       { key: "versions", label: "Versions", html: `<div id="contractVersions">${UI.loadingState(3, "Reading the price versions.")}</div>` },
       { key: "orders", label: "Orders", html: `<div id="contractOrders"></div>` },
     ];
-    if (contract.status === "active" && this.may("price.view")) {
-      tabs.push({ key: "market", label: "Market evidence", html: `<div id="contractMarket">${UI.loadingState(3, "Loading market evidence.")}</div>` });
-    }
-    tabs.push({ key: "terms", label: "Terms", html: `<div id="contractTerms"></div>` });
     container.innerHTML = `
       <div class="page-header page-header-row">
-        <div style="min-width:0;">
+        <div>
           ${UI.backLink("#/contracts", "Contracts")}
           <h1>${this.esc(contract.title)}</h1>
-          <p style="display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;">
+          <p class="u-row">
             ${this.statusPill(contract.status)}
             <span>${contract.vendor ? this.esc(contract.vendor.name) : "—"}</span>
             <span class="doc-no">${this.esc(id)}</span>
@@ -279,9 +348,7 @@ const ContractsView = {
     this.priceList(document.getElementById("contractPrices"), id, contract);
     this.versions(document.getElementById("contractVersions"), contract);
     this.orderHistory(document.getElementById("contractOrders"), contract);
-    const terms = document.getElementById("contractTerms");
-    if (terms) terms.innerHTML = UI.card({ title: "Agreed terms", body: `<p style="white-space:pre-wrap;margin:0;">${this.esc(contract.terms || "No terms recorded.")}</p>` });
-    if (contract.status === "active" && this.may("price.view")) this.marketPanel(document.getElementById("contractMarket"), id);
+    if (market) this.marketPanel(document.getElementById("contractMarket"), id);
   },
 
   /**
@@ -309,7 +376,7 @@ const ContractsView = {
         const state = draft ? (contract.version_waiting ? UI.pill("Waiting for activation", "waiting") : UI.pill("Draft", "draft")) : active ? UI.pill("In force", "done") : UI.pill("Past", "muted");
         const from = lines.find((line) => line.valid_from)?.valid_from;
         const to = lines.map((line) => line.valid_to).filter(Boolean).sort().pop();
-        const items = lines.map((line) => `${this.esc(line.name || line.item_code)} ${this.esc(line.item_code)} · ${formatCurrency(line.price)} / ${this.esc(line.uom || "unit")}${line.where && line.where !== "everywhere" ? ` · ${this.esc(line.where)}` : ""}`);
+        const items = lines.map((line) => `${this.esc(line.name || line.item_code)} · ${formatCurrency(line.price)} / ${this.esc(line.uom || "unit")}${line.where && line.where !== "everywhere" ? ` · ${this.esc(line.where)}` : ""}`);
         return `<tr>
           <td><span class="doc-no">Version ${this.esc(version)}</span><div class="help">${state}</div></td>
           <td>${plural(lines.length, "item price")}<div class="help">${items.slice(0, 4).join("<br>")}${items.length > 4 ? `<br>+ ${plural(items.length - 4, "more price")}` : ""}</div></td>
@@ -320,7 +387,7 @@ const ContractsView = {
       title: "Price versions",
       sub: "A new price is a draft version; it is used only after another person activates it.",
       body: `<div class="table-wrap"><table class="data-table"><thead><tr><th>Version</th><th>Prices in this version</th><th>Valid</th></tr></thead><tbody>${rows.join("")}</tbody></table></div>
-        ${contract.version_waiting ? UI.callout("warning", `Version ${this.esc(contract.draft_version)} is waiting`, "A person other than the one who entered it activates the version.") : ""}`,
+        ${contract.version_waiting ? UI.callout("warning", `Version ${contract.draft_version} is waiting`, "A person other than the one who entered it activates the version.") : ""}`,
     });
   },
 
@@ -328,82 +395,85 @@ const ContractsView = {
     if (!box) return;
     const rows = (contract.prices || []).map((price) => `<tr>
       <td><a href="#/items/${encodeURIComponent(price.item_code)}">${this.esc(price.name || price.item_code)}</a><div class="help doc-no">${this.esc(price.item_code)} · ${this.esc(price.where || "everywhere")}</div></td>
-      <td>${formatCurrency(price.price)} <span class="cell-muted">${this.esc(price.uom || "unit")}</span><div class="help">From ${this.esc(price.min_qty ?? "0")}${price.lead_days !== null && price.lead_days !== undefined ? ` · ${plural(price.lead_days, "day")} lead time` : ""}</div></td>
+      <td>${formatCurrency(price.price)} <span class="cell-muted">${this.esc(price.uom || "unit")}</span><div class="help">From ${this.esc(formatQty(price.min_qty ?? "0"))}${price.lead_days !== null && price.lead_days !== undefined ? ` · ${plural(price.lead_days, "day")} lead time` : ""}</div></td>
       <td>${price.valid_from ? this.esc(formatDate(price.valid_from)) : "—"} → ${price.valid_to ? this.esc(formatDate(price.valid_to)) : "—"}<div class="help">Version ${this.esc(price.version)} ${price.status === "draft" ? UI.pill("Draft", "waiting") : price.status === "active" ? UI.pill("In force", "done") : this.esc(price.status)}</div></td>
-      ${this.may("price.view") ? `<td><button type="button" class="btn btn-sm contract-price-view" data-item="${this.esc(price.item_code)}" data-location="${this.esc(price.location_code || "")}">Price view</button></td>` : ""}
+      ${this.may("price.view") ? `<td><button type="button" class="btn btn-sm contract-price-view" data-item="${this.esc(price.item_code)}" data-location="${this.esc(price.location_code || "")}" aria-label="Price view of ${this.esc(price.name || price.item_code)}">Price view</button></td>` : ""}
     </tr>`).join("");
     const regions = contract.regions || [];
     const places = regions.flatMap((region) => [[`r:${region.code}`, `${region.name} (region)`], ...(region.locations || []).map((location) => [`l:${location.code}`, location.name])]);
+    const addLabel = contract.status === "active" ? "Add a draft price" : "Add a price";
     box.innerHTML = UI.card({
       title: "Price list",
       sub: contract.status === "active" ? "A new price is a draft of the next version and is used only after another person activates it." : "Prices on a draft contract become part of its first version.",
-      body: `${rows ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Item and where</th><th>Price from</th><th>Valid and version</th>${this.may("price.view") ? "<th></th>" : ""}</tr></thead><tbody>${rows}</tbody></table></div>` : '<p class="cell-muted">No prices yet.</p>'}
-        ${contract.version_waiting ? UI.callout("warning", `Version ${this.esc(contract.draft_version)} is waiting`, "A person other than the one who entered it activates the version.") : ""}
-        ${contract.can_manage ? `<form id="contractPriceForm" class="form-grid" style="margin-top:var(--space-3);">
+      body: `${rows ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Item and where</th><th>Price from</th><th>Valid and version</th>${this.may("price.view") ? "<th><span class=\"sr-only\">Price view</span></th>" : ""}</tr></thead><tbody>${rows}</tbody></table></div>` : '<p class="cell-muted">No prices yet.</p>'}
+        ${contract.can_manage ? `<details class="more"${rows ? "" : " open"}><summary>Add a price</summary><form id="contractPriceForm" class="form-grid">
           <label>Item code<input name="item_code" required></label><label>Unit<input name="uom"></label><label>Price before GST<input name="price" type="number" min="0" step="any" required></label>
           <label>From quantity<input name="min_qty" type="number" min="0" step="any"></label><label>Lead time (days)<input name="lead_days" type="number" min="0"></label>
           <label>Valid from<input name="valid_from" type="date"></label><label>Valid to<input name="valid_to" type="date"></label>
           <label>Where it applies<select name="where"><option value="">Everywhere</option>${places.map(([value, label]) => `<option value="${this.esc(value)}">${this.esc(label)}</option>`).join("")}</select></label>
-          <div class="form-actions"><button type="submit" class="btn btn-primary" id="addContractPrice">${contract.status === "active" ? "Add a draft price" : "Add a price"}</button></div><span id="contractPriceNote" class="field-error" role="alert"></span>
-        </form>` : ""}
+          <div class="form-actions"><button type="submit" class="btn" id="addContractPrice">${addLabel}</button></div><span id="contractPriceNote" class="field-error" role="alert"></span>
+        </form></details>` : ""}
         <div id="contractPriceView"></div>`,
     });
     box.querySelectorAll(".contract-price-view").forEach((button) => button.addEventListener("click", () => PriceView.open(document.getElementById("contractPriceView"), button.dataset.item, button.dataset.location || null)));
     const form = box.querySelector("#contractPriceForm");
-    if (form) form.addEventListener("submit", async (event) => {
+    if (form) form.addEventListener("submit", (event) => {
       event.preventDefault();
-      const data = Object.fromEntries(new FormData(form).entries());
-      const where = data.where || ""; delete data.where;
-      data.location_code = where.startsWith("l:") ? where.slice(2) : null;
-      data.region_code = where.startsWith("r:") ? where.slice(2) : null;
-      const note = box.querySelector("#contractPriceNote");
-      const result = await API.postJSON(`/api/contracts/${encodeURIComponent(id)}/prices`, data).catch(() => ({ ok: false, data: { detail: "The server could not be reached." } }));
-      if (!result.ok) { note.textContent = result.data.detail || "The price was not added."; return; }
-      UI.toast(contract.status === "active" ? "Draft price added. Submit the version for activation." : "Price added.", "success");
-      this.detail(document.getElementById("appContent"), id);
+      this.run(box.querySelector("#addContractPrice"), box.querySelector("#contractPriceNote"), async () => {
+        const data = Object.fromEntries(new FormData(form).entries());
+        const where = data.where || ""; delete data.where;
+        data.location_code = where.startsWith("l:") ? where.slice(2) : null;
+        data.region_code = where.startsWith("r:") ? where.slice(2) : null;
+        await this.post(`/api/contracts/${encodeURIComponent(id)}/prices`, data, "The price was not added.");
+        UI.toast(contract.status === "active" ? "Draft price added. Submit the version for activation." : "Price added.", "success");
+        await this.detail(document.getElementById("appContent"), id);
+      });
     });
   },
 
+  /** The one decision bar: activate the contract, or submit, activate, reject or withdraw its draft price version. */
   decision(box, id, contract) {
     if (!box) return;
+    const v = contract.draft_version;
     const versionActions = [];
-    if (contract.can_submit_version) versionActions.push(["submit", "Send version for activation"]);
-    if (contract.can_activate_version) versionActions.push(["activate", "Activate version"], ["reject", "Reject version"]);
-    if (contract.can_manage && contract.status === "active" && contract.draft_version) versionActions.push(["withdraw", "Withdraw draft"]);
-    // The contract's own activation comes first; if it is not available, submitting its version is the one primary action.
+    if (contract.can_submit_version) versionActions.push(["submit", `Send version ${v} for activation`]);
+    if (contract.can_activate_version) versionActions.push(["activate", `Activate version ${v}`], ["reject", `Reject version ${v}`]);
+    if (contract.can_manage && contract.status === "active" && v) versionActions.push(["withdraw", `Withdraw draft version ${v}`]);
+    // The contract's own activation comes first; if it is not available, the first version action is the primary one.
     const primary = contract.can_activate ? "activateContract" : versionActions.length ? `version-${versionActions[0][0]}` : "";
     const activate = contract.can_activate ? `<button type="button" class="btn btn-primary" id="activateContract">Activate contract</button>` : "";
     if (!primary) { box.innerHTML = contract.activation_refused ? UI.callout("warning", "Activation is not available", this.esc(contract.activation_refused)) : ""; return; }
     const needsReason = (action) => action === "reject" || action === "withdraw";
-    box.innerHTML = UI.card({
-      title: "Contract decision",
-      sub: "The maker submits a price version; a different authorised person activates or rejects it.",
-      body: `${contract.activation_refused ? UI.callout("warning", "Why activation is refused", this.esc(contract.activation_refused)) : ""}
-        ${UI.decisionBar({
-          label: "Contract decision",
-          note: activate ? "Activation checks the supplier evidence and award steps. Nothing changes before it succeeds." : "The maker submits the price version; another authorised person activates or rejects it.",
-          fields: `<label class="field" for="contractDecisionReason"><span>Reason or activation note</span><input id="contractDecisionReason" placeholder="Needed to reject or withdraw"></label>`,
-          actions: `${activate}${versionActions.map(([action, label]) => `<button type="button" class="btn ${primary === `version-${action}` ? "btn-primary" : ""}" data-contract-action="${action}">${label}${contract.draft_version ? ` ${this.esc(contract.draft_version)}` : ""}</button>`).join("")}`,
-        })}<div id="contractDecisionNote" class="field-error" role="alert"></div>`,
-    });
-    const note = (text) => { box.querySelector("#contractDecisionNote").textContent = text; };
+    const withReason = versionActions.some(([action]) => needsReason(action));
+    box.innerHTML = `${contract.activation_refused ? UI.callout("warning", "Why activation is refused", this.esc(contract.activation_refused)) : ""}
+      ${UI.decisionBar({
+        label: "Contract decision",
+        note: activate ? "Activation checks the supplier evidence and award steps. Nothing changes before it succeeds." : "The maker sends the price version; another authorised person activates or rejects it.",
+        fields: withReason ? `<label class="field" for="contractDecisionReason"><span>Reason (needed to reject or withdraw)</span><input id="contractDecisionReason" placeholder="Why the version is rejected or withdrawn"></label>` : "",
+        actions: `${activate}${versionActions.map(([action, label]) => `<button type="button" class="btn${primary === `version-${action}` ? " btn-primary" : action === "reject" ? " btn-danger" : ""}" data-contract-action="${action}">${this.esc(label)}</button>`).join("")}
+          <span id="contractDecisionNote" class="field-error" role="alert"></span>`,
+      })}`;
+    const note = box.querySelector("#contractDecisionNote");
+    const done = { submit: "Version sent for activation.", activate: "Version activated.", reject: "Version rejected.", withdraw: "Draft withdrawn." };
     const activateButton = box.querySelector("#activateContract");
-    if (activateButton) activateButton.addEventListener("click", async () => {
-      activateButton.disabled = true;
-      const result = await API.postJSON(`/api/contracts/${encodeURIComponent(id)}/activate`, {}).catch(() => ({ ok: false, data: { detail: "The server could not be reached." } }));
-      if (!result.ok) { note(result.data.detail || "The contract was not activated."); activateButton.disabled = false; return; }
-      UI.toast("Contract activated.", "success"); this.detail(document.getElementById("appContent"), id);
-    });
-    box.querySelectorAll("[data-contract-action]").forEach((button) => button.addEventListener("click", async () => {
-      const action = button.dataset.contractAction;
-      const reason = box.querySelector("#contractDecisionReason").value.trim();
-      if (needsReason(action) && !reason) { note("A reason is needed to reject or withdraw a version."); return; }
-      button.disabled = true;
-      const result = await API.postJSON(`/api/contracts/${encodeURIComponent(id)}/versions/${action}`, action === "submit" ? {} : { reason, note: reason }).catch(() => ({ ok: false, data: { detail: "The server could not be reached." } }));
-      if (!result.ok) { note(result.data.detail || "That did not work."); button.disabled = false; return; }
-      UI.toast(action === "submit" ? "Version sent for activation." : action === "activate" ? "Version activated." : action === "reject" ? "Version rejected." : "Draft withdrawn.", "success");
-      this.detail(document.getElementById("appContent"), id);
+    if (activateButton) activateButton.addEventListener("click", () => this.run(activateButton, note, async () => {
+      await this.post(`/api/contracts/${encodeURIComponent(id)}/activate`, {}, "The contract was not activated.");
+      UI.toast("Contract activated.", "success");
+      await this.detail(document.getElementById("appContent"), id);
     }));
+    box.querySelectorAll("[data-contract-action]").forEach((button) => button.addEventListener("click", () => this.run(button, note, async () => {
+      const action = button.dataset.contractAction;
+      const field = box.querySelector("#contractDecisionReason");
+      const reason = field ? field.value.trim() : "";
+      if (needsReason(action)) {
+        if (!reason) throw new Error("A reason is needed to reject or withdraw a version.");
+        const what = action === "reject" ? `Reject version ${v} of ${contract.title}?` : `Withdraw draft version ${v} of ${contract.title}?`;
+        if (!window.confirm(`${what} Its draft prices are not used; the prices in force stay.`)) return;
+      }
+      await this.post(`/api/contracts/${encodeURIComponent(id)}/versions/${action}`, action === "submit" ? {} : { reason, note: reason }, "That did not work.");
+      UI.toast(done[action], "success");
+      await this.detail(document.getElementById("appContent"), id);
+    })));
   },
 
   orderHistory(box, contract) {
@@ -411,53 +481,58 @@ const ContractsView = {
     const orders = contract.orders || [];
     box.innerHTML = UI.card({
       title: "Ordered against this contract",
-      body: orders.length ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Order</th><th>Status</th><th>Before tax</th></tr></thead><tbody>${orders.map((order) => `<tr><td><a class="doc-no" href="#/purchase-orders/${encodeURIComponent(order.id)}">${this.esc(order.id)}</a><div class="help">Placed ${order.created_at ? this.esc(formatDate(order.created_at)) : "—"}</div></td><td>${statusBadge(order.status)}</td><td>${formatCurrency(order.amount)}</td></tr>`).join("")}</tbody></table></div>` : '<p class="cell-muted">No orders yet.</p>',
+      body: orders.length ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Order</th><th>Status</th><th>Before tax</th></tr></thead><tbody>${orders.map((order) => `<tr><td><a class="doc-no" href="#/purchase-orders/${encodeURIComponent(order.id)}">${this.esc(order.id)}</a><div class="help">Placed ${order.created_at ? this.esc(formatDate(order.created_at)) : "—"}</div></td><td>${statusBadge(order.status)}</td><td>${formatCurrency(order.amount)}</td></tr>`).join("")}</tbody></table></div>` : UI.emptyState({ title: "No orders yet", text: "An order on this contract's prices appears here, and counts against its ceiling.", icon: "ti-file-invoice", compact: true }),
     });
   },
 
   usage(box, contract) {
     if (!box) return;
+    // the meter's width and its tone are drawing only; every figure in words is the server's
     const pct = contract.pct_used === null || contract.pct_used === undefined ? null : Math.max(0, Math.min(100, Number(contract.pct_used)));
+    const high = pct !== null && pct >= 90;
+    const room = contract.value ? (Number(contract.remaining) ? formatCurrency(contract.remaining) : "Nothing left") : "No ceiling";
     box.innerHTML = UI.card({
       title: "Used against ceiling",
       sub: "Before tax, from orders placed on this contract.",
-      body: `<div class="stat-grid" style="margin-bottom:var(--space-3);">
+      body: `<div class="stat-grid u-mb-3">
         ${UI.kpi({ label: "Used before tax", value: formatCurrency(contract.used) })}
-        ${UI.kpi({ label: "Room left", value: contract.remaining ? formatCurrency(contract.remaining) : "—", tone: pct !== null && pct >= 90 ? "danger" : "" })}
-      </div>${contract.value ? `<div class="meter${pct !== null && pct >= 90 ? " is-danger" : ""}" role="img" aria-label="${this.esc(`${contract.pct_used}% of the contract ceiling used`)}"><span style="width:${pct}%"></span></div><p class="help">${formatCurrency(contract.used)} of ${formatCurrency(contract.value)} (${this.esc(contract.pct_used)}%).</p>` : '<p class="help">No ceiling is recorded for this contract.</p>'}`,
+        ${UI.kpi({ label: "Room left", value: room, tone: high ? "danger" : "" })}
+      </div>${contract.value ? `<div class="meter${high ? " is-danger" : ""}" role="img" aria-label="${this.esc(`${contract.pct_used}% of the contract ceiling used`)}"><span style="width:${pct}%"></span></div><p class="help">${formatCurrency(contract.used)} of ${formatCurrency(contract.value)} (${this.esc(contract.pct_used)}%).</p>` : '<p class="help">No ceiling is recorded for this contract.</p>'}`,
     });
   },
 
+  /** The contract's term, the supplier's acceptance, the award it came from, and the terms agreed with it. */
   term(box, contract) {
     if (!box) return;
     let acceptance = "Not an award contract.";
     if (contract.source_rfq) {
       acceptance = contract.supplier_declined_at ? `Declined${contract.decline_reason ? `: ${this.esc(contract.decline_reason)}` : ""}` : contract.supplier_accepted_at ? `Accepted by ${this.esc(contract.supplier_accepted_by)} on ${this.esc(formatDate(contract.supplier_accepted_at))}` : "Waiting for the supplier to accept.";
     }
+    const terms = String(contract.terms || "").split("\n").map((line) => line.trim()).filter(Boolean);
     box.innerHTML = UI.card({
-      title: "Term and acceptance",
+      title: "Term and agreed terms",
       body: `${UI.facts([
         ["Valid from", contract.start_date ? this.esc(formatDate(contract.start_date)) : "—"],
         ["Valid to", contract.end_date ? this.esc(formatDate(contract.end_date)) : "—"],
         ["Supplier acceptance", acceptance],
         ...(contract.source_rfq ? [["Source award", `<a href="#/rfqs/${encodeURIComponent(contract.source_rfq)}">${this.esc(contract.source_rfq)}</a>`]] : []),
-      ])}<p class="help">There is no renewal endpoint yet. To renew, store a new contract with the new dates and prices.</p><a class="btn btn-sm" href="#/contracts">Back to contracts</a>`,
+        ["Agreed terms", terms.length ? `<ul class="u-plain-list">${terms.map((line) => `<li>${this.esc(line)}</li>`).join("")}</ul>` : "No terms recorded."],
+      ])}<p class="help">To renew, store a new contract with the new dates and prices.</p>`,
     });
   },
 
   async marketPanel(box, id) {
     if (!box) return;
-    box.innerHTML = UI.card({ title: "Market evidence", body: UI.loadingState(3, "Loading market evidence.") });
     let market;
     try { market = await API.getJSON(`/api/contracts/${encodeURIComponent(id)}/market`); }
-    catch { if (document.body.contains(box)) box.innerHTML = UI.card({ title: "Market evidence", body: UI.errorState({ title: "Market evidence could not load", text: "The contract remains valid. Reload to try this panel again.", compact: true }) }); return; }
+    catch { if (document.body.contains(box)) box.innerHTML = UI.card({ title: "Market evidence", body: UI.errorState({ title: "Market evidence could not load", text: "The contract remains valid. Reload to try this panel again." }) }); return; }
     if (!document.body.contains(box)) return;
     const e = this.esc;
     const canReview = this.may("rfq.create");
     const rows = (market.prices || []).map((price) => `<tr>
-      <td>${e(price.item_code)}<div class="help">${e(price.where)}</div></td>
+      <td>${e((price.latest_benchmark && price.latest_benchmark.item_name) || price.item_code)}<div class="help doc-no">${e(price.item_code)} · ${e(price.where)}</div></td>
       <td>${formatCurrency(price.contract_price)} / ${e(price.uom)}<div class="help">Contract · ${price.latest_benchmark ? `${formatCurrency(price.latest_benchmark.price)} / ${e(price.latest_benchmark.uom)} benchmark, ${e(formatDate(price.latest_benchmark.effective_date))} · ${e(price.latest_benchmark.source_name)}` : "no benchmark counts"}</div></td>
-      <td>${price.gap_inr !== null ? `${formatCurrency(price.gap_inr)} (${e(price.gap_pct)}%)${price.saving !== null ? `<div class="help">Saving ${formatCurrency(price.saving)} on ${e(price.relevant_qty)}</div>` : ""}` : "—"}<div class="help">${price.above_thresholds ? UI.pill("Above", "waiting") : UI.pill("Below", "done")} ${e(price.why)} · ${e(UI.ruleWords(price.rule))}</div></td>
+      <td>${price.gap_inr !== null ? `${formatCurrency(price.gap_inr)} (${e(contractPct(price.gap_pct))}%)${price.saving !== null ? `<div class="help">Saving ${formatCurrency(price.saving)} on ${e(formatQty(price.relevant_qty))} ${e(price.uom)}</div>` : ""}` : "—"}<div class="help">${price.above_thresholds ? UI.pill("Above", "waiting") : UI.pill("Below", "done")} ${e(price.why)} · ${e(UI.ruleWords(price.rule))}</div></td>
       <td>${price.review ? `Open (${e(String(price.review.trigger).replace(/_/g, " "))})` : "—"}</td>
     </tr>`).join("");
     const reviews = market.reviews || [];
@@ -465,36 +540,37 @@ const ContractsView = {
       title: "Market evidence",
       sub: "A benchmark never changes this contract's price. The contract stays valid during a review.",
       body: `${rows ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Item</th><th>Contract and market</th><th>Gap and thresholds</th><th>Review</th></tr></thead><tbody>${rows}</tbody></table></div>` : '<p class="cell-muted">No price is in force today.</p>'}
-        ${reviews.length ? `<div class="section-title">Open reviews</div>${reviews.map((review) => `<div class="panel" style="margin-bottom:var(--space-2);"><strong>${e(review.title)}</strong>${review.note ? `<div class="help">${e(review.note.ai_note || review.note.summary)}${review.note.ai_note ? " · wording checked against the figures" : ""}</div>` : ""}${canReview ? `<button type="button" class="btn btn-sm period-review-start" data-task="${review.task_id}" style="margin-top:var(--space-2);">Start a period RFQ</button>` : ""}</div>`).join("")}` : ""}
-        ${canReview ? `<form id="contractReviewForm" class="form-grid" style="margin-top:var(--space-3);"><label>Why a review?<input name="reason" required></label><div class="form-actions"><button type="submit" class="btn" id="askContractReview">Ask for a review</button></div><span id="contractReviewNote" class="field-error" role="alert"></span></form>` : UI.callout("info", "Read only", "A buyer can ask for a strategic review or start a period RFQ.")}`,
+        ${reviews.length ? `<div class="section-title">Open reviews</div><div class="u-stack-sm">${reviews.map((review) => `<div class="panel u-m-0"><strong>${e(review.title)}</strong>${review.note ? `<div class="help">${e(review.note.ai_note || review.note.summary)}${review.note.ai_note ? ` ${UI.pill("AI wording, checked against the figures", "ai", { dot: false })}` : ""}</div>` : ""}${canReview ? `<button type="button" class="btn btn-sm period-review-start u-mt-2" data-task="${e(review.task_id)}">Start a period RFQ</button>` : ""}</div>`).join("")}</div>` : ""}
+        ${canReview ? `<form id="contractReviewForm" class="form-grid u-mt-3"><label>Why a review?<input name="reason" required></label><div class="form-actions"><button type="submit" class="btn" id="askContractReview">Ask for a review</button></div></form>` : UI.callout("info", "Read only", "A buyer can ask for a strategic review or start a period RFQ.")}
+        <span id="contractReviewNote" class="field-error" role="alert"></span>`,
     });
-    const note = (text) => { const target = box.querySelector("#contractReviewNote"); if (target) target.textContent = text; };
+    const note = box.querySelector("#contractReviewNote");
     const form = box.querySelector("#contractReviewForm");
-    if (form) form.addEventListener("submit", async (event) => {
+    if (form) form.addEventListener("submit", (event) => {
       event.preventDefault();
-      const result = await API.postJSON("/api/reviews", { trigger: "buyer", contract_code: id, reason: form.elements.reason.value.trim() }).catch(() => ({ ok: false, data: { detail: "The server could not be reached." } }));
-      if (!result.ok) { note(result.data.detail || "No review was opened."); return; }
-      UI.toast(result.data.joined ? `Added to open review ${result.data.task_id}.` : `Review opened as ${result.data.task_id}.`, "success");
-      this.marketPanel(box, id);
+      this.run(box.querySelector("#askContractReview"), note, async () => {
+        const data = await this.post("/api/reviews", { trigger: "buyer", contract_code: id, reason: form.elements.reason.value.trim() }, "No review was opened.");
+        UI.toast(data.joined ? `Added to open review ${data.task_id}.` : `Review opened as ${data.task_id}.`, "success");
+        await this.marketPanel(box, id);
+      });
     });
-    box.querySelectorAll(".period-review-start").forEach((button) => button.addEventListener("click", async () => {
+    box.querySelectorAll(".period-review-start").forEach((button) => button.addEventListener("click", () => this.run(button, note, async () => {
       const pre = await API.getJSON(`/api/reviews/${encodeURIComponent(button.dataset.task)}/period-rfq`).catch(() => ({ detail: "The review could not be read." }));
-      if (!pre.lines) { note(pre.detail || "The review cannot start an RFQ."); return; }
-      const what = pre.lines.map((line) => `${line.item_code} ${line.suggested_qty}`).join(", ");
-      if (!window.confirm(`Ask prices for ${pre.period_from} to ${pre.period_to} at ${pre.locations[0]}: ${what}? These are estimates, not a commitment. A buyer confirms sending.`)) return;
-      const result = await API.postJSON("/api/rfqs/period", {
+      if (!pre.lines) throw new Error(this.detailText(pre, "The review cannot start an RFQ."));
+      const what = pre.lines.map((line) => `${line.item_code} ${formatQty(line.suggested_qty)}`).join(", ");
+      if (!window.confirm(`Ask prices for ${formatDate(pre.period_from)} to ${formatDate(pre.period_to)} at ${pre.locations[0]}: ${what}? These are estimates, not a commitment. A buyer confirms sending.`)) return;
+      const data = await this.post("/api/rfqs/period", {
         location_code: pre.locations[0], period_from: pre.period_from, period_to: pre.period_to,
         lines: pre.lines.map((line) => ({ item_code: line.item_code, qty: line.suggested_qty })), review_task_id: Number(button.dataset.task),
-      }).catch(() => ({ ok: false, data: { detail: "The server could not be reached." } }));
-      if (!result.ok) { note(result.data.detail || "No RFQ was made."); return; }
+      }, "No RFQ was made.");
       UI.toast("Period RFQ drafted. Confirm sending on the RFQ page.", "success");
-      window.location.hash = `#/rfqs/${encodeURIComponent(result.data.rfq_no)}`;
-    }));
+      window.location.hash = `#/rfqs/${encodeURIComponent(data.rfq_no)}`;
+    })));
   },
 
   uploadReportHtml(report) {
     const changed = report.changed || [];
     const rejected = report.rejected || [];
-    return `Loaded ${this.esc(report.loaded)} unverified, ${this.esc(report.skipped)} loaded before${changed.length ? `, ${this.esc(plural(changed.length, "row"))} already loaded with another price (not applied: lines ${changed.map((row) => this.esc(row.line)).join(", ")})` : ""}.${rejected.length ? `<ul style="padding-left:18px;color:var(--color-warning-text);">${rejected.map((row) => `<li>Line ${this.esc(row.line)}: ${this.esc(row.reason)}</li>`).join("")}</ul>` : ""}`;
+    return `Loaded ${this.esc(report.loaded)} unverified, ${this.esc(report.skipped)} loaded before${changed.length ? `, ${this.esc(plural(changed.length, "row"))} already loaded with another price (not applied: lines ${changed.map((row) => this.esc(row.line)).join(", ")})` : ""}.${rejected.length ? `<ul class="u-list u-warning u-mt-2">${rejected.map((row) => `<li>Line ${this.esc(row.line)}: ${this.esc(row.reason)}</li>`).join("")}</ul>` : ""}`;
   },
 };

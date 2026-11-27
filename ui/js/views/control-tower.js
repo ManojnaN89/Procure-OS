@@ -6,8 +6,8 @@
  * Kit: .cx-step, .card-grid/.kpi, .card, .filter-bar/.chip, .table-wrap > table.data-table, .pill, .doc-no,
  * UI.kpi/UI.card/UI.pill/UI.emptyState/UI.loadingState/UI.errorState/UI.why.
  * Every figure comes from /api/dashboard, /api/control-tower, /api/control-tower/{stage}, /api/kpis and (for a finance
- * person) /api/budgets/variance and /api/budgets/periods. Nothing is calculated here except counts of the rows the API
- * sent.
+ * person) /api/budgets/variance and /api/budgets/periods; "left" on a budget is the server's. Nothing is calculated here
+ * except counts of the rows the API sent. The headline figures are the dashboard's own (`Dashboard.figures`).
  */
 const ControlTowerView = {
   esc(value) {
@@ -29,6 +29,7 @@ const ControlTowerView = {
   async render(container) {
     this.location = "";
     this.drillStage = "";
+    const budgets = typeof Auth !== "undefined" && Auth.can("budget.view");
     container.innerHTML = `
       <div class="page-header page-header-row">
         <div>
@@ -36,17 +37,19 @@ const ControlTowerView = {
           <p>Read only: where every case stands, how long it has waited in working days, and the figures behind the flow.</p>
         </div>
         <div class="page-actions">
-          <label class="field" style="min-width:180px;">
-            <span class="sr-only"><span data-label="location">${UI.label("location", "Place")}</span></span>
+          <label class="field u-w-input-lg">
+            <span class="sr-only">${UI.label("location", "Place")}</span>
             <select id="ctLocation" aria-label="Filter by place"><option value="">All places</option></select>
           </label>
-          <a class="btn btn-primary" href="#/exceptions"><i class="ti ti-alert-triangle" aria-hidden="true"></i>Exceptions</a>
+          <a class="btn" href="#/exceptions"><i class="ti ti-alert-triangle" aria-hidden="true"></i>Exceptions</a>
         </div>
       </div>
       <div id="ctKpis">${UI.loadingState(4, "Loading the key figures…")}</div>
-      <div id="ctBody">${UI.loadingState(6, "Loading the control tower…")}</div>
-      <div id="ctQuality"></div>
-      ${typeof Auth !== "undefined" && Auth.can("budget.view") ? `<div id="ctBudgets">${UI.loadingState(3, "Loading the budgets…")}</div>` : ""}`;
+      ${UI.tabs("ctTabs", [
+        { key: "stages", label: "Where cases stand", html: `<div id="ctBody">${UI.loadingState(6, "Loading the control tower…")}</div>` },
+        { key: "quality", label: "Quality of the flow", html: `<div id="ctQuality">${UI.loadingState(4, "Loading the quality figures…")}</div>` },
+        budgets ? { key: "budgets", label: "Budgets", html: `<div id="ctBudgets">${UI.loadingState(3, "Loading the budgets…")}</div>` } : null,
+      ], "stages")}`;
 
     document.getElementById("ctLocation").addEventListener("change", (e) => {
       this.location = e.target.value;
@@ -58,7 +61,7 @@ const ControlTowerView = {
       this.loadHeadlines(),
       this.loadTower(true),
       this.loadKpis(),
-      typeof Auth !== "undefined" && Auth.can("budget.view") ? this.loadBudgets() : Promise.resolve(),
+      budgets ? this.loadBudgets() : Promise.resolve(),
     ]);
   },
 
@@ -75,19 +78,7 @@ const ControlTowerView = {
       return;
     }
     if (!document.getElementById("ctKpis")) return;
-    box.innerHTML = `<div class="cx-step">
-      <div class="cx-step-body">
-        <div class="cx-eyebrow">The flow at a glance</div>
-        <div class="cx-step-title"><strong>${this.esc(formatCurrency(d.total_po_value))}</strong><span>ordered so far</span></div>
-        <div class="cx-step-sub">${plural(d.purchase_orders, "order")} placed - ${plural(d.open_rfqs, "quotation")} out - ${plural(d.blocked_invoices, "invoice")} blocked by the match.</div>
-      </div>
-    </div>
-    <div class="card-grid">
-      ${UI.kpi({ label: "Ordered so far", value: formatCurrency(d.total_po_value), sub: `${plural(d.purchase_orders, "order")} placed`, href: "#/purchase-orders" })}
-      ${UI.kpi({ label: "Paid so far", value: formatCurrency(d.paid_total), sub: `${plural(d.invoices_to_pay, "invoice")} approved and waiting to be paid`, href: "#/payments" })}
-      ${UI.kpi({ label: "Invoices blocked", value: String(d.blocked_invoices), sub: "held back by the match", href: "#/invoices", tone: d.blocked_invoices > 0 ? "danger" : "" })}
-      ${UI.kpi({ label: "Quotations out", value: String(d.open_rfqs), sub: `${plural(d.vendors, "active supplier")}`, href: "#/rfqs" })}
-    </div>`;
+    box.innerHTML = Dashboard.figures(d);
   },
 
   // ---------------------------------------------------------------- stages and ageing
@@ -117,7 +108,7 @@ const ControlTowerView = {
       return;
     }
     box.innerHTML = `
-      <div class="card">
+      <div class="card" id="ctTower">
         <div class="card-head">
           <div>
             <h2 class="card-title">Where every case stands</h2>
@@ -126,10 +117,10 @@ const ControlTowerView = {
         </div>
         <div class="card-body" id="ctTowerTable">
           <div class="table-wrap">
-            <table class="data-table" style="min-width:840px;">
+            <table class="data-table">
               <thead>
                 <tr>
-                  <th scope="col" style="min-width:220px;">Stage</th>
+                  <th scope="col">Stage</th>
                   <th scope="col" class="num">Cases</th>
                   <th scope="col" class="num">Value</th>
                   ${this.BUCKETS.map((b) => `<th scope="col" class="num">${this.esc(this.BUCKET_LABEL[b])}</th>`).join("")}
@@ -156,7 +147,7 @@ const ControlTowerView = {
         aria-label="${this.esc(`${n} cases at ${s.title}, age ${this.BUCKET_LABEL[b]}`)}">${this.esc(n)}</button></td>`;
     }).join("");
     return `<tr>
-      <td><strong>${this.esc(s.title)}</strong><div class="cell-muted">${this.esc(s.stage.replace(/_/g, " "))}</div></td>
+      <td><strong>${this.esc(s.title)}</strong></td>
       <td class="num">${count ? `<strong>${this.esc(count)}</strong>` : `<span class="cell-muted">0</span>`}</td>
       <td class="num">${count ? this.esc(formatCurrency(s.value)) : `<span class="cell-muted">—</span>`}</td>
       ${ages}
@@ -174,7 +165,7 @@ const ControlTowerView = {
     const box = document.getElementById("ctDrill");
     if (!box) return;
     this.drillStage = stage;
-    box.innerHTML = `<div class="card" style="margin-top:var(--space-4);">${UI.loadingState(2, "Loading these cases…")}</div>`;
+    box.innerHTML = `<div class="card u-mt-4">${UI.loadingState(2, "Loading these cases…")}</div>`;
     const q = new URLSearchParams({ bucket });
     if (this.location) q.set("location", this.location);
     let d;
@@ -182,13 +173,13 @@ const ControlTowerView = {
       d = await API.getJSON(`/api/control-tower/${encodeURIComponent(stage)}?${q}`);
     } catch {
       if (document.getElementById("ctDrill")) {
-        box.innerHTML = `<div class="card" style="margin-top:var(--space-4);">${UI.errorState({ title: "These cases could not load", text: "Reload the page to try again." })}</div>`;
+        box.innerHTML = `<div class="card u-mt-4">${UI.errorState({ title: "These cases could not load", text: "Reload the page to try again." })}</div>`;
       }
       return;
     }
     if (!document.getElementById("ctDrill")) return;
     box.innerHTML = `
-      <div class="card" style="margin-top:var(--space-4);">
+      <div class="card u-mt-4">
         <div class="card-head">
           <div>
             <h2 class="card-title">${this.esc(d.title)}</h2>
@@ -197,7 +188,7 @@ const ControlTowerView = {
           <div class="card-actions"><button type="button" class="btn btn-sm" id="ctDrillClose">Close</button></div>
         </div>
         <div class="card-body">
-          ${(d.rows || []).length ? `<div class="table-wrap"><table class="data-table" style="min-width:680px;">
+          ${(d.rows || []).length ? `<div class="table-wrap"><table class="data-table">
             <thead><tr><th scope="col">Case</th><th scope="col">Place</th><th scope="col" class="num">Value</th><th scope="col">Since</th><th scope="col" class="num">Age</th></tr></thead>
             <tbody>${d.rows.map((r) => `<tr>
               <td><a class="doc-no" href="${this.esc(r.link)}">${this.esc(r.label)}</a></td>
@@ -225,7 +216,7 @@ const ControlTowerView = {
     try {
       k = await API.getJSON("/api/kpis");
     } catch {
-      if (box) box.innerHTML = `<div class="card" style="margin-top:var(--space-4);">${UI.errorState({ title: "The quality figures could not load", text: "Reload the page to try again." })}</div>`;
+      if (box) box.innerHTML = `<div class="card u-mt-4">${UI.errorState({ title: "The quality figures could not load", text: "Reload the page to try again." })}</div>`;
       return;
     }
     if (!document.getElementById("ctQuality")) return;
@@ -238,7 +229,7 @@ const ControlTowerView = {
       ["duplicates_avoided", this.esc(k.duplicates_avoided.count), `${formatCurrency(k.duplicates_avoided.value)} stopped: ${this.esc(k.duplicates_avoided.requests.count)} requests, ${this.esc(k.duplicates_avoided.invoices.count)} invoices`],
     ];
     box.innerHTML = `
-      <div class="card" style="margin-top:var(--space-4);">
+      <div class="card u-mt-4">
         <div class="card-head">
           <div>
             <h2 class="card-title">Quality of the flow</h2>
@@ -250,7 +241,7 @@ const ControlTowerView = {
             ${cards.map(([key, value, sub]) => UI.kpi({ label: this.KPI_LABELS[key], value, sub })).join("")}
             ${UI.kpi({ label: "Saving, potential", value: formatCurrency(k.savings.potential), sub: `realised ${formatCurrency(k.savings.realised)} · ${plural(k.savings.awards, "award")}` })}
           </div>
-          <div style="margin-top:var(--space-4);display:flex;justify-content:flex-end;">
+          <div class="u-mt-4 u-right">
             ${UI.why({
               title: "How these figures are counted",
               rule: "The count is made by the control tower over the platform's own records; the screen adds nothing.",
@@ -265,21 +256,21 @@ const ControlTowerView = {
             })}
           </div>
         </div>
-        <div class="card-body" style="border-top:1px solid var(--color-border);">
-          <h3 class="card-title" style="font-size:var(--text-md);">Cycle time, request to paid</h3>
+        <div class="card-body">
+          <h3 class="card-title">Cycle time, request to paid</h3>
           <p class="card-sub">Working days spent in each step, over the requests paid in full.</p>
-          <div class="table-wrap" style="margin-top:var(--space-3);">
-            <table class="data-table" style="min-width:520px;">
+          <div class="table-wrap u-mt-3">
+            <table class="data-table">
               <thead><tr><th scope="col">Step</th><th scope="col" class="num">Cases</th><th scope="col" class="num">Median</th><th scope="col" class="num">90th percentile</th></tr></thead>
               <tbody>${Object.entries(k.cycle_time || {}).map(([key, v]) => `<tr>
                 <td>${this.esc(v.label)}${key === "total" ? " <strong>(total)</strong>" : ""}</td>
                 <td class="num">${this.esc(v.cases)}</td>
-                <td class="num">${this.esc(v.median ?? "—")}</td>
-                <td class="num">${this.esc(v.p90 ?? "—")}</td>
+                <td class="num">${this.esc(v.median === null || v.median === undefined ? "—" : formatQty(v.median))}</td>
+                <td class="num">${this.esc(v.p90 === null || v.p90 === undefined ? "—" : formatQty(v.p90))}</td>
               </tr>`).join("")}</tbody>
             </table>
           </div>
-          <p class="cell-muted" style="margin-top:var(--space-2);">A blank median means no paid case has reached that step yet.</p>
+          <p class="cell-muted u-mt-2">A blank median means no paid case has reached that step yet.</p>
         </div>
       </div>`;
   },
@@ -307,12 +298,12 @@ const ControlTowerView = {
       b = await API.getJSON("/api/budgets/variance");
       p = await API.getJSON("/api/budgets/periods").catch(() => null);
     } catch {
-      if (box) box.innerHTML = `<div class="card" style="margin-top:var(--space-4);">${UI.errorState({ title: "The budgets could not load", text: "Reload the page to try again." })}</div>`;
+      if (box) box.innerHTML = `<div class="card u-mt-4">${UI.errorState({ title: "The budgets could not load", text: "Reload the page to try again." })}</div>`;
       return;
     }
     if (!document.getElementById("ctBudgets")) return;
     if (!b.rows.length) {
-      box.innerHTML = `<div class="card" style="margin-top:var(--space-4);">${UI.emptyState({
+      box.innerHTML = `<div class="card u-mt-4">${UI.emptyState({
         title: "No budgets are set up",
         text: "Budgets are loaded with the company's master data.",
         icon: "ti-wallet",
@@ -321,7 +312,7 @@ const ControlTowerView = {
     }
     const head = (first) => `<thead><tr><th scope="col">${first}</th><th scope="col">Account</th><th scope="col" class="num">Budget</th><th scope="col" class="num">Held by requests</th><th scope="col" class="num">Held by orders</th><th scope="col" class="num">Spent</th><th scope="col" class="num">Left</th></tr></thead>`;
     box.innerHTML = `
-      <div class="card" style="margin-top:var(--space-4);">
+      <div class="card u-mt-4">
         <div class="card-head">
           <div>
             <h2 class="card-title">Budgets, this financial year so far</h2>
@@ -330,13 +321,13 @@ const ControlTowerView = {
         </div>
         <div class="card-body">
           <div class="table-wrap">
-            <table class="data-table" style="min-width:760px;">${head("Cost centre")}
+            <table class="data-table">${head("Cost centre")}
               <tbody>${this.budgetRows(b.rows, (r) => `${this.esc(r.cost_centre_name || r.cost_centre)}<div class="cell-muted"><span class="doc-no">${this.esc(r.cost_centre)}</span></div>`)}</tbody>
             </table>
           </div>
-          ${(b.locations || []).length ? `<div class="table-wrap" style="margin-top:var(--space-3);"><table class="data-table" style="min-width:760px;">${head("Place")}<tbody>${this.budgetRows(b.locations, (r) => this.esc(r.location))}</tbody></table></div>` : ""}
-          ${b.unassigned.length ? `<p class="cell-muted" style="margin-top:var(--space-3);">Also held against a place with no cost centre: ${b.unassigned.map((u) => `${this.esc(u.gl_code)} at ${this.esc(u.location)} ${formatCurrency(u.committed)}`).join("; ")}</p>` : ""}
-          ${p ? `<div class="filter-bar" style="margin-top:var(--space-3);"><strong class="cell-muted">Periods, FY ${this.esc(p.fy)}${p.year_closed ? " (closed)" : ""}:</strong>
+          ${(b.locations || []).length ? `<div class="table-wrap u-mt-3"><table class="data-table">${head("Place")}<tbody>${this.budgetRows(b.locations, (r) => this.esc(r.location))}</tbody></table></div>` : ""}
+          ${b.unassigned.length ? `<p class="cell-muted u-mt-3">Also held against a place with no cost centre: ${b.unassigned.map((u) => `${this.esc(u.gl_code)} at ${this.esc(u.location)} ${formatCurrency(u.committed)}`).join("; ")}</p>` : ""}
+          ${p ? `<div class="filter-bar u-mt-3"><strong class="cell-muted">Periods, FY ${this.esc(p.fy)}${p.year_closed ? " (closed)" : ""}:</strong>
             ${p.periods.map((m) => `<span class="badge badge-${m.status === "locked" ? "draft" : m.status === "open" ? "approved" : "draft"}" title="${this.esc(m.status === "locked" ? `Locked by ${m.locked_by}: ${m.reason}` : m.status === "open" ? "Open" : "Not ended")}">${m.status === "locked" ? '<i class="ti ti-lock" aria-hidden="true"></i> ' : ""}${this.esc(m.label)}</span>`).join("")}</div>` : ""}
         </div>
       </div>`;

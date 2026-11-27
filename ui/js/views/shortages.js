@@ -13,6 +13,11 @@ const ShortagesView = {
     return String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
   },
 
+  // the two store screens need material.manage: a reader without it is not offered a door that refuses them
+  mayManage() {
+    return typeof Auth !== "undefined" && Auth.can("material.manage");
+  },
+
   async render(container) {
     this.filter = "all";
     container.innerHTML = `
@@ -21,10 +26,10 @@ const ShortagesView = {
           <h1>Shortages</h1>
           <p>What the store confirmed it cannot cover from stock, and the purchase request raised for each line.</p>
         </div>
-        <div class="page-actions">
+        ${this.mayManage() ? `<div class="page-actions">
           <a class="btn btn-sm" href="#/store-check"><i class="ti ti-clipboard-check" aria-hidden="true"></i>Store checks</a>
           <a class="btn btn-sm" href="#/material-requests"><i class="ti ti-clipboard-list" aria-hidden="true"></i>Material requests</a>
-        </div>
+        </div>` : ""}
       </div>
       <div id="shKpis"></div>
       <div id="shBody">${UI.loadingState(4, "Loading the shortages…")}</div>`;

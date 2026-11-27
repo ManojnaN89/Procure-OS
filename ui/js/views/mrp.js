@@ -198,8 +198,8 @@ const MrpView = {
     });
     const body = shown.length
       ? `<div class="table-wrap"><table class="data-table">
-          <thead><tr><th>Run</th><th>When</th><th>By</th><th class="num">Lines</th><th class="num">Short</th>
-            <th class="num">Make</th><th>Status</th></tr></thead>
+          <thead><tr><th scope="col">Run</th><th scope="col">When</th><th scope="col">By</th><th scope="col" class="num">Lines</th><th scope="col" class="num">Short</th>
+            <th scope="col" class="num">Make</th><th scope="col">Status</th></tr></thead>
           <tbody>${shown.map((run) => {
             const status = this.statusOf(run);
             return `<tr>
@@ -223,7 +223,7 @@ const MrpView = {
             data-mrp-run-filter="${key}" aria-pressed="${this.listFilter === key}">${label} <span class="cell-muted">${n}</span></button>`).join("")}
         </div>
       </div>
-      <div class="card-body" style="padding:0;">${body}</div>
+      <div class="card-body">${body}</div>
     </div>`;
     wrap.querySelectorAll("[data-mrp-run-filter]").forEach((chip) => chip.addEventListener("click", () => {
       this.listFilter = chip.dataset.mrpRunFilter;
@@ -237,7 +237,14 @@ const MrpView = {
 
   // ---------------------------------------------------------------- #/mrp/{no}: the one run
 
-  async renderRun(container, no, tab = "short") {
+  /** The tab a run opens on: what was made once it is released, every material once a later run replaced it. */
+  firstTab(run) {
+    if (this.released()) return "made";
+    if (String(run?.status || "").toLowerCase() === "superseded") return "all";
+    return "short";
+  },
+
+  async renderRun(container, no, tab = null) {
     this.runNo = no;
     this.run = null;
     this.chain = null;
@@ -249,7 +256,7 @@ const MrpView = {
     this.tab = tab;
     container.innerHTML = `
       <div class="page-header page-header-row">
-        <div style="min-width:0;">
+        <div>
           ${UI.backLink("#/mrp", "MRP runs")}
           <h1>MRP run <span class="doc-no">${this.esc(no)}</span></h1>
           <div id="mrpMeta"></div>
@@ -277,6 +284,7 @@ const MrpView = {
       return;
     }
     this.run = { ...detail, by: detail.by || "the system" };
+    if (!this.tab) this.tab = this.firstTab(this.run);
     this.actions(this.run);
     this.draw();
     this.loadChain();
@@ -299,7 +307,7 @@ const MrpView = {
     if (!box || !run) return;
     const status = this.statusOf(run);
     const rule = (run.parameters || {}).rule || this.rule();
-    box.innerHTML = `<p class="cell-muted" style="margin:6px 0 0;display:flex;gap:var(--space-2);align-items:center;flex-wrap:wrap;">
+    box.innerHTML = `<p class="cell-muted u-row u-mt-2 u-mb-0">
       <span class="doc-no">${this.esc(run.no)}</span>
       ${UI.pill(status.label, status.tone)}
       <span>ran ${this.when(run.run_at)}${run.by ? ` by ${this.esc(run.by)}` : ""}</span>
@@ -330,12 +338,13 @@ const MrpView = {
         return `<a class="doc-no" href="${this.esc(row.href || "#/mrp")}">${this.esc(no)}</a>`;
       })
       .join(" · ");
-    const step = rows.findIndex((row) => row.status === "waiting" || row.status === "blocked") + 1;
+    // the stage that waits; when none does, the flow is complete and the run sits at the last stage
+    const step = rows.findIndex((row) => row.status === "waiting" || row.status === "blocked") + 1 || rows.length;
     box.innerHTML = UI.card({
       title: `Where ${this.esc(this.run.no)} is`,
-      sub: `${(this.chain && this.chain.plan_no) ? `Plan line <span class="doc-no">${this.esc(this.chain.plan_no)}</span> · ` : ""}stage ${step || 1} of ${rows.length}`,
+      sub: `${(this.chain && this.chain.plan_no) ? `Plan line <span class="doc-no">${this.esc(this.chain.plan_no)}</span> · ` : ""}stage ${step} of ${rows.length}`,
       body: `${UI.stageStrip({ stages, bare: true, label: `Stages of MRP run ${this.run.no}`, note: this.stripNote() })}
-        ${records ? `<p class="cell-muted" style="margin:var(--space-2) 0 0;">Records: ${records}</p>` : ""}`,
+        ${records ? `<p class="cell-muted u-mt-2 u-mb-0">Records: ${records}</p>` : ""}`,
     });
   },
 
@@ -356,10 +365,10 @@ const MrpView = {
     const plannedOrders = this.plannedMake().length;
     const totals = this.plannedTotals(lines);
     const planned = totals.length
-      ? `<p class="cell-muted" style="margin:calc(-1 * var(--space-1)) 0 var(--space-4);">Planned quantity, the lines added up by unit:
-           <strong style="color:var(--color-text);">${totals.map((t) => `${this.esc(t.total)} ${this.esc(t.unit)}`).join(" · ")}</strong></p>`
+      ? `<p class="cell-muted u-mb-4">Planned quantity, the lines added up by unit:
+           <strong class="u-strong">${totals.map((t) => `${this.esc(t.total)} ${this.esc(t.unit)}`).join(" · ")}</strong></p>`
       : "";
-    box.innerHTML = `<div class="stat-grid" style="grid-template-columns:repeat(auto-fit,minmax(160px,1fr));">
+    box.innerHTML = `<div class="stat-grid">
         ${UI.kpi({ label: "Items", value: String(lines.length), sub: "in the explosion" })}
         ${UI.kpi({ label: "Make", value: String(make.length), sub: make.length ? "planned production orders" : "nothing to make" })}
         ${UI.kpi({ label: "Buy", value: String(buy.length), sub: "to buy" })}
@@ -413,8 +422,7 @@ const MrpView = {
       || String(a.item_code).localeCompare(String(b.item_code)));
     const body = rows.length
       ? `<div class="table-wrap"><table class="data-table">
-          <thead><tr><th>Item</th><th>Need by</th><th>Gross</th><th>Usable</th><th>Incoming</th><th>Safety</th>
-            <th>Net</th><th>Planned</th><th>Order by</th><th>What happens next</th></tr></thead>
+          <thead><tr>${this.heads()}<th scope="col">What happens next</th></tr></thead>
           <tbody>${rows.map((line) => this.lineRow(line, true)).join("")}</tbody>
         </table></div>`
       : UI.emptyState({
@@ -429,6 +437,12 @@ const MrpView = {
       actions: this.netWhy(),
       body,
     });
+  },
+
+  /** The netting columns, figures right-aligned, shared by the two tables. */
+  heads() {
+    return ["Item", "Need by", "#Gross", "#Usable", "#Incoming", "#Safety", "#Net", "#Planned", "Order by"]
+      .map((h) => (h.startsWith("#") ? `<th scope="col" class="num">${h.slice(1)}</th>` : `<th scope="col">${h}</th>`)).join("");
   },
 
   /** One netting row. The material-request link goes to the material requests screen, not to a purchase requisition. */
@@ -500,7 +514,7 @@ const MrpView = {
       title: "All materials",
       sub: `Every item the explosion found, sorted by bill of material level${this.rule() ? ` · ${this.esc(UI.ruleWords(this.rule()))}` : ""}.`,
       body: `<div class="filter-bar" role="group" aria-label="Filter the netting">
-          <label class="table-search" style="min-width:220px;"><i class="ti ti-search" aria-hidden="true"></i><span class="sr-only">Search the materials</span>
+          <label class="table-search"><i class="ti ti-search" aria-hidden="true"></i><span class="sr-only">Search the materials</span>
             <input id="mrpSearch" type="search" value="${this.esc(this.query)}" placeholder="Item code or name" autocomplete="off"></label>
           ${filters.map(([key, label, n]) => `<button type="button" class="chip${this.filter === key ? " is-on" : ""}"
             data-mrp-filter="${key}" aria-pressed="${this.filter === key}">${label} <span class="cell-muted">${n}</span></button>`).join("")}
@@ -533,8 +547,7 @@ const MrpView = {
     if (!lines.length) return `<div class="empty-state">No material matches that filter.</div>`;
     return `${lines.length !== this.lines().length ? `<p class="cell-muted">${plural(lines.length, "line")} of ${this.lines().length}.</p>` : ""}
       <div class="table-wrap"><table class="data-table">
-        <thead><tr><th>Item</th><th>Need by</th><th>Gross</th><th>Usable</th><th>Incoming</th><th>Safety</th>
-          <th>Net</th><th>Planned</th><th>Order by</th></tr></thead>
+        <thead><tr>${this.heads()}</tr></thead>
         <tbody>${lines.map((line) => this.lineRow(line, false)).join("")}</tbody>
       </table></div>`;
   },
@@ -564,7 +577,7 @@ const MrpView = {
     const p = this.run?.parameters || {};
     const orders = Array.isArray(p.orders) ? p.orders : [];
     const orderRows = orders.length
-      ? orders.map((order) => `<li><span class="doc-no" style="font-weight:var(--weight-semibold);">${this.esc(order.order_no)}</span> · ${this.esc(order.product_code || "")}${order.qty ? ` × ${this.esc(formatQty(order.qty))} ${this.esc(order.uom || "")}` : ""}${order.need_by ? ` · due ${formatDate(order.need_by)}` : ""}</li>`).join("")
+      ? orders.map((order) => `<li><span class="doc-no u-strong">${this.esc(order.order_no)}</span> · ${this.esc(order.product_code || "")}${order.qty ? ` × ${this.esc(formatQty(order.qty))} ${this.esc(order.uom || "")}` : ""}${order.need_by ? ` · due ${formatDate(order.need_by)}` : ""}</li>`).join("")
       : `<li class="cell-muted">The run does not name the orders it used.</li>`;
     const boms = p.boms && Object.keys(p.boms).length
       ? Object.entries(p.boms).map(([item, version]) => `<li><span class="doc-no">${this.esc(item)}</span> · version ${this.esc(version)}</li>`).join("")
@@ -583,16 +596,16 @@ const MrpView = {
     return UI.card({
       title: "How this run was worked out",
       sub: "The rule and the plan behind every figure; no estimate and no confidence score.",
-      body: `<p class="cell-muted" style="margin-top:0;">Net = gross + safety − usable on hand − supply due by the need date less the receiving buffer (D-5).
+      body: `<p class="cell-muted u-mt-0">Net = gross + safety − usable on hand − supply due by the need date less the receiving buffer (D-5).
           The server works every figure out; this screen only shows it. The quick formula is under <strong>Why?</strong> on the shortages tab.</p>
         ${UI.facts(facts)}`,
     }) + UI.card({
       id: "mrpPlanUsed",
       title: "The plan it used",
       sub: `${orders.length ? plural(orders.length, "order") : "no order named"} · <span data-label="location">${UI.label("location", "Place")}</span> ${this.esc(p.location || "—")}${p.today ? ` · business day ${formatDate(p.today)}` : ""}`,
-      body: `<ul style="margin:0;padding-left:18px;">${orderRows}</ul>
-        <dl class="facts facts-stack" style="margin-top:var(--space-3);">
-          ${boms ? `<div><dt>Bills of material</dt><dd><ul style="margin:0;padding-left:16px;">${boms}</ul></dd></div>` : ""}
+      body: `<ul class="u-list">${orderRows}</ul>
+        <dl class="facts facts-stack u-mt-3">
+          ${boms ? `<div><dt>Bills of material</dt><dd><ul class="u-list">${boms}</ul></dd></div>` : ""}
         </dl>`,
     });
   },
@@ -629,7 +642,7 @@ const MrpView = {
       }));
     const makeRows = make.length
       ? `<div class="table-wrap"><table class="data-table">
-          <thead><tr><th>Planned production item</th><th class="num">Planned</th><th>Need by</th><th>Order by</th></tr></thead>
+          <thead><tr><th scope="col">Planned production item</th><th scope="col" class="num">Planned</th><th scope="col">Need by</th><th scope="col">Order by</th></tr></thead>
           <tbody>${make.map((line) => `<tr>
             <td>${this.esc(line.item_name || line.item_code)}<div class="cell-muted"><span class="doc-no">${this.esc(line.item_code)}</span></div></td>
             <td class="num">${this.esc(formatQty(line.planned_qty))} <span class="cell-muted">${this.esc(line.uom || "")}</span></td>
@@ -647,7 +660,7 @@ const MrpView = {
         ["Material requests", this.releaseLinks(requests, "material-requests") || "—"],
         ["Store checks", this.releaseLinks(checks, "store-check") || "—"],
         ["Planned production orders", `${plural(this.plannedMake().length, "make item")} ${this.plannedMake().length === 1 ? "stays" : "stay"} planned`],
-      ])}${carried}<h3 class="card-title" style="margin-top:var(--space-4);">What stays planned</h3>${makeRows}`
+      ])}${carried}<h3 class="card-title u-mt-4">What stays planned</h3>${makeRows}`
       : UI.emptyState({
         title: released ? "The release made no records" : "Nothing was released from this run yet",
         text: released ? "The run was released, but no material request or store check is recorded against it."
@@ -700,10 +713,16 @@ const MrpView = {
     const confirmBox = document.getElementById("mrpConfirm");
     if (confirmBox) confirmBox.innerHTML = "";
     this.actions(this.run);
-    const res = await API.postJSON("/api/mrp/run", {});
-    this.busy = false;
+    let res;
+    try {
+      res = await API.postJSON("/api/mrp/run", {});
+    } catch {
+      res = { ok: false, data: { detail: "The screen could not reach the server just now. Try again." } };
+    } finally {
+      this.busy = false;
+    }
     if (!res.ok) {
-      UI.toast(res.data.detail || "MRP did not run.", "warning");
+      this.fail(res.data.detail || "MRP did not run.");
       this.actions(this.run);
       return;
     }
@@ -729,6 +748,12 @@ const MrpView = {
     if (box) box.innerHTML = html ? `<div class="callout callout-success" role="status"><i class="ti ti-circle-check" aria-hidden="true"></i><div>${html}</div></div>` : "";
   },
 
+  /** A refusal in words, under the header where the button was pressed. */
+  fail(text) {
+    const box = document.getElementById("mrpNote");
+    if (box) box.innerHTML = `<div role="alert">${UI.callout("danger", "That did not work", `<p>${this.esc(text)}</p>`)}</div>`;
+  },
+
   // The confirmation sits at the top, where the action is; the header then shows no second primary button.
   confirmRelease() {
     const box = document.getElementById("mrpConfirm");
@@ -737,7 +762,7 @@ const MrpView = {
     this.confirming = true;
     this.actions(this.run);
     box.innerHTML = `
-      <div class="card" style="border-color:var(--color-warning);">
+      <div class="card">
         <div class="card-head"><div><h2 class="card-title">Release the buy items from ${this.esc(this.run.no)} to the store check?</h2>
           <p class="card-sub">Each short buy item becomes a material request line, and the storekeeper gets a stock check to confirm.
              Nothing is set aside and nothing is bought until the storekeeper confirms.</p></div></div>
@@ -764,10 +789,16 @@ const MrpView = {
     const confirmBox = document.getElementById("mrpConfirm");
     if (confirmBox) confirmBox.innerHTML = "";
     this.actions(this.run);
-    const res = await API.postJSON(`/api/mrp/runs/${encodeURIComponent(no)}/release`, {});
-    this.busy = false;
+    let res;
+    try {
+      res = await API.postJSON(`/api/mrp/runs/${encodeURIComponent(no)}/release`, {});
+    } catch {
+      res = { ok: false, data: { detail: "The screen could not reach the server just now. Try again." } };
+    } finally {
+      this.busy = false;
+    }
     if (!res.ok) {
-      UI.toast(res.data.detail || "The run was not released.", "warning");
+      this.fail(res.data.detail || "The run was not released.");
       this.actions(this.run);
       return;
     }

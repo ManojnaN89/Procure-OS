@@ -4,8 +4,11 @@ import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { Card, CardBody, CardHeader } from "../components/ui/card";
 import { Field, Input } from "../components/ui/input";
+import { LoadState } from "../components/ui/state";
 import { Table, Td, Th } from "../components/ui/table";
 import { api } from "../lib/api";
+import { formatInr } from "../lib/format";
+import { day } from "./setup-buying";
 import { type Shared, select, useChange } from "./setup-shared";
 
 type ApproverRole = {
@@ -55,7 +58,7 @@ export function Approvers(shared: Shared) {
 		}),
 	);
 	const d = data.data;
-	if (!d) return null;
+	if (!d) return <LoadState failed={data.isError} what="The approvers" />;
 
 	async function remove(role: string) {
 		if (!shared.reason.trim()) {
@@ -251,6 +254,14 @@ type RulesData = {
 	documents: string[];
 };
 
+// The top of the last band is stored as a very large number: it reads as "and above".
+const OPEN_TOP = 999999999;
+function range(from: string, to: string): string {
+	return Number(to) >= OPEN_TOP
+		? `${formatInr(from)} and above`
+		: `${formatInr(from)} – ${formatInr(to)}`;
+}
+
 function tomorrow(): string {
 	const d = new Date();
 	d.setDate(d.getDate() + 1);
@@ -282,7 +293,7 @@ export function ApprovalChains(shared: Shared) {
 		}),
 	);
 	const d = data.data;
-	if (!d) return null;
+	if (!d) return <LoadState failed={data.isError} what="The approval chains" />;
 	const shown = d.rules.filter((r) => all || r.in_force);
 	const edit = (r: Rule) =>
 		setForm({
@@ -327,7 +338,7 @@ export function ApprovalChains(shared: Shared) {
 						<tr>
 							<Th>Rule</Th>
 							<Th>For</Th>
-							<Th>Value from – to (₹)</Th>
+							<Th>Value from – to</Th>
 							<Th>Approved by, in order</Th>
 							<Th>Version</Th>
 							<Th>From – to</Th>
@@ -336,10 +347,10 @@ export function ApprovalChains(shared: Shared) {
 					<tbody>
 						{shown.map((r) => (
 							<tr key={r.id}>
-								<Td>
+								<Td className="whitespace-nowrap">
 									<button
 										type="button"
-										className="underline"
+										className="cursor-pointer text-primary underline"
 										onClick={() => edit(r)}
 									>
 										{r.rule_code}
@@ -352,8 +363,8 @@ export function ApprovalChains(shared: Shared) {
 										{r.location}
 									</div>
 								</Td>
-								<Td>
-									{r.min_value} – {r.max_value}
+								<Td className="whitespace-nowrap">
+									{range(r.min_value, r.max_value)}
 								</Td>
 								<Td>
 									{r.adds ? "adds " : ""}
@@ -361,10 +372,11 @@ export function ApprovalChains(shared: Shared) {
 									{r.chain[0] === "auto" ? " (approves itself)" : ""}
 								</Td>
 								<Td>
-									v{r.version} {r.in_force ? <Badge>approved</Badge> : null}
+									v{r.version}{" "}
+									{r.in_force ? <Badge tone="success">in force</Badge> : null}
 								</Td>
-								<Td>
-									{r.effective_from} – {r.effective_to ?? "open"}
+								<Td className="whitespace-nowrap">
+									{day(r.effective_from)} – {day(r.effective_to)}
 								</Td>
 							</tr>
 						))}

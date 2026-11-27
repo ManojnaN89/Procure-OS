@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { Badge } from "../components/ui/badge";
 import { Card, CardBody, PageTitle } from "../components/ui/card";
+import { ListStatus } from "../components/ui/state";
 import { Table, Td, Th } from "../components/ui/table";
 import { api } from "../lib/api";
 import { formatDateTime, formatNumber } from "../lib/format";
@@ -43,7 +44,7 @@ type Step = {
 };
 
 export function RunsPage() {
-	const { data, isLoading } = useQuery({
+	const { data, isLoading, isError } = useQuery({
 		queryKey: ["runs"],
 		queryFn: () => api<Run[]>("/api/admin/agent-runs"),
 	});
@@ -53,7 +54,7 @@ export function RunsPage() {
 				Agent runs
 			</PageTitle>
 			<Card>
-				{isLoading ? <CardBody>Loading…</CardBody> : null}
+				<ListStatus loading={isLoading} failed={isError} />
 				<Table>
 					<thead>
 						<tr>
@@ -110,7 +111,7 @@ export function RunsPage() {
 }
 
 export function RunDetailPage({ runId }: { runId: string }) {
-	const { data } = useQuery({
+	const { data, isLoading, isError } = useQuery({
 		queryKey: ["run", runId],
 		queryFn: () =>
 			api<{ run: Run; steps: Step[]; model_calls?: RunCall[] }>(
@@ -122,6 +123,17 @@ export function RunDetailPage({ runId }: { runId: string }) {
 			<PageTitle sub={data ? `${data.run.agent} · ${data.run.thread_id}` : ""}>
 				Run {runId}
 			</PageTitle>
+			<Link
+				to="/runs"
+				className="mb-4 inline-block text-sm text-primary underline"
+			>
+				Back to agent runs
+			</Link>
+			{data ? null : (
+				<Card className="max-w-3xl">
+					<ListStatus loading={isLoading} failed={isError} />
+				</Card>
+			)}
 			{data ? (
 				<div className="max-w-3xl space-y-3">
 					<Card>
@@ -222,7 +234,7 @@ type Calls = {
 };
 
 export function ModelCallsPage() {
-	const { data } = useQuery({
+	const { data, isLoading, isError } = useQuery({
 		queryKey: ["model-calls"],
 		queryFn: () => api<Calls>("/api/admin/model-calls"),
 	});
@@ -266,9 +278,9 @@ export function ModelCallsPage() {
 							<Th>When</Th>
 							<Th>Step</Th>
 							<Th>Model</Th>
-							<Th>Tokens in/out</Th>
-							<Th>Cost $</Th>
-							<Th>Time</Th>
+							<Th className="text-right">Tokens in/out</Th>
+							<Th className="text-right">Cost $</Th>
+							<Th className="text-right">Time</Th>
 							<Th>Outcome</Th>
 						</tr>
 					</thead>
@@ -280,11 +292,13 @@ export function ModelCallsPage() {
 								<Td>
 									{c.provider}/{c.model}
 								</Td>
-								<Td>
-									{c.tokens_in}/{c.tokens_out}
+								<Td className="text-right whitespace-nowrap">
+									{formatNumber(c.tokens_in)}/{formatNumber(c.tokens_out)}
 								</Td>
-								<Td>{Number(c.cost_usd).toFixed(4)}</Td>
-								<Td>{c.ms} ms</Td>
+								<Td className="text-right">{Number(c.cost_usd).toFixed(4)}</Td>
+								<Td className="text-right whitespace-nowrap">
+									{formatNumber(c.ms)} ms
+								</Td>
 								<Td>
 									<Badge>{c.outcome}</Badge>
 								</Td>
@@ -292,6 +306,13 @@ export function ModelCallsPage() {
 						))}
 					</tbody>
 				</Table>
+				<ListStatus loading={isLoading} failed={isError} />
+				{data?.calls.length === 0 ? (
+					<p className="px-5 py-4 text-sm text-muted-foreground">
+						No model calls yet. Each call an AI step or agent makes is listed
+						here with its cost.
+					</p>
+				) : null}
 			</Card>
 		</>
 	);

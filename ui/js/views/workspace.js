@@ -31,26 +31,16 @@ const WorkspaceView = {
     return this.esc(link || "#");
   },
 
-  // an amount sent as plain digits ("1,16,000.00" or "116,000.00") is shown the Indian way, with the rupee sign
-  money(sub) {
-    return /^\d[\d,]*\.\d{2}$/.test(sub) ? formatCurrency(Number(sub.replace(/,/g, ""))) : sub;
-  },
+  // A row's sub text is the server's words joined by " · ". A part that is only an amount ("₹ 1,890.00", or plain
+  // "1,16,000.00" for a draft) goes in Value; an amount inside a sentence ("by up to ₹ 19.20 per unit") stays in the words.
+  AMOUNT: /^(?:(?:₹|Rs\.?)\s?\d[\d,]*(?:\.\d{1,2})?|\d[\d,]*\.\d{2})$/,
 
-  // an amount the server already wrote ("₹ 3,800.00") reads the same way as the rest of the screen
-  amount(text) {
-    const digits = String(text || "").replace(/[^\d.]/g, "");
-    return digits && Number.isFinite(Number(digits)) ? formatCurrency(Number(digits)) : text;
-  },
-
-  // The amount goes in Value; words such as a supplier or "waits for …" stay under the item.
   rowFacts(sub) {
-    const text = String(sub || "");
-    const found = text.match(/(?:₹|Rs\.?)?\s?\d[\d,]*\.\d{2}/);
-    if (!found) return { value: "", note: text };
-    const value = formatCurrency(Number(found[0].replace(/[^\d.]/g, "")));
-    const note = (text.slice(0, found.index) + text.slice(found.index + found[0].length))
-      .replace(/^[\s·,]+|[\s·,]+$/g, "");
-    return { value, note };
+    const parts = String(sub || "").split(" · ").map((p) => p.trim()).filter(Boolean);
+    const at = parts.findIndex((p) => this.AMOUNT.test(p));
+    if (at < 0) return { value: "", note: parts.join(" · ") };
+    const value = formatCurrency(Number(parts[at].replace(/[^\d.]/g, "")));
+    return { value, note: parts.filter((_, i) => i !== at).join(" · ") };
   },
 
   // `drafts` is the request-drafts key for a requester and the quote-drafts key for a buyer. Follow the link
@@ -112,22 +102,6 @@ const WorkspaceView = {
     return age === 0 ? "Today" : plural(age, "working day");
   },
 
-  // The first thing to do: how much is waiting, and one button for the item at the top of the first list.
-  startHere(w) {
-    const open = (w.sections || []).filter((s) => s.count > 0 && s.rows.length);
-    if (!open.length) return "";
-    const total = open.reduce((n, s) => n + s.count, 0);
-    const first = open[0];
-    return `
-      <div class="start-here">
-        <div class="start-here-text">
-          <div class="start-here-count">${this.esc(plural(total, "thing"))} need${total === 1 ? "s" : ""} you</div>
-          <div>Start with the first of <strong>${this.esc(first.title.charAt(0).toLowerCase() + first.title.slice(1))}</strong>, or pick any item below.</div>
-        </div>
-        <a class="btn btn-primary btn-lg" href="${this.href(first.rows[0].link)}">${this.esc(this.isReply(first) ? "Check" : this.VERBS[first.key] || "Open")}<i class="ti ti-arrow-right" aria-hidden="true"></i></a>
-      </div>`;
-  },
-
   /**
    * The Planner's home from the plan-to-RFQ tracker: the plan lines whose next step is on this person (by name), each
    * with the stage it waits at and a link to that record. Empty when nothing on the plan is theirs.
@@ -179,7 +153,7 @@ const WorkspaceView = {
           const target = drafts || { key: "drafts", title: "Drafts to submit", link: "#/requisitions", count: 0, rows: [] };
           target.title = "Drafts to submit";
           target.count += extra.length;
-          target.rows = target.rows.concat(extra.map((r) => ({ id: r.id, label: r.id, sub: r.amount, link: `#/requisitions/${r.id}`, submit: true })));
+          target.rows = target.rows.concat(extra.map((r) => ({ id: r.id, label: r.id, sub: r.amount === null || r.amount === undefined ? "" : `₹ ${r.amount}`, link: `#/requisitions/${r.id}`, submit: true })));
           if (!drafts) sections.unshift(target);
         }
         w.sections = sections;
@@ -224,11 +198,11 @@ const WorkspaceView = {
         const age = this.ageOf(s, r, ages);
         const canSubmit = !viewing && this.isRequestDraft(s, r);
         const action = canSubmit
-          ? `<button type="button" class="btn btn-sm btn-primary draft-submit" data-no="${this.esc(r.id)}">Submit</button>`
+          ? `<button type="button" class="btn btn-sm draft-submit" data-no="${this.esc(r.id)}">Submit</button><span class="u-danger u-text-sm" role="status"></span>`
           : `<a class="btn btn-sm" href="${this.href(r.link)}">${this.esc(verbFor(s))}</a>`;
         const waiting = age === null ? '<span class="muted">—</span>'
           : age >= 3
-            ? `<span style="color:var(--color-danger-text);font-weight:var(--weight-semibold);">${this.esc(this.waitingText(age))}</span>`
+            ? `<span class="u-danger u-strong">${this.esc(this.waitingText(age))}</span>`
             : this.esc(this.waitingText(age));
         return `<tr>
           <td class="cx-type">${stageChip(this.stageOf(s), "waiting") || this.esc(s.title)}</td>
@@ -245,7 +219,7 @@ const WorkspaceView = {
           <div class="cx-section-body flush"><table class="cx-table">
             <thead><tr><th>Stage</th><th>Item</th><th class="num">Value</th>${hasWaiting ? '<th class="num">Waiting</th>' : ""}<th></th></tr></thead>
             <tbody>${taskRows}</tbody></table></div>
-          ${more ? `<div class="todo-more">and ${this.esc(more)} more in the lists above</div>` : ""}
+          ${more ? `<div class="todo-more">and ${this.esc(more)} more: open a card above for its full list</div>` : ""}
         </div>` : "";
 
       // 4. Notices are information, not another task table; the plan's own work stays a separate collapsible.
@@ -272,11 +246,19 @@ const WorkspaceView = {
       container.innerHTML = `${strip}${title}${step}${empty}${kpis}${tasks}${plan}${notices}`;
       container.querySelectorAll(".draft-submit").forEach((btn) => btn.addEventListener("click", async () => {
         const no = btn.dataset.no;
+        const note = btn.nextElementSibling;
         btn.disabled = true;
-        const res = await API.postJSON(`/api/requisitions/${encodeURIComponent(no)}/submit`, {});
-        if (!res.ok) {
-          UI.toast(res.data.detail || "The request was not submitted.", "warning");
+        if (note) note.textContent = "";
+        let res;
+        try {
+          res = await API.postJSON(`/api/requisitions/${encodeURIComponent(no)}/submit`, {});
+        } catch {
+          res = { ok: false, data: {} };
+        } finally {
           btn.disabled = false;
+        }
+        if (!res.ok) {
+          if (note) note.textContent = (res.data && typeof res.data.detail === "string" && res.data.detail) || "The request was not submitted. Try again.";
           return;
         }
         UI.toast(`${no} is sent for approval.`, "success");

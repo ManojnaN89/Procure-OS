@@ -29,7 +29,7 @@ STYLE = (
     "--canvas:#F6F6F3;--surface:#fff;--surface-muted:#FBFBF9;--hover:#F4F4F0;"
     "--success:#1F7A44;--success-dark:#1A6B3A;--success-soft:#E3F1E7;"
     "--danger:#B8322A;--danger-dark:#A1261E;"
-    "--warning:#B26B00;--warning-soft:#FAEED3;--warning-text:#855000;--placeholder:#8C9198}"
+    "--warning:#B26B00;--warning-soft:#FAEED3;--warning-text:#855000;--placeholder:#8C9198;--on-color:#fff}"
     # Geist, the app's face, served by this same backend; any machine without it falls back to the system sans.
     "@font-face{font-family:Geist;font-style:normal;font-weight:400;font-display:swap;"
     "src:url('/vendor/geist/geist-sans-latin-400-normal.woff2') format('woff2')}"
@@ -47,7 +47,7 @@ STYLE = (
     "header{display:flex;align-items:center;gap:10px;max-width:600px;margin:0 auto;padding:16px 16px 12px;"
     "font-size:14px;font-weight:600}"
     "header b{display:inline-flex;flex:none;width:28px;height:28px;align-items:center;justify-content:center;"
-    "border-radius:7px;background:var(--brand);color:#fff;font-size:14px;font-weight:700}"
+    "border-radius:7px;background:var(--brand);color:var(--on-color);font-size:14px;font-weight:700}"
     "main{display:block;max-width:600px;margin:0 8px 24px;padding:20px 16px;background:var(--surface);"
     "border:1px solid var(--border);border-radius:10px;box-shadow:0 1px 2px rgba(15,23,42,.06)}"
     "main>:last-child{margin-bottom:0}"
@@ -55,6 +55,8 @@ STYLE = (
     "h1{margin:0 0 12px;font-size:22px;line-height:28px;font-weight:600;letter-spacing:-.01em}"
     "h2{margin:24px 0 8px;font-size:16px;line-height:22px;font-weight:600}"
     "p{margin:0 0 12px}"
+    # A server sentence may start in lower case ("this link is not valid"); the page shows it as a sentence.
+    "main>h1+p::first-letter{text-transform:uppercase}"
     # The page's opening words carry the company and the full amount; give them a lead-paragraph size, wherever
     # a note or a done callout sits ahead of them.
     "main>p:first-of-type:not(.note):not(.done):not(.muted),main>p.note+p:not(.note):not(.done):not(.muted),"
@@ -81,8 +83,8 @@ STYLE = (
     "font:inherit;font-weight:600;cursor:pointer}"
     "button:hover{background:var(--hover)}"
     "button:focus-visible{outline:2px solid var(--brand);outline-offset:2px}"
-    ".ok{background:var(--success);border-color:var(--success);color:#fff}.ok:hover{background:var(--success-dark)}"
-    ".no{background:var(--danger);border-color:var(--danger);color:#fff}.no:hover{background:var(--danger-dark)}"
+    ".ok{background:var(--success);border-color:var(--success);color:var(--on-color)}.ok:hover{background:var(--success-dark)}"
+    ".no{background:var(--danger);border-color:var(--danger);color:var(--on-color)}.no:hover{background:var(--danger-dark)}"
     ".plain{background:var(--brand-soft);border-color:var(--brand-soft);color:var(--brand)}"
     ".plain:hover{background:rgba(11,95,106,.18);border-color:rgba(11,95,106,.18)}"
     # A callout on the amber note, the green done, the fine print.
@@ -119,7 +121,12 @@ def page(title: str, body: str, status: int = 200) -> HTMLResponse:
 
 
 def refuse(error: Refused) -> HTMLResponse:
-    return page("This link cannot be used", f"<p>{escape(error.message)}</p>", error.status)
+    return page(
+        "This link cannot be used",
+        f"<p>{escape(error.message)}</p>"
+        "<p class=muted>Opening this link changed nothing. If you still need to act, reply to the email it came in.</p>",
+        error.status,
+    )
 
 
 def guard(request: Request, kind: str) -> str:

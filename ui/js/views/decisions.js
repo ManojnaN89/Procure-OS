@@ -16,7 +16,6 @@ const DecisionsView = {
   },
 
   items: [],
-  filter: "", // a kind label, or "" for all of them
 
   // The server's proposal kinds carry dots; the old table used underscores and every proposal fell back to ti-inbox.
   ICON: {
@@ -73,7 +72,6 @@ const DecisionsView = {
     const wrap = document.getElementById("decWrap");
     if (!wrap) return; // the person has already gone to another page
     this.items = (data.items || []).slice().sort((x, y) => (Number(y.age_days) || 0) - (Number(x.age_days) || 0));
-    this.filter = "";
     this.selected = this.items[0] || null;
     if (!this.items.length) {
       wrap.innerHTML = `<div class="card">${UI.emptyState({
@@ -86,43 +84,37 @@ const DecisionsView = {
     }
 
     const total = data.total || this.items.length;
-    const value = this.items.reduce((n, i) => n + (Number(i.value) || 0), 0);
     const late = this.items.filter((i) => Number(i.age_days) >= 4).length;
     const oldest = this.items[0];
+    const oldestWords = Number(oldest.age_days) > 0 ? `the oldest has waited ${this.ageWords(oldest.age_days)}` : "all arrived today";
+    // A tab per label the person reads, counted from the rows sent; one kind needs no tabs.
+    const labels = this.labels();
+    const tabs = [{ key: "all", label: "All", count: total, html: this.listHtml(this.items) }].concat(labels.length > 1
+      ? labels.map(([label, count], i) => ({ key: `k${i}`, label, count, html: this.listHtml(this.items.filter((it) => it.kind_label === label)) }))
+      : []);
     wrap.innerHTML = `
       <div class="cx-step">
         <div class="cx-step-body">
-          <div class="cx-eyebrow">${plural(total, "decision")} waiting for you</div>
-          <div class="cx-step-title"><strong>${value ? this.esc(formatCurrency(value)) : this.esc(plural(total, "item"))}</strong><span>${value ? "in value waiting" : ""}</span></div>
-          <div class="cx-step-sub">${late ? `${plural(late, "decision")} waiting 4 or more working days. ` : ""}The oldest has waited ${this.esc(this.ageWords(oldest.age_days))}. Anything you asked for yourself goes to someone else.</div>
+          <div class="cx-eyebrow">Waiting for your decision</div>
+          <div class="cx-step-title"><strong>${this.esc(plural(total, "decision"))}</strong><span>${this.esc(oldestWords)}</span></div>
+          <div class="cx-step-sub">${late ? `${this.esc(plural(late, "decision"))} waiting 4 or more working days. ` : ""}Anything you asked for yourself goes to someone else.</div>
         </div>
       </div>
-      <div class="cx-tabs" role="tablist" aria-label="What the decision is">
-        ${this.kindTab("", "All", total)}
-        ${this.labels().map(([label, count]) => this.kindTab(label, label, count)).join("")}
-      </div>
       <div class="cx-queue">
-        <div class="cx-queue-list" id="decList" role="list"></div>
+        <div>${UI.tabs("decTabs", tabs, "all")}</div>
         <aside class="cx-detail" id="decDetail" aria-live="polite"></aside>
       </div>`;
-    wrap.querySelectorAll("[data-kind]").forEach((tab) => {
-      tab.addEventListener("click", () => {
-        this.filter = tab.dataset.kind || "";
-        wrap.querySelectorAll("[data-kind]").forEach((el) => {
-          const on = el.dataset.kind === this.filter;
-          el.classList.toggle("is-active", on);
-          el.setAttribute("aria-selected", String(on));
-        });
-        this.selected = this.rows()[0] || null;
-        this.drawList();
-      });
+    wrap.querySelectorAll("[data-idx]").forEach((el) => {
+      const pick = () => this.select(Number(el.dataset.idx));
+      el.addEventListener("click", (e) => { if (!e.target.closest("a")) pick(); });
+      el.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); pick(); } });
     });
-    this.drawList();
-  },
-
-  kindTab(kind, label, count) {
-    const on = this.filter === kind;
-    return `<button type="button" role="tab" class="${on ? "is-active" : ""}" data-kind="${this.esc(kind)}" aria-selected="${on}">${this.esc(label)} (${this.esc(count)})</button>`;
+    // a new tab shows its own first decision
+    wrap.querySelectorAll('button[data-tabs="decTabs"]').forEach((tab) => tab.addEventListener("click", () => {
+      const first = wrap.querySelector(`[data-tabs-panel="decTabs"][data-tab="${tab.dataset.tab}"] [data-idx]`);
+      if (first) this.select(Number(first.dataset.idx));
+    }));
+    this.select(0);
   },
 
   /** One tab per label the person reads (two kinds with the same label share a tab), largest first. */
@@ -130,10 +122,6 @@ const DecisionsView = {
     const counts = new Map();
     this.items.forEach((i) => counts.set(i.kind_label, (counts.get(i.kind_label) || 0) + 1));
     return [...counts.entries()].sort((a, b) => b[1] - a[1]);
-  },
-
-  rows() {
-    return this.filter ? this.items.filter((i) => i.kind_label === this.filter) : this.items;
   },
 
   /** How long it has waited, in working days. */
@@ -148,41 +136,46 @@ const DecisionsView = {
     { key: "today", title: "Arrived today", test: (n) => n < 1, cls: "" },
   ],
 
-  drawList() {
-    const box = document.getElementById("decList");
-    if (!box) return;
-    const rows = this.rows();
-    if (!rows.length) {
-      box.innerHTML = `<div class="cx-empty-detail">No decision of that kind is waiting for you.</div>`;
-      this.drawDetail();
-      return;
-    }
-    box.innerHTML = this.GROUPS.map((g) => {
+  /** One tab's queue, in age groups. Values are each row's own; no group total is added up here. */
+  listHtml(rows) {
+    if (!rows.length) return "";
+    return `<div class="cx-queue-list" role="list">${this.GROUPS.map((g) => {
       const items = rows.filter((i) => g.test(Number(i.age_days) || 0));
       if (!items.length) return "";
-      const worth = items.reduce((n, i) => n + (Number(i.value) || 0), 0);
-      return `<div class="cx-queue-group ${g.cls}">${this.esc(g.title)} (${items.length})${worth ? `<span class="cx-meta">${this.esc(formatCurrency(worth))}</span>` : ""}</div>
+      return `<div class="cx-queue-group ${g.cls}">${this.esc(g.title)} · ${this.esc(plural(items.length, "decision"))}</div>
         ${items.map((i) => this.row(i)).join("")}`;
-    }).join("");
-    box.querySelectorAll("[data-idx]").forEach((el) => {
-      const pick = () => { this.selected = this.items[Number(el.dataset.idx)]; this.drawList(); };
-      el.addEventListener("click", (e) => { if (!e.target.closest("a")) pick(); });
-      el.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); pick(); } });
+    }).join("")}</div>`;
+  },
+
+  select(idx) {
+    this.selected = this.items[idx] || null;
+    document.querySelectorAll("#decWrap .cx-queue-row").forEach((el) => {
+      const on = Number(el.dataset.idx) === idx;
+      el.classList.toggle("is-selected", on);
+      el.setAttribute("aria-current", String(on));
     });
     this.drawDetail();
   },
 
   row(item) {
     const idx = this.items.indexOf(item);
-    const on = item === this.selected;
     const worth = item.value === null || item.value === undefined ? "" : formatCurrency(Number(item.value));
     const n = Number(item.age_days) || 0;
-    return `<div class="cx-queue-row${on ? " is-selected" : ""}" role="listitem" tabindex="0" data-idx="${idx}" aria-current="${on}">
+    return `<div class="cx-queue-row" role="listitem" tabindex="0" data-idx="${idx}" aria-current="false">
       <span class="cx-bar"></span>
-      <span><span class="cx-title">${this.esc(item.what)}</span><span class="cx-sub">${this.esc(item.kind_label)}${item.detail ? ` · ${this.esc(item.detail)}` : ""}</span></span>
+      <span><span class="cx-title">${this.esc(item.what)}</span><span class="cx-sub">${this.esc([item.kind_label, this.detailWords(item)].filter(Boolean).join(" · "))}</span></span>
       <span class="cx-value">${worth ? this.esc(worth) : ""}</span>
       <span class="cx-due${n >= 4 ? " is-late" : ""}">${this.esc(this.ageWords(n))}</span>
     </div>`;
+  },
+
+  /**
+   * The server's detail line. A proposal's "asked by" can carry a person's id instead of a name (the server looks the
+   * id up as a person code); a bare number is shown as nothing rather than as "asked by 4".
+   */
+  detailWords(item) {
+    const text = String(item.detail || "").trim();
+    return /^asked by \d+$/i.test(text) ? "" : text;
   },
 
   /** True for the two kinds the person decides in this panel, not by leaving the page. */
@@ -238,7 +231,8 @@ const DecisionsView = {
 
   /** The small icon-and-kind line, and the one title, kept the same for every kind. */
   detailHead(item) {
-    const title = this.record && this.record.title ? this.record.title : item.what;
+    // a proposal's own summary is the full sentence; the inbox row carries its first 120 characters
+    const title = (this.record && this.record.title) || (this.proposal && this.proposal.summary) || item.what;
     return `<div class="cx-eyebrow"><i class="ti ${this.ICON[item.kind] || "ti-inbox"}" aria-hidden="true"></i> ${this.esc(item.kind_label)}</div>
       <h2>${this.esc(title)}</h2>`;
   },
@@ -264,8 +258,8 @@ const DecisionsView = {
     return `
       ${this.detailError ? UI.callout("warning", "", `<p>${this.esc(this.detailError)} Open the record to decide.</p>`) : ""}
       <dl class="cx-dl">
-        ${item.record && item.record !== item.what ? `<dt>Record</dt><dd>${this.esc(item.record)}</dd>` : ""}
-        ${item.detail ? `<dt>What</dt><dd>${this.esc(item.detail)}</dd>` : ""}
+        ${!this.isProposal(item) && item.record && item.record !== item.what ? `<dt>Record</dt><dd>${this.esc(item.record)}</dd>` : ""}
+        ${this.detailRow(item)}
         ${worth ? `<dt>Value</dt><dd><strong>${this.esc(worth)}</strong></dd>` : ""}
         <dt>Waiting</dt><dd>${n >= 4 ? UI.pill(this.ageWords(n), "blocked") : this.esc(this.ageWords(n))}${item.since ? ` · since ${formatDate(item.since)}` : ""}</dd>
       </dl>
@@ -276,6 +270,21 @@ const DecisionsView = {
       <div class="cx-detail-actions">
         <a class="btn btn-primary" href="${this.esc(link)}">Open to decide<i class="ti ti-arrow-right" aria-hidden="true"></i></a>
       </div>`;
+  },
+
+  /** "asked by Neha Kulkarni" reads as who asked; any other detail is what the decision is. */
+  detailRow(item) {
+    const words = this.detailWords(item);
+    if (!words) return "";
+    const asked = /^asked by (.+)$/i.exec(words);
+    return asked ? `<dt>Asked by</dt><dd>${this.esc(asked[1])}</dd>` : `<dt>What</dt><dd>${this.esc(words)}</dd>`;
+  },
+
+  /** A proposal's old or new value in words: a list of "name: value", never raw JSON. */
+  valueWords(v) {
+    if (v === null || v === undefined) return "";
+    if (typeof v !== "object") return String(v);
+    return Object.entries(v).map(([k, x]) => `${k.replace(/_/g, " ")}: ${typeof x === "object" && x !== null ? JSON.stringify(x) : x}`).join("; ");
   },
 
   /** The number from "proposal 8", matching /api/admin/proposals, when the server sent one. */
@@ -324,13 +333,12 @@ const DecisionsView = {
     const x = p.payload || {};
     const found = this.proposalRecord(p, item);
     const pairs = [
-      ["Proposal", this.esc(`proposal ${p.id}`)],
       found ? ["Record", `<a class="doc-no" href="${this.esc(found.href)}">${this.esc(found.no)}</a>`] : null,
-      p.summary && p.summary !== item.what ? ["Asked for", this.esc(p.summary)] : null,
+      ["Proposal no.", this.esc(p.id)],
       x.reason ? ["Reason given", this.esc(String(x.reason))] : null,
-      x.old !== undefined ? ["In force now", this.esc(typeof x.old === "object" ? JSON.stringify(x.old) : String(x.old))] : null,
-      x.new !== undefined ? ["Proposed", this.esc(typeof x.new === "object" ? JSON.stringify(x.new) : String(x.new))] : null,
-      x.qty ? ["Quantity", this.esc(String(x.qty))] : null,
+      x.old !== undefined ? ["In force now", this.esc(this.valueWords(x.old))] : null,
+      x.new !== undefined ? ["Proposed", this.esc(this.valueWords(x.new))] : null,
+      x.qty ? ["Quantity", this.esc(formatQty(x.qty))] : null,
       p.risk ? ["Risk", UI.pill(String(p.risk), p.risk === "high" ? "blocked" : "info", { dot: false })] : null,
       p.expires_at ? ["Expires", this.esc(formatDate(p.expires_at))] : null,
     ].filter(Boolean);
@@ -344,7 +352,7 @@ const DecisionsView = {
     const isRequest = item.kind === "request_approval";
     const no = r.id || item.record || item.what;
     const rows = [
-      ["Record", `<span class="doc-no">${this.esc(no)}</span>`],
+      r.title && r.title !== no ? ["Record", `<span class="doc-no">${this.esc(no)}</span>`] : null,
       isRequest
         ? ["Raised by", this.esc(r.requested_by || "the requester")]
         : ["Supplier", this.esc(r.supplier || "")],
@@ -384,25 +392,25 @@ const DecisionsView = {
       ${this.requestWhy(r, budget)}`;
   },
 
-  /** Budget figures are the server's; the percentage is a display of those figures, never a decision. */
+  /**
+   * The budget check as the server sent it: the budget, what requests and orders hold, what is spent, this request and
+   * the share used after it (`used_pct`). Nothing is added up here; a "left after" figure waits for the API to send it.
+   */
   budgetBox(b) {
     if (!b) return "";
-    const all = Number(b.budget) || 0;
-    const spent = Number(b.spent) || 0;
-    const held = (Number(b.held_by_requests) || 0) + (Number(b.held_by_orders) || 0) + (Number(b.committed) || 0);
-    const asked = Number(b.requested) || 0;
-    const after = spent + held + asked;
-    const pct = all ? (after / all) * 100 : 0;
-    const left = all - after;
+    const used = b.used_pct === null || b.used_pct === undefined ? null : Number(b.used_pct);
+    const row = (label, v, strong) => v === null || v === undefined || v === ""
+      ? "" : `<dt>${label}</dt><dd>${strong ? "<strong>" : ""}${this.esc(formatCurrency(v))}${strong ? "</strong>" : ""}</dd>`;
     return `<div class="cx-box">
       <div class="cx-eyebrow">Budget${b.holder ? ` · ${this.esc(b.holder)}` : ""}</div>
-      ${b.period ? `<div class="cell-muted" style="margin-bottom:var(--space-3);">${this.esc(b.period)}</div>` : ""}
-      ${UI.meter({ label: "Used after this decision", value: after, max: all, text: `${b.used_pct || pct.toFixed(2)}% used` })}
-      <dl class="cx-dl" style="margin-top:var(--space-3);">
-        <dt>In all</dt><dd>${this.esc(formatCurrency(all))}</dd>
-        <dt>Used so far</dt><dd>${this.esc(formatCurrency(spent + held))}</dd>
-        <dt>This request</dt><dd><strong>${this.esc(formatCurrency(asked))}</strong></dd>
-        <dt>Left after</dt><dd>${this.esc(formatCurrency(Math.max(0, left)))}</dd>
+      ${b.period ? `<div class="cell-muted u-mb-3">${this.esc(b.period)}</div>` : ""}
+      ${used === null || !Number.isFinite(used) ? "" : UI.meter({ label: "Used after this decision", value: used, max: 100, text: `${b.used_pct}% used`, tone: b.status === "over" ? "danger" : "" })}
+      <dl class="cx-dl u-mt-3">
+        ${row("Budget", b.budget)}
+        ${row("Held by requests", b.held_by_requests)}
+        ${row("Held by orders", b.held_by_orders)}
+        ${row("Spent", b.spent)}
+        ${row("This request", b.requested, true)}
       </dl>
       ${b.status === "over" ? UI.callout("warning", "Over the budget", `<p>${this.esc(formatCurrency(Number(b.over_by) || 0))} over the limit. Approving it needs the budget rule's say-so.</p>`) : ""}
     </div>`;
@@ -429,13 +437,13 @@ const DecisionsView = {
 
   orderBody(po) {
     const rows = (po.lines || []).map((l) => `<tr>
-      <td>${this.esc(l.name)}<div class="cell-muted">${l.item_code ? `${this.esc(l.item_code)} · ` : ""}${this.esc(formatCurrency(l.unit_price))} · ${this.esc(l.gst_rate)}% GST${l.source ? ` · ${this.esc(String(l.source).replace(/_/g, " "))}` : ""}</div></td>
+      <td>${this.esc(l.name)}<div class="cell-muted">${l.item_code ? `${this.esc(l.item_code)} · ` : ""}${this.esc(formatMoney(l.unit_price))} · ${this.esc(l.gst_rate)}% GST${l.source ? ` · ${this.esc(String(l.source).replace(/_/g, " "))}` : ""}</div></td>
       <td class="num">${this.esc(formatQty(l.qty))} <span class="cell-muted">${this.esc(l.uom || "")}</span></td>
-      <td class="num">${this.esc(formatCurrency(l.taxable))}</td>
+      <td class="num">${this.esc(formatMoney(l.taxable))}</td>
     </tr>`);
     (po.charges || []).forEach((c) => rows.push(`<tr>
       <td>${c.type === "freight" ? "Freight" : "Packing and forwarding"}<div class="cell-muted">${this.esc(c.gst_rate)}% GST</div></td>
-      <td></td><td class="num">${this.esc(formatCurrency(c.amount))}</td>
+      <td></td><td class="num">${this.esc(formatMoney(c.amount))}</td>
     </tr>`));
     return `
       ${this.lineTable(
@@ -480,7 +488,7 @@ const DecisionsView = {
     const amount = this.esc(formatCurrency(r.amount));
     return UI.decisionBar({
       label: "Approve or send this request back",
-      note: `You are approving <strong>${amount}</strong>. Rejecting or returning it tells ${this.esc(r.requested_by || "the requester")} what happens.`,
+      note: `You are approving <strong>${amount}</strong>. Rejecting or returning it needs a reason, which is kept with the request.`,
       fields: `
         <div id="decReqReasonBox" hidden>
           <label class="field">Reason (required to reject or return)
@@ -493,7 +501,7 @@ const DecisionsView = {
             <input type="number" class="dec-req-qty" data-line="${this.esc(l.line_no)}" min="0.0001" max="${this.esc(l.qty)}" step="any" value="${this.esc(l.qty)}"></label>`).join("")}
           <label class="field">Reason for the smaller quantity<textarea id="decReqLessReason" rows="2" placeholder="Why the lower quantity"></textarea></label>
         </div>
-        <div id="decReqNote" class="cell-muted" role="status"></div>`,
+        <div id="decReqNote" class="u-danger u-text-sm" role="status"></div>`,
       actions: `
         <button type="button" class="btn btn-danger" id="decReqReject"><i class="ti ti-x" aria-hidden="true"></i>Reject</button>
         <button type="button" class="btn" id="decReqReturn"><i class="ti ti-arrow-back-up" aria-hidden="true"></i>Return for changes</button>
@@ -512,16 +520,16 @@ const DecisionsView = {
     }
     return UI.decisionBar({
       label: "Approve or reject this order",
-      note: `Version ${this.esc(po.version)} is on your desk, for ${this.esc(formatCurrency(po.total))}. Approving is recorded against this version; a revision since you opened it is refused.`,
+      note: `Version ${this.esc(po.version)} is on your desk, for ${this.esc(formatMoney(po.total))}. Approving is recorded against this version; a revision since you opened it is refused.`,
       fields: `
         <label class="field">Reason (needed to reject)<textarea id="decPoReason" rows="2" placeholder="Why you reject it"></textarea></label>
         ${a.needs_code ? `<div class="field"><span class="cell-muted">This order is above ${this.esc(formatCurrency(a.code_above))}: approving needs a one-time code.</span>
-          <div class="btn-row" style="margin-top:var(--space-2);">
+          <div class="btn-row u-mt-2">
             <button type="button" class="btn btn-sm" id="decPoCodeAsk"><i class="ti ti-mail" aria-hidden="true"></i>Email me a code</button>
             <label class="sr-only" for="decPoCode">Six-digit code</label>
             <input id="decPoCode" inputmode="numeric" autocomplete="one-time-code" maxlength="6" size="6" placeholder="Six-digit code">
           </div></div>` : ""}
-        <div id="decPoNote" class="cell-muted" role="status"></div>`,
+        <div id="decPoNote" class="u-danger u-text-sm" role="status"></div>`,
       actions: `
         <button type="button" class="btn btn-danger" id="decPoReject"><i class="ti ti-x" aria-hidden="true"></i>Reject</button>
         <button type="button" class="btn btn-primary" id="decPoApprove"><i class="ti ti-check" aria-hidden="true"></i>Approve order</button>`,
@@ -533,6 +541,22 @@ const DecisionsView = {
     const no = r.id || item.record || item.what;
     const on = (id, fn) => { const el = document.getElementById(id); if (el) el.addEventListener("click", fn); };
     const say = (id, text) => { const el = document.getElementById(id); if (el) el.textContent = text; };
+    // one call at a time: every button of the bar is off while it runs, and back on after, whatever the answer
+    const post = async (path, body, noteId) => {
+      const buttons = [...document.querySelectorAll("#decDetail .decision-bar button")];
+      buttons.forEach((b) => { b.disabled = true; });
+      say(noteId, "");
+      try {
+        const res = await API.postJSON(path, body);
+        if (!res.ok) say(noteId, (res.data && typeof res.data.detail === "string" && res.data.detail) || "That did not work. Try again.");
+        return res;
+      } catch {
+        say(noteId, "The server could not be reached. Try again.");
+        return { ok: false, data: {} };
+      } finally {
+        buttons.forEach((b) => { b.disabled = false; });
+      }
+    };
     const done = (verb) => {
       const words = {
         approve: `${no} approved.`,
@@ -547,9 +571,8 @@ const DecisionsView = {
     if (item.kind === "request_approval") {
       const url = `/api/requisitions/${encodeURIComponent(no)}`;
       const act = async (verb, body) => {
-        const res = await API.postJSON(`${url}/${verb}`, body);
-        if (res.ok) return done(verb);
-        say("decReqNote", res.data.detail || res.data.error || "That did not work.");
+        const res = await post(`${url}/${verb}`, body, "decReqNote");
+        if (res.ok) done(verb);
       };
       const askReason = () => {
         const box = document.getElementById("decReqReasonBox");
@@ -579,7 +602,11 @@ const DecisionsView = {
       // the reason box is shared by reject and return; the last button pressed decides which endpoint it feeds
       let pending = "reject";
       document.querySelectorAll("#decReqReject, #decReqReturn").forEach((el) => {
-        el.addEventListener("click", () => { pending = el.id === "decReqReject" ? "reject" : "return"; });
+        el.addEventListener("click", () => {
+          pending = el.id === "decReqReject" ? "reject" : "return";
+          const confirm = document.getElementById("decReqConfirm");
+          if (confirm) confirm.textContent = pending === "reject" ? `Reject ${no} with this reason` : `Return ${no} with this reason`;
+        });
       });
       on("decReqConfirm", () => {
         const reason = (document.getElementById("decReqReason") || {}).value || "";
@@ -592,9 +619,8 @@ const DecisionsView = {
     const url = `/api/purchase-orders/${encodeURIComponent(no)}`;
     const version = Number(r.version);
     const act = async (verb, body) => {
-      const res = await API.postJSON(`${url}/${verb}`, body);
-      if (res.ok) return done(verb);
-      say("decPoNote", res.data.detail || res.data.error || "That did not work.");
+      const res = await post(`${url}/${verb}`, body, "decPoNote");
+      if (res.ok) done(verb);
     };
     on("decPoApprove", () => {
       const body = { version };
@@ -610,9 +636,8 @@ const DecisionsView = {
       act("reject", { version, reason: reason.trim() });
     });
     on("decPoCodeAsk", async () => {
-      const res = await API.postJSON(`${url}/approval-code`, {});
-      if (!res.ok) return say("decPoNote", res.data.detail || "The code could not be sent.");
-      say("decPoNote", `Sent to ${res.data.sent_to}. It works once and expires in ${res.data.expires_minutes} minutes.`);
+      const res = await post(`${url}/approval-code`, {}, "decPoNote");
+      if (res.ok) UI.toast(`Code sent to ${res.data.sent_to}. It works once and expires in ${res.data.expires_minutes} minutes.`, "success");
     });
   },
 };
