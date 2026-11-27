@@ -586,7 +586,7 @@ def _run(ctx: Any) -> Outcome:
                     page.wait_for_load_state("networkidle")
                 with d.step("buyer", f"sees {imp_po} marked Touchless, with why, and sent with no buyer") as page:
                     content = page.locator("#appContent")
-                    expect(content.locator(".page-header .badge", has_text="Touchless")).to_be_visible()
+                    expect(content.locator(".page-header .pill", has_text="Touchless")).to_be_visible()
                     expect(content).to_contain_text("Issued without a buyer")
                     expect(content).to_contain_text("Touchless: issued and sent without a buyer")
                     expect(content).to_contain_text("Sent to")

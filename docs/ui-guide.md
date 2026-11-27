@@ -39,6 +39,15 @@ builds the groups from the catalog in `index.html`: an item with `data-needs` is
 its permissions, and a group with nothing in it is not shown. Add a screen by putting its item in the catalog with its
 `data-section`, `data-route` and `data-needs`.
 
+## One page for every role
+
+A page's title, tabs, columns, cards and sections are the same for every role; only the actions differ. A permission
+never removes a column or a section: the column stays and its cell shows who may act in one quiet line, and a section
+a role cannot use keeps its heading with one line saying who it is for. An action a role cannot take is not shown as a
+dead button — the reason stands where the button would be. Use the existing `UI.callout("info", "Read only", …)` and
+`cell-muted` vocabulary, not new wording per page. Never invent data the API did not return to fill a gap; the section
+says the figure is unavailable.
+
 ## Components
 
 | Need | Use |
@@ -65,6 +74,7 @@ its permissions, and a group with nothing in it is not shown. Add a screen by pu
 | The side panel of a record | `UI.tracePanel({title, rows})` |
 | A page with several jobs | `UI.tabs(id, [{key, label, count, hot, html}], active)`: the first tab is the job the person came for; an empty tab is left out; every panel stays in the page, so ids and wiring do not change. `UI.showTabOf(el)` opens the tab an element sits in |
 | Nothing / loading / broken | `UI.emptyState({title, text, actions})`, `UI.loadingState()`, `UI.errorState({title, text})` |
+| A section a role cannot use | keep the heading and add one `cell-muted` line naming who it is for (never drop the section) |
 
 ## A new screen, step by step
 
