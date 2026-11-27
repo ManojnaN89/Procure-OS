@@ -44,19 +44,14 @@ _LINKS = """
 """
 
 _ORDER_LINES = """
-    select s.request_no, s.request_line_no, pl.po_no, pl.line_no, s.qty, s.received_qty,
-           coalesce(round(coalesce(pl.base_qty, pl.qty) * s.qty / nullif(pl.qty, 0), 4), s.qty) as base,
-           case when row_number() over (partition by pl.po_no, pl.line_no
-                                        order by coalesce(s.need_by, pl.need_by), s.request_no, s.request_line_no) = 1
-                then coalesce(pl.short_closed_qty, 0) else 0 end as short_closed_qty,
+    select s.request_no, s.request_line_no, pl.po_no, pl.line_no, s.ordered_base, s.done_base, s.base_per_unit,
            pl.status, pl.promised_date, pl.need_by, pl.unit_price,
            p.buyer, p.supplier_code, sup.legal_name as supplier
-    from po_line_source s
+    from po_source_supply s
     join po_line pl on pl.po_no = s.po_no and pl.line_no = s.po_line_no
     join po p on p.no = pl.po_no
     left join supplier sup on sup.code = p.supplier_code
     where (s.request_no, s.request_line_no) in (select unnest(cast(:r as text[])), unnest(cast(:l as int[])))
-      and s.status <> 'cancelled' and pl.status <> 'cancelled' and p.status <> 'cancelled' and s.qty > 0
     order by pl.po_no, pl.line_no, s.request_no, s.request_line_no
 """
 
@@ -117,11 +112,11 @@ def _rl_parts(
     parts: list[rules.Part] = []
     ordered = ZERO
     for o in orders:
-        per = Decimal(o["base"]) / Decimal(o["qty"])
-        ordered += Decimal(o["qty"]) * per
+        base = Decimal(o["ordered_base"])
+        ordered += base
         if o["status"] == "closed":
             continue
-        left = max(Decimal(o["qty"]) - Decimal(o["received_qty"]) - Decimal(o["short_closed_qty"] or 0), ZERO) * per
+        left = base - Decimal(o["done_base"])
         if left > 0:
             asked = o["promised_date"] or o["need_by"] or rl_need_by
             kind = "today" if asked < today else "promised" if o["promised_date"] else "need_by"
@@ -130,7 +125,7 @@ def _rl_parts(
                     left, rules.supply_date(o["promised_date"], o["need_by"] or rl_need_by, today),
                     {"doc_type": "po", "doc_no": o["po_no"], "line_no": o["line_no"], "date_kind": kind, "asked": asked,
                      "supplier": o["supplier"], "supplier_code": o["supplier_code"], "buyer": o["buyer"],
-                     "price": Decimal(o["unit_price"] or 0) / per},
+                      "price": Decimal(o["unit_price"] or 0) / Decimal(o["base_per_unit"])},
                 )
             )  # fmt: skip
     rest = max(rl_base - ordered, ZERO) if rl_status in ("open", "sourcing") else ZERO
@@ -178,11 +173,7 @@ def cover_by_date(db: Session, lines: list[dict[str, Any]], today: date | None =
     for key, rl_links in by_rl.items():
         head = rl_links[0]
         mine = orders.get(key, [])
-        done = sum(
-            ((Decimal(o["received_qty"]) + Decimal(o["short_closed_qty"] or 0)) * Decimal(o["base"]) / Decimal(o["qty"])
-             for o in mine),
-            ZERO,
-        )  # fmt: skip
+        done = sum((Decimal(o["done_base"]) for o in mine), ZERO)
         wants: list[Decimal] = []
         before = ZERO
         for r in rl_links:  # what is still coming per link, as the cover view shares what arrived or was closed

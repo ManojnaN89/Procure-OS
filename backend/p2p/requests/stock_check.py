@@ -140,7 +140,6 @@ def _snapshot(db: Session, actor: Actor, rows: list[dict[str, Any]], as_of: date
     if not rows:
         return []
     gross = [r for r in rows if r.get("basis") != "net"]
-    dated = supply_dates.cover_by_date(db, gross, as_of) if gross else {}
     quality = _quality(db, [r["item_code"] for r in rows])
     usable = _usable(db, [r["item_code"] for r in rows])
     places = sorted({(r["item_code"], r["location_code"]) for r in rows})
@@ -153,6 +152,7 @@ def _snapshot(db: Session, actor: Actor, rows: list[dict[str, Any]], as_of: date
         with db.begin_nested():
             free = reservation.lock(db, copies)
             taken, _ = reservation.reserve(db, actor, copies, free, today=as_of)
+            dated = supply_dates.cover_by_date(db, gross, as_of) if gross else {}
             raise _Undo
     except _Undo:
         pass
@@ -163,10 +163,8 @@ def _snapshot(db: Session, actor: Actor, rows: list[dict[str, Any]], as_of: date
         cover = dated.get(row["id"])
         after = by_copy[row["id"]]
         got = taken.get(row["id"], ZERO)
-        incoming_timely = cover.timely if cover else after["requested_qty"]
-        uncovered = rules.still_short(
-            after["need_qty"], after["issued_qty"], after["reserved_qty"], ZERO, incoming_timely
-        )
+        coming = cover.timely + cover.late if cover is not None else after["requested_qty"]
+        uncovered = rules.still_short(after["need_qty"], after["issued_qty"], after["reserved_qty"], coming)
         excluded, excluded_reason = batches.exclusions(
             db, row["item_code"], row["location_code"], need_by=row["need_by"] or as_of, today=as_of
         )

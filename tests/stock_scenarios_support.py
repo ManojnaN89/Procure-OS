@@ -208,7 +208,12 @@ class Run:
 
     def _close_balance(self, who: str, args: dict[str, Any]) -> None:
         po_no, _ = self.po_of(args["item_code"])
-        changes.close_balance(self.s, self.slug, po_no, self.uid(who), args["reason"])
+        asked = changes.close_balance(self.s, self.slug, po_no, self.uid(who), args["reason"])
+        assert asked["status"] in ("closed", "waiting_approval"), asked
+        if asked["status"] == "waiting_approval":
+            approved_by = args.get("approved_by")
+            assert approved_by, "a high-risk short-close scenario must name its second-person approver"
+            proposals.approve(self.s, int(asked["proposal_id"]), self.uid(approved_by))
         self._confirm(who)
 
     def _propose_change(self, who: str, kind: str, args: dict[str, Any], reason: str) -> int:

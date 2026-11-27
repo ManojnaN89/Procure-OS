@@ -359,8 +359,10 @@ def _reserve_and_buy(
                 r["requested_qty"], taken[r["id"]], last_rejected=rejected.get(r["id"]),
             )
         )  # fmt: skip
-        incoming_timely = dated[r["id"]].timely if r["id"] in dated else r["requested_qty"]
-        lacking = rules.still_short(r["need_qty"], r["issued_qty"], r["reserved_qty"], Decimal(0), incoming_timely)
+        cover = dated.get(r["id"])
+        # Late pegged supply needs a buyer case, not a second purchase request.
+        coming = cover.timely + cover.late if cover is not None else r["requested_qty"]
+        lacking = rules.still_short(r["need_qty"], r["issued_qty"], r["reserved_qty"], coming)
         if lacking and not (automatic and r["id"] in rejected):
             short.setdefault(r["mr_no"], []).append((r, lacking))
     department = drafts.planning_department(db)

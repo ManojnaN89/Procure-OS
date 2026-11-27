@@ -755,7 +755,7 @@ stock_scenarios:
     base: T1-late
     steps:
       - {do: receive, who: U02, on: "2026-12-08", args: {item_code: RM-01, qty: "30"}, label: after_receipt}
-      - {do: close_balance, who: U03, on: "2026-12-08", args: {item_code: RM-01, reason: "Furnace down; the balance of 20 will not come"}, label: after_close}
+      - {do: close_balance, who: U03, on: "2026-12-08", args: {item_code: RM-01, reason: "Furnace down; the balance of 20 will not come", approved_by: U08}, label: after_close}
   - name: E2-rejected
     title: Director rejects MO-2's request
     base: A0
