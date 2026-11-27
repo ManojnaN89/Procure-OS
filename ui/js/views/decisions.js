@@ -382,7 +382,10 @@ const DecisionsView = {
         <td class="num">${this.esc(estimate)}${l.value ? `<div class="cell-muted">${this.esc(formatCurrency(l.value))} in all</div>` : ""}</td>
       </tr>`;
     });
+    // the request API sends the requester's stored justification as `reason` (also `description`)
+    const why = String(r.reason || r.description || "").trim();
     return `
+      ${why ? `<p class="cell-muted u-mt-0 u-mb-3"><span class="u-strong">Why it is needed</span> ${this.esc(why)}</p>` : ""}
       ${this.lineTable(
         [{ label: "Item" }, { label: "Quantity", num: true }, { label: "Estimate", num: true }],
         rows,

@@ -302,6 +302,18 @@ const RequisitionsView = {
     this.stockPlace = ((this.formLocations || []).find((l) => l.code === code) || {}).name || code;
   },
 
+  /** The person's own department centre at a place, from the form API (its first matching row). */
+  defaultCostCentre(place) {
+    return (this.formCostCentres || []).find((c) => c.location_code === place) || null;
+  },
+
+  /** The select's options, with the centre at the chosen place picked; no match means the server derives one. */
+  costCentreOptions(place) {
+    const chosen = this.defaultCostCentre(place);
+    const centres = this.formCostCentres || [];
+    return `${centres.length ? '<option value="">Choose…</option>' : ""}${centres.map((c) => `<option value="${this.esc(c.code)}"${chosen && c.code === chosen.code ? " selected" : ""}>${this.esc(c.name)} (${this.esc(c.code)})</option>`).join("")}`;
+  },
+
   /** "40 on hand, 120 on order at Plant, Chakan: 10 may not be needed" under the quantity, before Save. */
   availability(row) {
     const box = row.querySelector(".req-avail");
@@ -344,6 +356,7 @@ const RequisitionsView = {
     }
     if (!document.body.contains(container)) return;
     this.formLocations = form.locations || [];
+    this.formCostCentres = form.cost_centres || [];
     this.stock = new Map();
     this.stockPlace = "";
     await this.loadStock(form.location || (this.formLocations[0] || {}).code);
@@ -365,6 +378,7 @@ const RequisitionsView = {
         <div class="form-grid u-mt-4">
           <label>Needed by<input id="reqNeed" type="date" value="${this.esc(form.need_by)}"></label>
           <label>Deliver to<select id="reqLoc">${form.locations.length > 1 && !form.location ? '<option value="">Choose…</option>' : ""}${form.locations.map((l) => `<option value="${this.esc(l.code)}"${l.code === form.location ? " selected" : ""}>${this.esc(l.name)}</option>`).join("")}</select></label>
+          <label>Cost centre<select id="reqCostCentre">${this.costCentreOptions(form.location)}</select></label>
         </div>
         <div class="form-grid u-mt-3"><label>Why it is needed (optional)<textarea id="reqWhy" rows="2" placeholder="For example: spare for the line 3 repair"></textarea></label></div>
         <div class="form-actions"><button type="button" class="btn btn-primary" id="reqSave">Save as draft</button><a class="btn" href="#/requisitions">Cancel</a></div>
@@ -386,6 +400,7 @@ const RequisitionsView = {
     wire();
     document.getElementById("addLine").onclick = () => { lines.insertAdjacentHTML("beforeend", row()); wire(); };
     document.getElementById("reqLoc").addEventListener("change", async (e) => {
+      document.getElementById("reqCostCentre").innerHTML = this.costCentreOptions(e.target.value);
       await this.loadStock(e.target.value);
       lines.querySelectorAll(".req-line").forEach((el) => this.availability(el));
     });
@@ -401,11 +416,24 @@ const RequisitionsView = {
         const res = await API.postJSON("/api/requisitions", {
           lines: picked, need_by: document.getElementById("reqNeed").value, location: document.getElementById("reqLoc").value || null,
           reason: document.getElementById("reqWhy").value,
+          cost_centre: document.getElementById("reqCostCentre").value || null,
         });
         if (res.ok) {
-          // what the store is asked for goes to the store check, so there may be no purchase request yet to open
-          const mr = (res.data.material_request_nos || [])[0];
-          window.location.hash = res.data.id ? `#/requisitions/${res.data.id}` : (mr ? "#/material-requests" : "#/requisitions");
+          // keep every number the save made: a stocked need can make a material request but no purchase request
+          const requests = res.data.request_nos || (res.data.id ? [res.data.id] : []);
+          const material = res.data.material_request_nos || [];
+          const saved = [
+            requests.length ? `${plural(requests.length, "request")} ${requests.join(", ")}` : "",
+            material.length ? `${plural(material.length, "material request")} ${material.join(", ")}` : "",
+          ].filter(Boolean).join("; ");
+          const words = `Saved ${saved}.`;
+          note.textContent = words;
+          UI.toast(words, "success");
+          // the store check lives on Material requests, which only the store may open; everyone else follows their request
+          const canManage = Auth.can("material.manage");
+          window.location.hash = canManage && material.length
+            ? "#/material-requests"
+            : (requests.length ? `#/requisitions/${encodeURIComponent(requests[0])}` : "#/requisitions");
           return;
         }
         note.textContent = this.failWords(res, "The request was not saved.");
@@ -865,10 +893,13 @@ const RequisitionsView = {
     ].join("");
     // NEEDS backend: GET /api/requisitions/{no} sends the place's code only; `ship_to_name` is read the day it is sent
     const place = r.ship_to_name ? `${r.ship_to_name} (${r.ship_to})` : r.ship_to;
+    // the detail API sends the stored justification as both `reason` and `description`; its check notes are set apart
+    const why = this.splitReason(r.reason || r.description).spoken;
     return `<div class="page-header page-header-row">
       <div>
         ${UI.backLink("#/requisitions", "Requests")}
         <h1>${this.esc(r.title)}</h1>
+        ${why ? `<p class="cell-muted u-mt-2 u-mb-2"><span class="u-strong">Why it is needed</span> ${this.esc(why)}</p>` : ""}
         <p class="u-row">
           ${statusBadge(r.status)}${waiting}
           <span class="doc-no">${this.esc(r.id)}</span>
