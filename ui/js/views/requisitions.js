@@ -149,11 +149,55 @@ const RequisitionsView = {
         </div>
       </div>
       <div id="replenishPanel"></div>
+      <section id="myMaterialNeeds" class="panel u-mb-3" aria-labelledby="myMaterialNeedsTitle">
+        <h2 class="panel-title" id="myMaterialNeedsTitle">My material needs</h2>
+        <div id="myMaterialNeedsContent" role="status">${UI.loadingState(2, "Loading your material needs…")}</div>
+      </section>
       <div class="tabs" id="reqTabs" role="tablist" aria-label="Request views"></div>
       <div class="table-wrap" id="tableWrap">${UI.loadingState(4, "Loading the requests…")}</div>
     `;
     if (canRun) document.getElementById("replenishBtn").addEventListener("click", () => this.previewReplenishment());
-    await this.loadList();
+    await Promise.all([this.loadMaterialNeeds(), this.loadList()]);
+  },
+
+  /** The read-only view of material requests raised from this person's own requisitions. */
+  async loadMaterialNeeds() {
+    const box = document.getElementById("myMaterialNeedsContent");
+    if (!box) return;
+    if (!Auth.can("request.view_own")) {
+      box.innerHTML = `<p class="cell-muted u-m-0">Your role does not have permission to view your material needs.</p>`;
+      return;
+    }
+    try {
+      const data = await API.getJSON("/api/material-requests/mine");
+      if (!box.isConnected) return;
+      if (!data || !Array.isArray(data.requests)) throw new Error("Unexpected material needs response");
+      const requests = data.requests;
+      if (!requests.length) {
+        box.innerHTML = `<p class="cell-muted u-m-0">No material needs have been raised from your requests yet.</p>`;
+        return;
+      }
+      const checkLabels = {
+        proposed: "Waiting for the store to check",
+        confirmed: "Checked by the store",
+        corrected: "Checked and corrected by the store",
+        superseded: "No current store check",
+      };
+      box.innerHTML = requests.map((r) => {
+        const statusLabel = r.status === "cancelled" ? "Cancelled"
+          : r.status === "issued" ? "Issued"
+          : checkLabels[r.store_check_status] || "No current store check";
+        return `<article class="u-mb-2" data-material-need="${this.esc(r.no)}">
+          <div><strong>${this.esc(r.no)}</strong> <span class="cell-muted">· ${this.esc(statusLabel)}</span></div>
+          <ul class="cell-muted u-mt-2 u-mb-0">${(Array.isArray(r.lines) ? r.lines : []).map((line) =>
+            `<li>${this.esc(line.item_name)} <span>(${this.esc(line.item_code)})</span> — ${this.esc(formatQty(line.qty))} ${this.esc(line.uom)}</li>`
+          ).join("")}</ul>
+        </article>`;
+      }).join("");
+    } catch {
+      if (!box.isConnected) return;
+      box.innerHTML = `<p class="cell-muted u-m-0">Your material needs could not be loaded from the server. Reload to try again.</p>`;
+    }
   },
 
   async loadList() {
