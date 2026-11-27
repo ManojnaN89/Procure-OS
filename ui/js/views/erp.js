@@ -209,6 +209,7 @@ const ErpView = {
       { key: "master-data", label: "Master data", html: this.masterDataPanel() },
     ], this.tab || "onboarding")}`;
     this.wireList();
+    this.wireMasterData();
   },
 
   // ---------- Onboarding: four steps, each state the server's ----------
@@ -476,37 +477,75 @@ python -m p2p.cli erp connect &lt;company&gt; --kind simulated --dataset DIR</pr
   },
 
   freshnessCard() {
-    const rows = this.freshness.map((r) => `<tr>
-      <td>${this.esc(this.entityLabel(r.entity))}</td>
-      <td class="nowrap">${r.last_synced_at
-        ? `${this.esc(this.exact(r.last_synced_at))}<div class="help">${this.esc(this.relative(r.last_synced_at))}</div>`
-        : `<span class="cell-muted">never</span>`}</td>
-      <td class="num">${this.hours(r.hours_old)}</td>
-      <td class="num">${this.hours(r.threshold_hours)}</td>
-      <td>${!r.tracked ? UI.pill("Not yet", "draft") : r.stale ? UI.pill("Stale", "blocked") : UI.pill("Current", "done")}</td>
-    </tr>`);
+    const manage = this.mayManage();
+    const headers = ["Entity", "Last came", "Hours old", "Hours allowed", "State"];
+    if (manage) headers.push("Change");
+    const rows = this.freshness.map((r) => {
+      const cells = [
+        `<td>${this.esc(this.entityLabel(r.entity))}</td>`,
+        `<td class="nowrap">${r.last_synced_at
+          ? `${this.esc(this.exact(r.last_synced_at))}<div class="help">${this.esc(this.relative(r.last_synced_at))}</div>`
+          : `<span class="cell-muted">never</span>`}</td>`,
+        `<td class="num">${this.hours(r.hours_old)}</td>`,
+        `<td class="num">${this.hours(r.threshold_hours)}</td>`,
+        `<td>${!r.tracked ? UI.pill("Not yet", "draft") : r.stale ? UI.pill("Stale", "blocked") : UI.pill("Current", "done")}</td>`,
+      ];
+      if (manage) {
+        const label = this.entityLabel(r.entity);
+        cells.push(`<td>
+          <div style="display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap;">
+            <input type="number" min="1" step="1" id="frHours-${this.esc(r.entity)}" value="${this.esc(r.threshold_hours)}" aria-label="Hours allowed for ${this.esc(label)}" style="width:6rem;">
+            <button type="button" class="btn btn-sm" id="frSave-${this.esc(r.entity)}">Save</button>
+          </div>
+          <div class="help" id="frNote-${this.esc(r.entity)}" role="status" style="margin-top:var(--space-1);"></div>
+        </td>`);
+      }
+      return `<tr>${cells.join("")}</tr>`;
+    });
     return UI.card({
+      id: "erpFreshnessCard",
       title: "Freshness per entity",
       sub: "When each entity last came from the ERP, how old it is and the hours this company allows it. An entity past its threshold is stale, and the steps that act on its figures by themselves wait.",
       body: this.freshnessFailed
         ? UI.errorState({ title: "Freshness could not load", text: "Reload the page to try again.", compact: true })
-        : this.table(["Entity", "Last came", "Hours old", "Hours allowed", "State"], rows,
+        : this.table(headers, rows,
           UI.emptyState({ title: "No entity is timed", text: "The server named no entity to time.", icon: "ti-clock", compact: true })),
     });
   },
 
   ownershipCard() {
-    const rows = this.ownership.map((r) => `<tr>
-      <td>${this.esc(this.word(r.entity))}</td>
-      <td><span class="mono">${this.esc(r.field)}</span></td>
-      <td>${this.ownerPill(r.owner)}</td>
-    </tr>`);
+    const manage = this.mayManage();
+    const headers = ["Entity", "Field", "Kept by"];
+    if (manage) headers.push("Change");
+    const rows = this.ownership.map((r) => {
+      const cells = [
+        `<td>${this.esc(this.word(r.entity))}</td>`,
+        `<td><span class="mono">${this.esc(r.field)}</span></td>`,
+        `<td>${this.ownerPill(r.owner)}</td>`,
+      ];
+      if (manage) {
+        const key = `${this.esc(r.entity)}-${this.esc(r.field)}`;
+        const label = `${this.word(r.entity)} ${r.field}`;
+        cells.push(`<td>
+          <div style="display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap;">
+            <select id="ownOwner-${key}" aria-label="Who keeps ${this.esc(label)}">
+              <option value="erp"${String(r.owner) === "erp" ? " selected" : ""}>ERP</option>
+              <option value="platform"${String(r.owner) === "platform" ? " selected" : ""}>Platform</option>
+            </select>
+            <button type="button" class="btn btn-sm" id="ownSave-${key}">Save</button>
+          </div>
+          <div class="help" id="ownNote-${key}" role="status" style="margin-top:var(--space-1);"></div>
+        </td>`);
+      }
+      return `<tr>${cells.join("")}</tr>`;
+    });
     return UI.card({
+      id: "erpOwnershipCard",
       title: "Who owns each field",
       sub: "A sync writes only the fields the ERP owns; a person, a screen or a masters import writes only the platform's. A field with no row is the platform's.",
       body: this.ownershipFailed
         ? UI.errorState({ title: "The ownership matrix could not load", text: "Reload the page to try again.", compact: true })
-        : this.table(["Entity", "Field", "Kept by"], rows,
+        : this.table(headers, rows,
           UI.emptyState({ title: "No field-owner row yet", text: "Every field not listed here belongs to the platform, except the item fields a sync has always written.", icon: "ti-lock", compact: true })),
     });
   },
@@ -519,18 +558,34 @@ python -m p2p.cli erp connect &lt;company&gt; --kind simulated --dataset DIR</pr
       <td class="num">${this.esc(r.factor)}</td>
       <td>${r.note ? this.esc(r.note) : `<span class="cell-muted">—</span>`}</td>
     </tr>`);
+    const list = this.conversionsFailed
+      ? UI.errorState({ title: "The unit conversions could not load", text: "Reload the page to try again.", compact: true })
+      : this.table(["Item", "The ERP sends", "We keep", "Factor", "Note"], rows,
+        UI.emptyState({
+          title: "No unit conversion on record",
+          text: "A conversion is added with POST /api/erp/uom, one row per item and direction; this screen does not add one.",
+          icon: "ti-ruler-measure",
+          compact: true,
+        }));
+    const form = this.mayManage() ? `<form id="uomForm" style="margin-top:var(--space-4);" novalidate>
+        <h3 class="section-title">Add a conversion</h3>
+        <div class="form-grid">
+          <label>Item code<input id="uomItem" required autocomplete="off" placeholder="The item's code"></label>
+          <label>The ERP sends<input id="uomFrom" required autocomplete="off" placeholder="e.g. BOX"></label>
+          <label>We keep<input id="uomTo" required autocomplete="off" placeholder="e.g. NOS"></label>
+          <label>How many we keep one of the ERP's is<input id="uomFactor" type="number" min="0.000001" step="any" required placeholder="e.g. 20"></label>
+          <label>Note<input id="uomNote" autocomplete="off" placeholder="Why the conversion is needed"></label>
+        </div>
+        <div style="display:flex;align-items:center;gap:var(--space-3);flex-wrap:wrap;margin-top:var(--space-3);">
+          <button type="submit" class="btn btn-sm" id="uomAdd">Add a conversion</button>
+          <div class="help" id="uomWriteNote" role="status"></div>
+        </div>
+      </form>` : "";
     return UI.card({
+      id: "erpConversionsCard",
       title: "Unit conversions",
       sub: "How many of the unit we keep one of the ERP's units is. A pair with no row is refused, with the reason in its run.",
-      body: this.conversionsFailed
-        ? UI.errorState({ title: "The unit conversions could not load", text: "Reload the page to try again.", compact: true })
-        : this.table(["Item", "The ERP sends", "We keep", "Factor", "Note"], rows,
-          UI.emptyState({
-            title: "No unit conversion on record",
-            text: "A conversion is added with POST /api/erp/uom, one row per item and direction; this screen does not add one.",
-            icon: "ti-ruler-measure",
-            compact: true,
-          })),
+      body: `${list}${form}`,
     });
   },
 
@@ -895,7 +950,7 @@ python -m p2p.cli erp connect &lt;company&gt; --kind simulated --dataset DIR</pr
       again.disabled = true;
       again.setAttribute("aria-busy", "true");
     }
-    const res = await API.postJSON("/api/erp/events/plan-change", { product_code: "PMP-100", qty_delta: 20 }).catch(() => ({
+    const res = await API.postJSON("/api/erp/events/plan-change", { qty_delta: 20 }).catch(() => ({
       ok: false,
       data: { detail: "The screen could not reach the server just now." },
     }));
@@ -911,6 +966,164 @@ python -m p2p.cli erp connect &lt;company&gt; --kind simulated --dataset DIR</pr
       btn.removeAttribute("aria-busy");
     }
     this.drawList();
+  },
+
+  // ---------- master data writes: each posts, answers beside the control, then re-reads its card ----------
+
+  /** Only the ERP administrator's controls are wired, so a read-only page has no write path at all. */
+  wireMasterData() {
+    if (!this.mayManage()) return;
+    this.freshness.forEach((r) => {
+      const btn = document.getElementById(`frSave-${r.entity}`);
+      if (btn) btn.onclick = () => this.saveFreshness(r.entity);
+    });
+    this.ownership.forEach((r) => {
+      const btn = document.getElementById(`ownSave-${r.entity}-${r.field}`);
+      if (btn) btn.onclick = () => this.saveOwnership(r.entity, r.field);
+    });
+    const form = document.getElementById("uomForm");
+    if (form) form.onsubmit = (event) => { event.preventDefault(); this.addConversion(); };
+  },
+
+  /** A line under the control: the server's answer when it saved, its reason when it did not. */
+  writeNote(id, ok, text) {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.textContent = text;
+    el.classList.toggle("field-error", !ok);
+    el.setAttribute("role", ok ? "status" : "alert");
+  },
+
+  /** Replace one card, not the tab or the other cards, so values typed elsewhere stay put. */
+  replaceCard(id, html) {
+    const card = document.getElementById(id);
+    if (!card) { this.drawList(); return; }
+    card.outerHTML = html;
+    this.wireMasterData();
+  },
+
+  /** Re-read one card after a write; false means the refresh failed, not that the write did. */
+  async reread(kind) {
+    const path = kind === "freshness" ? "/api/erp/freshness" : kind === "ownership" ? "/api/erp/ownership" : "/api/erp/uom";
+    try {
+      const rows = await API.getJSON(path);
+      if (!Array.isArray(rows)) return false;
+      if (kind === "freshness") { this.freshness = rows; this.freshnessFailed = false; }
+      else if (kind === "ownership") { this.ownership = rows; this.ownershipFailed = false; }
+      else { this.conversions = rows; this.conversionsFailed = false; }
+      return true;
+    } catch {
+      return false;
+    }
+  },
+
+  async saveFreshness(entity) {
+    if (!this.mayManage()) return;
+    const input = document.getElementById(`frHours-${entity}`);
+    const btn = document.getElementById(`frSave-${entity}`);
+    const noteId = `frNote-${entity}`;
+    if (!input || !btn || btn.disabled) return;
+    const raw = input.value.trim();
+    const hours = Number(raw);
+    if (!raw || !Number.isInteger(hours) || hours < 1) {
+      this.writeNote(noteId, false, "Write a positive whole number of hours.");
+      input.setAttribute("aria-invalid", "true");
+      input.focus();
+      return;
+    }
+    input.removeAttribute("aria-invalid");
+    btn.disabled = true;
+    btn.setAttribute("aria-busy", "true");
+    let res;
+    try {
+      // the API names the body field `hours`; the listing names the same figure `threshold_hours`
+      res = await API.putJSON(`/api/erp/freshness/${encodeURIComponent(entity)}`, { hours });
+    } catch {
+      res = { ok: false, data: { detail: "The server could not be reached. Nothing was changed." } };
+    }
+    if (!res.ok) {
+      btn.disabled = false;
+      btn.removeAttribute("aria-busy");
+      this.writeNote(noteId, false, (res.data || {}).detail || "The threshold was not saved.");
+      return;
+    }
+    const answered = Array.isArray(res.data) && res.data.length > 0;
+    if (answered) this.freshness = res.data;
+    const refreshed = answered ? true : await this.reread("freshness");
+    this.replaceCard("erpFreshnessCard", this.freshnessCard());
+    this.writeNote(noteId, true, `Saved ${hours} hours for ${this.entityLabel(entity).toLowerCase()}.${refreshed ? "" : " The card could not be refreshed now."}`);
+  },
+
+  async saveOwnership(entity, field) {
+    if (!this.mayManage()) return;
+    const select = document.getElementById(`ownOwner-${entity}-${field}`);
+    const btn = document.getElementById(`ownSave-${entity}-${field}`);
+    const noteId = `ownNote-${entity}-${field}`;
+    if (!select || !btn || btn.disabled) return;
+    const owner = select.value;
+    if (owner !== "erp" && owner !== "platform") {
+      this.writeNote(noteId, false, "Choose the ERP or the platform.");
+      return;
+    }
+    btn.disabled = true;
+    btn.setAttribute("aria-busy", "true");
+    let res;
+    try {
+      res = await API.putJSON(`/api/erp/ownership/${encodeURIComponent(entity)}/${encodeURIComponent(field)}`, { owner });
+    } catch {
+      res = { ok: false, data: { detail: "The server could not be reached. Nothing was changed." } };
+    }
+    if (!res.ok) {
+      btn.disabled = false;
+      btn.removeAttribute("aria-busy");
+      this.writeNote(noteId, false, (res.data || {}).detail || "The field's owner was not changed.");
+      return;
+    }
+    const refreshed = await this.reread("ownership");
+    this.replaceCard("erpOwnershipCard", this.ownershipCard());
+    const keptBy = owner === "erp" ? "the ERP" : "the platform";
+    this.writeNote(noteId, true, `${this.word(entity)} ${field} is now kept by ${keptBy}.${refreshed ? "" : " The card could not be refreshed now."}`);
+  },
+
+  async addConversion() {
+    if (!this.mayManage()) return;
+    const btn = document.getElementById("uomAdd");
+    if (!btn || btn.disabled) return;
+    const value = (id) => {
+      const el = document.getElementById(id);
+      return el ? el.value.trim() : "";
+    };
+    const item = value("uomItem");
+    const from = value("uomFrom");
+    const to = value("uomTo");
+    const factor = value("uomFactor");
+    const note = value("uomNote");
+    const number = Number(factor);
+    if (!item || !from || !to || !factor || !Number.isFinite(number) || number <= 0) {
+      this.writeNote("uomWriteNote", false, "Name the item, both units and a positive factor.");
+      return;
+    }
+    if (from.toLowerCase() === to.toLowerCase()) {
+      this.writeNote("uomWriteNote", false, "A conversion needs two different units.");
+      return;
+    }
+    btn.disabled = true;
+    btn.setAttribute("aria-busy", "true");
+    let res;
+    try {
+      res = await API.postJSON("/api/erp/uom", { item_code: item, from_uom: from, to_uom: to, factor, note });
+    } catch {
+      res = { ok: false, data: { detail: "The server could not be reached. Nothing was changed." } };
+    }
+    if (!res.ok) {
+      btn.disabled = false;
+      btn.removeAttribute("aria-busy");
+      this.writeNote("uomWriteNote", false, (res.data || {}).detail || "The conversion was not saved.");
+      return;
+    }
+    const refreshed = await this.reread("uom");
+    this.replaceCard("erpConversionsCard", this.conversionsCard());
+    this.writeNote("uomWriteNote", true, `Saved: 1 ${from} is ${factor} ${to} for ${item}.${refreshed ? "" : " The card could not be refreshed now."}`);
   },
 
   // ---------- wiring ----------
