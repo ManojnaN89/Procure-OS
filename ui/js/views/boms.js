@@ -19,12 +19,14 @@ const BomsView = {
     if (wanted) this.open.add(wanted);
     this.filter = "";
     container.innerHTML = `
-      <div class="page-header">
-        <h1>Bills of material</h1>
-        <p>Every bill of materials the ERP sends, parent by parent: what a make item needs, level by level</p>
-        <div class="filter-bar" style="margin:var(--space-2) 0 0;">
-          <div id="bomSource"></div>
-          ${Master.readOnly("the ERP keeps the bills of materials; nothing is changed on this screen.")}
+      <div class="page-header page-header-row">
+        <div style="min-width:0;">
+          <h1>Bills of material</h1>
+          <p>Every bill of materials the ERP sends, parent by parent: what a make item needs, level by level</p>
+          <div class="filter-bar" style="margin:var(--space-2) 0 0;">
+            <div id="bomSource"></div>
+            ${Master.readOnly("the ERP keeps the bills of materials; nothing is changed on this screen.")}
+          </div>
         </div>
       </div>
       <div id="bomBody">${UI.loadingState(4, "Loading the bills of material.")}</div>
@@ -76,7 +78,7 @@ const BomsView = {
       </div>
       <div class="table-wrap">
         <table class="data-table">
-          <thead><tr><th>Parent item</th><th>Version</th><th>Status</th><th>In force from</th><th>Components</th></tr></thead>
+          <thead><tr><th>Parent item</th><th>Version and status</th><th>In force from</th><th>Components</th></tr></thead>
           <tbody>
             ${this.rows.map((row, index) => this.row(row, index)).join("")}
           </tbody>
@@ -160,13 +162,12 @@ const BomsView = {
             </span>
           </button>
         </td>
-        <td>${version === null || version === undefined ? `<span class="cell-muted">&mdash;</span>` : Master.esc(version)}</td>
-        <td>${statusBadge(this.statusOf(row))}</td>
+        <td>${version === null || version === undefined ? `<span class="cell-muted">&mdash;</span>` : Master.esc(version)}<div class="help">${statusBadge(this.statusOf(row))}</div></td>
         <td class="nowrap">${this.effectiveOf(row) ? formatDate(this.effectiveOf(row)) : `<span class="cell-muted">&mdash;</span>`}</td>
-        <td class="nowrap">${this.lineCount(row)} <span class="cell-muted">at level 1</span></td>
+        <td class="nowrap">${plural(this.lineCount(row), "component")}<div class="help">at level 1</div></td>
       </tr>
       <tr id="${detailId}" data-for="${Master.esc(code)}" hidden>
-        <td colspan="5" style="padding:0;background:var(--color-surface-sunken);">
+        <td colspan="4" style="padding:0;background:var(--color-surface-sunken);">
           <div class="bom-tree" style="padding:var(--space-3) var(--space-4) var(--space-4) var(--space-6);"></div>
         </td>
       </tr>`;

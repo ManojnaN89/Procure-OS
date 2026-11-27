@@ -153,7 +153,7 @@ export function Shell() {
 			{grouped.map((g) => (
 				<div key={g.title ?? "top"} className="flex flex-col gap-1">
 					{g.title ? (
-						<div className="mt-4 mb-0.5 px-3 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+						<div className="mt-4 mb-0.5 px-3 text-xs font-semibold text-muted-foreground">
 							{g.title}
 						</div>
 					) : null}
@@ -162,10 +162,10 @@ export function Shell() {
 							key={n.to}
 							to={n.to}
 							onClick={() => setOpen(false)}
-							className="rounded-md px-3 py-2 text-sm font-medium text-[#3b4554] hover:bg-muted hover:text-foreground"
+							className="rounded-md px-3 py-2 text-sm font-medium text-foreground hover:bg-muted hover:text-foreground"
 							activeProps={{
 								className:
-									"bg-primary/10 font-semibold text-[#17398d] shadow-[inset_3px_0_0_var(--primary)]",
+									"bg-primary/10 font-semibold text-primary shadow-[inset_3px_0_0_var(--primary)]",
 							}}
 							activeOptions={{ exact: n.to === "/" }}
 						>
@@ -210,7 +210,7 @@ export function Shell() {
 				</div>
 				<a
 					href="/"
-					className="inline-flex min-h-9 items-center rounded-md border border-[#cbd2db] bg-background px-3.5 text-sm font-medium shadow-xs hover:bg-muted"
+					className="inline-flex min-h-9 items-center rounded-md border border-border-strong bg-background px-3.5 text-sm font-medium shadow-xs hover:bg-muted"
 				>
 					Back to the app
 				</a>
@@ -242,7 +242,7 @@ export function Shell() {
 							{BANNERS[me.data.company_state] ? (
 								<p
 									role="status"
-									className="mb-3 rounded-md border border-[#f3d79c] bg-[#fff4de] px-3 py-2 text-sm text-[#5c3300]"
+									className="mb-3 rounded-md border border-warning bg-warning-soft px-3 py-2 text-sm text-warning-text"
 								>
 									{BANNERS[me.data.company_state]}
 								</p>

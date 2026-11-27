@@ -19,7 +19,27 @@ const PlanTrackerView = {
     return String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
   },
 
+  can(permission) {
+    return typeof Auth !== "undefined" && Auth.can(permission);
+  },
+
+  /** The doors to the ERP connection and MRP, only for people who may open them. */
+  links(primary) {
+    const erp = this.can("admin.erp")
+      ? `<a class="btn btn-sm${primary ? " btn-primary" : ""}" href="#/erp"><i class="ti ti-plug-connected" aria-hidden="true"></i>${primary ? "Open the ERP connection" : "ERP connection"}</a>` : "";
+    const mrp = this.can("mrp.run")
+      ? `<a class="btn btn-sm" href="#/mrp"><i class="ti ti-sitemap" aria-hidden="true"></i>${primary ? "Open MRP" : "MRP"}</a>` : "";
+    return erp + mrp;
+  },
+
+  /** An item as people read it: the name, and the code beside it only when the name is not the code. */
+  itemWords(line) {
+    const name = line.item_name || line.item_code;
+    return `${this.esc(name)}${line.item_code && line.item_code !== name ? ` <span class="cell-muted">${this.esc(line.item_code)}</span>` : ""}`;
+  },
+
   async render(container) {
+    const links = this.links(false);
     container.innerHTML = `
       <div class="page-header page-header-row">
         <div>
@@ -27,10 +47,7 @@ const PlanTrackerView = {
           <p>Every open plan line the ERP sent, from the sync and the MRP run through the store check and the purchase
              request to the quotation request waiting for a buyer.</p>
         </div>
-        <div class="page-actions">
-          <a class="btn btn-sm" href="#/erp"><i class="ti ti-plug-connected" aria-hidden="true"></i>ERP connection</a>
-          <a class="btn btn-sm" href="#/mrp"><i class="ti ti-sitemap" aria-hidden="true"></i>MRP</a>
-        </div>
+        ${links ? `<div class="page-actions">${links}</div>` : ""}
       </div>
       <div id="ptKpis"></div>
       <div id="ptStrip"></div>
@@ -81,7 +98,7 @@ const PlanTrackerView = {
     });
     box.innerHTML = UI.card({
       title: "Active plan line",
-      sub: `<span class="doc-no">${this.esc(active.plan_no)}</span> · ${this.esc(active.item_name || active.item_code)} · ${this.esc(formatQty(active.qty))} ${this.esc(active.uom)} · due ${formatDate(active.need_by)} · <span data-label="location">${UI.label("location", "Place")}</span> ${this.esc(active.location_code)}`,
+      sub: `<span class="doc-no">${this.esc(active.plan_no)}</span> · ${this.itemWords(active)} · ${this.esc(formatQty(active.qty))} ${this.esc(active.uom)} · due ${formatDate(active.need_by)} · <span data-label="location">${UI.label("location", "Place")}</span> ${this.esc(active.location_code)}`,
       actions: UI.pill(`Step ${this.stepOf(active)} of ${(active.stages || []).length}`, "info", { dot: false }),
       body: `${UI.stageStrip({ stages, bare: true, label: `Stages of plan line ${active.plan_no}`, note: this.lineNote(active) })}`,
     });
@@ -126,7 +143,7 @@ const PlanTrackerView = {
         ? UI.kpi({ label: "Quotations out", value: String(sent.length), sub: due ? `the next reply is due ${formatDate(due)}` : "none waiting for a reply", href: "#/rfqs" })
         : "",
     ].filter(Boolean);
-    box.innerHTML = `<div class="stat-grid" style="grid-template-columns:repeat(auto-fit,minmax(190px,1fr));">${cards.join("")}</div>`;
+    box.innerHTML = `<div class="stat-grid">${cards.join("")}</div>`;
   },
 
   draw() {
@@ -136,8 +153,7 @@ const PlanTrackerView = {
       box.innerHTML = `<div class="card">${UI.emptyState({
         title: "No plan line yet: sync the ERP, then run MRP.",
         text: "The plan comes from the ERP connection; the MRP run turns it into what to make and what to buy.",
-        actions: `<a class="btn btn-primary btn-sm" href="#/erp">Open the ERP connection</a>
-                  <a class="btn btn-sm" href="#/mrp">Open MRP</a>`,
+        actions: this.links(true),
         icon: "ti-route",
       })}</div>`;
       return;
@@ -154,7 +170,7 @@ const PlanTrackerView = {
         </div>
         <div class="card-body">
           <div class="filter-bar" role="group" aria-label="Filter the plan lines">
-            <label class="table-search" style="min-width:220px;"><i class="ti ti-search" aria-hidden="true"></i><span class="sr-only">Search the plan lines</span>
+            <label class="table-search"><i class="ti ti-search" aria-hidden="true"></i><span class="sr-only">Search the plan lines</span>
               <input id="ptSearch" type="search" placeholder="Plan line, item code or name" autocomplete="off"></label>
             ${states.map((key) => `<button type="button" class="chip${this.filter === key ? " is-on" : ""}" data-filter="${key}" aria-pressed="${this.filter === key}">${key === "all" ? "All" : key[0].toUpperCase() + key.slice(1)} <span class="cell-muted">${count(key)}</span></button>`).join("")}
           </div>
@@ -175,7 +191,7 @@ const PlanTrackerView = {
 
   summary() {
     const waiting = this.lines.filter((line) => line.state === "waiting" || line.state === "blocked").length;
-    const done = this.lines.length - waiting;
+    const done = this.lines.filter((line) => line.state === "done").length;
     return `${plural(this.lines.length, "plan line")}, ${done} at the RFQ${waiting ? `, ${waiting} waiting on a person` : ""}`;
   },
 
@@ -213,8 +229,8 @@ const PlanTrackerView = {
       const state = ["done", "waiting", "blocked", "todo"].includes(st.state) ? st.state : "todo";
       const word = state === "waiting" ? (st.key === line.stage ? "current" : "waiting") : PLAN_STATE_WORDS[state];
       const inner = `${UI.pill(word, state === "waiting" ? "waiting" : tone[state])}
-        ${st.who ? `<div class="cell-muted" style="max-width:96px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${this.esc(st.who)}</div>` : st.at ? `<div class="cell-muted">${formatDate(st.at)}</div>` : ""}`;
-      return `<td${st.no ? ' style="white-space:nowrap;"' : ""}>${st.href ? `<a href="${this.esc(st.href)}" style="color:inherit;text-decoration:none;">${inner}</a>` : inner}</td>`;
+        ${st.who ? `<div class="cell-muted">${this.esc(st.who)}</div>` : st.at ? `<div class="cell-muted">${formatDate(st.at)}</div>` : ""}`;
+      return `<td${st.no ? ' class="u-nowrap"' : ""}>${st.href ? `<a href="${this.esc(st.href)}" style="color:inherit;text-decoration:none;">${inner}</a>` : inner}</td>`;
     }).join("");
     // the record of each stage sits under the plan line, each number whole: never cut by a column's width
     const seen = new Set();
@@ -227,15 +243,15 @@ const PlanTrackerView = {
       .map((st) => `<a class="doc-no" href="${this.esc(st.href || "#/plan-tracker")}" title="${this.esc(st.name || planStageName(st.key))}">${this.esc(st.no)}</a>`)
       .join(" ");
     const trace = typeof Trace !== "undefined"
-      ? `<div style="margin-top:4px;font-size:var(--type-label);">${Trace.link("plan", line.plan_no, "Trace")}</div>`
+      ? `<div class="u-text-sm">${Trace.link("plan", line.plan_no, "Trace")}</div>`
       : "";
     return `<tr>
-      <td style="max-width:220px;">${UI.pill(line.state === "done" ? "complete" : line.state === "blocked" ? "blocked" : "in progress", line.state === "done" ? "done" : line.state === "blocked" ? "blocked" : "waiting")}
-        <div class="doc-no" style="font-weight:var(--weight-semibold);margin-top:4px;">${this.esc(line.plan_no)}</div>
-        <div>${this.esc(line.item_name || line.item_code)} <span class="cell-muted">${this.esc(line.item_code)}</span></div>
+      <td>${UI.pill(line.state === "done" ? "complete" : line.state === "blocked" ? "blocked" : "in progress", line.state === "done" ? "done" : line.state === "blocked" ? "blocked" : "waiting")}
+        <div class="doc-no u-strong">${this.esc(line.plan_no)}</div>
+        <div>${this.itemWords(line)}</div>
         <div class="cell-muted">${this.esc(formatQty(line.qty))} ${this.esc(line.uom)} · due ${formatDate(line.need_by)}</div>
         <div class="cell-muted"><span data-label="location">${UI.label("location", "Place")}</span> <span class="doc-no">${this.esc(line.location_code)}</span></div>
-        ${records ? `<div class="cell-muted" style="margin-top:2px;">${records}</div>` : ""}
+        ${records ? `<div class="cell-muted">${records}</div>` : ""}
         ${trace}</td>
       ${cells}
     </tr>`;

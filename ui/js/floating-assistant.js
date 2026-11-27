@@ -25,6 +25,8 @@ const FloatingAssistant = {
     Voice.wireMicButton(document.getElementById("floatingMicBtn"));
 
     this.fab.addEventListener("click", () => this.toggle());
+    const ask = document.getElementById("askBtn"); // the top bar's entry to the same assistant
+    if (ask) ask.addEventListener("click", () => this.toggle());
     this.closeBtn.addEventListener("click", () => this.close());
     this.sendBtn.addEventListener("click", () => this.submit());
     this.input.addEventListener("keydown", (e) => { if (e.key === "Enter") this.submit(); });

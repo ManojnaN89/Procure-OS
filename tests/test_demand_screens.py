@@ -238,9 +238,10 @@ def test_the_store_checks_a_production_order_buys_the_shortfall_and_issues_the_r
         expect(confirmer.locator("#scBody")).to_contain_text("Confirm: set this aside")
         expect(confirmer.locator("#scBody")).to_contain_text("From stock")
         expect(confirmer.locator("#scBody")).to_contain_text("Short")
+        confirmer.once("dialog", lambda d: d.accept())
         confirmer.locator("#scConfirm").click()
         expect(confirmer.locator("#scNote")).to_contain_text(f"Confirmed {check_no}")
-        expect(confirmer.locator("#scNote")).to_contain_text("Stock set aside: 5.0000 A")
+        expect(confirmer.locator("#scNote")).to_contain_text("Stock set aside: 5")
         expect(confirmer.locator("#scNote")).to_contain_text("Draft request: REQ-")
         draft_link = confirmer.locator("#scNote a[href^='#/requisitions/']")
         expect(draft_link).to_have_count(1)
@@ -269,6 +270,7 @@ def test_the_store_checks_a_production_order_buys_the_shortfall_and_issues_the_r
 
         # production starts: the 5 are issued
         store.get_by_text("Issue for production", exact=True).click()
+        store.once("dialog", lambda d: d.accept())
         store.locator("#mrSave").click()
         expect(store.locator("#mrNote")).to_contain_text("Issued: A 5")
         expect(store.locator("#mrList tbody tr").first.locator("td").nth(3)).to_have_text("5")

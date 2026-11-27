@@ -20,9 +20,13 @@ A change to roles, limits, approvers, approval chains, the buying rules, policie
 
 The first import of a company's master files (no import before, no supplier or item yet) loads everything as given. Any later import matches each row by its key: new rows are added, changed rows are updated where that is allowed, and nothing is ever deleted (a row the files leave out stays). It never changes a supplier's status or bank accounts, policies, approval rules, tolerances, number series, roles, deputies, approvers, people's managers and limits, opening stock or a price or contract version: those change on the screens, with a second person. New suppliers arrive as drafts, their bank accounts and documents unverified, new contracts and contract prices as drafts. Each of these is a warning in the import's report; run it with `--dry-run` first to see them.
 
-## ERP connection
+## Data and ERP
 
-The **ERP connection** is the Admin's: choose the system, test it, sync now and read the sync log. What it sends — items, bills of materials, stock and the production plan — shows on **Items**, **Bills of material** and **Locations**, marked with the time it last synced and read-only. The platform's own fields there (GST, HSN, standard price, ABC class) are changed in **Settings**. The ERP's demand files (production orders, MRP results, the demand plan and joiner plans) are the store's to load on **Demand from ERP**; a row sent again with other values is applied as a change there.
+**Data** is where an administrator tests and syncs the company's configured ERP connection. **Onboarding** shows first-sync progress, freshness and field ownership. **Integrations** lists the active connector, supported alternatives (simulated SAP S/4HANA, SFTP folder and REST API) and planned connectors. The platform team configures the connection. **Master data** shows freshness, field ownership, unit conversions, external keys and postings. **Test connection** and **Sync now** sit in the page's action bar, and every sync is in the log.
+
+ERP-owned fields on **Items**, **Bills of material** and **Locations** are read-only and show when they last synced. Change the platform's own fields (GST, HSN, standard price and ABC class) in **Settings**.
+
+The store loads production orders, MRP results, demand plans and joiner plans on **Demand from ERP**. **Check the file** is a dry run that gives the row and reason for each refusal. **Load the file** skips unchanged rows and applies changed rows. **What was loaded** shows each import and the documents it created.
 
 ## Go-live
 

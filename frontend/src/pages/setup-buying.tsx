@@ -4,6 +4,7 @@ import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { Card, CardBody, CardHeader } from "../components/ui/card";
 import { Field, Input } from "../components/ui/input";
+import { LoadState } from "../components/ui/state";
 import { Table, Td, Th } from "../components/ui/table";
 import { api } from "../lib/api";
 import { formatDateTime, formatInr } from "../lib/format";
@@ -102,6 +103,27 @@ export function isNumber(v: string): boolean {
 }
 
 /** The version in force, the history of versions and the form for the next one: the same frame for every rule. */
+/** A rule tab before its data is there; a rule with no version yet says so instead of loading for ever. */
+function RuleState({
+	loaded,
+	failed,
+	what,
+}: {
+	loaded: boolean;
+	failed: boolean;
+	what: string;
+}) {
+	if (!loaded) return <LoadState failed={failed} what={what} />;
+	return (
+		<Card>
+			<CardBody className="text-sm text-muted-foreground">
+				{what} has no version yet. It is set up with the company; ask the
+				implementation team to load it.
+			</CardBody>
+		</Card>
+	);
+}
+
 export function RuleFrame({
 	title,
 	current,
@@ -240,7 +262,10 @@ export function BuyingRoute(shared: Shared) {
 		},
 		() => setValues({}),
 	);
-	if (!d || !now) return null;
+	if (!d || !now)
+		return (
+			<RuleState loaded={!!d} failed={data.isError} what="The buying route" />
+		);
 	const kind = Object.fromEntries(d.fields.map((f) => [f.key, f.kind]));
 	const v = now.values;
 
@@ -398,7 +423,14 @@ export function SupplierSelection(shared: Shared) {
 		},
 		() => setDraft({}),
 	);
-	if (!d || !now || !form.weights) return null;
+	if (!d || !now || !form.weights)
+		return (
+			<RuleState
+				loaded={!!d}
+				failed={data.isError}
+				what="The supplier selection rule"
+			/>
+		);
 	const weights = form.weights;
 	const tieText = (t: string[]) =>
 		t.length ? t.map((x) => d.tie_breaks[x] ?? x).join(", then ") : "none";
@@ -565,7 +597,10 @@ export function Touchless(shared: Shared) {
 		},
 		() => setDraft({}),
 	);
-	if (!d || !now) return null;
+	if (!d || !now)
+		return (
+			<RuleState loaded={!!d} failed={data.isError} what="The touchless rule" />
+		);
 	const tier = d.buyer_tier_max ? formatInr(d.buyer_tier_max) : "none set";
 	const limitText = (x: TouchlessVersion) =>
 		x.value_limit === null
@@ -701,7 +736,8 @@ export function ForwardBuying(shared: Shared) {
 		},
 		() => setValues({}),
 	);
-	if (!d) return null;
+	if (!d)
+		return <LoadState failed={data.isError} what="The forward-buy rules" />;
 	const company = d.versions.find(
 		(v) => v.in_force && !v.scope.item && !v.scope.category,
 	);
@@ -773,16 +809,31 @@ export function ForwardBuying(shared: Shared) {
 					{d.fields.map((f) => (
 						<Field
 							key={f.key}
-							label={`${f.label}${f.kind === "bool" ? " (true or false)" : ""}`}
+							label={`${f.label}${f.kind === "inr" ? " (₹)" : f.kind === "pct" ? " (%)" : ""}`}
 						>
-							<Input
-								name={f.key}
-								value={values[f.key] ?? ""}
-								placeholder="empty: as the wider rule"
-								onChange={(e) =>
-									setValues({ ...values, [f.key]: e.target.value })
-								}
-							/>
+							{f.kind === "bool" ? (
+								<select
+									className={select}
+									name={f.key}
+									value={values[f.key] ?? ""}
+									onChange={(e) =>
+										setValues({ ...values, [f.key]: e.target.value })
+									}
+								>
+									<option value="">As the wider rule</option>
+									<option value="true">Yes</option>
+									<option value="false">No</option>
+								</select>
+							) : (
+								<Input
+									name={f.key}
+									value={values[f.key] ?? ""}
+									placeholder="empty: as the wider rule"
+									onChange={(e) =>
+										setValues({ ...values, [f.key]: e.target.value })
+									}
+								/>
+							)}
 						</Field>
 					))}
 					<StartsOn value={from} onChange={setFrom} />
@@ -814,7 +865,8 @@ export function SingleSource(shared: Shared) {
 		});
 	});
 	const d = data.data;
-	if (!d) return null;
+	if (!d)
+		return <LoadState failed={data.isError} what="The single-source items" />;
 
 	async function clear(item: string) {
 		const reason = shared.reason.trim();
@@ -994,7 +1046,14 @@ export function PriceThresholds(shared: Shared) {
 		},
 		() => setValues({}),
 	);
-	if (!d || !now) return null;
+	if (!d || !now)
+		return (
+			<RuleState
+				loaded={!!d}
+				failed={data.isError}
+				what="The price thresholds"
+			/>
+		);
 	const kind = Object.fromEntries(d.fields.map((f) => [f.key, f.kind]));
 	const v = now.values;
 
@@ -1158,7 +1217,13 @@ export function NonPoRules(shared: Shared) {
 			setDoc("");
 		},
 	);
-	if (!data.data) return null;
+	if (!data.data)
+		return (
+			<LoadState
+				failed={data.isError}
+				what="The rules for bills without an order"
+			/>
+		);
 	return (
 		<>
 			<Card className="mb-4">
@@ -1169,7 +1234,7 @@ export function NonPoRules(shared: Shared) {
 							<tr>
 								<Th>Category</Th>
 								<Th>Version</Th>
-								<Th>Highest bill</Th>
+								<Th className="text-right">Highest bill</Th>
 								<Th>Supporting document</Th>
 								<Th>In force</Th>
 							</tr>
@@ -1179,9 +1244,18 @@ export function NonPoRules(shared: Shared) {
 								const v = inForce(c.code);
 								return (
 									<tr key={c.code}>
-										<Td>{c.name ?? c.code}</Td>
+										<Td>
+											{c.name ?? c.code}
+											{c.stocked ? (
+												<div className="text-xs text-muted-foreground">
+													Stocked: never billed without an order
+												</div>
+											) : null}
+										</Td>
 										<Td>{v ? `Version ${v.version}` : "no rule"}</Td>
-										<Td>{v ? shown("inr", v.max_value) : "-"}</Td>
+										<Td className="text-right whitespace-nowrap">
+											{v ? shown("inr", v.max_value) : "-"}
+										</Td>
 										<Td>{v?.supporting_doc ?? "-"}</Td>
 										<Td>
 											{v ? (
@@ -1236,7 +1310,7 @@ export function NonPoRules(shared: Shared) {
 							<option value="no">No</option>
 						</select>
 					</Field>
-					<Field label="Highest bill total (?)">
+					<Field label="Highest bill total (₹)">
 						<Input
 							value={maxValue}
 							onChange={(e) => setMaxValue(e.target.value)}

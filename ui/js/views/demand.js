@@ -4,6 +4,7 @@
  * lists what each import brought in. A row sent again with other values is a change: the server applies it and this
  * screen says what it did — requests cut, stock released, or a case for the buyer or the store, which is closed here.
  * The column mapping per kind of file is shown and can be saved as a new version. Every figure is the server's.
+ * Four tabs keep the file job first and the import history, mapping and change work one click away.
  */
 const DemandView = {
   // What the platform calls our columns, in words a person reads. The kind's own title comes from the API.
@@ -42,6 +43,7 @@ const DemandView = {
   mappingEdit: false,
   closing: null, // the task of the case whose outcomes are open
   busy: false,
+  tab: null, // the tab the person came for, kept through a redraw (chosen on the first load)
 
   esc(value) {
     return String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -52,15 +54,31 @@ const DemandView = {
   },
 
   async render(container) {
+    if (!Auth.can("demand.import")) {
+      container.innerHTML = `
+        <div class="page-header page-header-row">
+          <div>
+            <h1>Requirements from ERP</h1>
+            <p>Mode B: the ERP runs its own planning and sends what to buy. Load its files, see every row it refused and every change it made, and close the case a change leaves.</p>
+          </div>
+        </div>
+        ${UI.callout("info", "Read only", "<p>The ERP's demand is loaded by the store. Your role can read the requests it makes.</p>")}
+        <p class="u-mt-3"><a class="btn" href="#/requisitions">Open purchase requests</a></p>`;
+      return;
+    }
     this.mappingEdit = false;
     this.closing = null;
     this.result = null;
     this.pendingFile = null; // a new visit starts with an empty file chooser
+    this.tab = null;
     container.innerHTML = `
-      <div class="page-header">
-        <h1>Requirements from ERP</h1>
-        <p>Mode B: the ERP runs its own planning and sends what to buy. Load its files, see every row it refused and every change it made, and close the case a change leaves.</p>
+      <div class="page-header page-header-row">
+        <div>
+          <h1>Requirements from ERP</h1>
+          <p>Mode B: the ERP runs its own planning and sends what to buy. Load its files, see every row it refused and every change it made, and close the case a change leaves.</p>
+        </div>
       </div>
+      <div id="dmStatus" class="cell-muted u-mb-3" role="status"></div>
       <div id="dmBody">${UI.loadingState(5, "Loading the ERP's requirements…")}</div>`;
     await this.loadAll();
   },
@@ -73,8 +91,12 @@ const DemandView = {
       API.getJSON("/api/exceptions?kind=demand"),
     ]);
     if (!document.getElementById("dmBody")) return; // the person has already gone to another page
-    if (kinds.status === "rejected") {
+    // without the kinds (a person who does not import) the page still shows their cases and the history it may read
+    this.kindsFailed = kinds.status === "rejected";
+    if (this.kindsFailed && [imports, changes, cases].every((r) => r.status === "rejected")) {
       const box = document.getElementById("dmBody");
+      const status = document.getElementById("dmStatus");
+      if (status) status.innerHTML = `${UI.pill("Mode B", "info", { dot: false })} · ERP reference unavailable`;
       box.innerHTML = UI.errorState({
         title: "The ERP's kinds of file could not load",
         text: this.mayImport() ? "Reload the page to try again." : "Only someone who imports the ERP's demand may open this screen.",
@@ -82,7 +104,7 @@ const DemandView = {
       });
       return;
     }
-    this.kinds = Array.isArray(kinds.value) ? kinds.value : [];
+    this.kinds = !this.kindsFailed && Array.isArray(kinds.value) ? kinds.value : [];
     const chosen = this.kind ? this.kinds.find((k) => k.kind === this.kind.kind) : null;
     this.kind = chosen || this.kinds[0] || null;
     this.importsFailed = imports.status === "rejected";
@@ -91,35 +113,104 @@ const DemandView = {
     this.imports = imports.status === "fulfilled" && Array.isArray(imports.value) ? imports.value : [];
     this.changes = changes.status === "fulfilled" && Array.isArray(changes.value.changes) ? changes.value.changes : [];
     this.cases = cases.status === "fulfilled" && Array.isArray(cases.value.rows) ? cases.value.rows : [];
+    if (!this.tab) this.tab = this.firstTab();
     this.draw();
+  },
+
+  /** The job the person came for: their own open case first, then the file to load, else what was loaded. */
+  firstTab() {
+    if (this.cases.some((row) => row.mine)) return "changes";
+    if (this.mayImport() && this.kind) return "load";
+    return "loaded";
   },
 
   draw() {
     const box = document.getElementById("dmBody");
-    if (!box || !this.kind) return;
-    box.innerHTML = [
-      this.modeNote(),
-      this.importCard(),
-      this.mappingCard(),
-      this.resultCard(),
-      this.casesCard(),
-      this.changesCard(),
-      this.importsCard(),
-    ].join("");
+    if (!box) return;
+    this.drawStatus();
+    const tabs = [
+      { key: "load", label: "Load files", html: this.kind ? this.loadTab() : this.noKinds() },
+      { key: "loaded", label: "What was loaded", count: this.imports.length || "", html: this.importsCard() },
+      { key: "mapping", label: "Column mapping", html: this.kind ? this.mappingCard() : "" },
+      {
+        key: "changes",
+        label: "Changes and cases",
+        count: this.cases.length || "",
+        hot: this.cases.length > 0,
+        html: this.changesTab(),
+      },
+    ];
+    box.innerHTML = UI.tabs("dmTabs", tabs, this.tab || "load");
     this.wire();
+  },
+
+  /** One quiet status line: where the page is in Mode B and how much history it could read. */
+  drawStatus() {
+    const box = document.getElementById("dmStatus");
+    if (!box) return;
+    const parts = [UI.pill("Mode B", "info", { dot: false }), "the ERP's own requirement"];
+    if (this.importsFailed || this.changesFailed || this.casesFailed) {
+      parts.push("some history could not load");
+    } else {
+      if (this.imports.length) parts.push(plural(this.imports.length, "import"));
+      if (this.changes.length) parts.push(plural(this.changes.length, "change"));
+      if (this.cases.length) parts.push(plural(this.cases.length, "open case"));
+    }
+    const last = this.imports[0];
+    if (last && !this.importsFailed) {
+      parts.push(`last import ${formatDate(last.imported_at)}${this.time(last.imported_at) ? `, ${this.time(last.imported_at)}` : ""}`);
+    }
+    box.innerHTML = parts.join(" · ");
+  },
+
+  /** The first tab is the job the person came for: choose, check and load one ERP file, then read its answer. */
+  loadTab() {
+    return `<div class="u-stack">
+      ${this.importCard()}
+      ${this.resultCard()}
+      ${this.modeNote()}
+    </div>`;
+  },
+
+  /** No kind of file is set up: say so, instead of waiting on a list that will never come. */
+  noKinds() {
+    if (this.kindsFailed) {
+      return UI.card({
+        title: "Load the ERP's file",
+        body: `<p class="cell-muted u-m-0">Read only: an ERP administrator or a storekeeper imports the ERP's demand.</p>`,
+      });
+    }
+    return UI.card({
+      title: "Load the ERP's file",
+      body: UI.emptyState({
+        title: "No kind of ERP file is set up",
+        text: "The platform has no ERP file kinds for this company, so there is nothing to load or map here.",
+        next: "ask the administrator to set up the ERP connection.",
+        icon: "ti-database-import",
+        compact: true,
+      }),
+    });
+  },
+
+  /** Cases are work to do; the change log below them is the history of what the ERP changed. */
+  changesTab() {
+    return `<div class="u-stack">
+      ${this.casesCard()}
+      ${this.changesCard()}
+    </div>`;
   },
 
   // ---------- what this screen is ----------
 
   modeNote() {
-    return `<div style="margin-bottom:var(--space-3);">${UI.callout(
+    return UI.callout(
       "info",
       "Mode B: the ERP's own requirement",
       `This screen takes the requirements the ERP sends as files: production orders and their materials, MRP results,
        sales orders, the demand plan, joiner kits and joiner plans. Each order becomes a material request for its
        <span data-label="location">location</span>, and the flow carries on from there. The company setting that chooses
        between the ERP's plan (Mode A) and its own requirements (Mode B) is not available in this build.`,
-    )}</div>`;
+    );
   },
 
   // ---------- load a file ----------
@@ -139,7 +230,7 @@ const DemandView = {
             <span class="help">CSV or Excel, up to the upload limit.</span>
           </label>
         </div>
-        <p class="help" style="margin:0 0 var(--space-3);">
+        <p class="help u-mt-0 u-mb-3">
           Check reads every row and writes nothing. Load writes the rows, and a row sent again with other values is applied
           as a change; the rows it refuses are listed with their line and reason.
         </p>
@@ -148,8 +239,8 @@ const DemandView = {
           <button type="button" class="btn" id="dmCheck"><i class="ti ti-eye" aria-hidden="true"></i>Check the file</button>
           <button type="button" class="btn btn-primary" id="dmLoad"><i class="ti ti-upload" aria-hidden="true"></i>Load the file</button>
         </div>
-        <div id="dmErr" class="field-error" role="alert" style="margin-top:var(--space-2);"></div>`
-      : `<p class="cell-muted" style="margin:0;">Read only: an ERP administrator or a storekeeper imports the ERP's demand.</p>`;
+        <div id="dmErr" class="field-error u-mt-2" role="alert"></div>`
+      : `<p class="cell-muted u-m-0">Read only: an ERP administrator or a storekeeper imports the ERP's demand.</p>`;
     return UI.card({
       title: "Load the ERP's file",
       sub: "One kind of file at a time; check it first, then load it",
@@ -165,6 +256,9 @@ const DemandView = {
     const version = k.mapping_version
       ? `Mapping version ${this.esc(k.mapping_version)}, saved for this company.`
       : "No mapping is saved, so the file must use our column names.";
+    const kindOptions = this.kinds
+      .map((item) => `<option value="${this.esc(item.kind)}"${item.kind === k.kind ? " selected" : ""}>${this.esc(item.title)}</option>`)
+      .join("");
     const rows = (k.columns || [])
       .map((column) => {
         const required = (k.required || []).includes(column);
@@ -176,7 +270,7 @@ const DemandView = {
       })
       .join("");
     const form = this.mappingEdit && this.mayImport()
-      ? `<div class="form-grid" style="margin-top:var(--space-4);">
+      ? `<div class="form-grid u-mt-4">
           ${(k.columns || [])
             .map(
               (column) => `<label>${this.esc(column)}
@@ -190,16 +284,22 @@ const DemandView = {
           <button type="button" class="btn" id="dmMapSave">Save the mapping</button>
           <button type="button" class="btn" id="dmMapCancel">Cancel</button>
         </div>
-        <div id="dmMapErr" class="field-error" role="alert" style="margin-top:var(--space-2);"></div>`
+        <div id="dmMapErr" class="field-error u-mt-2" role="alert"></div>`
       : this.mayImport()
-        ? `<div class="btn-row" style="margin-top:var(--space-3);">
+        ? `<div class="btn-row u-mt-3">
             <button type="button" class="btn" id="dmMapEdit">Change the mapping</button>
           </div>`
         : "";
     return UI.card({
       title: `How the columns are read: ${this.esc(k.title)}`,
       sub: version,
-      body: `<div class="table-wrap">
+      body: `<div class="form-grid u-mb-3">
+          <label>Kind of file
+            <select id="dmMapKind">${kindOptions}</select>
+            <span class="help">This is the same kind selected on Load files.</span>
+          </label>
+        </div>
+        <div class="table-wrap">
           <table class="data-table">
             <thead><tr><th>Our column</th><th>Needed</th><th>The ERP's column</th></tr></thead>
             <tbody>${rows}</tbody>
@@ -229,7 +329,7 @@ const DemandView = {
     ];
     const refusedTable = refused.length
       ? `${UI.callout("warning", "Rows left out", "Each of these was not written. The reason says what the file must change.")}
-         <div class="table-wrap" style="margin-top:var(--space-3);">
+         <div class="table-wrap u-mt-3">
            <table class="data-table">
              <thead><tr><th>Line</th><th>Why it was left out</th></tr></thead>
              <tbody>${refused.map((p) => `<tr><td class="num">${this.esc(this.text(p.line))}</td><td>${this.esc(p.reason)}</td></tr>`).join("")}</tbody>
@@ -237,23 +337,23 @@ const DemandView = {
          </div>`
       : "";
     const warningList = warnings.length
-      ? `<div style="margin-top:var(--space-3);">${UI.callout("info", "Worth knowing", `<ul style="margin:var(--space-1) 0 0;padding-left:var(--space-4);">${warnings.map((w) => `<li>${this.esc(w)}</li>`).join("")}</ul>`)}</div>`
+      ? `<div class="u-mt-3">${UI.callout("info", "Worth knowing", `<ul class="u-list">${warnings.map((w) => `<li>${this.esc(w)}</li>`).join("")}</ul>`)}</div>`
       : "";
     const changeList = changes.length
-      ? `<div class="card-sub" style="margin-top:var(--space-4);font-weight:var(--weight-semibold);color:var(--color-text);">Changes applied</div>
-         <ul style="margin:var(--space-1) 0 0;padding-left:var(--space-4);font-size:var(--text-sm);">
+      ? `<div class="u-strong u-mt-4 u-mb-2">Changes applied</div>
+         <ul class="u-list u-text-sm">
            ${changes.map((c) => `<li>${this.esc(this.changeSentence(c))}</li>`).join("")}
          </ul>`
       : "";
     const next = !r.dry_run && requests.length
-      ? `<div class="next-up" style="margin-top:var(--space-4);" role="status"><strong>Next:</strong> the store check proposes what these requests can take from stock.
-           <div style="margin-top:var(--space-2);"><a class="btn btn-sm" href="#/store-check">Open the store check</a></div></div>`
+      ? `<div class="next-up u-mt-4" role="status"><strong>Next:</strong> the store check proposes what these requests can take from stock.
+           <div class="u-mt-2"><a class="btn btn-sm" href="#/store-check">Open the store check</a></div></div>`
       : "";
     return UI.card({
       title: `${r.dry_run ? "Checked" : "Loaded"}: ${this.esc(r.file_name || "the file")}`,
       sub: this.esc(r.summary || ""),
       body: `${facts.length ? `<dl class="facts">${facts.map(([k, v]) => `<div><dt>${this.esc(k)}</dt><dd>${v}</dd></div>`).join("")}</dl>` : ""}
-        ${r.dry_run ? `<p class="help" style="margin-top:var(--space-2);">A check writes nothing; load the file to keep these rows.</p>` : ""}
+        ${r.dry_run ? `<p class="help u-mt-2">A check writes nothing; load the file to keep these rows.</p>` : ""}
         ${refusedTable}${warningList}${changeList}${next}`,
     });
   },
@@ -285,7 +385,7 @@ const DemandView = {
         const outcomes = Array.isArray(c.outcomes) ? c.outcomes : [];
         const noteNeeded = Array.isArray(c.note_needed) ? c.note_needed : [];
         const form = open
-          ? `<tr class="case-form"><td colspan="5" style="background:var(--color-surface-muted);">
+          ? `<tr class="case-form"><td colspan="5">
               <div class="form-grid">
                 <label>What was done
                   <select id="dmOutcome">${outcomes.map((o) => `<option value="${this.esc(o)}">${this.esc(this.OUTCOMES[o] || this.word(o))}</option>`).join("")}</select>
@@ -299,13 +399,13 @@ const DemandView = {
                 <button type="button" class="btn btn-sm" id="dmCaseSave" data-task="${this.esc(task)}">Close the case</button>
                 <button type="button" class="btn btn-sm" id="dmCaseCancel">Cancel</button>
               </div>
-              <div id="dmCaseErr" class="field-error" role="alert" style="margin-top:var(--space-2);"></div>
+              <div id="dmCaseErr" class="field-error u-mt-2" role="alert"></div>
             </td></tr>`
           : "";
         return `<tr>
           <td>${this.esc(row.reason || "A change in the ERP's demand")}${c.owner_kind ? ` <span class="cell-muted">${this.esc(this.word(c.owner_kind))}</span>` : ""}</td>
-          <td>${this.esc(row.owner || "—")}${row.amount ? `<div class="cell-muted" style="font-size:var(--text-xs);">${formatCurrency(row.amount)}</div>` : ""}</td>
-          <td class="nowrap">${formatDate(row.since)}<div class="cell-muted" style="font-size:var(--text-xs);">${plural(row.age_days ?? 0, "working day")}</div></td>
+          <td>${this.esc(row.owner || "—")}${row.amount ? `<div class="cell-muted u-text-xs">${formatCurrency(row.amount)}</div>` : ""}</td>
+          <td class="nowrap">${formatDate(row.since)}<div class="cell-muted u-text-xs">${plural(row.age_days ?? 0, "working day")}</div></td>
           <td>${this.esc(row.next_step || "—")}</td>
           <td>${row.mine
             ? `<button type="button" class="btn btn-sm" data-case="${this.esc(task)}">Close case</button>`
@@ -318,7 +418,7 @@ const DemandView = {
       sub: "A change that leaves too much on an order or too much issued is a case for its owner. Only that person, or someone who acts for them, may close it.",
       body: `<div class="table-wrap">
         <table class="data-table">
-          <thead><tr><th>Case</th><th>Owner</th><th>Open since</th><th>What to do</th><th></th></tr></thead>
+          <thead><tr><th>Case</th><th>Owner</th><th>Open since</th><th>What to do</th><th><span class="sr-only">Action</span></th></tr></thead>
           <tbody>${body}</tbody>
         </table>
       </div>`,
@@ -344,9 +444,9 @@ const DemandView = {
     }
     const rows = this.changes
       .map((change) => `<tr>
-        <td class="nowrap">${formatDate(change.applied_at)}<div class="cell-muted" style="font-size:var(--text-xs);">${this.esc(this.kindTitle(change.kind))}</div></td>
+        <td class="nowrap">${formatDate(change.applied_at)}<div class="cell-muted u-text-xs">${this.esc(this.kindTitle(change.kind))}</div></td>
         <td><span class="doc-no">${this.esc(change.doc_no || "—")}</span>${this.lineRef(change)}</td>
-        <td>${change.item_code ? this.esc(change.item_code) : `<span class="cell-muted">—</span>`}${change.location_code ? `<div class="cell-muted" style="font-size:var(--text-xs);">${this.esc(change.location_code)}</div>` : ""}</td>
+        <td>${change.item_code ? this.esc(change.item_code) : `<span class="cell-muted">—</span>`}${change.location_code ? `<div class="cell-muted u-text-xs">${this.esc(change.location_code)}</div>` : ""}</td>
         <td>${this.changeWords(change)}</td>
         <td>${this.changeEffects(change)}</td>
       </tr>`)
@@ -377,7 +477,7 @@ const DemandView = {
     const moved = keys
       .filter((key) => before[key] !== undefined && after[key] !== undefined && String(before[key]) !== String(after[key]))
       .map((key) => `${this.fieldLabel(key)}: ${this.fieldValue(key, before[key])} → ${this.fieldValue(key, after[key])}`);
-    return `${pills}${moved.length ? `<div class="cell-muted" style="margin-top:2px;font-size:var(--text-xs);">${moved.map((m) => this.esc(m)).join("<br>")}</div>` : ""}`;
+    return `${pills}${moved.length ? `<div class="cell-muted u-text-xs">${moved.map((m) => this.esc(m)).join("<br>")}</div>` : ""}`;
   },
 
   changeEffects(change) {
@@ -397,7 +497,7 @@ const DemandView = {
       `A case was raised for the ${c.owner_kind === "store" ? `<span data-label="store">store</span>` : "buyer"}${c.assignee ? `: ${this.esc(c.assignee)}` : ""}${c.due_at ? `, due ${formatDate(c.due_at)}` : ""}`,
     ));
     return lines.length
-      ? `<ul style="margin:0;padding-left:var(--space-4);font-size:var(--text-sm);">${lines.map((line) => `<li>${line}</li>`).join("")}</ul>`
+      ? `<ul class="u-list u-text-sm">${lines.map((line) => `<li>${line}</li>`).join("")}</ul>`
       : `<span class="cell-muted">No request, stock or case changed</span>`;
   },
 
@@ -420,11 +520,11 @@ const DemandView = {
 
   importsCard() {
     if (this.importsFailed) {
-      return UI.card({ title: "Imports so far", body: UI.errorState({ title: "The imports could not load", text: "Reload the page to try again." }) });
+      return UI.card({ title: "What was loaded", body: UI.errorState({ title: "The imports could not load", text: "Reload the page to try again." }) });
     }
     if (!this.imports.length) {
       return UI.card({
-        title: "Imports so far",
+        title: "What was loaded",
         body: UI.emptyState({
           title: "Nothing has been imported yet",
           text: "Every load of an ERP file is kept here: what it brought in, and the orders it made.",
@@ -452,16 +552,16 @@ const DemandView = {
           .map((o) => `<div><span class="doc-no">${this.esc(o.order_no)}</span> · ${this.esc(o.product_code)} × ${this.esc(formatQty(o.qty))} · needed ${formatDate(o.need_by)} · ${plural(o.lines, "component line")} · ${this.esc(this.word(o.status))}</div>`)
           .join("");
         return `<tr>
-          <td>${this.esc(imp.source || "a file")}<div class="cell-muted" style="font-size:var(--text-xs);">Import ${this.esc(imp.id)}</div></td>
-          <td class="nowrap">${formatDate(imp.imported_at)}<div class="cell-muted" style="font-size:var(--text-xs);">${this.esc(this.time(imp.imported_at))}</div></td>
+          <td>${this.esc(imp.source || "a file")}<div class="cell-muted u-text-xs">Import ${this.esc(imp.id)}</div></td>
+          <td class="nowrap">${formatDate(imp.imported_at)}<div class="cell-muted u-text-xs">${this.esc(this.time(imp.imported_at))}</div></td>
           <td class="nowrap">${this.esc(imp.imported_by ? this.actor(imp.imported_by) : "—")}</td>
-          <td>${loaded || `<span class="cell-muted">Nothing</span>`}<div class="cell-muted" style="font-size:var(--text-xs);">${this.esc(plural(imp.loaded || 0, "row"))}${imp.changed ? `, ${this.esc(plural(imp.changed, "row"))} changed` : ""}${imp.rejected ? `, ${this.esc(plural(imp.rejected, "row"))} left out` : ""}</div></td>
+          <td>${loaded || `<span class="cell-muted">Nothing</span>`}<div class="cell-muted u-text-xs">${this.esc(plural(imp.loaded || 0, "row"))}${imp.changed ? `, ${this.esc(plural(imp.changed, "row"))} changed` : ""}${imp.rejected ? `, ${this.esc(plural(imp.rejected, "row"))} left out` : ""}</div></td>
           <td>${orders || `<span class="cell-muted">None</span>`}</td>
         </tr>`;
       })
       .join("");
     return UI.card({
-      title: "Imports so far",
+      title: "What was loaded",
       sub: "Newest first: the file, what it loaded and the production orders it made",
       body: `<div class="table-wrap">
         <table class="data-table">
@@ -493,23 +593,25 @@ const DemandView = {
     });
     const form = new FormData();
     form.append("file", file);
-    let res;
+    let res = null;
+    let body = {};
     try {
       res = await Auth.fetch(`${API.base}/api/demand/import/${encodeURIComponent(kind)}?dry_run=${dryRun ? "true" : "false"}`, {
         method: "POST",
         body: form,
       });
+      body = await res.json().catch(() => ({}));
     } catch {
       res = null;
-    }
-    const body = res ? await res.json().catch(() => ({})) : {};
-    this.busy = false;
-    if (!res || !res.ok) {
-      if (err) err.textContent = (body && body.detail) || "The file was not read. The screen could not reach the server just now.";
+    } finally {
+      this.busy = false;
       buttons.forEach((btn) => {
         btn.disabled = false;
         btn.removeAttribute("aria-busy");
       });
+    }
+    if (!res || !res.ok) {
+      if (err) err.textContent = (body && body.detail) || "The file was not read. The screen could not reach the server just now.";
       return;
     }
     this.result = body;
@@ -521,13 +623,23 @@ const DemandView = {
   async downloadTemplate() {
     const kind = this.kind?.kind;
     if (!kind) return;
-    const res = await Auth.fetch(`${API.base}/api/demand/templates/${encodeURIComponent(kind)}`);
-    if (!res.ok) {
-      const err = document.getElementById("dmErr");
+    const button = document.getElementById("dmTemplate");
+    const err = document.getElementById("dmErr");
+    if (err) err.textContent = "";
+    if (button) button.disabled = true;
+    let blob = null;
+    try {
+      const res = await Auth.fetch(`${API.base}/api/demand/templates/${encodeURIComponent(kind)}`);
+      if (res.ok) blob = await res.blob();
+    } catch {
+      blob = null;
+    } finally {
+      if (button) button.disabled = false;
+    }
+    if (!blob) {
       if (err) err.textContent = "The template could not be downloaded.";
       return;
     }
-    const blob = await res.blob();
     const link = document.createElement("a");
     link.href = URL.createObjectURL(blob);
     link.download = `${kind}.csv`;
@@ -543,10 +655,13 @@ const DemandView = {
       const value = input.value.trim();
       if (value) columns[input.dataset.map] = value;
     });
+    const save = document.getElementById("dmMapSave");
+    if (save) save.disabled = true;
     const res = await API.putJSON(`/api/demand/mappings/${encodeURIComponent(this.kind.kind)}`, { columns }).catch(() => ({
       ok: false,
       data: { detail: "The screen could not reach the server just now." },
     }));
+    if (save) save.disabled = false;
     if (!res.ok) {
       if (err) err.textContent = (res.data || {}).detail || "The mapping was not saved.";
       return;
@@ -603,11 +718,23 @@ const DemandView = {
   // ---------- wiring ----------
 
   wire() {
+    document.querySelectorAll('button[data-tabs="dmTabs"]').forEach((button) => {
+      button.addEventListener("click", () => { this.tab = button.dataset.tab; });
+    });
     const select = document.getElementById("dmKind");
     if (select) {
       select.addEventListener("change", () => {
         this.kind = this.kinds.find((k) => k.kind === select.value) || this.kind;
         this.pendingFile = null; // another kind of file: its own file has to be chosen
+        this.mappingEdit = false;
+        this.draw();
+      });
+    }
+    const mapKind = document.getElementById("dmMapKind");
+    if (mapKind) {
+      mapKind.addEventListener("change", () => {
+        this.kind = this.kinds.find((k) => k.kind === mapKind.value) || this.kind;
+        this.pendingFile = null;
         this.mappingEdit = false;
         this.draw();
       });
@@ -678,7 +805,7 @@ const DemandView = {
   lineRef(change) {
     const key = change.line_key === null || change.line_key === undefined ? "" : String(change.line_key);
     if (!key || key === String(change.item_code || "")) return "";
-    return `<div class="cell-muted" style="font-size:var(--text-xs);">line ${this.esc(key)}</div>`;
+    return `<div class="cell-muted u-text-xs">line ${this.esc(key)}</div>`;
   },
 
   /** Who ran an import, as the API records it: a person who was signed in, or the platform's own command. */

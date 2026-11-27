@@ -1,6 +1,7 @@
 // The agent trail: what the assistant and agents did, oldest first, with the evidence behind each step.
 // A person sees their own assistant session. An administrator, who already holds audit.view, sees every run in the
-// company. Nothing is shown from another person's session without that permission.
+// company. Without that permission the Runs and Recommendations tabs stay on screen with one line saying who sees
+// them; nothing is shown from another person's session.
 const TrailPageView = {
   esc(value) {
     return escapeHtml(value);
@@ -123,17 +124,17 @@ const TrailPageView = {
   evidence(row) {
     const blocks = [];
     if (row.args && typeof row.args === "object" && Object.keys(row.args).length) {
-      blocks.push(`<div><div class="cell-muted" style="font-weight:var(--weight-semibold);">What it used</div>${this.evidenceList(row.args)}</div>`);
+      blocks.push(`<div><div class="cell-muted u-strong">What it used</div>${this.evidenceList(row.args)}</div>`);
     }
     if (row.result !== undefined && row.result !== null && row.result !== "") {
-      blocks.push(`<div><div class="cell-muted" style="font-weight:var(--weight-semibold);">What came back</div>${this.evidenceList(row.result)}</div>`);
+      blocks.push(`<div><div class="cell-muted u-strong">What came back</div>${this.evidenceList(row.result)}</div>`);
     }
     return blocks.length ? blocks.join("") : `<div class="cell-muted">No further detail was recorded.</div>`;
   },
 
   evidenceList(obj) {
     if (obj === null || obj === undefined || obj === "") return `<div class="cell-muted">—</div>`;
-    if (typeof obj !== "object" || Array.isArray(obj)) return `<div style="font-size:var(--text-sm);">${this.esc(this.plain(obj))}</div>`;
+    if (typeof obj !== "object" || Array.isArray(obj)) return `<div class="u-text-sm">${this.esc(this.plain(obj))}</div>`;
     const rows = Object.entries(obj).map(([k, v]) => {
       const link = this.recordLink(v);
       const value = link ? `<a href="${this.esc(link)}">${this.esc(this.plain(v))}</a>` : this.esc(this.plain(v));
@@ -145,33 +146,33 @@ const TrailPageView = {
   stepCard(row) {
     const summary = this.summary(row);
     const proposal = this.proposalLink(row.result) || this.proposalLink(row.args);
-    return `<article class="trail-entry" data-step="${this.esc(row.id)}" style="background:var(--color-surface);border:1px solid var(--color-border);border-radius:var(--radius-lg);padding:var(--space-3) var(--space-4);">
+    return `<article class="trail-entry" data-step="${this.esc(row.id)}">
       <div class="trail-entry-top">
         <span class="trail-agent">${this.esc(this.agentName(row.agent))}</span>
         <span class="trail-time">${this.esc(this.when(row.created_at))}</span>
       </div>
       <div class="trail-skill">${this.esc(this.skillLabel(row.skill || row.name))}</div>
-      ${summary ? `<div class="trail-meta" style="color:var(--color-text-secondary);">${this.esc(summary)}</div>` : ""}
-      <details style="margin-top:var(--space-2);">
-        <summary style="cursor:pointer;color:var(--color-link);font-size:var(--text-sm);">Evidence</summary>
-        <div style="margin-top:var(--space-2);display:grid;gap:var(--space-2);">${this.evidence(row)}${proposal ? `<div style="font-size:var(--text-sm);">${proposal}</div>` : ""}</div>
+      ${summary ? `<div class="trail-meta u-muted">${this.esc(summary)}</div>` : ""}
+      <details class="u-mt-2">
+        <summary class="u-text-sm">Evidence</summary>
+        <div class="u-stack-sm u-mt-2">${this.evidence(row)}${proposal ? `<div class="u-text-sm">${proposal}</div>` : ""}</div>
       </details>
     </article>`;
   },
 
   runCard(run) {
-    return `<article class="card" data-run-card="${this.esc(run.id)}" style="margin-bottom:var(--space-3);">
+    return `<article class="card" data-run-card="${this.esc(run.id)}">
       <div class="card-head">
         <div>
           <h3 class="card-title">Run ${this.esc(run.id)} · ${this.esc(this.agentName(run.agent))}</h3>
           <p class="card-sub">${this.esc([run.capability ? this.agentName(run.capability) : "", run.started_by ? `started by ${this.words(run.started_by)}` : "", this.when(run.started_at)].filter(Boolean).join(" · "))}</p>
         </div>
         <div class="card-actions">
-          ${UI.pill(this.words(run.status) || "unknown", run.status === "failed" ? "blocked" : run.status === "waiting" ? "waiting" : run.status === "finished" || run.status === "done" ? "done" : "draft")}
+          ${UI.pill(this.agentName(run.status || "unknown"), run.status === "failed" ? "blocked" : run.status === "waiting" ? "waiting" : run.status === "finished" || run.status === "done" ? "done" : "draft")}
           <button type="button" class="btn btn-sm" data-run="${this.esc(run.id)}">${run._open ? "Hide the steps" : "Show the steps"}</button>
         </div>
       </div>
-      <div class="card-body" data-run-body="${this.esc(run.id)}">${run._open ? "" : `<p class="cell-muted" style="margin:0;font-size:var(--text-sm);">${this.esc(this.plain(run.input) || "No input recorded.")}</p>`}</div>
+      <div class="card-body" data-run-body="${this.esc(run.id)}"><p class="cell-muted u-m-0 u-text-sm">${this.esc(this.plain(run.input) || "No input recorded.")}</p></div>
     </article>`;
   },
 
@@ -183,88 +184,69 @@ const TrailPageView = {
           <h1>Agent trail</h1>
           <p>${canSeeAll
             ? "Every step the assistant and agents took in this company, oldest first. Each step keeps the evidence behind it."
-            : "What the assistant did for you, oldest first. Each step keeps the evidence behind it."}</p>
+            : "What the assistant did for you in this session, oldest first. Each step keeps the evidence behind it."}</p>
         </div>
+        <div class="page-actions"><a class="btn btn-primary btn-sm" id="openAssistantBtn" href="#/assistant"><i class="ti ti-sparkles" aria-hidden="true"></i>Ask Assistant</a></div>
       </div>
-      ${canSeeAll ? "" : UI.callout("info", "Your own trail", "You see the steps of your own assistant session. An administrator, who already holds the audit permission, sees every run.")}
-      <div class="tabs" id="trailTabs" role="tablist" aria-label="Agent trail view">
-        <button type="button" class="tab active" role="tab" aria-selected="true" aria-controls="trailStepsPanel" data-trail-tab="steps" id="trailStepsTab">Steps <span class="count" id="trailStepCount">0</span></button>
-        ${canSeeAll ? `<button type="button" class="tab" role="tab" aria-selected="false" aria-controls="trailRunsPanel" data-trail-tab="runs" id="trailRunsTab">Runs <span class="count" id="trailRunCount">0</span></button>` : ""}
-        ${canSeeAll ? `<button type="button" class="tab" role="tab" aria-selected="false" aria-controls="trailRecPanel" data-trail-tab="recommendations" id="trailRecTab">Recommendations</button>` : ""}
-      </div>
-      <section id="trailStepsPanel" role="tabpanel" aria-labelledby="trailStepsTab">
-        <div id="fullTrailList" class="trail-list">${UI.loadingState(4)}</div>
-      </section>
-      ${canSeeAll ? `<section id="trailRunsPanel" role="tabpanel" aria-labelledby="trailRunsTab" hidden><div id="fullTrailRuns"></div></section>` : ""}
-      ${canSeeAll ? `<section id="trailRecPanel" role="tabpanel" aria-labelledby="trailRecTab" hidden><div id="fullTrailRecommendations"></div></section>` : ""}`;
-
-    const tabs = container.querySelectorAll("[data-trail-tab]");
-    tabs.forEach((tab) => tab.addEventListener("click", () => {
-      tabs.forEach((x) => {
-        const on = x === tab;
-        x.classList.toggle("active", on);
-        x.setAttribute("aria-selected", on ? "true" : "false");
-      });
-      const panels = { steps: "trailStepsPanel", runs: "trailRunsPanel", recommendations: "trailRecPanel" };
-      Object.entries(panels).forEach(([key, id]) => {
-        const el = document.getElementById(id);
-        if (el) el.hidden = key !== tab.dataset.trailTab;
-      });
-    }));
-
-    await this.loadSteps();
-    if (canSeeAll) {
-      await this.loadRuns();
-      await this.loadRecommendations();
-    }
+      <div id="trailBody">${UI.loadingState(4, "Loading the trail…")}</div>`;
+    // The tabs stay for everyone; only what is inside them is withheld.
+    const withheld = `<p class="cell-muted u-text-sm">Only an auditor sees every agent run.</p>`;
+    const [steps, runs, recs] = await Promise.all([
+      this.stepsHtml(canSeeAll),
+      canSeeAll ? this.runsHtml() : { html: `<div id="fullTrailRuns">${withheld}</div>` },
+      canSeeAll ? this.recommendationsHtml() : { html: `<div id="fullTrailRecommendations">${withheld}</div>` },
+    ]);
+    const body = document.getElementById("trailBody");
+    if (!body) return; // the person has gone to another page
+    // every tab is drawn; without audit.view the last two hold a quiet line instead of the records
+    body.innerHTML = UI.tabs("trailTabs", [
+      { key: "steps", label: "Steps", count: steps.count, html: steps.html },
+      { key: "runs", label: "Runs", count: runs.count, html: runs.html },
+      { key: "recommendations", label: "Recommendations", count: recs.count, html: recs.html },
+    ], "steps");
+    this.wireRuns();
+    this.wireRecommendations();
   },
 
-  async loadSteps() {
-    const list = document.getElementById("fullTrailList");
-    if (!list) return;
+  async stepsHtml(canSeeAll) {
     let rows;
     try {
       rows = await API.getTrail({ session_id: Conversation.sessionId, limit: 200 });
     } catch {
-      list.innerHTML = UI.errorState({ title: "The trail could not load", text: "Reload this page; if it still fails, tell your administrator." });
-      return;
+      return { html: `<div id="fullTrailList">${UI.errorState({ title: "The trail could not load", text: "Reload this page; if it still fails, tell your administrator." })}</div>` };
     }
-    const canSeeAll = Auth.can("audit.view");
     const shown = (Array.isArray(rows) ? rows : [])
       .filter((row) => canSeeAll || String(row.session_id || "") === String(Conversation.sessionId || ""))
       .map((row) => ({ ...row, _at: Date.parse(row.created_at) || 0 }))
       .sort((a, b) => (a._at - b._at) || (Number(a.id) - Number(b.id))); // oldest first
-    const count = document.getElementById("trailStepCount");
-    if (count) count.textContent = String(shown.length);
-    if (!shown.length) {
-      list.innerHTML = UI.emptyState({
+    const html = shown.length
+      ? shown.map((row) => this.stepCard(row)).join("")
+      : UI.emptyState({
         title: "No agent steps yet",
         text: canSeeAll ? "When an agent runs a case, its steps and the evidence behind them appear here." : "When the assistant runs a case for you, its steps and the evidence behind them appear here.",
-        next: canSeeAll ? "" : "Ask it something on Assistant.",
-        actions: canSeeAll ? "" : `<a class="btn btn-sm" href="#/assistant">Open Assistant</a>`,
+        next: canSeeAll ? "" : "Ask it something with Ask Assistant.",
         icon: "ti-history",
       });
-      return;
-    }
-    list.innerHTML = shown.map((row) => this.stepCard(row)).join("");
+    return { count: shown.length, html: `<div id="fullTrailList" class="trail-list u-stack-sm">${html}</div>` };
   },
 
-  async loadRuns() {
-    const box = document.getElementById("fullTrailRuns");
-    if (!box) return;
+  async runsHtml() {
     let runs;
     try {
       runs = await API.getJSON("/api/admin/agent-runs?limit=25");
     } catch {
-      box.innerHTML = UI.emptyState({ title: "Runs could not be loaded", text: "The administrator listing did not answer.", icon: "ti-alert-triangle" });
-      return;
+      return { html: `<div id="fullTrailRuns">${UI.errorState({ title: "Runs could not be loaded", text: "Reload the trail; if it still fails, tell your administrator." })}</div>` };
     }
     const ordered = (Array.isArray(runs) ? runs : []).slice().sort((a, b) => Number(a.id) - Number(b.id));
-    const count = document.getElementById("trailRunCount");
-    if (count) count.textContent = String(ordered.length);
-    box.innerHTML = ordered.length
-      ? `<div style="display:flex;flex-direction:column;">${ordered.map((run) => this.runCard(run)).join("")}</div>`
+    const html = ordered.length
+      ? `<div class="u-stack">${ordered.map((run) => this.runCard(run)).join("")}</div>`
       : UI.emptyState({ title: "No runs yet", text: "An agent run appears here after an agent starts on a case.", icon: "ti-route" });
+    return { count: ordered.length, html: `<div id="fullTrailRuns">${html}</div>` };
+  },
+
+  wireRuns() {
+    const box = document.getElementById("fullTrailRuns");
+    if (!box) return;
     box.addEventListener("click", (event) => {
       const btn = event.target.closest("[data-run]");
       if (!btn) return;
@@ -297,18 +279,18 @@ const TrailPageView = {
     const steps = Array.isArray(d.steps) ? d.steps : [];
     const calls = Array.isArray(d.tool_audit) ? d.tool_audit : [];
     const recs = Array.isArray(d.recommendations) ? d.recommendations : [];
-    const stepRows = steps.map((s) => `<article class="trail-entry" style="padding:var(--space-2) 0;border-top:1px solid var(--color-border);">
+    const stepRows = steps.map((s) => `<article class="trail-entry u-mt-3">
       <div class="trail-entry-top"><span class="trail-agent">${this.esc(this.agentName(s.kind))}</span><span class="trail-time">${this.esc(this.when(s.at))}</span></div>
       <div class="trail-skill">${this.esc(s.name || "step")}</div>
-      <details style="margin-top:var(--space-2);"><summary style="cursor:pointer;color:var(--color-link);font-size:var(--text-sm);">Evidence</summary>
-        <div style="margin-top:var(--space-2);">${this.evidence({ args: s.detail && s.detail.args, result: s.detail && (s.detail.result || s.detail) })}</div>
+      <details class="u-mt-2"><summary class="u-text-sm">Evidence</summary>
+        <div class="u-mt-2">${this.evidence({ args: s.detail && s.detail.args, result: s.detail && (s.detail.result || s.detail) })}</div>
       </details>
     </article>`).join("");
-    const callRows = calls.map((c) => `<li style="padding:2px 0;font-size:var(--text-sm);">${this.esc(c.action || "tool call")}${c.after ? `: ${this.esc(this.plain(c.after))}` : ""}${c.at ? ` · ${this.esc(this.when(c.at))}` : ""}</li>`).join("");
-    const recRows = recs.map((r) => `<article style="padding:var(--space-2) 0;border-top:1px solid var(--color-border);">
-      <div style="font-weight:var(--weight-semibold);font-size:var(--text-sm);">${this.esc(this.recKind(r.kind))} · ${this.esc(this.words(r.status))}</div>
-      <p style="margin:var(--space-1) 0;font-size:var(--text-sm);">${this.esc(r.summary || "")}</p>
-      <p style="margin:0;font-size:var(--text-sm);">${r.business_key ? `${this.recordLink(r.business_key) ? `<a href="${this.esc(this.recordLink(r.business_key))}">Open ${this.esc(r.business_key)}</a>` : this.esc(r.business_key)} ` : ""}${this.proposalLink(r)}</p>
+    const callRows = calls.map((c) => `<li class="u-text-sm">${this.esc(c.action || "tool call")}${c.after ? `: ${this.esc(this.plain(c.after))}` : ""}${c.at ? ` · ${this.esc(this.when(c.at))}` : ""}</li>`).join("");
+    const recRows = recs.map((r) => `<article class="u-mt-3">
+      <div class="u-strong u-text-sm">${this.esc(this.recKind(r.kind))} · ${this.esc(this.words(r.status))}</div>
+      <p class="u-text-sm u-mt-2">${this.esc(r.summary || "")}</p>
+      <p class="u-m-0 u-text-sm">${r.business_key ? `${this.recordLink(r.business_key) ? `<a href="${this.esc(this.recordLink(r.business_key))}">Open ${this.esc(r.business_key)}</a>` : this.esc(r.business_key)} ` : ""}${this.proposalLink(r)}</p>
     </article>`).join("");
     body.innerHTML = `
       <dl class="facts facts-stack">
@@ -317,33 +299,36 @@ const TrailPageView = {
         <div><dt>Finished</dt><dd>${this.esc(this.when(d.run.finished_at) || "—")}</dd></div>
         <div><dt>Input</dt><dd>${this.esc(this.plain(d.run.input) || "—")}</dd></div>
       </dl>
-      ${stepRows || `<p class="cell-muted" style="font-size:var(--text-sm);">No steps were recorded.</p>`}
-      ${callRows ? `<div style="margin-top:var(--space-3);"><div class="cell-muted" style="font-weight:var(--weight-semibold);">Tool calls</div><ul style="margin:var(--space-1) 0 0;padding-left:18px;">${callRows}</ul></div>` : ""}
-      ${recRows ? `<div style="margin-top:var(--space-3);"><div class="cell-muted" style="font-weight:var(--weight-semibold);">Recommendations</div>${recRows}</div>` : ""}`;
+      ${stepRows || `<p class="cell-muted u-text-sm">No steps were recorded.</p>`}
+      ${callRows ? `<div class="u-mt-3"><div class="cell-muted u-strong">Tool calls</div><ul class="u-list u-mt-2">${callRows}</ul></div>` : ""}
+      ${recRows ? `<div class="u-mt-3"><div class="cell-muted u-strong">Recommendations</div>${recRows}</div>` : ""}`;
   },
 
-  async loadRecommendations() {
-    const box = document.getElementById("fullTrailRecommendations");
-    if (!box) return;
+  async recommendationsHtml() {
     let rows;
     try {
       rows = await API.getJSON("/api/admin/recommendations?limit=100");
     } catch {
-      box.innerHTML = UI.errorState({ title: "Recommendations could not be loaded", text: "The administrator listing did not answer." });
-      return;
+      return { html: `<div id="fullTrailRecommendations">${UI.errorState({ title: "Recommendations could not be loaded", text: "Reload the trail; if it still fails, tell your administrator." })}</div>` };
     }
     const ordered = (Array.isArray(rows) ? rows : []).slice().sort((a, b) => Number(a.id) - Number(b.id));
-    box.innerHTML = ordered.length
-      ? `<div style="display:flex;flex-direction:column;">${ordered.map((r) => `<article class="card" style="margin-bottom:var(--space-3);">
+    const html = ordered.length
+      ? `<div class="u-stack">${ordered.map((r) => `<article class="card">
           <div class="card-head"><div><h3 class="card-title">${this.esc(this.recKind(r.kind))}</h3>
             <p class="card-sub">${this.esc([r.capability ? this.agentName(r.capability) : "", r.business_key, this.when(r.created_at)].filter(Boolean).join(" · "))}</p></div>
-            ${UI.pill(this.words(r.status) || "unknown", r.status === "proposed" ? "waiting" : r.status === "accepted" ? "done" : "muted")}</div>
-          <div class="card-body"><p style="margin:0;font-size:var(--text-sm);">${this.esc(r.summary || "")}</p>
-            <p style="margin:var(--space-1) 0 0;font-size:var(--text-sm);">${r.business_key ? `${this.recordLink(r.business_key) ? `<a href="${this.esc(this.recordLink(r.business_key))}">Open ${this.esc(r.business_key)}</a>` : this.esc(r.business_key)} ` : ""}${this.proposalLink(r)}</p>
-            <button type="button" class="btn btn-sm" data-rec="${this.esc(r.id)}" style="margin-top:var(--space-2);">Show the evidence</button>
-            <div data-rec-body="${this.esc(r.id)}" style="margin-top:var(--space-2);"></div></div>
+            ${UI.pill(this.agentName(r.status || "unknown"), r.status === "proposed" ? "waiting" : r.status === "accepted" ? "done" : "muted")}</div>
+          <div class="card-body"><p class="u-m-0 u-text-sm">${this.esc(r.summary || "")}</p>
+            <p class="u-m-0 u-mt-2 u-text-sm">${r.business_key ? `${this.recordLink(r.business_key) ? `<a href="${this.esc(this.recordLink(r.business_key))}">Open ${this.esc(r.business_key)}</a>` : this.esc(r.business_key)} ` : ""}${this.proposalLink(r)}</p>
+            <button type="button" class="btn btn-sm u-mt-2" data-rec="${this.esc(r.id)}">Show the evidence</button>
+            <div class="u-mt-2" data-rec-body="${this.esc(r.id)}"></div></div>
         </article>`).join("")}</div>`
       : UI.emptyState({ title: "No recommendations yet", text: "When an agent records a recommendation, it appears here with the evidence and proposal it is tied to.", icon: "ti-sparkles" });
+    return { count: ordered.length, html: `<div id="fullTrailRecommendations">${html}</div>` };
+  },
+
+  wireRecommendations() {
+    const box = document.getElementById("fullTrailRecommendations");
+    if (!box) return;
     box.addEventListener("click", (event) => {
       const btn = event.target.closest("[data-rec]");
       if (!btn) return;
@@ -376,12 +361,12 @@ const TrailPageView = {
     const evidence = d.evidence && typeof d.evidence === "object" ? d.evidence : null;
     const rules = d.rule_versions && typeof d.rule_versions === "object" ? d.rule_versions : null;
     body.innerHTML = `
-      <div style="display:grid;gap:var(--space-2);">
-        <div><div class="cell-muted" style="font-weight:var(--weight-semibold);">The figures it used</div>
-          ${figures ? this.evidenceList(figures) : `<div class="cell-muted" style="font-size:var(--text-sm);">No figures were recorded.</div>`}</div>
-        ${evidence ? `<div><div class="cell-muted" style="font-weight:var(--weight-semibold);">Its evidence</div>${this.evidenceList(evidence)}</div>` : ""}
-        ${rules ? `<div><div class="cell-muted" style="font-weight:var(--weight-semibold);">Rules and versions</div>${this.evidenceList(rules)}</div>` : ""}
-        <div style="font-size:var(--text-sm);">${this.proposalLink(d)}${d.run ? `${d.proposal_id ? " · " : ""}Run ${this.esc(d.run.id)}${d.run.started_by ? `, ${this.esc(this.words(d.run.started_by))}` : ""}` : ""}</div>
+      <div class="u-stack-sm">
+        <div><div class="cell-muted u-strong">The figures it used</div>
+          ${figures ? this.evidenceList(figures) : `<div class="cell-muted u-text-sm">No figures were recorded.</div>`}</div>
+        ${evidence ? `<div><div class="cell-muted u-strong">Its evidence</div>${this.evidenceList(evidence)}</div>` : ""}
+        ${rules ? `<div><div class="cell-muted u-strong">Rules and versions</div>${this.evidenceList(rules)}</div>` : ""}
+        <div class="u-text-sm">${this.proposalLink(d)}${d.run ? `${d.proposal_id ? " · " : ""}Run ${this.esc(d.run.id)}${d.run.started_by ? `, ${this.esc(this.words(d.run.started_by))}` : ""}` : ""}</div>
       </div>`;
   },
 };

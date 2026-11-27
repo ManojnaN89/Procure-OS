@@ -7,11 +7,13 @@ const LocationsView = {
   async render(container) {
     await Labels.load();
     container.innerHTML = `
-      <div class="page-header">
-        <h1>${escapeHtml(Labels.term("location", 2))}</h1>
-        <p>The places the ERP holds stock in, the ${escapeHtml(Labels.term("store", 2).toLowerCase())} inside them, and how much of what is there can be used</p>
-        <div id="locationSource"></div>
-        ${Master.readOnly("the ERP keeps its places and the stock in them; nothing is changed on this screen.")}
+      <div class="page-header page-header-row">
+        <div style="min-width:0;">
+          <h1>${escapeHtml(Labels.term("location", 2))}</h1>
+          <p>The places the ERP holds stock in, the ${escapeHtml(Labels.term("store", 2).toLowerCase())} inside them, and how much of what is there can be used</p>
+          <div id="locationSource"></div>
+          ${Master.readOnly("the ERP keeps its places and the stock in them; nothing is changed on this screen.")}
+        </div>
       </div>
       <div id="locationBody">${UI.loadingState(5, "Loading locations.")}</div>
       <div id="locationStock"></div>
@@ -34,8 +36,11 @@ const LocationsView = {
     if (!rows.length) {
       body.innerHTML = UI.emptyState({ title: `No ${escapeHtml(Labels.term("location", 2).toLowerCase())} yet`, text: "The ERP sends them with the stock on hand when an administrator syncs the ERP connection.", icon: "ti-map-pin" });
     } else {
-      body.innerHTML = `<div class="table-wrap" id="tableWrap"><table class="data-table">
-        <thead><tr><th>Code</th><th>Name</th><th>Kind</th><th>City</th><th>State</th><th>${escapeHtml(Labels.term("org_unit").toUpperCase())}</th><th>${escapeHtml(Labels.term("store", 2).toUpperCase())}</th><th>${escapeHtml(Labels.term("item", 2).toUpperCase())} held</th><th>Usable stock</th><th></th></tr></thead>
+      // Six columns instead of ten: the code, name and kind of a place read together; items and usable stock stay side
+      // by side, with quarantine and blocked stock kept apart in the drilldown.
+      body.innerHTML = `<p class="cell-muted" role="status">${plural(rows.length, escapeHtml(Labels.term("location").toLowerCase()))}</p>
+      <div class="table-wrap" id="tableWrap"><table class="data-table">
+        <thead><tr><th>${escapeHtml(Labels.term("location"))}</th><th>City and state</th><th>${escapeHtml(Labels.term("org_unit").toUpperCase())}</th><th>${escapeHtml(Labels.term("store", 2).toUpperCase())}</th><th>${escapeHtml(Labels.term("item", 2))} and usable stock</th><th></th></tr></thead>
         <tbody>${rows.map((place) => this.row(place, org)).join("")}</tbody>
       </table></div>
       <p class="help">Usable stock is the ERP's on-hand figure. Quarantine and blocked stock are held apart; open a place to see them separately.</p>`;
@@ -55,14 +60,11 @@ const LocationsView = {
     const items = Array.isArray(place.items) ? place.items.length : place.items;
     const stock = place.on_hand_usably ?? place.on_hand_usable ?? place.on_hand ?? place.usable_stock ?? place.stock_on_hand;
     return `<tr>
-      <td class="doc-no">${escapeHtml(place.code)}</td>
-      <td>${escapeHtml(place.name || "—")}</td>
-      <td>${UI.pill(Labels.kind(place.type), "info")}</td>
-      <td>${escapeHtml(place.city || "—")}</td><td>${escapeHtml(place.state_code || place.state || "—")}</td>
+      <td><span class="doc-no">${escapeHtml(place.code)}</span><div class="cell-muted">${escapeHtml(place.name || "—")}</div><div class="help">${UI.pill(Labels.kind(place.type), "info")}</div></td>
+      <td>${escapeHtml(place.city || "—")}${place.state_code || place.state ? `<div class="help">${escapeHtml(place.state_code || place.state)}</div>` : ""}</td>
       <td>${unit ? `${escapeHtml(unit.code)}<div class="help">${escapeHtml(unit.name)}</div>` : "—"}</td>
       <td>${stores.length ? stores.map((store) => escapeHtml(store.name)).join(", ") : "—"}</td>
-      <td>${items === null || items === undefined ? "—" : escapeHtml(`${items} ${Labels.term("item", items).toLowerCase()}`)}</td>
-      <td>${Master.qty(stock)}</td>
+      <td>${items === null || items === undefined ? "—" : escapeHtml(`${items} ${Labels.term("item", items).toLowerCase()}`)}<div class="help">${Master.qty(stock)} usable</div></td>
       <td><button type="button" class="btn btn-sm" data-location="${escapeHtml(place.code)}" data-name="${escapeHtml(place.name || place.code)}" aria-label="View stock at ${escapeHtml(place.name || place.code)}">View stock</button></td>
     </tr>`;
   },
@@ -85,10 +87,10 @@ const LocationsView = {
       title: `Stock at ${escapeHtml(name)}`,
       sub: `${escapeHtml(code)} · ${escapeHtml(plural(data.summary.total, "item-place line"))}`,
       actions: '<button type="button" class="btn btn-sm" id="closeLocationStock">Close</button>',
-      body: lines.length ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Item</th><th>Category</th><th>Unit</th><th>Usable on hand</th><th>Reserved</th><th>Quarantine</th><th>Blocked</th><th>Available</th><th>Status</th></tr></thead><tbody>${lines.map((line) => `<tr>
-        <td><a href="#/items/${encodeURIComponent(line.item_code)}">${escapeHtml(line.item_name || line.item_code)}</a><div class="help doc-no">${escapeHtml(line.item_code)}</div></td>
-        <td>${escapeHtml(line.category || "—")}</td><td>${escapeHtml(line.uom || "—")}</td><td>${Master.qty(line.on_hand)}</td><td>${Master.qty(line.reserved)}</td>
-        <td>${Master.qty(line.quarantine)}</td><td>${Master.qty(line.blocked)}</td><td>${Master.qty(line.available)}</td><td>${UI.pill(line.status, tones[line.status] || "draft")}</td>
+      body: lines.length ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Item</th><th>Usable on hand</th><th>Available</th><th>Status</th></tr></thead><tbody>${lines.map((line) => `<tr>
+        <td><a href="#/items/${encodeURIComponent(line.item_code)}">${escapeHtml(line.item_name || line.item_code)}</a><div class="help doc-no">${escapeHtml(line.item_code)} · ${escapeHtml(line.category || "—")} · ${escapeHtml(line.uom || "—")}</div></td>
+        <td>${Master.qty(line.on_hand)}<div class="help">Reserved ${Master.qty(line.reserved)} · Quarantine ${Master.qty(line.quarantine)} · Blocked ${Master.qty(line.blocked)}</div></td>
+        <td>${Master.qty(line.available)}</td><td>${UI.pill(line.status, tones[line.status] || "draft")}</td>
       </tr>`).join("")}</tbody></table></div>` : UI.emptyState({ title: "No stock lines at this place", text: "The ERP has not sent stock on hand for this location.", compact: true, icon: "ti-package" }),
       foot: "Usable on hand excludes quarantine and blocked stock. Reserved stock is shown separately and is not free to cover a new need.",
     });
@@ -114,11 +116,20 @@ const LocationsView = {
     if (!box) return;
     const units = org.units || [];
     const stores = org.stores || [];
-    const unitRows = units.map((unit) => `<tr><td class="doc-no">${escapeHtml(unit.code)}</td><td>${escapeHtml(unit.name)}</td><td>${escapeHtml(this.unitKind(unit.type))}</td><td>${escapeHtml(unit.parent_code || "—")}</td><td>${escapeHtml(unit.location_code || "—")}</td><td>${escapeHtml(unit.department_code || "—")}</td><td>${escapeHtml(unit.cost_centre_code || "—")}</td></tr>`).join("");
-    const storeRows = stores.map((store) => `<tr><td class="doc-no">${escapeHtml(store.code)}</td><td>${escapeHtml(store.name)}</td><td>${escapeHtml(store.place || store.location_code)}</td><td>${escapeHtml(this.storeKind(store.kind))}</td><td>${store.is_default ? UI.pill("Default", "done") : "—"}</td></tr>`).join("");
+    const unitRows = units.map((unit) => `<tr>
+      <td><span class="doc-no">${escapeHtml(unit.code)}</span><div class="cell-muted">${escapeHtml(unit.name)}</div></td>
+      <td>${escapeHtml(this.unitKind(unit.type))}</td>
+      <td>${escapeHtml(Labels.term("location"))} ${escapeHtml(unit.location_code || "—")}<div class="help">Parent ${escapeHtml(unit.parent_code || "—")}</div></td>
+      <td>${escapeHtml(Labels.term("department"))} ${escapeHtml(unit.department_code || "—")}<div class="help">${escapeHtml(Labels.term("cost_centre"))} ${escapeHtml(unit.cost_centre_code || "—")}</div></td>
+    </tr>`).join("");
+    const storeRows = stores.map((store) => `<tr>
+      <td><span class="doc-no">${escapeHtml(store.code)}</span><div class="cell-muted">${escapeHtml(store.name)}</div></td>
+      <td>${escapeHtml(store.place || store.location_code || "—")}<div class="help">${escapeHtml(this.storeKind(store.kind))}</div></td>
+      <td>${store.is_default ? UI.pill("Default", "done") : "—"}</td>
+    </tr>`).join("");
     box.innerHTML = `<div class="card-grid" style="grid-template-columns:1fr;">
-      ${UI.card({ title: escapeHtml(Labels.term("org_unit", 2)), sub: "Read-only organisation master", body: unitRows ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Code</th><th>Name</th><th>Type</th><th>Parent</th><th>${escapeHtml(Labels.term("location"))}</th><th>${escapeHtml(Labels.term("department"))}</th><th>${escapeHtml(Labels.term("cost_centre"))}</th></tr></thead><tbody>${unitRows}</tbody></table></div>` : UI.emptyState({ title: `No ${escapeHtml(Labels.term("org_unit", 2).toLowerCase())} yet`, text: "The organisation master has not sent any units.", compact: true }) })}
-      ${UI.card({ title: escapeHtml(Labels.term("store", 2)), sub: "Read-only store master", body: storeRows ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Code</th><th>Name</th><th>${escapeHtml(Labels.term("location"))}</th><th>Kind</th><th>Default</th></tr></thead><tbody>${storeRows}</tbody></table></div>` : UI.emptyState({ title: `No ${escapeHtml(Labels.term("store", 2).toLowerCase())} yet`, text: "The organisation master has not sent any stores.", compact: true }) })}
+      ${UI.card({ title: escapeHtml(Labels.term("org_unit", 2)), sub: `Read-only organisation master · ${plural(units.length, escapeHtml(Labels.term("org_unit").toLowerCase()))}`, body: unitRows ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Code and name</th><th>Type</th><th>Parent and ${escapeHtml(Labels.term("location"))}</th><th>${escapeHtml(Labels.term("department"))} and ${escapeHtml(Labels.term("cost_centre"))}</th></tr></thead><tbody>${unitRows}</tbody></table></div>` : UI.emptyState({ title: `No ${escapeHtml(Labels.term("org_unit", 2).toLowerCase())} yet`, text: "The organisation master has not sent any units.", compact: true }) })}
+      ${UI.card({ title: escapeHtml(Labels.term("store", 2)), sub: `Read-only store master · ${plural(stores.length, escapeHtml(Labels.term("store").toLowerCase()))}`, body: storeRows ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Code and name</th><th>${escapeHtml(Labels.term("location"))} and kind</th><th>Default</th></tr></thead><tbody>${storeRows}</tbody></table></div>` : UI.emptyState({ title: `No ${escapeHtml(Labels.term("store", 2).toLowerCase())} yet`, text: "The organisation master has not sent any stores.", compact: true }) })}
     </div>${org.failed ? UI.callout("warning", "Organisation directories could not load", "The locations and their stock figures above are still available.") : ""}`;
   },
 };

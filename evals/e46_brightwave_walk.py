@@ -494,6 +494,7 @@ def _run(ctx: Any) -> Outcome:  # noqa: C901 - one story, step by step
                         "supplier confirmed",
                     ) as page:
                         d.go("buyer", f"purchase-orders/{no}")
+                        page.locator("#poTabs-tab-delivery").click()  # the confirmation is recorded with the delivery
                         page.locator("#poAckNote").fill(f"Confirmed by phone, {promised:%d %b}")
                         page.locator("#poAck").click()
                         expect(page.locator("#appContent")).to_contain_text("Acknowledged version")
@@ -518,6 +519,7 @@ def _run(ctx: Any) -> Outcome:  # noqa: C901 - one story, step by step
                         card.locator(".recv-serials").first.fill(SERIAL)
                     card.locator(".recv-challan").fill(f"DC/{no[-4:]}")
                     card.locator(".recv-send").click()
+                    card.locator("#recvPost").click()
                     expect(page.locator("#appContent")).to_contain_text("GRN-")
                 if no == head_po:
                     c.same(

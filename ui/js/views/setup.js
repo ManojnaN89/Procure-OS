@@ -5,104 +5,184 @@
  * itself, it only says what to do next. Changing the profile asks a second administrator (it changes what is required).
  */
 const SetupView = {
+  profileMessage: "",
+
   esc(value) {
     return String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
   },
 
+  word(value) {
+    const words = String(value ?? "").replace(/_/g, " ").trim();
+    return words ? words.charAt(0).toUpperCase() + words.slice(1) : "—";
+  },
+
+  adminGoLiveLink() {
+    return '<a class="btn" href="/admin/setup" target="_blank" rel="noopener" title="Opens Company setup; choose the Go-live tab">Open admin go-live<i class="ti ti-external-link" aria-hidden="true"></i></a>';
+  },
+
   badge(area) {
-    if (area.applicability === "optional") return `<span class="badge badge-neutral" title="Shown, but it does not stop go-live">optional</span>`;
+    if (area.applicability === "optional") return `<span title="Shown, but it does not stop go-live">${UI.pill("Optional", "muted", { dot: false })}</span>`;
     return "";
   },
 
   state(area) {
-    if (area.ok) return `<span class="badge badge-ok">done</span>`;
-    if (area.blocked) return `<span class="badge badge-blocked">blocks go-live</span>`;
-    return `<span class="badge badge-waiting">warning</span>`;
+    if (area.ok) return UI.pill("Done", "done");
+    if (area.blocked) return UI.pill("Blocks go-live", "blocked");
+    return UI.pill("Warning", "waiting");
   },
 
   async render(container) {
     container.innerHTML = `
-      <div class="page-header">
-        <h1>Setup</h1>
-        <p>What this company still has to finish before it goes live. The same checks decide whether go-live is allowed.</p>
+      <div class="page-header page-header-row">
+        <div>
+          <div style="display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap;">
+            <h1>Setup</h1>
+            <span id="setupHeadStatus">${UI.pill("Loading", "draft")}</span>
+          </div>
+          <p>The setup task checklist for this operating profile. Company state, cutover and the go-live proposal stay in the Admin app.</p>
+        </div>
+        <div class="page-actions" id="setupActions">
+          ${this.adminGoLiveLink()}
+        </div>
       </div>
-      <div class="panel" id="setupHead"><div class="empty-state">Loading\u2026</div></div>
-      <div class="panel" id="setupBody" style="margin-top:16px;"></div>`;
+      <section class="card" id="setupHead">${UI.loadingState(4, "Loading the setup checklist…")}</section>
+      <section class="card" id="setupBody" style="margin-top:var(--space-4);">${UI.loadingState(5, "Loading setup areas…")}</section>`;
     await this.load();
   },
 
   async load() {
     const head = document.getElementById("setupHead");
     const body = document.getElementById("setupBody");
+    const status = document.getElementById("setupHeadStatus");
+    const actions = document.getElementById("setupActions");
     if (!head || !body) return;
     let data;
     try {
       data = await API.getJSON("/api/setup/checklist");
     } catch (err) {
-      head.innerHTML = `<div class="empty-state">Couldn't load the checklist: ${this.esc(err.message || "the server refused")}.</div>`;
+      if (status) status.innerHTML = UI.pill("Unavailable", "blocked");
+      head.innerHTML = UI.errorState({
+        title: "The setup checklist could not load",
+        text: `${this.esc(err.message || "The server refused the request")}. Reload the page to try again.`,
+      });
+      body.innerHTML = "";
       return;
     }
+    if (!document.body.contains(head) || !document.body.contains(body)) return;
     const c = data.counts || {};
     const profile = data.profile || {};
-    const field = "background:var(--surface-sunken);border:1px solid var(--border);border-radius:6px;padding:6px 8px;color:var(--text-primary);font-size:12.5px;";
+    const done = Number(c.done) || 0;
+    const areas = Number(c.areas) || 0;
+    const blockers = Number(c.blockers) || 0;
+    const warnings = Number(c.warnings) || 0;
+    const canChange = typeof Auth !== "undefined" && Auth.can("admin.settings");
+    if (status) {
+      status.innerHTML = data.ready
+        ? UI.pill("Ready for go-live", "done")
+        : blockers
+          ? UI.pill(`${plural(blockers, "blocker")} to clear`, "blocked")
+          : UI.pill(plural(warnings, "warning"), "waiting");
+    }
+    if (actions) {
+      actions.innerHTML = `${canChange ? '<button type="submit" form="setupProfileForm" class="btn btn-primary" id="setupProfileSave">Ask another administrator</button>' : ""}
+        ${this.adminGoLiveLink()}`;
+    }
     head.innerHTML = `
-      <div class="panel-title">${this.esc(profile.name || "Setup")}</div>
-      <p class="cell-muted" style="font-size:12.5px;margin:0 0 10px;">${this.esc(profile.description || "")}</p>
-      <div style="display:flex;gap:18px;flex-wrap:wrap;font-size:12.5px;margin-bottom:12px;">
-        <span><strong>${c.done || 0}</strong> of ${c.areas || 0} done</span>
-        <span><strong>${c.blockers || 0}</strong> blocking</span>
-        <span><strong>${c.warnings || 0}</strong> warning</span>
-        <span class="cell-muted">company is ${this.esc(data.state || "")}${data.ready ? " · ready" : ""}</span>
-      </div>
-      <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
-        <span style="font-size:12.5px;">Operating profile: <strong>${this.esc(profile.name || "")}</strong></span>
-      </div>
-      ${Auth.can("admin.settings") ? `
-      <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:10px;">
-        <label for="setupProfile" style="font-size:12.5px;">Change it to</label>
-        <select id="setupProfile" style="${field}">
-          ${(data.profiles || []).map((p) => `<option value="${this.esc(p.code)}" ${p.code === profile.code ? "selected" : ""}>${this.esc(p.name)}</option>`).join("")}
-        </select>
-        <input id="setupProfileReason" placeholder="Why it changes" style="${field};min-width:180px;" />
-        <div class="btn btn-sm" id="setupProfileSave">Ask another administrator</div>
-      </div>
-      <p class="cell-muted" style="font-size:12px;margin:6px 0 0;">Changing the profile changes what go-live requires, so another administrator approves it.</p>` : ""}`;
-    body.innerHTML = (data.areas || []).map((area) => `
-      <div data-area="${this.esc(area.code)}" style="padding:10px 0;border-bottom:1px solid var(--border);">
-        <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:baseline;justify-content:space-between;">
-          <span><strong>${this.esc(area.title)}</strong> ${this.badge(area)}</span>
-          <span>${this.state(area)}</span>
+      <div class="card-head"><div>
+        <h2 class="card-title">${this.esc(profile.name || "Operating profile")}</h2>
+        <p class="card-sub">${this.esc(profile.description || "")}</p>
+      </div></div>
+      <div class="card-body">
+        <div class="stat-grid" style="margin:0 0 var(--space-4);">
+          ${UI.kpi({ label: "Areas done", value: `${done} of ${areas}`, sub: plural(areas, "area") })}
+          ${UI.kpi({ label: "Blocking", value: blockers, sub: blockers ? plural(blockers, "blocker") : "Nothing blocks go-live", tone: blockers ? "danger" : "" })}
+          ${UI.kpi({ label: "Warnings", value: warnings, sub: warnings ? plural(warnings, "warning") : "No warnings", tone: warnings ? "warning" : "" })}
+          ${UI.kpi({ label: "Company state", value: this.word(data.state), sub: data.ready ? "Ready for go-live" : "Not ready for go-live" })}
         </div>
-        <div class="cell-muted" style="font-size:12px;margin-top:2px;">${this.esc(area.help)}</div>
-        ${(area.checks || []).flatMap((check) => (check.problems || []).map((p) => `<div style="font-size:12px;color:var(--danger-text);margin-top:4px;">${this.esc(p)}</div>`)).join("")}
-        ${(area.checks || []).filter((check) => check.link && !area.ok).map((check) => `<a class="btn btn-sm" href="${this.esc(check.link)}" style="margin-top:6px;">Go there</a>`).join("")}
-      </div>`).join("") || `<div class="empty-state">Nothing to set up for this profile.</div>`;
-    const save = document.getElementById("setupProfileSave");
-    if (save) save.addEventListener("click", () => this.changeProfile());
+        <p class="help">This is the one setup checklist. Company state, cutover and the go-live proposal are in the Admin app's Go-live tab.</p>
+        <h3 class="section-title" style="margin-top:var(--space-4);">Company profile</h3>
+        ${canChange ? `
+          <form id="setupProfileForm" style="margin-top:var(--space-4);" novalidate>
+            <div class="form-grid">
+              <label>Change it to<select id="setupProfile">${(data.profiles || []).map((p) => `<option value="${this.esc(p.code)}"${p.code === profile.code ? " selected" : ""}>${this.esc(p.name)}</option>`).join("")}</select></label>
+              <label>Why the profile changes<input id="setupProfileReason" placeholder="Why it changes" required></label>
+            </div>
+            <p class="help" style="margin:var(--space-2) 0 0;">Changing the profile changes what go-live requires, so another administrator approves it.</p>
+            <div id="setupProfileError" class="field-error" role="alert" style="margin-top:var(--space-2);"></div>
+            <div id="setupProfileSuccess" class="help" role="status" style="margin-top:var(--space-2);"></div>
+          </form>` : `
+          <dl class="facts" style="margin-top:var(--space-4);">
+            <div><dt>Change it to</dt><dd>${this.esc(profile.name || "—")}</dd></div>
+            <div><dt>Why the profile changes</dt><dd>—</dd></div>
+          </dl>
+          <p class="help" style="margin:var(--space-2) 0 0;">Only an administrator changes the company profile.</p>`}
+      </div>`;
+    body.innerHTML = `
+      <div class="card-head"><div>
+        <h2 class="card-title">Setup checklist</h2>
+        <p class="card-sub">Work from top to bottom. A blocking area must be cleared before go-live; an optional area does not stop it.</p>
+      </div></div>
+      <div class="card-body">${(data.areas || []).map((area) => `
+        <div data-area="${this.esc(area.code)}" style="padding:var(--space-3) 0;border-bottom:1px solid var(--color-border);">
+          <div style="display:flex;flex-wrap:wrap;gap:var(--space-2);align-items:baseline;justify-content:space-between;">
+            <span><strong>${this.esc(area.title)}</strong> ${this.badge(area)}</span>
+            <span>${this.state(area)}</span>
+          </div>
+          <p class="help" style="margin:var(--space-1) 0 0;">${this.esc(area.help)}</p>
+          ${(area.checks || []).some((check) => (check.problems || []).length)
+            ? `<ul class="field-error" style="margin:var(--space-2) 0 0;padding-left:var(--space-4);">${(area.checks || []).flatMap((check) => (check.problems || []).map((problem) => `<li>${this.esc(problem)}</li>`)).join("")}</ul>`
+            : ""}
+          ${(area.checks || []).some((check) => check.link && !area.ok)
+            ? `<div class="btn-row" style="margin-top:var(--space-2);">${(area.checks || []).filter((check) => check.link && !area.ok).map((check) => `<a class="btn btn-sm" href="${this.esc(check.link)}">Go to ${this.esc(check.title || area.title)}</a>`).join("")}</div>`
+            : ""}
+        </div>`).join("") || UI.emptyState({
+          title: "Nothing to set up for this profile",
+          text: "The checklist has no areas for this operating profile.",
+          icon: "ti-list-check",
+          compact: true,
+        })}</div>`;
+    const form = document.getElementById("setupProfileForm");
+    if (form) form.addEventListener("submit", (event) => { event.preventDefault(); this.changeProfile(); });
+    if (this.profileMessage) {
+      const note = document.getElementById("setupProfileSuccess");
+      if (note) note.textContent = this.profileMessage;
+      this.profileMessage = "";
+    }
   },
 
   async changeProfile() {
     const chosen = document.getElementById("setupProfile");
     const reason = document.getElementById("setupProfileReason");
-    if (!chosen || !reason) return;
+    const error = document.getElementById("setupProfileError");
+    const button = document.getElementById("setupProfileSave");
+    if (!chosen || !reason || !error || !button || button.disabled) return;
+    error.textContent = "";
+    reason.removeAttribute("aria-invalid");
     if (!reason.value.trim()) {
+      error.textContent = "Write why the operating profile changes.";
+      reason.setAttribute("aria-invalid", "true");
       reason.focus();
       return;
     }
-    const res = await API.putJSON("/api/setup/operating-profile", { profile: chosen.value, reason: reason.value.trim() });
+    button.disabled = true;
+    button.setAttribute("aria-busy", "true");
+    let res;
+    try {
+      res = await API.putJSON("/api/setup/operating-profile", { profile: chosen.value, reason: reason.value.trim() });
+    } catch {
+      res = { ok: false, data: { detail: "The server could not be reached. Nothing was changed." } };
+    }
+    if (!document.body.contains(button)) return;
     if (!res.ok) {
-      reason.value = res.data.detail || "The change was refused.";
+      error.textContent = res.data.detail || "The change was refused.";
+      reason.setAttribute("aria-invalid", "true");
+      button.disabled = false;
+      button.removeAttribute("aria-busy");
       return;
     }
-    reason.value = "";
+    this.profileMessage = res.data.message || "Saved for approval: another administrator has to approve it.";
     await this.load();
-    const head = document.getElementById("setupHead");
-    if (head) {
-      const note = document.createElement("p");
-      note.className = "cell-muted";
-      note.style.fontSize = "12.5px";
-      note.textContent = res.data.message || "Saved for approval: another administrator has to approve it.";
-      head.appendChild(note);
-    }
+    const status = document.getElementById("setupHeadStatus");
+    if (status) status.innerHTML = UI.pill("Profile change waiting", "waiting");
   },
 };

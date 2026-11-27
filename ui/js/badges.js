@@ -144,6 +144,14 @@ function formatCurrency(n) {
   return AppConfig.currencySymbol + v.toLocaleString(AppConfig.currencyLocale, { minimumFractionDigits: digits, maximumFractionDigits: 2 });
 }
 
+/** Money on a document (an order's lines and totals, an invoice, a payment run): always rupees and paise. */
+function formatMoney(n) {
+  if (n === null || n === undefined || n === "") return "—";
+  const v = Number(n);
+  if (!Number.isFinite(v)) return "—";
+  return AppConfig.currencySymbol + v.toLocaleString(AppConfig.currencyLocale, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
 function formatDate(iso) {
   if (!iso) return "\u2014";
   return new Date(iso).toLocaleDateString(AppConfig.currencyLocale, { day: "numeric", month: "short", year: "numeric" });

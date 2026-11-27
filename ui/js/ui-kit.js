@@ -12,6 +12,8 @@
  *   UI.aiCard({title, text, evidence, acceptId, dismissId})  one suggestion, never applied without a person
  *   UI.decisionBar({note, actions})  the one place a screen's decision lives
  *   UI.tracePanel({title, rows})  the side panel: where this record came from and what it made
+ *   UI.tabs(id, tabs, active)   one page, several jobs: [{key, label, count, hot, html}]; an empty tab is left out
+ *   UI.showTabOf(el)            opens the tab an element sits in (before scrolling to it)
  *   UI.label(key, fallback)     the company's own word for a thing (A3's labels), else the plain English one
  *   UI.ruleWords(raw)           a stored rule and version in words: "mrp v1" reads "MRP rule, version 1"
  *   UI.emptyState / UI.loadingState / UI.errorState  a screen with nothing, still loading, or broken
@@ -408,3 +410,37 @@ const Theme = {
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start);
   else start();
 })();
+
+/**
+ * Tabs for a page that holds several jobs: the first view is the job the person came for, the rest is one click away.
+ * Every panel stays in the page (hidden), so a screen's ids and wiring do not change.
+ */
+UI.tabs = function (id, tabs, active) {
+  const live = tabs.filter((t) => t && t.html && String(t.html).trim());
+  if (!live.length) return "";
+  if (live.length === 1) return live[0].html;
+  const on = live.some((t) => t.key === active) ? active : live[0].key;
+  const esc = (v) => String(v).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  const buttons = live.map((t) => `<button type="button" role="tab" id="${id}-tab-${t.key}" data-tabs="${id}" data-tab="${t.key}"
+      aria-controls="${id}-panel-${t.key}" aria-selected="${t.key === on}" class="${t.key === on ? "is-active" : ""}">${esc(t.label)}${
+      t.count ? ` <span class="cx-tab-count${t.hot ? " is-hot" : ""}">${esc(t.count)}</span>` : ""}</button>`).join("");
+  const panels = live.map((t) => `<div role="tabpanel" id="${id}-panel-${t.key}" data-tabs-panel="${id}" data-tab="${t.key}"
+      aria-labelledby="${id}-tab-${t.key}"${t.key === on ? "" : " hidden"}>${t.html}</div>`).join("");
+  return `<div class="cx-tabs" role="tablist" id="${id}">${buttons}</div>${panels}`;
+};
+UI.showTab = function (id, key) {
+  document.querySelectorAll(`[data-tabs="${id}"]`).forEach((b) => {
+    const on = b.dataset.tab === key;
+    b.classList.toggle("is-active", on);
+    b.setAttribute("aria-selected", String(on));
+  });
+  document.querySelectorAll(`[data-tabs-panel="${id}"]`).forEach((p) => { p.hidden = p.dataset.tab !== key; });
+};
+UI.showTabOf = function (el) {
+  const panel = el && el.closest ? el.closest("[data-tabs-panel]") : null;
+  if (panel && panel.hidden) UI.showTab(panel.dataset.tabsPanel, panel.dataset.tab);
+};
+document.addEventListener("click", (e) => {
+  const b = e.target.closest ? e.target.closest("button[data-tabs]") : null;
+  if (b) UI.showTab(b.dataset.tabs, b.dataset.tab);
+});

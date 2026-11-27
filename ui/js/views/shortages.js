@@ -13,6 +13,11 @@ const ShortagesView = {
     return String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
   },
 
+  // the two store screens need material.manage: a reader without it is not offered a door that refuses them
+  mayManage() {
+    return typeof Auth !== "undefined" && Auth.can("material.manage");
+  },
+
   async render(container) {
     this.filter = "all";
     container.innerHTML = `
@@ -21,10 +26,10 @@ const ShortagesView = {
           <h1>Shortages</h1>
           <p>What the store confirmed it cannot cover from stock, and the purchase request raised for each line.</p>
         </div>
-        <div class="page-actions">
+        ${this.mayManage() ? `<div class="page-actions">
           <a class="btn btn-sm" href="#/store-check"><i class="ti ti-clipboard-check" aria-hidden="true"></i>Store checks</a>
           <a class="btn btn-sm" href="#/material-requests"><i class="ti ti-clipboard-list" aria-hidden="true"></i>Material requests</a>
-        </div>
+        </div>` : ""}
       </div>
       <div id="shKpis"></div>
       <div id="shBody">${UI.loadingState(4, "Loading the shortages…")}</div>`;
@@ -50,10 +55,10 @@ const ShortagesView = {
     const items = new Set(this.rows.map((r) => r.item_code)).size;
     const raised = this.rows.filter((r) => r.request_no).length;
     const first = this.rows.map((r) => r.need_by).filter(Boolean).sort()[0];
-    box.innerHTML = `<div class="stat-grid" style="grid-template-columns:repeat(auto-fit,minmax(190px,1fr));">
+    box.innerHTML = `<div class="stat-grid">
       ${UI.kpi({ label: "Short lines", value: String(this.rows.length), sub: "confirmed by the store" })}
       ${UI.kpi({ label: "Items", value: String(items), sub: items === 1 ? "one item to buy" : "different items to buy" })}
-      ${UI.kpi({ label: "Requests raised", value: String(raised), sub: raised === this.rows.length ? "every line has one" : `${this.rows.length - raised} still to raise`, href: "#/requisitions" })}
+      ${UI.kpi({ label: "Requests raised", value: String(raised), sub: raised === this.rows.length ? "every line has one" : `${plural(this.rows.length - raised, "line")} still to raise`, href: "#/requisitions" })}
       ${UI.kpi({ label: "Earliest need", value: formatDate(first), sub: "the earliest need-by on the list", tone: "warning" })}
     </div>`;
   },
@@ -69,25 +74,19 @@ const ShortagesView = {
       })}</div>`;
       return;
     }
-    box.innerHTML = `
-      <div class="card">
-        <div class="card-head">
-          <div>
-            <h2 class="card-title">Short lines</h2>
-            <p class="card-sub" id="shSummary"></p>
-          </div>
+    box.innerHTML = UI.card({
+      title: "Short lines",
+      sub: `<span id="shSummary"></span>`,
+      body: `
+        <div class="filter-bar" role="group" aria-label="Filter the shortages">
+          <label class="table-search"><i class="ti ti-search" aria-hidden="true"></i><span class="sr-only">Search the shortages</span>
+            <input id="shSearch" type="search" placeholder="Order, item or request number" autocomplete="off"></label>
+          <button type="button" class="chip is-on" data-sh-filter="all" aria-pressed="true">All <span class="cell-muted">${this.rows.length}</span></button>
+          <button type="button" class="chip" data-sh-filter="raised" aria-pressed="false">Request raised <span class="cell-muted">${this.rows.filter((r) => r.request_no).length}</span></button>
+          <button type="button" class="chip" data-sh-filter="waiting" aria-pressed="false">Still to raise <span class="cell-muted">${this.rows.filter((r) => !r.request_no).length}</span></button>
         </div>
-        <div class="card-body">
-          <div class="filter-bar" role="group" aria-label="Filter the shortages">
-            <label class="table-search" style="min-width:240px;"><i class="ti ti-search" aria-hidden="true"></i><span class="sr-only">Search the shortages</span>
-              <input id="shSearch" type="search" placeholder="Order, item or request number" autocomplete="off"></label>
-            <button type="button" class="chip is-on" data-sh-filter="all" aria-pressed="true">All <span class="cell-muted">${this.rows.length}</span></button>
-            <button type="button" class="chip" data-sh-filter="raised" aria-pressed="false">Request raised <span class="cell-muted">${this.rows.filter((r) => r.request_no).length}</span></button>
-            <button type="button" class="chip" data-sh-filter="waiting" aria-pressed="false">Still to raise <span class="cell-muted">${this.rows.filter((r) => !r.request_no).length}</span></button>
-          </div>
-          <div id="shTable"></div>
-        </div>
-      </div>`;
+        <div id="shTable"></div>`,
+    });
     const search = document.getElementById("shSearch");
     search.addEventListener("input", () => this.table());
     box.querySelectorAll("[data-sh-filter]").forEach((chip) => chip.addEventListener("click", () => {
@@ -123,13 +122,17 @@ const ShortagesView = {
         : `${plural(rows.length, "line")} of ${this.rows.length}`;
     }
     if (!rows.length) {
-      box.innerHTML = `<div class="empty-state">No shortage matches that filter.</div>`;
+      box.innerHTML = UI.emptyState({
+        title: "No shortage matches that filter",
+        text: "Try another order, item or request number, or show all short lines.",
+        compact: true,
+      });
       return;
     }
     box.innerHTML = `
       <div class="table-wrap">
-        <table class="data-table" style="min-width:900px;">
-          <thead><tr><th style="min-width:170px;">Source order</th><th style="min-width:180px;">Item</th><th>Needed</th><th>Short</th><th>Need by</th><th>Cost centre</th><th style="min-width:150px;">Request</th></tr></thead>
+        <table class="data-table">
+          <thead><tr><th scope="col">Source order</th><th scope="col">Item</th><th scope="col" class="num">Needed</th><th scope="col" class="num">Short</th><th scope="col">Need by</th><th scope="col">Cost centre</th><th scope="col">Request</th></tr></thead>
           <tbody>${rows.map((r) => this.row(r)).join("")}</tbody>
         </table>
       </div>`;
@@ -143,9 +146,9 @@ const ShortagesView = {
       : `<span class="cell-muted">not raised</span>`;
     const trace = typeof Trace !== "undefined" ? Trace.link("plan", r.order_no, "Trace") : "";
     return `<tr>
-      <td><span class="doc-no" style="font-weight:var(--weight-semibold);">${this.esc(r.order_no)}</span>
+      <td><strong class="doc-no">${this.esc(r.order_no)}</strong>
         <div class="cell-muted"><span class="doc-no">${this.esc(r.mr_no)}</span></div>
-        ${trace ? `<div style="font-size:var(--type-label);">${trace}</div>` : ""}</td>
+        ${trace ? `<div class="cell-muted">${trace}</div>` : ""}</td>
       <td>${this.esc(r.item_name)}<div class="cell-muted"><span class="doc-no">${this.esc(r.item_code)}</span></div></td>
       <td class="num">${this.esc(formatQty(r.need_qty))} <span class="cell-muted">${this.esc(r.uom)}</span><div class="cell-muted">${this.esc(formatQty(r.from_stock))} from stock</div></td>
       <td class="num"><strong>${this.esc(formatQty(r.short_qty))}</strong></td>

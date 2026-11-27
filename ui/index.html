@@ -33,6 +33,7 @@
 <link rel="stylesheet" href="css/layout.css" />
 <link rel="stylesheet" href="css/components.css" />
 <link rel="stylesheet" href="css/kit.css" />
+<link rel="stylesheet" href="css/console.css" />
 <link rel="stylesheet" href="css/assistant.css" />
 <link rel="stylesheet" href="css/focus-mode.css" />
 <link rel="stylesheet" href="css/auth.css" />
@@ -114,7 +115,7 @@
         <a class="nav-item" data-section="Masters" data-route="vendors" data-needs="supplier.view supplier.propose supplier.documents supplier.activate supplier.verify_bank" href="#/vendors"><i class="ti ti-building-store"></i>Suppliers</a>
         <a class="nav-item" data-section="Masters" data-route="locations" data-label="location" data-needs="master.view" href="#/locations"><i class="ti ti-map-pin"></i>Locations</a>
 
-        <a class="nav-item" data-section="Admin" data-route="erp" data-needs="admin.erp" href="#/erp"><i class="ti ti-plug-connected"></i>ERP connection</a>
+        <a class="nav-item" data-section="Admin" data-route="erp" data-needs="admin.erp" href="#/erp"><i class="ti ti-database"></i>Data</a>
         <a class="nav-item" data-section="Admin" data-route="settings" data-needs="admin.settings" href="#/settings"><i class="ti ti-settings"></i>Settings</a>
         <a class="nav-item" data-section="Admin" data-route="setup" data-needs="admin.users admin.rules admin.settings audit.view" href="#/setup"><i class="ti ti-list-check"></i>Setup</a>
       </div>
@@ -147,6 +148,7 @@
       </div>
 
       <div class="topbar-actions">
+        <button type="button" class="btn btn-sm cx-ask" id="askBtn" aria-label="Ask ProcureOS" title="Ask ProcureOS about anything on screen"><i class="ti ti-sparkles" aria-hidden="true"></i><span class="cx-ask-label">Ask ProcureOS</span></button>
         <button type="button" class="icon-btn topbar-quiet" id="focusModeToggle" title="Focus mode" aria-label="Focus mode"><i class="ti ti-focus-2" aria-hidden="true"></i></button>
         <button type="button" class="icon-btn topbar-quiet" id="trailBellBtn" title="Agent trail" aria-label="Agent trail">
           <i class="ti ti-history" aria-hidden="true"></i>

@@ -788,6 +788,7 @@ class Walk:
         self.shot("store-check-open")
         self.must_show(*self.p.store_open, where="the check's line")
 
+        self.page.once("dialog", lambda d: d.accept())
         self.press(
             "#scConfirm",
             name="store-check-confirmed",

@@ -21,6 +21,17 @@ type Proposal = {
 	created_at: string;
 };
 
+const RISK_TONE: Record<string, "neutral" | "warning" | "danger"> = {
+	low: "neutral",
+	medium: "warning",
+	high: "danger",
+};
+const PROPOSER: Record<string, string> = {
+	agent: "the agent",
+	service: "the service",
+	user: "person",
+};
+
 function ProposalCard({ p, onDone }: { p: Proposal; onDone: () => void }) {
 	const [mode, setMode] = useState<"view" | "edit" | "reject">("view");
 	const [payload, setPayload] = useState(JSON.stringify(p.payload, null, 2));
@@ -61,12 +72,14 @@ function ProposalCard({ p, onDone }: { p: Proposal; onDone: () => void }) {
 					<div className="min-w-0">
 						<div className="font-medium">{p.summary}</div>
 						<div className="text-xs text-muted-foreground">
-							Proposed by {p.proposed_by_type} {p.proposed_by_id} ·{" "}
-							{formatDateTime(p.created_at)}
+							Proposed by {PROPOSER[p.proposed_by_type] ?? p.proposed_by_type}{" "}
+							{p.proposed_by_id} · {formatDateTime(p.created_at)}
 						</div>
 					</div>
 					<div className="flex items-center gap-2">
-						<Badge>{p.risk}</Badge>
+						<Badge
+							tone={RISK_TONE[p.risk] ?? "neutral"}
+						>{`${p.risk} risk`}</Badge>
 						{p.value ? (
 							<span className="text-sm font-medium" title={formatInr(p.value)}>
 								{formatInrWords(p.value)}
@@ -157,7 +170,7 @@ function ProposalCard({ p, onDone }: { p: Proposal; onDone: () => void }) {
 
 export function ApprovalsPage() {
 	const queryClient = useQueryClient();
-	const { data, isLoading } = useQuery({
+	const { data, isLoading, isError } = useQuery({
 		queryKey: ["proposals", "pending"],
 		queryFn: () => api<Proposal[]>("/api/admin/proposals?status=pending"),
 	});
@@ -168,6 +181,11 @@ export function ApprovalsPage() {
 			</PageTitle>
 			{isLoading ? (
 				<p className="text-sm text-muted-foreground">Loading…</p>
+			) : null}
+			{isError ? (
+				<p role="alert" className="text-sm text-danger-text">
+					The approvals could not load. Reload the page to try again.
+				</p>
 			) : null}
 			{data?.length === 0 ? (
 				<Card className="max-w-3xl">

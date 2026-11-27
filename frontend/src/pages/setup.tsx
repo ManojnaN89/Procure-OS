@@ -4,8 +4,11 @@ import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { Card, CardBody, CardHeader, PageTitle } from "../components/ui/card";
 import { Field, Input } from "../components/ui/input";
+import { LoadState } from "../components/ui/state";
 import { Table, Td, Th } from "../components/ui/table";
+import { TabPanel, Tabs } from "../components/ui/tabs";
 import { api } from "../lib/api";
+import { formatInr } from "../lib/format";
 import { can, useMe } from "../lib/me";
 import { ApprovalChains, Approvers } from "./setup-approvals";
 import {
@@ -47,30 +50,61 @@ type Roles = {
 	permissions: { action: string; label: string; admin_only: boolean }[];
 };
 
-const TABS = [
-	{ id: "people", label: "People", need: ["admin.users"] },
-	{ id: "roles", label: "Roles", need: ["admin.users"] },
-	{ id: "approvers", label: "Approvers", need: ["admin.rules"] },
-	{ id: "chains", label: "Approval chains", need: ["admin.rules"] },
-	{ id: "route", label: "Buying route", need: ["admin.rules"] },
-	{ id: "selection", label: "Supplier selection", need: ["admin.rules"] },
-	{ id: "touchless", label: "Touchless orders", need: ["admin.rules"] },
-	{ id: "forward-buy", label: "Forward buying", need: ["admin.rules"] },
-	{ id: "thresholds", label: "Price thresholds", need: ["admin.rules"] },
-	{ id: "non-po", label: "Bills without an order", need: ["admin.rules"] },
-	{ id: "single", label: "Single-source items", need: ["admin.rules"] },
-	{ id: "policies", label: "Policies", need: ["admin.settings"] },
-	{ id: "history", label: "History", need: ["audit.view", "admin.settings"] },
+// The fourteen tabs, in four groups so the page reads as four jobs. The tabs keep one order (People first, the
+// buying rules together, History before Go-live); the group titles are labels, not tabs themselves.
+const TAB_GROUPS: {
+	title: string;
+	tabs: { id: string; label: string; need: string[] }[];
+}[] = [
 	{
-		id: "golive",
-		label: "Go-live",
-		need: ["admin.users", "admin.rules", "admin.settings", "audit.view"],
+		title: "People and roles",
+		tabs: [
+			{ id: "people", label: "People", need: ["admin.users"] },
+			{ id: "roles", label: "Roles", need: ["admin.users"] },
+		],
+	},
+	{
+		title: "Approval and buying rules",
+		tabs: [
+			{ id: "approvers", label: "Approvers", need: ["admin.rules"] },
+			{ id: "chains", label: "Approval chains", need: ["admin.rules"] },
+			{ id: "route", label: "Buying route", need: ["admin.rules"] },
+			{ id: "selection", label: "Supplier selection", need: ["admin.rules"] },
+			{ id: "touchless", label: "Touchless orders", need: ["admin.rules"] },
+			{ id: "forward-buy", label: "Forward buying", need: ["admin.rules"] },
+			{ id: "thresholds", label: "Price thresholds", need: ["admin.rules"] },
+			{ id: "non-po", label: "Bills without an order", need: ["admin.rules"] },
+			{ id: "single", label: "Single-source items", need: ["admin.rules"] },
+		],
+	},
+	{
+		title: "Policies",
+		tabs: [{ id: "policies", label: "Policies", need: ["admin.settings"] }],
+	},
+	{
+		title: "History",
+		tabs: [
+			{
+				id: "history",
+				label: "History",
+				need: ["audit.view", "admin.settings"],
+			},
+			{
+				id: "golive",
+				label: "Go-live",
+				need: ["admin.users", "admin.rules", "admin.settings", "audit.view"],
+			},
+		],
 	},
 ];
 
 export function SetupPage() {
 	const me = useMe();
-	const tabs = TABS.filter((t) => can(me.data, ...t.need));
+	const groups = TAB_GROUPS.map((g) => ({
+		...g,
+		tabs: g.tabs.filter((t) => can(me.data, ...t.need)),
+	})).filter((g) => g.tabs.length > 0);
+	const tabs = groups.flatMap((g) => g.tabs);
 	const [tab, setTab] = useState("");
 	const [reason, setReason] = useState("");
 	const [error, setError] = useState("");
@@ -86,7 +120,7 @@ export function SetupPage() {
 				Company setup
 			</PageTitle>
 			<Card className="mb-4">
-				<CardBody className="space-y-3">
+				<CardBody>
 					<Field label="Reason for the change you are about to make (needed for every change)">
 						<Input
 							value={reason}
@@ -94,22 +128,6 @@ export function SetupPage() {
 							placeholder="For example: new buyer joined, tolerance reviewed with finance"
 						/>
 					</Field>
-					<div className="flex flex-wrap gap-2" role="tablist">
-						{tabs.map((t) => (
-							<Button
-								key={t.id}
-								role="tab"
-								aria-selected={active === t.id}
-								variant={active === t.id ? "default" : "outline"}
-								onClick={() => {
-									setTab(t.id);
-									setError("");
-								}}
-							>
-								{t.label}
-							</Button>
-						))}
-					</div>
 				</CardBody>
 			</Card>
 			{error ? (
@@ -123,20 +141,39 @@ export function SetupPage() {
 					You do not have access to the company setup. It is for the Admin.
 				</p>
 			) : null}
-			{active === "people" ? <PeopleTab {...shared} /> : null}
-			{active === "roles" ? <RolesTab {...shared} /> : null}
-			{active === "approvers" ? <Approvers {...shared} /> : null}
-			{active === "chains" ? <ApprovalChains {...shared} /> : null}
-			{active === "route" ? <BuyingRoute {...shared} /> : null}
-			{active === "selection" ? <SupplierSelection {...shared} /> : null}
-			{active === "touchless" ? <Touchless {...shared} /> : null}
-			{active === "forward-buy" ? <ForwardBuying {...shared} /> : null}
-			{active === "thresholds" ? <PriceThresholds {...shared} /> : null}
-			{active === "non-po" ? <NonPoRules {...shared} /> : null}
-			{active === "single" ? <SingleSource {...shared} /> : null}
-			{active === "policies" ? <Policies {...shared} /> : null}
-			{active === "history" ? <History /> : null}
-			{active === "golive" ? <GoLive {...shared} /> : null}
+			<div className="grid items-start gap-6 lg:grid-cols-[200px_minmax(0,1fr)]">
+				<nav
+					aria-label="Setup sections"
+					className="lg:sticky lg:top-[72px] lg:pr-1"
+				>
+					<Tabs
+						id="setup"
+						groups={groups}
+						active={active}
+						vertical
+						onChange={(t) => {
+							setTab(t);
+							setError("");
+						}}
+					/>
+				</nav>
+				<TabPanel id="setup" tab={active} className="min-w-0">
+					{active === "people" ? <PeopleTab {...shared} /> : null}
+					{active === "roles" ? <RolesTab {...shared} /> : null}
+					{active === "approvers" ? <Approvers {...shared} /> : null}
+					{active === "chains" ? <ApprovalChains {...shared} /> : null}
+					{active === "route" ? <BuyingRoute {...shared} /> : null}
+					{active === "selection" ? <SupplierSelection {...shared} /> : null}
+					{active === "touchless" ? <Touchless {...shared} /> : null}
+					{active === "forward-buy" ? <ForwardBuying {...shared} /> : null}
+					{active === "thresholds" ? <PriceThresholds {...shared} /> : null}
+					{active === "non-po" ? <NonPoRules {...shared} /> : null}
+					{active === "single" ? <SingleSource {...shared} /> : null}
+					{active === "policies" ? <Policies {...shared} /> : null}
+					{active === "history" ? <History /> : null}
+					{active === "golive" ? <GoLive {...shared} /> : null}
+				</TabPanel>
+			</div>
 		</>
 	);
 }
@@ -221,6 +258,8 @@ function PeopleTab(shared: Shared) {
 		</select>
 	);
 
+	if (!data.data) return <LoadState failed={data.isError} what="The people" />;
+
 	return (
 		<>
 			<Card className="mb-4">
@@ -272,7 +311,7 @@ function PeopleTab(shared: Shared) {
 									{p.limits.map((l) => (
 										<div key={l.id} className="flex items-center gap-2">
 											<span>
-												{l.document}: ₹{l.max_value}
+												{docName(l.document)}: {formatInr(l.max_value)}
 											</span>
 											<button
 												type="button"
@@ -323,50 +362,58 @@ function PeopleTab(shared: Shared) {
 					</tbody>
 				</Table>
 			</Card>
-			<div className="grid gap-4 lg:grid-cols-2 xl:grid-cols-4">
-				<Card>
-					<CardHeader className="font-medium">Add a person</CardHeader>
-					<CardBody className="space-y-3">
-						<Field label="Email">
-							<Input
-								type="email"
-								value={add.email}
-								onChange={(e) => setAdd({ ...add, email: e.target.value })}
-							/>
-						</Field>
-						<Field label="Name">
-							<Input
-								value={add.display_name}
-								onChange={(e) =>
-									setAdd({ ...add, display_name: e.target.value })
-								}
-							/>
-						</Field>
-						<Field label="Password (at least 10 characters)">
-							<Input
-								type="password"
-								autoComplete="new-password"
-								value={add.password}
-								onChange={(e) => setAdd({ ...add, password: e.target.value })}
-							/>
-						</Field>
-						<Field label="Role">
-							<select
-								className={select}
-								value={add.role}
-								onChange={(e) => setAdd({ ...add, role: e.target.value })}
-							>
-								{(data.data?.roles ?? []).map((r) => (
-									<option key={r}>{r}</option>
-								))}
-							</select>
-						</Field>
-						<Button onClick={() => addPerson.mutate()}>Add person</Button>
-					</CardBody>
-				</Card>
-				<Card>
+			<Card className="mb-4">
+				<CardHeader className="font-medium">Add a person</CardHeader>
+				<CardBody className="grid max-w-3xl gap-3 md:grid-cols-2">
+					<Field label="Email">
+						<Input
+							type="email"
+							value={add.email}
+							onChange={(e) => setAdd({ ...add, email: e.target.value })}
+						/>
+					</Field>
+					<Field label="Name">
+						<Input
+							value={add.display_name}
+							onChange={(e) => setAdd({ ...add, display_name: e.target.value })}
+						/>
+					</Field>
+					<Field label="Password (at least 10 characters)">
+						<Input
+							type="password"
+							autoComplete="new-password"
+							value={add.password}
+							onChange={(e) => setAdd({ ...add, password: e.target.value })}
+						/>
+					</Field>
+					<Field label="Role">
+						<select
+							className={select}
+							value={add.role}
+							onChange={(e) => setAdd({ ...add, role: e.target.value })}
+						>
+							{(data.data?.roles ?? []).map((r) => (
+								<option key={r}>{r}</option>
+							))}
+						</select>
+					</Field>
+					<div className="md:col-span-2">
+						<Button
+							disabled={addPerson.isPending}
+							onClick={() => addPerson.mutate()}
+						>
+							Add person
+						</Button>
+					</div>
+				</CardBody>
+			</Card>
+			<details className="mb-4">
+				<summary className="cursor-pointer font-medium">
+					More people actions
+				</summary>
+				<Card className="mb-3">
 					<CardHeader className="font-medium">Give another role</CardHeader>
-					<CardBody className="space-y-3">
+					<CardBody className="grid max-w-3xl gap-3 md:grid-cols-2">
 						<Field label="Person">
 							{userSelect(grant.user_id, (v) =>
 								setGrant({ ...grant, user_id: v }),
@@ -391,12 +438,19 @@ function PeopleTab(shared: Shared) {
 								}
 							/>
 						</Field>
-						<Button onClick={() => giveRole.mutate()}>Give role</Button>
+						<div className="md:col-span-2">
+							<Button
+								disabled={giveRole.isPending}
+								onClick={() => giveRole.mutate()}
+							>
+								Give role
+							</Button>
+						</div>
 					</CardBody>
 				</Card>
-				<Card>
+				<Card className="mb-3">
 					<CardHeader className="font-medium">Set an approval limit</CardHeader>
-					<CardBody className="space-y-3">
+					<CardBody className="grid max-w-3xl gap-3 md:grid-cols-2">
 						<Field label="Person">
 							{userSelect(limit.user_id, (v) =>
 								setLimit({ ...limit, user_id: v }),
@@ -411,7 +465,9 @@ function PeopleTab(shared: Shared) {
 								}
 							>
 								{(data.data?.documents ?? []).map((d) => (
-									<option key={d}>{d}</option>
+									<option key={d} value={d}>
+										{docName(d)}
+									</option>
 								))}
 							</select>
 						</Field>
@@ -424,12 +480,19 @@ function PeopleTab(shared: Shared) {
 								}
 							/>
 						</Field>
-						<Button onClick={() => setLimitMutation.mutate()}>Set limit</Button>
+						<div className="md:col-span-2">
+							<Button
+								disabled={setLimitMutation.isPending}
+								onClick={() => setLimitMutation.mutate()}
+							>
+								Set limit
+							</Button>
+						</div>
 					</CardBody>
 				</Card>
-				<Card>
+				<Card className="mb-3">
 					<CardHeader className="font-medium">Who they report to</CardHeader>
-					<CardBody className="space-y-3">
+					<CardBody className="grid max-w-3xl gap-3 md:grid-cols-2">
 						<Field label="Person">
 							{userSelect(manager.user_id, (v) =>
 								setManager({ ...manager, user_id: v }),
@@ -451,15 +514,29 @@ function PeopleTab(shared: Shared) {
 								))}
 							</select>
 						</Field>
-						<Button onClick={() => setManagerMutation.mutate()}>
-							Set manager
-						</Button>
+						<div className="md:col-span-2">
+							<Button
+								disabled={setManagerMutation.isPending}
+								onClick={() => setManagerMutation.mutate()}
+							>
+								Set manager
+							</Button>
+						</div>
 					</CardBody>
 				</Card>
-			</div>
+			</details>
 		</>
 	);
 }
+
+// The documents an approval limit is set for, in words; a document added later shows its code.
+const DOC_NAMES: Record<string, string> = {
+	request: "Purchase requests",
+	po: "Purchase orders",
+	invoice: "Invoices",
+	payment_run: "Payment runs",
+};
+const docName = (d: string) => DOC_NAMES[d] ?? d.replace(/_/g, " ");
 
 const GROUPS: [string, string][] = [
 	["request", "Requests"],
@@ -482,7 +559,7 @@ function RolesTab(shared: Shared) {
 		queryFn: () => api<Roles>("/api/setup/roles"),
 	});
 	const [drafts, setDrafts] = useState<Record<string, string[]>>({});
-	if (!data.data) return null;
+	if (!data.data) return <LoadState failed={data.isError} what="The roles" />;
 	const perms = data.data.permissions;
 
 	async function saveRole(role: string) {

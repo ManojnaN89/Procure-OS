@@ -670,6 +670,7 @@ def send_and_acknowledge(d: Demo, c: Checks, po: str, supplier: str, total: Deci
     )
     promised = TODAY + timedelta(days=5)
     with d.step("buyer", f"records the supplier's acknowledgement, delivery promised {promised} on each line") as page:
+        page.locator("#poTabs-tab-delivery").click()  # the confirmation is recorded with the delivery
         for box in page.locator(".po-ack-date").all():  # a date per line (block 8)
             box.fill(promised.isoformat())
         page.locator("#poAckNote").fill("Confirmed by phone")
@@ -699,6 +700,7 @@ def receive_goods(d: Demo, c: Checks, co: Company, po: str, pick: Pick) -> None:
         card.locator(".recv-qty").first.fill(str(pick.qty))
         card.locator(".recv-challan").fill("DC/2611/0412")
         card.locator(".recv-send").click()
+        card.locator("#recvPost").click()
         expect(page.locator("#appContent")).to_contain_text("GRN-")
     d.sync()
     db = d.db
@@ -1675,6 +1677,7 @@ def receive_part(
         card.locator(".recv-qty").first.fill(f"{qty:f}")
         card.locator(".recv-challan").fill(challan)
         card.locator(".recv-send").click()
+        card.locator("#recvPost").click()
         expect(page.locator("#appContent")).to_contain_text("GRN-")
     d.sync()
     db = d.db

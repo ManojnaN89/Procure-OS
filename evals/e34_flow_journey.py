@@ -586,7 +586,7 @@ def _run(ctx: Any) -> Outcome:
                     page.wait_for_load_state("networkidle")
                 with d.step("buyer", f"sees {imp_po} marked Touchless, with why, and sent with no buyer") as page:
                     content = page.locator("#appContent")
-                    expect(content.locator(".page-header .badge", has_text="Touchless")).to_be_visible()
+                    expect(content.locator(".page-header .pill", has_text="Touchless")).to_be_visible()
                     expect(content).to_contain_text("Issued without a buyer")
                     expect(content).to_contain_text("Touchless: issued and sent without a buyer")
                     expect(content).to_contain_text("Sent to")
@@ -876,6 +876,7 @@ def _run(ctx: Any) -> Outcome:
                     box = page.locator("#poAnswerBox")
                     expect(box).to_contain_text("Supplier's answer")
                     expect(box).to_contain_text(f"{new_date:%d %b %Y}")
+                    page.locator("#poTabs-tab-supplier").click()  # the change waits on its own tab
                     box.locator(".chg-yes").first.click()
                     expect(page.locator("#poAnswerBox")).to_contain_text("Made version 2")
                 d.mark(8)
@@ -920,6 +921,7 @@ def _run(ctx: Any) -> Outcome:
                     "clicks Record acknowledgement: each line on the date ordered, a note of how the supplier "
                     "confirmed",
                 ) as page:
+                    page.locator("#poTabs-tab-delivery").click()  # the confirmation is recorded with the delivery
                     page.locator("#poAckNote").fill("Confirmed by phone with the sales desk")
                     page.locator("#poAck").click()
                     expect(page.locator("#appContent")).to_contain_text("Acknowledged version")
@@ -949,6 +951,7 @@ def _run(ctx: Any) -> Outcome:
                         card.locator(".recv-qty").nth(i).fill(str(qty))
                     card.locator(".recv-challan").fill(challan)
                     card.locator(".recv-send").click()
+                    card.locator("#recvPost").click()
                     expect(page.locator("#appContent .page-header")).to_contain_text(f"for {po}")
                 d.sync()
 
@@ -1782,6 +1785,7 @@ def production_orders(
     with d.step("store", "clicks Issue for production on MO-1, then Issue what is set aside") as page:
         d.go("store", "material-requests")
         page.locator("#mrList .panel", has_text=by_order["MO-1"]).first.locator("[data-mr=issue]").click()
+        page.once("dialog", lambda d: d.accept())
         page.locator("#mrSave").click()
         expect(page.locator("#mrNote")).to_contain_text("Issued")
     d.sync()

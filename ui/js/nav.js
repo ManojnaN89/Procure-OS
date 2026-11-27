@@ -1,11 +1,11 @@
 /**
- * The menu: Home · Plan · Stores · Buy · Approvals · Pay · Masters · Admin, each screen in exactly one group.
+ * The menu: Home, Plan, Stores, Buy, Approvals, Pay, Masters, Admin - every screen in exactly one group and the groups
+ * in that order for every role. A role sees only the screens it may open (auth.js has already hidden the rest), so two
+ * people never see a different order, only a shorter menu. A group with nothing left in it is not shown.
  *
  * The items live in one catalog in index.html (so a screen's name is written once, where the screen is declared); this
- * arranges the ones the person's role allows into the groups, in this order, and leaves out a group with nothing in it.
- * A role sees only what it uses: auth.js has already hidden every item whose data-needs this person does not hold, and
- * this never shows a hidden one. Nothing is copied, so signing in again or switching user simply re-arranges the same
- * items.
+ * arranges the ones the person's role allows. Nothing is copied, so signing in again or switching user simply
+ * re-arranges the same items.
  */
 const Nav = {
   SECTIONS: ["Home", "Plan", "Stores", "Buy", "Approvals", "Pay", "Masters", "Admin"],
@@ -44,51 +44,55 @@ const Nav = {
   },
 
   /**
-   * Arrange the visible items into their groups. Called again after a sign-in and after the development switcher, so it
-   * reads every item wherever it currently sits and puts it back.
+   * Arrange the visible items into the eight groups, in the one order. Called again after a sign-in and after the
+   * development switcher, so it reads every item wherever it currently sits and puts it back.
    */
   build() {
     const host = document.getElementById("navGroups");
-    if (!host) return;    // every item wherever it currently sits (the first build moves some out of the catalog), but never the two links
+    if (!host) return;
+    // every item wherever it currently sits (the first build moves some out of the catalog), but never the two links
     // that belong at the foot of the menu: the admin app and the development Emails page
     const catalog = [...document.querySelectorAll("#navList .nav-item[data-route]")]
       .filter((el) => !el.closest("#navFoot"));
-    const bySection = new Map(this.SECTIONS.map((s) => [s, []]));
+    const allowed = catalog.filter((el) => this.allowed(el));
 
-    catalog.forEach((el) => {
-      if (!this.allowed(el)) return;
+    const bySection = new Map(this.SECTIONS.map((s) => [s, []]));
+    allowed.forEach((el) => {
       const section = this.SECTIONS.includes(el.dataset.section) ? el.dataset.section : "Home";
       bySection.get(section).push(el);
     });
-
-    const groups = this.SECTIONS
-      .filter((s) => bySection.get(s).length)
-      .map((s) => {
-        const group = document.createElement("div");
-        group.className = "nav-section";
-        group.dataset.section = s;
-        const title = document.createElement("div");
-        title.className = "nav-section-title";
-        title.id = `nav-${s.toLowerCase()}-title`;
-        title.textContent = this.SECTION_TITLES[s] || s;
-        const list = document.createElement("div");
-        list.className = "nav-group";
-        list.dataset.group = s;
-        list.setAttribute("role", "group");
-        list.setAttribute("aria-labelledby", title.id);
-        list.append(...bySection.get(s));
-        group.append(title, list);
-        return group;
-      });
-    host.replaceChildren(...groups);
+    host.replaceChildren(
+      ...this.SECTIONS.filter((s) => bySection.get(s).length)
+        .map((s) => this.section(s, this.SECTION_TITLES[s] || s, bySection.get(s))),
+    );
     this.applyLabels();
-    this.reveal(this.activeRoute());  },
+    this.reveal(this.activeRoute());
+  },
+
+  /** One titled group of menu items. */
+  section(key, titleText, items) {
+    const group = document.createElement("div");
+    group.className = "nav-section";
+    group.dataset.section = key;
+    const title = document.createElement("div");
+    title.className = "nav-section-title";
+    title.id = `nav-${key.toLowerCase()}-title`;
+    title.textContent = titleText;
+    const list = document.createElement("div");
+    list.className = "nav-group";
+    list.dataset.group = key;
+    list.setAttribute("role", "group");
+    list.setAttribute("aria-labelledby", title.id);
+    list.append(...items);
+    group.append(title, list);
+    return group;
+  },
 
   activeRoute() {
     return (window.location.hash.replace(/^#\//, "") || "my-work").split("/")[0];
   },
 
-  /** Open the group the page on screen belongs to and bring its item into view, so the person can see where they are. */
+  /** Mark the group the page on screen belongs to and bring its item into view, so the person can see where they are. */
   reveal(route) {
     const host = document.getElementById("navGroups");
     if (!host || !route) return;

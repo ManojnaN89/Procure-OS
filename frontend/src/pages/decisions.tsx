@@ -4,6 +4,7 @@ import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { Card, CardBody, PageTitle } from "../components/ui/card";
 import { Field, Input } from "../components/ui/input";
+import { ListStatus } from "../components/ui/state";
 import { Table, Td, Th } from "../components/ui/table";
 import { api } from "../lib/api";
 import { formatDateTime } from "../lib/format";
@@ -46,7 +47,7 @@ export function DecisionsPage() {
 	const [key, setKey] = useState("");
 	const [open, setOpen] = useState<number | null>(null);
 	const query = key ? `?key=${encodeURIComponent(key)}` : "";
-	const { data, isLoading } = useQuery({
+	const { data, isLoading, isError } = useQuery({
 		queryKey: ["rule-evaluations", key],
 		queryFn: () => api<Evaluation[]>(`/api/admin/rule-evaluations${query}`),
 	});
@@ -68,7 +69,7 @@ export function DecisionsPage() {
 				</CardBody>
 			</Card>
 			<Card>
-				{isLoading ? <CardBody>Loading…</CardBody> : null}
+				<ListStatus loading={isLoading} failed={isError} />
 				<Table>
 					<thead>
 						<tr>

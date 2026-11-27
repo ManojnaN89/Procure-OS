@@ -1,35 +1,43 @@
+/* Geist (SIL Open Font License), served from ui/vendor/geist so the app needs no font service. */
+@font-face { font-family: "Geist"; font-style: normal; font-weight: 400; font-display: swap; src: url("../vendor/geist/geist-sans-latin-400-normal.woff2") format("woff2"); }
+@font-face { font-family: "Geist"; font-style: normal; font-weight: 500; font-display: swap; src: url("../vendor/geist/geist-sans-latin-500-normal.woff2") format("woff2"); }
+@font-face { font-family: "Geist"; font-style: normal; font-weight: 600; font-display: swap; src: url("../vendor/geist/geist-sans-latin-600-normal.woff2") format("woff2"); }
+@font-face { font-family: "Geist"; font-style: normal; font-weight: 700; font-display: swap; src: url("../vendor/geist/geist-sans-latin-700-normal.woff2") format("woff2"); }
+@font-face { font-family: "Geist Mono"; font-style: normal; font-weight: 400; font-display: swap; src: url("../vendor/geist/geist-mono-latin-400-normal.woff2") format("woff2"); }
+@font-face { font-family: "Geist Mono"; font-style: normal; font-weight: 500; font-display: swap; src: url("../vendor/geist/geist-mono-latin-500-normal.woff2") format("woff2"); }
+
 /* Design tokens: the one place for colour, type, spacing, radius and shadow. See docs/ui-guide.md.
-   The palette, the type scale and the 4 px grid follow design/stitch/procureos_enterprise_system/DESIGN.md:
-   a cool slate canvas, one institutional blue for commitments, and four status tones. Light and dark. */
+   A quiet working look: Geist, a light side menu, white cards with hairline borders on a warm paper canvas, 14 px
+   text (nothing under 12), one teal for commitments, four status tones, violet only for the assistant. Light and dark. */
 :root {
   color-scheme: light;
 
   /* ---------- Neutrals (cool slate) ---------- */
   --c-white: #FFFFFF;
-  --c-gray-25: #FAFCFF;
-  --c-gray-50: #F5F8FC;
-  --c-gray-100: #F1F5F9;
-  --c-gray-200: #E2E8F0;
-  --c-gray-300: #CBD5E1;
-  --c-gray-400: #94A3B8;
-  --c-gray-500: #64748B;
-  --c-gray-600: #475569;
-  --c-gray-700: #334155;
-  --c-gray-900: #0F172A;
+  --c-gray-25: #FBFBF9;
+  --c-gray-50: #F6F6F3;
+  --c-gray-100: #EFEFEB;
+  --c-gray-200: #E2E2DC;
+  --c-gray-300: #CFCFC7;
+  --c-gray-400: #8C9198;
+  --c-gray-500: #62686F;
+  --c-gray-600: #474C52;
+  --c-gray-700: #2F3338;
+  --c-gray-900: #1B1D1F;
 
   /* ---------- Brand ---------- */
-  --c-brand: #2453C7;
-  --c-brand-hover: #1E46AD;
-  --c-brand-press: #193C95;
-  --c-brand-soft: #EAF1FF;
-  --c-brand-text: #1E46AD;
+  --c-brand: #0B5F6A;
+  --c-brand-hover: #094F58;
+  --c-brand-press: #073F47;
+  --c-brand-soft: #E2EFF0;
+  --c-brand-text: #0B5F6A;
 
   /* ---------- Roles of colour ---------- */
   --color-bg: var(--c-gray-50);           /* the canvas behind cards */
   --color-surface: var(--c-white);        /* cards, tables, the shell */
-  --color-surface-muted: #F8FAFC;         /* table headers, quiet blocks */
+  --color-surface-muted: #FBFBF9;         /* table headers, quiet blocks */
   --color-surface-sunken: var(--c-gray-100);
-  --color-hover: #F1F5FB;
+  --color-hover: #F4F4F0;
   --color-border: var(--c-gray-200);
   --color-border-strong: var(--c-gray-300);
   --color-text: var(--c-gray-900);
@@ -41,49 +49,49 @@
   --color-primary-press: var(--c-brand-press);
   --color-primary-soft: var(--c-brand-soft);
   --color-on-primary: #FFFFFF;
-  --color-focus: #2F6BFF;
+  --color-focus: #0B5F6A;
 
-  --color-success: #059669;  --color-success-soft: #D1FAE5;  --color-success-text: #065F46;
-  --color-warning: #D97706;  --color-warning-soft: #FEF3C7;  --color-warning-text: #92400E;
-  --color-danger: #DC2626;   --color-danger-soft: #FEE2E2;   --color-danger-text: #991B1B;
-  --color-info: #0284C7;     --color-info-soft: #E0F3FE;     --color-info-text: #0369A1;
+  --color-success: #1F7A44;  --color-success-soft: #E3F1E7;  --color-success-text: #1A6B3A;
+  --color-warning: #B26B00;  --color-warning-soft: #FAEED3;  --color-warning-text: #855000;
+  --color-danger: #B8322A;   --color-danger-soft: #FAE5E2;   --color-danger-text: #A1261E;
+  --color-info: #2F64A8;     --color-info-soft: #E4EDF8;     --color-info-text: #25508A;
 
   /* ---------- Document status (one tone per state, used by every badge and pill) ---------- */
-  --status-draft-bg: #F1F5F9;    --status-draft-fg: #334155;    --status-draft-dot: #64748B;
-  --status-waiting-bg: #FEF3C7;  --status-waiting-fg: #92400E;  --status-waiting-dot: #D97706;
-  --status-approved-bg: #D1FAE5; --status-approved-fg: #065F46; --status-approved-dot: #059669;
-  --status-sent-bg: #DBEAFE;     --status-sent-fg: #1E40AF;     --status-sent-dot: #2563EB;
-  --status-received-bg: #CCFBF1; --status-received-fg: #115E59; --status-received-dot: #0D9488;
-  --status-held-bg: #FFEDD5;     --status-held-fg: #9A3412;     --status-held-dot: #EA580C;
-  --status-paid-bg: #047857;     --status-paid-fg: #FFFFFF;     --status-paid-dot: #FFFFFF;
-  --status-rejected-bg: #FEE2E2; --status-rejected-fg: #991B1B; --status-rejected-dot: #DC2626;
+  --status-draft-bg: #ECECE7;    --status-draft-fg: #474C52;    --status-draft-dot: #7A8088;
+  --status-waiting-bg: #FAEED3;  --status-waiting-fg: #855000;  --status-waiting-dot: #B26B00;
+  --status-approved-bg: #E3F1E7; --status-approved-fg: #1A6B3A; --status-approved-dot: #1F7A44;
+  --status-sent-bg: #E4EDF8;     --status-sent-fg: #25508A;     --status-sent-dot: #2F64A8;
+  --status-received-bg: #E2EFF0; --status-received-fg: #0B5F6A; --status-received-dot: #0B5F6A;
+  --status-held-bg: #FBE9DC;     --status-held-fg: #93400F;     --status-held-dot: #C2571A;
+  --status-paid-bg: #1A6B3A;     --status-paid-fg: #FFFFFF;     --status-paid-dot: #FFFFFF;
+  --status-rejected-bg: #FAE5E2; --status-rejected-fg: #A1261E; --status-rejected-dot: #B8322A;
 
   /* A calculated figure's "Why?" panel, and the one AI suggestion on a screen */
-  --color-ai: #6366F1;
-  --color-ai-soft: #EEF2FF;
-  --color-ai-border: #C7D2FE;
-  --color-ai-text: #3730A3;
+  --color-ai: #6A4FC0;
+  --color-ai-soft: #F1EDFA;
+  --color-ai-border: #CFC4EE;
+  --color-ai-text: #563BA3;
 
   /* ---------- Type: Inter if the machine has it, else the system sans ---------- */
-  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans", sans-serif;
-  --font-code: ui-monospace, SFMono-Regular, "Cascadia Mono", Consolas, "Liberation Mono", monospace;
-  --text-xs: 11px;
-  --text-sm: 12px;
-  --text-base: 13.5px;
+  --font-sans: "Geist", "Segoe UI", system-ui, -apple-system, Roboto, Arial, sans-serif;
+  --font-code: "Geist Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
+  --text-xs: 12px;
+  --text-sm: 12.5px;
+  --text-base: 14px;
   --text-md: 14.5px;
-  --text-lg: 17px;
+  --text-lg: 16px;
   --text-xl: 20px;
-  --text-2xl: 26px;
-  --leading: 1.45;
+  --text-2xl: 22px;
+  --leading: 1.5;
   --weight-medium: 500;
   --weight-semibold: 600;
   /* The named steps of the scale (DESIGN.md headline-xl down to label-sm) */
-  --type-h1: 26px;   --type-h1-line: 32px;
-  --type-h2: 20px;   --type-h2-line: 26px;
-  --type-h3: 16px;   --type-h3-line: 22px;
-  --type-body: 13.5px; --type-body-line: 20px;
-  --type-small: 12px;  --type-small-line: 18px;
-  --type-label: 11px;  --type-label-line: 14px;
+  --type-h1: 22px;   --type-h1-line: 28px;
+  --type-h2: 16px;   --type-h2-line: 22px;
+  --type-h3: 14.5px; --type-h3-line: 20px;
+  --type-body: 14px; --type-body-line: 21px;
+  --type-small: 12.5px; --type-small-line: 18px;
+  --type-label: 12px; --type-label-line: 16px;
 
   /* ---------- Spacing (4 px steps) ---------- */
   --space-1: 4px;
@@ -99,24 +107,33 @@
 
   /* ---------- Radius, shadow (crisp borders, not theatre) ---------- */
   --radius-sm: 4px;
-  --radius-md: 4px;
+  --radius-md: 7px;
   --radius-lg: 8px;
-  --radius-xl: 12px;
+  --radius-xl: 10px;
   --radius-pill: 999px;
-  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.06);
-  --shadow-md: 0 1px 3px rgba(15, 23, 42, 0.08), 0 1px 2px -1px rgba(15, 23, 42, 0.08);
+  --shadow-sm: none;
+  --shadow-md: none;
   --shadow-lg: 0 12px 24px -4px rgba(15, 23, 42, 0.12), 0 4px 6px -2px rgba(15, 23, 42, 0.04);
-  --ring: 0 0 0 3px rgba(47, 107, 255, 0.3);
+  --ring: 0 0 0 3px rgba(11, 95, 106, 0.28);
 
   /* ---------- Density ---------- */
-  --row-h: 36px;          /* a dense working table */
+  --row-h: 40px;          /* a dense working table */
   --row-h-comfy: 44px;    /* a table read rather than worked */
-  --th-h: 32px;
+  --th-h: 34px;
   --panel-pad: 16px;
   --decision-bar-h: 56px;
 
   /* ---------- Shell ---------- */
-  --sidebar-w: 240px;
+  --sidebar-w: 232px;
+  /* the side menu: light on light, dark on dark */
+  --sidebar-bg: #FFFFFF;
+  --sidebar-bg-hover: #F1F1ED;
+  --sidebar-bg-active: #E2EFF0;
+  --sidebar-border: #E2E2DC;
+  --sidebar-fg: #474C52;
+  --sidebar-fg-muted: #62686F;
+  --sidebar-fg-strong: #1B1D1F;
+  --sidebar-accent: #0B5F6A;
   --topbar-h: 56px;
   --content-max: 1320px;
   --trace-w: 380px;
@@ -156,63 +173,66 @@
 :root[data-theme="dark"] {
   color-scheme: dark;
 
-  --c-white: #121C2E;
-  --c-gray-25: #16223A;
-  --c-gray-50: #0A111E;
-  --c-gray-100: #1B2A45;
-  --c-gray-200: #24344D;
-  --c-gray-300: #38516F;
-  --c-gray-400: #6C84A3;
-  --c-gray-500: #90A3BA;
-  --c-gray-600: #B9C7DA;
-  --c-gray-700: #D3DEEC;
-  --c-gray-900: #E8EEF9;
+  --c-white: #1C1F22;
+  --c-gray-25: #202327;
+  --c-gray-50: #141618;
+  --c-gray-100: #24282C;
+  --c-gray-200: #2E3238;
+  --c-gray-300: #40464D;
+  --c-gray-400: #7C838B;
+  --c-gray-500: #9BA1A8;
+  --c-gray-600: #BABFC5;
+  --c-gray-700: #D5D9DD;
+  --c-gray-900: #ECEDEE;
 
-  --c-brand: #4C7BF0;
-  --c-brand-hover: #6A93F7;
-  --c-brand-press: #3A66D6;
-  --c-brand-soft: #1B2A4D;
-  --c-brand-text: #9DBAFF;
+  --c-brand: #3FA9B5;
+  --c-brand-hover: #62C3CD;
+  --c-brand-press: #2F8F9A;
+  --c-brand-soft: #143338;
+  --c-brand-text: #7FD3DC;
 
-  --color-bg: #0A111E;
-  --color-surface: #121C2E;
-  --color-surface-muted: #16223A;
-  --color-surface-sunken: #1B2A45;
-  --color-hover: #1A2740;
-  --color-border: #24344D;
-  --color-border-strong: #38516F;
-  --color-text: #E8EEF9;
-  --color-text-secondary: #B9C7DA;
-  --color-text-muted: #90A3BA;
-  --color-link: #9DBAFF;
-  --color-primary: #4C7BF0;
-  --color-primary-hover: #6A93F7;
-  --color-primary-press: #3A66D6;
-  --color-primary-soft: #1B2A4D;
-  --color-on-primary: #FFFFFF;
-  --color-focus: #7FA3FF;
+  --color-bg: #141618;
+  --color-surface: #1C1F22;
+  --color-surface-muted: #202327;
+  --color-surface-sunken: #24282C;
+  --color-hover: #23272B;
+  --color-border: #2E3238;
+  --color-border-strong: #40464D;
+  --color-text: #ECEDEE;
+  --color-text-secondary: #BABFC5;
+  --color-text-muted: #9BA1A8;
+  --color-link: #7FD3DC;
+  --color-primary: #3FA9B5;
+  --color-primary-hover: #62C3CD;
+  --color-primary-press: #2F8F9A;
+  --color-primary-soft: #143338;
+  --color-on-primary: #06262A;
+  --color-focus: #7FD3DC;
 
-  --color-success: #10B981; --color-success-soft: #0C2F24; --color-success-text: #6EE7B7;
-  --color-warning: #F59E0B; --color-warning-soft: #3A2A0C; --color-warning-text: #FCD34D;
-  --color-danger: #EF4444;  --color-danger-soft: #3B1418;  --color-danger-text: #FCA5A5;
-  --color-info: #38BDF8;    --color-info-soft: #0C2B43;    --color-info-text: #7DD3FC;
+  --color-success: #4FB87C; --color-success-soft: #163322; --color-success-text: #72D09A;
+  --color-warning: #E0A53F; --color-warning-soft: #382B10; --color-warning-text: #EDB65A;
+  --color-danger: #E5746B;  --color-danger-soft: #3C1B18;  --color-danger-text: #F18D85;
+  --color-info: #6FA3E8;    --color-info-soft: #17293F;    --color-info-text: #8DB6F0;
 
-  --status-draft-bg: #22304A;    --status-draft-fg: #C7D4E6;    --status-draft-dot: #8CA0B8;
-  --status-waiting-bg: #3A2A0C;  --status-waiting-fg: #FCD34D;  --status-waiting-dot: #F59E0B;
-  --status-approved-bg: #0C2F24; --status-approved-fg: #6EE7B7; --status-approved-dot: #10B981;
-  --status-sent-bg: #14294D;     --status-sent-fg: #93B4FF;     --status-sent-dot: #3B82F6;
-  --status-received-bg: #0C3034; --status-received-fg: #6FD9DE; --status-received-dot: #14B8A6;
-  --status-held-bg: #3B2310;     --status-held-fg: #FDBA74;     --status-held-dot: #F97316;
-  --status-paid-bg: #059669;     --status-paid-fg: #FFFFFF;     --status-paid-dot: #FFFFFF;
-  --status-rejected-bg: #3B1418; --status-rejected-fg: #FCA5A5; --status-rejected-dot: #EF4444;
+  --status-draft-bg: #2A2E33;    --status-draft-fg: #BABFC5;    --status-draft-dot: #8C9198;
+  --status-waiting-bg: #382B10;  --status-waiting-fg: #EDB65A;  --status-waiting-dot: #E0A53F;
+  --status-approved-bg: #163322; --status-approved-fg: #72D09A; --status-approved-dot: #4FB87C;
+  --status-sent-bg: #17293F;     --status-sent-fg: #8DB6F0;     --status-sent-dot: #6FA3E8;
+  --status-received-bg: #143338; --status-received-fg: #7FD3DC; --status-received-dot: #3FA9B5;
+  --status-held-bg: #3A2414;     --status-held-fg: #F0A878;     --status-held-dot: #E08A4F;
+  --status-paid-bg: #2C8A55;     --status-paid-fg: #FFFFFF;     --status-paid-dot: #FFFFFF;
+  --status-rejected-bg: #3C1B18; --status-rejected-fg: #F18D85; --status-rejected-dot: #E5746B;
 
-  --color-ai: #818CF8;
-  --color-ai-soft: #1E2148;
-  --color-ai-border: #3B3F87;
-  --color-ai-text: #C7D2FE;
+  --color-ai: #A48BF0;
+  --color-ai-soft: #272040;
+  --color-ai-border: #473A78;
+  --color-ai-text: #BBA6F6;
 
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
   --shadow-md: 0 1px 3px rgba(0, 0, 0, 0.45), 0 1px 2px -1px rgba(0, 0, 0, 0.4);
   --shadow-lg: 0 16px 32px -6px rgba(0, 0, 0, 0.55), 0 4px 8px -2px rgba(0, 0, 0, 0.4);
-  --ring: 0 0 0 3px rgba(127, 163, 255, 0.4);
+  --ring: 0 0 0 3px rgba(127, 211, 220, 0.4);
+
+  --sidebar-bg: #181A1D; --sidebar-bg-hover: #23272B; --sidebar-bg-active: #143338; --sidebar-border: #2E3238;
+  --sidebar-fg: #BABFC5; --sidebar-fg-muted: #9BA1A8; --sidebar-fg-strong: #ECEDEE; --sidebar-accent: #7FD3DC;
 }

@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { Badge } from "../components/ui/badge";
 import { Card, CardBody, PageTitle } from "../components/ui/card";
+import { ListStatus } from "../components/ui/state";
 import { Table, Td, Th } from "../components/ui/table";
 import { api } from "../lib/api";
 
@@ -12,7 +13,7 @@ type RuleRow = {
 };
 
 export function RulesPage() {
-	const { data, isLoading } = useQuery({
+	const { data, isLoading, isError } = useQuery({
 		queryKey: ["rule", "list"],
 		queryFn: () => api<RuleRow[]>("/api/admin/rules"),
 	});
@@ -22,7 +23,7 @@ export function RulesPage() {
 				Rules
 			</PageTitle>
 			<Card>
-				{isLoading ? <CardBody>Loading…</CardBody> : null}
+				<ListStatus loading={isLoading} failed={isError} />
 				<Table>
 					<thead>
 						<tr>

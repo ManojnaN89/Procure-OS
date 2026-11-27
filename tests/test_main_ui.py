@@ -135,7 +135,7 @@ MENUS: dict[str, dict[str, list[str]]] = {
         "Approvals": ["Decisions", "Exceptions", "Control tower"],
         "Pay": ["Invoices", "Payments", "Reconciliation", "Close"],
         "Masters": ["Items", "Bills of material", "Suppliers", "Locations"],
-        "Admin": ["ERP connection", "Settings", "Setup"],
+        "Admin": ["Data", "Settings", "Setup"],
     },
     "Requester": {
         "Home": ["My work", "Dashboard", "Assistant", "Agent trail", "Notifications", "Help"],
@@ -739,8 +739,8 @@ def test_an_approved_request_is_sourced_and_its_rfq_shows_the_suppliers_waiting_
         page.locator("#sourceBtn").click()  # the worker is not running in this test, so the buyer asks for it
         expect(page.locator("#appContent")).to_contain_text("quotes")
         expect(page.locator("#sourceBtn")).to_have_count(0)  # nothing left to decide
-        link = page.locator("#appContent a", has_text="RFQ-")
-        expect(link).to_have_count(1)
+        link = page.locator('#appContent a[href^="#/rfqs/"]', has_text="RFQ-")
+        expect(link.first).to_be_visible()  # the number may appear in both the line and the flow strip
 
         page.goto(f"{URL}/#/rfqs")
         row = page.locator("#tableWrap tbody tr")
@@ -927,6 +927,7 @@ def test_the_buyer_compares_quotes_and_awards_and_the_approver_signs_the_purchas
         buyer.goto(f"{URL}/#/purchase-orders/{po_no}")
         buyer.locator("#poSend").click()  # the buyer sends the approved order
         expect(buyer.locator("#appContent")).to_contain_text("Sent to s1@supplier.example")
+        buyer.locator("#poTabs-tab-delivery").click()  # the confirmation is recorded with the delivery
         buyer.locator("#poAckNote").fill("Confirmed by phone")  # each line on the date ordered; how it confirmed
         buyer.locator("#poAck").click()
         expect(buyer.locator("#appContent")).to_contain_text("Acknowledged version 1")
@@ -947,14 +948,15 @@ def test_the_buyer_compares_quotes_and_awards_and_the_approver_signs_the_purchas
             {"e": email_id, "p": po_no},
         )
         db.commit()
-        buyer.goto(f"{URL}/#/dashboard")
+        buyer.goto(f"{URL}/#/my-work")  # the queue lives in My work; the Dashboard only links to it
         expect(buyer.locator("#appContent")).to_contain_text("Supplier messages to read")
-        buyer.locator("#appContent").get_by_text(f"{po_no}: Re: delivery date").click()
+        buyer.locator("#appContent").get_by_role("link", name=f"{po_no}: Re: delivery date").click()
         panel = buyer.locator("#supplierMessagesPanel")
         expect(panel).to_contain_text("Re: delivery date")
         expect(panel).to_contain_text("Needs a person to read it")
         expect(panel).to_contain_text("Suggested reply (not sent)")
         expect(panel).to_contain_text("Thank you, please confirm the date in writing.")
+        buyer.locator("#poTabs-tab-supplier").click()  # the supplier's mail sits with its answer
         panel.get_by_text("Chase suppliers now").click()
         expect(buyer.locator("#chaseNote")).to_contain_text(re.compile(r"\d+ reminders? emailed"))
 
@@ -967,11 +969,14 @@ def test_the_buyer_compares_quotes_and_awards_and_the_approver_signs_the_purchas
         card.locator(".recv-qty").fill("10")
         card.locator(".recv-challan").fill("DC/9")
         card.locator(".recv-send").click()
+        store.locator("#recvPost").click()
         expect(store.locator("#appContent")).to_contain_text("GRN-BLR-")
         expect(store.locator("#appContent")).to_contain_text("DC/9")
         store.goto(f"{URL}/#/purchase-orders/{po_no}")
         expect(store.locator("#appContent")).to_contain_text("Received")
-        expect(store.locator("#supplierMessagesPanel")).to_have_count(0)  # the store may not read the supplier's mail
+        expect(store.locator("#supplierMessagesPanel")).to_contain_text(
+            "Only buyers read and chase supplier mail."
+        )  # the store may not read the supplier's mail
         assert (
             db.execute(text("select coalesce(sum(qty), 0) from stock_movement where source = 'platform'")).scalar_one()
             == 10
@@ -1067,7 +1072,8 @@ def test_the_buyer_checks_a_reply_read_from_email_corrects_one_value_and_confirm
         sign_in(buyer, company.emails["Buyer"])
         buyer.goto(f"{URL}/#/rfqs/RFQ-D")
         panel = buyer.locator("#appContent .panel", has_text="Replies read from email")
-        expect(panel).to_contain_text("read as quote (93% sure)")
+        expect(panel).to_contain_text("read as quote")
+        expect(panel).not_to_contain_text("% sure")  # no confidence percentage on the face
         expect(panel).to_contain_text("GST rate not stated; the item's rate 18% was assumed")
         expect(panel).to_contain_text("Re: quote <i>now</i>")  # shown as typed
         assert buyer.locator("#appContent .panel i:not(.ti)").count() == 0

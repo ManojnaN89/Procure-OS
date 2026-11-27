@@ -1,7 +1,14 @@
 """The pages behind signed links that need no login (an approver's decision, a supplier's answer to an order).
 
-One look for all of them (the app's colours, a brand bar, one card, buttons easy to press on a phone), headers that keep the page out of caches, search engines and referrers, and a count of wrong
-links per address so that guessing is stopped.
+One look for all of them: the app's tokens (ui/css/tokens.css, light) inlined, one card on a quiet canvas with the
+company and the full amount in it, a brand bar, 44 px buttons that go full width on a phone, and tables that scroll
+rather than squeeze at 360 px. Headers keep the page out of caches, search engines and referrers, and a count of wrong
+links per address stops guessing.
+
+Body HTML a page may use (styled here; nothing else is needed): `h1`, `h2`, `p`, `a`, `ul`/`li`, `table` (its last
+column right-aligned), `table.facts` (a label-and-value fact list, the amount in `<b>`), `label`, `input`, `textarea`,
+`select`, buttons `.ok` (the one yes), `.no` (the stop), `.back` (a quiet step), `.plain` (an in-place helper such as
+emailing a code), and the paragraphs `.note` (what to do next), `.done` (it worked) and `.muted` (the fine print).
 """
 
 from html import escape
@@ -15,38 +22,84 @@ WINDOW = 600.0
 MAX_BAD = 30
 
 STYLE = (
-    ":root{--brand:#2453C7;--text:#141C2B;--muted:#5F6B7A;--border:#E1E5EB;--canvas:#F4F6F9}"
-    "*{box-sizing:border-box}"
+    # The app's tokens (ui/css/tokens.css, light — a link page has no theme switch), inlined: one teal for the
+    # commitment the page is about, warm paper behind one white card, hairline borders, no other colours.
+    ":root{--brand:#0B5F6A;--brand-hover:#094F58;--brand-soft:#E2EFF0;--ring:rgba(11,95,106,.28);"
+    "--text:#1B1D1F;--text-2:#474C52;--muted:#62686F;--border:#E2E2DC;--border-strong:#CFCFC7;"
+    "--canvas:#F6F6F3;--surface:#fff;--surface-muted:#FBFBF9;--hover:#F4F4F0;"
+    "--success:#1F7A44;--success-dark:#1A6B3A;--success-soft:#E3F1E7;"
+    "--danger:#B8322A;--danger-dark:#A1261E;"
+    "--warning:#B26B00;--warning-soft:#FAEED3;--warning-text:#855000;--placeholder:#8C9198;--on-color:#fff}"
+    # Geist, the app's face, served by this same backend; any machine without it falls back to the system sans.
+    "@font-face{font-family:Geist;font-style:normal;font-weight:400;font-display:swap;"
+    "src:url('/vendor/geist/geist-sans-latin-400-normal.woff2') format('woff2')}"
+    "@font-face{font-family:Geist;font-style:normal;font-weight:500;font-display:swap;"
+    "src:url('/vendor/geist/geist-sans-latin-500-normal.woff2') format('woff2')}"
+    "@font-face{font-family:Geist;font-style:normal;font-weight:600;font-display:swap;"
+    "src:url('/vendor/geist/geist-sans-latin-600-normal.woff2') format('woff2')}"
+    # Phone first: the base styles are the 360 px ones; the 481 px block widens the card and frees the buttons.
+    "*{box-sizing:border-box}html{-webkit-text-size-adjust:100%}"
     "body{margin:0;background:var(--canvas);color:var(--text);"
-    "font:15px/1.55 -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;"
+    "font:14px/1.55 Geist,'Segoe UI',system-ui,-apple-system,Roboto,Helvetica,Arial,sans-serif;"
     "-webkit-font-smoothing:antialiased}"
-    "header{display:flex;align-items:center;gap:10px;max-width:600px;margin:0 auto;padding:20px 16px 12px;font-weight:600}"
-    "header b{display:inline-flex;width:28px;height:28px;align-items:center;justify-content:center;border-radius:6px;"
-    "background:var(--brand);color:#fff;font-size:14px}"
-    "main{max-width:600px;margin:0 auto 32px;background:#fff;border:1px solid var(--border);border-radius:12px;"
-    "padding:24px;box-shadow:0 1px 2px rgba(16,24,40,.06)}"
-    "h1{font-size:21px;line-height:1.3;margin:0 0 12px}h2{font-size:16px;margin:20px 0 8px}p{margin:0 0 12px}"
+    "b,strong{font-weight:600}"
+    # The brand bar and the one card.
+    "header{display:flex;align-items:center;gap:10px;max-width:600px;margin:0 auto;padding:16px 16px 12px;"
+    "font-size:14px;font-weight:600}"
+    "header b{display:inline-flex;flex:none;width:28px;height:28px;align-items:center;justify-content:center;"
+    "border-radius:7px;background:var(--brand);color:var(--on-color);font-size:14px;font-weight:700}"
+    "main{display:block;max-width:600px;margin:0 8px 24px;padding:20px 16px;background:var(--surface);"
+    "border:1px solid var(--border);border-radius:10px;box-shadow:0 1px 2px rgba(15,23,42,.06)}"
+    "main>:last-child{margin-bottom:0}"
+    # Type.
+    "h1{margin:0 0 12px;font-size:22px;line-height:28px;font-weight:600;letter-spacing:-.01em}"
+    "h2{margin:24px 0 8px;font-size:16px;line-height:22px;font-weight:600}"
+    "p{margin:0 0 12px}"
+    # A server sentence may start in lower case ("this link is not valid"); the page shows it as a sentence.
+    "main>h1+p::first-letter{text-transform:uppercase}"
+    # The page's opening words carry the company and the full amount; give them a lead-paragraph size, wherever
+    # a note or a done callout sits ahead of them.
+    "main>p:first-of-type:not(.note):not(.done):not(.muted),main>p.note+p:not(.note):not(.done):not(.muted),"
+    "main>p.done+p:not(.muted){font-size:15px;line-height:1.5}"
+    "a{color:var(--brand);text-decoration:underline;text-underline-offset:2px}a:hover{color:var(--brand-hover)}"
+    "ul{margin:0 0 12px;padding-left:20px}li{margin-bottom:4px}"
+    # Tables: a quiet working table, amounts right, a fact list with the amount prominent.
     "table{width:100%;border-collapse:collapse;margin:8px 0 16px;font-size:14px;font-variant-numeric:tabular-nums}"
-    "th{background:#FAFBFC;color:var(--muted);font-size:12px;font-weight:600;text-transform:uppercase;letter-spacing:.04em}"
-    "td,th{padding:9px 10px;border-bottom:1px solid var(--border);text-align:left}"
+    "th{background:var(--surface-muted);color:var(--muted);font-size:12px;font-weight:600}"
+    "td,th{padding:9px 10px;border-bottom:1px solid var(--border);text-align:left;vertical-align:top}"
     "td:last-child,th:last-child{text-align:right}"
-    "table.facts td{border:0;padding:3px 12px 3px 0;text-align:left;vertical-align:top}"
+    "table.facts td{border:0;padding:4px 12px 4px 0;text-align:left;vertical-align:top}"
     "table.facts td:first-child{color:var(--muted);width:40%}"
-    "label{display:block;font-weight:500;margin:12px 0 6px}"
-    "textarea,input{width:100%;background:#fff;color:inherit;border:1px solid #CBD2DB;border-radius:6px;padding:10px 12px;"
-    "font:inherit;margin-bottom:12px}"
-    "textarea:focus,input:focus{outline:none;border-color:var(--brand);box-shadow:0 0 0 3px rgba(47,107,255,.35)}"
-    "button{min-height:44px;padding:10px 18px;border-radius:6px;border:1px solid transparent;font:inherit;font-weight:600;"
-    "cursor:pointer;margin:0 8px 8px 0}"
-    "button:focus-visible{outline:2px solid #2F6BFF;outline-offset:2px}"
-    ".ok{background:#13683A;color:#fff}.no{background:#B42318;color:#fff}.back{background:#fff;color:var(--text);"
-    "border-color:#CBD2DB}.plain{background:#EAF0FC;color:#1C45AB}"
-    ".muted{color:var(--muted);font-size:13px}"
-    ".note{background:#FFF4DE;border:1px solid #F3D79C;border-left:4px solid #C27803;border-radius:8px;padding:10px 12px;"
-    "color:#5C3300}"
-    ".done{background:#E5F4EB;border:1px solid #BFE3CD;border-left:4px solid #1E8A4C;border-radius:8px;padding:12px 14px}"
-    "@media (max-width:480px){main{border-radius:0;border-left:0;border-right:0;padding:20px 16px}"
-    "button{width:100%;margin-right:0}}"
+    "table.facts td:last-child{text-align:left;font-weight:500}table.facts b{font-size:15px}"
+    # Forms: 44 px touch fields, the brand ring on focus.
+    "label{display:block;margin:12px 0 6px;font-weight:500}"
+    "textarea,input,select{display:block;width:100%;min-height:44px;margin:0 0 12px;padding:10px 12px;"
+    "background:var(--surface);color:var(--text);border:1px solid var(--border-strong);border-radius:7px;font:inherit}"
+    "textarea{resize:vertical}::placeholder{color:var(--placeholder);opacity:1}"
+    "textarea:focus,input:focus,select:focus{outline:none;border-color:var(--brand);box-shadow:0 0 0 3px var(--ring)}"
+    # Buttons: one yes, one stop, a quiet step, an in-place helper; full width and 44 px tall on a phone.
+    "button{display:block;width:100%;min-height:44px;margin:0 0 8px;padding:11px 20px;"
+    "border:1px solid var(--border-strong);border-radius:8px;background:var(--surface);color:var(--text);"
+    "font:inherit;font-weight:600;cursor:pointer}"
+    "button:hover{background:var(--hover)}"
+    "button:focus-visible{outline:2px solid var(--brand);outline-offset:2px}"
+    ".ok{background:var(--success);border-color:var(--success);color:var(--on-color)}.ok:hover{background:var(--success-dark)}"
+    ".no{background:var(--danger);border-color:var(--danger);color:var(--on-color)}.no:hover{background:var(--danger-dark)}"
+    ".plain{background:var(--brand-soft);border-color:var(--brand-soft);color:var(--brand)}"
+    ".plain:hover{background:rgba(11,95,106,.18);border-color:rgba(11,95,106,.18)}"
+    # A callout on the amber note, the green done, the fine print.
+    ".muted{color:var(--muted);font-size:12.5px;line-height:18px}"
+    ".note{margin:0 0 12px;padding:10px 12px;background:var(--warning-soft);color:var(--warning-text);"
+    "border:1px solid rgba(178,107,0,.25);border-left:4px solid var(--warning);border-radius:8px}"
+    ".note .plain{background:var(--surface);border-color:var(--border-strong)}"
+    ".note .plain:hover{background:var(--hover)}"
+    ".done{margin:0 0 12px;padding:12px 14px;background:var(--success-soft);color:var(--success-dark);"
+    "border:1px solid rgba(31,122,68,.25);border-left:4px solid var(--success);border-radius:8px}"
+    # On a phone a table scrolls inside the card rather than stretching the page; inputs keep a usable width.
+    "@media (max-width:480px){table{display:block;overflow-x:auto}"
+    "td input{margin-bottom:0;min-width:120px}td input[type=date]{min-width:130px}}"
+    "@media (min-width:481px){main{margin:0 auto 32px;padding:28px}"
+    "button{display:inline-block;width:auto;margin:0 8px 8px 0}}"
 )
 HEADERS = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Robots-Tag": "noindex"}
 
@@ -68,7 +121,12 @@ def page(title: str, body: str, status: int = 200) -> HTMLResponse:
 
 
 def refuse(error: Refused) -> HTMLResponse:
-    return page("This link cannot be used", f"<p>{escape(error.message)}</p>", error.status)
+    return page(
+        "This link cannot be used",
+        f"<p>{escape(error.message)}</p>"
+        "<p class=muted>Opening this link changed nothing. If you still need to act, reply to the email it came in.</p>",
+        error.status,
+    )
 
 
 def guard(request: Request, kind: str) -> str:

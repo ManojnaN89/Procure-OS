@@ -3,7 +3,8 @@ import { useState } from "react";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { Card, CardBody, CardHeader } from "../components/ui/card";
-import { Input } from "../components/ui/input";
+import { Field, Input } from "../components/ui/input";
+import { LoadState } from "../components/ui/state";
 import { Table, Td, Th } from "../components/ui/table";
 import { api } from "../lib/api";
 
@@ -44,6 +45,13 @@ const NO_CHECKS: Checks = {
 	switch_off_tested: false,
 };
 
+const CHECK_LABEL = {
+	permission_tests: "Permission tests that pass",
+	eval: "Eval that was run",
+	eval_threshold: "The eval's pass mark",
+	eval_result: "The eval's result",
+};
+
 /** The AI capabilities (D49): one switch each. On waits for a second administrator with the D54 checks; off is at once
  * and hands the open work to people. Below it, this month's AI spend against its budget. */
 export function CapabilitiesCard({ reason }: { reason: string }) {
@@ -59,12 +67,14 @@ export function CapabilitiesCard({ reason }: { reason: string }) {
 	const [opening, setOpening] = useState<string | null>(null);
 	const [checks, setChecks] = useState<Checks>(NO_CHECKS);
 	const [message, setMessage] = useState("");
+	const [busy, setBusy] = useState(false);
 
 	async function put(code: string, json: unknown) {
 		if (!reason.trim()) {
 			setMessage("Write the reason for the change first.");
 			return;
 		}
+		setBusy(true);
 		try {
 			const got = await api<{ handed_over?: Record<string, number> }>(
 				`/api/setup/capabilities/${code}`,
@@ -81,10 +91,12 @@ export function CapabilitiesCard({ reason }: { reason: string }) {
 			await queryClient.invalidateQueries({ queryKey: ["setup-pending"] });
 		} catch (e) {
 			setMessage((e as Error).message);
+		} finally {
+			setBusy(false);
 		}
 	}
 	const d = data.data;
-	if (!d) return null;
+	if (!d) return <LoadState failed={data.isError} what="The AI capabilities" />;
 	const c = cost.data;
 	return (
 		<Card className="mb-4">
@@ -136,9 +148,16 @@ export function CapabilitiesCard({ reason }: { reason: string }) {
 								{cap.enabled ? (
 									<Button
 										variant="danger"
-										onClick={() =>
-											put(cap.code, { on: false, reason: reason.trim() })
-										}
+										disabled={busy}
+										onClick={() => {
+											// switching off is at once and hands open work to people: say so first
+											if (
+												window.confirm(
+													`Switch off ${cap.label} now? Its open work goes to people at once; switching it on again waits for a second administrator.`,
+												)
+											)
+												put(cap.code, { on: false, reason: reason.trim() });
+										}}
 									>
 										Switch off now
 									</Button>
@@ -173,12 +192,12 @@ export function CapabilitiesCard({ reason }: { reason: string }) {
 							"eval_result",
 						] as const
 					).map((k) => (
-						<Input
-							key={k}
-							placeholder={k.replaceAll("_", " ")}
-							value={checks[k]}
-							onChange={(e) => setChecks({ ...checks, [k]: e.target.value })}
-						/>
+						<Field key={k} label={CHECK_LABEL[k]}>
+							<Input
+								value={checks[k]}
+								onChange={(e) => setChecks({ ...checks, [k]: e.target.value })}
+							/>
+						</Field>
 					))}
 					{(["tracing", "switch_off_tested"] as const).map((k) => (
 						<label key={k} className="mr-4 text-sm">
@@ -196,6 +215,7 @@ export function CapabilitiesCard({ reason }: { reason: string }) {
 					))}
 					<div>
 						<Button
+							disabled={busy}
 							onClick={() =>
 								put(opening, { on: true, reason: reason.trim(), checks })
 							}
