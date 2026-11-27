@@ -165,14 +165,20 @@ def _run(ctx: Any) -> Outcome:  # noqa: C901 - one story, step by step
 
             # ---------------------------------------------------------------- 1-3. requests on the form
             def raise_request(key: str, item: str, qty: int, why: str) -> str:
-                mr_before = int(one("select coalesce(max(id), 0) from material_request") or 0)
                 with d.step(key, f"opens Requests, New request: {items[item]['name']}, {qty}; Save as draft") as page:
                     d.go(key, "requisitions/new")
                     expect(page.get_by_role("heading", name="New request")).to_be_visible()
                     page.locator(".req-item").first.select_option(item)
                     page.locator(".req-qty").first.fill(str(qty))
                     page.locator("#reqWhy").fill(why)
-                    page.locator("#reqSave").click()
+                    with page.expect_response(
+                        lambda response: response.request.method == "POST"
+                        and response.url.endswith("/api/requisitions")
+                    ) as saved_response:
+                        page.locator("#reqSave").click()
+                    response = saved_response.value
+                    c.same(f"{item}: requisition save succeeded", response.status, 200)
+                    saved = response.json()
                 d.sync()
                 shown = d.seen(d.pages[key])
                 c.true(
@@ -180,8 +186,16 @@ def _run(ctx: Any) -> Outcome:  # noqa: C901 - one story, step by step
                     items[item]["name"] in shown and "Couldn't load" not in shown,
                     shown[:180],
                 )
-                mr_no = one("select no from material_request where id > :i order by id desc limit 1", i=mr_before)
-                if mr_no:
+                mr_nos = [str(no) for no in saved.get("material_request_nos") or []]
+                request_nos = [str(no) for no in saved.get("request_nos") or []]
+                stocked = item in ("LP-01", "HS-01")
+                c.same(
+                    f"{item}: save returns exactly the expected document branch",
+                    (len(mr_nos), len(request_nos)),
+                    (1, 0) if stocked else (0, 1),
+                )
+                if stocked and mr_nos:
+                    mr_no = mr_nos[0]
                     check_no = one("select no from stock_check where mr_no = :m and status = 'proposed'", m=mr_no)
                     c.true(f"{item}: the stocked need has a proposed store check", bool(check_no), str(check_no))
                     c.same(
@@ -195,14 +209,16 @@ def _run(ctx: Any) -> Outcome:  # noqa: C901 - one story, step by step
                         0,
                     )
                     demo_ui.confirm_stock_check(d, "store", check_no)
-                    no = one(
+                    buys = q(
                         "select b.request_no from material_request_buy b join material_request_line l "
-                        "on l.id = b.mr_line_id where l.mr_no = :m limit 1", m=mr_no
+                        "on l.id = b.mr_line_id where l.mr_no = :m", m=mr_no
                     )
+                    c.same(f"{item}: store confirmation creates one linked shortfall request", len(buys), 1)
+                    no = buys[0][0]
                     c.same(f"{item}: confirmation raises a shortfall draft", one("select status from request where no = :n", n=no), "draft")
                     demo_ui.submit_request(d, "buyer", no)
                     return no
-                no = one("select no from request order by created_at desc, no desc limit 1")
+                no = request_nos[0] if request_nos else ""
                 with d.step(key, f"checks {no} and clicks Submit for approval") as page:
                     page.get_by_role("button", name="Submit for approval").click()
                     expect(page.locator("#appContent")).to_contain_text("Waiting for")
