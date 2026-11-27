@@ -203,7 +203,7 @@ const RequisitionsView = {
         <button type="button" class="btn btn-sm" id="bulkApprove" disabled><i class="ti ti-checks" aria-hidden="true"></i>Approve selected</button>
         <span class="cell-muted" id="bulkNote" role="status"></span></div>` : ""}
       <table class="data-table">
-        <thead><tr>${pick ? `<th><input type="checkbox" id="selAll" title="Select all" aria-label="Select all"></th>` : ""}<th>Request</th><th class="num">Amount</th><th>Requested by</th><th>Status</th></tr></thead>
+        <thead><tr><th>${pick ? `<input type="checkbox" id="selAll" title="Select all" aria-label="Select all">` : ""}</th><th>Request</th><th class="num">Amount</th><th>Requested by</th><th>Status</th></tr></thead>
         <tbody>${rows.map((r) => this.listRow(r, pick)).join("")}</tbody>
       </table>
       ${rows.length === 500 ? `<div class="card-foot cell-muted">Showing the first 500. Use the search or a view to narrow it.</div>` : ""}`;
@@ -220,7 +220,7 @@ const RequisitionsView = {
   listRow(r, pick) {
     const waits = this.waitsFor(r);
     return `<tr data-id="${this.esc(r.id)}" tabindex="0" aria-label="Open request ${this.esc(r.id)}">
-      ${pick ? `<td data-label="Select"><input type="checkbox" class="pickReq" value="${this.esc(r.id)}" aria-label="Select ${this.esc(r.id)}"></td>` : ""}
+      <td data-label="Select">${pick ? `<input type="checkbox" class="pickReq" value="${this.esc(r.id)}" aria-label="Select ${this.esc(r.id)}">` : `<span class="cell-muted">—</span>`}</td>
       <td>${this.esc(r.title)}${r.priority === "urgent" ? ` ${statusBadge("urgent")}` : ""}
           <div class="cell-muted"><span class="doc-no">${this.esc(r.id)}</span>${r.items > 1 ? ` · ${plural(r.items, "item")}` : ""}</div></td>
       <td class="num" data-label="Amount">${formatCurrency(r.amount)}</td>

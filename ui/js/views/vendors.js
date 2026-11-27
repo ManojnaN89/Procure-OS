@@ -612,14 +612,14 @@ const VendorsView = {
       (result.value.prices || []).filter((price) => price.status !== "withdrawn").forEach((price) => prices.push({ ...price, contract: own[index] }));
     });
     const body = prices.length
-      ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Item</th><th>Contract</th><th>Price</th><th>Where</th><th>Valid</th><th>Version</th>${this.may("price.view") ? "<th></th>" : ""}</tr></thead><tbody>${prices.map((price) => `<tr>
+      ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Item</th><th>Contract</th><th>Price</th><th>Where</th><th>Valid</th><th>Version</th><th><span class="sr-only">Price view</span></th></tr></thead><tbody>${prices.map((price) => `<tr>
           <td><a href="#/items/${encodeURIComponent(price.item_code)}">${this.esc(price.name || price.item_code)}</a><div class="cell-muted doc-no">${this.esc(price.item_code)}</div></td>
           <td><a href="#/contracts/${encodeURIComponent(price.contract.id)}">${this.esc(price.contract.title)}</a></td>
           <td>${formatCurrency(price.price)} <span class="cell-muted">/ ${this.esc(price.uom || "unit")}</span></td>
           <td>${this.esc(price.where || "everywhere")}</td>
           <td>${price.valid_from ? this.esc(formatDate(price.valid_from)) : "—"} → ${price.valid_to ? this.esc(formatDate(price.valid_to)) : "—"}</td>
           <td>${this.esc(price.version)} ${price.status === "draft" ? UI.pill("Draft", "waiting") : price.status === "active" ? UI.pill("In force", "done") : this.esc(price.status)}</td>
-          ${this.may("price.view") ? `<td><button type="button" class="btn btn-sm supplier-price-view" data-item="${this.esc(price.item_code)}" data-location="${this.esc(price.location_code || "")}">Price view</button></td>` : ""}
+          <td>${this.may("price.view") ? `<button type="button" class="btn btn-sm supplier-price-view" data-item="${this.esc(price.item_code)}" data-location="${this.esc(price.location_code || "")}">Price view</button>` : `<span class="cell-muted">—</span>`}</td>
         </tr>`).join("")}</tbody></table></div>`
       : UI.emptyState({ title: "No price records yet", text: "The contract exists, but no price version has been entered.", compact: true, icon: "ti-file-invoice" });
     box.innerHTML = UI.card({ title: "Contract prices", sub: "Each price type stays separate. A draft version is not in force.", body: `${results.some((result) => result.status === "rejected") ? UI.callout("warning", "Some contracts could not load", "The prices that did load are shown below.") : ""}${body}<div id="supplierPriceView"></div>` });
