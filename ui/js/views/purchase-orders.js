@@ -141,7 +141,8 @@ const PurchaseOrdersView = {
       <table class="data-table">
         <thead><tr><th>Order</th><th>Supplier</th><th>For request</th><th>Deliver to</th><th>Amount</th><th>Approval</th><th>Status</th></tr></thead>
         <tbody>${shown.map((r) => this.listRow(r)).join("")}</tbody>
-      </table>`;
+      </table>
+      ${shown.length === 500 ? `<div class="card-foot cell-muted">Showing the first 500. Use the search or a view to narrow it.</div>` : ""}`;
     wrap.querySelectorAll("tr[data-id]").forEach((tr) => {
       const open = () => { window.location.hash = `#/purchase-orders/${encodeURIComponent(tr.dataset.id)}`; };
       tr.addEventListener("click", () => open());

@@ -205,7 +205,8 @@ const RequisitionsView = {
       <table class="data-table">
         <thead><tr>${pick ? `<th><input type="checkbox" id="selAll" title="Select all" aria-label="Select all"></th>` : ""}<th>Request</th><th class="num">Amount</th><th>Requested by</th><th>Status</th></tr></thead>
         <tbody>${rows.map((r) => this.listRow(r, pick)).join("")}</tbody>
-      </table>`;
+      </table>
+      ${rows.length === 500 ? `<div class="card-foot cell-muted">Showing the first 500. Use the search or a view to narrow it.</div>` : ""}`;
     wrap.querySelectorAll("tr[data-id]").forEach((tr) => {
       const open = () => { window.location.hash = `#/requisitions/${tr.dataset.id}`; };
       tr.addEventListener("click", (e) => { if (e.target.closest("input")) return; open(); });
