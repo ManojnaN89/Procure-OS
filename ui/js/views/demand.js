@@ -54,6 +54,18 @@ const DemandView = {
   },
 
   async render(container) {
+    if (!Auth.can("demand.import")) {
+      container.innerHTML = `
+        <div class="page-header page-header-row">
+          <div>
+            <h1>Requirements from ERP</h1>
+            <p>Mode B: the ERP runs its own planning and sends what to buy. Load its files, see every row it refused and every change it made, and close the case a change leaves.</p>
+          </div>
+        </div>
+        ${UI.callout("info", "Read only", "<p>The ERP's demand is loaded by the store. Your role can read the requests it makes.</p>")}
+        <p class="u-mt-3"><a class="btn" href="#/requisitions">Open purchase requests</a></p>`;
+      return;
+    }
     this.mappingEdit = false;
     this.closing = null;
     this.result = null;

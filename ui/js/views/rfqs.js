@@ -550,7 +550,10 @@ const RfqsView = {
       actions: `<button type="button" class="btn" id="previewLetter"><i class="ti ti-eye" aria-hidden="true"></i>Preview the letter</button>
                 <button type="button" class="btn btn-primary" id="confirmOne"><i class="ti ti-send" aria-hidden="true"></i>Confirm and send</button>`,
     })}</div>
-    <p class="note-line" id="confirmOneNote" role="status"></p>`;
+    <div class="u-row">
+      <p class="note-line" id="confirmOneNote" role="status"></p>
+      <button type="button" class="btn btn-sm" id="confirmOneRetry" hidden>Try again</button>
+    </div>`;
   },
 
   /** The letter one supplier will get: subject, body, the files and their size, and the reply-by date. */
@@ -1265,16 +1268,34 @@ const RfqsView = {
     on("awardReject", () => { const note = document.getElementById("awardDecisionNote"); decide("reject", { reason: note ? note.value : "" }); });
     on("awardWithdraw", () => { const why = document.getElementById("awardWithdrawReason"); decide("withdraw", { reason: why ? why.value : "" }); });
 
-    // Sending: the buyer confirms from the letters above (D42)
-    on("confirmOne", async () => {
-      const res = await API.postJSON("/api/rfqs/confirm-send", { rfqs: [r.id] });
-      const one = res.ok ? res.data.results[0] : null;
-      if (one && one.status === "sent") {
-        await rerender();
-        return UIFlow.next("rfq", r.id, document.getElementById("rfqNext"));
+    // Sending: the buyer confirms from the letters above (D42). A failed send keeps the request and offers the same action again.
+    const confirmOneSend = async (button) => {
+      const confirm = document.getElementById("confirmOne");
+      const retry = document.getElementById("confirmOneRetry");
+      const note = document.getElementById("confirmOneNote");
+      const buttons = [...new Set([button, confirm, retry].filter(Boolean))];
+      buttons.forEach((btn) => { btn.disabled = true; });
+      if (retry) retry.hidden = true;
+      if (note) note.textContent = "";
+      try {
+        const res = await API.postJSON("/api/rfqs/confirm-send", { rfqs: [r.id] });
+        const one = res.ok && res.data && Array.isArray(res.data.results) ? res.data.results[0] : null;
+        if (one && one.status === "sent") {
+          await rerender();
+          return UIFlow.next("rfq", r.id, document.getElementById("rfqNext"));
+        }
+        const reason = String((one && one.reason) || this.failWords(res, "the server did not give a reason.")).trim();
+        say("confirmOneNote", `${r.id} was not sent: ${reason}${/[.!?]$/.test(reason) ? "" : "."} Try again.`);
+        if (retry) retry.hidden = false;
+      } catch {
+        say("confirmOneNote", `${r.id} was not sent: the server could not be reached. Try again.`);
+        if (retry) retry.hidden = false;
+      } finally {
+        buttons.forEach((btn) => { if (btn.isConnected) btn.disabled = false; });
       }
-      say("confirmOneNote", (one && one.reason) || res.data.detail || "Nothing was sent.");
-    });
+    };
+    on("confirmOne", (e) => confirmOneSend(e.currentTarget));
+    on("confirmOneRetry", (e) => confirmOneSend(e.currentTarget));
 
     on("prospectInvite", async () => {
       const pick = document.getElementById("prospectPick");
