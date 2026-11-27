@@ -2,10 +2,11 @@
  * Data: the one ERP this company pulls from, what the platform keeps from it, and who owns what.
  *
  * Three tabs, one job each. Onboarding walks the four steps from a connection's first test to a matrix that says who
- * writes each field, every state read from the server. Integrations names the connection in use, the three connectors
- * the platform really has, and where a connection is changed (this screen cannot change it). Master data holds what the
- * ERP sent and what the platform added to it: freshness, ownership, unit conversions, the ERP's own keys and the
- * documents posted out. Every figure is the server's; nothing here computes one.
+ * writes each field, every state read from the server. Integrations opens on a catalogue of connectors: the one working
+ * for this company, the real connectors available, and the rest plainly planned; it then shows the connection in use
+ * and where a connection is changed (this screen cannot change it). Master data holds what the ERP sent and what the
+ * platform added to it: freshness, ownership, unit conversions, the ERP's own keys and the documents posted out. Every
+ * figure is the server's; nothing here computes one.
  */
 const ErpView = {
   ENTITIES: [
@@ -39,6 +40,28 @@ const ErpView = {
     },
   ],
 
+  // The catalogue on Integrations. The first three are the kinds erp/sync.py can build; the rest are named only, with
+  // no claim about a protocol, credentials, permissions or entities. Status is worked out from this company's row.
+  CONNECTORS: [
+    {
+      key: "sap", name: "SAP S/4HANA (simulated)", kind: "simulated",
+      line: "Released OData APIs over the synthetic SAP dataset; no real credentials.",
+    },
+    {
+      key: "sftp", name: "SFTP folder", kind: "sftp",
+      line: "The client's ERP writes the five export files to a folder.",
+    },
+    {
+      key: "api", name: "REST API", kind: "api",
+      line: "One endpoint per entity, fields mapped in configuration.",
+    },
+    { key: "dynamics", name: "Microsoft Dynamics 365", line: "Not implemented in this release.", planned: true },
+    { key: "netsuite", name: "NetSuite", line: "Not implemented in this release.", planned: true },
+    { key: "epicor", name: "Epicor Kinetic", line: "Not implemented in this release.", planned: true },
+    { key: "sage", name: "Sage X3", line: "Not implemented in this release.", planned: true },
+    { key: "odoo", name: "Odoo", line: "Not implemented in this release.", planned: true },
+  ],
+
   connections: [],
   connection: null,
   runs: [],
@@ -50,6 +73,7 @@ const ErpView = {
   refs: [], // the ERP's own key for each of our rows
   postings: [], // the documents posted out to the ERP, one per number and version
   tab: "onboarding",
+  connector: null, // the catalogue card opened on Integrations; null opens the one working for this company
   connectionsFailed: false,
   runsFailed: false,
   freshnessFailed: false,
@@ -84,6 +108,7 @@ const ErpView = {
     this.refs = [];
     this.postings = [];
     this.tab = "onboarding";
+    this.connector = null;
     this.testResult = null;
     this.syncNote = "";
     this.eventResult = "";
@@ -380,8 +405,8 @@ const ErpView = {
 
   integrationsPanel() {
     return `<div class="u-stack">
-      ${this.connectionCard()}
-      ${this.connectorsCard()}
+      ${this.connectorCatalogueCard()}
+      <div id="erpConnectorDetail">${this.connectorDetailHtml()}</div>
       ${this.changeConnectionCard()}
       ${this.mayManage() ? this.planChangeCard() : ""}
     </div>`;
@@ -429,18 +454,83 @@ const ErpView = {
     });
   },
 
-  connectorsCard() {
-    const entities = this.ENTITIES.map(([key]) => `<span class="mono">${this.esc(key)}</span>`).join(", ");
-    const rows = this.KINDS.map((k) => `<tr>
-      <td><strong>${this.esc(k.name)}</strong></td>
-      <td>${this.esc(k.reads)}</td>
-      <td>${k.key === "api" ? `Each entity its config gives a path for: ${entities}` : `All five: ${entities}`}</td>
-      <td>${this.esc(k.posts)}</td>
-    </tr>`);
+  /** The catalogue above the detail: one tile per named connector, with only this company's connector marked Working. */
+  connectorCatalogueCard() {
     return UI.card({
-      title: "The connectors the platform has",
-      sub: "Three kinds, and a company uses one. Each reads the five entities the ERP sends; only a connector that can take a document back posts one.",
-      body: this.table(["Kind", "What it reads", "Entities it pulls", "Documents back"], rows, ""),
+      id: "erpConnectorCatalogue",
+      title: "Connector catalogue",
+      sub: "A company uses one connector. Choose one to see what it reads and how its connection is set up.",
+      body: `<div class="card-grid" id="erpConnectorGrid" role="group" aria-label="Connectors">
+        ${this.connectorCatalogue().map((entry) => this.connectorTile(entry)).join("")}
+      </div>`,
+    });
+  },
+
+  /** Stored names and one line each; a placeholder is never called connected, whatever the company's row says. */
+  connectorCatalogue() {
+    const working = this.workingConnectorKey();
+    return this.CONNECTORS.map((entry) => {
+      if (entry.planned) return { ...entry, status: "Planned · not connected", tone: "draft" };
+      return entry.key === working
+        ? { ...entry, status: "Working", tone: "done" }
+        : { ...entry, status: "Available", tone: "info" };
+    });
+  },
+
+  /** A connection's kind names one catalogue card; a kind with no card marks none Working. */
+  workingConnectorKey() {
+    const kind = this.connection ? String(this.connection.kind || "") : "";
+    if (kind === "simulated") return "sap";
+    if (kind === "sftp") return "sftp";
+    if (kind === "api") return "api";
+    return null;
+  },
+
+  /** A tile is a button: opening a connector here does not change the company's connection. */
+  connectorTile(entry) {
+    const active = (this.connector || this.workingConnectorKey() || "sap") === entry.key;
+    const selected = active ? "background:var(--color-primary-soft);box-shadow:inset 0 0 0 1px var(--color-primary);" : "";
+    return `<button type="button" class="kpi" data-connector="${this.esc(entry.key)}"
+        aria-pressed="${active ? "true" : "false"}"
+        aria-label="${this.esc(entry.name)}: ${this.esc(entry.status)}"
+        style="font:inherit;text-align:left;cursor:pointer;${selected}">
+        <span class="kpi-label" style="display:block;">${this.esc(entry.name)}</span>
+        <span class="kpi-value" style="display:block;font-size:var(--text-md);margin-top:var(--space-2);">${UI.pill(entry.status, entry.tone, { dot: false })}</span>
+        <span class="kpi-sub" style="display:block;">${this.esc(entry.line)}</span>
+      </button>`;
+  },
+
+  /** The card opened by a tile: the real connection for the working one, a read-only description for the others. */
+  connectorDetailHtml() {
+    const entries = this.connectorCatalogue();
+    const key = this.connector || this.workingConnectorKey() || "sap";
+    const entry = entries.find((c) => c.key === key) || entries[0];
+    if (entry.planned) {
+      return UI.callout("info", "Planned", "<p>This connector is not implemented. Use the working SAP simulation, an SFTP folder or the REST API today.</p>");
+    }
+    const showConnection = entry.status === "Working" || (this.connectionsFailed && !this.connector);
+    return `<div class="u-stack">
+      ${showConnection ? this.connectionCard() : ""}
+      ${this.connectorReadCard(entry)}
+    </div>`;
+  },
+
+  /** What a real connector reads and where its connection is changed; there is no Test or Sync button in this card. */
+  connectorReadCard(entry) {
+    const kind = this.KINDS.find((k) => k.key === entry.kind);
+    const entities = this.ENTITIES.map(([key]) => `<span class="mono">${this.esc(key)}</span>`).join(", ");
+    const working = entry.status === "Working";
+    return UI.card({
+      title: `${this.esc(entry.name)} ${UI.pill(entry.status, entry.tone, { dot: false })}`,
+      sub: working
+        ? "The company's connection. Test connection and Sync now are in the action bar."
+        : "Available, but not the connection this company uses.",
+      body: `<dl class="facts">
+          <div><dt>Reads</dt><dd>${this.esc(kind ? kind.reads : "")}</dd></div>
+          <div><dt>Entities</dt><dd>${entry.key === "api" ? `Each entity its config gives a path for: ${entities}` : `All five: ${entities}`}</dd></div>
+          <div><dt>Documents back</dt><dd>${this.esc(kind ? kind.posts : "")}</dd></div>
+          <div><dt>Change</dt><dd>Outside this screen: the API has no create or update route. The platform team changes a connection from the command line, as below; every change is audited.</dd></div>
+        </dl>`,
     });
   },
 
@@ -1146,6 +1236,27 @@ python -m p2p.cli erp connect &lt;company&gt; --kind simulated --dataset DIR</pr
     if (sync) sync.addEventListener("click", () => this.syncNow());
     const event = document.getElementById("erpPlanChange");
     if (event) event.addEventListener("click", () => this.planChange());
+    this.wireConnectorGrid();
+  },
+
+  /** One listener on the grid: choosing a tile opens its detail, and never writes a connection. */
+  wireConnectorGrid() {
+    const grid = document.getElementById("erpConnectorGrid");
+    if (!grid) return;
+    grid.addEventListener("click", (e) => {
+      const btn = e.target.closest ? e.target.closest("button[data-connector]") : null;
+      if (btn && grid.contains(btn)) this.selectConnector(btn.dataset.connector);
+    });
+  },
+
+  /** Replace only the tiles' pressed state and the detail; the tabs, action bar and their wiring stay put. */
+  selectConnector(key) {
+    if (!this.connectorCatalogue().some((entry) => entry.key === key)) return;
+    this.connector = key;
+    const grid = document.getElementById("erpConnectorGrid");
+    if (grid) grid.innerHTML = this.connectorCatalogue().map((entry) => this.connectorTile(entry)).join("");
+    const detail = document.getElementById("erpConnectorDetail");
+    if (detail) detail.innerHTML = this.connectorDetailHtml();
   },
 
   // ---------- labels and small helpers ----------
