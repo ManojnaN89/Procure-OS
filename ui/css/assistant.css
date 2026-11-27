@@ -6,11 +6,11 @@
 .chat-msg.user { justify-content: flex-end; }
 .chat-avatar {
   width: 24px; height: 24px; border-radius: var(--radius-md); flex-shrink: 0;
-  background: var(--color-primary); color: #fff; font-size: 12px; font-weight: 700;
+  background: var(--color-primary); color: var(--color-on-primary); font-size: 12px; font-weight: 700;
   display: flex; align-items: center; justify-content: center;
 }
 .chat-bubble { font-size: var(--text-sm); line-height: 1.55; padding: 10px 14px; border-radius: var(--radius-xl); max-width: 78%; }
-.chat-msg.user .chat-bubble { background: var(--color-primary); color: #fff; border-bottom-right-radius: var(--radius-sm); }
+.chat-msg.user .chat-bubble { background: var(--color-primary); color: var(--color-on-primary); border-bottom-right-radius: var(--radius-sm); }
 .chat-msg.assistant .chat-bubble { background: var(--color-surface); border: 1px solid var(--color-border); color: var(--color-text); border-bottom-left-radius: var(--radius-sm); box-shadow: var(--shadow-sm); }
 .chat-bubble-text p { margin: 0 0 8px; }
 .chat-bubble-text p:last-child { margin-bottom: 0; }
@@ -37,7 +37,7 @@
 .send-btn {
   width: 36px; height: 36px; border-radius: var(--radius-md); background: var(--color-primary);
   display: flex; align-items: center; justify-content: center; flex-shrink: 0;
-  cursor: pointer; border: none; color: #fff; font-size: 16px;
+  cursor: pointer; border: none; color: var(--color-on-primary); font-size: 16px;
 }
 .send-btn:hover { background: var(--color-primary-hover); }
 .send-btn:disabled { opacity: 0.5; cursor: not-allowed; }
@@ -71,7 +71,7 @@
   display: inline-block; background: var(--color-primary-soft); color: var(--color-primary-press);
   padding: 1px 8px; border-radius: var(--radius-pill); font-size: 0.88em; font-weight: var(--weight-semibold); cursor: pointer;
 }
-.chat-bubble-text .entity-chip:hover, .entity-chip:hover { background: var(--color-primary); color: #fff; }
+.chat-bubble-text .entity-chip:hover, .entity-chip:hover { background: var(--color-primary); color: var(--color-on-primary); }
 .bubble-progress-card { background: var(--color-surface-muted); border: 1px solid var(--color-border); border-radius: var(--radius-md); padding: 9px 11px; margin-top: 8px; }
 .bubble-progress-card-top { display: flex; justify-content: space-between; align-items: baseline; font-size: var(--text-xs); color: var(--color-text-secondary); margin-bottom: 6px; }
 .bubble-progress-card-top .value { color: var(--color-link); font-weight: 700; }
@@ -107,7 +107,7 @@
   width: 52px; height: 52px; border-radius: 50%;
   background: var(--color-primary); border: 0; box-shadow: var(--shadow-lg);
   display: flex; align-items: center; justify-content: center;
-  cursor: pointer; color: #fff; font-size: 22px;
+  cursor: pointer; color: var(--color-on-primary); font-size: 22px;
 }
 .fab:hover { background: var(--color-primary-hover); }
 .fab.active { animation: fabBreathe 2.4s ease-in-out infinite; }

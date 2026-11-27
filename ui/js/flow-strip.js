@@ -89,62 +89,6 @@ const FlowStrip = {
 
   // ---- plan to RFQ: the same strip on the tracker and on every record in the chain -----------------
 
-  /** The plan strip's styles, once, so this file owns its look without another stylesheet. */
-  ensureStyles() {
-    if (document.getElementById("planStripStyles")) return;
-    const style = document.createElement("style");
-    style.id = "planStripStyles";
-    style.textContent = `
-      .plan-strip { margin: 0 0 var(--space-4); background: var(--color-surface); border: 1px solid var(--color-border);
-        border-radius: var(--radius-lg); box-shadow: var(--shadow-sm); overflow: hidden; }
-      .plan-strip-bare { margin: 0; border: 0; box-shadow: none; border-radius: 0; background: transparent; }
-      .pfs-head { display: flex; justify-content: space-between; gap: var(--space-3); align-items: baseline;
-        padding: 10px var(--space-4) 0; font-size: var(--text-sm); color: var(--color-text-muted); }
-      .pfs-head strong { color: var(--color-text); font-weight: var(--weight-semibold); }
-      .pfs-stages { list-style: none; margin: 0; padding: var(--space-2) var(--space-3) var(--space-3);
-        display: flex; overflow-x: auto; }
-      .pfs-step { flex: 1 1 0; min-width: 112px; position: relative; }
-      .pfs-step + .pfs-step { border-left: 1px dashed var(--color-border); }
-      .pfs-link { display: flex; flex-direction: column; gap: 1px; padding: 5px 10px; text-decoration: none;
-        color: var(--color-text-muted); border-radius: var(--radius-md); }
-      .pfs-link:hover { background: var(--color-hover); color: var(--color-text); }
-      .pfs-link:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
-      .pfs-dot { width: 22px; height: 22px; border-radius: 50%; display: inline-flex; align-items: center;
-        justify-content: center; font-size: 11px; font-weight: var(--weight-semibold);
-        border: 2px solid var(--color-border-strong); background: var(--color-surface); color: var(--color-text-muted); }
-      .pfs-name { font-size: var(--text-sm); font-weight: var(--weight-semibold); color: var(--color-text-secondary);
-        white-space: nowrap; }
-      .pfs-meta { font-size: var(--text-xs); color: var(--color-text-muted); white-space: nowrap;
-        overflow: hidden; text-overflow: ellipsis; max-width: 160px; }
-      .pfs-done .pfs-dot { background: var(--color-success); border-color: var(--color-success); color: #fff; }
-      .pfs-waiting .pfs-dot { background: var(--color-warning); border-color: var(--color-warning); color: #fff; }
-      .pfs-waiting .pfs-name { color: var(--color-warning-text); }
-      .pfs-blocked .pfs-dot { background: var(--color-danger); border-color: var(--color-danger); color: #fff; }
-      .pfs-blocked .pfs-name { color: var(--color-danger-text); }
-      .pfs-current .pfs-link { background: var(--color-primary-soft); box-shadow: inset 0 0 0 1px #C9D7F5; }
-      .pfs-note { padding: 8px var(--space-4); border-top: 1px solid var(--color-border);
-        background: var(--color-surface-muted); font-size: var(--text-sm); color: var(--color-text-secondary); }
-      .pfs-note strong { color: var(--color-text); }
-      .pfs-note .trace-link { color: var(--color-link); margin-left: 6px; }
-      .trace-link { color: var(--color-link); text-decoration: none; font-size: var(--text-sm); }
-      .trace-link:hover { text-decoration: underline; }
-      .trace-panel { position: fixed; top: 0; right: 0; bottom: 0; width: min(440px, 92vw); z-index: 60;
-        background: var(--color-surface); box-shadow: var(--shadow-lg); display: flex; flex-direction: column; }
-      .trace-panel-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px;
-        padding: var(--space-4); border-bottom: 1px solid var(--color-border); }
-      .trace-panel-body { overflow-y: auto; padding: var(--space-3) var(--space-4); }
-      .trace-row { display: flex; gap: 10px; align-items: flex-start; padding: 8px 0;
-        border-bottom: 1px solid var(--color-border); text-decoration: none; color: inherit; }
-      .trace-row:last-child { border-bottom: 0; }
-      .trace-row:hover { background: var(--color-hover); }
-      .trace-row.is-current { background: var(--color-primary-soft); border-radius: var(--radius-md); padding-left: 8px; }
-      .trace-row .pfs-dot { margin-top: 1px; }
-      .trace-when { font-size: var(--text-xs); color: var(--color-text-muted); }
-      .trace-overlay { position: fixed; inset: 0; background: rgba(16, 24, 40, 0.35); z-index: 59; }
-    `;
-    document.head.appendChild(style);
-  },
-
   /** One plan-to-RFQ stage as a dot, its name and its record (both shapes: /api/trace/plan and /api/trace/chain). */
   planStage(st, index) {
     const state = String(st.state || st.status || "todo");
@@ -169,7 +113,6 @@ const FlowStrip = {
    * under it (who it waits on); `trace` adds the "Full trace" link for a record on the chain.
    */
   plan({ stages = [], title = "", note = "", current = "", trace = null, label = "Plan to RFQ", bare = false } = {}) {
-    this.ensureStyles();
     const items = (stages || []).map((st, i) => this.planStage({ ...st, current: st.current || st.key === current }, i)).join("");
     return `
       <div class="plan-strip${bare ? " plan-strip-bare" : ""}">
