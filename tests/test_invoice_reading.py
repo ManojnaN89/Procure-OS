@@ -849,22 +849,38 @@ def test_a1_the_gate_is_locked_and_a_clean_bill_read_waits_for_ap(bills: Session
     assert draft["status"] == "pending" and bills.execute(text("select count(*) from invoice")).scalar_one() == 1
 
 
-def test_g3_a_debit_note_is_read_as_one_and_must_name_its_invoice(bills: Session, outbox: Outbox) -> None:  # noqa: F811
-    original = _enter(bills, number="SNL/2627/0458", on=date(2026, 11, 23))
+@pytest.mark.parametrize("path", ["qr", "model"])
+def test_g3_a_debit_note_is_read_as_one_and_must_name_its_invoice(bills: Session, outbox: Outbox, path: str) -> None:  # noqa: F811
+    original = _enter(bills, number="SNL/2627/0458", on=date(2026, 11, 23), taxable="12000.00")
     spec = _bill_spec("SNL/DBN/0459", debit_note=True, ref_invoice=None)
-    gw, provider = _gateway("{}")
+    qr = path == "qr"
+    gw, provider = _gateway("{}" if qr else _says(spec))
+    ap = bills.info["bills"]["ap"]
 
-    draft_id = _read(
-        bills, docs.make(spec, qr=True), gw, name="debit.pdf", sender="Alpha Traders <s1@supplier.example>"
-    )
+    draft_id = _read(bills, docs.make(spec, qr=qr), gw, name="debit.pdf")
     draft = _draft(bills, draft_id)
 
-    assert provider.calls == [] and draft["proposal"]["doc_type"] == "debit_note"
-    assert any("must say which invoice" in p for p in draft["problems"])
-    done = reading.confirm_draft(
-        bills, draft_id, bills.info["bills"]["ap"], as_of=date(2026, 11, 23), edits={"ref_invoice_no": original.no}
-    )
-    assert done.status == "received" and _row(bills, done.no)["type"] == "debit_note"  # a second person approves it
+    assert provider.calls == ([] if qr else ["cheap"])
+    assert (draft["path"], draft["status"], draft["kind"], draft["proposal"]["doc_type"]) == (
+        path, "needs_person", "po", "debit_note",
+    )  # fmt: skip
+    assert draft["problems"] == ["a debit note must say which invoice it is for"]
+    (line,) = draft["proposal"]["lines"]
+    assert (line["po_no"], line["po_line_no"], D(line["taxable"])) == (None, None, D("15000.00"))
+
+    with pytest.raises(reading.ReadingError, match="must say which invoice"):
+        reading.confirm_draft(bills, draft_id, ap, as_of=TODAY, edits={"invoice_number": spec.number + "-EDIT"})
+    assert _draft(bills, draft_id)["status"] == "needs_person"
+
+    done = reading.confirm_draft(bills, draft_id, ap, as_of=TODAY, edits={"ref_invoice_no": original.no})
+    row = _row(bills, done.no)
+    assert (done.status, row["status"], row["type"], row["ref_invoice_no"]) == (
+        "received", "received", "debit_note", original.no,
+    )  # fmt: skip
+    assert (row["taxable"], row["cgst"], row["sgst"], row["total"]) == (
+        D("15000.00"), D("1350.00"), D("1350.00"), D("17700.00"),
+    )  # fmt: skip
+    assert bills.execute(text("select free_line from invoice_line where invoice_no = :n"), {"n": done.no}).scalar_one()
     notes.approve(bills, done.no, bills.info["bills"]["finance"])
     assert _row(bills, done.no)["status"] == "approved"
 

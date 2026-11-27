@@ -380,6 +380,24 @@ def test_a_credit_note_is_taken_in_against_its_invoice_and_needs_no_match(ledger
             invoices.InvoiceIn(supplier_code="S1", supplier_invoice_no="CN-2", invoice_date=TODAY, type="credit_note", ref_invoice_no="NOPE", lines=[]),
             1, as_of=TODAY,
         )  # fmt: skip
+    with pytest.raises(invoices.InvoiceError, match="is not an invoice of S1"):
+        invoices.enter_invoice(
+            ledger,
+            invoices.InvoiceIn(
+                supplier_code="S1", supplier_invoice_no="CN-2", invoice_date=TODAY, type="credit_note",
+                ref_invoice_no=credit.no, lines=[], taxable=D("100.00"),
+            ),
+            1, as_of=TODAY,
+        )  # fmt: skip
+    with pytest.raises(invoices.InvoiceInputError, match="needs its taxable value"):
+        invoices.enter_invoice(
+            ledger,
+            invoices.InvoiceIn(
+                supplier_code="S1", supplier_invoice_no="CN-2", invoice_date=TODAY, type="credit_note",
+                ref_invoice_no=original.no, lines=[],
+            ),
+            1, as_of=TODAY,
+        )  # fmt: skip
 
 
 def test_the_tax_head_the_invoice_says_is_judged_even_when_it_has_an_order(ledger: Session, outbox: Outbox) -> None:  # noqa: F811

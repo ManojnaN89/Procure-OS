@@ -43,7 +43,7 @@ def test_d1_the_key_normalises_and_a_cancelled_original_is_no_twin(bills: Sessio
         bills,
         invoices.InvoiceIn(
             supplier_code="S1", supplier_invoice_no="SNL/2627/0458", invoice_date=TODAY, type="credit_note",
-            ref_invoice_no=original.no, lines=[],
+            ref_invoice_no=original.no, lines=[], taxable=D("100.00"),
         ),
         bills.info["bills"]["ap"], as_of=TODAY,
     )  # fmt: skip

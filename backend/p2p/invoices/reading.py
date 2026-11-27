@@ -341,6 +341,12 @@ def _expected_total(db: Session, d: Draft) -> Decimal | None:
     return total
 
 
+def _missing_note_ref(doc_type: str, ref_invoice_no: object) -> str | None:
+    if doc_type in ("credit_note", "debit_note") and not (isinstance(ref_invoice_no, str) and ref_invoice_no.strip()):
+        return f"a {doc_type.replace('_', ' ')} must say which invoice it is for"
+    return None
+
+
 def _finish(db: Session, d: Draft, pool: list[Candidate], printed_total: Decimal | None) -> Draft:
     """The checks every draft passes through, whichever way it was read."""
     unrated = [c for c in d.charges if c["rate"] is None]
@@ -359,10 +365,8 @@ def _finish(db: Session, d: Draft, pool: list[Candidate], printed_total: Decimal
         d.problems.append("the invoice date could not be read")
     if d.doc_type == "invoice" and not d.lines:
         d.problems.append("no line of the invoice could be matched to an order line")
-    if d.doc_type == "credit_note" and not d.ref_invoice_no:
-        d.problems.append("a credit note must say which invoice it is for")
-    if d.doc_type == "debit_note" and not d.ref_invoice_no:
-        d.problems.append("a debit note must say which invoice it is for")
+    if problem := _missing_note_ref(d.doc_type, d.ref_invoice_no):
+        d.problems.append(problem)
     if d.supplier_code and d.supplier_gstin:
         own = _own_gstins(db, d.supplier_code)
         if own and d.supplier_gstin.upper() not in own:
@@ -399,10 +403,13 @@ def _build_lines(
     *,
     bill_possible: bool = False,
 ) -> None:
-    """Map each read row to an order line. `rows` have description, qty, unit_price, taxable, gst_rate, po_no, po_line_no."""
+    """Map read rows to order lines, keeping note rows without a named order as free lines."""
     seen: dict[tuple[str, int], str] = {}
     for r in rows:
         po_hints = [r["po_no"]] if r.get("po_no") else doc_pos
+        if d.doc_type in ("credit_note", "debit_note") and not po_hints:
+            _build_free_lines(d, [r])
+            continue
         hit, problem, assumed = map_line(r["description"], po_hints, r.get("po_line_no"), pool)
         if hit is None:
             if bill_possible and problem and problem.startswith(("could not tell", "could not map")):
@@ -447,9 +454,8 @@ def _build_lines(
         )
 
 
-def _build_bill_lines(d: Draft, rows: list[dict[str, Any]]) -> None:
-    """A bill's lines are what the page says: no order line to map them to, but every line needs its quantity, price and
-    a GST rate on one of the slabs."""
+def _build_free_lines(d: Draft, rows: list[dict[str, Any]]) -> None:
+    """Each line without an order needs its own quantity, price and GST rate."""
     from p2p.formulas import non_po  # noqa: PLC0415 - the formula module owns the slabs
 
     for r in rows:
@@ -461,7 +467,7 @@ def _build_bill_lines(d: Draft, rows: list[dict[str, Any]]) -> None:
             d.problems.append(f"'{r['description']}': {qty} x {price} is not the amount {taxable} printed")
             continue
         if rate is None:
-            d.problems.append(f"the GST rate of '{r['description']}' is not on the bill")
+            d.problems.append(f"the GST rate of '{r['description']}' is not on the document")
             continue
         if D(rate) not in non_po.GST_SLABS:
             d.problems.append(f"'{r['description']}': {rate}% is not a GST rate")
@@ -502,7 +508,7 @@ def _apply_bill(
     d.gl_code = getattr(rule, "gl_code", None) if rule is not None else None
     d.assumptions += assumptions
     d.problems += problems
-    _build_bill_lines(d, rows)
+    _build_free_lines(d, rows)
 
 
 def _ref_invoice(db: Session, supplier: str, written: str | None) -> str | None:
@@ -552,10 +558,8 @@ def draft_from_qr(
 
         _build_lines(
             db, d, [asdict(r) for r in rows], pool, doc_pos,
-            bill_possible=bool(non_po.approved_categories(db, supplier, qr.doc_date)),
+            bill_possible=d.doc_type == "invoice" and bool(non_po.approved_categories(db, supplier, qr.doc_date)),
         )  # fmt: skip
-    if d.doc_type in ("credit_note", "debit_note"):
-        d.ref_invoice_no = None  # the QR code does not say which invoice; a person (or the printed text) must
     return _finish(db, d, pool, qr.total)
 
 
@@ -629,7 +633,8 @@ def draft_from_reading(
 
         _build_lines(
             db, d, rows, pool, doc_pos,
-            bill_possible=bool(reading.invoice_date and non_po.approved_categories(db, supplier, reading.invoice_date)),
+            bill_possible=d.doc_type == "invoice"
+            and bool(reading.invoice_date and non_po.approved_categories(db, supplier, reading.invoice_date)),
         )  # fmt: skip
     if reading.ref_invoice_no and d.doc_type in ("credit_note", "debit_note"):
         d.ref_invoice_no = _ref_invoice(db, supplier, reading.ref_invoice_no)
@@ -927,6 +932,8 @@ def confirm_draft(
         ln["taxable"] = None  # the amount printed no longer describes the corrected line
     if edits and edits.get("lines"):
         proposal["total"] = None
+    if problem := _missing_note_ref(proposal.get("doc_type", "invoice"), proposal.get("ref_invoice_no")):
+        raise ReadingError(problem)
     if row["status"] == "needs_person" and not edits and proposal.get("problems"):
         raise ReadingError("this draft has problems: correct them, or enter the invoice by hand")
     if not proposal.get("supplier_code") or not proposal.get("invoice_number") or not proposal.get("invoice_date"):

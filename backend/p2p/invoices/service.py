@@ -272,18 +272,24 @@ def enter_invoice(
         raise InvoiceInputError("the kind must be po or non_po")
     if not data.supplier_invoice_no.strip():
         raise InvoiceError("the supplier's invoice number is needed")
+    # A recovery note can be unlinked, but a supplied reference must name the supplier's invoice, not another note.
+    if data.type != "invoice" and data.ref_invoice_no:
+        ref = db.execute(
+            text("select 1 from invoice where no = :n and supplier_code = :s and type = 'invoice'"),
+            {"n": data.ref_invoice_no, "s": data.supplier_code},
+        ).first()
+        if ref is None:
+            raise InvoiceError(f"{data.ref_invoice_no} is not an invoice of {data.supplier_code}")
     if not data.lines:
         if data.type == "invoice":
             raise InvoiceError("an invoice needs at least one line")
         if data.taxable is None:
-            raise InvoiceInputError("an unlinked note needs its taxable value")
+            raise InvoiceInputError("a note without lines needs its taxable value")
         note_amounts = [data.taxable, data.cgst or D(0), data.sgst or D(0), data.igst or D(0)]
         if data.total is not None:
             note_amounts.append(data.total)
         if min(note_amounts) < 0:
             raise InvoiceInputError("a note's amounts cannot be negative")
-    # A debit note may be unlinked: block 12 raises one for an advance recovered (no invoice exists) and settles a
-    # refund against it; when it does name an invoice, that invoice must be the supplier's (checked below).
     bill = data.kind == "non_po" and data.type == "invoice"  # a note is never a bill without an order
     for ln in data.lines:
         if ln.qty <= 0 or ln.unit_price < 0 or ln.discount < 0:
@@ -305,10 +311,6 @@ def enter_invoice(
         ]
     )
     order_buyer = next((str(p["buyer_gstin"]) for p in po_lines if p and p["buyer_gstin"]), None)
-    if data.type != "invoice" and data.ref_invoice_no:
-        ref = db.execute(text("select supplier_code from invoice where no = :n"), {"n": data.ref_invoice_no}).first()
-        if ref is None or ref[0] != data.supplier_code:
-            raise InvoiceError(f"{data.ref_invoice_no} is not an invoice of {data.supplier_code}")
     if data.supplier_gstin and not is_valid_gstin(data.supplier_gstin):
         raise InvoiceInputError(f"{data.supplier_gstin} is not a valid GSTIN")
     supplier_gstin = (data.supplier_gstin or sup["gstin"]) if (bill or data.type != "invoice") else data.supplier_gstin
