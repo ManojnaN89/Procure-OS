@@ -5,12 +5,14 @@ and reach the purchase request the store check raises; files attached to the req
 Worked on the main demo company, Apex Pumps, where Production (PRD) has two cost centres at the Chakan plant.
 """
 
+import uuid
 from datetime import date
 from decimal import Decimal
 
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import text
+from sqlalchemy.orm import Session
 from stock_check_support import confirm_all
 from test_intake_agent import gateway, reading
 from test_material_requests import Apex, apex, company  # noqa: F401 - fixtures
@@ -18,8 +20,10 @@ from test_material_requests import Apex, apex, company  # noqa: F401 - fixtures
 from p2p.agents import intake
 from p2p.formulas.calendar import business_today
 from p2p.main import app
+from p2p.platform import demo, routing, tenants, users
 from p2p.platform.sod import user
-from p2p.requests import demand
+from p2p.platform.tokens import create_access_token
+from p2p.requests import demand, demand_sources, material
 
 client = TestClient(app)
 D = Decimal
@@ -102,6 +106,84 @@ def test_the_form_and_the_plain_words_intake_make_the_same_material_request(apex
     assert {tuple(h[k] for k in same) for h in heads} == {("manual", "U01", "PRD", PLANT, NEED)}
     assert {_asked(apex, str(h["no"]))["item_code"] for h in heads} == {"RM-06"}
     assert len(typed.material_request_nos) == len(said.material_request_nos) == 1
+
+
+def test_my_material_requests_show_only_owned_manual_needs_in_entered_units(apex: Apex) -> None:
+    actor = user(apex.uid("production"))
+    today = business_today()
+
+    def make(*lines: demand_sources.ManualLine) -> str:
+        return demand_sources.manual(
+            apex.db, actor, person_code="U01", department_code="PRD", location_code=PLANT, need_by=NEED,
+            lines=list(lines), source="Requester history test", today=today,
+        ).no  # fmt: skip
+
+    bearing = demand_sources.ManualLine("RM-06", D("1"), "NOS", D("1"))
+    first = make(demand_sources.ManualLine("PK-01", D("2.5"), "BOX", D("25")), bearing)
+    newest = make(bearing)
+    legacy = make(bearing)
+    apex.db.execute(text("update material_request set requested_by = null where no = :n"), {"n": legacy})
+    apex.db.commit()
+    material.cancel(apex.db, apex.uid("store"), first, "No longer needed", tenant=apex.slug)
+    apex.db.execute(
+        text(
+            "insert into stock_check (no, mr_no, as_of, status, created_at) values "
+            "('SC-TEST-1', :n, :d, 'confirmed', '2026-11-26 00:00Z'), "
+            "('SC-TEST-2', :n, :d, 'superseded', '2026-11-25 00:00Z')"
+        ),
+        {"n": first, "d": today},
+    )
+    apex.db.commit()
+
+    url = "/api/material-requests/mine"
+    owner = client.get(url, headers=apex.headers("production", "Requester"))
+    assert owner.status_code == 200
+    bearing_line = {"line_no": 1, "item_code": "RM-06", "item_name": "Ball bearing 6204", "qty": "1", "uom": "NOS"}
+    assert owner.json() == {
+        "requests": [
+            {"no": newest, "status": "open", "store_check_status": None, "lines": [bearing_line]},
+            {
+                "no": first,
+                "status": "cancelled",
+                "store_check_status": "superseded",
+                "lines": [
+                    {"line_no": 1, "item_code": "PK-01", "item_name": "Export carton", "qty": "2.5", "uom": "BOX"},
+                    {**bearing_line, "line_no": 2},
+                ],
+            },
+        ],
+    }
+    other_email = "other-requester@apexpumps.example"
+    other_id = users.create_user(apex.slug, other_email, demo.DEV_PASSWORD, "Other requester", "Requester")
+    apex.db.execute(
+        text("insert into org_user (code, name, email, active) values ('OTHER', 'Other requester', :e, true)"),
+        {"e": other_email},
+    )
+    apex.db.commit()
+    other_headers = {"Authorization": f"Bearer {create_access_token(other_id, apex.slug, 'Requester')}"}
+    other = client.get(url, params={"requested_by": "U01"}, headers=other_headers)
+    assert other.status_code == 200 and other.json() == {"requests": []}
+    assert client.get(url, headers=apex.headers("quality", "Quality")).status_code == 403
+
+    slug = "mine" + uuid.uuid4().hex[:8]
+    assert tenants.create_tenant(slug, load_reference=False).ok
+    try:
+        email = f"{slug}@purchasing.example"
+        requester = users.create_user(slug, email, demo.DEV_PASSWORD, "Other requester", "Requester")
+        headers = {"Authorization": f"Bearer {create_access_token(requester, slug, 'Requester')}"}
+        unmapped = client.get(url, headers=headers)
+        assert unmapped.status_code == 200 and unmapped.json() == {"requests": []}
+        with Session(routing.engine_for(slug)) as db:
+            db.execute(
+                text("insert into org_user (code, name, email, active) values ('U01', 'Other requester', :e, true)"),
+                {"e": email},
+            )
+            db.commit()
+        cross_tenant = client.get(url, headers=headers)
+        assert cross_tenant.status_code == 200 and cross_tenant.json() == {"requests": []}
+    finally:
+        routing.clear_engine_cache()
+        tenants.drop_tenant(slug)
 
 
 def test_the_cost_centre_and_account_reach_the_purchase_request(apex: Apex) -> None:

@@ -9,6 +9,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from p2p.agents import planning
+from p2p.approvals.workflow import org_code_of
 from p2p.formulas.money import format_inr, format_qty
 from p2p.platform import ratelimit, routing
 from p2p.platform.permissions import can_anywhere, require
@@ -19,6 +20,7 @@ from p2p.requests import material
 router = APIRouter(prefix="/api/material-requests", tags=["material requests"])
 Db = Annotated[Session, Depends(routing.tenant_session)]
 Viewer = Annotated[routing.TenantContext, Depends(require("stock.view"))]
+Requester = Annotated[routing.TenantContext, Depends(require("request.view_own"))]
 Store = Annotated[routing.TenantContext, Depends(require("material.manage"))]
 QTY_FIELDS = (
     "need_qty",
@@ -68,6 +70,51 @@ def list_requests(db: Db, ctx: Viewer, status: str | None = None) -> dict[str, A
         "can_import": can_anywhere(db, ctx.user_id, "demand.import"),  # the ERP's files are loaded on this screen
         "requests": [_shown(h) for h in material.listing(db, status=status)],
     }
+
+
+@router.get("/mine")
+def my_material_requests(db: Db, ctx: Requester) -> dict[str, Any]:
+    """Read only the material needs raised by this requester, without store or buying figures."""
+    me = org_code_of(db, ctx.user_id)
+    if me is None:
+        return {"requests": []}
+
+    rows = db.execute(
+        text(
+            "select m.no, m.status, sc.status as store_check_status, l.line_no, l.item_code, "
+            "coalesce(i.name, l.item_code) as item_name, r.qty, r.unit as uom "
+            "from material_request m "
+            "left join lateral (select status from stock_check where mr_no = m.no order by id desc limit 1) sc on true "
+            "left join (material_request_line l join material_requirement r "
+            "on r.id = l.requirement_id and r.source_kind = 'manual') on l.mr_no = m.no "
+            "left join item i on i.code = l.item_code "
+            "where m.source_kind = 'manual' and m.requested_by = :me "
+            "order by m.created_at desc, m.no desc, l.line_no"
+        ),
+        {"me": me},
+    ).mappings()
+    requests: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        head = requests.get(row["no"])
+        if head is None:
+            head = {
+                "no": row["no"],
+                "status": row["status"],
+                "store_check_status": row["store_check_status"],
+                "lines": [],
+            }
+            requests[row["no"]] = head
+        if row["line_no"] is not None:
+            head["lines"].append(
+                {
+                    "line_no": row["line_no"],
+                    "item_code": row["item_code"],
+                    "item_name": row["item_name"],
+                    "qty": format_qty(row["qty"]),
+                    "uom": row["uom"],
+                }
+            )
+    return {"requests": list(requests.values())}
 
 
 @router.post("/make")
