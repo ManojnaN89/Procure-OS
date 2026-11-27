@@ -364,7 +364,28 @@ stops at the filed run and reports why in its `stopped` note: the invoice, the b
 the invoice is not shown as paid. `tests/test_demo_veridian.py` checks the cases on a scratch company; run it when the
 browser suite is idle (it shares the test control database).
 
-### Walk the sugar order in the browser
+### Walk the ERP plan to a touchless order without an upload
+
+Run `python -m pytest -q ../tests/test_veridian_erp_browser.py` from `backend/` with local Postgres and Playwright
+Chromium. Set `P2P_TEST_CONTROL_DB`, `P2P_TENANT_DB_PREFIX` and `P2P_WEB_TEST_PORT` to unused scratch values,
+and point SMTP at a local mail catcher. The test seeds Veridian's masters and history, not its demand, and pins
+the business day to 6 November 2026. It leaves the production plan in the simulated ERP until the browser pulls it.
+
+1. **Admin:** In **Data → Integrations**, select **SAP S/4HANA (simulated)**, then **Test connection → Sync now**.
+   **Open the run** shows all five entities and exactly two refused stock rows: maida sent in `MTS` with no conversion
+   to `KGS`, and sugar with a negative stock count. All four production orders load from the connector; no file is uploaded.
+2. **Planner:** On **MRP runs**, select **Run MRP** and release the short buy items. For maida the recipe needs
+   **3,156 KGS**; **2,000 KGS** available and **1,000 KGS** incoming leave **156 KGS** net. The **1,000 KGS**
+   purchase lot is what carries to the material request.
+3. **Store and planner:** The store confirms the proposed check. MRP already counted stock and incoming supply, so
+   the store does not deduct either again. The planner submits the linked **₹6,36,239.72** requisition; the **CFO**
+   approves it because its total exceeds ₹1 lakh.
+4. **Worker and raw-material buyer:** The worker creates and sends the separate maida PO: **1,000 KGS at ₹38.50** on
+   **CNT-0003** with **Cauvery Roller Flour Mills**, **₹40,425 including GST**. The buyer opens it and sees **Touchless**.
+   The ₹1 lakh PO band applies to this supplier order, not to the requisition the CFO approved. No limits or demand
+   rows are changed for the test.
+
+### Walk the manual sugar order in the browser
 
 Use an isolated synthetic Veridian company. For the exact quantities below, start with the standard reset's opening
 balances; a previous receipt, reservation or ERP sync can change the quantity available to set aside.

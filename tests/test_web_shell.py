@@ -10,6 +10,7 @@ import sys
 import time
 import uuid
 from collections.abc import Iterator
+from contextlib import contextmanager
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -45,16 +46,26 @@ pytestmark = pytest.mark.skipif(not DIST.is_file(), reason="frontend is not buil
 
 @pytest.fixture(scope="module")
 def server(control_db: str) -> Iterator[subprocess.Popen[bytes]]:
+    with serve() as proc:
+        yield proc
+
+
+@contextmanager
+def serve(*, business_day: str = "") -> Iterator[subprocess.Popen[bytes]]:
     try:
         httpx.get(f"{URL}/api/health", timeout=1)
         pytest.exit(f"port {PORT} is already in use (another test run?): set P2P_WEB_TEST_PORT", returncode=3)
     except httpx.HTTPError:
         pass  # free, as it should be: otherwise the tests would talk to another run's server and database
-    py = REPO_ROOT / "backend" / ".venv" / ("Scripts" if sys.platform == "win32" else "bin") / "python"
     proc = subprocess.Popen(  # noqa: S603
-        [str(py), "-m", "uvicorn", "p2p.main:app", "--port", str(PORT), "--log-level", "warning"],
+        [sys.executable, "-m", "uvicorn", "p2p.main:app", "--port", str(PORT), "--log-level", "warning"],
         cwd=REPO_ROOT / "backend",
-        env={**os.environ, "EXTRA_MODULES": "web_test_support", "PYTHONPATH": str(REPO_ROOT / "tests")},
+        env={
+            **os.environ,
+            "EXTRA_MODULES": "web_test_support",
+            "PYTHONPATH": str(REPO_ROOT / "tests"),
+            "P2P_WEB_TEST_DAY": business_day,
+        },
     )
     deadline = time.time() + 90  # a busy machine can take over 30 s to start
     while time.time() < deadline and proc.poll() is None:
@@ -66,9 +77,11 @@ def server(control_db: str) -> Iterator[subprocess.Popen[bytes]]:
     else:
         proc.terminate()
         pytest.fail("the API did not start")
-    yield proc
-    proc.terminate()
-    proc.wait(timeout=10)
+    try:
+        yield proc
+    finally:
+        proc.terminate()
+        proc.wait(timeout=10)
 
 
 class Company:
