@@ -30,7 +30,7 @@ def _non_stock(company: Company) -> None:
 
 
 def _status(page: Any) -> Any:
-    return page.locator("#appContent .page-header p").first
+    return page.locator("#appContent .page-header p.u-row")
 
 
 def test_a_requester_raises_withdraws_cancels_and_copies_a_request_and_exports_the_list(
