@@ -336,5 +336,29 @@ against. The ERP's `stock_on_hand.csv` now carries each row's unit and two plant
 `2.0000 MTS`, for which no conversion to KGS exists, and sugar at `-1.0000 KGS`, a negative count. The worked MRP figures
 use the good stock, not those rows.
 
-The worked figures (independent of the engine) are in `data/datasets/veridian-v1/erp/mrp_expected.csv` and
-`truth/truth_mrp_oracle.csv`; `python evals/run.py --only E262,E263` checks the arithmetic and the path.
+The worked figures (independent of the engine) are in `data/datasets/veridian-v1/erp/mrp_expected.csv`;
+`python evals/run.py --only E262,E263` checks the arithmetic (the independent BOM oracle in E262) and the whole path.
+
+### Populate the company with cases in flight
+
+`python -m p2p.cli demo populate veridian` (or `--reset`, which resets the company first) fills the empty company with
+one case at each main stage, using Veridian's own logins and the real services; it refuses a company that already has
+requests. `po.issue` stays on `auto` as the profile sets it: the sugar order is the touchless case, not a case to hide.
+The runner prints one line per case; the document numbers it returns follow these patterns:
+
+| Case | Document(s) returned | What to look at |
+|---|---|---|
+| sugar: touchless sent order | the PO number | 1,000 KGS RM-SUGAR on CNT-0001 at ₹46/kg, ₹48,300 with 5% GST; `touchless` is true and it was sent by the rule with no buyer |
+| packaging: RFQ awarded and order sent | the RFQ number, then the PO number | printed laminate (PK-LAM-CC), two PM quotes, a written award reason, the order approved by the Purchase Head and sent by the packaging buyer |
+| sugar receipt: verified COA lot | the GR number, then the batch (`SUG-<yymm>-0001`) | a batch with its expiry, quarantined at receipt, a synthetic COA attached by the quality analyst and verified by the QA manager, then released by inspection |
+| co-pack: service confirmed by the planner | the PO number, then the service-entry number | SV-01 at COP-TMK; the planner who asked for it confirms it, never the store |
+| invoice: matched and approved | the invoice number (`INV-<yymm>-nnn`) | matched to the sugar receipt and order |
+| payment run: approved and filed | the payment-run number | the CFO approves it, the Finance Controller files the bank file |
+| payment run: settled from a synthetic statement | the same payment-run number | each payment gets a UTR and a synthetic bank line settles it |
+
+Settlement uses the same safe helper as the Apex runner: `settlement.record` and `bank_statement.import_statement`
+write through their services with audit rows, and the bank day is pinned only while the statement is imported. If that
+helper cannot settle (for example, a missing Finance login or a bank line that does not match a payment), the runner
+stops at the filed run and reports why in its `stopped` note: the invoice, the bank file and the trace stay in place, but
+the invoice is not shown as paid. `tests/test_demo_veridian.py` checks the cases on a scratch company; run it when the
+browser suite is idle (it shares the test control database).
