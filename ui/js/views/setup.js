@@ -100,6 +100,7 @@ const SetupView = {
           ${UI.kpi({ label: "Company state", value: this.word(data.state), sub: data.ready ? "Ready for go-live" : "Not ready for go-live" })}
         </div>
         <p class="help">This is the one setup checklist. Company state, cutover and the go-live proposal are in the Admin app's Go-live tab.</p>
+        <h3 class="section-title" style="margin-top:var(--space-4);">Company profile</h3>
         ${canChange ? `
           <form id="setupProfileForm" style="margin-top:var(--space-4);" novalidate>
             <div class="form-grid">
@@ -110,7 +111,11 @@ const SetupView = {
             <div id="setupProfileError" class="field-error" role="alert" style="margin-top:var(--space-2);"></div>
             <div id="setupProfileSuccess" class="help" role="status" style="margin-top:var(--space-2);"></div>
           </form>` : `
-          <dl class="facts" style="margin-top:var(--space-4);"><div><dt>Operating profile</dt><dd>${this.esc(profile.name || "—")}</dd></div></dl>`}
+          <dl class="facts" style="margin-top:var(--space-4);">
+            <div><dt>Change it to</dt><dd>${this.esc(profile.name || "—")}</dd></div>
+            <div><dt>Why the profile changes</dt><dd>—</dd></div>
+          </dl>
+          <p class="help" style="margin:var(--space-2) 0 0;">Only an administrator changes the company profile.</p>`}
       </div>`;
     body.innerHTML = `
       <div class="card-head"><div>

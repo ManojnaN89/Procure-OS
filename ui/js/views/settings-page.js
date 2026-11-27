@@ -209,16 +209,19 @@ const SettingsView = {
   async loadAutomationControls() {
     const box = document.getElementById("settingsAutomation");
     if (!box) return;
-    if (!this.mayAny(["admin.settings", "audit.view"])) {
-      box.innerHTML = UI.card({
-        title: "Automation and AI",
-        body: UI.callout("info", "Administrator only", "Automation, AI capabilities and spend are visible to administrators."),
-      });
+    const settingsAdmin = this.may("admin.settings");
+    const reader = settingsAdmin || this.may("audit.view");
+    if (!reader) {
+      // The four-card shape stays; without a read permission no endpoint is called.
+      box.innerHTML = `<div style="display:grid;gap:var(--space-4);">${[
+        UI.card({ title: "Automation", body: `<p class="help" style="margin:0;">Read only. Holds each decision's level, limits and last-30-day record; an administrator manages it in the Admin app.</p>` }),
+        UI.card({ title: "AI capabilities", body: `<p class="help" style="margin:0;">Read only. Holds each capability's on/off state, the decisions it owns and open work; an administrator manages it in the Admin app.</p>` }),
+        UI.card({ title: "AI cost", body: `<p class="help" style="margin:0;">Read only. Holds this month's recorded model calls, spend and budget; an administrator manages it in the Admin app.</p>` }),
+        UI.card({ title: "AI handover", body: `<p class="help" style="margin:0;">Read only. Holds work a switched-off capability gave to a person; finish it on Exceptions.</p>` }),
+      ].join("")}</div>`;
       return;
     }
     box.innerHTML = UI.loadingState(6, "Loading automation and AI summaries…");
-    const settingsAdmin = this.may("admin.settings");
-    const reader = settingsAdmin || this.may("audit.view");
     const canSeeExceptions = this.mayAny(["po.create", "grn.create", "grn.unordered_approve", "invoice.match", "invoice.approve", "payment.approve", "request.approve", "audit.view"]);
     const [automation, capabilities, cost, handover] = await Promise.allSettled([
       settingsAdmin ? API.getJSON("/api/setup/automation") : Promise.resolve(null),
