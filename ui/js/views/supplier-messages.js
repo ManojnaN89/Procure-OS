@@ -2,9 +2,8 @@
 // Shown on the order and the RFQ page. The card and the promised dates are read-only for every role; the mail itself
 // is a buyer's, and the server still refuses that read to anyone else.
 //
-// The reading's confidence is never printed beside the message: it is a property of the model that read it, not a
-// decision figure, so it lives inside "Why?" with the evidence. Every sentence here is words the server sent or a
-// plain rendering of them; no number is worked out in this file.
+// The reading is evidence, not a decision. Every sentence here is words the server sent or a plain rendering of
+// them; no number is worked out in this file.
 const SupplierMessages = {
   STATUS: {
     applied: ["Done by the system", "done"],
@@ -77,14 +76,6 @@ const SupplierMessages = {
     if (verdict === "fail") return "Sender check failed";
     if (verdict === "none") return "Sender not checked";
     return this.words(verdict);
-  },
-
-  /** The percentage of the reader's own certainty goes here, behind "Why?", never on the face of the message. */
-  certainty(m) {
-    if (m.confidence === null || m.confidence === undefined || m.confidence === "") return "";
-    const value = Number(m.confidence);
-    if (!Number.isFinite(value)) return "";
-    return `${Math.round(value * 100)}%`;
   },
 
   /** The promise table, one shape for every role: the dates a supplier gave for each line of an order. */
@@ -252,20 +243,18 @@ const SupplierMessages = {
     const from = this.esc(m.from_addr || "the supplier");
     const when = this.when(m.created_at);
     const checked = this.senderCheck(m);
-    const certainty = this.certainty(m);
     const task = m.task_id
       ? `<p style="margin:var(--space-2) 0 0;font-size:var(--text-sm);"><a href="#/decisions">Open the task in Decisions</a></p>`
       : "";
     // NEEDS backend: supplier_message.reading (item, date, quantity, price, decline reason) is not in this read. The
     // panel therefore shows what the server does send (the kind, the action and the drafted reply) and no figure.
     const whyRows = [["Read as", this.kindWords(m.kind)]];
-    if (certainty) whyRows.push(["The reader's own certainty", certainty]);
     if (m.status) whyRows.push(["What the system did with it", this.STATUS[m.status] ? this.STATUS[m.status][0] : this.words(m.status)]);
     const why = UI.why({
       title: "How this message was read",
       rule: "One model call with the email as data; a person decides anything that matters",
       rows: whyRows,
-      note: "The certainty is the reader's own estimate of its classification, not a decision. No price, date or quantity is taken from it until a person confirms it.",
+      note: "No price, date or quantity is taken from the reading until a person confirms it.",
     });
     return `<article style="padding:var(--space-3) 0;border-top:1px solid var(--color-border);" data-message="${this.esc(m.id)}">
       <div style="display:flex;justify-content:space-between;gap:var(--space-3);align-items:flex-start;flex-wrap:wrap;">
