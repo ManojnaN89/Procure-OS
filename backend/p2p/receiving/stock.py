@@ -236,13 +236,14 @@ def import_movements(db: Session, dataset: Path, *, actor: Actor = audit.SYSTEM,
                 rows,
             )
         held = _import_held(db, dataset, items, locations, report)
+        lots = _import_lots(db, dataset, items, locations, report)
         audit.record(
             db,
             actor,
             "stock.import",
             "dataset",
             dataset.name,
-            after={"rows_loaded": len(rows), "held_lots": held, "rejected": len(report.rejected)},
+            after={"rows_loaded": len(rows), "held_lots": held, "batches": lots, "rejected": len(report.rejected)},
         )
         db.commit()
     report.seconds = round(time.monotonic() - started, 2)
@@ -261,6 +262,23 @@ HELD = Table(
         ("qty", "numeric(18,4)"),
         ("reason", "text"),
         ("reference", "text"),
+    ),
+    ("id",),
+    (("item_code", "item", "code"), ("location_code", "location", "code")),
+)
+
+LOTS = Table(
+    "stock_lots",
+    "stock_lots",
+    (
+        ("id", "text"),
+        ("item_code", "text"),
+        ("location_code", "text"),
+        ("batch_no", "text"),
+        ("mfg_date", "date"),
+        ("expiry_date", "date"),
+        ("qty", "numeric(18,4)"),
+        ("state", "text"),
     ),
     ("id",),
     (("item_code", "item", "code"), ("location_code", "location", "code")),
@@ -312,6 +330,95 @@ def _import_held(db: Session, dataset: Path, items: set[str], locations: set[str
             )  # fmt: skip
         loaded += 1
     report.loaded["stock_held"] = loaded
+    return loaded
+
+
+LOT_STATE = {"released": "usable", "quarantine": "quarantine", "blocked": "blocked"}
+
+
+def _import_lots(db: Session, dataset: Path, items: set[str], locations: set[str], report: ImportReport) -> int:
+    """history/stock_lots.csv: the batches the store holds at the cutoff, with their manufacturing and expiry dates. Each
+    is one `stock_lot` (no receipt: it is the opening balance this dataset brings), a receipt movement into that batch
+    of the quality its state names, and, for a batch waiting for a quality decision, the hold that decision closes.
+    A batch the platform has already used is left alone: only the import's own batches are loaded again."""
+    path = dataset / "history" / "stock_lots.csv"
+    if not path.exists():
+        return 0
+    db.execute(
+        text(
+            "delete from stock_movement where lot_id in (select id from stock_lot where gr_no is null) "
+            "and source = 'import'"
+        )
+    )
+    db.execute(text("delete from stock_lot where gr_no is null"))
+    kept = {r[0] for r in db.execute(text("select import_id from stock_hold where source = 'import'"))}
+    loaded = 0
+    for line, row in read_table(path, LOTS, report):
+        reason = None
+        if not row["id"] or not row["batch_no"]:
+            reason = "id and batch_no are needed"
+        elif row["state"] not in LOT_STATE:
+            reason = "state must be released, quarantine or blocked"
+        elif row["qty"] is None or row["qty"] <= 0:
+            reason = "qty must be more than zero"
+        elif row["mfg_date"] and row["expiry_date"] and row["expiry_date"] < row["mfg_date"]:
+            reason = "the expiry date is before the manufacturing date"
+        elif row["item_code"] not in items or row["location_code"] not in locations:
+            reason = f"{row['item_code']} at {row['location_code']} is not a known item and place"
+        if reason:
+            report.rejected.append(Problem("stock_lots", line, reason))
+            continue
+        lot_id = db.execute(
+            text(
+                "insert into stock_lot (item_code, location_code, batch_no, mfg_date, expiry_date, status, released_by, "
+                "released_at) values (:i, :l, :b, :m, :e, :s, :by, case when :s = 'released' then now() end) returning id"
+            ),
+            {
+                "i": row["item_code"],
+                "l": row["location_code"],
+                "b": row["batch_no"],
+                "m": row["mfg_date"],
+                "e": row["expiry_date"],
+                "s": row["state"],
+                "by": "import" if row["state"] == "released" else None,
+            },
+        ).scalar_one()
+        db.execute(
+            text(
+                "insert into stock_movement (id, item_code, location_code, date, type, qty, ref_doc, source, quality, "
+                "lot_id) values (:id, :i, :l, cast(:d as date), 'receipt', :q, :r, 'import', :k, :lot)"
+            ),
+            {
+                "id": f"{row['id']}-R",
+                "i": row["item_code"],
+                "l": row["location_code"],
+                "d": row["expiry_date"] or row["mfg_date"] or "2026-10-31",
+                "q": row["qty"],
+                "r": row["batch_no"],
+                "k": LOT_STATE[row["state"]],
+                "lot": lot_id,
+            },
+        )
+        if row["state"] != "released" and row["id"] not in kept:
+            db.execute(
+                text(
+                    "insert into stock_hold (item_code, location_code, quality, qty, left_qty, reason, reference, "
+                    "source, import_id, held_by, held_at) values (:i, :l, :k, :q, :q, :why, :r, 'import', :id, "
+                    "'import', cast(:d as date))"
+                ),
+                {
+                    "i": row["item_code"],
+                    "l": row["location_code"],
+                    "k": LOT_STATE[row["state"]],
+                    "q": row["qty"],
+                    "why": f"Batch {row['batch_no']} waiting for the quality decision",
+                    "r": row["batch_no"],
+                    "id": row["id"],
+                    "d": row["mfg_date"] or "2026-10-31",
+                },
+            )
+        loaded += 1
+    report.loaded["stock_lots"] = loaded
     return loaded
 
 

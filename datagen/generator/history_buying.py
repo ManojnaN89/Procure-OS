@@ -397,9 +397,12 @@ class Buying:
             return
         no = self.num.next("service_receipt", done, self.loc)
         amount = q2(o.price * D(o.line["qty"]))
+        # a service is confirmed by the person who asked for it, never received by the store
+        request = next(r for r in self.tables["request"] if r["no"] == o.needs[0].request_no)
+        accepted_by = request.get("on_behalf_of") or request["requester"]
         doc = self.add("service_receipt", {"no": no, "po_no": po["no"], "po_line_no": o.line["line_no"], "period_from": iso(period[0]),
                                            "period_to": iso(period[1]), "description": o.item["name"], "amount_accepted": money(amount),
-                                           "accepted_by": self.people["receiver"], "accepted_on": iso(done)}, dt_at(done, 15))  # fmt: skip
+                                           "accepted_by": accepted_by, "accepted_on": iso(done)}, dt_at(done, 15))  # fmt: skip
         self.deliveries[po["supplier_code"]].append((done, True))
         self.drafts.append(
             {

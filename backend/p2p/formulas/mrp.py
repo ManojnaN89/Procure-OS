@@ -12,12 +12,21 @@ so a run can be replayed exactly against the data it used. The rules:
   on the shelf: `net = max(0, gross + safety - on_hand - incoming)`;
 * lot for lot, but never below the item's minimum lot;
 * order by the need date less the lead time, counted in working days of the business calendar.
+
+Two kinds of bill of materials, told apart by data (`ItemFacts.batch_size`), never by the business:
+
+* an **assembly bill** is written per unit of the parent (`qty_per` pieces of a component per pump), and a planned
+  quantity is any number of units;
+* a **formula bill** is written per batch of the parent (`qty_per` kilograms of flour per 250 kg dough batch), and a
+  planned quantity is a whole number of batches. `batch_size` is what one batch holds before the process loses its
+  `yield_pct` to baking, filling or trimming, so one batch gives `batch_size x yield%` good units; the plan is rounded
+  up to whole batches of good output and every component is claimed once per batch started.
 """
 
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, timedelta
-from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from decimal import ROUND_CEILING, ROUND_HALF_UP, Decimal, InvalidOperation
 
 from p2p.formulas.calendar import BusinessCalendar
 
@@ -54,8 +63,12 @@ class BomPart:
     uom: str | None = None
 
     def required_for(self, qty: Decimal) -> Decimal:
-        """How much of the component `qty` of the parent needs, scrap included."""
+        """How much of the component `qty` of the parent needs, scrap included (an assembly bill, or one batch)."""
         return quantity(qty * self.qty_per * (Decimal(1) + self.scrap_pct / Decimal(100)))
+
+    def required_for_batches(self, batches: Decimal) -> Decimal:
+        """How much of the component the batches started need: the same arithmetic, named for a formula bill."""
+        return self.required_for(batches)
 
 
 @dataclass(frozen=True)
@@ -66,6 +79,21 @@ class ItemFacts:
     lead_days: int = 0
     lot_size_min: Decimal = Decimal("0")
     low_level: int = 0
+    # a formula item: what one batch holds, and the share of it the process turns into good units. Zero is an item
+    # made to an assembly bill (or bought), netted and exploded per unit as before.
+    batch_size: Decimal = Decimal("0")
+    yield_pct: Decimal = Decimal("100")
+
+    @property
+    def formula(self) -> bool:
+        return self.batch_size > 0
+
+    @property
+    def good_per_batch(self) -> Decimal:
+        """The good units one batch gives: what the process holds less the share it loses."""
+        if not self.formula:
+            return Decimal("0")
+        return quantity(self.batch_size * self.yield_pct / Decimal(100))
 
 
 @dataclass(frozen=True)
@@ -94,6 +122,7 @@ class Planned:
     pegged_order_no: str | None
     uom: str
     lead_days: int
+    batches: Decimal = Decimal("0")  # whole batches a formula item starts; the planned quantity itself otherwise
 
 
 def net_requirement(gross: Decimal, on_hand: Decimal, incoming: Decimal, safety: Decimal) -> Decimal:
@@ -102,13 +131,41 @@ def net_requirement(gross: Decimal, on_hand: Decimal, incoming: Decimal, safety:
     return quantity(max(missing, Decimal("0")))
 
 
-def planned_quantity(net: Decimal, lot_size_min: Decimal) -> Decimal:
+def planned_quantity(
+    net: Decimal,
+    lot_size_min: Decimal,
+    batch_size: Decimal = Decimal("0"),
+    yield_pct: Decimal = Decimal("100"),
+) -> Decimal:
     """Lot for lot: exactly the net, unless the item is only bought in a larger minimum lot. Nothing needed, nothing
-    planned: a minimum lot is a floor on an order, never an order of its own."""
+    planned: a minimum lot is a floor on an order, never an order of its own.
+
+    A formula item is made in whole batches, so the quantity is also raised to the next whole batch of good output
+    (`batch_size x yield%`): half a batch cannot be mixed.
+    """
     missing = quantity(net)
     if missing <= 0:
         return Decimal("0.0000")
-    return quantity(max(missing, quantity(lot_size_min)))
+    wanted = quantity(max(missing, quantity(lot_size_min)))
+    if batch_size <= 0:
+        return wanted
+    good = quantity(batch_size * yield_pct / Decimal(100))
+    if good <= 0:
+        raise ValueError("a formula batch must produce more than nothing")
+    return quantity((wanted / good).to_integral_value(rounding=ROUND_CEILING) * good)
+
+
+def batches_started(planned: Decimal, batch_size: Decimal, yield_pct: Decimal = Decimal("100")) -> Decimal:
+    """The whole batches a planned quantity of a formula item takes: one batch gives `batch_size x yield%` good units.
+
+    A planned quantity is already a whole number of batches; a ceiling keeps it exact for a quantity that is not.
+    """
+    if batch_size <= 0:
+        return quantity(planned)
+    good = quantity(batch_size * yield_pct / Decimal(100))
+    if good <= 0:
+        raise ValueError("a formula batch must produce more than nothing")
+    return quantity((quantity(planned) / good).to_integral_value(rounding=ROUND_CEILING))
 
 
 def offset(need_date: date, lead_days: int, calendar: BusinessCalendar) -> date:
@@ -174,6 +231,9 @@ def explode(
 
     A `ValueError` names the items when a bill of materials loops: only a made item is exploded, so only its bill can
     come round again.
+
+    A formula item (`ItemFacts.batch_size` above zero) is planned in whole batches of good output, and its components
+    are claimed once per batch; every other item keeps the per-unit arithmetic above.
     """
     children = indented(parts, items)
     gross: dict[str, Decimal] = {}
@@ -210,7 +270,8 @@ def explode(
         bucket = buckets.get(code, Bucket())
         gross_qty = gross.pop(code)
         net = net_requirement(gross_qty, bucket.on_hand, bucket.incoming, bucket.safety)
-        qty = planned_quantity(net, facts.lot_size_min)
+        qty = planned_quantity(net, facts.lot_size_min, facts.batch_size, facts.yield_pct)
+        started = batches_started(qty, facts.batch_size, facts.yield_pct)
         planned.append(
             Planned(
                 item=code,
@@ -228,12 +289,14 @@ def explode(
                 pegged_order_no=peg.get(code, (None, None))[1],
                 uom=facts.uom,
                 lead_days=facts.lead_days,
+                batches=started,
             )
         )
         need.pop(code, None)
         if facts.make_or_buy == "make" and qty > 0:
             root = planned[-1].pegged_order_no  # the plan order this branch belongs to, so a child can name it
             for part in children.get(code, []):
-                claim(part.component, part.required_for(qty), planned[-1].order_by, code, root)
+                # a formula bill is claimed once per batch started, an assembly bill once per unit made
+                claim(part.component, part.required_for_batches(started), planned[-1].order_by, code, root)
     planned.sort(key=lambda line: (line.level, line.item))
     return planned

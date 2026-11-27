@@ -1,0 +1,819 @@
+# Veridian Consumer Foods Private Limited: a fictional FMCG biscuit maker. Read by datagen/generator/company_profile.py.
+# Safety rules of this repo: PANs carry 0000 (never issued), phones are +91 00000 ..., emails end in .example.
+# Every number here is synthetic. The reasoning and the sources for the regulatory facts are in
+# handoff/fmcg-domain-brief.md.
+
+dataset: veridian-v1
+description: One biscuit plant at Bengaluru with two lines and a co-packer, thirteen people, forty items (raw materials, packaging, four SKUs and their doughs), fourteen suppliers, three commodity rate contracts, twelve months of history to 31 October 2026, a four-week production plan and a formula (recipe) bill of materials with yield and batch rounding.
+tenant: veridian
+hold_out_suppliers: [SUP-011]  # kept back from tuning the document readers (splits.json)
+operating_profile: manufacturing_erp  # the ERP plans production
+erp:
+  name: Veridian Foods ERP
+  system: SAP S/4HANA (simulated)
+
+company:
+  code: VRDN
+  legal_name: Veridian Consumer Foods Private Limited
+  short_name: Veridian Foods
+  pan: VRDCF0000F
+  cin: U15412KA2014PTC000004
+  registered_address: Plot 42, Bommasandra Industrial Area, Bengaluru, Karnataka 560099
+  turnover_band: 10-500cr
+  currency: INR
+  email_domain: veridian.example
+
+location:
+  code: PLT-BLR
+  name: Biscuit plant, Bengaluru
+  type: plant
+  address: Plot 42, Bommasandra Industrial Area
+  city: Bengaluru
+  state_code: "29"
+  pincode: "560099"
+  working_days: Mon-Sat
+  receiving_hours: "07:00-16:00"
+  loc_short: BLR
+  head: U02
+
+# the co-packer packs the glucose family pack on our material, and gets our laminate and cartons by stock transfer
+locations:
+  - code: COP-TMK
+    name: Co-packer store, Tumakuru
+    type: store
+    address: Shed 7, Antharasanahalli Industrial Area
+    city: Tumakuru
+    state_code: "29"
+    pincode: "572106"
+    working_days: Mon-Sat
+    receiving_hours: "08:00-17:00"
+    loc_short: TMK
+    head: U02
+
+regions:
+  - {code: KA, name: Karnataka plants and co-packer, locations: [PLT-BLR, COP-TMK]}
+
+company_bank_account: {bank_code: HDFC, account_no: "000000000401", ifsc: HDFC0009994}
+opening_stock_date: "2026-11-01"
+price_list_dates: ["2026-10-01", "2026-12-30"]
+replenishment_department: PRD
+
+departments:
+  - [PRD, Production and Planning, U02]
+  - [STR, Stores, U05]
+  - [PUR, Purchase, U08]
+  - [QA, Quality Assurance, U06]
+  - [FIN, Finance and Accounts, U07]
+  - [MGT, Management, U09]
+
+# login is the part of the email before the @; roles are the jobs held in the organisation's own table.
+# The planner also has the Requester login role to order co-packing and confirm the service.
+people:
+  - {code: U13, name: Nandini Rao, designation: Demand and Production Planner, department: PRD, manager: U02, limit: "0.00", login: planner, roles: [requester, planner]}
+  - {code: U14, name: Ramesh Kumar, designation: Biscuit Line Operator, department: PRD, manager: U02, limit: "0.00", login: operator, roles: [requester]}
+  - {code: U02, name: Suresh Gowda, designation: Plant Head, department: MGT, manager: U09, limit: "500000.00", login: planthead, roles: [requester, approver]}
+  - {code: U03, name: Kavya Shetty, designation: Raw Material Buyer, department: PUR, manager: U08, limit: "0.00", login: rmbuyer, roles: [requester, buyer]}
+  - {code: U04, name: Arvind Kamath, designation: Packaging Buyer, department: PUR, manager: U08, limit: "0.00", login: pmbuyer, roles: [requester, buyer]}
+  - {code: U05, name: Lakshmi Hegde, designation: Stores Executive (RM and PM), department: STR, manager: U02, limit: "0.00", login: store, roles: [requester, store]}
+  - {code: U06, name: Dr. Shalini Bhat, designation: Quality Assurance Manager, department: QA, manager: U02, limit: "0.00", login: qa, roles: [requester, quality]}
+  - {code: U07, name: Raghav Menon, designation: Finance Controller, department: FIN, manager: U09, limit: "0.00", login: finance, roles: [requester, finance]}
+  - {code: U08, name: Prakash Naik, designation: Purchase Head, department: PUR, manager: U02, limit: "1000000.00", login: purchasehead, roles: [requester, approver]}
+  - {code: U09, name: Meenakshi Iyer, designation: Chief Financial Officer, department: MGT, manager: "", limit: "99999999.00", login: cfo, roles: [requester, approver]}
+  - {code: U10, name: Divya Prasad, designation: AP Executive, department: FIN, manager: U07, limit: "0.00", login: ap, roles: [requester, ap]}
+  - {code: U11, name: Kiran Bhat, designation: ERP Administrator, department: FIN, manager: U07, limit: "0.00", login: admin, roles: [requester, admin]}
+  - {code: U12, name: Anitha Kulkarni, designation: Systems Administrator, department: MGT, manager: U07, limit: "0.00", login: admin2, roles: [requester, admin]}
+  - {code: U01, name: Vinay Kumar, designation: Quality Analyst, department: QA, manager: U06, limit: "0.00", login: quality, roles: [requester, quality]}
+
+approver_roles:
+  - [plant_head, location_head, null]
+  - [purchase_head, designation, Purchase Head]
+  - [finance_controller, designation, Finance Controller]
+  - [cfo, designation, Chief Financial Officer]
+
+cost_centres:
+  - [CC-RM, Raw and packing materials, PRD, U08]
+  - [CC-PRD, Production, PRD, U02]
+  - [CC-QA, Quality, QA, U06]
+  - [CC-MNT, Plant maintenance, PRD, U02]
+  - [CC-ADM, Plant administration, MGT, U02]
+
+# Up to Rs 10,000 approves itself; to Rs 1 lakh the plant head; above that the CFO. A purchase order to Rs 1 lakh is
+# issued by the rule unless it needs a person, to Rs 5 lakh the purchase head approves, above that the CFO. Capital
+# additions are also seen by the purchase head.
+approval_rules: |
+  rule_code,document,min_value,max_value,category_code,department_code,location_code,spend_type,approver_chain,version,effective_from,effective_to
+  REQ-01,request,0.00,10000.00,ANY,ANY,ANY,ANY,auto,1,2025-04-01,
+  REQ-02,request,10000.01,100000.00,ANY,ANY,ANY,ANY,plant_head,1,2025-04-01,
+  REQ-03,request,100000.01,999999999.00,ANY,ANY,ANY,ANY,cfo,1,2025-04-01,
+  REQ-04,request,100000.01,999999999.00,ANY,ANY,ANY,capex,+purchase_head,1,2025-04-01,
+  PO-01,po,0.00,100000.00,ANY,ANY,ANY,ANY,auto,1,2025-04-01,
+  PO-02,po,100000.01,500000.00,ANY,ANY,ANY,ANY,purchase_head,1,2025-04-01,
+  PO-03,po,500000.01,999999999.00,ANY,ANY,ANY,ANY,cfo,1,2025-04-01,
+  POA-01,po_amendment,0.00,100000.00,ANY,ANY,ANY,ANY,auto,1,2025-04-01,
+  POA-02,po_amendment,100000.01,500000.00,ANY,ANY,ANY,ANY,purchase_head,1,2025-04-01,
+  POA-03,po_amendment,500000.01,999999999.00,ANY,ANY,ANY,ANY,cfo,1,2025-04-01,
+  VAR-01,price_variance,0.00,999999999.00,ANY,ANY,ANY,ANY,purchase_head,1,2025-04-01,
+  SC-01,short_close,0.00,25000.00,ANY,ANY,ANY,ANY,auto,1,2025-04-01,
+  SC-02,short_close,25000.01,500000.00,ANY,ANY,ANY,ANY,purchase_head,1,2025-04-01,
+  SC-03,short_close,500000.01,999999999.00,ANY,ANY,ANY,ANY,cfo,1,2025-04-01,
+  PAY-01,payment_run,0.00,999999999.00,ANY,ANY,ANY,ANY,cfo,1,2025-04-01,
+  ADV-01,advance,0.00,999999999.00,ANY,ANY,ANY,ANY,purchase_head,1,2025-04-01,
+  SUP-01,supplier_activation,0.00,999999999.00,ANY,ANY,ANY,ANY,cfo,1,2025-04-01,
+  FWD-01,forward_buy,0.00,999999999.00,ANY,ANY,ANY,ANY,purchase_head,1,2025-04-01,
+  NPO-01,non_po_invoice,0.00,50000.00,ANY,ANY,ANY,ANY,auto,1,2025-04-01,
+  NPO-02,non_po_invoice,50000.01,500000.00,ANY,ANY,ANY,ANY,finance_controller,1,2025-04-01,
+  NPO-03,non_po_invoice,500000.01,999999999.00,ANY,ANY,ANY,ANY,cfo,1,2025-04-01,
+
+autonomy:
+  po.issue: auto
+
+settings:
+  - [budget_policy, block, Budget check result when a request exceeds the available budget (warn or block)]
+  - [budget_warn_pct, "90", A request that brings the budget used to this percent or more carries a warning]
+  - [budget_block_pct, "100", A request that brings the budget used above this percent is over budget]
+  - [combine_window_days, "5", Shortfall and restock lines for the same item and place needed within this many days are one requisition line]
+  - [duplicate_window_days, "10", A request for the same item and place within this many days is a possible duplicate]
+  - [split_order_window_days, "7", Requests to the same supplier or category within this window are summed to detect split orders]
+  - [default_rfq_response_days, "4", Working days suppliers get to respond to an RFQ]
+  - [rfq_reminder_after_days, "2", Working days after which a silent supplier is reminded]
+  - [supplier_ack_due_days, "2", Working days within which a PO acknowledgement is expected]
+  - [supplier_chase_days, "3", Working days between reminders to acknowledge an order]
+  - [supplier_chase_max, "3", Reminders to acknowledge one version of an order at most]
+  - [delivery_reminder_before_days, "2", Working days before the promised date a supplier is reminded (once)]
+  - [delivery_overdue_after_days, "1", Working days after a missed promised date the first reminder goes]
+  - [delivery_overdue_every_days, "3", Working days between further reminders about a missed delivery]
+  - [delivery_overdue_max, "3", Reminders about a missed delivery at most]
+  - [receiving_buffer_days, "1", Working days a receipt needs for unloading and the quality check (rule Q17)]
+  - [price_band_pct, "12", A quote deviating more than this percent from the request's estimate is flagged]
+  - [cost_of_capital_pct, "12", Used for early-payment discount decisions]
+  - [min_quotes_default, "2", Minimum quotes when the category does not say]
+  - [approval_reminder_hours, "24", Hours before an approver is reminded (one working day)]
+  - [approval_reminder_days, "1", Working days before a request approver is reminded by email (once)]
+  - [approval_escalation_days, "2", Working days before a waiting request approval escalates]
+  - [approval_otp_above, "500000.00", "Approving a purchase order above this value needs a code sent to the approver"]
+  - [auto_approve_requires_budget, "true", Auto-approval only when budget is available]
+  - [po_send_requires_confirmation, "true", A person confirms before a PO is sent to a supplier]
+  - [payment_run_otp_above, "0.00", "Approving a payment run above this total needs a one-time code"]
+  - [tds_auto_confirm_zero, "true", "A zero TDS under the item category's own section needs no confirmation"]
+  - [rtgs_from, "200000.00", "A payment above this goes by RTGS, else NEFT"]
+  - [grn_edit_window_days, "2", Working days after posting in which the store may reverse a goods receipt]
+  - [invoice_receipt_mailbox, invoices@veridian.example, Mailbox where supplier invoices arrive]
+  - [request_mailbox, requests@veridian.example, Mailbox where staff email requests]
+  - [purchase_mailbox, purchase@veridian.example, Mailbox buyers use for supplier correspondence]
+  - [tds_applicable_on_goods, "true", Buyer turnover is above Rs 10 crore so TDS on purchase of goods applies]
+  - [msme_max_days, "45", Most days a micro or small supplier may be paid in when agreed in writing (MSMED Act s.15)]
+  - [msme_no_agreement_days, "15", Days a micro or small supplier must be paid in without a written agreement]
+  - [msme_warn_days, "7", Invoices of small suppliers reaching their deadline within this many days are listed]
+  - [non_po_duplicate_window_days, "7", "A bill without an order with the same supplier, category and total within this window is asked about"]
+  - [ppv_recognition, invoice, "When accounting PPV is recognised: invoice (default), receipt or both"]
+  - [accounts_export_format, generic_csv, The accounting export file format]
+
+# Versioned as a set. A weight tolerance at receipt is the FMCG one: bagged flour loses a little in handling; an
+# invoice may not exceed what was received.
+tolerances:
+  - version: 1
+    effective_from: "2000-01-01"
+    note: Set up with the company
+    values:
+      - [price_pct, "2.00", Invoice price above PO price by this percent is within tolerance]
+      - [price_abs, "500.00", And at most this many rupees per line]
+      - [qty_pct, "0.00", Invoiced quantity above received quantity is not allowed]
+      - [tax_line_abs, "1.00", GST on an invoice line may differ from the order's by at most this many rupees per tax]
+      - [small_diff_abs, "100.00", Total invoice difference up to this amount is accepted]
+      - [receipt_over_pct, "0.50", Receipt above ordered quantity by this percent is accepted (weighing tolerance)]
+      - [supplier_change_pct, "5.00", Supplier quantity change noted by the agent up to this percent]
+      - [supplier_price_pct, "2.00", Supplier price rise a buyer may accept up to this percent]
+      - [supplier_date_days, "3", Supplier delivery date slip accepted by the agent up to this many days]
+      - [gstr2b_diff_abs, "1.00", GSTR-2B and our books agree when each tax head and taxable value differ by at most this]
+
+price_thresholds:
+  gap_pct: "5.0000"
+  gap_inr_per_unit: "2.00"
+  min_saving_inr: "25000.00"
+  evidence_max_age_days: 45
+  min_sources: 1
+  expiry_review_days: 60
+  note: Recommended default, needs validation (O2)
+
+budgets:
+  periods: ["2025-11", "2028-03"]
+  policy: block
+  next_year: {from: "2027-04", rise_pct: "8", round_to: "10000"}
+  locks: {through: "2026-10", by: U07, reason: Month-end close, day: 10, time: "18:00"}
+  per_month:
+    CC-RM: {total: "4000000.00", gl: {"1410": "3200000.00", "1420": "800000.00"}}
+    CC-PRD: {total: "500000.00", gl: {"5101": "300000.00", "5102": "150000.00", "5120": "50000.00"}}
+    CC-QA: {total: "150000.00", gl: {"5580": "120000.00", "5320": "30000.00"}}
+    CC-MNT: {total: "250000.00", gl: {"5240": "150000.00", "1430": "100000.00"}}
+    CC-ADM: {total: "200000.00", gl: {"5320": "50000.00", "5340": "60000.00", "5350": "70000.00", "5460": "20000.00"}}
+  per_location:
+    PLT-BLR: {total: "5100000.00", gl: {"1410": "3200000.00", "1420": "800000.00", "5101": "300000.00", "5102": "150000.00", "5120": "50000.00", "5580": "120000.00", "5320": "80000.00", "5240": "150000.00", "1430": "100000.00", "5340": "60000.00", "5350": "70000.00", "5460": "20000.00"}}
+
+categories:
+  # inspection: every goods receipt is checked before its batch is used; certificate: the batch arrives with a COA
+  - {code: RM, name: Raw materials, kind: goods, gl: 1410, stocked: true, approval_category: materials, tds: 194Q, buyer: U03, inspection: true, certificate: true, docs: "gst_cert;pan;fssai_licence"}
+  - {code: PM, name: Packaging materials, kind: goods, gl: 1420, stocked: true, approval_category: materials, tds: 194Q, buyer: U04, inspection: true, docs: "gst_cert;pan;fssai_licence"}
+  - {code: FGM, name: Finished goods and dough, kind: goods, gl: 1410, stocked: true, approval_category: materials, tds: 194Q, buyer: U03}
+  - {code: MRO, name: Engineering spares, kind: goods, gl: 1430, stocked: true, approval_category: mro, tds: 194Q, buyer: U03}
+  - {code: SRV, name: Job work and services, kind: service, gl: 5240, stocked: false, approval_category: services, tds: 194C, buyer: U03}
+  - {code: UTL, name: Utilities and telecom, kind: service, gl: 5460, stocked: false, approval_category: services, tds: 194J(a), buyer: U04}
+  - {code: PRF, name: Professional fees, kind: service, gl: 5410, stocked: false, approval_category: services, tds: 194J(b), buyer: U08}
+
+non_po_rules:
+  - {category: UTL, version: 1, effective_from: "2025-04-01", enabled: true, max_value: "50000.00", supporting_doc: "", note: Broadband at the plant}
+  - {category: PRF, version: 1, effective_from: "2025-04-01", enabled: true, max_value: "200000.00", supporting_doc: Engagement letter, note: Statutory audit}
+
+# gst: [rate before 22 Sep 2025, rate from then] from data/reference; on_hand: opening stock at the plant; reorder:
+# [reorder point, order up to] (min-max planning, no safety stock); batch: the item is kept by batch with dates.
+items:
+  # ---- raw materials (25) ----
+  - {code: RM-MAIDA, name: Refined wheat flour (maida), description: Bakery maida, 50 kg bags, category: RM, unit: KGS, hsn: "1101", gst: [5, 5], price: "38.50", lead: 7, on_hand: 0, batch: true, moq: 1000, shelf_days: 90}
+  - {code: RM-SUGAR, name: Refined cane sugar (powdered), description: Fine powdered sugar, 50 kg bags, category: RM, unit: KGS, hsn: "1701", gst: [5, 5], price: "46.00", lead: 10, on_hand: 0, batch: true, moq: 1000, shelf_days: 365}
+  - {code: RM-PALM, name: Bakery shortening (palm oil), description: Refined palm oil shortening, 15 kg tins, category: RM, unit: KGS, hsn: "1511", gst: [5, 5], price: "112.00", lead: 12, on_hand: 0, batch: true, moq: 500, shelf_days: 180}
+  - {code: RM-BUTTER, name: Butter, description: Table butter, 25 kg cartons, cold store, category: RM, unit: KGS, hsn: "0405", gst: [5, 5], price: "545.00", lead: 7, on_hand: 0, batch: true, moq: 100, shelf_days: 180}
+  - {code: RM-GLUCOSE, name: Liquid glucose, description: Liquid glucose 80 DE, 300 kg drums, category: RM, unit: KGS, hsn: "1702", gst: [18, 5], price: "58.00", lead: 10, on_hand: 0, batch: true, moq: 300, shelf_days: 180}
+  - {code: RM-SMP, name: Skimmed milk powder, description: Skimmed milk powder, 25 kg bags, category: RM, unit: KGS, hsn: "040210", gst: [5, 5], price: "285.00", lead: 15, on_hand: 0, batch: true, moq: 250, shelf_days: 270}
+  - {code: RM-COCOA, name: Cocoa powder, description: Alkalised cocoa powder, 25 kg bags, category: RM, unit: KGS, hsn: "1805", gst: [5, 5], price: "320.00", lead: 15, on_hand: 0, batch: true, moq: 100, shelf_days: 365}
+  - {code: RM-CHIPS, name: Compound chocolate chips, description: Dark compound chips, 20 kg boxes, category: RM, unit: KGS, hsn: "1806", gst: [18, 5], price: "210.00", lead: 15, on_hand: 20, batch: true, moq: 50, shelf_days: 270}
+  - {code: RM-CASHEW, name: Cashew bits, description: Broken cashew kernels, 10 kg tins, category: RM, unit: KGS, hsn: "0801", gst: [5, 5], price: "780.00", lead: 12, on_hand: 20, batch: true, moq: 50, shelf_days: 180}
+  - {code: RM-SALT, name: Iodised salt, description: Free-flowing iodised salt, 50 kg bags, category: RM, unit: KGS, hsn: "2501", gst: [0, 0], price: "9.00", lead: 5, on_hand: 100, batch: true, moq: 100, shelf_days: 730}
+  - {code: RM-SODA, name: Sodium bicarbonate, description: Food grade sodium bicarbonate, 25 kg bags, category: RM, unit: KGS, hsn: "2836", gst: [18, 18], price: "42.00", lead: 8, on_hand: 20, batch: true, moq: 25, shelf_days: 730}
+  - {code: RM-AMMON, name: Ammonium bicarbonate, description: Food grade ammonium bicarbonate, 25 kg bags, category: RM, unit: KGS, hsn: "2836", gst: [18, 18], price: "68.00", lead: 8, on_hand: 10, batch: true, moq: 25, shelf_days: 730}
+  - {code: RM-LECITHIN, name: Soya lecithin, description: Soya lecithin emulsifier, 25 kg bags, category: RM, unit: KGS, hsn: "2923", gst: [18, 18], price: "155.00", lead: 12, on_hand: 5, batch: true, moq: 25, shelf_days: 365}
+  - {code: RM-FLAVOUR, name: Vanilla flavour, description: Vanilla flavour, 5 litre cans, category: RM, unit: LTR, hsn: "3302", gst: [18, 18], price: "950.00", lead: 10, on_hand: 20, batch: true, moq: 5, shelf_days: 365}
+  - {code: RM-COLOUR, name: Caramel colour, description: Caramel colour (E150), 5 litre cans, category: RM, unit: LTR, hsn: "3204", gst: [18, 18], price: "410.00", lead: 10, on_hand: 10, batch: true, moq: 5, shelf_days: 365}
+  - {code: RM-VITMIX, name: Vitamin and mineral premix, description: Fortification premix for biscuits, 5 kg packs, category: RM, unit: KGS, hsn: "2106", gst: [18, 18], price: "1200.00", lead: 20, on_hand: 2, batch: true, moq: 5, shelf_days: 365}
+  - {code: RM-CORNFLOUR, name: Corn flour, description: Maize starch, 50 kg bags, category: RM, unit: KGS, hsn: "1108", gst: [5, 5], price: "42.00", lead: 7, on_hand: 60, batch: true, moq: 100, shelf_days: 180}
+  - {code: RM-DOUGHCOND, name: Dough conditioner, description: Dough conditioner (SMS blend), 25 kg bags, category: RM, unit: KGS, hsn: "3824", gst: [18, 18], price: "210.00", lead: 12, on_hand: 0, batch: true, moq: 25, shelf_days: 365}
+  - {code: RM-CITRIC, name: Citric acid, description: Food grade citric acid, 25 kg bags, category: RM, unit: KGS, hsn: "2918", gst: [18, 18], price: "95.00", lead: 10, on_hand: 0, batch: true, moq: 25, shelf_days: 730}
+  - {code: RM-WHEAT, name: Whole wheat atta, description: Whole wheat flour, 50 kg bags, category: RM, unit: KGS, hsn: "1101", gst: [5, 5], price: "41.00", lead: 7, on_hand: 100, batch: true, moq: 100, shelf_days: 60}
+  - {code: RM-RAISIN, name: Raisins, description: Golden raisins, 12 kg cartons, category: RM, unit: KGS, hsn: "0806", gst: [5, 5], price: "260.00", lead: 10, on_hand: 0, batch: true, moq: 50, shelf_days: 180}
+  - {code: RM-COCONUT, name: Desiccated coconut, description: Desiccated coconut powder, 10 kg bags, category: RM, unit: KGS, hsn: "0801", gst: [5, 5], price: "310.00", lead: 12, on_hand: 10, batch: true, moq: 25, shelf_days: 180}
+  - {code: RM-HONEY, name: Honey, description: Natural honey, 20 kg drums, category: RM, unit: KGS, hsn: "0409", gst: [5, 5], price: "340.00", lead: 12, on_hand: 0, reorder: [20, 80], batch: true, moq: 20, shelf_days: 365}
+  - {code: RM-WHEY, name: Whey powder, description: Sweet whey powder, 25 kg bags, category: RM, unit: KGS, hsn: "0404", gst: [5, 5], price: "190.00", lead: 15, on_hand: 10, batch: true, moq: 25, shelf_days: 270}
+  - {code: RM-OATS, name: Rolled oats, description: Rolled oats for the oat line, 25 kg bags, category: RM, unit: KGS, hsn: "1104", gst: [5, 5], price: "95.00", lead: 10, on_hand: 0, reorder: [50, 200], batch: true, moq: 50, shelf_days: 120}
+
+  # ---- packaging materials (15) ----
+  - {code: PK-LAM-CC, name: Printed laminate roll, choco chip 75 g, description: BOPP/metallised printed laminate, artwork CC-75, category: PM, unit: KGS, hsn: "3920", gst: [18, 18], price: "236.00", lead: 21, on_hand: 100, moq: 200}
+  - {code: PK-LAM-BT, name: Printed laminate roll, butter 150 g, description: Printed laminate, artwork BT-150, category: PM, unit: KGS, hsn: "3920", gst: [18, 18], price: "228.00", lead: 21, on_hand: 300, moq: 200}
+  - {code: PK-LAM-CS, name: Printed laminate roll, cashew 100 g, description: Printed laminate, artwork CS-100, category: PM, unit: KGS, hsn: "3920", gst: [18, 18], price: "240.00", lead: 21, on_hand: 50, moq: 200}
+  - {code: PK-LAM-GLU, name: Printed laminate roll, glucose 250 g, description: Printed laminate, artwork GL-250 family pack, category: PM, unit: KGS, hsn: "3920", gst: [18, 18], price: "215.00", lead: 21, on_hand: 200, moq: 200}
+  - {code: PK-CART-CC, name: Mono carton, choco chip 75 g, description: Printed mono carton, artwork CC-75, category: PM, unit: NOS, hsn: "481910", gst: [12, 5], price: "1.85", lead: 14, on_hand: 10000, moq: 5000}
+  - {code: PK-CART-BT, name: Mono carton, butter 150 g, description: Printed mono carton, artwork BT-150, category: PM, unit: NOS, hsn: "481910", gst: [12, 5], price: "2.35", lead: 14, on_hand: 8000, moq: 5000}
+  - {code: PK-CART-CS, name: Mono carton, cashew 100 g, description: Printed mono carton, artwork CS-100, category: PM, unit: NOS, hsn: "481910", gst: [12, 5], price: "2.05", lead: 14, on_hand: 6000, moq: 5000}
+  - {code: PK-SHIP-24, name: Corrugated shipper, 24 pack, description: 5-ply CFC shipper for 24 retail packs, category: PM, unit: NOS, hsn: "481910", gst: [12, 5], price: "18.50", lead: 14, on_hand: 1000, moq: 500}
+  - {code: PK-SHIP-12, name: Corrugated shipper, 12 pack, description: 5-ply CFC shipper for 12 retail packs, category: PM, unit: NOS, hsn: "481910", gst: [12, 5], price: "21.00", lead: 14, on_hand: 800, moq: 500}
+  - {code: PK-TRAY, name: Tray and liner, description: Printed tray liner inside the shipper, category: PM, unit: NOS, hsn: "481910", gst: [12, 5], price: "1.20", lead: 14, on_hand: 600, moq: 1000}
+  - {code: PK-TAPE, name: BOPP tape, description: Printed BOPP packing tape, 65 m roll, category: PM, unit: NOS, hsn: "3919", gst: [18, 18], price: "42.00", lead: 10, on_hand: 30, moq: 24}
+  - {code: PK-LABEL, name: Batch label, description: Batch and best-before label, category: PM, unit: NOS, hsn: "4821", gst: [18, 18], price: "0.35", lead: 10, on_hand: 20000, moq: 10000}
+  - {code: PK-SHRINK, name: Shrink film, description: Printed shrink film for the family pack tray, category: PM, unit: KGS, hsn: "3920", gst: [18, 18], price: "165.00", lead: 14, on_hand: 100, moq: 50}
+  - {code: PK-INK, name: Coding ink cartridge, description: Ink cartridge for the date coder, category: PM, unit: NOS, hsn: "3215", gst: [18, 18], price: "850.00", lead: 10, on_hand: 6, moq: 4}
+  - {code: PK-CORNER, name: Corner protector, description: Paper corner protector for pallets, category: PM, unit: NOS, hsn: "481910", gst: [12, 5], price: "2.10", lead: 14, on_hand: 500, moq: 200}
+  # a printing cylinder for a new artwork is bought once and not stocked: it goes to the printer, not the store
+  - {code: PK-PLATE-CC, name: Printing cylinder, choco chip 75 g artwork, description: Engraved gravure cylinder for the CC-75 laminate, category: PM, gl: 5320, unit: NOS, hsn: "844250", gst: [18, 18], price: "9800.00", lead: 21}
+
+  # ---- made items: four SKUs and their doughs (not stocked: the store holds materials) ----
+  - {code: FG-CC-75, name: Choco chip cookies 75 g (case of 24), description: Retail case of 24 x 75 g packs, category: FGM, unit: CTN, hsn: "1905", gst: [18, 5], price: "780.00", lead: 2, batch: true}
+  - {code: FG-BT-150, name: Butter cookies 150 g (case of 12), description: Retail case of 12 x 150 g packs, category: FGM, unit: CTN, hsn: "1905", gst: [18, 5], price: "1080.00", lead: 2, batch: true}
+  - {code: FG-CS-100, name: Cashew cookies 100 g (case of 24), description: Retail case of 24 x 100 g packs, category: FGM, unit: CTN, hsn: "1905", gst: [18, 5], price: "900.00", lead: 2, batch: true}
+  - {code: FG-GL-250, name: Glucose biscuits 250 g family pack (case of 12), description: Retail case of 12 x 250 g family packs, category: FGM, unit: CTN, hsn: "1905", gst: [18, 5], price: "640.00", lead: 2, batch: true}
+  - {code: SF-CC, name: Choco chip dough, description: Mixed dough for the choco chip line, per kg, category: FGM, unit: KGS, hsn: "1901", gst: [18, 5], price: "95.00", lead: 1, batch: true}
+  - {code: SF-BT, name: Butter dough, description: Mixed dough for the butter cookie line, per kg, category: FGM, unit: KGS, hsn: "1901", gst: [18, 5], price: "160.00", lead: 1, batch: true}
+  - {code: SF-CS, name: Cashew dough, description: Mixed dough for the cashew cookie line, per kg, category: FGM, unit: KGS, hsn: "1901", gst: [18, 5], price: "120.00", lead: 1, batch: true}
+  - {code: SF-GL, name: Glucose dough, description: Mixed dough for the glucose biscuit line, per kg, category: FGM, unit: KGS, hsn: "1901", gst: [18, 5], price: "62.00", lead: 1, batch: true}
+
+  # ---- services ----
+  - {code: SV-01, name: Co-packing of the glucose family pack, description: Co-packing job work at Tumakuru, per case, category: SRV, kind: service, unit: CTN, hsn: "998873", gst: [18, 18], gst_confidence: SECONDARY, price: "34.00", lead: 5}
+  - {code: SV-02, name: Housekeeping, description: Plant housekeeping and sanitation, per month, category: SRV, kind: service, unit: OTH, hsn: "998533", gst: [18, 18], gst_confidence: SECONDARY, price: "78000.00", lead: 1}
+  - {code: SV-03, name: Pest control, description: Pest control and fumigation, per quarter, category: SRV, kind: service, unit: OTH, hsn: "998531", gst: [18, 18], gst_confidence: SECONDARY, price: "18000.00", lead: 2}
+  - {code: SV-04, name: Broadband, description: Plant broadband and leased line, per month, category: UTL, kind: service, unit: OTH, hsn: "998414", gst: [18, 18], gst_confidence: SECONDARY, price: "24000.00", lead: 1}
+  - {code: SV-05, name: Statutory audit, description: Statutory audit fee, per year, category: PRF, kind: service, unit: OTH, hsn: "998221", gst: [18, 18], gst_confidence: SECONDARY, price: "150000.00", lead: 5}
+
+# hsn_digits follows turnover (6 digits above Rs 5 crore); agreed_days is the written MSME agreement; documents: extra
+# documents on file (the FSSAI licence every food supplier must carry).
+suppliers:
+  - {code: SUP-001, name: Cauvery Roller Flour Mills, form: pvt_ltd, pan: CAURF0000M, state: "29", city: Bengaluru, pincode: "560058", e_invoice: true, hsn_digits: "6", msme: small, udyam: UDYAM-KR-00-200001, agreed_days: 45, terms: NET45, turnover: 20-100cr, bank: HDFC, domain: cauveryflour, categories: [RM], documents: [[fssai_licence, "11223344556677", "2024-04-01", "2029-03-31"]], contacts: [{name: Order Desk, role: orders, email: orders@cauveryflour.example, phone: "+91 00000 90201"}]}
+  - {code: SUP-002, name: Tungabhadra Sugar Works, form: pvt_ltd, pan: TUNGS0000W, state: "29", city: Bellary, pincode: "583101", e_invoice: true, hsn_digits: "6", msme: none, terms: NET30, turnover: 100-500cr, bank: SBI, domain: tungabhadrasugar, categories: [RM], documents: [[fssai_licence, "11223344556678", "2024-10-01", "2029-09-30"]]}
+  - {code: SUP-003, name: Coastal Oils and Fats Pvt Ltd, form: pvt_ltd, pan: COASF0000P, state: "29", city: Mangaluru, pincode: "575003", e_invoice: true, hsn_digits: "6", msme: none, terms: NET30, turnover: 100-500cr, bank: ICICI, domain: coastaloils, categories: [RM], documents: [[fssai_licence, "11223344556679", "2025-01-15", "2030-01-14"]]}
+  - {code: SUP-004, name: Nandini Dairy Ingredients, form: co_op, pan: NANDD0000I, state: "29", city: Bengaluru, pincode: "560054", e_invoice: false, hsn_digits: "6", msme: none, terms: NET30, turnover: 100-500cr, bank: KOTAK, domain: nandinidairy, categories: [RM], documents: [[fssai_licence, "11223344556680", "2024-06-01", "2029-05-31"]]}
+  - {code: SUP-005, name: Malabar Cocoa Traders, form: partnership, pan: MALFC0000T, state: "29", city: Bengaluru, pincode: "560043", e_invoice: false, hsn_digits: "4", msme: small, udyam: UDYAM-KR-00-200005, agreed_days: 45, terms: NET45, turnover: 5-20cr, bank: AXIS, domain: malabarcocoa, categories: [RM], documents: [[fssai_licence, "11223344556681", "2025-03-01", "2030-02-28"]]}
+  - {code: SUP-006, name: Konkan Cashew Processors, form: proprietorship, pan: KONKC0000C, state: "29", city: Udupi, pincode: "576101", e_invoice: false, hsn_digits: "4", msme: micro, udyam: UDYAM-KR-00-200006, agreed_days: 45, terms: NET45, turnover: 1.5-5cr, bank: SBI, domain: konkancashew, categories: [RM], documents: [[fssai_licence, "11223344556682", "2025-02-01", "2030-01-31"]]}
+  - {code: SUP-007, name: Deccan Ingredients and Chemicals, form: pvt_ltd, pan: DECIC0000S, state: "29", city: Bengaluru, pincode: "560068", e_invoice: false, hsn_digits: "6", msme: none, terms: NET30, turnover: 20-100cr, bank: HDFC, domain: deccaningredients, categories: [RM, MRO], documents: [[fssai_licence, "11223344556683", "2024-11-01", "2029-10-31"]]}
+  - {code: SUP-008, name: Srirangam Print Pack Pvt Ltd, form: pvt_ltd, pan: SRIPP0000P, state: "29", city: Bengaluru, pincode: "560073", e_invoice: true, hsn_digits: "6", msme: none, terms: NET30, turnover: 20-100cr, bank: ICICI, domain: srirangamprint, categories: [PM], documents: [[fssai_licence, "11223344556684", "2025-04-01", "2030-03-31"]]}
+  - {code: SUP-009, name: Vijayanagar Cartons, form: pvt_ltd, pan: VIJAC0000N, state: "29", city: Bengaluru, pincode: "560091", e_invoice: false, hsn_digits: "6", msme: small, udyam: UDYAM-KR-00-200009, agreed_days: 45, terms: NET45, turnover: 5-20cr, bank: AXIS, domain: vijayanagarcartons, categories: [PM], documents: [[fssai_licence, "11223344556685", "2024-08-01", "2029-07-31"]]}
+  - {code: SUP-010, name: Peenya Packaging Solutions Pvt Ltd, form: pvt_ltd, pan: PEENP0000L, state: "29", city: Bengaluru, pincode: "560058", e_invoice: true, hsn_digits: "6", msme: small, udyam: UDYAM-KR-00-200010, agreed_days: 45, terms: NET45, turnover: 5-20cr, bank: HDFC, domain: peenyapackaging, categories: [PM], documents: [[fssai_licence, "11223344556686", "2025-01-01", "2029-12-31"]]}
+  - {code: SUP-011, name: Bengaluru Tapes and Labels, form: proprietorship, pan: BENTL0000T, state: "29", city: Bengaluru, pincode: "560022", e_invoice: false, hsn_digits: "4", msme: micro, udyam: UDYAM-KR-00-200011, agreed_days: 45, terms: NET45, turnover: 1.5-5cr, bank: KOTAK, domain: bengalurutapes, categories: [PM], documents: [[fssai_licence, "11223344556687", "2025-05-01", "2030-04-30"]]}
+  - {code: SUP-012, name: Astra Facility Services Pvt Ltd, form: pvt_ltd, pan: ASTFS0000F, state: "29", city: Bengaluru, pincode: "560103", e_invoice: true, hsn_digits: "6", msme: none, terms: NET30, turnover: 5-20cr, bank: ICICI, domain: astrafacility, categories: [SRV], tds: 194C}
+  - {code: SUP-013, name: Sahyadri Co-pack Pvt Ltd, form: pvt_ltd, pan: SAHCP0000K, state: "29", city: Tumakuru, pincode: "572106", e_invoice: false, hsn_digits: "6", msme: small, udyam: UDYAM-KR-00-200013, agreed_days: 45, terms: NET45, turnover: 1.5-5cr, bank: SBI, domain: sahyadricopack, categories: [SRV], tds: 194C}
+  - {code: SUP-014, name: Nandi Broadband Pvt Ltd, form: pvt_ltd, pan: NANDB0000F, state: "29", city: Bengaluru, pincode: "560001", e_invoice: false, hsn_digits: "6", msme: none, terms: NET30, turnover: 1.5-5cr, bank: SBI, domain: nandibroadband, categories: [UTL], contact_email: billing@nandibroadband.example, phone: "+91 00000 90214"}
+  - {code: SUP-015, name: Rao and Iyer Chartered Accountants, form: partnership, pan: RAOFC0000I, state: "29", city: Bengaluru, pincode: "560004", e_invoice: false, hsn_digits: "6", msme: micro, udyam: UDYAM-KR-00-200015, agreed_days: 30, terms: NET45, turnover: 1.5-5cr, bank: ICICI, domain: raoiyer, categories: [PRF], contact_email: accounts@raoiyer.example, phone: "+91 00000 90215"}
+  # a prospect registered by the packaging buyer to quote for a new laminate artwork: papers uploaded, not yet checked
+  - {code: SUP-016, name: Kanakapura Flexi Films Pvt Ltd, form: pvt_ltd, pan: KANFF0000P, state: "29", city: Kanakapura, pincode: "562117", e_invoice: false, hsn_digits: "6", msme: none, terms: NET30, turnover: 1.5-5cr, bank: BOM, domain: kanakapuraflexi, categories: [PM], status: prospect, registered_by: U04, registered_on: "2026-11-02", documents: [[fssai_licence, "11223344556688", "2026-10-01", "2031-09-30"]]}
+
+# one rate contract per commodity, each with the supplier's revised rates waiting for a second person (D48)
+contracts:
+  - code: CNT-0001
+    supplier: SUP-002
+    type: rate_contract
+    valid_from: "2026-04-01"
+    valid_to: "2027-03-31"
+    max_value: "8000000.00"
+    terms: NET30
+    lead: 10
+    region: KA
+    prices: {RM-SUGAR: "46.00"}
+    revisions:
+      - {version: 2, valid_from: "2027-01-01", prices: {RM-SUGAR: "47.30"}}  # the mill's revision, +2.8%
+  - code: CNT-0002
+    supplier: SUP-003
+    type: rate_contract
+    valid_from: "2026-04-01"
+    valid_to: "2027-03-31"
+    max_value: "6000000.00"
+    terms: NET30
+    lead: 12
+    region: KA
+    prices: {RM-PALM: "112.00"}
+    revisions:
+      - {version: 2, valid_from: "2027-01-01", prices: {RM-PALM: "116.50"}}  # palm oil rises with the import duty
+  - code: CNT-0003
+    supplier: SUP-001
+    type: rate_contract
+    valid_from: "2026-04-01"
+    valid_to: "2027-03-31"
+    max_value: "5000000.00"
+    terms: NET45
+    lead: 7
+    region: KA
+    prices: {RM-MAIDA: "38.50"}
+    revisions:
+      - {version: 2, valid_from: "2027-01-01", prices: {RM-MAIDA: "39.70"}}  # wheat up 3.1%
+
+price_records:
+  - {supplier: SUP-001, lead: 7, region: KA, prices: {RM-WHEAT: "41.00", RM-CORNFLOUR: "42.00"}}
+  - {supplier: SUP-004, lead: 7, prices: {RM-BUTTER: "545.00", RM-SMP: "285.00", RM-WHEY: "190.00"}}
+  - {supplier: SUP-005, lead: 15, prices: {RM-COCOA: "320.00", RM-CHIPS: "210.00"}}
+  - {supplier: SUP-006, lead: 12, prices: {RM-CASHEW: "780.00", RM-RAISIN: "260.00", RM-COCONUT: "310.00", RM-HONEY: "340.00"}}
+  - {supplier: SUP-007, lead: 10, prices: {RM-GLUCOSE: "58.00", RM-SALT: "9.00", RM-SODA: "42.00", RM-AMMON: "68.00", RM-LECITHIN: "155.00", RM-FLAVOUR: "950.00", RM-COLOUR: "410.00", RM-VITMIX: "1200.00", RM-DOUGHCOND: "210.00", RM-CITRIC: "95.00", RM-OATS: "95.00"}}
+  - {supplier: SUP-008, lead: 21, region: KA, prices: {PK-LAM-CC: "236.00", PK-LAM-BT: "228.00", PK-LAM-CS: "240.00", PK-LAM-GLU: "215.00", PK-PLATE-CC: "9800.00"}}
+  - {supplier: SUP-009, lead: 14, region: KA, prices: {PK-CART-CC: "1.85", PK-CART-BT: "2.35", PK-CART-CS: "2.05", PK-SHIP-24: "18.50", PK-SHIP-12: "21.00", PK-TRAY: "1.20", PK-CORNER: "2.10"}}
+  - {supplier: SUP-010, lead: 14, region: KA, prices: {PK-CART-CC: "1.88", PK-SHIP-24: "18.80"}}
+  - {supplier: SUP-011, lead: 10, prices: {PK-TAPE: "42.00", PK-LABEL: "0.35", PK-SHRINK: "165.00", PK-INK: "850.00", PK-PLATE-CC: "10500.00"}}
+  - {supplier: SUP-012, lead: 1, prices: {SV-02: "78000.00", SV-03: "18000.00"}}
+  - {supplier: SUP-013, lead: 5, region: KA, prices: {SV-01: "34.00"}}
+  - {supplier: SUP-014, lead: 1, prices: {SV-04: "24000.00"}}
+  - {supplier: SUP-015, lead: 5, prices: {SV-05: "150000.00"}}
+
+# Market evidence for the price review (D52): monthly, effective on the month's last day, entered by the raw-material
+# buyer and verified by the purchase head. The sources and the numbers are fictional, made up for the demo.
+benchmarks:
+  entered_by: U03
+  verified_by: U08
+  series:
+    - item: RM-SUGAR
+      uom: KGS
+      basis: delivered
+      region: KA
+      source_kind: index
+      source_name: Karnataka sugar mill gate price (monthly average), Bengaluru commodities bulletin
+      source_ref: Bengaluru sugar bulletin {month}
+      prices: ["45.10", "45.40", "45.20", "45.80", "46.10", "45.90", "46.30", "46.00", "46.40", "46.20", "46.60", "46.50"]
+    - item: RM-PALM
+      uom: KGS
+      basis: delivered
+      region: KA
+      source_kind: price_list
+      source_name: Palm shortening import parity list, Mangaluru traders
+      source_ref: Mangaluru palm list {month}
+      prices: ["109.50", "110.20", "109.80", "111.00", "111.80", "111.20", "112.00", "112.60", "112.10", "113.40", "113.00", "113.80"]
+
+# the ERP's own production plan for four December weeks: production orders as the platform's demand import reads them
+mrp_runs:
+  - {plan_no: MRP-2026-12, demand_plan: DP-2026-12, need_by: "2026-12-10", location_code: PLT-BLR, basis: gross}
+
+# ERP → MRP → store check → PR → RFQ: the plan, the formula bills, the stock, the open orders and the worked answer
+# that datagen/generator/erp_mrp.py writes to erp/. `batch` and `yield` make a formula bill: qty_per is per batch.
+mrp:
+  plant: PLT-BLR
+  department: PRD
+  bom_version: 1
+  bom_effective_from: "2026-04-01"
+  bom_status: active
+  plan:
+    - {order_no: MO-2627-0001, product: FG-CC-75, qty: "900", need_by: "2026-12-10", reason: "Diwali follow-on order SO-2627-0451: choco chip 75 g"}
+    - {order_no: MO-2627-0002, product: FG-BT-150, qty: "520", need_by: "2026-12-14", reason: "Modern trade order SO-2627-0458: butter cookies 150 g"}
+    - {order_no: MO-2627-0003, product: FG-GL-250, qty: "640", need_by: "2026-12-17", reason: "Family pack replenishment DP-2026-12: glucose 250 g"}
+    - {order_no: MO-2627-0004, product: FG-CS-100, qty: "360", need_by: "2026-12-21", reason: "Regional distributor order SO-2627-0463: cashew cookies 100 g"}
+  # made in batches (batch > 0): the plan is rounded to whole batches of batch x yield% good output
+  items:
+    FG-CC-75: {make_or_buy: make, low_level: 0, lot: "1", batch: "125", yield: "96"}
+    FG-BT-150: {make_or_buy: make, low_level: 0, lot: "1", batch: "100", yield: "96"}
+    FG-CS-100: {make_or_buy: make, low_level: 0, lot: "1", batch: "125", yield: "96"}
+    FG-GL-250: {make_or_buy: make, low_level: 0, lot: "1", batch: "100", yield: "96"}
+    SF-CC: {make_or_buy: make, low_level: 1, lot: "1", batch: "250", yield: "96"}
+    SF-BT: {make_or_buy: make, low_level: 1, lot: "1", batch: "250", yield: "96"}
+    SF-CS: {make_or_buy: make, low_level: 1, lot: "1", batch: "250", yield: "96"}
+    SF-GL: {make_or_buy: make, low_level: 1, lot: "1", batch: "250", yield: "96"}
+    RM-MAIDA: {make_or_buy: buy, low_level: 2, lot: "1000"}
+    RM-SUGAR: {make_or_buy: buy, low_level: 2, lot: "1000"}
+    RM-PALM: {make_or_buy: buy, low_level: 2, lot: "500"}
+    RM-BUTTER: {make_or_buy: buy, low_level: 2, lot: "100"}
+    RM-GLUCOSE: {make_or_buy: buy, low_level: 2, lot: "300"}
+    RM-SMP: {make_or_buy: buy, low_level: 2, lot: "250"}
+    RM-COCOA: {make_or_buy: buy, low_level: 2, lot: "100"}
+    RM-CHIPS: {make_or_buy: buy, low_level: 2, lot: "50"}
+    RM-CASHEW: {make_or_buy: buy, low_level: 2, lot: "50"}
+    RM-SALT: {make_or_buy: buy, low_level: 2, lot: "100"}
+    RM-SODA: {make_or_buy: buy, low_level: 2, lot: "25"}
+    RM-AMMON: {make_or_buy: buy, low_level: 2, lot: "25"}
+    RM-LECITHIN: {make_or_buy: buy, low_level: 2, lot: "25"}
+    RM-FLAVOUR: {make_or_buy: buy, low_level: 2, lot: "5"}
+    RM-COLOUR: {make_or_buy: buy, low_level: 2, lot: "10"}
+    RM-VITMIX: {make_or_buy: buy, low_level: 2, lot: "5"}
+    RM-CORNFLOUR: {make_or_buy: buy, low_level: 2, lot: "100"}
+    RM-DOUGHCOND: {make_or_buy: buy, low_level: 2, lot: "25"}
+    RM-CITRIC: {make_or_buy: buy, low_level: 2, lot: "25"}
+    RM-WHEAT: {make_or_buy: buy, low_level: 2, lot: "100"}
+    RM-RAISIN: {make_or_buy: buy, low_level: 2, lot: "50"}
+    RM-COCONUT: {make_or_buy: buy, low_level: 2, lot: "25"}
+    RM-WHEY: {make_or_buy: buy, low_level: 2, lot: "25"}
+    PK-LAM-CC: {make_or_buy: buy, low_level: 2, lot: "200"}
+    PK-LAM-BT: {make_or_buy: buy, low_level: 2, lot: "200"}
+    PK-LAM-CS: {make_or_buy: buy, low_level: 2, lot: "200"}
+    PK-LAM-GLU: {make_or_buy: buy, low_level: 2, lot: "200"}
+    PK-CART-CC: {make_or_buy: buy, low_level: 2, lot: "5000"}
+    PK-CART-BT: {make_or_buy: buy, low_level: 2, lot: "5000"}
+    PK-CART-CS: {make_or_buy: buy, low_level: 2, lot: "5000"}
+    PK-SHIP-24: {make_or_buy: buy, low_level: 2, lot: "500"}
+    PK-SHIP-12: {make_or_buy: buy, low_level: 2, lot: "500"}
+    PK-TRAY: {make_or_buy: buy, low_level: 2, lot: "1000"}
+    PK-TAPE: {make_or_buy: buy, low_level: 2, lot: "24"}
+    PK-LABEL: {make_or_buy: buy, low_level: 2, lot: "10000"}
+    PK-SHRINK: {make_or_buy: buy, low_level: 2, lot: "50"}
+  # the recipe: per 250 kg dough batch (yield 96%), then the SKU bill per case batch. The packaging lines of a SKU
+  # are part of its own bill; there is no separate packaging bill type.
+  bom:
+    SF-CC:
+      - {component: RM-MAIDA, qty_per: "119.5", scrap: "0"}
+      - {component: RM-SUGAR, qty_per: "55", scrap: "0.5"}
+      - {component: RM-PALM, qty_per: "40", scrap: "0"}
+      - {component: RM-GLUCOSE, qty_per: "12", scrap: "0"}
+      - {component: RM-SMP, qty_per: "8", scrap: "0"}
+      - {component: RM-COCOA, qty_per: "6", scrap: "0.5"}
+      - {component: RM-CHIPS, qty_per: "4", scrap: "1"}
+      - {component: RM-DOUGHCOND, qty_per: "0.5", scrap: "0"}
+      - {component: RM-SALT, qty_per: "1.5", scrap: "0"}
+      - {component: RM-SODA, qty_per: "1.2", scrap: "0"}
+      - {component: RM-AMMON, qty_per: "0.8", scrap: "0"}
+      - {component: RM-LECITHIN, qty_per: "0.5", scrap: "0"}
+      - {component: RM-FLAVOUR, qty_per: "0.5", scrap: "0"}
+      - {component: RM-COLOUR, qty_per: "0.5", scrap: "0"}
+    SF-BT:
+      - {component: RM-MAIDA, qty_per: "117", scrap: "0"}
+      - {component: RM-SUGAR, qty_per: "50", scrap: "0.5"}
+      - {component: RM-BUTTER, qty_per: "45", scrap: "0"}
+      - {component: RM-PALM, qty_per: "12", scrap: "0"}
+      - {component: RM-GLUCOSE, qty_per: "6", scrap: "0"}
+      - {component: RM-SMP, qty_per: "6", scrap: "0"}
+      - {component: RM-RAISIN, qty_per: "8", scrap: "0"}
+      - {component: RM-SALT, qty_per: "2", scrap: "0"}
+      - {component: RM-SODA, qty_per: "1.2", scrap: "0"}
+      - {component: RM-AMMON, qty_per: "0.8", scrap: "0"}
+      - {component: RM-LECITHIN, qty_per: "0.5", scrap: "0"}
+      - {component: RM-FLAVOUR, qty_per: "1", scrap: "0"}
+      - {component: RM-COLOUR, qty_per: "0.5", scrap: "0"}
+    SF-CS:
+      - {component: RM-MAIDA, qty_per: "118", scrap: "0"}
+      - {component: RM-SUGAR, qty_per: "52", scrap: "0.5"}
+      - {component: RM-PALM, qty_per: "42", scrap: "0"}
+      - {component: RM-GLUCOSE, qty_per: "10", scrap: "0"}
+      - {component: RM-SMP, qty_per: "7", scrap: "0"}
+      - {component: RM-CASHEW, qty_per: "12", scrap: "2"}
+      - {component: RM-COCONUT, qty_per: "4", scrap: "1"}
+      - {component: RM-CITRIC, qty_per: "0.2", scrap: "0"}
+      - {component: RM-SALT, qty_per: "1.3", scrap: "0"}
+      - {component: RM-SODA, qty_per: "1.2", scrap: "0"}
+      - {component: RM-AMMON, qty_per: "0.8", scrap: "0"}
+      - {component: RM-LECITHIN, qty_per: "0.5", scrap: "0"}
+      - {component: RM-FLAVOUR, qty_per: "0.5", scrap: "0"}
+      - {component: RM-COLOUR, qty_per: "0.5", scrap: "0"}
+    SF-GL:
+      - {component: RM-MAIDA, qty_per: "127", scrap: "0"}
+      - {component: RM-SUGAR, qty_per: "45", scrap: "0.5"}
+      - {component: RM-PALM, qty_per: "35", scrap: "0"}
+      - {component: RM-GLUCOSE, qty_per: "12", scrap: "0"}
+      - {component: RM-SMP, qty_per: "5", scrap: "0"}
+      - {component: RM-CORNFLOUR, qty_per: "10", scrap: "0"}
+      - {component: RM-WHEAT, qty_per: "6.5", scrap: "0"}
+      - {component: RM-WHEY, qty_per: "3", scrap: "0"}
+      - {component: RM-VITMIX, qty_per: "0.5", scrap: "0"}
+      - {component: RM-SALT, qty_per: "1.5", scrap: "0"}
+      - {component: RM-SODA, qty_per: "1.5", scrap: "0"}
+      - {component: RM-AMMON, qty_per: "1", scrap: "0"}
+      - {component: RM-LECITHIN, qty_per: "0.5", scrap: "0"}
+      - {component: RM-FLAVOUR, qty_per: "0.5", scrap: "0"}
+      - {component: RM-COLOUR, qty_per: "0.5", scrap: "0"}
+    FG-CC-75:
+      - {component: SF-CC, qty_per: "225", scrap: "0"}
+      - {component: PK-CART-CC, qty_per: "3000", scrap: "0.5"}
+      - {component: PK-LAM-CC, qty_per: "44", scrap: "1"}
+      - {component: PK-SHIP-24, qty_per: "125", scrap: "0"}
+      - {component: PK-TRAY, qty_per: "125", scrap: "0"}
+      - {component: PK-TAPE, qty_per: "1.25", scrap: "0"}
+      - {component: PK-LABEL, qty_per: "125", scrap: "0.5"}
+    FG-BT-150:
+      - {component: SF-BT, qty_per: "180", scrap: "0"}
+      - {component: PK-CART-BT, qty_per: "1200", scrap: "0.5"}
+      - {component: PK-LAM-BT, qty_per: "40", scrap: "1"}
+      - {component: PK-SHIP-12, qty_per: "100", scrap: "0"}
+      - {component: PK-TRAY, qty_per: "100", scrap: "0"}
+      - {component: PK-TAPE, qty_per: "1", scrap: "0"}
+      - {component: PK-LABEL, qty_per: "100", scrap: "0.5"}
+    FG-CS-100:
+      - {component: SF-CS, qty_per: "300", scrap: "0"}
+      - {component: PK-CART-CS, qty_per: "3000", scrap: "0.5"}
+      - {component: PK-LAM-CS, qty_per: "38", scrap: "1"}
+      - {component: PK-SHIP-24, qty_per: "125", scrap: "0"}
+      - {component: PK-TRAY, qty_per: "125", scrap: "0"}
+      - {component: PK-TAPE, qty_per: "1.25", scrap: "0"}
+      - {component: PK-LABEL, qty_per: "125", scrap: "0.5"}
+    FG-GL-250:
+      - {component: SF-GL, qty_per: "300", scrap: "0"}
+      - {component: PK-LAM-GLU, qty_per: "36", scrap: "1"}
+      - {component: PK-SHIP-12, qty_per: "100", scrap: "0"}
+      - {component: PK-TRAY, qty_per: "100", scrap: "0"}
+      - {component: PK-SHRINK, qty_per: "8", scrap: "2"}
+      - {component: PK-TAPE, qty_per: "1", scrap: "0"}
+      - {component: PK-LABEL, qty_per: "100", scrap: "0.5"}
+  # acknowledged orders: the maida and sugar arrive before the need, the cartons come after it and do not count
+  open_pos:
+    - {po_no: PO-2627-00041, supplier: SUP-001, item: RM-MAIDA, qty: "1000", price: "38.50", promised: "2026-12-05", note: "Maida against CNT-0003"}
+    - {po_no: PO-2627-00042, supplier: SUP-009, item: PK-CART-CC, qty: "5000", price: "1.85", promised: "2026-12-18", note: "Cartons for the week after: promised after the need"}
+    - {po_no: PO-2627-00043, supplier: SUP-002, item: RM-SUGAR, qty: "500", price: "46.00", promised: "2026-12-04", note: "Sugar against CNT-0001"}
+
+inputs:
+  product:
+    columns: [product_code, name, unit]
+    rows:
+      - [FG-CC-75, Choco chip cookies 75 g (case of 24), CTN]
+      - [FG-BT-150, Butter cookies 150 g (case of 12), CTN]
+      - [FG-CS-100, Cashew cookies 100 g (case of 24), CTN]
+      - [FG-GL-250, Glucose biscuits 250 g family pack (case of 12), CTN]
+  # the history's bill of materials: what one case of finished goods takes, in the material's own unit
+  bom:
+    columns: [product_code, item_code, qty, unit]
+    rows:
+      - [FG-CC-75, RM-MAIDA, "0.89625", KGS]
+      - [FG-CC-75, RM-SUGAR, "0.4125", KGS]
+      - [FG-CC-75, RM-PALM, "0.3", KGS]
+      - [FG-CC-75, RM-GLUCOSE, "0.09", KGS]
+      - [FG-CC-75, RM-SMP, "0.06", KGS]
+      - [FG-CC-75, RM-COCOA, "0.045", KGS]
+      - [FG-CC-75, RM-CHIPS, "0.03", KGS]
+      - [FG-CC-75, RM-DOUGHCOND, "0.00375", KGS]
+      - [FG-CC-75, RM-SALT, "0.01125", KGS]
+      - [FG-CC-75, RM-SODA, "0.009", KGS]
+      - [FG-CC-75, RM-AMMON, "0.006", KGS]
+      - [FG-CC-75, RM-LECITHIN, "0.00375", KGS]
+      - [FG-CC-75, RM-FLAVOUR, "0.00375", LTR]
+      - [FG-CC-75, RM-COLOUR, "0.00375", LTR]
+      - [FG-CC-75, PK-LAM-CC, "0.352", KGS]
+      - [FG-CC-75, PK-CART-CC, "24", NOS]
+      - [FG-CC-75, PK-SHIP-24, "1", NOS]
+      - [FG-CC-75, PK-TRAY, "1", NOS]
+      - [FG-CC-75, PK-TAPE, "0.01", NOS]
+      - [FG-BT-150, RM-MAIDA, "0.8775", KGS]
+      - [FG-BT-150, RM-SUGAR, "0.375", KGS]
+      - [FG-BT-150, RM-BUTTER, "0.3375", KGS]
+      - [FG-BT-150, RM-PALM, "0.09", KGS]
+      - [FG-BT-150, RM-GLUCOSE, "0.045", KGS]
+      - [FG-BT-150, RM-SMP, "0.045", KGS]
+      - [FG-BT-150, RM-RAISIN, "0.06", KGS]
+      - [FG-BT-150, RM-SALT, "0.015", KGS]
+      - [FG-BT-150, RM-SODA, "0.009", KGS]
+      - [FG-BT-150, RM-AMMON, "0.006", KGS]
+      - [FG-BT-150, RM-LECITHIN, "0.00375", KGS]
+      - [FG-BT-150, RM-FLAVOUR, "0.0075", LTR]
+      - [FG-BT-150, RM-COLOUR, "0.00375", LTR]
+      - [FG-BT-150, PK-LAM-BT, "0.4", KGS]
+      - [FG-BT-150, PK-CART-BT, "12", NOS]
+      - [FG-BT-150, PK-SHIP-12, "1", NOS]
+      - [FG-BT-150, PK-TRAY, "1", NOS]
+      - [FG-BT-150, PK-TAPE, "0.01", NOS]
+      - [FG-CS-100, RM-MAIDA, "1.18", KGS]
+      - [FG-CS-100, RM-SUGAR, "0.52", KGS]
+      - [FG-CS-100, RM-PALM, "0.42", KGS]
+      - [FG-CS-100, RM-GLUCOSE, "0.1", KGS]
+      - [FG-CS-100, RM-SMP, "0.07", KGS]
+      - [FG-CS-100, RM-CASHEW, "0.12", KGS]
+      - [FG-CS-100, RM-COCONUT, "0.04", KGS]
+      - [FG-CS-100, RM-CITRIC, "0.002", KGS]
+      - [FG-CS-100, RM-SALT, "0.013", KGS]
+      - [FG-CS-100, RM-SODA, "0.012", KGS]
+      - [FG-CS-100, RM-AMMON, "0.008", KGS]
+      - [FG-CS-100, RM-LECITHIN, "0.005", KGS]
+      - [FG-CS-100, RM-FLAVOUR, "0.005", LTR]
+      - [FG-CS-100, RM-COLOUR, "0.005", LTR]
+      - [FG-CS-100, PK-LAM-CS, "0.304", KGS]
+      - [FG-CS-100, PK-CART-CS, "24", NOS]
+      - [FG-CS-100, PK-SHIP-24, "1", NOS]
+      - [FG-CS-100, PK-TRAY, "1", NOS]
+      - [FG-CS-100, PK-TAPE, "0.01", NOS]
+      - [FG-GL-250, RM-MAIDA, "1.5875", KGS]
+      - [FG-GL-250, RM-SUGAR, "0.5625", KGS]
+      - [FG-GL-250, RM-PALM, "0.4375", KGS]
+      - [FG-GL-250, RM-GLUCOSE, "0.15", KGS]
+      - [FG-GL-250, RM-SMP, "0.0625", KGS]
+      - [FG-GL-250, RM-CORNFLOUR, "0.125", KGS]
+      - [FG-GL-250, RM-WHEAT, "0.08125", KGS]
+      - [FG-GL-250, RM-WHEY, "0.0375", KGS]
+      - [FG-GL-250, RM-VITMIX, "0.00625", KGS]
+      - [FG-GL-250, RM-SALT, "0.01875", KGS]
+      - [FG-GL-250, RM-SODA, "0.01875", KGS]
+      - [FG-GL-250, RM-AMMON, "0.0125", KGS]
+      - [FG-GL-250, RM-LECITHIN, "0.00625", KGS]
+      - [FG-GL-250, RM-FLAVOUR, "0.00625", LTR]
+      - [FG-GL-250, RM-COLOUR, "0.00625", LTR]
+      - [FG-GL-250, PK-LAM-GLU, "0.36", KGS]
+      - [FG-GL-250, PK-SHIP-12, "1", NOS]
+      - [FG-GL-250, PK-TRAY, "1", NOS]
+      - [FG-GL-250, PK-SHRINK, "0.08", KGS]
+      - [FG-GL-250, PK-TAPE, "0.01", NOS]
+  sales_order:
+    columns: [order_no, customer, product_code, qty, need_date]
+    rows:
+      - [SO-2627-0451, Sunrise Distributors, FG-CC-75, "900", "2026-12-10"]
+      - [SO-2627-0458, Metro Retail, FG-BT-150, "520", "2026-12-14"]
+      - [SO-2627-0463, Coastal Traders, FG-CS-100, "360", "2026-12-21"]
+  demand_plan:
+    columns: [plan_no, product_code, qty, period, status]
+    rows:
+      - [DP-2026-12, FG-GL-250, "640", "2026-12", approved]
+  production_order:
+    columns: [order_no, product_code, qty, need_by, reason, location_code, status]
+    rows:
+      - [MO-2627-0001, FG-CC-75, "900", "2026-12-10", SO-2627-0451, PLT-BLR, ""]
+      - [MO-2627-0002, FG-BT-150, "520", "2026-12-14", SO-2627-0458, PLT-BLR, ""]
+      - [MO-2627-0003, FG-GL-250, "640", "2026-12-17", DP-2026-12, PLT-BLR, ""]
+      - [MO-2627-0004, FG-CS-100, "360", "2026-12-21", SO-2627-0463, PLT-BLR, ""]
+
+# the batches the store holds at the cutoff (history/stock_lots.csv). Batch numbers are made up; dates are with the
+# clock at 23 November 2026, so MAI-2611-B expires in five days and PK items carry none.
+lots:
+  - [L-VRD-01, RM-MAIDA, PLT-BLR, MAI-2610-A, "2026-10-12", "2027-04-11", "1200", released]
+  - [L-VRD-02, RM-MAIDA, PLT-BLR, MAI-2611-B, "2026-11-02", "2026-11-28", "800", released]
+  - [L-VRD-03, RM-SUGAR, PLT-BLR, SUG-2610-C, "2026-10-05", "2027-10-04", "700", released]
+  - [L-VRD-04, RM-PALM, PLT-BLR, PAL-2610-A, "2026-10-12", "2027-04-11", "500", released]
+  - [L-VRD-05, RM-BUTTER, PLT-BLR, BUT-2611-A, "2026-11-02", "2027-05-01", "100", released]
+  - [L-VRD-06, RM-SMP, PLT-BLR, SMP-2609-A, "2026-09-15", "2027-03-14", "150", released]
+  - [L-VRD-07, RM-COCOA, PLT-BLR, COC-2609-A, "2026-09-20", "2027-09-19", "30", quarantine]
+  - [L-VRD-08, RM-GLUCOSE, PLT-BLR, GLU-2610-A, "2026-10-20", "2027-04-19", "300", released]
+
+# the held stock at the cutoff, loaded by `import stock` after the movements: the QA states the store starts with.
+# [id, item, location, date held, quality, qty, reason, reference]
+held:
+  - [H-VRD-01, RM-COCOA, PLT-BLR, "2026-10-28", quarantine, "30", "COC-2609-A waiting for the supplier's COA", DC/SRC/2627/0412]
+  - [H-VRD-02, RM-BUTTER, PLT-BLR, "2026-10-27", blocked, "20", "Cold-store door left open; kept for the supplier's inspection", Count 27 Oct]
+
+# the QA decision after the history: the cocoa lot is released once its COA arrives, the butter stays blocked. Worked
+# out by datagen/generator/stock_scenarios.py into truth/stock_scenarios.json and truth/truth_stock_*.csv.
+stock_scenarios:
+  - name: Q1-coa
+    title: "COA arrives: the cocoa is released, the butter stays blocked"
+    base: null
+    steps:
+      - {do: reset, who: U05, on: "2026-11-23", label: reset}
+      - {do: store_check, who: U05, on: "2026-11-23", args: {submit: false, button: true}, label: base}
+      - {do: decide_hold, who: U06, on: "2026-11-23", args: {hold_id: H-VRD-01, to_usable: "30", to_blocked: "0", reason: "COA checked: the cocoa lot is released"}, label: after_qa_release}
+
+# the stock the demo company starts with, after its history is loaded: a count at the plant brings each item to this
+# total, then the quarantine and blocked quantities are held, then no safety stock. The figures leave the plan short of
+# maida, sugar, palm oil, cartons and laminate, which the MRP run and the store check show.
+demo_stock:
+  location: PLT-BLR
+  items:
+    RM-MAIDA: "2000"
+    RM-SUGAR: "700"
+    RM-PALM: "500"
+    RM-BUTTER: "100"
+    RM-GLUCOSE: "300"
+    RM-SMP: "150"
+    RM-COCOA: "30"
+    RM-CHIPS: "20"
+    RM-CASHEW: "20"
+    RM-RAISIN: "0"
+    RM-COCONUT: "10"
+    RM-CITRIC: "0"
+    RM-DOUGHCOND: "0"
+    RM-WHEAT: "100"
+    RM-WHEY: "10"
+    RM-CORNFLOUR: "60"
+    RM-VITMIX: "2"
+    RM-SALT: "100"
+    RM-SODA: "20"
+    RM-AMMON: "10"
+    RM-LECITHIN: "5"
+    RM-FLAVOUR: "20"
+    RM-COLOUR: "10"
+    RM-HONEY: "0"
+    RM-OATS: "0"
+    PK-LAM-CC: "100"
+    PK-LAM-BT: "300"
+    PK-LAM-CS: "50"
+    PK-LAM-GLU: "200"
+    PK-CART-CC: "10000"
+    PK-CART-BT: "8000"
+    PK-CART-CS: "6000"
+    PK-SHIP-24: "1000"
+    PK-SHIP-12: "800"
+    PK-TRAY: "600"
+    PK-TAPE: "30"
+    PK-LABEL: "20000"
+    PK-SHRINK: "100"
+    PK-INK: "6"
+    PK-CORNER: "500"
+  quarantine: {RM-COCOA: "30"}  # waiting for the supplier's COA
+  blocked: {RM-BUTTER: "20"}  # the cold store's door was left open; a decision waits
+  safety: {}
+
+# the order the demo starts with: a new printing cylinder for the choco chip artwork, bought by quotation because it is
+# artwork-specific and not stocked. Value Rs 9,800: the request approves itself and the order is approved by its band.
+demo_order:
+  item: PK-PLATE-CC
+  requester: U14
+  qty: "1"
+  location: PLT-BLR
+  need_by: "2027-01-15"
+  promised: "2026-12-04"
+  supplier: SUP-008
+  reason: Printing cylinder for the CC-75 artwork change
+  note: The printer confirmed the date on the phone
+  valid_until: "2026-12-31"
+  quotes:
+    SUP-008: ["9800.00", 21]
+    SUP-011: ["10500.00", 24]
+
+# the open documents moved to the platform at go-live (block 0d, task 7.4): the unpaid invoices of the history and the
+# tax adviser's YTD services. No advance is planted: there is no open order at the cutoff to carry one.
+cutover:
+  supplier_ytd_services: {SUP-012: "42000.00"}
+
+# Twelve months of history to the cutoff, read by datagen/generator/history.py as it is for Apex and Brightwave. The
+# production orders of this history are its own (inputs/history/); they do not change the December plan above. Sugar,
+# palm oil and maida buy on their contracts from 1 April 2026, before that by quotation. The co-packer is represented
+# by the monthly job-work service from Tumakuru; our laminate and cartons reach it by stock transfer in the ERP plan,
+# which the stock history does not own. No invoice problems are planted: the QA cases are the held lots and batches
+# above, not broken bills.
+history:
+  start: "2025-11-01"
+  cutoff: "2026-10-31"
+  seed: 42
+  buying_days: [Mon, Wed, Fri]
+  payment_day: Thu
+  planned_buy_by: "2026-09-30"
+  people: {requester: U13, receiver: U05, ap: U10, payer: U07, buyer: U03}
+  cost_centre: {RM: CC-RM, PM: CC-RM, FGM: CC-PRD, MRO: CC-MNT, SRV: CC-MNT, UTL: CC-ADM, PRF: CC-ADM, SV-01: CC-PRD}
+  route:
+    reorder_within_days: 90
+    reorder_on_time_pct: 80
+    reorder_line_below: "25000.00"
+    reorder_price_pct: "2.00"
+    two_quotes_up_to: "200000.00"
+    value_window_days: 30
+    split_award: 0.0
+  price_rise_pct_per_quarter: "1.00"
+  suppliers:
+    SUP-001: {on_time: 0.95, late: [1, 2], part: 0, reject: 0, ack: [0, 1], reply: [1, 2], date_change: 0, slip: [2, 4], lead_extra: 0}
+    SUP-002: {on_time: 0.9, late: [1, 3], part: 0, reject: 0, ack: [0, 1], reply: [1, 2], date_change: 0, slip: [2, 4], lead_extra: 0}
+    SUP-003: {on_time: 0.92, late: [1, 3], part: 0, reject: 0, ack: [0, 1], reply: [1, 2], date_change: 0, slip: [2, 4], lead_extra: 0}
+    SUP-004: {on_time: 0.93, late: [1, 2], part: 0, reject: 0, ack: [0, 1], reply: [1, 2], date_change: 0, slip: [1, 3], lead_extra: 0}
+    SUP-005: {on_time: 0.88, late: [1, 4], part: 0, reject: 0, ack: [0, 2], reply: [1, 3], date_change: 0, slip: [2, 4], lead_extra: 0}
+    SUP-006: {on_time: 0.85, late: [2, 5], part: 0, reject: 0, ack: [1, 2], reply: [2, 4], date_change: 0, slip: [2, 5], lead_extra: 0}
+    SUP-007: {on_time: 0.9, late: [1, 3], part: 0, reject: 0, ack: [0, 2], reply: [1, 3], date_change: 0, slip: [2, 4], lead_extra: 0}
+    SUP-008: {on_time: 0.94, late: [1, 3], part: 0, reject: 0, ack: [0, 1], reply: [1, 3], date_change: 0, slip: [2, 4], lead_extra: 0}
+    SUP-009: {on_time: 0.9, late: [1, 4], part: 0, reject: 0, ack: [0, 2], reply: [1, 3], date_change: 0, slip: [2, 5], lead_extra: 0}
+    SUP-010: {on_time: 0.91, late: [1, 3], part: 0, reject: 0, ack: [0, 1], reply: [1, 2], date_change: 0, slip: [2, 4], lead_extra: 0}
+    SUP-011: {on_time: 0.9, late: [1, 3], part: 0, reject: 0, ack: [0, 2], reply: [1, 3], date_change: 0, slip: [2, 4], lead_extra: 0}
+    SUP-012: {on_time: 0.95, late: [1, 2], part: 0, reject: 0, ack: [0, 1], reply: [1, 2], date_change: 0, slip: [1, 3], lead_extra: 0}
+    SUP-013: {on_time: 0.92, late: [1, 3], part: 0, reject: 0, ack: [0, 1], reply: [1, 2], date_change: 0, slip: [2, 4], lead_extra: 0}
+    SUP-014: {on_time: 0.97, late: [1, 1], part: 0, reject: 0, ack: [0, 1], reply: [1, 1], date_change: 0, slip: [1, 2], lead_extra: 0}
+    SUP-015: {on_time: 0.95, late: [1, 2], part: 0, reject: 0, ack: [0, 1], reply: [1, 2], date_change: 0, slip: [1, 3], lead_extra: 0}
+  production:
+    orders_per_month: {FG-CC-75: [2, 4], FG-BT-150: [2, 4], FG-CS-100: [1, 3], FG-GL-250: [2, 4]}
+    qty: {FG-CC-75: [20, 40], FG-BT-150: [15, 30], FG-CS-100: [15, 30], FG-GL-250: [25, 50]}
+    release_days: [12, 16]
+    sales_share: 0.6
+    customers: [Sunrise Distributors, Metro Retail, Coastal Traders, Modern Trade]
+    last_start: "2026-10-28"
+  services:
+    - {item: SV-01, months: all, qty: 100}  # the co-packer packs 100 family packs a month at Tumakuru
+    - {item: SV-02, months: all}  # plant housekeeping
+    - {item: SV-04, months: all}  # broadband and leased line
+  planted: {}
+
+# Two ERP stock rows the platform must refuse: a unit with no conversion for the item, and a negative count. They are
+# planted in the demo file only; the worked MRP answer nets the good stock, never these rows.
+demo_refusals:
+  stock_on_hand:
+    - {item_code: RM-MAIDA, qty: "2.0000", uom: MTS, reason: "MTS has no conversion to KGS for maida"}
+    - {item_code: RM-SUGAR, qty: "-1.0000", uom: KGS, reason: "A stock count cannot be negative"}

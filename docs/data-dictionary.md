@@ -237,7 +237,11 @@ Goods above the order, returns and reversal (block 9; 9.2-9.7). Good units (rece
 
 In the platform, `stock_movement` also has `source` (`import` for a loaded history, `platform` for movements it records itself; a re-import replaces only `import`). The view `stock_level` gives on hand per item and location: opening balance plus receipts, transfers in and adjustments (signed), less issues, returns to the vendor, receipt reversals, scrap and transfers out, counting movements from the opening date.
 
-Stock quality (task 4.1). Every `stock_movement` has a `quality` (usable, quarantine, blocked; type `requalify` moves stock between qualities as a pair of signed rows with one `ref_doc`: the receipt for an inspection, `HOLD-<id>` otherwise; the plus row on usable carries the cost). `stock_level.on_hand` is usable stock only, so held stock is never set aside, issued or counted; the view `stock_quality_level` (item, location, quality, qty) shows every quality. Goods that need inspection go into stock as quarantine at posting (`SM-<gr>-<line>-Q`; `po_line.received_qty` is unchanged until the inspection), then the inspection moves the accepted part to usable and the rejected part to blocked. A dataset's `history/stock_held.csv` (`id, item_code, location_code, date, quality, qty, reason, reference`) is loaded by `import stock` after the movements: a receipt of that quality and one hold each (`stock_hold.import_id` is the row's id).
+Stock quality (task 4.1). Every `stock_movement` has a `quality` (usable, quarantine, blocked; type `requalify` moves stock between qualities as a pair of signed rows with one `ref_doc`: the receipt for an inspection, `HOLD-<id>` otherwise; the plus row on usable carries the cost). `stock_level.on_hand` is usable stock only, so held stock is never set aside, issued or counted; the view `stock_quality_level` (item, location, quality, qty) shows every quality. Goods that need inspection go into stock as quarantine at posting (`SM-<gr>-<line>-Q`; `po_line.received_qty` is unchanged until the inspection), then the inspection moves the accepted part to usable and the rejected part to blocked. A dataset's `history/stock_held.csv` (`id, item_code, location_code, date, quality, qty, reason, reference`) is loaded by `import stock` after the movements: a receipt of that quality and one hold each (`stock_hold.import_id` is the row's id). A dataset's `history/stock_lots.csv` (`id, item_code, location_code, batch_no,
+mfg_date, expiry_date, qty, state`) is loaded by the same `import stock`: one `stock_lot` with no receipt (the opening
+balance this dataset brings), a receipt movement of the quality its state names, and, for a batch waiting for a quality
+decision, the hold that decision closes. It is how a demo company starts with dated batches, one of them near its
+expiry.
 
 Safety stock (C4): free stock for setting aside and for an issue by hand is usable less set aside less `item_location.safety_stock`. Using it takes the proposal `stock.safety_override` (asker, reason; kind `issue` or `material`), approved by someone in the asker's manager chain (`org_user.manager_code` upwards) who holds `request.approve`, never the asker. Planning values of an item at a place (safety stock, reorder policy, point, maximum) change through `POST /api/setup/item-planning`: a `setup_change` of area `item_planning` that a second administrator approves.
 
@@ -605,6 +609,14 @@ A bill of materials is versioned per parent: `bom` (parent_item_code, version, e
 `draft`/`active`/`obsolete`, source), and `bom_line` (line_no, component_item_code, qty_per, uom, scrap_pct). The one in
 force is the active version effective on the day, highest version wins. Quantities are Decimal(18,4); nothing about a
 bill is money.
+
+`bom.bom_type` says which kind of bill it is. `assembly` (the default) counts `qty_per` pieces per unit of the parent.
+`formula` is a recipe: `qty_per` is the material of one batch of the parent, `batch_qty` is what one batch holds before
+the loss and `yield_pct` (above zero, at most 100) is the share of it the process turns into good output. MRP plans a
+formula item in whole batches of `batch_qty x yield_pct / 100` and claims every component once per batch started; a
+packaging bill is the packaging lines of the finished item's own formula bill, not a separate table. `yield_pct` defaults
+to 100, so an assembly bill is unchanged. The ERP sends the three columns with every line of the parent
+(`erp/bom.csv`); absent, the bill is an assembly bill.
 
 `erp_connection` is the link: name, system, `kind` (`simulated`, `sftp`, `api`), the schedule (e.g. `daily 05:00`),
 status, `last_sync_at`, and a `config` JSON that holds what the connector needs (the demo's dataset folder, a client's

@@ -77,7 +77,7 @@ Reading a line: `name*` is part of the primary key, `name?` may be empty, then t
 
 **bank_statement_line** · id* bigint, line_key text, row_no int, value_date? date, utr? text, narration? text, amount num, status text, payment_no? text, why? text, imported_by text, imported_at timestamptz, confirmed_by? text, confirmed_at? timestamptz, direction text
 
-**bom** · id* bigint, parent_item_code text, version int, effective_from date, effective_to? date, status text, source? text, created_at timestamptz, updated_at timestamptz
+**bom** · id* bigint, parent_item_code text, version int, effective_from date, effective_to? date, status text, source? text, created_at timestamptz, updated_at timestamptz, bom_type text, batch_qty? num, yield_pct num
 
 **bom_line** · id* bigint, bom_id bigint, line_no int, component_item_code text, qty_per num, uom? text, scrap_pct num
 

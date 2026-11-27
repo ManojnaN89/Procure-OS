@@ -2,6 +2,7 @@
 
     python -m p2p.cli demo reset apex          # the main demo company, described by datagen/catalog/apex/company.yaml
     python -m p2p.cli demo reset brightwave    # the second one
+    python -m p2p.cli demo reset veridian      # the FMCG company: a biscuit plant with recipe bills of materials
 
 Drops the company (if it is there), makes it again, loads its generated dataset (the master data, then the stock
 history), sets who approves what, gives each person a login with the same throwaway development password, and loads the
@@ -60,7 +61,7 @@ from p2p.sourcing import service as sourcing
 DEV_PASSWORD = "flow123456"  # noqa: S105 - deliberate: see the comment above
 LOCAL_HOSTS = ("127.0.0.1", "localhost", "::1")
 
-MAIN = "apex"  # the main demo company; `brightwave` is the second
+MAIN = "apex"  # the main demo company; `brightwave` and `veridian` (FMCG) are the others
 CREDENTIALS = REPO_ROOT / ".dev-credentials"
 GENERATORS = REPO_ROOT / "datagen" / "generator"
 CATALOG = REPO_ROOT / "datagen" / "catalog"
@@ -325,9 +326,12 @@ def reset_company(
             held.setdefault(code, set()).add(role)
     written: list[tuple[str, str, str, str]] = []
     for code, name, designation, email in people:
-        role = login_role(held.get(code, set()))
+        jobs = held.get(code, set())
+        role = login_role(jobs)
         password = DEV_PASSWORD
-        users.create_user(slug, email, password, name, role)
+        user_id = users.create_user(slug, email, password, name, role)
+        if role == "Planner" and "requester" in jobs:
+            users.grant_role(slug, user_id, "Requester")
         written.append((email, password, role, designation))
         result.logins.append((email, role, designation))
     with Session(routing.engine_for(slug)) as db:
@@ -456,7 +460,8 @@ def start_order(db: Session, demo: DemoCompany, slug: str) -> str | None:
         return None
     today = business_today()
     item, qty = str(block["item"]), Decimal(block["qty"])
-    requester, buyer, store = _person(db, slug, "requester"), _person(db, slug, "buyer"), _person(db, slug, "store")
+    requester = _user(db, slug, str(block["requester"])) if "requester" in block else _person(db, slug, "requester")
+    buyer = _person(db, slug, "buyer")
     made = intake.create_from_form(
         db,
         requester,
@@ -467,25 +472,12 @@ def start_order(db: Session, demo: DemoCompany, slug: str) -> str | None:
         today=today,
         tenant=slug,
     )
-    if not made.material_request_nos:
-        raise DemoError(f"{item} did not make a material request; the demo order needs the store to check its stock")
-    mr_no = made.material_request_nos[0]
-    proposed = stock_check.pending(db, mr_no=mr_no)
-    if len(proposed) != 1:
-        raise DemoError(
-            f"{mr_no} has {count(len(proposed), 'stock check')} waiting; the demo order needs one to confirm"
-        )
-    check_no = str(proposed[0]["no"])
-    check_id = db.execute(text("select id from stock_check where no = :n"), {"n": check_no}).scalar_one()
-    try:
-        confirmed = stock_check.confirm(db, user(store), int(check_id), tenant=slug, today=today, submit=False)
-    except (stock_check.Stale, stock_check.StockCheckError) as exc:
-        raise DemoError(f"{check_no} could not be confirmed: {exc}") from exc
-    if len(confirmed["requests"]) != 1:
-        raise DemoError(
-            f"{check_no} made {count(len(confirmed['requests']), 'draft request')}; the demo order needs one"
-        )
-    no = str(confirmed["requests"][0])
+    if len(made.request_nos) == 1 and not made.material_request_nos:
+        no = made.request_nos[0]
+    elif len(made.material_request_nos) == 1 and not made.request_nos:
+        no = _confirm_opening_stock_check(db, slug, made.material_request_nos[0], today)
+    else:
+        raise DemoError(f"{item} did not make exactly one request for the demo opening order")
     approved = approvals.submit(db, slug, no, user(requester), today=today)
     if approved.status != "approved":
         raise DemoError(f"{no} waits for an approver; the demo order needs an approved request")
@@ -538,6 +530,26 @@ def start_order(db: Session, demo: DemoCompany, slug: str) -> str | None:
         note=block.get("note"), today=today, tenant=slug, via="app",
     )  # fmt: skip
     return po_no
+
+
+def _confirm_opening_stock_check(db: Session, slug: str, mr_no: str, today: date) -> str:
+    store = _person(db, slug, "store")
+    proposed = stock_check.pending(db, mr_no=mr_no)
+    if len(proposed) != 1:
+        raise DemoError(
+            f"{mr_no} has {count(len(proposed), 'stock check')} waiting; the demo order needs one to confirm"
+        )
+    check_no = str(proposed[0]["no"])
+    check_id = db.execute(text("select id from stock_check where no = :n"), {"n": check_no}).scalar_one()
+    try:
+        confirmed = stock_check.confirm(db, user(store), int(check_id), tenant=slug, today=today, submit=False)
+    except (stock_check.Stale, stock_check.StockCheckError) as exc:
+        raise DemoError(f"{check_no} could not be confirmed: {exc}") from exc
+    if len(confirmed["requests"]) != 1:
+        raise DemoError(
+            f"{check_no} made {count(len(confirmed['requests']), 'draft request')}; the demo order needs one"
+        )
+    return str(confirmed["requests"][0])
 
 
 def _user(db: Session, slug: str, code: str) -> int:

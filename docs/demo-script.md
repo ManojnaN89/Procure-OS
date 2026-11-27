@@ -288,3 +288,78 @@ It refuses a company that already has requests. To go back to the empty company 
 ## Check that it still works
 
 `python evals/run.py --only E34` runs the journey in a real browser, then follows each role's guide, then opens every screen of every role at laptop and phone width (about three minutes). `python evals/run.py --only E33` does the money side through the API against the dataset's own files. `tests/test_demo_company.py` and `tests/test_demo_populate.py` check the company and the cases in flight.
+
+## The FMCG company: Veridian Consumer Foods (biscuits)
+
+`python -m p2p.cli demo reset veridian --mrp` builds **Veridian Consumer Foods Pvt Ltd**: one biscuit plant at
+Bengaluru (two lines) and a co-packer store at Tumakuru, fourteen people, twenty-five raw materials, fifteen packaging
+materials, four batch-controlled SKUs and four batch-controlled doughs, and a year of buying history from 1 November 2025
+to 31 October 2026. The formula (recipe) bill of materials is the new part: a dough is planned in 250 kg batches and a SKU
+in batches of cases, each batch losing its `yield_pct` (96%) to baking and packing, so the plan is rounded up to whole
+batches and every material is claimed once per batch started. Packaging is part of the SKU's own bill, bought by
+quotation because the artwork is specific. Raw materials belong to the raw-material buyer and packaging to the
+packaging buyer; both the quality analyst and the QA manager sign in as Quality, and the line operator is a requester
+only.
+
+| Log in as (`@veridian.example`) | Role | Does |
+|---|---|---|
+| admin@ | Admin (ERP administrator) | Syncs the ERP, reads the master data |
+| planner@ | Planner, Requester | Runs MRP, releases the buy items to the store, and requests and confirms co-packing |
+| store@ | Store (RM and PM stores) | Confirms the stock check, receives, releases batches |
+| qa@ / quality@ | Quality | Releases a batch against its COA |
+| operator@ | Requester (line operator) | Raises requests for the biscuit lines |
+| rmbuyer@ / pmbuyer@ | Buyer | Sources commodities against the rate contracts, packaging by RFQ |
+| planthead@ | Approver (Plant Head) | Approves requests from ?10,000 to ?1,00,000 |
+| purchasehead@ | Approver (Purchase Head) | Approves orders to ?5,00,000, price variances |
+| cfo@ | Approver (CFO) | Requests and orders above ?1,00,000 / ?5,00,000 |
+| ap@ | AP | Enters invoices |
+| finance@ | Finance (Finance Controller) | Plans and pays |
+
+**What is in the company.** A four-week December plan: 900 cases of choco chip 75 g (due 10 Dec), 520 of butter 150 g
+(14 Dec), 640 of glucose 250 g family pack (17 Dec) and 360 of cashew 100 g (21 Dec). The opening stock is deliberately
+short of maida, sugar, palm oil, cartons and laminate. Sugar, palm oil and maida are on rate contracts (each with a
+draft revision from 1 Jan 2027); cartons and laminate go to quotation. A batch of maida expires on 28 November and
+cannot serve the December need; 30 kg of cocoa is in quarantine for want of a COA and 20 kg of butter is blocked.
+
+The history is generated like Apex's and Brightwave's: from 1 November 2025 to 31 October 2026 it raises requisitions,
+buys on contract or by RFQ, receives and issues stock, and pays invoices. Its `history/stock_movement.csv` holds 4,287
+movements (1,811 receipts and 2,476 issues), the first on 22 November 2025 and the last on 31 October 2026; both raw
+materials and packaging are received and consumed at the Bengaluru plant. The co-packer is represented by the monthly
+co-packing job-work service from Tumakuru; the laminate and cartons sent to it by stock transfer belong to the ERP plan,
+not the stock history. The store starts with 30 kg of cocoa in quarantine for want of a COA and 20 kg of butter blocked
+after a cold-store failure, alongside eight dated batches, one of them expiring on 28 November 2026; the QA release of
+the cocoa is worked out in `truth/stock_scenarios.json` and `truth/truth_stock_position.csv`. No invoice problems are
+planted in the history, and the cutover carries the unpaid invoices and the tax adviser's YTD services but no advance.
+
+Two verified market benchmarks, one for sugar and one for palm, give the price review evidence to compare the contracts
+against. The ERP's `stock_on_hand.csv` now carries each row's unit and two planted rows the sync refuses: maida at
+`2.0000 MTS`, for which no conversion to KGS exists, and sugar at `-1.0000 KGS`, a negative count. The worked MRP figures
+use the good stock, not those rows.
+
+The worked figures (independent of the engine) are in `data/datasets/veridian-v1/erp/mrp_expected.csv`;
+`python evals/run.py --only E262,E263` checks the arithmetic (the independent BOM oracle in E262) and the whole path.
+
+### Populate the company with cases in flight
+
+`python -m p2p.cli demo populate veridian` (or `--reset`, which resets the company first) fills the empty company with
+one case at each main stage, using Veridian's own logins and the real services; it refuses a company that already has
+requests. The store confirms the sugar and laminate checks as a different person from the requester; the linked
+requisitions buy only what the shelf does not cover. `po.issue` stays on `auto` for the sugar order.
+The runner prints one line per case; the document numbers it returns follow these patterns:
+
+| Case | Document(s) returned | What to look at |
+|---|---|---|
+| sugar: touchless sent order | the PO number | 1,000 KGS RM-SUGAR on CNT-0001 at ₹46/kg, ₹48,300 with 5% GST; sent by the rule with no buyer, then closed by receipt and bank settlement |
+| packaging: RFQ awarded and order sent | the RFQ number, then the PO number | the line operator requests printed laminate (PK-LAM-CC); the packaging buyer runs the RFQ and sends the order after the Purchase Head approves it |
+| sugar receipt: verified COA lot | the GR number, then the batch (`SUG-<yymm>-0001`) | a batch with its expiry, quarantined at receipt, a synthetic COA attached by the quality analyst and verified by the QA manager, then released by inspection |
+| co-pack: service confirmed by the planner | the PO number, then the service-entry number | SV-01 at COP-TMK; the planner who asked for it confirms it, never the store |
+| invoice: matched and approved | the invoice number (`INV-<yymm>-nnn`) | matched to the sugar receipt and order |
+| payment run: approved and filed | the payment-run number | the CFO approves it, the Finance Controller files the bank file |
+| payment run: settled from a synthetic statement | the same payment-run number | each payment gets a UTR and a synthetic bank line settles it |
+
+Settlement uses the same safe helper as the Apex runner: `settlement.record` and `bank_statement.import_statement`
+write through their services with audit rows, and the bank day is pinned only while the statement is imported. If that
+helper cannot settle (for example, a missing Finance login or a bank line that does not match a payment), the runner
+stops at the filed run and reports why in its `stopped` note: the invoice, the bank file and the trace stay in place, but
+the invoice is not shown as paid. `tests/test_demo_veridian.py` checks the cases on a scratch company; run it when the
+browser suite is idle (it shares the test control database).

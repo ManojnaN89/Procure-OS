@@ -32,12 +32,13 @@ python -m p2p.cli order <tenant> [--request NO]
         makes purchase orders from the lines that are ready (contract prices and awarded quotations) and sends them for approval
 python -m p2p.cli confirm-services <tenant> [--dry-run]
         at the end of a period: emails each person who asked for a service still to confirm, one signed link per service
-python -m p2p.cli demo reset apex|brightwave [--dataset DIR]
+python -m p2p.cli demo reset apex|brightwave|veridian [--dataset DIR]
         drops and makes again a demo company from its profile in datagen/catalog (master data, stock history and the
         ERP's production orders, each with its material request);
         the logins go to .dev-credentials
-python -m p2p.cli demo populate [apex] [--reset]
-        fills the demo company with cases at every stage of the flow (needs a company with no requests, or --reset)
+python -m p2p.cli demo populate [apex|veridian] [--reset]
+        fills the demo company with cases at every stage of the flow (needs a company with no requests, or --reset);
+        veridian uses its own case set (touchless sugar order, COA lot, co-pack service)
 python -m p2p.cli demo reset apex --mrp
         the ERP-to-MRP demo: builds the company from the simulated ERP (items, BOMs, stock, open orders, production
         plan) and leaves it ready for Run MRP, with no file upload in the path
@@ -335,7 +336,7 @@ def main(argv: list[str] | None = None) -> int:
     sweep.add_argument("tenant")
     demo = sub.add_parser("demo").add_subparsers(dest="cmd", required=True)
     reset = demo.add_parser("reset")
-    reset.add_argument("name", help="a company with a profile in datagen/catalog (apex, brightwave)")
+    reset.add_argument("name", help="a company with a profile in datagen/catalog (apex, brightwave, veridian)")
     reset.add_argument("--dataset")
     reset.add_argument("--state", choices=("setup", "live"), default="live", help="setup: for a go-live rehearsal")
     reset.add_argument(
@@ -434,8 +435,15 @@ def main(argv: list[str] | None = None) -> int:
         from p2p.platform.demo import DemoError, company, reset_company
 
         if args.cmd == "populate":
-            from p2p.platform.demo_cases import populate
+            populate: Any  # the two runners return their own Populated dataclass; the CLI only reads common fields
+            if args.name == "veridian":
+                from p2p.platform.demo_cases_veridian import populate as veridian_populate
 
+                populate = veridian_populate
+            else:
+                from p2p.platform.demo_cases import populate as standard_populate
+
+                populate = standard_populate
             try:
                 if args.reset:
                     reset_company(company(args.name))
