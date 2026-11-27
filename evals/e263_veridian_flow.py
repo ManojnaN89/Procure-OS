@@ -6,11 +6,10 @@ prices, the contracts and the price records. The actions are the real services, 
 
 from __future__ import annotations
 
-import uuid
 from decimal import Decimal
 
 import lib
-from e262_veridian_formula_bom import oracle
+from e262_veridian_formula_bom import DATASET, build_fixture, oracle
 from lib import Outcome
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -21,7 +20,6 @@ REQUIREMENT = (
     "Flow 1-3: the ERP plan and recipe explode, the store check confirms, one purchase requisition carries every "
     "shortfall, the contract commodities are ordered on their contracts and packaging goes to quotation"
 )
-DATASET = lib.ROOT / "data" / "datasets" / "veridian-v1"
 PLANT = "PLT-BLR"
 
 
@@ -31,27 +29,15 @@ def _rows(folder: str, name: str) -> list[dict[str, str]]:
 
 def _build(ctx: lib.Ctx) -> tuple[str, Session, dict]:
     from p2p.mrp import service
-    from p2p.platform import demo, routing, users
+    from p2p.platform import users
     from p2p.platform.sod import user
 
     cached = ctx.cache.get("veridian-e263")
     if cached:
         return cached
-    shared = ctx.cache.get("veridian-e262")
-    if shared:
-        slug, db = shared  # the same company the arithmetic eval made: its logins already exist
-    else:
-        slug = f"a17e263{uuid.uuid4().hex[:6]}"
-        demo.reset_company(
-            demo.company("veridian"),
-            DATASET,
-            credentials=None,
-            slug=slug,
-            state="setup",
-            with_mrp=True,
-        )
-        db = Session(routing.engine_for(slug))
+    slug, db = build_fixture(ctx)
     planner = users.user_id_by_email(slug, "planner@veridian.example")
+    assert planner is not None
     run = service.run(db, user(planner), today=lib.TODAY)
     service.release(db, run["no"], user(planner), today=lib.TODAY)
     ctx.cache["veridian-e263"] = (slug, db, run)
@@ -106,18 +92,18 @@ def run(ctx: lib.Ctx) -> Outcome:
     want = {
         line["item"]: line["planned"] for line in oracle() if line["planned"] > 0 and made.get(line["item"]) == "buy"
     }
-    if got != want:
-        missing, extra = sorted(set(want) - set(got)), sorted(set(got) - set(want))
+    missing, extra = sorted(set(want) - set(got)), sorted(set(got) - set(want))
+    if missing or extra:
         out.find(
             "high",
             f"the requisition's items differ from the short buy lines: missing {missing}, extra {extra}",
         )
-        for item in sorted(set(want) & set(got)):
-            if want[item] != got[item]:
-                out.find(
-                    "high",
-                    f"{item}: request {got[item]}, the plan is short {want[item]}",
-                )
+    for item in sorted(set(want) & set(got)):
+        if want[item] != got[item]:
+            out.find(
+                "high",
+                f"{item}: request {got[item]}, the plan is short {want[item]}",
+            )
 
     # 2. its value is the shortfall at the standard price (the contracts price the commodities at the same rate)
     value = sum(

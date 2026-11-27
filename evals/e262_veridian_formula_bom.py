@@ -11,11 +11,13 @@ import uuid
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, timedelta
-from decimal import ROUND_CEILING, Decimal
+from decimal import ROUND_CEILING, ROUND_HALF_UP, Decimal
 from pathlib import Path
+from typing import NamedTuple
 
 import lib
 from lib import Outcome
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 ID = "E262"
@@ -67,8 +69,27 @@ def _specs() -> dict[str, Spec]:
     }
 
 
-def _usable() -> dict[str, Decimal]:
-    return {r["item_code"]: Decimal(r["qty"]) for r in _rows("erp", "stock_on_hand")}
+def _stock_counts(specs: dict[str, Spec]) -> tuple[dict[str, Decimal], set[tuple[str, Decimal, str, str]]]:
+    factors = {
+        (r["item_code"], r["from_uom"], r["to_uom"]): Decimal(r["factor"]) for r in _rows("master", "uom_conversion")
+    }
+    usable: dict[str, Decimal] = {}
+    refused: set[tuple[str, Decimal, str, str]] = set()
+    for row in _rows("erp", "stock_on_hand"):
+        item, qty = row["item_code"], Decimal(row["qty"])
+        base = specs[item].uom
+        unit = row["uom"] or base
+        factor = Decimal(1) if unit == base else factors.get((item, unit, base))
+        if factor is None and (back := factors.get((item, base, unit))):
+            factor = Decimal(1) / back
+        if qty < 0:
+            refused.add((item, qty, unit, "negative"))
+        elif factor is None:
+            refused.add((item, qty, unit, "unsupported unit"))
+        else:
+            # These are stock counts, not movements: a later valid count replaces the earlier one.
+            usable[item] = (qty * factor).quantize(QTY, rounding=ROUND_HALF_UP)
+    return usable, refused
 
 
 def _safety() -> dict[str, Decimal]:
@@ -134,7 +155,8 @@ def oracle() -> list[dict[str, object]]:
         children[r["parent_item_code"]].append(
             (r["component_item_code"], Decimal(r["qty_per"]), Decimal(r["scrap_pct"]))
         )
-    usable, safety, incoming, holidays = _usable(), _safety(), _incoming(), _holidays()
+    usable, _ = _stock_counts(specs)
+    safety, incoming, holidays = _safety(), _incoming(), _holidays()
     leads = {r["code"]: int(r["default_lead_days"]) for r in _rows("erp", "items")}
     claims: dict[str, list[tuple[Decimal, date]]] = defaultdict(list)
     for r in _rows("erp", "production_plan"):
@@ -169,45 +191,70 @@ def oracle() -> list[dict[str, object]]:
     return [{"item": code, **figures} for code, figures in lines.items()]
 
 
-def _build(ctx: lib.Ctx) -> tuple[str, object]:
+class VeridianFixture(NamedTuple):
+    slug: str
+    db: Session
+
+
+def build_fixture(ctx: lib.Ctx) -> VeridianFixture:
     cached = ctx.cache.get("veridian-e262")
-    if cached:
+    if isinstance(cached, VeridianFixture):
         return cached
-    from p2p.platform import demo, routing
+    from p2p.platform import demo, routing, tenants
 
     if not (DATASET / "manifest.json").is_file():
         problems = demo.company("veridian").build(DATASET)
         if problems:
             raise AssertionError("the veridian dataset is not as designed: " + "; ".join(problems))
-    slug = f"a17e262{uuid.uuid4().hex[:6]}"
-    demo.reset_company(
-        demo.company("veridian"),
-        DATASET,
-        credentials=None,
-        slug=slug,
-        state="setup",
-        with_mrp=True,
-    )
-    ctx.cache["veridian-e262"] = (slug, Session(routing.engine_for(slug)))
-    return ctx.cache["veridian-e262"]
+    slug = f"a17veridian{uuid.uuid4().hex[:6]}"
+    try:
+        demo.reset_company(demo.company("veridian"), DATASET, credentials=None, slug=slug, state="setup", with_mrp=True)
+    except Exception:
+        # A failed reset can already have committed logins, which are unique across eval tenants.
+        tenants.drop_tenant(slug)
+        raise
+    fixture = VeridianFixture(slug, Session(routing.engine_for(slug)))
+    ctx.cache["veridian-e262"] = fixture
+    return fixture
+
+
+def _check_stock_counts(out: Outcome, db: Session, lines: dict) -> None:
+    usable, refused = _stock_counts(_specs())
+    if refused != {
+        ("RM-MAIDA", Decimal(2), "MTS", "unsupported unit"),
+        ("RM-SUGAR", Decimal(-1), "KGS", "negative"),
+    }:
+        out.find("high", f"the oracle refused unexpected stock counts: {sorted(refused)}")
+    rejected = db.execute(
+        text("select key, reason from erp_sync_record where entity = 'stock' and outcome = 'rejected'")
+    ).all()
+    reasons = {key: reason or "" for key, reason in rejected}
+    maida = reasons.get("RM-MAIDA@PLT-BLR", "")
+    if (
+        len(rejected) != 2
+        or not all(word in maida for word in ("MTS", "KGS", "conversion"))
+        or "negative" not in reasons.get("RM-SUGAR@PLT-BLR", "")
+    ):
+        out.find("high", f"the ERP did not refuse both bad stock counts for the right reasons: {rejected}")
+    for code, qty in {"RM-MAIDA": Decimal(2000), "RM-SUGAR": Decimal(700)}.items():
+        if usable.get(code) != qty or Decimal(str(lines.get(code, {}).get("on_hand", 0))) != qty:
+            out.find("high", f"{code} must keep the valid stock count of {qty} KGS")
 
 
 def run(ctx: lib.Ctx) -> Outcome:
-    from sqlalchemy.orm import Session
-
     from p2p.mrp import service
     from p2p.platform import users
     from p2p.platform.sod import user
 
     out = Outcome(True)
-    slug, db = _build(ctx)
-    assert isinstance(db, Session)
+    slug, db = build_fixture(ctx)
     planner = users.user_id_by_email(slug, "planner@veridian.example")
     assert planner
     made = service.run(db, user(planner), today=lib.TODAY)
 
     expected = {line["item"]: line for line in oracle()}
     lines = {line["item_code"]: line for line in made["lines"]}
+    _check_stock_counts(out, db, lines)
     if set(lines) != set(expected):
         out.find(
             "high",
