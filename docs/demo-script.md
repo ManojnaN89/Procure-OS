@@ -293,8 +293,9 @@ It refuses a company that already has requests. To go back to the empty company 
 
 `python -m p2p.cli demo reset veridian --mrp` builds **Veridian Consumer Foods Pvt Ltd**: one biscuit plant at
 Bengaluru (two lines) and a co-packer store at Tumakuru, thirteen people, twenty-five raw materials, fifteen packaging
-materials, four SKUs and four doughs, and twelve months of history. The formula (recipe) bill of materials is the new
-part: a dough is planned in 250 kg batches and a SKU in batches of cases, each batch losing its `yield_pct` (96%) to
+materials, four SKUs and four doughs, and a year of buying history from 1 November 2025 to 31 October 2026. The
+formula (recipe) bill of materials is the new part: a dough is planned in 250 kg batches and a SKU in batches of cases,
+each batch losing its `yield_pct` (96%) to
 baking and packing, so the plan is rounded up to whole batches and every material is claimed once per batch started.
 Packaging is part of the SKU's own bill, bought by quotation because the artwork is specific.
 
@@ -316,6 +317,16 @@ Packaging is part of the SKU's own bill, bought by quotation because the artwork
 short of maida, sugar, palm oil, cartons and laminate. Sugar, palm oil and maida are on rate contracts (each with a
 draft revision from 1 Jan 2027); cartons and laminate go to quotation. A batch of maida expires on 28 November and
 cannot serve the December need; 30 kg of cocoa is in quarantine for want of a COA and 20 kg of butter is blocked.
+
+The history is generated like Apex's and Brightwave's: from 1 November 2025 to 31 October 2026 it raises requisitions,
+buys on contract or by RFQ, receives and issues stock, and pays invoices. Its `history/stock_movement.csv` holds 4,287
+movements (1,811 receipts and 2,476 issues), the first on 22 November 2025 and the last on 31 October 2026; both raw
+materials and packaging are received and consumed at the Bengaluru plant. The co-packer is represented by the monthly
+co-packing job-work service from Tumakuru; the laminate and cartons sent to it by stock transfer belong to the ERP plan,
+not the stock history. The store starts with 30 kg of cocoa in quarantine for want of a COA and 20 kg of butter blocked
+after a cold-store failure, alongside eight dated batches, one of them expiring on 28 November 2026; the QA release of
+the cocoa is worked out in `truth/stock_scenarios.json` and `truth/truth_stock_position.csv`. No invoice problems are
+planted in the history, and the cutover carries the unpaid invoices and the tax adviser's YTD services but no advance.
 
 The worked figures (independent of the engine) are in `data/datasets/veridian-v1/erp/mrp_expected.csv` and
 `truth/truth_mrp_oracle.csv`; `python evals/run.py --only E262,E263` checks the arithmetic and the path.

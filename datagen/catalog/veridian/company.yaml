@@ -644,6 +644,23 @@ lots:
   - [L-VRD-07, RM-COCOA, PLT-BLR, COC-2609-A, "2026-09-20", "2027-09-19", "30", quarantine]
   - [L-VRD-08, RM-GLUCOSE, PLT-BLR, GLU-2610-A, "2026-10-20", "2027-04-19", "300", released]
 
+# the held stock at the cutoff, loaded by `import stock` after the movements: the QA states the store starts with.
+# [id, item, location, date held, quality, qty, reason, reference]
+held:
+  - [H-VRD-01, RM-COCOA, PLT-BLR, "2026-10-28", quarantine, "30", "COC-2609-A waiting for the supplier's COA", DC/SRC/2627/0412]
+  - [H-VRD-02, RM-BUTTER, PLT-BLR, "2026-10-27", blocked, "20", "Cold-store door left open; kept for the supplier's inspection", Count 27 Oct]
+
+# the QA decision after the history: the cocoa lot is released once its COA arrives, the butter stays blocked. Worked
+# out by datagen/generator/stock_scenarios.py into truth/stock_scenarios.json and truth/truth_stock_*.csv.
+stock_scenarios:
+  - name: Q1-coa
+    title: "COA arrives: the cocoa is released, the butter stays blocked"
+    base: null
+    steps:
+      - {do: reset, who: U05, on: "2026-11-23", label: reset}
+      - {do: store_check, who: U05, on: "2026-11-23", args: {submit: false, button: true}, label: base}
+      - {do: decide_hold, who: U06, on: "2026-11-23", args: {hold_id: H-VRD-01, to_usable: "30", to_blocked: "0", reason: "COA checked: the cocoa lot is released"}, label: after_qa_release}
+
 # the stock the demo company starts with, after its history is loaded: a count at the plant brings each item to this
 # total, then the quarantine and blocked quantities are held, then no safety stock. The figures leave the plan short of
 # maida, sugar, palm oil, cartons and laminate, which the MRP run and the store check show.
@@ -710,9 +727,60 @@ demo_order:
     SUP-008: ["9800.00", 21]
     SUP-011: ["10500.00", 24]
 
-# the open documents moved to the platform at go-live (block 0d, task 7.4)
+# the open documents moved to the platform at go-live (block 0d, task 7.4): the unpaid invoices of the history and the
+# tax adviser's YTD services. No advance is planted: there is no open order at the cutoff to carry one.
 cutover:
-  advance_terms: {PO-BLR-2627-00088: ADV30N30}
-  advances:
-    - {payment_no: PAY-2627-000190, po_no: PO-BLR-2627-00088, paid_on: "2026-10-29", pct: "30", utr: HDFC26102900000190}
   supplier_ytd_services: {SUP-012: "42000.00"}
+
+# Twelve months of history to the cutoff, read by datagen/generator/history.py as it is for Apex and Brightwave. The
+# production orders of this history are its own (inputs/history/); they do not change the December plan above. Sugar,
+# palm oil and maida buy on their contracts from 1 April 2026, before that by quotation. The co-packer is represented
+# by the monthly job-work service from Tumakuru; our laminate and cartons reach it by stock transfer in the ERP plan,
+# which the stock history does not own. No invoice problems are planted: the QA cases are the held lots and batches
+# above, not broken bills.
+history:
+  start: "2025-11-01"
+  cutoff: "2026-10-31"
+  seed: 42
+  buying_days: [Mon, Wed, Fri]
+  payment_day: Thu
+  planned_buy_by: "2026-09-30"
+  people: {requester: U13, receiver: U05, ap: U10, payer: U07, buyer: U03}
+  cost_centre: {RM: CC-RM, PM: CC-RM, FGM: CC-PRD, MRO: CC-MNT, SRV: CC-MNT, UTL: CC-ADM, PRF: CC-ADM}
+  route:
+    reorder_within_days: 90
+    reorder_on_time_pct: 80
+    reorder_line_below: "25000.00"
+    reorder_price_pct: "2.00"
+    two_quotes_up_to: "200000.00"
+    value_window_days: 30
+    split_award: 0.0
+  price_rise_pct_per_quarter: "1.00"
+  suppliers:
+    SUP-001: {on_time: 0.95, late: [1, 2], part: 0, reject: 0, ack: [0, 1], reply: [1, 2], date_change: 0, slip: [2, 4], lead_extra: 0}
+    SUP-002: {on_time: 0.9, late: [1, 3], part: 0, reject: 0, ack: [0, 1], reply: [1, 2], date_change: 0, slip: [2, 4], lead_extra: 0}
+    SUP-003: {on_time: 0.92, late: [1, 3], part: 0, reject: 0, ack: [0, 1], reply: [1, 2], date_change: 0, slip: [2, 4], lead_extra: 0}
+    SUP-004: {on_time: 0.93, late: [1, 2], part: 0, reject: 0, ack: [0, 1], reply: [1, 2], date_change: 0, slip: [1, 3], lead_extra: 0}
+    SUP-005: {on_time: 0.88, late: [1, 4], part: 0, reject: 0, ack: [0, 2], reply: [1, 3], date_change: 0, slip: [2, 4], lead_extra: 0}
+    SUP-006: {on_time: 0.85, late: [2, 5], part: 0, reject: 0, ack: [1, 2], reply: [2, 4], date_change: 0, slip: [2, 5], lead_extra: 0}
+    SUP-007: {on_time: 0.9, late: [1, 3], part: 0, reject: 0, ack: [0, 2], reply: [1, 3], date_change: 0, slip: [2, 4], lead_extra: 0}
+    SUP-008: {on_time: 0.94, late: [1, 3], part: 0, reject: 0, ack: [0, 1], reply: [1, 3], date_change: 0, slip: [2, 4], lead_extra: 0}
+    SUP-009: {on_time: 0.9, late: [1, 4], part: 0, reject: 0, ack: [0, 2], reply: [1, 3], date_change: 0, slip: [2, 5], lead_extra: 0}
+    SUP-010: {on_time: 0.91, late: [1, 3], part: 0, reject: 0, ack: [0, 1], reply: [1, 2], date_change: 0, slip: [2, 4], lead_extra: 0}
+    SUP-011: {on_time: 0.9, late: [1, 3], part: 0, reject: 0, ack: [0, 2], reply: [1, 3], date_change: 0, slip: [2, 4], lead_extra: 0}
+    SUP-012: {on_time: 0.95, late: [1, 2], part: 0, reject: 0, ack: [0, 1], reply: [1, 2], date_change: 0, slip: [1, 3], lead_extra: 0}
+    SUP-013: {on_time: 0.92, late: [1, 3], part: 0, reject: 0, ack: [0, 1], reply: [1, 2], date_change: 0, slip: [2, 4], lead_extra: 0}
+    SUP-014: {on_time: 0.97, late: [1, 1], part: 0, reject: 0, ack: [0, 1], reply: [1, 1], date_change: 0, slip: [1, 2], lead_extra: 0}
+    SUP-015: {on_time: 0.95, late: [1, 2], part: 0, reject: 0, ack: [0, 1], reply: [1, 2], date_change: 0, slip: [1, 3], lead_extra: 0}
+  production:
+    orders_per_month: {FG-CC-75: [2, 4], FG-BT-150: [2, 4], FG-CS-100: [1, 3], FG-GL-250: [2, 4]}
+    qty: {FG-CC-75: [20, 40], FG-BT-150: [15, 30], FG-CS-100: [15, 30], FG-GL-250: [25, 50]}
+    release_days: [12, 16]
+    sales_share: 0.6
+    customers: [Sunrise Distributors, Metro Retail, Coastal Traders, Modern Trade]
+    last_start: "2026-10-28"
+  services:
+    - {item: SV-01, months: all, qty: 100}  # the co-packer packs 100 family packs a month at Tumakuru
+    - {item: SV-02, months: all}  # plant housekeeping
+    - {item: SV-04, months: all}  # broadband and leased line
+  planted: {}

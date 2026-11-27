@@ -1,7 +1,12 @@
 """The main demo company (Apex Pumps, `apex`): made from nothing by one command, with its logins, and the first action
 works. The shape of its master data and history is checked in test_company_datasets.py."""
 
+import csv
+import importlib.util
+import json
+import sys
 import uuid
+from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import date
@@ -206,3 +211,40 @@ def test_a_local_database_is_accepted(host: str, monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr(demo.tenants, "control_url", lambda: make_url(f"postgresql+psycopg://u:p@{host}:5440/control"))
 
     demo.require_local_database()
+
+
+def test_veridian_has_a_year_of_stock_history_and_qa_states(tmp_path: Path) -> None:
+    """The FMCG dataset is not just its opening stock and two held rows: it buys and consumes across the year."""
+    generator = Path(__file__).resolve().parents[1] / "datagen" / "generator"
+    spec = importlib.util.spec_from_file_location("company_profile", generator / "company_profile.py")
+    assert spec and spec.loader
+    profile_module = importlib.util.module_from_spec(spec)
+    sys.modules["company_profile"] = profile_module
+    spec.loader.exec_module(profile_module)
+
+    out = tmp_path / "veridian"
+    profile_module.build(profile_module.CompanyProfile.named("veridian"), out)
+
+    def rows(folder: str, name: str) -> list[dict[str, str]]:
+        with (out / folder / f"{name}.csv").open(encoding="utf-8", newline="") as handle:
+            return list(csv.DictReader(handle))
+
+    manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["history"] == {"start": "2025-11-01", "cutoff": "2026-10-31"}
+
+    movements = rows("history", "stock_movement")
+    kinds = Counter(m["type"] for m in movements)
+    assert len(movements) > 1000 and kinds["receipt"] > 100 and kinds["issue"] > 100
+    assert min(m["date"] for m in movements)[:7] == "2025-11"
+    assert max(m["date"] for m in movements) == "2026-10-31"
+    for prefix in ("RM-", "PK-"):
+        assert {m["type"] for m in movements if m["item_code"].startswith(prefix)} == {"receipt", "issue"}
+
+    held = rows("history", "stock_held")
+    assert {h["quality"] for h in held} == {"quarantine", "blocked"}
+    lots = rows("history", "stock_lots")
+    assert {lot["state"] for lot in lots} >= {"released", "quarantine"}
+    assert any(lot["expiry_date"] for lot in lots)  # batch/expiry cases
+    scenarios = json.loads((out / "truth" / "stock_scenarios.json").read_text(encoding="utf-8"))
+    assert any(step["do"] == "decide_hold" for scenario in scenarios for step in scenario["steps"])
+    assert any(line["item_code"] == "SV-01" for line in rows("history", "po_line"))  # the co-packer's job work
