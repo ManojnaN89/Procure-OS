@@ -4,8 +4,9 @@
  * The store starts from the order: every line is filled in with what is still to come, and the line says as you type
  * whether what you entered is inside the order or above it (above-order goods are held for a buyer). Posting asks for
  * a check of those figures first. Cards, pills, tables, the stage strip, the decision bar and the empty/loading/error
- * states come from the kit; every quantity and permission comes from the API. Batch fields are only the optional ones
- * the receipt endpoint accepts. One order is open for receiving at a time, so the page has one decision bar.
+ * states come from the kit; every quantity and permission comes from the API. A line the API flags as batch-controlled
+ * needs its batch number and expiry before the receipt can be checked; the server still decides the receipt. One order
+ * is open for receiving at a time, so the page has one decision bar.
  */
 const ReceivingView = {
   esc(value) {
@@ -35,6 +36,26 @@ const ReceivingView = {
    */
   place(code) {
     return this.esc(code || "");
+  },
+
+  /** The flag may arrive on the line or on its item; anything else is treated as a plain line. */
+  isBatchControlled(line) {
+    return line?.batch_controlled === true || line?.item?.batch_controlled === true;
+  },
+
+  /**
+   * A certificate fact is shown only when the payload supplies one. Without a supplied fact the help line stays
+   * neutral: no status is guessed from the item flag.
+   */
+  certificateNote(line) {
+    const item = line?.item || {};
+    const state = [line?.certificate, line?.certificate_state, line?.certificate_status, item.certificate, item.certificate_state, item.certificate_status]
+      .find((value) => typeof value === "string" && value.trim() && value.trim().toLowerCase() !== "none");
+    if (state) return `<div class="why-note">Certificate: ${this.esc(state)}</div>`;
+    const supplied = [line?.certificate_required, item.certificate_required].find((value) => typeof value === "boolean");
+    if (supplied === true) return `<div class="why-note">A batch certificate is required for this item.</div>`;
+    if (supplied === false) return `<div class="why-note">No batch certificate is required for this item.</div>`;
+    return `<div class="why-note">A batch certificate is verified after receipt.</div>`;
   },
 
   async render(container, params) {
@@ -220,20 +241,22 @@ const ReceivingView = {
     // /api/receiving/waiting sends ordered and received, not what is still to come: the box starts from the difference,
     // which the person checks and changes before posting (reported as an API gap)
     const remaining = Math.max(Number(line.ordered) - Number(line.received), 0);
-    const batch = `<details class="why"><summary>Batch and expiry (when the item needs it)</summary><div class="why-pop">
+    const batchControlled = this.isBatchControlled(line);
+    const batch = `<details class="why"${batchControlled ? " open" : ""}><summary>${batchControlled ? "Batch and expiry (needed for this item)" : "Batch and expiry (when the item needs it)"}</summary><div class="why-pop">
       <div class="form-grid">
-        <label class="field">Batch number<input class="recv-batch" autocomplete="off"></label>
+        <label class="field">Batch number<input class="recv-batch" autocomplete="off"${batchControlled ? " required" : ""}></label>
         <label class="field">Manufactured on<input class="recv-mfg" type="date"></label>
-        <label class="field">Expiry date<input class="recv-expiry" type="date"></label>
+        <label class="field">Expiry date<input class="recv-expiry" type="date"${batchControlled ? " required" : ""}></label>
       </div>
-      <div class="why-note">Fill these only when the item is batch-controlled. The dates are checked when you post.</div>
+      <div class="why-note">${batchControlled ? "Give the batch number and expiry date: this item is kept by batch. The dates are checked when you post." : "Fill these only when the item is batch-controlled. The dates are checked when you post."}</div>
+      ${batchControlled ? this.certificateNote(line) : ""}
     </div></details>`;
-    return `<tr data-line="${this.esc(line.line_no)}" data-name="${this.esc(line.name)}"
+    return `<tr data-line="${this.esc(line.line_no)}" data-name="${this.esc(line.name)}"${batchControlled ? ' data-batch-controlled="true"' : ""}
         data-uom="${this.esc(line.uom || "")}" data-ordered="${this.esc(line.ordered)}"
         data-received="${this.esc(line.received)}">
       <td>${this.esc(line.name)}<div class="cell-muted doc-no">${this.esc(line.item_code || "")}</div>
         ${line.due ? `<div class="cell-muted">Due ${formatDate(line.due)} (${line.due_source === "promised" ? "promised" : "needed"})${line.late ? " · late" : ""}</div>` : ""}
-        ${line.serialised ? `<label class="field u-mt-2">Serial numbers<input class="recv-serials" autocomplete="off" placeholder="One per unit, separated by commas"></label><div class="recv-serialbox"></div>` : batch}
+        ${line.serialised ? `<label class="field u-mt-2">Serial numbers<input class="recv-serials" autocomplete="off" placeholder="One per unit, separated by commas"></label><div class="recv-serialbox"></div>` : ""}${batchControlled || !line.serialised ? batch : ""}
       </td>
       <td class="num" data-label="Ordered">${this.esc(formatQty(line.ordered))} <span class="cell-muted">${this.esc(line.uom)}</span></td>
       <td class="num" data-label="Received so far">${this.esc(formatQty(line.received))}</td>
@@ -278,6 +301,18 @@ const ReceivingView = {
       return;
     }
     note.textContent = "";
+    // The server still decides the receipt; this only stops an obvious miss before the check is shown.
+    const missing = rows.find((row) => row.dataset.batchControlled === "true"
+      && (!row.querySelector(".recv-batch")?.value.trim() || !row.querySelector(".recv-expiry")?.value));
+    if (missing) {
+      const fields = [
+        !missing.querySelector(".recv-batch")?.value.trim() ? "a batch number" : null,
+        !missing.querySelector(".recv-expiry")?.value ? "an expiry date" : null,
+      ].filter(Boolean);
+      note.textContent = `Line ${missing.dataset.line} needs ${fields.join(" and ")}.`;
+      missing.querySelector(fields[0] === "a batch number" ? ".recv-batch" : ".recv-expiry")?.focus();
+      return;
+    }
     const lines = rows.map((row) => {
       const arrived = row.querySelector(".recv-qty").value;
       const rejected = row.querySelector(".recv-rej").value;
@@ -305,17 +340,24 @@ const ReceivingView = {
     const box = document.getElementById(`recv-${poNo}`);
     if (!box) return;
     const note = box.querySelector(".recv-note");
-    const lines = [...box.querySelectorAll("tr[data-line]")].map((row) => ({
-      line_no: Number(row.dataset.line),
-      qty_received: row.querySelector(".recv-qty").value,
-      qty_rejected: row.querySelector(".recv-rej").value,
-      reject_reason: row.querySelector(".recv-why").value,
-      serials: row.querySelector(".recv-serials") ? row.querySelector(".recv-serials").value.split(/[,\n]/).map((value) => value.trim()).filter(Boolean) : undefined,
-      rejected_serials: row.querySelector(".recv-serialbox") ? [...row.querySelectorAll(".recv-serialbox input:checked")].map((input) => input.value) : undefined,
-      batch_no: row.querySelector(".recv-batch")?.value || undefined,
-      mfg_date: row.querySelector(".recv-mfg")?.value || undefined,
-      expiry_date: row.querySelector(".recv-expiry")?.value || undefined,
-    })).filter((line) => line.qty_received !== "" && Number(line.qty_received) > 0);
+    const lines = [...box.querySelectorAll("tr[data-line]")].map((row) => {
+      const line = {
+        line_no: Number(row.dataset.line),
+        qty_received: row.querySelector(".recv-qty").value,
+        qty_rejected: row.querySelector(".recv-rej").value,
+        reject_reason: row.querySelector(".recv-why").value,
+        serials: row.querySelector(".recv-serials") ? row.querySelector(".recv-serials").value.split(/[,\n]/).map((value) => value.trim()).filter(Boolean) : undefined,
+        rejected_serials: row.querySelector(".recv-serialbox") ? [...row.querySelectorAll(".recv-serialbox input:checked")].map((input) => input.value) : undefined,
+      };
+      // Only fields with a value go to the API: a plain line carries no batch fields at all.
+      const batchNo = row.querySelector(".recv-batch")?.value.trim();
+      const mfg = row.querySelector(".recv-mfg")?.value;
+      const expiry = row.querySelector(".recv-expiry")?.value;
+      if (batchNo) line.batch_no = batchNo;
+      if (mfg) line.mfg_date = mfg;
+      if (expiry) line.expiry_date = expiry;
+      return line;
+    }).filter((line) => line.qty_received !== "" && Number(line.qty_received) > 0);
     if (!lines.length) {
       note.textContent = "Enter the quantity that arrived on at least one line.";
       return;
