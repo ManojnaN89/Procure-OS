@@ -314,9 +314,12 @@ def reset_company(
             held.setdefault(code, set()).add(role)
     written: list[tuple[str, str, str, str]] = []
     for code, name, designation, email in people:
-        role = login_role(held.get(code, set()))
+        jobs = held.get(code, set())
+        role = login_role(jobs)
         password = DEV_PASSWORD
-        users.create_user(slug, email, password, name, role)
+        user_id = users.create_user(slug, email, password, name, role)
+        if role == "Planner" and "requester" in jobs:
+            users.grant_role(slug, user_id, "Requester")
         written.append((email, password, role, designation))
         result.logins.append((email, role, designation))
     with Session(routing.engine_for(slug)) as db:
@@ -442,7 +445,8 @@ def start_order(db: Session, demo: DemoCompany, slug: str) -> str | None:
         return None
     today = business_today()
     item, qty = str(block["item"]), Decimal(block["qty"])
-    requester, buyer = _person(db, slug, "requester"), _person(db, slug, "buyer")
+    requester = _user(db, slug, str(block["requester"])) if "requester" in block else _person(db, slug, "requester")
+    buyer = _person(db, slug, "buyer")
     made = intake.create_from_form(
         db, requester, [(item, qty)], date.fromisoformat(block["need_by"]), str(block["location"]),
         block.get("reason") or "",

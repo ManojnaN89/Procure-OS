@@ -304,7 +304,7 @@ only.
 | Log in as (`@veridian.example`) | Role | Does |
 |---|---|---|
 | admin@ | Admin (ERP administrator) | Syncs the ERP, reads the master data |
-| planner@ | Planner | Runs MRP, releases the buy items to the store |
+| planner@ | Planner, Requester | Runs MRP, releases the buy items to the store, and requests and confirms co-packing |
 | store@ | Store (RM and PM stores) | Confirms the stock check, receives, releases batches |
 | qa@ / quality@ | Quality | Releases a batch against its COA |
 | operator@ | Requester (line operator) | Raises requests for the biscuit lines |
@@ -343,13 +343,14 @@ The worked figures (independent of the engine) are in `data/datasets/veridian-v1
 
 `python -m p2p.cli demo populate veridian` (or `--reset`, which resets the company first) fills the empty company with
 one case at each main stage, using Veridian's own logins and the real services; it refuses a company that already has
-requests. `po.issue` stays on `auto` as the profile sets it: the sugar order is the touchless case, not a case to hide.
+requests. The store confirms the sugar and laminate checks as a different person from the requester; the linked
+requisitions buy only what the shelf does not cover. `po.issue` stays on `auto` for the sugar order.
 The runner prints one line per case; the document numbers it returns follow these patterns:
 
 | Case | Document(s) returned | What to look at |
 |---|---|---|
-| sugar: touchless sent order | the PO number | 1,000 KGS RM-SUGAR on CNT-0001 at ₹46/kg, ₹48,300 with 5% GST; `touchless` is true and it was sent by the rule with no buyer |
-| packaging: RFQ awarded and order sent | the RFQ number, then the PO number | printed laminate (PK-LAM-CC), two PM quotes, a written award reason, the order approved by the Purchase Head and sent by the packaging buyer |
+| sugar: touchless sent order | the PO number | 1,000 KGS RM-SUGAR on CNT-0001 at ₹46/kg, ₹48,300 with 5% GST; sent by the rule with no buyer, then closed by receipt and bank settlement |
+| packaging: RFQ awarded and order sent | the RFQ number, then the PO number | the line operator requests printed laminate (PK-LAM-CC); the packaging buyer runs the RFQ and sends the order after the Purchase Head approves it |
 | sugar receipt: verified COA lot | the GR number, then the batch (`SUG-<yymm>-0001`) | a batch with its expiry, quarantined at receipt, a synthetic COA attached by the quality analyst and verified by the QA manager, then released by inspection |
 | co-pack: service confirmed by the planner | the PO number, then the service-entry number | SV-01 at COP-TMK; the planner who asked for it confirms it, never the store |
 | invoice: matched and approved | the invoice number (`INV-<yymm>-nnn`) | matched to the sugar receipt and order |

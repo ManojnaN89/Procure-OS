@@ -42,6 +42,7 @@ from p2p.main import app
 from p2p.platform import routing, tenants, users, worker
 
 PLANNER = "Demand and Production Planner"
+OPERATOR = "Biscuit Line Operator"
 RM_BUYER = "Raw Material Buyer"
 PM_BUYER = "Packaging Buyer"
 STORE = "Stores Executive (RM and PM)"
@@ -148,7 +149,16 @@ class _Run:
 
     # ---- requests --------------------------------------------------------------------------------------
 
-    def request(self, item: str, qty: int, why: str, *, requester: str = PLANNER, location: str = PLANT) -> str:
+    def request(
+        self,
+        item: str,
+        qty: int,
+        why: str,
+        *,
+        requester: str = PLANNER,
+        location: str = PLANT,
+        buy: int | None = None,
+    ) -> str:
         made = self.call(
             requester,
             "POST",
@@ -160,9 +170,27 @@ class _Run:
                 "reason": why,
             },
         )
-        no = str(made["id"])
+        no = made["id"] if buy is None else self.confirm_shortfall(made["material_request_nos"], item, buy)
+        if not no:
+            raise demo.DemoError(f"the demand for {item} did not make a purchase requisition")
         self.call(requester, "POST", f"/api/requisitions/{no}/submit", {"override_reason": "A separate job"})
-        return no
+        return str(no)
+
+    def confirm_shortfall(self, materials: list[str], item: str, qty: int) -> str:
+        if len(materials) != 1:
+            raise demo.DemoError(f"expected one material request for {item}, got {materials}")
+        mr = materials[0]
+        checks = self.call(STORE, "GET", f"/api/store-checks?mr_no={mr}")
+        if len(checks) != 1:
+            raise demo.DemoError(f"expected one proposed store check for {mr}, got {len(checks)}")
+        check = checks[0]
+        line = next(row for row in check["lines"] if row["item_code"] == item)
+        if Decimal(line["uncovered"]) != qty:
+            raise demo.DemoError(f"{check['no']} is short {line['uncovered']} {item}; expected {qty}")
+        confirmed = self.call(STORE, "POST", f"/api/store-checks/{check['no']}/confirm")
+        if len(confirmed["requests"]) != 1:
+            raise demo.DemoError(f"confirming {check['no']} did not make one purchase requisition")
+        return str(confirmed["requests"][0])
 
     def waiting_on(self, no: str) -> str | None:
         """The designation of whoever the request waits for, or None."""
@@ -407,7 +435,8 @@ class _Run:
 def _sugar(run: _Run) -> str:
     """1,000 KGS of powdered sugar at the CNT-0001 rate (Rs 46/kg, GST 5%: Rs 48,300). The request is approved by
     the plant head, sourcing buys it on the contract, and the rule issues and sends it with no buyer."""
-    no = run.request("RM-SUGAR", 1000, "Powdered sugar for the December biscuit plan")
+    # The separate populate case uses the reset shelf's 700 KGS before buying the remaining 1,000.
+    no = run.request("RM-SUGAR", 1700, "Powdered sugar for the December biscuit plan", buy=1000)
     run.approve_request(no)
     run.work()
     po = run.one_order(no)
@@ -421,7 +450,8 @@ def _sugar(run: _Run) -> str:
 def _packaging(run: _Run) -> None:
     """A laminate need above the reorder band goes to quotation: two approved PM suppliers quote, the buyer awards,
     and the resulting order is approved by the Purchase Head and sent by the packaging buyer."""
-    no = run.request("PK-LAM-CC", 200, "Printed laminate for the choco chip line", requester=PM_BUYER)
+    # The reset shelf covers 100 KGS; the RFQ is for the other 200.
+    no = run.request("PK-LAM-CC", 300, "Printed laminate for the choco chip line", requester=OPERATOR, buy=200)
     run.approve_request(no)
     run.work()
     rfq, proposal = run.rfq_of(no)

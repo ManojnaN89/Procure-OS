@@ -66,7 +66,8 @@ departments:
   - [FIN, Finance and Accounts, U07]
   - [MGT, Management, U09]
 
-# login is the part of the email before the @; roles are the jobs held in the organisation's own table
+# login is the part of the email before the @; roles are the jobs held in the organisation's own table.
+# The planner also has the Requester login role to order co-packing and confirm the service.
 people:
   - {code: U13, name: Nandini Rao, designation: Demand and Production Planner, department: PRD, manager: U02, limit: "0.00", login: planner, roles: [requester, planner]}
   - {code: U14, name: Ramesh Kumar, designation: Biscuit Line Operator, department: PRD, manager: U02, limit: "0.00", login: operator, roles: [requester]}
@@ -739,6 +740,7 @@ demo_stock:
 # artwork-specific and not stocked. Value Rs 9,800: the request approves itself and the order is approved by its band.
 demo_order:
   item: PK-PLATE-CC
+  requester: U14
   qty: "1"
   location: PLT-BLR
   need_by: "2027-01-15"
