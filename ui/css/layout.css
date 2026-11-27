@@ -40,7 +40,7 @@
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 
-/* The menu: the role's workspaces first, everything else under More, each screen in exactly one place */
+/* The menu: every screen in its group, the groups always in the same order for every role */
 .nav-list {
   flex: 1; min-height: 0; overflow-y: auto;
   display: flex; flex-direction: column;
@@ -49,7 +49,6 @@
   scrollbar-color: var(--sidebar-border) transparent;
 }
 .nav-group { display: flex; flex-direction: column; gap: 1px; }
-.nav-group[hidden], .nav-more[hidden] { display: none; }
 #navCatalog { display: none; } /* the catalog every item is declared in (index.html): js/nav.js moves each allowed item */
 .nav-section { display: flex; flex-direction: column; gap: 1px; padding-bottom: var(--space-2); }
 .nav-section-title {
@@ -59,17 +58,6 @@
   color: var(--sidebar-fg-muted);
 }
 .nav-section:empty { display: none; }
-.nav-more-toggle {
-  display: flex; align-items: center; gap: 8px;
-  margin: var(--space-2) var(--space-3) 0; padding: var(--space-3) var(--space-2) var(--space-1);
-  border: 0; border-top: 1px solid var(--sidebar-border); background: transparent;
-  font: inherit; font-size: 12px; font-weight: var(--weight-semibold);
-  color: var(--sidebar-fg-muted); cursor: pointer; text-align: left;
-}
-.nav-more-toggle:hover { color: var(--sidebar-fg); }
-.nav-more-toggle i { font-size: 12px; transition: transform 0.15s ease; }
-.nav-more-toggle[aria-expanded="true"] i { transform: rotate(90deg); }
-.nav-more .nav-section-title { padding-left: var(--space-5); color: var(--sidebar-fg-muted); }
 .sidebar-label {
   color: var(--sidebar-fg-muted);
   font-size: var(--type-label);
@@ -149,9 +137,11 @@ a.topbar-place:hover { background: var(--color-hover); color: var(--color-text);
 .topbar-sync .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--color-success); flex-shrink: 0; }
 .topbar-sync.is-stale .dot { background: var(--color-warning); }
 .topbar-sync.is-off .dot { background: var(--color-border-strong); }
-/* development only: the super admin's company and user switcher (js/dev-switch.js) */
-.dev-switch { display: inline-flex; gap: 6px; min-width: 0; }
-.dev-switch select { max-width: 190px; min-height: 32px; padding: 4px 8px; }
+/* development only: the super admin's company and user switcher (js/dev-switch.js). The company select names the
+   company, so the separate company label beside it is hidden while the switcher is on. */
+.dev-switch { display: inline-flex; gap: 6px; min-width: 0; flex: 0 1 auto; overflow: hidden; }
+.dev-switch select { max-width: 180px; min-width: 0; text-overflow: ellipsis; min-height: 32px; padding: 4px 8px; }
+#topbarContext.has-dev-switch .topbar-company { display: none; }
 
 .search-box {
   display: flex; align-items: center; gap: var(--space-2);

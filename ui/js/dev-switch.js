@@ -67,6 +67,8 @@ const DevSwitch = {
     box.className = "dev-switch";
     box.innerHTML = `<select id="devCompany" aria-label="Switch company"></select><select id="devUser" aria-label="Switch user"></select>`;
     anchor.parentNode.insertBefore(box, anchor);
+    // the company select already names the company: the label beside it is hidden so the two cannot overlap
+    anchor.parentNode.classList.add("has-dev-switch");
     const [companySel, userSel] = box.querySelectorAll("select");
     const claims = this.claims();
     try {
