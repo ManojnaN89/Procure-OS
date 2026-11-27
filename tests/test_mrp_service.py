@@ -166,9 +166,12 @@ def _stock(world: World) -> None:
 def _orders(db: Session) -> None:
     """Two acknowledged orders: PART-A's arrives after its need date (not counted), PART-B's in time (counted)."""
     supplier = db.execute(text("select code from supplier where status = 'active' order by code limit 1")).scalar_one()
-    for item, qty, promised, need_by in (
-        (PART_A, "12", "2026-12-09", "2026-12-07"),
-        (PART_B, "8", "2026-12-04", "2026-12-07"),
+    for request_line, (item, qty, promised, need_by) in enumerate(
+        (
+            (PART_A, "12", "2026-12-09", "2026-12-07"),
+            (PART_B, "8", "2026-12-04", "2026-12-07"),
+        ),
+        start=1,
     ):
         no = f"PO-T-{item}"
         db.execute(
@@ -182,16 +185,24 @@ def _orders(db: Session) -> None:
             text(
                 "insert into po_line (po_no, line_no, request_no, request_line_no, item_code, description, qty, uom, "
                 "base_qty, unit_price, gst_rate, taxable, need_by, promised_date, source, status) "
-                "values (:no, 1, 'REQ-T', 1, :item, 'test', :q, 'NOS', :q, 100, 18, 1200, :need, :promised, "
+                "values (:no, 1, 'REQ-T', :rl, :item, 'test', :q, 'NOS', :q, 100, 18, 1200, :need, :promised, "
                 "'contract', 'open')"
             ),
             {
                 "no": no,
+                "rl": request_line,
                 "item": item,
                 "q": D(qty),
                 "need": date.fromisoformat(need_by),
                 "promised": date.fromisoformat(promised),
             },
+        )
+        db.execute(
+            text(
+                "insert into po_line_source (po_no, po_line_no, request_no, request_line_no, qty, need_by, status) "
+                "values (:no, 1, 'REQ-T', :rl, :q, :need, 'open')"
+            ),
+            {"no": no, "rl": request_line, "q": D(qty), "need": date.fromisoformat(need_by)},
         )
     db.commit()
 
@@ -371,41 +382,44 @@ def test_release_says_so_when_nothing_is_short(world: World) -> None:
 
 def test_the_api_takes_an_empty_body_and_shows_what_the_release_made(world: World) -> None:
     client = TestClient(app)
+    planner = {"Authorization": f"Bearer {create_access_token(world.uid('planner'), world.slug, 'Planner')}"}
     admin = {"Authorization": f"Bearer {create_access_token(world.uid('admin'), world.slug, 'Admin')}"}
     store = {"Authorization": f"Bearer {create_access_token(world.uid('store'), world.slug, 'Store')}"}
 
     # no body at all, then an empty object: both run the plan
-    first = client.post("/api/mrp/run", headers=admin)
+    first = client.post("/api/mrp/run", headers=planner)
     assert first.status_code == 200, first.text
-    second = client.post("/api/mrp/run", headers=admin, json={})
+    second = client.post("/api/mrp/run", headers=planner, json={})
     assert second.status_code == 200, second.text
     assert first.json()["no"] == "MRP-2627-0001" and second.json()["no"] == "MRP-2627-0002"
-    empty = client.post("/api/mrp/run", headers={**admin, "Content-Type": "application/json"}, content=b"")
+    empty = client.post("/api/mrp/run", headers={**planner, "Content-Type": "application/json"}, content=b"")
     assert empty.status_code == 200, empty.text  # an empty body with JSON said, as a browser fetch sends it
     assert empty.json()["no"] == "MRP-2627-0003"
 
     # one production order by name, and a plan that is not there refused in plain words
-    third = client.post("/api/mrp/run", headers=admin, json={"plan": ORDER})
+    third = client.post("/api/mrp/run", headers=planner, json={"plan": ORDER})
     assert third.status_code == 200, third.text
     no = third.json()["no"]
-    missing = client.post("/api/mrp/run", headers=admin, json={"plan": "MO-NOPE"})
+    missing = client.post("/api/mrp/run", headers=planner, json={"plan": "MO-NOPE"})
     assert missing.status_code == 422 and "no open production order MO-NOPE" in missing.json()["detail"]
     assert (
         client.post("/api/mrp/run", headers=store).status_code == 403
     )  # the store reads the master data, never runs MRP
 
     # before the release the detail says nothing was made, and the run before it is superseded
-    before = client.get(f"/api/mrp/runs/{no}", headers=admin).json()
+    before = client.get(f"/api/mrp/runs/{no}", headers=planner).json()
     assert before["material_requests"] == [] and before["checks"] == [] and before["released_at"] is None
     assert {ln["request_no"] for ln in before["lines"]} == {None}
-    assert client.get("/api/mrp/runs/MRP-2627-0002", headers=admin).json()["status"] == "superseded"
+    assert client.get("/api/mrp/runs/MRP-2627-0002", headers=planner).json()["status"] == "superseded"
 
-    released = client.post(f"/api/mrp/runs/{no}/release", headers=admin).json()
+    assert client.post("/api/mrp/run", headers=admin).status_code == 403
+    assert client.post(f"/api/mrp/runs/{no}/release", headers=admin).status_code == 403
+    released = client.post(f"/api/mrp/runs/{no}/release", headers=planner).json()
     assert set(released) == {"material_requests", "checks", "make", "carried"}
     assert released["carried"] == {}  # nothing was released before this run
 
     # and after it the panel survives a reload
-    after = client.get(f"/api/mrp/runs/{no}", headers=admin).json()
+    after = client.get(f"/api/mrp/runs/{no}", headers=planner).json()
     assert after["by"] and after["released_at"]
     assert after["material_requests"] == released["material_requests"]
     assert after["checks"] == released["checks"]
@@ -414,9 +428,9 @@ def test_the_api_takes_an_empty_body_and_shows_what_the_release_made(world: Worl
     assert {ln["check_no"] for ln in bought} == set(released["checks"])
     assert after["parameters"]["orders"][0]["order_no"] == ORDER
 
-    runs = client.get("/api/mrp/runs", headers=admin).json()
+    runs = client.get("/api/mrp/runs", headers=planner).json()
     assert runs[0]["no"] == no and runs[0]["status"] == "released" and runs[0]["lines"] == 5
-    assert client.get("/api/mrp/items/PART-A1", headers=admin).json()["make_or_buy"] == "buy"
-    assert {b["parent_item_code"] for b in client.get("/api/mrp/boms", headers=admin).json()} == {PUMP, SUBS}
-    assert client.get("/api/mrp/runs/NOPE", headers=admin).status_code == 404
-    assert client.get("/api/mrp/items/NOPE", headers=admin).status_code == 404
+    assert client.get("/api/mrp/items/PART-A1", headers=planner).json()["make_or_buy"] == "buy"
+    assert {b["parent_item_code"] for b in client.get("/api/mrp/boms", headers=planner).json()} == {PUMP, SUBS}
+    assert client.get("/api/mrp/runs/NOPE", headers=planner).status_code == 404
+    assert client.get("/api/mrp/items/NOPE", headers=planner).status_code == 404
