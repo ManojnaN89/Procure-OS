@@ -1151,10 +1151,11 @@ const RequisitionsView = {
 
   /** True when the person has opened another page or another request since this one was asked for. */
   leftRequest(id, seq) {
-    return seq !== this.drawSeq || !window.location.hash.startsWith(`#/requisitions/${id}`);
+    return (seq !== undefined && seq !== this.drawSeq) || !window.location.hash.startsWith(`#/requisitions/${id}`);
   },
 
   async renderDetail(container, id) {
+    if (this.leftRequest(id)) return; // an action that finishes after the person went elsewhere draws nothing
     // an action re-renders this page: stay on the tab the person was reading
     const activeTab = document.querySelector("#reqDetailTabs button.is-active");
     if (this.currentId === id && activeTab) this.tabOf = { id, key: activeTab.dataset.tab };
