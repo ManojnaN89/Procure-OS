@@ -124,7 +124,7 @@ const ContractsView = {
     tabs.push({ key: "market", label: "Market prices", html: `<div id="marketWrap">${UI.loadingState(5, "Loading market prices.")}</div>` });
     container.innerHTML = `
       <div class="page-header page-header-row">
-        <div><h1>Contracts</h1><p>Rate contracts, agreed terms, price versions and the room left under each ceiling</p></div>
+        <div><h1>Rate contracts</h1><p>Agreed terms, price versions and the room left under each ceiling</p></div>
         ${this.may("contract.manage") ? `<div class="page-actions"><button type="button" class="btn btn-primary" id="newContractBtn"${this.tab === "market" ? " hidden" : ""}><i class="ti ti-plus" aria-hidden="true"></i>Store contract</button></div>` : ""}
       </div>
       <div class="cell-muted u-mb-3" id="contractSummary" role="status" aria-live="polite"></div>
@@ -149,7 +149,7 @@ const ContractsView = {
     const wrap = document.getElementById("tableWrap");
     if (!wrap) return;
     let rows;
-    try { rows = await API.listContracts(); } catch { wrap.innerHTML = UI.errorState({ title: "Contracts could not load", text: "Reload the page to try again." }); return; }
+    try { rows = await API.listContracts(); } catch (error) { wrap.innerHTML = error && error.status === 403 ? UI.noAccess({ what: "rate contracts", error }) : UI.errorState({ title: "Contracts could not load", text: "Reload the page to try again." }); return; }
     if (!document.body.contains(wrap)) return;
     const summary = document.getElementById("contractSummary");
     if (summary) summary.textContent = `${plural(rows.length, "contract")} · ${plural(rows.filter((row) => String(row.status) === "active").length, "active contract")}`;
@@ -160,10 +160,10 @@ const ContractsView = {
     // Five columns: the ceiling and what is used against it stay together, so the room left reads in context.
     wrap.innerHTML = `<div class="table-wrap"><table class="data-table"><thead><tr><th>Contract</th><th>Supplier</th><th>Status</th><th>Ceiling and use</th><th>Ends</th></tr></thead><tbody>
       ${rows.map((contract) => `<tr data-id="${this.esc(contract.id)}">
-        <td><a class="doc-no" href="#/contracts/${encodeURIComponent(contract.id)}">${this.esc(contract.title)}</a><div class="help doc-no">${this.esc(contract.id)}</div></td>
+        <td><a class="doc-no" href="#/contracts/${encodeURIComponent(contract.id)}">${this.esc(contract.title)}</a>${String(contract.title).includes(String(contract.id)) ? "" : `<div class="help doc-no">${this.esc(contract.id)}</div>`}</td>
         <td>${contract.vendor ? this.esc(contract.vendor.name) : "—"}</td>
         <td>${this.statusPill(contract.status)}</td>
-        <td>${contract.value ? `${formatCurrency(contract.value)} ceiling<div class="help">${formatCurrency(contract.used)} used · ${contract.remaining ? `${formatCurrency(contract.remaining)} left` : "nothing left"}${contract.pct_used !== null ? ` · ${this.esc(contract.pct_used)}%` : ""}</div>` : `<span class="cell-muted">No ceiling recorded · ${formatCurrency(contract.used)} used</span>`}</td>
+        <td>${contract.value ? `${formatCurrency(contract.value)} ceiling, before tax<div class="help">${formatCurrency(contract.used)} used · ${contract.remaining ? `${formatCurrency(contract.remaining)} left` : "nothing left"}${contract.pct_used !== null ? ` · ${this.esc(contract.pct_used)}%` : ""}</div>` : `<span class="cell-muted">No ceiling recorded · ${formatCurrency(contract.used)} used</span>`}</td>
         <td class="nowrap">${contract.end_date ? this.esc(formatDate(contract.end_date)) : "—"}</td>
       </tr>`).join("")}</tbody></table></div>`;
     wrap.querySelectorAll("tr[data-id]").forEach((tr) => {
@@ -316,7 +316,8 @@ const ContractsView = {
     container.innerHTML = `${head(`Contract ${this.esc(id)}`)}<div class="card"><div class="card-body">${UI.loadingState(5, "Loading this contract.")}</div></div>`;
     let contract;
     try { contract = await API.getContract(id); }
-    catch {
+    catch (error) {
+      if (document.body.contains(container) && error && error.status === 403) { container.innerHTML = `${head(`Contract ${this.esc(id)}`)}${UI.noAccess({ what: "this contract", error })}`; return; }
       if (document.body.contains(container)) container.innerHTML = `${head(`Contract ${this.esc(id)}`)}${UI.errorState({ title: "This contract could not load", text: "It may not be in the contract master, or the code in the address is not right.", action: '<a class="btn" href="#/contracts">Back to contracts</a>' })}`;
       return;
     }
@@ -339,7 +340,10 @@ const ContractsView = {
           <p class="u-row">
             ${this.statusPill(contract.status)}
             <span>${contract.vendor ? this.esc(contract.vendor.name) : "—"}</span>
-            <span class="doc-no">${this.esc(id)}</span>
+            ${String(contract.title).includes(String(id)) ? "" : `<span class="doc-no">${this.esc(id)}</span>`}
+            ${contract.value ? `<span>${formatCurrency(contract.value)} ceiling, before tax</span>` : ""}
+            ${contract.end_date ? `<span>valid to <strong>${this.esc(formatDate(contract.end_date))}</strong></span>` : ""}
+            ${contract.version_waiting ? `<span><strong>Version ${this.esc(contract.draft_version)} waits for a second person to activate it</strong></span>` : ""}
           </p>
         </div>
       </div>
@@ -511,7 +515,16 @@ const ContractsView = {
     if (contract.source_rfq) {
       acceptance = contract.supplier_declined_at ? `Declined${contract.decline_reason ? `: ${this.esc(contract.decline_reason)}` : ""}` : contract.supplier_accepted_at ? `Accepted by ${this.esc(contract.supplier_accepted_by)} on ${this.esc(formatDate(contract.supplier_accepted_at))}` : "Waiting for the supplier to accept.";
     }
-    const terms = String(contract.terms || "").split("\n").map((line) => line.trim()).filter(Boolean);
+    // stored terms read "Payment terms: NET30" and "Delivery: for_destination": the value is turned into words
+    const words = (line) => {
+      const [label, ...rest] = line.split(":");
+      if (!rest.length) return line;
+      const value = rest.join(":").trim();
+      const key = label.trim().toLowerCase();
+      const said = key.startsWith("payment") ? Terms.payment(value) : key.startsWith("delivery") ? Terms.delivery(value) : Terms.plain(value);
+      return `${label.trim()}: ${said}`;
+    };
+    const terms = String(contract.terms || "").split("\n").map((line) => line.trim()).filter(Boolean).map(words);
     box.innerHTML = UI.card({
       title: "Term and agreed terms",
       body: `${UI.facts([
