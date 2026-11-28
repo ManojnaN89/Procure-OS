@@ -16,8 +16,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from p2p.approvals.workflow import org_code_of
-from p2p.config import get_settings
-from p2p.platform import audit, notifications, otp, tasks
+from p2p.platform import audit, notifications, otp, public_url, tasks
 from p2p.platform.signing import SignatureError, Signer
 from p2p.platform.sod import Actor
 
@@ -57,7 +56,7 @@ def issue_link(db: Session, tenant: str, contract: str, address: str, *, now: da
 
 
 def url(token: str) -> str:
-    return f"{get_settings().public_base_url.rstrip('/')}/contract/{token}"
+    return f"{public_url.base()}/contract/{token}"
 
 
 def read(token: str, *, now: float | None = None) -> Link:
@@ -97,7 +96,7 @@ def terms(db: Session, contract: str) -> dict[str, Any]:
     c = dict(
         db.execute(
             text(
-                "select c.*, coalesce(s.trade_name, s.legal_name) as supplier_name, t.name as terms_name, "
+                "select c.*, coalesce(s.trade_name, s.legal_name) as supplier_name, t.name as terms_name, t.days as terms_days, t.baseline as terms_baseline, "
                 "(select coalesce(short_name, legal_name) from company limit 1) as company from contract c "
                 "join supplier s on s.code = c.supplier_code left join payment_terms t on t.code = c.payment_terms_code "
                 "where c.code = :c"

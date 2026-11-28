@@ -89,7 +89,7 @@ def test_the_order_document_has_the_order_its_lines_its_tax_and_its_terms(shop: 
         "Order total",
         "Total before tax",
         "IGST",
-        "Payment terms: NET45",
+        "Payment terms: 45 days from invoice",
     ):
         assert expected in page, expected
     assert "version" not in page.lower().split("purchase order")[1][:60]  # a first version says nothing about a version

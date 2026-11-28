@@ -272,7 +272,7 @@ def test_delivery_terms_are_a_minor_change_the_approval_carries_and_the_supplier
     (link,) = rows(shop, "select po_version from supplier_link order by id desc limit 1")
     assert link["po_version"] == 2 and "/supplier/" in mail["body"]
     page = _pdf_text(order_versions.stored_pdf(shop, shop.info["slug"], po_no, 2) or b"")
-    assert "Delivery terms: ex_works" in page
+    assert "Delivery terms: Collected from your works" in page
     # the supplier accepts version 2 from the new link
     token = _token(mail["body"])
     code = service_code(shop, outbox.sent, token)

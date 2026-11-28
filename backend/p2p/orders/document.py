@@ -23,6 +23,7 @@ from sqlalchemy.orm import Session
 
 from p2p.formulas.calendar import IST
 from p2p.formulas.money import format_inr, format_qty
+from p2p.formulas.words import delivery_terms_words, payment_terms_words
 from p2p.platform import labels
 
 log = logging.getLogger(__name__)
@@ -67,13 +68,28 @@ def terms_problems(template: str) -> list[str]:
     return found
 
 
+def terms_in_words(db: Session, po: dict[str, Any]) -> tuple[str, str]:
+    """The order's payment terms and delivery terms as a person reads them ('30 days from invoice', 'Delivered to our
+    location'), never the stored codes."""
+    row = (
+        db.execute(
+            text("select name, days, baseline from payment_terms where code = :c"), {"c": po["payment_terms_code"]}
+        ).one_or_none()
+        if po["payment_terms_code"]
+        else None
+    )
+    payment = payment_terms_words(po["payment_terms_code"], *(row or (None, None, None)))
+    return payment, delivery_terms_words(po["delivery_terms"])
+
+
 def terms_text(db: Session, po: dict[str, Any]) -> str:
     """The company's terms template filled with this order's values. A template that does not render falls back to the
     standard text, so a typo in the setting never stops an order from going out."""
+    payment, delivery = terms_in_words(db, po)
     values = {
         "po_no": po["no"],
-        "payment_terms": po["payment_terms_code"] or "as agreed",
-        "delivery_terms": po["delivery_terms"] or "as agreed",
+        "payment_terms": payment,
+        "delivery_terms": delivery,
         "ack_days": _setting(db, "supplier_ack_due_days", "2"),
     }
     for template in (_setting(db, "po_terms_template", DEFAULT_TERMS), DEFAULT_TERMS):
@@ -259,7 +275,7 @@ def order_document(db: Session, po_no: str, *, draft: bool = False) -> bytes:
     doc.add(totals)
     doc.space(5)
     if po["delivery_terms"]:
-        doc.add(doc.p(f"Delivery terms: {po['delivery_terms']}"))
+        doc.add(doc.p(f"Delivery terms: {delivery_terms_words(po['delivery_terms'])}"))
     doc.add(doc.p("Terms", doc.bold), doc.p(terms_text(db, po), doc.small))
     doc.space(6)
     doc.add(

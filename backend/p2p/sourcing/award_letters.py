@@ -13,6 +13,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from p2p.formulas.money import format_inr, format_qty
+from p2p.formulas.words import delivery_terms_words, payment_terms_words
 from p2p.masters import contract_acceptance
 from p2p.orders.document import Pdf, supplier_address
 from p2p.platform import audit, email_layout, outbox
@@ -58,8 +59,12 @@ def contract_pdf(db: Session, code: str) -> bytes:
     doc.lines(rows, [100, 20, 30, 30], (2, 3))
     doc.add(
         doc.p(f"Ceiling before tax: {format_inr(c['max_value'])}" if c["max_value"] else "No ceiling"),
-        doc.p(f"Payment terms: {c['terms_name'] or c['payment_terms_code'] or 'as agreed'}"),
-        doc.p(f"Delivery terms: {c['delivery_terms'] or 'delivered to the place above'}"),
+        doc.p(
+            f"Payment terms: {payment_terms_words(c['payment_terms_code'], c['terms_name'], c['terms_days'], c['terms_baseline'])}"
+        ),
+        doc.p(
+            f"Delivery terms: {delivery_terms_words(c['delivery_terms']) if c['delivery_terms'] else 'delivered to the place above'}"
+        ),
     )
     doc.space(3)
     doc.add(

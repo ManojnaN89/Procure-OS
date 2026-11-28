@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
 from p2p.formulas.money import format_inr
+from p2p.formulas.words import payment_terms_words
 from p2p.masters import contract_acceptance as acceptance
 from p2p.platform import otp, routing
 from p2p.platform.link_pages import Refused, bad_link, guard, open_company, page, refuse
@@ -50,7 +51,7 @@ def _form(token: str, c: dict[str, Any], note: str = "", done: str = "") -> str:
         f"<tr><td>Period</td><td>{c['valid_from']:%d %b %Y} to {c['valid_to']:%d %b %Y}</td></tr>"
         f"<tr><td>Delivered to</td><td>{escape(places or 'as agreed')}</td></tr>"
         f"<tr><td>Ceiling</td><td>{escape(ceiling)}</td></tr>"
-        f"<tr><td>Payment terms</td><td>{escape(str(c['terms_name'] or c['payment_terms_code'] or 'as agreed'))}</td></tr>"
+        f"<tr><td>Payment terms</td><td>{escape(payment_terms_words(c['payment_terms_code'], c['terms_name'], c['terms_days'], c['terms_baseline']))}</td></tr>"
         "</table>"
         f"<table><tr><th>Item</th><th>Unit</th><th>Lead days</th><th>Price</th></tr>{rows}</table>"
         f"<h2>1. Get a code</h2><form method=post action='{action}/code'><p class=muted>We email a one-time code to the "
@@ -73,7 +74,7 @@ def _show(token: str, link: acceptance.Link, note: str = "", done: str = "", sta
         except acceptance.LinkError as exc:
             raise Refused(409, str(exc)) from None
         c = acceptance.terms(db, link.contract)
-    return page(f"Rate contract {link.contract}", _form(token, c, note, done), status)
+    return page(f"Rate contract {link.contract}", _form(token, c, note, done), status, str(c["company"]))
 
 
 @router.get("/contract/{token}", response_class=HTMLResponse)
