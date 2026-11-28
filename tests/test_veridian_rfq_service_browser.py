@@ -1,6 +1,5 @@
 """Veridian packaging RFQ and requester service confirmation through the real browser UI."""
 
-import os
 import uuid
 from collections.abc import Iterator
 from decimal import Decimal
@@ -9,7 +8,7 @@ from typing import Any
 import pytest
 from sqlalchemy import text
 from sqlalchemy.orm import Session
-from test_web_shell import URL, browser, server  # noqa: F401
+from test_web_shell import URL, browser, serve  # noqa: F401
 
 from p2p.config import REPO_ROOT
 from p2p.platform import demo, mail, routing, tenants, users
@@ -19,9 +18,6 @@ from p2p.platform.demo_cases_veridian import (
     PM_BUYER,
     _Run,
 )
-
-# The API subprocess must use the same frozen business date as the seeding runner.
-os.environ["P2P_PINNED_BUSINESS_DATE"] = "2026-11-06"
 
 pytest.importorskip("playwright")
 from playwright.sync_api import Page, expect
@@ -40,7 +36,7 @@ class Veridian:
 
 
 @pytest.fixture
-def veridian(control_db: str, server: Any, monkeypatch: pytest.MonkeyPatch) -> Iterator[Veridian]:  # noqa: F811
+def veridian(control_db: str, monkeypatch: pytest.MonkeyPatch) -> Iterator[Veridian]:
     slug = "vrfq" + uuid.uuid4().hex[:8]
     monkeypatch.setattr(mail, "send_email", lambda to, subject, body, **kw: str(kw.get("message_id")))
     demo.reset_company(demo.company("veridian"), credentials=None, slug=slug)
@@ -69,9 +65,8 @@ def veridian(control_db: str, server: Any, monkeypatch: pytest.MonkeyPatch) -> I
         run.approve_order(service_po)
         run.send_order(service_po, PM_BUYER)
 
-        db = Session(routing.engine_for(slug))
-        yield Veridian(slug, db, packaging_rfq, service_po, invited)
-        db.close()
+        with Session(routing.engine_for(slug)) as db, serve(business_day=run.today.isoformat()):
+            yield Veridian(slug, db, packaging_rfq, service_po, invited)
     finally:
         run.db.close()
         routing.clear_engine_cache()
