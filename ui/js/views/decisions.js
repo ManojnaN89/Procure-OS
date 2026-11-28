@@ -234,7 +234,9 @@ const DecisionsView = {
   /** The small icon-and-kind line, and the one title, kept the same for every kind. */
   detailHead(item) {
     // a proposal's own summary is the full sentence; the inbox row carries its first 120 characters
-    const title = (this.record && this.record.title) || (this.proposal && this.proposal.summary) || item.what;
+    let title = (this.record && this.record.title) || (this.proposal && this.proposal.summary) || item.what;
+    // the reason has its own row in the facts below; the heading keeps what is being decided
+    if (this.proposal && this.proposal.payload && this.proposal.payload.reason) title = String(title).replace(/\s*Reason:.*$/s, "");
     return `<div class="cx-eyebrow"><i class="ti ${this.ICON[item.kind] || "ti-inbox"}" aria-hidden="true"></i> ${this.esc(item.kind_label)}</div>
       <h2>${this.esc(title)}</h2>`;
   },
@@ -280,8 +282,8 @@ const DecisionsView = {
    */
   whyWords(item) {
     const permission = this.proposal && this.proposal.required_permission;
-    const asked = permission ? `Your role holds the right to ${String(permission).replace(/[._]/g, " ")}, and ` : "";
-    return `${asked}${asked ? "the" : "The"} rules send this to the people allowed to decide it. You never see something you asked for, made or changed yourself.`;
+    const asked = permission ? `This needs the permission "${String(permission).replace(/[._]/g, " ")}", which your role holds. ` : "";
+    return `${asked}The rules send it to the people allowed to decide it. You never see something you asked for, made or changed yourself.`;
   },
 
   /** "asked by Neha Kulkarni" reads as who asked; any other detail is what the decision is. */
@@ -378,7 +380,7 @@ const DecisionsView = {
 
   /** A small table built only from the record API's rows. */
   lineTable(heads, rows, foot) {
-    return `<table class="data-table"><thead><tr>${heads.map((h) => `<th${h.num ? ' class="num"' : ""}>${this.esc(h.label)}</th>`).join("")}</tr></thead>
+    return `<table class="data-table u-mb-3"><thead><tr>${heads.map((h) => `<th${h.num ? ' class="num"' : ""}>${this.esc(h.label)}</th>`).join("")}</tr></thead>
       <tbody>${rows.join("")}</tbody>${foot ? `<tfoot>${foot}</tfoot>` : ""}</table>`;
   },
 
