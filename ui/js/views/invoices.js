@@ -251,6 +251,7 @@ const InvoicesView = {
   async paintClaims() {
     const box = document.getElementById("claimWrap");
     if (!box) return;
+    if (!Auth.can("invoice.view", "po.create")) return; // an approver without the invoice register is not sent a refusal to read
     try {
       const claims = await API.getJSON("/api/recovery-claims");
       if (!claims.length || !document.body.contains(box)) { box.innerHTML = ""; return; }
@@ -297,6 +298,7 @@ const InvoicesView = {
   },
 
   async paintDrafts(box) {
+    if (!Auth.can("invoice.view", "invoice.book")) { box.innerHTML = ""; return; }
     try {
       const drafts = await API.getJSON("/api/invoice-drafts");
       if (!drafts.length || !document.body.contains(box)) { box.innerHTML = ""; return; }
