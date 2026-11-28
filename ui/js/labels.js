@@ -60,3 +60,31 @@ const Labels = {
     return this.term(LABEL_WORDS[key] ? key : "location");
   },
 };
+
+/**
+ * Terms of trade as a person reads them. The platform stores a code (NET30, for_destination); a screen shows words.
+ * Unknown codes fall back to the code with its underscores read as spaces, never the raw code.
+ */
+const Terms = {
+  PAYMENT: { advance: "Paid in advance", immediate: "Pay on receipt of the invoice" },
+  DELIVERY: {
+    for_destination: "Delivered to the plant", ex_works: "Collected from the supplier", fob: "Delivered to the carrier",
+    for_dest: "Delivered to the plant",
+  },
+  payment(code) {
+    const raw = String(code || "").trim();
+    if (!raw) return "—";
+    const net = raw.match(/^net[\s_-]*(\d+)$/i);
+    if (net) return `${net[1]} days from invoice`;
+    return this.PAYMENT[raw.toLowerCase()] || this.plain(raw);
+  },
+  delivery(code) {
+    const raw = String(code || "").trim();
+    if (!raw) return "—";
+    return this.DELIVERY[raw.toLowerCase()] || this.plain(raw);
+  },
+  plain(raw) {
+    const text = String(raw).replace(/[_-]+/g, " ").trim().toLowerCase();
+    return text.charAt(0).toUpperCase() + text.slice(1);
+  },
+};

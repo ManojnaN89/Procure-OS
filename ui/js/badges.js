@@ -118,6 +118,7 @@ const AppConfig = {
   currencyLocale: CURRENCY_PRESETS.INR.locale,
   currencyPreset: "INR",
   launchInFocusMode: false,
+  asOf: null, // the business date the server counts to, set from /api/workspace
   async load() {
     try {
       const settings = await API.getSettings();
@@ -150,6 +151,22 @@ function formatMoney(n) {
   const v = Number(n);
   if (!Number.isFinite(v)) return "—";
   return AppConfig.currencySymbol + v.toLocaleString(AppConfig.currencyLocale, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+/**
+ * Today's business date as YYYY-MM-DD: the date the server counted this screen to (`as_of`, set at start-up), else India's
+ * calendar day. Never `new Date().toISOString()`, which is the UTC day and is wrong in India before 05:30.
+ */
+function businessToday() {
+  if (AppConfig.asOf) return String(AppConfig.asOf).slice(0, 10);
+  return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date());
+}
+
+/** The business date `days` from today (negative for the past), as YYYY-MM-DD, counted on the calendar. */
+function businessDate(days = 0) {
+  const [y, m, d] = businessToday().split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + Number(days)));
+  return dt.toISOString().slice(0, 10);
 }
 
 function formatDate(iso) {

@@ -16,6 +16,7 @@
  *   UI.showTabOf(el)            opens the tab an element sits in (before scrolling to it)
  *   UI.label(key, fallback)     the company's own word for a thing (A3's labels), else the plain English one
  *   UI.ruleWords(raw)           a stored rule and version in words: "mrp v1" reads "MRP rule, version 1"
+ *   UI.noAccess({what, error})  a page the person may not open: why, what permission, a way back
  *   UI.emptyState / UI.loadingState / UI.errorState  a screen with nothing, still loading, or broken
  *   UI.enhanceTables(root)      right-aligns columns of amounts and quantities, and labels cells for the phone layout
  *   Theme.init()                light and dark, remembered per browser
@@ -164,6 +165,23 @@ const UI = {
       ${text || next ? `<p class="state-text">${text}${next ? `${text ? " " : ""}Next: ${next}` : ""}</p>` : ""}
       ${actions ? `<div class="state-actions">${actions}</div>` : ""}
     </div>`;
+  },
+
+  /**
+   * A page the person may not open: say so in words, name what is missing, and give a way back. `error` is a failed
+   * `API.getJSON` (its `detail` and `permission` come from the server). Use it where a screen would otherwise say
+   * "could not load".
+   */
+  noAccess({ what = "this page", error = null } = {}) {
+    const permission = error && error.permission ? error.permission : "";
+    const text = (error && error.detail ? `${escapeHtml(error.detail)} ` : "")
+      + (permission ? `Ask your administrator for the permission <code>${escapeHtml(permission)}</code>.` : "Ask your administrator if you need it.");
+    return this.emptyState({
+      title: `You do not have access to ${what}`,
+      text,
+      icon: "ti-lock",
+      actions: '<a class="btn btn-sm" href="#/my-work">Back to My work</a>',
+    });
   },
 
   /** While a page waits for the server: a quiet skeleton, so nothing jumps when the figures arrive. */

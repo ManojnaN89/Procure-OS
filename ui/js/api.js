@@ -8,8 +8,30 @@ const API = {
 
   async getJSON(path) {
     const res = await Auth.fetch(`${this.base}${path}`);
-    if (!res.ok) throw new Error(`Request failed: ${path} (${res.status})`);
+    if (!res.ok) throw await this.failure(path, res);
     return res.json();
+  },
+
+  /**
+   * A failed call as an Error that keeps what the server said: `status`, `detail` (its sentence, when it sent one),
+   * `permission` (the permission it asked for, when it sent one) and `path`. A screen tells a refusal (403) from a
+   * failure with these, and shows the reason in words instead of "could not load".
+   */
+  async failure(path, res) {
+    let detail = "";
+    let permission = "";
+    try {
+      const body = await res.clone().json();
+      const d = body && body.detail;
+      detail = typeof d === "string" ? d : (d && d.message) || "";
+      permission = (body && body.permission) || (d && d.permission) || "";
+    } catch { /* the body was not JSON */ }
+    const err = new Error(detail || `Request failed: ${path} (${res.status})`);
+    err.status = res.status;
+    err.detail = detail;
+    err.permission = permission;
+    err.path = path;
+    return err;
   },
 
   getDashboard() { return this.getJSON("/api/dashboard"); },

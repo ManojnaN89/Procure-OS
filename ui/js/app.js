@@ -41,6 +41,7 @@ const TopBar = {
     if (!chip) return;
     try {
       const work = await API.getJSON("/api/workspace");
+      AppConfig.asOf = work.as_of || null;
       chip.hidden = false;
       chip.classList.add("is-off");
       chip.innerHTML = `<span class="dot" aria-hidden="true"></span>${escapeHtml(`Data as of ${topbarWhen(work.as_of).split(",")[0] || ""}`)}`;
