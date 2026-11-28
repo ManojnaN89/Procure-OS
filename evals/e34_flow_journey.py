@@ -165,6 +165,8 @@ class Journey(demo_ui.Demo):
         except Exception:  # noqa: BLE001 - a page that is gone has nothing to add
             return
         self.seen_words.setdefault(key, set()).update(str(w) for w in words)
+        # the words in pills and sentences too (a state such as 'blocked' is read, not clicked)
+        self.seen_words[key].add(self.seen(page).lower())
 
 
 def demo_ui_live_day(db: Any) -> date:
@@ -421,6 +423,13 @@ def _run(ctx: Any) -> Outcome:
                     q("select status from request where no = :n", n=made[item])[0][0],
                     "draft",
                 )
+                if item == WANTED[0][0]:
+                    with d.step("production", f"finds the draft {made[item]} raised for them in Drafts to submit") as page:
+                        d.go("production", "my-work")
+                        expect(page.locator("#myWorkPane")).to_contain_text("Drafts to submit")
+                        expect(page.locator("#myWorkPane")).to_contain_text(made[item])
+                        d.go("production", f"requisitions/{made[item]}")
+                        expect(page.get_by_role("button", name="Submit for approval")).to_be_visible()
                 demo_ui.submit_request(d, "buyer", made[item])
                 c.same(
                     f"{made[item]} of {value} waits for {waits} (the dataset's rule for that value)",
@@ -1408,10 +1417,20 @@ def _run(ctx: Any) -> Outcome:
                     slug, f"checker-{slug}@apexpumps.example", demo.DEV_PASSWORD, "C", "Admin"
                 )
                 checker = {"Authorization": f"Bearer {create_access_token(checker_id, slug, 'Admin')}"}
-                for waiting in demo_ui.api("GET", "/api/setup/pending", checker).json():
-                    approve = f"/api/admin/proposals/{waiting['proposal_id']}/approve"
-                    done = demo_ui.api("POST", approve, checker, json={}).json()
-                    c.true("the second administrator's approval applies the change", done.get("execution") == "ok")
+                email = f"checker-{slug}@apexpumps.example"
+                d.sign_in("checker", email, "A second administrator (checker@)")
+                with d.step("checker", "opens Admin, Company setup: the change waits for them; they press Approve") as other:
+                    d.go_admin("checker", "setup")
+                    waiting = other.locator("#changes-waiting")
+                    expect(waiting).to_contain_text("Changes waiting for a second administrator")
+                    expect(waiting.get_by_role("button", name="Reject")).to_be_visible()
+                    waiting.get_by_role("button", name="Approve").first.click()
+                    expect(waiting).to_have_count(0)
+                c.same(
+                    "the second administrator's approval applies the change: nothing waits any more",
+                    demo_ui.api("GET", "/api/setup/pending", checker).json(),
+                    [],
+                )
                 page.get_by_role("tab", name="History").click()
                 page.get_by_role("tab", name="Policies").click()
                 row = page.get_by_role("row").filter(has_text="Days suppliers get to quote")
@@ -1812,15 +1831,20 @@ def production_orders(
     )
     c.facts.append("stock checks as proposed: " + str(q(lines_sql, n=list(by_order.values()))))
     pending_sql = "select no from stock_check where status = 'proposed' and mr_no = any(:n) order by no"
-    for _ in range(12):  # a check whose stock moved is replaced by a fresh one (D-5): the storekeeper confirms that one
+    # Each confirmation moves stock, so every other open check is replaced by a fresh one the next time it is confirmed
+    # (stock_check.py: two confirmations never set the same stock aside twice): about n(n+1)/2 presses for n orders.
+    for _ in range(40):
         pending = [r[0] for r in q(pending_sql, n=list(by_order.values()))]
         if not pending:
             break
+        before = len(d.problems)
         try:
             demo_ui.confirm_stock_check(d, "store", pending[0])
         except AssertionError as exc:
             if "the stock changed since" not in str(exc):
                 raise
+            # the refusal is the designed answer, and the browser logs it as a 409 console error: not a finding
+            d.problems[before:] = [x for x in d.problems[before:] if "409" not in x]
             c.facts.append(f"replaced before it could be confirmed: {str(exc)[:200]}")
     shortfalls = [
         r[0] for r in q(
@@ -2023,6 +2047,8 @@ def guide_walk(d: Journey, c: Any, out: Outcome) -> None:
     for key, (slug, hint) in GUIDE_OF.items():
         heading, labels = guide_labels(slug, hint)
         pool = d.seen_words.get(key, set())
+        if key == "admin":  # the guide is for administrators: the second one is the checker's window
+            pool = pool | d.seen_words.get("checker", set())
         # approvers' first task is in two parts: the manager follows the request steps, the plant head the order steps
         missing = [lb for lb in labels if not any(lb.lower().replace("…", "") in w for w in pool)]
         c.true(
