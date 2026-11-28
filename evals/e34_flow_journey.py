@@ -2043,7 +2043,7 @@ def judge(d: Journey, c: Any, what: str, page: Any, area: str) -> None:
         page.wait_for_function(
             "a => { const e = document.querySelector(a); return !!e && e.innerText.trim().length >= 15; }", arg=area, timeout=5000
         )
-    except Exception:  # noqa: BLE001 - what is on screen is judged below
+    except Exception:  # noqa: BLE001, S110 - what is on screen is judged below
         pass
     shown = box.inner_text() if box.count() else page.locator("body").inner_text()
     wide = page.evaluate("document.documentElement.scrollWidth - document.documentElement.clientWidth")
