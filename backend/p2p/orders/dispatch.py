@@ -80,6 +80,7 @@ def _body(
     company: str,
     ship_to: str,
     link: str | None = None,
+    terms: tuple[str, str] = ("As agreed", "As agreed"),
 ) -> str:
     rows = "\n".join(
         f"{n:>3}. {ln['description']}"
@@ -98,16 +99,16 @@ def _body(
         f"{company} places the purchase order below with you.\n\n"
         f"Order: {po['no']}\n"
         f"Deliver to: {ship_to}\n"
-        f"Payment terms: {po['payment_terms_code'] or 'as agreed'}\n"
-        + (f"Delivery terms: {po['delivery_terms']}\n" if po["delivery_terms"] else "")
+        f"Payment terms: {terms[0]}\n"
+        + (f"Delivery terms: {terms[1]}\n" if po["delivery_terms"] else "")
         + f"\n{rows}{extra}\n\n"
         f"Total before tax: {format_inr(po['taxable'])}\n"
         f"GST: {format_inr(tax)}\n"
         f"Order total: {format_inr(po['total'])}\n\n"
         "Please acknowledge this order by replying to this email, keeping the subject line, with the date you will deliver.\n\n"
         + (
-            "Or accept it, decline it or ask for a change here (the link works once and asks for a code we email to "
-            f"you):\n{link}\n\n"
+            "To accept it, decline it or ask for a change, open the order (the link works once and asks for a code we "
+            f"email to you):\n{link}\n\n"
             if link
             else ""
         )
@@ -173,7 +174,18 @@ def send_po(db: Session, po_no: str, actor: Actor = SERVICE, *, tenant: str | No
         db,
         contact[0],
         f"Purchase order {po_no}{version}",
-        _body(dict(po), lines, charges, contact[1], str(company), str(ship_to), link),
+        _body(
+            dict(po),
+            lines,
+            charges,
+            contact[1],
+            str(company),
+            str(ship_to),
+            link,
+            document.terms_in_words(db, dict(po)),
+        ),
+        button_label="Answer the order",
+        company=str(company),
         linked_type="po",
         linked_ref=po_no,
         document_ids=[issued.document_id] if issued else None,

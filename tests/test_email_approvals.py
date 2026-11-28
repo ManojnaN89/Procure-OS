@@ -196,7 +196,7 @@ def test_given_a_submitted_request_when_its_step_opens_then_it_keeps_the_rule_ro
     assert submit["after"]["rows"] == [row_id]
 
 
-def test_given_a_step_opens_when_the_email_goes_then_it_has_the_lines_total_budget_why_and_three_links(
+def test_given_a_step_opens_when_the_email_goes_then_it_has_the_lines_total_budget_why_one_button_and_the_links(
     db: Session,
     logins: Logins,  # noqa: F811
 ) -> None:
@@ -212,7 +212,9 @@ def test_given_a_step_opens_when_the_email_goes_then_it_has_the_lines_total_budg
     }
     tokens = {a: u.split("/approve/")[1].split("?")[0] for a, u in links.items()}
     assert len(set(tokens.values())) == 1 and email_links.read(tokens["approve"]).request_no == no
-    assert all(f"?do={a}" in html for a in ("approve", "reject", "return")) and "Send back for changes" in html
+    # the page of the email has one button (the page carries the three choices); the text part keeps the three links
+    assert html.count('class="em-btn"') == 1 and "Review and decide" in html and "?do=" not in html
+    assert 'lang="en"' in html and "viewport" in html and "#0B5F6A" in html
     assert db.execute(text("select count(*) from notification where body like '%/approve/%'")).scalar_one() == 0
     (sent,) = _audit(db, "request.approval_email", no)
     assert sent["after"]["kind"] == "new" and "/approve/" not in str(sent["after"])  # the link is never stored

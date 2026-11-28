@@ -56,6 +56,8 @@ def send_linked_email(
     case_id: int | None = None,
     attachments: list[tuple[str, str, bytes]] | None = None,
     document_ids: list[int] | None = None,
+    button_label: str = "Open",
+    company: str = "",
 ) -> str:
     """Queue an email whose replies will be linked back to the RFQ, PO or invoice. Does not commit: the caller commits it
     together with its own change, then calls `send_queued` (or `commit_and_send`) to send it at once; the `email` job
@@ -65,7 +67,7 @@ def send_linked_email(
         to=to,
         subject=subject,
         body=body,
-        html=email_layout.text_email(subject, body),
+        html=email_layout.text_email(subject, body, company=company, button_label=button_label),
         linked_type=linked_type,
         linked_ref=linked_ref,
         case_id=case_id,

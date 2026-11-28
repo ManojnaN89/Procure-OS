@@ -3,7 +3,7 @@
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
-from p2p.platform import email_layout, mail, outbox, tenants, users, worker
+from p2p.platform import email_layout, mail, outbox, public_url, tenants, users, worker
 from p2p.platform.control_models import AppUser
 
 
@@ -19,6 +19,31 @@ def email_of(user_id: int) -> str | None:
     engine = tenants.control_engine()
     with Session(engine) as s:
         return s.scalar(select(AppUser.email).where(AppUser.id == user_id))
+
+
+SUBJECT_MAX = 60
+
+
+def short_subject(title: str, limit: int = SUBJECT_MAX) -> str:
+    """A mail subject that fits a phone's list: the title as it is, or cut at a word with an ellipsis."""
+    one = " ".join(title.split())
+    if len(one) <= limit:
+        return one
+    cut = one[: limit - 1]
+    return (cut.rsplit(" ", 1)[0] if " " in cut[limit // 2 :] else cut).rstrip(" ,.:;-") + "…"
+
+
+def company_name(db: Session) -> str:
+    """The company's short name, for the first line of a mail."""
+    name = db.execute(text("select coalesce(short_name, legal_name) from company limit 1")).scalar()
+    return str(name or "")
+
+
+def _joined(body: str, extra: str) -> str:
+    """The notification text with the mail-only part after it, a space or a new paragraph between."""
+    if not extra or not body or body[-1].isspace() or extra[0].isspace():
+        return body + extra
+    return f"{body}\n\n{extra}"
 
 
 def notify(
@@ -45,15 +70,21 @@ def notify(
         ).scalar_one()
     )
     if email and (address := email_of(user_id)):
-        text_body = (body or title).strip()
-        full = ((body or title) + email_extra).strip()
+        subject = short_subject(title)
+        shown = (body or title).strip()
+        text_body = shown if subject == title or body else f"{title}\n\n{shown}".strip()
+        full = _joined(text_body, email_extra).strip()
+        if link:  # a way into the app: the one button of the mail
+            full = f"{full}\n\n{public_url.url(link)}"
         outbox.queue_email(
             db,
             to=address,
-            subject=title,
+            subject=subject,
             body=text_body,
             secret=full[len(text_body) :] if full.startswith(text_body) else "",
-            html=email_layout.text_email(title, full, footer="Sent by the purchasing system."),
+            html=email_layout.text_email(
+                subject, full, footer="Sent by ProcureOS.", company=company_name(db), button_label="Open in ProcureOS"
+            ),
         )
     db.commit()
     return nid

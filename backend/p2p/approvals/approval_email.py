@@ -8,10 +8,12 @@ the email only (the job that sends it), never in the app's notifications.
 
 from dataclasses import dataclass
 from html import escape
+from typing import Any
 
 from sqlalchemy.orm import Session
 
 from p2p.approvals import email_links
+from p2p.formulas.words import count
 from p2p.platform import audit, email_layout, notifications, outbox
 
 OPENING = {
@@ -19,6 +21,7 @@ OPENING = {
     "reminder": "Reminder: this request is still waiting for your decision.",
     "escalated": "This request has waited too long for a decision, so it has come to you as well.",
 }
+SHOWN_LINES = 5
 SUBJECT = {
     "new": "Approve request {no} ({total})",
     "reminder": "Reminder: request {no} ({total}) is waiting for you",
@@ -48,60 +51,80 @@ def compose(db: Session, tenant: str, no: str, round_no: int, step: int, user_id
         if f["otp"]
         else ""
     )
+    shown = f["lines"][:SHOWN_LINES]
+    more = f["line_count"] - len(shown)
     lines_text = "\n".join(
         f"  - {ln['item']}: {ln['qty']} {ln['uom']}" + (f" at {ln['price']} = {ln['amount']}" if ln["price"] else "")
-        for ln in f["lines"]
-    )
+        for ln in shown
+    ) + (f"\n  ... and {count(more, 'more line')}: open the request to see them." if more > 0 else "")
     text_parts = [
-        OPENING[kind],
+        f"{f['company']}: {OPENING[kind]}" if f["company"] else OPENING[kind],
         "",
         f"Request {no}: {f['summary']}",
         *([f"Reason given: {f['justification']}"] if f["justification"] else []),
         "",
+        f"Estimated total: {f['total_inr']} ({count(f['line_count'], 'line')})",
+        f"Budget: {f['budget']}",
+        f"Why you: {f['why']}",
+        "",
         "Lines:",
         lines_text,
-        f"Estimated total: {f['total_inr']}",
-        f"Budget: {f['budget']}",
         "",
-        f"Why you: {f['why']}",
-        *([code_note] if code_note else []),
-        f"Open the request in the app: {f['app_url']}",
-        "",
+        *([code_note, ""] if code_note else []),
     ]
     if links:
         text_parts += [
-            f"Open the request: {base}",
-            f"Approve: {links['approve']}",
-            f"Reject (asks for a reason): {links['reject']}",
-            f"Send back for changes (asks for a reason): {links['return']}",
+            f"Review and decide: {base}",
+            "",
+            "Or decide straight away (each link asks for a reason where one is needed):",
+            f"  Approve: {links['approve']}",
+            f"  Reject: {links['reject']}",
+            f"  Send back for changes: {links['return']}",
             "",
             f"Each link works once and expires in {email_links.EXPIRES_DAYS} days. Opening a link decides nothing.",
+            f"Or open the request in the app: {f['app_url']}",
         ]
     else:
-        text_parts.append("Open the request in the app to decide.")
-    cell = f"padding:8px 10px;border-bottom:1px solid {email_layout.BORDER}"
-    head = f"{cell};background:#FAFBFC;color:{email_layout.MUTED};font-size:12px;font-weight:600"
+        text_parts.append(f"Open the request in the app to decide: {f['app_url']}")
+    html = _html(f, kind, no, base if links else "", shown, more, code_note)
+    subject = SUBJECT[kind].format(no=no, total=f["total_inr"])
+    return Mail(subject, "\n".join(text_parts).strip(), html)
+
+
+def _html(
+    f: dict[str, Any], kind: str, no: str, review_url: str, shown: list[dict[str, str]], more: int, code_note: str
+) -> str:
+    """The email's page: the facts first (what, how much, why you), the first lines, and one button."""
+    cell = f"padding:8px 8px;border-bottom:1px solid {email_layout.BORDER}"
+    head = f"{cell};color:{email_layout.MUTED};font-size:14px;font-weight:600"
     rows = "".join(
         f"<tr><td style='{cell}'>{escape(ln['item'])}</td><td style='{cell}'>{escape(ln['qty'])} {escape(ln['uom'])}</td>"
-        f"<td style='{cell};text-align:right'>{escape(ln['price'])}</td>"
         f"<td style='{cell};text-align:right'>{escape(ln['amount'])}</td></tr>"
-        for ln in f["lines"]
+        for ln in shown
     )
-    buttons = (
-        email_layout.button(links["approve"], "Approve", "success")
-        + email_layout.button(links["reject"], "Reject", "danger")
-        + email_layout.button(links["return"], "Send back for changes", "neutral")
-        if links
-        else "<p>Open the request in the app to decide.</p>"
+    rest = (
+        f"<tr><td colspan='3' style='{cell};color:{email_layout.MUTED}'>and {escape(count(more, 'more line'))}: "
+        "open the request to see them</td></tr>"
+        if more > 0
+        else ""
     )
     fact = "<tr><td style='padding:3px 16px 3px 0;color:{m};vertical-align:top;white-space:nowrap'>{k}</td><td style='padding:3px 0'>{v}</td></tr>"
     facts = "".join(
         fact.format(m=email_layout.MUTED, k=escape(k), v=v)
         for k, v in (
-            ("Estimated total", f"<strong>{escape(f['total_inr'])}</strong>"),
+            (
+                "Estimated total",
+                f"<strong>{escape(f['total_inr'])}</strong> ({escape(count(f['line_count'], 'line'))})",
+            ),
             ("Budget", escape(f["budget"])),
             ("Why you", escape(f["why"])),
         )
+    )
+    action = (
+        f"<p style='margin:8px 0 8px'>{email_layout.button(review_url, 'Review and decide')}</p>"
+        + email_layout.fallback_link(review_url)
+        if review_url
+        else f"<p>Open the request in the app to decide: <a href='{escape(f['app_url'])}'>{escape(f['app_url'])}</a></p>"
     )
     inner = (
         f"<p style='margin:0 0 12px'>{escape(OPENING[kind])}</p>"
@@ -111,21 +134,22 @@ def compose(db: Session, tenant: str, no: str, round_no: int, step: int, user_id
             if f["justification"]
             else ""
         )
-        + "<table role='presentation' style='border-collapse:collapse;width:100%;margin:0 0 16px;font-size:13px'>"
+        + f"<table role='presentation' style='border-collapse:collapse;margin:0 0 16px'>{facts}</table>"
+        + "<table role='presentation' style='border-collapse:collapse;width:100%;margin:0 0 16px;font-size:15px'>"
         f"<tr><th align='left' style='{head}'>Item</th><th align='left' style='{head}'>Quantity</th>"
-        f"<th align='right' style='{head}'>Price</th><th align='right' style='{head}'>Amount</th></tr>{rows}</table>"
-        f"<table role='presentation' style='border-collapse:collapse;margin:0 0 16px'>{facts}</table>"
+        f"<th align='right' style='{head}'>Amount</th></tr>{rows}{rest}</table>"
         + (f"<p style='margin:0 0 12px'><b>{escape(code_note)}</b></p>" if code_note else "")
-        + f"<p style='margin:8px 0 8px'>{buttons}</p>"
-        + f"<p style='margin:0 0 12px'><a href='{escape(f['app_url'])}'>Open the request in the app</a></p>"
+        + action
+        + f"<p class='em-muted' style='margin:0 0 12px;font-size:14px'>Or <a class='em-link' href='{escape(f['app_url'])}' "
+        "style='color:#0B5F6A'>open the request in the app</a> and sign in.</p>"
     )
-    html = email_layout.wrap(
+    return email_layout.wrap(
         f"Request {no}",
         inner,
-        footer=f"Each button works once and expires in {email_links.EXPIRES_DAYS} days. Opening a link decides nothing.",
+        company=f["company"],
+        preheader=f"{f['summary']}",
+        footer=f"Each link works once and expires in {email_links.EXPIRES_DAYS} days. Opening a link decides nothing.",
     )
-    subject = SUBJECT[kind].format(no=no, total=f["total_inr"])
-    return Mail(subject, "\n".join(text_parts).strip(), html)
 
 
 def send(db: Session, tenant: str, no: str, round_no: int, step: int, user_id: int, kind: str = "new") -> bool:

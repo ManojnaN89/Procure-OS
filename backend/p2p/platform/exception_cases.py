@@ -257,6 +257,12 @@ def sweep(db: Session, tenant: str, now: datetime | None = None) -> dict[str, in
             db.commit()
             created += 1
             continue
+        if step != s.owner and new_who == who:
+            # The same person: only the name of the step changed (a task that is its own case, such as a plan signal,
+            # was opened with its own words). Nobody is moved, so nobody is told a second time.
+            db.execute(text("update task set step = :st where id = :i"), {"st": s.owner, "i": task_id})
+            db.commit()
+            continue
         if step != s.owner:
             due = sla_due(now, sla, cal)
             db.execute(
@@ -271,7 +277,7 @@ def sweep(db: Session, tenant: str, now: datetime | None = None) -> dict[str, in
                 before={"assignee": who, "step": step}, after={"assignee": new_who, "step": s.owner},
                 reason="next step",
             )  # fmt: skip
-            notifications.notify(db, tenant, new_who, "case", f"A case moved to you: {s.reason[:160]}")
+            notifications.notify(db, tenant, new_who, "case", f"Moved to you: {s.reason[:160]}", link=s.link)
             db.commit()
             moved += 1
     open_cases = _rows(
