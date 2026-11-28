@@ -7,6 +7,10 @@ from decimal import Decimal
 from typing import Any
 
 import pytest
+from sqlalchemy import text
+from sqlalchemy.orm import Session
+from test_web_shell import URL, browser, server  # noqa: F401
+
 from p2p.config import REPO_ROOT
 from p2p.platform import demo, mail, routing, tenants, users
 from p2p.platform.demo_cases_veridian import (
@@ -15,9 +19,6 @@ from p2p.platform.demo_cases_veridian import (
     PM_BUYER,
     _Run,
 )
-from sqlalchemy import text
-from sqlalchemy.orm import Session
-from test_web_shell import URL, browser, server  # noqa: F401
 
 # The API subprocess must use the same frozen business date as the seeding runner.
 os.environ["P2P_PINNED_BUSINESS_DATE"] = "2026-11-06"
@@ -86,7 +87,8 @@ def sign_in(page: Page, email: str) -> None:
 
 
 def test_buyer_reviews_sends_quotes_and_awards_packaging_then_planner_confirms_service(
-    veridian: Veridian, browser: Any  # noqa: F811
+    veridian: Veridian,
+    browser: Any,  # noqa: F811
 ) -> None:
     buyer_page = browser.new_page(viewport={"width": 1366, "height": 800})
     sign_in(buyer_page, "pmbuyer@veridian.example")
@@ -132,13 +134,13 @@ def test_buyer_reviews_sends_quotes_and_awards_packaging_then_planner_confirms_s
     ).one()
     assert rfq_status == "awarded" and sent_at is not None
     quotes = db.execute(
-        text("select q.supplier_code, l.unit_price, l.gst_rate, l.delivery_days "
-             "from quote q join quote_line l on l.quote_no = q.no where q.rfq_no = :rfq"),
+        text(
+            "select q.supplier_code, l.unit_price, l.gst_rate, l.delivery_days "
+            "from quote q join quote_line l on l.quote_no = q.no where q.rfq_no = :rfq"
+        ),
         {"rfq": veridian.packaging_rfq},
     ).all()
-    assert {
-        supplier: (Decimal(str(price)), Decimal(str(gst)), days) for supplier, price, gst, days in quotes
-    } == {
+    assert {supplier: (Decimal(str(price)), Decimal(str(gst)), days) for supplier, price, gst, days in quotes} == {
         supplier: (
             Decimal("236" if supplier == "SUP-008" else "240" if supplier in ("SUP-009", "SUP-010") else "242"),
             Decimal(18),
@@ -157,12 +159,14 @@ def test_buyer_reviews_sends_quotes_and_awards_packaging_then_planner_confirms_s
     buyer_id = users.user_id_by_email(veridian.slug, "pmbuyer@veridian.example")
     assert buyer_id is not None and awarded_by == str(buyer_id)
     qty, buy_qty, need_qty, from_stock, uncovered = db.execute(
-        text("select rl.qty, b.qty, ml.need_qty, cl.from_stock, cl.uncovered from rfq r "
-             "join request_line rl on rl.request_no = r.request_no and rl.item_code = 'PK-LAM-CC' "
-             "join material_request_buy b on b.request_no = rl.request_no and b.request_line_no = rl.line_no "
-             "join material_request_line ml on ml.id = b.mr_line_id "
-             "join stock_check_line cl on cl.mr_line_id = ml.id "
-             "join stock_check c on c.id = cl.check_id and c.status = 'confirmed' where r.no = :rfq"),
+        text(
+            "select rl.qty, b.qty, ml.need_qty, cl.from_stock, cl.uncovered from rfq r "
+            "join request_line rl on rl.request_no = r.request_no and rl.item_code = 'PK-LAM-CC' "
+            "join material_request_buy b on b.request_no = rl.request_no and b.request_line_no = rl.line_no "
+            "join material_request_line ml on ml.id = b.mr_line_id "
+            "join stock_check_line cl on cl.mr_line_id = ml.id "
+            "join stock_check c on c.id = cl.check_id and c.status = 'confirmed' where r.no = :rfq"
+        ),
         {"rfq": veridian.packaging_rfq},
     ).one()
     assert (qty, buy_qty, need_qty, from_stock, uncovered) == (
@@ -188,9 +192,11 @@ def test_buyer_reviews_sends_quotes_and_awards_packaging_then_planner_confirms_s
 
     db.rollback()
     entry, accepted_by, ordered_qty, accepted_qty, po_place = db.execute(
-        text("select e.no, e.accepted_by, l.qty, e.qty_accepted, p.ship_to_location "
-             "from service_entry e join po p on p.no = e.po_no "
-             "join po_line l on l.po_no = p.no and l.line_no = e.po_line_no where e.po_no = :po"),
+        text(
+            "select e.no, e.accepted_by, l.qty, e.qty_accepted, p.ship_to_location "
+            "from service_entry e join po p on p.no = e.po_no "
+            "join po_line l on l.po_no = p.no and l.line_no = e.po_line_no where e.po_no = :po"
+        ),
         {"po": veridian.service_po},
     ).one()
     assert ordered_qty == accepted_qty == Decimal("800.0000")
@@ -198,7 +204,10 @@ def test_buyer_reviews_sends_quotes_and_awards_packaging_then_planner_confirms_s
     assert db.execute(text("select email from org_user where code = :code"), {"code": accepted_by}).scalar_one() == (
         "planner@veridian.example"
     )
-    assert db.execute(
-        text("select count(*) from audit_event where entity_id = :po and action = 'service.confirm'"),
-        {"po": entry},
-    ).scalar_one() == 1
+    assert (
+        db.execute(
+            text("select count(*) from audit_event where entity_id = :po and action = 'service.confirm'"),
+            {"po": entry},
+        ).scalar_one()
+        == 1
+    )
