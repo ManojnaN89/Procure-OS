@@ -626,7 +626,12 @@ const PaymentsView = {
       const out = document.getElementById("stmtResult");
       if (!file) { out.textContent = "Choose the statement file first."; return; }
       out.textContent = "Importing…";
-      const res = await API.postJSON("/api/payment-runs/statement", { csv: await file.text() });
+      const importButton = document.getElementById("importStmt");
+      importButton.disabled = true;
+      let res;
+      try { res = await API.postJSON("/api/payment-runs/statement", { csv: await file.text() }); }
+      catch { out.textContent = "The statement could not be sent. Check your connection and try again."; importButton.disabled = false; return; }
+      importButton.disabled = false;
       if (!res.ok) { out.textContent = res.data.detail || "The statement was not read."; return; }
       const data = res.data;
       out.innerHTML = `<div>${plural((data.settled || []).length, "payment")} settled${(data.runs_paid || []).length ? `, ${plural((data.runs_paid || []).length, "run")} paid` : ""}.</div>
