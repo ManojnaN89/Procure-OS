@@ -80,7 +80,7 @@ const InventoryView = {
           <button type="button" class="btn btn-primary btn-sm" id="invReview"><i class="ti ti-list-check" aria-hidden="true"></i>Check what to reorder</button>
         </div>
       </div>
-      <div class="stat-grid" id="invStats"></div>
+      <div id="invStats"></div>
       ${UI.tabs("invTabs", [
         { key: "stock", label: "Stock", html: this.stockTabHtml() },
         { key: "reorder", label: "To reorder", html: `<div id="invReorder">${UI.loadingState(3, "Loading what is at its reorder point…")}</div>` },
@@ -160,12 +160,15 @@ const InventoryView = {
     if (stats) {
       const by = data.summary.by_status || {};
       const attention = ["negative", "stockout", "below_safety", "reorder"].reduce((n, k) => n + (by[k] || 0), 0);
-      stats.innerHTML = [
-        UI.kpi({ label: "Stock lines", value: String(data.summary.total), sub: "items counted at each place" }),
-        UI.kpi({ label: "Need attention", value: String(attention), sub: "a stockout, below safety or at reorder", tone: attention ? "warning" : "success" }),
-        UI.kpi({ label: "Stockouts", value: String(by.stockout || 0), sub: "nothing on the shelf", tone: by.stockout ? "danger" : "" }),
-        UI.kpi({ label: "Negative books", value: String(by.negative || 0), sub: "more issued than received", tone: by.negative ? "danger" : "" }),
-      ].join("");
+      // the point first, in one line: a row of four cards would push the list off a phone's first screen
+      const parts = [];
+      if (by.stockout) parts.push(plural(by.stockout, "stockout"));
+      if (by.negative) parts.push(`${plural(by.negative, "line")} with negative books`);
+      if (by.below_safety) parts.push(`${by.below_safety} below safety stock`);
+      if (by.reorder) parts.push(`${by.reorder} at the reorder point`);
+      stats.innerHTML = attention
+        ? `<p class="u-strong u-mb-3" role="status">${plural(attention, "stock line")} ${attention === 1 ? "needs" : "need"} attention${parts.length ? `: ${parts.join(", ")}` : ""}.</p>`
+        : `<p class="u-strong u-mb-3 u-success" role="status">Nothing needs attention: every stock line is covered.</p>`;
     }
     const head = document.getElementById("invHeadStatus");
     if (head) head.textContent = `· ${plural(data.summary.total, "stock line")} on record`;
