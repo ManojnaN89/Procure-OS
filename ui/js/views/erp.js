@@ -155,7 +155,7 @@ const ErpView = {
     this.connectionsFailed = connections.status === "rejected";
     this.runsFailed = runs.status === "rejected";
     if (connections.status === "rejected" && runs.status === "rejected") {
-      this.refused("The ERP data could not load");
+      this.refused("The ERP data could not load", connections.reason);
       return;
     }
     this.connections = this.rows(connections);
@@ -199,11 +199,12 @@ const ErpView = {
   },
 
   /** Neither the connection nor the log answered: say who may open this screen, not just "failed". */
-  refused(title) {
+  refused(title, error = null) {
     const box = document.getElementById("erpBody");
     const status = document.getElementById("erpHeaderStatus");
     if (status) status.innerHTML = UI.pill("Unavailable", "blocked");
     if (!box) return;
+    if (error && error.status === 403) { box.innerHTML = UI.noAccess({ what: "the ERP data", error }); return; }
     const text = this.mayManage()
       ? "Reload the page to try again. If it still fails, the platform logs say why."
       : "Only the ERP administrator may open this screen.";
@@ -365,8 +366,13 @@ const ErpView = {
     if (!rows.length) {
       lines.push("The server named no entity to time.");
     } else {
-      lines.push(`${tracked.length} of ${rows.length} entities have come from the ERP.`);
-      if (never.length) lines.push(`Not come from the ERP yet: ${never.map((r) => this.entityLabel(r.entity).toLowerCase()).join(", ")}.`);
+      if (!tracked.length) {
+        lines.push(`Nothing has come from the ERP yet: ${never.map((r) => this.entityLabel(r.entity).toLowerCase()).join(", ")} are all waiting.`);
+        lines.push(this.mayManage() ? "Next step: press Sync now to bring them in; the ages show here afterwards." : "Next step: the ERP administrator runs the first sync; the ages show here afterwards.");
+      } else {
+        lines.push(`${tracked.length} of ${rows.length} entities have come from the ERP.`);
+        if (never.length) lines.push(`Not come from the ERP yet: ${never.map((r) => this.entityLabel(r.entity).toLowerCase()).join(", ")}.`);
+      }
       if (stale.length) lines.push(`Past the threshold: ${stale.map((r) => r.reason || this.entityLabel(r.entity)).join("; ")}.`);
     }
     return UI.card({
@@ -585,7 +591,7 @@ python -m p2p.cli erp connect &lt;company&gt; --kind simulated --dataset DIR</pr
         cells.push(`<td>
           <div style="display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap;">
             <input type="number" min="1" step="1" id="frHours-${this.esc(r.entity)}" value="${this.esc(r.threshold_hours)}" aria-label="Hours allowed for ${this.esc(label)}" style="width:6rem;">
-            <button type="button" class="btn btn-sm" id="frSave-${this.esc(r.entity)}">Save</button>
+            <button type="button" class="btn btn-sm" id="frSave-${this.esc(r.entity)}" hidden>Save</button>
           </div>
           <div class="help" id="frNote-${this.esc(r.entity)}" role="status" style="margin-top:var(--space-1);"></div>
         </td>`);
@@ -610,7 +616,7 @@ python -m p2p.cli erp connect &lt;company&gt; --kind simulated --dataset DIR</pr
     const rows = this.ownership.map((r) => {
       const cells = [
         `<td>${this.esc(this.word(r.entity))}</td>`,
-        `<td><span class="mono">${this.esc(r.field)}</span></td>`,
+        `<td><span title="${this.esc(r.field)}">${this.esc(this.word(r.field))}</span></td>`,
         `<td>${this.ownerPill(r.owner)}</td>`,
       ];
       if (manage) {
@@ -622,7 +628,7 @@ python -m p2p.cli erp connect &lt;company&gt; --kind simulated --dataset DIR</pr
               <option value="erp"${String(r.owner) === "erp" ? " selected" : ""}>ERP</option>
               <option value="platform"${String(r.owner) === "platform" ? " selected" : ""}>Platform</option>
             </select>
-            <button type="button" class="btn btn-sm" id="ownSave-${key}">Save</button>
+            <button type="button" class="btn btn-sm" id="ownSave-${key}" hidden>Save</button>
           </div>
           <div class="help" id="ownNote-${key}" role="status" style="margin-top:var(--space-1);"></div>
         </td>`);
@@ -1063,13 +1069,22 @@ python -m p2p.cli erp connect &lt;company&gt; --kind simulated --dataset DIR</pr
   /** Only the ERP administrator's controls are wired, so a read-only page has no write path at all. */
   wireMasterData() {
     if (!this.mayManage()) return;
+    // A row's Save shows only once its control differs from what is stored, so there is no column of idle buttons.
+    const whenEdited = (control, btn, changed) => {
+      if (!control || !btn) return;
+      const show = () => { btn.hidden = !changed(control); };
+      control.addEventListener("input", show);
+      control.addEventListener("change", show);
+    };
     this.freshness.forEach((r) => {
       const btn = document.getElementById(`frSave-${r.entity}`);
       if (btn) btn.onclick = () => this.saveFreshness(r.entity);
+      whenEdited(document.getElementById(`frHours-${r.entity}`), btn, (input) => input.value !== input.defaultValue);
     });
     this.ownership.forEach((r) => {
       const btn = document.getElementById(`ownSave-${r.entity}-${r.field}`);
       if (btn) btn.onclick = () => this.saveOwnership(r.entity, r.field);
+      whenEdited(document.getElementById(`ownOwner-${r.entity}-${r.field}`), btn, (select) => !select.options[select.selectedIndex].defaultSelected);
     });
     const form = document.getElementById("uomForm");
     if (form) form.onsubmit = (event) => { event.preventDefault(); this.addConversion(); };
