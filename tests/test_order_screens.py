@@ -67,6 +67,15 @@ def test_a_buyer_opens_the_document_changes_cancels_and_closes_and_a_store_perso
             "values ('S1', 'Contact S1', 's1@supplier.example', true)"
         )
     )
+    # closing a balance asks which short-close band decides: a small balance with nothing against it closes at once
+    db.execute(
+        text(
+            "insert into approval_rule (rule_code, document, min_value, max_value, category_code, department_code, "
+            "spend_type, approver_chain, version, effective_from) values "
+            "('SC-LOW', 'short_close', 0, 15000, 'ANY', 'ANY', 'ANY', 'auto', 1, '2024-11-01'), "
+            "('SC-MID', 'short_close', 15000.01, 999999999, 'ANY', 'ANY', 'ANY', 'procurement_head', 1, '2024-11-01')"
+        )
+    )
     _order(company, "PO-OC-1", "sent", 0)
     _order(company, "PO-OC-2", "part_received", 4)
     try:
@@ -115,7 +124,8 @@ def test_a_buyer_opens_the_document_changes_cancels_and_closes_and_a_store_perso
         buyer.locator("#poCloseOpen").click()
         buyer.locator("#poChangeReason").fill("The supplier stopped making it")
         buyer.locator("#poCloseGo").click()
-        expect(buyer.locator("#appContent .page-header p")).to_contain_text(re.compile("closed", re.I))
+        # with the rest closed nothing is left to come, which the header says in its words for that (not "closed")
+        expect(buyer.locator("#appContent .page-header p")).to_contain_text("Nothing left to deliver")
         assert db.execute(text("select short_closed_qty from po_line where po_no = 'PO-OC-2'")).scalar_one() == 6
 
         # an approver sees the versions and compares them before deciding, like anyone who opens the order (block 7)

@@ -209,10 +209,10 @@ def test_the_main_interface_asks_for_a_login_and_shows_who_is_signed_in(company:
 MENUS: dict[str, dict[str, list[str]]] = {
     # What each role's menu holds, recorded from the running app (`demo reset apex --mrp`): the groups Home · Plan ·
     # Stores · Buy · Approvals · Pay · Masters · Admin, in that order, only the ones the role uses, and every screen in
-    # exactly one group. The admin app link and the development Emails link sit at the foot, outside the groups.
+    # exactly one group. Agent trail is for the roles that read audit (Admin, Finance) and Plan to RFQ for the roles that plan
+    # or buy (Buyer, Store, Planner): the menu follows the read permissions of those screens. The admin app link and the development Emails link sit at the foot, outside the groups.
     "Admin": {
         "Home": ["My work", "Dashboard", "Assistant", "Agent trail", "Notifications", "Help"],
-        "Plan": ["Plan to RFQ"],
         "Stores": ["Shortages", "Stock"],
         "Buy": ["Requests", "Purchase orders"],
         "Approvals": ["Decisions", "Exceptions", "Control tower"],
@@ -221,14 +221,13 @@ MENUS: dict[str, dict[str, list[str]]] = {
         "Admin": ["Data", "Settings", "Setup"],
     },
     "Requester": {
-        "Home": ["My work", "Dashboard", "Assistant", "Agent trail", "Notifications", "Help"],
-        "Plan": ["Plan to RFQ"],
+        "Home": ["My work", "Dashboard", "Assistant", "Notifications", "Help"],
         "Stores": ["Confirm services"],
         "Buy": ["Requests"],
         "Approvals": ["Decisions"],
     },
     "Buyer": {
-        "Home": ["My work", "Dashboard", "Assistant", "Agent trail", "Notifications", "Help"],
+        "Home": ["My work", "Dashboard", "Assistant", "Notifications", "Help"],
         "Plan": ["Plan to RFQ"],
         "Stores": ["Stock", "Goods receipt", "Receive without order"],
         "Buy": ["Requests", "Quotations", "Purchase orders", "Rate contracts"],
@@ -238,7 +237,7 @@ MENUS: dict[str, dict[str, list[str]]] = {
         "Admin": [],
     },
     "Store": {
-        "Home": ["My work", "Dashboard", "Assistant", "Agent trail", "Notifications", "Help"],
+        "Home": ["My work", "Dashboard", "Assistant", "Notifications", "Help"],
         "Plan": ["Plan to RFQ", "Demand from ERP"],
         "Stores": [
             "Store check",
@@ -256,14 +255,13 @@ MENUS: dict[str, dict[str, list[str]]] = {
     },
     "Finance": {
         "Home": ["My work", "Dashboard", "Assistant", "Agent trail", "Notifications", "Help"],
-        "Plan": ["Plan to RFQ"],
         "Buy": ["Purchase orders"],
         "Approvals": ["Decisions", "Exceptions", "Control tower"],
         "Pay": ["Invoices", "Payments", "Reconciliation", "Close"],
         "Masters": ["Suppliers"],
     },
     "Planner": {
-        "Home": ["My work", "Dashboard", "Assistant", "Agent trail", "Notifications", "Help"],
+        "Home": ["My work", "Dashboard", "Assistant", "Notifications", "Help"],
         "Plan": ["Plan to RFQ", "MRP"],
         "Approvals": ["Decisions"],
         "Masters": ["Items", "Bills of material", "Locations"],
@@ -379,8 +377,8 @@ def test_company_labels_reach_the_grouped_menu_top_bar_and_locations_screen(
 
         page.goto(f"{URL}/#/locations")
         expect(page.locator("#appContent h1")).to_have_text("Branches")
-        expect(page.locator("#locationBody thead")).to_contain_text("UNIT")
-        expect(page.locator("#locationBody thead")).to_contain_text("DEPOTS")
+        expect(page.locator("#locationBody thead")).to_contain_text("Unit")
+        expect(page.locator("#locationBody thead")).to_contain_text("Depots")
         row = page.locator("#locationBody tbody tr").filter(has_text="Chakan Works")
         expect(row).to_have_count(1)
         expect(row).to_contain_text("Works")
@@ -417,13 +415,21 @@ def test_the_theme_switches_to_dark_and_is_remembered(company: Company, browser:
 
 
 def test_every_page_opens_without_errors_on_a_laptop(company: Company, browser: Any) -> None:
-    page = open_app(browser, LAPTOP)
-    sign_in(page, company.emails["Admin"])
-    for name in PAGES:
-        page.goto(f"{URL}/#/{name}")
-        expect(page.locator("#appContent h1, #appContent .page-header").first).to_be_visible()
-        page.wait_for_load_state("networkidle")  # a person waits for a page before opening the next
-    assert page.problems == []  # type: ignore[attr-defined]
+    # each page is opened by a role whose menu has it: the planner's and the store's screens are refused to the Admin
+    # (a 403 and a plain no-access page, by design), so they are opened by the planner and the store
+    owners = {"mrp": "Planner", "demand": "Store"}
+    for role, names in (
+        ("Admin", [n for n in PAGES if n not in owners]),
+        ("Planner", [n for n, r in owners.items() if r == "Planner"]),
+        ("Store", [n for n, r in owners.items() if r == "Store"]),
+    ):
+        page = open_app(browser, LAPTOP)
+        sign_in(page, company.emails[role])
+        for name in names:
+            page.goto(f"{URL}/#/{name}")
+            expect(page.locator("#appContent h1, #appContent .page-header").first).to_be_visible()
+            page.wait_for_load_state("networkidle")  # a person waits for a page before opening the next
+        assert page.problems == [], role  # type: ignore[attr-defined]
 
 
 @pytest.mark.parametrize("size", [LAPTOP, PHONE], ids=["laptop-1366", "phone-390"])
@@ -1295,8 +1301,14 @@ def test_the_exceptions_page_lists_a_waiting_decision_for_who_may_take_it_as_tex
         assert page.locator("#excList b").count() == 0
         page.locator("#excMine").check()
         expect(row).to_be_visible()
-        page.locator("#excKind").select_option("invoice")
-        expect(page.locator(".exc-row")).to_have_count(0)
+        # the filter offers only the kinds that have a case now: no invoice case, so no invoice option
+        assert page.locator("#excKind option[value='invoice']").count() == 0
+        kind = row.get_attribute("data-kind")
+        page.locator("#excKind").select_option(kind)
+        expect(row).to_be_visible()
+        page.locator("#excMine").uncheck()
+        page.locator("#excKind").select_option("")
+        expect(row).to_be_visible()
         assert page.problems == []  # type: ignore[attr-defined]
 
         buyer = open_app(browser, LAPTOP)  # the buyer asked for it and may not decide it: not on their list

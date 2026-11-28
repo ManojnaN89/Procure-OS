@@ -289,7 +289,7 @@ def test_the_store_checks_a_production_order_buys_the_shortfall_and_issues_the_r
         store.goto(f"{URL}/#/exceptions")
         row = store.locator(".exc-row[data-kind='demand']")
         expect(row).to_contain_text("issued too many")
-        row.get_by_text("Close", exact=True).click()
+        row.get_by_role("button", name="Close the case").click()
         store.locator("#excOutcome").select_option("returned_to_stock")
         store.locator("#excSave").click()
         expect(store.locator(".exc-row[data-kind='demand']")).to_have_count(0)

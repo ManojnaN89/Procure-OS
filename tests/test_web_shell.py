@@ -503,16 +503,20 @@ def test_the_kill_switch_stops_everything_and_switches_back(company: Company, br
     page.get_by_role("link", name="Automation").click()
     expect(page.get_by_text("The kill switch is off.")).to_be_visible()
 
+    # Stopping asks one confirming question and no reason (the reason is optional and kept when given).
     page.get_by_role("button", name="Stop all automation").click()
-    expect(page.get_by_role("alert")).to_have_text("Write the reason for the change first.")
-    page.get_by_label(REASON).fill("checking the supplier agent")
-    page.get_by_role("button", name="Stop all automation").click()
+    page.get_by_role("alertdialog").get_by_label("Reason (optional)").fill("checking the supplier agent")
+    page.get_by_role("button", name="Stop automation now").click()
     expect(page.get_by_text("The kill switch is ON: nothing runs automatically.")).to_be_visible()
     expect(page.get_by_text("checking the supplier agent")).to_be_visible()
 
-    page.get_by_label(REASON).fill("check finished")
+    # Starting again is a proposal: it needs a reason and then a second administrator.
     # exact: the kill switch's own button, not a capability's "Switch off now" (AI foundation)
     page.get_by_role("button", name="Switch off", exact=True).click()
+    page.get_by_role("button", name="Send for approval").click()
+    expect(page.get_by_role("alertdialog").get_by_role("alert")).to_contain_text("Write the reason first")
+    page.get_by_role("alertdialog").get_by_label("Why is it safe to start again").fill("check finished")
+    page.get_by_role("button", name="Send for approval").click()
     expect(page.get_by_text("The kill switch is ON: nothing runs automatically.")).to_be_visible()  # waits
     _second_admin_approves(page, company)
     page.reload()
