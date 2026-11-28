@@ -11,13 +11,11 @@ const Dashboard = {
   mounted: false,
   analyticsLoaded: false,
 
-  // One line, no paragraph: the greeting (from the clock) and the company the person works for.
+  // One line, no paragraph: a plain greeting (no time of day: the browser's clock is not India's) and the company.
   greeting() {
     const me = (typeof Auth !== "undefined" && Auth.me) || {};
-    const hour = new Date().getHours();
-    const part = hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening";
     const first = String(me.display_name || "").trim().split(/\s+/)[0];
-    return first ? `${part}, ${first}` : part;
+    return first ? `Good day, ${first}` : "Good day";
   },
 
   async render(container) {
@@ -148,11 +146,13 @@ const Dashboard = {
       const found = stages.find((s) => s.stage === key);
       return n + (found ? Number(found.count) || 0 : 0);
     }, 0);
+    const title = (key, fallback) => (stages.find((s) => s.stage === key) || {}).title || fallback;
     const orders = count("po_approval", "po_sent");
     const goods = count("awaiting_receipt");
+    const unbilled = count("awaiting_invoice");
     const toPay = count("awaiting_payment");
     const paid = d ? Number(d.paid_total) : null;
-    if (!orders && !goods && !toPay && !paid) {
+    if (!orders && !goods && !unbilled && !toPay && !paid) {
       return UI.emptyState({
         title: "Nothing is in the flow now",
         text: "Requests, orders, receipts and invoices appear here as they move from one stage to the next.",
@@ -162,9 +162,10 @@ const Dashboard = {
     }
     const step = (href, n, label) => `<a class="flow-step${n ? " has" : ""}" href="${href}"><span class="n">${escapeHtml(String(n))}</span><span>${escapeHtml(label)}</span></a>`;
     return `<div class="flow-steps u-mb-0">
-        ${step("#/purchase-orders", orders, "Orders in flight")}
-        ${step("#/receiving", goods, "Goods to receive")}
-        ${step("#/payments", toPay, "Invoices to pay")}
+        ${step("#/control-tower", orders, "Orders being approved or sent")}
+        ${step("#/control-tower", goods, title("awaiting_receipt", "Goods to come"))}
+        ${step("#/control-tower", unbilled, title("awaiting_invoice", "Goods received, no invoice yet"))}
+        ${step("#/control-tower", toPay, title("awaiting_payment", "Awaiting payment"))}
         <a class="flow-step${paid ? " has" : ""}" href="#/payments"><span class="n">${paid === null ? "—" : escapeHtml(formatCurrency(paid))}</span><span>Paid</span></a>
       </div>
       <p class="cell-muted u-mt-3">As of ${escapeHtml(formatDate(t.as_of))}. The <a href="#/control-tower">control tower</a> shows every stage, what it is worth and its oldest wait.</p>`;
@@ -198,7 +199,7 @@ const Dashboard = {
   figures(d) {
     return `<div class="stat-grid">
       ${UI.kpi({ label: "Ordered so far", value: formatCurrency(d.total_po_value), sub: `${plural(d.purchase_orders, "order")} placed`, href: "#/purchase-orders" })}
-      ${UI.kpi({ label: "Paid so far", value: formatCurrency(d.paid_total), sub: `${plural(d.invoices_to_pay, "invoice")} approved and waiting to be paid`, href: "#/payments" })}
+      ${UI.kpi({ label: "Paid so far", value: formatCurrency(d.paid_total), sub: d.invoices_to_pay ? `${plural(d.invoices_to_pay, "invoice")} still to pay` : "Nothing waits for payment", href: "#/payments" })}
       ${UI.kpi({ label: "Invoices blocked", value: String(d.blocked_invoices), sub: "held back by the match", href: "#/invoices", tone: d.blocked_invoices > 0 ? "danger" : "" })}
       ${UI.kpi({ label: "Quotations out", value: String(d.open_rfqs), sub: `${plural(d.vendors, "active supplier")}`, href: "#/rfqs" })}
     </div>`;

@@ -15,7 +15,7 @@ const ControlTowerView = {
   },
 
   BUCKETS: ["0-2", "3-7", "8-14", "15+"],
-  BUCKET_LABEL: { "0-2": "0–2 days", "3-7": "3–7 days", "8-14": "8–14 days", "15+": "15 days or more" },
+  BUCKET_LABEL: { "0-2": "0–2 working days", "3-7": "3–7 working days", "8-14": "8–14 working days", "15+": "15 working days or more" },
   BUCKET_TONE: { "0-2": "done", "3-7": "waiting", "8-14": "waiting", "15+": "blocked" },
   KPI_LABELS: {
     spend_under_management: "Spend under management",
@@ -90,8 +90,8 @@ const ControlTowerView = {
     let t;
     try {
       t = await API.getJSON(`/api/control-tower${this.location ? `?location=${encodeURIComponent(this.location)}` : ""}`);
-    } catch {
-      if (box) box.innerHTML = `<div class="card">${UI.errorState({ title: "The control tower could not load", text: "Reload the page to try again." })}</div>`;
+    } catch (error) {
+      if (box) box.innerHTML = `<div class="card">${error && error.status === 403 ? UI.noAccess({ what: "the control tower", error }) : UI.errorState({ title: "The control tower could not load", text: "Reload the page to try again." })}</div>`;
       return;
     }
     if (!document.getElementById("ctBody")) return;
@@ -329,7 +329,7 @@ const ControlTowerView = {
           ${(b.locations || []).length ? `<div class="table-wrap u-mt-3"><table class="data-table">${head("Place")}<tbody>${this.budgetRows(b.locations, (r) => this.esc(r.location))}</tbody></table></div>` : ""}
           ${b.unassigned.length ? `<p class="cell-muted u-mt-3">Also held against a place with no cost centre: ${b.unassigned.map((u) => `${this.esc(u.gl_code)} at ${this.esc(u.location)} ${formatCurrency(u.committed)}`).join("; ")}</p>` : ""}
           ${p ? `<div class="filter-bar u-mt-3"><strong class="cell-muted">Periods, FY ${this.esc(p.fy)}${p.year_closed ? " (closed)" : ""}:</strong>
-            ${p.periods.map((m) => `<span class="badge badge-${m.status === "locked" ? "draft" : m.status === "open" ? "approved" : "draft"}" title="${this.esc(m.status === "locked" ? `Locked by ${m.locked_by}: ${m.reason}` : m.status === "open" ? "Open" : "Not ended")}">${m.status === "locked" ? '<i class="ti ti-lock" aria-hidden="true"></i> ' : ""}${this.esc(m.label)}</span>`).join("")}</div>` : ""}
+            ${p.periods.map((m) => `<span class="badge badge-${m.status === "locked" ? "draft" : m.status === "open" ? "approved" : "draft"}" title="${this.esc(m.status === "locked" ? `Locked${m.reason ? `: ${m.reason}` : ""}` : m.status === "open" ? "Open" : "Not ended")}">${m.status === "locked" ? '<i class="ti ti-lock" aria-hidden="true"></i> ' : ""}${this.esc(m.label)}</span>`).join("")}</div>` : ""}
         </div>
       </div>`;
   },
