@@ -1,8 +1,7 @@
 /**
  * MRP: the list of runs (#/mrp), and one run (#/mrp/{no}) with four jobs — what is short and what to release, every
  * material, how the figures were worked out, and what the release made. One route is one job; the list is no longer
- * stacked under the run. Every figure comes from /api/mrp: quantities stay strings, and the only total added here is
- * the planned quantity per unit, which is labelled as the lines added up.
+ * stacked under the run. Every figure comes from /api/mrp: quantities stay strings and nothing is added up here.
  *
  * Kit: .page-header/.page-actions, UI.tabs, UI.card, UI.kpi, UI.pill, UI.why, UI.stageStrip, UI.facts,
  * UI.emptyState/UI.loadingState/UI.errorState, .table-wrap > table.data-table, .doc-no, .cell-muted and planStageName.
@@ -83,40 +82,6 @@ const MrpView = {
     return this.lines().filter((line) => this.makeBuy(line) === "make" && this.num(line.net) > 0);
   },
 
-  // A quantity is summed on its digits, never as a float: a total the table shows must be exact.
-  qtyScaled(value, scale) {
-    const raw = String(value ?? "").replace(/,/g, "").trim();
-    if (!/^-?\d+(\.\d+)?$/.test(raw)) return null;
-    const negative = raw.startsWith("-");
-    const [whole, fraction = ""] = (negative ? raw.slice(1) : raw).split(".");
-    const padded = (fraction + "0".repeat(scale)).slice(0, scale);
-    const scaled = BigInt(whole || "0") * 10n ** BigInt(scale) + BigInt(padded || "0");
-    return negative ? -scaled : scaled;
-  },
-
-  qtyFromScaled(value, scale) {
-    const negative = value < 0n;
-    const abs = negative ? -value : value;
-    const unit = 10n ** BigInt(scale);
-    const whole = abs / unit;
-    const fraction = (abs % unit).toString().padStart(scale, "0").replace(/0+$/, "");
-    return `${negative ? "-" : ""}${whole}${fraction ? "." + fraction : ""}`;
-  },
-
-  // The planned quantity per unit: one total for each unit the run uses, so a unit is never added to another.
-  plannedTotals(lines) {
-    const byUnit = new Map();
-    lines.forEach((line) => {
-      const unit = String(line.uom ?? "").trim().toUpperCase() || "(no unit)";
-      const scaled = this.qtyScaled(line.planned_qty ?? line.net ?? 0, 4);
-      if (scaled === null) return;
-      byUnit.set(unit, (byUnit.get(unit) || 0n) + scaled);
-    });
-    return [...byUnit.entries()]
-      .sort(([a], [b]) => a.localeCompare(b))
-      .map(([unit, scaled]) => ({ unit, total: this.qtyFromScaled(scaled, 4) }));
-  },
-
   render(container, params) {
     if (params && params.id) return this.renderRun(container, this.runId(params));
     return this.renderList(container);
@@ -157,10 +122,12 @@ const MrpView = {
       this.note(this.pendingNote);
       this.pendingNote = null;
     }
+    this.runsError = null;
     try {
       this.runs = await API.getJSON("/api/mrp/runs");
-    } catch {
+    } catch (error) {
       this.runs = null;
+      this.runsError = error;
     }
     if (!document.getElementById("tableWrap")) return; // the person has already gone to another page
     this.drawList();
@@ -170,10 +137,10 @@ const MrpView = {
     const wrap = document.getElementById("tableWrap");
     if (!wrap) return;
     if (this.runs === null) {
-      wrap.innerHTML = UI.errorState({
-        title: "The MRP runs could not load",
-        text: "Reload the page to try again; only a planner or an administrator may read a run.",
-      });
+      const error = this.runsError;
+      wrap.innerHTML = error && error.status === 403
+        ? UI.noAccess({ what: "MRP runs", error })
+        : UI.errorState({ title: "The MRP runs could not load", text: (error && error.detail) || "Reload the page to try again." });
       return;
     }
     const rows = Array.isArray(this.runs) ? this.runs : [];
@@ -182,6 +149,7 @@ const MrpView = {
         title: "No MRP run yet",
         text: "Run MRP to explode the production plan through the bills of material and net it against stock.",
         next: "run MRP, then release what is short to the store check.",
+        actions: `<a class="btn btn-sm" href="#/plan-tracker">See the plan lines waiting</a>`,
         icon: "ti-sitemap",
       })}</div></div>`;
       return;
@@ -269,18 +237,22 @@ const MrpView = {
       <div id="mrpMain"><div class="card"><div class="card-body">${UI.loadingState(5, "Loading the MRP run…")}</div></div></div>`;
     this.actions(null);
     let detail = null;
+    let failure = null;
     try {
       detail = await API.getJSON(`/api/mrp/runs/${encodeURIComponent(no)}`);
-    } catch {
+    } catch (error) {
       detail = null;
+      failure = error;
     }
     if (!document.getElementById("mrpMain") || this.runNo !== no) return; // gone, or another run is on screen
     if (!detail || typeof detail !== "object" || String(detail.no || "") !== no) {
       this.meta({ no, status: "done" });
-      document.getElementById("mrpMain").innerHTML = `<div class="card"><div class="card-body">${UI.errorState({
-        title: `Run ${no} could not load`,
-        text: "It may not exist, or you may not have access to it. Reload the page to try again.",
-      })}</div></div>`;
+      document.getElementById("mrpMain").innerHTML = `<div class="card"><div class="card-body">${failure && failure.status === 403
+        ? UI.noAccess({ what: "MRP runs", error: failure })
+        : UI.errorState({
+          title: `Run ${no} could not load`,
+          text: (failure && failure.detail) || "It may not exist. Reload the page to try again.",
+        })}</div></div>`;
       return;
     }
     this.run = { ...detail, by: detail.by || "the system" };
@@ -354,7 +326,7 @@ const MrpView = {
     return `${this.esc(current.label)}${current.who ? ` · waiting for ${this.esc(current.who)}` : ""}`;
   },
 
-  // The four figures and the planned totals are the run's summary, not a tab: they read with its status.
+  // The four figures are the run's summary, not a tab: they read with its status. No quantity is added up in the browser.
   summary() {
     const box = document.getElementById("mrpSummary");
     if (!box) return;
@@ -363,11 +335,6 @@ const MrpView = {
     const buy = lines.filter((line) => this.makeBuy(line) === "buy");
     const short = this.shortBuy();
     const plannedOrders = this.plannedMake().length;
-    const totals = this.plannedTotals(lines);
-    const planned = totals.length
-      ? `<p class="cell-muted u-mb-4">Planned quantity, the lines added up by unit:
-           <strong class="u-strong">${totals.map((t) => `${this.esc(t.total)} ${this.esc(t.unit)}`).join(" · ")}</strong></p>`
-      : "";
     box.innerHTML = `<div class="stat-grid">
         ${UI.kpi({ label: "Items", value: String(lines.length), sub: "in the explosion" })}
         ${UI.kpi({ label: "Make", value: String(make.length), sub: make.length ? "planned production orders" : "nothing to make" })}
@@ -378,7 +345,7 @@ const MrpView = {
           sub: plannedOrders ? `to buy · ${plural(plannedOrders, "planned production order")}` : "to buy",
           tone: short.length ? "warning" : "success",
         })}
-      </div>${planned}`;
+      </div>`;
   },
 
   draw() {
