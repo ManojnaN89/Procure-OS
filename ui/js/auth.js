@@ -98,8 +98,8 @@ const Auth = {
     }
     const admin = document.getElementById("adminLink");
     if (admin) admin.style.display = this.can("admin.users", "admin.rules", "audit.view", "request.approve", "po.approve", "invoice.approve", "payment.approve", "rfq.send", "supplier.activate") ? "" : "none";
-    // the menu shows what this person's role can use, so each person sees their own flow: a hidden item is one the role
-    // does not hold. js/nav.js then puts at most seven of the rest first, the master data below them, and More after.
+    // the menu shows what this person's role can use: a hidden item is one the role does not hold. js/nav.js keeps one
+    // ordered list of the rest, in the groups of the menu.
     document.querySelectorAll("#navList .nav-item[data-needs]").forEach((el) => {
       el.style.display = this.can(...el.dataset.needs.split(" ")) ? "" : "none";
     });
