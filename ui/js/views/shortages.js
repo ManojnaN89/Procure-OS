@@ -35,9 +35,12 @@ const ShortagesView = {
       <div id="shBody">${UI.loadingState(4, "Loading the shortages…")}</div>`;
     try {
       this.rows = await API.getJSON("/api/shortages");
-    } catch {
+    } catch (error) {
       const box = document.getElementById("shBody");
-      if (box) box.innerHTML = UI.errorState({ title: "The shortages could not load", text: "Reload the page to try again." });
+      if (!box) return;
+      box.innerHTML = error && error.status === 403
+        ? UI.noAccess({ what: "the shortages", error })
+        : UI.errorState({ title: "The shortages could not load", text: (error && error.detail) || "Reload the page to try again." });
       return;
     }
     if (!document.getElementById("shBody")) return; // the person has already gone to another page

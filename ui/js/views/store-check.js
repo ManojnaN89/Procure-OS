@@ -46,9 +46,12 @@ const StoreCheckView = {
     box.innerHTML = UI.loadingState(3, id ? "Loading the stock check…" : "Loading the stock checks…");
     try {
       this.checks = await API.getJSON("/api/store-checks");
-    } catch {
+    } catch (error) {
       const gone = document.getElementById("scBody");
-      if (gone) gone.innerHTML = UI.errorState({ title: "The stock checks could not load", text: "Reload the page to try again." });
+      if (!gone) return;
+      gone.innerHTML = error && error.status === 403
+        ? UI.noAccess({ what: "stock checks", error })
+        : UI.errorState({ title: "The stock checks could not load", text: (error && error.detail) || "Reload the page to try again." });
       return;
     }
     if (!document.getElementById("scBody")) return; // the person has already gone to another page
@@ -138,7 +141,7 @@ const StoreCheckView = {
             note: "The figures are calculated by the store check; the storekeeper may lower a line with a reason.",
           })}</div>
         </div>
-        <p class="cell-muted">Confirming sets the stock aside and raises the draft request for what is still short.</p>
+        <p class="cell-muted">Free stock is what is usable, less what is already set aside and the safety stock. Each line takes what it needs from free stock, earliest need-by first; what stock cannot cover is short. Confirming sets the stock aside and raises the draft request for what is still short.</p>
         <div class="table-wrap">
           <table class="data-table">
             <thead><tr><th scope="col">Item</th><th scope="col" class="num">Need</th><th scope="col">Needed by</th><th scope="col" class="num">Usable</th><th scope="col" class="num">Safety</th><th scope="col" class="num">Free</th><th scope="col" class="num">Coming in time</th><th scope="col" class="num">From stock</th><th scope="col" class="num">Short</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>

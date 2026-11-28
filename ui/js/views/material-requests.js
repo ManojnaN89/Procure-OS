@@ -55,9 +55,12 @@ const MaterialRequestsView = {
     let data;
     try {
       data = await API.getJSON("/api/material-requests");
-    } catch {
+    } catch (error) {
       const gone = document.getElementById("mrList");
-      if (gone) gone.innerHTML = UI.errorState({ title: "Couldn't load material requests", text: "Reload the page to try again." });
+      if (!gone) return;
+      gone.innerHTML = error && error.status === 403
+        ? UI.noAccess({ what: "material requests", error })
+        : UI.errorState({ title: "Couldn't load material requests", text: (error && error.detail) || "Reload the page to try again." });
       return;
     }
     const list = document.getElementById("mrList");
@@ -127,11 +130,14 @@ const MaterialRequestsView = {
   card(r, i, canManage) {
     const anySetAside = r.lines.some((l) => Number(l.reserved_qty) !== 0);
     const lacking = r.lines.some((l) => l.status === "open" && (Number(l.short) !== 0 || Number(l.at_risk_qty) !== 0));
-    const buttons = (r.status === "open" && lacking ? `<button type="button" class="btn btn-sm" data-explain="${i}"><i class="ti ti-sparkles" aria-hidden="true"></i>Explain</button>` : "")
+    // one primary action: issue what is set aside; Explain and Cancel stay quiet and Cancel asks for a reason first
+    const buttons = (r.status === "open" && lacking ? `<button type="button" class="btn btn-sm btn-ghost" data-explain="${i}"><i class="ti ti-sparkles" aria-hidden="true"></i>Explain</button>` : "")
       + (canManage && r.status === "open"
-        ? `${anySetAside ? `<button type="button" class="btn btn-sm" data-mr="issue" data-i="${i}">Issue for production</button>` : ""}
-         <button type="button" class="btn btn-sm" data-mr="cancel" data-i="${i}">Cancel</button>`
+        ? `${anySetAside ? `<button type="button" class="btn btn-sm btn-primary" data-mr="issue" data-i="${i}">Issue for production</button>` : ""}
+         <button type="button" class="btn btn-sm btn-ghost" data-mr="cancel" data-i="${i}">Cancel</button>`
         : "");
+    // a long request is folded to its one-line status; a short one shows its lines straight away
+    const folded = r.lines.length > 5;
     const status = UI.pill(this.STATUS[r.status] || r.status, r.status === "issued" ? "done" : r.status === "open" ? "waiting" : "muted");
     return `
       <section class="panel"${r.status === "open" ? ` data-open="1" data-short="${r.lines.some((l) => Number(l.short) !== 0) ? 1 : 0}" data-ready="${anySetAside ? 1 : 0}"` : ""}>
@@ -139,12 +145,14 @@ const MaterialRequestsView = {
           <div>
             <h2 class="panel-title">${this.esc(r.no)}${r.order_no && r.order_no !== r.no ? ` <span class="cell-muted">·</span> ${this.esc(r.order_no)}` : ""}${r.source_kind === "mrp" ? ` <span class="cell-muted">· MRP plan</span>` : r.product_code ? ` <span class="cell-muted">(${this.esc(r.product_code)})</span>` : ""}</h2>
             <p class="card-sub">Need by ${formatDate(r.need_by)} · ${status}${r.at_risk ? ` ${UI.pill("At risk", "waiting")}` : ""}</p>
+            <p class="mr-status u-mt-2">${this.statusLine(r, anySetAside)}</p>
           </div>
           <div class="card-actions">${buttons}</div>
         </div>
         ${(r.changes || []).map((c) => `<p class="cell-muted">Changed on ${formatDate(c.at.slice(0, 10))}: ${this.changeWords(c)}</p>`).join("")}
         ${r.cancel_reason ? `<p class="cell-muted">Cancelled: ${this.esc(r.cancel_reason)}</p>` : ""}
         <div id="mrExplain${i}">${r.explanation ? this.explanationHtml(r.explanation) : ""}</div>
+        ${folded ? `<details class="more"><summary>Show the ${plural(r.lines.length, "line")}</summary>` : ""}
         <div class="table-wrap">
           <table class="data-table">
             <thead><tr><th scope="col">Item</th><th scope="col" class="num">Needed</th><th scope="col" class="num">Set aside</th><th scope="col" class="num">Issued</th><th scope="col" class="num">Short</th><th scope="col">Asked for</th></tr></thead>
@@ -155,13 +163,26 @@ const MaterialRequestsView = {
                   <td class="num">${this.esc(formatQty(l.need_qty))} <span class="cell-muted">${this.esc(l.uom)}${l.basis === "net" ? " net" : ""}</span></td>
                   <td class="num">${this.esc(formatQty(l.reserved_qty))}</td>
                   <td class="num">${this.esc(formatQty(l.issued_qty))}</td>
-                  <td class="num">${Number(l.short) === 0 ? `<span class="cell-muted">0</span>` : `<strong>${this.esc(formatQty(l.short))}</strong>`}${Number(l.at_risk_qty) !== 0 ? ` ${UI.pill(`At risk ${formatQty(l.at_risk_qty)}`, "waiting")}` : ""}${canManage && r.status === "open" && (l.causes || []).includes("safety_stock") ? `<div><button type="button" class="btn btn-sm" data-safety="${i}:${l.line_no}">Use safety stock</button></div>` : ""}</td>
+                  <td class="num">${Number(l.short) === 0 ? `<span class="cell-muted">0</span>` : `<strong>${this.esc(formatQty(l.short))}</strong>`}${Number(l.at_risk_qty) !== 0 ? `<div class="cell-muted">${this.esc(formatQty(l.at_risk_qty))} covered only by late supply</div>` : ""}${canManage && r.status === "open" && (l.causes || []).includes("safety_stock") ? `<div><button type="button" class="btn btn-sm" data-safety="${i}:${l.line_no}">Use safety stock</button></div>` : ""}</td>
                   <td class="cell-muted">${this.askedFor(l)}${l.last_rejected ? `<div>${this.esc(l.last_rejected)} was rejected: not bought again until the store check is run</div>` : ""}</td>
                 </tr>`).join("")}
             </tbody>
           </table>
         </div>
+        ${folded ? `</details>` : ""}
       </section>`;
+  },
+
+  /** One sentence on what the request needs from the store, in counts only. */
+  statusLine(r, anySetAside) {
+    const n = r.lines.length;
+    if (r.status === "issued") return `<span class="cell-muted">Issued: ${plural(n, "line")}.</span>`;
+    if (r.status === "cancelled") return `<span class="cell-muted">Cancelled.</span>`;
+    const short = r.lines.filter((l) => Number(l.short) !== 0).length;
+    const late = r.lines.filter((l) => Number(l.at_risk_qty) !== 0).length;
+    if (short) return `<strong>${plural(short, "line")} of ${n} still short.</strong>${anySetAside ? " The rest can be issued now." : ""}`;
+    if (late) return `<strong>${plural(late, "line")} covered only by supply that comes late.</strong>`;
+    return anySetAside ? "All lines are covered. Ready to issue." : "Nothing is set aside yet; the store check does that.";
   },
 
   // What is still coming for a line: each document with its date, and whether it comes in time.
