@@ -18,7 +18,7 @@ from test_web_shell import LAPTOP, URL, browser, open_page, serve  # noqa: F401 
 
 from p2p.erp.sync import ensure_connection
 from p2p.formulas.calendar import business_today
-from p2p.platform import demo, routing, users, worker
+from p2p.platform import demo, routing, tenants, users, worker
 from p2p.platform.sod import user
 
 SLUG = "veridian"
@@ -32,13 +32,17 @@ def veridian(control_db: str, tmp_path: Path) -> Iterator[Session]:
     # Reset masters and opening balances, but leave the production plan at the ERP until the browser syncs it.
     for folder in ("master", "history"):
         copytree(export / folder, tmp_path / folder)
-    demo.reset_company(profile, dataset=tmp_path, credentials=None)
-    with Session(routing.engine_for(SLUG)) as db:
-        admin = users.user_id_by_email(SLUG, "admin@veridian.example")
-        assert admin is not None
-        ensure_connection(db, user(admin), dataset=export, name=profile.erp_name, system=profile.erp_system)
-        with serve(business_day=business_today().isoformat()):
-            yield db
+    try:
+        demo.reset_company(profile, dataset=tmp_path, credentials=None)
+        with Session(routing.engine_for(SLUG)) as db:
+            admin = users.user_id_by_email(SLUG, "admin@veridian.example")
+            assert admin is not None
+            ensure_connection(db, user(admin), dataset=export, name=profile.erp_name, system=profile.erp_system)
+            with serve(business_day=business_today().isoformat()):
+                yield db
+    finally:
+        routing.clear_engine_cache()
+        tenants.drop_tenant(SLUG)
 
 
 def sign_in(browser: Browser, role: str, writes: list[tuple[str, str]]) -> Page:

@@ -88,4 +88,11 @@ Keep a plain-text run log with reset date, role for each decision, document IDs,
 
 ## Source and limits
 
-This walkthrough follows the Veridian fixtures and real-service flow in `backend/p2p/platform/demo_cases_veridian.py`, the baseline and role list in `docs/demo-script.md`, and the UI labels in `ui/js/views/{rfqs,receiving,inventory,services,invoices,payments}.js`. Those fixtures verify the API-created downstream cases; they do not prove this manual sequence has been replayed in a browser. The manual browser run, email delivery, and live bank settlement remain unverified until performed in the isolated demo tenant.
+The automated checks exercise specific parts of this walkthrough in separate scratch runs:
+
+- `tests/test_veridian_rfq_service_browser.py` — send the packaging RFQ, enter quotes, award it, and confirm a seeded co-pack order as its requester.
+- `tests/test_veridian_browser.py` — post the sugar batch, attach its COA as the analyst, verify it as the QA manager, and pass inspection.
+- `tests/test_veridian_bank_browser.py` — enter a typed invoice against a seeded receipt, approve the run with an emailed code, generate the bank file, and settle with a matching synthetic statement.
+- `tests/test_veridian_transfer_browser.py` — transfer part of a released sugar batch to Tumakuru and check the destination’s quantity and COA.
+
+These tests create their prerequisites through the real Veridian services in `backend/p2p/platform/demo_cases_veridian.py`. They verify the stated actions; the full manual sequence is not a single uninterrupted browser test.

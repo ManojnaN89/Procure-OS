@@ -17,6 +17,16 @@ NPX = shutil.which("npx") or "npx"
 
 LIMIT_MINUTES = {"pytest": 240, "pytest browser": 20}  # any other step: 10; a full pytest run takes about 2h20m
 DEFAULT_LIMIT_MINUTES = 10
+BROWSER_TESTS = [
+    "../tests/test_web_shell.py",
+    "../tests/test_main_ui.py",
+    "../tests/test_dev_switch_browser.py",
+    "../tests/test_veridian_erp_browser.py",
+    "../tests/test_veridian_rfq_service_browser.py",
+    "../tests/test_veridian_browser.py",
+    "../tests/test_veridian_bank_browser.py",
+    "../tests/test_veridian_transfer_browser.py",
+]
 
 STEPS = [
     ("ruff lint", [PY, "-m", "ruff", "check", ".", "../tests", "../scripts"], BACKEND),
@@ -25,30 +35,12 @@ STEPS = [
     # The browser tests run in their own process: the OCR models of the main run use gigabytes and make them flaky.
     (
         "pytest",
-        [
-            PY,
-            "-m",
-            "pytest",
-            "-q",
-            "--ignore=../tests/test_web_shell.py",
-            "--ignore=../tests/test_main_ui.py",
-            "--ignore=../tests/test_dev_switch_browser.py",
-            "--ignore=../tests/test_veridian_erp_browser.py",
-        ],
+        [PY, "-m", "pytest", "-q", *(f"--ignore={path}" for path in BROWSER_TESTS)],
         BACKEND,
     ),
     (
         "pytest browser",
-        [
-            PY,
-            "-m",
-            "pytest",
-            "-q",
-            "../tests/test_web_shell.py",
-            "../tests/test_main_ui.py",
-            "../tests/test_dev_switch_browser.py",
-            "../tests/test_veridian_erp_browser.py",
-        ],
+        [PY, "-m", "pytest", "-q", *BROWSER_TESTS],
         BACKEND,
     ),
     ("biome", [NPX, "biome", "check", "."], FRONTEND),
