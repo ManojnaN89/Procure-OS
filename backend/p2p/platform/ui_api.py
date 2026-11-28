@@ -1449,7 +1449,7 @@ def _money(value: Decimal | None) -> str | None:
 
 
 def _comparison_json(db: Session, rfq_no: str, user_id: int) -> dict[str, Any]:
-    comp = quotes.comparison(db, rfq_no, business_today())
+    comp = quotes.comparison_as_shown(db, rfq_no, business_today())  # an awarded RFQ is read as of its award day
     status = db.execute(text("select status from rfq where no = :n"), {"n": rfq_no}).scalar_one()
     return {
         "min_quotes": comp.min_quotes,
@@ -1485,6 +1485,8 @@ def _comparison_json(db: Session, rfq_no: str, user_id: int) -> dict[str, Any]:
                 "recommended": line.recommended,
                 "why": line.why,
                 "awarded": line.awarded,
+                "award_reason": line.award_reason,
+                "award_overridden": line.award_overridden,
                 "awarded_parts": [{"supplier_code": s, "qty": _qty(q)} for s, q in line.awarded_parts],
                 "needs_question": line.needs_question,
                 "cheapest": line.cheapest,

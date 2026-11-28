@@ -460,6 +460,7 @@ const FocusMode = {
     label.textContent = "Spend snapshot";
     section.appendChild(label);
 
+    if (snapshot.total_spend === null || snapshot.total_spend === undefined) return section;
     const text = `${formatCurrency(snapshot.total_spend)} has been ordered so far.`;
     const body = document.createElement("div");
     body.innerHTML = this._parseBlocks(text).map((b) => b.html).join("");

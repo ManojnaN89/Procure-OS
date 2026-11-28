@@ -125,6 +125,14 @@ const Dashboard = {
   // The five key figures of the whole company and the page that owns each; no delta, no share (the API sends neither).
   // figures(d) below is the control tower's headline set and stays as it is.
   kpiTiles(d) {
+    if (d.company_figures === false) {
+      // outside the flow's roles the server sends only the request counts: show those, never an empty company figure
+      return `<div class="stat-grid">
+        ${UI.kpi({ label: "Requests waiting", value: String(d.pending_requisitions ?? 0), href: "#/requisitions" })}
+        ${UI.kpi({ label: "Approved requests", value: String(d.approved_requisitions ?? 0), href: "#/requisitions" })}
+        ${UI.kpi({ label: "Drafts", value: String(d.draft_requisitions ?? 0), href: "#/requisitions" })}
+      </div>`;
+    }
     const tiles = [
       UI.kpi({ label: "Requests waiting", value: String(d.pending_requisitions), href: "#/requisitions" }),
       UI.kpi({ label: "Quotations open", value: String(d.open_rfqs), href: "#/rfqs" }),
@@ -173,9 +181,12 @@ const Dashboard = {
 
   // Both reads at once, each drawn only when it comes back; a failure says so in the place it would have filled.
   async loadOverview() {
+    // The control tower is read only by the roles that run the flow; others get the request counts and no company figures.
+    const towerRoles = ["po.approve", "payment.approve", "request.approve", "po.create", "payment.propose", "audit.view"];
+    const seesTower = Auth.can(...towerRoles);
     const [dash, tower] = await Promise.allSettled([
       API.getDashboard(),
-      API.getJSON("/api/control-tower"),
+      seesTower ? API.getJSON("/api/control-tower") : Promise.reject(new Error("not for this role")),
     ]);
     const kpis = document.getElementById("dashKpis");
     if (!document.body.contains(kpis)) return;
@@ -188,7 +199,9 @@ const Dashboard = {
     if (!document.body.contains(row)) return;
     row.innerHTML = t
       ? this.stageStrip(t, d)
-      : UI.errorState({
+      : !seesTower
+        ? UI.emptyState({ title: "Where things stand is for the people who run the flow", text: "You see your own work on My work.", icon: "ti-lock", compact: true })
+        : UI.errorState({
           title: "Where things stand could not load",
           text: "This view needs the control tower read. Reload the page, or open the control tower yourself.",
           action: `<a class="btn btn-sm" href="#/control-tower">Open the control tower</a>`,
@@ -247,6 +260,10 @@ const Dashboard = {
   renderSpend(d) {
     const el = document.getElementById("spendBlock");
     if (!el) return;
+    if (d.company_figures === false) {
+      el.innerHTML = UI.emptyState({ title: "Spend is for the people who run the flow", text: "You see your own requests here.", icon: "ti-lock", compact: true });
+      return;
+    }
     const entries = Object.entries(d.spend_by_category || {});
     if (!entries.length) {
       el.innerHTML = UI.emptyState({ title: "Nothing has been ordered yet", text: "The spend by category appears once an order is made.", compact: true, icon: "ti-chart-pie" });

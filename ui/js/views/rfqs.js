@@ -766,6 +766,7 @@ const RfqsView = {
     const failed = l.awarded ? l.awarded_parts.map((p) => l.offers.find((o) => o.supplier_code === p.supplier_code)).filter((o) => o && o.compliant === false) : [];
     const awarded = l.awarded
       ? `<p style="margin:0 0 8px;"><span class="pill pill-approved">Awarded</span> Supplier selected: ${l.awarded_parts.map((p) => `${this.esc(nameOf(p.supplier_code))}${l.awarded_parts.length > 1 ? ` (${this.esc(formatQty(p.qty))})` : ""}`).join(", ")}${
+        l.award_reason ? `<br><span class="cell-muted">Reason given: ${this.esc(l.award_reason)}</span>` : ""}${
         failed.length ? `<br><span class="cell-muted">Chosen although ${failed.map((o) => `${this.esc(o.supplier_name || nameOf(o.supplier_code))} ${this.esc((o.flags || []).join("; ") || "fails a must-have")}`).join("; ")}.</span>` : ""}</p>`
       : "";
     return `<div style="margin-top:16px;padding-top:14px;border-top:1px solid var(--color-border);">
