@@ -312,7 +312,7 @@ const ContractsView = {
    * and agreed terms; the prices with the market evidence behind them; the price versions; the orders placed on it.
    */
   async detail(container, id) {
-    const head = (title) => `<div class="page-header page-header-row"><div>${UI.backLink("#/contracts", "Contracts")}<h1>${title}</h1></div></div>`;
+    const head = (title) => `<div class="page-header page-header-row"><div>${UI.backLink("#/contracts", "Rate contracts")}<h1>${title}</h1></div></div>`;
     container.innerHTML = `${head(`Contract ${this.esc(id)}`)}<div class="card"><div class="card-body">${UI.loadingState(5, "Loading this contract.")}</div></div>`;
     let contract;
     try { contract = await API.getContract(id); }
@@ -335,7 +335,7 @@ const ContractsView = {
     container.innerHTML = `
       <div class="page-header page-header-row">
         <div>
-          ${UI.backLink("#/contracts", "Contracts")}
+          ${UI.backLink("#/contracts", "Rate contracts")}
           <h1>${this.esc(contract.title)}</h1>
           <p class="u-row">
             ${this.statusPill(contract.status)}
