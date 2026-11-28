@@ -1,5 +1,5 @@
 /**
- * Requirements from ERP (Mode B): the ERP runs its own planning and sends what to buy as files. This screen reads one
+ * Demand from ERP: the ERP runs its own planning and sends what to buy as files. This screen reads one
  * file at a time (CSV or Excel), checks it before anything is written, shows every row it refused with the reason, and
  * lists what each import brought in. A row sent again with other values is a change: the server applies it and this
  * screen says what it did — requests cut, stock released, or a case for the buyer or the store, which is closed here.
@@ -54,18 +54,6 @@ const DemandView = {
   },
 
   async render(container) {
-    if (!Auth.can("demand.import")) {
-      container.innerHTML = `
-        <div class="page-header page-header-row">
-          <div>
-            <h1>Requirements from ERP</h1>
-            <p>Mode B: the ERP runs its own planning and sends what to buy. Load its files, see every row it refused and every change it made, and close the case a change leaves.</p>
-          </div>
-        </div>
-        ${UI.callout("info", "Read only", "<p>The ERP's demand is loaded by the store. Your role can read the requests it makes.</p>")}
-        <p class="u-mt-3"><a class="btn" href="#/requisitions">Open purchase requests</a></p>`;
-      return;
-    }
     this.mappingEdit = false;
     this.closing = null;
     this.result = null;
@@ -74,13 +62,18 @@ const DemandView = {
     container.innerHTML = `
       <div class="page-header page-header-row">
         <div>
-          <h1>Requirements from ERP</h1>
-          <p>Mode B: the ERP runs its own planning and sends what to buy. Load its files, see every row it refused and every change it made, and close the case a change leaves.</p>
+          <h1>Demand from ERP</h1>
+          <p>Your ERP sends what to buy as files. ${this.mayImport() ? "Load them here, see every row it refused and every change it made, and close the case a change leaves." : "See what was loaded and what the ERP changed. The store loads the files."}</p>
         </div>
       </div>
       <div id="dmStatus" class="cell-muted u-mb-3" role="status"></div>
-      <div id="dmBody">${UI.loadingState(5, "Loading the ERP's requirements…")}</div>`;
-    await this.loadAll();
+      <div id="dmBody">${UI.loadingState(5, "Loading the ERP's demand…")}</div>`;
+    try {
+      await this.loadAll();
+    } catch {
+      const box = document.getElementById("dmBody");
+      if (box) box.innerHTML = UI.errorState({ title: "The ERP's demand could not be shown", text: "Reload the page to try again." });
+    }
   },
 
   async loadAll() {
@@ -96,12 +89,15 @@ const DemandView = {
     if (this.kindsFailed && [imports, changes, cases].every((r) => r.status === "rejected")) {
       const box = document.getElementById("dmBody");
       const status = document.getElementById("dmStatus");
-      if (status) status.innerHTML = `${UI.pill("Mode B", "info", { dot: false })} · ERP reference unavailable`;
-      box.innerHTML = UI.errorState({
-        title: "The ERP's kinds of file could not load",
-        text: this.mayImport() ? "Reload the page to try again." : "Only someone who imports the ERP's demand may open this screen.",
-        action: `<a class="btn btn-sm" href="#/my-work">My work</a>`,
-      });
+      if (status) status.textContent = "";
+      const refused = [kinds, imports, changes, cases].map((r) => r.reason).find((e) => e && e.status === 403);
+      box.innerHTML = refused
+        ? UI.noAccess({ what: "the ERP's demand", error: refused })
+        : UI.errorState({
+          title: "The ERP's demand could not load",
+          text: "Reload the page to try again.",
+          action: `<a class="btn btn-sm" href="#/my-work">My work</a>`,
+        });
       return;
     }
     this.kinds = !this.kindsFailed && Array.isArray(kinds.value) ? kinds.value : [];
@@ -129,9 +125,10 @@ const DemandView = {
     if (!box) return;
     this.drawStatus();
     const tabs = [
-      { key: "load", label: "Load files", html: this.kind ? this.loadTab() : this.noKinds() },
+      // loading files and reading the column mapping belong to the store, so others are not shown a tab that is only a refusal
+      { key: "load", label: "Load files", html: this.mayImport() ? (this.kind ? this.loadTab() : this.noKinds()) : "" },
       { key: "loaded", label: "What was loaded", count: this.imports.length || "", html: this.importsCard() },
-      { key: "mapping", label: "Column mapping", html: this.kind ? this.mappingCard() : "" },
+      { key: "mapping", label: "Column mapping", html: this.kind && this.mayImport() ? this.mappingCard() : "" },
       {
         key: "changes",
         label: "Changes and cases",
@@ -148,7 +145,7 @@ const DemandView = {
   drawStatus() {
     const box = document.getElementById("dmStatus");
     if (!box) return;
-    const parts = [UI.pill("Mode B", "info", { dot: false }), "the ERP's own requirement"];
+    const parts = ["Files from your ERP"];
     if (this.importsFailed || this.changesFailed || this.casesFailed) {
       parts.push("some history could not load");
     } else {
@@ -177,15 +174,20 @@ const DemandView = {
     if (this.kindsFailed) {
       return UI.card({
         title: "Load the ERP's file",
-        body: `<p class="cell-muted u-m-0">Read only: an ERP administrator or a storekeeper imports the ERP's demand.</p>`,
+        body: UI.emptyState({
+          title: "The kinds of file could not load",
+          text: "Reload the page to try again.",
+          icon: "ti-database-import",
+          compact: true,
+        }),
       });
     }
     return UI.card({
       title: "Load the ERP's file",
       body: UI.emptyState({
-        title: "No kind of ERP file is set up",
-        text: "The platform has no ERP file kinds for this company, so there is nothing to load or map here.",
-        next: "ask the administrator to set up the ERP connection.",
+        title: "No kind of ERP file is set up yet",
+        text: "This company has no kind of ERP file to load, so there is nothing to load or map here.",
+        next: "ask your administrator to set up the ERP connection.",
         icon: "ti-database-import",
         compact: true,
       }),
@@ -205,11 +207,10 @@ const DemandView = {
   modeNote() {
     return UI.callout(
       "info",
-      "Mode B: the ERP's own requirement",
-      `This screen takes the requirements the ERP sends as files: production orders and their materials, MRP results,
-       sales orders, the demand plan, joiner kits and joiner plans. Each order becomes a material request for its
-       <span data-label="location">location</span>, and the flow carries on from there. The company setting that chooses
-       between the ERP's plan (Mode A) and its own requirements (Mode B) is not available in this build.`,
+      "What your ERP sends",
+      `Production orders and their materials, MRP results, sales orders, the demand plan, joiner kits and joiner plans.
+       Each order becomes a material request for its <span data-label="location">location</span>, and the flow carries on
+       from there.`,
     );
   },
 
@@ -240,7 +241,7 @@ const DemandView = {
           <button type="button" class="btn btn-primary" id="dmLoad"><i class="ti ti-upload" aria-hidden="true"></i>Load the file</button>
         </div>
         <div id="dmErr" class="field-error u-mt-2" role="alert"></div>`
-      : `<p class="cell-muted u-m-0">Read only: an ERP administrator or a storekeeper imports the ERP's demand.</p>`;
+      : `<p class="cell-muted u-m-0">The store loads the ERP's files.</p>`;
     return UI.card({
       title: "Load the ERP's file",
       sub: "One kind of file at a time; check it first, then load it",
