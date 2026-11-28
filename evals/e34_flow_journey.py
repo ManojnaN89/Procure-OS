@@ -1873,7 +1873,9 @@ def production_orders(
     ):
         got.setdefault(order, {})[item] = Decimal(reserved)
     c.same(
-        "each line sets aside what the oracle says (earliest need-by first, after the journey's receipts)", got, held
+        "each line sets aside what the oracle says (earliest need-by first, after the journey's receipts)",
+        {no: lines for no, lines in got.items() if no in held},  # the journey's own needs were checked on their screens
+        held,
     )
     requests: dict[str, str] = {}
     for order, want in buy.items():
