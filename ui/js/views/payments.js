@@ -73,10 +73,11 @@ const PaymentsView = {
         title: "Plan a payment run",
         sub: "Small suppliers are considered first. The server checks every invoice, advance, tax row and bank account again before approval and before the file is made.",
         body: mayPropose ? `<form id="runPlanForm" class="form-grid">
-          <label>Run date<input id="runDate" type="date" required value="${new Date().toISOString().slice(0, 10)}"></label>
+          <label>Run date<input id="runDate" type="date" required value="${businessToday()}"></label>
           <label>Pay what is due within (days)<input id="runWindow" type="number" min="0" value="7" required></label>
           <label class="check-field" style="display:flex;flex-direction:row;gap:8px;align-items:center;align-self:end;padding-bottom:9px;"><input id="runAdvances" type="checkbox" checked> Include approved advances</label>
-          <div class="form-actions" style="grid-column:1/-1;"><button type="button" class="btn" id="previewRun">See what is due</button><button type="submit" class="btn btn-primary" id="planRun">Send the run for approval</button></div>
+          <div class="form-actions" style="grid-column:1/-1;"><button type="button" class="btn btn-primary" id="previewRun">See what is due</button><button type="submit" class="btn" id="planRun" disabled title="See what is due first">Send the run for approval</button></div>
+          <p class="help" id="planHint" style="grid-column:1/-1;margin:0;">Step 1: see what is due. Step 2: send the run for approval.</p>
           <div id="planNote" class="field-error text-sm" role="status" style="grid-column:1/-1;"></div>
         </form>
         <div id="duePreview"></div>` : UI.callout("info", "Read only", "<p>Only Finance or the purchase manager can make a payment run.</p>"),
@@ -91,10 +92,13 @@ const PaymentsView = {
     const previewButton = document.getElementById("previewRun");
     if (previewButton) previewButton.addEventListener("click", () => this.preview());
     const planForm = document.getElementById("runPlanForm");
+    // The send step opens only after a preview of the details now in the form; a change to them closes it again.
+    if (planForm) planForm.addEventListener("input", () => this.stepSend(false));
     if (planForm) planForm.addEventListener("submit", async (event) => {
       event.preventDefault();
       const note = document.getElementById("planNote");
       const button = document.getElementById("planRun");
+      if (button.disabled) return;
       button.disabled = true;
       button.textContent = "Planning…";
       try {
@@ -106,7 +110,7 @@ const PaymentsView = {
         if (res.ok) { UI.toast("Payment run planned. It now waits for the rule's approver.", "success"); window.location.hash = `#/payments/${encodeURIComponent(res.data.run)}`; return; }
         note.textContent = res.data.detail || "The run was not planned.";
       } catch { note.textContent = "The run could not be planned. Check your connection and try again."; }
-      finally { button.disabled = false; button.textContent = "Send the run for approval"; }
+      finally { button.textContent = "Send the run for approval"; if (document.body.contains(button)) button.disabled = false; }
     });
     document.querySelectorAll("#paymentTabs .tab").forEach((button) => button.addEventListener("click", () => {
       document.querySelectorAll("#paymentTabs .tab").forEach((tab) => {
@@ -197,6 +201,26 @@ const PaymentsView = {
     });
   },
 
+  /** Step 2 (send) is open only after step 1 (the preview) has shown what is due for the details in the form. */
+  stepSend(ready) {
+    const send = document.getElementById("planRun");
+    const see = document.getElementById("previewRun");
+    if (!send || !see) return;
+    send.disabled = !ready;
+    send.classList.toggle("btn-primary", ready);
+    see.classList.toggle("btn-primary", !ready);
+    send.title = ready ? "" : "See what is due first";
+  },
+
+  /** A write: the button is off while it runs, and a failure is said in words (the server's own sentence is set by the caller). */
+  async guarded(button, note, work) {
+    if (button.disabled) return;
+    button.disabled = true;
+    try { await work(); }
+    catch { if (note) note.textContent = "That did not go through. Check your connection and try again."; }
+    finally { if (document.body.contains(button)) button.disabled = false; }
+  },
+
   async preview() {
     const box = document.getElementById("duePreview");
     if (!box) return;
@@ -204,6 +228,7 @@ const PaymentsView = {
     const windowDays = document.getElementById("runWindow");
     if (!date.value || windowDays.value === "") { box.innerHTML = UI.callout("warning", "Choose the run details", "<p>Enter a run date and a window in days.</p>"); return; }
     box.innerHTML = UI.loadingState(4, "Loading what is due");
+    this.stepSend(false);
     try {
       const data = await API.getJSON(`/api/payment-runs/due?on=${encodeURIComponent(date.value)}&window=${encodeURIComponent(windowDays.value)}`);
       if (!document.body.contains(box)) return;
@@ -213,7 +238,13 @@ const PaymentsView = {
       const leftOut = includeAdvances ? [] : due.filter((row) => row.kind === "advance");
       box.innerHTML = `${this.selectedBand(selected)}${this.notSelectedBand(leftOut)}${this.heldBand(data.held || [])}`;
       UI.enhanceTables(box);
-    } catch { if (document.body.contains(box)) box.innerHTML = UI.errorState({ title: "What is due could not load", text: "Reload the page; if it still fails, tell your administrator." }); }
+      this.stepSend(true);
+    } catch (error) {
+      if (!document.body.contains(box)) return;
+      box.innerHTML = error && error.status === 403
+        ? UI.noAccess({ what: "what is due", error })
+        : UI.errorState({ title: "What is due could not load", text: "Reload the page; if it still fails, tell your administrator." });
+    }
   },
 
   // ------------------------------------------------------------------ tab: runs
@@ -271,9 +302,11 @@ const PaymentsView = {
         const section = document.getElementById("tdsSection").value.trim();
         const reason = document.getElementById("tdsReason").value.trim();
         if (section && !reason) { note.textContent = "Give a reason for changing the section."; return; }
-        const res = await API.postJSON("/api/tds/confirm", { ids, section_code: section || undefined, reason: reason || undefined });
-        if (res.ok) { UI.toast(`${plural(ids.length, "tax row")} confirmed.`, "success"); this.tds(container); return; }
-        note.textContent = res.data.detail || "The rows were not confirmed.";
+        await this.guarded(form.querySelector('button[type="submit"]'), note, async () => {
+          const res = await API.postJSON("/api/tds/confirm", { ids, section_code: section || undefined, reason: reason || undefined });
+          if (res.ok) { UI.toast(`${plural(ids.length, "tax row")} confirmed.`, "success"); this.tds(container); return; }
+          note.textContent = res.data.detail || "The rows were not confirmed.";
+        });
       });
       UI.enhanceTables(body);
     } catch { if (document.body.contains(body)) body.innerHTML = UI.errorState({ title: "Tax rows could not load", text: "Reload the page; if it still fails, tell your administrator." }); }
@@ -322,10 +355,12 @@ const PaymentsView = {
       const reason = (editor.querySelector("[data-adv-reason]") || {}).value || "";
       if (!reason.trim()) { note.textContent = editor.dataset.mode === "recover" ? "Give the reason the advance is recovered." : "Give the reason the advance is rejected."; return; }
       const recover = editor.dataset.mode === "recover";
-      const res = await API.postJSON(`/api/advances/${encodeURIComponent(id)}/${recover ? "recover" : "reject"}`, { reason });
-      if (!res.ok) { note.textContent = res.data.detail || (recover ? "The advance was not recovered." : "The advance was not rejected."); return; }
-      UI.toast(recover ? `Debit note ${res.data.note} raised for recovery.` : "Advance rejected; it is not paid.", "success");
-      this.advances(container);
+      await this.guarded(button, note, async () => {
+        const res = await API.postJSON(`/api/advances/${encodeURIComponent(id)}/${recover ? "recover" : "reject"}`, { reason });
+        if (!res.ok) { note.textContent = res.data.detail || (recover ? "The advance was not recovered." : "The advance was not rejected."); return; }
+        UI.toast(recover ? `Debit note ${res.data.note} raised for recovery.` : "Advance rejected; it is not paid.", "success");
+        this.advances(container);
+      });
     }));
   },
 
@@ -334,6 +369,10 @@ const PaymentsView = {
   async bankLines(container) {
     const body = document.getElementById("paymentBody");
     if (!body) return;
+    if (!Auth.can("payment.view", "payment.propose")) {
+      body.innerHTML = UI.noAccess({ what: "bank lines", error: { detail: "Bank lines are worked by the people who plan and record payments.", permission: "payment.view" } });
+      return;
+    }
     body.innerHTML = UI.loadingState(3, "Loading open bank lines");
     try {
       const rows = await API.getJSON("/api/reconciliation/bank-lines");
@@ -357,9 +396,12 @@ const PaymentsView = {
       };
       body.querySelectorAll("[data-confirm]").forEach((button) => button.addEventListener("click", async () => {
         const payment = body.querySelector(`select[data-payment="${CSS.escape(button.dataset.confirm)}"]`).value;
-        const res = await API.postJSON(`/api/reconciliation/bank-lines/${button.dataset.confirm}/confirm`, { payment });
-        if (res.ok) { UI.toast(`Bank line confirmed against ${payment}.`, "success"); this.bankLines(container); return; }
-        fail(button, res.data.detail || "The bank line was not confirmed.");
+        const note = body.querySelector(`[data-note="${CSS.escape(button.dataset.confirm)}"]`);
+        await this.guarded(button, note, async () => {
+          const res = await API.postJSON(`/api/reconciliation/bank-lines/${button.dataset.confirm}/confirm`, { payment });
+          if (res.ok) { UI.toast(`Bank line confirmed against ${payment}.`, "success"); this.bankLines(container); return; }
+          fail(button, res.data.detail || "The bank line was not confirmed.");
+        });
       }));
       body.querySelectorAll("[data-return]").forEach((button) => button.addEventListener("click", async () => {
         const id = button.dataset.return;
@@ -369,22 +411,33 @@ const PaymentsView = {
         const row = rows.find((entry) => String(entry.id) === id);
         const form = new FormData();
         form.append("reason", reason);
-        form.append("value_date", (row || {}).value_date || new Date().toISOString().slice(0, 10));
+        form.append("value_date", (row || {}).value_date || businessToday());
         form.append("bank_line_id", id);
-        const res = await API.postForm(`/api/payments/${encodeURIComponent(payment)}/failed`, form);
-        if (res.ok) { UI.toast(`${payment} recorded as returned by the bank.`, "success"); this.bankLines(container); return; }
-        fail(button, res.data.detail || "The return was not recorded.");
+        const note = body.querySelector(`[data-note="${CSS.escape(id)}"]`);
+        await this.guarded(button, note, async () => {
+          const res = await API.postForm(`/api/payments/${encodeURIComponent(payment)}/failed`, form);
+          if (res.ok) { UI.toast(`${payment} recorded as returned by the bank.`, "success"); this.bankLines(container); return; }
+          fail(button, res.data.detail || "The return was not recorded.");
+        });
       }));
       body.querySelectorAll("[data-notours]").forEach((button) => button.addEventListener("click", async () => {
         const id = button.dataset.notours;
         const reason = body.querySelector(`[data-reason="${CSS.escape(id)}"]`).value.trim();
         if (!reason) { fail(button, "Give a reason for marking this line as not ours."); return; }
-        const res = await API.postJSON(`/api/reconciliation/bank-lines/${id}/not-ours`, { reason });
-        if (res.ok) { UI.toast("Bank line marked as not ours.", "success"); this.bankLines(container); return; }
-        fail(button, res.data.detail || "The bank line was not updated.");
+        const note = body.querySelector(`[data-note="${CSS.escape(id)}"]`);
+        await this.guarded(button, note, async () => {
+          const res = await API.postJSON(`/api/reconciliation/bank-lines/${id}/not-ours`, { reason });
+          if (res.ok) { UI.toast("Bank line marked as not ours.", "success"); this.bankLines(container); return; }
+          fail(button, res.data.detail || "The bank line was not updated.");
+        });
       }));
       UI.enhanceTables(body);
-    } catch { if (document.body.contains(body)) body.innerHTML = UI.errorState({ title: "Bank lines could not load", text: "Reload the page; if it still fails, tell your administrator." }); }
+    } catch (error) {
+      if (!document.body.contains(body)) return;
+      body.innerHTML = error && error.status === 403
+        ? UI.noAccess({ what: "bank lines", error })
+        : UI.errorState({ title: "Bank lines could not load", text: "Reload the page; if it still fails, tell your administrator." });
+    }
   },
 
   // ------------------------------------------------------------------ the run page
@@ -394,10 +447,12 @@ const PaymentsView = {
     let run;
     try {
       run = await API.getJSON(`/api/payment-runs/${encodeURIComponent(id)}`);
-    } catch {
+    } catch (error) {
       if (!document.body.contains(container)) return;
       container.innerHTML = `<div class="page-header">${UI.backLink("#/payments", this.pluralLabel("payment", "Payments"))}<h1><span class="doc-no">${this.esc(id)}</span></h1></div>
-        ${UI.errorState({ title: "This payment run could not load", text: "It may not exist, or your role may not open it.", action: `<a class="btn" href="#/payments">Back to payments</a>` })}`;
+        ${error && error.status === 403
+          ? UI.noAccess({ what: "this payment run", error })
+          : UI.errorState({ title: "This payment run could not load", text: "It may not exist, or try again in a moment.", action: `<a class="btn" href="#/payments">Back to payments</a>` })}`;
       return;
     }
     if (!document.body.contains(container)) return;
@@ -424,7 +479,7 @@ const PaymentsView = {
       actions.push(`<button type="button" class="btn btn-danger" id="rejectRun">Reject</button>`);
       actions.push(`<button type="button" class="btn btn-primary" id="approveRun">Approve this run</button>`);
       fields.push(`<label class="field">Approval note (optional)<input id="approvalNote"></label>`);
-      if (run.needs_code) fields.push(`<label class="field">One-time code<input id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="Six digits"></label>`);
+      if (run.needs_code) fields.push(`<label class="field">One-time code from your email<input id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="Six digits"></label>`);
       fields.push(`<label class="field">Reason to reject (needed)<input id="rejectReason"></label>`);
     }
     if (canFile) actions.push(`<button type="button" class="btn btn-primary" id="makeFile">Make the bank file</button>`);
@@ -433,10 +488,12 @@ const PaymentsView = {
       actions.push(`<button type="button" class="btn btn-danger" id="cancelRun">Cancel run</button>`);
       fields.push(`<label class="field">Reason to cancel (needed)<input id="cancelReason"></label>`);
     }
+    // the amount is said next to the buttons that move it
+    const lead = canApprove ? `You are deciding ${formatCurrency(run.total)} for ${plural((run.payments || []).length, "payment")}. ` : canFile ? `${formatCurrency(run.total)} goes into the bank file. ` : "";
     const decisionBar = UI.decisionBar({
       label: "Payment run actions",
       note: actions.length
-        ? (canApprove ? "The server checks again that no approver requested, confirmed or approved an item in this run." : canFile ? "The file is made only for an approved run and only on or before its run date." : "Only the actions your role may take are shown.")
+        ? lead + (canApprove ? "The server checks again that no approver requested, confirmed or approved an item in this run." : canFile ? "The file is made only for an approved run and only on or before its run date." : "Only the actions your role may take are shown.")
         : "Only Finance or the purchase manager acts on this run; your role can read it.",
       fields: fields.join(""),
       actions: actions.join(""),
@@ -458,7 +515,7 @@ const PaymentsView = {
         <h1><span class="doc-no">${this.esc(run.id)}</span></h1>
         <p>${this.status(run.status)} · ${formatCurrency(run.total)} · run date ${formatDate(run.run_date)}${run.rule ? ` · ${this.esc(this.ruleText(run.rule))}` : ""}</p>
       </div>
-      ${FlowStrip.forRun(run)}
+      ${this.runStrip(run)}
       ${decisionBar}
       <div id="runNote" class="field-error text-sm" role="status"></div>
       ${run.cancel_reason ? UI.callout("warning", "Run cancelled", `<p>${this.esc(run.cancel_reason)}</p>`) : ""}
@@ -487,9 +544,30 @@ const PaymentsView = {
     UI.enhanceTables(container);
   },
 
+  /** The run's own three stages: approval, the bank file, the bank's settlement. */
+  runStrip(run) {
+    const status = String(run.status || "").toLowerCase();
+    const at = { proposed: 0, approved: 1, file_generated: 2, paid: 3 }[status];
+    const stopped = status === "rejected" || status === "cancelled";
+    const notes = {
+      proposed: "Waiting for the approver the rule names, with a code where the rule asks for one.",
+      approved: "Approved: finance makes the bank file.",
+      file_generated: "Bank file made: each payment is recorded, and the bank statement settles it.",
+      paid: "The bank has settled every payment.",
+    };
+    const stages = ["Approval", "Bank file", "Settlement"].map((name, index) => ({
+      name,
+      state: stopped ? (index === 0 ? "blocked" : "todo") : index < at ? "done" : index === at ? "current" : "todo",
+    }));
+    return UI.stageStrip({ stages, label: "Where this payment run is", note: stopped ? `${status === "rejected" ? "Rejected" : "Cancelled"}: its items are due again.` : (notes[status] || "") });
+  },
+
   wireRun(container, run, note, reload) {
     const id = run.id;
-    const on = (elementId, handler) => { const element = document.getElementById(elementId); if (element) element.addEventListener("click", handler); };
+    const on = (elementId, handler) => {
+      const element = document.getElementById(elementId);
+      if (element) element.addEventListener("click", () => this.guarded(element, note, handler));
+    };
     on("sendCode", async () => {
       const res = await API.postJSON(`/api/payment-runs/${encodeURIComponent(id)}/code`, {});
       note.textContent = res.ok ? `The code went to ${res.data.sent_to}.` : (res.data.detail || "The code was not sent.");
@@ -616,12 +694,11 @@ const PaymentsView = {
       if (proof && proof.files[0]) body.append("proof", proof.files[0]);
       if (verb === "record" && !(utr && utr.value.trim()) && !(proof && proof.files[0])) { note.textContent = "Give the bank reference or a proof of payment."; return; }
       if ((verb === "failed" || verb === "reverse") && !(proof && proof.files[0]) && !(line && line.value)) { note.textContent = "Attach the bank's proof or give its statement line ID."; return; }
-      const button = form.querySelector('button[type="submit"]');
-      button.disabled = true;
-      const res = await API.postForm(`/api/payments/${encodeURIComponent(payment)}/${verb}`, body);
-      button.disabled = false;
-      if (res.ok) { UI.toast(verb === "record" ? "Payment recorded; it still waits for the bank." : verb === "failed" ? "Bank return recorded; the invoices are due again." : "Settlement reversed.", "success"); reload(); return; }
-      note.textContent = res.data.detail || "The payment was not updated.";
+      await this.guarded(form.querySelector('button[type="submit"]'), note, async () => {
+        const res = await API.postForm(`/api/payments/${encodeURIComponent(payment)}/${verb}`, body);
+        if (res.ok) { UI.toast(verb === "record" ? "Payment recorded; it still waits for the bank." : verb === "failed" ? "Bank return recorded; the invoices are due again." : "Settlement reversed.", "success"); reload(); return; }
+        note.textContent = res.data.detail || "The payment was not updated.";
+      });
     }));
   },
 

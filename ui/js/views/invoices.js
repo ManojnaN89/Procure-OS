@@ -60,11 +60,8 @@ const InvoicesView = {
     const labels = ((typeof Auth !== "undefined" && Auth.me) || {}).labels || {};
     return escapeHtml((labels[key] || {}).plural || fallback);
   },
-  /** Today in the browser's own time zone (toISOString alone gives yesterday's date before 05:30 in India). */
-  today() {
-    const now = new Date();
-    return new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
-  },
+  /** India's business day (never the browser's UTC day). */
+  today() { return businessToday(); },
   /** A rate as people read it: "5.00" is "5%". */
   rate(value) { return `${formatQty(value)}%`; },
   /**
@@ -635,6 +632,13 @@ const InvoicesView = {
     UI.enhanceTables(box);
   },
 
+  /** Who approved: a name, never the stored user id. The API names an approver only on a pending step or a bill without an order. */
+  approverName(i) {
+    if (i.approved_by_name) return i.approved_by_name;
+    const done = [...(i.steps || [])].reverse().find((step) => step.status === "approved" && step.name);
+    return done ? done.name : "a colleague";
+  },
+
   invoiceStages(i) {
     const status = String(i.status || "");
     const stopped = ["cancelled", "rejected"].includes(status);
@@ -642,13 +646,14 @@ const InvoicesView = {
     const approved = ["approved", "part_paid", "paid"].includes(status);
     const nonPo = i.kind === "non_po";
     const stages = [{ name: "Received", state: "done", meta: formatDate(i.received_on || i.date) }];
+    const approver = this.approverName(i);
     if (nonPo) {
       const authorised = Boolean(i.authorised_on) || ["awaiting_approval", "approved", "part_paid", "paid"].includes(status);
-      stages.push({ name: "Authorisation", state: stopped ? "blocked" : authorised ? "done" : status === "awaiting_authorisation" ? "current" : "waiting", meta: i.authorised_by || (status === "awaiting_authorisation" ? i.authoriser_name || i.authoriser : "") });
+      stages.push({ name: "Authorisation", state: stopped ? "blocked" : authorised ? "done" : status === "awaiting_authorisation" ? "current" : "waiting", meta: i.authorised_by_name || i.authoriser_name || (status === "awaiting_authorisation" ? i.authoriser : "") });
     } else {
       stages.push({ name: "Order and receipt match", state: stopped ? "blocked" : status === "blocked" ? "blocked" : status === "received" ? "current" : "done", meta: status === "blocked" ? "Payment block" : i.tolerance_version ? `Tolerance version ${i.tolerance_version}` : "" });
     }
-    stages.push({ name: "Approval", state: stopped ? "blocked" : approved ? "done" : status === "awaiting_approval" ? "current" : "waiting", meta: i.approved_by || (status === "awaiting_approval" ? "Waiting for an approver" : "") });
+    stages.push({ name: "Approval", state: stopped ? "blocked" : approved ? "done" : status === "awaiting_approval" ? "current" : "waiting", meta: approved ? approver : (status === "awaiting_approval" ? "Waiting for an approver" : "") });
     stages.push({ name: "Payment", state: paid ? "done" : approved ? "current" : "todo", meta: paid ? "Settled" : approved ? formatDate(i.due_date) : "" });
     const note = stopped ? `This invoice is ${this.esc(status)}.`
       : paid ? "Paid in full; nothing is left to do."
@@ -673,8 +678,10 @@ const InvoicesView = {
     let i;
     try {
       i = await API.getJSON(`/api/invoices/${encodeURIComponent(id)}`);
-    } catch {
-      if (document.body.contains(container)) container.innerHTML = `<div class="page-header">${back}<h1>${this.docNo(id)}</h1></div>${UI.errorState({ title: "This invoice could not load", text: "It may not exist, or your role may not open it.", action: `<a class="btn" href="#/invoices">Back to invoices</a>` })}`;
+    } catch (error) {
+      if (document.body.contains(container)) container.innerHTML = `<div class="page-header">${back}<h1>${this.docNo(id)}</h1></div>${error && error.status === 403
+        ? UI.noAccess({ what: "this invoice", error })
+        : UI.errorState({ title: "This invoice could not load", text: "It may not exist, or try again in a moment.", action: `<a class="btn" href="#/invoices">Back to invoices</a>` })}`;
       return;
     }
     if (!document.body.contains(container)) return;
@@ -747,6 +754,8 @@ const InvoicesView = {
    * with the figures as text and the person who decides in place of the controls.
    */
   noteForms(i, readOnly = false) {
+    // A reader has nothing to enter, and the page does not show an empty card: the forms exist only for a person who may add a note.
+    if (readOnly) return "";
     const named = readOnly ? this.deciderOf(i) : "";
     const help = readOnly ? `<p class="help">The lines are read-only. ${named
       ? `${this.esc(named)} decides whether a credit or debit note may be entered.`
@@ -943,6 +952,7 @@ const InvoicesView = {
     const problems = (i.match || []).filter((match) => match.result === "blocked" || match.reason || (match.reasons || []).length);
     const blocked = i.status === "blocked";
     const current = (i.steps || []).find((step) => step.status === "pending");
+    // The match leads in the main column; the details sit beside it, so no column stands empty.
     return `<div class="doc-layout"><div class="doc-main">
       ${blocked ? this.heldBanner(i, problems) : ""}
       ${!blocked && i.reason ? UI.callout("info", i.status === "cancelled" && i.duplicate_of ? "Copy of another invoice" : "Invoice note", `<p>${i.status === "cancelled" && i.duplicate_of ? `This is a copy of ${this.docNo(i.duplicate_of)}. ` : ""}${this.esc(i.reason)}</p>`) : ""}
@@ -954,23 +964,23 @@ const InvoicesView = {
       <div id="invAdvice"></div>
       ${problems.filter((match) => match.line_no === null && match.detail).map((match) => UI.callout("warning", "Match exception", `<p>${this.esc(match.detail)}</p>`)).join("")}
       ${blocked && i.release && !i.release.allowed && i.release.why_not ? UI.callout("info", "Not released by a person", `<p>${this.esc(i.release.why_not)}</p>`) : ""}
+      ${i.lines.length ? this.matchCard(i) : UI.card({
+        title: i.kind === "non_po" ? "Bill totals" : "Note totals",
+        sub: i.kind === "non_po" ? "The bill's own lines are on the bill copy in the Document tab." : "This note has no order lines; its taxable value and tax are below.",
+        body: this.docTotals([["Taxable", i.taxable], ["CGST", i.cgst], ["SGST", i.sgst], ["IGST", i.igst], ["Total", i.total]]),
+      })}
     </div>
     <div class="doc-side">
       ${UI.card({ title: "Invoice details", body: UI.facts([
         ["Supplier's number", this.docNo(i.number)], ["Invoice date", formatDate(i.date)], ["Due", i.due_date ? formatDate(i.due_date) : ""],
         [this.supplierWord() + " GSTIN", this.esc(i.supplier_gstin || "none")], ["Our GSTIN", this.esc(i.buyer_gstin || "none")],
         ["IRN", i.irn ? `<span class="mono" title="${this.esc(i.irn)}">${this.esc(i.irn.slice(0, 16))}…</span>` : ""],
-        ["E-way bill", this.esc(i.eway_bill_no || "")], ["Received", formatDate(i.received_on)],
-        ...(i.kind === "non_po" ? [["Category", this.esc(i.category_name || i.category || "")], [UI.label("cost_centre", "Cost centre"), this.esc(i.cost_centre_name || i.cost_centre || "")], ["GL account", this.esc(i.gl_code || "")], ["Authoriser", this.esc(i.authoriser_name || i.authoriser || "")], ["Approved by", this.esc(i.approved_by || "")]] : []),
+        ["E-way bill", this.esc(i.eway_bill_no || "not entered")], ["Received", formatDate(i.received_on)],
+        ...(i.kind === "non_po" ? [["Category", this.esc(i.category_name || i.category || "")], [UI.label("cost_centre", "Cost centre"), this.esc(i.cost_centre_name || i.cost_centre || "")], ["GL account", this.esc(i.gl_code || "")], ["Authoriser", this.esc(i.authoriser_name || i.authoriser || "")], ["Approved by", ["approved", "part_paid", "paid"].includes(i.status) ? this.esc(this.approverName(i)) : ""]] : []),
       ]) })}
       ${i.steps && i.steps.length ? UI.card({ title: "Approval steps", body: UI.approvalSteps(i.steps, { pending: "Waiting", approved: "Approved", rejected: "Rejected", returned: "Returned" }) }) : ""}
       ${i.budget && i.budget.length ? UI.card({ title: "Budget", body: `<ul class="u-plain-list u-text-sm">${i.budget.map((entry) => `<li>${this.esc(entry.gl_code)} · ${this.esc(entry.holder)}: ${this.esc(entry.status)}${entry.used_pct ? ` (${this.esc(entry.used_pct)}% used)` : ""}${Number(entry.over_by) ? `, over by ${formatMoney(entry.over_by)}` : ""}</li>`).join("")}</ul>` }) : ""}
-    </div></div>
-    <div class="u-mt-4">${i.lines.length ? this.matchCard(i) : UI.card({
-      title: i.kind === "non_po" ? "Bill totals" : "Note totals",
-      sub: i.kind === "non_po" ? "The bill's own lines are on the bill copy in the Document tab." : "This note has no order lines; its taxable value and tax are below.",
-      body: this.docTotals([["Taxable", i.taxable], ["CGST", i.cgst], ["SGST", i.sgst], ["IGST", i.igst], ["Total", i.total]]),
-    })}</div>`;
+    </div></div>`;
   },
 
   /** The held banner: the server's reason, who decides a release, and the next step in the server's words. */
