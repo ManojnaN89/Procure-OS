@@ -125,11 +125,11 @@ const RfqsView = {
       <div id="periodForm"></div>
       <div id="confirmNote" class="note-line" role="status"></div>
       <div class="tabs" id="rfqTabs" role="tablist" aria-label="Quotation views"></div>
+      <div class="table-wrap" id="tableWrap">${UI.loadingState(3, "Loading the quotations…")}</div>
       ${canSend ? `<div class="filter-bar" id="sendBar" role="group" aria-label="Send several at once" hidden>
         <button type="button" class="btn btn-sm" id="confirmSelected" disabled><i class="ti ti-send" aria-hidden="true"></i>Confirm and send selected</button>
         <span class="cell-muted" id="sendPickNote" role="status"></span>
       </div>` : ""}
-      <div class="table-wrap" id="tableWrap">${UI.loadingState(3, "Loading the quotations…")}</div>
     `;
     const periodButton = document.getElementById("newPeriodRfq");
     if (periodButton) periodButton.addEventListener("click", () => this.periodForm());
@@ -143,9 +143,9 @@ const RfqsView = {
       if (!document.getElementById("tableWrap")) return; // the person has already gone to another page
       this.rows = rows;
       this.drawRows();
-    } catch {
+    } catch (error) {
       const gone = document.getElementById("tableWrap");
-      if (gone) gone.innerHTML = UI.errorState({ title: "The quotations could not load", text: "Reload the page to try again." });
+      if (gone) gone.innerHTML = error && error.status === 403 ? UI.noAccess({ what: "quotations", error }) : UI.errorState({ title: "The quotations could not load", text: "Reload the page to try again." });
     }
   },
 
@@ -375,7 +375,9 @@ const RfqsView = {
       if (!document.body.contains(container)) return;
       container.innerHTML = /\(404\)/.test(String(err && err.message))
         ? `${top}${UI.emptyState({ title: "That request for quotation could not be found", text: "It may have been mistyped. Open it from Quotations." })}`
-        : `${top}${UI.errorState({ title: "This request for quotation could not load", text: "Go back to Quotations and try again." })}`;
+        : err && err.status === 403
+          ? `${top}${UI.noAccess({ what: "this request for quotation", error: err })}`
+          : `${top}${UI.errorState({ title: "This request for quotation could not load", text: "Go back to Quotations and try again." })}`;
       return;
     }
     if (!document.body.contains(container)) return;
@@ -407,6 +409,7 @@ const RfqsView = {
             <span>${this.esc(r.title)}</span>
             ${forWhat ? `<span>${forWhat}</span>` : ""}
             <span>${closing}</span>
+            ${this.waitsForDetail(r) ? `<span><strong>${this.esc(this.waitsForDetail(r))}</strong></span>` : ""}
             ${r.sent_at ? `<span>sent ${formatDate(r.sent_at)}</span>` : ""}
             ${r.delivery_location_name ? `<span>deliver to <strong>${this.esc(r.delivery_location_name)}</strong></span>` : ""}</p>
         </div>
@@ -414,6 +417,19 @@ const RfqsView = {
       ${FlowStrip.forRfq(r)}
       <div id="rfqPlan"></div>
       <div id="rfqNext"></div>`;
+  },
+
+  /** Who the open request waits for, from what the detail sends (never from the status word alone). */
+  waitsForDetail(r) {
+    const c = r.comparison || {};
+    if (r.status === "draft") return r.proposal_id ? "Waiting for a buyer to confirm sending" : "Waiting for a buyer to invite suppliers";
+    if (r.status === "sent") {
+      const late = (c.waiting_for || []).length;
+      return late ? `Waiting for replies from ${c.waiting_for.join(", ")}` : "All replies are in: a buyer selects the suppliers";
+    }
+    if (r.status === "award_proposed") return `Waiting for ${(r.award_decision || {}).approver_name || "the award's approver"} to approve the award`;
+    if (r.status === "awarded") return "Awarded: the order is made from it";
+    return "";
   },
 
   /** The draft notice and the note kept with the request, in the server's words. */
@@ -442,7 +458,7 @@ const RfqsView = {
     const c = r.comparison || {};
     const toCheck = (r.drafts || []).filter((d) => d.status === "pending" || d.status === "needs_person").length;
     const tabs = [
-      { key: "quotes", label: "Quotes", count: toCheck || c.quotes_received || "", hot: !!toCheck, html: `${this.noResponseCard(r)}${this.draftsPanel(r)}${this.comparisonCard(r)}${this.notePanel("Why this ranking", (r.recommendations || {}).ranking)}${this.awardPanel(r)}${this.briefsPanel(r)}${this.quoteForm(r)}` },
+      { key: "quotes", label: "Quotes", count: toCheck || c.quotes_received || "", hot: !!toCheck, html: `${this.noResponseCard(r)}${this.draftsPanel(r)}${this.comparisonCard(r)}${this.rankingAgrees(r) ? this.notePanel("Why this ranking", (r.recommendations || {}).ranking) : ""}${this.awardPanel(r)}${this.briefsPanel(r)}${this.quoteForm(r)}` },
       { key: "suppliers", label: "Suppliers and letter", count: (r.suppliers || []).length, html: `${this.letterCard(r)}${this.suppliersCard(r)}${this.whySuppliersCard(r)}${this.extendCard(r)}` },
       { key: "lines", label: "Lines asked for", count: (r.lines || []).length, html: this.linesCard(r) },
       // every role gets the tab; the panel inside it says in words who may read the mail
@@ -668,12 +684,32 @@ const RfqsView = {
 
   // ---- the quotes, line by line (the API's offers), the rule that ranked them, and the award
 
+  /** What the rule found, in one true sentence from the live comparison (the stored ranking note is not used here). */
+  passWords(c) {
+    const got = Number(c.counting);
+    const of = Number(c.quotes_received);
+    if (!got) return `no quote meets every must-have (${c.min_quotes} wanted)`;
+    return `${got} of ${of} ${of === 1 ? "quote meets" : "quotes meet"} every must-have (${c.min_quotes} wanted)`;
+  },
+
+  /** The stored ranking note is a snapshot; it is shown only while it says what the live comparison says. */
+  rankingAgrees(r) {
+    const rec = (r.recommendations || {}).ranking;
+    const c = r.comparison;
+    if (!rec || !c) return true;
+    const said = (rec.figures || {}).lines || [];
+    return said.every((s) => {
+      const live = (c.lines || []).find((l) => l.rfq_line_no === s.line);
+      return !live || (Number(live.qualifying) === Number(s.qualifying) && (live.recommended || null) === (s.recommended || null));
+    });
+  },
+
   comparisonCard(r) {
     const c = r.comparison;
     if (!c) return "";
     const replied = `${c.quotes_received} of ${c.invited} suppliers have replied`;
     const wanted = c.min_quotes > c.quotes_received ? ` (${c.min_quotes} are wanted)` : "";
-    const counted = c.quotes_received ? ` · ${c.counting} of ${c.quotes_received} quotes count (${c.min_quotes} wanted)` : "";
+    const counted = c.quotes_received ? ` · ${this.passWords(c)}` : "";
     const waiting = (c.waiting_for || []).length
       ? `<p class="cell-muted" style="font-size:12px;margin:0 0 10px;">Still to reply: ${c.waiting_for.map((s) => this.esc(s)).join(", ")}</p>`
       : "";
@@ -681,7 +717,7 @@ const RfqsView = {
     // the way in stays on the card's head for every role: a button for a buyer, one line naming whose job it is otherwise
     const actions = c.can_quote
       ? `<button type="button" class="btn btn-sm" id="addQuoteBtn"><i class="ti ti-plus" aria-hidden="true"></i>${c.quotes_received ? "Enter another quote" : "Enter a quote"}</button>`
-      : `<span class="cell-muted">Entering a quote is a buyer's job; your role can read the quotes.</span>`;
+      : `<span class="cell-muted">${["awarded", "award_proposed"].includes(r.status) ? "Quotes are closed: the suppliers are selected." : "Entering a quote is a buyer's job; your role can read the quotes."}</span>`;
     if (!c.quotes_received) {
       return UI.card({
         title: "Quotes received",
@@ -711,10 +747,10 @@ const RfqsView = {
       rule: ruleName(c.rule),
       rows: [
         ["Compared on", String(c.basis || "—")],
-        ["Quotes that count", `${c.counting} of ${c.quotes_received}`],
+        ["Quotes that meet every must-have", `${c.counting} of ${c.quotes_received}`],
         ["Quotes wanted", String(c.min_quotes)],
       ],
-      note: "The rule ranks the quotes that pass every must-have, and a quote that fails one is dropped. A person selects the supplier; choosing other than the recommendation needs a reason. Nothing here is chosen by the assistant.",
+      note: "The rule ranks the quotes that pass every must-have, and a quote that fails one is not ranked. A person selects the supplier; choosing other than the recommendation needs a reason. Nothing here is chosen by the assistant.",
     });
   },
 
@@ -726,12 +762,15 @@ const RfqsView = {
     const cols = 9; // the Select column is on every screen: a radio for the buyer, a dash for a role that cannot award
     const offers = l.offers.map((o) => this.offerRow(c, l, o, open, quoteOf(o.supplier_code))).join("");
     const split = l.split ? this.splitRow(l, open, cols, nameOf) : "";
+    // a supplier chosen although it fails a must-have says so, with what it fails
+    const failed = l.awarded ? l.awarded_parts.map((p) => l.offers.find((o) => o.supplier_code === p.supplier_code)).filter((o) => o && o.compliant === false) : [];
     const awarded = l.awarded
-      ? `<p style="margin:0 0 8px;"><span class="pill pill-approved">Awarded</span> Supplier selected: ${l.awarded_parts.map((p) => `${this.esc(nameOf(p.supplier_code))}${l.awarded_parts.length > 1 ? ` (${this.esc(p.qty)})` : ""}`).join(", ")}</p>`
+      ? `<p style="margin:0 0 8px;"><span class="pill pill-approved">Awarded</span> Supplier selected: ${l.awarded_parts.map((p) => `${this.esc(nameOf(p.supplier_code))}${l.awarded_parts.length > 1 ? ` (${this.esc(formatQty(p.qty))})` : ""}`).join(", ")}${
+        failed.length ? `<br><span class="cell-muted">Chosen although ${failed.map((o) => `${this.esc(o.supplier_name || nameOf(o.supplier_code))} ${this.esc((o.flags || []).join("; ") || "fails a must-have")}`).join("; ")}.</span>` : ""}</p>`
       : "";
     return `<div style="margin-top:16px;padding-top:14px;border-top:1px solid var(--color-border);">
       <p style="margin:0 0 8px;"><strong>${this.esc(l.name)}</strong>
-        <span class="cell-muted">· ${this.esc(formatQty(l.qty))} ${this.esc(l.uom || "")}${l.need_by ? ` · needed by ${formatDate(l.need_by)}` : ""} · ${this.esc(l.qualifying)} qualifying</span></p>
+        <span class="cell-muted">· ${this.esc(formatQty(l.qty))} ${this.esc(l.uom || "")}${l.need_by ? ` · needed by ${formatDate(l.need_by)}` : ""} · ${this.esc(l.qualifying)} of ${this.esc(l.offers.length)} meet every must-have</span></p>
       ${awarded}
       <div class="table-wrap"><table class="table">
         <thead><tr>
@@ -746,7 +785,8 @@ const RfqsView = {
 
   offerRow(c, l, o, open, quote) {
     const name = o.supplier_name || (quote && quote.name) || o.supplier_code;
-    const rank = o.rank !== null && o.rank !== undefined ? String(o.rank) : o.flags && o.flags.length ? "dropped" : o.qty_offered ? "part" : "—";
+    const rank = o.rank !== null && o.rank !== undefined ? String(o.rank) : o.flags && o.flags.length ? "Not ranked" : o.qty_offered ? "Part of the line" : "—";
+    const chosen = (l.awarded_parts || []).some((p) => p.supplier_code === o.supplier_code);
     const checks = o.compliant
       ? UI.pill("Passes", "done")
       : `${UI.pill("Does not comply", "blocked", { dot: false })}<div class="cell-muted">${this.esc((o.flags || []).join("; "))}</div>`;
@@ -755,7 +795,7 @@ const RfqsView = {
       <td>${this.esc(name)}
         <div class="cell-muted" style="font-size:11.5px;"><span class="doc-no">${this.esc(o.supplier_code)}${quote.quote_no ? ` · ${this.esc(quote.quote_no)}` : ""}</span></div>
         <div class="cell-muted" style="font-size:11.5px;">${o.payment_days ? `pays in ${this.esc(o.payment_days)} days` : ""}${o.payment_days && quote.valid_until ? " · " : ""}${quote.valid_until ? `valid until ${formatDate(quote.valid_until)}` : ""}</div>
-        ${o.supplier_code === l.recommended ? UI.pill("Recommended", "approved", { dot: false }) : ""}
+        ${chosen ? UI.pill("Awarded", "approved", { dot: false }) : (o.supplier_code === l.recommended && o.compliant !== false ? UI.pill("Recommended", "approved", { dot: false }) : "")}
         ${o.counts === false ? UI.pill(o.why_not || "Does not count", "waiting", { dot: false }) : ""}
         ${o.supplier_status && o.supplier_status !== "active" ? UI.pill(o.supplier_status, "draft", { dot: false }) : ""}
       </td>
@@ -766,7 +806,7 @@ const RfqsView = {
       <td class="num" style="white-space:nowrap;"><strong>${formatCurrency(o.cost)}</strong>
         <div class="cell-muted" style="font-size:11.5px;white-space:normal;">${o.cost === o.landed ? "with GST" : `${formatCurrency(o.landed)} with GST, claimed back`}</div>
         ${o.score !== null && o.score !== undefined ? `<div class="cell-muted" style="font-size:11.5px;">score ${this.esc(o.score)} of 100</div>` : ""}</td>
-      <td class="cell-muted num" style="white-space:nowrap;">${o.delivery_days ?? "—"}</td>
+      <td class="cell-muted num" style="white-space:nowrap;">${o.delivery_days === null || o.delivery_days === undefined ? "—" : plural(o.delivery_days, "day")}</td>
       <td style="font-size:11.5px;">${checks}
         ${o.qty_offered ? `<div class="cell-muted">Offers only ${this.esc(o.qty_offered)}</div>` : ""}
         ${(o.questions || []).length ? `<div class="cell-muted">Ask the supplier: the price is ${o.questions.map((q) => this.esc(q)).join("; ")}</div>` : ""}
@@ -799,13 +839,14 @@ const RfqsView = {
     if (!c) return "";
     // the bar is on the page for every role: the decision and its fields for a buyer, one line naming who decides otherwise
     if (!c.can_award) {
-      return UI.decisionBar({ label: "Select the suppliers", note: "The buyer selects the supplier; your role can read the comparison." });
+      const done = !c.lines.some((l) => !l.awarded);
+      return UI.decisionBar({ label: done ? "Suppliers selected" : "Select the suppliers", note: done ? "The suppliers are selected; the order follows from them." : "The buyer selects the supplier; your role can read the comparison." });
     }
     if ((r.award_decision || {}).status === "waiting") return "";
     if (!c.lines.some((l) => !l.awarded)) return `<p class="note-line" id="awardNote" role="status"></p>`;
     return `${UI.decisionBar({
       label: "Select the suppliers",
-      note: `${this.esc(c.counting)} of ${this.esc(c.quotes_received)} quotes count toward the ${this.esc(c.min_quotes)} the request wants. A reason is needed when you choose other than the recommendation, or when fewer qualify.`,
+      note: `${this.esc(this.passWords(c))}. A reason is needed when you choose other than the recommendation, or when fewer qualify.`,
       fields: `<label class="field">Reason (needed for a departure)<textarea id="awardReason" rows="2" placeholder="Why this supplier"></textarea></label>
         ${r.kind === "period" ? `<label class="field" style="min-width:0;"><span class="cell-muted" style="font-size:12px;"><input type="checkbox" id="regretNotes" checked> Send regret notes to the others</span></label>` : ""}`,
       actions: `<button type="button" class="btn btn-primary" id="awardBtn"><i class="ti ti-check" aria-hidden="true"></i>${r.kind === "period" ? "Propose the award" : "Select these suppliers"}</button>`,
@@ -1180,10 +1221,17 @@ const RfqsView = {
           delivery_days: tr.querySelector(".dDays").value,
         };
       });
-      const res = await API.postJSON(`/api/quote-drafts/${id}/confirm`, { edits });
-      if (res.ok) return rerender();
       const note = document.querySelector(`.draftNote[data-id="${id}"]`);
-      if (note) note.textContent = res.data.detail || "That did not work.";
+      btn.disabled = true;
+      try {
+        const res = await API.postJSON(`/api/quote-drafts/${id}/confirm`, { edits });
+        if (res.ok) return rerender();
+        if (note) note.textContent = this.failWords(res, "That did not work.");
+      } catch {
+        if (note) note.textContent = "That did not work: the server could not be reached. Try again.";
+      } finally {
+        if (btn.isConnected) btn.disabled = false;
+      }
     }));
     document.querySelectorAll(".draftDismiss").forEach((btn) => btn.addEventListener("click", async () => {
       const res = await API.postJSON(`/api/quote-drafts/${btn.dataset.id}/dismiss`, {});
@@ -1230,7 +1278,18 @@ const RfqsView = {
     }));
 
     // The award: one supplier per line as ticked, or a split of a line
-    on("awardBtn", async () => {
+    on("awardBtn", async (e) => {
+      const button = e.currentTarget;
+      button.disabled = true;
+      try {
+        await award();
+      } catch {
+        say("awardNote", "The selection was not saved: the server could not be reached. Try again.");
+      } finally {
+        if (button.isConnected) button.disabled = false;
+      }
+    });
+    const award = async () => {
       const choices = {};
       const splits = {};
       document.querySelectorAll('input[type="radio"][name^="pick-"]:checked').forEach((el) => {
@@ -1256,13 +1315,17 @@ const RfqsView = {
         return;
       }
       if (res.ok) return rerender();
-      say("awardNote", res.data.detail || "The selection was not saved.");
-    });
+      say("awardNote", this.failWords(res, "The selection was not saved."));
+    };
 
     const decide = async (path, body) => {
-      const res = await API.postJSON(`/api/rfqs/${encodeURIComponent(r.id)}/award/${path}`, body);
-      if (res.ok) return rerender();
-      say("awardDecisionMsg", res.data.detail || "That did not work.");
+      try {
+        const res = await API.postJSON(`/api/rfqs/${encodeURIComponent(r.id)}/award/${path}`, body);
+        if (res.ok) return rerender();
+        say("awardDecisionMsg", this.failWords(res, "That did not work."));
+      } catch {
+        say("awardDecisionMsg", "That did not work: the server could not be reached. Try again.");
+      }
     };
     on("awardApprove", () => { const note = document.getElementById("awardDecisionNote"); decide("approve", { note: note ? note.value : "" }); });
     on("awardReject", () => { const note = document.getElementById("awardDecisionNote"); decide("reject", { reason: note ? note.value : "" }); });
