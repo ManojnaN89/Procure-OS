@@ -8,8 +8,8 @@
  *
  * Kit: .cx-step, .card-grid/.kpi tiles, .card, .filter-bar, .table-wrap > table.data-table, .pill, .doc-no,
  * UI.kpi/UI.pill/UI.emptyState/UI.loadingState/UI.errorState. The tiles and the kind select filter the one list
- * the server sent; no figure is calculated here except the days left before a case's deadline, counted from the
- * server's own date (`as_of`, India time), never from the browser's clock.
+ * the server sent; nothing is calculated here. A deadline is shown as its date (the server sends no working days left),
+ * compared as text with the server's own date (`as_of`, India time), never with the browser's clock.
  */
 const ExceptionsView = {
   rows: [],
@@ -68,8 +68,10 @@ const ExceptionsView = {
     let data;
     try {
       data = await API.getJSON("/api/exceptions");
-    } catch {
-      if (box) box.innerHTML = UI.errorState({ title: "The exceptions could not load", text: "Reload the page to try again." });
+    } catch (error) {
+      if (box) box.innerHTML = error && error.status === 403
+        ? UI.noAccess({ what: "the exceptions", error })
+        : UI.errorState({ title: "The exceptions could not load", text: "Reload the page to try again." });
       const kpis = document.getElementById("excKpis");
       if (kpis) kpis.innerHTML = "";
       const tiles = document.getElementById("excTiles");
@@ -79,8 +81,10 @@ const ExceptionsView = {
     if (!document.getElementById("excList")) return; // the person has already gone to another page
     const select = document.getElementById("excKind");
     if (select) {
+      const present = new Set((data.rows || []).map((r) => r.kind));
+      const kinds = (data.kinds || []).filter((k) => present.has(k.key));
       select.innerHTML = `<option value="">All kinds</option>` +
-        (data.kinds || []).map((k) => `<option value="${this.esc(k.key)}">${this.esc(k.title)}</option>`).join("");
+        kinds.map((k) => `<option value="${this.esc(k.key)}">${this.esc(k.title)}</option>`).join("");
       select.value = this.kind;
     }
     this.all = data.rows || [];
@@ -132,38 +136,33 @@ const ExceptionsView = {
       || String(a.ref || "").localeCompare(String(b.ref || ""));
   },
 
-  /** Whole days from the server's date to the deadline's date; null when there is no deadline. */
-  daysLeft(row) {
-    const raw = String((row.case || {}).due_at || "");
-    const due = Date.parse(raw.slice(0, 10));
-    const today = Date.parse(String(this.asOf || "").slice(0, 10));
-    if (!Number.isFinite(due) || !Number.isFinite(today)) return null;
-    return Math.round((due - today) / 86400000);
+  /** The deadline's date, compared with the server's own date (`as_of`) as text; no day count is worked out here. */
+  dueDate(row) {
+    const raw = String((row.case || {}).due_at || "").slice(0, 10);
+    return /^\d{4}-\d{2}-\d{2}$/.test(raw) ? raw : "";
   },
 
   isOverdue(row) {
-    const days = this.daysLeft(row);
-    return !!(row.case || {}).overdue || (days !== null && days < 0);
+    const due = this.dueDate(row);
+    return !!(row.case || {}).overdue || (!!due && !!this.asOf && due < String(this.asOf).slice(0, 10));
+  },
+
+  isToday(row) {
+    return !!this.dueDate(row) && this.dueDate(row) === String(this.asOf || "").slice(0, 10);
   },
 
   dueWords(row) {
-    const raw = (row.case || {}).due_at;
-    const days = this.daysLeft(row);
-    if (days === null) return "no deadline";
-    if (this.isOverdue(row)) return `overdue, was due ${formatDate(raw)}`;
-    if (days <= 0) return "due today";
-    if (days === 1) return "due tomorrow";
-    return `due in ${plural(days, "day")}`;
+    const due = this.dueDate(row);
+    if (!due) return "no deadline";
+    if (this.isOverdue(row)) return `overdue, was due ${formatDate(due)}`;
+    return this.isToday(row) ? "due today" : `due ${formatDate(due)}`;
   },
 
   dueCell(row) {
-    const raw = (row.case || {}).due_at;
-    if (this.daysLeft(row) === null) return `<span class="cell-muted">No deadline</span>`;
-    if (this.isOverdue(row)) return `${UI.pill("Overdue", "blocked")}<div class="cell-muted">due ${formatDate(raw)}</div>`;
-    const words = this.dueWords(row);
-    return words === "due today" || words === "due tomorrow"
-      ? UI.pill(words === "due today" ? "Due today" : "Due tomorrow", "waiting")
-      : `${this.esc(words)}<div class="cell-muted">due ${formatDate(raw)}</div>`;
+    const due = this.dueDate(row);
+    if (!due) return `<span class="cell-muted">No deadline</span>`;
+    if (this.isOverdue(row)) return `${UI.pill("Overdue", "blocked")}<div class="cell-muted">due ${formatDate(due)}</div>`;
+    return this.isToday(row) ? UI.pill("Due today", "waiting") : this.esc(formatDate(due));
   },
 
   /** Chips for the busiest kinds; the select still reaches every kind the server sent. */
