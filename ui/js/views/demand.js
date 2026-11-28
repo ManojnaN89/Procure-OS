@@ -103,9 +103,9 @@ const DemandView = {
     this.kinds = !this.kindsFailed && Array.isArray(kinds.value) ? kinds.value : [];
     const chosen = this.kind ? this.kinds.find((k) => k.kind === this.kind.kind) : null;
     this.kind = chosen || this.kinds[0] || null;
-    this.importsFailed = imports.status === "rejected";
-    this.changesFailed = changes.status === "rejected";
-    this.casesFailed = cases.status === "rejected";
+    this.importsFailed = imports.status === "rejected" ? imports.reason || true : false;
+    this.changesFailed = changes.status === "rejected" ? changes.reason || true : false;
+    this.casesFailed = cases.status === "rejected" ? cases.reason || true : false;
     this.imports = imports.status === "fulfilled" && Array.isArray(imports.value) ? imports.value : [];
     this.changes = changes.status === "fulfilled" && Array.isArray(changes.value.changes) ? changes.value.changes : [];
     this.cases = cases.status === "fulfilled" && Array.isArray(cases.value.rows) ? cases.value.rows : [];
@@ -359,13 +359,19 @@ const DemandView = {
     });
   },
 
+  /** A read that failed: a refusal says so with its reason, any other failure says to reload. */
+  failedBody(error, what, title) {
+    if (error && error.status === 403) return UI.noAccess({ what, error });
+    return UI.errorState({ title, text: error && error.detail ? error.detail : "Reload the page to try again." });
+  },
+
   // ---------- the cases a change left ----------
 
   casesCard() {
     const rows = this.cases || [];
     const head = "Cases a change left";
     if (this.casesFailed) {
-      return UI.card({ title: head, body: UI.errorState({ title: "The open cases could not load", text: "Reload the page to try again." }) });
+      return UI.card({ title: head, body: this.failedBody(this.casesFailed, "the open cases", "The open cases could not load") });
     }
     if (!rows.length) {
       return UI.card({
@@ -430,7 +436,7 @@ const DemandView = {
 
   changesCard() {
     if (this.changesFailed) {
-      return UI.card({ title: "What the ERP changed", body: UI.errorState({ title: "The changes could not load", text: "Reload the page to try again." }) });
+      return UI.card({ title: "What the ERP changed", body: this.failedBody(this.changesFailed, "what the ERP changed", "The changes could not load") });
     }
     if (!this.changes.length) {
       return UI.card({
@@ -521,7 +527,7 @@ const DemandView = {
 
   importsCard() {
     if (this.importsFailed) {
-      return UI.card({ title: "What was loaded", body: UI.errorState({ title: "The imports could not load", text: "Reload the page to try again." }) });
+      return UI.card({ title: "What was loaded", body: this.failedBody(this.importsFailed, "what was loaded", "The imports could not load") });
     }
     if (!this.imports.length) {
       return UI.card({
@@ -709,8 +715,8 @@ const DemandView = {
       API.getJSON("/api/exceptions?kind=demand"),
       API.getJSON("/api/demand/changes"),
     ]);
-    this.casesFailed = cases.status === "rejected";
-    this.changesFailed = changes.status === "rejected";
+    this.casesFailed = cases.status === "rejected" ? cases.reason || true : false;
+    this.changesFailed = changes.status === "rejected" ? changes.reason || true : false;
     if (cases.status === "fulfilled" && Array.isArray(cases.value.rows)) this.cases = cases.value.rows;
     if (changes.status === "fulfilled" && Array.isArray(changes.value.changes)) this.changes = changes.value.changes;
     this.draw();
