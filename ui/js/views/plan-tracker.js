@@ -49,6 +49,7 @@ const PlanTrackerView = {
         </div>
         ${links ? `<div class="page-actions">${links}</div>` : ""}
       </div>
+      <div id="ptStatus"></div>
       <div id="ptKpis"></div>
       <div id="ptStrip"></div>
       <div id="ptBody">${UI.loadingState(5, "Loading the plan lines…")}</div>`;
@@ -61,10 +62,13 @@ const PlanTrackerView = {
     ]);
     if (!document.getElementById("ptBody")) return; // the person has already gone to another page
     if (plan.status !== "fulfilled") {
-      document.getElementById("ptBody").innerHTML = UI.errorState({
-        title: "The plan could not load",
-        text: "Reload the page to try again. The plan comes from the ERP connection and the MRP runs.",
-      });
+      const error = plan.reason;
+      document.getElementById("ptBody").innerHTML = error && error.status === 403
+        ? UI.noAccess({ what: "the plan", error })
+        : UI.errorState({
+          title: "The plan could not load",
+          text: (error && error.detail) || "Reload the page to try again. The plan comes from the ERP connection and the MRP runs.",
+        });
       return;
     }
     this.lines = plan.value.lines || [];
@@ -72,9 +76,26 @@ const PlanTrackerView = {
     const shortageRows = shortages.status === "fulfilled" && Array.isArray(shortages.value) ? shortages.value : null;
     this.shortages = shortageRows ? shortageRows.length : 0;
     this.rfqs = rfqs.status === "fulfilled" ? rfqs.value || [] : [];
+    this.drawStatus();
     this.drawStrip();
     this.drawKpis(!!shortageRows, rfqs.status === "fulfilled");
     this.draw();
+  },
+
+  /** The page's point first: how many plan lines wait on a person, and who. */
+  drawStatus() {
+    const box = document.getElementById("ptStatus");
+    if (!box) return;
+    if (!this.lines.length) {
+      box.innerHTML = "";
+      return;
+    }
+    const waiting = this.lines.filter((line) => line.state === "waiting" || line.state === "blocked");
+    const names = [...new Set(waiting.map((line) => line.waiting_on).filter(Boolean))];
+    const text = waiting.length
+      ? `${plural(waiting.length, "plan line")} of ${this.lines.length} ${waiting.length === 1 ? "waits" : "wait"} on a person${names.length ? `: ${names.slice(0, 3).join(", ")}${names.length > 3 ? ` and ${names.length - 3} more` : ""}` : ""}.`
+      : "Every plan line has reached the quotation request; nothing waits on a person.";
+    box.innerHTML = `<p class="u-strong u-mb-3" role="status">${this.esc(text)}</p>`;
   },
 
   /** Where the first plan line that still waits stands: its seven stages, with who it waits on. */
