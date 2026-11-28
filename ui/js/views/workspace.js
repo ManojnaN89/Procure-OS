@@ -98,6 +98,13 @@ const WorkspaceView = {
     return null;
   },
 
+  /** A supplier's reply row: the server's label is "RFQ-x: needs person"; say it as a reply to open. */
+  rowLabel(section, row) {
+    if (!this.isReply(section)) return row.label;
+    const [no, status] = String(row.label || "").split(": ");
+    return status ? `Reply to ${no}` : row.label;
+  },
+
   waitingText(age) {
     return age === 0 ? "Today" : plural(age, "working day");
   },
@@ -173,7 +180,7 @@ const WorkspaceView = {
           <div class="cx-step-body">
             <div class="cx-eyebrow">Next up · ${this.esc(plural(total, "thing"))} waiting for you</div>
             <div class="cx-step-title"><strong>${this.esc(first.title)}</strong><span>${this.esc(plural(first.count, "item"))} waiting</span></div>
-            <div class="cx-step-sub">Start with ${this.esc(first.rows[0].label)}${firstNote ? ` · ${this.esc(firstNote)}` : ""}</div>
+            <div class="cx-step-sub">Start with ${this.esc(this.rowLabel(first, first.rows[0]))}${firstNote ? ` · ${this.esc(firstNote)}` : ""}</div>
           </div>
           <div class="cx-step-actions">
             <a class="btn" href="${this.href(first.link)}">See all</a>
@@ -192,7 +199,6 @@ const WorkspaceView = {
 
       // 3. My tasks: every waiting row in one table, with its inline action
       const rows = open.flatMap((s) => s.rows.map((r) => ({ s, r })));
-      const hasWaiting = rows.some(({ s, r }) => this.ageOf(s, r, ages) !== null);
       const taskRows = rows.map(({ s, r }) => {
         const { value, note } = this.rowFacts(r.sub);
         const age = this.ageOf(s, r, ages);
@@ -206,9 +212,9 @@ const WorkspaceView = {
             : this.esc(this.waitingText(age));
         return `<tr>
           <td class="cx-type">${stageChip(this.stageOf(s), "waiting") || this.esc(s.title)}</td>
-          <td><a href="${this.href(r.link)}">${this.esc(r.label)}</a><span class="cx-item-sub">${this.esc(s.title)}${note ? ` · ${this.esc(note)}` : ""}</span></td>
+          <td><a href="${this.href(r.link)}">${this.esc(this.rowLabel(s, r))}</a><span class="cx-item-sub">${this.esc(s.title)}${this.isReply(s) ? ` · ${this.esc(String(r.label || "").split(": ")[1] || "")}` : ""}${note ? ` · ${this.esc(note)}` : ""}</span></td>
           <td class="num">${this.esc(value)}</td>
-          ${hasWaiting ? `<td class="num">${waiting}</td>` : ""}
+          <td class="num">${waiting}</td>
           <td class="cx-act">${action}</td>
         </tr>`;
       }).join("");
@@ -217,7 +223,7 @@ const WorkspaceView = {
         <div class="cx-section">
           <div class="cx-section-head"><h2>${viewing ? "Everything in the flow" : "My tasks"}</h2><span class="cx-count">${this.esc(total)}</span><span class="cx-spacer"></span>${w.as_of ? `<span class="cell-muted">Data as of ${this.esc(formatDate(w.as_of))}</span>` : ""}<a class="btn btn-sm" href="#/decisions">All decisions</a></div>
           <div class="cx-section-body flush"><table class="cx-table">
-            <thead><tr><th>Stage</th><th>Item</th><th class="num">Value</th>${hasWaiting ? '<th class="num">Waiting</th>' : ""}<th></th></tr></thead>
+            <thead><tr><th>Stage</th><th>Item</th><th class="num">Value</th><th class="num">Waiting</th><th></th></tr></thead>
             <tbody>${taskRows}</tbody></table></div>
           ${more ? `<div class="todo-more">and ${this.esc(more)} more: open a card above for its full list</div>` : ""}
         </div>` : "";
@@ -264,8 +270,8 @@ const WorkspaceView = {
         UI.toast(`${no} is sent for approval.`, "success");
         await this.mount(container, { heading });
       }));
-    } catch {
-      if (document.body.contains(container)) container.innerHTML = `${heading ? `<h2 class="section-title">My work</h2>` : ""}${UI.errorState({ title: "Your work could not load", text: "Reload the page; if it still fails, tell your administrator." })}`;
+    } catch (error) {
+      if (document.body.contains(container)) container.innerHTML = `${heading ? `<h2 class="section-title">My work</h2>` : ""}${error && error.status === 403 ? UI.noAccess({ what: "your work", error }) : UI.errorState({ title: "Your work could not load", text: "Reload the page; if it still fails, tell your administrator." })}`;
     }
   },
 };

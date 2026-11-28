@@ -220,7 +220,7 @@ const ExceptionsView = {
           <th scope="col">What</th>
           <th scope="col">Reason</th>
           <th scope="col">Who acts</th>
-          <th scope="col">Time left</th>
+          <th scope="col">Due</th>
           <th scope="col">Assigned to</th>
           <th scope="col">Next step</th>
           <th scope="col" class="num">Age</th>
