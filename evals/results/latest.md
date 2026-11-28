@@ -1,120 +1,361 @@
 # Evals report
 
-Run on 2026-11-25 02:20; AI evals used a scripted model.
+Run on 2026-11-28 20:36; AI evals used a scripted model.
 
 | ID | What it checks | Result | Seconds | Key figures |
 |---|---|---|---|---|
-| E200 | MRP explodes the plan and nets it exactly as the worked answer key says | **PASS** | 48.4 | plan orders 2; items in the answer key 18; figures compared 72; agreement % 100.0 |
-| E201 | An ERP sync loads exactly the dataset's files, and a second sync adds nothing | **PASS** | 28.1 | items 18; bom lines 22; stock rows 13; open orders 2 |
-| E202 | Quarantine and blocked bearings never cover a need: RM-06 plans 352.6, not 327.6 | **PASS** | 25.6 | gross 392.6000; usable 60.0000; quarantine 20.0000; blocked 5.0000 |
-| E203 | An MRP release only asks the store: net requirements, nothing reserved, a proposed check | **PASS** | 28.7 | short bought items 13; requirements 13; request lines 13; checks 1 |
-| E204 | A confirmed store check raises the draft request at the oracle's price: 451,562.80 | **PASS** | 28.9 | short bought items 13; request REQ-CKN-2627-00002; total 451562.80; contract lines 3 |
-| E205 | An approved request's RFQs wait for the buyer, and each supplier's PDF names the request, the supplier and the lines | **PASS** | 24.0 | request REQ-CKN-2627-00002; rfqs 2; suppliers asked 4; items quoted 10 |
-| E206 | The plan-to-RFQ tracker: one row per plan line, seven stages in order, and the person each waiting stage names | **PASS** | 27.3 | plan rows 2; stages per row 7; planner Prasad Kale; storekeeper Sunil Pawar |
-| E207 | Every new table stays in its company: B's own readers see none of A's bills, syncs or MRP runs | **PASS** | 24.0 | company A e207afb21462d; company B e207b71e9e114; A rows {'bom': 5, 'bom_line': 22, 'erp_connection': 1, 'erp_sync_run': 1, 'erp_sync_record': 57, 'mrp_run': 1, 'mrp_line': 18}; B rows {'bom': 0, 'bom_line': 0, 'erp_connection': 0, 'erp_sync_run': 0, 'erp_sync_record': 0, 'mrp_run': 0, 'mrp_line': 0} |
+| E30 | Demo runs through the real screens: a normal run, a part delivery and a price mismatch on the invoice, each typed in and with documents, and a held order | **FAIL** | 247.1 | straight: steps / checks passed / failed 25 / 67 / 3; blocked: steps / checks passed / failed 21 / 71 / 3; held: steps / checks passed / failed 18 / 39 / 0; part: steps / checks passed / failed 30 / 86 / 3 |
+| E33 | The main demo company completes the whole flow, from low stock to a paid invoice, with separate people for each job | **PASS** | 29.1 | people / master rows loaded 12 / 866; items at or below reorder point ['SP-01']; recommended by the comparison (seal / copper wire) SUP-002 / SUP-005; orders issued touchless 1 |
+| E34 | The whole application for a real user: the demo script from low stock to a paid invoice in a browser, every role guide followed as a new user, and every screen swept for errors, overflow and raw codes | **FAIL** | 140.1 | people / master rows loaded 12 / 866; steps taken at screens 78; checks passed / failed 93 / 0; transcript and screenshots evals/results/journeys/ |
+| E46 | The IT services company (Brightwave) through all 13 steps in a browser: services, a serialised laptop, two-way match | **FAIL** | 103.9 | approvers per request {'REQ-BLR-2627-00001': ['depthead', 'ithead'], 'REQ-BLR-2627-00002': ['depthead', 'ithead'], 'REQ-BLR-2627-00003': ['depthead']}; steps taken at screens 46; plan steps shown 12 of 13; checks passed / failed 47 / 1 |
 
-**8 of 8 passed.**
+**1 of 4 passed.**
+
+## Findings
+
+- **high** (E30): straight: the audit log has a row for each of the 14 actions: missing: ['payment.record']
+- **high** (E30): straight: audit: 'payment.record' (payer) was done by Anil Mehta, Finance Manager: the platform says set(), the dataset's answer is {'user:8'}
+- **high** (E30): straight: audit: 'payment.remit' (payer) was done by Anil Mehta, Finance Manager: the platform says {'service:system'}, the dataset's answer is {'user:8'}
+- **high** (E30): blocked: the audit log has a row for each of the 11 actions: missing: ['payment.record']
+- **high** (E30): blocked: audit: 'payment.record' (payer) was done by Anil Mehta, Finance Manager: the platform says set(), the dataset's answer is {'user:19'}
+- **high** (E30): blocked: audit: 'payment.remit' (payer) was done by Anil Mehta, Finance Manager: the platform says {'service:system'}, the dataset's answer is {'user:19'}
+- **high** (E30): part: the audit log has a row for each of the 14 actions: missing: ['payment.record']
+- **high** (E30): part: audit: 'payment.record' (payer) was done by Anil Mehta, Finance Manager: the platform says set(), the dataset's answer is {'user:41'}
+- **high** (E30): part: audit: 'payment.remit' (payer) was done by Anil Mehta, Finance Manager: the platform says {'service:system'}, the dataset's answer is {'user:41'}
+- **high** (E30): straight_docs: the audit log has a row for each of the 17 actions: missing: ['payment.record']
+- **high** (E30): straight_docs: audit: 'payment.record' (payer) was done by Anil Mehta, Finance Manager: the platform says set(), the dataset's answer is {'user:52'}
+- **high** (E30): straight_docs: audit: 'payment.remit' (payer) was done by Anil Mehta, Finance Manager: the platform says {'service:system'}, the dataset's answer is {'user:52'}
+- **high** (E30): part_docs: the audit log has a row for each of the 17 actions: missing: ['payment.record']
+- **high** (E30): part_docs: audit: 'payment.record' (payer) was done by Anil Mehta, Finance Manager: the platform says set(), the dataset's answer is {'user:63'}
+- **high** (E30): part_docs: audit: 'payment.remit' (payer) was done by Anil Mehta, Finance Manager: the platform says {'service:system'}, the dataset's answer is {'user:63'}
+- **high** (E30): blocked_docs: the audit log has a row for each of the 12 actions: missing: ['payment.record']
+- **high** (E30): blocked_docs: audit: 'payment.record' (payer) was done by Anil Mehta, Finance Manager: the platform says set(), the dataset's answer is {'user:74'}
+- **high** (E30): blocked_docs: audit: 'payment.remit' (payer) was done by Anil Mehta, Finance Manager: the platform says {'service:system'}, the dataset's answer is {'user:74'}
+- **high** (E34): journey: stopped after 'opens Reconciliation, Small suppliers: the micro supplier's invoice and its legal deadline': AssertionError: Locator expected to contain text 'due today'
+- **high** (E46): brightwave: one payment per supplier: the platform says ['SUP-001', 'SUP-002'], the dataset's answer is ['SUP-001', 'SUP-002', 'SUP-005']
+- **high** (E46): brightwave: stopped after 'chooses the bank's statement and clicks Import the bank statement': AssertionError: Locator expected to contain text 'The bank has paid'
+- **medium** (E34): journey: the browser reported: ['quality: console error: Failed to load resource: the server responded with a status of 403 (Forbidden)', 'quality: console error: Failed to load resource: the server responded with a status of 403 (Forbidden)']
+- **medium** (E46): brightwave: the browser reported: ['itsupport: console error: Failed to load resource: the server responded with a status of 403 (Forbidden)', 'itsupport: console error: Failed to load resource: the server responded with a status of 403 (Forbidden)']
 
 ## Details
 
-### E200 MRP explodes the plan and nets it exactly as the worked answer key says
+### E30 Demo runs through the real screens: a normal run, a part delivery and a price mismatch on the invoice, each typed in and with documents, and a held order
 
-Checks: ERP to MRP to store check; plan -> BOM explosion -> netting -> lead-time offset, against erp/mrp_expected.csv
+Checks: Plan P1-25: the flow from stock level to a paid and closed order works for real people at real screens: the right person sees the right work, every money figure equals an independent calculation from the dataset, a document (an emailed quotation, an uploaded invoice) leaves the same figures as typing them in, and the separation of duties holds at every step
 
-- plan orders: 2
-- items in the answer key: 18
-- figures compared: 72
-- agreement %: 100.0
-- differences: 0
+- straight: steps / checks passed / failed: 25 / 67 / 3
+- blocked: steps / checks passed / failed: 21 / 71 / 3
+- held: steps / checks passed / failed: 18 / 39 / 0
+- part: steps / checks passed / failed: 30 / 86 / 3
+- straight_docs: steps / checks passed / failed: 28 / 73 / 3
+- part_docs: steps / checks passed / failed: 34 / 95 / 3
+- blocked_docs: steps / checks passed / failed: 22 / 75 / 3
+- steps taken at screens: 178
+- checks against the dataset: 524
+- transcripts and screenshots: evals/results/demo_runs/
 
-### E201 An ERP sync loads exactly the dataset's files, and a second sync adds nothing
+### E33 The main demo company completes the whole flow, from low stock to a paid invoice, with separate people for each job
 
-Checks: Stream B (erp/sync): the five files the simulated ERP sends land in item, bom/bom_line, stock_level (as a count), po/po_line (acknowledged) and production_order, one row each; the counts equal the CSVs; a second sync only reports the rows again and no table grows
+Checks: Phase 1: request, store confirmation, approval, price or quotation, order with GST, receipt, invoice match, payment run, closing; requester, approver, receiver, invoice enterer and payer differ for the same case; Rs 10,000 approves itself, up to Rs 1,00,000 the plant head, above that the director; orders above Rs 1,00,000 the purchase manager; payment runs the director
 
-- items: 18
-- bom lines: 22
-- stock rows: 13
-- open orders: 2
-- plan orders: 2
-- sync records: 57
-- first sync: {'item_master': '0+18', 'bom': '22+0', 'stock': '5+8', 'open_po': '2+0', 'production_plan': '2+0'}
-- second sync: {'item_master': '0+18', 'bom': '0+22', 'stock': '13+0', 'open_po': '0+2', 'production_plan': '0+2'}
-- note: The plain demo reset already imports the dataset's inputs/ demand, so MO-1 and MO-2 are in production_order before the sync; the eval only requires the ERP's own two orders to be there once each.
-- note: An item already in the master data is reported as updated, which is why the first sync's item count is 18 updated, not 18 loaded.
+- people / master rows loaded: 12 / 866
+- items at or below reorder point: ['SP-01']
+- recommended by the comparison (seal / copper wire): SUP-002 / SUP-005
+- orders issued touchless: 1
+- orders waiting for the purchase manager: 3
+- micro supplier: due date (45-day terms and agreement): 2026-12-21
+- people per step (audit log): {'approved the requests': 1, 'approved the orders': 1, 'sent the orders': 1, 'received the goods': 1, 'entered the invoices': 1, 'planned the payment run': 1, 'approved the payment run': 1}
+- documents with no audit row at all: none
+- steps checked (one assertion each): 150
+- emails sent (quotation requests, orders, payment advice, ...): 30
 
-### E202 Quarantine and blocked bearings never cover a need: RM-06 plans 352.6, not 327.6
+### E34 The whole application for a real user: the demo script from low stock to a paid invoice in a browser, every role guide followed as a new user, and every screen swept for errors, overflow and raw codes
 
-Checks: ERP -> MRP netting (task 6.4, block 1 spec): usable stock only (quarantine and blocked never cover a need), safety stock added; RM-06 gross 392.6, usable 60, safety 20 -> planned 352.6
+Checks: Phase 1 acceptance: the flow works end to end for real people at real screens; a new user completes their first task from the guide; no screen shows an error, a blank panel, a raw code or sideways scrolling
 
-- gross: 392.6000
-- usable: 60.0000
-- quarantine: 20.0000
-- blocked: 5.0000
-- safety: 20.0000
-- planned: 352.6000
-- if held counted: 327.6000
-- if safety ignored: 332.6000
-- note: Arithmetic: gross 392.6 = 50 x 2 x 1.01 (SMA-MOT under PMP-100) + 50 x 1 (SMA-IMP) + 80 x 2 x 1.01 + 80 x 1; net = 392.6 + 20 safety - 60 usable = 352.6.
+- people / master rows loaded: 12 / 866
+- steps taken at screens: 78
+- checks passed / failed: 93 / 0
+- transcript and screenshots: evals/results/journeys/
+- note: control tower with the seal invoice blocked: {'request_approval': 0, 'sourcing': 0, 'rfq_out': 0, 'award': 0, 'po_approval': 0, 'po_sent': 0, 'awaiting_receipt': 0, 'awaiting_invoice': 0, 'invoice_blocked': 1, 'awaiting_payment': 3}
+- note: Traceback (most recent call last):
+  File "C:\CBC\PR to PO\.claude\worktrees\release-fixes\evals\e34_flow_journey.py", line 1233, in _run
+    small_suppliers(d, c, token, expect, by_supplier, suppliers, inv_rows)
+  File "C:\CBC\PR to PO\.claude\worktrees\release-fixes\evals\e34_flow_journey.py", line 1532, in small_suppliers
+    expect(page.locator("#msmeBox tr", has_text=no)).to_contain_text(
+  File "C:\CBC\PR to PO\backend\.venv\Lib\site-packages\playwright\sync_api\_generated.py", line 14961, in to_contain_text
+    self._sync(
+  File "C:\CBC\PR to PO\backend\.venv\Lib\site-packages\playwright\_impl\_sync_base.py", line 111, in _sync
+    return task.result()
+           ^^^^^^^^^^^^^
+  File "C:\CBC\PR to PO\backend\.venv\Lib\site-packages\playwright\_impl\_assertions.py", line 303, in to_contain_text
+    await self._expect_impl(
+AssertionError: Locator expected to contain text 'due today'
+Actual value: None
+Error: element(s) not found 
+Call log:
+  - Expect "to_contain_text" locator("#msmeBox tr").filter(has_text="PI-2627-000004") with timeout 20000ms
+  - waiting for locator("#msmeBox tr").filter(has_text="PI-2627-000004")
 
-### E203 An MRP release only asks the store: net requirements, nothing reserved, a proposed check
+Aria snapshot:
+- link "Skip to the content":
+  - /url: "#appContent"
+- navigation "Main menu":
+  - text: ProcureOS Purchase to pay Home
+  - group "Home":
+    - link " My work":
+      - /url: "#/my-work"
+    - link " Dashboard":
+      - /url: "#/dashboard"
+    - link " Assistant":
+      - /url: "#/assistant"
+    - link " Agent trail":
+      - /url: "#/trail"
+    - link " Notifications":
+      - /url: "#/notification-history"
+    - link " Help":
+      - /url: "#/help"
+  - text: Buy
+  - group "Buy":
+    - link " Purchase orders":
+      - /url: "#/purchase-orders"
+  - text: Approvals
+  - group "Approvals":
+    - link " Decisions":
+      - /url: "#/decisions"
+    - link " Exceptions":
+      - /url: "#/exceptions"
+    - link " Control tower":
+      - /url: "#/control-tower"
+  - text: Pay
+  - group "Pay":
+    - link " Invoices":
+      - /url: "#/invoices"
+    - link " Payments":
+      - /url: "#/payments"
+    - link " Reconciliation":
+      - /url: "#/reconciliation"
+    - link " Close":
+      - /url: "#/close"
+  - text: Masters
+  - group "Masters":
+    - link " Suppliers":
+      - /url: "#/vendors"
+  - link " Admin":
+    - /url: /admin/
+- banner:
+  - text: Apex Pumps Private Limited Data as of 6 Nov
+  - search:
+    - textbox "Search requests, orders and suppliers":
+      - /placeholder: Search requests, orders, suppliers…
+  - button "Ask ProcureOS"
+  - button "Switch to dark theme"
+  - button "Notifications"
+  - button "Anil Mehta Finance"
+- main:
+  - heading "Reconciliation" [level=1]
+  - paragraph: Trace an order, compare receipts with invoices, review supplier statements and clear bank lines
+  - button " Export"
+  - tablist "Reconciliation jobs":
+    - tab "Order trace"
+    - tab "Received not invoiced"
+    - tab "Small suppliers" [selected]
+    - tab "Supplier statements"
+    - tab "Bank lines"
+  - tabpanel "Small suppliers":
+    - heading "Small suppliers" [level=2]
+    - paragraph: MSMED Act deadlines from the company settings, or the 31 March year-end position
+    - paragraph: Find invoices past the legal payment deadline, or review the year-end interest position.
+    - group "Load small supplier position":
+      - text: View
+      - combobox "View":
+        - option "Late or due soon" [selected]
+        - option "Year end"
+      - text: As of
+      - textbox "As of": 2026-11-06
+      - text: Due within (days)
+      - spinbutton "Due within (days)": "7"
+      - button "Show the position"
+    - group "Filter small supplier invoices":
+      - button "All invoices 0 6 Nov 2026" [pressed]
+      - button "Late 0 past the deadline"
+      - button "Due soon 0 within 7 days"
+      - button "Due today 0 deadline is today"
+    - strong: No small supplier invoice is late or due soon
 
-Checks: ERP -> MRP -> store check: release writes basis='net' requirements and one draft check with status proposed; reserved_qty stays 0 and no stock moves until the storekeeper confirms
 
-- short bought items: 13
-- requirements: 13
-- request lines: 13
-- checks: 1
-- check status: proposed
-- reserved: 0.0000
-- free stock taken: 0.0000
-- stock movements added: 0
-- note: The 13 short bought items are the answer key's buy lines with a net above zero: CA-01, FA-01, PK-01, RM-01, RM-03, RM-05, RM-06, RM-07, RM-08, RM-09, RM-10, RM-11 and RM-12.
+### E46 The IT services company (Brightwave) through all 13 steps in a browser: services, a serialised laptop, two-way match
 
-### E204 A confirmed store check raises the draft request at the oracle's price: 451,562.80
+Checks: Phase 1 done-when: both demo companies run through all 13 steps in the browser; services are confirmed by the requester and matched two ways; a serialised item is received with its serial; each step by its own person
 
-Checks: ERP -> MRP -> store check -> draft purchase request: one line per short bought item at the planned quantity, estimated contract price / last price paid / standard price, GST excluded; total equals the oracle
+- approvers per request: {'REQ-BLR-2627-00001': ['depthead', 'ithead'], 'REQ-BLR-2627-00002': ['depthead', 'ithead'], 'REQ-BLR-2627-00003': ['depthead']}
+- steps taken at screens: 46
+- plan steps shown: 12 of 13
+- checks passed / failed: 47 / 1
+- transcript and screenshots: evals/results/journeys/brightwave.md
+- note: Traceback (most recent call last):
+  File "C:\CBC\PR to PO\.claude\worktrees\release-fixes\evals\e46_brightwave_walk.py", line 697, in _run
+    expect(page.locator("#appContent .fs-note")).to_contain_text("The bank has paid")
+  File "C:\CBC\PR to PO\backend\.venv\Lib\site-packages\playwright\sync_api\_generated.py", line 14961, in to_contain_text
+    self._sync(
+  File "C:\CBC\PR to PO\backend\.venv\Lib\site-packages\playwright\_impl\_sync_base.py", line 111, in _sync
+    return task.result()
+           ^^^^^^^^^^^^^
+  File "C:\CBC\PR to PO\backend\.venv\Lib\site-packages\playwright\_impl\_assertions.py", line 303, in to_contain_text
+    await self._expect_impl(
+  File "C:\CBC\PR to PO\backend\.venv\Lib\site-packages\playwright\_impl\_assertions.py", line 128, in _expect_impl
+    _record_soft_or_raise(
+AssertionError: Locator expected to contain text 'The bank has paid'
+Actual value: None
+Error: element(s) not found 
+Call log:
+  - Expect "to_contain_text" locator("#appContent .fs-note") with timeout 20000ms
+  - waiting for locator("#appContent .fs-note")
 
-- short bought items: 13
-- request: REQ-CKN-2627-00002
-- total: 451562.80
-- contract lines: 3
-- last-paid lines: 2
-- standard-price lines: 8
-- note: Oracle arithmetic (quantity x GST-free unit price): CA-01 148.9000 x 82.00 = 12209.80 (standard price); FA-01 100.0000 x 46.00 = 4600.00 (standard price); PK-01 50.0000 x 45.00 = 2250.00 (standard price); RM-01 51.3000 x 650.00 = 33345.00 (contract CNT-0001); RM-03 71.9500 x 220.00 = 15829.00 (contract CNT-0001); RM-05 110.0000 x 180.00 = 19800.00 (contract CNT-0001); RM-06 352.6000 x 38.0000 = 13398.80 (last price paid); RM-07 125.0000 x 95.0000 = 11875.00 (last price paid); RM-08 281.3600 x 920.00 = 258851.20 (standard price); RM-09 50.0000 x 85.00 = 4250.00 (standard price); RM-10 80.0000 x 60.00 = 4800.00 (standard price); RM-11 35.0000 x 350.00 = 12250.00 (standard price); RM-12 107.6000 x 540.00 = 58104.00 (standard price); total 451562.80.
-- note: RM-01, RM-03 and RM-05 are on CNT-0001 (650.00, 220.00 and 180.00); RM-06's last price paid is 38.00 (PO-CKN-2627-00052) and RM-07's 95.00 (the demo order); the rest have no contract and no earlier order here, so their standard price is used.
+Aria snapshot:
+- link "Skip to the content":
+  - /url: "#appContent"
+- navigation "Main menu":
+  - text: ProcureOS Purchase to pay Home
+  - group "Home":
+    - link " My work":
+      - /url: "#/my-work"
+    - link " Dashboard":
+      - /url: "#/dashboard"
+    - link " Assistant":
+      - /url: "#/assistant"
+    - link " Agent trail":
+      - /url: "#/trail"
+    - link " Notifications":
+      - /url: "#/notification-history"
+    - link " Help":
+      - /url: "#/help"
+  - text: Buy
+  - group "Buy":
+    - link " Purchase orders":
+      - /url: "#/purchase-orders"
+  - text: Approvals
+  - group "Approvals":
+    - link " Decisions":
+      - /url: "#/decisions"
+    - link " Exceptions":
+      - /url: "#/exceptions"
+    - link " Control tower":
+      - /url: "#/control-tower"
+  - text: Pay
+  - group "Pay":
+    - link " Invoices":
+      - /url: "#/invoices"
+    - link " Payments":
+      - /url: "#/payments"
+    - link " Reconciliation":
+      - /url: "#/reconciliation"
+    - link " Close":
+      - /url: "#/close"
+  - text: Masters
+  - group "Masters":
+    - link " Suppliers":
+      - /url: "#/vendors"
+  - link " Admin":
+    - /url: /admin/
+- banner:
+  - text: Brightwave Technologies Private Limited Data as of 21 Dec
+  - search:
+    - textbox "Search requests, orders and suppliers":
+      - /placeholder: Search requests, orders, suppliers…
+  - button "Ask ProcureOS"
+  - button "Switch to dark theme"
+  - button "Notifications"
+  - button "Rohan Kapoor Finance"
+- main:
+  - link "Payments":
+    - /url: "#/payments"
+  - heading "PR-2627-0001" [level=1]
+  - paragraph: Paid · ₹87,025 · run date 21 Dec 2026 · Payment approval rule PAY-01, version 1
+  - list "Where this payment run is": Approval Bank file Settlement
+  - strong: "Now:"
+  - text: The bank has settled every payment.
+  - group "Payment run actions":
+    - text: Only the actions your role may take are shown.
+    - button "Show the bank file"
+    - button "Download the bank file"
+  - status
+  - heading "Approval chain" [level=2]
+  - paragraph: Each person decides in order; the server enforces segregation of duties.
+  - list:
+    - listitem: Farah Khan Approved cfo
+  - heading "Bangalore IT Distributors Pvt Ltd" [level=2]
+  - paragraph: PAY-2627-000001 · NEFT · Settled by the bank
+  - paragraph: Settled on 28 Nov 2026; its invoices are paid.
+  - table:
+    - rowgroup:
+      - row "Invoice Supplier's number Allocated Discount":
+        - columnheader "Invoice"
+        - columnheader "Supplier's number"
+        - columnheader "Allocated"
+        - columnheader "Discount"
+    - rowgroup:
+      - row "PI-2627-000002 BITD/2611/2201 ₹73,160 —":
+        - cell "PI-2627-000002":
+          - link "PI-2627-000002":
+            - /url: "#/invoices/PI-2627-000002"
+        - cell "BITD/2611/2201"
+        - cell "₹73,160"
+        - cell "—"
+  - term: Payment amount
+  - definition: ₹73,160
+  - term: Bank reference
+  - definition: UTR000001
+  - term: Value date
+  - definition: 21 Dec 2026
+  - term: Settled
+  - definition: 28 Nov 2026
+  - group: Record or correct this payment
+  - heading "Chennai Tech Resellers Pvt Ltd" [level=2]
+  - paragraph: PAY-2627-000002 · NEFT · Settled by the bank
+  - paragraph: Settled on 28 Nov 2026; its invoices are paid.
+  - table:
+    - rowgroup:
+      - row "Invoice Supplier's number Allocated Discount":
+        - columnheader "Invoice"
+        - columnheader "Supplier's number"
+        - columnheader "Allocated"
+        - columnheader "Discount"
+    - rowgroup:
+      - row "PI-2627-000003 HDS/2611/0042 ₹13,865 —":
+        - cell "PI-2627-000003":
+          - link "PI-2627-000003":
+            - /url: "#/invoices/PI-2627-000003"
+        - cell "HDS/2611/0042"
+        - cell "₹13,865"
+        - cell "—"
+  - term: Payment amount
+  - definition: ₹13,865
+  - term: Bank reference
+  - definition: UTR000002
+  - term: Value date
+  - definition: 21 Dec 2026
+  - term: Settled
+  - definition: 28 Nov 2026
+  - group: Record or correct this payment
+  - heading "Import the bank statement" [level=2]
+  - paragraph: CSV with a date, bank reference or narration carrying the payment number, and debit/credit amounts. Each debit settles its own payment; a credit is kept for a person.
+  - text: Bank statement CSV
+  - button "Bank statement CSV"
+  - button "Import and reconcile"
+  - status
+  - heading "Run details" [level=2]
+  - term: Total to pay
+  - definition: ₹87,025
+  - term: Run date
+  - definition: 21 Dec 2026
+  - term: Payments
+  - definition: 2 payments
+  - term: Approval rule
+  - definition: Payment approval rule PAY-01, version 1
+  - paragraph:
+    - link "Open reconciliation":
+      - /url: "#/reconciliation"
+    - text: for received-not-invoiced, supplier statements and the same open bank lines.
+- status
 
-### E205 An approved request's RFQs wait for the buyer, and each supplier's PDF names the request, the supplier and the lines
-
-Checks: ERP -> MRP -> request -> approval -> sourcing (D37, D42): RFQs in draft waiting for the buyer; each supplier's document carries the RFQ number, the supplier's name and GSTIN, every item code and the reply-by date
-
-- request: REQ-CKN-2627-00002
-- rfqs: 2
-- suppliers asked: 4
-- items quoted: 10
-- contract items not quoted: ['RM-01', 'RM-03', 'RM-05']
-- note: The two RFQs are the RAW and PKG categories: the two groups the short lines fall into. RM-01, RM-03 and RM-05 are on CNT-0001 and are therefore not in either RFQ.
-
-### E206 The plan-to-RFQ tracker: one row per plan line, seven stages in order, and the person each waiting stage names
-
-Checks: Plan-to-RFQ tracker: one row per open plan line; the stages ERP sync, MRP run, store check, shortages, purchase request, approval and RFQ in that order, each with its state and record; the waiting stage names the person who acts next
-
-- plan rows: 2
-- stages per row: 7
-- planner: Prasad Kale
-- storekeeper: Sunil Pawar
-- request owner: Rahul Deshmukh
-- approver: Meera Iyer
-- rfq buyer: Neha Kulkarni
-- note: The RFQ stage's person is the buyer the RFQ names (the category's buyer); the screen shows this stage on the Quotations screen, where the buyer confirms the send (D42).
-
-### E207 Every new table stays in its company: B's own readers see none of A's bills, syncs or MRP runs
-
-Checks: Rule 6 (tenant safety), new tables bom, bom_line, erp_connection, erp_sync_run, erp_sync_record, mrp_run, mrp_line: one database per company; the app's readers on company B return none of company A's rows
-
-- company A: e207afb21462d
-- company B: e207b71e9e114
-- A rows: {'bom': 5, 'bom_line': 22, 'erp_connection': 1, 'erp_sync_run': 1, 'erp_sync_record': 57, 'mrp_run': 1, 'mrp_line': 18}
-- B rows: {'bom': 0, 'bom_line': 0, 'erp_connection': 0, 'erp_sync_run': 0, 'erp_sync_record': 0, 'mrp_run': 0, 'mrp_line': 0}
-- A run: MRP-2627-0001
-- A sync run: 1
-- note: Company A is the evals' own build of the dataset (`lib.build_world`) plus the real sync and MRP services; company B is the same build without either, so every new table is empty there by construction as well as by the readers.

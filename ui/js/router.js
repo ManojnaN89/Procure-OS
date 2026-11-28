@@ -73,7 +73,11 @@ const Router = {
     if (window.MobileNav) MobileNav.close(); // a phone drawer closes once a page is chosen
 
     const container = document.getElementById("appContent");
-    Promise.resolve(view.render(container, id ? { id } : {}))
+    // the business date is read again on every page, so a screen left open past midnight (or a company whose date
+    // moved) never defaults a date from yesterday
+    const dated = typeof TopBar !== "undefined" && TopBar.businessDate ? TopBar.businessDate() : Promise.resolve();
+    Promise.resolve(dated)
+      .then(() => (this.currentView === view ? view.render(container, id ? { id } : {}) : null))
       .then(() => {
         if (this.currentView !== view) return;
         ExportList.attach(route, id);
