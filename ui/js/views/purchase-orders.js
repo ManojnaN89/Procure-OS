@@ -1500,6 +1500,6 @@ const PurchaseOrdersView = {
   setNow(text) {
     const note = document.querySelector("#poFlow .fs-note");
     if (!note || !text) return;
-    note.innerHTML = `<strong>Now:</strong> ${this.esc(text)}`;
+    note.outerHTML = FlowStrip.noteHtml(text);
   },
 };

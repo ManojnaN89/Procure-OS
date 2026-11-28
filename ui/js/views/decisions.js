@@ -165,7 +165,7 @@ const DecisionsView = {
     const n = Number(item.age_days) || 0;
     return `<div class="cx-queue-row" role="listitem" tabindex="0" data-idx="${idx}" aria-current="false">
       <span class="cx-bar"></span>
-      <span><span class="cx-title">${this.esc(item.what)}</span><span class="cx-sub">${this.esc([item.kind_label, this.detailWords(item)].filter(Boolean).join(" · "))}</span></span>
+      <span><span class="cx-title">${this.esc(tidyMoney(item.what))}</span><span class="cx-sub">${this.esc([item.kind_label, this.detailWords(item)].filter(Boolean).join(" · "))}</span></span>
       <span class="cx-value">${worth ? this.esc(worth) : ""}</span>
       <span class="cx-due${n >= 4 ? " is-late" : ""}">${this.esc(this.ageWords(n))}</span>
     </div>`;
@@ -237,6 +237,7 @@ const DecisionsView = {
     let title = (this.record && this.record.title) || (this.proposal && this.proposal.summary) || item.what;
     // the reason has its own row in the facts below; the heading keeps what is being decided
     if (this.proposal && this.proposal.payload && this.proposal.payload.reason) title = String(title).replace(/\s*Reason:.*$/s, "");
+    title = tidyMoney(title);
     return `<div class="cx-eyebrow"><i class="ti ${this.ICON[item.kind] || "ti-inbox"}" aria-hidden="true"></i> ${this.esc(item.kind_label)}</div>
       <h2>${this.esc(title)}</h2>`;
   },

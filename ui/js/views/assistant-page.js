@@ -39,10 +39,7 @@ const AssistantPageView = {
           </div>
           <div class="card-body" style="display:flex;flex-direction:column;min-height:420px;">
             <div class="chat-thread" id="assistantThread" style="flex:1;overflow-y:auto;max-height:440px;"></div>
-            <div class="attach-chip-row" id="assistantAttachChip"></div>
             <div class="chat-composer">
-              <input type="file" id="assistantFileInput" accept=".pdf,.xlsx,.xls,.csv" hidden aria-label="Attach a quote or a CSV" />
-              <i class="ti ti-paperclip composer-attach-btn" id="assistantAttachBtn" title="Attach a quote or a CSV" role="button" tabindex="0" aria-label="Attach a quote or a CSV"></i>
               <input type="text" id="assistantInput" placeholder="Ask a question, or say what you need…" autocomplete="off" aria-label="Ask the assistant">
               <button type="button" class="send-btn" id="assistantSendBtn" aria-label="Send"><i class="ti ti-arrow-right" aria-hidden="true"></i></button>
             </div>
@@ -89,28 +86,12 @@ const AssistantPageView = {
     const prefill = Prefill.consume();
     if (prefill) input.value = prefill;
 
-    const attachment = ComposerAttachment.makeController(
-      document.getElementById("assistantFileInput"),
-      document.getElementById("assistantAttachChip"),
-    );
-    const attachBtn = document.getElementById("assistantAttachBtn");
-    attachBtn.addEventListener("click", () => {
-      document.getElementById("assistantFileInput").click();
-    });
-    attachBtn.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" || e.key === " ") {
-        e.preventDefault();
-        document.getElementById("assistantFileInput").click();
-      }
-    });
-
     const submit = () => {
       const text = input.value.trim();
-      if (!text && !attachment.hasPending()) return;
+      if (!text) return;
       input.value = "";
       sendBtn.disabled = true;
-      Conversation.send(attachment.buildMessage(text));
-      attachment.clear();
+      Conversation.send(text);
       document.getElementById("assistantPrompts").innerHTML = "";
     };
     sendBtn.addEventListener("click", submit);

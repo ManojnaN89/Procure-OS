@@ -93,3 +93,15 @@ says the figure is unavailable.
   (`emails.send_linked_email`, `notifications.notify`); build richer ones with `wrap()` and `button()`.
 - Pages opened from an email without signing in: `platform/link_pages.page(title, body)`, with the classes listed in
   its docstring.
+
+## Shared helpers added in the release fixes
+
+| Need | Use |
+|---|---|
+| A failed read, in the server's words | `API.getJSON` throws an Error with `status`, `detail` and `permission`; a 403 renders `UI.noAccess({ what, error })` |
+| India's business date | `businessToday()` and `businessDate(days)` (never `new Date()` for a business date) |
+| Stored terms as words | `Terms.payment(code)` and `Terms.delivery(code)` |
+| Money in a sentence the server wrote | `tidyMoney(text)` (`₹ 960.00` reads `₹960.00`) |
+| The "Now:" line under the flow strip | `FlowStrip.noteHtml(text)`; the one vocabulary lives in `flow-strip.js` |
+| Tabs by keyboard | `UI.tabs`: Left and Right move between tabs, Home and End jump |
+| Contrast | `design/tools/contrast_check.py` checks every text, link, pill, placeholder and input edge pair in both themes |
