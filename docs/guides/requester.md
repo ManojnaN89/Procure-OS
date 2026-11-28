@@ -1,15 +1,15 @@
 # Requester guide
 You ask for things. You see your own requests only.
 ## What you see when you log in
-**My work** is where you land, and shows **My drafts** and **Returned to me for changes**.
+**My work** is where you land, and shows **Drafts to submit** and **Returned to me for changes**.
 
 ## Ask for something
 1. Open **Requests** and click **New request**. Choose the item, how many, when you need it and where it goes. Add a line for each item, and say why if you like.
-2. Click **Save as draft**. The request opens, with a strip at the top showing where it is in the flow.
+2. Click **Save as draft**. For something the store keeps in stock, the need is saved under **My material needs** on **Requests** and the store checks it first; anything the store has to buy is raised as a draft request for you to submit. A request opens with a strip at the top showing where it is in the flow.
 3. Check the lines and click **Submit for approval**. If it looks like a repeat of an open request, you are asked for a reason first.
 You can also type what you need into the **Assistant**, and it drafts the request for you.
 
-A draft the store raises from an ERP order waits in **My drafts**: the request header says "raised for" and names whose order it is, and each line shows its cost centre. Check it and submit it.
+A draft the store raises from an ERP order waits in **Drafts to submit**: the request header says "raised for" and names whose order it is, and each line shows its cost centre. Check it and submit it.
 
 The system picks the approvers from the company's rules. You do not choose them.
 ## Follow it
