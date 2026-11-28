@@ -58,8 +58,6 @@
 
   .todo-row { flex-wrap: wrap; }
   .todo-row .go { margin-left: auto; }
-  .btn { min-height: 40px; }
-  .btn-sm { min-height: 36px; }
   .toast-host { left: var(--space-3); right: var(--space-3); bottom: 84px; }
   .toast { max-width: none; }
   .floating-panel { left: 8px; right: 8px; width: auto; bottom: 84px; }
@@ -135,4 +133,30 @@
   .cx-step-actions .btn { flex: 1; justify-content: center; }
   .cx-section-head { flex-wrap: wrap; }
   .cx-tabs { gap: var(--space-4); }
+}
+
+/* ---------- Touch: every control is at least 44 px high and wide (padding, not larger type) ---------- */
+@media (max-width: 900px) {
+  .btn, .btn-sm, .btn-lg { min-height: 44px; }
+  .icon-btn { width: 44px; height: 44px; flex: 0 0 44px; }
+  #askBtn { min-width: 44px; }
+  .table-search { min-height: 44px; }
+  .table-search input { min-height: 40px !important; }
+  .user-menu-btn { min-width: 44px; min-height: 44px; justify-content: center; }
+  .search-box { height: 44px; }
+  .search-box input { min-height: 40px; }
+  .page input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="range"]), .page select, .field input, .field select { min-height: 44px; }
+  .page input[type="checkbox"], .page input[type="radio"] { width: 20px; height: 20px; }
+  .cx-tabs button, .cx-tabs a, .tabs .tab { min-height: 44px; display: inline-flex; align-items: center; }
+  .chip { min-height: 44px; }
+  .nav-item { min-height: 44px; }
+  .back-link, .page-header > a:first-child:not(.btn) { display: inline-flex; align-items: center; min-height: 44px; }
+  .data-table td a:not(.btn), .cx-table td a:not(.btn), .todo-row a:not(.btn), .page td a:not(.btn) {
+    display: inline-flex; align-items: center; min-height: 44px; padding: 0; margin: 0;
+  }
+  .user-menu-item, .search-result-item { min-height: 44px; }
+  .dev-switch select { min-height: 44px; }
+  .drawer-close, .fm-chart-modal-close { width: 44px; height: 44px; }
+  .floating-panel-composer .send-btn { width: 44px; height: 44px; }
+  .floating-panel-composer input { min-height: 44px; }
 }

@@ -440,7 +440,7 @@ UI.tabs = function (id, tabs, active) {
   const on = live.some((t) => t.key === active) ? active : live[0].key;
   const esc = (v) => String(v).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
   const buttons = live.map((t) => `<button type="button" role="tab" id="${id}-tab-${t.key}" data-tabs="${id}" data-tab="${t.key}"
-      aria-controls="${id}-panel-${t.key}" aria-selected="${t.key === on}" class="${t.key === on ? "is-active" : ""}">${esc(t.label)}${
+      aria-controls="${id}-panel-${t.key}" aria-selected="${t.key === on}" tabindex="${t.key === on ? 0 : -1}" class="${t.key === on ? "is-active" : ""}">${esc(t.label)}${
       t.count ? ` <span class="cx-tab-count${t.hot ? " is-hot" : ""}">${esc(t.count)}</span>` : ""}</button>`).join("");
   const panels = live.map((t) => `<div role="tabpanel" id="${id}-panel-${t.key}" data-tabs-panel="${id}" data-tab="${t.key}"
       aria-labelledby="${id}-tab-${t.key}"${t.key === on ? "" : " hidden"}>${t.html}</div>`).join("");
@@ -451,9 +451,21 @@ UI.showTab = function (id, key) {
     const on = b.dataset.tab === key;
     b.classList.toggle("is-active", on);
     b.setAttribute("aria-selected", String(on));
+    b.tabIndex = on ? 0 : -1; // one stop in the tab order; the arrow keys move between tabs
   });
   document.querySelectorAll(`[data-tabs-panel="${id}"]`).forEach((p) => { p.hidden = p.dataset.tab !== key; });
 };
+/** Left and right move between tabs, Home and End jump to the first and last (the tab pattern of WAI-ARIA). */
+document.addEventListener("keydown", (e) => {
+  const b = e.target.closest ? e.target.closest('button[role="tab"][data-tabs]') : null;
+  if (!b || !["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) return;
+  const all = [...document.querySelectorAll(`button[role="tab"][data-tabs="${b.dataset.tabs}"]`)];
+  const at = all.indexOf(b);
+  const next = e.key === "Home" ? 0 : e.key === "End" ? all.length - 1 : (at + (e.key === "ArrowRight" ? 1 : -1) + all.length) % all.length;
+  e.preventDefault();
+  all[next].focus();
+  UI.showTab(b.dataset.tabs, all[next].dataset.tab);
+});
 UI.showTabOf = function (el) {
   const panel = el && el.closest ? el.closest("[data-tabs-panel]") : null;
   if (panel && panel.hidden) UI.showTab(panel.dataset.tabsPanel, panel.dataset.tab);

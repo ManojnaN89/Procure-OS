@@ -154,6 +154,14 @@ function formatMoney(n) {
 }
 
 /**
+ * Money in a sentence the server wrote ("Accept the variance of ₹ 960.00 on ..."): the symbol sits against the figure,
+ * as formatMoney and formatCurrency write it. Display only; the amount and its paise are the server's, never changed.
+ */
+function tidyMoney(text) {
+  return String(text ?? "").replace(/([₹$€£])[  ]+(?=\d)/g, "$1");
+}
+
+/**
  * Today's business date as YYYY-MM-DD: the date the server counted this screen to (`as_of`, set at start-up), else India's
  * calendar day. Never `new Date().toISOString()`, which is the UTC day and is wrong in India before 05:30.
  */

@@ -37,7 +37,7 @@ a.btn, a.btn:hover { text-decoration: none; }
 .btn-ghost:hover { background: var(--color-primary-soft); border-color: transparent; color: var(--color-primary-text); }
 .btn-danger { background: var(--color-surface); border-color: var(--color-danger-soft); color: var(--color-danger-text); }
 .btn-danger:hover { background: var(--color-danger-soft); border-color: var(--color-danger); color: var(--color-danger-text); }
-.btn-sm { min-height: 28px; padding: 0 9px; font-size: var(--text-sm); }
+.btn-sm { min-height: 32px; padding: 0 10px; font-size: var(--text-sm); }
 .btn-sm i { font-size: 14px; }
 .btn-lg { min-height: 40px; padding: 0 16px; font-size: var(--text-md); }
 .btn-block { display: flex; width: 100%; }
@@ -197,12 +197,12 @@ a.btn, a.btn:hover { text-decoration: none; }
 .table-search {
   display: inline-flex; align-items: center; gap: 6px;
   height: 36px; padding: 0 10px; min-width: 240px;
-  border: 1px solid var(--color-border-strong); border-radius: var(--radius-md);
+  border: 1px solid var(--color-input-border); border-radius: var(--radius-md);
   background: var(--color-surface);
 }
 .table-search:focus-within { border-color: var(--color-primary); box-shadow: var(--ring); }
 .table-search i { color: var(--color-text-muted); }
-.table-search input { border: 0 !important; outline: none !important; background: transparent !important; min-height: 0 !important; padding: 0 !important; font: inherit; font-size: var(--text-sm); width: 100%; box-shadow: none !important; }
+.table-search input { border: 0 !important; outline: none !important; background: transparent !important; min-height: 30px !important; padding: 0 !important; font: inherit; font-size: var(--text-sm); width: 100%; box-shadow: none !important; }
 .table-search-empty { padding: var(--space-6); text-align: center; color: var(--color-text-muted); font-size: var(--text-sm); }
 
 /* ======================================================================

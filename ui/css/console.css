@@ -25,6 +25,9 @@
 }
 .page td a:not(.btn):hover, .cx-table a:not(.btn):hover { color: var(--color-primary); text-decoration: underline; }
 
+/* A link in a row is a 32 px target without the row growing: padding and an equal negative margin */
+.page td a:not(.btn), .page .todo-row a:not(.btn), .cx-table a:not(.btn) { display: inline-block; padding: 8px 0; margin: -8px 0; }
+
 /* ---------- Cards ---------- */
 .panel, .card, .todo-group, .stat-card {
   border-radius: var(--radius-xl); border: 1px solid var(--color-border); box-shadow: none;

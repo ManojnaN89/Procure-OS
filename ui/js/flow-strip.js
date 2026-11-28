@@ -11,16 +11,30 @@ const FlowStrip = {
     return String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
   },
 
+  /**
+   * The sentence under a strip, the same on every page: it starts with "Now:" (or "Done:" once everything is paid), is
+   * one sentence in sentence case without a closing full stop, and writes money as the lists do.
+   */
+  sentence(text) {
+    const clean = tidyMoney(String(text ?? "").trim()).replace(/\.+$/, "");
+    return clean ? clean.charAt(0).toUpperCase() + clean.slice(1) : "";
+  },
+
+  noteHtml(text, { done = false, cls = "fs-note" } = {}) {
+    const line = this.sentence(text);
+    return line ? `<div class="${cls}"><strong>${done ? "Done" : "Now"}:</strong> ${this.esc(line)}</div>` : "";
+  },
+
   /** stage: 0..6 is the current step, 7 means everything is done; stopped: a short word ("Rejected") when the case ended early */
   html({ stage, note, stopped }) {
     const steps = this.STAGES.map((name, i) => {
       const state = stopped && i === stage ? "stopped" : i < stage ? "done" : i === stage ? "current" : "todo";
       const mark = state === "done" ? "✓" : state === "stopped" ? "✕" : String(i + 1);
-      return `<li class="fs-step fs-${state}"${state === "current" ? ' aria-current="step"' : ""}><span class="fs-dot">${mark}</span><span class="fs-name">${name}</span></li>`;
+      return `<li class="fs-step fs-${state}"${state === "current" ? ' aria-current="step"' : ""}><span class="fs-dot">${mark}</span><span class="fs-name">${name}</span><span class="sr-only"> (${state === "done" ? "done" : state === "stopped" ? "stopped" : state === "current" ? "now" : "to do"})</span></li>`;
     }).join("");
-    const text = stopped ? `${this.esc(stopped)}${note ? ` · ${this.esc(note)}` : ""}` : note ? this.esc(note) : "";
+    const text = stopped ? [stopped, this.sentence(note)].filter(Boolean).join(" · ") : note;
     return `<div class="flow-strip"><ol class="fs-steps" aria-label="Where this case is in the flow">${steps}</ol>${
-      text ? `<div class="fs-note"><strong>${stage >= 7 ? "Done" : "Now"}:</strong> ${text}</div>` : ""
+      this.noteHtml(text, { done: stage >= 7 })
     }</div>`;
   },
 
@@ -104,7 +118,7 @@ const FlowStrip = {
       <a class="pfs-link" href="${escapeHtml(href)}" title="${escapeHtml(title)}">
         <span class="pfs-dot" aria-hidden="true">${mark}</span>
         <span class="pfs-name">${escapeHtml(name)}</span>
-        <span class="pfs-meta">${escapeHtml(meta || PLAN_STATE_WORDS[state] || "")}</span>
+        <span class="pfs-meta">${escapeHtml(meta || (PLAN_STATE_WORDS[state] ? PLAN_STATE_WORDS[state].charAt(0).toUpperCase() + PLAN_STATE_WORDS[state].slice(1) : ""))}</span>
       </a></li>`;
   },
 
@@ -119,7 +133,7 @@ const FlowStrip = {
         ${title ? `<div class="pfs-head"><span>${escapeHtml(label)} · <strong>${escapeHtml(title)}</strong></span></div>` : ""}
         <ol class="pfs-stages" aria-label="Plan to RFQ">${items}</ol>
         ${note || trace
-          ? `<div class="pfs-note"><strong>Now:</strong> ${escapeHtml(note)}${trace ? ` <a href="#" class="trace-link" data-trace-kind="${escapeHtml(trace.kind)}" data-trace-no="${escapeHtml(trace.no)}">Full trace</a>` : ""}</div>`
+          ? `<div class="pfs-note"><strong>Now:</strong> ${escapeHtml(this.sentence(note))}${trace ? ` <a href="#" class="trace-link" data-trace-kind="${escapeHtml(trace.kind)}" data-trace-no="${escapeHtml(trace.no)}">Full trace</a>` : ""}</div>`
           : ""}
       </div>`;
   },
