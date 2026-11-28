@@ -103,7 +103,7 @@ def test_the_terms_come_from_the_companys_template_and_a_broken_one_falls_back(s
         )
     )
     shop.commit()
-    assert "Pay within NET45 for " + po_no in _pdf_text(document.order_document(shop, po_no))
+    assert "Pay within 45 days from invoice for " + po_no in _pdf_text(document.order_document(shop, po_no))
 
     for broken in ("{{ unclosed", "{{ ''.__class__.__mro__ }}"):  # a syntax error, and an attempt the sandbox refuses
         shop.execute(text("update org_setting set value = :v where key = 'po_terms_template'"), {"v": broken})
