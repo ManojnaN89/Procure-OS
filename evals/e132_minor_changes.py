@@ -11,7 +11,7 @@ P6 (a) on a fresh Apex reset (Mon 23 Nov 2026): Q(120 kg, 905.00) approved by U0
 the delivery terms to "ex_works":
 - version 2, not material: `approved_version` 1, no new approval step, the history says "approval of version 1
   carries", `acknowledged_version` empty, status `sent`; version 2 stored and mailed with a new link L2 (`po_version`
-  2) that accepts; its PDF reads "Delivery terms: ex_works"; total still 1,28,148.00.
+  2) that accepts; its PDF reads "Delivery terms: Collected from your works"; total still 1,28,148.00.
 P6 (b): K(RM-05, 10) is touchless, approved by `rule:PO-01` and sent by the system. The buyer sets the delivery terms to
 "ex_works":
 - version 2 with no approval step at all; `po_approved_version` only version 1 by `rule:PO-01`; `touchless` false with
@@ -39,6 +39,7 @@ REQUIREMENT = (
 )
 PREFIX = "e132"
 TERMS = "ex_works"
+TERMS_WORDS = "Collected from your works"  # the words the order PDF prints for it (formulas/words.py)
 
 
 def run(ctx: Any) -> Outcome:
@@ -118,8 +119,8 @@ def _minor_common(check: b.Checker, co: t.Co7, no: str, since: int, lm: int, lab
     check(len(pdfs) == 1 and r.status_code == 200 and t.sha(r.content) == t.sha(pdfs[0]),
           f"{label}: the version 2 mail's PDF ({len(pdfs)}) and versions/2/pdf ({r.status_code}) differ", "medium")  # fmt: skip
     text_ = t.pdf_text(r.content if r.status_code == 200 else (pdfs[0] if pdfs else None))
-    check(t.norm(f"Delivery terms: {TERMS}") in t.norm(text_), f"{label}: the version 2 PDF lacks 'Delivery terms: "
-          f"{TERMS}': {text_[:300]!r}", "medium")  # fmt: skip
+    check(t.norm(f"Delivery terms: {TERMS_WORDS}") in t.norm(text_), f"{label}: the version 2 PDF lacks 'Delivery terms: "
+          f"{TERMS_WORDS}': {text_[:300]!r}", "medium")  # fmt: skip
     return token
 
 

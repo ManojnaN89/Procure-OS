@@ -230,8 +230,12 @@ def run(ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
                 out.find("high", f"{no}: the email does not carry the three signed links")
             elif (link.request_no, link.step, link.user_id) != (no, 1, login_of.get(chain[0])):
                 out.find("high", f"{no}: the link names {link}, not {chain[0]} at step 1")
-            if not all(f"?do={a}" in m.get("html", "") for a in ("approve", "reject", "return")):
-                out.find("medium", f"{no}: the HTML email lacks a button")
+            # The HTML carries one "Review and decide" button; the three decision links stay in the text part (checked above).
+            html = m.get("html", "")
+            if html.count("Review and decide") != 1 or "/approve/" not in html:
+                out.find("medium", f"{no}: the HTML email lacks its one Review and decide button")
+            if any(f"?do={a}" in html for a in ("approve", "reject", "return")):
+                out.find("medium", f"{no}: the HTML email carries a decision link; decisions are made on the page")
         if db.execute(text("select count(*) from notification where body like '%/approve/%'")).scalar_one():
             out.find("high", "a signed link was kept in an in-app notification")
         out.metrics["approval emails checked"] = checked

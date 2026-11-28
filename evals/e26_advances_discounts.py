@@ -246,20 +246,16 @@ def _threshold(out: Outcome) -> None:
     """With the 50-lakh limit lowered to 5 lakh the suppliers cross it. A supplier's tax bases over the year, on its
     advances and its invoices together, must add up to what it bought above the limit (an advance's taxable value is counted
     once, on the advance, and not again on the invoice that takes it off), whatever order things were booked in."""
-    from p2p.formulas import payment as rules
-
     limit = Decimal("500000")
     world = lib.build_world("e26c", with_stock=False, dataset=DATASET)
     db = world.db
-    kept = rules.TDS_194Q_THRESHOLD
-    rules.TDS_194Q_THRESHOLD = limit
-    try:
-        replay(
-            world, dataset=DATASET, suppliers=advance_suppliers() or None, goods_only=True, advances=True,
-            release_blocked=True, load_bank_rates=True,
-        )  # fmt: skip
-    finally:
-        rules.TDS_194Q_THRESHOLD = kept
+    # The limit is data (ref_tds_section), so lower it on the 194Q rows of this eval's own company.
+    db.execute(text("update ref_tds_section set threshold_annual = :limit where section = '194Q'"), {"limit": limit})
+    db.commit()
+    replay(
+        world, dataset=DATASET, suppliers=advance_suppliers() or None, goods_only=True, advances=True,
+        release_blocked=True, load_bank_rates=True,
+    )  # fmt: skip
     db.commit()
 
     def year(d: date) -> int:
