@@ -76,6 +76,8 @@ const Router = {
     // the business date is read again on every page, so a screen left open past midnight (or a company whose date
     // moved) never defaults a date from yesterday
     const turn = (this.turn = (this.turn || 0) + 1);
+    // the old page goes at once: its buttons must not stay live under the new address while the date is fetched
+    container.innerHTML = UI.loadingState(4, "Loading…");
     const dated = typeof TopBar !== "undefined" && TopBar.businessDate ? TopBar.businessDate() : Promise.resolve();
     Promise.resolve(dated)
       .then(() => (this.turn === turn && this.currentView === view ? view.render(container, id ? { id } : {}) : null))
