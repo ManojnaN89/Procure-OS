@@ -46,8 +46,10 @@ const UnorderedView = {
     let rows;
     try {
       rows = await API.getJSON("/api/unordered-receipts");
-    } catch {
-      body.innerHTML = UI.errorState({ title: "Receipts without an order could not load", text: "Reload the page to try again." });
+    } catch (error) {
+      body.innerHTML = error && error.status === 403
+        ? UI.noAccess({ what: "receipts without an order", error })
+        : UI.errorState({ title: "Receipts without an order could not load", text: (error && error.detail) || "Reload the page to try again." });
       return;
     }
     if (!document.body.contains(body)) return;
@@ -242,6 +244,10 @@ const UnorderedView = {
     const reason = value("unoReason");
     if (!supplier || !item || !qty || !location || !reason) {
       this.note("unoNote", "Supplier, item, quantity, location and the reason are needed.");
+      return;
+    }
+    if (!(Number(qty) > 0)) {
+      this.note("unoNote", "The quantity must be more than zero.");
       return;
     }
     const button = document.getElementById("unoRecord");

@@ -20,9 +20,12 @@ const ServicesView = {
     let data;
     try {
       data = await API.getJSON("/api/services/to-confirm");
-    } catch {
+    } catch (error) {
       const body = document.getElementById("serviceBody");
-      if (body) body.innerHTML = UI.errorState({ title: "Services could not load", text: "Reload the page to try again." });
+      if (!body) return;
+      body.innerHTML = error && error.status === 403
+        ? UI.noAccess({ what: "service confirmations", error })
+        : UI.errorState({ title: "Services could not load", text: (error && error.detail) || "Reload the page to try again." });
       return;
     }
     const body = document.getElementById("serviceBody");

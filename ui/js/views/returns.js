@@ -50,8 +50,8 @@ const ReturnsView = {
     try {
       return { rows: await API.getJSON(url) };
     } catch (err) {
-      if (/\(403\)/.test(String(err && err.message))) return { reason: `${what} is not open to your role` };
-      return { reason: `${what} could not load` };
+      if (err && err.status === 403) return { reason: `${what} is not open to your role` };
+      return { reason: (err && err.detail) || `${what} could not load` };
     }
   },
 
@@ -306,8 +306,10 @@ const ReturnsView = {
     let detail;
     try {
       detail = await API.getJSON(`/api/returns/${encodeURIComponent(id)}`);
-    } catch {
-      container.innerHTML = `<div class="page-header">${UI.backLink("#/returns", "Quality hold and returns")}<h1><span class="doc-no">${this.esc(id)}</span></h1></div>${UI.errorState({ title: "This return could not load", text: "It may not exist, or you may not have access to it." })}`;
+    } catch (error) {
+      container.innerHTML = `<div class="page-header">${UI.backLink("#/returns", "Quality hold and returns")}<h1><span class="doc-no">${this.esc(id)}</span></h1></div>${error && error.status === 403
+        ? UI.noAccess({ what: "this return", error })
+        : UI.errorState({ title: "This return could not load", text: (error && error.detail) || "It may not exist. Reload the page to try again." })}`;
       return;
     }
     if (Auth.can("stock.view")) {
