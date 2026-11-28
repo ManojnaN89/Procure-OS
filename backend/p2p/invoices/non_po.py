@@ -20,7 +20,7 @@ from p2p.formulas import non_po
 from p2p.formulas.calendar import business_today
 from p2p.formulas.money import format_inr
 from p2p.invoices.service import InvoiceError
-from p2p.platform import audit, notifications, reference, tasks
+from p2p.platform import audit, notifications, public_url, reference, tasks
 from p2p.platform.sod import Actor, user
 
 SLA_HOURS = 18
@@ -34,9 +34,7 @@ def _money(value: Any) -> str:
 
 
 def _link(no: str) -> str:
-    from p2p.config import get_settings  # noqa: PLC0415 - only emails need the public address
-
-    return f"{get_settings().public_base_url.rstrip('/')}/#/invoices/{no}"
+    return f"{public_url.base()}/#/invoices/{no}"
 
 
 # ---- the rule and its categories -------------------------------------------------------------------

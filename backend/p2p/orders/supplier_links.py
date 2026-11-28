@@ -22,9 +22,8 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from p2p.config import get_settings
 from p2p.masters import suppliers as supplier_records
-from p2p.platform import audit, otp, ratelimit
+from p2p.platform import audit, otp, public_url, ratelimit
 from p2p.platform.signing import SignatureError, Signer
 from p2p.platform.sod import Actor
 
@@ -85,7 +84,7 @@ def issue(
 
 
 def url(token: str) -> str:
-    return f"{get_settings().public_base_url.rstrip('/')}/supplier/{token}"
+    return f"{public_url.base()}/supplier/{token}"
 
 
 def read(token: str, *, now: float | None = None) -> Link:

@@ -19,10 +19,10 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from p2p.approvals import budget, workflow
-from p2p.config import get_settings
 from p2p.formulas.calendar import business_today
 from p2p.formulas.money import format_inr, format_qty
-from p2p.platform import otp, permissions
+from p2p.formulas.words import count
+from p2p.platform import otp, permissions, public_url
 from p2p.platform.signing import SignatureError, Signer
 
 EXPIRES_DAYS = 7
@@ -142,10 +142,11 @@ def facts(db: Session, no: str, round_no: int, step_no: int, me: str | None) -> 
     why += f". {route[:1].upper()}{route[1:]}."
     where = req["location"] or req["ship_to_location"]
     dept = f" ({req['department']})" if req["department"] else ""
-    plural = "s" if len(lines) != 1 else ""
-    summary = f"{requester}{dept} asks for {len(lines)} line{plural} worth {format_inr(total)} in all, for delivery at {where}."
+    summary = f"{requester}{dept} asks for {count(len(lines), 'line')} worth {format_inr(total)} in all, for delivery at {where}."
     return {
         "no": req["no"],
+        "company": str(db.execute(text("select coalesce(short_name, legal_name) from company limit 1")).scalar() or ""),
+        "line_count": len(lines),
         "requester": requester,
         "total": str(total),
         "total_inr": format_inr(total),
@@ -197,8 +198,8 @@ def decide(db: Session, link: Link, action: str, reason: str | None, code: str |
 
 def app_url(request_no: str) -> str:
     """The request in the app, where the approver signs in and decides without a code."""
-    return f"{get_settings().public_base_url.rstrip('/')}/#/requisitions/{request_no}"
+    return f"{public_url.base()}/#/requisitions/{request_no}"
 
 
 def url(tenant: str, request_no: str, round_no: int, step: int, user_id: int) -> str:
-    return f"{get_settings().public_base_url.rstrip('/')}/approve/{make(tenant, request_no, round_no, step, user_id)}"
+    return f"{public_url.base()}/approve/{make(tenant, request_no, round_no, step, user_id)}"
