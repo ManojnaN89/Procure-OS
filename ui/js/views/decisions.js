@@ -55,7 +55,7 @@ const DecisionsView = {
       <div class="page-header page-header-row">
         <div>
           <h1>Decisions</h1>
-          <p>Everything waiting for your decision, most urgent first. Pick one to read it here; approvals are decided here, and the full record is one click away.</p>
+          <p>Everything waiting for your decision, most urgent first. Pick one to read it here. Requests and orders are decided here; everything else opens its own page.</p>
         </div>
         <div class="page-actions"><a class="btn btn-sm" href="#/my-work"><i class="ti ti-list-check" aria-hidden="true"></i>My work</a></div>
       </div>
@@ -64,9 +64,11 @@ const DecisionsView = {
     let data;
     try {
       data = await API.getJSON("/api/decisions");
-    } catch {
+    } catch (error) {
       const wrap = document.getElementById("decWrap");
-      if (wrap) wrap.innerHTML = `<div class="card">${UI.errorState({ title: "Your decisions could not load", text: "Reload the page; if it still fails, tell your administrator." })}</div>`;
+      if (wrap) wrap.innerHTML = `<div class="card">${error && error.status === 403
+        ? UI.noAccess({ what: "decisions", error })
+        : UI.errorState({ title: "Your decisions could not load", text: "Reload the page; if it still fails, tell your administrator." })}</div>`;
       return;
     }
     const wrap = document.getElementById("decWrap");
@@ -258,18 +260,28 @@ const DecisionsView = {
     return `
       ${this.detailError ? UI.callout("warning", "", `<p>${this.esc(this.detailError)} Open the record to decide.</p>`) : ""}
       <dl class="cx-dl">
-        ${!this.isProposal(item) && item.record && item.record !== item.what ? `<dt>Record</dt><dd>${this.esc(item.record)}</dd>` : ""}
+        ${!this.isProposal(item) && item.record && item.record !== item.what ? `<dt>Record</dt><dd><span class="doc-no">${this.esc(item.record)}</span></dd>` : ""}
         ${this.detailRow(item)}
         ${worth ? `<dt>Value</dt><dd><strong>${this.esc(worth)}</strong></dd>` : ""}
         <dt>Waiting</dt><dd>${n >= 4 ? UI.pill(this.ageWords(n), "blocked") : this.esc(this.ageWords(n))}${item.since ? ` · since ${formatDate(item.since)}` : ""}</dd>
       </dl>
       ${this.proposalFacts(item)}
-      <div class="cx-box"><div class="cx-eyebrow">How this reaches you</div>
-        <div class="cell-muted">The rules send this to the person allowed to decide it. You never see something you asked for, made or changed yourself.</div>
+      <div class="cx-box"><div class="cx-eyebrow">Why this came to you</div>
+        <div class="cell-muted">${this.esc(this.whyWords(item))}</div>
       </div>
       <div class="cx-detail-actions">
         <a class="btn btn-primary" href="${this.esc(link)}">Open to decide<i class="ti ti-arrow-right" aria-hidden="true"></i></a>
       </div>`;
+  },
+
+  /**
+   * Why a decision with no rule of its own came to this person. The server sends the permission a proposal needs
+   * (`required_permission`); there is no rule text to show, so the permission is said in words.
+   */
+  whyWords(item) {
+    const permission = this.proposal && this.proposal.required_permission;
+    const asked = permission ? `Your role holds the right to ${String(permission).replace(/[._]/g, " ")}, and ` : "";
+    return `${asked}${asked ? "the" : "The"} rules send this to the people allowed to decide it. You never see something you asked for, made or changed yourself.`;
   },
 
   /** "asked by Neha Kulkarni" reads as who asked; any other detail is what the decision is. */
@@ -334,7 +346,6 @@ const DecisionsView = {
     const found = this.proposalRecord(p, item);
     const pairs = [
       found ? ["Record", `<a class="doc-no" href="${this.esc(found.href)}">${this.esc(found.no)}</a>`] : null,
-      ["Proposal no.", this.esc(p.id)],
       x.reason ? ["Reason given", this.esc(String(x.reason))] : null,
       x.old !== undefined ? ["In force now", this.esc(this.valueWords(x.old))] : null,
       x.new !== undefined ? ["Proposed", this.esc(this.valueWords(x.new))] : null,
@@ -424,9 +435,8 @@ const DecisionsView = {
     const step = (a.steps || []).find((s) => s.status === "pending") || {};
     const rows = [
       step.why ? ["Value band", step.why] : null,
-      r.requested_by ? ["Raised by", r.requested_by] : null,
       budget && budget.used_pct ? ["Budget after", `${budget.used_pct}% used`] : null,
-      ["Segregation of duties", "You did not raise or change this request."],
+      ["Your part", "You did not raise or change this request."],
     ].filter(Boolean);
     return UI.why({
       title: "Why this comes to you",
@@ -467,7 +477,7 @@ const DecisionsView = {
       po.tier ? ["Approval tier", po.tier] : null,
       a.needs_code ? ["One-time code", `Needed above ${formatCurrency(a.code_above)}`] : null,
       po.waiting_for ? ["Waiting for", po.waiting_for] : null,
-      ["Segregation of duties", "The maker of this order never approves it."],
+      ["Your part", "You did not make this order; its maker never approves it."],
     ].filter(Boolean);
     return UI.why({
       title: "Why this order comes to you",
@@ -504,11 +514,18 @@ const DecisionsView = {
             <input type="number" class="dec-req-qty" data-line="${this.esc(l.line_no)}" min="0.0001" max="${this.esc(l.qty)}" step="any" value="${this.esc(l.qty)}"></label>`).join("")}
           <label class="field">Reason for the smaller quantity<textarea id="decReqLessReason" rows="2" placeholder="Why the lower quantity"></textarea></label>
         </div>
-        <div id="decReqNote" class="u-danger u-text-sm" role="status"></div>`,
+        <div id="decReqApproveBox" hidden>
+          <p class="u-m-0" id="decReqApproveText"></p>
+          <div class="btn-row u-mt-2">
+            <button type="button" class="btn btn-primary" id="decReqApproveYes"><i class="ti ti-check" aria-hidden="true"></i>Yes, approve</button>
+            <button type="button" class="btn" id="decReqApproveNo">Not yet</button>
+          </div>
+        </div>
+        <div id="decReqNote" class="u-danger u-text-sm" role="alert"></div>`,
       actions: `
         <button type="button" class="btn btn-danger" id="decReqReject"><i class="ti ti-x" aria-hidden="true"></i>Reject</button>
         <button type="button" class="btn" id="decReqReturn"><i class="ti ti-arrow-back-up" aria-hidden="true"></i>Return for changes</button>
-        <button type="button" class="btn" id="decReqLess"><i class="ti ti-adjustments" aria-hidden="true"></i>Approve less…</button>
+        <button type="button" class="btn" id="decReqLess"><i class="ti ti-adjustments" aria-hidden="true"></i>Approve a lower quantity</button>
         <button type="button" class="btn btn-primary" id="decReqApprove"><i class="ti ti-check" aria-hidden="true"></i>Approve request</button>`,
     });
   },
@@ -532,7 +549,14 @@ const DecisionsView = {
             <label class="sr-only" for="decPoCode">Six-digit code</label>
             <input id="decPoCode" inputmode="numeric" autocomplete="one-time-code" maxlength="6" size="6" placeholder="Six-digit code">
           </div></div>` : ""}
-        <div id="decPoNote" class="u-danger u-text-sm" role="status"></div>`,
+        <div id="decPoApproveBox" hidden>
+          <p class="u-m-0" id="decPoApproveText"></p>
+          <div class="btn-row u-mt-2">
+            <button type="button" class="btn btn-primary" id="decPoApproveYes"><i class="ti ti-check" aria-hidden="true"></i>Yes, approve</button>
+            <button type="button" class="btn" id="decPoApproveNo">Not yet</button>
+          </div>
+        </div>
+        <div id="decPoNote" class="u-danger u-text-sm" role="alert"></div>`,
       actions: `
         <button type="button" class="btn btn-danger" id="decPoReject"><i class="ti ti-x" aria-hidden="true"></i>Reject</button>
         <button type="button" class="btn btn-primary" id="decPoApprove"><i class="ti ti-check" aria-hidden="true"></i>Approve order</button>`,
@@ -559,6 +583,18 @@ const DecisionsView = {
       } finally {
         buttons.forEach((b) => { b.disabled = false; });
       }
+    };
+    // approving asks once more, in words: the bar's own Approve button steps aside while the question is open
+    const confirmStep = (kind, approveId, text, yes) => {
+      const box = document.getElementById(`${kind}ApproveBox`);
+      const button = document.getElementById(approveId);
+      if (!box) return yes();
+      document.getElementById(`${kind}ApproveText`).textContent = text;
+      box.hidden = false;
+      if (button) button.hidden = true;
+      const close = () => { box.hidden = true; if (button) button.hidden = false; };
+      document.getElementById(`${kind}ApproveNo`).onclick = close;
+      document.getElementById(`${kind}ApproveYes`).onclick = async () => { await yes(); close(); };
     };
     const done = (verb) => {
       const words = {
@@ -591,8 +627,9 @@ const DecisionsView = {
         if (box) box.hidden = !box.hidden;
       });
       on("decReqApprove", () => {
+        say("decReqNote", "");
         const less = document.getElementById("decReqLessBox");
-        if (!less || less.hidden) return act("approve", {});
+        if (!less || less.hidden) return confirmStep("decReq", "decReqApprove", `Approve ${no} for ${formatCurrency(r.amount)}? This cannot be undone here.`, () => act("approve", {}));
         const quantities = {};
         document.querySelectorAll(".dec-req-qty").forEach((el) => {
           if (el.value !== "" && Number(el.value) !== Number(el.max)) quantities[el.dataset.line] = el.value;
@@ -600,7 +637,7 @@ const DecisionsView = {
         if (!Object.keys(quantities).length) return say("decReqNote", "Enter a smaller quantity, or use Approve request for all of it.");
         const comment = (document.getElementById("decReqLessReason") || {}).value || "";
         if (!comment.trim()) return say("decReqNote", "Give a reason for approving a smaller quantity.");
-        return act("approve", { quantities, comment: comment.trim() });
+        return confirmStep("decReq", "decReqApprove", `Approve ${no} with the lower quantities you entered? The reason is kept with the request.`, () => act("approve", { quantities, comment: comment.trim() }));
       });
       // the reason box is shared by reject and return; the last button pressed decides which endpoint it feeds
       let pending = "reject";
@@ -626,12 +663,13 @@ const DecisionsView = {
       if (res.ok) done(verb);
     };
     on("decPoApprove", () => {
+      say("decPoNote", "");
       const body = { version };
       const code = (document.getElementById("decPoCode") || {}).value || "";
       const comment = (document.getElementById("decPoReason") || {}).value || "";
       if (code.trim()) body.code = code.trim();
       if (comment.trim()) body.comment = comment.trim();
-      act("approve", body);
+      confirmStep("decPo", "decPoApprove", `Approve ${no} version ${version} for ${formatMoney(r.total)}? The approval is recorded against that version.`, () => act("approve", body));
     });
     on("decPoReject", () => {
       const reason = (document.getElementById("decPoReason") || {}).value || "";
