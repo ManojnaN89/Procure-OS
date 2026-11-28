@@ -295,8 +295,8 @@ const CloseView = {
   // ---------------------------------------------------------------- month-end close
 
   currentFy() {
-    const now = new Date();
-    const year = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
+    const [y, m] = businessToday().split("-").map(Number);
+    const year = m >= 4 ? y : y - 1;
     return `${year}-${String((year + 1) % 100).padStart(2, "0")}`;
   },
 
@@ -304,7 +304,7 @@ const CloseView = {
     // The tab and its cards stay for every role; the periods themselves need payment.view.
     const mayRead = Auth.can("payment.view");
     body.innerHTML = `<section class="card" style="margin-bottom:var(--space-3);"><div class="card-head"><div><h2 class="card-title">Financial year</h2><p class="card-sub">Choose the year whose months you want to review</p></div></div>
-      <div class="card-body">${this.purpose("Freeze received-not-invoiced and the accounts export for a month, with its budget lock and adjustments beside it.")}${mayRead ? UI.decisionBar({ fields: `<label class="field">Financial year<input id="closeFy" value="${this.currentFy()}" autocomplete="off"></label>`, actions: `<button type="button" class="btn btn-primary" id="closeLoad">Show the months</button>`, label: "Load close periods" }) : this.withheld("Month-end close is not shown to your role: finance and close roles can read the periods and close a month.")}</div></section>
+      <div class="card-body">${this.purpose("Freeze received-not-invoiced and the accounts export for a month, with its budget lock and adjustments beside it.")}${mayRead ? UI.decisionBar({ fields: `<label class="field">Financial year<input id="closeFy" value="${this.currentFy()}" autocomplete="off"></label>`, actions: `<button type="button" class="btn" id="closeLoad">Show the months</button>`, label: "Load close periods" }) : this.withheld("Month-end close is not shown to your role: finance and close roles can read the periods and close a month.")}</div></section>
       <div id="closeMonths"></div><div id="closeBudget"></div><div id="closePreview"></div>`;
     if (!mayRead) {
       this.withheldBudgetCard();
@@ -336,20 +336,22 @@ const CloseView = {
       const count = (status) => periods.filter((period) => period.status === status).length;
       const tiles = this.tiles([
         { label: "All months", value: periods.length, sub: `FY ${this.esc(payload.fy)}`, filter: "all", active: true },
-        { label: "Open", value: count("open"), sub: "ended, not closed", filter: "open", tone: count("open") ? "warning" : "" },
-        { label: "Locked", value: count("locked"), sub: "budget lock only", filter: "locked" },
-        { label: "Future", value: count("future"), sub: "not ended", filter: "future" },
-        { label: "Closed", value: count("closed"), sub: "final export stored", filter: "closed" },
+        { label: "Open", value: count("open"), sub: "month ended, not yet locked", filter: "open", tone: count("open") ? "warning" : "" },
+        { label: "Locked", value: count("locked"), sub: "budget locked, accounts not closed", filter: "locked" },
+        { label: "Future", value: count("future"), sub: "month not ended", filter: "future" },
+        { label: "Closed", value: count("closed"), sub: "accounts closed", filter: "closed" },
       ], "Filter close periods");
       const detail = (period) => period.status === "locked" && period.locked_by
-        ? `<div class="cell-muted">Budget locked by ${this.esc(period.locked_by)}${period.reason ? ` · ${this.esc(period.reason)}` : ""}</div>`
+        ? `<div class="cell-muted">Budget locked by ${this.esc(period.locked_by_name || "a colleague")}${period.reason ? ` · ${this.esc(period.reason)}` : ""}</div>`
         : period.status === "closed" && period.grni_total ? `<div class="cell-muted">GRNI ${formatCurrency(period.grni_total)}</div>` : "";
-      box.innerHTML = `${tiles}${this.filterStatus(periods.length, periods.length)}${periods.length ? `<section class="card" style="margin-top:var(--space-3);" data-filter-table><div class="table-wrap"><table class="data-table"><thead><tr><th>Month</th><th>State</th><th>Received not invoiced</th><th></th></tr></thead><tbody>${periods.map((period) => `<tr data-filter-row data-filter-primary data-filter-value="${this.esc(period.status)}"><td>${this.esc(period.label)}<div class="cell-muted">${this.esc(period.period)}</div></td><td>${statusBadge(period.status)}${detail(period)}</td><td>${period.grni_total ? formatCurrency(period.grni_total) : "—"}</td><td><button type="button" class="btn btn-sm" data-preview="${this.esc(period.period)}">Preview</button></td></tr>`).join("")}</tbody></table></div></section><div data-filter-empty hidden>${UI.emptyState({ title: "No months in this view", text: "Choose All months to see the financial year.", compact: true })}</div>` : UI.emptyState({ title: "No close periods for this financial year", text: "Check the year and try again.", icon: "ti-calendar" })}`;
+      box.innerHTML = `${tiles}${this.filterStatus(periods.length, periods.length)}${periods.length ? `<section class="card" style="margin-top:var(--space-3);" data-filter-table><div class="table-wrap"><table class="data-table"><thead><tr><th>Month</th><th>State</th><th>Received not invoiced</th><th></th></tr></thead><tbody>${periods.map((period) => `<tr data-filter-row data-filter-primary data-filter-value="${this.esc(period.status)}"><td>${this.esc(period.label)}</td><td>${statusBadge(period.status)}${detail(period)}</td><td>${period.grni_total ? formatCurrency(period.grni_total) : "—"}</td><td><button type="button" class="btn btn-sm" data-preview="${this.esc(period.period)}">Preview</button></td></tr>`).join("")}</tbody></table></div></section><div data-filter-empty hidden>${UI.emptyState({ title: "No months in this view", text: "Choose All months to see the financial year.", compact: true })}</div>` : UI.emptyState({ title: "No close periods for this financial year", text: "Check the year and try again.", icon: "ti-calendar" })}`;
       box.querySelectorAll("[data-preview]").forEach((button) => button.addEventListener("click", () => this.previewMonth(button.dataset.preview)));
       this.wireFilters(box);
       this.renderBudgetPeriods(payload);
-    } catch {
-      box.innerHTML = UI.errorState({ title: "The close periods could not load", text: "Check the financial year and reload the page." });
+    } catch (error) {
+      box.innerHTML = error && error.status === 403
+        ? UI.noAccess({ what: "the close periods", error })
+        : UI.errorState({ title: "The close periods could not load", text: "Check the financial year and reload the page." });
       const budget = document.getElementById("closeBudget");
       if (budget) budget.innerHTML = "";
     }
@@ -365,11 +367,11 @@ const CloseView = {
     const closed = periods.filter((period) => period.status === "closed").length;
     const badges = periods.map((period) => {
       const tone = period.status === "closed" ? "done" : period.status === "locked" ? "done" : period.status === "open" ? "info" : "muted";
-      const title = period.locked_by ? `Locked by ${period.locked_by}${period.reason ? `: ${period.reason}` : ""}` : period.status;
+      const title = period.locked_by ? `Locked by ${period.locked_by_name || "a colleague"}${period.reason ? `: ${period.reason}` : ""}` : period.status;
       return `<span class="pill pill-${tone}" title="${this.esc(title)}">${this.esc(period.label)}</span>`;
     }).join(" ");
     const actions = [];
-    if (manage && lock) actions.push(`<label class="field">Reason for locking ${this.esc(lock.label)}<input id="budgetLockReason" autocomplete="off"></label><button type="button" class="btn btn-sm btn-primary" id="budgetLockGo">Lock ${this.esc(lock.label)}</button>`);
+    if (manage && lock) actions.push(`<label class="field">Reason for locking ${this.esc(lock.label)}<input id="budgetLockReason" autocomplete="off"></label><button type="button" class="btn btn-sm" id="budgetLockGo">Lock ${this.esc(lock.label)}</button>`);
     if (manage && payload.can_close) actions.push(`<button type="button" class="btn btn-sm" id="budgetYearClose">Close FY ${this.esc(payload.fy)}</button>`);
     if (manage) actions.push(`<button type="button" class="btn btn-sm" id="budgetAdjustOpen">Adjust a budget</button>`);
     box.innerHTML = `<section class="card" style="margin-top:var(--space-3);"><div class="card-head"><div><h2 class="card-title">Budget month locks and adjustments</h2><p class="card-sub">Month-end close locks the same budget period. This card keeps the lock history, year-end carry-forward and adjustment proposals together.</p></div></div>
@@ -389,7 +391,7 @@ const CloseView = {
             <label>Transfer to cost centre<input id="budgetAdjToCc" placeholder="Cost centre"></label>
             <label>Reason<input id="budgetAdjReason" placeholder="Required"></label>
           </div>
-          <div class="form-actions"><button type="button" class="btn btn-primary btn-sm" id="budgetAdjustSend">Send for approval</button></div>
+          <div class="form-actions"><button type="button" class="btn btn-sm" id="budgetAdjustSend">Send for approval</button></div>
           <div id="budgetAdjustNote" class="field-error" role="alert"></div>
         </div>` : ""}
       </div></section>`;
@@ -401,16 +403,22 @@ const CloseView = {
     document.getElementById("budgetLockGo")?.addEventListener("click", async () => {
       const reason = document.getElementById("budgetLockReason").value.trim();
       if (!reason) { UI.toast("Say why the month is locked.", "warning"); return; }
+      const button = document.getElementById("budgetLockGo");
+      button.disabled = true;
       try {
         const result = await API.postJSON(`/api/budgets/periods/${encodeURIComponent(payload.can_lock)}/lock`, { reason });
         if (!result.ok) { fail("budgetLockNote", result, "The month was not locked."); return; }
-        UI.toast(`${result.data.period} is closed.`, "success");
+        UI.toast(result.data.closed_at ? `${result.data.period} is locked and its accounts are closed.` : `The budget for ${result.data.period} is locked; its accounts are not closed.`, "success");
         this.loadMonths();
       } catch {
         this.note("budgetLockNote", "The month was not locked. Reload the page to try again.");
+      } finally {
+        if (document.body.contains(button)) button.disabled = false;
       }
     });
-    document.getElementById("budgetYearClose")?.addEventListener("click", async () => {
+    document.getElementById("budgetYearClose")?.addEventListener("click", async (event) => {
+      const button = event.currentTarget;
+      button.disabled = true;
       try {
         const result = await API.postJSON(`/api/budgets/years/${encodeURIComponent(payload.fy)}/close`, { note: "" });
         if (!result.ok) { fail("budgetLockNote", result, "The year was not closed."); return; }
@@ -418,6 +426,8 @@ const CloseView = {
         this.loadMonths();
       } catch {
         this.note("budgetLockNote", "The year was not closed. Reload the page to try again.");
+      } finally {
+        if (document.body.contains(button)) button.disabled = false;
       }
     });
     document.getElementById("budgetAdjustOpen")?.addEventListener("click", () => {
@@ -686,7 +696,7 @@ const CloseView = {
       <section class="card" style="margin-top:var(--space-3);"><div class="card-head"><div><h2 class="card-title">Standard price versions</h2><p class="card-sub">A new price is a proposal for a second person</p></div></div><div class="card-body">
         ${Auth.can("price.standard") ? UI.decisionBar({
           fields: `<label class="field">Item code<input id="stdItem" autocomplete="off"></label><label class="field">Price<input id="stdPrice" inputmode="decimal"></label><label class="field">Effective from<input id="stdFrom" type="date"></label><label class="field">Reason<input id="stdReason" autocomplete="off"></label>`,
-          actions: `<button type="button" class="btn btn-primary" id="stdGo">Propose a new price</button>`,
+          actions: `<button type="button" class="btn" id="stdGo">Propose a new price</button>`,
           label: "Propose a standard price",
         }) : `<p class="cell-muted">Your role can read standard prices but cannot propose a new one.</p>`}
         <div id="stdNote" class="field-error" role="alert"></div><div id="stdVersions"></div></div></section>`;
