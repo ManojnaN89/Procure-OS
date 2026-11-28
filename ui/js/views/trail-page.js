@@ -96,7 +96,7 @@ const TrailPageView = {
     if (!obj || typeof obj !== "object") return "";
     const id = obj.proposal_id ?? obj[".proposal_id"];
     if (!id) return "";
-    return `<a href="#/decisions">Open proposal ${this.esc(id)} in Decisions</a>`;
+    return `<a href="#/decisions">Open the proposal in Decisions</a>`;
   },
 
   /** A short sentence about a step, from the fields the server sent. */
@@ -153,8 +153,8 @@ const TrailPageView = {
       </div>
       <div class="trail-skill">${this.esc(this.skillLabel(row.skill || row.name))}</div>
       ${summary ? `<div class="trail-meta u-muted">${this.esc(summary)}</div>` : ""}
-      <details class="u-mt-2">
-        <summary class="u-text-sm">Evidence</summary>
+      <details class="more u-mt-2">
+        <summary class="u-text-sm">Show the evidence</summary>
         <div class="u-stack-sm u-mt-2">${this.evidence(row)}${proposal ? `<div class="u-text-sm">${proposal}</div>` : ""}</div>
       </details>
     </article>`;
@@ -164,7 +164,7 @@ const TrailPageView = {
     return `<article class="card" data-run-card="${this.esc(run.id)}">
       <div class="card-head">
         <div>
-          <h3 class="card-title">Run ${this.esc(run.id)} · ${this.esc(this.agentName(run.agent))}</h3>
+          <h3 class="card-title">${this.esc(this.agentName(run.agent))}</h3>
           <p class="card-sub">${this.esc([run.capability ? this.agentName(run.capability) : "", run.started_by ? `started by ${this.words(run.started_by)}` : "", this.when(run.started_at)].filter(Boolean).join(" · "))}</p>
         </div>
         <div class="card-actions">
@@ -212,8 +212,8 @@ const TrailPageView = {
     let rows;
     try {
       rows = await API.getTrail({ session_id: Conversation.sessionId, limit: 200 });
-    } catch {
-      return { html: `<div id="fullTrailList">${UI.errorState({ title: "The trail could not load", text: "Reload this page; if it still fails, tell your administrator." })}</div>` };
+    } catch (error) {
+      return { html: `<div id="fullTrailList">${error && error.status === 403 ? UI.noAccess({ what: "the agent trail", error }) : UI.errorState({ title: "The trail could not load", text: "Reload this page; if it still fails, tell your administrator." })}</div>` };
     }
     const shown = (Array.isArray(rows) ? rows : [])
       .filter((row) => canSeeAll || String(row.session_id || "") === String(Conversation.sessionId || ""))
@@ -282,7 +282,7 @@ const TrailPageView = {
     const stepRows = steps.map((s) => `<article class="trail-entry u-mt-3">
       <div class="trail-entry-top"><span class="trail-agent">${this.esc(this.agentName(s.kind))}</span><span class="trail-time">${this.esc(this.when(s.at))}</span></div>
       <div class="trail-skill">${this.esc(s.name || "step")}</div>
-      <details class="u-mt-2"><summary class="u-text-sm">Evidence</summary>
+      <details class="more u-mt-2"><summary class="u-text-sm">Show the evidence</summary>
         <div class="u-mt-2">${this.evidence({ args: s.detail && s.detail.args, result: s.detail && (s.detail.result || s.detail) })}</div>
       </details>
     </article>`).join("");

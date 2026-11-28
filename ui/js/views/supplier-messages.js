@@ -252,7 +252,7 @@ const SupplierMessages = {
     if (m.status) whyRows.push(["What the system did with it", this.STATUS[m.status] ? this.STATUS[m.status][0] : this.words(m.status)]);
     const why = UI.why({
       title: "How this message was read",
-      rule: "One model call with the email as data; a person decides anything that matters",
+      rule: "The system read the email; it is advice, and a person decides anything that matters",
       rows: whyRows,
       note: "No price, date or quantity is taken from the reading until a person confirms it.",
     });
