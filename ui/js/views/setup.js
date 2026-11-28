@@ -16,6 +16,32 @@ const SetupView = {
     return words ? words.charAt(0).toUpperCase() + words.slice(1) : "—";
   },
 
+  /** The server's sentence without its internal decision code, "(D-03)". */
+  plain(text) {
+    return String(text ?? "").replace(/\s*\((?:D|DF|AT)-\d+(?:\s*R\d+)?\)/g, "").trim();
+  },
+
+  /** The same finding about many records ("SUP-001 ... not verified", "SUP-002 ... not verified") is one line with the records listed. */
+  problemList(areas) {
+    const found = new Map();
+    for (const area of areas) {
+      for (const check of area.checks || []) {
+        for (const raw of check.problems || []) {
+          const text = this.plain(raw);
+          const match = /^([A-Z]{2,}-[\w-]+)(?:\s+\*+\w+)?\s+(.*)$/.exec(text);
+          const key = match ? match[2] : text;
+          if (!found.has(key)) found.set(key, []);
+          found.get(key).push(match ? match[1] : "");
+        }
+      }
+    }
+    return [...found.entries()].map(([text, ids]) => {
+      const named = ids.filter(Boolean);
+      if (named.length < 2) return `<li>${named.length ? `${this.esc(named[0])} ` : ""}${this.esc(text)}</li>`;
+      return `<li>${this.esc(plural(named.length, "record"))}: ${this.esc(text)}<details><summary class="text-xs">Which ones</summary><span class="text-xs">${named.map((id) => this.esc(id)).join(", ")}</span></details></li>`;
+    }).join("");
+  },
+
   adminGoLiveLink() {
     return '<a class="btn" href="/admin/setup" target="_blank" rel="noopener" title="Opens Company setup; choose the Go-live tab">Open admin go-live<i class="ti ti-external-link" aria-hidden="true"></i></a>';
   },
@@ -61,10 +87,12 @@ const SetupView = {
       data = await API.getJSON("/api/setup/checklist");
     } catch (err) {
       if (status) status.innerHTML = UI.pill("Unavailable", "blocked");
-      head.innerHTML = UI.errorState({
-        title: "The setup checklist could not load",
-        text: `${this.esc(err.message || "The server refused the request")}. Reload the page to try again.`,
-      });
+      head.innerHTML = err && err.status === 403
+        ? UI.noAccess({ what: "the setup checklist", error: err })
+        : UI.errorState({
+          title: "The setup checklist could not load",
+          text: `${err && err.detail ? err.detail : "The server did not answer"}. Reload the page to try again.`,
+        });
       body.innerHTML = "";
       return;
     }
@@ -90,15 +118,10 @@ const SetupView = {
     head.innerHTML = `
       <div class="card-head"><div>
         <h2 class="card-title">${this.esc(profile.name || "Operating profile")}</h2>
-        <p class="card-sub">${this.esc(profile.description || "")}</p>
+        <p class="card-sub">${this.esc(this.plain(profile.description || ""))}</p>
       </div></div>
       <div class="card-body">
-        <div class="stat-grid" style="margin:0 0 var(--space-4);">
-          ${UI.kpi({ label: "Areas done", value: `${done} of ${areas}`, sub: plural(areas, "area") })}
-          ${UI.kpi({ label: "Blocking", value: blockers, sub: blockers ? plural(blockers, "blocker") : "Nothing blocks go-live", tone: blockers ? "danger" : "" })}
-          ${UI.kpi({ label: "Warnings", value: warnings, sub: warnings ? plural(warnings, "warning") : "No warnings", tone: warnings ? "warning" : "" })}
-          ${UI.kpi({ label: "Company state", value: this.word(data.state), sub: data.ready ? "Ready for go-live" : "Not ready for go-live" })}
-        </div>
+        <p style="margin:0 0 var(--space-4);"><strong>${done} of ${areas} areas done</strong> · ${blockers ? plural(blockers, "blocker") : "nothing blocks go-live"} · ${warnings ? plural(warnings, "warning") : "no warnings"} · company state: ${this.esc(this.word(data.state))}</p>
         <p class="help">This is the one setup checklist. Company state, cutover and the go-live proposal are in the Admin app's Go-live tab.</p>
         <h3 class="section-title" style="margin-top:var(--space-4);">Company profile</h3>
         ${canChange ? `
@@ -128,9 +151,9 @@ const SetupView = {
             <span><strong>${this.esc(area.title)}</strong> ${this.badge(area)}</span>
             <span>${this.state(area)}</span>
           </div>
-          <p class="help" style="margin:var(--space-1) 0 0;">${this.esc(area.help)}</p>
+          <p class="help" style="margin:var(--space-1) 0 0;">${this.esc(this.plain(area.help))}</p>
           ${(area.checks || []).some((check) => (check.problems || []).length)
-            ? `<ul class="field-error" style="margin:var(--space-2) 0 0;padding-left:var(--space-4);">${(area.checks || []).flatMap((check) => (check.problems || []).map((problem) => `<li>${this.esc(problem)}</li>`)).join("")}</ul>`
+            ? `<ul class="field-error" style="margin:var(--space-2) 0 0;padding-left:var(--space-4);">${this.problemList([area])}</ul>`
             : ""}
           ${(area.checks || []).some((check) => check.link && !area.ok)
             ? `<div class="btn-row" style="margin-top:var(--space-2);">${(area.checks || []).filter((check) => check.link && !area.ok).map((check) => `<a class="btn btn-sm" href="${this.esc(check.link)}">Go to ${this.esc(check.title || area.title)}</a>`).join("")}</div>`
