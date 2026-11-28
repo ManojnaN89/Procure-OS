@@ -66,8 +66,10 @@ const VendorsView = {
     let rows;
     try {
       rows = await API.getJSON(`/api/vendors${this.status ? `?status=${encodeURIComponent(this.status)}` : ""}`);
-    } catch {
-      wrap.innerHTML = UI.errorState({ title: "Suppliers could not load", text: "Reload the page to try again. If it still fails, tell your administrator." });
+    } catch (error) {
+      wrap.innerHTML = error && error.status === 403
+        ? UI.noAccess({ what: "the suppliers", error })
+        : UI.errorState({ title: "Suppliers could not load", text: "Reload the page to try again. If it still fails, tell your administrator." });
       return;
     }
     if (!document.body.contains(wrap)) return;
@@ -238,7 +240,7 @@ const VendorsView = {
       const orders = ordersResult.status === "fulfilled" ? ordersResult.value.filter((order) => order.supplier_code === id) : [];
       this.drawDetail(container, id, supplierData, profile, terms, contracts, orders);
     } catch (error) {
-      container.innerHTML = `<div class="page-header">${UI.backLink("#/vendors", "Suppliers")}<h1>Supplier ${this.esc(id)}</h1></div>${UI.errorState({
+      container.innerHTML = `<div class="page-header">${UI.backLink("#/vendors", "Suppliers")}<h1>Supplier ${this.esc(id)}</h1></div>${error && error.status === 403 ? UI.noAccess({ what: "this supplier", error }) : UI.errorState({
         title: "This supplier could not load",
         text: error && error.message && !error.message.startsWith("Request failed") ? error.message : "It may not be in the supplier master, or the code in the address is not right.",
         action: '<a class="btn" href="#/vendors">Back to suppliers</a>',
@@ -297,7 +299,8 @@ const VendorsView = {
       value: formatCurrency(supplier.total_spend),
       sub: orders.length ? `${plural(orders.length, "order")} placed with this supplier` : "purchase orders placed with this supplier",
     })];
-    if (score) kpis.push(UI.kpi({ label: "Supplier score", value: `${score.score} of 100`, sub: `price, delivery and quality · ${risk.risk_level || "no"} risk` }));
+    if (score && this.hasEvidence(score)) kpis.push(UI.kpi({ label: "Supplier score", value: `${score.score} of 100`, sub: `price, delivery and quality · ${risk.risk_level || "no"} risk` }));
+    else if (score) kpis.push(UI.kpi({ label: "Supplier score", value: "No deliveries yet", sub: "a score needs delivered orders to judge" }));
     if (Number(supplier.open_flags) > 0) {
       kpis.push(UI.kpi({ label: "Flags to review", value: String(supplier.open_flags), sub: "identity or evidence matches waiting for a person", tone: "danger" }));
     }
@@ -452,6 +455,7 @@ const VendorsView = {
     box.innerHTML = UI.card({
       title: "Documents",
       sub: documents.ok ? "The required evidence is complete." : "This supplier cannot be used until the blocking evidence is fixed.",
+      foot: !supplier.can_add_documents && !supplier.can_verify_documents ? '<p class="help">Your role can read these documents. Adding and checking them is for the purchasing and accounts payable teams.</p>' : "",
       actions: supplier.can_add_documents ? '<button type="button" class="btn btn-sm" id="openDocumentAdd" aria-expanded="false" aria-controls="documentAddWrap">Add document</button>' : "",
       body: `${problemHtml}
         ${rows ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Document</th><th>Number</th><th>Expires</th><th>Scan</th><th>Check</th></tr></thead><tbody>${rows}</tbody></table></div>` : '<p class="cell-muted">No documents are on file.</p>'}
@@ -639,11 +643,20 @@ const VendorsView = {
     });
   },
 
+  /** A score rests on deliveries (or price comparisons); with none it is not shown, so no number is made up from nothing. */
+  hasEvidence(score) {
+    return Number(score.receipts_judged) > 0 || Number(score.received_qty) > 0;
+  },
+
   score(box, supplier) {
     if (!box) return;
     const score = supplier.score;
     const risk = supplier.risk || {};
     if (!score) { box.innerHTML = ""; return; }
+    if (!this.hasEvidence(score)) {
+      box.innerHTML = UI.card({ title: "Supplier score", sub: "The versioned score uses price, delivery and quality evidence.", body: UI.emptyState({ title: "No deliveries yet", text: "There is no score until this supplier has delivered against an order. Nothing is estimated in the meantime.", icon: "ti-truck-delivery", compact: true }) });
+      return;
+    }
     const components = [
       ["Price", score.price, score.weights && score.weights.price, `${this.esc(plural(score.price_items_compared, "item"))} compared; ${this.esc(score.price_gap_pct)}% above the lowest on average`],
       ["Delivery", score.delivery, score.weights && score.weights.delivery, `${this.esc(score.on_time)} of ${this.esc(score.receipts_judged)} deliveries on time; ${this.esc(score.acknowledged_quickly)} of ${this.esc(score.acknowledged)} orders acknowledged quickly`],
