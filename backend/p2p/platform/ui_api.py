@@ -2152,6 +2152,9 @@ def get_receipt(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
         n=no,
     )
     po = _rows(db, "select * from po where no = :n", n=g["po_no"])[0]
+    supplier = db.execute(
+        text("select coalesce(trade_name, legal_name) from supplier where code = :c"), {"c": po["supplier_code"]}
+    ).scalar()
     from p2p.receiving import reversal  # noqa: PLC0415 - the window is read for this receipt only
 
     posted = reversal._posted_on(g)  # noqa: SLF001 - the same day the reversal service counts from
@@ -2167,6 +2170,7 @@ def get_receipt(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
     return {
         "id": g["no"],
         "po_no": g["po_no"],
+        "supplier": supplier,
         "location": g["location_code"],
         "received_at": _iso(g["gate_entry_at"]),
         "received_by": g["received_by"],

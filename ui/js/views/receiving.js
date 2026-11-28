@@ -399,13 +399,8 @@ const ReceivingView = {
     container.innerHTML = `<div class="page-header">${UI.backLink("#/receiving", "Goods receipt")}<h1><span class="doc-no">${this.esc(id)}</span></h1></div>
       <div class="card"><div class="card-body">${UI.loadingState(5, "Loading the receipt…")}</div></div>`;
     let receipt;
-    let order;
     try {
       receipt = await API.getJSON(`/api/receipts/${encodeURIComponent(id)}`);
-      [order] = await Promise.all([
-        API.getJSON(`/api/purchase-orders/${encodeURIComponent(receipt.po_no)}`).catch(() => ({})),
-      ]);
-      receipt.supplier = order.supplier;
     } catch (error) {
       container.innerHTML = `<div class="page-header">${UI.backLink("#/receiving", "Goods receipt")}<h1><span class="doc-no">${this.esc(id)}</span></h1></div>
         ${error && error.status === 403
