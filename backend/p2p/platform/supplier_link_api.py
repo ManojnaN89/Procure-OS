@@ -90,55 +90,78 @@ def _code_box(token: str, masked: str) -> str:
     return (
         f"<p class=note>Answering needs the one-time code we email to {escape(masked)}. "
         f"<button class=plain formaction='/supplier/{escape(token)}/code' formmethod=post formnovalidate>"
-        "Email me a code</button></p><label>One-time code<input name=code inputmode=numeric "
-        "autocomplete=one-time-code maxlength=6 placeholder='Six-digit code'></label>"
+        "Email me a code</button></p><label>One-time code (six digits)<input name=code inputmode=numeric "
+        "autocomplete=one-time-code maxlength=6></label>"
     )
+
+
+_CHOICES = """<script>(function(){var all=document.querySelectorAll('details.choice');
+all.forEach(function(x){x.addEventListener('toggle',function(){if(!x.open)return;
+all.forEach(function(y){if(y!==x)y.open=false});try{sessionStorage.setItem('choice',x.id)}catch(e){}})});
+try{var t=document.getElementById(sessionStorage.getItem('choice')||'');
+if(t&&document.querySelector('main>.note'))t.open=true}catch(e){}})();</script>"""
+
+
+def _line_inputs(prefix: str, lines: list[dict[str, Any]], fields: list[tuple[str, str, str, bool]]) -> str:
+    """One boxed group per order line: its name, then a labelled field for each of (name, label, mode, is date)."""
+    out = []
+    for ln in lines:
+        n = ln["line_no"]
+        inputs = ""
+        for name, label, mode, is_date in fields:
+            value = (ln["promised_date"] or ln["need_by"] or "") if prefix == "accept" and is_date else ""
+            kind = "type=date" if is_date else f"inputmode={mode}"
+            inputs += f"<label for={prefix}_{name}_{n}>{label}</label><input id={prefix}_{name}_{n} name={name}_{n} {kind} value='{value}'>"
+        out.append(f"<fieldset class=line><legend>{n}. {escape(ln['description'])}</legend>{inputs}</fieldset>")
+    return "".join(out)
 
 
 def _respond_form(token: str, po: dict[str, Any], lines: list[dict[str, Any]], note: str = "") -> str:
-    rows = "".join(
-        f"<tr><td>{escape(ln['description'])}</td><td>{escape(format_qty(ln['qty']))} {escape(ln['uom'] or '')}</td>"
-        f"<td>{escape(format_inr(ln['unit_price']))}</td><td>{escape(_day(ln['promised_date'] or ln['need_by']))}</td></tr>"
-        for ln in lines
-    )
-    date_rows = "".join(
-        f"<tr><td>{ln['line_no']}. {escape(ln['description'])}</td>"
-        f"<td><input type=date name=date_{ln['line_no']} value='{(ln['promised_date'] or ln['need_by'] or '')}' "
-        f"aria-label='Delivery date for line {ln['line_no']}'></td></tr>"
+    items = "".join(
+        f"<li><b>{escape(ln['description'])}</b><br>{escape(format_qty(ln['qty']))} {escape(ln['uom'] or '')} at "
+        f"{escape(format_inr(ln['unit_price']))}"
+        + (
+            f", needed by {escape(_day(ln['promised_date'] or ln['need_by']))}"
+            if ln["promised_date"] or ln["need_by"]
+            else ""
+        )
+        + "</li>"
         for ln in lines
     )
     code = _code_box(token, po["masked"])
-    change_rows = "".join(
-        f"<tr><td>{escape(ln['description'])}</td>"
-        f"<td><input type=date name=date_{ln['line_no']} aria-label='New date for line {ln['line_no']}'></td>"
-        f"<td><input name=qty_{ln['line_no']} inputmode=decimal aria-label='New quantity for line {ln['line_no']}'></td>"
-        f"<td><input name=price_{ln['line_no']} inputmode=decimal aria-label='New price for line {ln['line_no']}'></td></tr>"
-        for ln in lines
-    )
     action = f"/supplier/{escape(token)}"
     return (
         (f"<p class=note>{escape(note)}</p>" if note else "")
         + f"<p>{escape(po['company'])} placed order {escape(po['no'])} with you"
         + (f" (version {po['version']})" if po["version"] > 1 else "")
         + f", {escape(format_inr(po['total']))} in all with GST.</p>"
+        f"<ul>{items}</ul>"
         f"<p><a href='/supplier/{escape(token)}/pdf'>This version of the order (PDF)</a></p>"
-        f"<table><tr><th>Item</th><th>Quantity</th><th>Price</th><th>Needed by</th></tr>{rows}</table>"
-        f"<h2>Accept the order</h2><form method=post action='{action}'>"
-        "<p class=muted>The delivery date of each line, as ordered. A date a few days later can be given here; for a "
+        "<h2>What would you like to do?</h2>"
+        f"<details class=choice id=accept open><summary>Accept the order</summary><div><form method=post action='{action}'>"
+        "<p class=muted>The delivery date of each line is as ordered. A date a few days later can be given here; for a "
         "later one, ask for a change.</p>"
-        f"<table><tr><th>Line</th><th>Delivery date</th></tr>{date_rows}</table>"
-        "<label for=note>A note for the buyer (optional)</label><input id=note name=note maxlength=300>"
-        f"{code}<p><button class=ok name=action value=accept>Accept the order</button></p></form>"
-        f"<h2>Ask for a change</h2><form method=post action='{action}'>"
+        + _line_inputs("accept", lines, [("date", "Delivery date", "", True)])
+        + "<label for=note>A note for the buyer (optional)</label><input id=note name=note maxlength=300>"
+        f"{code}<button class=ok name=action value=accept>Accept the order</button></form></div></details>"
+        f"<details class=choice id=change><summary>Ask for a change</summary><div><form method=post action='{action}'>"
         "<p class=muted>Fill in only what you need changed. The buyer accepts or rejects each change; the order stands "
         "as it is until then.</p>"
-        f"<table><tr><th>Item</th><th>New date</th><th>New quantity</th><th>New price</th></tr>{change_rows}</table>"
-        "<label for=creason>Why (the buyer sees it)</label><textarea id=creason name=reason rows=2 maxlength=500></textarea>"
-        f"{code}<p><button class=back name=action value=change>Send the change to the buyer</button></p></form>"
-        f"<h2>Decline the order</h2><form method=post action='{action}'>"
+        + _line_inputs(
+            "change",
+            lines,
+            [
+                ("date", "New date", "", True),
+                ("qty", "New quantity", "decimal", False),
+                ("price", "New price", "decimal", False),
+            ],
+        )
+        + "<label for=creason>Why (the buyer sees it)</label><textarea id=creason name=reason rows=2 maxlength=500></textarea>"
+        f"{code}<button class=back name=action value=change>Send the change to the buyer</button></form></div></details>"
+        f"<details class=choice id=decline><summary>Decline the order</summary><div><form method=post action='{action}'>"
         "<label for=dreason>Why you cannot supply it</label><textarea id=dreason name=reason rows=2 maxlength=500 required></textarea>"
-        f"{code}<p><button class=no name=action value=decline>Decline the order</button></p></form>"
-        "<p class=muted>This link works once. You can also reply to the order email.</p>"
+        f"{code}<button class=no name=action value=decline>Decline the order</button></form></div></details>"
+        "<p class=muted>This link works once. You can also reply to the order email.</p>" + _CHOICES
     )
 
 
@@ -216,8 +239,8 @@ def _form(token: str, link: supplier_links.Link, note: str = "", status: int = 2
         except Stale as error:
             return _stale_page(token, error)
     if link.purpose == "dispatch":
-        return page(f"Dispatch against order {po['no']}", _dispatch_form(token, po, lines, note), status)
-    return page(f"Purchase order {po['no']}", _respond_form(token, po, lines, note), status)
+        return page(f"Dispatch against order {po['no']}", _dispatch_form(token, po, lines, note), status, po["company"])
+    return page(f"Purchase order {po['no']}", _respond_form(token, po, lines, note), status, po["company"])
 
 
 @router.get("/supplier/{token}", response_class=HTMLResponse)

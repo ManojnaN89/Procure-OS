@@ -16,6 +16,7 @@ from fastapi.responses import HTMLResponse
 from sqlalchemy.orm import Session
 
 from p2p.approvals import email_links
+from p2p.formulas.words import count
 from p2p.platform import routing
 from p2p.platform.link_pages import Refused as _Refused
 from p2p.platform.link_pages import bad_link, guard, open_company, page, refuse
@@ -62,8 +63,9 @@ def _form(token: str, data: dict[str, Any], do: str | None, note: str = "") -> H
     code = (
         "<p class=note>Deciding needs the one-time code we email you, or open the request in the app and sign in. "
         f"<button class=plain formaction='/approve/{escape(token)}/code' formmethod=post formnovalidate>"
-        "Email me a code</button></p><input name=code inputmode=numeric autocomplete=one-time-code maxlength=6 "
-        f"placeholder='Six-digit code'><p class=muted>{app}</p>"
+        "Email me a code</button></p><label for=code>One-time code (six digits)</label>"
+        "<input id=code name=code inputmode=numeric autocomplete=one-time-code maxlength=6>"
+        f"<p class=muted>{app}</p>"
         if data["otp"]
         else ""
     )
@@ -76,7 +78,7 @@ def _form(token: str, data: dict[str, Any], do: str | None, note: str = "") -> H
         f"<p>{escape(data['summary'])}</p>"
         + (f"<p>{escape(data['justification'])}</p>" if data["justification"] else "")
         + f"<table><tr><th>Item</th><th>Quantity</th><th>Amount</th></tr>{rows}</table>"
-        f"<table class=facts><tr><td>Estimated total</td><td><b>{escape(data['total_inr'])}</b></td></tr>"
+        f"<table class=facts><tr><td>Estimated total</td><td><b>{escape(data['total_inr'])}</b> ({escape(count(data['line_count'], 'line'))})</td></tr>"
         f"<tr><td>Budget</td><td>{escape(data['budget'])}</td></tr>"
         f"<tr><td>Why you</td><td>{escape(data['why'])}</td></tr></table>"
         + (f"<p class=note>{escape(note)}</p>" if note else "")
@@ -86,7 +88,7 @@ def _form(token: str, data: dict[str, Any], do: str | None, note: str = "") -> H
         + "".join(_BUTTONS[a] for a in actions)
         + "</p></form><p class=muted>This link works once. To change a quantity, open the request in the app.</p>"
     )
-    return _page(f"Request {data['no']}", body)
+    return _page(f"Request {data['no']}", body, company=data["company"])
 
 
 @router.get("/approve/{token}", response_class=HTMLResponse)

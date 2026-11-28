@@ -18,10 +18,9 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from p2p.approvals.email_links import EXPIRES_DAYS, LinkError
-from p2p.config import get_settings
 from p2p.formulas.money import format_inr, format_qty
 from p2p.formulas.words import count
-from p2p.platform import audit, notifications, outbox
+from p2p.platform import audit, email_layout, notifications, outbox, public_url
 from p2p.platform.signing import SignatureError, Signer
 from p2p.receiving import services
 
@@ -72,7 +71,7 @@ def read(token: str, *, now: float | None = None) -> ServiceLink:
 
 
 def url(tenant: str, po_no: str, line_no: int, user_id: int, seen: int) -> str:
-    return f"{get_settings().public_base_url.rstrip('/')}/confirm-service/{make(tenant, po_no, line_no, user_id, seen)}"
+    return f"{public_url.base()}/confirm-service/{make(tenant, po_no, line_no, user_id, seen)}"
 
 
 def summary(db: Session, link: ServiceLink) -> dict[str, Any]:
@@ -106,27 +105,35 @@ def confirm(db: Session, link: ServiceLink, basis: str, value: Decimal, remarks:
 
 
 def compose(
-    tenant: str, lines: list[dict[str, Any]], user_id: int, counts: dict[tuple[str, int], int]
+    tenant: str,
+    lines: list[dict[str, Any]],
+    user_id: int,
+    counts: dict[tuple[str, int], int],
+    company: str = "",
 ) -> tuple[str, str]:
     """The email: each service still to confirm, with its link. A plain template; no model writes any of it."""
     text_parts = ["Please confirm the services below were done (fully or in part). Each link works once.", ""]
-    rows = ""
-    for ln in lines:
-        what = f"{ln['description']} from {ln['supplier']} on {ln['po_no']}"
-        done = f"{format_qty(ln['received_qty'])} of {format_qty(ln['qty'])} {ln['uom'] or ''} confirmed so far".strip()
+    blocks = ""
+    for line in lines:
+        what = f"{line['description']} from {line['supplier']} on {line['po_no']}"
+        done = f"{format_qty(line['received_qty'])} of {format_qty(line['qty'])} {line['uom'] or ''} confirmed so far".strip()
         try:
-            href = url(tenant, ln["po_no"], ln["line_no"], user_id, counts[(ln["po_no"], ln["line_no"])])
+            href = url(tenant, line["po_no"], line["line_no"], user_id, counts[(line["po_no"], line["line_no"])])
         except LinkError:  # no signing secret: confirm in the app
             href = ""
-        text_parts += [f"- {what} ({format_inr(ln['amount'])}): {done}", f"  {href or 'Confirm it in the app.'}"]
-        link = f"<a href='{escape(href)}'>Confirm</a>" if href else "Confirm it in the app"
-        rows += f"<tr><td>{escape(what)}</td><td>{escape(format_inr(ln['amount']))}</td><td>{escape(done)}</td><td>{link}</td></tr>"
+        text_parts += [f"- {what} ({format_inr(line['amount'])}): {done}", f"  {href or 'Confirm it in the app.'}"]
+        action = email_layout.button(href, "Confirm this service") if href else "<p>Confirm it in the app.</p>"
+        blocks += (
+            f"<p style='margin:0 0 4px'><b>{escape(line['description'])}</b><br>from {escape(line['supplier'])} on order "
+            f"{escape(line['po_no'])}, {escape(format_inr(line['amount']))}<br>{escape(done)}</p>"
+            f"<p style='margin:0 0 20px'>{action}</p>"
+        )
     text_parts += ["", f"The links expire in {EXPIRES_DAYS} days. Opening a link confirms nothing."]
-    html = (
-        "<div style='font-family:system-ui,sans-serif;font-size:14px;color:#1d2733;max-width:640px'>"
-        f"<p>{escape(text_parts[0])}</p><table cellpadding='6' border='1' style='border-collapse:collapse'>"
-        f"<tr><th>Service</th><th>Order value</th><th>So far</th><th></th></tr>{rows}</table>"
-        f"<p style='color:#6b7785;font-size:12px'>{escape(text_parts[-1])}</p></div>"
+    html = email_layout.wrap(
+        f"Please confirm {count(len(lines), 'service')}",
+        f"<p style='margin:0 0 16px'>{escape(text_parts[0])}</p>{blocks}",
+        company=company,
+        footer=text_parts[-1],
     )
     return "\n".join(text_parts), html
 
@@ -149,7 +156,7 @@ def ask_requesters(db: Session, tenant: str, *, dry_run: bool = False) -> list[t
         if dry_run:
             continue
         counts = {(ln["po_no"], ln["line_no"]): _count(db, ln["po_no"], ln["line_no"]) for ln in lines}
-        body, html = compose(tenant, lines, uid, counts)
+        body, html = compose(tenant, lines, uid, counts, notifications.company_name(db))
         subject = f"Please confirm {count(len(lines), 'service')}"
         outbox.queue_email(
             db, to=address, subject=subject, body=body,

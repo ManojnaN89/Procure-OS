@@ -29,7 +29,13 @@ STYLE = (
     "--canvas:#F6F6F3;--surface:#fff;--surface-muted:#FBFBF9;--hover:#F4F4F0;"
     "--success:#1F7A44;--success-dark:#1A6B3A;--success-soft:#E3F1E7;"
     "--danger:#B8322A;--danger-dark:#A1261E;"
-    "--warning:#B26B00;--warning-soft:#FAEED3;--warning-text:#855000;--placeholder:#8C9198;--on-color:#fff}"
+    "--warning:#B26B00;--warning-soft:#FAEED3;--warning-text:#855000;--placeholder:#8C9198;--on-color:#fff;"
+    "--link:#0B5F6A;color-scheme:light dark}"
+    # The same tokens for a phone set to dark (ui/css/tokens.css, dark).
+    "@media (prefers-color-scheme:dark){:root{--brand-soft:#12383D;--ring:rgba(108,195,206,.4);"
+    "--text:#ECEDEE;--text-2:#C9CDD1;--muted:#9AA1A8;--border:#2E3235;--border-strong:#454A4F;"
+    "--canvas:#121415;--surface:#1B1E20;--surface-muted:#22262A;--hover:#262A2E;--link:#6CC3CE;"
+    "--success-soft:#17301F;--success-dark:#7FD39B;--warning-soft:#3A2E12;--warning-text:#F0C674;--placeholder:#7C838A}}"
     # Geist, the app's face, served by this same backend; any machine without it falls back to the system sans.
     "@font-face{font-family:Geist;font-style:normal;font-weight:400;font-display:swap;"
     "src:url('/vendor/geist/geist-sans-latin-400-normal.woff2') format('woff2')}"
@@ -61,7 +67,7 @@ STYLE = (
     # a note or a done callout sits ahead of them.
     "main>p:first-of-type:not(.note):not(.done):not(.muted),main>p.note+p:not(.note):not(.done):not(.muted),"
     "main>p.done+p:not(.muted){font-size:15px;line-height:1.5}"
-    "a{color:var(--brand);text-decoration:underline;text-underline-offset:2px}a:hover{color:var(--brand-hover)}"
+    "a{color:var(--link);text-decoration:underline;text-underline-offset:2px}a:hover{color:var(--brand-hover)}"
     "ul{margin:0 0 12px;padding-left:20px}li{margin-bottom:4px}"
     # Tables: a quiet working table, amounts right, a fact list with the amount prominent.
     "table{width:100%;border-collapse:collapse;margin:8px 0 16px;font-size:14px;font-variant-numeric:tabular-nums}"
@@ -85,8 +91,21 @@ STYLE = (
     "button:focus-visible{outline:2px solid var(--brand);outline-offset:2px}"
     ".ok{background:var(--success);border-color:var(--success);color:var(--on-color)}.ok:hover{background:var(--success-dark)}"
     ".no{background:var(--danger);border-color:var(--danger);color:var(--on-color)}.no:hover{background:var(--danger-dark)}"
-    ".plain{background:var(--brand-soft);border-color:var(--brand-soft);color:var(--brand)}"
+    ".plain{background:var(--brand-soft);border-color:var(--brand-soft);color:var(--link)}"
     ".plain:hover{background:rgba(11,95,106,.18);border-color:rgba(11,95,106,.18)}"
+    # One choice at a time (supplier answer): each choice is a closed card that opens its own form.
+    "details.choice{margin:0 0 10px;border:1px solid var(--border-strong);border-radius:8px;background:var(--surface)}"
+    "details.choice[open]{border-color:var(--brand);box-shadow:0 0 0 1px var(--brand)}"
+    "details.choice>summary{display:flex;align-items:center;min-height:44px;padding:10px 14px;font-weight:600;"
+    "cursor:pointer;list-style:none}details.choice>summary::-webkit-details-marker{display:none}"
+    "details.choice>summary:focus-visible{outline:2px solid var(--brand);outline-offset:2px}"
+    "details.choice>summary::after{content:'+';margin-left:auto;color:var(--muted);font-size:18px}"
+    "details.choice[open]>summary::after{content:'−'}"
+    "details.choice>div{padding:0 14px 8px}"
+    # One line (a fact or a changed value) per field, for a form that must not scroll sideways on a phone.
+    "fieldset.line{margin:0 0 12px;padding:10px 12px;border:1px solid var(--border);border-radius:8px;min-width:0}"
+    "fieldset.line legend{padding:0 4px;font-weight:600}fieldset.line label{margin:8px 0 4px;font-weight:400;"
+    "color:var(--muted);font-size:13px}fieldset.line input{margin-bottom:4px}"
     # A callout on the amber note, the green done, the fine print.
     ".muted{color:var(--muted);font-size:12.5px;line-height:18px}"
     ".note{margin:0 0 12px;padding:10px 12px;background:var(--warning-soft);color:var(--warning-text);"
@@ -97,7 +116,8 @@ STYLE = (
     "border:1px solid rgba(31,122,68,.25);border-left:4px solid var(--success);border-radius:8px}"
     # On a phone a table scrolls inside the card rather than stretching the page; inputs keep a usable width.
     "@media (max-width:480px){table{display:block;overflow-x:auto}"
-    "td input{margin-bottom:0;min-width:120px}td input[type=date]{min-width:130px}}"
+    "td input{margin-bottom:0;min-width:120px}td input[type=date]{min-width:130px}"
+    "textarea,input,select{font-size:16px}}"
     "@media (min-width:481px){main{margin:0 auto 32px;padding:28px}"
     "button{display:inline-block;width:auto;margin:0 8px 8px 0}}"
 )
@@ -109,12 +129,14 @@ class Refused(Exception):
         self.status, self.message = status, message
 
 
-def page(title: str, body: str, status: int = 200) -> HTMLResponse:
+def page(title: str, body: str, status: int = 200, company: str = "") -> HTMLResponse:
+    """A link page. The company the page is about is the first thing in it (else the product's name)."""
     html = (
         "<!doctype html><html lang=en><head><meta charset=utf-8>"
         "<meta name=viewport content='width=device-width,initial-scale=1'>"
+        "<meta name=color-scheme content='light dark'>"
         f"<title>{escape(title)}</title><style>{STYLE}</style></head><body>"
-        "<header><b aria-hidden=true>P</b>ProcureOS</header>"
+        f"<header><b aria-hidden=true>P</b>{escape(company or 'ProcureOS')}</header>"
         f"<main><h1>{escape(title)}</h1>{body}</main></body></html>"
     )
     return HTMLResponse(html, status_code=status, headers=HEADERS)

@@ -886,6 +886,7 @@ def _run(ctx: Any) -> Outcome:
                 ) as page:
                     page.goto(order_link(no))
                     code = code_for(no, page)
+                    page.locator("summary", has_text="Ask for a change").click()  # one choice opens at a time
                     change = page.locator("form", has=page.locator("button[value=change]"))
                     change.locator("input[name=date_1]").fill(new_date.isoformat())
                     page.locator("#creason").fill("The seals are in our next lot")
