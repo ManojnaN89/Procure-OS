@@ -12,14 +12,14 @@ from p2p.agents import planning
 from p2p.approvals.workflow import org_code_of
 from p2p.formulas.money import format_inr, format_qty
 from p2p.platform import ratelimit, routing
-from p2p.platform.permissions import can_anywhere, require
+from p2p.platform.permissions import can_anywhere, require, require_any
 from p2p.platform.sod import user
 from p2p.receiving.stock import StockError
 from p2p.requests import material
 
 router = APIRouter(prefix="/api/material-requests", tags=["material requests"])
 Db = Annotated[Session, Depends(routing.tenant_session)]
-Viewer = Annotated[routing.TenantContext, Depends(require("stock.view"))]
+Viewer = Annotated[routing.TenantContext, Depends(require_any("stock.view", "material.manage", what="see stock"))]
 Requester = Annotated[routing.TenantContext, Depends(require("request.view_own"))]
 Store = Annotated[routing.TenantContext, Depends(require("material.manage"))]
 QTY_FIELDS = (

@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 from p2p.formulas.calendar import business_today
 from p2p.formulas.money import format_qty
 from p2p.platform import proposals, routing
-from p2p.platform.permissions import can_anywhere, require
+from p2p.platform.permissions import can_anywhere, reads, require
 from p2p.receiving import erp_receipts, excess, quality, returns
 
 router = APIRouter(tags=["goods receipt and returns"])
@@ -53,7 +53,7 @@ def _call[T](call: Callable[[], T]) -> T:
 # ---- goods above the order -------------------------------------------------------------------
 
 
-@router.get("/api/receipt-excess")
+@router.get("/api/receipt-excess", dependencies=[reads("receiving")])
 def list_excess(db: Db, ctx: Ctx, open: bool = False) -> list[dict[str, Any]]:
     del ctx
     return [
@@ -124,7 +124,7 @@ def _line_out(line: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-@router.get("/api/returns")
+@router.get("/api/returns", dependencies=[reads("receiving")])
 def list_returns(db: Db, ctx: Ctx, status: str | None = None) -> list[dict[str, Any]]:
     del ctx
     return [
@@ -146,7 +146,7 @@ def list_returns(db: Db, ctx: Ctx, status: str | None = None) -> list[dict[str, 
     ]
 
 
-@router.get("/api/returns/{no}")
+@router.get("/api/returns/{no}", dependencies=[reads("receiving")])
 def get_return(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
     del ctx
     found = _call(lambda: returns.detail(db, no))

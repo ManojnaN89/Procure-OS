@@ -40,7 +40,18 @@ from p2p.orders import dispatch, dispatch_notes, quotes, supplier_links, version
 from p2p.orders import service as orders  # noqa: F401 - registers the price-variance proposal executor
 from p2p.orders import workflow as po_workflow
 from p2p.platform import audit, quote_api, ratelimit, routing, sod
-from p2p.platform.permissions import PermissionDenied, can, can_anywhere, need, need_any, require
+from p2p.platform.permissions import (
+    SCREENS,
+    PermissionDenied,
+    can,
+    can_any,
+    can_anywhere,
+    need,
+    need_any,
+    need_screen,
+    reads,
+    require,
+)
 from p2p.platform.rows import rows as _rows
 from p2p.platform.tokens import decode_access_token
 from p2p.receiving import goods, transfers
@@ -250,7 +261,7 @@ def briefing(db: Db, ctx: Ctx) -> dict[str, Any]:
         "top_priority_signal": _notification(ranked[0]) if ranked else None,
         "signal_counts": counts,
         "total_unresolved": len(rows),
-        "total_spend": _ordered_value(db),
+        "total_spend": _ordered_value(db) if can_any(db, ctx.user_id, *SCREENS["dashboard"]) else None,
     }
 
 
@@ -283,9 +294,13 @@ _TRAIL_SQL = (
 def trail(
     db: Db, ctx: Ctx, session_id: str | None = None, agent: str | None = None, limit: int = 100
 ) -> list[dict[str, Any]]:
-    # Everything the company's agents did. The interface sends its chat session, but agents also work on their own.
-    extra = " and r.agent = :agent" if agent else ""
-    rows = _rows(db, f"{_TRAIL_SQL}{extra} order by s.id desc limit :n", agent=agent, n=min(limit, 500))  # noqa: S608
+    # Everything the company's agents did. The interface sends its chat session, but agents also work on their own: a
+    # person reads their own chat session (its id is theirs alone), the whole trail is for those who decide on agent work.
+    if not session_id:
+        need_screen(db, ctx.user_id, "trail")
+    extra = (" and r.agent = :agent" if agent else "") + (" and r.thread_id = :sid" if session_id else "")
+    params = {k: v for k, v in (("agent", agent), ("sid", session_id)) if v}
+    rows = _rows(db, f"{_TRAIL_SQL}{extra} order by s.id desc limit :n", n=min(limit, 500), **params)  # noqa: S608
     return [_trail_row(r) for r in rows]
 
 
@@ -310,6 +325,14 @@ def dashboard(db: Db, ctx: Ctx) -> dict[str, Any]:
     def count(sql: str) -> int:
         return int(db.execute(text(sql)).scalar_one())
 
+    requests = {
+        "draft_requisitions": by_status.get("draft", 0) + by_status.get("returned", 0),
+        "pending_requisitions": by_status.get("submitted", 0),
+        "approved_requisitions": by_status.get("approved", 0),
+        "rejected_requisitions": by_status.get("rejected", 0),
+    }
+    if not can_any(db, ctx.user_id, *SCREENS["dashboard"]):
+        return {**requests, "company_figures": False}  # orders, spend and invoices are for those who run the flow
     spend = {
         r["name"]: str(r["amount"])
         for r in _rows(
@@ -322,10 +345,8 @@ def dashboard(db: Db, ctx: Ctx) -> dict[str, Any]:
     }
     return {
         "open_rfqs": count("select count(*) from rfq where status in ('draft', 'sent')"),
-        "draft_requisitions": by_status.get("draft", 0) + by_status.get("returned", 0),
-        "pending_requisitions": by_status.get("submitted", 0),
-        "approved_requisitions": by_status.get("approved", 0),
-        "rejected_requisitions": by_status.get("rejected", 0),
+        **requests,
+        "company_figures": True,
         "purchase_orders": count(f"select count(*) from po where {_ORDERED}"),  # noqa: S608
         "vendors": count("select count(*) from supplier where status = 'active'"),
         "total_po_value": _ordered_value(db),
@@ -355,6 +376,9 @@ _VENDOR = """
 """
 
 
+_SUPPLIER_NAME_FIELDS = ("id", "name", "status", "active", "prospect")
+
+
 def _vendor(r: dict[str, Any]) -> dict[str, Any]:
     return {
         "id": r["id"],
@@ -374,15 +398,22 @@ def _vendor(r: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-@router.get("/vendors")
+@router.get("/vendors", dependencies=[reads("supplier_names")])
 def list_vendors(db: Db, ctx: Ctx, status: str | None = None) -> list[dict[str, Any]]:
-    """Every supplier, or those of one status (`?status=prospect`)."""
-    if status:
-        return [_vendor(r) for r in _rows(db, _VENDOR + " where s.status = :s order by 2", s=status)]
-    return [_vendor(r) for r in _rows(db, _VENDOR + " order by 2")]
+    """Every supplier, or those of one status (`?status=prospect`). Someone who works from a supplier's name (an invoice,
+    a statement, a budget line) but holds no supplier permission gets the name and status, not the spend or contacts."""
+    rows = (
+        _rows(db, _VENDOR + " where s.status = :s order by 2", s=status)
+        if status
+        else _rows(db, _VENDOR + " order by 2")
+    )
+    found = [_vendor(r) for r in rows]
+    if can_any(db, ctx.user_id, *SCREENS["suppliers"]):
+        return found
+    return [{k: v for k, v in f.items() if k in _SUPPLIER_NAME_FIELDS} for f in found]
 
 
-@router.get("/vendors/{vendor_id}")
+@router.get("/vendors/{vendor_id}", dependencies=[reads("suppliers")])
 def get_vendor(vendor_id: str, db: Db, ctx: Ctx) -> dict[str, Any]:
     rows = _rows(db, _VENDOR + " where s.code = :c", c=vendor_id)
     if not rows:
@@ -478,7 +509,7 @@ def _qty(value: Decimal | None) -> str | None:
     return None if value is None else format_qty(value)
 
 
-@router.get("/inventory")
+@router.get("/inventory", dependencies=[reads("stock_read")])
 def inventory(db: Db, ctx: Ctx, location: str | None = None, status: str | None = None) -> dict[str, Any]:
     lines = stock_levels(db, location=location)
     counts: dict[str, int] = {}
@@ -614,7 +645,7 @@ _WAITING = (
 )
 
 
-@router.get("/requisitions")
+@router.get("/requisitions", dependencies=[reads("requests")])
 def list_requisitions(db: Db, ctx: Ctx) -> list[dict[str, Any]]:
     me = approvals.org_code_of(db, ctx.user_id)
     sql = (
@@ -807,8 +838,8 @@ def _may_view_allocations(db: Db, user_id: int, req: dict[str, Any]) -> bool:
     return bool(me and me == (req["requester"] or req["owner_code"]) and can(db, user_id, "request.view_own", **scope))
 
 
-@router.get("/requests/{no}")  # the same page by the name the block 6 interface uses
-@router.get("/requisitions/{no}")
+@router.get("/requests/{no}", dependencies=[reads("requests")])  # the same page by the name the block 6 interface uses
+@router.get("/requisitions/{no}", dependencies=[reads("requests")])
 def get_requisition(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
     rows = _rows(
         db,
@@ -1222,7 +1253,7 @@ def _rfq_for(r: dict[str, Any], requests: int | None = None) -> str:
     return str(r["request_no"])
 
 
-@router.get("/rfqs")
+@router.get("/rfqs", dependencies=[reads("quotations")])
 def list_rfqs(db: Db, ctx: Ctx, kind: str | None = None) -> list[dict[str, Any]]:
     rows = _rows(
         db,
@@ -1260,7 +1291,7 @@ def list_rfqs(db: Db, ctx: Ctx, kind: str | None = None) -> list[dict[str, Any]]
     ]
 
 
-@router.get("/rfqs/{no}")
+@router.get("/rfqs/{no}", dependencies=[reads("quotations")])
 def get_rfq(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
     rows = _rows(
         db,
@@ -1378,7 +1409,7 @@ def get_rfq(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
     }
 
 
-@router.get("/rfqs/{no}/quote-form")
+@router.get("/rfqs/{no}/quote-form", dependencies=[reads("quotations")])
 def rfq_quote_form(no: str, db: Db, ctx: Ctx) -> Response:
     """The Excel quote form: the same sheet the invitation mail carries, for a buyer to download and hand out."""
     found = _rows(db, "select * from rfq where no = :n", n=no)
@@ -1697,7 +1728,7 @@ def award_rfq(
     }
 
 
-@router.get("/rfqs/{no}/suppliers/{supplier_code}/pdf")
+@router.get("/rfqs/{no}/suppliers/{supplier_code}/pdf", dependencies=[reads("quotations")])
 def rfq_pdf(no: str, supplier_code: str, db: Db, ctx: Ctx) -> Response:
     """The quotation request as a printable PDF for one supplier that was asked."""
     try:
@@ -1743,13 +1774,13 @@ _PO_SELECT = (
 )
 
 
-@router.get("/purchase-orders")
+@router.get("/purchase-orders", dependencies=[reads("orders_read")])
 def list_purchase_orders(db: Db, ctx: Ctx) -> list[dict[str, Any]]:
     rows = _rows(db, _PO_SELECT + " order by p.created_at desc, p.no desc limit 500")
     return [{**_po(r), "waiting_for": r["waiting_for"]} for r in rows]
 
 
-@router.get("/purchase-orders/{no}")
+@router.get("/purchase-orders/{no}", dependencies=[reads("orders_read")])
 def get_purchase_order(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
     rows = _rows(db, _PO_SELECT + " where p.no = :n", n=no)
     if not rows:
@@ -1999,7 +2030,7 @@ def _late(line: dict[str, Any], today: date) -> bool:
     return due is not None and due < today and Decimal(line["received_qty"]) < Decimal(line["qty"])
 
 
-@router.get("/receiving/waiting")
+@router.get("/receiving/waiting", dependencies=[reads("receiving")])
 def goods_waiting(db: Db, ctx: Ctx) -> list[dict[str, Any]]:
     """Orders sent to suppliers that still have goods to come."""
     orders_ = _rows(
@@ -2059,7 +2090,7 @@ def goods_waiting(db: Db, ctx: Ctx) -> list[dict[str, Any]]:
     return sorted(out, key=lambda o: min((ln["due"] for ln in o["lines"] if ln["due"]), default="9999-12-31"))
 
 
-@router.get("/receipts")
+@router.get("/receipts", dependencies=[reads("receiving")])
 def list_receipts(db: Db, ctx: Ctx) -> list[dict[str, Any]]:
     rows = _rows(
         db,
@@ -2097,7 +2128,7 @@ def _can_inspect(db: Session, ctx: routing.TenantContext, g: dict[str, Any]) -> 
     return goods.conflict_of(db, dict(po), ctx.user_id) is None
 
 
-@router.get("/receipts/{no}")
+@router.get("/receipts/{no}", dependencies=[reads("receiving")])
 def get_receipt(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
     rows = _rows(db, "select * from goods_receipt where no = :n", n=no)
     if not rows:
@@ -2443,7 +2474,7 @@ _CONTRACT = (
 )
 
 
-@router.get("/contracts")
+@router.get("/contracts", dependencies=[reads("contracts")])
 def list_contracts(db: Db, ctx: Ctx) -> list[dict[str, Any]]:
     rows = _rows(db, _CONTRACT + " order by c.status = 'active' desc, c.valid_to desc nulls last, c.code")
     return [_contract_json(c, contract_usage.usage(db, c["code"])) for c in rows]
@@ -2460,7 +2491,7 @@ def _activation_refused(db: Session, code: str, user_id: int) -> str | None:
     return None
 
 
-@router.get("/contracts/{code}")
+@router.get("/contracts/{code}", dependencies=[reads("contracts")])
 def get_contract(code: str, db: Db, ctx: Ctx) -> dict[str, Any]:
     rows = _rows(db, _CONTRACT + " where c.code = :c", c=code)
     if not rows:
@@ -2556,13 +2587,17 @@ for _name in ("payments",):
     def _detail(item_id: int, db: Db, ctx: Ctx) -> None:
         raise HTTPException(404, "Not found")
 
-    router.add_api_route(f"/{_name}", _list, methods=["GET"], name=f"list_{_name}")
-    router.add_api_route(f"/{_name}/{{item_id}}", _detail, methods=["GET"], name=f"get_{_name}")
+    router.add_api_route(f"/{_name}", _list, methods=["GET"], name=f"list_{_name}", dependencies=[reads("payments")])
+    router.add_api_route(
+        f"/{_name}/{{item_id}}", _detail, methods=["GET"], name=f"get_{_name}", dependencies=[reads("payments")]
+    )
 
 
 @router.get("/search")
 def search(db: Db, ctx: Ctx, q: str = Query(..., min_length=1)) -> list[dict[str, Any]]:
     like = f"%{q}%"
+    if not can_any(db, ctx.user_id, *SCREENS["suppliers"]):
+        return []  # the search finds suppliers only; a person who may not see suppliers finds nothing
     vendors = _rows(db, _VENDOR + " where s.legal_name ilike :q or s.trade_name ilike :q order by 2 limit 5", q=like)
     return [{"type": "vendor", "id": v["id"], "label": v["name"], "meta": v["category"]} for v in vendors]
 

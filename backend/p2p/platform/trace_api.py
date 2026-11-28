@@ -13,20 +13,21 @@ from sqlalchemy.orm import Session
 
 from p2p.formulas.calendar import business_today
 from p2p.platform import plan_tracker, routing
+from p2p.platform.permissions import reads
 
 router = APIRouter(prefix="/api/trace", tags=["trace"])
 Db = Annotated[Session, Depends(routing.tenant_session)]
 Ctx = Annotated[routing.TenantContext, Depends(routing.tenant_context)]
 
 
-@router.get("/plan")
+@router.get("/plan", dependencies=[reads("plan")])
 def plan_tracker_lines(db: Db, ctx: Ctx, plan_no: str | None = None) -> dict[str, Any]:
     """One row per open plan line: the seven stages, the record of each, and who it waits on."""
     rows = plan_tracker.lines(db, plan_no=plan_no)
     return {"lines": rows, "count": len(rows), "as_of": business_today().isoformat()}
 
 
-@router.get("/chain/{kind}/{no}")
+@router.get("/chain/{kind}/{no}", dependencies=[reads("trace")])
 def trace_chain(db: Db, ctx: Ctx, kind: str, no: str, soft: bool = False) -> dict[str, Any]:
     """One record's trace: the plan line it came from, every stage it reached, and where it stands.
 
@@ -41,7 +42,7 @@ def trace_chain(db: Db, ctx: Ctx, kind: str, no: str, soft: bool = False) -> dic
         raise HTTPException(404, str(exc)) from None
 
 
-@router.get("/next/{kind}/{no}")
+@router.get("/next/{kind}/{no}", dependencies=[reads("trace")])
 def trace_next(db: Db, ctx: Ctx, kind: str, no: str, soft: bool = False) -> dict[str, Any]:
     """What happens next for that record, in one plain sentence, and the screen the person opens.
 

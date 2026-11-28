@@ -12,7 +12,7 @@ from p2p.formulas.calendar import business_today
 from p2p.formulas.scope import Scope
 from p2p.masters import categories, prospects, regions
 from p2p.platform import routing
-from p2p.platform.permissions import require
+from p2p.platform.permissions import reads, require
 from p2p.platform.sod import user
 from p2p.sourcing import prospects as rfq_prospects
 
@@ -94,7 +94,7 @@ def clear_flag(
         raise _http(exc) from None
 
 
-@router.get("/vendors/{code}/identity")
+@router.get("/vendors/{code}/identity", dependencies=[reads("suppliers")])
 def identity(code: str, db: Db, ctx: Ctx) -> dict[str, Any]:
     found = prospects.identity(db, code)
     if not found:
@@ -102,7 +102,7 @@ def identity(code: str, db: Db, ctx: Ctx) -> dict[str, Any]:
     return {**found, "methods": prospects.methods(db)}
 
 
-@router.get("/rfqs/{no}/prospects")
+@router.get("/rfqs/{no}/prospects", dependencies=[reads("quotations")])
 def rfq_prospect_choices(no: str, db: Db, ctx: Ctx) -> list[dict[str, Any]]:
     return rfq_prospects.prospects_for(db, no)
 
@@ -119,7 +119,7 @@ def invite_prospect(
         raise _http(exc) from None
 
 
-@router.get("/vendors/{code}/categories")
+@router.get("/vendors/{code}/categories", dependencies=[reads("suppliers")])
 def vendor_categories(code: str, db: Db, ctx: Ctx) -> list[dict[str, Any]]:
     return categories.categories_of(db, code)
 

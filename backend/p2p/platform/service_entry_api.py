@@ -15,9 +15,9 @@ from p2p.approvals.email_links import LinkError
 from p2p.approvals.workflow import org_code_of
 from p2p.formulas.calendar import business_today
 from p2p.formulas.money import format_inr, format_qty
-from p2p.platform import permissions, proposals, ratelimit, routing
+from p2p.platform import notifications, permissions, proposals, ratelimit, routing
 from p2p.platform.link_pages import Refused, open_company, page
-from p2p.platform.permissions import can_anywhere, require
+from p2p.platform.permissions import can_anywhere, reads, require
 from p2p.receiving import goods, reversal, service_links, services, unordered
 
 router = APIRouter(tags=["services and unordered receipts"])
@@ -167,7 +167,7 @@ def _refused(message: str, status: int = 409) -> HTMLResponse:
     return page("This link cannot be used", f"<p>{escape(message)}</p>", status)
 
 
-def _form(token: str, line: dict[str, Any], note: str = "") -> HTMLResponse:
+def _form(token: str, line: dict[str, Any], company: str, note: str = "") -> HTMLResponse:
     body = (
         f"<p>{escape(line['description'])} from {escape(line['supplier'])} on order {escape(line['po_no'])}.</p>"
         "<table><tr><th>Ordered</th><th>Confirmed so far</th><th>Order value</th></tr>"
@@ -176,13 +176,14 @@ def _form(token: str, line: dict[str, Any], note: str = "") -> HTMLResponse:
         + (f"<p class=note>{escape(note)}</p>" if note else "")
         + f"<form method=post action='/confirm-service/{escape(token)}'>"
         "<p class=muted>How much of it was done? Give a percentage of the order, a quantity, or an amount in rupees.</p>"
-        "<p><select name=basis><option value=pct>Percent of the order</option><option value=qty>Quantity</option>"
-        "<option value=amount>Amount (Rs)</option></select></p><input name=value inputmode=decimal required "
-        "placeholder='For example 100'><p class=muted>Remarks (optional)</p><textarea name=remarks rows=2 maxlength=500>"
+        "<label for=basis>Measured as</label><select id=basis name=basis><option value=pct>Percent of the order</option>"
+        "<option value=qty>Quantity</option><option value=amount>Amount (Rs)</option></select>"
+        "<label for=value>How much (for example 100)</label><input id=value name=value inputmode=decimal required>"
+        "<label for=remarks>Remarks (optional)</label><textarea id=remarks name=remarks rows=2 maxlength=500>"
         "</textarea><p><button class=ok>Confirm</button></p></form>"
         "<p class=muted>This link works once. Opening it confirms nothing.</p>"
     )
-    return page(f"Confirm a service ({line['po_no']})", body)
+    return page(f"Confirm a service ({line['po_no']})", body, company=company)
 
 
 @router.get("/confirm-service/{token}", response_class=HTMLResponse)
@@ -191,7 +192,7 @@ def show_service_link(token: str, request: Request) -> HTMLResponse:
         link = _link(token, request)
         open_company(link.tenant)
         with Session(routing.engine_for(link.tenant)) as db:
-            return _form(token, service_links.summary(db, link))
+            return _form(token, service_links.summary(db, link), notifications.company_name(db))
     except LinkError as exc:
         return _refused(str(exc), 400)
     except Refused as error:
@@ -243,7 +244,7 @@ def _unordered_json(r: dict[str, Any], db: Session, user_id: int) -> dict[str, A
     }  # fmt: skip
 
 
-@router.get("/api/unordered-receipts")
+@router.get("/api/unordered-receipts", dependencies=[reads("unordered")])
 def list_unordered(db: Db, ctx: Ctx, status: str | None = None, open_only: bool = False) -> list[dict[str, Any]]:
     return [_unordered_json(r, db, ctx.user_id) for r in unordered.listing(db, status=status, open_only=open_only)]
 

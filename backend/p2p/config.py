@@ -16,7 +16,7 @@ class Settings(BaseSettings):
     jwt_secret: str = ""
     smtp_host: str = "127.0.0.1"  # not "localhost": on some machines that name adds 0.2 s to every new connection
     smtp_port: int = 1025
-    public_base_url: str = "http://127.0.0.1:8000"  # where the links in emails point (approval links)
+    public_base_url: str = ""  # where the links in emails point; empty means this server's own port (platform/public_url.py)
     mail_domain: str = "cbcpl.example"  # replies come back to name+TAG@this domain
     mailpit_url: str = "http://127.0.0.1:8025"
     imap_host: str = ""  # set these four to read a real mailbox instead of Mailpit
@@ -43,6 +43,7 @@ class Settings(BaseSettings):
     login_ip_window_seconds: int = 600
     upload_max_per_minute: int = 30  # per signed-in person
     model_calls_max_per_minute: int = 20  # per signed-in person: the assistant, explain-this-invoice
+    api_docs: bool = False  # true (API_DOCS=true) serves /docs, /redoc and /openapi.json; off for everyone else
     # development and demo only (platform/dev_switch.py; remove before release): one super admin who switches users
     dev_superadmin: bool = False
     superadmin_email: str = ""

@@ -14,7 +14,7 @@ from p2p.formulas.calendar import business_today
 from p2p.invoices import advances, bank_statement, notes, runs, settlement, tds
 from p2p.invoices.service import InvoiceError
 from p2p.platform import otp, permissions, routing
-from p2p.platform.permissions import require
+from p2p.platform.permissions import refused, require
 from p2p.platform.rows import rows as _rows
 
 router = APIRouter(prefix="/api", tags=["payments"])
@@ -81,7 +81,7 @@ def _may_read(db: Session, ctx: routing.TenantContext, run_no: str | None = None
             ).first()
         ):
             return
-    raise HTTPException(403, "Not allowed: payment.view")
+    raise refused("payment.view", "payment.approve")
 
 
 # ---- what is due -------------------------------------------------------------------------------

@@ -15,7 +15,7 @@ from p2p.formulas.orders import current_gst_rate
 from p2p.masters import categories, prospects, suppliers
 from p2p.masters import documents_and_contracts as masters
 from p2p.platform import audit, files, ratelimit, routing
-from p2p.platform.permissions import PermissionDenied, can_anywhere, require
+from p2p.platform.permissions import PermissionDenied, can_anywhere, reads, require
 from p2p.platform.sod import user as user_actor
 
 router = APIRouter(prefix="/api", tags=["masters"])
@@ -277,7 +277,7 @@ def change_vendor_bank(
     return _supplier_call(lambda: suppliers.change_bank(db, vendor_id, data, user_actor(ctx.user_id), reason), db)
 
 
-@router.get("/vendors/{vendor_id}/profile")
+@router.get("/vendors/{vendor_id}/profile", dependencies=[reads("suppliers")])
 def vendor_profile(vendor_id: str, db: Db, ctx: Ctx) -> dict[str, Any]:
     """What the edit form and the documents list need: the record as entered, the bank account (masked) and the files."""
     row = db.execute(text("select * from supplier where code = :c"), {"c": vendor_id}).mappings().first()

@@ -19,7 +19,7 @@ from p2p.invoices import non_po
 from p2p.invoices import release as releases
 from p2p.invoices import service as invoices
 from p2p.platform import routing
-from p2p.platform.permissions import can_anywhere, require
+from p2p.platform.permissions import INVOICES, can_anywhere, reads, refused, require
 from p2p.platform.rows import rows as _rows
 from p2p.receiving import kinds
 
@@ -53,7 +53,7 @@ def _date(value: Any, field: str) -> date:
         raise HTTPException(422, f"{field} must be a date like 2026-11-20") from None
 
 
-@router.get("/invoicing/ready")
+@router.get("/invoicing/ready", dependencies=[reads("invoices")])
 def ready_to_invoice(db: Db, ctx: Ctx, supplier: str | None = None) -> list[dict[str, Any]]:
     """Order lines with goods accepted that have not been invoiced yet, which is what an invoice can be entered against.
     A service line can be invoiced as soon as the order is with the supplier: the supplier bills before the requester has
@@ -91,7 +91,7 @@ def ready_to_invoice(db: Db, ctx: Ctx, supplier: str | None = None) -> list[dict
 @router.get("/invoices")
 def list_invoices(db: Db, ctx: Ctx, status: str | None = None, kind: str | None = None) -> list[dict[str, Any]]:
     if not invoices.can_read(db, ctx.user_id):
-        raise HTTPException(403, "Not allowed: invoice.view, invoice.match or invoice.approve")
+        raise refused(*INVOICES)
     rows = _rows(
         db,
         "select i.no, i.type, i.kind, i.category_code, c.name as category, i.supplier_code, "
@@ -160,7 +160,7 @@ def non_po_options(
 @router.get("/invoices/{no}")
 def get_invoice(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
     if not invoices.can_read(db, ctx.user_id, no):
-        raise HTTPException(403, "Not allowed: invoice.view, invoice.match or invoice.approve")
+        raise refused(*INVOICES)
     rows = _rows(
         db,
         "select i.*, coalesce(s.trade_name, s.legal_name) as supplier, c.name as category_name, "
@@ -429,7 +429,7 @@ def approve(no: str, payload: dict[str, Any], db: Db, ctx: Ctx) -> dict[str, Any
         kind = db.execute(text("select type from invoice where no = :n"), {"n": no}).scalar()
         if kind in ("credit_note", "debit_note"):
             if not can_anywhere(db, ctx.user_id, "invoice.approve"):
-                raise HTTPException(403, "Not allowed: invoice.approve")
+                raise refused("invoice.approve")
             from p2p.invoices import notes  # noqa: PLC0415 - notes builds on the invoice service
 
             return notes.approve(db, no, ctx.user_id)
@@ -499,7 +499,7 @@ def release(
 def send_query(no: str, payload: dict[str, Any], db: Db, ctx: Ctx) -> dict[str, Any]:
     """AP sends its edited query to the supplier: through the outbox, never from the agent (11.9.2)."""
     if not (can_anywhere(db, ctx.user_id, "invoice.match") or can_anywhere(db, ctx.user_id, "invoice.approve")):
-        raise HTTPException(403, "Not allowed: invoice.match or invoice.approve")
+        raise refused("invoice.match", "invoice.approve")
     subject = str(payload.get("subject") or "").strip()
     body = str(payload.get("body") or "").strip()
     if not subject or not body:

@@ -1,7 +1,8 @@
 import importlib
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, Response
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy.exc import SQLAlchemyError
@@ -38,6 +39,7 @@ from p2p.platform.mrp_api import router as mrp_router
 from p2p.platform.order_api import router as order_router
 from p2p.platform.payment_api import router as payment_router
 from p2p.platform.period_rfq_api import router as period_rfq_router
+from p2p.platform.permissions import Refused
 from p2p.platform.price_api import router as price_router
 from p2p.platform.prospect_api import router as prospect_router
 from p2p.platform.quote_api import router as quote_router
@@ -53,17 +55,53 @@ from p2p.platform.ui_api import router as ui_router
 from p2p.platform.ui_api import sockets as ui_sockets
 from p2p.platform.workspace_api import router as workspace_router
 
-app = FastAPI(title="P2P platform", version="0.0.1")
+# The interactive API pages describe every route to anyone who opens them: off unless the setting api_docs is on.
+_docs = get_settings().api_docs
+app = FastAPI(
+    title="P2P platform",
+    version="0.0.1",
+    docs_url="/docs" if _docs else None,
+    redoc_url="/redoc" if _docs else None,
+    openapi_url="/openapi.json" if _docs else None,
+)
 logs.install(app)
 app.add_middleware(MarkSwitchedRequests)  # development only, with dev_switch_router: remove before release
 for _module in filter(None, (m.strip() for m in get_settings().extra_modules.split(","))):
     importlib.import_module(_module)
 
 
+@app.exception_handler(Refused)
+def _permission_refused(_: Request, exc: Refused) -> JSONResponse:
+    """A refusal for a missing permission: the sentence in `detail`, and the permission code beside it."""
+    return JSONResponse({"detail": exc.detail, "permission": exc.permission}, status_code=403)
+
+
 @app.exception_handler(StateError)
 def _state_refused(_: Request, exc: StateError) -> JSONResponse:
     """What the company's state does not allow (an import in the wrong state, D-02): 409 with the reason."""
     return JSONResponse({"detail": str(exc)}, status_code=exc.status)
+
+
+SECURITY_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",  # the signed links carry their token in the address
+    "X-Frame-Options": "DENY",
+    "Permissions-Policy": "camera=(), microphone=(), geolocation=()",  # the voice buttons have no backend (no /api/voice)
+}
+
+
+@app.middleware("http")
+async def security_headers(request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
+    """Headers every response carries; what the API sends is business data, so no browser or proxy keeps a copy."""
+    response = await call_next(request)
+    for name, value in SECURITY_HEADERS.items():
+        response.headers.setdefault(name, value)
+    path = request.url.path
+    if path.startswith("/api/files/"):
+        response.headers["X-Frame-Options"] = "SAMEORIGIN"  # the invoice screen shows a document in a frame
+    if path.startswith("/api/") and path != "/api/health":
+        response.headers.setdefault("Cache-Control", "no-store")
+    return response
 
 
 app.include_router(auth_router)

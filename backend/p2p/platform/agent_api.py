@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from p2p.agents import invoice_exceptions
 from p2p.platform import ratelimit, routing
-from p2p.platform.permissions import can_anywhere
+from p2p.platform.permissions import can_anywhere, refused
 
 router = APIRouter(prefix="/api", tags=["agents"])
 Db = Annotated[Session, Depends(routing.tenant_session)]
@@ -32,7 +32,7 @@ def _run(slug: str, user_id: int, no: str) -> dict[str, Any] | None:
 
     with Session(routing.engine_for(slug)) as db:
         if not can_anywhere(db, user_id, "invoice.match"):
-            raise HTTPException(403, "Not allowed: invoice.match")
+            raise refused("invoice.match")
         db.commit()  # the agent runtime creates an index, which would wait for any transaction still open here
         done = invoice_exceptions.explain(db, slug, user_id, no, assistant_gateway())
         return _json(done) if done else None
@@ -55,7 +55,7 @@ def last_diagnosis(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
     if db.execute(text("select 1 from invoice where no = :n"), {"n": no}).first() is None:
         raise HTTPException(404, "Not found")
     if not (can_anywhere(db, ctx.user_id, "invoice.match") or can_anywhere(db, ctx.user_id, "invoice.approve")):
-        raise HTTPException(403, "Not allowed: invoice.match or invoice.approve")
+        raise refused("invoice.match", "invoice.approve")
     current = invoice_exceptions.diagnose(db, no)
     if current is None:
         return {"diagnosis": None}

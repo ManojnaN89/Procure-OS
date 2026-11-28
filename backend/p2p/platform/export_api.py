@@ -16,7 +16,7 @@ from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
 from p2p.formulas.calendar import business_today
-from p2p.platform import audit, invoice_api, payment_api, reconciliation_api, routing, ui_api
+from p2p.platform import audit, invoice_api, payment_api, permissions, reconciliation_api, routing, ui_api
 from p2p.platform.sod import user
 
 router = APIRouter(prefix="/api", tags=["export"])
@@ -24,6 +24,12 @@ Db = Annotated[Session, Depends(routing.tenant_session)]
 Ctx = Annotated[routing.TenantContext, Depends(routing.tenant_context)]
 
 Reader = Callable[[Session, routing.TenantContext], list[dict[str, Any]]]
+# The screen group each list belongs to: the readers below are called directly, so the route's guard is not in the way.
+# The last three read their own permissions inside (invoice, payment and reconciliation services).
+SCREEN_OF = {
+    "requests": "requests", "quotations": "quotations", "orders": "orders_read", "receipts": "receiving",
+    "vendors": "suppliers", "contracts": "contracts", "stock": "stock_read",
+}  # fmt: skip
 LISTS: dict[str, Reader] = {
     "requests": lambda db, ctx: ui_api.list_requisitions(db, ctx),
     "quotations": lambda db, ctx: ui_api.list_rfqs(db, ctx),
@@ -75,6 +81,8 @@ def export_list(name: str, db: Db, ctx: Ctx) -> Response:
     reader = LISTS.get(name)
     if reader is None:
         raise HTTPException(404, f"There is no list called {name}. Choose one of: {', '.join(sorted(LISTS))}.")
+    if name in SCREEN_OF:
+        permissions.need_screen(db, ctx.user_id, SCREEN_OF[name])
     rows = reader(db, ctx)
     audit.record(db, user(ctx.user_id), "export.list", "list", name, after={"rows": len(rows)})
     db.commit()

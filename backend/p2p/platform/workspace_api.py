@@ -19,7 +19,7 @@ from p2p.formulas.money import format_inr
 from p2p.formulas.words import count
 from p2p.invoices import runs
 from p2p.platform import alerts, control_tower, decisions, exception_cases, exceptions, reference, routing
-from p2p.platform.permissions import can_anywhere, require
+from p2p.platform.permissions import can_anywhere, reads, refused, require
 from p2p.platform.rows import rows as _rows
 from p2p.requests import replenishment
 
@@ -661,12 +661,12 @@ def decisions_inbox(db: Db, ctx: Ctx) -> dict[str, Any]:
     return decisions.inbox(db, ctx.user_id, business_today(), reference.calendar_for(db))
 
 
-@router.get("/control-tower")
+@router.get("/control-tower", dependencies=[reads("control_tower")])
 def control_tower_summary(db: Db, ctx: Ctx, location: str | None = None) -> dict[str, Any]:
     return control_tower.tower(db, business_today(), reference.calendar_for(db), location)
 
 
-@router.get("/control-tower/{stage}")
+@router.get("/control-tower/{stage}", dependencies=[reads("control_tower")])
 def control_tower_stage(
     db: Db, ctx: Ctx, stage: str, bucket: str | None = None, location: str | None = None
 ) -> dict[str, Any]:
@@ -693,7 +693,7 @@ def exception_list(db: Db, ctx: Ctx, kind: str | None = None, mine: bool = False
     }
 
 
-@router.get("/kpis")
+@router.get("/kpis", dependencies=[reads("control_tower")])
 def kpis(db: Db, ctx: Ctx) -> dict[str, Any]:
     return control_tower.kpis(db, reference.calendar_for(db))
 
@@ -737,10 +737,9 @@ def case_candidates(task_id: int, db: Db, ctx: Ctx) -> list[dict[str, Any]]:
     case = db.execute(text("select assignee, escalation_chain from task where id = :i"), {"i": task_id}).first()
     if case is None:
         raise HTTPException(404, "Not found")
-    me = org_code_of(db, ctx.user_id)
     chain = [int(x) for x in (case[1] or [])]
     assignee_id = int(case[0]) if case[0] is not None else None
-    if assignee_id != ctx.user_id and ctx.user_id not in chain and me is not None:
+    if assignee_id != ctx.user_id and ctx.user_id not in chain:
         from p2p.platform import permissions  # noqa: PLC0415
 
         if "audit.view" not in permissions.granted(db, ctx.user_id):
@@ -794,7 +793,7 @@ def my_alerts(db: Db, ctx: Ctx) -> list[dict[str, Any]]:
 def run_alerts(db: Db, ctx: Ctx) -> dict[str, Any]:
     """Run the alert rules now (an administrator or a buyer). The worker also runs them every morning."""
     if not (can_anywhere(db, ctx.user_id, "admin.settings") or can_anywhere(db, ctx.user_id, "rfq.send")):
-        raise HTTPException(403, "Not allowed: running the alert rules")
+        raise refused("admin.settings", "rfq.send")
     done = alerts.run(db, ctx.slug)
     alerts.schedule(ctx.slug)  # the daily run keeps itself going once it has started
     return {"opened": done.opened, "resolved": done.resolved, "open": done.open_now, "failed_rules": done.failed_rules}

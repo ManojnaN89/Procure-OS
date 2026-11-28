@@ -8,7 +8,7 @@ Store check screen, and is refused at another plant's check by `need`.
 
 from collections.abc import Callable, Mapping
 from decimal import Decimal
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import Depends, HTTPException
 from sqlalchemy import text
@@ -22,12 +22,85 @@ class PermissionDenied(Exception):
     pass
 
 
+class Refused(HTTPException):
+    """A 403 that says in a sentence what the person may not do and keeps the permission it needed in `permission`.
+
+    main.py answers it as {"detail": sentence, "permission": code}, so a screen can show the reason and a person can
+    tell an administrator exactly which permission is missing. `detail` stays a plain string (both front ends read it)."""
+
+    def __init__(self, detail: str, permission: str) -> None:
+        super().__init__(403, detail)
+        self.permission = permission
+
+
+# What each permission lets a person do, in words for "You need ...". A code not listed here is named by its code.
+WHAT: dict[str, str] = {
+    "request.view": "see purchase requests",
+    "request.view_own": "see your own purchase requests",
+    "request.create": "raise purchase requests",
+    "request.approve": "approve purchase requests",
+    "rfq.create": "prepare quotation requests",
+    "rfq.send": "send quotation requests",
+    "po.create": "prepare purchase orders",
+    "po.approve": "approve purchase orders",
+    "po.send": "send purchase orders",
+    "contract.manage": "see and manage rate contracts",
+    "contract.activate": "activate rate contracts",
+    "grn.create": "receive goods",
+    "grn.inspect": "inspect goods",
+    "grn.unordered_approve": "approve goods received without an order",
+    "stock.view": "see stock",
+    "stock.issue": "issue stock",
+    "stock.adjust": "correct stock counts",
+    "stock.quality": "put stock on quality hold",
+    "material.manage": "work on material requests and store checks",
+    "demand.import": "load demand from the ERP",
+    "mrp.run": "run material requirements planning",
+    "invoice.view": "see supplier invoices",
+    "invoice.book": "book supplier invoices",
+    "invoice.match": "work on invoice matching",
+    "invoice.approve": "approve supplier invoices",
+    "payment.view": "see payments",
+    "payment.propose": "propose payment runs",
+    "payment.approve": "approve payments",
+    "payment.record": "record payments",
+    "budget.view": "see budgets",
+    "budget.manage": "manage budgets",
+    "gst.reconcile": "reconcile GST",
+    "price.view": "see price reviews",
+    "supplier.view": "see suppliers",
+    "supplier.propose": "propose supplier changes",
+    "supplier.documents": "keep supplier documents",
+    "supplier.activate": "activate suppliers",
+    "supplier.verify_bank": "verify supplier bank details",
+    "master.view": "see items, locations and bills of material",
+    "audit.view": "read the audit log",
+    "admin.users": "manage users",
+    "admin.rules": "manage rules",
+    "admin.settings": "change settings",
+    "admin.erp": "manage the ERP connection",
+}
+
+
+def _sentence(actions: tuple[str, ...], what: str | None) -> str:
+    if what is None:
+        things = [WHAT.get(a, f"use {a}") for a in actions[:3]]
+        what = things[0] if len(things) == 1 else ", ".join(things[:-1]) + " or " + things[-1]
+    return f"You need permission to {what}. Ask your administrator to add it to your role."
+
+
+def refused(*actions: str, what: str | None = None) -> Refused:
+    """The 403 for a read: a plain sentence (`what` is the thing the person may not do), and `permission`, the first
+    permission that would have opened it, for the person to tell an administrator."""
+    return Refused(_sentence(actions, what), actions[0])
+
+
 def refusal(action: str, location: str | None, department: str | None) -> HTTPException:
     """The 403 a business action answers when the person's roles do not reach it."""
     where = " ".join(
         part for part in (f"at {location}" if location else "", f"in {department}" if department else "") if part
     )
-    return HTTPException(403, f"your role does not allow {action}{' ' + where if where else ''}")
+    return Refused(f"your role does not allow {action}{' ' + where if where else ''}", action)
 
 
 def need(db: Session, user_id: int, action: str, *, location: str | None = None, department: str | None = None) -> None:
@@ -63,6 +136,11 @@ def can_anywhere(db: Session, user_id: int, action: str) -> bool:
             {"u": user_id, "a": action},
         ).first()
     )
+
+
+def can_any(db: Session, user_id: int, *actions: str) -> bool:
+    """True if any role of the user grants at least one of the actions, whatever its scope."""
+    return any(can_anywhere(db, user_id, a) for a in actions)
 
 
 def granted(db: Session, user_id: int) -> list[str]:
@@ -135,21 +213,101 @@ def authorize_approval(
         raise PermissionDenied(str(exc)) from None
 
 
-def need_any(db: Session, user_id: int, *actions: str) -> None:
+def need_any(db: Session, user_id: int, *actions: str, what: str | None = None) -> None:
     """Refuse (403) unless one of the user's roles grants one of the actions."""
     if not any(can_anywhere(db, user_id, a) for a in actions):
-        raise HTTPException(403, f"Not allowed: needs one of {', '.join(actions)}")
+        raise refused(*actions, what=what)
 
 
 def require(action: str) -> Callable[..., TenantContext]:
     """FastAPI dependency: the caller needs a role that grants this action (anywhere in the tenant)."""
+    return require_any(action)
+
+
+def require_any(*actions: str, what: str | None = None) -> Callable[..., TenantContext]:
+    """FastAPI dependency: the caller needs a role that grants at least one of these actions (the first is named in
+    the refusal). The codes are kept on the dependency as `permissions`, so tests can read what a route asks for."""
 
     def dependency(
         ctx: Annotated[TenantContext, Depends(tenant_context)],
         db: Annotated[Session, Depends(tenant_session)],
     ) -> TenantContext:
-        if not can_anywhere(db, ctx.user_id, action):
-            raise HTTPException(403, f"Not allowed: {action}")
+        if not any(can_anywhere(db, ctx.user_id, a) for a in actions):
+            raise refused(*actions, what=what)
         return ctx
 
+    dependency.permissions = actions  # type: ignore[attr-defined]
     return dependency
+
+
+# Who may read what. Each group is the permissions of the menu item that opens the screen (ui/index.html, `data-needs`;
+# tests/test_read_permissions.py fails when the two drift), plus the people whose own screens read the same data, plus
+# `audit.view`: the administrator reads the whole flow, and writes none of it.
+SUPPLIERS = ("supplier.view", "supplier.propose", "supplier.documents", "supplier.activate", "supplier.verify_bank")
+REQUESTS = ("request.view", "request.view_own", "request.create")
+INVOICES = ("invoice.view", "invoice.book", "invoice.match", "invoice.approve")
+PAYMENTS = ("payment.view", "payment.propose", "payment.approve")
+CONTRACTS = ("contract.manage", "contract.activate")
+QUOTATIONS = ("rfq.create", "rfq.send", "po.approve")
+ORDERS = ("po.create", "po.approve", "po.send", "grn.create", "invoice.view")
+RECEIVING = ("grn.create", "po.create", "grn.inspect")
+STOCK = ("stock.view", "replenishment.run")
+CONTROL_TOWER = ("po.approve", "payment.approve", "request.approve", "po.create", "payment.propose", "audit.view")
+PLAN = (
+    "mrp.run", "mrp.release", "demand.import", "material.manage", "rfq.create", "po.create", "request.approve",
+    "po.approve",
+)  # fmt: skip
+TRAIL = ("audit.view", "request.approve", "po.approve", "invoice.approve", "payment.approve")
+AUDIT = "audit.view"
+
+# group: (permissions, what a person without them may not do)
+_GROUPS: dict[str, tuple[tuple[str, ...], str]] = {
+    "suppliers": (SUPPLIERS, "see suppliers"),
+    # a supplier's name to pick from (an invoice, a statement, a budget line), without spend, contacts or tax numbers
+    "supplier_names": (
+        (*SUPPLIERS, *INVOICES, *PAYMENTS, "gst.reconcile", "budget.manage", "price.view", "po.create", "rfq.create"),
+        "see suppliers",
+    ),
+    "requests": (REQUESTS, "see purchase requests"),
+    "quotations": ((*QUOTATIONS, *CONTRACTS), "see quotation requests"),
+    "orders": (ORDERS, "see purchase orders"),
+    # the order register is also read by the people who work from an order: suppliers, invoices, payments, the close
+    "orders_read": (
+        (*ORDERS, *SUPPLIERS, *INVOICES, *PAYMENTS, "budget.manage", "gst.reconcile", "price.view"),
+        "see purchase orders",
+    ),
+    "receiving": (RECEIVING, "see receipts and returns"),
+    "unordered": ((*RECEIVING, "grn.unordered_approve"), "see goods received without an order"),
+    "contracts": ((*CONTRACTS, *SUPPLIERS), "see rate contracts"),
+    "stock": (STOCK, "see stock"),
+    "stock_read": ((*STOCK, "material.manage", "master.view", "grn.create"), "see stock"),
+    "control_tower": (CONTROL_TOWER, "see the control tower and the key figures"),
+    # the Dashboard's company figures (orders, spend, invoices): whoever works on the flow, not a requester or planner
+    "dashboard": (
+        (*CONTROL_TOWER, *INVOICES, *PAYMENTS, *RECEIVING, *CONTRACTS, *QUOTATIONS, "budget.manage", "gst.reconcile"),
+        "see the company figures",
+    ),
+    "plan": (PLAN, "see the plan to quotation"),
+    # a record page's flow strip: whoever can open a record
+    "trace": (
+        (*REQUESTS, *PLAN, *ORDERS, *INVOICES, *PAYMENTS, *SUPPLIERS, *CONTRACTS, *QUOTATIONS),
+        "see where a record stands in the flow",
+    ),
+    "trail": (TRAIL, "see what the agents did"),
+    "invoices": (INVOICES, "see supplier invoices"),
+    "payments": (PAYMENTS, "see payments"),
+}
+SCREENS: dict[str, tuple[str, ...]] = {
+    name: tuple(dict.fromkeys((*perms, AUDIT))) for name, (perms, _) in _GROUPS.items()
+}
+WORDS: dict[str, str] = {name: what for name, (_, what) in _GROUPS.items()}
+
+
+def reads(screen: str) -> Any:
+    """`dependencies=[reads("orders")]` on a route: the caller needs a permission of that screen's group."""
+    return Depends(require_any(*SCREENS[screen], what=WORDS[screen]))
+
+
+def need_screen(db: Session, user_id: int, screen: str) -> None:
+    """The same question asked inside a handler (an export reads a list by calling its function, not its route)."""
+    need_any(db, user_id, *SCREENS[screen], what=WORDS[screen])

@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from p2p.approvals.workflow import name_of, org_code_of
 from p2p.formulas.money import format_qty
 from p2p.platform import routing
-from p2p.platform.permissions import need_any, require
+from p2p.platform.permissions import SCREENS, WORDS, need_any, require, require_any
 from p2p.platform.sod import user
 from p2p.receiving import batches, quality, safety, transfers
 from p2p.receiving.stock import StockError
@@ -19,6 +19,9 @@ from p2p.requests import material, shortages, stock_check, supply_cases
 router = APIRouter(tags=["stock"])
 Db = Annotated[Session, Depends(routing.tenant_session)]
 Viewer = Annotated[routing.TenantContext, Depends(require("stock.view"))]
+StockScreen = Annotated[
+    routing.TenantContext, Depends(require_any(*SCREENS["stock"], what=WORDS["stock"]))
+]  # the Stock menu item's reach
 Quality = Annotated[routing.TenantContext, Depends(require("stock.quality"))]
 Ctx = Annotated[routing.TenantContext, Depends(routing.tenant_context)]
 
@@ -56,7 +59,7 @@ def transfer_stock(
 
 
 @router.get("/api/inventory/holds")
-def list_holds(db: Db, ctx: Viewer, item_code: str | None = None, location: str | None = None) -> dict[str, Any]:
+def list_holds(db: Db, ctx: StockScreen, item_code: str | None = None, location: str | None = None) -> dict[str, Any]:
     return {
         "holds": [{k: _shown(v) for k, v in h.items()} for h in quality.holds(db, item=item_code, location=location)]
     }
@@ -110,7 +113,7 @@ def decide(hold_id: int, payload: dict[str, Any], db: Db, ctx: Quality) -> dict[
 @router.get("/api/inventory/batches")
 def list_batches(
     db: Db,
-    ctx: Viewer,
+    ctx: StockScreen,
     item_code: str | None = None,
     location: str | None = None,
     open_only: bool = False,

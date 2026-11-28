@@ -9,12 +9,20 @@ from pydantic import BaseModel
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from p2p.platform import audit, ratelimit, routing, storage
+from p2p.platform import audit, permissions, ratelimit, routing, storage
 from p2p.platform.sod import user as user_actor
 
 MAX_BYTES = 25 * 1024 * 1024
 
 router = APIRouter(prefix="/api/files", tags=["files"])
+
+# The screen group whose readers may download each kind of document; any other kind goes to whoever opens a record.
+DOCUMENT_SCREEN = {
+    "invoice_document": "invoices", "invoice_evidence": "invoices", "payment_evidence": "payments",
+    "supplier_document": "suppliers", "bank_verification": "suppliers", "coa": "stock_read",
+    "po_version": "orders_read", "email_raw": "orders_read", "email_attachment": "orders_read",
+    "email_attachment_out": "orders_read",
+}  # fmt: skip
 
 
 class FileOut(BaseModel):
@@ -108,10 +116,13 @@ def download(
     db: Annotated[Session, Depends(routing.tenant_session)],
 ) -> Response:
     row = db.execute(
-        text("select filename, content_type, storage_key from document where id = :i"), {"i": file_id}
+        text("select filename, content_type, storage_key, doc_type, uploaded_by from document where id = :i"),
+        {"i": file_id},
     ).first()
     if row is None:
         raise HTTPException(404, "File not found")
+    if row[4] != ctx.user_id:  # what a person uploaded is theirs; anyone else needs the screen the document belongs to
+        permissions.need_screen(db, ctx.user_id, DOCUMENT_SCREEN.get(row[3], "trace"))
     try:
         data = storage.get_storage().get(ctx.slug, row[2])
     except storage.StorageError:
