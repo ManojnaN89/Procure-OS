@@ -118,7 +118,7 @@ const SettingsView = {
     if (!box) return;
     let values;
     try { values = await API.getSettings(); }
-    catch { box.innerHTML = UI.errorState({ title: "App settings could not load", text: "Reload the page to try again." }); return; }
+    catch (error) { box.innerHTML = error && error.status === 403 ? UI.noAccess({ what: "app settings", error }) : UI.errorState({ title: "App settings could not load", text: "Reload the page to try again." }); return; }
     if (!document.body.contains(box)) return;
     const groups = {};
     this.FIELDS.forEach((field) => { (groups[field.group] = groups[field.group] || []).push(field); });
@@ -236,7 +236,21 @@ const SettingsView = {
   },
 
   failedCard(title, result) {
+    const error = result && result.reason;
+    if (error && error.status === 403) return UI.card({ title, body: UI.noAccess({ what: title.toLowerCase(), error }) });
     return UI.card({ title, body: UI.errorState({ title: `${title} could not load`, text: "The other summaries are still available. Reload to try this one again.", compact: true }) });
+  },
+
+  /** A stored value or label in words: no decision code such as "(D-03)", no snake_case lists. */
+  plain(text) {
+    return String(text ?? "").replace(/\s*\((?:D|DF|AT)-\d+(?:\s*R\d+)?\)/g, "").trim();
+  },
+
+  words(value) {
+    const text = String(value ?? "");
+    if (!/^[a-z0-9]+(?:[_,][a-z0-9]+)*$/.test(text) || !/[_,]/.test(text)) return text;
+    const spoken = text.split(",").map((part) => part.replace(/_/g, " ")).join(", ");
+    return spoken.charAt(0).toUpperCase() + spoken.slice(1);
   },
 
   policiesCard(result) {
@@ -244,7 +258,7 @@ const SettingsView = {
     if (result.status !== "fulfilled") return this.failedCard("Company policies", result);
     const data = result.value;
     const rows = data.settings.map((policy) => `<tr>
-      <td>${this.esc(policy.label)}<div class="help">${this.esc(policy.help || policy.key)}</div></td>
+      <td>${this.esc(this.plain(policy.label))}${policy.help ? `<div class="help">${this.esc(this.plain(policy.help))}</div>` : ""}</td>
       <td>${this.policyValue(policy)}<div class="help">${policy.set ? "Explicitly set" : "Default"}</div></td>
       <td>${policy.last_change ? `${this.esc(formatDate(policy.last_change.at))}<div class="help">${this.esc(policy.last_change.reason)}</div>` : "Never changed"}</td>
     </tr>`).join("");
@@ -264,7 +278,9 @@ const SettingsView = {
     const value = String(policy.value ?? "");
     if (policy.kind === "bool") return value === "true" ? "Enabled" : "Disabled";
     if (policy.kind === "text") return value ? `<details><summary>Show wording</summary><p style="white-space:pre-wrap;margin:var(--space-2) 0 0;">${this.esc(value)}</p></details>` : "Standard default";
-    return this.esc(value || "Empty");
+    if (/payment_terms/.test(String(policy.key))) return this.esc(Terms.payment(value));
+    if (/delivery_terms/.test(String(policy.key))) return this.esc(Terms.delivery(value));
+    return this.esc(this.words(value) || "Empty");
   },
 
   levelWord(value) {
@@ -362,7 +378,7 @@ const SettingsView = {
       return;
     }
     if (!document.body.contains(box)) return;
-    const today = new Date().toISOString().slice(0, 10);
+    const today = businessToday();
     const deputies = data.deputies || [];
     const people = data.people || [];
     box.innerHTML = `${head}<div class="card-body">
