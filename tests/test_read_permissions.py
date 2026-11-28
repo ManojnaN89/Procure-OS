@@ -18,12 +18,13 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from p2p.main import app
-from p2p.platform import permissions, routing, tenants, users
-from p2p.platform.tokens import create_access_token
 from route_support import READS, Route, all_routes, filled
 from sqlalchemy import text
 from sqlalchemy.orm import Session
+
+from p2p.main import app
+from p2p.platform import permissions, routing, tenants, users
+from p2p.platform.tokens import create_access_token
 
 PASSWORD = "correct horse battery"
 ROOT = Path(__file__).resolve().parents[1]
@@ -110,45 +111,28 @@ def _reads() -> list[Route]:
     return [r for r in all_routes() if r.method in READS]
 
 
-def test_every_get_route_is_public_open_to_signed_in_people_or_asks_for_a_permission() -> (
-    None
-):
+def test_every_get_route_is_public_open_to_signed_in_people_or_asks_for_a_permission() -> None:
     unknown = [
         r.key
         for r in _reads()
-        if not (
-            r.guards
-            or r.path in PUBLIC
-            or r.path in SIGNED_IN
-            or r.path in HANDLER_GUARDED
-        )
+        if not (r.guards or r.path in PUBLIC or r.path in SIGNED_IN or r.path in HANDLER_GUARDED)
     ]
     assert unknown == [], (
         "These GET routes check nothing but that the person is signed in. Guard each with "
-        "Depends(require(...)) or reads(...), or add it to the right list in this test with the reason: "
-        + str(unknown)
+        "Depends(require(...)) or reads(...), or add it to the right list in this test with the reason: " + str(unknown)
     )
 
 
 def test_the_allow_lists_name_only_routes_that_exist() -> None:
     paths = {r.path for r in _reads()}
-    stale = [
-        p
-        for allow in (PUBLIC, SIGNED_IN, HANDLER_GUARDED)
-        for p in allow
-        if p not in paths
-    ]
+    stale = [p for allow in (PUBLIC, SIGNED_IN, HANDLER_GUARDED) for p in allow if p not in paths]
     assert stale == []
 
 
 def test_a_route_is_on_one_allow_list_and_a_guarded_route_is_on_none() -> None:
     lists = [set(PUBLIC), set(SIGNED_IN), set(HANDLER_GUARDED)]
     assert sum(len(a & b) for i, a in enumerate(lists) for b in lists[i + 1 :]) == 0
-    guarded_but_listed = [
-        r.key
-        for r in _reads()
-        if r.guards and (r.path in SIGNED_IN or r.path in PUBLIC)
-    ]
+    guarded_but_listed = [r.key for r in _reads() if r.guards and (r.path in SIGNED_IN or r.path in PUBLIC)]
     assert guarded_but_listed == []
 
 
@@ -180,16 +164,12 @@ class Company:
                 )
                 for action in only:
                     db.execute(
-                        text(
-                            "insert into role_permission (role, action) values (:r, :a)"
-                        ),
+                        text("insert into role_permission (role, action) values (:r, :a)"),
                         {"r": role, "a": action},
                     )
                 db.commit()
             self.held[name] = set(permissions.granted(db, uid))
-        self.headers[name] = {
-            "Authorization": f"Bearer {create_access_token(uid, self.slug, role)}"
-        }
+        self.headers[name] = {"Authorization": f"Bearer {create_access_token(uid, self.slug, role)}"}
 
     def get(self, who: str, path: str) -> int:
         return client.get(path, headers=self.headers[who]).status_code
@@ -206,9 +186,7 @@ def company(control_db: str) -> Iterator[Company]:
         found.add("BookOnly", "Requester", "invoice.book")
         with Session(routing.engine_for(slug)) as db:
             db.execute(
-                text(
-                    "insert into supplier (code, legal_name, status) values ('S-RP1', 'Reads Supplier', 'active')"
-                )
+                text("insert into supplier (code, legal_name, status) values ('S-RP1', 'Reads Supplier', 'active')")
             )
             db.commit()
         yield found
@@ -236,9 +214,7 @@ def test_a_requester_is_refused_on_every_business_read(company: Company) -> None
             allowed = bool(mine & set(route.guards))
             if allowed == (status == 403):
                 wrong.append(f"{route.key} -> {status} (guards {route.guards[:2]}...)")
-        elif status != 403 and not (
-            status == 404 and "{" in route.path
-        ):  # a record is looked up before it is judged
+        elif status != 403 and not (status == 404 and "{" in route.path):  # a record is looked up before it is judged
             wrong.append(f"{route.key} -> {status} (handler guarded)")
     assert wrong == []
 
@@ -252,18 +228,12 @@ def test_a_requester_is_refused_on_every_business_read(company: Company) -> None
         ("/api/kpis", "key figures"),
     ],
 )
-def test_the_four_gaps_the_audit_found_are_closed_and_say_why(
-    company: Company, path: str, words: str
-) -> None:
+def test_the_four_gaps_the_audit_found_are_closed_and_say_why(company: Company, path: str, words: str) -> None:
     refused = client.get(path, headers=company.headers["Requester"])
     body = refused.json()
     assert refused.status_code == 403
-    assert (
-        words in body["detail"] and "administrator" in body["detail"]
-    )  # a sentence a person understands
-    assert re.fullmatch(
-        r"[a-z_]+\.[a-z_]+", body["permission"]
-    )  # the code is kept apart, for the administrator
+    assert words in body["detail"] and "administrator" in body["detail"]  # a sentence a person understands
+    assert re.fullmatch(r"[a-z_]+\.[a-z_]+", body["permission"])  # the code is kept apart, for the administrator
 
 
 def test_a_requester_gets_no_money_from_the_dashboard_or_the_briefing(
@@ -271,37 +241,21 @@ def test_a_requester_gets_no_money_from_the_dashboard_or_the_briefing(
 ) -> None:
     dash = client.get("/api/dashboard", headers=company.headers["Requester"]).json()
     assert dash["company_figures"] is False
-    assert not {"total_po_value", "spend_by_category", "paid_total", "vendors"} & set(
-        dash
-    )
+    assert not {"total_po_value", "spend_by_category", "paid_total", "vendors"} & set(dash)
     brief = client.get("/api/briefing", headers=company.headers["Requester"]).json()
     assert brief["total_spend"] is None
-    assert (
-        client.get("/api/search?q=a", headers=company.headers["Requester"]).json() == []
-    )
+    assert client.get("/api/search?q=a", headers=company.headers["Requester"]).json() == []
 
 
 def test_a_buyer_sees_supplier_names_and_a_picker_role_sees_only_names_and_status(
     company: Company,
 ) -> None:
-    full = client.get(
-        "/api/vendors?status=active", headers=company.headers["Buyer"]
-    ).json()
+    full = client.get("/api/vendors?status=active", headers=company.headers["Buyer"]).json()
     assert full and "total_spend" in full[0] and "email" in full[0]
-    picker = client.get(
-        "/api/vendors?status=active", headers=company.headers["AP"]
-    ).json()
+    picker = client.get("/api/vendors?status=active", headers=company.headers["AP"]).json()
     assert picker and set(picker[0]) <= {"id", "name", "status", "active", "prospect"}
-    assert (
-        client.get("/api/vendors/S-RP1", headers=company.headers["AP"]).status_code
-        == 403
-    )  # the record is not
-    assert (
-        client.get(
-            "/api/vendors/S-RP1/profile", headers=company.headers["Requester"]
-        ).status_code
-        == 403
-    )
+    assert client.get("/api/vendors/S-RP1", headers=company.headers["AP"]).status_code == 403  # the record is not
+    assert client.get("/api/vendors/S-RP1/profile", headers=company.headers["Requester"]).status_code == 403
 
 
 # ---- the menu and the router agree -------------------------------------------------------------------------------
@@ -362,22 +316,16 @@ def test_the_menu_item_and_the_router_group_name_the_same_permissions() -> None:
     for route, group in NAV_GROUP.items():
         assert route in menu, f"{route} has no data-needs in ui/index.html"
         missing = menu[route] - set(permissions.SCREENS[group])
-        assert missing == set(), (
-            f"the menu shows {route} to {missing}, whom the router refuses"
-        )
+        assert missing == set(), f"the menu shows {route} to {missing}, whom the router refuses"
     for route, group in (
         ("invoices", permissions.INVOICES),
         ("payments", permissions.PAYMENTS),
     ):
-        assert menu[route] == set(group), (
-            f"{route}: the menu and the permission group differ"
-        )
+        assert menu[route] == set(group), f"{route}: the menu and the permission group differ"
 
 
 @pytest.mark.parametrize("role", users.ROLES)
-def test_a_role_can_read_everything_each_screen_of_its_menu_reads(
-    company: Company, role: str
-) -> None:
+def test_a_role_can_read_everything_each_screen_of_its_menu_reads(company: Company, role: str) -> None:
     held = company.held[role]
     refused = []
     for route, needs in _menu().items():
@@ -435,19 +383,13 @@ def test_the_administrator_reads_the_whole_flow_and_a_planner_does_not(
         assert company.get("Planner", path) == 403, path
 
 
-def test_a_company_never_reads_another_companys_suppliers(
-    control_db: str, company: Company
-) -> None:
+def test_a_company_never_reads_another_companys_suppliers(control_db: str, company: Company) -> None:
     """Tenant isolation is untouched by the permission check: the same role in another company sees its own rows."""
     other = "rq" + uuid.uuid4().hex[:8]
     assert tenants.create_tenant(other, load_reference=False).ok
     try:
-        stranger = users.create_user(
-            other, f"buyer.{other}@y.example", PASSWORD, "Elsewhere Buyer", "Buyer"
-        )
-        header = {
-            "Authorization": f"Bearer {create_access_token(stranger, other, 'Buyer')}"
-        }
+        stranger = users.create_user(other, f"buyer.{other}@y.example", PASSWORD, "Elsewhere Buyer", "Buyer")
+        header = {"Authorization": f"Bearer {create_access_token(stranger, other, 'Buyer')}"}
         mine = client.get("/api/vendors", headers=company.headers["Buyer"]).json()
         theirs = client.get("/api/vendors", headers=header)
         assert theirs.status_code == 200 and theirs.json() == []
@@ -462,8 +404,6 @@ def test_a_signed_out_request_is_refused_on_every_api_read() -> None:
     leaks = [
         r.key
         for r in _reads()
-        if r.path.startswith("/api/")
-        and r.path not in open_ones
-        and client.get(filled(r.path)).status_code != 401
+        if r.path.startswith("/api/") and r.path not in open_ones and client.get(filled(r.path)).status_code != 401
     ]
     assert leaks == []

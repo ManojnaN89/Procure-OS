@@ -2,6 +2,7 @@
 
 import pytest
 from fastapi.testclient import TestClient
+
 from p2p.main import app
 
 client = TestClient(app)
@@ -19,19 +20,11 @@ def test_every_response_carries_the_browser_hardening_headers() -> None:
         for name, value in BROWSER_HEADERS.items():
             assert r.headers.get(name) == value, (path, name)
         policy = r.headers["Permissions-Policy"]
-        assert (
-            "camera=()" in policy
-            and "microphone=()" in policy
-            and "geolocation=()" in policy
-        )
+        assert "camera=()" in policy and "microphone=()" in policy and "geolocation=()" in policy
 
 
-def test_api_answers_are_never_kept_by_a_browser_or_a_proxy_but_the_health_check_may_be() -> (
-    None
-):
-    assert (
-        client.get("/api/vendors").headers["Cache-Control"] == "no-store"
-    )  # even a refusal says nothing to keep
+def test_api_answers_are_never_kept_by_a_browser_or_a_proxy_but_the_health_check_may_be() -> None:
+    assert client.get("/api/vendors").headers["Cache-Control"] == "no-store"  # even a refusal says nothing to keep
     assert "no-store" not in client.get("/api/health").headers.get("Cache-Control", "")
 
 

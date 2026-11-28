@@ -68,7 +68,8 @@ def test_the_demo_payment_tool_is_not_loaded_by_default_and_no_product_code_uses
     for path in (REPO_ROOT / "backend" / "p2p").rglob("*.py"):
         if path.name != "demo.py":
             source = path.read_text(encoding="utf-8")
-            assert "agents.demo" not in source and "import demo" not in source, path
+            # the development-only toolset is p2p.agents.demo; platform/demo.py (the demo companies) is another module
+            assert not re.search(r"agents\.demo|from p2p\.agents import [^\n]*\bdemo\b", source), path
 
 
 def test_the_decisions_a_person_always_makes_stay_with_a_person_whatever_the_settings_say(shop: Session) -> None:  # noqa: F811

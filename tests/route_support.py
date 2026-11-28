@@ -19,9 +19,7 @@ class Route:
     method: str
     path: str
     endpoint: Any
-    guards: tuple[
-        str, ...
-    ]  # permission codes asked through Depends(require(...)) or require_any(...)
+    guards: tuple[str, ...]  # permission codes asked through Depends(require(...)) or require_any(...)
 
     @property
     def where(self) -> str:
@@ -41,9 +39,7 @@ def _calls(dependant: Any) -> Iterator[Any]:
 def _guards(dependant: Any) -> tuple[str, ...]:
     found: list[str] = []
     for call in _calls(dependant):
-        permissions = getattr(
-            call, "permissions", None
-        )  # set by permissions.require and require_any
+        permissions = getattr(call, "permissions", None)  # set by permissions.require and require_any
         if permissions:
             found.extend(permissions)
     return tuple(found)
@@ -51,9 +47,7 @@ def _guards(dependant: Any) -> tuple[str, ...]:
 
 def _flat(routes: Any) -> Iterator[Any]:
     for route in routes:
-        if hasattr(
-            route, "effective_route_contexts"
-        ):  # a router included whole (FastAPI 0.16x)
+        if hasattr(route, "effective_route_contexts"):  # a router included whole (FastAPI 0.16x)
             yield from route.effective_route_contexts()
         else:
             yield route
@@ -68,8 +62,7 @@ def all_routes() -> list[Route]:
             continue
         guards = _guards(dependant)
         found.extend(
-            Route(method, route.path, route.endpoint, guards)
-            for method in sorted(methods - {"HEAD", "OPTIONS"})
+            Route(method, route.path, route.endpoint, guards) for method in sorted(methods - {"HEAD", "OPTIONS"})
         )
     return found
 
@@ -85,9 +78,7 @@ def filled(path: str) -> str:
 
 # ---- what a route's own code writes -------------------------------------------------------------------------------
 
-_WRITE_SQL = re.compile(
-    r"^\s*(insert\s+into|update\s+\w+\s+set|delete\s+from)\b", re.IGNORECASE
-)
+_WRITE_SQL = re.compile(r"^\s*(insert\s+into|update\s+\w+\s+set|delete\s+from)\b", re.IGNORECASE)
 AUDIT_CALLS = {
     "record",
     "_log",
@@ -97,27 +88,15 @@ AUDIT_CALLS = {
 def _scan(node: ast.AST) -> tuple[int, bool, set[str]]:
     statements, audits, local_calls = 0, False, set()
     for sub in ast.walk(node):
-        if (
-            isinstance(sub, ast.Constant)
-            and isinstance(sub.value, str)
-            and _WRITE_SQL.match(sub.value)
-        ):
+        if isinstance(sub, ast.Constant) and isinstance(sub.value, str) and _WRITE_SQL.match(sub.value):
             statements += 1
         elif isinstance(sub, ast.JoinedStr) and sub.values:
             head = sub.values[0]
-            if (
-                isinstance(head, ast.Constant)
-                and isinstance(head.value, str)
-                and _WRITE_SQL.match(head.value)
-            ):
+            if isinstance(head, ast.Constant) and isinstance(head.value, str) and _WRITE_SQL.match(head.value):
                 statements += 1
         elif isinstance(sub, ast.Call):
             func = sub.func
-            name = (
-                func.attr
-                if isinstance(func, ast.Attribute)
-                else getattr(func, "id", "")
-            )
+            name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
             audits = audits or name in AUDIT_CALLS
             if isinstance(func, ast.Name):
                 local_calls.add(func.id)
@@ -128,11 +107,7 @@ def direct_writes(endpoint: Any) -> tuple[int, bool]:
     """(SQL write statements written by the handler and the helpers of its own module it calls, whether any of that
     calls an audit writer): a router that writes to the database itself must write its own audit row (rule 4)."""
     module = ast.parse(inspect.getsource(inspect.getmodule(endpoint)))  # type: ignore[arg-type]
-    functions = {
-        n.name: n
-        for n in module.body
-        if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef)
-    }
+    functions = {n.name: n for n in module.body if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef)}
     pending, seen = [endpoint.__name__], set()
     statements, audits = 0, False
     while pending:

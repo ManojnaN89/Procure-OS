@@ -14,12 +14,13 @@ from collections.abc import Iterator
 
 import pytest
 from fastapi.testclient import TestClient
-from p2p.main import app
-from p2p.platform import routing, tenants, users
-from p2p.platform.tokens import create_access_token
 from route_support import WRITES, all_routes, direct_writes
 from sqlalchemy import text
 from sqlalchemy.orm import Session
+
+from p2p.main import app
+from p2p.platform import routing, tenants, users
+from p2p.platform.tokens import create_access_token
 
 client = TestClient(app, raise_server_exceptions=False)
 
@@ -36,9 +37,7 @@ def test_a_router_that_writes_sql_itself_writes_the_audit_row() -> None:
             continue
         statements, audits = direct_writes(route.endpoint)
         if statements and not audits:
-            bare.append(
-                f"{route.key} ({route.where}) writes {statements} statement(s) and no audit row"
-            )
+            bare.append(f"{route.key} ({route.where}) writes {statements} statement(s) and no audit row")
     assert bare == []
 
 
@@ -51,9 +50,7 @@ def test_the_no_audit_list_names_routes_that_exist() -> None:
 def admin(control_db: str) -> Iterator[tuple[str, dict[str, str]]]:
     slug = "wa" + uuid.uuid4().hex[:8]
     assert tenants.create_tenant(slug, load_reference=False).ok
-    uid = users.create_user(
-        slug, f"admin.{slug}@x.example", "correct horse battery", "Admin", "Admin"
-    )
+    uid = users.create_user(slug, f"admin.{slug}@x.example", "correct horse battery", "Admin", "Admin")
     try:
         yield (
             slug,
@@ -66,9 +63,7 @@ def admin(control_db: str) -> Iterator[tuple[str, dict[str, str]]]:
 
 def _audit_actions(slug: str) -> list[str]:
     with Session(routing.engine_for(slug)) as db:
-        return [
-            r[0] for r in db.execute(text("select action from audit_event order by id"))
-        ]
+        return [r[0] for r in db.execute(text("select action from audit_event order by id"))]
 
 
 def test_changing_a_setting_and_uploading_a_file_each_leave_an_audit_row(
@@ -76,9 +71,7 @@ def test_changing_a_setting_and_uploading_a_file_each_leave_an_audit_row(
 ) -> None:
     slug, headers = admin
     before = len(_audit_actions(slug))
-    changed = client.post(
-        "/api/settings", json={"stale_requisition_days": "5"}, headers=headers
-    )
+    changed = client.post("/api/settings", json={"stale_requisition_days": "5"}, headers=headers)
     assert changed.status_code == 200 and "error" not in changed.json()
     uploaded = client.post(
         "/api/files",
