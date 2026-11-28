@@ -1149,6 +1149,11 @@ const RequisitionsView = {
     }
   },
 
+  /** True when the person has opened another page or another request since this one was asked for. */
+  leftRequest(id, seq) {
+    return seq !== this.drawSeq || !window.location.hash.startsWith(`#/requisitions/${id}`);
+  },
+
   async renderDetail(container, id) {
     // an action re-renders this page: stay on the tab the person was reading
     const activeTab = document.querySelector("#reqDetailTabs button.is-active");
@@ -1156,12 +1161,14 @@ const RequisitionsView = {
     else this.tabOf = null;
     container.innerHTML = `<div class="page-header">${UI.backLink("#/requisitions", "Requests")}<h1><span class="doc-no">${this.esc(id)}</span></h1></div>
       <div class="card"><div class="card-body">${UI.loadingState(4, "Loading the request…")}</div></div>`;
+    // a slower answer for a request the person has already left must not draw over the one they opened since
+    const seq = (this.drawSeq = (this.drawSeq || 0) + 1);
     let r;
     try {
       r = await API.getRequisition(id);
       await this.loadPlaceNames();
     } catch (err) {
-      if (!document.body.contains(container)) return;
+      if (!document.body.contains(container) || this.leftRequest(id, seq)) return;
       const missing = /\(404\)/.test(String(err && err.message));
       container.innerHTML = `<div class="page-header">${UI.backLink("#/requisitions", "Requests")}<h1><span class="doc-no">${this.esc(id)}</span></h1></div>${missing
         ? UI.emptyState({ title: "That request could not be found", text: "It may have been mistyped. Open it from the list of requests." })
@@ -1170,7 +1177,7 @@ const RequisitionsView = {
           : UI.errorState({ title: "This request could not load", text: "Go back to the list and try again." })}`;
       return;
     }
-    if (!document.body.contains(container)) return;
+    if (!document.body.contains(container) || this.leftRequest(id, seq)) return;
     if (r.error) { container.innerHTML = UI.emptyState({ title: "That request could not be found", text: this.esc(r.error) }); return; }
     this.currentId = r.id;
     this.currentRequest = r;
