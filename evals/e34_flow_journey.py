@@ -145,8 +145,14 @@ class Journey(demo_ui.Demo):
         return Wrapped()
 
     SEEN_JS = r"""() => { if (window.__seen) return; window.__seen = new Set();
-      const grab = () => document.querySelectorAll("button, a, .btn, .tab, th, h1, h2, h3, .panel-title, label, .badge, .sidebar-label").forEach((e) => {
-        const t = (e.innerText || "").replace(/\s+/g, " ").trim().toLowerCase(); if (t && t.length < 120) window.__seen.add(t); });
+      const norm = (t) => (t || "").replace(/\s+/g, " ").trim().toLowerCase();
+      const grab = () => {
+        document.querySelectorAll("button, a, .btn, .tab, th, h1, h2, h3, .panel-title, label, .badge, .sidebar-label").forEach((e) => {
+          const t = norm(e.innerText); if (t && t.length < 120) window.__seen.add(t); });
+        // and every line of text the screen shows: a state such as 'blocked' is read in a pill or a sentence, not clicked
+        const area = document.querySelector("#appContent, main");
+        if (area) area.innerText.split("\n").forEach((l) => { const t = norm(l); if (t && t.length < 400) window.__seen.add(t); });
+      };
       const start = () => { grab(); new MutationObserver(grab).observe(document.documentElement, { childList: true, subtree: true, characterData: true }); };
       if (document.documentElement) start(); else document.addEventListener("DOMContentLoaded", start); }"""
 
@@ -165,8 +171,6 @@ class Journey(demo_ui.Demo):
         except Exception:  # noqa: BLE001 - a page that is gone has nothing to add
             return
         self.seen_words.setdefault(key, set()).update(str(w) for w in words)
-        # the words in pills and sentences too (a state such as 'blocked' is read, not clicked)
-        self.seen_words[key].add(self.seen(page).lower())
 
 
 def demo_ui_live_day(db: Any) -> date:
@@ -1747,6 +1751,14 @@ def production_orders(
     stock = dict(on_hand)
     for item, qty, _ in bought.values():
         stock[item] = stock.get(item, Decimal(0)) + qty
+    # what the journey's own material needs already hold is not free for the orders (the checks of the three needs were
+    # confirmed and read on screen above)
+    for item, held_qty in q(
+        "select l.item_code, sum(l.reserved_qty) from material_request_line l join material_request m on m.no = l.mr_no "
+        "where m.order_no <> all(:o) group by l.item_code",
+        o=[o[0] for o in orders],
+    ):
+        stock[item] = stock.get(item, Decimal(0)) - Decimal(held_qty)
     held: dict[str, dict[str, Decimal]] = {}
     buy: dict[str, dict[str, tuple[Decimal, Decimal]]] = {}
     for no, product, qty, _ in sorted(orders, key=lambda o: o[3]):
@@ -2010,12 +2022,14 @@ def sweep(d: Journey, c: Any, out: Outcome, emails: dict[str, str], expect: Any)
                 d.go(key, route)
                 page.wait_for_timeout(250)
                 judge(d, c, f"{NAMES[key]}: {title} at {label}", page, "#appContent")
+                d.collect(key)
                 visited += 1
             for href, title in admin_links:
                 page.goto(f"{demo_ui.URL}{href}" if href.startswith("/") else f"{demo_ui.URL}/admin/{href}")
                 page.wait_for_load_state("networkidle")
                 page.wait_for_timeout(250)
                 judge(d, c, f"{NAMES[key]}: admin {title} at {label}", page, "main")
+                d.collect(key)
                 visited += 1
         page.set_viewport_size(demo_ui.LAPTOP)
     out.metrics["screens swept (role x screen x width)"] = visited
@@ -2023,6 +2037,12 @@ def sweep(d: Journey, c: Any, out: Outcome, emails: dict[str, str], expect: Any)
 
 def judge(d: Journey, c: Any, what: str, page: Any, area: str) -> None:
     box = page.locator(area).first
+    try:  # a screen that is still loading is not blank: give it a few seconds on a busy machine
+        page.wait_for_function(
+            "a => { const e = document.querySelector(a); return !!e && e.innerText.trim().length >= 15; }", arg=area, timeout=5000
+        )
+    except Exception:  # noqa: BLE001 - what is on screen is judged below
+        pass
     shown = box.inner_text() if box.count() else page.locator("body").inner_text()
     wide = page.evaluate("document.documentElement.scrollWidth - document.documentElement.clientWidth")
     problems = []
