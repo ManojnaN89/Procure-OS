@@ -194,8 +194,13 @@ const ReconciliationView = {
     return `<p class="cell-muted">${this.esc(headline)} AP, finance and buying roles see only the reconciliation their permissions allow.</p>`;
   },
 
-  error(title) {
-    return UI.errorState({ title, text: "Reload the page to try again." });
+  error(title, error = null, what = "this") {
+    if (error && error.status === 403) return UI.noAccess({ what, error });
+    return UI.errorState({ title, text: error && error.slow ? "The server did not answer in time. Press the button above to try again." : (error && error.detail) || "Reload the page to try again." });
+  },
+  /** A read that gives up after 20 seconds, so a page never waits for ever. */
+  patient(request) {
+    return Promise.race([request, new Promise((_, reject) => setTimeout(() => reject(Object.assign(new Error("slow"), { slow: true })), 20000))]);
   },
 
   trace(body) {
@@ -220,15 +225,18 @@ const ReconciliationView = {
         <div class="card-body">${this.purpose("See what arrived without an invoice, and what was invoiced beyond what arrived.")}${this.withheld("Received not invoiced is not shown to your role.")}</div></section>`;
       return;
     }
-    await this.loadVendors();
-    if (!document.body.contains(body)) return;
     body.innerHTML = `<section class="card" style="margin-bottom:var(--space-3);"><div class="card-head"><div><h2 class="card-title">Received not invoiced</h2><p class="card-sub">Accepted goods and confirmed services against invoices received by the date, before tax</p></div></div>
       <div class="card-body">${this.purpose("See what arrived without an invoice, and what was invoiced beyond what arrived.")}${UI.decisionBar({
-        fields: `<label class="field">As of<input id="grniDate" type="date" value="${new Date().toISOString().slice(0, 10)}"></label><label class="field">Supplier<select id="grniSupplier">${this.supplierOptions()}</select></label>`,
+        fields: `<label class="field">As of<input id="grniDate" type="date" value="${businessToday()}"></label><label class="field">Supplier<select id="grniSupplier">${this.supplierOptions()}</select></label>`,
         actions: `<button type="button" class="btn btn-primary" id="grniGo">Show the position</button>`,
         label: "Load received not invoiced",
       })}</div></section><div id="grniBox">${UI.loadingState(4, "Loading the receipt and invoice position…")}</div>`;
     document.getElementById("grniGo").addEventListener("click", () => this.loadGrni());
+    // the supplier list fills in when it arrives; the position does not wait for it
+    this.loadVendors().then(() => {
+      const select = document.getElementById("grniSupplier");
+      if (select && select.options.length <= 1) select.innerHTML = this.supplierOptions();
+    });
     await this.loadGrni();
   },
 
@@ -247,7 +255,7 @@ const ReconciliationView = {
     const supplier = document.getElementById("grniSupplier").value.trim();
     if (supplier) query.set("supplier", supplier);
     try {
-      const data = await API.getJSON(`/api/reconciliation/received-not-invoiced?${query}`);
+      const data = await this.patient(API.getJSON(`/api/reconciliation/received-not-invoiced?${query}`));
       this.grniData = data;  // not `this.grni`: that name is the tab's draw method
       const lines = data.lines || [];
       const notInvoiced = lines.filter((line) => this.grniKinds(line).includes("not_invoiced")).length;
@@ -268,8 +276,8 @@ const ReconciliationView = {
         <section class="card" data-filter-table><div class="card-head"><div><h2 class="card-title">Order lines</h2></div></div><div class="table-wrap"><table class="data-table"><thead><tr><th>Order line</th><th>Supplier</th><th>Item</th><th>Received</th><th>Invoiced</th><th>Not invoiced</th><th>Not received</th><th>Since</th><th>Age</th></tr></thead><tbody>${lines.map(lineRow).join("")}</tbody></table></div></section>
         <div data-filter-empty hidden>${UI.emptyState({ title: "No order lines in this view", text: "Choose All order lines to see every difference.", compact: true })}</div>` : empty}`;
       this.wireFilters(box);
-    } catch {
-      box.innerHTML = this.error("The receipt and invoice position could not load");
+    } catch (error) {
+      if (document.body.contains(box)) box.innerHTML = this.error("Received not invoiced could not load", error, "received not invoiced");
     }
   },
 
@@ -282,7 +290,7 @@ const ReconciliationView = {
     }
     body.innerHTML = `<section class="card" style="margin-bottom:var(--space-3);"><div class="card-head"><div><h2 class="card-title">Small suppliers</h2><p class="card-sub">MSMED Act deadlines from the company settings, or the 31 March year-end position</p></div></div>
       <div class="card-body">${this.purpose("Find invoices past the legal payment deadline, or review the year-end interest position.")}${UI.decisionBar({
-        fields: `<label class="field">View<select id="msmeMode"><option value="due">Late or due soon</option><option value="year">Year end</option></select></label><label class="field">As of<input id="msmeDate" type="date" value="${new Date().toISOString().slice(0, 10)}"></label><label class="field">Due within (days)<input id="msmeWithin" type="number" min="0" value="7"></label><label class="field">Financial year<input id="msmeFy" value="${this.currentFy()}"></label>`,
+        fields: `<label class="field">View<select id="msmeMode"><option value="due">Late or due soon</option><option value="year">Year end</option></select></label><label class="field">As of<input id="msmeDate" type="date" value="${businessToday()}"></label><label class="field">Due within (days)<input id="msmeWithin" type="number" min="0" value="7"></label><label class="field">Financial year<input id="msmeFy" value="${this.currentFy()}"></label>`,
         actions: `<button type="button" class="btn btn-primary" id="msmeGo">Show the position</button>`,
         label: "Load small supplier position",
       })}</div></section><div id="msmeBox">${UI.loadingState(4, "Loading small supplier deadlines…")}</div>`;
@@ -299,8 +307,8 @@ const ReconciliationView = {
   },
 
   currentFy() {
-    const now = new Date();
-    const year = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
+    const [y, m] = businessToday().split("-").map(Number);
+    const year = m >= 4 ? y : y - 1;
     return `${year}-${String((year + 1) % 100).padStart(2, "0")}`;
   },
 
@@ -559,8 +567,8 @@ const ReconciliationView = {
       box.querySelectorAll('input[name="bankLine"]').forEach((input) => input.addEventListener("change", () => this.bankAction(rows.find((row) => String(row.id) === input.value))));
       this.wireFilters(box);
       this.bankAction(null);
-    } catch {
-      box.innerHTML = this.error("Open bank lines could not load");
+    } catch (error) {
+      box.innerHTML = this.error("Open bank lines could not load", error, "bank lines");
     }
   },
 
@@ -611,7 +619,7 @@ const ReconciliationView = {
       }
       const form = new FormData();
       form.append("reason", reason);
-      form.append("value_date", row.value_date || new Date().toISOString().slice(0, 10));
+      form.append("value_date", row.value_date || businessToday());
       form.append("bank_line_id", row.id);
       try {
         const result = await API.postForm(`/api/payments/${encodeURIComponent(payment)}/failed`, form);
