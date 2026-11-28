@@ -231,7 +231,7 @@ const WorkspaceView = {
       // 4. Notices are information, not another task table; the plan's own work stays a separate collapsible.
       const notices = (w.alerts || []).length ? `
         <div class="cx-section">
-          <div class="cx-section-head"><h2>For your information</h2><span class="cx-count">${this.esc(w.alerts.length)}</span><span class="cx-spacer"></span><span class="cell-muted">Nothing here needs a click</span></div>
+          <div class="cx-section-head"><h2>Notifications</h2><span class="cx-count">${this.esc(w.alerts.length)}</span><span class="cx-spacer"></span><span class="cell-muted">Nothing here needs a click</span></div>
           <div class="cx-section-body"><ul class="timeline">${w.alerts.map((a) => `<li class="${this.NOTICE_TONES[a.severity] || ""}">
             <div class="tl-head"><div><span class="badge ${this.SEVERITY[a.severity] || ""}">${this.esc(a.severity)}</span> <a class="tl-who" href="${this.href(a.link)}">${this.esc(a.title)}</a></div><time class="cell-muted" datetime="${this.esc(a.since)}">${this.esc(formatDate(a.since))}</time></div>
             <div class="tl-meta">${this.esc(a.detail)}</div>

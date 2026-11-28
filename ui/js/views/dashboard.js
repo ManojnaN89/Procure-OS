@@ -51,12 +51,12 @@ const Dashboard = {
 
       <section class="card u-mt-4" id="attentionPanel" hidden>
         <div class="card-head">
-          <div><h2 class="card-title">Attention</h2></div>
+          <div><h2 class="card-title">Notifications</h2></div>
           <div class="card-actions">
-            <a class="btn btn-sm" href="#/exceptions">Open Exceptions</a>
+            <a class="btn btn-sm" href="#/notification-history">All notifications</a>
           </div>
         </div>
-        <div class="card-body" id="attentionList">${UI.loadingState(2, "Loading the notices…")}</div>
+        <div class="card-body" id="attentionList">${UI.loadingState(2, "Loading the notifications…")}</div>
       </section>
 
       <details class="cx-collapse u-mt-4" id="analytics">
@@ -277,12 +277,12 @@ const Dashboard = {
     if (!list) return;
     let rows;
     try {
-      // a task notice repeats what My work already lists, so only the other notices are shown here
+      // a task notice repeats what My work already lists, so only the other notifications are shown here
       rows = (await API.listNotifications({ unresolved_only: true, limit: 20 })).filter((n) => n.type !== "task");
     } catch {
       const panel = document.getElementById("attentionPanel");
       if (panel) panel.hidden = false;
-      if (document.body.contains(list)) list.innerHTML = UI.errorState({ title: "The notices could not load", text: "Reload the page to try again." });
+      if (document.body.contains(list)) list.innerHTML = UI.errorState({ title: "The notifications could not load", text: "Reload the page to try again." });
       return;
     }
     if (!document.getElementById("attentionList")) return;

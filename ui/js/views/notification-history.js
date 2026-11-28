@@ -19,7 +19,7 @@ const NotificationHistoryView = {
       <div class="page-header page-header-row">
         <div>
           <h1>Notifications</h1>
-          <p>Every notice the system raised for you, resolved and unresolved. Open one to go to its record, mark it read,
+          <p>Every notification the system raised for you, resolved and unresolved. Open one to go to its record, mark it read,
              or resolve it once it needs nothing more.</p>
         </div>
       </div>
@@ -61,8 +61,10 @@ const NotificationHistoryView = {
     let rows;
     try {
       rows = await API.listNotifications({ limit: 200, unresolved_only: false });
-    } catch {
-      if (list) list.innerHTML = UI.errorState({ title: "The notifications could not load", text: "Reload the page to try again." });
+    } catch (error) {
+      if (list) list.innerHTML = error && error.status === 403
+        ? UI.noAccess({ what: "your notifications", error })
+        : UI.errorState({ title: "The notifications could not load", text: "Reload the page to try again." });
       const summary = document.getElementById("nhSummary");
       if (summary) summary.textContent = "The notifications could not load.";
       return;
@@ -79,7 +81,7 @@ const NotificationHistoryView = {
 
   /** The bell's word for a kind, in sentence case: one vocabulary for the bell and this page. */
   label(kind) {
-    if (!kind) return "Notice";
+    if (!kind) return "Notification";
     const words = typeof Notifications !== "undefined" ? Notifications.labelFor(kind) : String(kind).replace(/_/g, " ");
     const lower = words.toLowerCase();
     return lower.charAt(0).toUpperCase() + lower.slice(1);
@@ -104,13 +106,13 @@ const NotificationHistoryView = {
     const summary = document.getElementById("nhSummary");
     if (summary) {
       summary.textContent = rows.length
-        ? `${plural(rows.length, "notice")} shown of ${plural(this.rows.length, "notice")}. Newest first.`
-        : `No notice of ${this.rows.length ? "this filter" : "any kind"} yet.`;
+        ? `${plural(rows.length, "notification")} shown of ${plural(this.rows.length, "notification")}. Newest first.`
+        : this.rows.length ? "No notification matches this filter." : "No notifications yet.";
     }
     if (!rows.length) {
       list.innerHTML = UI.emptyState({
-        title: this.rows.length ? "No notices match this filter" : "No notices yet",
-        text: this.rows.length ? "Choose another type or status to see more notices." : "A notice the system raises for you appears here.",
+        title: this.rows.length ? "No notifications match this filter" : "No notifications yet",
+        text: this.rows.length ? "Choose another type or status to see more notifications." : "A notification the system raises for you appears here.",
         icon: "ti-bell",
       });
       return;
