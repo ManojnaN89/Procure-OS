@@ -167,6 +167,20 @@ class Journey(demo_ui.Demo):
         self.seen_words.setdefault(key, set()).update(str(w) for w in words)
 
 
+def demo_ui_live_day(db: Any) -> date:
+    from p2p.platform import tenants  # noqa: PLC0415
+
+    slug = tenants.slug_of(str(db.get_bind().engine.url.database or ""))
+    with tenants.control_engine().connect() as c:
+        return c.execute(
+            text(
+                "select s.at::date from tenant_state_change s join tenant t on t.id = s.tenant_id "
+                "where t.slug = :s and s.to_state = 'live' order by s.at limit 1"
+            ),
+            {"s": slug},
+        ).scalar_one()
+
+
 def guide_labels(slug: str, hint: str = "") -> tuple[str, list[str]]:
     """The first task of a role guide (or the section whose heading starts with `hint`): the heading, and every bold name in
     its steps, as the guide writes them."""
@@ -1488,7 +1502,7 @@ def _run(ctx: Any) -> Outcome:
             out.notes.append(traceback.format_exc(limit=5))
         serious = [x for x in d.problems if " 5" in x[:14] or "page error" in x or "console error" in x]
         if serious:
-            out.find("medium", f"journey: the browser reported: {serious[:4]}")
+            out.find("medium", f"journey: the browser reported: {serious[:4]}; every refused request: {[x for x in d.problems if x not in serious][:6]}")
         elif d.problems:
             out.find("low", f"journey: the browser saw refused requests: {d.problems[:4]}")
         if c.failed and verdict == "passed":
@@ -1553,6 +1567,14 @@ def reconcile(
     imp_inv = inv_rows[supplier][0]
     imp_pay = next(r for r in pay_rows if r[1] == supplier)
     receipts = [r[0] for r in q("select no from goods_receipt where po_no = :p order by no", p=imp_po)]
+    mrs = [
+        r[0]
+        for r in q(
+            "select distinct l.mr_no from material_request_buy b join material_request_line l on l.id = b.mr_line_id "
+            "where b.request_no = :r order by 1",
+            r=r_imp,
+        )
+    ]
     with d.step(
         "finance", f"opens Reconciliation, Order trace; traces {imp_po} from the request to the payment"
     ) as page:
@@ -1571,7 +1593,10 @@ def reconcile(
     c.same(
         f"the trace of {imp_po}: its request, the order, both deliveries, the invoice and the payment",
         {s["stage"]: [i["no"] for i in s["items"]] for s in chain["stages"]},
-        {"request": [r_imp], "po": [imp_po], "goods_receipt": receipts, "invoice": [imp_inv], "payment": [imp_pay[0]]},
+        {
+            **({"material_request": mrs} if mrs else {}),  # the trace runs both ways (A11.6): the stock request that asked
+            "request": [r_imp], "po": [imp_po], "goods_receipt": receipts, "invoice": [imp_inv], "payment": [imp_pay[0]],
+        },
     )
     c.same("the contract order came in two deliveries (120, then 80)", len(receipts), 2)
 
@@ -1617,9 +1642,13 @@ def reconcile(
     ours = taxable + gst
     utr = str(q("select utr from payment where no = :n", n=imp_pay[0])[0][0])
     statement = folder / "deccan-statement.csv"
+    # the platform's clock is real: the company went live today, and a statement line before that is "before our
+    # records start" (R3.1), so the supplier's invoice line is dated on or after the go-live day
+    live_day = demo_ui_live_day(d.db)
+    invoice_on = max(TODAY, live_day)
     statement.write_text(
         "date,type,document_no,amount,reference\n"
-        f"{TODAY},invoice,DC/2611/0207,{ours + STATEMENT_EXTRA},Impellers 200 nos and freight\n"
+        f"{invoice_on},invoice,DC/2611/0207,{ours + STATEMENT_EXTRA},Impellers 200 nos and freight\n"
         f"{PAY_DAY},payment,{utr},{money(imp_pay[2])},NEFT {utr}\n",
         encoding="utf-8",
     )
@@ -1724,19 +1753,25 @@ def production_orders(
         d.go("store", "material-requests")
         for no in ("MO-1", "MO-2"):
             expect(page.locator("#mrList")).to_contain_text(no)
+    # the ERP's file arrives by the nightly load (the system), not from the storekeeper: the person who raised a
+    # material need cannot confirm its stock check (G13), and the storekeeper is the only one who confirms
+    from p2p.platform import audit, tenants  # noqa: PLC0415
+    from p2p.requests import demand  # noqa: PLC0415
+
     for kind, body in files.items():
         path = folder / f"{kind}.csv"
         path.write_text(body, encoding="utf-8")
-        with d.step("store", f"clicks Load from the ERP, chooses {path.name} and clicks Load the file") as page:
-            page.locator("#mrLoad").click()
-            page.locator("#mrKind").select_option(kind)
-            page.set_input_files("#mrFile", str(path))
-            page.locator("#mrLoadGo").click()
-            expect(page.locator("#mrNote")).to_contain_text("Loaded")
-    expect(d.pages["store"].locator("#mrList")).to_contain_text(MO3[0])
+        report = demand.import_demand(
+            d.db, path, actor=audit.SYSTEM, kind=kind, tenant=tenants.slug_of(str(d.db.get_bind().engine.url.database))
+        )
+        d.db.commit()
+        c.true(f"the ERP load of {path.name} loaded its rows", report.rows_loaded > 0, demand.summary(report))
+    with d.step("store", f"opens Material requests: {MO3[0]} has come in from the ERP") as page:
+        d.go("store", "material-requests")
+        expect(page.locator("#mrList")).to_contain_text(MO3[0])
     d.mark(1)
     d.sync()
-    by_order = {r[0]: r[1] for r in q("select order_no, no from material_request")}
+    by_order = {r[0]: r[1] for r in q("select order_no, no from material_request where order_no <> no")}  # not the needs people typed in
     c.same(
         "one material request per production order, MO-3 loaded on screen",
         sorted(by_order),
@@ -1744,6 +1779,8 @@ def production_orders(
     )
 
     # step 2: the store check is proposed, then the storekeeper confirms each material request
+    work()  # the jobs of the needs typed in earlier set their stock aside first, so the proposals below start from true figures
+    d.sync()
     with d.step("store", "clicks Run store check: proposals wait for the storekeeper") as page:
         page.locator("#mrCheck").click()
         expect(page.locator("#mrNote")).to_contain_text("Nothing is set aside and nothing is bought until the storekeeper confirms it")
@@ -1762,9 +1799,29 @@ def production_orders(
         q("select count(*) from request where source_ref = any(:n)", n=list(by_order.values()))[0][0],
         0,
     )
-    check_nos = [r[0] for r in q("select no from stock_check where status = 'proposed' order by no")]
-    for check_no in check_nos:
-        demo_ui.confirm_stock_check(d, "store", check_no)
+    check_nos = [
+        r[0]
+        for r in q(
+            "select no from stock_check where status = 'proposed' and mr_no = any(:n) order by no",
+            n=list(by_order.values()),
+        )
+    ]
+    lines_sql = (
+        "select c.no, c.status, l.item_code, l.need_qty, l.reserved_qty, l.from_stock, l.uncovered, l.free, l.from_incoming "
+        "from stock_check c join stock_check_line l on l.check_id = c.id where c.mr_no = any(:n) order by c.no, l.item_code"
+    )
+    c.facts.append("stock checks as proposed: " + str(q(lines_sql, n=list(by_order.values()))))
+    pending_sql = "select no from stock_check where status = 'proposed' and mr_no = any(:n) order by no"
+    for _ in range(12):  # a check whose stock moved is replaced by a fresh one (D-5): the storekeeper confirms that one
+        pending = [r[0] for r in q(pending_sql, n=list(by_order.values()))]
+        if not pending:
+            break
+        try:
+            demo_ui.confirm_stock_check(d, "store", pending[0])
+        except AssertionError as exc:
+            if "the stock changed since" not in str(exc):
+                raise
+            c.facts.append(f"replaced before it could be confirmed: {str(exc)[:200]}")
     shortfalls = [
         r[0] for r in q(
             "select distinct r.no from request r where r.source_ref = any(:n) order by r.no",
