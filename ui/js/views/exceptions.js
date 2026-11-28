@@ -29,7 +29,7 @@ const ExceptionsView = {
       <div class="page-header page-header-row">
         <div>
           <h1>Exceptions</h1>
-          <p>Everything that is stuck and needs a person. The shortest time left comes first; age is in working days.
+          <p>Everything that is stuck and needs a person. The nearest deadline comes first; age is in working days.
              A row opens the screen where it is worked, and “Check again” runs its source once more.</p>
         </div>
         <div class="page-actions">
@@ -108,7 +108,7 @@ const ExceptionsView = {
       const first = this.rows[0];
       const next = first && this.deadline(first) !== Infinity ? `Closest deadline: ${this.dueWords(first)}. ` : "";
       summary.textContent = this.rows.length
-        ? `${plural(this.rows.length, "case")}${this.mine ? " on you" : ""}${this.kind ? " of this kind" : ""}, shortest time left first. ${next}As of ${formatDate(this.asOf)}.`
+        ? `${plural(this.rows.length, "case")}${this.mine ? " on you" : ""}${this.kind ? " of this kind" : ""}, nearest deadline first. ${next}As of ${formatDate(this.asOf)}.`
         : `Nothing is stuck${this.mine ? " on you" : ""} as of ${formatDate(this.asOf)}.`;
     }
     box.innerHTML = this.rows.length ? this.table() : UI.emptyState({
