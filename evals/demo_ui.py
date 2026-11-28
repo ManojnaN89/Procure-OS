@@ -314,7 +314,10 @@ def confirm_stock_check(d: Demo, key: str, check_no: str) -> None:
         expect(page.locator("#scConfirm")).to_be_visible()
         page.once("dialog", lambda d: d.accept())
         page.locator("#scConfirm").click()
-        expect(page.locator("#scNote")).to_contain_text("Confirmed")
+        try:
+            expect(page.locator("#scNote")).to_contain_text("Confirmed")
+        except AssertionError:
+            raise AssertionError(f"{check_no} was not confirmed; the screen says: {page.locator('#scConfirmErr').inner_text()!r}") from None
     d.sync()
 
 

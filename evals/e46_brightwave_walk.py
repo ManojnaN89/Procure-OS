@@ -182,6 +182,8 @@ def _run(ctx: Any) -> Outcome:  # noqa: C901 - one story, step by step
                     c.same(f"{item}: requisition save succeeded", response.status, 200)
                     saved = response.json()
                 d.sync()
+                # the app opens the saved request itself; read it once it has drawn, not mid-way
+                expect(d.pages[key].locator("#appContent")).to_contain_text(items[item]["name"])
                 shown = d.seen(d.pages[key])
                 c.true(
                     f"{item}: the saved need is readable to the person who raised it",
@@ -636,6 +638,19 @@ def _run(ctx: Any) -> Outcome:  # noqa: C901 - one story, step by step
             # ---------------------------------------------------------------- 12. payment: finance plans, the CFO approves, bank file
             pin_today(PAY_DAY)
             d.sync()
+            # the housekeeping invoice carries tax at source (194C): finance confirms it before the invoice can enter a run
+            c.same(
+                "the housekeeping invoice has its tax at source proposed, waiting for finance",
+                q("select i.supplier_code, t.status from tds_entry t join invoice i on i.no = t.invoice_no where t.status = 'proposed'"),
+                [(house_supplier, "proposed")],
+            )
+            with d.step("finance", "opens Payments, TDS to confirm, ticks the housekeeping invoice and clicks Confirm selected") as page:
+                d.go("finance", "payments")
+                page.locator("#paymentTabs .tab[data-tab=tds]").click()
+                page.locator("input[data-tds]").first.check()
+                page.get_by_role("button", name="Confirm selected").click()
+                expect(page.locator("#paymentBody")).to_contain_text("Nothing waits for the tax owner")
+            d.sync()
             with d.step("finance", "opens Payments, See what is due, Send the run for approval") as page:
                 d.go("finance", "payments")
                 page.locator("#runDate").fill(PAY_DAY.isoformat())
@@ -681,6 +696,7 @@ def _run(ctx: Any) -> Outcome:  # noqa: C901 - one story, step by step
             )
             pays = q("select no, supplier_code, amount from payment where run_no = :r order by no", r=run_no)
             c.same("one payment per supplier", sorted(r[1] for r in pays), sorted({r[1] for r in pos.values()}))
+            out.notes.append("invoices: " + str(q("select no, supplier_code, status, invoice_date, due_date, paid_on from invoice order by no")))
 
             # ---------------------------------------------------------------- 13. the bank statement: paid, closed
             statement = folder / "statement.csv"
@@ -782,9 +798,14 @@ def _run(ctx: Any) -> Outcome:  # noqa: C901 - one story, step by step
             first_line = str(exc).splitlines()[0][:300] if str(exc) else ""
             out.find("high", f"brightwave: stopped after '{last}': {type(exc).__name__}: {first_line}")
             out.notes.append(traceback.format_exc(limit=5))
+            for who, shown_page in d.pages.items():  # what each person's screen showed when it stopped
+                try:
+                    out.notes.append(f"{who} was looking at {shown_page.url}: {d.seen(shown_page)[:300]}")
+                except Exception:  # noqa: BLE001, S110 - a closed page has nothing to show
+                    pass
         serious = [x for x in d.problems if " 5" in x[:24] or "page error" in x or "console error" in x]
         if serious:
-            out.find("medium", f"brightwave: the browser reported: {serious[:4]}")
+            out.find("medium", f"brightwave: the browser reported: {serious[:4]}; every refused request: {[x for x in d.problems if x not in serious][:6]}")
         if c.failed and verdict == "passed":
             verdict = "FAILED"
         d.write_transcript(c.facts, verdict)
