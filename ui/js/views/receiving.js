@@ -84,9 +84,13 @@ const ReceivingView = {
         API.getJSON("/api/receiving/waiting"),
         API.getJSON("/api/receipts"),
       ]);
-    } catch {
+    } catch (error) {
       const wrap = document.getElementById("waitingWrap");
-      if (wrap) wrap.innerHTML = UI.errorState({ title: "Goods receipt could not load", text: "Reload the page to try again." });
+      if (wrap) {
+        wrap.innerHTML = error && error.status === 403
+          ? UI.noAccess({ what: "goods receipt", error })
+          : UI.errorState({ title: "Goods receipt could not load", text: (error && error.detail) || "Reload the page to try again." });
+      }
       const booked = document.getElementById("receiptsWrap");
       if (booked) booked.closest(".card").remove();
       return;
@@ -103,7 +107,7 @@ const ReceivingView = {
       const lines = waiting.reduce((total, order) => total + order.lines.length, 0);
       wrap.innerHTML = `<div class="filter-bar" role="status">
           ${UI.pill(`${plural(waiting.length, "order", "orders")} to receive`, "waiting", { dot: false })}
-          <span class="cell-muted">${plural(lines, "line", "lines")} still to come · open one order at a time to record what arrived</span>
+          <span class="cell-muted">${plural(lines, "line", "lines")} still to come · ${Auth.can("grn.create") ? "open one order at a time to record what arrived" : "only a store person receives goods"}</span>
         </div>${waiting.map((order) => this.orderCard(order)).join("")}`;
       wrap.querySelectorAll(".recv-open").forEach((button) => {
         button.addEventListener("click", () => this.openOrder(button.dataset.po));
@@ -125,7 +129,7 @@ const ReceivingView = {
         <td><a class="doc-no" href="#/receiving/${encodeURIComponent(row.id)}">${this.esc(row.id)}</a><div class="cell-muted">${this.place(row.location)}</div></td>
         <td><a class="doc-no" href="#/purchase-orders/${encodeURIComponent(row.po_no)}">${this.esc(row.po_no)}</a></td>
         <td>${this.esc(row.supplier)}</td>
-        <td>${formatDate(row.received_at)}<div class="cell-muted">${this.esc(row.received_by)}</div></td>
+        <td>${formatDate(row.received_at)}<div class="cell-muted">${this.esc(row.received_by_name || row.received_by)}</div></td>
         <td>${this.esc(this.INSPECTION[row.inspection] || row.inspection || "Received")}</td>
         <td>${statusBadge(row.status)}${row.source && row.source !== "platform" ? `<div class="cell-muted">Source: ${this.esc(row.source)}</div>` : ""}</td>
       </tr>`).join("")}</tbody></table>`;
@@ -155,8 +159,7 @@ const ReceivingView = {
             ${late ? UI.pill(`${plural(late, "line", "lines")} late`, "waiting", { dot: false }) : UI.pill(`${plural(order.lines.length, "line", "lines")} to come`, "info", { dot: false })}</h2>
           <p class="card-sub">${this.esc(order.supplier)} · deliver to ${this.place(order.ship_to)}${firstDue ? ` · ${this.esc(firstDue)}` : ""}</p>
         </div>
-        ${Auth.can("grn.create") ? `<div class="card-actions"><button type="button" class="btn recv-open" data-po="${this.esc(order.id)}" aria-expanded="false"><i class="ti ti-package-import" aria-hidden="true"></i>Receive goods</button></div>`
-          : `<div class="card-actions"><span class="cell-muted">A store person receives this order.</span></div>`}
+        ${Auth.can("grn.create") ? `<div class="card-actions"><button type="button" class="btn recv-open" data-po="${this.esc(order.id)}" aria-expanded="false"><i class="ti ti-package-import" aria-hidden="true"></i>Receive goods</button></div>` : ""}
       </div>
       ${dispatch ? `<div class="card-body">${dispatch}</div>` : ""}
       <div class="recv-editor"></div>
@@ -175,8 +178,8 @@ const ReceivingView = {
     let order;
     try {
       order = (await API.getJSON("/api/receiving/waiting")).find((row) => row.id === poNo);
-    } catch {
-      editor.innerHTML = UI.errorState({ title: "This order could not load", text: "Reload the page to try again." });
+    } catch (error) {
+      editor.innerHTML = UI.errorState({ title: "This order could not load", text: (error && error.detail) || "Reload the page to try again." });
       return;
     }
     if (!order) {
@@ -192,7 +195,7 @@ const ReceivingView = {
         <div class="card-actions"><button type="button" class="btn btn-sm" id="recvClose" data-recv-close>Close</button></div>
       </div>
       <div class="card-body">
-        ${UI.callout("info", "The tolerance, as you type", "<p>Each line says where what you entered sits against the order. Goods above the order are held in quarantine for a buyer to accept by revision or return; they are not refused at the gate.</p>")}
+        ${UI.callout("info", "Above the order", "<p>Each line shows what was ordered and what has arrived so far. Goods above the order are held in quarantine for a buyer to accept by revision or return; they are not refused at the gate.</p>")}
         <div class="table-wrap"><table class="data-table">
           <thead><tr><th>Item</th><th class="num">Ordered</th><th class="num">Received so far</th><th>Arrived now</th><th class="num">Rejected</th><th>Reason for rejection</th></tr></thead>
           <tbody>${order.lines.map((line) => this.receiveLine(line)).join("")}</tbody>
@@ -238,9 +241,10 @@ const ReceivingView = {
   },
 
   receiveLine(line) {
-    // /api/receiving/waiting sends ordered and received, not what is still to come: the box starts from the difference,
-    // which the person checks and changes before posting (reported as an API gap)
-    const remaining = Math.max(Number(line.ordered) - Number(line.received), 0);
+    // The box starts from the server's "to receive" figure. The read does not send one yet (reported as an API gap), so
+    // nothing is worked out here: a line with nothing received yet starts from what was ordered, any other line is empty.
+    const untouched = Number(line.received) === 0;
+    const remaining = line.to_receive ?? (untouched ? line.ordered : "");
     const batchControlled = this.isBatchControlled(line);
     const batch = `<details class="u-mt-2"${batchControlled ? " open" : ""}><summary>${batchControlled ? "Batch and expiry (needed for this item)" : "Batch and expiry (when the item needs it)"}</summary>
       <div class="form-grid u-mt-2">
@@ -260,34 +264,28 @@ const ReceivingView = {
       </td>
       <td class="num" data-label="Ordered">${this.esc(formatQty(line.ordered))} <span class="cell-muted">${this.esc(line.uom)}</span></td>
       <td class="num" data-label="Received so far">${this.esc(formatQty(line.received))}</td>
-      <td data-label="Arrived now"><input class="recv-qty u-w-input-md" type="number" inputmode="decimal" min="0" step="any" value="${this.esc(formatQty(remaining))}" aria-label="Arrived now: ${this.esc(line.name)}">
+      <td data-label="Arrived now"><input class="recv-qty u-w-input-md" type="number" inputmode="decimal" min="0" step="any" value="${remaining === "" ? "" : this.esc(formatQty(remaining))}" placeholder="0" aria-label="Arrived now: ${this.esc(line.name)}">
         <div class="help recv-live" aria-live="polite"></div></td>
       <td class="num" data-label="Rejected"><input class="recv-rej u-w-input-sm" type="number" inputmode="decimal" min="0" step="any" value="0" aria-label="Rejected: ${this.esc(line.name)}"></td>
       <td data-label="Reason for rejection"><input class="recv-why" aria-label="Reason for rejection: ${this.esc(line.name)}"></td>
     </tr>`;
   },
 
-  /** True when what is entered on a line takes it past the order: a comparison only, no figure is worked out. */
-  aboveOrder(row) {
-    const arrived = Number(row.querySelector(".recv-qty").value) || 0;
-    return Number(row.dataset.received) + arrived > Number(row.dataset.ordered);
-  },
-
-  /** Where a line stands, updated while the store person types: the order's own figures and the entered ones only. */
+  /**
+   * Where a line stands, updated while the store person types: the order's own figures and the entered ones only. Whether
+   * the quantity is above the order is the server's decision when the receipt is posted, so no sum is made here.
+   */
   liveLine(row) {
     const note = row.querySelector(".recv-live");
     if (!note) return;
     const uom = row.dataset.uom || "";
     const arrived = Number(row.querySelector(".recv-qty").value) || 0;
     const rejected = row.querySelector(".recv-rej").value;
-    const over = arrived > 0 && this.aboveOrder(row);
     let text;
     if (arrived <= 0) text = "Nothing entered for this line; it is left out of the receipt.";
-    else if (!over) text = `Inside the order of ${formatQty(row.dataset.ordered)} ${uom}.`;
-    else text = "More than the order: the over-delivery rule decides whether the extra is accepted or held for the buyer.";
+    else text = `Ordered ${formatQty(row.dataset.ordered)} ${uom}, received so far ${formatQty(row.dataset.received)}. Anything above the order is held for the buyer.`;
     if (Number(rejected) > 0) text += ` ${formatQty(rejected)} ${uom} marked rejected.`;
     note.textContent = text;
-    note.classList.toggle("u-warning", over);
   },
 
   /** What the person is about to post, in plain words, before the write. */
@@ -301,6 +299,13 @@ const ReceivingView = {
       return;
     }
     note.textContent = "";
+    // A rejected quantity needs its reason, as the inspection does.
+    const unexplained = rows.find((row) => Number(row.querySelector(".recv-rej").value) > 0 && !row.querySelector(".recv-why").value.trim());
+    if (unexplained) {
+      note.textContent = `Line ${unexplained.dataset.line} has a rejected quantity: say why it was rejected.`;
+      unexplained.querySelector(".recv-why").focus();
+      return;
+    }
     // The server still decides the receipt; this only stops an obvious miss before the check is shown.
     const missing = rows.find((row) => row.dataset.batchControlled === "true"
       && (!row.querySelector(".recv-batch")?.value.trim() || !row.querySelector(".recv-expiry")?.value));
@@ -317,8 +322,7 @@ const ReceivingView = {
       const arrived = row.querySelector(".recv-qty").value;
       const rejected = row.querySelector(".recv-rej").value;
       return `<div>${this.esc(row.dataset.name)}: <strong>${this.esc(formatQty(arrived))} ${this.esc(row.dataset.uom)}</strong> arriving${
-        Number(rejected) > 0 ? `, ${this.esc(formatQty(rejected))} rejected` : ""}${
-        this.aboveOrder(row) ? ' · <span class="u-warning">more than the order: the over-delivery rule decides, and the extra may be held for the buyer</span>' : ""}</div>`;
+        Number(rejected) > 0 ? `, ${this.esc(formatQty(rejected))} rejected` : ""}</div>`;
     }).join("");
     const confirm = document.getElementById("recvConfirm");
     const first = box.querySelector(".recv-send").closest(".decision-bar");
@@ -402,9 +406,11 @@ const ReceivingView = {
         API.getJSON(`/api/purchase-orders/${encodeURIComponent(receipt.po_no)}`).catch(() => ({})),
       ]);
       receipt.supplier = order.supplier;
-    } catch {
+    } catch (error) {
       container.innerHTML = `<div class="page-header">${UI.backLink("#/receiving", "Goods receipt")}<h1><span class="doc-no">${this.esc(id)}</span></h1></div>
-        ${UI.errorState({ title: "This receipt could not load", text: "It may not exist, or you may not have access to it." })}`;
+        ${error && error.status === 403
+          ? UI.noAccess({ what: "this receipt", error })
+          : UI.errorState({ title: "This receipt could not load", text: (error && error.detail) || "It may not exist. Reload the page to try again." })}`;
       return;
     }
     if (!document.body.contains(container)) return;
@@ -446,20 +452,20 @@ const ReceivingView = {
       ["Purchase order", `<a class="doc-no" href="#/purchase-orders/${encodeURIComponent(receipt.po_no)}">${this.esc(receipt.po_no)}</a>`],
       ["Supplier", this.esc(receipt.supplier || "See the purchase order")],
       [Labels.term("location"), this.place(receipt.location)],
-      ["Received by", this.esc(receipt.received_by)],
+      ["Received by", this.esc(receipt.received_by_name || receipt.received_by)],
       ["Delivery challan", this.esc(receipt.challan || "none")],
       ["Supplier invoice", this.esc(receipt.invoice_ref || "none")],
       ["E-way bill", this.esc(receipt.eway_bill || "none")],
       ["Vehicle", this.esc(receipt.vehicle || "none")],
       ["Source", receipt.source === "platform" ? "ProcureOS" : this.esc(receipt.source)],
       ["External reference", receipt.external_ref ? this.esc(receipt.external_ref) : ""],
-      ["Inspected by", receipt.inspected_by ? `${this.esc(receipt.inspected_by)}${receipt.inspected_at ? ` · ${formatDate(receipt.inspected_at)}` : ""}` : ""],
+      ["Inspected by", receipt.inspected_by ? `${this.esc(receipt.inspected_by_name || receipt.inspected_by)}${receipt.inspected_at ? ` · ${formatDate(receipt.inspected_at)}` : ""}` : ""],
     ];
     return `<div class="page-header page-header-row">
       <div>
         ${UI.backLink("#/receiving", "Goods receipt")}
         <h1><span class="doc-no">${this.esc(receipt.id)}</span> <span class="cell-muted">· ${this.esc(receipt.po_no)}</span></h1>
-        <p>${statusBadge(receipt.status)} ${UI.pill(this.INSPECTION[receipt.inspection] || receipt.inspection, receipt.inspection === "pending" ? "waiting" : "done")} · ${formatDate(receipt.received_at)}</p>
+        <p>${statusBadge(receipt.status)} ${UI.pill(this.INSPECTION[receipt.inspection] || receipt.inspection, receipt.inspection === "pending" ? "waiting" : "done")} · Received ${formatDate(receipt.received_at)} for <a class="doc-no" href="#/purchase-orders/${encodeURIComponent(receipt.po_no)}">${this.esc(receipt.po_no)}</a>${receipt.supplier ? ` from ${this.esc(receipt.supplier)}` : ""}</p>
       </div>
     </div>
     ${this.stageStrip(receipt)}
