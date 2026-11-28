@@ -180,8 +180,8 @@ export function CapabilitiesCard({ reason }: { reason: string }) {
 			{opening ? (
 				<CardBody className="space-y-2">
 					<div className="text-sm">
-						Before {opening} is switched on (D54): name the permission tests,
-						the eval with its threshold and result, and confirm tracing and the
+						Before {opening} is switched on: name the permission tests, the eval
+						with its threshold and result, and confirm tracing and the
 						switch-off were tried. A second administrator approves.
 					</div>
 					{(

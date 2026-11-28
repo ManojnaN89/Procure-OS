@@ -93,11 +93,11 @@ export function UsersPage() {
 
 	return (
 		<>
-			<PageTitle sub="People, their roles (optionally for one location) and approval limits.">
+			<PageTitle sub="A short view of people and roles. The full view, with approval limits and who reports to whom, is Company setup, People.">
 				Users and roles
 			</PageTitle>
 			{error ? (
-				<p role="alert" className="mb-3 text-sm text-danger">
+				<p role="alert" className="mb-3 text-sm text-danger-text">
 					{error}
 				</p>
 			) : null}

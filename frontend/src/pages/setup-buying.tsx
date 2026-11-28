@@ -8,7 +8,8 @@ import { LoadState } from "../components/ui/state";
 import { Table, Td, Th } from "../components/ui/table";
 import { api } from "../lib/api";
 import { formatDateTime, formatInr } from "../lib/format";
-import { type Shared, select, useChange } from "./setup-shared";
+import { actorName, plainWords } from "../lib/words";
+import { RemoveButton, type Shared, select, useChange } from "./setup-shared";
 
 // The buying rules: each is versioned. A change is a new version from a date; an old version is never edited, so a
 // decision made under it can still be explained by it.
@@ -83,6 +84,7 @@ export function today(): string {
 
 export function day(iso: string | null): string {
 	if (!iso) return "open";
+	if (iso <= "2000-01-01") return "the start";
 	return new Date(`${iso}T00:00:00`).toLocaleDateString("en-IN", {
 		day: "2-digit",
 		month: "short",
@@ -169,14 +171,14 @@ export function RuleFrame({
 								</Td>
 								<Td>{history(v)}</Td>
 								<Td>
-									{v.by}
+									{actorName(v.by)}
 									{v.at ? (
 										<div className="text-xs text-muted-foreground">
 											{formatDateTime(v.at)}
 										</div>
 									) : null}
 								</Td>
-								<Td>{v.note ?? ""}</Td>
+								<Td>{plainWords(v.note)}</Td>
 							</tr>
 						))}
 					</tbody>
@@ -868,22 +870,12 @@ export function SingleSource(shared: Shared) {
 	if (!d)
 		return <LoadState failed={data.isError} what="The single-source items" />;
 
-	async function clear(item: string) {
-		const reason = shared.reason.trim();
-		if (!reason) {
-			shared.fail("Write the reason for the change at the top first.");
-			return;
-		}
-		try {
-			await api(
-				`/api/setup/single-source/${encodeURIComponent(item)}?reason=${encodeURIComponent(reason)}`,
-				{ method: "DELETE" },
-			);
-			shared.fail("");
-			await data.refetch();
-		} catch (e) {
-			shared.fail((e as Error).message);
-		}
+	async function clear(item: string, reason: string) {
+		await api(
+			`/api/setup/single-source/${encodeURIComponent(item)}?reason=${encodeURIComponent(reason)}`,
+			{ method: "DELETE" },
+		);
+		await data.refetch();
 	}
 
 	return (
@@ -919,13 +911,13 @@ export function SingleSource(shared: Shared) {
 										</div>
 									</Td>
 									<Td>
-										<button
-											type="button"
-											className="text-xs text-danger underline"
-											onClick={() => clear(m.item_code)}
-										>
-											remove
-										</button>
+										<RemoveButton
+											shared={shared}
+											name={`Stop treating ${m.item_name ?? m.item_code} as single source`}
+											title={`Stop treating ${m.item_name ?? m.item_code} as single source?`}
+											body="From now on this item goes through the normal buying route, with quotations where the route asks for them, instead of being bought straight from its supplier."
+											onRemove={(why) => clear(m.item_code, why)}
+										/>
 									</Td>
 								</tr>
 							))}

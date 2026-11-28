@@ -19,7 +19,7 @@ export function RulesPage() {
 	});
 	return (
 		<>
-			<PageTitle sub="Business rules kept as tables you can edit, such as who approves what. Changes are versioned.">
+			<PageTitle sub="Decision tables you can edit in a table editor. Every change is a new version. Who approves what is set in Company setup.">
 				Rules
 			</PageTitle>
 			<Card>
@@ -66,7 +66,12 @@ export function RulesPage() {
 				</Table>
 				{data?.length === 0 ? (
 					<CardBody className="text-sm text-muted-foreground">
-						No decision tables yet.
+						No decision tables yet. The approval chains, buying route and other
+						versioned rules are set in{" "}
+						<Link to="/setup" className="text-primary underline">
+							Company setup
+						</Link>
+						; this page is for decision tables edited in a table editor.
 					</CardBody>
 				) : null}
 			</Card>

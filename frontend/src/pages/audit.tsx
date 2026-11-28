@@ -7,6 +7,7 @@ import { ListStatus } from "../components/ui/state";
 import { Table, Td, Th } from "../components/ui/table";
 import { api } from "../lib/api";
 import { formatDateTime } from "../lib/format";
+import { actorName } from "../lib/words";
 
 type AuditRow = {
 	id: number;
@@ -30,6 +31,7 @@ export function AuditPage() {
 	const [form, setForm] = useState(EMPTY);
 	const [filters, setFilters] = useState(EMPTY);
 	const [open, setOpen] = useState<number | null>(null);
+	const [system, setSystem] = useState(false);
 	const query = new URLSearchParams(
 		Object.entries(filters).filter(([, v]) => v),
 	).toString();
@@ -37,6 +39,8 @@ export function AuditPage() {
 		queryKey: ["audit", query],
 		queryFn: () => api<AuditRow[]>(`/api/admin/audit?${query}`),
 	});
+
+	const rows = (data ?? []).filter((r) => system || r.actor_type !== "system");
 
 	function submit(e: FormEvent) {
 		e.preventDefault();
@@ -97,9 +101,17 @@ export function AuditPage() {
 					</form>
 				</CardBody>
 			</Card>
+			<label className="mb-2 flex items-center gap-2 text-sm">
+				<input
+					type="checkbox"
+					checked={system}
+					onChange={(e) => setSystem(e.target.checked)}
+				/>
+				Show system events (sent emails, recorded events, switches)
+			</label>
 			<Card>
 				<ListStatus loading={isLoading} failed={isError} />
-				<Table>
+				<Table stack>
 					<thead>
 						<tr>
 							<Th>When</Th>
@@ -111,18 +123,24 @@ export function AuditPage() {
 						</tr>
 					</thead>
 					<tbody>
-						{data?.map((r) => (
+						{rows.map((r) => (
 							<Fragment key={r.id}>
 								<tr>
-									<Td className="whitespace-nowrap">{formatDateTime(r.at)}</Td>
-									<Td className="whitespace-nowrap">
-										{r.actor_type} {r.actor_id}
+									<Td label="When" className="whitespace-nowrap">
+										{formatDateTime(r.at)}
 									</Td>
-									<Td>{r.action}</Td>
-									<Td>
+									<Td label="Who" className="whitespace-nowrap">
+										{actorName(
+											r.actor_type === "system"
+												? "system"
+												: `${r.actor_type} ${r.actor_id}`,
+										)}
+									</Td>
+									<Td label="Action">{r.action}</Td>
+									<Td label="On">
 										{r.entity} {r.entity_id}
 									</Td>
-									<Td>{r.reason}</Td>
+									<Td label="Why">{r.reason}</Td>
 									<Td>
 										<Button
 											variant="ghost"
@@ -135,7 +153,7 @@ export function AuditPage() {
 								</tr>
 								{open === r.id ? (
 									<tr>
-										<Td colSpan={6}>
+										<Td colSpan={6} className="stack-wide">
 											<pre className="max-w-full overflow-x-auto rounded-md bg-muted p-2 text-xs">
 												{JSON.stringify(
 													{
@@ -156,9 +174,11 @@ export function AuditPage() {
 						))}
 					</tbody>
 				</Table>
-				{data?.length === 0 ? (
+				{data && rows.length === 0 ? (
 					<CardBody className="text-sm text-muted-foreground">
-						No matching entries.
+						{data.length === 0
+							? "No matching entries."
+							: "Only system events match. Tick “Show system events” to see them."}
 					</CardBody>
 				) : null}
 			</Card>

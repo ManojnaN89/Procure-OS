@@ -49,11 +49,13 @@
 	--muted-foreground: #62686f;
 	--border: #e2e2dc;
 	--border-strong: #cfcfc7;
+	--control: #858a82; /* the edge of an input or select: 3:1 on white (WCAG 1.4.11) */
 	--surface-muted: #fbfbf9;
 	--primary: #0b5f6a;
 	--primary-hover: #094f58;
 	--primary-foreground: #ffffff;
 	--danger: #b8322a;
+	--danger-foreground: #ffffff;
 	--danger-soft: #fae5e2;
 	--danger-text: #a1261e;
 	--success: #1f7a44;
@@ -71,6 +73,37 @@
 		sans-serif;
 }
 
+/* Dark: the main app's dark values (ui/css/tokens.css), cooler and dimmer. Set by data-theme before the first paint. */
+:root[data-theme="dark"] {
+	color-scheme: dark;
+	--canvas: #141618;
+	--background: #1c1f22;
+	--foreground: #ecedee;
+	--muted: #24282c;
+	--muted-foreground: #9ba1a8;
+	--border: #2e3238;
+	--border-strong: #40464d;
+	--control: #7c838b;
+	--surface-muted: #202327;
+	--primary: #3fa9b5;
+	--primary-hover: #62c3cd;
+	--primary-foreground: #06262a;
+	--danger: #e5746b;
+	--danger-foreground: #2a0a08;
+	--danger-soft: #3c1b18;
+	--danger-text: #f18d85;
+	--success: #4fb87c;
+	--success-soft: #163322;
+	--success-text: #72d09a;
+	--warning: #e0a53f;
+	--warning-soft: #382b10;
+	--warning-text: #edb65a;
+	--info: #6fa3e8;
+	--info-soft: #17293f;
+	--info-text: #8db6f0;
+	--ring: rgba(127, 211, 220, 0.4);
+}
+
 @theme inline {
 	--color-background: var(--background);
 	--color-foreground: var(--foreground);
@@ -78,6 +111,8 @@
 	--color-muted-foreground: var(--muted-foreground);
 	--color-border: var(--border);
 	--color-border-strong: var(--border-strong);
+	--color-control: var(--control);
+	--color-danger-foreground: var(--danger-foreground);
 	--color-surface-muted: var(--surface-muted);
 	--color-primary: var(--primary);
 	--color-primary-hover: var(--primary-hover);
@@ -127,4 +162,68 @@ a.text-primary,
 
 table {
 	font-variant-numeric: tabular-nums;
+}
+
+input[type="checkbox"],
+input[type="radio"] {
+	accent-color: var(--primary);
+}
+
+/* a table wider than a phone: say so, with a fade on the edge that still has more (see Table) */
+.scroll-cue {
+	position: relative;
+}
+.scroll-cue > .scroll-area {
+	overflow-x: auto;
+	max-width: 100%;
+}
+@media (max-width: 767px) {
+	.scroll-cue::after {
+		content: "";
+		pointer-events: none;
+		position: absolute;
+		inset: 0 0 0 auto;
+		width: 28px;
+		background: linear-gradient(to right, transparent, var(--background));
+	}
+	.scroll-cue.at-end::after {
+		display: none;
+	}
+}
+
+/* a table that stacks on a phone: each row a card, each cell "label: value" */
+@media (max-width: 767px) {
+	table.stack,
+	table.stack tbody,
+	table.stack tr,
+	table.stack td {
+		display: block;
+		width: 100%;
+	}
+	table.stack thead {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		overflow: hidden;
+		clip-path: inset(50%);
+	}
+	table.stack tr {
+		border-bottom: 1px solid var(--border);
+		padding: 0.5rem 0;
+	}
+	table.stack td {
+		border: 0;
+		padding: 0.25rem 0.75rem;
+		white-space: normal;
+	}
+	table.stack td[data-label]::before {
+		content: attr(data-label);
+		display: block;
+		font-size: 12px;
+		font-weight: 600;
+		color: var(--muted-foreground);
+	}
+	.scroll-cue:has(table.stack)::after {
+		display: none;
+	}
 }

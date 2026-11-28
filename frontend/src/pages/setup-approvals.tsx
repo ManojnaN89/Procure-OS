@@ -8,8 +8,8 @@ import { LoadState } from "../components/ui/state";
 import { Table, Td, Th } from "../components/ui/table";
 import { api } from "../lib/api";
 import { formatInr } from "../lib/format";
-import { day } from "./setup-buying";
-import { type Shared, select, useChange } from "./setup-shared";
+import { day, today } from "./setup-buying";
+import { RemoveButton, type Shared, select, useChange } from "./setup-shared";
 
 type ApproverRole = {
 	role: string;
@@ -60,21 +60,12 @@ export function Approvers(shared: Shared) {
 	const d = data.data;
 	if (!d) return <LoadState failed={data.isError} what="The approvers" />;
 
-	async function remove(role: string) {
-		if (!shared.reason.trim()) {
-			shared.fail("Write the reason for the change at the top first.");
-			return;
-		}
-		try {
-			await api(
-				`/api/setup/approvers/${role}?reason=${encodeURIComponent(shared.reason.trim())}`,
-				{ method: "DELETE" },
-			);
-			shared.fail("");
-			await data.refetch();
-		} catch (e) {
-			shared.fail((e as Error).message);
-		}
+	async function remove(role: string, reason: string) {
+		await api(
+			`/api/setup/approvers/${role}?reason=${encodeURIComponent(reason)}`,
+			{ method: "DELETE" },
+		);
+		await data.refetch();
 	}
 
 	return (
@@ -119,13 +110,13 @@ export function Approvers(shared: Shared) {
 								<Td>{r.in_use ? "yes" : "no"}</Td>
 								<Td>
 									{r.in_use ? null : (
-										<button
-											type="button"
-											className="text-xs text-danger underline"
-											onClick={() => remove(r.role)}
-										>
-											remove
-										</button>
+										<RemoveButton
+											shared={shared}
+											name={`Remove the approver role ${r.role}`}
+											title={`Remove the approver role ${r.role}?`}
+											body={`The role ${r.role} stops resolving to a person. It is not used in any approval chain now, so no approval is affected. A role change waits for a second administrator.`}
+											onRemove={(why) => remove(r.role, why)}
+										/>
 									)}
 								</Td>
 							</tr>
@@ -262,11 +253,28 @@ function range(from: string, to: string): string {
 		: `${formatInr(from)} – ${formatInr(to)}`;
 }
 
-function tomorrow(): string {
-	const d = new Date();
-	d.setDate(d.getDate() + 1);
-	return d.toISOString().slice(0, 10);
-}
+const DOC_WORDS: Record<string, string> = {
+	request: "Purchase request",
+	po: "Purchase order",
+	invoice: "Invoice",
+	non_po_invoice: "Bill without an order",
+	po_amendment: "Order change",
+	price_variance: "Price above the order",
+	payment_run: "Payment run",
+};
+const SPEND_WORDS: Record<string, string> = {
+	opex: "Running costs",
+	capex: "Capital spend",
+	ANY: "All spend",
+};
+const sentence = (code: string) => {
+	const t = code.replace(/_/g, " ");
+	return t.charAt(0).toUpperCase() + t.slice(1);
+};
+const docWords = (code: string) => DOC_WORDS[code] ?? sentence(code);
+const everything = (v: string, all: string) => (v === "ANY" ? all : v);
+const approverWords = (code: string) =>
+	code === "auto" ? "Approves itself" : sentence(code);
 
 export function ApprovalChains(shared: Shared) {
 	const data = useQuery({
@@ -283,19 +291,28 @@ export function ApprovalChains(shared: Shared) {
 		category_code: "ANY",
 		department_code: "ANY",
 		location_code: "ANY",
-		approver_chain: "",
-		effective_from: tomorrow(),
+		effective_from: today(),
 	});
+	const [chain, setChain] = useState<string[]>([]);
+	const [adds, setAdds] = useState(false);
+	const [selfApproves, setSelfApproves] = useState(false);
+	const [next, setNext] = useState("");
+	const written = selfApproves ? "auto" : (adds ? "+" : "") + chain.join(">");
 	const save = useChange(shared, "setup-chains", (reason) =>
 		api("/api/setup/approval-rules", {
 			method: "POST",
-			json: { ...form, rule_code: form.rule_code || null, reason },
+			json: {
+				...form,
+				rule_code: form.rule_code || null,
+				approver_chain: written,
+				reason,
+			},
 		}),
 	);
 	const d = data.data;
 	if (!d) return <LoadState failed={data.isError} what="The approval chains" />;
 	const shown = d.rules.filter((r) => all || r.in_force);
-	const edit = (r: Rule) =>
+	const edit = (r: Rule) => {
 		setForm({
 			rule_code: r.rule_code,
 			document: r.document,
@@ -305,9 +322,12 @@ export function ApprovalChains(shared: Shared) {
 			category_code: r.category,
 			department_code: r.department,
 			location_code: r.location,
-			approver_chain: (r.adds ? "+" : "") + r.chain.join(">"),
-			effective_from: tomorrow(),
+			effective_from: today(),
 		});
+		setAdds(r.adds);
+		setSelfApproves(r.chain[0] === "auto");
+		setChain(r.chain.filter((c) => c !== "auto"));
+	};
 
 	return (
 		<>
@@ -357,10 +377,12 @@ export function ApprovalChains(shared: Shared) {
 									</button>
 								</Td>
 								<Td>
-									{r.document}
+									{docWords(r.document)}
 									<div className="text-xs text-muted-foreground">
-										{r.spend_type} · {r.category} · {r.department} ·{" "}
-										{r.location}
+										{SPEND_WORDS[r.spend_type] ?? sentence(r.spend_type)} ·{" "}
+										{everything(r.category, "all categories")} ·{" "}
+										{everything(r.department, "all departments")} ·{" "}
+										{everything(r.location, "all locations")}
 									</div>
 								</Td>
 								<Td className="whitespace-nowrap">
@@ -403,7 +425,9 @@ export function ApprovalChains(shared: Shared) {
 							onChange={(e) => setForm({ ...form, document: e.target.value })}
 						>
 							{d.documents.map((x) => (
-								<option key={x}>{x}</option>
+								<option key={x} value={x}>
+									{docWords(x)}
+								</option>
 							))}
 						</select>
 					</Field>
@@ -428,29 +452,103 @@ export function ApprovalChains(shared: Shared) {
 							onChange={(e) => setForm({ ...form, spend_type: e.target.value })}
 						>
 							{["opex", "capex", "ANY"].map((x) => (
-								<option key={x}>{x}</option>
+								<option key={x} value={x}>
+									{SPEND_WORDS[x]}
+								</option>
 							))}
 						</select>
 					</Field>
-					<Field label="Location (ANY for every location)">
+					<Field label="Location (empty for every location)">
 						<Input
-							value={form.location_code}
+							value={form.location_code === "ANY" ? "" : form.location_code}
 							onChange={(e) =>
 								setForm({ ...form, location_code: e.target.value || "ANY" })
 							}
 						/>
 					</Field>
-					<Field
-						label={`Approvers in order, with ">" between (${d.roles.join(", ")}), "auto", or "+" first to add to the chain chosen by value`}
-					>
-						<Input
-							value={form.approver_chain}
-							onChange={(e) =>
-								setForm({ ...form, approver_chain: e.target.value })
-							}
-							placeholder="manager>dept_head"
-						/>
-					</Field>
+					<fieldset className="space-y-2 md:col-span-2">
+						<legend className="text-sm font-medium">
+							Approved by, in order
+						</legend>
+						<label className="flex items-center gap-2 text-sm">
+							<input
+								type="checkbox"
+								checked={selfApproves}
+								onChange={(e) => setSelfApproves(e.target.checked)}
+							/>
+							Approves itself (nobody needs to approve)
+						</label>
+						{selfApproves ? null : (
+							<>
+								<ol className="list-decimal space-y-1 pl-5 text-sm">
+									{chain.map((c, i) => (
+										<li key={c}>
+											<span className="mr-2">{approverWords(c)}</span>
+											<Button
+												variant="outline"
+												className="mr-1 min-h-8 px-2 py-0.5 text-xs"
+												disabled={i === 0}
+												aria-label={`Move ${approverWords(c)} earlier`}
+												onClick={() =>
+													setChain(
+														chain.map((x, j) =>
+															j === i - 1 ? c : j === i ? chain[i - 1] : x,
+														),
+													)
+												}
+											>
+												Earlier
+											</Button>
+											<Button
+												variant="outline"
+												className="min-h-8 px-2 py-0.5 text-xs"
+												aria-label={`Remove ${approverWords(c)} from the chain`}
+												onClick={() => setChain(chain.filter((x) => x !== c))}
+											>
+												Remove
+											</Button>
+										</li>
+									))}
+								</ol>
+								<div className="flex gap-2">
+									<select
+										className={select}
+										aria-label="Add an approver"
+										value={next}
+										onChange={(e) => setNext(e.target.value)}
+									>
+										<option value="">Add an approver</option>
+										{d.roles
+											.filter((x) => !chain.includes(x))
+											.map((x) => (
+												<option key={x} value={x}>
+													{approverWords(x)}
+												</option>
+											))}
+									</select>
+									<Button
+										variant="outline"
+										disabled={!next}
+										onClick={() => {
+											setChain([...chain, next]);
+											setNext("");
+										}}
+									>
+										Add
+									</Button>
+								</div>
+								<label className="flex items-center gap-2 text-sm">
+									<input
+										type="checkbox"
+										checked={adds}
+										onChange={(e) => setAdds(e.target.checked)}
+									/>
+									Add these to the approvers chosen by value (instead of
+									replacing them)
+								</label>
+							</>
+						)}
+					</fieldset>
 					<Field label="Starts on">
 						<Input
 							type="date"

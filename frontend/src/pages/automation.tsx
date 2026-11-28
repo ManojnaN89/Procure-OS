@@ -1,5 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
+import { SwitchDialog } from "../components/kill-switch";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { Card, CardBody, CardHeader, PageTitle } from "../components/ui/card";
@@ -8,6 +9,7 @@ import { Table, Td, Th } from "../components/ui/table";
 import { TabPanel, Tabs } from "../components/ui/tabs";
 import { api } from "../lib/api";
 import { can, useMe } from "../lib/me";
+import { plainWords } from "../lib/words";
 import { CapabilitiesCard } from "./automation-capabilities";
 import { PendingChanges, select } from "./setup-shared";
 
@@ -30,10 +32,11 @@ type Automation = {
 	last_kill_switch: { at: string; reason: string } | null;
 };
 
+// Short names in the list; what each level means is said once, under the table's title.
 const LEVEL_LABEL: Record<string, string> = {
-	off: "Off: the platform does nothing",
-	propose: "Recommend: a person approves each one",
-	auto: "Act within the limits below",
+	off: "Off",
+	propose: "Recommend",
+	auto: "Act within limits",
 };
 
 export function AutomationPage() {
@@ -52,28 +55,31 @@ export function AutomationPage() {
 	// behind a tab.
 	const [tab, setTab] = useState("decisions");
 
+	// The stop has its own dialog and never waits for a decision row that is saving.
 	const [busy, setBusy] = useState(false);
-	const [killBusy, setKillBusy] = useState(false);
-	const killPath = "/api/setup/automation-kill-switch";
+	const [stopOpen, setStopOpen] = useState(false);
+	const [saved, setSaved] = useState("");
 	async function call(path: string, json: unknown) {
 		if (!reason.trim()) {
 			setError("Write the reason for the change first.");
+			document.getElementById("change-reason")?.focus();
 			return;
 		}
-		const isKillSwitch = path === killPath;
-		const setPending = isKillSwitch ? setKillBusy : setBusy;
-		setPending(true);
+		setBusy(true);
 		try {
 			await api(path, { method: "PUT", json });
 			setError("");
-			if (!isKillSwitch) setEdits({});
+			setSaved(
+				"Sent. A change to the controls applies once a second administrator approves it; it is listed under Changes waiting.",
+			);
+			setEdits({});
 			await queryClient.invalidateQueries({ queryKey: ["setup-automation"] });
 			await queryClient.invalidateQueries({ queryKey: ["setup-history"] });
 			await queryClient.invalidateQueries({ queryKey: ["setup-pending"] });
 		} catch (e) {
 			setError((e as Error).message);
 		} finally {
-			setPending(false);
+			setBusy(false);
 		}
 	}
 	const d = data.data;
@@ -111,9 +117,9 @@ export function AutomationPage() {
 								: "The kill switch is off."}
 						</strong>
 						<div className="text-sm text-muted-foreground">
-							Switching it on stops every automatic action at the next decision.
-							People can still do everything by hand. Switching it off again
-							waits for a second administrator.
+							Stopping takes effect at once and stops every automatic action at
+							its next decision. People can still do everything by hand.
+							Starting automation again waits for a second administrator.
 							{d.last_kill_switch
 								? ` Last changed ${d.last_kill_switch.at.slice(0, 10)}: ${d.last_kill_switch.reason}`
 								: ""}
@@ -121,22 +127,24 @@ export function AutomationPage() {
 					</div>
 					<Button
 						variant={d.kill_switch ? "outline" : "danger"}
-						disabled={killBusy}
-						onClick={() =>
-							call(killPath, {
-								on: !d.kill_switch,
-								reason: reason.trim(),
-							})
-						}
+						onClick={() => setStopOpen(true)}
 					>
 						{d.kill_switch ? "Switch off" : "Stop all automation"}
 					</Button>
+					{stopOpen ? (
+						<SwitchDialog
+							stopped={d.kill_switch}
+							onClose={() => setStopOpen(false)}
+						/>
+					) : null}
 				</CardBody>
 			</Card>
 			<Card className="mb-4">
 				<CardBody>
 					<Field label="Reason for the change you are about to make (needed for every change)">
 						<Input
+							id="change-reason"
+							required
 							value={reason}
 							onChange={(e) => setReason(e.target.value)}
 							placeholder="For example: no wrong awards for a month"
@@ -145,8 +153,13 @@ export function AutomationPage() {
 				</CardBody>
 			</Card>
 			{error ? (
-				<p role="alert" className="mb-3 text-sm text-danger">
+				<p role="alert" className="mb-3 text-sm text-danger-text">
 					{error}
+				</p>
+			) : null}
+			{saved && !error ? (
+				<p role="status" className="mb-3 text-sm text-success-text">
+					{saved}
 				</p>
 			) : null}
 			<PendingChanges />
@@ -168,8 +181,17 @@ export function AutomationPage() {
 			<TabPanel id="automation" tab={tab}>
 				{tab === "decisions" ? (
 					<Card>
-						<CardHeader className="font-medium">Decisions</CardHeader>
-						<Table>
+						<CardHeader className="font-medium">
+							Decisions
+							<p className="mt-1 text-sm font-normal text-muted-foreground">
+								Off: the platform does nothing. Recommend: it prepares the
+								decision and a person approves each one. Act within limits: it
+								decides by itself while the value, confidence and error limits
+								hold. Confidence and error rate are fractions (0.9 is 90 out of
+								100).
+							</p>
+						</CardHeader>
+						<Table stack>
 							<thead>
 								<tr>
 									<Th>Decision</Th>
@@ -198,10 +220,10 @@ export function AutomationPage() {
 											<Td>
 												{row.label}
 												<div className="text-xs text-muted-foreground">
-													{row.locked ? row.note : row.help}
+													{plainWords(row.locked ? row.note : row.help)}
 												</div>
 											</Td>
-											<Td className="w-72">
+											<Td label="Level" className="min-w-48">
 												{row.locked ? (
 													<Badge tone="info">person only</Badge>
 												) : (
@@ -224,11 +246,11 @@ export function AutomationPage() {
 													colSpan={3}
 													className="text-xs text-muted-foreground"
 												>
-													{row.note}
+													{plainWords(row.note)}
 												</Td>
 											) : (
 												<>
-													<Td>
+													<Td label="Value cap (₹)">
 														<Input
 															inputMode="decimal"
 															className="w-28"
@@ -240,7 +262,7 @@ export function AutomationPage() {
 															}
 														/>
 													</Td>
-													<Td>
+													<Td label="Confidence at least">
 														<Input
 															inputMode="decimal"
 															className="w-28"
@@ -251,7 +273,7 @@ export function AutomationPage() {
 															}
 														/>
 													</Td>
-													<Td>
+													<Td label="Wrong rate at most">
 														<Input
 															inputMode="decimal"
 															className="w-28"
@@ -264,7 +286,7 @@ export function AutomationPage() {
 													</Td>
 												</>
 											)}
-											<Td className="whitespace-nowrap">
+											<Td label="Last 30 days" className="whitespace-nowrap">
 												{row.record.automatic} automatic
 												{row.record.wrong ? (
 													<span className="text-danger">

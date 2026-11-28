@@ -5,11 +5,14 @@ import {
 	useNavigate,
 	useRouterState,
 } from "@tanstack/react-router";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { logout } from "../lib/api";
 import { can, useMe } from "../lib/me";
+import { pendingCounts, usePending } from "../lib/pending";
+import { isDark, toggleTheme } from "../lib/theme";
 import { cn } from "../lib/utils";
 import { DevSwitcher } from "./dev-switcher";
+import { AutomationControl } from "./kill-switch";
 import { Button } from "./ui/button";
 
 type NavItem = {
@@ -121,6 +124,25 @@ const BANNERS: Record<string, string> = {
 	cutover: "Cutover: loading open documents. Sign-in opens at go-live.",
 };
 
+function ThemeButton() {
+	const [dark, setDark] = useState(isDark());
+	useEffect(() => {
+		const sync = () => setDark(isDark());
+		document.addEventListener("themechange", sync);
+		return () => document.removeEventListener("themechange", sync);
+	}, []);
+	return (
+		<Button
+			variant="outline"
+			aria-label={dark ? "Switch to light theme" : "Switch to dark theme"}
+			title={dark ? "Switch to light theme" : "Switch to dark theme"}
+			onClick={toggleTheme}
+		>
+			<span aria-hidden="true">{dark ? "☀" : "☾"}</span>
+		</Button>
+	);
+}
+
 export function Shell() {
 	const me = useMe();
 	const navigate = useNavigate();
@@ -128,6 +150,7 @@ export function Shell() {
 	const [open, setOpen] = useState(false);
 	const permissions = me.data?.permissions ?? [];
 	const items = NAV.filter((n) => n.show(permissions));
+	const counts = pendingCounts(usePending().data);
 	const path = useRouterState({ select: (st) => st.location.pathname });
 	const blocked = NEEDS.find(
 		([prefix, needs]) =>
@@ -170,10 +193,25 @@ export function Shell() {
 							activeOptions={{ exact: n.to === "/" }}
 						>
 							{n.label}
+							{n.to === "/setup" && counts.forMe > 0 ? (
+								<span
+									role="status"
+									aria-label={`${counts.forMe} ${counts.forMe === 1 ? "change" : "changes"} waiting for you`}
+									className="ml-2 inline-flex min-w-5 items-center justify-center rounded-full bg-warning-soft px-1.5 text-xs font-semibold text-warning-text"
+								>
+									{counts.forMe}
+								</span>
+							) : null}
 						</Link>
 					))}
 				</div>
 			))}
+			<a
+				href="/"
+				className="mt-4 rounded-md px-3 py-2 text-sm font-medium text-foreground hover:bg-muted md:hidden"
+			>
+				Back to the app
+			</a>
 		</nav>
 	);
 
@@ -208,12 +246,14 @@ export function Shell() {
 					<div className="font-semibold">{me.data?.display_name}</div>
 					<div className="text-muted-foreground">{me.data?.role}</div>
 				</div>
+				<AutomationControl />
 				<a
 					href="/"
-					className="inline-flex min-h-9 items-center rounded-md border border-border-strong bg-background px-3.5 text-sm font-medium shadow-xs hover:bg-muted"
+					className="hidden min-h-9 items-center rounded-md border border-control bg-background px-3.5 text-sm font-medium shadow-xs hover:bg-muted md:inline-flex"
 				>
 					Back to the app
 				</a>
+				<ThemeButton />
 				<Button variant="outline" onClick={signOut}>
 					Sign out
 				</Button>

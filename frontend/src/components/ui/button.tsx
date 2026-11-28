@@ -10,8 +10,8 @@ const buttonVariants = cva(
 				default:
 					"bg-primary text-primary-foreground shadow-xs hover:bg-primary-hover",
 				outline:
-					"border border-border-strong bg-background text-foreground shadow-xs hover:bg-muted",
-				danger: "bg-danger text-white shadow-xs hover:opacity-90",
+					"border border-control bg-background text-foreground shadow-xs hover:bg-muted",
+				danger: "bg-danger text-danger-foreground shadow-xs hover:opacity-90",
 				ghost: "text-primary hover:bg-primary/10",
 			},
 		},

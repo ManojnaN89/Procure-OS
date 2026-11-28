@@ -3,7 +3,10 @@ import { RouterProvider } from "@tanstack/react-router";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import "./index.css";
+import { followSystem } from "./lib/theme";
 import { router } from "./router";
+
+followSystem();
 
 const queryClient = new QueryClient({
 	defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } },

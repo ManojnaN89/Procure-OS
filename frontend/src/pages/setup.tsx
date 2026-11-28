@@ -3,6 +3,7 @@ import { useState } from "react";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { Card, CardBody, CardHeader, PageTitle } from "../components/ui/card";
+import { ConfirmDialog } from "../components/ui/dialog";
 import { Field, Input } from "../components/ui/input";
 import { LoadState } from "../components/ui/state";
 import { Table, Td, Th } from "../components/ui/table";
@@ -111,7 +112,14 @@ export function SetupPage() {
 	const active = tab || tabs[0]?.id || "";
 	const shared: Shared = {
 		reason,
-		fail: (message) => setError(message),
+		fail: (message) => {
+			setError(message);
+			if (/reason/i.test(message) && message.startsWith("Write")) {
+				const box = document.getElementById("change-reason");
+				box?.scrollIntoView({ block: "center" });
+				box?.focus();
+			}
+		},
 	};
 
 	return (
@@ -123,6 +131,8 @@ export function SetupPage() {
 				<CardBody>
 					<Field label="Reason for the change you are about to make (needed for every change)">
 						<Input
+							id="change-reason"
+							required
 							value={reason}
 							onChange={(e) => setReason(e.target.value)}
 							placeholder="For example: new buyer joined, tolerance reviewed with finance"
@@ -131,7 +141,7 @@ export function SetupPage() {
 				</CardBody>
 			</Card>
 			{error ? (
-				<p role="alert" className="mb-3 text-sm text-danger">
+				<p role="alert" className="mb-3 text-sm text-danger-text">
 					{error}
 				</p>
 			) : null}
@@ -146,16 +156,37 @@ export function SetupPage() {
 					aria-label="Setup sections"
 					className="lg:sticky lg:top-[72px] lg:pr-1"
 				>
-					<Tabs
-						id="setup"
-						groups={groups}
-						active={active}
-						vertical
-						onChange={(t) => {
-							setTab(t);
+					<select
+						aria-label="Setup section"
+						className={`${select} lg:hidden`}
+						value={active}
+						onChange={(e) => {
+							setTab(e.target.value);
 							setError("");
 						}}
-					/>
+					>
+						{groups.map((g) => (
+							<optgroup key={g.title} label={g.title}>
+								{g.tabs.map((t) => (
+									<option key={t.id} value={t.id}>
+										{t.label}
+									</option>
+								))}
+							</optgroup>
+						))}
+					</select>
+					<div className="hidden lg:block">
+						<Tabs
+							id="setup"
+							groups={groups}
+							active={active}
+							vertical
+							onChange={(t) => {
+								setTab(t);
+								setError("");
+							}}
+						/>
+					</div>
 				</nav>
 				<TabPanel id="setup" tab={active} className="min-w-0">
 					{active === "people" ? <PeopleTab {...shared} /> : null}
@@ -228,21 +259,28 @@ function PeopleTab(shared: Shared) {
 	);
 	const people = data.data?.people ?? [];
 
-	async function act(path: string, init: RequestInit & { json?: unknown }) {
-		if (!shared.reason.trim()) {
-			shared.fail("Write the reason for the change at the top first.");
-			return;
-		}
-		try {
-			await api(path, init);
-			shared.fail("");
-			await data.refetch();
-			await queryClient.invalidateQueries({ queryKey: ["setup-pending"] });
-		} catch (e) {
-			shared.fail((e as Error).message);
-		}
+	// A removal or a deactivation asks first: what goes, what happens next, and why.
+	const [ask, setAsk] = useState<{
+		title: string;
+		body: string;
+		label: string;
+		run: (reason: string) => Promise<void>;
+	} | null>(null);
+	async function act(
+		path: string,
+		init: RequestInit & { json?: unknown },
+		reason: string,
+	) {
+		const sep = path.includes("?") ? "&" : "?";
+		const withReason = init.method === "DELETE";
+		await api(
+			withReason ? `${path}${sep}reason=${encodeURIComponent(reason)}` : path,
+			init,
+		);
+		shared.fail("");
+		await data.refetch();
+		await queryClient.invalidateQueries({ queryKey: ["setup-pending"] });
 	}
-	const why = encodeURIComponent(shared.reason.trim());
 	const userSelect = (value: string, onChange: (v: string) => void) => (
 		<select
 			className={select}
@@ -263,7 +301,7 @@ function PeopleTab(shared: Shared) {
 	return (
 		<>
 			<Card className="mb-4">
-				<Table>
+				<Table stack>
 					<thead>
 						<tr>
 							<Th>Person</Th>
@@ -285,76 +323,104 @@ function PeopleTab(shared: Shared) {
 										</div>
 									) : null}
 								</Td>
-								<Td>
+								<Td label="Roles">
 									{p.roles.map((r) => (
 										<div key={r.id} className="flex items-center gap-2">
 											<span>
 												{r.role}
 												{r.location ? ` (${r.location})` : ""}
 											</span>
-											<button
-												type="button"
-												className="text-xs text-danger underline"
+											<Button
+												variant="outline"
+												className="min-h-8 px-2 py-0.5 text-xs text-danger-text"
+												aria-label={`Remove the ${r.role} role from ${p.name}`}
 												onClick={() =>
-													act(
-														`/api/setup/people/${p.user_id}/roles/${r.id}?reason=${why}`,
-														{ method: "DELETE" },
-													)
+													setAsk({
+														title: `Remove the ${r.role} role from ${p.name}?`,
+														body: `${p.name} can no longer do what ${r.role} allows${r.location ? ` at ${r.location}` : ""}, from their next page load. If this is their only role, they can sign in but do nothing. Work waiting for them in that role needs someone else. A role change waits for a second administrator.`,
+														label: "Remove role",
+														run: (why) =>
+															act(
+																`/api/setup/people/${p.user_id}/roles/${r.id}`,
+																{ method: "DELETE" },
+																why,
+															),
+													})
 												}
 											>
-												remove
-											</button>
+												Remove
+											</Button>
 										</div>
 									))}
 								</Td>
-								<Td>
+								<Td label="Approval limits">
 									{p.limits.map((l) => (
 										<div key={l.id} className="flex items-center gap-2">
 											<span>
 												{docName(l.document)}: {formatInr(l.max_value)}
 											</span>
-											<button
-												type="button"
-												className="text-xs text-danger underline"
+											<Button
+												variant="outline"
+												className="min-h-8 px-2 py-0.5 text-xs text-danger-text"
+												aria-label={`Remove the ${docName(l.document)} limit of ${p.name}`}
 												onClick={() =>
-													act(
-														`/api/setup/people/${p.user_id}/limits/${l.id}?reason=${why}`,
-														{ method: "DELETE" },
-													)
+													setAsk({
+														title: `Remove ${p.name}'s ${docName(l.document).toLowerCase()} limit?`,
+														body: `${p.name} can no longer approve ${docName(l.document).toLowerCase()} up to ${formatInr(l.max_value)}. Anything above what is left of their limits needs another approver. The change waits for a second administrator.`,
+														label: "Remove limit",
+														run: (why) =>
+															act(
+																`/api/setup/people/${p.user_id}/limits/${l.id}`,
+																{ method: "DELETE" },
+																why,
+															),
+													})
 												}
 											>
-												remove
-											</button>
+												Remove
+											</Button>
 										</div>
 									))}
 								</Td>
-								<Td>
+								<Td label="Reports to">
 									{(data.data?.org ?? []).find(
 										(o) => o.code === p.person?.manager_code,
 									)?.name ??
 										p.person?.manager_code ??
 										"-"}
 								</Td>
-								<Td>
+								<Td label="Login">
 									<div className="flex items-center gap-2">
 										<Badge tone={p.active ? "success" : "danger"}>
 											{p.active ? "Active" : "Inactive"}
 										</Badge>
-										<button
-											type="button"
-											className="text-xs underline"
+										<Button
+											variant="outline"
+											className={`min-h-8 px-2 py-0.5 text-xs ${p.active ? "text-danger-text" : ""}`}
+											aria-label={`${p.active ? "Deactivate" : "Activate"} ${p.name}`}
 											onClick={() =>
-												act(`/api/setup/people/${p.user_id}/active`, {
-													method: "POST",
-													json: {
-														active: !p.active,
-														reason: shared.reason.trim(),
-													},
+												setAsk({
+													title: p.active
+														? `Deactivate ${p.name}?`
+														: `Activate ${p.name}?`,
+													body: p.active
+														? `${p.name} can no longer sign in. Requests, orders or invoices waiting for them stay stuck until you name someone else, and an approval chain that has only them as approver stops working (the Go-live checks list such gaps). Their past work stays in the record.`
+														: `${p.name} can sign in again with the roles they have.`,
+													label: p.active ? "Deactivate" : "Activate",
+													run: (why) =>
+														act(
+															`/api/setup/people/${p.user_id}/active`,
+															{
+																method: "POST",
+																json: { active: !p.active, reason: why },
+															},
+															why,
+														),
 												})
 											}
 										>
-											{p.active ? "deactivate" : "activate"}
-										</button>
+											{p.active ? "Deactivate" : "Activate"}
+										</Button>
 									</div>
 								</Td>
 							</tr>
@@ -525,6 +591,18 @@ function PeopleTab(shared: Shared) {
 					</CardBody>
 				</Card>
 			</details>
+			{ask ? (
+				<ConfirmDialog
+					title={ask.title}
+					body={<p>{ask.body}</p>}
+					confirmLabel={ask.label}
+					danger={ask.label !== "Activate"}
+					reasonRequired
+					initialReason={shared.reason}
+					onClose={() => setAsk(null)}
+					onConfirm={ask.run}
+				/>
+			) : null}
 		</>
 	);
 }
@@ -559,84 +637,149 @@ function RolesTab(shared: Shared) {
 		queryFn: () => api<Roles>("/api/setup/roles"),
 	});
 	const [drafts, setDrafts] = useState<Record<string, string[]>>({});
+	const [chosen, setChosen] = useState("");
+	const [find, setFind] = useState("");
+	const [saving, setSaving] = useState(false);
 	if (!data.data) return <LoadState failed={data.isError} what="The roles" />;
 	const perms = data.data.permissions;
+	const roles = data.data.roles;
+	const role =
+		roles.find((r) => r.role === chosen) ??
+		roles.find((r) => r.role === "Admin") ??
+		roles[0];
+	if (!role) return null;
+	const isAdmin = role.role === "Admin";
+	const current = drafts[role.role] ?? role.permissions;
+	const changed = drafts[role.role] !== undefined;
+	const q = find.trim().toLowerCase();
 
-	async function saveRole(role: string) {
+	async function saveRole() {
 		if (!shared.reason.trim()) {
 			shared.fail("Write the reason for the change at the top first.");
 			return;
 		}
+		setSaving(true);
 		try {
-			await api(`/api/setup/roles/${role}`, {
+			await api(`/api/setup/roles/${role.role}`, {
 				method: "PUT",
-				json: { permissions: drafts[role], reason: shared.reason.trim() },
+				json: { permissions: drafts[role.role], reason: shared.reason.trim() },
 			});
 			shared.fail("");
-			setDrafts({ ...drafts, [role]: undefined as unknown as string[] });
+			const rest = { ...drafts };
+			delete rest[role.role];
+			setDrafts(rest);
 			await data.refetch();
 		} catch (e) {
 			shared.fail((e as Error).message);
+		} finally {
+			setSaving(false);
 		}
 	}
 
 	return (
-		<div className="grid gap-4 lg:grid-cols-2">
-			{data.data.roles.map((r: RoleRow) => {
-				const current = drafts[r.role] ?? r.permissions;
-				const isAdmin = r.role === "Admin";
-				const changed = drafts[r.role] !== undefined;
-				return (
-					<Card key={r.role}>
-						<CardHeader className="flex items-center justify-between font-medium">
-							<span>{r.role}</span>
-							{isAdmin ? <Badge tone="info">setup role only</Badge> : null}
-						</CardHeader>
-						<CardBody className="space-y-3">
-							{GROUPS.map(([prefix, label]) => {
-								const items = perms.filter((p) => p.action.startsWith(prefix));
-								if (!items.length) return null;
-								return (
-									<fieldset key={prefix}>
-										<legend className="mb-1 text-xs font-medium text-muted-foreground">
-											{label}
-										</legend>
-										{items.map((p) => {
-											const blocked = isAdmin
-												? !p.admin_only && !p.action.startsWith("audit.")
-												: p.admin_only;
-											return (
-												<label
-													key={p.action}
-													className="flex items-center gap-2 py-0.5 text-sm"
-												>
-													<input
-														type="checkbox"
-														disabled={blocked}
-														checked={current.includes(p.action)}
-														onChange={(e) =>
-															setDrafts({
-																...drafts,
-																[r.role]: e.target.checked
-																	? [...current, p.action]
-																	: current.filter((a) => a !== p.action),
-															})
-														}
-													/>
-													<span>{p.label}</span>
-												</label>
-											);
-										})}
-									</fieldset>
-								);
-							})}
-							<Button disabled={!changed} onClick={() => saveRole(r.role)}>
-								Save {r.role}
-							</Button>
-						</CardBody>
-					</Card>
-				);
-			})}
+		<div className="grid items-start gap-4 lg:grid-cols-[180px_minmax(0,1fr)]">
+			<nav aria-label="Roles" className="flex flex-wrap gap-1 lg:flex-col">
+				{roles.map((r) => {
+					const on = r.role === role.role;
+					return (
+						<button
+							key={r.role}
+							type="button"
+							aria-pressed={on}
+							onClick={() => setChosen(r.role)}
+							className={`min-h-9 cursor-pointer rounded-md px-3 py-1.5 text-left text-sm ${on ? "bg-primary/10 font-medium text-primary" : "border border-border bg-background hover:bg-muted"}`}
+						>
+							{r.role}
+							{drafts[r.role] ? (
+								<span className="ml-1 text-xs text-warning-text">
+									(unsaved)
+								</span>
+							) : null}
+						</button>
+					);
+				})}
+			</nav>
+			<Card>
+				<CardHeader className="sticky top-14 z-10 flex flex-wrap items-center gap-3">
+					<span className="font-medium">{role.role}</span>
+					{isAdmin ? <Badge tone="info">setup role only</Badge> : null}
+					<Input
+						type="search"
+						aria-label="Find a permission"
+						placeholder="Find a permission"
+						className="max-w-56 sm:ml-auto"
+						value={find}
+						onChange={(e) => setFind(e.target.value)}
+					/>
+					<Button disabled={!changed || saving} onClick={saveRole}>
+						Save {role.role}
+					</Button>
+				</CardHeader>
+				<CardBody className="space-y-2">
+					{GROUPS.map(([prefix, label]) => {
+						const items = perms.filter(
+							(p) =>
+								p.action.startsWith(prefix) &&
+								(!q || p.label.toLowerCase().includes(q)),
+						);
+						if (!items.length) return null;
+						const allowed = items.filter((p) =>
+							current.includes(p.action),
+						).length;
+						return (
+							<details
+								key={prefix}
+								open={q ? true : undefined}
+								className="rounded-md border border-border"
+							>
+								<summary className="flex cursor-pointer items-center justify-between gap-2 px-3 py-2 text-sm font-medium">
+									<span>{label}</span>
+									<span className="text-xs font-normal text-muted-foreground">
+										{allowed} of {items.length} allowed
+									</span>
+								</summary>
+								<div className="border-t border-border px-3 py-2">
+									{items.map((p) => {
+										const blocked = isAdmin
+											? !p.admin_only && !p.action.startsWith("audit.")
+											: p.admin_only;
+										const was = role.permissions.includes(p.action);
+										const now = current.includes(p.action);
+										return (
+											<label
+												key={p.action}
+												className={`flex items-center gap-2 py-1 text-sm ${was !== now ? "font-medium text-warning-text" : ""}`}
+											>
+												<input
+													type="checkbox"
+													disabled={blocked}
+													checked={now}
+													onChange={(e) =>
+														setDrafts({
+															...drafts,
+															[role.role]: e.target.checked
+																? [...current, p.action]
+																: current.filter((a) => a !== p.action),
+														})
+													}
+												/>
+												<span>{p.label}</span>
+												{blocked ? (
+													<span className="text-xs text-muted-foreground">
+														{isAdmin
+															? "(not held by the Admin role)"
+															: "(held only by the Admin role)"}
+													</span>
+												) : null}
+											</label>
+										);
+									})}
+								</div>
+							</details>
+						);
+					})}
+				</CardBody>
+			</Card>
 		</div>
 	);
 }

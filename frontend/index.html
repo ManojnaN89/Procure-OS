@@ -4,6 +4,19 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>ProcureOS Admin</title>
+    <script>
+      // The theme before the first paint: the person's choice in the main app (same key), or the system's.
+      (() => {
+        let dark = false;
+        try {
+          const choice = localStorage.getItem("procureos_theme") || "auto";
+          dark = choice === "dark" || (choice !== "light" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+        } catch {
+          // storage blocked: light
+        }
+        document.documentElement.setAttribute("data-theme", dark ? "dark" : "light");
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

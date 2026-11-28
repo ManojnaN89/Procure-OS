@@ -2,7 +2,7 @@ import type { InputHTMLAttributes, TextareaHTMLAttributes } from "react";
 import { cn } from "../../lib/utils";
 
 const field =
-	"w-full rounded-md border border-border-strong bg-background px-3 py-1.5 text-sm min-h-9 focus:outline-none focus:border-primary focus:ring-3 focus:ring-[var(--ring)]";
+	"w-full rounded-md border border-control bg-background px-3 py-1.5 text-sm min-h-9 focus:outline-none focus:border-primary focus:ring-3 focus:ring-[var(--ring)]";
 
 export function Input({
 	className,

@@ -8,6 +8,7 @@ import { Table, Td, Th } from "../components/ui/table";
 import { api } from "../lib/api";
 import { formatDateTime } from "../lib/format";
 import { cn } from "../lib/utils";
+import { plainWords } from "../lib/words";
 import { day, RuleFrame, StartsOn, today, type Version } from "./setup-buying";
 import { type Shared, select, useChange } from "./setup-shared";
 
@@ -143,9 +144,11 @@ export function Policies(shared: Shared) {
 		return (
 			<tr key={p.key}>
 				<Td>
-					{p.label}
+					{plainWords(p.label)}
 					{p.help ? (
-						<div className="text-xs text-muted-foreground">{p.help}</div>
+						<div className="text-xs text-muted-foreground">
+							{plainWords(p.help)}
+						</div>
 					) : null}
 				</Td>
 				<Td className={p.kind === "text" ? "w-[28rem]" : "w-56"}>
@@ -264,7 +267,8 @@ export function Policies(shared: Shared) {
 						<p className="mb-2" data-testid="tolerance-in-force">
 							Version in force: {d.in_force}
 							{inForce ? ` (from ${day(inForce.effective_from)})` : ""}. By item
-							category; ANY applies where a category has none of its own.
+							category; "All categories" applies where a category has none of
+							its own.
 						</p>
 						<Table>
 							<thead>
@@ -293,7 +297,10 @@ export function Policies(shared: Shared) {
 																})
 															}
 														>
-															{v.category}: {v.value}
+															{v.category === "ANY"
+																? "All categories"
+																: v.category}
+															: {v.value}
 														</button>
 													))
 												: "not set"}

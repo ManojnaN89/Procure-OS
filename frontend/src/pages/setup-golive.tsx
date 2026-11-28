@@ -6,6 +6,7 @@ import { Table, Td, Th } from "../components/ui/table";
 import { api, download } from "../lib/api";
 import { formatDateTime } from "../lib/format";
 import { can, useMe } from "../lib/me";
+import { actorName, plainWords } from "../lib/words";
 import { Section, type Shared, useChange } from "./setup-shared";
 
 // Go-live (block 0d): the company's state and its history, the readiness checks, loading the open documents of the old
@@ -122,10 +123,10 @@ export function GoLive(shared: Shared) {
 											{h.kind ? ` (${h.kind})` : ""}
 										</Td>
 										<Td>
-											{h.by}
+											{actorName(h.by)}
 											{h.approved_by ? `, approved by ${h.approved_by}` : ""}
 										</Td>
-										<Td>{h.reason}</Td>
+										<Td>{plainWords(h.reason)}</Td>
 									</tr>
 								))}
 							</tbody>
