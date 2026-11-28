@@ -165,7 +165,9 @@ const RequisitionsView = {
     const box = document.getElementById("myMaterialNeedsContent");
     if (!box) return;
     if (!Auth.can("request.view_own")) {
-      box.innerHTML = `<p class="cell-muted u-m-0">Your role does not have permission to view your material needs.</p>`;
+      // a section the role cannot use is not drawn
+      const section = document.getElementById("myMaterialNeeds");
+      if (section) section.hidden = true;
       return;
     }
     try {
@@ -203,9 +205,9 @@ const RequisitionsView = {
   async loadList() {
     try {
       this.rows = await API.listRequisitions();
-    } catch {
+    } catch (error) {
       const gone = document.getElementById("tableWrap");
-      if (gone) gone.innerHTML = UI.errorState({ title: "The requests could not load", text: "Reload the page to try again." });
+      if (gone) gone.innerHTML = error && error.status === 403 ? UI.noAccess({ what: "requests", error }) : UI.errorState({ title: "The requests could not load", text: "Reload the page to try again." });
       return;
     }
     if (!document.getElementById("tableWrap")) return; // the person has already gone to another page
@@ -247,7 +249,7 @@ const RequisitionsView = {
         <button type="button" class="btn btn-sm" id="bulkApprove" disabled><i class="ti ti-checks" aria-hidden="true"></i>Approve selected</button>
         <span class="cell-muted" id="bulkNote" role="status"></span></div>` : ""}
       <table class="data-table">
-        <thead><tr><th>${pick ? `<input type="checkbox" id="selAll" title="Select all" aria-label="Select all">` : ""}</th><th>Request</th><th class="num">Amount</th><th>Requested by</th><th>Status</th></tr></thead>
+        <thead><tr>${pick ? `<th><input type="checkbox" id="selAll" title="Select all" aria-label="Select all"></th>` : ""}<th>Request</th><th class="num">Amount</th><th>Requested by</th><th>Status</th></tr></thead>
         <tbody>${rows.map((r) => this.listRow(r, pick)).join("")}</tbody>
       </table>
       ${rows.length === 500 ? `<div class="card-foot cell-muted">Showing the first 500. Use the search or a view to narrow it.</div>` : ""}`;
@@ -264,7 +266,7 @@ const RequisitionsView = {
   listRow(r, pick) {
     const waits = this.waitsFor(r);
     return `<tr data-id="${this.esc(r.id)}" tabindex="0" aria-label="Open request ${this.esc(r.id)}">
-      <td data-label="Select">${pick ? `<input type="checkbox" class="pickReq" value="${this.esc(r.id)}" aria-label="Select ${this.esc(r.id)}">` : `<span class="cell-muted">—</span>`}</td>
+      ${pick ? `<td data-label="Select"><input type="checkbox" class="pickReq" value="${this.esc(r.id)}" aria-label="Select ${this.esc(r.id)}"></td>` : ""}
       <td>${this.esc(r.title)}${r.priority === "urgent" ? ` ${statusBadge("urgent")}` : ""}
           <div class="cell-muted"><span class="doc-no">${this.esc(r.id)}</span>${r.items > 1 ? ` · ${plural(r.items, "item")}` : ""}</div></td>
       <td class="num" data-label="Amount">${formatCurrency(r.amount)}</td>
@@ -400,7 +402,7 @@ const RequisitionsView = {
     } catch (err) {
       if (!document.body.contains(container)) return;
       container.innerHTML = /\((401|403)\)/.test(String(err && err.message))
-        ? `${head}${UI.emptyState({ title: "You can't raise requests here", text: "Ask your administrator to give your role the right to raise requests.", icon: "ti-lock" })}`
+        ? `${head}${UI.emptyState({ title: "Your role does not raise requests", text: "Requests are raised by the people who need the goods.", icon: "ti-lock", actions: '<a class="btn btn-sm" href="#/requisitions">Back to Requests</a>' })}`
         : `${head}${UI.errorState({ title: "The request form could not load", text: "Reload the page to try again." })}`;
       return;
     }
@@ -416,7 +418,7 @@ const RequisitionsView = {
     const row = () => `<div class="req-line u-mb-3">
         <div class="form-grid" style="grid-template-columns:minmax(0,3fr) minmax(80px,1fr) auto auto;">
           <label>Item<select class="req-item">${itemOptions}</select></label>
-          <label>Quantity<input class="req-qty" type="number" min="0" step="any" placeholder="0"></label>
+          <label>Quantity<input class="req-qty" type="number" min="0" step="any" placeholder="Quantity"></label>
           <label>Unit<span class="req-uom cell-muted">\u2014</span></label>
           <button type="button" class="btn btn-ghost btn-sm req-remove" title="Remove this line" aria-label="Remove this line"><i class="ti ti-x" aria-hidden="true"></i></button>
         </div>
@@ -1003,8 +1005,9 @@ const RequisitionsView = {
       a.can_remind ? `<button type="button" class="btn btn-sm" id="remindBtn"><i class="ti ti-bell-ringing" aria-hidden="true"></i>Remind approver</button>` : "",
       a.can_copy ? `<button type="button" class="btn btn-sm" id="copyBtn"><i class="ti ti-copy" aria-hidden="true"></i>Copy as a new request</button>` : "",
     ].join("");
-    // NEEDS backend: GET /api/requisitions/{no} sends the place's code only; `ship_to_name` is read the day it is sent
-    const place = r.ship_to_name ? `${r.ship_to_name} (${r.ship_to})` : r.ship_to;
+    // NEEDS backend: GET /api/requisitions/{no} sends the place's code only; the name is read from the places list when this person may read it
+    const place = r.ship_to_name || (this.placeNames || {})[r.ship_to] || r.ship_to;
+    const waits = !waiting && this.waitsFor(r) ? this.waitsFor(r) : "";
     // the detail API sends the stored justification as both `reason` and `description`; its check notes are set apart
     const why = this.splitReason(r.reason || r.description).spoken;
     return `<div class="page-header page-header-row">
@@ -1013,7 +1016,7 @@ const RequisitionsView = {
         <h1>${this.esc(r.title)}</h1>
         ${why ? `<p class="cell-muted u-mt-2 u-mb-2"><span class="u-strong">Why it is needed</span> ${this.esc(why)}</p>` : ""}
         <p class="u-row">
-          ${statusBadge(r.status)}${waiting}
+          ${statusBadge(r.status)}${waiting}${waits ? `<strong>${waits.charAt(0).toUpperCase()}${waits.slice(1)}</strong>` : ""}
           <span class="doc-no">${this.esc(r.id)}</span>
           <span>${formatCurrency(r.amount)} estimated</span>
           <span>by <strong>${this.esc(r.requested_by)}</strong></span>
@@ -1135,6 +1138,17 @@ const RequisitionsView = {
     }
   },
 
+  /** Place names for the header, read once; a person who may not read the places list sees the code instead. */
+  async loadPlaceNames() {
+    if (this.placeNames) return;
+    try {
+      const rows = await API.getJSON("/api/masters/locations");
+      this.placeNames = Object.fromEntries((rows || []).map((l) => [l.code, l.name]));
+    } catch {
+      this.placeNames = {};
+    }
+  },
+
   async renderDetail(container, id) {
     // an action re-renders this page: stay on the tab the person was reading
     const activeTab = document.querySelector("#reqDetailTabs button.is-active");
@@ -1145,12 +1159,15 @@ const RequisitionsView = {
     let r;
     try {
       r = await API.getRequisition(id);
+      await this.loadPlaceNames();
     } catch (err) {
       if (!document.body.contains(container)) return;
       const missing = /\(404\)/.test(String(err && err.message));
       container.innerHTML = `<div class="page-header">${UI.backLink("#/requisitions", "Requests")}<h1><span class="doc-no">${this.esc(id)}</span></h1></div>${missing
         ? UI.emptyState({ title: "That request could not be found", text: "It may have been mistyped. Open it from the list of requests." })
-        : UI.errorState({ title: "This request could not load", text: "Go back to the list and try again." })}`;
+        : err && err.status === 403
+          ? UI.noAccess({ what: "this request", error: err })
+          : UI.errorState({ title: "This request could not load", text: "Go back to the list and try again." })}`;
       return;
     }
     if (!document.body.contains(container)) return;
