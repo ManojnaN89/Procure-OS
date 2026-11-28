@@ -71,19 +71,26 @@ def notify(
     )
     if email and (address := email_of(user_id)):
         subject = short_subject(title)
-        shown = (body or title).strip()
-        text_body = shown if subject == title or body else f"{title}\n\n{shown}".strip()
-        full = _joined(text_body, email_extra).strip()
+        more = body.strip()
+        # the text part keeps the whole title when the subject was cut; the page has it as its heading
+        text_body = (more if subject == title else f"{title}\n\n{more}").strip() or title
+        secret = _joined(text_body, email_extra)[len(text_body) :]
+        page_text = _joined(more, email_extra).strip()
         if link:  # a way into the app: the one button of the mail
-            full = f"{full}\n\n{public_url.url(link)}"
+            secret += f"\n\n{public_url.url(link)}"
+            page_text = f"{page_text}\n\n{public_url.url(link)}".strip()
         outbox.queue_email(
             db,
             to=address,
             subject=subject,
             body=text_body,
-            secret=full[len(text_body) :] if full.startswith(text_body) else "",
+            secret=secret,
             html=email_layout.text_email(
-                subject, full, footer="Sent by ProcureOS.", company=company_name(db), button_label="Open in ProcureOS"
+                title,
+                page_text,
+                footer="Sent by ProcureOS.",
+                company=company_name(db),
+                button_label="Open in ProcureOS",
             ),
         )
     db.commit()
