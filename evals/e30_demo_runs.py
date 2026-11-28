@@ -844,7 +844,7 @@ def pay_many(
             expect(page.locator("#duePreview")).to_contain_text(no)
             expect(page.locator("#duePreview")).to_contain_text(money(amount))
         click_post(page, page.locator("#planRun"), "/api/payment-runs")
-        expect(page.locator("#appContent")).to_contain_text("Waiting for the person")
+        expect(page.locator("#appContent")).to_contain_text("Waiting for the approver")
     d.sync()
     run = str(one(db, "select no from payment_run"))
     c.same(

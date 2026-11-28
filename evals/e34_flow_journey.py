@@ -1244,7 +1244,7 @@ def _run(ctx: Any) -> Outcome:
                 for supplier in by_supplier:
                     expect(page.locator("#duePreview")).to_contain_text(suppliers[supplier]["trade_name"].split()[0])
                 page.locator("#planRun").click()
-                expect(page.locator("#appContent")).to_contain_text("Waiting for the person")
+                expect(page.locator("#appContent")).to_contain_text("Waiting for the approver")
             d.sync()
             run_no = one("select no from payment_run")
             pay_rows = q(
@@ -1273,9 +1273,10 @@ def _run(ctx: Any) -> Outcome:
             ) as page:
                 d.go("director", "my-work")
                 expect(page.locator("#myWorkPane")).to_contain_text("Payment runs to approve")
-                page.locator("#myWorkPane a", has_text=run_no).first.click()
+                page.locator(f'#myWorkPane a[href="#/payments/{run_no}"]').first.click()
                 page.wait_for_load_state("networkidle")
                 page.locator("#sendCode").click()
+                expect(page.locator("#runNote")).to_contain_text("The code went to")  # the mail is queued before this shows
                 found = re.search(
                     r"Your one-time code is (\d{6})",
                     str([m for m in mails_to("director") if "payment run" in m["subject"]][-1]["body"]),
@@ -1292,7 +1293,7 @@ def _run(ctx: Any) -> Outcome:
             ) as page:
                 d.go("finance", "my-work")
                 expect(page.locator("#myWorkPane")).to_contain_text("Approved runs: make the bank file")
-                page.locator("#myWorkPane a", has_text=run_no).first.click()
+                page.locator(f'#myWorkPane a[href="#/payments/{run_no}"]').first.click()
                 page.wait_for_load_state("networkidle")
                 page.locator("#makeFile").click()
                 page.locator("#showFile").click()

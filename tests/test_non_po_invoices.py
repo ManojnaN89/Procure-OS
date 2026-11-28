@@ -18,7 +18,7 @@ from test_sourcing import PASSWORD, Outbox, db, outbox  # noqa: F401 - fixtures
 from p2p.formulas.calendar import pin_today
 from p2p.invoices import non_po, notes
 from p2p.invoices import service as invoices
-from p2p.platform import users
+from p2p.platform import reference, users
 
 D = Decimal
 TODAY = date(2026, 11, 6)
@@ -44,6 +44,7 @@ def bills(shop: Session) -> Session:  # noqa: F811
     """The order world with the two bill categories, a cost centre, its budget, the NPO rules and the people who decide."""
     x = shop.execute
     slug, sfx = shop.info["slug"], shop.info["sfx"]
+    reference.load_tds_sections(shop)  # the tax-at-source table is data; a booking reads it (no code fallback)
     x(
         text(
             "insert into gl_account (code, name, type, is_capex, is_tax_account) values "

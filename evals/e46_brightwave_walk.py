@@ -642,7 +642,7 @@ def _run(ctx: Any) -> Outcome:  # noqa: C901 - one story, step by step
                 page.locator("#runWindow").fill("7")
                 page.locator("#previewRun").click()
                 page.locator("#planRun").click()
-                expect(page.locator("#appContent")).to_contain_text("Waiting for the person")
+                expect(page.locator("#appContent")).to_contain_text("Waiting for the approver")
             d.sync()
             run_no = one("select no from payment_run")
             c.same(
@@ -653,10 +653,11 @@ def _run(ctx: Any) -> Outcome:  # noqa: C901 - one story, step by step
             with d.step("cfo", "opens the run from My work, emails itself a code and approves") as page:
                 d.go("cfo", "my-work")
                 expect(page.locator("#myWorkPane")).to_contain_text("Payment runs to approve")
-                page.locator("#myWorkPane a", has_text=run_no).first.click()
+                page.locator(f'#myWorkPane a[href="#/payments/{run_no}"]').first.click()
                 page.wait_for_load_state("networkidle")
                 before = len(box.sent)
                 page.locator("#sendCode").click()
+                expect(page.locator("#runNote")).to_contain_text("The code went to")  # the mail is queued before this shows
                 coded = [m for m in box.sent[before:] if "one-time code is " in m["body"]]
                 assert coded, "no code was mailed to the CFO"
                 found = re.search(r"one-time code is (\d{6})", coded[-1]["body"])
