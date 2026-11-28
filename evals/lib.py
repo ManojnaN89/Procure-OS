@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 import env
-from p2p.platform import mail, routing, tenants, users
+from p2p.platform import mail, reference, routing, tenants, users
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
@@ -169,6 +169,7 @@ def build_world(prefix: str = "ev", *, with_stock: bool = True, dataset: Path = 
     name = env.slug(prefix)
     assert tenants.create_tenant(name, load_reference=False).ok
     db = Session(routing.engine_for(name))
+    reference.load_tds_sections(db)  # the tax-at-source table is data; no code fallback (rule 8)
     report = import_masters(db, dataset)
     assert report.rejected == [], report.rejected[:3]
     if with_stock:

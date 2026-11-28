@@ -83,14 +83,14 @@ def _lines(db: Session, invoice_no: str) -> list[dict[str, Any]]:
 
 
 def line_sections(db: Session, invoice_no: str) -> list[LineSection]:
-    """The section of each line, in line order: the item category's, else the supplier's default, else 194Q for goods
-    and none for a service (a person then picks the section)."""
+    """The section of each line, in line order: the item category's, else the supplier's default, else the goods
+    section for goods and none for a service (a person then picks the section)."""
     out: list[LineSection] = []
     for r in _lines(db, invoice_no):
         code = r["category_tds"] or r["supplier_tds_default"]
         service = str(r["category_kind"] or "") == "service" or str(r["item_kind"] or "") == "service"
         if not code and not service:
-            code = "194Q"  # goods bought from a seller: section 194Q is the statutory default
+            code = goods_section(db)  # goods bought from a seller
         out.append(
             LineSection(int(r["line_no"]), D(r["taxable"]), str(code) if code else None, bool(r["category_tds"]))
         )
@@ -119,14 +119,24 @@ def advance_taxable_split(lines: list[LineSection], advance_taxable: Decimal) ->
 # ---- the tax table row in force ---------------------------------------------------------------
 
 
+def goods_section(db: Session) -> str:
+    """The section goods bought from a seller fall under when the category and the supplier name none: the setting
+    `tds_goods_section` (194Q unless the company says otherwise)."""
+    return settings.value(db, "tds_goods_section", "194Q")
+
+
 def section_row(db: Session, code: str, on: date, *, pan: str | None = None) -> rules.TdsSection:
-    """The row of the tax table for this section on the booking date, the one whose payee type fits the PAN."""
+    """The row of the tax table for this section on the booking date, the one whose payee type fits the PAN.
+
+    Everything comes from the table: rates, thresholds, charge basis and the label (the Income-tax Act 2025 form on a
+    row of that Act). The row's id and effective date travel with it, so a booked entry keeps the version it used."""
     rows = [
         dict(r)
         for r in db.execute(
             text(
                 "select id, act, section, payee_type, rate_pct, rate_no_pan_pct, threshold_single, threshold_annual, "
-                "base_rule from ref_tds_section where section = :s and rate_pct is not null "
+                "charge_basis, new_act_ref, effective_from from ref_tds_section "
+                "where section = :s and rate_pct is not null "
                 "and effective_from <= :d and (effective_to is null or effective_to >= :d) "
                 "order by effective_from desc, id desc"
             ),
@@ -134,27 +144,31 @@ def section_row(db: Session, code: str, on: date, *, pan: str | None = None) -> 
         ).mappings()
     ]
     kind = rules.payee_type(pan)
+    # a row that names a payee kind (individual or HUF, others) fits only that kind; any other row fits every payee
     fits = [
         r
         for r in rows
-        if code != "194C"
-        or (kind == "individual_huf" and "individual" in str(r["payee_type"]).lower())
-        or (kind == "others" and "others" in str(r["payee_type"]).lower())
+        if not any(w in str(r["payee_type"]).lower() for w in ("individual", "others"))
+        or (kind == "individual_huf") == ("individual" in str(r["payee_type"]).lower())
     ]
     if not fits:
-        return rules.default_section(code, on)
+        raise TdsError(f"the tax table has no row for section {code} on {on:%d %b %Y}: load the reference data")
     row = fits[0]
-    base_rule = "entire amount" if code != "194Q" else "excess over threshold"
+    if row["charge_basis"] not in (rules.ENTIRE_BASIS, rules.EXCESS_BASIS):
+        raise TdsError(f"the tax table row for section {code} has no charge basis")
     return rules.TdsSection(
         int(row["id"]),
         code,
-        rules.section_label(code, on),
+        rules.section_label(code, str(row["act"]), row["new_act_ref"]),
         D(row["rate_pct"]),
         D(row["rate_no_pan_pct"]),
         None if row["threshold_single"] is None else D(row["threshold_single"]),
         None if row["threshold_annual"] is None else D(row["threshold_annual"]),
-        base_rule,
+        row["charge_basis"],
         str(row["payee_type"] or "ANY"),
+        str(row["act"]),
+        row["new_act_ref"],
+        row["effective_from"],
     )
 
 
@@ -202,14 +216,20 @@ def cumulative(db: Session, supplier: str, code: str, on: date, *, excluding: st
         )
     ]
     booked = sum((_section_base(db, no, code) for no in invoice_nos), D(0))
+    excess = bool(
+        db.execute(
+            text("select 1 from ref_tds_section where section = :c and charge_basis = :e limit 1"),
+            {"c": code, "e": rules.EXCESS_BASIS},
+        ).first()
+    )  # a section taxed only above its threshold counts the advance's whole taxable value
     advances = db.execute(
         text(
-            "select coalesce(sum(case when :c = '194Q' then v.taxable else t.base end), 0) "
+            "select coalesce(sum(case when :x then v.taxable else t.base end), 0) "
             "from tds_entry t join payment p on p.no = t.payment_no join advance v on v.payment_no = p.no "
             "where p.supplier_code = :s and t.section_code = :c and t.booked_on >= :a and t.booked_on <= :b "
             "and p.status = 'settled' and p.paid_on is not null"
         ),
-        {"s": supplier, "c": code, "a": start, "b": end},
+        {"s": supplier, "c": code, "a": start, "b": end, "x": excess},
     ).scalar_one()
     return D(booked) + D(advances) + D(old or 0)
 
@@ -232,7 +252,7 @@ def _rows_for(db: Session, invoice_no: str, *, on: date) -> tuple[list[Row], lis
     out: list[Row] = []
     facts: list[dict[str, Any]] = []
     for code, (base, from_category) in by_section.items():
-        if code == "194Q" and settings.value(db, "tds_applicable_on_goods", "true") != "true":
+        if code == goods_section(db) and settings.value(db, "tds_applicable_on_goods", "true") != "true":
             continue
         rule = section_row(db, code, on, pan=supplier["pan"])
         before = cumulative(db, inv["supplier_code"], code, on, excluding=invoice_no)
@@ -498,7 +518,7 @@ def advance_sections(db: Session, po_no: str) -> list[LineSection]:
         code = r["code"]
         service = str(r["category_kind"] or "") == "service" or str(r["item_kind"] or "") == "service"
         if not code and not service:
-            code = "194Q"
+            code = goods_section(db)
         out.append(
             LineSection(int(r["line_no"]), D(r["taxable"]), str(code) if code else None, bool(r["category_code"]))
         )
@@ -562,7 +582,7 @@ def _advance_rows(db: Session, supplier_code: str, po_no: str, taxable: Decimal,
             by_section[ln.section] = by_section.get(ln.section, D(0)) + sh
     out: list[Row] = []
     for code, base in by_section.items():
-        if code == "194Q" and settings.value(db, "tds_applicable_on_goods", "true") != "true":
+        if code == goods_section(db) and settings.value(db, "tds_applicable_on_goods", "true") != "true":
             continue
         rule = section_row(db, code, on, pan=supplier["pan"])
         before = cumulative(db, supplier_code, code, on)

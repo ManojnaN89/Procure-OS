@@ -15,7 +15,7 @@ from p2p.formulas import matching as m
 from p2p.invoices import notes
 from p2p.invoices import service as invoices
 from p2p.main import app
-from p2p.platform import permissions, proposals, users
+from p2p.platform import permissions, proposals, reference, users
 
 D = Decimal
 client = TestClient(app)
@@ -142,6 +142,7 @@ def test_the_invoice_must_add_up_within_a_few_paise_on_a_line_and_a_rupee_in_tot
 def ledger(store: Session) -> Session:  # noqa: F811
     """The receiving world with what invoices, payments and bank files need."""
     x = store.execute
+    reference.load_tds_sections(store)  # the tax-at-source table is data; a booking reads it (no code fallback)
     x(text("update payment_terms set baseline = 'invoice_date'"))
     x(
         text(

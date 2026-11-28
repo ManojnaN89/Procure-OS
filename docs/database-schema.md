@@ -339,7 +339,7 @@ Reading a line: `name*` is part of the primary key, `name?` may be empty, then t
 
 **ref_rbi_bank_rate** · effective_from* date, rate_pct num
 
-**ref_tds_section** · id* int, act text, section text, nature? text, payee_type? text, rate_pct? num, rate_no_pan_pct? num, threshold_single? num, threshold_annual? num, base_rule? text, effective_from date, effective_to? date, status? text
+**ref_tds_section** · id* int, act text, section text, nature? text, payee_type? text, rate_pct? num, rate_no_pan_pct? num, threshold_single? num, threshold_annual? num, base_rule? text, effective_from date, effective_to? date, status? text, new_act_ref? text, charge_basis? text
 
 **ref_uom** · code* text, name text
 

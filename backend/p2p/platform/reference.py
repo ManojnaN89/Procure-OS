@@ -79,6 +79,64 @@ def parse_hsn_prefixes(raw: str) -> tuple[list[str], bool]:
     return list(dict.fromkeys(prefixes)), review
 
 
+TDS_COLUMNS = (
+    "act", "section", "nature", "new_act_ref", "payee_type", "rate_pct", "rate_no_pan_pct", "threshold_single",
+    "threshold_annual", "base_rule", "charge_basis", "effective_from", "effective_to", "status",
+)  # fmt: skip
+
+
+def _tds_key(row: Any) -> tuple[Any, ...]:
+    return (row["act"], row["section"], row["payee_type"] or "", row["effective_from"])
+
+
+def _load_tds(db: Session, rows: list[dict[str, Any]]) -> int:
+    """Bring the tax-at-source table in line with the file without changing the id of a row that stays: a booked
+    entry points at the row it used (`tds_entry.ref_tds_section_id`), so a row is updated in place, a new one added,
+    and one gone from the file is removed only when nothing booked used it."""
+    have = {_tds_key(r): r["id"] for r in db.execute(text("select * from ref_tds_section")).mappings()}
+    names = ", ".join(TDS_COLUMNS)
+    values = ", ".join(f":{c}" for c in TDS_COLUMNS)
+    sets = ", ".join(f"{c} = :{c}" for c in TDS_COLUMNS)
+    kept: set[int] = set()
+    for row in rows:
+        known = have.get(_tds_key(row))
+        if known is None:
+            db.execute(text(f"insert into ref_tds_section ({names}) values ({values})"), row)  # noqa: S608
+        else:
+            db.execute(text(f"update ref_tds_section set {sets} where id = :id"), {**row, "id": known})  # noqa: S608
+            kept.add(known)
+    for gone in set(have.values()) - kept:
+        used = db.execute(text("select 1 from tds_entry where ref_tds_section_id = :i limit 1"), {"i": gone}).first()
+        if used is None:
+            db.execute(text("delete from ref_tds_section where id = :i"), {"i": gone})
+    return len(rows)
+
+
+def load_tds_sections(db: Session, directory: Path | None = None) -> int:
+    """Load only the tax-at-source table from `tds_sections.csv` (the whole load calls this too)."""
+    d = directory or reference_dir()
+    tds = [
+        dict(
+            act=r["act"],
+            section=r["section"],
+            nature=r["nature"],
+            new_act_ref=(r.get("new_act_ref") or "").strip() or None,
+            payee_type=r["payee_type"],
+            rate_pct=_dec(r["rate_pct"]),
+            rate_no_pan_pct=_dec(r["rate_no_pan_pct"]),
+            threshold_single=_dec(r["threshold_single_inr"]),
+            threshold_annual=_dec(r["threshold_annual_inr"]),
+            base_rule=r["base_rule"],
+            charge_basis=(r.get("charge_basis") or "").strip() or None,
+            effective_from=_date(r["effective_from"]),
+            effective_to=_date(r["effective_to"]),
+            status=r["status"],
+        )
+        for r in _rows(d / "tds_sections.csv")
+    ]
+    return _load_tds(db, tds)
+
+
 def load_reference(db: Session, directory: Path | None = None) -> dict[str, int]:
     """Replace the reference tables of one tenant database with the contents of the reference files."""
     d = directory or reference_dir()
@@ -89,7 +147,6 @@ def load_reference(db: Session, directory: Path | None = None) -> dict[str, int]
         "ref_hsn_sac",
         "ref_gst_rate",
         "ref_holiday",
-        "ref_tds_section",
         "ref_rbi_bank_rate",
     ):
         db.execute(text(f"delete from {table}"))  # noqa: S608 - fixed table names
@@ -225,41 +282,7 @@ def load_reference(db: Session, directory: Path | None = None) -> dict[str, int]
             )
     insert("ref_holiday", ["holiday_date", "name", "kind", "scope"], list(holidays.values()))
 
-    tds = [
-        dict(
-            act=r["act"],
-            section=r["section"],
-            nature=r["nature"],
-            payee_type=r["payee_type"],
-            rate_pct=_dec(r["rate_pct"]),
-            rate_no_pan_pct=_dec(r["rate_no_pan_pct"]),
-            threshold_single=_dec(r["threshold_single_inr"]),
-            threshold_annual=_dec(r["threshold_annual_inr"]),
-            base_rule=r["base_rule"],
-            effective_from=_date(r["effective_from"]),
-            effective_to=_date(r["effective_to"]),
-            status=r["status"],
-        )
-        for r in _rows(d / "tds_sections.csv")
-    ]
-    insert(
-        "ref_tds_section",
-        [
-            "act",
-            "section",
-            "nature",
-            "payee_type",
-            "rate_pct",
-            "rate_no_pan_pct",
-            "threshold_single",
-            "threshold_annual",
-            "base_rule",
-            "effective_from",
-            "effective_to",
-            "status",
-        ],
-        tds,
-    )
+    counts["ref_tds_section"] = load_tds_sections(db, d)
     bank_rates = d / "rbi_bank_rate.csv"
     if bank_rates.exists():
         insert(

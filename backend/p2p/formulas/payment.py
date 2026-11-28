@@ -37,21 +37,11 @@ def days_late(deadline: date, on: date) -> int:
     return (on - deadline).days
 
 
-# The tax rules are data: the rate, the threshold and the act come from the reference table `ref_tds_section` (see
-# invoices/payment.py). These are the values in force when this was written and are used only when the table has no row
-# for the date, so a company with its reference data not loaded still gets the statutory figure.
-TDS_194Q_THRESHOLD = Decimal("5000000")
-TDS_194Q_RATE = Decimal("0.1")
-TDS_NO_PAN_RATE = Decimal("5")
-NEW_ACT_FROM = date(2026, 4, 1)  # from this date the sections are quoted in the Income-tax Act 2025 form
-SECTION_LABEL = {
-    "194Q": "393(1) Sl.8(ii) [194Q]",
-    "194C": "393(1) Sl.6(i) [194C]",
-    "194J(a)": "393(1) Sl.6(iii) [194J]",
-    "194J(b)": "393(1) Sl.6(iii) [194J]",
-}
-# a section quoted in the 2025 Act form from 1 April 2026, the 1961 form before it
-SECTION_1961 = {"194Q": "194Q", "194C": "194C", "194J(a)": "194J(a)", "194J(b)": "194J(b)"}
+# The tax rules are data: the section, the rates, the thresholds, the charge basis and the Income-tax Act 2025
+# reference all come from the reference table `ref_tds_section` (invoices/tds.py `section_row`); none is held here.
+EXCESS_BASIS = "excess over threshold"  # tax on the part of the year above the threshold (194Q)
+ENTIRE_BASIS = "entire amount"  # tax on the whole sum once a threshold is passed
+NEW_ACT = "2025"  # the `act` value of the rows that quote the Income-tax Act 2025
 
 
 def q2(x: Decimal) -> Decimal:
@@ -115,34 +105,6 @@ class Tds:
     amount: Decimal
 
 
-@dataclass(frozen=True)
-class TdsRule:
-    """One row of the tax table as it applies on a date: what the decision was worked out against."""
-
-    section: str  # as it is quoted for the date (the 1961 form, or the 2025 Act's form from April 2026)
-    rate: Decimal
-    rate_no_pan: Decimal
-    threshold: Decimal
-
-
-def default_tds_rule(on: date) -> TdsRule:
-    section = SECTION_LABEL["194Q"] if on >= NEW_ACT_FROM else "194Q"
-    return TdsRule(section, TDS_194Q_RATE, TDS_NO_PAN_RATE, TDS_194Q_THRESHOLD)
-
-
-def tds_on_goods(
-    cumulative_before: Decimal, taxable: Decimal, on: date, *, pan_inoperative: bool, rule: TdsRule | None = None
-) -> Tds:
-    """Tax at source on a purchase of goods (section 194Q): 0.1% (5% without a valid PAN) on what a supplier is paid in
-    a financial year above 50 lakh. `cumulative_before` is what was bought from the supplier earlier in the year.
-    The rate, threshold and section come from `rule` (the tax table's row for the date)."""
-    rule = rule or default_tds_rule(on)
-    after = cumulative_before + taxable
-    over = max(Decimal(0), after - max(rule.threshold, cumulative_before))
-    rate = rule.rate_no_pan if pan_inoperative else rule.rate
-    return Tds(rule.section, over, rate, q2(over * rate / 100))
-
-
 def quarter_label(on: date) -> str:
     """'2026-27 Q2': the financial year and its quarter (April to June is the first)."""
     return f"{financial_year(on)} Q{(on.month - 4) % 12 // 3 + 1}"
@@ -156,35 +118,28 @@ class TdsSection:
     """One row of the tax table as it applies on the booking date: the figures the decision used."""
 
     id: int | None
-    code: str  # 194Q, 194C, 194J(a), 194J(b)
+    code: str  # the section as the table holds it: 194Q, 194C, 194J(a), 194-I(b), 194H ...
     label: str  # as the books quote it on that date
     rate_pct: Decimal
     rate_no_pan_pct: Decimal
     threshold_single: Decimal | None
     threshold_annual: Decimal | None
-    base_rule: str  # 'entire amount' or 'excess over threshold'
+    base_rule: str  # ENTIRE_BASIS or EXCESS_BASIS (the row's `charge_basis`)
     payee_type: str = "ANY"
+    act: str = "1961"  # which Act's row this is
+    new_act_ref: str | None = None  # the Income-tax Act 2025 reference, when the data has one
+    effective_from: date | None = None  # the version of the row in force
 
 
-def section_label(code: str, on: date) -> str:
-    """The section as the books quote it: the Income-tax Act 2025 form from 1 April 2026, else the 1961 form."""
-    if on >= NEW_ACT_FROM and code in SECTION_LABEL:
-        return SECTION_LABEL[code]
-    return SECTION_1961.get(code, code)
-
-
-def default_section(code: str, on: date) -> TdsSection:
-    """The statutory figures for a section, used only when the tax table has no row for the date."""
-    label = section_label(code, on)
-    if code == "194Q":
-        return TdsSection(None, code, label, TDS_194Q_RATE, TDS_NO_PAN_RATE, None, TDS_194Q_THRESHOLD,
-                          "excess over threshold")  # fmt: skip
-    if code == "194C":
-        return TdsSection(None, code, label, Decimal("2"), Decimal("20"), Decimal("30000"), Decimal("100000"),
-                          "entire amount", "Others")  # fmt: skip
-    if code == "194J(b)":
-        return TdsSection(None, code, label, Decimal("10"), Decimal("20"), None, Decimal("50000"), "entire amount")
-    return TdsSection(None, code, label, Decimal("2"), Decimal("20"), None, Decimal("50000"), "entire amount")
+def section_label(code: str, act: str, new_act_ref: str | None) -> str:
+    """The section as the books quote it, from the row in force: the old section on a 1961 row; on a row of the
+    Income-tax Act 2025 its reference with the section in brackets, or the old section alone, marked, when the data
+    has no reference for it yet (the tax adviser's to set)."""
+    if act != NEW_ACT:
+        return code
+    if new_act_ref:
+        return f"{new_act_ref} [{code}]"
+    return f"{code} (new-Act reference not yet set)"
 
 
 def payee_type(pan: str | None) -> str:
@@ -212,11 +167,11 @@ def tds_for(
     year stays inside its limit; a PAN the department says is inoperative takes the no-PAN rate.
     """
     after = cumulative_before + base
-    if rule.base_rule == "entire amount":
+    if rule.base_rule == ENTIRE_BASIS:
         over_annual = rule.threshold_annual is None or after > rule.threshold_annual
         over_single = rule.threshold_single is not None and single > rule.threshold_single
         charged = base if (over_annual or over_single) else Decimal(0)
-    else:  # 194Q: only the part of the year's purchases above the threshold
+    else:  # EXCESS_BASIS: only the part of the year's purchases above the threshold
         threshold = rule.threshold_annual or Decimal(0)
         charged = max(Decimal(0), after - max(threshold, cumulative_before))
     rate = rule.rate_no_pan_pct if pan_inoperative else rule.rate_pct
