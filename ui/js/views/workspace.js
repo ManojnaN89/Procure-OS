@@ -221,7 +221,7 @@ const WorkspaceView = {
       const more = open.reduce((n, s) => n + Math.max(0, s.count - s.rows.length), 0);
       const tasks = rows.length ? `
         <div class="cx-section">
-          <div class="cx-section-head"><h2>${viewing ? "Everything in the flow" : "My tasks"}</h2><span class="cx-count">${this.esc(total)}</span><span class="cx-spacer"></span>${w.as_of ? `<span class="cell-muted">Data as of ${this.esc(formatDate(w.as_of))}</span>` : ""}<a class="btn btn-sm" href="#/decisions">All decisions</a></div>
+          <div class="cx-section-head"><h2>${viewing ? "Everything in the flow" : "My tasks"}</h2><span class="cx-count">${this.esc(total)}</span><span class="cx-spacer"></span>${w.as_of ? `<span class="cell-muted">Data as of ${this.esc(formatDate(w.as_of))}</span>` : ""}${decisions && Number(decisions.total) > 0 ? `<a class="btn btn-sm" href="#/decisions">All decisions</a>` : ""}</div>
           <div class="cx-section-body flush"><table class="cx-table">
             <thead><tr><th>Stage</th><th>Item</th><th class="num">Value</th><th class="num">Waiting</th><th></th></tr></thead>
             <tbody>${taskRows}</tbody></table></div>
