@@ -737,9 +737,10 @@ def case_candidates(task_id: int, db: Db, ctx: Ctx) -> list[dict[str, Any]]:
     case = db.execute(text("select assignee, escalation_chain from task where id = :i"), {"i": task_id}).first()
     if case is None:
         raise HTTPException(404, "Not found")
+    me = org_code_of(db, ctx.user_id)
     chain = [int(x) for x in (case[1] or [])]
     assignee_id = int(case[0]) if case[0] is not None else None
-    if assignee_id != ctx.user_id and ctx.user_id not in chain:
+    if assignee_id != ctx.user_id and ctx.user_id not in chain and me is not None:
         from p2p.platform import permissions  # noqa: PLC0415
 
         if "audit.view" not in permissions.granted(db, ctx.user_id):

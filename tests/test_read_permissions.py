@@ -400,6 +400,11 @@ def test_a_person_who_may_only_book_invoices_can_open_the_invoices_they_book(
     assert company.get("BookOnly", "/api/contracts") == 403
 
 
+def test_a_requester_reads_the_places_and_the_stock_a_request_form_draws(company: Company) -> None:
+    assert company.get("Requester", "/api/masters/locations") == 200
+    assert company.get("Requester", "/api/inventory?location=WH-X") == 200
+
+
 def test_a_buyer_opens_the_stock_screen_in_full(company: Company) -> None:
     """AP-13: a buyer sees Stock through replenishment.run, so batches and holds do not refuse."""
     for path in ("/api/inventory", "/api/inventory/batches", "/api/inventory/holds"):

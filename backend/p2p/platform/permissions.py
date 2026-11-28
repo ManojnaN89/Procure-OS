@@ -280,7 +280,8 @@ _GROUPS: dict[str, tuple[tuple[str, ...], str]] = {
     "unordered": ((*RECEIVING, "grn.unordered_approve"), "see goods received without an order"),
     "contracts": ((*CONTRACTS, *SUPPLIERS), "see rate contracts"),
     "stock": (STOCK, "see stock"),
-    "stock_read": ((*STOCK, "material.manage", "master.view", "grn.create"), "see stock"),
+    # a requester sees what is on hand where they ask for it, on the request page
+    "stock_read": ((*STOCK, "material.manage", "master.view", "grn.create", *REQUESTS), "see stock"),
     "control_tower": (CONTROL_TOWER, "see the control tower and the key figures"),
     # the Dashboard's company figures (orders, spend, invoices): whoever works on the flow, not a requester or planner
     "dashboard": (

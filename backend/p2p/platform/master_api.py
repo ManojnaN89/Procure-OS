@@ -15,7 +15,7 @@ from p2p.formulas.orders import current_gst_rate
 from p2p.masters import categories, prospects, suppliers
 from p2p.masters import documents_and_contracts as masters
 from p2p.platform import audit, files, ratelimit, routing
-from p2p.platform.permissions import PermissionDenied, can_anywhere, reads, require
+from p2p.platform.permissions import PermissionDenied, can_anywhere, reads, require, require_any
 from p2p.platform.sod import user as user_actor
 
 router = APIRouter(prefix="/api", tags=["masters"])
@@ -433,6 +433,10 @@ async def attach_document_file(
 # ---- master data the screens read: items, their bills of materials, the places -----------------------------
 
 MasterView = Annotated[routing.TenantContext, Depends(require("master.view"))]
+# the places are also what a request's ship-to list is drawn from, so a requester reads them
+PlacesView = Annotated[
+    routing.TenantContext, Depends(require_any("master.view", "request.create", "request.view_own", what="see places"))
+]
 
 _ITEM_FIELDS = (
     "i.code, i.name, i.description, i.category_code, i.kind, i.base_uom, i.purchase_uom, i.moq, "
@@ -633,7 +637,7 @@ def get_item(code: str, db: Db, ctx: MasterView, location: str | None = None) ->
 
 
 @router.get("/masters/locations")
-def list_locations(db: Db, ctx: MasterView) -> list[dict[str, Any]]:
+def list_locations(db: Db, ctx: PlacesView) -> list[dict[str, Any]]:
     """The places of the company: how many items are held there and how much, usable only; where they came from."""
     source, synced_at = _erp_mark(db)
     rows = db.execute(
