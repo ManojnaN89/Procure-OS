@@ -83,9 +83,9 @@ const PurchaseOrdersView = {
     let rows;
     try {
       rows = await API.listPurchaseOrders();
-    } catch {
+    } catch (error) {
       const wrap = document.getElementById("tableWrap");
-      if (wrap) wrap.innerHTML = UI.errorState({ title: "The purchase orders could not load", text: "Reload the page to try again." });
+      if (wrap) wrap.innerHTML = error && error.status === 403 ? UI.noAccess({ what: "purchase orders", error }) : UI.errorState({ title: "The purchase orders could not load", text: "Reload the page to try again." });
       return;
     }
     const wrap = document.getElementById("tableWrap");
@@ -139,7 +139,7 @@ const PurchaseOrdersView = {
     }
     wrap.innerHTML = `
       <table class="data-table">
-        <thead><tr><th>Order</th><th>Supplier</th><th>For request</th><th>Deliver to</th><th>Amount</th><th>Approval</th><th>Status</th></tr></thead>
+        <thead><tr><th>Order</th><th>Supplier</th><th>For request</th><th>Deliver to</th><th>Amount with GST</th><th>Approval</th><th>Status</th></tr></thead>
         <tbody>${shown.map((r) => this.listRow(r)).join("")}</tbody>
       </table>
       ${shown.length === 500 ? `<div class="card-foot cell-muted">Showing the first 500. Use the search or a view to narrow it.</div>` : ""}`;
@@ -202,10 +202,12 @@ const PurchaseOrdersView = {
     return "";
   },
 
-  TIER_LABEL: { buyer: "Touchless", purchase_manager: "Purchase manager", director: "Director", cfo: "CFO" },
+  TIER_LABEL: { buyer: "Buyer", purchase_manager: "Purchase manager", purchase_head: "Purchase head", director: "Director", cfo: "CFO" },
 
+  /** A tier in words, in capitals the way a title is written; "Touchless" is said once, by its badge. */
   tierLabel(tier) {
-    return this.TIER_LABEL[tier] || String(tier || "").replace(/_/g, " ");
+    const raw = String(tier || "").replace(/_/g, " ").trim().toLowerCase();
+    return this.TIER_LABEL[tier] || raw.charAt(0).toUpperCase() + raw.slice(1);
   },
 
   /** The approval tier, and the person or the system that signs it; the Touchless badge where the system issued it. */
@@ -229,11 +231,13 @@ const PurchaseOrdersView = {
     let controls = null;
     try {
       [po, controls] = await Promise.all([API.getPurchaseOrder(id), this.controls(id)]);
-    } catch {
+    } catch (error) {
       if (!document.body.contains(container)) return;
       container.innerHTML = `
         <div class="page-header">${UI.backLink("#/purchase-orders", "Purchase orders")}<h1><span class="doc-no">${this.esc(id)}</span></h1></div>
-        ${UI.errorState({ title: "This purchase order could not load", text: "It may not exist, or you may not have access to it. Reload the page to try again." })}`;
+        ${error && error.status === 403
+          ? UI.noAccess({ what: "this purchase order", error })
+          : UI.errorState({ title: "This purchase order could not load", text: "It may not exist. Reload the page to try again." })}`;
       return;
     }
     if (!document.body.contains(container)) return; // the person has already gone to another page
@@ -379,8 +383,9 @@ const PurchaseOrdersView = {
         <p class="u-row">
           ${statusBadge(po.status)}
           ${touchless}
-          <span>${formatMoney(po.total)}</span>
+          <span>${formatMoney(po.total)} with GST</span>
           <span class="cell-muted">version ${this.esc(po.version)}</span>
+          ${this.waitsFor(po) ? `<span><strong>${this.waitsFor(po).charAt(0).toUpperCase()}${this.waitsFor(po).slice(1)}</strong></span>` : ""}
           <span class="cell-muted">${links.join(" · ")}</span>
         </p>
       </div>
@@ -711,8 +716,8 @@ const PurchaseOrdersView = {
       <div class="card-body">${UI.facts([
         ["Supplier", `${this.esc(po.supplier)}<div class="cell-muted">GSTIN ${this.esc(po.supplier_gstin || "none")}</div>`],
         ["Deliver to", `${this.esc(po.ship_to_name || po.ship_to)} <span class="doc-no">(${this.esc(po.ship_to)})</span><div class="cell-muted">our GSTIN ${this.esc(po.buyer_gstin || "none")}</div>`],
-        ["Payment terms", this.esc(term ? term.name : po.payment_terms || "none")],
-        ["Delivery terms", this.esc(String(po.delivery_terms || "none").replace(/_/g, " "))],
+        ["Payment terms", this.esc(term ? term.name : Terms.payment(po.payment_terms))],
+        ["Delivery terms", this.esc(Terms.delivery(po.delivery_terms))],
         ["Order date", formatDate(po.created_at)],
       ])}</div>
     </section>`;
@@ -1123,7 +1128,7 @@ const PurchaseOrdersView = {
         <div class="form-grid">
           <label>Delivery place<select id="poHdrPlace"><option value="">Unchanged: ${this.esc(po.ship_to_name || po.ship_to)}</option>${places}</select></label>
           <label>Payment terms<select id="poHdrTerms"><option value="">Unchanged: ${this.esc(current ? current.name : po.payment_terms || "none")}</option>${terms}</select></label>
-          <label>Delivery terms<input id="poHdrDelivery" maxlength="200" placeholder="Unchanged: ${this.esc(this.words(po.delivery_terms || "none"))}"></label>
+          <label>Delivery terms<input id="poHdrDelivery" maxlength="200" placeholder="Unchanged: ${this.esc(Terms.delivery(po.delivery_terms))}"></label>
         </div>
         <div class="table-wrap u-mt-3"><table class="data-table">
           <thead><tr><th>Line</th><th>New quantity</th><th>New date needed</th><th>Price</th></tr></thead>
