@@ -139,10 +139,10 @@ def tell_people(db: Session, tenant: str | None, po_no: str, title: str, body: s
         r[0]
         for r in db.execute(
             text(
-                "select r.requester from po_line_source s join request r on r.no = s.request_no "
-                "where s.po_no = :p and r.requester is not null "
-                "union select r.requester from po_line l join request r on r.no = l.request_no "
-                "where l.po_no = :p and r.requester is not null"
+                "select coalesce(r.requester, r.owner_code) from po_line_source s join request r on r.no = s.request_no "
+                "where s.po_no = :p and coalesce(r.requester, r.owner_code) is not null "
+                "union select coalesce(r.requester, r.owner_code) from po_line l join request r on r.no = l.request_no "
+                "where l.po_no = :p and coalesce(r.requester, r.owner_code) is not null"
             ),
             {"p": po_no},
         )

@@ -55,10 +55,11 @@ const PlanTrackerView = {
       <div id="ptBody">${UI.loadingState(5, "Loading the plan lines…")}</div>`;
 
     const canReadStock = typeof Auth !== "undefined" && Auth.can("stock.view");
+    const canReadRfqs = typeof Auth !== "undefined" && ["rfq.create", "rfq.send", "po.approve"].some((code) => Auth.can(code));
     const [plan, shortages, rfqs] = await Promise.allSettled([
       API.getJSON("/api/trace/plan"),
       canReadStock ? API.getJSON("/api/shortages") : Promise.resolve(null),
-      API.getJSON("/api/rfqs"),
+      canReadRfqs ? API.getJSON("/api/rfqs") : Promise.resolve(null),
     ]);
     if (!document.getElementById("ptBody")) return; // the person has already gone to another page
     if (plan.status !== "fulfilled") {

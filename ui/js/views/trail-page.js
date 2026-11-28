@@ -211,7 +211,7 @@ const TrailPageView = {
   async stepsHtml(canSeeAll) {
     let rows;
     try {
-      rows = await API.getTrail({ session_id: Conversation.sessionId, limit: 200 });
+      rows = await API.getTrail(canSeeAll ? { limit: 200 } : { session_id: Conversation.sessionId, limit: 200 });
     } catch (error) {
       return { html: `<div id="fullTrailList">${error && error.status === 403 ? UI.noAccess({ what: "the agent trail", error }) : UI.errorState({ title: "The trail could not load", text: "Reload this page; if it still fails, tell your administrator." })}</div>` };
     }
