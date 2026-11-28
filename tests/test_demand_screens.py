@@ -124,7 +124,8 @@ def test_the_store_issues_stock_and_corrects_it_after_a_count_and_nobody_else_is
         expect(row).to_contain_text("5")
 
         # issue 2: the books say 3
-        row.get_by_text("Issue", exact=True).click()
+        row.get_by_role("button", name="Actions").click()  # one quiet action per row opens its choices
+        store.locator("#tableWrap .row-actions-row").get_by_text("Issue", exact=True).click()
         store.locator("#stockSave").click()
         expect(store.locator("#stockNote")).to_contain_text("must be a number")  # nothing entered
         store.locator("#stockQty").fill("9")
@@ -137,7 +138,8 @@ def test_the_store_issues_stock_and_corrects_it_after_a_count_and_nobody_else_is
         expect(store.locator("#tableWrap tbody tr").first.locator("td").nth(2)).to_contain_text("3")
 
         # count the shelf: 7 on it, the books are made to say 7 and the reason is kept
-        store.locator("#tableWrap tbody tr").first.get_by_text("Count", exact=True).click()
+        store.locator("#tableWrap tbody tr").first.get_by_role("button", name="Actions").click()
+        store.locator("#tableWrap .row-actions-row").get_by_text("Count", exact=True).click()
         store.locator("#stockQty").fill("7")
         store.locator("#stockSave").click()
         expect(store.locator("#stockNote")).to_contain_text("say why")

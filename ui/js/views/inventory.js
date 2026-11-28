@@ -66,6 +66,8 @@ const InventoryView = {
     this.places = {};
     this.transferLocations = [];
     const mayCheck = typeof Auth !== "undefined" && Auth.can("material.manage");
+    // held stock and batches need stock.view: a role without it is not shown tabs that would refuse it
+    this.mayRead = typeof Auth !== "undefined" && Auth.can("stock.view");
     container.innerHTML = `
       <div class="page-header page-header-row">
         <div>
@@ -73,7 +75,7 @@ const InventoryView = {
           <p>What is on the shelf at each place, what is ready to reorder, the batches it came in, and the stock held for quality.</p>
         </div>
         <div class="page-actions">
-          ${typeof Auth !== "undefined" && Auth.can("stock.view") ? `<a class="btn btn-sm" href="#/shortages"><i class="ti ti-alert-circle" aria-hidden="true"></i>Shortages</a>` : ""}
+          ${this.mayRead ? `<a class="btn btn-sm" href="#/shortages"><i class="ti ti-alert-circle" aria-hidden="true"></i>Shortages</a>` : ""}
           ${mayCheck ? `<a class="btn btn-sm" href="#/store-check"><i class="ti ti-clipboard-check" aria-hidden="true"></i>Store checks</a>` : ""}
           <button type="button" class="btn btn-primary btn-sm" id="invReview"><i class="ti ti-list-check" aria-hidden="true"></i>Check what to reorder</button>
         </div>
@@ -82,8 +84,10 @@ const InventoryView = {
       ${UI.tabs("invTabs", [
         { key: "stock", label: "Stock", html: this.stockTabHtml() },
         { key: "reorder", label: "To reorder", html: `<div id="invReorder">${UI.loadingState(3, "Loading what is at its reorder point…")}</div>` },
-        { key: "held", label: "Held and quarantine", html: `<div id="invHolds">${UI.loadingState(3, "Loading the held stock…")}</div>` },
-        { key: "batches", label: "Batches", html: `<div id="invBatches">${UI.loadingState(3, "Loading the batches…")}</div>` },
+        ...(this.mayRead ? [
+          { key: "held", label: "Held and quarantine", html: `<div id="invHolds">${UI.loadingState(3, "Loading the held stock…")}</div>` },
+          { key: "batches", label: "Batches", html: `<div id="invBatches">${UI.loadingState(3, "Loading the batches…")}</div>` },
+        ] : []),
       ], "stock")}`;
 
     const loc = document.getElementById("invLocation");
@@ -93,7 +97,7 @@ const InventoryView = {
     const review = document.getElementById("invReview");
     if (review) review.addEventListener("click", () => UI.showTab("invTabs", "reorder"));
 
-    await Promise.all([this.load(), this.loadBatches(), this.loadHolds()]);
+    await Promise.all([this.load(), ...(this.mayRead ? [this.loadBatches(), this.loadHolds()] : [])]);
   },
 
   stockTabHtml() {
@@ -127,13 +131,15 @@ const InventoryView = {
       const qs = new URLSearchParams();
       if (this.filter.location) qs.set("location", this.filter.location);
       data = await API.getJSON(`/api/inventory${qs.toString() ? `?${qs}` : ""}`);
-    } catch {
+    } catch (error) {
+      const refused = error && error.status === 403;
+      const shown = () => (refused ? UI.noAccess({ what: "stock", error }) : UI.errorState({ title: "The stock could not load", text: (error && error.detail) || "Reload the page to try again." }));
       const gone = document.getElementById("tableWrap");
-      if (gone) gone.innerHTML = UI.errorState({ title: "The stock could not load", text: "Reload the page to try again." });
+      if (gone) gone.innerHTML = shown();
       const summary = document.getElementById("invSummary");
-      if (summary) summary.textContent = "The stock could not load.";
+      if (summary) summary.textContent = refused ? "Your role cannot read stock." : "The stock could not load.";
       const reorder = document.getElementById("invReorder");
-      if (reorder) reorder.innerHTML = UI.errorState({ title: "The stock could not load", text: "Reload the page to try again." });
+      if (reorder) reorder.innerHTML = shown();
       return;
     }
     if (!document.getElementById("tableWrap")) return; // the person has already gone to another page
@@ -155,14 +161,14 @@ const InventoryView = {
       const by = data.summary.by_status || {};
       const attention = ["negative", "stockout", "below_safety", "reorder"].reduce((n, k) => n + (by[k] || 0), 0);
       stats.innerHTML = [
-        UI.kpi({ label: "Item-places", value: String(data.summary.total), sub: "each item at each place" }),
+        UI.kpi({ label: "Stock lines", value: String(data.summary.total), sub: "items counted at each place" }),
         UI.kpi({ label: "Need attention", value: String(attention), sub: "a stockout, below safety or at reorder", tone: attention ? "warning" : "success" }),
         UI.kpi({ label: "Stockouts", value: String(by.stockout || 0), sub: "nothing on the shelf", tone: by.stockout ? "danger" : "" }),
         UI.kpi({ label: "Negative books", value: String(by.negative || 0), sub: "more issued than received", tone: by.negative ? "danger" : "" }),
       ].join("");
     }
     const head = document.getElementById("invHeadStatus");
-    if (head) head.textContent = `· ${plural(data.summary.total, "item-place")} on record`;
+    if (head) head.textContent = `· ${plural(data.summary.total, "stock line")} on record`;
     const loc = document.getElementById("invLocation");
     (data.locations || []).forEach((l) => { this.places[l.code] = l.name; });
     if (loc && loc.options.length === 1) {
@@ -206,7 +212,7 @@ const InventoryView = {
     const summary = document.getElementById("invSummary");
     if (summary) {
       summary.textContent = this.summary.total
-        ? `${plural(this.summary.total, "item-place")}. Worst first: a stockout, then below safety, then reorder.`
+        ? `${plural(this.summary.total, "stock line")}${this.canAct() ? "" : ". Only the store issues, transfers, counts or holds stock"}. Worst first: a stockout, then below safety, then reorder.`
         : "No stock on record yet.";
     }
     const lines = (this.allLines || [])
@@ -225,7 +231,7 @@ const InventoryView = {
       wrap.innerHTML = UI.emptyState({ title: "No stock matches this filter", text: "Choose another place or status.", icon: "ti-filter" });
       return;
     }
-    const acts = this.canIssue || this.canAdjust || this.canHold || this.transferLocations.length > 1;
+    const acts = this.canAct();
     wrap.innerHTML = `
       <table class="data-table">
         <thead><tr>
@@ -246,14 +252,36 @@ const InventoryView = {
               <td class="num">${this.esc(formatQty(l.reorder_point))}</td>
               <td class="num">${this.esc(formatQty(l.max_qty))}</td>
               <td>${UI.pill(this.LABELS[l.status] || l.status, this.TONE[l.status] || "draft", { dot: false })}</td>
-              ${acts ? `<td class="u-right u-nowrap">${this.rowActions(l, i)}</td>` : `<td class="u-right"><span class="cell-muted">Only the store can issue or count stock</span></td>`}
+              ${acts ? `<td class="u-right u-nowrap">${this.rowActions(l, i)}</td>` : `<td class="u-right"></td>`}
             </tr>`).join("")}
         </tbody>
       </table>
       ${(this.allLines || []).length === 500 ? `<div class="card-foot cell-muted">Showing the first 500. Use the search or a view to narrow it.</div>` : ""}`;
-    wrap.querySelectorAll("[data-stock]").forEach((b) => {
+    wrap.querySelectorAll("[data-row-actions]").forEach((b) => {
+      b.addEventListener("click", () => this.toggleRowActions(b, wrap));
+    });
+  },
+
+  /** Whether this person may do anything to a stock row. */
+  canAct() {
+    return !!(this.canIssue || this.canAdjust || this.canHold || (this.transferLocations || []).length > 1);
+  },
+
+  /** The row's one quiet button opens its choices (issue, transfer, count, hold) in a line under it. */
+  toggleRowActions(button, wrap) {
+    const row = button.closest("tr");
+    const open = row.nextElementSibling && row.nextElementSibling.classList.contains("row-actions-row");
+    wrap.querySelectorAll(".row-actions-row").forEach((r) => r.remove());
+    wrap.querySelectorAll("[data-row-actions]").forEach((b) => b.setAttribute("aria-expanded", "false"));
+    if (open) return;
+    const line = this.lines[Number(button.dataset.i)];
+    const cols = row.children.length;
+    const choices = this.rowChoices(line).map(([kind, label, title]) =>
+      `<button type="button" class="btn btn-sm" data-stock="${kind}" title="${title}">${label}</button>`).join(" ");
+    row.insertAdjacentHTML("afterend", `<tr class="row-actions-row"><td colspan="${cols}"><div class="u-row">${choices}</div></td></tr>`);
+    button.setAttribute("aria-expanded", "true");
+    row.nextElementSibling.querySelectorAll("[data-stock]").forEach((b) => {
       b.addEventListener("click", () => {
-        const line = this.lines[Number(b.dataset.i)];
         if (b.dataset.stock === "transfer") this.openTransfer(line);
         else if (b.dataset.stock === "hold") this.openHold(line);
         else this.openAction(b.dataset.stock, line);
@@ -261,8 +289,8 @@ const InventoryView = {
     });
   },
 
-  /** Quiet text buttons, so eighteen rows do not read as fifty-four calls to action; each opens its form above the table. */
-  rowActions(l, i) {
+  /** What may be done to this row: issue, transfer, count or hold. */
+  rowChoices(l) {
     const name = this.esc(l.item_name || l.item_code);
     const at = this.esc(l.location_name || l.location_code);
     return [
@@ -271,8 +299,12 @@ const InventoryView = {
         ? ["transfer", "Transfer", `Transfer ${name} from ${at}`] : null,
       this.canAdjust ? ["count", "Count", `Count ${name} at ${at}`] : null,
       this.canHold ? ["hold", "Hold", `Hold ${name} at ${at}`] : null,
-    ].filter(Boolean).map(([kind, label, title]) =>
-      `<button type="button" class="btn btn-sm btn-ghost" data-stock="${kind}" data-i="${i}" title="${title}">${label}</button>`).join("");
+    ].filter(Boolean);
+  },
+
+  /** One quiet button per row, so forty rows do not read as a hundred and sixty calls to action. */
+  rowActions(l, i) {
+    return `<button type="button" class="btn btn-sm btn-ghost" data-row-actions data-i="${i}" aria-expanded="false" title="Issue, transfer, count or hold ${this.esc(l.item_name || l.item_code)}">Actions</button>`;
   },
 
   /** Muted lines under on hand: what is set aside, held for quality and kept as safety stock. */
@@ -306,7 +338,7 @@ const InventoryView = {
       <section class="card">
         <div class="card-head"><div>
           <h2 class="card-title">Stock to reorder</h2>
-          <p class="card-sub">${plural(rows.length, "item-place")} at or below the reorder point, or covered by supply already on order. The status comes from the stock rule; open “Why?” to see the figures and the policy it used.</p>
+          <p class="card-sub">${plural(rows.length, "stock line")} at or below the reorder point, or covered by supply already on order. The status comes from the stock rule; open “Why?” to see the figures and the policy it used.</p>
         </div></div>
         <div class="card-body"><div class="table-wrap">
           <table class="data-table">
@@ -501,7 +533,7 @@ const InventoryView = {
   /** After a write: every figure on the page comes from the server again, so no local calculation can drift. */
   async refresh() {
     const keep = { stockAction: document.getElementById("stockAction")?.innerHTML || "" };
-    await Promise.all([this.load(), this.loadBatches(), this.loadHolds()]);
+    await Promise.all([this.load(), ...(this.mayRead ? [this.loadBatches(), this.loadHolds()] : [])]);
     const box = document.getElementById("stockAction");
     if (box && !box.innerHTML) box.innerHTML = keep.stockAction;
   },
@@ -599,10 +631,12 @@ const InventoryView = {
       const data = await API.getJSON("/api/inventory/batches");
       // Quarantined lots have no usable balance but still need their COA to be attached and verified.
       this.batches = (data.batches || []).filter((lot) => lot.status === "quarantine" || Number(lot.on_hand) > 0);
-    } catch {
+    } catch (error) {
       this.batches = [];
       this.batchesFailed = true;
-      box.innerHTML = UI.errorState({ title: "The batches could not load", text: "Reload the page to try again." });
+      box.innerHTML = error && error.status === 403
+        ? UI.noAccess({ what: "the batches", error })
+        : UI.errorState({ title: "The batches could not load", text: (error && error.detail) || "Reload the page to try again." });
       return;
     }
     this.batchesFailed = false;
@@ -708,11 +742,8 @@ const InventoryView = {
     if (state) return ""; // an expiry state this screen does not know: do not invent a verdict
     const day = String(lot.expiry_date || "");
     if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return "";
-    const now = new Date();
-    const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-    const soon = new Date(now.getFullYear(), now.getMonth(), now.getDate() + this.NEAR_EXPIRY_DAYS);
-    if (day < iso(now)) return UI.pill("Expired", "blocked", { dot: false });
-    if (day <= iso(soon)) return UI.pill("Near expiry", "waiting", { dot: false });
+    if (day < businessToday()) return UI.pill("Expired", "blocked", { dot: false });
+    if (day <= businessDate(this.NEAR_EXPIRY_DAYS)) return UI.pill("Near expiry", "waiting", { dot: false });
     return "";
   },
 
@@ -851,9 +882,9 @@ const InventoryView = {
       const data = await API.getJSON("/api/inventory/holds");
       this.holds = data.holds || [];
       this.holdsFailed = false;
-    } catch {
+    } catch (error) {
       this.holds = [];
-      this.holdsFailed = true;
+      this.holdsFailed = error || true;
     }
     this.holdsCard();
     this.tabCounts();
@@ -863,7 +894,10 @@ const InventoryView = {
     const box = document.getElementById("invHolds");
     if (!box) return;
     if (this.holdsFailed) {
-      box.innerHTML = UI.errorState({ title: "The held stock could not load", text: "Reload the page to try again." });
+      const error = this.holdsFailed;
+      box.innerHTML = error && error.status === 403
+        ? UI.noAccess({ what: "the held stock", error })
+        : UI.errorState({ title: "The held stock could not load", text: (error && error.detail) || "Reload the page to try again." });
       return;
     }
     const rows = this.holds;
