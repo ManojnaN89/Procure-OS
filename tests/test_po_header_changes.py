@@ -389,4 +389,7 @@ def test_the_controls_give_the_places_and_payment_terms_to_choose_from(shop: Ses
     assert {"code": "WH-PUN", "name": "Pune store", "state": "27"} in c["options"]["locations"]
     assert [t["code"] for t in c["options"]["payment_terms"]] == ["NET30", "NET45"]
     keeper = _headers(shop.info["slug"], logins["keeper"], "Requester")
-    assert client.get(f"/api/purchase-orders/{po_no}/controls", headers=keeper).json()["can_change_header"] is False
+    refused = client.get(
+        f"/api/purchase-orders/{po_no}/controls", headers=keeper
+    )  # a Requester may not read them at all
+    assert refused.status_code == 403 and "can_change_header" not in refused.json()

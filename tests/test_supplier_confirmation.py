@@ -448,7 +448,8 @@ def test_a_dispatch_note_for_part_of_the_quantity_leaves_the_rest_to_ship(shop: 
     assert part.status_code == 200 and "still to ship" in part.text
     shop.rollback()
     assert shop.execute(text("select count(*) from dispatch_note")).scalar_one() == 1
-    store = _headers(shop.info["slug"], logins["keeper"], "Store")
+    # the goods-receipt list is read with a Store login (the keeper login is a Requester and is refused it)
+    store = _headers(shop.info["slug"], logins["store"], "Store")
     (waiting,) = client.get("/api/receiving/waiting", headers=store).json()
     (note,) = waiting["dispatches"]
     assert (note["vehicle"], note["lr_no"], note["invoice_no"], note["expected_on"]) == (

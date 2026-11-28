@@ -198,7 +198,9 @@ def test_another_company_sees_no_version_comparison_or_document_of_this_order(sh
     try:
         head = _headers(other, 1, "Buyer")
         for path in ("versions", "versions/compare?from=1&to=2", "versions/1/pdf", "pdf"):
-            assert client.get(f"/api/purchase-orders/{po_no}/{path}", headers=head).status_code == 404, path
+            seen = client.get(f"/api/purchase-orders/{po_no}/{path}", headers=head)
+            # the other company has no such person (refused for want of a permission) or has no such order: never shown
+            assert seen.status_code in (403, 404), path
         stranger = client.post(
             f"/api/purchase-orders/{po_no}/revise",
             json={"reason": "x", "header": {"delivery_terms": "ex_works"}},

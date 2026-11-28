@@ -496,7 +496,9 @@ def test_the_buyer_changes_an_order_over_the_api_and_others_cannot(store: Sessio
     assert (controls["version"], controls["can_revise"], controls["can_cancel"], controls["can_close_balance"]) == (
         1, True, True, False,
     )  # fmt: skip
-    assert client.get(f"{base}/controls", headers=keeper).json()["can_cancel"] is False
+    # a storekeeper may not even read the order's change controls (orders_read), so nothing is offered to change
+    refused = client.get(f"{base}/controls", headers=keeper)
+    assert refused.status_code == 403 and "can_cancel" not in refused.json()
 
     lines = {"lines": [{"line_no": 1, "qty": "8"}], "reason": "Cut"}
     assert client.post(f"{base}/revise", json=lines, headers=keeper).status_code == 403

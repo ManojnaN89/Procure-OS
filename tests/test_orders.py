@@ -1054,7 +1054,9 @@ def test_the_rfq_page_data_includes_the_comparison_and_who_may_quote_or_award(sh
     )
     assert line["split"] is None and line["cheapest"] == "S1" and line["qualifying"] == 2
     assert s1["questions"] == [] and s1["score"] is None and data["lines"][0]["needs_question"] is False
-    assert client.get(f"/api/rfqs/{rfq}", headers=requester).json()["comparison"]["can_award"] is False
+    # a requester may not read the quotation page at all (the quotation screen's permission), so there is no comparison
+    refused = client.get(f"/api/rfqs/{rfq}", headers=requester)
+    assert refused.status_code == 403 and "comparison" not in refused.json()
     assert client.get("/api/rfqs", headers=buyer).json()[0]["quote_count"] == 3
 
 

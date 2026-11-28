@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 from test_invoices import _invoice, ledger  # noqa: F401 - fixtures
-from test_orders import _headers, shop  # noqa: F401 - fixtures
+from test_orders import PASSWORD, _headers, shop  # noqa: F401 - fixtures
 from test_receiving import _on_hand, _sent, store  # noqa: F401 - fixtures
 from test_sourcing import Outbox, db, outbox  # noqa: F401 - fixtures
 
@@ -21,7 +21,7 @@ from p2p.formulas import receiving as rules
 from p2p.invoices import service as invoices
 from p2p.main import app
 from p2p.orders import dispatch, workflow
-from p2p.platform import permissions, proposals, routing, tenants
+from p2p.platform import permissions, proposals, routing, tenants, users
 from p2p.receiving import goods, service_links, services, unordered
 from p2p.receiving.services import Confirmation, ServiceEntryError
 
@@ -225,7 +225,11 @@ def test_given_a_sent_service_nobody_confirmed_yet_then_its_invoice_can_be_enter
 ) -> None:  # noqa: F811
     po_no, logins = _service_po(svc)  # found by the Brightwave walk-through (E46): the line was missing from the form
 
-    ready = client.get("/api/invoicing/ready", headers=_headers(svc.info["slug"], logins["buyer"], "Buyer"))
+    # the invoice entry list is the accounts-payable screen (invoice.view): a buyer is refused it since the read permissions
+    ap = users.create_user(svc.info["slug"], f"ap{svc.info['sfx']}@x.example", PASSWORD, "An AP clerk", "AP")
+    refused = client.get("/api/invoicing/ready", headers=_headers(svc.info["slug"], logins["buyer"], "Buyer"))
+    assert refused.status_code == 403
+    ready = client.get("/api/invoicing/ready", headers=_headers(svc.info["slug"], ap, "AP"))
 
     assert ready.status_code == 200, ready.text
     assert [(r["po_no"], r["line_no"], r["available"]) for r in ready.json()] == [(po_no, 1, "10")]
@@ -417,7 +421,9 @@ def test_a_company_sees_only_its_own_service_lines_and_unordered_receipts(svc: S
         mine = _headers(svc.info["slug"], logins["stores"], "Approver")
         theirs = _headers(other, logins["stores"], "Approver")
         assert len(client.get("/api/unordered-receipts", headers=mine).json()) == 1
-        assert client.get("/api/unordered-receipts", headers=theirs).json() == []
+        # the other company has no such person: the read is refused (it needs grn.create), and shows none of ours
+        elsewhere = client.get("/api/unordered-receipts", headers=theirs)
+        assert elsewhere.status_code == 403 and "permission" in elsewhere.json()
         keeper_there = _headers(other, logins["keeper"], "Requester")
         assert client.get("/api/services/to-confirm", headers=keeper_there).json()["lines"] == []
         r = client.post(
