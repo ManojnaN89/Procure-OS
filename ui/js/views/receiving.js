@@ -242,15 +242,15 @@ const ReceivingView = {
     // which the person checks and changes before posting (reported as an API gap)
     const remaining = Math.max(Number(line.ordered) - Number(line.received), 0);
     const batchControlled = this.isBatchControlled(line);
-    const batch = `<details class="why"${batchControlled ? " open" : ""}><summary>${batchControlled ? "Batch and expiry (needed for this item)" : "Batch and expiry (when the item needs it)"}</summary><div class="why-pop">
-      <div class="form-grid">
+    const batch = `<details class="u-mt-2"${batchControlled ? " open" : ""}><summary>${batchControlled ? "Batch and expiry (needed for this item)" : "Batch and expiry (when the item needs it)"}</summary>
+      <div class="form-grid u-mt-2">
         <label class="field">Batch number<input class="recv-batch" autocomplete="off"${batchControlled ? " required" : ""}></label>
         <label class="field">Manufactured on<input class="recv-mfg" type="date"></label>
         <label class="field">Expiry date<input class="recv-expiry" type="date"${batchControlled ? " required" : ""}></label>
       </div>
-      <div class="why-note">${batchControlled ? "Give the batch number and expiry date: this item is kept by batch. The dates are checked when you post." : "Fill these only when the item is batch-controlled. The dates are checked when you post."}</div>
+      <p class="cell-muted u-mt-2">${batchControlled ? "Give the batch number and expiry date: this item is kept by batch. The dates are checked when you post." : "Fill these only when the item is batch-controlled. The dates are checked when you post."}</p>
       ${batchControlled ? this.certificateNote(line) : ""}
-    </div></details>`;
+    </details>`;
     return `<tr data-line="${this.esc(line.line_no)}" data-name="${this.esc(line.name)}"${batchControlled ? ' data-batch-controlled="true"' : ""}
         data-uom="${this.esc(line.uom || "")}" data-ordered="${this.esc(line.ordered)}"
         data-received="${this.esc(line.received)}">

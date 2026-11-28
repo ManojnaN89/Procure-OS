@@ -596,8 +596,9 @@ const InventoryView = {
     const box = document.getElementById("invBatches");
     if (!box) return;
     try {
-      const data = await API.getJSON("/api/inventory/batches?open_only=true");
-      this.batches = data.batches || [];
+      const data = await API.getJSON("/api/inventory/batches");
+      // Quarantined lots have no usable balance but still need their COA to be attached and verified.
+      this.batches = (data.batches || []).filter((lot) => lot.status === "quarantine" || Number(lot.on_hand) > 0);
     } catch {
       this.batches = [];
       this.batchesFailed = true;
