@@ -38,7 +38,11 @@ python -m p2p.cli demo reset apex|brightwave|veridian [--dataset DIR]
         the logins go to .dev-credentials
 python -m p2p.cli demo populate [apex|veridian] [--reset]
         fills the demo company with cases at every stage of the flow (needs a company with no requests, or --reset);
-        veridian uses its own case set (touchless sugar order, COA lot, co-pack service)
+        veridian uses its own case set (the ERP plan to the bank, and work left open for each role) and needs a
+        company reset with `demo reset veridian --mrp` (`--reset` does that)
+python -m p2p.cli demo settle veridian
+        settles the filed payment runs whose day has come from a synthetic bank statement (a run built on a weekend
+        is dated the next working day and waits for it)
 python -m p2p.cli demo reset apex --mrp
         the ERP-to-MRP demo: builds the company from the simulated ERP (items, BOMs, stock, open orders, production
         plan) and leaves it ready for Run MRP, with no file upload in the path
@@ -350,6 +354,7 @@ def main(argv: list[str] | None = None) -> int:
     fill = demo.add_parser("populate")
     fill.add_argument("name", nargs="?", default="apex")
     fill.add_argument("--reset", action="store_true")
+    demo.add_parser("settle").add_argument("name", nargs="?", default="veridian")
     bud = sub.add_parser("budget").add_subparsers(dest="cmd", required=True)
     bper = bud.add_parser("periods")
     bper.add_argument("tenant")
@@ -434,6 +439,16 @@ def main(argv: list[str] | None = None) -> int:
     if args.group == "demo":
         from p2p.platform.demo import DemoError, company, reset_company
 
+        if args.cmd == "settle":
+            from p2p.platform.demo_cases_veridian import settle as veridian_settle
+
+            try:
+                done = veridian_settle(args.name)
+            except DemoError as exc:
+                print(f"not settled: {exc}")
+                return 1
+            print(f"settled: {', '.join(done) or 'nothing (no filed run is due yet)'}")
+            return 0
         if args.cmd == "populate":
             populate: Any  # the two runners return their own Populated dataclass; the CLI only reads common fields
             if args.name == "veridian":
@@ -446,7 +461,7 @@ def main(argv: list[str] | None = None) -> int:
                 populate = standard_populate
             try:
                 if args.reset:
-                    reset_company(company(args.name))
+                    reset_company(company(args.name), with_mrp=args.name == "veridian")
                 filled = populate(args.name)
             except DemoError as exc:
                 print(f"not made: {exc}")
@@ -455,6 +470,8 @@ def main(argv: list[str] | None = None) -> int:
             for stage, number in filled.cases.items():
                 print(f"  {number:<14} {stage}")
             print(f"still low with nothing on the way: {', '.join(filled.low_items_left) or 'none'}")
+            if getattr(filled, "note", None):
+                print(filled.note)
             if filled.stopped:
                 print(f"the later stages stopped here (the earlier ones are in place): {filled.stopped}")
                 return 1

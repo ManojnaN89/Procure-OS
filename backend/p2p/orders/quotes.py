@@ -305,6 +305,8 @@ class LineComparison:
     qualifying: int = 0  # offers that pass every must-have
     split: sel.SplitPlan | None = None  # the cheapest way to share the line between suppliers, when there is one
     awarded_parts: list[tuple[str, Decimal]] = field(default_factory=list)
+    award_reason: str | None = None  # the written reason kept with the award when it was not the recommendation
+    award_overridden: bool = False
 
     @property
     def split_recommended(self) -> bool:
@@ -497,14 +499,16 @@ def comparison(db: Session, rfq_no: str, as_of: date) -> Comparison:
         ).mappings()
     }
     awards: dict[int, list[tuple[str, Decimal]]] = defaultdict(list)
-    for line_no, supplier, qty in db.execute(
+    award_notes: dict[int, tuple[str | None, bool]] = {}
+    for line_no, supplier, qty, why, overridden in db.execute(
         text(
-            f"select rfq_line_no, supplier_code, qty from award where rfq_no = :n and lapsed_at is null and {LIVE} "  # noqa: S608
-            "order by qty desc, supplier_code"
+            f"select rfq_line_no, supplier_code, qty, reason, overridden from award "  # noqa: S608
+            f"where rfq_no = :n and lapsed_at is null and {LIVE} order by qty desc, supplier_code"
         ),
         {"n": rfq_no},
     ):
         awards[line_no].append((supplier, qty))
+        award_notes[line_no] = (why, bool(overridden))
     threshold = Decimal(_org_setting(db, "low_price_flag_pct", "40"))
     last = last_prices(db, sorted({line["item_code"] for line in lines if line["item_code"]}))
     vendors = _VendorScores(db, as_of)
@@ -558,6 +562,8 @@ def comparison(db: Session, rfq_no: str, as_of: date) -> Comparison:
                     location_name=where,
                 )
             )
+            if offer.flags and offer.why_not is None:  # dropped for a must-have: say which, beside the "dropped" rank
+                offer.why_not = "; ".join(offer.flags)
             offers.append(offer)
             of_quote[q["no"]].append(offer)
         per_line[line["line_no"]] = offers
@@ -630,6 +636,8 @@ def comparison(db: Session, rfq_no: str, as_of: date) -> Comparison:
                 qualifying=_independent(counting, linked),
                 split=plan,
                 awarded_parts=parts,
+                award_reason=award_notes.get(line["line_no"], (None, False))[0],
+                award_overridden=award_notes.get(line["line_no"], (None, False))[1],
             )
         )
     invited = [
@@ -666,6 +674,18 @@ def comparison(db: Session, rfq_no: str, as_of: date) -> Comparison:
         min_quotes_rule=rfq["min_quotes_rule"],
         counting=_independent([o for line in result_lines for o in line.offers if o.compliant and o.counts], linked),
     )
+
+
+def comparison_as_shown(db: Session, rfq_no: str, today: date) -> Comparison:
+    """The comparison a screen shows. An RFQ still out is read as of today; an awarded one as of the day it was
+    awarded, so a quote that was in time on that day is not shown as dropped later because the need-by date has since
+    passed (the page would say "0 of 3 quotes count" beside the award it recorded)."""
+    awarded_on = db.execute(
+        text(f"select max(awarded_on) from award where rfq_no = :n and {LIVE}"),  # noqa: S608
+        {"n": rfq_no},
+    ).scalar()
+    status = db.execute(text("select status from rfq where no = :n"), {"n": rfq_no}).scalar()
+    return comparison(db, rfq_no, min(today, awarded_on) if status == "awarded" and awarded_on else today)
 
 
 def _flag_links(db: Session, suppliers: list[str]) -> set[frozenset[str]]:

@@ -309,9 +309,9 @@ only.
 | quality@ / qa@ | Quality | The analyst attaches the COA; the QA manager verifies it and passes inspection |
 | operator@ | Requester (line operator) | Raises requests for the biscuit lines |
 | rmbuyer@ / pmbuyer@ | Buyer | Sources commodities against the rate contracts, packaging by RFQ |
-| planthead@ | Approver (Plant Head) | Approves requests from ?10,000 to ?1,00,000 |
-| purchasehead@ | Approver (Purchase Head) | Approves orders to ?5,00,000, price variances |
-| cfo@ | Approver (CFO) | Requests and orders above ?1,00,000 / ?5,00,000 |
+| planthead@ | Approver (Plant Head) | Approves requests from ₹10,000 to ₹1,00,000 |
+| purchasehead@ | Approver (Purchase Head) | Approves orders to ₹5,00,000, price variances |
+| cfo@ | Approver (CFO) | Requests and orders above ₹1,00,000 / ₹5,00,000 |
 | ap@ | AP | Enters invoices |
 | finance@ | Finance (Finance Controller) | Plans and pays |
 
@@ -341,30 +341,52 @@ use the good stock, not those rows.
 The worked figures (independent of the engine) are in `data/datasets/veridian-v1/erp/mrp_expected.csv`;
 `python evals/run.py --only E262,E263` checks the arithmetic (the independent BOM oracle in E262) and the whole path.
 
-### Populate the company with cases in flight
+### Build the company, one story from the ERP to the bank
 
-`python -m p2p.cli demo populate veridian` (or `--reset`, which resets the company first) fills the empty company with
-one case at each main stage, using Veridian's own logins and the real services; it refuses a company that already has
-requests. The store confirms the sugar and laminate checks as a different person from the requester; the linked
-requisitions buy only what the shelf does not cover. `po.issue` stays on `auto` for the sugar order.
-The runner prints one line per case; the document numbers it returns follow these patterns:
+Two commands, from `backend/`, against a local database (the demo password is public, so a non-local one is refused):
 
-| Case | Document(s) returned | What to look at |
+```
+python -m p2p.cli demo reset veridian --mrp     # masters, recipes, stock, open orders and the plan, all from the ERP
+python -m p2p.cli demo populate veridian        # the story below (`--reset` does both); about three minutes
+python -m p2p.cli demo settle veridian          # only when populate says a run is left to settle (see the last step)
+```
+
+`populate` needs the `--mrp` reset and refuses a company that already ran MRP. Every step is a call to the real API as
+Veridian's own logins; the business day is the real day, so every document and audit row carries one date. The
+quantities, prices and totals are the same from document to document:
+
+| Step | Who | Document | Figures that must agree |
+|---|---|---|---|
+| ERP sync (done by the reset) | admin | five entities synced, two stock rows refused | the BOM register lists the eight recipes |
+| MRP over the recipes, release, store check | planner, store | `MRP-2627-0001`, `SC-000001` | maida 3,156 KGS needed, 2,000 on hand, 1,000 incoming |
+| One requisition approved by the CFO | planner, CFO | `REQ-BLR-2627-00002` | ₹6,36,239.72, the sum of its lines at the estimate |
+| Three touchless orders on the rate contracts | the rule, no buyer | maida `PO-BLR-2627-00002`, sugar `-00003`, palm oil `-00004` | 1,000 KGS at ₹38.50 = ₹40,425; 1,000 KGS at ₹46 = ₹48,300; 500 KGS at ₹112 = ₹58,800 |
+| Packaging RFQ: three quotes, the recommendation awarded, order sent | packaging buyer, purchase head | `RFQ-2627-00003`, `PO-BLR-2627-00005` | the order total is the awarded prices plus GST |
+| Sugar received by batch with expiry, COA verified by a second person, QA release | store, quality | `GRN-BLR-2627-00001`, batch `SUG-<yymm>-0001` | 1,000 KGS received, 1,000 accepted |
+| Co-pack service confirmed by the planner who asked | planner | `PO-TMK-2627-00001`, `SRN-TMK-2627-00001` | 800 cartons at ₹34 = ₹32,096 |
+| Sugar invoice matched at the order price | AP | `PI-2627-000001` | 1,000 KGS at ₹46, ₹48,300 |
+| Payment run: CFO approves, finance files the bank file | finance, CFO | `PR-2627-0001` | ₹48,300 (no tax at source: under the 194Q threshold) |
+| Settled from a synthetic bank statement | finance | same run | one UTR, one matched bank line |
+
+A payment run is dated a working day that is not in the past. Built on a weekend or a holiday the run is dated the next
+working day and cannot be settled yet (a statement cannot carry a future date); populate prints which run, and
+`demo settle veridian` settles it on or after that day.
+
+**Left open for the roles** (Decisions and My work are not empty):
+
+| Role | What waits | Document |
 |---|---|---|
-| sugar: touchless sent order | the PO number | 1,000 KGS RM-SUGAR on CNT-0001 at ₹46/kg, ₹48,300 with 5% GST; sent by the rule with no buyer, then closed by receipt and bank settlement |
-| packaging: RFQ awarded and order sent | the RFQ number, then the PO number | the line operator requests printed laminate (PK-LAM-CC); the packaging buyer runs the RFQ and sends the order after the Purchase Head approves it |
-| sugar receipt: verified COA lot | the GR number, then the batch (`SUG-<yymm>-0001`) | a batch with its expiry, quarantined at receipt, a synthetic COA attached by the quality analyst and verified by the QA manager, then released by inspection |
-| co-pack: service confirmed by the planner | the PO number, then the service-entry number | SV-01 at COP-TMK; the planner who asked for it confirms it, never the store |
-| invoice: matched and approved | the platform invoice number (`PI-<fy>-<sequence>`) | matched to the sugar receipt and order; the supplier's number has the `INV-<yymm>-nnn` pattern |
-| payment run: approved and filed | the payment-run number | the CFO approves it, the Finance Controller files the bank file |
-| payment run: settled from a synthetic statement | the same payment-run number | each payment gets a UTR and a synthetic bank line settles it |
+| Plant head | a pest-control request, ₹18,000 | `REQ-BLR-2627-00003` |
+| CFO, purchase head | the payment run for the palm oil invoice (₹58,800) waits for the code | `PR-2627-0002` |
+| Purchase head | the new price from 1 January 2027 on the palm oil contract | `CNT-0002` |
+| Whoever the price variance rule names | the co-packer billed ₹36 for a ₹34 order; AP asked for the release | `PI-2627-000002` |
+| Raw-material buyer | the raw-material RFQ with three quotes in, not yet awarded | `RFQ-2627-00002` |
+| QA | the maida lot received and in quarantine, no certificate or inspection yet | `GRN-BLR-2627-00002` |
+| Store | the ERP's three open orders to receive, and the packaging order | |
 
-Settlement uses the same safe helper as the Apex runner: `settlement.record` and `bank_statement.import_statement`
-write through their services with audit rows, and the bank day is pinned only while the statement is imported. If that
-helper cannot settle (for example, a missing Finance login or a bank line that does not match a payment), the runner
-stops at the filed run and reports why in its `stopped` note: the invoice, the bank file and the trace stay in place, but
-the invoice is not shown as paid. `tests/test_demo_veridian.py` checks the cases on a scratch company; run it when the
-browser suite is idle (it shares the test control database).
+The co-pack service is confirmed and not invoiced yet ("received, not invoiced" on Reconciliation). All the suppliers are
+in Karnataka, so every order is CGST and SGST and there is no tax at source on the sugar: a service invoice (194C) and one
+supplier in another state would add those cases.
 
 ### Walk the ERP plan to a touchless order without an upload
 

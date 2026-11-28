@@ -4,7 +4,7 @@ From backend/, run: python -m pytest -q ../tests/test_veridian_transfer_browser.
 """
 
 from collections.abc import Iterator
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 
 import pytest
@@ -72,7 +72,9 @@ def test_store_transfers_a_verified_veridian_batch_to_tumakuru(
         b=batch,
     )
     assert lot_before == D(1000)
-    assert trace[:4] == [batch, date(2026, 11, 18), date(2027, 11, 23), "released"]
+    made_on = filled.result.day  # the day populate ran: received 5 days after manufacture, expiry at 365 - 5 days
+    assert made_on is not None
+    assert trace[:4] == [batch, made_on - timedelta(days=5), made_on + timedelta(days=360), "released"]
     assert trace[6] == f"COA-{batch}" and all(trace[7:])  # stored document and verification evidence
     assert one(
         filled,
@@ -82,7 +84,7 @@ def test_store_transfers_a_verified_veridian_batch_to_tumakuru(
         gr=receipt,
     ) == (D(1000), UNIT_COST)
     before = _balances(filled)
-    assert before == {SOURCE: D(1700), DESTINATION: D(0)}
+    assert before == {SOURCE: D(2200), DESTINATION: D(0)}  # 700 on the shelf, the 1,000 plan lot, the 500 ERP lot
 
     page = open_app(browser, LAPTOP)
     try:

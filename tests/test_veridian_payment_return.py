@@ -2,7 +2,7 @@
 
 from datetime import date
 
-from test_demo_veridian import Filled, filled, number, one  # noqa: F401 - fixture
+from test_demo_veridian import Filled, filled, number, one, settled  # noqa: F401 - fixture
 
 from p2p.formulas.calendar import business_today, pin_today
 from p2p.invoices import bank_statement, settlement
@@ -11,6 +11,7 @@ from p2p.platform.demo_cases_veridian import STAGES
 
 
 def test_a_returned_payment_reopens_the_invoice_and_closed_order(filled: Filled) -> None:
+    settled(filled)  # a run built on a weekend is settled on its own day first
     payment_run = number(STAGES[5], filled.result)
     invoice = number(STAGES[4], filled.result)
     po = number(STAGES[0], filled.result)
