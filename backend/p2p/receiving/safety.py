@@ -165,7 +165,7 @@ def ask(db: Session, tenant: str, user_id: int, payload: dict[str, Any]) -> Aske
 
 def _position(db: Session, item: str, location: str) -> tuple[Decimal, Decimal, Decimal]:
     """Usable on hand, set aside, safety stock."""
-    return stock._on_hand(db, item, location), stock.reserved(db, item, location), stock.safety(db, item, location)  # noqa: SLF001
+    return stock.on_hand(db, item, location), stock.reserved(db, item, location), stock.safety(db, item, location)
 
 
 def _check(db: Session, args: dict[str, Any], qty: Decimal) -> Decimal:

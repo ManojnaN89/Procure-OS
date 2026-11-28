@@ -385,7 +385,7 @@ Reading a line: `name*` is part of the primary key, `name?` may be empty, then t
 
 **stock_hold** · id* bigint, item_code text, location_code text, quality text, qty num, left_qty num, reason text, reference? text, source text, import_id? text, gr_no? text, gr_line_no? int, parent_id? bigint, held_by text, held_at timestamptz, closed_at? timestamptz, closed_by_doc? text
 
-**stock_lot** · id* bigint, item_code text, location_code text, batch_no text, mfg_date? date, expiry_date? date, gr_no? text, gr_line_no? int, status text, released_by? text, released_at? timestamptz, certificate_no? text, certificate_document_id? bigint, certificate_verified_by? text, certificate_verified_at? timestamptz, created_at timestamptz
+**stock_lot** · id* bigint, item_code text, location_code text, batch_no text, mfg_date? date, expiry_date? date, gr_no? text, gr_line_no? int, status text, released_by? text, released_at? timestamptz, certificate_no? text, certificate_document_id? bigint, certificate_verified_by? text, certificate_verified_at? timestamptz, created_at timestamptz, source_lot_id? bigint
 
 **stock_movement** · id* text, item_code text, location_code text, date date, type text, qty num, unit_cost? num, cost_centre_code? text, ref_doc? text, source text, quality text, lot_id? bigint
 

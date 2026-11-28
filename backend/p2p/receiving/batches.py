@@ -125,10 +125,14 @@ def lots(
     """The batches at these places, the one that expires first first, with what is left of each."""
     rows = db.execute(
         text(
-            "select b.*, i.name as item_name, i.base_uom as uom, "
+            "select b.*, i.name as item_name, i.base_uom as uom, lot.source_lot_id, "
+            "src.location_code as source_location, "
+            "(select ref_doc from stock_movement where lot_id = b.lot_id and type = 'transfer_in' "
+            " and source = 'platform' order by date, id limit 1) as transfer_reference, "
             "(select coalesce(s.trade_name, s.legal_name) from goods_receipt g join po on po.no = g.po_no "
             " join supplier s on s.code = po.supplier_code where g.no = b.gr_no) as supplier "
             "from stock_batch_level b join item i on i.code = b.item_code "
+            "join stock_lot lot on lot.id = b.lot_id left join stock_lot src on src.id = lot.source_lot_id "
             "where (cast(:i as text) is null or b.item_code = :i) and (cast(:l as text) is null or b.location_code = :l) "
             "order by b.expiry_date nulls last, b.created_at, b.lot_id"
         ),
@@ -151,6 +155,19 @@ def lots_at(db: Session, item: str, location: str) -> list[rules.Lot]:
         {"i": item, "l": location},
     )
     return [rules.Lot(int(r[0]), Decimal(r[1]), r[2], r[3].date()) for r in rows]
+
+
+def inbound_cost(db: Session, lot_id: int) -> Decimal | None:
+    """What the lot came in at, never the warehouse cost carried by a later issue."""
+    cost = db.execute(
+        text(
+            "select unit_cost from stock_movement where lot_id = :lot and qty > 0 and quality = 'usable' "
+            "and unit_cost is not null and type in ('receipt', 'transfer_in', 'requalify') "
+            "order by case when type = 'requalify' then 1 else 0 end, date, id limit 1"
+        ),
+        {"lot": lot_id},
+    ).scalar()
+    return Decimal(cost) if cost is not None else None
 
 
 def unbatched(db: Session, item: str, location: str) -> Decimal:
@@ -357,8 +374,16 @@ def verify_certificate(db: Session, user_id: int, lot_id: int) -> None:
 
 
 def _locked(db: Session, lot_id: int) -> dict[str, Any]:
+    from p2p.receiving.stock import lock_place  # noqa: PLC0415 - stock uses batches
+
+    place = db.execute(text("select item_code, location_code from stock_lot where id = :i"), {"i": lot_id}).first()
+    if place is not None:
+        lock_place(db, *place)
     row = db.execute(text("select * from stock_lot where id = :i for update"), {"i": lot_id}).mappings().first()
     if row is None:
         db.rollback()
         raise BatchError(404, f"there is no batch {lot_id}")
+    if row["source_lot_id"] is not None:
+        db.rollback()
+        raise BatchError(409, "this transferred batch keeps the certificate that was on file when it moved")
     return dict(row)

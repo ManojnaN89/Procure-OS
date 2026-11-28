@@ -325,8 +325,10 @@ The history is generated like Apex's and Brightwave's: from 1 November 2025 to 3
 buys on contract or by RFQ, receives and issues stock, and pays invoices. Its `history/stock_movement.csv` holds 4,287
 movements (1,811 receipts and 2,476 issues), the first on 22 November 2025 and the last on 31 October 2026; both raw
 materials and packaging are received and consumed at the Bengaluru plant. The co-packer is represented by the monthly
-co-packing job-work service from Tumakuru; the laminate and cartons sent to it by stock transfer belong to the ERP plan,
-not the stock history. The store starts with 30 kg of cocoa in quarantine for want of a COA and 20 kg of butter blocked
+co-packing job-work service from Tumakuru. To record a packaging transfer not in that history, sign in as the storekeeper,
+open **Stock**, and choose **Transfer** for `PK-LAM-GLU` at `PLT-BLR`. Select `COP-TMK`, enter 10 KGS and post while that
+quantity is free. The stock at both places changes by 10 KGS under one transfer reference; the co-packing service is separate.
+The store starts with 30 kg of cocoa in quarantine for want of a COA and 20 kg of butter blocked
 after a cold-store failure, alongside eight dated batches, one of them expiring on 28 November 2026; the QA release of
 the cocoa is worked out in `truth/stock_scenarios.json` and `truth/truth_stock_position.csv`. No invoice problems are
 planted in the history, and the cutover carries the unpaid invoices and the tax adviser's YTD services but no advance.

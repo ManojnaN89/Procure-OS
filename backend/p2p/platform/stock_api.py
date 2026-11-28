@@ -12,9 +12,9 @@ from p2p.formulas.money import format_qty
 from p2p.platform import routing
 from p2p.platform.permissions import need_any, require
 from p2p.platform.sod import user
-from p2p.receiving import batches, quality, safety
+from p2p.receiving import batches, quality, safety, transfers
 from p2p.receiving.stock import StockError
-from p2p.requests import shortages, stock_check, supply_cases
+from p2p.requests import material, shortages, stock_check, supply_cases
 
 router = APIRouter(tags=["stock"])
 Db = Annotated[Session, Depends(routing.tenant_session)]
@@ -38,6 +38,21 @@ def _shown(value: Any) -> Any:
     if isinstance(value, Decimal):
         return format_qty(value)
     return value.isoformat() if hasattr(value, "isoformat") else value
+
+
+@router.post("/api/inventory/transfers", status_code=201)
+def transfer_stock(
+    payload: dict[str, Any], db: Db, ctx: Annotated[routing.TenantContext, Depends(require(transfers.ACTION))]
+) -> dict[str, Any]:
+    item = str(payload.get("item_code") or "")
+    source = str(payload.get("source") or "")
+    destination = str(payload.get("destination") or "")
+    try:
+        result = transfers.post(db, ctx.user_id, item, source, destination, _decimal(payload, "qty"))
+    except StockError as exc:
+        raise HTTPException(409, str(exc)) from None
+    material.check_after(db, ctx.slug, [(item, source), (item, destination)], why=f"transfer {result['reference']}")
+    return result
 
 
 @router.get("/api/inventory/holds")

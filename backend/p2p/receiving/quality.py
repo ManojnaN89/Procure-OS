@@ -140,11 +140,11 @@ def hold(
     if not why:
         raise QualityError(422, "say why the stock is held")
     try:
-        stock._check_place(db, item, location)  # noqa: SLF001 - the one check and lock of a stock place
+        stock.check_place(db, item, location)
     except stock.StockError as exc:
         db.rollback()
         raise QualityError(404, str(exc)) from None
-    have = stock._on_hand(db, item, location)  # noqa: SLF001
+    have = stock.on_hand(db, item, location)
     if qty > have:
         db.rollback()
         raise QualityError(
@@ -198,7 +198,7 @@ def _cost(db: Session, item: str, location: str, gr_no: str | None) -> Decimal |
         ).scalar()
         if found is not None:
             return Decimal(found)
-    return stock._last_cost(db, item, location)  # noqa: SLF001
+    return stock.last_cost(db, item, location)
 
 
 def _apply(

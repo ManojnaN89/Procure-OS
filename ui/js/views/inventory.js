@@ -64,6 +64,7 @@ const InventoryView = {
     this.batches = [];
     this.holds = [];
     this.places = {};
+    this.transferLocations = [];
     const mayCheck = typeof Auth !== "undefined" && Auth.can("material.manage");
     container.innerHTML = `
       <div class="page-header page-header-row">
@@ -139,6 +140,7 @@ const InventoryView = {
     this.canIssue = !!data.can_issue;
     this.canAdjust = !!data.can_adjust;
     this.canHold = !!data.can_hold;
+    this.transferLocations = data.transfer_locations || [];
     this.allLines = data.lines || [];
     this.summary = data.summary || { total: 0, by_status: {} };
     this.fillControls(data);
@@ -223,7 +225,7 @@ const InventoryView = {
       wrap.innerHTML = UI.emptyState({ title: "No stock matches this filter", text: "Choose another place or status.", icon: "ti-filter" });
       return;
     }
-    const acts = this.canIssue || this.canAdjust || this.canHold;
+    const acts = this.canIssue || this.canAdjust || this.canHold || this.transferLocations.length > 1;
     wrap.innerHTML = `
       <table class="data-table">
         <thead><tr>
@@ -252,7 +254,8 @@ const InventoryView = {
     wrap.querySelectorAll("[data-stock]").forEach((b) => {
       b.addEventListener("click", () => {
         const line = this.lines[Number(b.dataset.i)];
-        if (b.dataset.stock === "hold") this.openHold(line);
+        if (b.dataset.stock === "transfer") this.openTransfer(line);
+        else if (b.dataset.stock === "hold") this.openHold(line);
         else this.openAction(b.dataset.stock, line);
       });
     });
@@ -264,6 +267,8 @@ const InventoryView = {
     const at = this.esc(l.location_name || l.location_code);
     return [
       this.canIssue ? ["issue", "Issue", `Issue ${name} at ${at}`] : null,
+      this.transferLocations.length > 1 && this.transferLocations.includes(l.location_code)
+        ? ["transfer", "Transfer", `Transfer ${name} from ${at}`] : null,
       this.canAdjust ? ["count", "Count", `Count ${name} at ${at}`] : null,
       this.canHold ? ["hold", "Hold", `Hold ${name} at ${at}`] : null,
     ].filter(Boolean).map(([kind, label, title]) =>
@@ -362,6 +367,70 @@ const InventoryView = {
       rows,
       note: "The stock rule works out the status from these figures. This screen shows what the API sent; it does not work out a quantity.",
     });
+  },
+
+  openTransfer(line) {
+    const box = document.getElementById("stockAction");
+    const destinations = this.transferLocations.filter((place) => place !== line.location_code);
+    box.innerHTML = `
+      <section class="card u-mb-4">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">Transfer stock: ${this.esc(line.item_name)}</h2>
+            <p class="card-sub">From ${this.esc(line.location_name)} (${this.esc(line.location_code)}). Posting updates both locations immediately. If tracked by batch, the earliest eligible expiry is used first.</p>
+          </div>
+          <div class="card-actions"><button type="button" class="btn btn-sm" id="transferCancel">Close</button></div>
+        </div>
+        <div class="card-body">
+          <form class="form-grid" id="transferForm">
+            <label>Destination
+              <select name="destination" required>
+                <option value="">Choose a stock location</option>
+                ${destinations.map((code) => `<option value="${this.esc(code)}">${this.esc(this.places[code] || code)} (${this.esc(code)})</option>`).join("")}
+              </select>
+            </label>
+            <label>Quantity (${this.esc(line.uom || "stock units")})
+              <input name="qty" type="number" min="0.0001" step="0.0001" required>
+            </label>
+            <div class="form-actions"><button type="submit" class="btn btn-primary btn-sm">Post transfer</button></div>
+          </form>
+          <div class="note-line" role="status"></div>
+        </div>
+      </section>`;
+    const form = box.querySelector("#transferForm");
+    form.querySelector("select").focus();
+    box.querySelector("#transferCancel").addEventListener("click", () => { box.innerHTML = ""; });
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const { destination, qty } = Object.fromEntries(new FormData(form));
+      const save = form.querySelector("button[type='submit']");
+      const note = box.querySelector(".note-line");
+      save.disabled = true;
+      note.textContent = "";
+      let result;
+      try {
+        result = await API.postJSON("/api/inventory/transfers", { item_code: line.item_code, source: line.location_code, destination, qty });
+      } catch {
+        note.textContent = "No response from the server. Check both balances before trying again.";
+        save.disabled = false;
+        return;
+      }
+      if (!result.ok) {
+        note.textContent = result.data.detail || "The transfer could not be posted.";
+        save.disabled = false;
+        return;
+      }
+      const done = result.data;
+      const batches = done.lines.filter((pick) => pick.batch_no).map((pick) =>
+        `<li>${this.esc(pick.batch_no)}: ${this.qty(pick.qty, line.uom)}${pick.expiry_date ? ` · expires ${this.esc(formatDate(pick.expiry_date))}` : ""}${pick.certificate_no ? ` · COA ${this.esc(pick.certificate_no)}` : ""}</li>`).join("");
+      if (box.contains(form)) {
+        box.innerHTML = UI.callout("success", "Stock transferred", `
+          <p>${this.qty(done.qty, line.uom)} of ${this.esc(line.item_name)} moved from ${this.esc(line.location_name)} to ${this.esc(this.places[destination] || destination)}.</p>
+          <p>Reference: <span class="doc-no">${this.esc(done.reference)}</span></p>${batches ? `<ul>${batches}</ul>` : ""}`);
+      }
+      await this.refresh();
+    });
+    box.scrollIntoView({ block: "nearest" });
   },
 
   openAction(kind, line) {
@@ -556,7 +625,7 @@ const InventoryView = {
           <div class="card-head"><div><h2 class="card-title">Batches on the shelf</h2></div></div>
           <div class="card-body">${UI.emptyState({
             title: this.filter.location ? "No batches at this place" : "No batches on record",
-            text: "A batch appears here when a receipt brings in batch-controlled stock.",
+            text: "A batch appears here when a receipt or transfer brings in batch-controlled stock.",
             icon: "ti-packages",
             compact: true,
           })}</div>
@@ -573,7 +642,7 @@ const InventoryView = {
       <section class="card">
         <div class="card-head"><div>
           <h2 class="card-title">Batches on the shelf</h2>
-          <p class="card-sub">${plural(rows.length, "batch")}, the one that expires first first. A batch is what a receipt brought in; its quality is what the inspection decided.</p>
+          <p class="card-sub">${plural(rows.length, "batch")} in expiry order. A transferred batch keeps the dates and certificate it had at the source.</p>
         </div></div>
         <div class="card-body"><div class="table-wrap">
           <table class="data-table">
@@ -588,7 +657,8 @@ const InventoryView = {
               ${certificate ? `<th scope="col">Certificate</th>` : ""}
             </tr></thead>
             <tbody>${rows.map((b, i) => `<tr data-lot="${this.esc(b.lot_id)}">
-              <td><span class="doc-no">${this.esc(b.batch_no)}</span>${b.gr_no ? `<div class="cell-muted"><span class="doc-no">${this.esc(b.gr_no)}</span></div>` : ""}</td>
+              <td><span class="doc-no">${this.esc(b.batch_no)}</span>${b.gr_no ? `<div class="cell-muted"><span class="doc-no">${this.esc(b.gr_no)}</span></div>` : ""}
+                ${b.transfer_reference ? `<div class="cell-muted">From ${this.esc(b.source_location)} · lot ${this.esc(b.source_lot_id)}<br>${this.esc(b.transfer_reference)}</div>` : ""}</td>
               <td>${this.esc(b.item_name)}<div class="cell-muted"><span class="doc-no">${this.esc(b.item_code)}</span></div></td>
               <td>${this.place(b.location_code)}</td>
               ${made ? `<td class="nowrap">${b.mfg_date ? this.esc(formatDate(b.mfg_date)) : `<span class="cell-muted">—</span>`}</td>` : ""}
@@ -606,6 +676,20 @@ const InventoryView = {
       button.addEventListener("click", () => {
         const lot = this.batchRows[Number(button.dataset.i)];
         if (lot) this.openCoaForm(lot, button.dataset.coa, button);
+      });
+    });
+    box.querySelectorAll("[data-coa-file]").forEach((button) => {
+      button.addEventListener("click", async () => {
+        try {
+          const response = await Auth.fetch(`/api/files/${encodeURIComponent(button.dataset.coaFile)}`);
+          if (!response.ok) throw new Error("Download failed");
+          const url = URL.createObjectURL(await response.blob());
+          const link = document.createElement("a");
+          link.href = url;
+          link.download = response.headers.get("Content-Disposition")?.match(/filename="([^"]+)"/)?.[1] || "certificate";
+          link.click();
+          setTimeout(() => URL.revokeObjectURL(url), 10000);
+        } catch { UI.toast("The certificate could not be downloaded.", "danger"); }
       });
     });
   },
@@ -634,15 +718,16 @@ const InventoryView = {
   /** The certificate cell is drawn for every role: the actions for the inspector, a line naming them for anyone else. */
   certificateCell(lot, canCertify, index) {
     const parts = [];
-    if (lot.certificate_no) {
+    if (lot.certificate_no || lot.certificate_document_id) {
       const file = lot.certificate_document_id
-        ? `<a href="/api/files/${encodeURIComponent(lot.certificate_document_id)}" target="_blank" rel="noopener">Open COA</a>`
+        ? `<button type="button" class="btn btn-sm btn-ghost" data-coa-file="${this.esc(lot.certificate_document_id)}">Download COA</button>`
         : "";
-      parts.push(`<div><span class="doc-no">${this.esc(lot.certificate_no)}</span>${file ? ` · ${file}` : ""}</div>`);
+      parts.push(`<div><span class="doc-no">${this.esc(lot.certificate_no || "COA on file")}</span>${file}</div>`);
     } else {
       parts.push(`<div class="cell-muted">No certificate on file</div>`);
     }
     parts.push(`<div>${lot.certificate_verified_at ? UI.pill("Verified", "done", { dot: false }) : UI.pill("Not verified", "waiting", { dot: false })}</div>`);
+    if (lot.source_lot_id) return parts.join("");
     if (!canCertify) {
       parts.push(`<div class="cell-muted">Only the Quality person or a storekeeper who inspects goods attaches and verifies a certificate</div>`);
       return parts.join("");

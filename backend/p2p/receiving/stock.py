@@ -196,12 +196,20 @@ def stock_levels(db: Session, *, location: str | None = None, item: str | None =
 
 def import_movements(db: Session, dataset: Path, *, actor: Actor = audit.SYSTEM, dry_run: bool = False) -> ImportReport:
     """Replace the loaded stock history with history/stock_movement.csv. Movements the platform recorded stay. Only
-    before go-live (D-02): after it, stock is corrected with a count."""
+    before go-live (D-02): after it, stock is corrected with a count. Imported evidence already used stays too."""
     company_state.require_state(db, "stock")
     started = time.monotonic()
     report = ImportReport(dry_run=dry_run)
     items = {r[0] for r in db.execute(text("select code from item"))}
     locations = {r[0] for r in db.execute(text("select code from location"))}
+    if not dry_run:
+        # Use the same lock as issues and transfers before deciding which history has been used.
+        imported_places = db.execute(
+            text("select distinct item_code, location_code from stock_movement where source = 'import'")
+        )
+        for item, location in sorted((row[0], row[1]) for row in imported_places):
+            lock_place(db, item, location)
+    kept = _used_import_ids(db)
     seen: dict[str, int] = {}
     rows: list[dict[str, Any]] = []
     for line, row in read_table(dataset / "history" / "stock_movement.csv", MOVEMENT, report):
@@ -224,19 +232,24 @@ def import_movements(db: Session, dataset: Path, *, actor: Actor = audit.SYSTEM,
             report.rejected.append(Problem("stock_movement", line, reason))
             continue
         seen[row["id"]] = line
+        if _kept_history("stock_movement", line, row["id"], kept, report):
+            continue
         rows.append(row)
     report.loaded["stock_movement"] = len(rows)
 
     if not dry_run:
-        db.execute(text("delete from stock_movement where source = 'import'"))
+        db.execute(
+            text("delete from stock_movement where source = 'import' and id <> all(cast(:kept as text[]))"),
+            {"kept": sorted(kept)},
+        )
         if rows:
             cols = [c for c, _ in MOVEMENT.columns]
             db.execute(
                 text(f"insert into stock_movement ({', '.join(cols)}) values ({', '.join(':' + c for c in cols)})"),  # noqa: S608
                 rows,
             )
-        held = _import_held(db, dataset, items, locations, report)
-        lots = _import_lots(db, dataset, items, locations, report)
+        held = _import_held(db, dataset, items, locations, report, kept)
+        lots = _import_lots(db, dataset, items, locations, report, kept)
         audit.record(
             db,
             actor,
@@ -248,6 +261,36 @@ def import_movements(db: Session, dataset: Path, *, actor: Actor = audit.SYSTEM,
         db.commit()
     report.seconds = round(time.monotonic() - started, 2)
     return report
+
+
+def _used_import_ids(db: Session) -> set[str]:
+    """Imported origins with downstream platform records are not replaceable history."""
+    rows = db.execute(
+        text(
+            "select m.id from stock_movement m left join stock_lot l on l.id = m.lot_id "
+            "left join stock_opening o on o.item_code = m.item_code and o.location_code = m.location_code "
+            "where m.source = 'import' and ("
+            "  l.certificate_document_id is not null or "
+            "  exists (select 1 from stock_lot child where child.source_lot_id = l.id) or "
+            "  exists (select 1 from stock_movement p where p.lot_id = l.id and p.source = 'platform') or "
+            # With no batch allocations, any usable history since the opening may have supplied the transfer.
+            "  (m.lot_id is null and m.quality = 'usable' and (o.as_of is null or m.date >= o.as_of) and exists "
+            "    (select 1 from stock_movement p where p.item_code = m.item_code and p.location_code = m.location_code "
+            "     and p.source = 'platform' and p.type = 'transfer_out' and p.lot_id is null)) or "
+            "  exists (select 1 from stock_hold h where h.source = 'import' "
+            "    and m.id = case when m.lot_id is null then h.import_id else h.import_id || '-R' end "
+            "    and (h.closed_at is not null or h.left_qty < h.qty or "
+            "      exists (select 1 from stock_hold child where child.parent_id = h.id))))"
+        )
+    )
+    return {str(row[0]) for row in rows}
+
+
+def _kept_history(table: str, line: int, movement: str, kept: set[str], report: ImportReport) -> bool:
+    if movement not in kept:
+        return False
+    report.warnings.append(Problem(table, line, f"{movement}: kept the original history used by the platform"))
+    return True
 
 
 HELD = Table(
@@ -285,17 +328,22 @@ LOTS = Table(
 )
 
 
-def _import_held(db: Session, dataset: Path, items: set[str], locations: set[str], report: ImportReport) -> int:
+def _import_held(
+    db: Session, dataset: Path, items: set[str], locations: set[str], report: ImportReport, kept_movements: set[str]
+) -> int:
     """history/stock_held.csv: lots in the store held in quarantine or blocked at the cutoff. Each is a receipt of that
-    quality and a hold. A hold already decided is kept as it is (only its receipt is loaded again)."""
+    quality and a hold. A hold already decided and its original receipt are kept as they were."""
     path = dataset / "history" / "stock_held.csv"
     if not path.exists():
         return 0
     db.execute(
         text(
             "delete from stock_hold h where h.source = 'import' and h.closed_at is null and h.left_qty = h.qty "
-            "and not exists (select 1 from stock_hold c where c.parent_id = h.id)"
-        )
+            "and not exists (select 1 from stock_hold c where c.parent_id = h.id) "
+            "and h.import_id <> all(cast(:kept as text[])) "
+            "and (h.import_id || '-R') <> all(cast(:kept as text[]))"
+        ),
+        {"kept": sorted(kept_movements)},
     )
     kept = {r[0] for r in db.execute(text("select import_id from stock_hold where source = 'import'"))}
     loaded = 0
@@ -309,6 +357,8 @@ def _import_held(db: Session, dataset: Path, items: set[str], locations: set[str
             reason = f"{row['item_code']} at {row['location_code']} is not a known item and place"
         if reason:
             report.rejected.append(Problem("stock_held", line, reason))
+            continue
+        if _kept_history("stock_held", line, row["id"], kept_movements, report):
             continue
         db.execute(
             text(
@@ -336,21 +386,24 @@ def _import_held(db: Session, dataset: Path, items: set[str], locations: set[str
 LOT_STATE = {"released": "usable", "quarantine": "quarantine", "blocked": "blocked"}
 
 
-def _import_lots(db: Session, dataset: Path, items: set[str], locations: set[str], report: ImportReport) -> int:
+def _import_lots(
+    db: Session, dataset: Path, items: set[str], locations: set[str], report: ImportReport, kept_movements: set[str]
+) -> int:
     """history/stock_lots.csv: the batches the store holds at the cutoff, with their manufacturing and expiry dates. Each
     is one `stock_lot` (no receipt: it is the opening balance this dataset brings), a receipt movement into that batch
     of the quality its state names, and, for a batch waiting for a quality decision, the hold that decision closes.
     A batch the platform has already used is left alone: only the import's own batches are loaded again."""
+    db.execute(
+        text(
+            "delete from stock_lot l where l.gr_no is null and l.source_lot_id is null "
+            "and l.certificate_document_id is null "
+            "and not exists (select 1 from stock_lot child where child.source_lot_id = l.id) "
+            "and not exists (select 1 from stock_movement m where m.lot_id = l.id)"
+        )
+    )
     path = dataset / "history" / "stock_lots.csv"
     if not path.exists():
         return 0
-    db.execute(
-        text(
-            "delete from stock_movement where lot_id in (select id from stock_lot where gr_no is null) "
-            "and source = 'import'"
-        )
-    )
-    db.execute(text("delete from stock_lot where gr_no is null"))
     kept = {r[0] for r in db.execute(text("select import_id from stock_hold where source = 'import'"))}
     loaded = 0
     for line, row in read_table(path, LOTS, report):
@@ -367,6 +420,8 @@ def _import_lots(db: Session, dataset: Path, items: set[str], locations: set[str
             reason = f"{row['item_code']} at {row['location_code']} is not a known item and place"
         if reason:
             report.rejected.append(Problem("stock_lots", line, reason))
+            continue
+        if _kept_history("stock_lots", line, f"{row['id']}-R", kept_movements, report):
             continue
         lot_id = db.execute(
             text(
@@ -429,7 +484,8 @@ class StockError(Exception):
     """The posting makes no sense (unknown item, more than is on the shelf, nothing to change)."""
 
 
-def _on_hand(db: Session, item: str, location: str) -> Decimal:
+def on_hand(db: Session, item: str, location: str) -> Decimal:
+    """Usable stock on the ledger, before applying reservations or safety stock."""
     value = db.execute(
         text("select on_hand from stock_level where item_code = :i and location_code = :l"), {"i": item, "l": location}
     ).scalar()
@@ -445,7 +501,8 @@ def _expired(db: Session, item: str, location: str, on: date) -> Decimal:
     return by_reason.get(rules.EXPIRED, Decimal(0))
 
 
-def _last_cost(db: Session, item: str, location: str) -> Decimal | None:
+def last_cost(db: Session, item: str, location: str) -> Decimal | None:
+    """Latest known stock unit cost at the source."""
     value = db.execute(
         text(
             "select unit_cost from stock_movement where item_code = :i and location_code = :l and unit_cost is not null "
@@ -456,7 +513,8 @@ def _last_cost(db: Session, item: str, location: str) -> Decimal | None:
     return Decimal(value) if value is not None else None
 
 
-def _check_place(db: Session, item: str, location: str) -> None:
+def check_place(db: Session, item: str, location: str) -> None:
+    """Check a stock place exists and lock it for a movement."""
     if db.execute(text("select 1 from item where code = :c"), {"c": item}).first() is None:
         raise StockError(f"there is no item {item}")
     if (
@@ -464,10 +522,15 @@ def _check_place(db: Session, item: str, location: str) -> None:
         is None
     ):
         raise StockError(f"{location} is not a stock location")
+    lock_place(db, item, location)
+
+
+def lock_place(db: Session, item: str, location: str) -> None:
+    """Serialize changes that draw on the same item and location."""
     db.execute(text("select pg_advisory_xact_lock(hashtext(:k))"), {"k": f"stock:{item}:{location}"})
 
 
-def _post(
+def post_movement(
     db: Session,
     kind: str,
     item: str,
@@ -475,9 +538,12 @@ def _post(
     qty: Decimal,
     on: date,
     ref: str | None,
+    *,
+    unit_cost: Decimal | None,
     lot_id: int | None = None,
 ) -> str:
-    movement = f"SM-{kind[:3].upper()}-{on:%Y%m%d}-{uuid.uuid4().hex[:6]}"
+    """Write a single ledger movement; the calling service writes the audit event and commits."""
+    movement = f"SM-{kind[:3].upper()}-{on:%Y%m%d}-{uuid.uuid4().hex}"
     db.execute(
         text(
             "insert into stock_movement (id, item_code, location_code, date, type, qty, unit_cost, ref_doc, source, "
@@ -490,7 +556,7 @@ def _post(
             "d": on,
             "t": kind,
             "q": qty,
-            "c": _last_cost(db, item, location),
+            "c": unit_cost,
             "r": ref,
             "lot": lot_id,
         },
@@ -544,8 +610,8 @@ def issue_movement(
     qty = Decimal(qty).quantize(rules.QTY)
     if qty <= 0:
         raise StockError("the quantity must be more than zero")
-    _check_place(db, item, location)
-    have = _on_hand(db, item, location)
+    check_place(db, item, location)
+    have = on_hand(db, item, location)
     held = reserved(db, item, location)
     expired = _expired(db, item, location, today)
     if qty > have - held - expired:
@@ -579,7 +645,10 @@ def issue_movement(
         )
     movement = ""
     for pick in picks:
-        movement = _post(db, "issue", item, location, pick.qty, today, ref, pick.lot_id)
+        movement = post_movement(
+            db, "issue", item, location, pick.qty, today, ref,
+            unit_cost=last_cost(db, item, location), lot_id=pick.lot_id,
+        )  # fmt: skip
     from_safety = max(qty - max(have - held - safety(db, item, location), Decimal(0)), Decimal(0))
     audit.record(
         db, actor, "stock.issue", "stock", f"{item}@{location}",
@@ -626,13 +695,14 @@ def post_count(
         raise StockError("a count cannot be below zero")
     if not reason or not reason.strip():
         raise StockError("say why the books are being corrected")
-    _check_place(db, item, location)
-    have = _on_hand(db, item, location)
+    check_place(db, item, location)
+    have = on_hand(db, item, location)
     delta = rules.count_difference(counted, have)
     if delta == 0:
         db.rollback()
         return None
-    movement = _post(db, "adjust", item, location, delta, today, "stock count")
+    movement = post_movement(db, "adjust", item, location, delta, today, "stock count",
+                             unit_cost=last_cost(db, item, location))  # fmt: skip
     audit.record(
         db, user(user_id), "stock.adjust", "stock", f"{item}@{location}",
         before={"on_hand": str(have)}, after={"movement": movement, "counted": str(counted), "difference": str(delta)},

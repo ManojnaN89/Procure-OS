@@ -43,7 +43,7 @@ from p2p.platform import audit, quote_api, ratelimit, routing, sod
 from p2p.platform.permissions import PermissionDenied, can, can_anywhere, need, need_any, require
 from p2p.platform.rows import rows as _rows
 from p2p.platform.tokens import decode_access_token
-from p2p.receiving import goods
+from p2p.receiving import goods, transfers
 from p2p.receiving.kinds import service_lines
 from p2p.receiving.stock import SafetyStockError, StockError, post_count, post_issue, stock_levels
 from p2p.requests import combining, demand_sources, duplicates, jobs, lifecycle, replenishment, reservation
@@ -485,12 +485,14 @@ def inventory(db: Db, ctx: Ctx, location: str | None = None, status: str | None 
     for line in lines:
         counts[line.status] = counts.get(line.status, 0) + 1
     shown = [line for line in lines if not status or line.status == status]
+    locations = _rows(db, "select code, name from location where is_stock_location order by code")
     return {
         "summary": {"total": len(lines), "by_status": counts},
         "can_issue": can_anywhere(db, ctx.user_id, "stock.issue"),
         "can_adjust": can_anywhere(db, ctx.user_id, "stock.adjust"),
         "can_hold": can_anywhere(db, ctx.user_id, "stock.quality"),
-        "locations": _rows(db, "select code, name from location where is_stock_location order by code"),
+        "locations": locations,
+        "transfer_locations": transfers.allowed_locations(db, ctx.user_id, [place["code"] for place in locations]),
         "lines": [
             {
                 "item_code": line.item_code,

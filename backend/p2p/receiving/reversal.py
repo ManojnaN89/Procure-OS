@@ -77,7 +77,14 @@ def _invoices_of(db: Session, po_no: str, line_no: int) -> list[str]:
 
 
 def _refuse_used(db: Session, gr: dict[str, Any]) -> None:
-    """Goods already returned, scrapped or decided by a person, or an excess decided: the reversal is refused (OP-16)."""
+    """A reversal is refused once goods were transferred, returned, scrapped or decided by a person (OP-16)."""
+    if db.execute(
+        text("select 1 from stock_lot l join stock_lot moved on moved.source_lot_id = l.id where l.gr_no = :g limit 1"),
+        {"g": gr["no"]},
+    ).first():
+        raise ReversalError(
+            409, f"batches of {gr['no']} have already been transferred and the receipt cannot be reversed"
+        )
     used = db.execute(
         text(
             "select 1 from stock_hold h where h.gr_no = :g and h.closed_by_doc is not null "
@@ -118,13 +125,45 @@ def _lines(db: Session, gr_no: str) -> list[dict[str, Any]]:
     ]
 
 
-def _check_invoices(db: Session, po: dict[str, Any], gr: dict[str, Any], lines: list[dict[str, Any]]) -> None:
+def _lock_order(db: Session, gr: dict[str, Any]) -> dict[str, Any]:
+    po = dict(db.execute(text("select * from po where no = :n for update"), {"n": gr["po_no"]}).mappings().one())
+    if po["status"] in ("closed", "cancelled"):
+        raise ReversalError(409, f"{po['no']} is {po['status']}: its receipt cannot be reversed")
+    return po
+
+
+def _prepare(
+    db: Session, gr: dict[str, Any], po: dict[str, Any]
+) -> tuple[list[dict[str, Any]], dict[int, dict[str, Any]], set[tuple[str, str]]]:
+    """Follow receipt inspection's lock order: receipt, PO, PO lines, then stock at the affected places."""
+    lines = _lines(db, gr["no"])
     order_lines = {
         r["line_no"]: dict(r)
         for r in db.execute(
             text("select * from po_line where po_no = :n order by line_no for update"), {"n": po["no"]}
         ).mappings()
     }
+    places = {
+        (str(row[0]), gr["location_code"])
+        for row in db.execute(
+            text(
+                "select distinct l.item_code from gr_line g join po_line l on l.po_no = g.po_no "
+                "and l.line_no = g.po_line_no join item i on i.code = l.item_code "
+                "where g.gr_no = :n and i.stocked"
+            ),
+            {"n": gr["no"]},
+        )
+    }
+    for item, location in sorted(places):
+        stock_mod.lock_place(db, item, location)
+    _refuse_used(db, gr)
+    _check_invoices(db, po, lines, order_lines)
+    return lines, order_lines, places
+
+
+def _check_invoices(
+    db: Session, po: dict[str, Any], lines: list[dict[str, Any]], order_lines: dict[int, dict[str, Any]]
+) -> None:
     for line in lines:
         counted = max(Decimal(line["qty_accepted"] or 0) - Decimal(line["qty_excess"] or 0), Decimal(0))
         left = max(Decimal(order_lines[line["po_line_no"]]["received_qty"]) - counted, Decimal(0))
@@ -140,24 +179,17 @@ def _check_invoices(db: Session, po: dict[str, Any], gr: dict[str, Any], lines: 
 
 def _reverse(
     db: Session,
-    tenant: str | None,
     gr: dict[str, Any],
     po: dict[str, Any],
     actor: Actor,
     reason: str,
     as_of: date,
+    lines: list[dict[str, Any]],
+    order_lines: dict[int, dict[str, Any]],
     *,
     stock: bool = True,
 ) -> None:
     """The writes of a reversal, all in one transaction (the caller commits)."""
-    lines = _lines(db, gr["no"])
-    _check_invoices(db, po, gr, lines)
-    order_lines = {
-        r["line_no"]: dict(r)
-        for r in db.execute(
-            text("select * from po_line where po_no = :n order by line_no for update"), {"n": po["no"]}
-        ).mappings()
-    }
     places: set[tuple[str, str]] = set()
     for line in lines:
         row = order_lines[line["po_line_no"]]
@@ -286,17 +318,13 @@ def reverse_receipt(
         raise ReversalError(409, f"{no} is already reversed")
     if gr["source"] != "platform" and not erp:
         raise ReversalError(409, f"{no} came from the ERP: reverse it there; the reversal comes with the next import")
-    po = dict(db.execute(text("select * from po where no = :n"), {"n": gr["po_no"]}).mappings().one())
-    if po["status"] in ("closed", "cancelled"):
-        raise ReversalError(409, f"{po['no']} is {po['status']}: its receipt cannot be reversed")
+    po = _lock_order(db, gr)
     conflict = goods.conflict_of(db, po, user_id)
     if conflict:
         raise ReversalError(
             409, f"segregation of duties: {conflict.replace('receive the goods', 'reverse the receipt')}"
         )
-    _refuse_used(db, gr)
-    lines = _lines(db, no)
-    _check_invoices(db, po, gr, lines)
+    lines, order_lines, places = _prepare(db, gr, po)
     posted = _posted_on(gr)
     last = window_end(db, posted, gr["location_code"])
     if not force and as_of > last:
@@ -317,18 +345,7 @@ def reverse_receipt(
         db.commit()
         return {"proposal_id": pid}
     actor = user(user_id)
-    places = {
-        (str(r[0]), gr["location_code"])
-        for r in db.execute(
-            text(
-                "select distinct l.item_code from gr_line g join po_line l on l.po_no = g.po_no "
-                "and l.line_no = g.po_line_no join item i on i.code = l.item_code "
-                "where g.gr_no = :n and i.stocked"
-            ),
-            {"n": no},
-        )
-    }
-    _reverse(db, tenant, gr, po, actor, why, as_of, stock=not erp)
+    _reverse(db, gr, po, actor, why, as_of, lines, order_lines, stock=not erp)
     db.commit()
     _after_reversal(db, tenant, po["no"], as_of, actor)
     if tenant:
@@ -349,13 +366,10 @@ def _reverse_by_proposal(db: Session, payload: dict[str, Any], actor: Actor) -> 
         raise ReversalError(409, f"{no} is already reversed")
     if gr["source"] != "platform":
         raise ReversalError(409, f"{no} came from the ERP: reverse it there")
-    po = dict(db.execute(text("select * from po where no = :n"), {"n": gr["po_no"]}).mappings().one())
-    if po["status"] in ("closed", "cancelled"):
-        raise ReversalError(409, f"{po['no']} is {po['status']}: its receipt cannot be reversed")
-    _refuse_used(db, gr)
-    _check_invoices(db, po, gr, _lines(db, no))
+    po = _lock_order(db, gr)
+    lines, order_lines, _ = _prepare(db, gr, po)
     reason = str(payload.get("reason") or "").strip()
-    _reverse(db, outbox.tenant_of(db), gr, po, actor, reason, business_today())
+    _reverse(db, gr, po, actor, reason, business_today(), lines, order_lines)
     db.commit()
     _after_reversal(db, outbox.tenant_of(db), po["no"], business_today(), actor)
     return {"status": "reversed", "receipt": no}
