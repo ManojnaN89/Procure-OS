@@ -1662,7 +1662,7 @@ def run_straight_through(d: Demo, c: Checks, co: Company, pick: Pick, by_documen
     audit_trail(
         d, c,
         ("request.create", "request.approve", "rfq.create", "rfq.send", "po.create", "po.approve", "po.send",
-         "payment_run.propose", "payment_run.approve", "payment_run.file", "payment.record", "payment.settle", "payment.remit", "po.close",
+         "payment_run.propose", "payment_run.approve", "payment_run.file", "payment.settle", "payment.remit", "po.close",
          *(("email.receive", "quote_draft.create", "invoice_draft.create") if by_documents else ())),
     )  # fmt: skip
     separation_of_duties(
@@ -1671,7 +1671,7 @@ def run_straight_through(d: Demo, c: Checks, co: Company, pick: Pick, by_documen
             "requester": {"request.submit": "buyer"},
             "approver": {"request.approve": "stores_head", **order_approver(d), "payment_run.approve": "owner"},
             "receiver": {"grn.post": "store"},
-            "payer": {"payment_run.propose": "finance", "payment.record": "finance", "payment.settle": "finance", "payment.remit": "finance"},
+            "payer": {"payment_run.propose": "finance", "payment.settle": "finance"},
         },
         also={"rfq.send": "buyer", "quote.enter": "buyer", "rfq.award": "buyer", "po.send": "buyer", "invoice.enter": "ap", "invoice.match": "ap", "payment_run.file": "finance"},
     )  # fmt: skip
@@ -1890,7 +1890,7 @@ def run_part_delivery(d: Demo, c: Checks, co: Company, pick: Pick, by_documents:
     audit_trail(
         d, c,
         ("request.create", "request.approve", "po.create", "po.approve", "po.send", "grn.post", "invoice.enter",
-         "supplier.chase", "payment_run.propose", "payment_run.approve", "payment.record", "payment.settle", "payment.remit", "po.close",
+         "supplier.chase", "payment_run.propose", "payment_run.approve", "payment.settle", "payment.remit", "po.close",
          *(("email.receive", "quote_draft.create", "invoice_draft.create") if by_documents else ())),
     )  # fmt: skip
     separation_of_duties(
@@ -1899,7 +1899,7 @@ def run_part_delivery(d: Demo, c: Checks, co: Company, pick: Pick, by_documents:
             "requester": {"request.submit": "buyer"},
             "approver": {"request.approve": "stores_head", **order_approver(d), "payment_run.approve": "owner"},
             "receiver": {"grn.post": "store"},
-            "payer": {"payment_run.propose": "finance", "payment.record": "finance", "payment.settle": "finance", "payment.remit": "finance"},
+            "payer": {"payment_run.propose": "finance", "payment.settle": "finance"},
         },
         also={"po.send": "buyer", "invoice.enter": "ap", "payment_run.file": "finance"},
     )  # fmt: skip
@@ -2138,7 +2138,7 @@ def run_blocked_invoice(d: Demo, c: Checks, co: Company, pick: Pick, by_document
     audit_trail(
         d, c,
         ("request.create", "po.create", "po.approve", "po.send", "invoice.release_block", "payment_run.propose",
-         "payment_run.approve", "payment.record", "payment.settle", "payment.remit", "po.close", *(("invoice_draft.create",) if by_documents else ())),
+         "payment_run.approve", "payment.settle", "payment.remit", "po.close", *(("invoice_draft.create",) if by_documents else ())),
     )  # fmt: skip
     separation_of_duties(
         d, c, co,
@@ -2147,7 +2147,7 @@ def run_blocked_invoice(d: Demo, c: Checks, co: Company, pick: Pick, by_document
             "approver": {"po.approve": "proc_head", "payment_run.approve": "owner"},
             "receiver": {"grn.post": "store"},
             "invoice approver": {"invoice.release_block": "plant_head"},
-            "payer": {"payment_run.propose": "finance", "payment.record": "finance", "payment.settle": "finance", "payment.remit": "finance"},
+            "payer": {"payment_run.propose": "finance", "payment.settle": "finance"},
         },
         also={"po.send": "buyer", "invoice.enter": "ap", "payment_run.file": "finance"},
     )  # fmt: skip
