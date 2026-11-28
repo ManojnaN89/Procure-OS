@@ -462,3 +462,39 @@ document.addEventListener("click", (e) => {
   const b = e.target.closest ? e.target.closest("button[data-tabs]") : null;
   if (b) UI.showTab(b.dataset.tabs, b.dataset.tab);
 });
+
+/**
+ * A list with a detail pane (the decision queue) on a phone: the list shows first; choosing a row opens the detail on
+ * its own with a "Back to the list" button above it. Wide screens show both side by side and this does nothing.
+ */
+(function () {
+  const phone = () => window.matchMedia("(max-width: 900px)").matches;
+  const open = (row) => {
+    const queue = row.closest(".cx-queue");
+    if (!queue || !phone() || !queue.querySelector(".cx-detail")) return;
+    let back = queue.querySelector(":scope > .cx-queue-back");
+    if (!back) {
+      back = document.createElement("button");
+      back.type = "button";
+      back.className = "btn btn-sm cx-queue-back";
+      back.innerHTML = '<i class="ti ti-arrow-left" aria-hidden="true"></i>Back to the list';
+      queue.prepend(back);
+    }
+    queue.classList.add("is-detail");
+    back.scrollIntoView({ block: "start" });
+    back.focus({ preventScroll: true });
+  };
+  document.addEventListener("click", (e) => {
+    const row = e.target.closest ? e.target.closest(".cx-queue-row") : null;
+    if (row && !e.target.closest("a")) { open(row); return; }
+    const back = e.target.closest ? e.target.closest(".cx-queue-back") : null;
+    if (!back) return;
+    const queue = back.closest(".cx-queue");
+    queue.classList.remove("is-detail");
+    const picked = queue.querySelector(".cx-queue-row.is-selected");
+    if (picked) { picked.scrollIntoView({ block: "center" }); picked.focus({ preventScroll: true }); }
+  });
+  document.addEventListener("keydown", (e) => {
+    if ((e.key === "Enter" || e.key === " ") && e.target.classList && e.target.classList.contains("cx-queue-row")) open(e.target);
+  });
+})();

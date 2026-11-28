@@ -173,7 +173,7 @@ a.stage:hover { background: var(--color-hover); color: var(--color-text); }
 .stage-done .stage-name { color: var(--color-text); }
 .stage-current { background: var(--color-primary-soft); }
 .stage-current .stage-mark { background: var(--color-primary); border-color: var(--color-primary); color: var(--color-on-primary); box-shadow: 0 0 0 3px var(--color-primary-soft); }
-.stage-current .stage-name { color: var(--color-primary-press); }
+.stage-current .stage-name { color: var(--color-primary-text); }
 .stage-waiting .stage-mark { background: var(--status-waiting-bg); border-color: var(--status-waiting-dot); color: var(--status-waiting-fg); }
 .stage-waiting .stage-name { color: var(--color-warning-text); }
 .stage-blocked .stage-mark { background: var(--color-danger); border-color: var(--color-danger); color: var(--color-on-primary); }
@@ -337,7 +337,7 @@ a.stage:hover { background: var(--color-hover); color: var(--color-text); }
   font-size: var(--text-sm); cursor: pointer;
 }
 .chip:hover { background: var(--color-hover); color: var(--color-text); }
-.chip.is-on { background: var(--color-primary-soft); border-color: var(--color-primary); color: var(--color-primary-press); font-weight: var(--weight-semibold); }
+.chip.is-on { background: var(--color-primary-soft); border-color: var(--color-primary); color: var(--color-primary-text); font-weight: var(--weight-semibold); }
 
 /* Skip to content: the first thing a keyboard reaches */
 .skip-link {

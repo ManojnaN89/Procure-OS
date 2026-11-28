@@ -15,19 +15,11 @@ const FloatingAssistant = {
     this.closeBtn = document.getElementById("floatingPanelClose");
     this.tickerPill = document.getElementById("tickerPill");
     this.tickerText = document.getElementById("tickerText");
-    this.attachment = ComposerAttachment.makeController(
-      document.getElementById("floatingFileInput"),
-      document.getElementById("floatingAttachChip"),
-    );
-    document.getElementById("floatingAttachBtn").addEventListener("click", () => {
-      document.getElementById("floatingFileInput").click();
-    });
-    Voice.wireMicButton(document.getElementById("floatingMicBtn"));
-
     this.fab.addEventListener("click", () => this.toggle());
     const ask = document.getElementById("askBtn"); // the top bar's entry to the same assistant
     if (ask) ask.addEventListener("click", () => this.toggle());
     this.closeBtn.addEventListener("click", () => this.close());
+    document.addEventListener("keydown", (e) => { if (e.key === "Escape" && this.panel.classList.contains("open")) this.close(); });
     this.sendBtn.addEventListener("click", () => this.submit());
     this.input.addEventListener("keydown", (e) => { if (e.key === "Enter") this.submit(); });
 
@@ -76,21 +68,23 @@ const FloatingAssistant = {
   open() {
     // mutual exclusion with the trail drawer — avoid two floating overlays at once
     if (typeof TrailDrawer !== "undefined") TrailDrawer.close();
+    this._opener = document.activeElement;
     this.panel.classList.add("open");
     Assistant.renderThread(this.body, Conversation.messages, { compact: true });
     this.input.focus();
   },
 
   close() {
+    if (!this.panel.classList.contains("open")) return;
     this.panel.classList.remove("open");
+    if (this._opener && this._opener.focus && document.contains(this._opener)) this._opener.focus({ preventScroll: true });
   },
 
   submit() {
     const text = this.input.value.trim();
-    if (!text && !this.attachment.hasPending()) return;
+    if (!text) return;
     this.input.value = "";
     this.sendBtn.disabled = true;
-    Conversation.send(this.attachment.buildMessage(text));
-    this.attachment.clear();
+    Conversation.send(text);
   },
 };

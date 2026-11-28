@@ -70,7 +70,7 @@ const Router = {
       else el.removeAttribute("aria-current");
     });
     if (typeof Nav !== "undefined") Nav.reveal(route); // the group the page belongs to, with its item in view
-    document.body.classList.remove("nav-open"); // a phone drawer closes once a page is chosen
+    if (window.MobileNav) MobileNav.close(); // a phone drawer closes once a page is chosen
 
     const container = document.getElementById("appContent");
     Promise.resolve(view.render(container, id ? { id } : {}))

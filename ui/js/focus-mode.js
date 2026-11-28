@@ -36,19 +36,6 @@ const FocusMode = {
     this.sendBtn.addEventListener("click", () => this.submit());
     this.input.addEventListener("keydown", (e) => { if (e.key === "Enter") this.submit(); });
 
-    // Focus Mode's composer was missing both attach and mic entirely — only
-    // the floating panel and full Assistant page ever got them. Same
-    // controller, same wiring pattern as those two surfaces, just styled
-    // to fit Focus Mode's quiet, chrome-free look instead of a boxy button.
-    this.attachment = ComposerAttachment.makeController(
-      document.getElementById("fmFileInput"),
-      document.getElementById("fmAttachChip"),
-    );
-    document.getElementById("fmAttachBtn").addEventListener("click", () => {
-      document.getElementById("fmFileInput").click();
-    });
-    Voice.wireMicButton(document.getElementById("fmMicBtn"));
-
     document.addEventListener("keydown", (e) => {
       if (e.key !== "Escape") return;
       if (this._modalOpen) { this.closeChartModal(); return; }
@@ -56,11 +43,20 @@ const FocusMode = {
     });
   },
 
+  /** Only the open view takes part in the keyboard order: the closed overlay is inert, and the page under it while open. */
+  setReachable(open) {
+    this.overlay.inert = !open;
+    this.overlay.setAttribute("aria-hidden", String(!open));
+    const app = document.getElementById("app");
+    if (app) app.inert = open;
+  },
+
   enter({ instant = false } = {}) {
     if (this.active) return;
     this.active = true;
 
     document.body.classList.add("focus-mode-active");
+    this.setReachable(true);
     document.documentElement.classList.remove("fm-boot-hide"); // real classes now govern the visual state
     this.overlay.classList.add("visible");
     if (instant) {
@@ -87,6 +83,10 @@ const FocusMode = {
 
     this.overlay.classList.remove("in");
     document.body.classList.remove("focus-mode-active");
+    this.setReachable(false);
+    const toggle = document.getElementById("focusModeToggle");
+    const back = toggle && toggle.offsetParent ? toggle : document.getElementById("appContent");
+    if (back) back.focus({ preventScroll: true });
     setTimeout(() => { this.overlay.classList.remove("visible"); }, 400);
 
     if (this._unsubConversation) this._unsubConversation();
@@ -97,10 +97,9 @@ const FocusMode = {
 
   submit() {
     const text = this.input.value.trim();
-    if (!text && !this.attachment.hasPending()) return;
+    if (!text) return;
     this.input.value = "";
-    Conversation.send(this.attachment.buildMessage(text));
-    this.attachment.clear();
+    Conversation.send(text);
   },
 
   // ---------------------------------------------------------------------

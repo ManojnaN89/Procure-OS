@@ -40,6 +40,8 @@
   --color-hover: #F4F4F0;
   --color-border: var(--c-gray-200);
   --color-border-strong: var(--c-gray-300);
+  --color-input-border: #7A8087;           /* the edge of a field: 3:1 on white (WCAG 1.4.11) */
+  --color-placeholder: var(--c-gray-500);  /* 4.5:1 on white */
   --color-text: var(--c-gray-900);
   --color-text-secondary: var(--c-gray-600);
   --color-text-muted: var(--c-gray-500);
@@ -47,6 +49,7 @@
   --color-primary: var(--c-brand);
   --color-primary-hover: var(--c-brand-hover);
   --color-primary-press: var(--c-brand-press);
+  --color-primary-text: var(--c-brand-text);  /* brand-coloured text on a light or soft ground */
   --color-primary-soft: var(--c-brand-soft);
   --color-on-primary: #FFFFFF;
   --color-focus: #0B5F6A;
@@ -198,6 +201,8 @@
   --color-hover: #23272B;
   --color-border: #2E3238;
   --color-border-strong: #40464D;
+  --color-input-border: #7A8189;
+  --color-placeholder: #9BA1A8;
   --color-text: #ECEDEE;
   --color-text-secondary: #BABFC5;
   --color-text-muted: #9BA1A8;
@@ -205,6 +210,7 @@
   --color-primary: #3FA9B5;
   --color-primary-hover: #62C3CD;
   --color-primary-press: #2F8F9A;
+  --color-primary-text: #7FD3DC;
   --color-primary-soft: #143338;
   --color-on-primary: #06262A;
   --color-focus: #7FD3DC;
@@ -220,7 +226,7 @@
   --status-sent-bg: #17293F;     --status-sent-fg: #8DB6F0;     --status-sent-dot: #6FA3E8;
   --status-received-bg: #143338; --status-received-fg: #7FD3DC; --status-received-dot: #3FA9B5;
   --status-held-bg: #3A2414;     --status-held-fg: #F0A878;     --status-held-dot: #E08A4F;
-  --status-paid-bg: #2C8A55;     --status-paid-fg: #FFFFFF;     --status-paid-dot: #FFFFFF;
+  --status-paid-bg: #25784A;     --status-paid-fg: #FFFFFF;     --status-paid-dot: #FFFFFF;
   --status-rejected-bg: #3C1B18; --status-rejected-fg: #F18D85; --status-rejected-dot: #E5746B;
 
   --color-ai: #A48BF0;

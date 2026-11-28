@@ -61,7 +61,7 @@
 <div id="app">
 
   <a class="skip-link" href="#appContent">Skip to the content</a>
-  <div class="nav-backdrop" id="navBackdrop"></div>
+  <div class="nav-backdrop" id="navBackdrop" aria-hidden="true"></div>
 
   <nav class="sidebar" id="sidebar" aria-label="Main menu">
     <div class="sidebar-brand">
@@ -79,11 +79,11 @@
         <a class="nav-item" data-section="Home" data-route="my-work" href="#/my-work"><i class="ti ti-inbox"></i>My work</a>
         <a class="nav-item" data-section="Home" data-route="dashboard" href="#/dashboard"><i class="ti ti-layout-dashboard"></i>Dashboard</a>
         <a class="nav-item" data-section="Home" data-route="assistant" href="#/assistant"><i class="ti ti-message-circle"></i>Assistant</a>
-        <a class="nav-item" data-section="Home" data-route="trail" href="#/trail"><i class="ti ti-history"></i>Agent trail</a>
+        <a class="nav-item" data-section="Home" data-route="trail" data-needs="audit.view request.approve po.approve invoice.approve payment.approve" href="#/trail"><i class="ti ti-history"></i>Agent trail</a>
         <a class="nav-item" data-section="Home" data-route="notification-history" href="#/notification-history"><i class="ti ti-bell"></i>Notifications</a>
         <a class="nav-item" data-section="Home" data-route="help" href="#/help"><i class="ti ti-help"></i>Help</a>
 
-        <a class="nav-item" data-section="Plan" data-route="plan-tracker" href="#/plan-tracker"><i class="ti ti-route"></i>Plan to RFQ</a>
+        <a class="nav-item" data-section="Plan" data-route="plan-tracker" data-needs="mrp.run mrp.release demand.import material.manage rfq.create po.create request.approve po.approve" href="#/plan-tracker"><i class="ti ti-route"></i>Plan to RFQ</a>
         <a class="nav-item" data-section="Plan" data-route="mrp" data-needs="mrp.run" href="#/mrp"><i class="ti ti-sitemap"></i>MRP</a>
         <a class="nav-item" data-section="Plan" data-route="demand" data-needs="demand.import" href="#/demand"><i class="ti ti-database-import"></i>Demand from ERP</a>
 
@@ -105,7 +105,7 @@
         <a class="nav-item" data-section="Approvals" data-route="exceptions" data-needs="po.create grn.create grn.unordered_approve invoice.match invoice.approve payment.approve request.approve audit.view" href="#/exceptions"><i class="ti ti-alert-octagon"></i>Exceptions</a>
         <a class="nav-item" data-section="Approvals" data-route="control-tower" data-needs="po.approve payment.approve request.approve po.create payment.propose audit.view" href="#/control-tower"><i class="ti ti-radar-2"></i>Control tower</a>
 
-        <a class="nav-item" data-section="Pay" data-route="invoices" data-needs="invoice.view invoice.book invoice.approve" href="#/invoices"><i class="ti ti-file-invoice"></i>Invoices</a>
+        <a class="nav-item" data-section="Pay" data-route="invoices" data-needs="invoice.view invoice.book invoice.match invoice.approve" href="#/invoices"><i class="ti ti-file-invoice"></i>Invoices</a>
         <a class="nav-item" data-section="Pay" data-route="payments" data-needs="payment.view payment.propose payment.approve" href="#/payments"><i class="ti ti-credit-card"></i>Payments</a>
         <a class="nav-item" data-section="Pay" data-route="reconciliation" data-needs="invoice.view payment.view" href="#/reconciliation"><i class="ti ti-scale"></i>Reconciliation</a>
         <a class="nav-item" data-section="Pay" data-route="close" data-needs="budget.manage payment.view price.view gst.reconcile" href="#/close"><i class="ti ti-lock-square"></i>Close</a>
@@ -131,7 +131,7 @@
 
   <div class="main">
     <header class="topbar">
-      <button type="button" class="icon-btn menu-btn" id="menuBtn" title="Menu" aria-label="Open the menu"><i class="ti ti-menu-2" aria-hidden="true"></i></button>
+      <button type="button" class="icon-btn menu-btn" id="menuBtn" title="Menu" aria-label="Open the menu" aria-expanded="false" aria-controls="sidebar"><i class="ti ti-menu-2" aria-hidden="true"></i></button>
 
       <!-- Company, place and data freshness, in one line. Everything here comes from the API; a role that may not read
            the master data sees the company only, never a made-up figure. -->
@@ -188,17 +188,13 @@
 <!-- Focus Mode: full-screen, assistant-only "Living Report" view.
      Entered via the top-bar toggle, exited ONLY via Escape — no button
      inside it, deliberately, so there's nothing to look at but the report. -->
-<div class="focus-mode-overlay" id="focusMode">
+<div class="focus-mode-overlay" id="focusMode" role="dialog" aria-modal="true" aria-label="Focus mode" inert aria-hidden="true">
   <div class="fm-ambient" id="fmAmbient"></div>
   <div class="fm-pulse-rail" id="fmPulseRail"></div>
   <div class="fm-story" id="fmStory"></div>
-  <div class="fm-attach-chip-row" id="fmAttachChip"></div>
   <div class="fm-composer">
-    <input type="file" id="fmFileInput" accept=".pdf,.xlsx,.xls,.csv" style="display:none;" />
-    <i class="ti ti-paperclip fm-composer-icon" id="fmAttachBtn" title="Attach a quote or CSV"></i>
-    <i class="ti ti-microphone fm-composer-icon" id="fmMicBtn" title="Hold to talk"></i>
-    <input type="text" id="fmInput" placeholder="Ask anything..." autocomplete="off" />
-    <button class="fm-send-btn" id="fmSendBtn"><i class="ti ti-arrow-right"></i></button>
+    <input type="text" id="fmInput" placeholder="Ask anything…" aria-label="Ask a question" autocomplete="off" />
+    <button type="button" class="fm-send-btn" id="fmSendBtn" aria-label="Send" title="Send"><i class="ti ti-arrow-right" aria-hidden="true"></i></button>
   </div>
   <div class="fm-hint">Press <span>Esc</span> for the full dashboard</div>
 
@@ -208,7 +204,7 @@
     <div class="fm-chart-modal-inner">
       <div class="fm-chart-modal-header">
         <span id="fmChartModalTitle">Chart</span>
-        <i class="ti ti-x fm-chart-modal-close" id="fmChartModalClose"></i>
+        <button type="button" class="fm-chart-modal-close" id="fmChartModalClose" aria-label="Close the chart"><i class="ti ti-x" aria-hidden="true"></i></button>
       </div>
       <div class="fm-chart-modal-body">
         <canvas id="fmChartModalCanvas"></canvas>
@@ -219,15 +215,15 @@
 
 <!-- Agent Trail drawer (promoted from thin sidebar strip) -->
 <div class="drawer-overlay" id="drawerOverlay"></div>
-<div class="trail-drawer" id="trailDrawer">
+<div class="trail-drawer" id="trailDrawer" role="dialog" aria-label="Agent trail" inert aria-hidden="true">
   <div class="drawer-header">
     <h3>Agent trail</h3>
-    <i class="ti ti-x drawer-close" id="trailDrawerClose"></i>
+    <button type="button" class="drawer-close" id="trailDrawerClose" aria-label="Close the agent trail"><i class="ti ti-x" aria-hidden="true"></i></button>
   </div>
   <p>Every real action, as it happens</p>
   <div class="trail-list" id="drawerTrailList"></div>
   <div class="drawer-footer">
-    <div class="btn btn-sm" id="exportTrailBtn">Export log</div>
+    <button type="button" class="btn btn-sm" id="exportTrailBtn">Export log</button>
     <a class="btn btn-sm btn-primary" href="#/trail" id="fullHistoryBtn" style="text-decoration:none;text-align:center;">Full history</a>
   </div>
 </div>
@@ -237,22 +233,18 @@
   <div class="ticker-pill" id="tickerPill" style="display:none;"><span id="tickerText"></span></div>
   <button type="button" class="fab" id="assistantFab" title="Assistant" aria-label="Open the assistant"><i class="ti ti-message-circle" aria-hidden="true"></i></button>
 </div>
-<div class="floating-panel" id="floatingPanel">
+<div class="floating-panel" id="floatingPanel" role="dialog" aria-label="Assistant">
   <div class="floating-panel-header">
     <div class="floating-panel-title">
       <div class="mark">P</div>
       <span class="name">Assistant</span>
     </div>
-    <i class="ti ti-x drawer-close" id="floatingPanelClose"></i>
+    <button type="button" class="drawer-close" id="floatingPanelClose" aria-label="Close the assistant"><i class="ti ti-x" aria-hidden="true"></i></button>
   </div>
   <div class="floating-panel-body" id="floatingPanelBody"></div>
-  <div class="attach-chip-row" id="floatingAttachChip"></div>
   <div class="floating-panel-composer">
-    <input type="file" id="floatingFileInput" accept=".pdf,.xlsx,.xls,.csv" style="display:none;" />
-    <i class="ti ti-paperclip composer-attach-btn" id="floatingAttachBtn" title="Attach a quote or CSV"></i>
-    <i class="ti ti-microphone composer-attach-btn" id="floatingMicBtn" title="Hold to talk"></i>
-    <input type="text" id="floatingInput" placeholder="Ask the assistant..." autocomplete="off" />
-    <button class="send-btn" id="floatingSendBtn"><i class="ti ti-arrow-right"></i></button>
+    <input type="text" id="floatingInput" placeholder="Ask the assistant…" aria-label="Ask the assistant" autocomplete="off" />
+    <button type="button" class="send-btn" id="floatingSendBtn" aria-label="Send" title="Send"><i class="ti ti-arrow-right" aria-hidden="true"></i></button>
   </div>
 </div>
 

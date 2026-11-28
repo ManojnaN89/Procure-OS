@@ -237,7 +237,7 @@ body.focus-mode-active {
   transition: color 0.15s ease;
 }
 .fm-signal-item:hover { color: var(--text-primary); }
-.fm-signal-item:hover .fm-signal-action { color: var(--color-primary-press); }
+.fm-signal-item:hover .fm-signal-action { color: var(--color-primary-text); }
 .fm-signal-dot {
   width: 8px; height: 8px;
   border-radius: 50%;
@@ -269,7 +269,7 @@ body.focus-mode-active {
   cursor: pointer;
   transition: color 0.15s ease, text-decoration-color 0.15s ease;
 }
-.fm-suggestion:hover { color: var(--color-primary-press); text-decoration-color: var(--accent); }
+.fm-suggestion:hover { color: var(--color-primary-text); text-decoration-color: var(--accent); }
 .fm-suggestion-sep { margin: 0 6px; color: var(--border-strong); }
 
 /* ---------- Composer: minimal, command-palette style ---------- */
@@ -291,7 +291,7 @@ body.focus-mode-active {
   flex: 1; background: transparent; border: none; outline: none;
   color: var(--text-primary); font-family: var(--font-body); font-size: 15px;
 }
-.fm-composer input::placeholder { color: var(--text-muted); }
+.fm-composer input::placeholder { color: var(--color-placeholder); }
 
 /* attach + mic icons â€” deliberately not the boxy button style used in the
    floating panel, kept quiet and unobtrusive to match Focus Mode's own
@@ -390,7 +390,7 @@ body.focus-mode-active {
   font-family: var(--font-display); font-size: 15px;
   color: var(--text-primary); font-weight: 600;
 }
-.fm-chart-modal-close { cursor: pointer; color: var(--text-muted); font-size: 18px; }
+.fm-chart-modal-close { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; padding: 0; border: 0; border-radius: var(--radius-md); background: none; cursor: pointer; color: var(--color-text-muted); font-size: 18px; }
 .fm-chart-modal-close:hover { color: var(--text-primary); }
 .fm-chart-modal-body { height: 320px; }
 
@@ -453,7 +453,7 @@ body.focus-mode-active {
   text-decoration: underline;
   text-decoration-color: var(--accent-dim);
 }
-.fm-expandable-toggle:hover { color: var(--color-primary-press); }
+.fm-expandable-toggle:hover { color: var(--color-primary-text); }
 .fm-expandable-toggle i { font-size: 12px; transition: transform 0.15s ease; }
 .fm-expandable.open .fm-expandable-toggle i { transform: rotate(90deg); }
 .fm-expandable-body { display: none; margin-top: 10px; padding-left: 2px; }

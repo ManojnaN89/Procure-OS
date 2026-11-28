@@ -68,7 +68,7 @@
 .chart-row { display: flex; flex-wrap: wrap; gap: 10px; }
 .chart-row .chart-wrap { flex: 1 1 220px; margin-bottom: 0; }
 .chat-bubble-text .entity-chip, .entity-chip {
-  display: inline-block; background: var(--color-primary-soft); color: var(--color-primary-press);
+  display: inline-block; background: var(--color-primary-soft); color: var(--color-primary-text);
   padding: 1px 8px; border-radius: var(--radius-pill); font-size: 0.88em; font-weight: var(--weight-semibold); cursor: pointer;
 }
 .chat-bubble-text .entity-chip:hover, .entity-chip:hover { background: var(--color-primary); color: var(--color-on-primary); }
@@ -150,12 +150,16 @@
   padding: var(--space-5); z-index: 50; transform: translateX(100%); transition: transform 0.2s ease; overflow-y: auto;
 }
 .trail-drawer.open { transform: translateX(0); box-shadow: var(--shadow-lg); }
+.trail-drawer:not(.open) { visibility: hidden; transition: transform 0.2s ease, visibility 0s 0.2s; }
 .trail-drawer > p { font-size: var(--text-sm); color: var(--color-text-muted); margin: 0 0 var(--space-4); }
 .drawer-overlay { position: fixed; inset: 0; background: rgba(20, 28, 43, 0.35); z-index: 40; display: none; }
 .drawer-overlay.open { display: block; }
 .drawer-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px; }
 .drawer-header h3 { font-size: var(--text-md); margin: 0; }
-.drawer-close { cursor: pointer; color: var(--color-text-muted); font-size: 18px; }
+.drawer-close {
+  display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; padding: 0;
+  border: 0; border-radius: var(--radius-md); background: none; cursor: pointer; color: var(--color-text-muted); font-size: 18px;
+}
 .drawer-close:hover { color: var(--color-text); }
 .trail-list { display: flex; flex-direction: column; gap: 10px; }
 .drawer-footer { display: flex; gap: 8px; margin-top: var(--space-4); }
