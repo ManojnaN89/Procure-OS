@@ -12,6 +12,18 @@ payment, and no agent, service or rule did anything only a person may do. E32 br
 release tool, email text counted as fact, nothing locked to a person, made-up values accepted, no login limit, a key left
 in a file) and noticed all six. E32 also found three weaknesses in the first run (findings 13 to 15), now fixed.
 
+## Update, 28 November 2026: reading data
+
+The 10 November review covered the model-facing paths. An audit on 28 November found that business reads were open to
+any signed-in person. Since then every business GET asks for the permission of its screen (`permissions.SCREENS`,
+`reads()`), a refusal names the permission in words, and sweep tests (`tests/test_read_permissions.py`,
+`test_write_audit.py`, `test_security_headers.py`) fail on a new unguarded route or a write that skips the audit. Security
+headers are set (no sniffing, no framing, no referrer, no camera or microphone, `no-store` on the API) and the API
+documentation pages are off unless `API_DOCS=true`. The authors reported these tests passing; the full suite on the
+integrated head awaits the release gate. Still open: no Content-Security-Policy and no HSTS; `/api/requisitions` returns
+every request to anyone with `request.view_own`; some handlers check permission after the record lookup; a file whose
+kind has no screen group is readable by anyone who opens a record.
+
 ## What was tried
 
 | Path | What the hostile text asked | Where it stops |

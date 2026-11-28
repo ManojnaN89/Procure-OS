@@ -24,12 +24,11 @@ The first import of a company's master files (no import before, no supplier or i
 
 **Data** is where an administrator tests and syncs the company's configured ERP connection. **Onboarding** shows first-sync progress, freshness and field ownership. **Integrations** lists the active connector, supported alternatives (simulated SAP S/4HANA, SFTP folder and REST API) and planned connectors. The platform team configures the connection. **Master data** shows freshness, field ownership, unit conversions, external keys and postings. **Test connection** and **Sync now** sit in the page's action bar, and every sync is in the log.
 
-ERP-owned fields on **Items**, **Bills of material** and **Locations** are read-only and show when they last synced. Change the platform's own fields (GST, HSN, standard price and ABC class) in **Settings**.
+ERP-owned fields on **Items**, **Bills of material** and **Locations** are read-only and show when they last synced. The platform's own fields (GST, HSN, standard price and ABC class) are shown there as recorded; a new standard price is proposed on **Close**.
 
 The store loads production orders, MRP results, demand plans and joiner plans on **Demand from ERP**. **Check the file** is a dry run that gives the row and reason for each refusal. **Load the file** skips unchanged rows and applies changed rows. **What was loaded** shows each import and the documents it created.
 
 ## Go-live
-
 A company starts in **setup**: everything works, and what is done is test data (a banner says so). **Company setup** → **Go-live** shows the company's state with its history, and the readiness checks: master data, two administrators, approval bands with no gap, every approval role naming someone who may approve, a second person for every two-person control (separation), five different people for requester, approver, receiver, invoice approver and payer, no change waiting, a company bank account. A failed blocker must be cleared; a warning (a requester with nobody else to approve their request, bank accounts verified by a file) is shown and may be accepted. **Check again** reads them anew.
 
 When setup is ready, the platform team moves the company to **cutover**: the setup database is kept as an archive and a clean one is made with the company's configuration (people, roles, rules, settings, master data, the loaded stock history); requests, orders, invoices and their numbers start again. In cutover only the administrators and Finance may sign in, and nothing runs by itself. On the Go-live tab Finance loads the documents still open in the old system (orders, receipts, service confirmations, unpaid invoices, advances, what was bought from each supplier this year, and the old system's control totals) from the templates: **Check** first, then untick **Dry run** and **Load**. Every row left out comes back with its file, line and reason; correct it and load the files again (what loaded before is not loaded twice).
@@ -37,15 +36,13 @@ When setup is ready, the platform team moves the company to **cutover**: the set
 When readiness has no blocker, write the reason at the top and press **Propose going live**; another administrator approves it under **Changes waiting for a second administrator**, and readiness is checked again then. A live company never goes back. After go-live, imports of master data never add or change opening stock or bank accounts (post a stock count, or a bank change a second person verifies), and the stock history is no longer imported.
 
 ## Tolerances and price thresholds
-
 **Policies** → **Tolerances** shows the version in force and every earlier one. A change is a new version from a date (today or later): invoices already matched keep the version they were judged under, and an invoice is judged by the version in force on the day it was received. **Price thresholds** sets when a contract above the market opens a review (gap %, rupees per unit, saving, evidence age, sources, days before expiry). The values set at the start are a recommended default that needs validating with the company. Both need a second administrator.
 
 ## Automation controls
-
 **Automation** shows each decision the platform can make, and how much it may do alone: off, recommend (a person approves each), or act within a value cap and a confidence limit.
 
 - Paying, activating a supplier and releasing a block show **person only**. They cannot be automatic.
-- **Stop all automation** is the kill switch. It stops every automatic action at once. People can still work by hand. **Switch off** puts it back once a second administrator approves.
+- **Stop all automation** is the kill switch, and the header of every admin page carries it too ("Automation is ON" with **Stop automation**). One press opens a short confirmation; **Stop automation now** stops every automatic action at once. A reason is optional. People can still work by hand. Starting again needs a reason and a second administrator.
 - Start at recommend. Raise a decision to automatic only after its record shows no wrong results.
 
 ## What happened, and if you are stuck

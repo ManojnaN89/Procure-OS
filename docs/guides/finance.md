@@ -8,7 +8,7 @@ You plan the payment runs, keep the tax at source and record what the bank did. 
 
 ## Plan a run
 
-1. Open **Payments** and click **See what is due**. It lists approved invoices whose pay-by day is in the window, small suppliers first, one payment per supplier, with TDS, notes, advances and any discount worked out. **Held back** says why an invoice is not there: TDS to confirm, bank account not verified, a bank change waiting, a block, an unsettled advance, or the run that already holds it.
+1. Open **Payments** and click **See what is due**. It lists approved invoices whose pay-by day is in the window, small suppliers first, one payment per supplier, with TDS, notes, advances and any discount worked out. **On hold** says why an invoice is not there: TDS to confirm, bank account not verified, a bank change waiting, a block, an unsettled advance, or the run that already holds it.
 2. Check it, then click **Send the run for approval**.
 
 ## The approver the rule names
@@ -18,8 +18,8 @@ The run goes to the person `PAY-01` names (the director at Apex, the CFO at Brig
 ## Pay
 
 1. Open the approved run and click **Make the bank file**. **Show the bank file** shows it again. The run must be filed on its run date; an unfiled run is cancelled that evening.
-2. For each payment press **Record this payment** with the bank reference (letters and digits, 6 to 30), the value date and a proof (PDF or photo). A reference is never made up. With a UTR the supplier's advice goes now.
-3. **Import the bank statement**: a CSV with a date, the bank reference, the narration and the debit. Each debit line settles its own payment; a line without a UTR leaves the UTR empty. A credit line that names one of our payments is listed as "Maybe a return" — a person then presses **Bank returned it**, never the import. A run is paid when none of its payments waits and at least one is settled.
+2. For each payment press **Record payment** with the bank reference (letters and digits, 6 to 30), the value date and a proof (PDF or photo). A reference is never made up. With a UTR the supplier's advice goes now.
+3. **Import the bank statement**: a CSV with a date, the bank reference, the narration and the debit. Each debit line settles its own payment; a line without a UTR leaves the UTR empty. A credit line that names one of our payments is listed as "Maybe a return" — a person then presses **Record bank return**, never the import. A run is paid when none of its payments waits and at least one is settled.
 
 ## What a payment does
 
@@ -35,7 +35,7 @@ A buyer asks for one on the order. The purchase manager approves it. It is paid 
 
 ## Blocked invoices
 
-If AP asked to pay a blocked invoice anyway, you may decide a tax or arithmetic block under **Admin** → **Approvals** if you did not enter it. A **price variance** is not yours: the price rule names the purchase manager (Apex) or the CFO (Brightwave), and it comes to that person under **My work** → **Price variances to accept**. A quantity or service hold is never released; it waits for the goods, the service confirmation or a corrected invoice.
+If AP asked to pay a blocked invoice anyway, you may decide a tax or arithmetic block under **Admin** → **Approvals** if you did not enter it. A price variance is not yours: the price rule names the purchase manager (Apex) or the CFO (Brightwave), and it comes to that person under **My work** → **Price variances to accept**. A quantity or service hold is never released; it waits for the goods, the service confirmation or a corrected invoice.
 
 ## Notes
 

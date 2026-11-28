@@ -89,6 +89,7 @@ says the figure is unavailable.
 
 - `frontend/src/index.css` holds the same tokens for Tailwind (`bg-primary`, `text-muted-foreground`, …); use the
   components in `frontend/src/components/ui/`.
+- The admin app has the light and dark themes too, and shares the person's choice with the main app (the `procureos_theme` key). Its header carries the automation state and the emergency stop (`components/kill-switch.tsx`); words that come from the server's plan texts go through `lib/words.ts` (`plainWords`).
 - Emails: `platform/email_layout.py`. Plain-text emails get the branded HTML version automatically
   (`emails.send_linked_email`, `notifications.notify`); build richer ones with `wrap()` and `button()`.
 - Pages opened from an email without signing in: `platform/link_pages.page(title, body)`, with the classes listed in
