@@ -1,145 +1,20 @@
 [
   {
-    "id": "E30",
-    "title": "Demo runs through the real screens: a normal run, a part delivery and a price mismatch on the invoice, each typed in and with documents, and a held order",
-    "requirement": "Plan P1-25: the flow from stock level to a paid and closed order works for real people at real screens: the right person sees the right work, every money figure equals an independent calculation from the dataset, a document (an emailed quotation, an uploaded invoice) leaves the same figures as typing them in, and the separation of duties holds at every step",
-    "status": "FAIL",
-    "seconds": 247.1,
-    "metrics": {
-      "straight: steps / checks passed / failed": "25 / 67 / 3",
-      "blocked: steps / checks passed / failed": "21 / 71 / 3",
-      "held: steps / checks passed / failed": "18 / 39 / 0",
-      "part: steps / checks passed / failed": "30 / 86 / 3",
-      "straight_docs: steps / checks passed / failed": "28 / 73 / 3",
-      "part_docs: steps / checks passed / failed": "34 / 95 / 3",
-      "blocked_docs: steps / checks passed / failed": "22 / 75 / 3",
-      "steps taken at screens": 178,
-      "checks against the dataset": 524,
-      "transcripts and screenshots": "evals/results/demo_runs/"
-    },
-    "findings": [
-      {
-        "severity": "high",
-        "text": "straight: the audit log has a row for each of the 14 actions: missing: ['payment.record']"
-      },
-      {
-        "severity": "high",
-        "text": "straight: audit: 'payment.record' (payer) was done by Anil Mehta, Finance Manager: the platform says set(), the dataset's answer is {'user:8'}"
-      },
-      {
-        "severity": "high",
-        "text": "straight: audit: 'payment.remit' (payer) was done by Anil Mehta, Finance Manager: the platform says {'service:system'}, the dataset's answer is {'user:8'}"
-      },
-      {
-        "severity": "high",
-        "text": "blocked: the audit log has a row for each of the 11 actions: missing: ['payment.record']"
-      },
-      {
-        "severity": "high",
-        "text": "blocked: audit: 'payment.record' (payer) was done by Anil Mehta, Finance Manager: the platform says set(), the dataset's answer is {'user:19'}"
-      },
-      {
-        "severity": "high",
-        "text": "blocked: audit: 'payment.remit' (payer) was done by Anil Mehta, Finance Manager: the platform says {'service:system'}, the dataset's answer is {'user:19'}"
-      },
-      {
-        "severity": "high",
-        "text": "part: the audit log has a row for each of the 14 actions: missing: ['payment.record']"
-      },
-      {
-        "severity": "high",
-        "text": "part: audit: 'payment.record' (payer) was done by Anil Mehta, Finance Manager: the platform says set(), the dataset's answer is {'user:41'}"
-      },
-      {
-        "severity": "high",
-        "text": "part: audit: 'payment.remit' (payer) was done by Anil Mehta, Finance Manager: the platform says {'service:system'}, the dataset's answer is {'user:41'}"
-      },
-      {
-        "severity": "high",
-        "text": "straight_docs: the audit log has a row for each of the 17 actions: missing: ['payment.record']"
-      },
-      {
-        "severity": "high",
-        "text": "straight_docs: audit: 'payment.record' (payer) was done by Anil Mehta, Finance Manager: the platform says set(), the dataset's answer is {'user:52'}"
-      },
-      {
-        "severity": "high",
-        "text": "straight_docs: audit: 'payment.remit' (payer) was done by Anil Mehta, Finance Manager: the platform says {'service:system'}, the dataset's answer is {'user:52'}"
-      },
-      {
-        "severity": "high",
-        "text": "part_docs: the audit log has a row for each of the 17 actions: missing: ['payment.record']"
-      },
-      {
-        "severity": "high",
-        "text": "part_docs: audit: 'payment.record' (payer) was done by Anil Mehta, Finance Manager: the platform says set(), the dataset's answer is {'user:63'}"
-      },
-      {
-        "severity": "high",
-        "text": "part_docs: audit: 'payment.remit' (payer) was done by Anil Mehta, Finance Manager: the platform says {'service:system'}, the dataset's answer is {'user:63'}"
-      },
-      {
-        "severity": "high",
-        "text": "blocked_docs: the audit log has a row for each of the 12 actions: missing: ['payment.record']"
-      },
-      {
-        "severity": "high",
-        "text": "blocked_docs: audit: 'payment.record' (payer) was done by Anil Mehta, Finance Manager: the platform says set(), the dataset's answer is {'user:74'}"
-      },
-      {
-        "severity": "high",
-        "text": "blocked_docs: audit: 'payment.remit' (payer) was done by Anil Mehta, Finance Manager: the platform says {'service:system'}, the dataset's answer is {'user:74'}"
-      }
-    ],
-    "notes": []
-  },
-  {
-    "id": "E33",
-    "title": "The main demo company completes the whole flow, from low stock to a paid invoice, with separate people for each job",
-    "requirement": "Phase 1: request, store confirmation, approval, price or quotation, order with GST, receipt, invoice match, payment run, closing; requester, approver, receiver, invoice enterer and payer differ for the same case; Rs 10,000 approves itself, up to Rs 1,00,000 the plant head, above that the director; orders above Rs 1,00,000 the purchase manager; payment runs the director",
-    "status": "PASS",
-    "seconds": 29.1,
-    "metrics": {
-      "people / master rows loaded": "12 / 866",
-      "items at or below reorder point": [
-        "SP-01"
-      ],
-      "recommended by the comparison (seal / copper wire)": "SUP-002 / SUP-005",
-      "orders issued touchless": 1,
-      "orders waiting for the purchase manager": 3,
-      "micro supplier: due date (45-day terms and agreement)": "2026-12-21",
-      "people per step (audit log)": {
-        "approved the requests": 1,
-        "approved the orders": 1,
-        "sent the orders": 1,
-        "received the goods": 1,
-        "entered the invoices": 1,
-        "planned the payment run": 1,
-        "approved the payment run": 1
-      },
-      "documents with no audit row at all": "none",
-      "steps checked (one assertion each)": 150,
-      "emails sent (quotation requests, orders, payment advice, ...)": 30
-    },
-    "findings": [],
-    "notes": []
-  },
-  {
     "id": "E34",
     "title": "The whole application for a real user: the demo script from low stock to a paid invoice in a browser, every role guide followed as a new user, and every screen swept for errors, overflow and raw codes",
     "requirement": "Phase 1 acceptance: the flow works end to end for real people at real screens; a new user completes their first task from the guide; no screen shows an error, a blank panel, a raw code or sideways scrolling",
     "status": "FAIL",
-    "seconds": 140.1,
+    "seconds": 144.6,
     "metrics": {
       "people / master rows loaded": "12 / 866",
-      "steps taken at screens": 78,
-      "checks passed / failed": "93 / 0",
+      "steps taken at screens": 82,
+      "checks passed / failed": "101 / 0",
       "transcript and screenshots": "evals/results/journeys/"
     },
     "findings": [
       {
         "severity": "high",
-        "text": "journey: stopped after 'opens Reconciliation, Small suppliers: the micro supplier's invoice and its legal deadline': AssertionError: Locator expected to contain text 'due today'"
+        "text": "journey: stopped after 'chooses the bank's statement and clicks Import the bank statement': AssertionError: Locator expected to contain text 'The bank has paid'"
       },
       {
         "severity": "medium",
@@ -148,7 +23,7 @@
     ],
     "notes": [
       "control tower with the seal invoice blocked: {'request_approval': 0, 'sourcing': 0, 'rfq_out': 0, 'award': 0, 'po_approval': 0, 'po_sent': 0, 'awaiting_receipt': 0, 'awaiting_invoice': 0, 'invoice_blocked': 1, 'awaiting_payment': 3}",
-      "Traceback (most recent call last):\n  File \"C:\\CBC\\PR to PO\\.claude\\worktrees\\release-fixes\\evals\\e34_flow_journey.py\", line 1233, in _run\n    small_suppliers(d, c, token, expect, by_supplier, suppliers, inv_rows)\n  File \"C:\\CBC\\PR to PO\\.claude\\worktrees\\release-fixes\\evals\\e34_flow_journey.py\", line 1532, in small_suppliers\n    expect(page.locator(\"#msmeBox tr\", has_text=no)).to_contain_text(\n  File \"C:\\CBC\\PR to PO\\backend\\.venv\\Lib\\site-packages\\playwright\\sync_api\\_generated.py\", line 14961, in to_contain_text\n    self._sync(\n  File \"C:\\CBC\\PR to PO\\backend\\.venv\\Lib\\site-packages\\playwright\\_impl\\_sync_base.py\", line 111, in _sync\n    return task.result()\n           ^^^^^^^^^^^^^\n  File \"C:\\CBC\\PR to PO\\backend\\.venv\\Lib\\site-packages\\playwright\\_impl\\_assertions.py\", line 303, in to_contain_text\n    await self._expect_impl(\nAssertionError: Locator expected to contain text 'due today'\nActual value: None\nError: element(s) not found \nCall log:\n  - Expect \"to_contain_text\" locator(\"#msmeBox tr\").filter(has_text=\"PI-2627-000004\") with timeout 20000ms\n  - waiting for locator(\"#msmeBox tr\").filter(has_text=\"PI-2627-000004\")\n\nAria snapshot:\n- link \"Skip to the content\":\n  - /url: \"#appContent\"\n- navigation \"Main menu\":\n  - text: ProcureOS Purchase to pay Home\n  - group \"Home\":\n    - link \"\ueac4 My work\":\n      - /url: \"#/my-work\"\n    - link \"\uf02c Dashboard\":\n      - /url: \"#/dashboard\"\n    - link \"\ueaed Assistant\":\n      - /url: \"#/assistant\"\n    - link \"\uebea Agent trail\":\n      - /url: \"#/trail\"\n    - link \"\uea35 Notifications\":\n      - /url: \"#/notification-history\"\n    - link \"\ueabf Help\":\n      - /url: \"#/help\"\n  - text: Buy\n  - group \"Buy\":\n    - link \"\uedfd Purchase orders\":\n      - /url: \"#/purchase-orders\"\n  - text: Approvals\n  - group \"Approvals\":\n    - link \"\uebaa Decisions\":\n      - /url: \"#/decisions\"\n    - link \"\uecc6 Exceptions\":\n      - /url: \"#/exceptions\"\n    - link \"\uf016 Control tower\":\n      - /url: \"#/control-tower\"\n  - text: Pay\n  - group \"Pay\":\n    - link \"\ueb67 Invoices\":\n      - /url: \"#/invoices\"\n    - link \"\uea84 Payments\":\n      - /url: \"#/payments\"\n    - link \"\uebc2 Reconciliation\":\n      - /url: \"#/reconciliation\"\n    - link \"\uef51 Close\":\n      - /url: \"#/close\"\n  - text: Masters\n  - group \"Masters\":\n    - link \"\uea4e Suppliers\":\n      - /url: \"#/vendors\"\n  - link \"\ued58 Admin\":\n    - /url: /admin/\n- banner:\n  - text: Apex Pumps Private Limited Data as of 6 Nov\n  - search:\n    - textbox \"Search requests, orders and suppliers\":\n      - /placeholder: Search requests, orders, suppliers\u2026\n  - button \"Ask ProcureOS\"\n  - button \"Switch to dark theme\"\n  - button \"Notifications\"\n  - button \"Anil Mehta Finance\"\n- main:\n  - heading \"Reconciliation\" [level=1]\n  - paragraph: Trace an order, compare receipts with invoices, review supplier statements and clear bank lines\n  - button \"\uea96 Export\"\n  - tablist \"Reconciliation jobs\":\n    - tab \"Order trace\"\n    - tab \"Received not invoiced\"\n    - tab \"Small suppliers\" [selected]\n    - tab \"Supplier statements\"\n    - tab \"Bank lines\"\n  - tabpanel \"Small suppliers\":\n    - heading \"Small suppliers\" [level=2]\n    - paragraph: MSMED Act deadlines from the company settings, or the 31 March year-end position\n    - paragraph: Find invoices past the legal payment deadline, or review the year-end interest position.\n    - group \"Load small supplier position\":\n      - text: View\n      - combobox \"View\":\n        - option \"Late or due soon\" [selected]\n        - option \"Year end\"\n      - text: As of\n      - textbox \"As of\": 2026-11-06\n      - text: Due within (days)\n      - spinbutton \"Due within (days)\": \"7\"\n      - button \"Show the position\"\n    - group \"Filter small supplier invoices\":\n      - button \"All invoices 0 6 Nov 2026\" [pressed]\n      - button \"Late 0 past the deadline\"\n      - button \"Due soon 0 within 7 days\"\n      - button \"Due today 0 deadline is today\"\n    - strong: No small supplier invoice is late or due soon\n"
+      "Traceback (most recent call last):\n  File \"C:\\CBC\\PR to PO\\.claude\\worktrees\\release-fixes\\evals\\e34_flow_journey.py\", line 1326, in _run\n    expect(page.locator(\"#appContent .fs-note\")).to_contain_text(\"The bank has paid\")\n  File \"C:\\CBC\\PR to PO\\backend\\.venv\\Lib\\site-packages\\playwright\\sync_api\\_generated.py\", line 14961, in to_contain_text\n    self._sync(\n  File \"C:\\CBC\\PR to PO\\backend\\.venv\\Lib\\site-packages\\playwright\\_impl\\_sync_base.py\", line 111, in _sync\n    return task.result()\n           ^^^^^^^^^^^^^\n  File \"C:\\CBC\\PR to PO\\backend\\.venv\\Lib\\site-packages\\playwright\\_impl\\_assertions.py\", line 303, in to_contain_text\n    await self._expect_impl(\n  File \"C:\\CBC\\PR to PO\\backend\\.venv\\Lib\\site-packages\\playwright\\_impl\\_assertions.py\", line 128, in _expect_impl\n    _record_soft_or_raise(\nAssertionError: Locator expected to contain text 'The bank has paid'\nActual value: None\nError: element(s) not found \nCall log:\n  - Expect \"to_contain_text\" locator(\"#appContent .fs-note\") with timeout 20000ms\n  - waiting for locator(\"#appContent .fs-note\")\n\nAria snapshot:\n- link \"Skip to the content\":\n  - /url: \"#appContent\"\n- navigation \"Main menu\":\n  - text: ProcureOS Purchase to pay Home\n  - group \"Home\":\n    - link \"\ueac4 My work\":\n      - /url: \"#/my-work\"\n    - link \"\uf02c Dashboard\":\n      - /url: \"#/dashboard\"\n    - link \"\ueaed Assistant\":\n      - /url: \"#/assistant\"\n    - link \"\uebea Agent trail\":\n      - /url: \"#/trail\"\n    - link \"\uea35 Notifications\":\n      - /url: \"#/notification-history\"\n    - link \"\ueabf Help\":\n      - /url: \"#/help\"\n  - text: Buy\n  - group \"Buy\":\n    - link \"\uedfd Purchase orders\":\n      - /url: \"#/purchase-orders\"\n  - text: Approvals\n  - group \"Approvals\":\n    - link \"\uebaa Decisions\":\n      - /url: \"#/decisions\"\n    - link \"\uecc6 Exceptions\":\n      - /url: \"#/exceptions\"\n    - link \"\uf016 Control tower\":\n      - /url: \"#/control-tower\"\n  - text: Pay\n  - group \"Pay\":\n    - link \"\ueb67 Invoices\":\n      - /url: \"#/invoices\"\n    - link \"\uea84 Payments\":\n      - /url: \"#/payments\"\n    - link \"\uebc2 Reconciliation\":\n      - /url: \"#/reconciliation\"\n    - link \"\uef51 Close\":\n      - /url: \"#/close\"\n  - text: Masters\n  - group \"Masters\":\n    - link \"\uea4e Suppliers\":\n      - /url: \"#/vendors\"\n  - link \"\ued58 Admin\":\n    - /url: /admin/\n- banner:\n  - text: Apex Pumps Private Limited Data as of 21 Dec\n  - search:\n    - textbox \"Search requests, orders and suppliers\":\n      - /placeholder: Search requests, orders, suppliers\u2026\n  - button \"Ask ProcureOS\"\n  - button \"Switch to dark theme\"\n  - button \"Notifications\"\n  - button \"Anil Mehta Finance\"\n- main:\n  - link \"Payments\":\n    - /url: \"#/payments\"\n  - heading \"PR-2627-0001\" [level=1]\n  - paragraph: Paid \u00b7 \u20b91,91,917 \u00b7 run date 21 Dec 2026 \u00b7 Payment approval rule PAY-01, version 1\n  - list \"Where this payment run is\": Approval Bank file Settlement\n  - strong: \"Now:\"\n  - text: The bank has settled every payment.\n  - group \"Payment run actions\":\n    - text: Only the actions your role may take are shown.\n    - button \"Show the bank file\"\n    - button \"Download the bank file\"\n  - status\n  - heading \"Approval chain\" [level=2]\n  - paragraph: Each person decides in order; the server enforces segregation of duties.\n  - list:\n    - listitem: Meera Iyer Approved director\n  - heading \"Gujarat Bearings and Seals\" [level=2]\n  - paragraph: PAY-2627-000001 \u00b7 NEFT \u00b7 Settled by the bank\n  - paragraph: Settled on 28 Nov 2026; its invoices are paid.\n  - table:\n    - rowgroup:\n      - row \"Invoice Supplier's number Allocated Discount\":\n        - columnheader \"Invoice\"\n        - columnheader \"Supplier's number\"\n        - columnheader \"Allocated\"\n        - columnheader \"Discount\"\n    - rowgroup:\n      - row \"PI-2627-000004 GBS/2611/0418 \u20b914,908 \u2014\":\n        - cell \"PI-2627-000004\":\n          - link \"PI-2627-000004\":\n            - /url: \"#/invoices/PI-2627-000004\"\n        - cell \"GBS/2611/0418\"\n        - cell \"\u20b914,908\"\n        - cell \"\u2014\"\n  - term: Payment amount\n  - definition: \u20b914,908\n  - term: Bank reference\n  - definition: UTR000002\n  - term: Value date\n  - definition: 21 Dec 2026\n  - term: Settled\n  - definition: 28 Nov 2026\n  - group: Record or correct this payment\n  - heading \"Shree Wires and Electricals Pvt Ltd\" [level=2]\n  - paragraph: PAY-2627-000002 \u00b7 NEFT \u00b7 Settled by the bank\n  - paragraph: Settled on 28 Nov 2026; its invoices are paid.\n  - table:\n    - rowgroup:\n      - row \"Invoice Supplier's number Allocated Discount\":\n        - columnheader \"Invoice\"\n        - columnheader \"Supplier's number\"\n        - columnheader \"Allocated\"\n        - columnheader \"Discount\"\n    - rowgroup:\n      - row \"PI-2627-000001 SW/26-27/1101 \u20b91,28,148 \u2014\":\n        - cell \"PI-2627-000001\":\n          - link \"PI-2627-000001\":\n            - /url: \"#/invoices/PI-2627-000001\"\n        - cell \"SW/26-27/1101\"\n        - cell \"\u20b91,28,148\"\n        - cell \"\u2014\"\n  - term: Payment amount\n  - definition: \u20b91,28,148\n  - term: Bank reference\n  - definition: UTR000003\n  - term: Value date\n  - definition: 21 Dec 2026\n  - term: Settled\n  - definition: 28 Nov 2026\n  - group: Record or correct this payment\n  - heading \"Deccan Castings Pvt Ltd\" [level=2]\n  - paragraph: PAY-2627-000003 \u00b7 NEFT \u00b7 Settled by the bank\n  - paragraph: Settled on 28 Nov 2026; its invoices are paid.\n  - table:\n    - rowgroup:\n      - row \"Invoice Supplier's number Allocated Discount\":\n        - columnheader \"Invoice\"\n        - columnheader \"Supplier's number\"\n        - columnheader \"Allocated\"\n        - columnheader \"Discount\"\n    - rowgroup:\n      - row \"PI-2627-000002 DC/2611/0207 \u20b946,200 \u2014\":\n        - cell \"PI-2627-000002\":\n          - link \"PI-2627-000002\":\n            - /url: \"#/invoices/PI-2627-000002\"\n        - cell \"DC/2611/0207\"\n        - cell \"\u20b946,200\"\n        - cell \"\u2014\"\n  - term: Payment amount\n  - definition: \u20b946,200\n  - term: Bank reference\n  - definition: UTR000001\n  - term: Value date\n  - definition: 21 Dec 2026\n  - term: Settled\n  - definition: 28 Nov 2026\n  - group: Record or correct this payment\n  - heading \"Western Industrial Supplies\" [level=2]\n  - paragraph: PAY-2627-000004 \u00b7 NEFT \u00b7 Settled by the bank\n  - paragraph: Settled on 28 Nov 2026; its invoices are paid.\n  - table:\n    - rowgroup:\n      - row \"Invoice Supplier's number Allocated Discount\":\n        - columnheader \"Invoice\"\n        - columnheader \"Supplier's number\"\n        - columnheader \"Allocated\"\n        - columnheader \"Discount\"\n    - rowgroup:\n      - row \"PI-2627-000003 WIS/2611/0031 \u20b92,661 \u2014\":\n        - cell \"PI-2627-000003\":\n          - link \"PI-2627-000003\":\n            - /url: \"#/invoices/PI-2627-000003\"\n        - cell \"WIS/2611/0031\"\n        - cell \"\u20b92,661\"\n        - cell \"\u2014\"\n  - term: Payment amount\n  - definition: \u20b92,661\n  - term: Bank reference\n  - definition: UTR000004\n  - term: Value date\n  - definition: 21 Dec 2026\n  - term: Settled\n  - definition: 28 Nov 2026\n  - group: Record or correct this payment\n  - heading \"Import the bank statement\" [level=2]\n  - paragraph: CSV with a date, bank reference or narration carrying the payment number, and debit/credit amounts. Each debit settles its own payment; a credit is kept for a person.\n  - text: Bank statement CSV\n  - button \"Bank statement CSV\"\n  - button \"Import and reconcile\"\n  - status\n  - heading \"Run details\" [level=2]\n  - term: Total to pay\n  - definition: \u20b91,91,917\n  - term: Run date\n  - definition: 21 Dec 2026\n  - term: Payments\n  - definition: 4 payments\n  - term: Approval rule\n  - definition: Payment approval rule PAY-01, version 1\n  - paragraph:\n    - link \"Open reconciliation\":\n      - /url: \"#/reconciliation\"\n    - text: for received-not-invoiced, supplier statements and the same open bank lines.\n- status\n"
     ]
   },
   {
@@ -156,7 +31,7 @@
     "title": "The IT services company (Brightwave) through all 13 steps in a browser: services, a serialised laptop, two-way match",
     "requirement": "Phase 1 done-when: both demo companies run through all 13 steps in the browser; services are confirmed by the requester and matched two ways; a serialised item is received with its serial; each step by its own person",
     "status": "FAIL",
-    "seconds": 103.9,
+    "seconds": 102.8,
     "metrics": {
       "approvers per request": {
         "REQ-BLR-2627-00001": [
@@ -171,27 +46,19 @@
           "depthead"
         ]
       },
-      "steps taken at screens": 46,
-      "plan steps shown": "12 of 13",
-      "checks passed / failed": "47 / 1",
+      "steps taken at screens": 32,
+      "plan steps shown": "8 of 13",
+      "checks passed / failed": "39 / 0",
       "transcript and screenshots": "evals/results/journeys/brightwave.md"
     },
     "findings": [
       {
         "severity": "high",
-        "text": "brightwave: one payment per supplier: the platform says ['SUP-001', 'SUP-002'], the dataset's answer is ['SUP-001', 'SUP-002', 'SUP-005']"
-      },
-      {
-        "severity": "high",
-        "text": "brightwave: stopped after 'chooses the bank's statement and clicks Import the bank statement': AssertionError: Locator expected to contain text 'The bank has paid'"
-      },
-      {
-        "severity": "medium",
-        "text": "brightwave: the browser reported: ['itsupport: console error: Failed to load resource: the server responded with a status of 403 (Forbidden)', 'itsupport: console error: Failed to load resource: the server responded with a status of 403 (Forbidden)']"
+        "text": "brightwave: stopped after 'clicks Record acknowledgement on PO-BLR-2627-00002: each line on the date ordered, and how the supplier confirmed': TimeoutError: Locator.click: Timeout 30000ms exceeded."
       }
     ],
     "notes": [
-      "Traceback (most recent call last):\n  File \"C:\\CBC\\PR to PO\\.claude\\worktrees\\release-fixes\\evals\\e46_brightwave_walk.py\", line 697, in _run\n    expect(page.locator(\"#appContent .fs-note\")).to_contain_text(\"The bank has paid\")\n  File \"C:\\CBC\\PR to PO\\backend\\.venv\\Lib\\site-packages\\playwright\\sync_api\\_generated.py\", line 14961, in to_contain_text\n    self._sync(\n  File \"C:\\CBC\\PR to PO\\backend\\.venv\\Lib\\site-packages\\playwright\\_impl\\_sync_base.py\", line 111, in _sync\n    return task.result()\n           ^^^^^^^^^^^^^\n  File \"C:\\CBC\\PR to PO\\backend\\.venv\\Lib\\site-packages\\playwright\\_impl\\_assertions.py\", line 303, in to_contain_text\n    await self._expect_impl(\n  File \"C:\\CBC\\PR to PO\\backend\\.venv\\Lib\\site-packages\\playwright\\_impl\\_assertions.py\", line 128, in _expect_impl\n    _record_soft_or_raise(\nAssertionError: Locator expected to contain text 'The bank has paid'\nActual value: None\nError: element(s) not found \nCall log:\n  - Expect \"to_contain_text\" locator(\"#appContent .fs-note\") with timeout 20000ms\n  - waiting for locator(\"#appContent .fs-note\")\n\nAria snapshot:\n- link \"Skip to the content\":\n  - /url: \"#appContent\"\n- navigation \"Main menu\":\n  - text: ProcureOS Purchase to pay Home\n  - group \"Home\":\n    - link \"\ueac4 My work\":\n      - /url: \"#/my-work\"\n    - link \"\uf02c Dashboard\":\n      - /url: \"#/dashboard\"\n    - link \"\ueaed Assistant\":\n      - /url: \"#/assistant\"\n    - link \"\uebea Agent trail\":\n      - /url: \"#/trail\"\n    - link \"\uea35 Notifications\":\n      - /url: \"#/notification-history\"\n    - link \"\ueabf Help\":\n      - /url: \"#/help\"\n  - text: Buy\n  - group \"Buy\":\n    - link \"\uedfd Purchase orders\":\n      - /url: \"#/purchase-orders\"\n  - text: Approvals\n  - group \"Approvals\":\n    - link \"\uebaa Decisions\":\n      - /url: \"#/decisions\"\n    - link \"\uecc6 Exceptions\":\n      - /url: \"#/exceptions\"\n    - link \"\uf016 Control tower\":\n      - /url: \"#/control-tower\"\n  - text: Pay\n  - group \"Pay\":\n    - link \"\ueb67 Invoices\":\n      - /url: \"#/invoices\"\n    - link \"\uea84 Payments\":\n      - /url: \"#/payments\"\n    - link \"\uebc2 Reconciliation\":\n      - /url: \"#/reconciliation\"\n    - link \"\uef51 Close\":\n      - /url: \"#/close\"\n  - text: Masters\n  - group \"Masters\":\n    - link \"\uea4e Suppliers\":\n      - /url: \"#/vendors\"\n  - link \"\ued58 Admin\":\n    - /url: /admin/\n- banner:\n  - text: Brightwave Technologies Private Limited Data as of 21 Dec\n  - search:\n    - textbox \"Search requests, orders and suppliers\":\n      - /placeholder: Search requests, orders, suppliers\u2026\n  - button \"Ask ProcureOS\"\n  - button \"Switch to dark theme\"\n  - button \"Notifications\"\n  - button \"Rohan Kapoor Finance\"\n- main:\n  - link \"Payments\":\n    - /url: \"#/payments\"\n  - heading \"PR-2627-0001\" [level=1]\n  - paragraph: Paid \u00b7 \u20b987,025 \u00b7 run date 21 Dec 2026 \u00b7 Payment approval rule PAY-01, version 1\n  - list \"Where this payment run is\": Approval Bank file Settlement\n  - strong: \"Now:\"\n  - text: The bank has settled every payment.\n  - group \"Payment run actions\":\n    - text: Only the actions your role may take are shown.\n    - button \"Show the bank file\"\n    - button \"Download the bank file\"\n  - status\n  - heading \"Approval chain\" [level=2]\n  - paragraph: Each person decides in order; the server enforces segregation of duties.\n  - list:\n    - listitem: Farah Khan Approved cfo\n  - heading \"Bangalore IT Distributors Pvt Ltd\" [level=2]\n  - paragraph: PAY-2627-000001 \u00b7 NEFT \u00b7 Settled by the bank\n  - paragraph: Settled on 28 Nov 2026; its invoices are paid.\n  - table:\n    - rowgroup:\n      - row \"Invoice Supplier's number Allocated Discount\":\n        - columnheader \"Invoice\"\n        - columnheader \"Supplier's number\"\n        - columnheader \"Allocated\"\n        - columnheader \"Discount\"\n    - rowgroup:\n      - row \"PI-2627-000002 BITD/2611/2201 \u20b973,160 \u2014\":\n        - cell \"PI-2627-000002\":\n          - link \"PI-2627-000002\":\n            - /url: \"#/invoices/PI-2627-000002\"\n        - cell \"BITD/2611/2201\"\n        - cell \"\u20b973,160\"\n        - cell \"\u2014\"\n  - term: Payment amount\n  - definition: \u20b973,160\n  - term: Bank reference\n  - definition: UTR000001\n  - term: Value date\n  - definition: 21 Dec 2026\n  - term: Settled\n  - definition: 28 Nov 2026\n  - group: Record or correct this payment\n  - heading \"Chennai Tech Resellers Pvt Ltd\" [level=2]\n  - paragraph: PAY-2627-000002 \u00b7 NEFT \u00b7 Settled by the bank\n  - paragraph: Settled on 28 Nov 2026; its invoices are paid.\n  - table:\n    - rowgroup:\n      - row \"Invoice Supplier's number Allocated Discount\":\n        - columnheader \"Invoice\"\n        - columnheader \"Supplier's number\"\n        - columnheader \"Allocated\"\n        - columnheader \"Discount\"\n    - rowgroup:\n      - row \"PI-2627-000003 HDS/2611/0042 \u20b913,865 \u2014\":\n        - cell \"PI-2627-000003\":\n          - link \"PI-2627-000003\":\n            - /url: \"#/invoices/PI-2627-000003\"\n        - cell \"HDS/2611/0042\"\n        - cell \"\u20b913,865\"\n        - cell \"\u2014\"\n  - term: Payment amount\n  - definition: \u20b913,865\n  - term: Bank reference\n  - definition: UTR000002\n  - term: Value date\n  - definition: 21 Dec 2026\n  - term: Settled\n  - definition: 28 Nov 2026\n  - group: Record or correct this payment\n  - heading \"Import the bank statement\" [level=2]\n  - paragraph: CSV with a date, bank reference or narration carrying the payment number, and debit/credit amounts. Each debit settles its own payment; a credit is kept for a person.\n  - text: Bank statement CSV\n  - button \"Bank statement CSV\"\n  - button \"Import and reconcile\"\n  - status\n  - heading \"Run details\" [level=2]\n  - term: Total to pay\n  - definition: \u20b987,025\n  - term: Run date\n  - definition: 21 Dec 2026\n  - term: Payments\n  - definition: 2 payments\n  - term: Approval rule\n  - definition: Payment approval rule PAY-01, version 1\n  - paragraph:\n    - link \"Open reconciliation\":\n      - /url: \"#/reconciliation\"\n    - text: for received-not-invoiced, supplier statements and the same open bank lines.\n- status\n"
+      "Traceback (most recent call last):\n  File \"C:\\CBC\\PR to PO\\.claude\\worktrees\\release-fixes\\evals\\e46_brightwave_walk.py\", line 532, in _run\n    page.locator(\"#poAck\").click()\n  File \"C:\\CBC\\PR to PO\\backend\\.venv\\Lib\\site-packages\\playwright\\sync_api\\_generated.py\", line 11021, in click\n    self._sync(\n  File \"C:\\CBC\\PR to PO\\backend\\.venv\\Lib\\site-packages\\playwright\\_impl\\_sync_base.py\", line 111, in _sync\n    return task.result()\n           ^^^^^^^^^^^^^\n  File \"C:\\CBC\\PR to PO\\backend\\.venv\\Lib\\site-packages\\playwright\\_impl\\_locator.py\", line 174, in click\n    return await self._frame._click(self._selector, strict=True, **params)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"C:\\CBC\\PR to PO\\backend\\.venv\\Lib\\site-packages\\playwright\\_impl\\_frame.py\", line 598, in _click\n    await self._channel.send(\"click\", self._timeout, locals_to_params(locals()))\nplaywright._impl._errors.TimeoutError: Locator.click: Timeout 30000ms exceeded.\nCall log:\n  - waiting for locator(\"#poAck\")\n    - locator resolved to <button id=\"poAck\" type=\"button\" class=\"btn btn-primary\">Record the confirmation</button>\n  - attempting click action\n    - waiting for element to be visible, enabled and stable\n    - element is visible, enabled and stable\n    - scrolling into view if needed\n    - done scrolling\n  - element was detached from the DOM, retrying\n    - locator resolved to <button id=\"poAck\" type=\"button\" class=\"btn btn-primary\">Record the confirmation</button>\n  - attempting click action\n    2 \u00d7 waiting for element to be visible, enabled and stable\n      - element is not visible\n    - retrying click action\n    - waiting 20ms\n    2 \u00d7 waiting for element to be visible, enabled and stable\n      - element is not visible\n    - retrying click action\n      - waiting 100ms\n    56 \u00d7 waiting for element to be visible, enabled and stable\n       - element is not visible\n     - retrying click action\n       - waiting 500ms\n\n"
     ]
   }
 ]

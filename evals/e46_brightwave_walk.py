@@ -694,7 +694,7 @@ def _run(ctx: Any) -> Outcome:  # noqa: C901 - one story, step by step
             with d.step("finance", "chooses the bank's statement and clicks Import the bank statement") as page:
                 page.set_input_files("#stmtFile", str(statement))
                 page.locator("#importStmt").click()
-                expect(page.locator("#appContent .fs-note")).to_contain_text("The bank has paid")
+                expect(page.locator("#appContent")).to_contain_text("The bank has settled every payment")
             d.sync()
             with d.step("employee", "sees in the notifications that the orders are paid and closed") as page:
                 d.go("employee", "my-work")
