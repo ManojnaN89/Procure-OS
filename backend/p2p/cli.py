@@ -648,8 +648,8 @@ def main(argv: list[str] | None = None) -> int:
                 ]
             else:
                 sourced = service.sweep(db, args.tenant, as_of=today, dispatch=not args.no_send)
-        for done in sourced:
-            info = service.summary(done)
+        for sourcing_result in sourced:
+            info = service.summary(sourcing_result)
             print(
                 f"{info['request']}: {info['contract']} on contract, {info['rfq']} to quote, {info['manual']} for a buyer; "
                 f"RFQs {', '.join(info['rfqs']) or '-'}; {info['emails_sent']} emails sent; "

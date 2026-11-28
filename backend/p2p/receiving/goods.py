@@ -112,7 +112,9 @@ def conflict_of(db: Session, po: dict[str, Any], user_id: int, *, requester_may:
             text("select acted_by from po_approval_step where po_no = :p and acted_by is not null"), {"p": po["no"]}
         )
     }
-    requester = db.execute(text("select coalesce(requester, owner_code) from request where no = :r"), {"r": po["request_no"]}).scalar()
+    requester = db.execute(
+        text("select coalesce(requester, owner_code) from request where no = :r"), {"r": po["request_no"]}
+    ).scalar()
     if me == po["buyer"]:
         return "the buyer who ordered cannot also receive the goods"
     if me in approvers:
@@ -899,7 +901,9 @@ def tell_requesters(db: Session, tenant: str, gr_no: str, *, inspected: bool = F
         wanted = {str(r["request_no"]) for r in rows if r["request_no"]}
         people: dict[str, list[Any]] = {}
         for request_no in sorted(wanted):
-            who = db.execute(text("select coalesce(requester, owner_code) from request where no = :r"), {"r": request_no}).scalar()
+            who = db.execute(
+                text("select coalesce(requester, owner_code) from request where no = :r"), {"r": request_no}
+            ).scalar()
             people.setdefault(str(who) if who else "", []).append(request_no)
         recipients = [(code, mine) for code, mine in people.items() if code]
         if po["buyer"] and str(po["buyer"]) not in {c for c, _ in recipients}:
