@@ -1139,7 +1139,7 @@ const InvoicesView = {
         ${rows.map((row) => `<tr><td>${this.esc(row.section)}<div class="cell-muted text-xs">${this.esc(row.section_code)}</div></td><td>${formatMoney(row.base)}</td><td>${this.rate(row.rate)}</td><td>${formatMoney(row.amount)}</td><td class="cell-muted text-xs">${this.esc(row.words)}</td></tr>`).join("")}
       </tbody></table></div><p class="help">Confirm or correct these rows on <a href="#/payments">Payments → TDS to confirm</a>. A proposed row holds the invoice out of a payment run.</p>` });
       UI.enhanceTables(box);
-    } catch { /* the invoice itself is still useful when the tax view is refused */ }
+    } catch { if (document.body.contains(box)) box.innerHTML = `<p class="help">The tax at source for this invoice could not load. The rest of the invoice is unaffected; reload to try again.</p>`; }
   },
 
   async loadInvoiceTrace(container, id) {
