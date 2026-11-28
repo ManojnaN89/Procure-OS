@@ -35,10 +35,11 @@ const BomsView = {
     let payload;
     try {
       payload = await API.getJSON("/api/bom");
-    } catch {
+    } catch (error) {
       if (mine !== this.seq) return;
       const body = document.getElementById("bomBody");
-      if (body) {
+      if (body && error && error.status === 403) body.innerHTML = UI.noAccess({ what: "the bills of material", error });
+      else if (body) {
         body.innerHTML = UI.errorState({
           title: "The bills of material could not load",
           text: "Reload the page to try again. If it still fails, the ERP master may not be reachable from this company yet.",
@@ -155,7 +156,7 @@ const BomsView = {
         <td>
           <button type="button" class="bom-toggle" data-code="${Master.esc(code)}" data-index="${index}"
             aria-expanded="false" aria-controls="${detailId}" style="${this.TOGGLE_STYLE}">
-            <i class="ti ti-chevron-right" aria-hidden="true" style="font-size:14px;color:var(--color-text-muted);flex-shrink:0;"></i>
+            <i class="ti ti-chevron-right" aria-hidden="true" style="font-size:var(--text-base);color:var(--color-text-muted);flex-shrink:0;"></i>
             <span style="min-width:0;">
               <span class="doc-no" style="font-weight:var(--weight-medium);">${Master.esc(code)}</span>
               <span class="cell-muted" style="display:block;">${Master.esc(name)}</span>

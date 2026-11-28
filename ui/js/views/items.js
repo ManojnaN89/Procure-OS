@@ -73,7 +73,7 @@ const Master = {
 
   /** The sentence that says nobody edits this data on the screen (a block of its own: Locations uses it in its header). */
   readOnly(what) {
-    return `<div class="cell-muted" style="font-size:11.5px;margin-top:4px;">Read-only: ${this.esc(what)}</div>`;
+    return `<div class="cell-muted u-text-xs" style="margin-top:var(--space-1);">Read-only: ${this.esc(what)}</div>`;
   },
 
   /** A value the API sent, or a quiet dash where it sent nothing. `render` formats the value; the default escapes it. */
@@ -174,13 +174,13 @@ const Master = {
     const indent = Math.min(6, Math.max(0, row.level - 1)) * this.INDENT;
     const label = this.esc(row.name || row.code || "this part");
     const toggle = row.has_children
-      ? `<button type="button" class="bom-node-toggle" aria-expanded="true" aria-label="Hide the parts under ${label}" style="${this.TOGGLE_STYLE}"><i class="ti ti-chevron-down" aria-hidden="true" style="font-size:13px;"></i></button>`
+      ? `<button type="button" class="bom-node-toggle" aria-expanded="true" aria-label="Hide the parts under ${label}" style="${this.TOGGLE_STYLE}"><i class="ti ti-chevron-down" aria-hidden="true" style="font-size:var(--text-sm);"></i></button>`
       : `<span aria-hidden="true" style="display:inline-block;width:18px;flex-shrink:0;"></span>`;
     const name = row.code
       ? `<a href="#/items/${encodeURIComponent(row.code)}">${label}</a>`
       : label;
     const code = row.code
-      ? `<span class="cell-muted doc-no" style="font-size:11px;">${this.esc(row.code)}</span>`
+      ? `<span class="cell-muted doc-no u-text-xs">${this.esc(row.code)}</span>`
       : "";
     return `<tr data-path="${this.esc(row.path)}" data-level="${this.esc(row.level)}">
       <td class="cell-muted nowrap"><span class="doc-no">${this.esc(row.path)}</span></td>
@@ -333,9 +333,9 @@ const ItemsView = {
     let payload;
     try {
       payload = await API.getJSON(`/api/masters/items?${params.toString()}`);
-    } catch {
+    } catch (error) {
       if (mine !== this.seq) return;
-      body.innerHTML = UI.errorState({
+      body.innerHTML = error && error.status === 403 ? UI.noAccess({ what: "the items", error }) : UI.errorState({
         title: "The items could not load",
         text: "Reload the page to try again. If it still fails, the ERP master may not be reachable from this company yet.",
       });
@@ -382,7 +382,7 @@ const ItemsView = {
     body.innerHTML = `
       <div class="table-wrap" id="tableWrap">
         <table class="data-table">
-          <thead><tr><th>Item</th><th>Make and level</th><th>Lead and lot</th><th>On hand</th><th>Standard price</th><th>BOM</th></tr></thead>
+          <thead><tr><th>Item</th><th>Make and level</th><th>Lead and lot</th><th>On hand</th><th>Standard price</th></tr></thead>
           <tbody>
             ${this.rows.map((item) => this.row(item)).join("")}
           </tbody>
@@ -448,7 +448,7 @@ const ItemsView = {
       : `${Master.qty(item.lead_days)} <span class="cell-muted">${Number(item.lead_days) === 1 ? "day" : "days"}</span>`;
     // a unit it is bought in that is not the unit it is held in is worth saying here, not only on the item
     const buys = item.purchase_uom && item.purchase_uom !== item.base_uom
-      ? `<div class="cell-muted" style="font-size:11px;">Buys in ${Master.esc(item.purchase_uom)}</div>`
+      ? `<div class="cell-muted u-text-xs">Buys in ${Master.esc(item.purchase_uom)}</div>`
       : "";
     // Six columns instead of nine: category and buy unit sit with the item, the level with make or buy, the lot with
     // its lead time. Every field the API sent is still on the row, and each cell is labelled for the phone layout.
@@ -458,11 +458,10 @@ const ItemsView = {
         <div class="cell-muted">${Master.esc(item.name || "")}</div>
         <div class="help">${Master.dash(item.category_code)}${buys}</div>
       </td>
-      <td>${Master.badge(item.make_or_buy)}<div class="help">Level ${Master.dash(item.low_level_code, (value) => Master.qty(value))}</div></td>
+      <td>${Master.badge(item.make_or_buy)}<div class="help">Level ${Master.dash(item.low_level_code, (value) => Master.qty(value))}${made || this.hasBom(item) ? ` · Bill of materials: ${bomCell}` : ""}</div></td>
       <td>${lead}<div class="help">Lot ${this.measured(item.lot_size_min, item.base_uom)}</div></td>
       <td>${this.measured(item.on_hand, item.base_uom)}</td>
       <td>${item.standard_price === null || item.standard_price === undefined ? `<span class="cell-muted">&mdash;</span>` : formatCurrency(item.standard_price)}</td>
-      <td>${bomCell}</td>
     </tr>`;
   },
 
@@ -480,9 +479,10 @@ const ItemsView = {
     let item;
     try {
       item = await API.getJSON(`/api/masters/items/${encodeURIComponent(code)}${query}`);
-    } catch {
+    } catch (error) {
       const body = document.getElementById("itemBody");
-      if (body) {
+      if (body && error && error.status === 403) body.innerHTML = UI.noAccess({ what: "this item", error });
+      else if (body) {
         body.innerHTML = UI.errorState({
           title: "That item could not load",
           text: "It may not be in the master the ERP sent, or the code in the address is not right.",

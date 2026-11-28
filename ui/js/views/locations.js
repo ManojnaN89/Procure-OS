@@ -25,7 +25,8 @@ const LocationsView = {
     const body = document.getElementById("locationBody");
     if (!body) return;
     if (locations.status !== "fulfilled") {
-      body.innerHTML = UI.errorState({ title: "Locations could not load", text: "The ERP master may not be reachable from this company yet. Reload to try again." });
+      const error = locations.reason;
+      body.innerHTML = error && error.status === 403 ? UI.noAccess({ what: "the locations", error }) : UI.errorState({ title: "Locations could not load", text: "The ERP master may not be reachable from this company yet. Reload to try again." });
       return;
     }
     const payload = locations.value;
@@ -40,7 +41,7 @@ const LocationsView = {
       // by side, with quarantine and blocked stock kept apart in the drilldown.
       body.innerHTML = `<p class="cell-muted" role="status">${plural(rows.length, escapeHtml(Labels.term("location").toLowerCase()))}</p>
       <div class="table-wrap" id="tableWrap"><table class="data-table">
-        <thead><tr><th>${escapeHtml(Labels.term("location"))}</th><th>City and state</th><th>${escapeHtml(Labels.term("org_unit").toUpperCase())}</th><th>${escapeHtml(Labels.term("store", 2).toUpperCase())}</th><th>${escapeHtml(Labels.term("item", 2))} and usable stock</th><th></th></tr></thead>
+        <thead><tr><th>${escapeHtml(Labels.term("location"))}</th><th>${escapeHtml(Labels.term("org_unit"))}</th><th>${escapeHtml(Labels.term("store", 2))}</th><th>${escapeHtml(Labels.term("item", 2))} and usable stock</th><th></th></tr></thead>
         <tbody>${rows.map((place) => this.row(place, org)).join("")}</tbody>
       </table></div>
       <p class="help">Usable stock is the ERP's on-hand figure. Quarantine and blocked stock are held apart; open a place to see them separately.</p>`;
@@ -57,13 +58,13 @@ const LocationsView = {
   row(place, org) {
     const unit = org.units.find((candidate) => candidate.location_code === place.code);
     const stores = org.stores.filter((store) => store.location_code === place.code);
+    const distinct = stores.filter((store) => store.name !== place.name && !(unit && store.name === unit.name));
     const items = Array.isArray(place.items) ? place.items.length : place.items;
     const stock = place.on_hand_usably ?? place.on_hand_usable ?? place.on_hand ?? place.usable_stock ?? place.stock_on_hand;
     return `<tr>
-      <td><span class="doc-no">${escapeHtml(place.code)}</span><div class="cell-muted">${escapeHtml(place.name || "—")}</div><div class="help">${UI.pill(Labels.kind(place.type), "info")}</div></td>
-      <td>${escapeHtml(place.city || "—")}${place.state_code || place.state ? `<div class="help">${escapeHtml(place.state_code || place.state)}</div>` : ""}</td>
-      <td>${unit ? `${escapeHtml(unit.code)}<div class="help">${escapeHtml(unit.name)}</div>` : "—"}</td>
-      <td>${stores.length ? stores.map((store) => escapeHtml(store.name)).join(", ") : "—"}</td>
+      <td><span class="doc-no">${escapeHtml(place.code)}</span><div class="cell-muted">${escapeHtml(place.name || "—")}</div><div class="help">${UI.pill(Labels.kind(place.type), "info")} ${escapeHtml([place.city, place.state_code || place.state].filter(Boolean).join(", "))}</div></td>
+      <td>${unit && unit.name !== place.name ? escapeHtml(unit.name) : `<span class="cell-muted">${unit ? "Same name" : "—"}</span>`}</td>
+      <td>${distinct.length ? distinct.map((store) => escapeHtml(store.name)).join(", ") : `<span class="cell-muted">${stores.length ? "Same name" : "—"}</span>`}</td>
       <td>${items === null || items === undefined ? "—" : escapeHtml(`${items} ${Labels.term("item", items).toLowerCase()}`)}<div class="help">${Master.qty(stock)} usable</div></td>
       <td><button type="button" class="btn btn-sm" data-location="${escapeHtml(place.code)}" data-name="${escapeHtml(place.name || place.code)}" aria-label="View stock at ${escapeHtml(place.name || place.code)}">View stock</button></td>
     </tr>`;
