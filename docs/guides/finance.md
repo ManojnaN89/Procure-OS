@@ -39,7 +39,7 @@ If AP asked to pay a blocked invoice anyway, you may decide a tax or arithmetic 
 
 ## Notes
 
-A credit or debit note enters **received**; another person with `invoice.approve` approves it. Approved notes are netted in the supplier's next payment, linked notes first then oldest, never below zero; the rest waits.
+A credit or debit note enters **received**; another person who may approve invoices approves it. Approved notes are netted in the supplier's next payment, linked notes first then oldest, never below zero; the rest waits.
 
 ## What you cannot do
 
