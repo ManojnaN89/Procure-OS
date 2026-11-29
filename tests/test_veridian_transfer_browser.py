@@ -4,7 +4,7 @@ From backend/, run: python -m pytest -q ../tests/test_veridian_transfer_browser.
 """
 
 from collections.abc import Iterator
-from datetime import date, timedelta
+from datetime import timedelta
 from decimal import Decimal
 
 import pytest
@@ -34,7 +34,7 @@ LOT_DETAILS = (
 @pytest.fixture(scope="module", autouse=True)
 def _seed_day() -> Iterator[None]:
     previous = business_today() if today_is_pinned() else None
-    pin_today(date(2026, 11, 23))
+    pin_today(business_today())  # the company is made on the real day and its lots are dated from it; the server follows
     try:
         yield
     finally:
