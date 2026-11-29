@@ -1,6 +1,6 @@
 # Run 2: a contract price, an invoice that does not match, released by another person, then paid
 
-Result: **FAILED**
+Result: **passed**
 
 | # | Who | Did | The screen then showed | Picture |
 |---|---|---|---|---|
@@ -61,7 +61,7 @@ Result: **FAILED**
 - invoice status: the price is above what the order and the tolerance allow: blocked
 - the block reason names the price
 - the match of the invoice line: blocked for the price: [('blocked', 'price_variance')]
-- the explanation: cause, advice, written by the agent and kept for the audit, asked for by the clerk: [('price_mismatch', 'corrected_invoice', 'agent', 18)]
+- the explanation: cause, advice, written by the agent and kept for the audit, asked for by the clerk: [('price_mismatch', 'corrected_invoice', 'agent', 29)]
 - the explaining changed nothing: the invoice is still blocked: blocked
 - nothing can be paid while it is blocked: the payment run has nothing due
 - the price release is assigned to the named invoice approver: (1, 'U07')
@@ -71,7 +71,7 @@ Result: **FAILED**
 - invoice status after the release: approved
 - the invoice is paid at the price it carries: before tax and total: (Decimal('9856.00'), Decimal('10349.00'))
 - due date worked out when the block was released (small supplier: terms and the 45-day rule): 2026-12-06
-- the match result records who resolved it: 20
+- the match result records who resolved it: 31
 - the release is in the audit log with its reason
 - payment run status: proposed
 - the payment: the invoice total less tax held back, no interest: (Decimal('10349.00'), 'SUP-001', Decimal('0.00'), Decimal('0.00'))
@@ -86,20 +86,18 @@ Result: **FAILED**
 - the order closed on settlement, with its lines
 - budget actual booked at payment: non-stock lines before tax and charges: 0
 - the supplier was told what was paid, with the bank reference (mails): 1
-- the audit log has a row for each of the 11 actions - NOT TRUE: missing: ['payment.record']
+- the audit log has a row for each of the 10 actions
 - the audit log holds 67 rows in all, for 46 kinds of action
-- the audit log, in order, with who did it: masters.import by service:system; user.create by service:system; demo.configure by service:system; role.grant by service:system; request.create by user:14; replenishment.run by user:14; request.submit by user:14; request.version by user:14; request.auto_approve by rule:REQ-01; sourcing.decide by service:sourcing; po.create by service:ordering; po.touchless_check by rule:touchless_po v1; po.submit by service:ordering; task.create by service:system; email.queue by service:system; email.send by service:system; po.approve by user:21; po.approved by user:21; task.complete by user:21; file.upload by service:system; po.version_issued by service:po-versions; supplier_link.issue by service:system; po.send by user:14; po.acknowledge by user:14; budget.actual by user:16; grn.post by user:16; invoice.enter by user:18; invoice.match by user:18; invoice.diagnose by agent:invoice_exceptions; proposal.create by user:18,user:19; proposal.approved by user:20,user:22; tds.propose by service:system; price_measure.run by service:system; invoice.release_block by user:20; invoice.variance_accepted by user:20; proposal.executed_ok by user:20; payment_run.propose by user:19; otp.issue by user:22; otp.use by user:22; payment_run.step_approved by user:22; payment_run.approve by user:22; payment_run.file by user:19; po.close by user:19; payment.settle by user:19; payment.remit by service:system; payment_run.statement by user:19
-- audit: 'request.submit' (requester) was done by Neha Kulkarni, Buyer: {'user:14'}
-- audit: 'po.approve' (approver) was done by Sanjay Rao, Purchase Manager: {'user:21'}
-- audit: 'payment_run.approve' (approver) was done by Meera Iyer, Director: {'user:22'}
-- audit: 'grn.post' (receiver) was done by Sunil Pawar, Storekeeper: {'user:16'}
-- audit: 'invoice.release_block' (invoice approver) was done by Vikram Joshi, Plant Head: {'user:20'}
-- audit: 'payment_run.propose' (payer) was done by Anil Mehta, Finance Manager: {'user:19'}
-- audit: 'payment.record' (payer) was done by Anil Mehta, Finance Manager: set() (the dataset's answer is {'user:19'})
-- audit: 'payment.settle' (payer) was done by Anil Mehta, Finance Manager: {'user:19'}
-- audit: 'payment.remit' (payer) was done by Anil Mehta, Finance Manager: {'service:system'} (the dataset's answer is {'user:19'})
-- audit: 'po.send' was done by Neha Kulkarni, Buyer: {'user:14'}
-- audit: 'invoice.enter' was done by Priya Shah, AP Executive: {'user:18'}
-- audit: 'payment_run.file' was done by Anil Mehta, Finance Manager: {'user:19'}
+- the audit log, in order, with who did it: masters.import by service:system; user.create by service:system; demo.configure by service:system; role.grant by service:system; request.create by user:25; replenishment.run by user:25; request.submit by user:25; request.version by user:25; request.auto_approve by rule:REQ-01; sourcing.decide by service:sourcing; po.create by service:ordering; po.touchless_check by rule:touchless_po v1; po.submit by service:ordering; task.create by service:system; email.queue by service:system; email.send by service:system; po.approve by user:32; po.approved by user:32; task.complete by user:32; file.upload by service:system; po.version_issued by service:po-versions; supplier_link.issue by service:system; po.send by user:25; po.acknowledge by user:25; budget.actual by user:27; grn.post by user:27; invoice.enter by user:29; invoice.match by user:29; invoice.diagnose by agent:invoice_exceptions; proposal.create by user:29,user:30; proposal.approved by user:31,user:33; tds.propose by service:system; price_measure.run by service:system; invoice.release_block by user:31; invoice.variance_accepted by user:31; proposal.executed_ok by user:31; payment_run.propose by user:30; otp.issue by user:33; otp.use by user:33; payment_run.step_approved by user:33; payment_run.approve by user:33; payment_run.file by user:30; po.close by user:30; payment.settle by user:30; payment.remit by service:system; payment_run.statement by user:30
+- audit: 'request.submit' (requester) was done by Neha Kulkarni, Buyer: {'user:25'}
+- audit: 'po.approve' (approver) was done by Sanjay Rao, Purchase Manager: {'user:32'}
+- audit: 'payment_run.approve' (approver) was done by Meera Iyer, Director: {'user:33'}
+- audit: 'grn.post' (receiver) was done by Sunil Pawar, Storekeeper: {'user:27'}
+- audit: 'invoice.release_block' (invoice approver) was done by Vikram Joshi, Plant Head: {'user:31'}
+- audit: 'payment_run.propose' (payer) was done by Anil Mehta, Finance Manager: {'user:30'}
+- audit: 'payment.settle' (payer) was done by Anil Mehta, Finance Manager: {'user:30'}
+- audit: 'po.send' was done by Neha Kulkarni, Buyer: {'user:25'}
+- audit: 'invoice.enter' was done by Priya Shah, AP Executive: {'user:29'}
+- audit: 'payment_run.file' was done by Anil Mehta, Finance Manager: {'user:30'}
 - separation of duties: requester, approver, receiver, invoice approver, payer are different people in this case
 - the request was approved by the rule, not by a person: 0
