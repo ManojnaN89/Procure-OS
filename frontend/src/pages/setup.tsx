@@ -99,6 +99,26 @@ const TAB_GROUPS: {
 	},
 ];
 
+// What each section is for, said once above it, so the page makes its point before the controls.
+const ABOUT: Record<string, string> = {
+	people: "Who works here, which roles they hold and what they may approve.",
+	roles: "What each role is allowed to do. One role at a time.",
+	approvers: "Which roles and heads of department approve requests.",
+	chains: "Who approves a request, by its value, kind of spend and place.",
+	route: "How each line is bought: contract, quotation, direct or emergency.",
+	selection: "How the best quotation is picked and when a line is split.",
+	touchless: "When an order may go out without a buyer touching it.",
+	"forward-buy": "When to buy ahead of need to save on price.",
+	thresholds: "How far above the market a price may be before it is queried.",
+	"non-po": "Which bills may be paid without a purchase order.",
+	single: "Items that may be bought from one supplier only.",
+	policies: "The company's settings and tolerances.",
+	history: "Every setup change, who made it and why.",
+	golive: "What is ready and what still blocks going live.",
+};
+// Reading screens: nothing here changes, so they need no reason.
+const READ_ONLY = ["history", "golive"];
+
 export function SetupPage() {
 	const me = useMe();
 	const groups = TAB_GROUPS.map((g) => ({
@@ -127,8 +147,8 @@ export function SetupPage() {
 			<PageTitle sub="Who the people are and what they may do, who approves what, how things are bought, and the company's policies. Every change is logged with its reason.">
 				Company setup
 			</PageTitle>
-			<Card className="mb-4">
-				<CardBody>
+			{READ_ONLY.includes(active) ? null : (
+				<div className="mb-4 rounded-lg border border-border bg-background px-4 py-2 shadow-xs">
 					<Field label="Reason for the change you are about to make (needed for every change)">
 						<Input
 							id="change-reason"
@@ -138,8 +158,8 @@ export function SetupPage() {
 							placeholder="For example: new buyer joined, tolerance reviewed with finance"
 						/>
 					</Field>
-				</CardBody>
-			</Card>
+				</div>
+			)}
 			{error ? (
 				<p role="alert" className="mb-3 text-sm text-danger-text">
 					{error}
@@ -189,6 +209,13 @@ export function SetupPage() {
 					</div>
 				</nav>
 				<TabPanel id="setup" tab={active} className="min-w-0">
+					{ABOUT[active] ? (
+						<p className="mb-3 text-sm text-muted-foreground">
+							{groups.find((g) => g.tabs.some((t) => t.id === active))?.title}
+							{" · "}
+							{ABOUT[active]}
+						</p>
+					) : null}
 					{active === "people" ? <PeopleTab {...shared} /> : null}
 					{active === "roles" ? <RolesTab {...shared} /> : null}
 					{active === "approvers" ? <Approvers {...shared} /> : null}
