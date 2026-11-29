@@ -48,7 +48,7 @@ function verdict(e: Evaluation): Verdict {
 	const head = subject ? `${name} ${subject}` : name;
 	if (typeof out.goes_ahead === "boolean") {
 		const why = typeof out.why === "string" ? out.why : "";
-		const spoken = why.replace(/[a-z]+(?:_[a-z]+)+/g, (w) =>
+		const spoken = why.replace(/\b[a-z]+(?:_[a-z]+)+\b/g, (w) =>
 			w.replaceAll("_", " "),
 		);
 		const sentence = spoken.charAt(0).toUpperCase() + spoken.slice(1);
