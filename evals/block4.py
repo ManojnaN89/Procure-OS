@@ -581,6 +581,22 @@ class Co(s2.Co):
                     return code.group(1), found
         return None, found
 
+    def release_holds(self, request_no: str) -> None:
+        """A consolidation proposal (WP10) may hold an approved line to be bought with another of its lane. These
+        scenarios buy each request on its own order, so the buyer rejects the proposal and the line is ordered."""
+        from p2p.platform import sod
+        from p2p.sourcing import consolidation
+
+        held = [int(x[0]) for x in self.q("select distinct proposal_id from consolidation_line where request_no = :r "
+                                          "and state = 'held'", r=request_no)]  # fmt: skip
+        if not held:
+            return
+        actor = sod.user(self.user_id(self.buyer()))
+        with lib.owner_session(self.slug) as session:
+            for proposal in held:
+                consolidation.reject(session, proposal, actor, "eval: this request is bought on its own")
+        self.work()
+
     # ---- the quotation path (spec 3.2) ----
     def quotation_order(self, check: b.Checker, kg: int, price: str, label: str) -> str:
         """Q(kg, price): production asks, the director approves in the app, the RFQ goes out, the buyer types the quotes
@@ -626,6 +642,7 @@ class Co(s2.Co):
             self.call(self.designation("Plant Head"), "POST", f"/api/admin/proposals/{answer['proposal_id']}/approve", {})
         check(r.status_code == 200, f"{label}: award of {rfq}: {r.status_code} {r.text[:200]}")
         self.work()
+        self.release_holds(no)
         orders = [x[0] for x in self.q("select distinct po_no from po_line where request_no = :r order by 1", r=no)]
         if not check(len(orders) == 1, f"{label}: request {no} gave orders {orders}, expected one (award "
                      f"{r.status_code} {r.text[:200]}; rfq {self.qd('select status from rfq where no = :n', n=rfq)}; "
@@ -654,6 +671,7 @@ class Co(s2.Co):
         self.call(buyer, "POST", f"/api/requisitions/{no}/submit", {"override_reason": f"{label}: a separate case"})
         self.approve(no)
         self.work()
+        self.release_holds(no)
         orders = [x[0] for x in self.q("select distinct po_no from po_line where request_no = :r order by 1", r=no)]
         check(len(orders) == 1, f"{label}: request {no} gave orders {orders}, expected one from the contract")
         return str(orders[0]) if orders else ""

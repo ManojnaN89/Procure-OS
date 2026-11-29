@@ -156,6 +156,14 @@ def run(ctx: lib.Ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
         ),
         {"a": by_buyer, "b": removed_later, "loc": lib.location()},
     )
+    for n in (1, 2):  # an advance is paid only once a person approved its request (block 12)
+        db.execute(
+            text(
+                "insert into advance_request (po_no, po_version, pct, gross, taxable, status, requested_by, approved_by) "
+                "values (:p, 1, 100, 1180, 1000, 'approved', 'E52', 'E52')"
+            ),
+            {"p": f"E52-ADV-{n}"},
+        )
     db.commit()
     advanced = {a["supplier_code"] for a in runs.due_advances(db)}
     named = {a["supplier_code"] for a in runs.due_advances(db, ["E52-ADV-1"])}
@@ -164,6 +172,7 @@ def run(ctx: lib.Ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
     )
     if by_buyer in advanced or named or removed_later not in advanced:
         out.find("high", f"advances: {advanced}, named {named}; only {removed_later} has a verified account")
+    db.execute(text("delete from advance_request where po_no like 'E52-ADV-%'"))
     db.execute(text("delete from po where no like 'E52-ADV-%'"))
     db.commit()
 
@@ -308,7 +317,9 @@ def run(ctx: lib.Ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
         or file_text is not None or not voided or voided.get("file_voided") is not True
     ):  # fmt: skip
         out.find("high", f"run {run1} after {removed_later}'s bank changed: {status}, {total}, {left}, file "
-                         f"{'kept' if file_text else 'void'}, audit {voided}; the oracle {want_left}")  # fmt: skip
+                         f"{'kept' if file_text else 'void'}, audit {voided}; the oracle {want_left}; account now "
+                         f"{account_of(removed_later)}, proposals "
+                         f"{db.execute(text('select id, status, execution from proposal order by id desc limit 3')).all()}")  # fmt: skip
     file1b = runs.generate_file(db, run1, finance)
     accounts_b = {ln["account_no"] for ln in csv.DictReader(io.StringIO(file1b))}
     if accounts_b != {dataset_bank[c]["account_no"] for c in want_left}:
