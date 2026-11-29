@@ -84,12 +84,12 @@ const ReturnsView = {
     const body = rows.length
       ? rows.map((hold) => `<tr data-hold="${this.esc(hold.id)}">
           <td><input type="radio" name="holdChoice" value="${this.esc(hold.id)}" aria-label="Select hold ${this.esc(hold.id)}"></td>
-          <td>${this.esc(hold.item_name)}<div class="cell-muted doc-no">${this.esc(hold.item_code)}</div></td>
+          <td>${this.esc(hold.item_name)}<div class="cell-muted doc-no">${this.esc(hold.item_code)} · hold ${this.esc(hold.id)}</div></td>
           <td>${ReceivingView.place(hold.location_code)}</td>
           <td class="u-nowrap">${ReceivingView.qualityPill(hold.quality)}</td>
           <td class="num">${this.esc(formatQty(hold.qty))}</td><td class="num">${this.esc(formatQty(hold.left_qty))}</td>
           <td>${this.esc(hold.reason)}</td>
-          <td>${hold.gr_no ? `<a class="doc-no u-nowrap" href="#/receiving/${encodeURIComponent(hold.gr_no)}">${this.esc(hold.gr_no)}</a> <span class="u-nowrap">line ${this.esc(hold.gr_line_no)}</span>` : this.esc(this.SOURCES[hold.source] || hold.source)}<div class="cell-muted">${formatDate(hold.held_at)}${hold.reference ? ` · ${this.esc(hold.reference)}` : ""}</div></td>
+          <td>${hold.gr_no ? `<a class="doc-no u-nowrap" href="#/receiving/${encodeURIComponent(hold.gr_no)}">${this.esc(hold.gr_no)}</a> <span class="u-nowrap">line ${this.esc(hold.gr_line_no)}</span>` : `${this.esc(this.SOURCES[hold.source] || hold.source)}${hold.reference ? ` <span class="doc-no u-nowrap">${this.esc(hold.reference)}</span>` : ""}`}<div class="cell-muted">${formatDate(hold.held_at)}${hold.gr_no && hold.reference ? ` · ${this.esc(hold.reference)}` : ""}</div></td>
         </tr>`).join("")
       : `<tr><td colspan="8" class="cell-muted">${this.esc(result.reason || "No stock is held")}</td></tr>`;
     return `<section class="card">
