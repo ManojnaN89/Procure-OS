@@ -524,7 +524,9 @@ export function History() {
 									<Td label="Approved by">{actorName(c.approved_by_name)}</Td>
 									<Td label="What">
 										{areaName(c.area)}
-										<div className="text-xs text-muted-foreground">{c.area} · {c.key}</div>
+										<div className="text-xs text-muted-foreground">
+											{c.area} · {c.key}
+										</div>
 									</Td>
 									<Td label="Was">{valueText(plainValue(c.old_value))}</Td>
 									<Td label="Now">{valueText(plainValue(c.new_value))}</Td>
