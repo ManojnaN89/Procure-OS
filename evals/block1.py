@@ -1187,7 +1187,7 @@ class Company:
         status = ""
         for _ in range(6):
             status = str(self.one("select status from request where no = :n", n=no) or "")
-            if status == "draft":
+            if status in ("draft", "returned"):  # a submitted request whose lines the store cut comes back (returned)
                 buyer = self.holders("buyer")[0]
                 r = self.call(buyer, "POST", f"/api/requisitions/{no}/submit", {})
                 if r.status_code == 409 and "repeat" in r.text.lower():

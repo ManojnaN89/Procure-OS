@@ -63,7 +63,7 @@ def _run(ctx: Any) -> Outcome:
     lib.capture_mail()
     client = TestClient(app)
 
-    apex = s2.Co("apex", PREFIX, client)
+    apex = s2.Co("apex", PREFIX, client, submit=True)  # Q3 expects its shortfall on a new request, not merged into a draft
     st, rank = s2.start2(apex, check)
     bw = s2.Co("brightwave", PREFIX, client)
     bst, _ = s2.start2(bw, check)
@@ -178,16 +178,21 @@ def _q1(check: b.Checker, co: s2.Co, st: s2.Stock) -> None:
         check(r.status_code == want, f"Q1: a decision with {what} answered {r.status_code}, expected {want}")
     check(co.snapshot2() == snap, "Q1: refused decisions changed something")
     mo2 = co.request_of("MO-2")
+    held_before = b.dec(co.observe2().get(("MO-2", "RM-07"), {}).get("reserved") or 0)
     r = co.decide(store, lot["id"], "14", "6", "Seal face check passed; six with a cut lip")
     body = b.js(r)
     st.decide("RM-07", CKN, "quarantine", Decimal(14), Decimal(6))
     co.confirm_checks()
     check(r.status_code == 200, f"Q1: the decision answered {r.status_code}: {r.text[:200]}")
-    mo2_no = dict((lbl, n) for lbl, n, _ in co.mr_labels()).get("MO-2")
     now = {k: {i: b.dec(q) for i, q in (v or {}).items()} for k, v in (body.get("reserved_now") or {}).items()}
     check(b.dec(body.get("left_qty")) == 0 and body.get("blocked_hold_id") is not None
-          and now == {mo2_no: {"RM-07": Decimal(14)}}, f"Q1: the decision answered {body}, expected left 0, a blocked "
-          f"hold and reserved_now {{{mo2_no}: {{RM-07: 14}}}}")  # fmt: skip
+          and now == {}, f"Q1: the decision answered {body}, expected left 0, a blocked hold and nothing set aside "
+          "by the decision itself")  # fmt: skip
+    # D-4: stock handed on by a decision is set aside only when the store confirms the check it proposes, so the
+    # decision's own answer names no reservation; the 14 are checked on MO-2's line after the confirmation (agree2 below)
+    mo2_rm07 = co.observe2().get(("MO-2", "RM-07"), {}).get("reserved")
+    check(mo2_rm07 is not None and b.dec(mo2_rm07) == held_before + 14,
+          f"Q1: after the store confirmed, MO-2's RM-07 set aside {mo2_rm07}, expected {held_before} + 14")  # fmt: skip
     check(co.audit_count("stock.hold_decide") == decides0 + 1, "Q1: the decision is not audited once")
     obs = st.observe2()
     check((obs[("MO-2", "RM-07")]["reserved"], obs[("MO-2", "RM-07")]["requested"]) == (Decimal(24), Decimal(76))

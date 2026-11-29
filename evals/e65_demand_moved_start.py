@@ -88,8 +88,11 @@ def _run(ctx: Any) -> Outcome:  # noqa: C901 - one scenario, step by step
     adm_requests = bw.request_of(b.ADM)
     audit0, tasks0 = b.audit_counts(bw), b.task_ids(bw)
     answers = bw.import_files(raw)
+    bw.confirm_checks()  # the import proposes the new request's check; the storekeeper answers it (D-4)
     summary = b.summary_of(answers)
     eff = plant.apply(parsed)
+    # the storekeeper answered the new request's check above, which buys what is short (the licences) at once
+    plant.store_check()
     b.check_import(check, bw, "B4", plant, eff, summary, audit0, tasks0)
     b.agree(check, "B4", plant, bw)
     after_import = plant.observe()
@@ -119,8 +122,8 @@ def _run(ctx: Any) -> Outcome:  # noqa: C901 - one scenario, step by step
     check(bw.store_check().status_code == 200, "B4: Run store check failed")
     made = plant.store_check()
     b.agree(check, "B4 after the next store check", plant, bw)
-    check(made == {(b.ADM + "#2", "SW-01"): Decimal(2)}, f"B4: the oracle's next check buys {made} (self-check)",
-          "medium")  # fmt: skip
+    check(made == {}, f"B4: the oracle's next check buys {made}, the licences were bought when the store confirmed "
+          "the new request's check (self-check)", "medium")  # fmt: skip
     sw = [x for x in b.lines_buying(bw, b.ADM + "#2", "SW-01") if x["status"] != "cancelled"]
     check(
         len(sw) == 1 and b.D(sw[0]["buys"]) == 2 and b.day(sw[0]["need_by"]) == date(2026, 11, 30),

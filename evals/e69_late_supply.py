@@ -367,7 +367,8 @@ def _t4(check: b.Checker, co: s2.Co) -> None:
     states = []
     for d, risk in ((date(2026, 12, 4), 0), (date(2026, 12, 7), 50)):
         taken = co.run_job(d)
-        co.confirm_checks()
+        with b.on_day(d):  # the storekeeper answers on that day: the late-supply evaluation reads the business date
+            co.confirm_checks()
         check(taken >= 1, f"T4: the store_check job did not run on {d}")
         st.today = d
         st.store_check(None, automatic=True)
@@ -378,7 +379,8 @@ def _t4(check: b.Checker, co: s2.Co) -> None:
             s2.agree2(check, f"T4 on {d}", st, co)
             states.append(co.observe2())
         check(bool(_cases_for(co, po)) == bool(risk), f"T4 {d}: late-supply case open {bool(_cases_for(co, po))}, "
-              f"expected {bool(risk)}")  # fmt: skip
+              f"expected {bool(risk)} (cases {[(c['task_id'], c['status'], c['outcome'], c['closed_at']) for c in co.risks()]}"
+              f", order {po})")  # fmt: skip
     s2.truth_check(check, co, "T4-overdue", states, None)
 
 
