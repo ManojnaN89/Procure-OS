@@ -127,6 +127,19 @@ MATRIX = [
 READERS = {
     "/api/invoices": {"Admin", "Approver", "AP", "Finance"},  # invoice.view, invoice.match or invoice.approve
     "/api/invoice-drafts": {"Admin", "AP", "Finance"},  # invoice.view or invoice.book: the AP desk's intake drafts
+    # AP-01: each screen group asks for its own permissions (permissions.py SCREENS), so a role whose work does not touch
+    # the screen is refused, not served the company's data.
+    "/api/rfqs": {"Admin", "Buyer", "Approver"},
+    "/api/purchase-orders": {"Admin", "Buyer", "Approver", "Store", "AP", "Finance"},
+    "/api/receipts": {"Admin", "Buyer", "Store", "Quality"},
+    "/api/control-tower": {"Admin", "Buyer", "Approver", "Finance"},
+    "/api/kpis": {"Admin", "Buyer", "Approver", "Finance"},
+    "/api/receiving/waiting": {"Admin", "Buyer", "Store", "Quality"},
+    "/api/vendors": {"Admin", "Buyer", "Approver", "AP", "Finance"},
+    "/api/trail": {"Admin", "Approver", "Finance"},
+    "/api/requisitions": {"Admin", "Requester", "Buyer", "Approver", "Store", "Quality"},
+    "/api/inventory": {"Admin", "Requester", "Buyer", "Approver", "Store", "Quality"},
+    "/api/export/requests": {"Admin", "Requester", "Buyer", "Approver", "Store", "Quality"},
 }
 
 READS = [
