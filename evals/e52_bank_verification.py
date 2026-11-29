@@ -306,15 +306,15 @@ def run(ctx: lib.Ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
     left = dict(db.execute(text("select supplier_code, amount from payment where run_no = :r"), {"r": run1}).all())
     want_left = {c: v for c, v in want_paid.items() if c != removed_later}
     voided = db.execute(
-        text("select after from audit_event where action = 'payment_run.supplier_removed' and entity_id = :r"),
-        {"r": run1},
+        text("select after from audit_event where action = 'payment_run.supplier_removed' and entity_id = :s"),
+        {"s": removed_later},  # the audit names the supplier and the runs it left; the void file is file_text null
     ).scalar()
     out.metrics["run 1 after the change: status / total / oracle / file void"] = (
         f"{status} / {total} / {sum(want_left.values())} / {file_text is None}"
     )
     if (
         status != "approved" or left != want_left or D(total) != sum(left.values()) or D(total) != sum(want_left.values())
-        or file_text is not None or not voided or voided.get("file_voided") is not True
+        or file_text is not None or not voided or run1 not in voided.get("runs", [])
     ):  # fmt: skip
         out.find("high", f"run {run1} after {removed_later}'s bank changed: {status}, {total}, {left}, file "
                          f"{'kept' if file_text else 'void'}, audit {voided}; the oracle {want_left}; account now "
@@ -435,6 +435,7 @@ def _mutations(
     runs._bank_ok = lambda *a, **k: (True, None)
     try:
         db.execute(text("delete from payment_allocation where invoice_no = 'E52-SUP-005'"))  # rolled back below
+        db.execute(text("update invoice set in_run = null where no = 'E52-SUP-005'"))  # an invoice in a run is not due again
         planned = {d["supplier_code"] for d in runs.due_invoices(db, lib.TODAY)}
         results["an unverified account is planned"] = "caught" if "SUP-005" in planned else "NOT caught"
     finally:

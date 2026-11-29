@@ -29,6 +29,7 @@ import env
 import lib
 import material_intake
 import yaml
+from sqlalchemy import text
 from lib import Outcome
 
 ID = "E54"
@@ -297,9 +298,25 @@ def _run(ctx: Any) -> Outcome:
     )
 
     # ---- building blocks ----------------------------------------------------------------------------------------------
+    def free_stock(item: str) -> Decimal:
+        """On hand at the plant and not set aside: the store check sets it aside, so the case asks for it as well and
+        the shortfall draft is the quantity the case names."""
+        on = db.execute(
+            text("select coalesce(sum(on_hand), 0) from stock_level where item_code = :i and location_code = 'PLT-CKN'"),
+            {"i": item},
+        ).scalar_one()
+        held = db.execute(
+            text(
+                "select coalesce(sum(reserved_qty), 0) from material_request_line where status = 'open' "
+                "and item_code = :i and location_code = 'PLT-CKN'"
+            ),
+            {"i": item},
+        ).scalar_one()
+        return max(Decimal(on) - Decimal(held), Decimal(0))
+
     def request(item: str, qty: str) -> str:
         body = {
-            "lines": [{"item_code": item, "qty": qty}],
+            "lines": [{"item_code": item, "qty": str(Decimal(qty) + free_stock(item))}],
             "need_by": NEED_BY,
             "location": "PLT-CKN",
             "reason": "E54",
