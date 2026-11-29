@@ -102,9 +102,7 @@ const SettingsView = {
     { key: "signal_check_interval_minutes", label: "Background check interval", suffix: "minutes", group: "Alerts" },
     { key: "risk_score_medium_cutoff", label: "Risk score: medium starts at", suffix: "points of 100", group: "Supplier risk" },
     { key: "risk_score_high_cutoff", label: "Risk score: high starts at", suffix: "points of 100", group: "Supplier risk" },
-    { key: "currency_preset", label: "Currency", suffix: "symbol and number format", group: "Display", isSelect: true, options: [
-      { value: "INR", label: "India (₹)" }, { value: "USD", label: "United States ($)" }, { value: "EUR", label: "Eurozone (€)" }, { value: "GBP", label: "United Kingdom (£)" },
-    ] },
+    { key: "currency_preset", label: "Currency", suffix: "Every amount is shown in rupees with lakh and crore grouping. A supplier's other currency belongs to the document, not to this display.", group: "Display", readOnly: "India (₹)" },
     { key: "launch_in_focus_mode", label: "Launch in Focus mode", suffix: "open Focus mode instead of My work", group: "Display", isBoolean: true },
     { key: "assistant_enabled", label: "Assistant", suffix: "answer questions about requests, quotations, orders and stock", group: "App behaviour", isBoolean: true },
     { key: "replenishment_department", label: "Department for automatic requests", suffix: "its head approves them, for example LOG", group: "App behaviour", isText: true },
@@ -139,6 +137,9 @@ const SettingsView = {
     const current = String(value ?? "");
     const helpId = `setting-help-${field.key}`;
     let control;
+    if (field.readOnly) {
+      return `<div class="field"><span class="label">${this.esc(field.label)}</span><div id="setting-readonly-${field.key}" aria-describedby="${helpId}">${this.esc(field.readOnly)}</div><span class="help" id="${helpId}">${this.esc(field.suffix)}</span></div>`;
+    }
     if (field.isBoolean) {
       control = `<select data-key="${field.key}" aria-describedby="${helpId}"><option value="true"${current.toLowerCase() === "true" ? " selected" : ""}>Enabled</option><option value="false"${current.toLowerCase() === "false" ? " selected" : ""}>Disabled</option></select>`;
     } else if (field.isSelect) {
