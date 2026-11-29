@@ -623,3 +623,20 @@ def test_two_storekeepers_confirming_the_same_check_at_once_set_stock_aside_once
         ).scalar_one()
     )
     assert reserved <= free
+
+
+def test_a_check_proposed_for_one_item_keeps_the_other_lines_of_the_check_it_replaces(world: World) -> None:
+    # given MO-1's check waits with a line for every item
+    _orders(world, {"MO-1": (NEED, MO1)})
+    waiting = _propose(world)
+    items = {ln["item_code"] for ln in waiting["lines"]}  # type: ignore[union-attr]
+    assert len(items) > 1
+
+    # when the stock of one item moves and the system proposes a check for that item alone
+    stock_check.propose(world.db, tenant=world.slug, places=[("RM-01", CKN)], trigger="change")
+
+    # then the one check now waiting still has every line, so none is left without a proposal
+    checks = stock_check.pending(world.db)
+    assert len(checks) == 1
+    assert {ln["item_code"] for ln in checks[0]["lines"]} == items  # type: ignore[union-attr]
+    assert checks[0]["no"] != waiting["no"]

@@ -203,6 +203,24 @@ def _open_rows(
     ]
 
 
+def _unanswered_lines(db: Session, rows: list[dict[str, Any]], *, location: str | None) -> list[dict[str, Any]]:
+    """A request that already has a proposal waiting gets its fresh one for every open line, not just the lines at the
+    places that moved: the new proposal replaces the old, so lines left out would lose their check altogether."""
+    waiting = {
+        str(r[0])
+        for r in db.execute(
+            text("select distinct mr_no from stock_check where status = 'proposed' and mr_no = any(:m)"),
+            {"m": sorted({r["mr_no"] for r in rows})},
+        )
+    }
+    have = {r["id"] for r in rows}
+    return [
+        r
+        for r in _open_rows(db, places=None, location=location, only_mr=None)
+        if r["mr_no"] in waiting and r["id"] not in have
+    ]
+
+
 def _store(db: Session, mr_no: str, planned: list[Planned], *, as_of: date, trigger: str, submit: bool | None) -> str:
     """Write one proposal for a material request, superseding the one it replaces. Returns its number."""
     db.execute(
@@ -276,6 +294,7 @@ def propose(
     if not rows:
         db.commit()
         return result
+    rows += _unanswered_lines(db, rows, location=location)
     planned = _snapshot(db, actor, rows, as_of)
     by_mr: dict[str, list[Planned]] = {}
     for p in planned:
