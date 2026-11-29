@@ -20,7 +20,7 @@ from p2p.ai_steps.adapters import RawResponse
 from p2p.ai_steps.gateway import Gateway
 from p2p.invoices import service as invoices
 from p2p.main import app
-from p2p.platform import ui_api, users
+from p2p.platform import reference, ui_api, users
 
 D = Decimal
 client = TestClient(app)
@@ -44,6 +44,7 @@ def gateway(*turns: str) -> tuple[Gateway, Scripted]:
 @pytest.fixture
 def books(store: Session) -> Session:  # noqa: F811
     """The receiving world plus an invoice number series and the company's match tolerances."""
+    reference.load_tds_sections(store)  # the tax-at-source table is data; a booking reads it (no code fallback)
     store.execute(
         text(
             "insert into number_series (document_type, prefix, scope, format, reset) "
