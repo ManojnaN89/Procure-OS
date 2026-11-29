@@ -127,7 +127,7 @@ def make_request(check: b.Checker, co: k.Co, by: str, item: str, qty: int, loc: 
     no = co.purchase_request(by, body, check, label)
     if not no:
         return ""
-    r = co.call(co.login("buyer"), "POST", f"/api/requisitions/{no}/submit", {"override_reason": f"{label}: a separate case"})
+    r = co.call(co.buyer(), "POST", f"/api/requisitions/{no}/submit", {"override_reason": f"{label}: a separate case"})
     check(r.status_code == 200, f"{label}: submitting {no} answered {r.status_code} {r.text[:200]}")
     co.work()
     return no

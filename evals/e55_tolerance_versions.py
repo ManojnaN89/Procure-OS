@@ -19,6 +19,7 @@ Brightwave's version 2 (1 Jan 2027, IT hardware rupee tolerance 1000) is not use
 own versions. Two broken rules (the latest version instead of the dated one; the version not stored) must be told apart.
 """
 
+import hashlib
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
@@ -249,7 +250,7 @@ def enter(
     data = invoices.InvoiceIn(
         supplier_code=po["supplier_code"], supplier_invoice_no=number, invoice_date=day - timedelta(days=2), type="invoice",
         supplier_gstin=po["supplier_gstin"] or None, buyer_gstin=po["buyer_gstin"] or None,
-        place_of_supply=(po["buyer_gstin"] or "")[:2] or None, irn=("E" * 64) if irn else None, ack_no=None, ack_date=None,
+        place_of_supply=(po["buyer_gstin"] or "")[:2] or None, irn=hashlib.sha256(number.encode()).hexdigest() if irn else None, ack_no=None, ack_date=None,
         eway_bill_no=None, reverse_charge=False, channel="email", received_at=datetime.combine(day, time(11, 0), IST),
         taxable=taxable, cgst=half, sgst=half, igst=igst, cess=D(0), round_off=total - exact, total=total,
         ref_invoice_no=None,

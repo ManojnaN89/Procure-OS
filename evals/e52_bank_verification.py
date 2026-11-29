@@ -16,7 +16,7 @@ each.
 
 import csv
 import io
-from datetime import timedelta
+from datetime import UTC, datetime, time, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -84,6 +84,7 @@ def run(ctx: lib.Ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
         insert(db, "invoice", r, {
             "no": no, "status": "approved", "payment_block": "none", "due_date": lib.TODAY + timedelta(days=2),
             "invoice_date": lib.TODAY - timedelta(days=40), "received_on": lib.TODAY - timedelta(days=30),
+            "booked_at": datetime.combine(lib.TODAY - timedelta(days=29), time(10, 0), tzinfo=UTC),  # AP booked it (a run pays only booked invoices)
             "supplier_invoice_no": f"E52/{code}", "irn": None, "ack_no": None, "fy": "2026-27", "dedupe_key": f"E52{code}",
         })  # fmt: skip
         planted[code] = (no, D(r["total"]))

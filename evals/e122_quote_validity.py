@@ -65,6 +65,7 @@ def _run(ctx: Any) -> Outcome:
         apex = s.Co6("apex", PREFIX, client, box)
         s.pin(s.TODAY)
         apex.work()
+        bw.work()  # the other company's own reset mail goes out before the baseline, not as a leak
         start = apex.mark()
         oracle = s.Oracle6(apex)
         m = k.Mutations()
