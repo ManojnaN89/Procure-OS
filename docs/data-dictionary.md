@@ -639,7 +639,7 @@ the day, the place, the orders, the bill versions, the working week) and its sta
 it belongs to, the date it is needed, the figures the netting used (gross, usable `on_hand`, acknowledged `incoming` that
 arrives by that date, `safety`), what came out (`net`, `planned_qty`, `order_by`, `lead_days`) and the unit.
 
-The arithmetic (`formulas/mrp.py`, pure): `net = max(0, gross + safety − usable on hand − incoming in time)`; quarantine
+The arithmetic (`formulas/mrp.py`, pure): `net = max(0, gross + safety − free stock (on hand less what open material requests hold) − incoming in time)`; quarantine
 and blocked stock never cover; lot for lot but never below the minimum lot; the order date is the need date less the lead
 time in the place's working days (its working week and its state's holidays); a MAKE item's planned quantity becomes its
 components' demand at the parent's order date, and a component shared by several parents is netted once, at the earliest
