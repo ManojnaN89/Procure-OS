@@ -256,7 +256,7 @@ def _set_bank(
                 "verified_by = null, verified_at = null where supplier_code = :c"  # a paid payment keeps pointing at its row
             ),
             values,
-        ).rowcount
+        ).rowcount  # type: ignore[attr-defined]
         == 0
     ):
         db.execute(
