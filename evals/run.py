@@ -94,10 +94,14 @@ def main() -> int:
             from p2p.platform import ratelimit
 
             ratelimit.reset()  # wrong links and sign-ins one eval plants must not lock the next one out (429)
+            Outcome.latest = None
             try:
                 outcome: Outcome = mod.run(ctx)
             except Exception:  # noqa: BLE001 - an eval that crashes is a failed eval with the reason
+                seen = Outcome.latest
                 outcome = Outcome(False)
+                if seen is not None:  # keep what it found before it crashed
+                    outcome.findings, outcome.metrics = list(seen.findings), dict(seen.metrics)
                 outcome.findings.append(
                     Finding(
                         "high",

@@ -72,6 +72,7 @@ def _run(ctx: Any) -> Outcome:
         bw = s.Co6("brightwave", PREFIX, client, box)
         apex = s.Co6("apex", PREFIX, client, box)
         s.pin(s.TODAY)
+        bw.work()  # the other company's own reset mail goes out before the baseline, not as a leak
         apex.work()
         start = apex.mark()
         oracle = s.Oracle6(apex)

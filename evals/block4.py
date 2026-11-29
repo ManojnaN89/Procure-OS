@@ -628,7 +628,8 @@ class Co(s2.Co):
         self.work()
         orders = [x[0] for x in self.q("select distinct po_no from po_line where request_no = :r order by 1", r=no)]
         if not check(len(orders) == 1, f"{label}: request {no} gave orders {orders}, expected one (award "
-                     f"{r.status_code} {r.text[:200]}; rfq {self.qd('select status from rfq where no = :n', n=rfq)})"):
+                     f"{r.status_code} {r.text[:200]}; rfq {self.qd('select status from rfq where no = :n', n=rfq)}; "
+                     f"latest tasks {[(x['kind'], x['status']) for x in self.qd('select kind, status from task order by id desc limit 4')]})"):
             return ""
         po = orders[0]
         p, ln = self.po_row(po), self.po_line1(po)

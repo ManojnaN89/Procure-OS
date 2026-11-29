@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 import env
 from p2p.platform import mail, reference, routing, tenants, users
@@ -42,6 +42,10 @@ class Outcome:
     metrics: dict[str, Any] = field(default_factory=dict)
     findings: list[Finding] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+    latest: ClassVar["Outcome | None"] = None  # the newest one made: what an eval that crashes had found by then
+
+    def __post_init__(self) -> None:
+        Outcome.latest = self
 
     def find(self, severity: str, message: str) -> None:
         self.findings.append(Finding(severity, message))
