@@ -157,8 +157,8 @@ const InvoicesView = {
   async renderList(container) {
     // the action area stays in the page for every role; a role that may not enter an invoice reads who does
     const actions = this.canBook()
-      ? `<button type="button" class="btn" id="uploadInvoice"><i class="ti ti-upload" aria-hidden="true"></i>Upload an invoice</button>
-         <button type="button" class="btn btn-primary" id="newInvoice"><i class="ti ti-plus" aria-hidden="true"></i>Enter an invoice</button>
+      ? `<button type="button" class="btn btn-primary" id="uploadInvoice"><i class="ti ti-upload" aria-hidden="true"></i>Upload an invoice</button>
+         <button type="button" class="btn" id="newInvoice"><i class="ti ti-plus" aria-hidden="true"></i>Enter an invoice</button>
          <input type="file" id="invFile" accept=".pdf,.png,.jpg,.jpeg,.tif,.tiff,.bmp" class="sr-only" aria-label="Invoice document">`
       : `<span class="help">Only AP enters an invoice</span>`;
     container.innerHTML = `
