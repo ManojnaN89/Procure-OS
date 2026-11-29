@@ -319,7 +319,7 @@ def run(ctx: lib.Ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
         out.find("high", f"run {run1} after {removed_later}'s bank changed: {status}, {total}, {left}, file "
                          f"{'kept' if file_text else 'void'}, audit {voided}; the oracle {want_left}; account now "
                          f"{account_of(removed_later)}, proposals "
-                         f"{db.execute(text('select id, status, execution from proposal order by id desc limit 3')).all()}")  # fmt: skip
+                         f"{db.execute(text('select id, status, execution, result from proposal order by id desc limit 3')).all()}")  # fmt: skip
     file1b = runs.generate_file(db, run1, finance)
     accounts_b = {ln["account_no"] for ln in csv.DictReader(io.StringIO(file1b))}
     if accounts_b != {dataset_bank[c]["account_no"] for c in want_left}:

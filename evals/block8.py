@@ -543,6 +543,12 @@ class Co8(t.Co7):
         check(got == want and self.po_row(po).get("supplier_code") == SUP,
               f"{label}: precondition: {po} of {self.po_row(po).get('supplier_code')} has lines {sorted(got, key=str)}; "
               f"the spec's P is {sorted(want, key=str)} on {SUP}", "medium")  # fmt: skip
+        # The spec's P predates the store check: its lines serve no production need, so a supplier's later date has no
+        # stock effect (K5). The store check now ties the lines to a material request, whose need date is the request's.
+        with lib.owner_session(self.slug) as s_:
+            s_.execute(text("update material_request_line m set need_by = m.need_by + 90 from material_request_buy y "
+                            "where y.mr_line_id = m.id and y.request_no = :r"), {"r": req})  # fmt: skip
+            s_.commit()
         k.approve_ok(check, self, approver, po, 1, f"{label} approve version 1")
         return po
 
@@ -637,8 +643,12 @@ class Co8(t.Co7):
         1's send and po.acknowledged_at the current acknowledgement. Returns whether anything moved."""
         row = self.po_versions(no).get(version, {})
         value = row.get(column)
-        if value is None or ist_day(value) == day:
+        if value is None:
             return False
+        if ist_day(value) == day:  # the version carries the pinned day; po.sent_at (now()) may still be the machine's
+            po_sent = self.one("select sent_at from po where no = :n", n=no) if column == "sent_at" and version == 1 else day
+            if po_sent is None or ist_day(po_sent) == day:
+                return False
         at = datetime.combine(day, time(hour), tzinfo=IST)
         with lib.owner_session(self.slug) as s_:
             s_.execute(text(f"update po_version set {column} = :a where po_no = :n and version = :v"),

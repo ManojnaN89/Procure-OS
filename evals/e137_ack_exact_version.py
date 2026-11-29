@@ -203,7 +203,9 @@ def _k3(out: Outcome, check: b.Checker, co: e.Co8, notes: list[str]) -> tuple[st
     check(want == (1, 1), f"K3: the oracle counts {want} for versions 1 and 2 (precondition (1, 1))", "medium")
     got = _counts_delta(_safe_counts(check, co), base)
     check(got == {"orders": 1, "acks": want[0], "quick_acks": want[1]}, f"K3: supplier scoring of {e.SUP} changed by "
-          f"{got}; the oracle: orders +1, acks +{want[0]}, quick acks +{want[1]} (v1 left out, v2 on time)")  # fmt: skip
+          f"{got}; the oracle: orders +1, acks +{want[0]}, quick acks +{want[1]} (v1 left out, v2 on time); po.sent_at "
+          f"{co.one('select sent_at from po where no = :n', n=po)}, versions sent "
+          f"{[(v, r.get('sent_at')) for v, r in co.po_versions(po).items()]}, base {base}")  # fmt: skip
 
     # Fri 27 Nov: version 3 (not due yet) must not hide version 2's answer
     e.pin(e.NOV27)
