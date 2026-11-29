@@ -208,7 +208,8 @@ def test_veridian_erp_plan_reaches_purchase_order(browser: Browser, veridian: Se
     assert submitted["status"] == "submitted"
     cfo = sign_in(browser, "cfo", writes)
     cfo.goto(f"{URL}/#/requisitions/{pr}")
-    approved = click_post(cfo, "Approve", f"/api/requisitions/{pr}/approve")
+    cfo.get_by_role("button", name="Approve", exact=True).click()  # asks "Are you sure?" in place
+    approved = click_post(cfo, cfo.locator("#approveBtnYes"), f"/api/requisitions/{pr}/approve")
     assert approved["status"] == "approved"
 
     amount = db.execute(text("select total_value from request where no = :pr"), {"pr": pr}).scalar_one()

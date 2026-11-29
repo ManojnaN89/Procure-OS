@@ -456,7 +456,7 @@ const PurchaseOrdersView = {
     }
     // the goods are recorded on Goods receipt, where an order is opened from the list of what is still to come
     if (may.receive) {
-      buttons.push(`<a class="btn btn-primary" id="poReceive" href="#/receiving" aria-label="Receive goods on ${this.esc(po.id)}"><i class="ti ti-package-import" aria-hidden="true"></i>Receive goods</a>`);
+      buttons.push(`<a class="btn btn-primary" id="poReceive" href="#/receiving/${encodeURIComponent(po.id)}" aria-label="Receive goods on ${this.esc(po.id)}"><i class="ti ti-package-import" aria-hidden="true"></i>Receive goods</a>`);
     }
     if (may.resend) buttons.push(btn("poResend", "Send it again", "btn", "ti-mail-forward"));
     if (may.revise) buttons.push(btn("poReviseOpen", "Change the order", "btn", "ti-edit"));
@@ -995,7 +995,10 @@ const PurchaseOrdersView = {
       const body = { version: po.version };
       if (code && code.value.trim()) body.code = code.value.trim();
       if (reason && reason.value.trim()) body.comment = reason.value.trim();
-      act(button, "approve", body, "The order was not approved.");
+      UI.confirmInline(button, {
+        question: `Approve ${po.id}, version ${po.version}, for ${formatMoney(po.total)}?`,
+        onYes: () => act(button, "approve", body, "The order was not approved."),
+      });
     });
     on("poReject", (button) => {
       const reason = document.getElementById("poReason");
@@ -1015,7 +1018,10 @@ const PurchaseOrdersView = {
       if (sent) sent.textContent = `Sent to ${res.data.sent_to}. It works once and expires in ${res.data.expires_minutes} minutes.`;
     }));
 
-    on("poSend", (button) => act(button, "send", {}, "The order was not sent."));
+    on("poSend", (button) => UI.confirmInline(button, {
+      question: `Send ${po.id} to the supplier?`,
+      onYes: () => act(button, "send", {}, "The order was not sent."),
+    }));
     on("poResend", (button) => this.run(button, "poChangeNote", async () => {
       const res = await API.postJSON(url("resend-link"), {});
       if (!res.ok) throw new Error(this.detail(res.data, "The order was not sent again."));

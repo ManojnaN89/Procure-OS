@@ -388,6 +388,7 @@ def test_the_requester_reminds_the_approver_who_approves_less_and_then_several_a
         head.locator(".pickReq").first.check()
         expect(head.locator("#bulkApprove")).to_contain_text("Approve selected (1)")
         head.locator("#bulkApprove").click()
+        head.locator("#bulkApproveYes").click()  # the inline "Are you sure?" answer
         # the list is drawn again once the approval is done: no more boxes to tick, nothing waiting for a decision
         expect(head.locator(".pickReq")).to_have_count(0)
         expect(head.locator("#reqTabs .tab").first).to_be_visible()

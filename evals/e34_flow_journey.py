@@ -468,6 +468,7 @@ def _run(ctx: Any) -> Outcome:
                     page.locator(f"tr[data-id='{no}'] .pickReq").check()
                 expect(page.locator("#bulkApprove")).to_contain_text("Approve selected (2)")
                 page.locator("#bulkApprove").click()
+                page.locator("#bulkApproveYes").click()  # the inline "Are you sure?" answer
                 for no in (r_seal, r_imp):  # nothing is left to decide, so the list shows them approved
                     expect(page.locator(f"#tableWrap tr[data-id='{no}']")).to_contain_text("Approved")
             d.sync()
@@ -651,6 +652,7 @@ def _run(ctx: Any) -> Outcome:
             with d.step("buyer", f"opens {belts_rfq} and clicks Confirm and send") as page:
                 d.go("buyer", f"rfqs/{belts_rfq}")
                 page.locator("#confirmOne").click()
+                page.locator("#confirmOneYes").click()  # the inline "Are you sure?" answer
                 expect(page.locator("#appContent")).to_contain_text("Sending confirmed")
             d.sync()
             work()
@@ -659,6 +661,7 @@ def _run(ctx: Any) -> Outcome:
                 for rfq_no in (seal_rfq, copper_rfq):
                     page.locator(f".sendPick[value='{rfq_no}']").check()
                 page.locator("#confirmSelected").click()
+                page.locator("#confirmSelectedYes").click()  # the inline "Are you sure?" answer
                 expect(page.locator(f".sendPick[value='{seal_rfq}']")).to_have_count(0)
                 expect(page.locator(f".sendPick[value='{copper_rfq}']")).to_have_count(0)
             d.sync()
@@ -759,6 +762,7 @@ def _run(ctx: Any) -> Outcome:
             ) as page:
                 page.locator("#awardReason").fill("The only approved supplier of spares; the line needs the belts")
                 page.locator("#awardBtn").click()
+                page.locator("#awardBtnYes").click()  # the inline "Are you sure?" answer
                 expect(page.locator("#appContent")).to_contain_text("Awarded")
             d.sync()
             c.same(
@@ -795,6 +799,7 @@ def _run(ctx: Any) -> Outcome:
                         suppliers[cheapest]["trade_name"].split()[0]
                     )
                     page.locator("#awardBtn").click()
+                    page.locator("#awardBtnYes").click()  # the inline "Are you sure?" answer
                     expect(page.locator("#appContent")).to_contain_text("Awarded")
                 d.mark(6)
                 d.sync()
@@ -850,6 +855,7 @@ def _run(ctx: Any) -> Outcome:
                 with d.step("purchasemanager", f"checks {no} and clicks Approve") as page:
                     expect(page.locator("#poPdf")).to_be_visible()
                     page.locator("#poApprove").click()
+                    page.locator("#poApproveYes").click()  # the inline "Are you sure?" answer
                     expect(page.locator("#appContent")).to_contain_text("Approved by")
                 d.mark(7)
                 d.sync()
@@ -965,6 +971,7 @@ def _run(ctx: Any) -> Outcome:
                         page.locator("#myWorkPane a", has_text=no).first.click()
                         page.wait_for_load_state("networkidle")
                         page.locator("#poSend").click()
+                        page.locator("#poSendYes").click()  # the inline "Are you sure?" answer
                         expect(page.locator("#appContent")).to_contain_text("Sent to")
                 d.sync()
                 promised = TODAY + timedelta(days=6)

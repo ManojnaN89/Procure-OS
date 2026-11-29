@@ -329,6 +329,7 @@ def _run(ctx: Any) -> Outcome:  # noqa: C901 - one story, step by step
                             expect(page.locator("#myWorkPane")).to_contain_text(no)
                             d.go(key, f"requisitions/{no}")
                             page.locator("#approveBtn").click()
+                            page.locator("#approveBtnYes").click()  # the inline "Are you sure?" answer
                             page.wait_for_load_state("networkidle")
                             # wait until the click is saved before looking up the next approver (bounded)
                             for _ in range(40):
@@ -418,6 +419,7 @@ def _run(ctx: Any) -> Outcome:  # noqa: C901 - one story, step by step
                 if page.locator("#awardReason").count():
                     page.locator("#awardReason").fill("Two quotes; the cheaper one")
                 page.locator("#awardBtn").click()
+                page.locator("#awardBtnYes").click()  # the inline "Are you sure?" answer
                 expect(page.locator("#appContent")).to_contain_text("Awarded")
             d.mark(6)
             d.sync()
@@ -471,6 +473,7 @@ def _run(ctx: Any) -> Outcome:  # noqa: C901 - one story, step by step
                         coded = [m for m in mails_to(f"cfo@{DOMAIN}") if "code is " in m["body"]]
                         page.locator("#poCode").fill(coded[-1]["body"].split("code is ")[1][:6] if coded else "")
                     page.locator("#poApprove").click()
+                    page.locator("#poApproveYes").click()  # the inline "Are you sure?" answer
                     expect(page.locator("#appContent")).to_contain_text("Approved by")
                 d.mark(7)
                 d.sync()
@@ -483,6 +486,7 @@ def _run(ctx: Any) -> Outcome:  # noqa: C901 - one story, step by step
                     expect(content).not_to_contain_text("po.issue")
                     expect(content).not_to_contain_text("autonomy gate")
                     page.locator("#poSend").click()
+                    page.locator("#poSendYes").click()  # the inline "Are you sure?" answer
                     expect(content).to_contain_text("Sent to")
                 d.sync()
 

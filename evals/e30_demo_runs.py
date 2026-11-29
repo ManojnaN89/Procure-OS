@@ -630,6 +630,7 @@ def approve_order(d: Demo, c: Checks, po: str, taxable: Decimal, total: Decimal,
         if igst:
             expect(page.locator("#appContent")).not_to_contain_text("CGST")
         page.locator("#poApprove").click()
+        page.locator("#poApproveYes").click()  # the inline "Are you sure?" answer
         expect(page.locator("#appContent")).to_contain_text(f"Approved by {person('proc_head')} under rule")
     d.sync()
     c.same(
@@ -662,6 +663,7 @@ def send_and_acknowledge(d: Demo, c: Checks, po: str, supplier: str, total: Deci
     )
     with d.step("buyer", "sends the order to the supplier") as page:
         page.locator("#poSend").click()
+        page.locator("#poSendYes").click()  # the inline "Are you sure?" answer
         expect(page.locator("#appContent")).to_contain_text("Sent to")
     d.sync()
     mails = supplier_mails(d, subject=po)
@@ -1489,6 +1491,7 @@ def quotation_to_order(
     with d.step("stores_head", "approves the request") as page:
         expect(page.locator("#appContent")).to_contain_text(req)
         page.locator("#approveBtn").click()
+        page.locator("#approveBtnYes").click()  # the inline "Are you sure?" answer
         expect(page.locator("#appContent")).to_contain_text(f"Approved by {person('stores_head')}")
         page.get_by_text("How this was routed").click()  # the rule is kept with the request and shown on demand
         expect(page.locator("#appContent")).to_contain_text("Approval rule REQ-02")
@@ -1574,6 +1577,7 @@ def quotation_to_order(
         expect(page.locator("#appContent")).to_contain_text("2 of")
         expect(page.locator("#appContent tr", has_text="recommended")).to_contain_text(suppliers[winner]["trade_name"])
         page.locator("#awardBtn").click()
+        page.locator("#awardBtnYes").click()  # the inline "Are you sure?" answer
         expect(page.locator("#appContent")).to_contain_text(f"Supplier selected: {suppliers[winner]['trade_name']}")
     d.sync()
     c.same("RFQ status", one(db, "select status from rfq where no = :n", n=rfq), "awarded")
@@ -2186,6 +2190,7 @@ def run_held_order(d: Demo, c: Checks, co: Company, pick: Pick) -> None:
             csv_suppliers()[supplier]["trade_name"]
         )
         page.locator("#awardBtn").click()
+        page.locator("#awardBtnYes").click()  # the inline "Are you sure?" answer
         expect(page.locator("#appContent")).to_contain_text("Supplier selected")
     d.sync()
     d.work()  # the worker makes the order from the award

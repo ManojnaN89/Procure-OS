@@ -93,6 +93,7 @@ def test_buyer_reviews_sends_quotes_and_awards_packaging_then_planner_confirms_s
     buyer_page.get_by_role("button", name="Preview the letter").click()
     expect(buyer_page.locator("#rfqPreview")).to_contain_text(veridian.packaging_rfq)
     buyer_page.get_by_role("button", name="Confirm and send", exact=True).click()
+    buyer_page.locator("#confirmOneYes").click()  # the inline "Are you sure?" answer
     expect(buyer_page.locator("#confirmOne")).to_have_count(0)
     expect(buyer_page.locator(".page-header")).to_contain_text("Sent")
     buyer_page.locator('#rfqTabs button[data-tab="suppliers"]').click()

@@ -11,6 +11,7 @@
  *   UI.why({title, rule, rows, note})  the rule, its version and the numbers behind a calculated figure
  *   UI.aiCard({title, text, evidence, acceptId, dismissId})  one suggestion, never applied without a person
  *   UI.decisionBar({note, actions})  the one place a screen's decision lives
+ *   UI.confirmInline(button, {question, onYes})  "Are you sure? Yes / Not yet" in place of a button, for approve, send, award
  *   UI.tracePanel({title, rows})  the side panel: where this record came from and what it made
  *   UI.tabs(id, tabs, active)   one page, several jobs: [{key, label, count, hot, html}]; an empty tab is left out
  *   UI.showTabOf(el)            opens the tab an element sits in (before scrolling to it)
@@ -139,6 +140,68 @@ const UI = {
       ${note ? `<div class="decision-bar-note">${note}</div>` : ""}${fields}
       <div class="decision-bar-actions">${actions}</div>
     </div>`;
+  },
+
+  /**
+   * "Are you sure? Yes / Not yet" in place of a button, for the few actions that cannot be taken back (approve, send, award).
+   * The button steps aside, the pair takes its place, focus moves to "Not yet" (the safe answer), Escape is "Not yet" and
+   * focus goes back to the button. Both answers are off while `onYes` runs; if it throws, the message is shown in words
+   * beside the pair and the pair stays for another try. Call it from the button's click handler.
+   */
+  confirmInline(button, { question = "Are you sure?", yesLabel = "Yes", noLabel = "Not yet", yesId = "", noId = "", onYes } = {}) {
+    if (!button || button.dataset.confirming) return null;
+    button.dataset.confirming = "1";
+    // ids for tests and scripts: the button's own id plus Yes / No
+    if (!yesId && button.id) yesId = `${button.id}Yes`;
+    if (!noId && button.id) noId = `${button.id}No`;
+    const group = document.createElement("span");
+    group.className = "btn-row confirm-inline";
+    group.setAttribute("role", "group");
+    group.setAttribute("aria-label", question);
+    group.innerHTML = `<span class="confirm-inline-q">${escapeHtml(question)}</span>
+      <button type="button" class="btn btn-sm btn-primary"${yesId ? ` id="${escapeHtml(yesId)}"` : ""}>${escapeHtml(yesLabel)}</button>
+      <button type="button" class="btn btn-sm"${noId ? ` id="${escapeHtml(noId)}"` : ""}>${escapeHtml(noLabel)}</button>
+      <span class="u-danger u-text-sm confirm-inline-err" role="alert"></span>
+      <span class="sr-only" role="status" aria-live="polite"></span>`;
+    const [yes, no] = group.querySelectorAll("button");
+    const err = group.querySelector(".confirm-inline-err");
+    const live = group.querySelector('[role="status"]');
+    let running = false;
+    const close = (refocus = true) => {
+      group.remove();
+      delete button.dataset.confirming;
+      if (!button.isConnected) return;
+      button.style.display = "";
+      if (refocus && !button.hidden) button.focus();
+    };
+    group.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && !running) { e.preventDefault(); e.stopPropagation(); close(); }
+    });
+    no.addEventListener("click", () => { if (!running) close(); });
+    yes.addEventListener("click", async () => {
+      if (running) return;
+      running = true;
+      yes.disabled = true;
+      no.disabled = true;
+      err.textContent = "";
+      try {
+        await onYes();
+        if (group.isConnected) close(false);
+      } catch (e) {
+        err.textContent = (e && e.message) || "That did not work. Try again.";
+        yes.disabled = false;
+        no.disabled = false;
+        yes.focus();
+      } finally {
+        running = false;
+      }
+    });
+    button.style.display = "none"; // not `hidden`: a screen may show or hide the button itself meanwhile
+    button.after(group);
+    no.focus();
+    // said after it is on the page, so a screen reader announces it
+    setTimeout(() => { live.textContent = `${question} Choose ${yesLabel} or ${noLabel}.`; }, 50);
+    return group;
   },
 
   /** The side panel: where this record came from, and what it made. One entry per step, oldest first. */

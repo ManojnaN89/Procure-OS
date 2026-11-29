@@ -264,7 +264,15 @@ const RfqsView = {
     // the bar now sits in the page shell, which outlives a redraw: wire its click once, not once per redraw
     if (bar.dataset.wired) return;
     bar.dataset.wired = "1";
-    button.addEventListener("click", async () => {
+    button.addEventListener("click", () => {
+      const n = picked().length;
+      if (!n) return;
+      UI.confirmInline(button, {
+        question: `Send ${plural(n, "request")} to their suppliers?`,
+        onYes: () => sendPicked(),
+      });
+    });
+    const sendPicked = async () => {
       const chosen = picked();
       if (!chosen.length) return;
       const box = document.getElementById("confirmNote");
@@ -285,7 +293,7 @@ const RfqsView = {
       } finally {
         button.disabled = false;
       }
-    });
+    };
   },
 
   // A period request: prices for a stretch of time, with no request behind them. A buyer confirms sending as for any RFQ.
@@ -1279,16 +1287,21 @@ const RfqsView = {
     }));
 
     // The award: one supplier per line as ticked, or a split of a line
-    on("awardBtn", async (e) => {
+    on("awardBtn", (e) => {
       const button = e.currentTarget;
-      button.disabled = true;
-      try {
-        await award();
-      } catch {
-        say("awardNote", "The selection was not saved: the server could not be reached. Try again.");
-      } finally {
-        if (button.isConnected) button.disabled = false;
-      }
+      UI.confirmInline(button, {
+        question: `Award ${r.id} as selected?`,
+        onYes: async () => {
+          button.disabled = true;
+          try {
+            await award();
+          } catch {
+            say("awardNote", "The selection was not saved: the server could not be reached. Try again.");
+          } finally {
+            if (button.isConnected) button.disabled = false;
+          }
+        },
+      });
     });
     const award = async () => {
       const choices = {};
@@ -1328,7 +1341,10 @@ const RfqsView = {
         say("awardDecisionMsg", "That did not work: the server could not be reached. Try again.");
       }
     };
-    on("awardApprove", () => { const note = document.getElementById("awardDecisionNote"); decide("approve", { note: note ? note.value : "" }); });
+    on("awardApprove", (e) => UI.confirmInline(e.currentTarget, {
+      question: `Approve the award of ${r.id}?`,
+      onYes: () => { const note = document.getElementById("awardDecisionNote"); return decide("approve", { note: note ? note.value : "" }); },
+    }));
     on("awardReject", () => { const note = document.getElementById("awardDecisionNote"); decide("reject", { reason: note ? note.value : "" }); });
     on("awardWithdraw", () => { const why = document.getElementById("awardWithdrawReason"); decide("withdraw", { reason: why ? why.value : "" }); });
 
@@ -1358,8 +1374,12 @@ const RfqsView = {
         buttons.forEach((btn) => { if (btn.isConnected) btn.disabled = false; });
       }
     };
-    on("confirmOne", (e) => confirmOneSend(e.currentTarget));
-    on("confirmOneRetry", (e) => confirmOneSend(e.currentTarget));
+    const askSend = (button) => UI.confirmInline(button, {
+      question: `Send ${r.id} to its suppliers?`,
+      onYes: () => confirmOneSend(button),
+    });
+    on("confirmOne", (e) => askSend(e.currentTarget));
+    on("confirmOneRetry", (e) => askSend(e.currentTarget));
 
     on("prospectInvite", async () => {
       const pick = document.getElementById("prospectPick");

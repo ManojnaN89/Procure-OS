@@ -315,8 +315,15 @@ const RequisitionsView = {
     };
     wrap.querySelectorAll(".pickReq").forEach((b) => b.addEventListener("change", refresh));
     document.getElementById("selAll").addEventListener("change", (e) => { boxes().forEach((b) => { b.checked = e.target.checked; }); refresh(); });
-    btn.addEventListener("click", async () => {
+    btn.addEventListener("click", () => {
       const requests = boxes().filter((b) => b.checked).map((b) => b.value);
+      if (!requests.length) return;
+      UI.confirmInline(btn, {
+        question: `Approve ${plural(requests.length, "request")}?`,
+        onYes: () => approveAll(requests),
+      });
+    });
+    const approveAll = async (requests) => {
       btn.disabled = true;
       try {
         const res = await API.postJSON("/api/requisitions/bulk-approve", { requests });
@@ -333,7 +340,7 @@ const RequisitionsView = {
       } finally {
         btn.disabled = false;
       }
-    });
+    };
   },
 
   // The New request screen: pick items from the catalogue, say how many, by when, and where. Saved as a draft.
@@ -960,7 +967,10 @@ const RequisitionsView = {
     const on = (id, fn) => { const el = document.getElementById(id); if (el) el.addEventListener("click", () => fn(el)); };
     on("submitBtn", (b) => act("submit", {}, b));
     on("sourceBtn", (b) => act("source", {}, b));
-    on("approveBtn", (b) => act("approve", {}, b));
+    on("approveBtn", (b) => UI.confirmInline(b, {
+      question: `Approve ${r.id} for ${formatCurrency(r.amount)}?`,
+      onYes: () => act("approve", {}, b),
+    }));
     on("lowerBtn", () => { const box = document.getElementById("lowerBox"); if (box) box.hidden = !box.hidden; });
     on("lowerOk", (b) => {
       const quantities = {};

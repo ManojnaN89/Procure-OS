@@ -517,13 +517,6 @@ const DecisionsView = {
             <input type="number" class="dec-req-qty" data-line="${this.esc(l.line_no)}" min="0.0001" max="${this.esc(l.qty)}" step="any" value="${this.esc(l.qty)}"></label>`).join("")}
           <label class="field">Reason for the smaller quantity<textarea id="decReqLessReason" rows="2" placeholder="Why the lower quantity"></textarea></label>
         </div>
-        <div id="decReqApproveBox" hidden>
-          <p class="u-m-0" id="decReqApproveText"></p>
-          <div class="btn-row u-mt-2">
-            <button type="button" class="btn btn-primary" id="decReqApproveYes"><i class="ti ti-check" aria-hidden="true"></i>Yes, approve</button>
-            <button type="button" class="btn" id="decReqApproveNo">Not yet</button>
-          </div>
-        </div>
         <div id="decReqNote" class="u-danger u-text-sm" role="alert"></div>`,
       actions: `
         <button type="button" class="btn btn-danger" id="decReqReject"><i class="ti ti-x" aria-hidden="true"></i>Reject</button>
@@ -552,13 +545,6 @@ const DecisionsView = {
             <label class="sr-only" for="decPoCode">Six-digit code</label>
             <input id="decPoCode" inputmode="numeric" autocomplete="one-time-code" maxlength="6" size="6" placeholder="Six-digit code">
           </div></div>` : ""}
-        <div id="decPoApproveBox" hidden>
-          <p class="u-m-0" id="decPoApproveText"></p>
-          <div class="btn-row u-mt-2">
-            <button type="button" class="btn btn-primary" id="decPoApproveYes"><i class="ti ti-check" aria-hidden="true"></i>Yes, approve</button>
-            <button type="button" class="btn" id="decPoApproveNo">Not yet</button>
-          </div>
-        </div>
         <div id="decPoNote" class="u-danger u-text-sm" role="alert"></div>`,
       actions: `
         <button type="button" class="btn btn-danger" id="decPoReject"><i class="ti ti-x" aria-hidden="true"></i>Reject</button>
@@ -587,17 +573,11 @@ const DecisionsView = {
         buttons.forEach((b) => { b.disabled = false; });
       }
     };
-    // approving asks once more, in words: the bar's own Approve button steps aside while the question is open
+    // approving asks once more, in words, in place of the bar's Approve button (the shared inline confirm)
     const confirmStep = (kind, approveId, text, yes) => {
-      const box = document.getElementById(`${kind}ApproveBox`);
       const button = document.getElementById(approveId);
-      if (!box) return yes();
-      document.getElementById(`${kind}ApproveText`).textContent = text;
-      box.hidden = false;
-      if (button) button.hidden = true;
-      const close = () => { box.hidden = true; if (button) button.hidden = false; };
-      document.getElementById(`${kind}ApproveNo`).onclick = close;
-      document.getElementById(`${kind}ApproveYes`).onclick = async () => { await yes(); close(); };
+      if (!button) return yes();
+      return UI.confirmInline(button, { question: text, yesLabel: "Yes, approve", onYes: yes });
     };
     const done = (verb) => {
       const words = {

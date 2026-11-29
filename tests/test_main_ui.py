@@ -782,6 +782,7 @@ def test_a_bigger_request_waits_for_the_right_person_who_must_give_a_reason_to_r
 
         approver.locator("#reasonCancel").click()
         approver.locator("#approveBtn").click()
+        approver.locator("#approveBtnYes").click()  # the inline "Are you sure?" answer
         expect(approver.locator("#appContent")).to_contain_text("Approved by Prakash Stores")
         expect(approver.locator("#appContent")).to_contain_text("Approval rule R-MID, version 1")
         expect(approver.locator("#approveBtn")).to_have_count(0)
@@ -971,6 +972,7 @@ def test_the_buyer_compares_quotes_and_awards_and_the_approver_signs_the_purchas
         assert buyer.locator("#appContent i:not(.ti)").count() == 0  # the item name is shown as typed
 
         buyer.locator("#awardBtn").click()
+        buyer.locator("#awardBtnYes").click()  # the inline "Are you sure?" answer
         expect(buyer.locator("#appContent")).to_contain_text("Supplier selected: Alpha Traders")
         assert company.db.execute(text("select status from rfq where no = 'RFQ-UI-1'")).scalar_one() == "awarded"
 
@@ -1003,6 +1005,7 @@ def test_the_buyer_compares_quotes_and_awards_and_the_approver_signs_the_purchas
         expect(page_text).to_contain_text("1,274.40")  # plus 18% IGST of 194.40
         expect(buyer.locator("#poApprove")).to_have_count(0)
         admin.locator("#poApprove").click()
+        admin.locator("#poApproveYes").click()  # the inline "Are you sure?" answer
         expect(admin.locator("#appContent")).to_contain_text("Approved by Vikram Procure under rule PO-01 v1")
         po_no = made.waiting[0]
         db.execute(
@@ -1020,6 +1023,7 @@ def test_the_buyer_compares_quotes_and_awards_and_the_approver_signs_the_purchas
         db.commit()
         buyer.goto(f"{URL}/#/purchase-orders/{po_no}")
         buyer.locator("#poSend").click()  # the buyer sends the approved order
+        buyer.locator("#poSendYes").click()  # the inline "Are you sure?" answer
         expect(buyer.locator("#appContent")).to_contain_text("Sent to s1@supplier.example")
         buyer.locator("#poTabs-tab-delivery").click()  # the confirmation is recorded with the delivery
         buyer.locator("#poAckNote").fill("Confirmed by phone")  # each line on the date ordered; how it confirmed

@@ -833,7 +833,8 @@ class Walk:
             self.page.wait_for_timeout(700)
             self.shot(f"request-approver-{who}")
             self.must_show("Approve", where=f"{who}'s decision")
-            self.press("#approveBtn", name=f"request-approved-{who}", expect=expect, settle=800)
+            self.page.locator("#approveBtn").click()  # asks "Are you sure?" in place
+            self.press("#approveBtnYes", name=f"request-approved-{who}", expect=expect, settle=800)
 
     def wait_for_rfqs(self) -> None:
         """Wait for the worker to turn the approved request into quotation requests (nothing is sent until a buyer).
