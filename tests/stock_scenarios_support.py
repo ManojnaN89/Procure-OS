@@ -214,7 +214,7 @@ class Run:
             approved_by = args.get("approved_by")
             assert approved_by, "a high-risk short-close scenario must name its second-person approver"
             proposals.approve(self.s, int(asked["proposal_id"]), self.uid(approved_by))
-        self._confirm(who)
+        self._confirm("U02")  # the buyer closes the balance; the storekeeper answers the check it proposes
 
     def _propose_change(self, who: str, kind: str, args: dict[str, Any], reason: str) -> int:
         made = setting_changes.submit(self.s, user(self.uid(who)), kind, args, reason, tenant=None)
