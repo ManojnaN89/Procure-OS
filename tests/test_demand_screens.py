@@ -339,7 +339,7 @@ def test_the_requester_reminds_the_approver_who_approves_less_and_then_several_a
         page = open_app(browser, LAPTOP)
         sign_in(page, company.emails["Requester"])
         page.goto(f"{URL}/#/requisitions")
-        page.get_by_role("link", name="New request").click()
+        page.get_by_role("link", name="New request", exact=True).click()
         page.locator(".req-item").select_option("A")
         page.locator(".req-qty").fill("200")
         page.locator("#reqSave").click()
