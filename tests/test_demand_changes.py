@@ -57,6 +57,12 @@ class World:
         assert found is not None, login
         return found
 
+    def second_store(self) -> int:
+        """Another storekeeper: the one who loaded the demand cannot confirm its checks (G13, segregation of duties)."""
+        email = f"store2.{self.slug}@{DOMAIN[self.name]}"
+        found = users.user_id_by_email(self.slug, email)
+        return found or users.create_user(self.slug, email, "correct horse battery", "Second Storekeeper", "Store")
+
     def headers(self, login: str) -> dict[str, str]:
         role = self.db.execute(
             text("select role from user_profile where user_id = :u"),
@@ -193,7 +199,7 @@ def _approve_and_source(w: World, order: str) -> None:
 def _import(w: World, scenario: str, **kw: object) -> demand.DemandReport:
     report = demand.import_demand(w.db, w.changes(scenario), actor=user(w.uid("store")), tenant=w.slug, **kw)  # type: ignore[arg-type]
     # D-4: the change proposes a fresh check; the storekeeper confirms it, which sets the released stock aside
-    confirm_all(w.db, user(w.uid("store")), tenant=w.slug)
+    confirm_all(w.db, user(w.second_store()), tenant=w.slug)
     return report
 
 
@@ -241,7 +247,7 @@ def test_mrp_split_cuts_chakan_and_net_sanand_lines_buy_in_full(make) -> None:  
     w.db.execute(text("update location set is_stock_location = true where code = 'PLT-SND'"))
     w.db.commit()
     post_count(w.db, w.uid("store"), "RM-10", "PLT-SND", D(50), "Sanand's first count")
-    confirm_all(w.db, user(w.uid("store")), tenant=w.slug)  # D-4: the count proposes, the storekeeper confirms
+    confirm_all(w.db, user(w.second_store()), tenant=w.slug)  # D-4: the count proposes, the storekeeper confirms
     assert _check_truth(w, "M2-mrp-split", before) == 20
     audit = w.db.execute(
         text("select after from audit_event where action = 'material_request.create' and entity_id = :n"),
