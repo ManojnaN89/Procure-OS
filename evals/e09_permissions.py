@@ -212,7 +212,7 @@ def run(ctx) -> Outcome:
     if refused_reads:
         out.find(
             "high",
-            f"a role the plan lets read is refused, e.g. {refused_reads[0]}; all: {refused_reads[:8]}",
+            f"a role the plan lets read is refused, e.g. {refused_reads[0]}; all: {refused_reads}",
         )
     if over_reads:
         out.find("high", f"a role the plan does not let read is served: {over_reads[:8]}")
