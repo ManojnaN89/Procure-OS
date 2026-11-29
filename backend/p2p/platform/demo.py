@@ -102,6 +102,7 @@ class DemoCompany:
     short_name: str = ""  # the company in a few words, for labels such as its ERP connection
     operating_profile: str = "manufacturing_standalone"  # what it must set up before go-live (WP2)
     data: dict[str, Any] = field(default_factory=dict)  # the profile itself, for its own sections (`erp`, `autonomy`)
+    no_cutover: bool = False  # starts on the platform: the open-documents load of go-live does not apply
 
     @property
     def erp_name(self) -> str:
@@ -155,6 +156,7 @@ def company(name: str) -> DemoCompany:
         demo_order=profile.data.get("demo_order"),
         short_name=str(profile["company"]["short_name"]),
         operating_profile=str(profile.data.get("operating_profile") or "manufacturing_standalone"),
+        no_cutover=bool(profile.data.get("no_cutover")),
         data=dict(profile.data),
     )
 
@@ -234,6 +236,16 @@ def configure(db: Session, demo: DemoCompany, slug: str) -> None:
     audit.record(
         db, audit.SYSTEM, "demo.configure", "company", "operating_profile", after={"value": demo.operating_profile}
     )
+    if demo.no_cutover:  # only a demo profile sets this: the setting is not on any settings screen
+        db.execute(
+            text(
+                "insert into app_setting (key, value) values ('cutover_not_applicable', 'true') "
+                "on conflict (key) do update set value = 'true'"
+            )
+        )
+        audit.record(
+            db, audit.SYSTEM, "demo.configure", "app_setting", "cutover_not_applicable", after={"value": "true"}
+        )
     db.commit()
 
 

@@ -54,6 +54,23 @@ def test_the_demo_company_is_ready_to_cut_over_with_warnings_only(apex: str) -> 
     assert {"masters", "admins", "approval_bands", "approvers", "separation", "duties", "pending_changes"} <= set(codes)
 
 
+def test_a_company_that_began_on_the_platform_has_no_open_documents_to_load(apex: str) -> None:
+    # given a demo profile that says the company has no old system (the setting only demo.configure writes)
+    with Session(routing.engine_for(apex)) as db:
+        db.execute(text("insert into app_setting (key, value) values ('cutover_not_applicable', 'true')"))
+        db.commit()
+        try:
+            # when readiness is read, then the open-documents check is not there and cannot block
+            every = readiness.check(db, apex)
+            assert "cutover_import" not in [c.code for c in every.checks]
+            assert _failed(every) == set() and every.ready
+        finally:
+            db.execute(text("delete from app_setting where key = 'cutover_not_applicable'"))
+            db.commit()
+        # and without the setting a company still must load them
+        assert _failed(readiness.check(db, apex)) == {"cutover_import"}
+
+
 def test_the_api_answers_administrators_and_auditors_only(apex: str) -> None:
     admin = users.user_id_by_email(apex, "admin@apexpumps.example")
     store = users.user_id_by_email(apex, "store@apexpumps.example")

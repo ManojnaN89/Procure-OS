@@ -604,9 +604,12 @@ def check(
     profile = profile or _profile(db)
     people = People(db, slug)
     checks = []
+    no_cutover = _one(db, "select value from app_setting where key = 'cutover_not_applicable'") == "true"
     for planned in PLAN:
         if group not in ("all", planned.group):
             continue
+        if no_cutover and planned.code == "cutover_import":
+            continue  # a company that began on the platform has no old system to load (set by its demo profile only)
         applicability = profiles.applies(profile, planned.code)
         if applicability == profiles.HIDDEN:
             continue

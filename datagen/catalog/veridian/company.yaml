@@ -8,6 +8,7 @@ description: One biscuit plant at Bengaluru with two lines and a co-packer, thir
 tenant: veridian
 hold_out_suppliers: [SUP-011]  # kept back from tuning the document readers (splits.json)
 operating_profile: manufacturing_erp  # the ERP plans production
+no_cutover: true  # a demo company starts on the platform: there is no old system whose open documents are loaded
 erp:
   name: Veridian Foods ERP
   system: SAP S/4HANA (simulated)
