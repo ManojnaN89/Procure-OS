@@ -121,7 +121,8 @@ def _run(ctx: Any) -> Outcome:  # one story, told in order
         r = apex.lock("2026-13", fin)
         check(r.status_code == 422, f"locking 2026-13 answered {r.status_code}, expected 422", "medium")
         r = apex.lock("2026-12", fin)
-        check(r.status_code == 422, f"locking 2026-12 (not ended) answered {r.status_code}, expected 422")
+        # an earlier month still open is a state refusal, whichever month is asked for (52bed4c): 409 before "not ended"
+        check(r.status_code == 409, f"locking 2026-12 before 2026-11 answered {r.status_code}, expected 409")
         check(apex.audit_count("budget.period_lock") == audit0, "a refused lock wrote an audit row")
         r = apex.lock("2026-11", fin, reason="Month-end close")
         body = js(r)
@@ -140,6 +141,8 @@ def _run(ctx: Any) -> Outcome:  # one story, told in order
               "the month close kept no final accounting export")
         r = apex.lock("2026-11", fin)
         check(r.status_code == 409, f"locking 2026-11 again answered {r.status_code}, expected 409")
+        r = apex.lock("2026-12", fin)
+        check(r.status_code == 422, f"locking 2026-12 (not ended) answered {r.status_code}, expected 422")
         locked.add("2026-11")
         _periods(check, apex, locked, "2026-27", b3.LOCK_DAY, "7 Dec, after")
         last_id = max([int(x["id"]) for x in apex.actuals()] or [0])
