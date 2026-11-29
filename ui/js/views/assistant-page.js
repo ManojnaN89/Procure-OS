@@ -68,7 +68,7 @@ const AssistantPageView = {
           <div class="card-head">
             <div>
               <h2 class="card-title">Agent trail</h2>
-              <p class="card-sub">The last steps it took for you.</p>
+              <p class="card-sub">The steps it took in this conversation.</p>
             </div>
             <div class="card-actions"><a class="btn btn-sm" id="openTrailBtn" href="#/trail"><i class="ti ti-history" aria-hidden="true"></i>Open agent trail</a></div>
           </div>
@@ -116,7 +116,7 @@ const AssistantPageView = {
       if (!Trail.recent.length) {
         miniTrail.innerHTML = UI.emptyState({
           title: "No agent activity yet",
-          text: "The steps the assistant takes appear here.",
+          text: "This card shows only this conversation. Every agent's steps, runs and recommendations in the company are on the agent trail.",
           compact: true,
           icon: "ti-route",
         });
