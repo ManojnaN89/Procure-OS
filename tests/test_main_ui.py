@@ -456,6 +456,8 @@ def test_the_assistant_opens_full_screen_by_default_and_replies(company: Company
         page = open_app(browser, LAPTOP, focus_mode=True)
         sign_in(page, company.emails["Admin"])
         expect(page.locator("#focusMode")).to_be_visible()
+        # the overlay is drawn at boot but inert until the app has started Focus Mode; a click before that is lost
+        expect(page.locator("body")).to_have_class(re.compile("focus-mode-active"))
         page.locator("#fmInput").fill("hello")
         page.locator("#fmSendBtn").click()
         expect(page.locator("#fmStory")).to_contain_text("switched off")  # the test does not call a real model
