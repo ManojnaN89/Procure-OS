@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
 import { useState } from "react";
 import { Button } from "../components/ui/button";
 import { Card, CardBody, CardHeader } from "../components/ui/card";
@@ -7,8 +8,7 @@ import { Empty, LoadState } from "../components/ui/state";
 import { Table, Td, Th } from "../components/ui/table";
 import { api } from "../lib/api";
 import { formatDateTime } from "../lib/format";
-import { cn } from "../lib/utils";
-import { plainWords } from "../lib/words";
+import { actorName, plainWords, valueText } from "../lib/words";
 import { day, RuleFrame, StartsOn, today, type Version } from "./setup-buying";
 import { type Shared, select, useChange } from "./setup-shared";
 
@@ -408,6 +408,8 @@ const areaName = (a: string) => AREAS.find(([code]) => code === a)?.[1] ?? a;
 
 export function History() {
 	const [area, setArea] = useState("");
+	const [who, setWho] = useState("");
+	const [text, setText] = useState("");
 	const changes = useQuery({
 		queryKey: ["setup-history", area],
 		queryFn: () =>
@@ -415,27 +417,60 @@ export function History() {
 				`/api/setup/changes?limit=200${area ? `&area=${encodeURIComponent(area)}` : ""}`,
 			),
 	});
-	const show = (v: unknown) =>
-		v === null || v === undefined ? "-" : JSON.stringify(v);
-	const rows = changes.data;
+	const all = changes.data;
+	const people = [
+		...new Set(
+			(all ?? []).map((c) => actorName(c.by_name)).filter((n) => n !== "-"),
+		),
+	].sort();
+	const needle = text.trim().toLowerCase();
+	const rows = all?.filter(
+		(c) =>
+			(!who || actorName(c.by_name) === who) &&
+			(!needle ||
+				`${c.reason} ${c.key} ${areaName(c.area)} ${valueText(c.new_value)}`
+					.toLowerCase()
+					.includes(needle)),
+	);
+	const filtered = Boolean(area || who || needle);
 	return (
 		<Card>
-			<CardHeader className="flex flex-wrap items-center justify-between gap-3 font-medium">
-				<span>Every change, newest first</span>
-				<select
-					className={cn(select, "w-64")}
-					aria-label="Area"
-					value={area}
-					onChange={(e) => setArea(e.target.value)}
-				>
-					<option value="">All areas</option>
-					{AREAS.map(([code, label]) => (
-						<option key={code} value={code}>
-							{label}
-						</option>
-					))}
-				</select>
+			<CardHeader className="font-medium">
+				Every change, newest first
 			</CardHeader>
+			<CardBody className="grid gap-3 border-b border-border sm:grid-cols-3">
+				<Field label="Area">
+					<select
+						className={select}
+						value={area}
+						onChange={(e) => setArea(e.target.value)}
+					>
+						<option value="">All areas</option>
+						{AREAS.map(([code, name]) => (
+							<option key={code} value={code}>
+								{name}
+							</option>
+						))}
+					</select>
+				</Field>
+				<Field label="Changed by">
+					<select
+						className={select}
+						value={who}
+						onChange={(e) => setWho(e.target.value)}
+					>
+						<option value="">Anyone</option>
+						{people.map((n) => (
+							<option key={n} value={n}>
+								{n}
+							</option>
+						))}
+					</select>
+				</Field>
+				<Field label="Find in reason or value">
+					<Input value={text} onChange={(e) => setText(e.target.value)} />
+				</Field>
+			</CardBody>
 			{!rows ? (
 				<CardBody
 					className={
@@ -450,43 +485,65 @@ export function History() {
 				</CardBody>
 			) : rows.length === 0 ? (
 				<Empty>
-					{area
-						? "No change in this area yet. Choose All areas to see the rest."
-						: "No change has been made in the setup yet. Every change made on these tabs, with its reason, will be listed here."}
+					{filtered
+						? "No change matches these filters. Clear a filter to see more."
+						: "No change has been made in the setup yet. Every change made on these tabs, with its reason, will be listed here. Changes made before go-live, or while the company was loaded, are not in this list; "}
+					{filtered ? null : (
+						<Link to="/audit" className="text-primary underline">
+							the Audit page
+						</Link>
+					)}
+					{filtered ? null : " lists every action, including those."}
 				</Empty>
 			) : (
-				<Table>
-					<thead>
-						<tr>
-							<Th>When</Th>
-							<Th>Who</Th>
-							<Th>Approved by</Th>
-							<Th>What</Th>
-							<Th>Was</Th>
-							<Th>Now</Th>
-							<Th>Why</Th>
-						</tr>
-					</thead>
-					<tbody>
-						{rows.map((c) => (
-							<tr key={c.id}>
-								<Td className="whitespace-nowrap">{formatDateTime(c.at)}</Td>
-								<Td>{c.by_name ?? "-"}</Td>
-								<Td>{c.approved_by_name ?? "-"}</Td>
-								<Td>
-									{areaName(c.area)}
-									<div className="text-xs text-muted-foreground">
-										{c.area} · {c.key}
-									</div>
-								</Td>
-								<Td className="font-mono text-xs">{show(c.old_value)}</Td>
-								<Td className="font-mono text-xs">{show(c.new_value)}</Td>
-								<Td>{c.reason}</Td>
+				<>
+					<p className="px-5 pt-3 text-sm" role="status">
+						{`${rows.length} ${rows.length === 1 ? "change" : "changes"}`}
+						{filtered ? " match" : " in all"}; the latest was on{" "}
+						{formatDateTime(rows[0].at)}.
+					</p>
+					<Table stack>
+						<thead>
+							<tr>
+								<Th>When</Th>
+								<Th>Who</Th>
+								<Th>Approved by</Th>
+								<Th>What</Th>
+								<Th>Was</Th>
+								<Th>Now</Th>
+								<Th>Why</Th>
 							</tr>
-						))}
-					</tbody>
-				</Table>
+						</thead>
+						<tbody>
+							{rows.map((c) => (
+								<tr key={c.id}>
+									<Td label="When" className="whitespace-nowrap">
+										{formatDateTime(c.at)}
+									</Td>
+									<Td label="Who">{actorName(c.by_name)}</Td>
+									<Td label="Approved by">{actorName(c.approved_by_name)}</Td>
+									<Td label="What">
+										{areaName(c.area)}
+										<div className="text-xs text-muted-foreground">{c.key}</div>
+									</Td>
+									<Td label="Was">{valueText(plainValue(c.old_value))}</Td>
+									<Td label="Now">{valueText(plainValue(c.new_value))}</Td>
+									<Td label="Why">{plainWords(c.reason)}</Td>
+								</tr>
+							))}
+						</tbody>
+					</Table>
+				</>
 			)}
 		</Card>
 	);
+}
+
+/** A stored change often wraps one value as {"value": 5}; show the value itself. */
+function plainValue(v: unknown): unknown {
+	if (v && typeof v === "object" && !Array.isArray(v)) {
+		const entries = Object.entries(v as Record<string, unknown>);
+		if (entries.length === 1) return entries[0][1];
+	}
+	return v;
 }
