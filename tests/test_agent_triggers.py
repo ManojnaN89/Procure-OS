@@ -7,7 +7,7 @@ capability's existing grounded note, never a second one.
 """
 
 from collections.abc import Iterator
-from datetime import UTC, date, datetime, time
+from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 
 import pytest
@@ -328,7 +328,9 @@ def test_a_draft_nobody_submitted_reaches_its_owner(world: Any) -> None:
         )
     ).one()
 
-    _pin("2026-11-27")  # two working days after the draft was raised
+    # a draft's age counts from the day it was raised (the real day: the database stamps it); look a week later
+    raised = r.s.execute(text("select created_at from request where no = :n"), {"n": draft}).scalar_one()
+    _pin((raised.astimezone(IST).date() + timedelta(days=7)).isoformat())
     item = next(i for i in monitoring.items(r.s) if i.kind == "draft_request" and i.ref == draft)
 
     assert (item.act, item.people) == ("request.submit", frozenset({owner}))
