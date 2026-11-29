@@ -121,8 +121,8 @@ def update_settings(
     current = all_settings(db)
     for key, value in payload.items():
         value = str(value)
-        if key == "currency_preset" and value not in CURRENCIES:
-            return {"error": "currency_preset: choose one of the currencies in the list"}
+        if key == "currency_preset" and value != "INR":
+            return {"error": "currency_preset: amounts are always shown in rupees (INR)"}
         if key in BOOLEAN_SETTINGS and value not in ("true", "false"):
             return {"error": f"{key}: choose on or off"}
         if key == "sourcing_mode" and value not in ("compare", "best_vendor"):

@@ -122,7 +122,7 @@ const AppConfig = {
   async load() {
     try {
       const settings = await API.getSettings();
-      const preset = CURRENCY_PRESETS[settings.currency_preset];
+      const preset = settings.currency_preset === "INR" ? CURRENCY_PRESETS.INR : null;
       if (preset) {
         this.currencyPreset = settings.currency_preset;
         this.currencySymbol = preset.symbol;
