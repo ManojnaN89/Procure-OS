@@ -528,8 +528,8 @@ def _create_po(
                 text(
                     "insert into po_line_source (po_no, po_line_no, request_no, request_line_no, qty, need_by, "
                     "cost_centre_code, gl_code, source_ref) values (:po, :n, :r, :l, :q, :need, "
-                    "coalesce(:cc, (select r.cost_centre_code from request_line r where r.request_no = :r and r.line_no = :l)), "
-                    "coalesce(:gl, (select coalesce(r.gl_code, p.gl_code) from request_line r "
+                    "coalesce(cast(:cc as text), (select r.cost_centre_code from request_line r where r.request_no = :r and r.line_no = :l)), "
+                    "coalesce(cast(:gl as text), (select coalesce(r.gl_code, p.gl_code) from request_line r "
                     "left join po_line p on p.po_no = :po and p.line_no = :n "
                     "where r.request_no = :r and r.line_no = :l)), :ref)"
                 ),
