@@ -238,14 +238,31 @@ def _set_bank(
     old = db.execute(
         text("select account_no, ifsc from supplier_bank_account where supplier_code = :c order by id"), {"c": code}
     ).all()
-    db.execute(text("delete from supplier_bank_account where supplier_code = :c"), {"c": code})
+    # a payment waiting in a run holds its account (payment.bank_account_id): it leaves the run first
+    runs.take_out_supplier(db, code, actor, f"the bank account of {code} changed and is not verified yet")
     db.execute(
         text(
-            "insert into supplier_bank_account (supplier_code, bank_code, account_no, ifsc, verified, submitted_by) "
-            "values (:c, :b, :a, :i, false, :u)"
+            "delete from supplier_bank_account a where a.supplier_code = :c "
+            "and not exists (select 1 from payment p where p.bank_account_id = a.id)"
         ),
-        {"c": code, "b": ifsc[:4], "a": account_no, "i": ifsc, "u": submitted_by or actor.id},
+        {"c": code},
     )
+    values = {"c": code, "b": ifsc[:4], "a": account_no, "i": ifsc, "u": submitted_by or actor.id}
+    if db.execute(
+        text(
+            "update supplier_bank_account set bank_code = :b, account_no = :a, ifsc = :i, verified = false, "
+            "submitted_by = :u, verified_on = null, verification_method = null, evidence_document_id = null, "
+            "verified_by = null, verified_at = null where supplier_code = :c"  # a paid payment keeps pointing at its row
+        ),
+        values,
+    ).rowcount == 0:
+        db.execute(
+            text(
+                "insert into supplier_bank_account (supplier_code, bank_code, account_no, ifsc, verified, submitted_by) "
+                "values (:c, :b, :a, :i, false, :u)"
+            ),
+            values,
+        )
     # the bank proof on file belonged to the old account: it must be checked again against the new one
     db.execute(
         text(
@@ -258,7 +275,6 @@ def _set_bank(
         before={"accounts": [f"{mask(a)} {i}" for a, i in old]}, after={"account": f"{mask(account_no)} {ifsc}"},
         reason=reason,
     )  # fmt: skip
-    runs.take_out_supplier(db, code, actor, f"the bank account of {code} changed and is not verified yet")
 
 
 @proposals.executor("supplier.set_bank")

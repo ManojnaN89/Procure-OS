@@ -680,7 +680,8 @@ def cancel(db: Session, run_no: str, user_id: int | None, reason: str, *, _syste
     run = db.execute(text("select * from payment_run where no = :r for update"), {"r": run_no}).mappings().first()
     if run is None:
         raise InvoiceError(f"{run_no} does not exist")
-    if run["status"] not in ("proposed", "approved"):
+    # a person cancels a run before its file; the system also ends one whose last payment left after the file (void)
+    if run["status"] not in ("proposed", "approved", *(("file_generated",) if _system else ())):
         raise InvoiceError(f"{run_no} is {run['status']}; only a run before its file can be cancelled")
     pays = [str(r[0]) for r in db.execute(text("select no from payment where run_no = :r"), {"r": run_no})]
     for pay_no in pays:

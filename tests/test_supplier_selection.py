@@ -462,7 +462,7 @@ def test_the_printable_rfq_names_the_rfq_lines_need_by_date_delivery_place_terms
         f"Quote by: {due:%d %b %Y}",
         "Delivery terms:",
         "Payment terms:",
-        f"Quote the reference {rfq}",
+        f"quoting {rfq}",  # the how-to-reply step names the RFQ to quote
     ):
         assert expected in page, expected
     assert client.get(f"/api/rfqs/{rfq}/suppliers/S4/pdf", headers=h).status_code == 404  # S4 was not asked

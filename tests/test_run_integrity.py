@@ -124,6 +124,31 @@ def test_a_pending_bank_change_holds_a_supplier_out_of_a_new_run_and_takes_it_ou
     assert po_no
 
 
+def test_an_approved_bank_change_takes_the_supplier_out_of_a_run_whose_file_was_made(
+    ledger: Session, outbox: Outbox
+) -> None:  # noqa: F811
+    # given a run with its file made (its payment names the supplier's account), when the supplier's new account is
+    # applied, then the payment leaves the run, the file is void, and the account is the new one, unverified
+    finance, approver, _ = _people(ledger)
+    _, inv_no = _two_suppliers(ledger)
+    _due_on(ledger, inv_no, date(2026, 11, 12))
+    run_no = _propose(ledger, finance)
+    _approve(ledger, outbox, run_no, approver)
+    runs.generate_file(ledger, run_no, finance)
+    assert ledger.execute(text("select bank_account_id from payment where run_no = :r"), {"r": run_no}).scalar_one()
+    suppliers._set_bank(ledger, "S1", "11122233344", "ICIC0004321", user(finance), "moved bank")
+    ledger.commit()
+    assert ledger.execute(text("select count(*) from payment where run_no = :r"), {"r": run_no}).scalar_one() == 0
+    assert ledger.execute(text("select status from payment_run where no = :r"), {"r": run_no}).scalar_one() in (
+        "approved",
+        "cancelled",
+    )
+    assert ledger.execute(text("select file_text from payment_run where no = :r"), {"r": run_no}).scalar_one() is None
+    assert ledger.execute(
+        text("select account_no, verified from supplier_bank_account where supplier_code = 'S1'")
+    ).all() == [("11122233344", False)]
+
+
 def test_a_rejected_run_is_cancelled_and_its_items_are_due_again(ledger: Session, outbox: Outbox) -> None:  # noqa: F811
     # given a proposed run, when its step person rejects it with a reason, then the run is cancelled, its payments
     # are cancelled, the invoice is out of a run, and a new run takes it (Y5d)
