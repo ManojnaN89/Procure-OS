@@ -21,6 +21,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from typing import Any
 
+import block1 as _block1
 import env
 import lib
 import yaml
@@ -296,6 +297,14 @@ class Company:
             if p["person"]
         }
         return role in roles.get(code, [])
+
+    def holders(self, role: str) -> list[str]:
+        """Codes of the people who hold an organisation role (user_role.csv: buyer, store, ...)."""
+        return sorted({r["user_code"] for r in self.rows("master", "user_role") if r["role"] == role})
+
+    # a stocked need asks the store first (D-4): the same intake helper as block 1
+    purchase_request = _block1.Company.purchase_request
+    with_free_stock = _block1.Company.with_free_stock
 
     # the flow, as people do it
     def request(self, by: str, item: str, qty: str, location: str, need_by: str = "2026-12-15") -> str:

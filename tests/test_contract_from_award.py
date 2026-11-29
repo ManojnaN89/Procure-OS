@@ -9,6 +9,7 @@ from decimal import Decimal
 
 import pytest
 from period_support import P1_DAY, Co, clear, client, make, p1_to_proposal
+from stock_check_support import confirm_all
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
@@ -17,6 +18,7 @@ from p2p.masters import contract_acceptance as acceptance
 from p2p.orders import contracts as usage
 from p2p.orders import service as orders
 from p2p.platform import routing, tenants
+from p2p.platform.sod import user
 from p2p.sourcing import service as sourcing
 
 D = Decimal
@@ -158,12 +160,19 @@ def test_p1_use_a_later_request_buys_on_the_activated_contract_and_its_order_is_
     client.post(f"/contract/{token}", data={"action": "accept", "code": apex.code_for(apex.contact("SUP-005"))})
     assert apex.call("purchasemanager", "POST", "/api/contracts/CNT-0002/activate", {}).status_code == 200
     pin_today(date(2027, 1, 4))
+    # the wire is a stocked item: the request goes to the store first and the shortfall draft it confirms is bought
     made = apex.call(
         "production", "POST", "/api/requisitions",
         {"lines": [{"item_code": "RM-08", "qty": "120"}], "need_by": "2027-01-20", "location": "PLT-CKN",
          "reason": "January winding"},
     )  # fmt: skip
-    no = made.json()["id"]
+    (mr,) = made.json()["material_request_nos"]
+    confirm_all(apex.db, user(apex.uid("store")), tenant=apex.slug)
+    no = apex.one(
+        "select distinct b.request_no from material_request_buy b join material_request_line l on l.id = b.mr_line_id "
+        "where l.mr_no = :m",
+        m=mr,
+    )[0]
     assert apex.one("select est_price, est_source from request_line where request_no = :n", n=no) == (
         D("880.0000"), "contract CNT-0002"
     )  # fmt: skip

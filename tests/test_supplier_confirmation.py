@@ -416,7 +416,8 @@ def test_a_decline_accepted_cancels_the_order_and_returns_the_line_to_the_buyer(
     assert done.status_code == 200
     shop.rollback()
     assert shop.execute(text("select status from po")).scalar_one() == "cancelled"
-    assert shop.execute(text("select status from request_line")).scalar_one() == "open"
+    # the line stage is derived from the facts (0250): a line with a sourcing decision is "sourcing"; it is the buyer's again
+    assert shop.execute(text("select status from request_line")).scalar_one() == "sourcing"
     method, reason = shop.execute(text("select method, reason from sourcing_decision")).one()
     assert method == "manual" and "plant shut for a month" in reason
     assert shop.execute(text("select count(*) from task where kind = 'source_again'")).scalar_one() == 1

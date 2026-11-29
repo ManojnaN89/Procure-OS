@@ -91,6 +91,9 @@ def main() -> int:
             if ctx.only and mod.ID.upper() not in ctx.only:
                 continue
             started = time.monotonic()
+            from p2p.platform import ratelimit  # noqa: PLC0415
+
+            ratelimit.reset()  # wrong links and sign-ins one eval plants must not lock the next one out (429)
             try:
                 outcome: Outcome = mod.run(ctx)
             except Exception:  # noqa: BLE001 - an eval that crashes is a failed eval with the reason

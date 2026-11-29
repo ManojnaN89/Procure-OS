@@ -247,7 +247,9 @@ def create_vendor(
     payload: dict[str, Any], db: Db, ctx: Annotated[routing.TenantContext, Depends(require("supplier.propose"))]
 ) -> dict[str, Any]:
     """Save a new supplier as a draft. It cannot be used until its documents are verified and a person activates it."""
+    bank = payload["bank"] if isinstance(payload.get("bank"), dict) else {}  # the onboarding screen nests the account
     data = {k: payload.get(k) for k in SUPPLIER_FIELDS if payload.get(k) not in (None, "")}
+    data.update({k: v for k, v in bank.items() if k in ("account_no", "ifsc") and v})
     return _supplier_call(lambda: {"id": suppliers.create_supplier(db, data, ctx.user_id), "status": "draft"}, db)
 
 

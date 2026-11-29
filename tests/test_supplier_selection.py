@@ -456,7 +456,7 @@ def test_the_printable_rfq_names_the_rfq_lines_need_by_date_delivery_place_terms
     for expected in (
         f"REQUEST FOR QUOTATION {rfq}",
         "Bravo Supplies",
-        "Seal (B)",
+        "Seal",  # the PDF names the item first and its code in its own column
         "20 Nov 2026",  # the need-by date
         "Bengaluru store",
         f"Quote by: {due:%d %b %Y}",

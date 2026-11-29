@@ -30,12 +30,12 @@ def test_a_buyer_onboards_a_vendor_adds_a_document_with_its_scan_and_a_second_pe
     page.goto(f"{URL}/#/vendors")
 
     # the form opens, and a record with a problem is refused with the problem named
-    page.locator("#newVendorBtn").click()
-    expect(page.locator("#vendorSave")).to_be_visible()
+    page.locator("#newSupplierBtn").click()
+    expect(page.locator("#saveSupplierDraft")).to_be_visible()
     _fill(page, "legal_name", "Kaveri Fasteners Pvt Ltd")
     _fill(page, "pan", "BAD")
-    page.locator("#vendorSave").click()
-    expect(page.locator("#vendorNote")).to_contain_text("pan:")
+    page.locator("#saveSupplierDraft").click()
+    expect(page.locator("#onboardingNote")).to_contain_text("pan:")
 
     # a good one is saved as a draft and its page opens with the details panel
     _fill(page, "pan", PAN)
@@ -46,33 +46,36 @@ def test_a_buyer_onboards_a_vendor_adds_a_document_with_its_scan_and_a_second_pe
     _fill(page, "email", "sales@kaveri.example")
     _fill(page, "account_no", "000123456789")
     _fill(page, "ifsc", "HDFC0001234")
-    page.locator("#vendorSave").click()
+    page.locator("#saveSupplierDraft").click()
     expect(page).to_have_url(f"{URL}/#/vendors/SUP-001")
     expect(page.locator("#appContent h1")).to_contain_text("Kaveri Fasteners")
-    expect(page.locator("#appContent h1")).to_contain_text("under review")
-    details = page.locator("#detailsPanel")
-    expect(details.locator('[data-f="gstin"]')).to_have_value(GSTIN)
-    expect(details).to_contain_text("****6789")
-    expect(page.locator("#docNote")).to_have_text("")
+    expect(page.locator("#appContent .btn-row")).to_contain_text("Under review")
+    page.get_by_role("tab", name="Details").click()
+    expect(page.locator('#supplierDetails [data-f="gstin"]')).to_have_value(GSTIN)
+    page.get_by_role("tab", name="Bank account").click()
+    expect(page.locator("#supplierBank")).to_contain_text("****6789")
 
     # a document is added, and its scan is kept with it
-    page.locator("#docType").select_option("pan")
-    page.locator("#docNumber").fill(PAN)
-    page.locator("#docAdd").click()
-    expect(page.locator(".doc-attach")).to_have_count(1)
-    page.locator(".doc-attach").set_input_files(
+    page.get_by_role("tab", name="Documents").click()
+    page.locator("#openDocumentAdd").click()
+    page.locator('#documentAddForm [name="type"]').select_option("pan")
+    page.locator('#documentAddForm [name="number"]').fill(PAN)
+    page.locator("#addSupplierDocument").click()
+    expect(page.locator(".document-attach")).to_have_count(1)
+    page.locator(".document-attach").set_input_files(
         {"name": "pan.pdf", "mimeType": "application/pdf", "buffer": b"%PDF-1.4 a scan"}
     )
-    expect(page.locator("a.doc-open")).to_have_text("pan.pdf")
+    expect(page.locator("button.document-file")).to_have_text("pan.pdf")
 
     # the buyer added it, so the buyer cannot verify it; the approver can
-    expect(page.locator(".doc-verify")).to_have_count(0)
+    expect(page.locator(".document-verify")).to_have_count(0)
     other = open_app(browser, LAPTOP)
     sign_in(other, company.emails["Approver"])
     other.goto(f"{URL}/#/vendors/SUP-001")
-    other.locator(".doc-verify").click()
-    expect(other.locator("a.doc-open")).to_have_text("pan.pdf")
-    expect(other.locator(".doc-verify")).to_have_count(0)
+    other.get_by_role("tab", name="Documents").click()
+    other.locator(".document-verify").click()
+    expect(other.locator("button.document-file")).to_have_text("pan.pdf")
+    expect(other.locator(".document-verify")).to_have_count(0)
     status = company.db.execute(text("select status from supplier where code = 'SUP-001'")).scalar_one()
     assert status == "draft"  # a verified document does not activate anyone: that is a separate decision
     assert [p for p in page.problems if "422" not in p] == []  # type: ignore[attr-defined]
@@ -89,12 +92,13 @@ def test_a_person_who_cannot_onboard_sees_the_details_but_no_form_and_no_edit(co
     )
     company.db.commit()
     page = open_app(browser, LAPTOP)
-    sign_in(page, company.emails["Requester"])
+    sign_in(page, company.emails["Admin"])  # may open a supplier (a requester may not: it is refused), not edit it
     page.goto(f"{URL}/#/vendors/SUP-009")
 
     expect(page.locator("#appContent h1")).to_contain_text("Raju Traders")
-    expect(page.locator("#detailsPanel")).to_be_visible()
-    expect(page.locator("#detailSave")).to_have_count(0)
-    expect(page.locator("#bankSave")).to_have_count(0)
-    expect(page.locator('#detailsPanel [data-f="legal_name"]')).to_be_disabled()
+    page.get_by_role("tab", name="Details").click()
+    expect(page.locator("#supplierDetails")).to_be_visible()
+    expect(page.locator("#saveSupplierDetails")).to_have_count(0)
+    expect(page.locator("#changeSupplierBank")).to_have_count(0)
+    expect(page.locator('#supplierDetails [data-f="legal_name"]')).to_be_disabled()
     assert page.problems == []  # type: ignore[attr-defined]

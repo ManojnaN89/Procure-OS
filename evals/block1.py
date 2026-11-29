@@ -1115,11 +1115,26 @@ class Company:
             raise AssertionError("; ".join(problems))
         return requests
 
+    def with_free_stock(self, body: dict[str, Any]) -> dict[str, Any]:
+        """The request with each line's quantity raised by the stock free (on hand, not set aside) at its place."""
+        place = body.get("location")
+        lines = []
+        for line in body.get("lines") or []:
+            on = self.one("select coalesce(sum(on_hand), 0) from stock_level where item_code = :i and location_code = :l",
+                          i=line["item_code"], l=place)  # fmt: skip
+            held = self.one("select coalesce(sum(reserved_qty), 0) from material_request_line where status = 'open' "
+                            "and item_code = :i and location_code = :l", i=line["item_code"], l=place)  # fmt: skip
+            free = max(D(on or 0) - D(held or 0), D(0))
+            lines.append({**line, "qty": str(D(line["qty"]) + free)} if free else line)
+        return {**body, "lines": lines}
+
     def purchase_request(
         self, by: str, body: dict[str, Any], check: Any = None, label: str = "request"
     ) -> str:
-        """A form intake through D-4: non-stock lines are drafts; stocked lines ask the store first."""
-        r = self.call(by, "POST", "/api/requisitions", body)
+        """A form intake through D-4: non-stock lines are drafts; stocked lines ask the store first. The quantities the
+        scenarios give are what is to be BOUGHT, so each stocked line also asks for the stock free at the place (the
+        store sets that aside and the shortfall draft is the quantity named)."""
+        r = self.call(by, "POST", "/api/requisitions", self.with_free_stock(body))
 
         def fail(message: str) -> None:
             if check is None:
