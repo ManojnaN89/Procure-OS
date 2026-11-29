@@ -56,11 +56,17 @@ def test_every_export_has_the_same_number_of_rows_as_the_list_on_the_screen(db: 
     _request(db, "R-E3", "1000.00", requester="U4")
     head = _headers(slug, logins.stores, "Approver")
 
+    counted = 0
     for name, endpoint in SCREEN.items():
         shown = client.get(endpoint, headers=head)
         exported = client.get(f"/api/export/{name}", headers=head)
+        if shown.status_code == 403:  # a list the stores head may not open: its export is refused the same way
+            assert exported.status_code == 403, name
+            continue
         assert shown.status_code == 200 and exported.status_code == 200, name
         assert len(_read(exported.content)) == len(shown.json()), name
+        counted += 1
+    assert counted >= 4  # the lists this role reads are still compared row for row
     stock = client.get("/api/export/stock", headers=head)
     assert stock.status_code == 200 and len(_read(stock.content)) == len(
         client.get("/api/inventory", headers=head).json()["lines"]
