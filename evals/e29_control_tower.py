@@ -442,15 +442,19 @@ def kpi_oracle(db: Any, world_info: dict[str, Any], holidays: set[date]) -> dict
     }
     out["duplicates_in_dataset"] = sum(1 for r in rows("history", "invoice") if r["payment_block"] == "duplicate")
     # touched by nobody
-    with_order = {
-        p["request_no"]
-        for p in q(db, "select request_no from po where status <> 'cancelled' and request_no is not null")
-    }
+    # an order serves every request its lines name (WP10: the dataset's order lines, recorded as sources by this world)
+    served = q(
+        db,
+        "select distinct s.po_no, s.request_no from po_line_source s join po on po.no = s.po_no "
+        "where po.status <> 'cancelled' and s.status <> 'cancelled'",
+    )
+    with_order = {s_["request_no"] for s_ in served}
     out["touchless"] = (len(with_order), pct1(len(with_order - world_info["touched"]), len(with_order)))
     # cycle times, request to paid, by stage
     pos_of: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    for p in q(db, "select * from po where status <> 'cancelled' and request_no is not null"):
-        pos_of[p["request_no"]].append(p)
+    po_rows = {p["no"]: p for p in q(db, "select * from po where status <> 'cancelled'")}
+    for s_ in served:
+        pos_of[s_["request_no"]].append(po_rows[s_["po_no"]])
     invoices_of_po: dict[str, set[str]] = defaultdict(set)
     for l in q(db, "select invoice_no, po_no from invoice_line"):
         invoices_of_po[l["po_no"]].add(l["invoice_no"])
