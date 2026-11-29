@@ -11,6 +11,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 from fractions import Fraction
 
+import e168_due_dates_msme as due_dates
 import lib
 from lib import D, Outcome, pct, rows
 from replay import replay
@@ -364,6 +365,7 @@ def _discounts(out: Outcome, *, quick: bool) -> None:
                 "baseline": baseline,
                 "taxable": D(taxable) - D(adv_taxable),
                 "due": due,
+                "pay_by": due_dates.pay_by(due) if due is not None else None,  # DF-30: a run pays by the working day before
                 "block": blocked,
                 "status": status,
             }
@@ -421,7 +423,7 @@ def _discounts(out: Outcome, *, quick: bool) -> None:
     def expected_in_run(d: date) -> set[str]:
         chosen = set()
         for i in live:
-            if i["due"] <= d + timedelta(days=window):
+            if i["pay_by"] <= d + timedelta(days=window):
                 chosen.add(i["no"])
             elif (
                 i["rate"] > 0
@@ -432,7 +434,7 @@ def _discounts(out: Outcome, *, quick: bool) -> None:
         return chosen
 
     def only_by_discount(d: date) -> int:
-        return sum(1 for i in live if i["due"] > d + timedelta(days=window) and i["no"] in expected_in_run_cache(d))
+        return sum(1 for i in live if i["pay_by"] > d + timedelta(days=window) and i["no"] in expected_in_run_cache(d))
 
     cache: dict[date, set[str]] = {}
 
