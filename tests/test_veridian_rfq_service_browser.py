@@ -120,6 +120,7 @@ def test_buyer_reviews_sends_quotes_and_awards_packaging_then_planner_confirms_s
     selected_supplier = "SUP-008" if "SUP-008" in veridian.invited else veridian.invited[0]
     buyer_page.locator(f'input[name="pick-1"][value="{selected_supplier}"]').check()
     buyer_page.get_by_role("button", name="Select these suppliers").click()
+    buyer_page.locator("#awardBtnYes").click()  # the inline "Are you sure?" answer
     expect(buyer_page.locator(".page-header .badge-awarded")).to_be_visible()
     buyer_page.close()
 
