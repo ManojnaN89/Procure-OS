@@ -76,7 +76,7 @@ def _headers(slug: str, role: str) -> dict[str, str]:
 def test_the_uploaded_file_s_name_is_kept_and_returned(company: tuple[str, Session], db: Session) -> None:
     # given the ERP administrator's own file name for its production orders
     slug, _ = company
-    admin = _headers(slug, "Admin")
+    admin = _headers(slug, "Store")
     files = _csv(
         "acme-orders.csv", ["order_no", "product_code", "qty", "need_by"], [["MO-501", "FG-01", "5", "2026-12-20"]]
     )
@@ -96,7 +96,7 @@ def test_the_uploaded_file_s_name_is_kept_and_returned(company: tuple[str, Sessi
 def test_a_goods_receipt_file_is_not_loaded_as_demand(company: tuple[str, Session], db: Session) -> None:
     # given the receipt template the ERP screen also lists
     slug, _ = company
-    admin = _headers(slug, "Admin")
+    admin = _headers(slug, "Store")
 
     # the template downloads from here, but the file itself is loaded by the receipt import, never as demand
     assert client.get("/api/demand/templates/goods_receipt", headers=admin).status_code == 200
@@ -119,7 +119,7 @@ def test_a_check_lists_a_bad_row_and_writes_nothing(company: tuple[str, Session]
     )
 
     # when it is checked rather than loaded
-    resp = client.post("/api/demand/import/production_order?dry_run=true", files=files, headers=_headers(slug, "Admin"))
+    resp = client.post("/api/demand/import/production_order?dry_run=true", files=files, headers=_headers(slug, "Store"))
 
     # then the row comes back with its line and reason, and nothing is written
     assert resp.status_code == 200
@@ -133,7 +133,7 @@ def test_a_check_lists_a_bad_row_and_writes_nothing(company: tuple[str, Session]
 def test_a_load_records_the_order_with_its_component_lines(company: tuple[str, Session], db: Session) -> None:
     # given the ERP's order and then its component lines
     slug, _ = company
-    admin = _headers(slug, "Admin")
+    admin = _headers(slug, "Store")
     client.post(
         "/api/demand/import/production_order",
         files=_csv(
@@ -169,10 +169,10 @@ def test_a_load_records_the_order_with_its_component_lines(company: tuple[str, S
     }
 
 
-def test_the_erp_administrator_may_import_and_a_requester_may_not(company: tuple[str, Session], db: Session) -> None:
+def test_the_store_may_import_and_a_requester_may_not(company: tuple[str, Session], db: Session) -> None:
     # given an administrator and a requester of the same company
     slug, _ = company
-    admin = _headers(slug, "Admin")
+    admin = _headers(slug, "Store")
     requester = _headers(slug, "Requester")
     files = _csv("orders.csv", ["order_no", "product_code", "qty", "need_by"], [["MO-504", "FG-01", "5", "2026-12-20"]])
 
@@ -195,12 +195,12 @@ def test_one_company_never_sees_another_s_imports(company: tuple[str, Session], 
         files=_csv(
             "orders.csv", ["order_no", "product_code", "qty", "need_by"], [["MO-505", "FG-01", "5", "2026-12-20"]]
         ),
-        headers=_headers(slug, "Admin"),
+        headers=_headers(slug, "Store"),
     ).json()
 
     # when each company reads its imports
-    mine = client.get("/api/demand/imports", headers=_headers(slug, "Admin")).json()
-    theirs = client.get("/api/demand/imports", headers=_headers(other, "Admin")).json()
+    mine = client.get("/api/demand/imports", headers=_headers(slug, "Store")).json()
+    theirs = client.get("/api/demand/imports", headers=_headers(other, "Store")).json()
 
     # then the first company has its import and the second has none of it
     assert loaded["loaded"] == 1
