@@ -251,6 +251,11 @@ def run(ctx) -> Outcome:  # noqa: C901 - one story, told in order
             and day(invoices[n]["received_on"]) <= end
         }
 
+    by_number = {
+        (i["supplier_code"], "".join(ch for ch in i["supplier_invoice_no"].upper() if ch.isalnum())): n
+        for n, i in invoices.items()
+        if n in live and i["type"] == "invoice"
+    }
     bad_lines: list[str] = []
     statements = 0
     groups: dict[tuple[str, str], list[dict[str, str]]] = defaultdict(list)
@@ -271,6 +276,9 @@ def run(ctx) -> Outcome:  # noqa: C901 - one story, told in order
         named = set()
         for n, x in enumerate(lines_, start=2):
             mine = x["our_invoice_no"]
+            if not (mine and mine in live):
+                # OP-24: a document their line names is ours however late it reached our books (matched, flagged by date)
+                mine = by_number.get((supplier, "".join(ch for ch in x["supplier_invoice_no"].upper() if ch.isalnum())), "")
             if mine and mine in live:
                 named.add(r.platform_no[mine])
                 want = "matched" if F(invoices[mine]["total"]) == F(x["amount"]) else "amount_differs"
@@ -410,6 +418,18 @@ def run(ctx) -> Outcome:  # noqa: C901 - one story, told in order
         if x["po_no"] == chosen:
             db.execute(
                 text("update po_line set request_no = :r, request_line_no = :n where po_no = :p and line_no = :l"),
+                {"r": x["request_no"], "n": int(x["request_line_no"]), "p": chosen, "l": int(x["line_no"])},
+            )
+            # the trace follows po_line_source (WP10: every request line an order line serves), not the line's own columns
+            db.execute(
+                text("delete from po_line_source where po_no = :p and po_line_no = :l"),
+                {"p": chosen, "l": int(x["line_no"])},
+            )
+            db.execute(
+                text(
+                    "insert into po_line_source (po_no, po_line_no, request_no, request_line_no, qty) "
+                    "select po_no, line_no, :r, :n, qty from po_line where po_no = :p and line_no = :l"
+                ),
                 {"r": x["request_no"], "n": int(x["request_line_no"]), "p": chosen, "l": int(x["line_no"])},
             )
     db.commit()

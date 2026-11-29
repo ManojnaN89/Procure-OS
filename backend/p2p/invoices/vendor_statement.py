@@ -9,7 +9,7 @@ the same supplier is imported once (a second import shows the first result).
 """
 
 import hashlib
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -117,6 +117,10 @@ def _ours(db: Session, supplier: str, start: date, end: date, theirs: list[rules
             {"s": supplier, "a": start, "b": end, "k": keys},
         )
     ]
+    paid_lines = [t for t in theirs if t.doc_type == "payment"]
+    said = " ".join(f"{t.doc_no} {t.reference}" for t in paid_lines).upper()
+    near = timedelta(days=WINDOW_DAYS)  # a payment of the same amount just outside the period can still be their line
+    amounts = {t.amount for t in paid_lines}
     out += [
         rules.Ours(r[0], "payment", r[0], r[1], D(r[2]), r[3])
         for r in db.execute(
@@ -126,6 +130,11 @@ def _ours(db: Session, supplier: str, start: date, end: date, theirs: list[rules
             ),
             {"s": supplier},
         )
+        # a payment is on the statement when it is dated in the period or their lines name it (however late we paid)
+        if start <= r[1] <= end
+        or r[0].upper() in said
+        or (r[3] and str(r[3]).upper() in said)
+        or (start - near <= r[1] <= end + near and D(r[2]) in amounts)
     ]
     return out
 
