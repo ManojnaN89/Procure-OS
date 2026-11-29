@@ -45,6 +45,7 @@ from block0d import (
 )
 from block1 import Checker, js
 from lib import Outcome
+from sqlalchemy import text
 
 ID = "E83"
 TITLE = "A company goes from setup to live and pays its cutover invoices in the first live payment run"
@@ -255,6 +256,13 @@ def _payment_run(co: Company, check: Checker, out: Outcome, seen: dict[str, Any]
     name = co.profile
     cut = {i["no"] for i in csv_rows((co.dataset / "cutover") / "invoice.csv")}
     finance = "finance"
+    # block 12: tax at source is proposed per line and section and a run holds an invoice until the tax owner confirms it
+    from p2p.invoices import tds
+
+    waiting = [int(x["id"]) for x in co.q("select id from tds_entry where status = 'proposed'")]
+    if waiting:
+        tds.confirm(co.db, waiting, co.uid(finance))
+        co.db.commit()
     r = co.call(finance, "POST", "/api/payment-runs", {"run_date": lib.TODAY.isoformat(), "window_days": 120})
     body = js(r)
     run_no = body.get("run") or body.get("no") or body.get("id")
@@ -275,17 +283,28 @@ def _payment_run(co: Company, check: Checker, out: Outcome, seen: dict[str, Any]
     src = co.q("select source, value from approver_role where role = :r", r=role)
     designation = src[0]["value"] if src and src[0]["source"] == "designation" else None
     approver = co.by_designation(designation) if designation else None
-    pending = [p for p in js(co.call(finance, "GET", "/api/admin/proposals", params={"status": "pending"}))
-               if str(p.get("action", "")).startswith("payment_run")] if approver else []  # fmt: skip
-    check(bool(approver) and len(pending) == 1, f"{name}: one payment run proposal for {approver}: {len(pending)}")
-    if pending and approver:
-        pid = int(pending[0]["id"])
-        check(co.approve(pid, finance).status_code == 403, f"{name}: the proposer approved the payment run")
-        done = co.approve(pid, approver)
-        check(
-            done.status_code == 200,
-            f"{name}: {approver} could not approve the run: {done.status_code} {done.text[:200]}",
+    # a run is decided on its page (block 12), step by step by the people its rule names; the eval has no mailbox, so the
+    # code limit is raised for the decision
+    check(bool(approver), f"{name}: nobody holds the designation {designation} the payment run rule names")
+    if approver:
+        co.db.execute(
+            text(
+                "insert into org_setting (key, value, description) values ('payment_run_otp_above', '999999999.00', 'eval: no mailbox') "
+                "on conflict (key) do update set value = '999999999.00'"
+            )
         )
+        co.db.commit()
+        try:
+            refused = co.call(finance, "POST", f"/api/payment-runs/{run_no}/approve", {})
+            check(refused.status_code >= 400, f"{name}: the proposer approved the payment run")
+            done = co.call(approver, "POST", f"/api/payment-runs/{run_no}/approve", {})
+            check(
+                done.status_code == 200,
+                f"{name}: {approver} could not approve the run: {done.status_code} {done.text[:200]}",
+            )
+        finally:
+            co.db.execute(text("update org_setting set value = '0.00' where key = 'payment_run_otp_above'"))
+            co.db.commit()
         row = co.q("select approved_by, proposed_by from payment_run where no = :r", r=run_no)
         check(bool(row) and str(row[0]["approved_by"]) in (str(co.uid(approver)), co.people[approver]["code"]),
               f"{name}: the run was approved by {row[0]['approved_by'] if row else '-'}, not {approver}")  # fmt: skip
