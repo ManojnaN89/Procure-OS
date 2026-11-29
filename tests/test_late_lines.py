@@ -51,7 +51,7 @@ def test_late_lines_are_listed_line_by_line_and_a_line_received_is_not(shop: Ses
     rows = [s for s in exceptions.collect(shop, today, reference.calendar_for(shop)) if s.kind == "supplier"]
     assert any("line 2 (Seal) due 09 Dec 2026 (promised)" in s.reason for s in rows)
     (waiting,) = client.get(
-        "/api/receiving/waiting", headers=_headers(shop.info["slug"], logins["keeper"], "Store")
+        "/api/receiving/waiting", headers=_headers(shop.info["slug"], logins["store"], "Store")
     ).json()
     assert [(ln["line_no"], ln["due"], ln["due_source"], ln["late"]) for ln in waiting["lines"]] == [
         (2, "2026-12-09", "promised", True), (3, "2026-12-14", "promised", False),
@@ -72,7 +72,7 @@ def test_a_line_with_only_its_need_by_date_is_late_after_it(shop: Session, outbo
     )
     pin_today(today)
     (waiting,) = client.get(
-        "/api/receiving/waiting", headers=_headers(shop.info["slug"], logins["keeper"], "Store")
+        "/api/receiving/waiting", headers=_headers(shop.info["slug"], logins["store"], "Store")
     ).json()
     assert [(ln["due_source"], ln["late"]) for ln in waiting["lines"]] == [
         ("need_by", True), ("need_by", True), ("need_by", False),

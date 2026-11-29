@@ -183,7 +183,7 @@ def test_the_screens_add_verify_and_store_through_the_api_with_the_right_permiss
     detail = client.get("/api/vendors/S1", headers=h_boss).json()
     assert detail["can_verify_documents"] is True and detail["can_add_documents"] is True
     assert any(d["id"] == doc and d["verified"] for d in detail["documents"]["on_file"])
-    assert client.get("/api/vendors/S1", headers=h_other).json()["can_verify_documents"] is False
+    assert client.get("/api/vendors/S1", headers=h_other).status_code == 403  # a requester may not open a supplier
 
     body = {"supplier_code": "S1", "valid_from": "2026-11-01", "valid_to": "2027-10-31", "max_value": "50000"}
     assert client.post("/api/contracts", json=body, headers=h_other).status_code == 403

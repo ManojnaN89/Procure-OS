@@ -543,7 +543,7 @@ def test_the_order_terms_change_only_when_a_second_administrator_agrees_and_a_br
     from p2p.orders import document  # noqa: PLC0415
 
     terms = document.terms_text(s.db, {"no": "PO-1", "payment_terms_code": "NET30", "delivery_terms": None})
-    assert terms == "Pay NET30 for PO-1."
+    assert terms == "Pay 30 days from invoice for PO-1."  # the terms are shown in words, not as their code
     (logged,) = s.changes("policy", "po_terms_template")
     assert (logged["new_value"], logged["reason"]) == ({"value": "Pay {{ payment_terms }} for {{ po_no }}.\n"}, "Legal")
 

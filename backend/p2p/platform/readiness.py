@@ -103,6 +103,7 @@ COVERED_ELSEWHERE = {
     "receiving/goods.py": "duties (requester, receiver and invoice approver differ)",
     "receiving/services.py": "duties (requester, receiver and invoice approver differ)",
     "receiving/reversal.py": "duties (neither the buyer, an approver nor the requester reverses a receipt)",
+    "receiving/batches.py": "duties (the receiver never releases a batch, and a certificate is verified by someone who did not upload it)",
 }
 
 

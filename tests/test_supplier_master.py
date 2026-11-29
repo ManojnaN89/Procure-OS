@@ -314,7 +314,7 @@ def test_the_api_lets_a_buyer_onboard_and_edit_and_nobody_without_the_permission
     } == {"account": "****6789", "ifsc": "HDFC0001234", "verified": False, "method": None}
     assert "account_no" not in profile["bank"] and profile["can_verify_bank"] is False  # a buyer never verifies
     assert profile["frozen_fields"] == [] and profile["can_edit"] is True
-    assert client.get(f"/api/vendors/{code}/profile", headers=h_other).json()["can_edit"] is False
+    assert client.get(f"/api/vendors/{code}/profile", headers=h_other).status_code == 403  # a requester may not open a supplier
     assert client.get("/api/vendors/NOPE/profile", headers=h_buyer).status_code == 404
 
     assert client.put(f"/api/vendors/{code}", json={"trade_name": "Kaveri"}, headers=h_other).status_code == 403
