@@ -267,7 +267,7 @@ def run(ctx) -> Outcome:  # noqa: C901 - one story, told in order
     # ---- the person who confirmed cannot approve the invoice ----
     approvers = sorted(world.org_logins)
     if len(approvers) >= 2:
-        boss, other = approvers[-1], approvers[0]
+        boss = approvers[-1]
         db.execute(
             text("update request set requester = :c where no = :r"),
             {"c": boss, "r": spare["request_no"]},
@@ -280,16 +280,16 @@ def run(ctx) -> Outcome:  # noqa: C901 - one story, told in order
             lines=[invoices.InvLine(spare["po_no"], int(spare["line_no"]), D(spare["qty"]), D(spare["unit_price"]))],
         )  # fmt: skip
         inv = invoices.enter_invoice(db, data, world.logins["AP"], as_of=lib.TODAY)
-        pid = invoices.request_release(db, inv.no, "agreed with the supplier", world.logins["AP"])
-        proposals.approve(db, pid, world.org_logins[boss])
+        # block 11: a quantity or service hold is never released by anyone; only a confirmation, a receipt or a
+        # corrected invoice clears it, so neither the person who confirmed nor another approver can release it
+        try:
+            invoices.request_release(db, inv.no, "agreed with the supplier", world.logins["AP"])
+            out.find("high", "a hold for more service than was confirmed could be put up for release")
+        except invoices.InvoiceError:
+            db.rollback()
         db.expire_all()
         if db.execute(text("select status from invoice where no = :n"), {"n": inv.no}).scalar_one() != "blocked":
-            out.find("high", "the person who confirmed the service released its invoice")
-        pid = invoices.request_release(db, inv.no, "agreed with the supplier", world.logins["AP"])
-        proposals.approve(db, pid, world.org_logins[other])
-        db.expire_all()
-        if db.execute(text("select status from invoice where no = :n"), {"n": inv.no}).scalar_one() != "approved":
-            out.find("medium", "another approver could not release the invoice")
+            out.find("high", "the invoice for more service than was confirmed is not held")
 
     # ---- the emailed link: works once, expires ----
     if link_line:
