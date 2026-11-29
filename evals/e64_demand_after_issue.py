@@ -192,6 +192,7 @@ def _edges(out: Outcome, check: b.Checker, co: b.Company, plant: b.Plant) -> Non
         tasks0, audit0 = b.task_ids(co), b.audit_counts(co)
         status, answer = co.upload(co.holders("store")[0], "production_order_line",
                                    b.csv_bytes(header, [list(rows[0].values())]))  # fmt: skip
+        co.confirm_checks()  # the import proposes the check; the storekeeper answers it (D-4)
         eff = plant.apply({"production_order_line": rows})
         check(status == 200 and answer.get("changed") == 1, f"impellers at {n}: the import answered {status} "
               f"changed {answer.get('changed')}")  # fmt: skip

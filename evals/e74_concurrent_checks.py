@@ -104,6 +104,7 @@ def _round(out: Outcome, check: b.Checker, co: s2.Co, n: int, app: Any) -> None:
     early = int(co.one("select count(*) from request where source_ref in (select no from material_request)") or 0)
     check(early == 0, f"round {n}: {early} shortfall draft(s) existed before the store confirmed the concurrent checks")
     co.confirm_checks()
+    out.notes.append(f"round {n} checks: " + str(co.q("select mr_no, status, trigger, id from stock_check order by id")))
     co.first_requests = {x for (x,) in co.q("select distinct request_no from material_request_buy")}
     rank = {label: i for i, (label, _, _) in enumerate(co.mr_labels())}
     st = s2.Stock(co.dataset, s2.RIGHT2, rank)
