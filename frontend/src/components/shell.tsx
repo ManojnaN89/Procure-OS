@@ -7,6 +7,7 @@ import {
 } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { logout } from "../lib/api";
+import { formatDateTime } from "../lib/format";
 import { can, useMe } from "../lib/me";
 import { pendingCounts, usePending } from "../lib/pending";
 import { isDark, toggleTheme } from "../lib/theme";
@@ -212,6 +213,9 @@ export function Shell() {
 			>
 				Back to the app
 			</a>
+			<p className="mt-4 px-3 text-xs text-muted-foreground">
+				Admin app built {formatDateTime(__BUILT_AT__)}
+			</p>
 		</nav>
 	);
 
