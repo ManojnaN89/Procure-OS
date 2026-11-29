@@ -29,7 +29,6 @@ import env
 import lib
 import material_intake
 import yaml
-from sqlalchemy import text
 from lib import Outcome
 
 ID = "E54"
@@ -301,12 +300,14 @@ def _run(ctx: Any) -> Outcome:
     def free_stock(item: str) -> Decimal:
         """On hand at the plant and not set aside: the store check sets it aside, so the case asks for it as well and
         the shortfall draft is the quantity the case names."""
+        from sqlalchemy import text as sql
+
         on = db.execute(
-            text("select coalesce(sum(on_hand), 0) from stock_level where item_code = :i and location_code = 'PLT-CKN'"),
+            sql("select coalesce(sum(on_hand), 0) from stock_level where item_code = :i and location_code = 'PLT-CKN'"),
             {"i": item},
         ).scalar_one()
         held = db.execute(
-            text(
+            sql(
                 "select coalesce(sum(reserved_qty), 0) from material_request_line where status = 'open' "
                 "and item_code = :i and location_code = 'PLT-CKN'"
             ),
