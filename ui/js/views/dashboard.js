@@ -49,7 +49,7 @@ const Dashboard = {
         <div class="card-body" id="myWork">${UI.loadingState(2, "Loading what waits on you…")}</div>
       </section>
 
-      <section class="card u-mt-4" id="attentionPanel" hidden>
+      <section class="card u-mt-4" id="attentionPanel">
         <div class="card-head">
           <div><h2 class="card-title">Notifications</h2></div>
           <div class="card-actions">
@@ -304,9 +304,9 @@ const Dashboard = {
     }
     if (!document.getElementById("attentionList")) return;
     const panel = document.getElementById("attentionPanel");
-    if (panel) panel.hidden = !rows.length;
+    if (panel) panel.hidden = false; // the same blocks for every role; an empty one says so
     if (!rows.length) {
-      list.innerHTML = ""; // nothing waits: the card itself stays hidden
+      list.innerHTML = UI.emptyState({ title: "No notifications", text: "Nothing new has been sent to you.", compact: true });
       return;
     }
     list.innerHTML = `<div class="u-stack-sm">
