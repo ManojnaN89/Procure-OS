@@ -137,11 +137,29 @@ def _confirm(
 
     requests: list[str] = []
     problems: list[str] = []
-    for mr_no, check_id in checks.items():
-        try:
-            done = stock_check.confirm(db, user(store_user_id), check_id, tenant=slug)
-        except stock_check.StockCheckError as exc:
-            problems.append(f"the store could not confirm {mr_no}: {exc}")
+    for mr_no, first_id in checks.items():
+        check_id = first_id
+        done: dict[str, Any] | None = None
+        for _ in range(60):
+            try:
+                done = stock_check.confirm(db, user(store_user_id), check_id, tenant=slug)
+                break
+            except stock_check.Stale as exc:
+                # by design a confirmation replaces the other open checks (stock_check.py), so the next one is
+                # proposed afresh and the storekeeper answers that
+                db.rollback()
+                fresh = db.execute(
+                    text("select id from stock_check where mr_no = :m and status = 'proposed' order by id desc"),
+                    {"m": mr_no},
+                ).scalar()
+                if fresh is None:
+                    problems.append(f"the store could not confirm {mr_no}: {exc}")
+                    break
+                check_id = int(fresh)
+            except stock_check.StockCheckError as exc:
+                problems.append(f"the store could not confirm {mr_no}: {exc}")
+                break
+        if done is None:
             continue
         made = [str(no) for no in done["requests"]]
         requests += made
