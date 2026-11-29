@@ -48,7 +48,10 @@ function verdict(e: Evaluation): Verdict {
 	const head = subject ? `${name} ${subject}` : name;
 	if (typeof out.goes_ahead === "boolean") {
 		const why = typeof out.why === "string" ? out.why : "";
-		const sentence = why.charAt(0).toUpperCase() + why.slice(1);
+		const spoken = why.replace(/[a-z]+(?:_[a-z]+)+/g, (w) =>
+			w.replaceAll("_", " "),
+		);
+		const sentence = spoken.charAt(0).toUpperCase() + spoken.slice(1);
 		return {
 			text: out.goes_ahead
 				? `${head}: a claim goes ahead. ${sentence}`.trim()
@@ -111,6 +114,7 @@ export function DecisionsPage() {
 	const [from, setFrom] = useState("");
 	const [to, setTo] = useState("");
 	const [open, setOpen] = useState<number | null>(null);
+	const [limit, setLimit] = useState(25);
 	const { data, isLoading, isError } = useQuery({
 		queryKey: ["rule-evaluations"],
 		queryFn: () => api<Evaluation[]>("/api/admin/rule-evaluations?limit=500"),
@@ -203,7 +207,7 @@ export function DecisionsPage() {
 							</tr>
 						</thead>
 						<tbody>
-							{rows.map((e) => {
+							{rows.slice(0, limit).map((e) => {
 								const v = verdict(e);
 								return (
 									<Fragment key={e.id}>
@@ -246,6 +250,13 @@ export function DecisionsPage() {
 							})}
 						</tbody>
 					</Table>
+				) : null}
+				{rows.length > limit ? (
+					<div className="px-5 py-3">
+						<Button variant="outline" onClick={() => setLimit(limit + 25)}>
+							{`Show 25 more (${rows.length - limit} not shown)`}
+						</Button>
+					</div>
 				) : null}
 				{data && rows.length === 0 ? (
 					<Empty>
