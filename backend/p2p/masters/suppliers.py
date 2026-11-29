@@ -248,14 +248,17 @@ def _set_bank(
         {"c": code},
     )
     values = {"c": code, "b": ifsc[:4], "a": account_no, "i": ifsc, "u": submitted_by or actor.id}
-    if db.execute(
-        text(
-            "update supplier_bank_account set bank_code = :b, account_no = :a, ifsc = :i, verified = false, "
-            "submitted_by = :u, verified_on = null, verification_method = null, evidence_document_id = null, "
-            "verified_by = null, verified_at = null where supplier_code = :c"  # a paid payment keeps pointing at its row
-        ),
-        values,
-    ).rowcount == 0:
+    if (
+        db.execute(
+            text(
+                "update supplier_bank_account set bank_code = :b, account_no = :a, ifsc = :i, verified = false, "
+                "submitted_by = :u, verified_on = null, verification_method = null, evidence_document_id = null, "
+                "verified_by = null, verified_at = null where supplier_code = :c"  # a paid payment keeps pointing at its row
+            ),
+            values,
+        ).rowcount
+        == 0
+    ):
         db.execute(
             text(
                 "insert into supplier_bank_account (supplier_code, bank_code, account_no, ifsc, verified, submitted_by) "
