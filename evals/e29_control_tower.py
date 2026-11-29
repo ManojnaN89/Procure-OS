@@ -101,6 +101,16 @@ def prepare(world: Any) -> dict[str, Any]:
         answered.setdefault(line["po_no"], line["request_no"])  # (an order's lines answer one request)
     for po_no, request_no in answered.items():
         db.execute(text("update po set request_no = :r where no = :p"), {"r": request_no, "p": po_no})
+    # WP10: the request an order line serves is a po_line_source row (po_request, which the tower reads, is its view)
+    for line in rows("history", "po_line"):
+        db.execute(text("delete from po_line_source where po_no = :p and po_line_no = :l"), {"p": line["po_no"], "l": int(line["line_no"])})  # fmt: skip
+        db.execute(
+            text(
+                "insert into po_line_source (po_no, po_line_no, request_no, request_line_no, qty) "
+                "select po_no, line_no, :r, :n, qty from po_line where po_no = :p and line_no = :l on conflict do nothing"
+            ),  # a request line is ordered once; the dataset's re-orders of one line keep the first order
+            {"r": line["request_no"], "n": int(line["request_line_no"]), "p": line["po_no"], "l": int(line["line_no"])},
+        )
     decided: dict[str, str] = {}
     for e in rows("history", "approval_event"):
         if (
@@ -660,6 +670,7 @@ ALLOWED = {
     "Buyer": {"to_source", "rfq_wait", "rfq_award", "to_send", "to_acknowledge", "drafts"} | PROPOSALS,
     "Approver": {"requests", "orders"} | PROPOSALS,
     "Store": {"to_receive", "inspections"},
+    "Quality": {"inspections"},
     "AP": {"to_invoice", "blocked"},
     "Finance": {"due", "approve_wait", "to_file", "to_pay"} | PROPOSALS,
 }
