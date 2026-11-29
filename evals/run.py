@@ -91,7 +91,7 @@ def main() -> int:
             if ctx.only and mod.ID.upper() not in ctx.only:
                 continue
             started = time.monotonic()
-            from p2p.platform import ratelimit  # noqa: PLC0415
+            from p2p.platform import ratelimit
 
             ratelimit.reset()  # wrong links and sign-ins one eval plants must not lock the next one out (429)
             try:
