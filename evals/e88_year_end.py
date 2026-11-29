@@ -58,13 +58,16 @@ def _run(ctx: Any) -> Outcome:  # one story, told in order
     check = b.Checker(out)
     lib.capture_mail()
     client = TestClient(app)
-    apex = b3.Co3("apex", PREFIX, client)
+    apex = b3.Co3("apex", PREFIX, client, submit=True)  # the oracle assumes the platform-raised requests were submitted
     st = b3.start3(apex, check)
     bw = b3.Co3("brightwave", PREFIX, client)
     budgets = b3.Budgets(apex.dataset)
     reqs = {label: b3.request_no(apex, label) for label in ("MO-1", "MO-2", b3.MRP)}
     values = {label: b3.a0_values(st, label) for label in reqs}
     dept = b3.department_of(apex, reqs[b3.MRP]) or "PRD"
+    # the cost centre the platform's requests carry: the department's own (CC-PRD for PRD), else the first by code
+    scope = budgets.scope(dept, b3.CKN)
+    centre = f"CC-{dept}" if f"CC-{dept}" in scope else (scope[0] if scope else None)
     fin = apex.finance()
 
     to_lock = [p for p in b3.fy_periods(FY) if p not in set(budgets.locked())]
@@ -90,7 +93,7 @@ def _run(ctx: Any) -> Outcome:  # one story, told in order
         check(r.status_code == 200, f"closing {FY} answered {r.status_code} {r.text[:300]}")
         check(sorted(str(p) for p in body.get("locked") or []) == to_lock,
               f"the close locked {body.get('locked')}, expected {to_lock}")  # fmt: skip
-        _carried(check, body, carried, "the close")
+        _carried(check, body, carried, "the close", centre)
         # block 13 R7.5: every month the year end locks through the close keeps its snapshot and final export
         closed_months = [r[0] for r in apex.q("select period from period_close order by period")]
         check(closed_months == to_lock, f"period_close holds {closed_months}, expected {to_lock}")
@@ -103,7 +106,7 @@ def _run(ctx: Any) -> Outcome:  # one story, told in order
         got = apex.call(fin, "GET", f"/api/budgets/years/{FY}")
         stored = js(got)
         check(got.status_code == 200, f"GET /api/budgets/years/{FY} answered {got.status_code}")
-        _carried(check, stored, carried, "the stored close")
+        _carried(check, stored, carried, "the stored close", centre)
         check(sorted(str(p) for p in stored.get("locked") or body.get("locked") or []) == to_lock,
               "the stored close does not list the locked months", "medium")  # fmt: skip
         missing = apex.call(fin, "GET", f"/api/budgets/years/{NEXT}")
@@ -151,19 +154,21 @@ def _run(ctx: Any) -> Outcome:  # one story, told in order
     b3.tenant_check3(check, bw, apex)
     out.metrics.update({"checks": check.done, "failed": len(check.failed)})
     out.notes.append(
-        "Spec gap: `carried` rows name cost_centre_code null for A0's department-level lines; the spec's example "
-        "keys rows by (gl_code, cost_centre_code, location_code) and the eval matches on that key."
+        "Spec gap: the spec's example keys `carried` rows by (gl_code, cost_centre_code, location_code); a request "
+        "raised from a material request now carries its department's cost centre, so that is the key the eval expects."
     )
     return out
 
 
-def _carried(check: b.Checker, body: dict[str, Any], carried: dict[str, Decimal], label: str) -> None:
+def _carried(
+    check: b.Checker, body: dict[str, Any], carried: dict[str, Decimal], label: str, centre: str | None
+) -> None:
     rows = b3.listed(body, "carried")
     got = {}
     for r in rows:
         key = (str(r.get("gl_code")), r.get("cost_centre_code") or None, str(r.get("location_code")))
         got[key] = (D(r.get("held_by_requests")), D(r.get("held_by_orders")))
-    want = {(gl, None, b3.CKN): (v, Z) for gl, v in carried.items() if v}
+    want = {(gl, centre, b3.CKN): (v, Z) for gl, v in carried.items() if v}
     check(got == want, f"{label}: carried {got}, expected {want}")
     total = sum(carried.values(), Z)
     t = body.get("carried_total")

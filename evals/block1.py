@@ -229,6 +229,7 @@ class Rules:
     case_for_open: bool = False  # a request not yet with the buyer gets a case instead of a cut
     keep_sole_pr: bool = False  # a cancel leaves the purchase requests made only for the order (the old rule)
     take_held: bool = False  # an increase takes stock set aside for a later order
+    rebuy_rejected: bool = False  # a check the system proposes buys again what a person rejected (OP-16)
     grow_first: bool = False  # an increase grows the submitted purchase request
     unscoped_check: bool = False  # the store check after an increase looks at every item, not only the changed ones
     no_store_case: bool = False  # issued more than the new need raises no case
@@ -354,6 +355,7 @@ class Plant:
         self.kits: dict[str, list[tuple[str, Decimal]]] = defaultdict(list)
         self.seq = 0
         self.tag = 0
+        self.rejected: set[str] = set()  # material requests whose purchase request a person rejected (OP-16)
         self.cut_log: list[tuple[str, str, str, Decimal]] = []  # mr, item, request tag, qty cut
         self._load()
 
@@ -474,8 +476,11 @@ class Plant:
             )
 
     # ---- the store check, reservation and cuts ----
-    def store_check(self, places: set[tuple[str, str]] | None = None, tag: str | None = None) -> dict:
-        """Free stock set aside earliest need-by first; what is still short goes on a new purchase request."""
+    def store_check(
+        self, places: set[tuple[str, str]] | None = None, tag: str | None = None, automatic: bool = False
+    ) -> dict:
+        """Free stock set aside earliest need-by first; what is still short goes on a new purchase request. A check the
+        system proposed (`automatic`: after an import) does not buy again what a person rejected (OP-16)."""
         if tag is None:
             self.tag += 1
             tag = f"new{self.tag}"
@@ -493,6 +498,8 @@ class Plant:
                 if short > 0 and self.rules.take_held:
                     short -= self._steal(ln, short)
             if short <= 0:
+                continue
+            if automatic and ln.mr in self.rejected and not self.rules.rebuy_rejected:
                 continue
             first = next((c for c in ln.covers if c.request == "first" and not c.buyer), None)
             if self.rules.grow_first and first is not None:
@@ -673,7 +680,7 @@ class Plant:
             for ln in held:
                 ln.reserved = min(max(ln.need - ln.issued, Z), max(self.free(*place), Z))
         if eff.up_places:
-            for k, v in self.store_check(eff.up_places).items():
+            for k, v in self.store_check(eff.up_places, automatic=True).items():
                 eff.new[k] += v
         return eff
 
@@ -932,7 +939,8 @@ def separated(
 class Company:
     """A demo company (`demo reset`) in a tenant of its own; its people act through the API with their own logins."""
 
-    def __init__(self, profile: str, prefix: str, client: Any) -> None:
+    def __init__(self, profile: str, prefix: str, client: Any, submit: bool = False) -> None:
+        self.submit = submit  # every reset turns `store_check_submit` on (see submit_checks)
         self.name = profile
         self.prefix = prefix
         self.client = client
@@ -971,6 +979,15 @@ class Company:
         self._ids: dict[str, int] = {}
         self.first_requests = set()
         self.resets += 1
+        if self.submit:
+            self.submit_checks()
+
+    def submit_checks(self) -> None:
+        """Requests the platform raises after a store check go into approval (setting `store_check_submit`, off by
+        default). For the evals whose oracle assumes a submitted request; E71 asserts the default."""
+        self.db.execute(text("insert into org_setting (key, value) values ('store_check_submit', 'true') "
+                             "on conflict (key) do update set value = 'true'"))  # fmt: skip
+        self.db.commit()
 
     # the company's own dataset files (the oracles read these)
     def rows(self, folder: str, name: str) -> list[dict[str, str]]:
@@ -1080,7 +1097,7 @@ class Company:
 
         self.db.commit()
         for _ in range(rounds):
-            if not worker.run_once():
+            if not worker.run_once(tenant=self.slug):  # not the other company: its sweeps would change its data
                 break
         self.db.rollback()
 

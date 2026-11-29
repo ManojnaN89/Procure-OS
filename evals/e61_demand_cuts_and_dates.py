@@ -60,11 +60,11 @@ def _run(ctx: Any) -> Outcome:
     lib.capture_mail()
     client = TestClient(app)
 
-    apex = b.Company("apex", PREFIX, client)
+    apex = b.Company("apex", PREFIX, client, submit=True)
     plant, rank = b.start(apex, check)
     b.check_stock(check, apex, plant)
     b.check_base(check, apex, plant, b.SPEC_A0, b.SPEC_A0_VALUES)
-    bw = b.Company("brightwave", PREFIX, client)
+    bw = b.Company("brightwave", PREFIX, client, submit=True)
     bplant, brank = b.start(bw, check)
     b.check_stock(check, bw, bplant)
     b.check_base(check, bw, bplant, b.SPEC_B0, b.SPEC_B0_VALUES)

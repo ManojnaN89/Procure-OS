@@ -50,7 +50,12 @@ def _run(out: Outcome, company: flow_mrp.Company) -> None:
 
     # ---- given: the run, and nothing released or reserved -----------------------------------------------------
     run = flow_mrp.run_mrp(company)
-    flow_mrp.check(out, int(db.execute(text("select count(*) from material_requirement")).scalar_one()) == 0,
+    # The demo company starts with its own opening request (the seals for MO-2, already checked and bought), so the
+    # release is judged on what it adds: every row below is one the release wrote, the opening ones are set aside.
+    old_req = [int(i) for (i,) in db.execute(text("select id from material_requirement"))]
+    old_check = [int(i) for (i,) in db.execute(text("select id from stock_check"))]
+    old_request = [str(n) for (n,) in db.execute(text("select no from request"))]
+    flow_mrp.check(out, not [i for (i,) in db.execute(text("select id from material_requirement where source_kind = 'mrp'"))],
                    "running MRP wrote a material requirement")  # fmt: skip
     stock_before = int(db.execute(text("select count(*) from stock_movement")).scalar_one())
 
@@ -58,9 +63,13 @@ def _run(out: Outcome, company: flow_mrp.Company) -> None:
     released = flow_mrp.release(company, str(run["no"]))
 
     requirements = {
-        str(r["item_code"]): (str(r["basis"]), Decimal(r["qty"]), r["need_by"].isoformat(), int(r["mrp_run_id"]))
+        str(r["item_code"]): (str(r["basis"]), Decimal(r["qty"]), r["need_by"].isoformat(), r["mrp_run_id"])
         for r in db.execute(
-            text("select item_code, basis, qty, need_by, mrp_run_id from material_requirement order by item_code")
+            text(
+                "select item_code, basis, qty, need_by, mrp_run_id from material_requirement "
+                "where id <> all(:old) order by item_code"
+            ),
+            {"old": old_req},
         ).mappings()
     }
     flow_mrp.check(
@@ -80,7 +89,10 @@ def _run(out: Outcome, company: flow_mrp.Company) -> None:
     # the store has a proposal to look at, not a confirmation
     checks = (
         db.execute(
-            text("select no, mr_no, status, confirmed_by, confirmed_at from stock_check order by id")
+            text(
+                "select no, mr_no, status, confirmed_by, confirmed_at from stock_check where id <> all(:old) order by id"
+            ),
+            {"old": old_check},
         )
         .mappings()
         .all()
@@ -102,7 +114,11 @@ def _run(out: Outcome, company: flow_mrp.Company) -> None:
     # nothing was set aside, nothing was bought
     lines = (
         db.execute(
-            text("select item_code, need_qty, reserved_qty, issued_qty from material_request_line order by item_code")
+            text(
+                "select l.item_code, l.need_qty, l.reserved_qty, l.issued_qty from material_request_line l "
+                "join material_requirement q on q.id = l.requirement_id where q.id <> all(:old) order by l.item_code"
+            ),
+            {"old": old_req},
         )
         .mappings()
         .all()
@@ -126,12 +142,15 @@ def _run(out: Outcome, company: flow_mrp.Company) -> None:
         "the release posted a stock movement",
     )
     # a net line takes no free stock in place of buying
-    taken = db.execute(text("select coalesce(sum(from_stock), 0) from stock_check_line")).scalar_one()
+    taken = db.execute(text("select coalesce(sum(l.from_stock), 0) from stock_check_line l "
+                                       "join stock_check c on c.id = l.check_id where c.id <> all(:old)"),
+                       {"old": old_check}).scalar_one()
     flow_mrp.check(out, Decimal(taken) == 0, f"the net check sets {taken} units of free stock aside")
     # and no purchase request: the storekeeper has not confirmed the shortage yet
     flow_mrp.check(
         out,
-        int(db.execute(text("select count(*) from request where status = 'draft'")).scalar_one()) == 0,
+        int(db.execute(text("select count(*) from request where status = 'draft' and no <> all(:old)"),
+                       {"old": old_request}).scalar_one()) == 0,
         "the release made a draft purchase request before the storekeeper confirmed anything",
     )
 

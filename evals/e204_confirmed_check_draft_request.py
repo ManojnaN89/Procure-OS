@@ -14,13 +14,13 @@ The arithmetic is printed in the notes and checked line by line:
     RM-01   51.3000 x 650.00 =  33,345.00      RM-09   50.0000 x  85.00 =   4,250.00
     RM-06  352.6000 x  38.00 =  13,398.80      RM-10   80.0000 x  60.00 =   4,800.00
     CA-01  148.9000 x  82.00 =  12,209.80      RM-03   71.9500 x 220.00 =  15,829.00
-    RM-05  110.0000 x 180.00 =  19,800.00      RM-07  125.0000 x  95.00 =  11,875.00
+    RM-05  110.0000 x 180.00 =  19,800.00      RM-07  130.0000 x  95.00 =  12,350.00
     RM-11   35.0000 x 350.00 =  12,250.00      RM-12  107.6000 x 540.00 =  58,104.00
     PK-01   50.0000 x  45.00 =   2,250.00
-    total                                                 = 451,562.80 (GST excluded)
+    total                                                 = 452,037.80 (GST excluded)
 
 Given the plan, its release and the storekeeper's confirmation, the draft purchase request has exactly one line per short
-bought item, needs exactly what the plan planned, is priced as above per item and totals 451,562.80.
+bought item, needs exactly what the plan planned, is priced as above per item and totals 452,037.80.
 """
 
 from decimal import ROUND_HALF_UP, Decimal
@@ -32,7 +32,7 @@ from lib import Outcome
 from sqlalchemy import text
 
 ID = "E204"
-TITLE = "A confirmed store check raises the draft request at the oracle's price: 451,562.80"
+TITLE = "A confirmed store check raises the draft request at the oracle's price: 452,037.80"
 REQUIREMENT = (
     "ERP -> MRP -> store check -> draft purchase request: one line per short bought item at the planned quantity, "
     "estimated contract price / last price paid / standard price, GST excluded; total equals the oracle"

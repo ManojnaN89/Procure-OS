@@ -294,6 +294,7 @@ def _a2(out: Outcome, check: b.Checker, co: b.Company, plant: b.Plant, rank: dic
     r = co.call(store, "POST", f"/api/material-requests/{mo2_mr}/cancel", {"reason": "Dealer order withdrawn"})
     body = b.js(r)
     eff2 = _manual_cancel(plant, "MO-2")
+    co.confirm_checks()  # the stock it frees is handed on only when the store confirms the check the cancel proposes
     check(r.status_code == 200, f"cancelling MO-2 by hand answered {r.status_code}: {r.text[:200]}")
     check(
         sorted(body.get("requests_cancelled") or []) == sorted(mo2_req) and not body.get("cases")

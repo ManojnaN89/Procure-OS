@@ -16,7 +16,7 @@ the process loses its yield, and what share of it comes out good. It is the same
 
 The arithmetic, one item at a time (contract §5):
     gross    = the plan's quantity, or the parents' batches started x quantity per batch x (1 + scrap%)
-    on_hand  = usable only: quarantine and blocked never cover a need
+    on_hand  = usable only (quarantine and blocked never cover a need), less what the demo's opening request holds
     incoming = acknowledged orders promised on or before the need date
     net      = max(0, gross + safety - on_hand - incoming)
     planned  = 0 when net is 0, else max(net, the item's smallest lot), raised to whole batches of good output when the
@@ -223,6 +223,15 @@ def _safety(profile: Any) -> dict[str, Decimal]:
     return safety
 
 
+def _set_aside(profile: Any, code: str, usable: Decimal, keep: Decimal) -> Decimal:
+    """What the demo's own opening request has already set aside at the plant: the store check gives it the stock above
+    the safety stock, up to its quantity. MRP nets free stock (G4), so that much is not there for the plan."""
+    order = profile.data.get("demo_order") or {}
+    if order.get("item") != code or order.get("location") != str(profile["mrp"]["plant"]):
+        return Decimal(0)
+    return min(Decimal(str(order["qty"])), max(usable - keep, Decimal(0)))
+
+
 def _incoming(profile: Any) -> dict[str, list[tuple[date, Decimal]]]:
     """Acknowledged orders by item, with the day each is promised."""
     promised: dict[str, list[tuple[date, Decimal]]] = defaultdict(list)
@@ -367,8 +376,8 @@ def _answer(profile: Any) -> list[dict[str, str]]:
             facts_of = facts[code]
             gross = sum((qty for qty, _ in claims[code]), Decimal(0)).quantize(QTY)
             need_date = min(day for _, day in claims[code])
-            on_hand = usable.get(code, Decimal(0))
             keep = safety.get(code, Decimal(0))
+            on_hand = usable.get(code, Decimal(0)) - _set_aside(profile, code, usable.get(code, Decimal(0)), keep)
             incoming = sum(
                 (qty for day, qty in promised.get(code, []) if day <= need_date),
                 Decimal(0),

@@ -683,7 +683,14 @@ def listed(body: Any, *keys: str) -> list[dict[str, Any]]:
 
 def groups_of(body: Any) -> dict[tuple[str, str], dict[str, Any]]:
     """The groups of a budget check by (GL account, level)."""
-    return {(str(g.get("gl_code")), str(g.get("level"))): g for g in listed(body, "groups")}
+    out = {(str(g.get("gl_code")), str(g.get("level"))): g for g in listed(body, "groups")}
+    # A request the platform raises from a material request now carries its department's cost centre (data dictionary,
+    # material_request), so its budget group is named for the cost centre, not the department. The oracle's group is the
+    # department's cost centres at the place (spec 3.3): the same money, so the figures are still compared.
+    for gl, level in list(out):
+        if level == "cost_centre" and (gl, "department") not in out:
+            out[(gl, "department")] = out[(gl, level)]
+    return out
 
 
 GROUP_FIELDS = ("budget", "held_by_requests", "held_by_orders", "spent", "committed", "requested", "used_pct", "status")

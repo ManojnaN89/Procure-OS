@@ -137,7 +137,15 @@ def _confirm(
 
     requests: list[str] = []
     problems: list[str] = []
-    for mr_no, first_id in checks.items():
+    # A confirmation sets stock aside for its own request and replaces the other open checks (stock_check.py), so who
+    # gets scarce stock depends on the order of confirming: earliest need-by first, ties in the order made.
+    need = {
+        str(r[0]): (r[1], r[2])
+        for r in db.execute(
+            text("select no, need_by, created_at from material_request where no = any(:n)"), {"n": list(checks)}
+        )
+    }
+    for mr_no, first_id in sorted(checks.items(), key=lambda kv: (need[kv[0]][0], need[kv[0]][1], kv[0])):
         check_id = first_id
         done: dict[str, Any] | None = None
         for _ in range(60):

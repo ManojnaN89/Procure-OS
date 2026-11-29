@@ -58,7 +58,7 @@ def _run(ctx: Any) -> Outcome:  # one story, told in order
     check = b.Checker(out)
     lib.capture_mail()
     client = TestClient(app)
-    apex = b3.Co3("apex", PREFIX, client)
+    apex = b3.Co3("apex", PREFIX, client, submit=True)  # the oracle assumes the platform-raised requests were submitted
     st = b3.start3(apex, check)
     bw = b3.Co3("brightwave", PREFIX, client)
     budgets = b3.Budgets(apex.dataset)

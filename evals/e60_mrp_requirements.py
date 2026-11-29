@@ -170,6 +170,9 @@ def _run(ctx: Any) -> Outcome:  # noqa: C901 - one scenario, step by step
     summary = b.import_change(co, check, "M2", raw)
     eff = plant.apply(parsed)
     b.check_import(check, co, "M2", plant, eff, summary, audit0, tasks0)
+    # the import proposes a check for the new Sanand request and the platform's helper answers it as the store does
+    # (import_change), so the oracle runs the same check: net lines buy in full as soon as the store confirms
+    plant.store_check()
     after_import = plant.observe()
     b.agree(check, "M2 after the import", plant, co)
     ckn = {i: (v["reserved"], v["requested"]) for (m, i), v in after_import.items() if m == b.MRP_CKN}

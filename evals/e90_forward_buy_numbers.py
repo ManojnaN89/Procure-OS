@@ -64,7 +64,7 @@ def _run(ctx: Any) -> Outcome:  # one story, told in order
     check = b.Checker(out)
     lib.capture_mail()
     client = TestClient(app)
-    apex = b3.Co3("apex", PREFIX, client)
+    apex = b3.Co3("apex", PREFIX, client, submit=True)  # the oracle assumes the platform-raised requests were submitted
     bw = b3.Co3("brightwave", PREFIX, client)
     st = b3.start3(apex, check)
     state = b3.FbState(apex, st)

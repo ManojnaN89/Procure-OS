@@ -10,8 +10,8 @@ request, because a submitted request never grows.
   impellers, terminal boxes and paint): a new request for 10 of each (20 bearings, 18 kg wire, 2 L paint), Rs 31,370;
   MO-1's first request unchanged (Rs 72,930, line for line); MO-2's and the MRP plan's reservations byte for byte.
 - A4 with MO-2's request rejected first (the scope probe): the store check after the increase looks only at MO-1's
-  items, so MO-2's uncovered impellers and castings for the 0.5 HP pump (items MO-1 does not use) are not bought, while
-  its lines on MO-1's items are (all open lines at the changed places).
+  items, and since the check the import proposes never buys again what a person rejected (OP-16, stock_check.py), MO-2's
+  uncovered lines are not bought at all; the oracle says so (the older spec text bought MO-2's lines at MO-1's items).
 - B3 (Brightwave, a fifth developer): a new request for one of each kit item (Rs 1,39,900); admin's reservations kept,
   engineering's first request unchanged.
 Each ends with the same files again and a tenant check. Mutations: the increase takes a later order's reservation; the
@@ -56,10 +56,10 @@ def _run(ctx: Any) -> Outcome:
     check = b.Checker(out)
     lib.capture_mail()
     client = TestClient(app)
-    bw = b.Company("brightwave", PREFIX, client)
+    bw = b.Company("brightwave", PREFIX, client, submit=True)
     bplant, brank = b.start(bw, check)
     b.check_base(check, bw, bplant, b.SPEC_B0, b.SPEC_B0_VALUES)
-    apex = b.Company("apex", PREFIX, client)
+    apex = b.Company("apex", PREFIX, client, submit=True)
     plant, rank = b.start(apex, check)
     b.check_base(check, apex, plant, b.SPEC_A0, b.SPEC_A0_VALUES)
 
@@ -183,6 +183,7 @@ def _scope(out: Outcome, check: b.Checker, co: b.Company, plant: b.Plant, rank: 
                  "medium"):  # fmt: skip
         return
     plant.drop_covers("MO-2")
+    plant.rejected.add("MO-2")
     co.confirm_checks()
     b.agree(check, "scope probe after the rejection", plant, co)
     requests_before = {n for (n,) in co.q("select no from request")}
@@ -193,11 +194,12 @@ def _scope(out: Outcome, check: b.Checker, co: b.Company, plant: b.Plant, rank: 
     made = {n for (n,) in co.q("select no from request")} - requests_before
     bought = {x["item"]: b.D(x["buys"]) for x in b.lines_buying(co, "MO-2") if x["request_no"] in made}
     want = {k[1]: v for k, v in eff.new.items() if k[0] == "MO-2"}
-    check(bought == want, f"scope probe: the check after the increase bought {bought} for MO-2, expected {want} "
-          "(MO-2's lines at MO-1's item-locations, none of RM-02 or RM-04)")  # fmt: skip
-    wrong = b.Plant(co.dataset, b.Rules(unscoped_check=True), rank)
+    check(bought == want == {}, f"scope probe: the check after the increase bought {bought} for MO-2, expected "
+          f"nothing ({want}): the check an import proposes never buys again what a person rejected (OP-16)")  # fmt: skip
+    wrong = b.Plant(co.dataset, b.Rules(rebuy_rejected=True), rank)
     wrong.store_check(tag="first")
     wrong.drop_covers("MO-2")
+    wrong.rejected.add("MO-2")
     wrong.apply(parsed)
-    b.mutation(check, out, "the store check after an increase not scoped to the changed items", plant.observe(),
+    b.mutation(check, out, "the check after an increase buys again what was rejected", plant.observe(),
                wrong.observe())  # fmt: skip
