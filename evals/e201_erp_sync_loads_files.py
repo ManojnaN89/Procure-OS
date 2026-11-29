@@ -237,7 +237,7 @@ def _run(out: Outcome, company: flow_mrp.Company) -> None:
         out,
         again["counts"]["item_master"]["updated"] == len(items)
         and again["counts"]["bom"]["updated"] == len(boms)
-        and again["counts"]["stock"]["loaded"] == len(stock_rows)
+        and again["counts"]["stock"]["updated"] == len(stock_rows)  # "the shelf already agrees" is an update (d086abf)
         and again["counts"]["open_po"]["updated"] == len(pos)
         and again["counts"]["production_plan"]["updated"] == len(plan)
         and all(c["rejected"] == 0 for c in again["counts"].values()),
