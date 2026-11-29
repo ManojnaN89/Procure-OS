@@ -59,8 +59,22 @@ const ReceivingView = {
   },
 
   async render(container, params) {
+    if (params && params.id && /^PO-/i.test(params.id)) return this.renderForOrder(container, params.id);
     if (params && params.id) return this.renderDetail(container, params.id);
     return this.renderList(container);
+  },
+
+  /** `#/receiving/<order>`: the order's receipt form already open, as the order page's Receive goods asks. */
+  async renderForOrder(container, poNo) {
+    await this.renderList(container);
+    const card = document.querySelector(`.recv-card[data-po="${CSS.escape(poNo)}"]`);
+    const wrap = document.getElementById("waitingWrap");
+    if (card) {
+      await this.openOrder(poNo);
+      card.scrollIntoView({ block: "start" });
+    } else if (wrap && wrap.querySelector(".filter-bar, .state")) {
+      wrap.insertAdjacentHTML("afterbegin", UI.callout("info", `Nothing is left to receive on ${poNo}`, "<p>It has not been sent to the supplier yet, or it was received in full or closed. The orders that still have goods to come are below.</p>"));
+    }
   },
 
   async renderList(container) {
