@@ -277,7 +277,7 @@ def _run(ctx: lib.Ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
     check(not wrong, f"going live: {wrong}", "medium")
     if co.state() == "live":
         made = co.call("production", "POST", "/api/requisitions",
-                       {"lines": [{"item_code": item, "qty": "1"}], "need_by": "2026-11-30", "location": loc, "reason": "first"})  # fmt: skip
+                       {"lines": [{"item_code": item, "qty": str(stock[(item, loc)] + 1000)}], "need_by": "2026-11-30", "location": loc, "reason": "first"})  # fmt: skip  # more than the store holds: the store check raises a purchase request
         data = js(made)
         no = str(data.get("id") or data.get("no") or "")
         if not no:

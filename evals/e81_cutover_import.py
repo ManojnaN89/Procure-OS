@@ -347,7 +347,7 @@ def _good(co: Company, check: Checker, out: Outcome) -> None:  # noqa: C901 - on
     out.metrics[f"{name}: orders / invoices / open payable"] = f"{len(pos)} / {len(invs)} / {payable}"
 
     # received not invoiced at the cutoff
-    from p2p.invoices import payment, reconciliation
+    from p2p.invoices import payment, reconciliation, runs
 
     co.db.rollback()
     grni = reconciliation.received_vs_invoiced(co.db, CUTOFF)
@@ -379,7 +379,7 @@ def _good(co: Company, check: Checker, out: Outcome) -> None:  # noqa: C901 - on
             f"{name}: advance run {run_no} {run_row}",
         )
         co.db.rollback()
-        listed = [d for d in payment.due_advances(co.db) if (d.get("no") or d.get("po_no")) == a["po_no"]]
+        listed = [d for d in runs.due_advances(co.db) if (d.get("no") or d.get("po_no")) == a["po_no"]]
         co.db.rollback()
         check(not listed, f"{name}: due_advances still lists {a['po_no']}")
     ytd = {(r["supplier_code"], r["fy"]): money(r["taxable"]) for r in co.q("select * from cutover_supplier_ytd")}
