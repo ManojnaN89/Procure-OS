@@ -143,6 +143,13 @@ def _promise(world: lib.World, qty: Decimal, promised: date) -> str:
         ),
         {"no": no, "item": ITEM, "q": qty, "need": NEED, "promised": promised},
     )
+    db.execute(
+        text(
+            "insert into po_line_source (po_no, po_line_no, request_no, request_line_no, qty, need_by) "
+            "select po_no, line_no, request_no, request_line_no, qty, need_by from po_line where po_no = :no"
+        ),
+        {"no": no},
+    )  # an order line carries its one source, as the order service and the ERP load make it
     db.commit()
     return no
 

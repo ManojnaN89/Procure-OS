@@ -195,6 +195,13 @@ def _open_pos(db: Any, found: list[dict[str, str]], suppliers: list[str]) -> Non
                     "promised": row["promised_date"] or None,
                 },
             )
+        db.execute(
+            text(
+                "insert into po_line_source (po_no, po_line_no, request_no, request_line_no, qty, need_by) "
+                "select po_no, line_no, request_no, request_line_no, qty, need_by from po_line where po_no = :no"
+            ),
+            {"no": no},
+        )  # each order line carries its one source, as the ERP load makes it
 
 
 def run(ctx: Any) -> Outcome:
