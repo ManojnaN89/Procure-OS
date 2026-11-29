@@ -63,6 +63,7 @@ def _run(ctx: Any) -> Outcome:
         bw = f.Co5("brightwave", PREFIX, client, box)
         apex = f.Co5("apex", PREFIX, client, box)
         f.start(apex)
+        bw.work()  # the other company's own reset mail goes out before the baseline, not as a leak
         start = apex.mark()
         m = k.Mutations()
         _lock(check, apex, m)
