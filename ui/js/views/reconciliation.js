@@ -209,13 +209,28 @@ const ReconciliationView = {
         fields: `<label class="field">Document number<input id="traceNo" class="doc-no" autocomplete="off"></label>`,
         actions: `<button type="button" class="btn btn-primary" id="traceGo">Trace document</button>`,
         label: "Trace a document",
-      })}</div></section><div id="traceBox"></div>`;
+      })}<p class="help u-mt-2">The trace lists every document linked to the number you give, in the order the work went: requirement, request, quotation, order, receipt, invoice, payment. Type a number, or pick a recent order.</p>
+      <div id="traceRecent" class="u-mt-2" aria-label="Recent orders"></div></div></section><div id="traceBox"></div>`;
     const go = () => {
       const no = document.getElementById("traceNo").value.trim();
       if (no) TracePanel.mount(document.getElementById("traceBox"), no, { filters: true });
     };
     document.getElementById("traceGo").addEventListener("click", go);
     document.getElementById("traceNo").addEventListener("keydown", (event) => { if (event.key === "Enter") go(); });
+    this.recentOrders(go);
+  },
+
+  /** The latest orders as buttons, from the register itself; a role that may not read orders sees no buttons. */
+  async recentOrders(go) {
+    let orders;
+    try { orders = await API.getJSON("/api/purchase-orders"); } catch { return; }
+    const box = document.getElementById("traceRecent");
+    if (!box || !Array.isArray(orders) || !orders.length) return;
+    box.innerHTML = `<span class="cell-muted u-text-sm">Recent orders</span> ${orders.slice(0, 5).map((order) => `<button type="button" class="chip" data-no="${this.esc(order.id)}">${this.esc(order.id)} · ${this.esc(order.supplier || "")}</button>`).join(" ")}`;
+    box.querySelectorAll("[data-no]").forEach((chip) => chip.addEventListener("click", () => {
+      document.getElementById("traceNo").value = chip.dataset.no;
+      go();
+    }));
   },
 
   async grni(body) {
