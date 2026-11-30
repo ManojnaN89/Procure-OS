@@ -129,6 +129,20 @@ def _files(source: Path, kind: str | None) -> list[tuple[DemandFile, Path]]:
     return found
 
 
+def reference_for_import(db: Session) -> Reference:
+    """Share conversions previously entered through demand and through the connector."""
+    ref = Reference.load(db)
+    for item, unit, target, factor in db.execute(
+        text("select item_code, from_uom, to_uom, factor from item_uom_conversion")
+    ):
+        base = ref.items[item][1]
+        if target == base:
+            ref.factors.setdefault((item, unit), factor)
+        elif unit == base:
+            ref.factors.setdefault((item, target), Decimal(1) / factor)
+    return ref
+
+
 def _existing(db: Session, f: DemandFile) -> dict[tuple[Any, ...], dict[str, Any]]:
     return {
         tuple(r[c] for c in f.key): dict(r)
@@ -144,10 +158,11 @@ class Checked:
     rows: int = 0
     changes: list[Change] = field(default_factory=list)
     docs: set[str] = field(default_factory=set)
+    outcomes: dict[int, str] = field(default_factory=dict)
 
 
 def _check_rows(
-    db: Session, f: DemandFile, path: Path, ref: Reference, report: DemandReport, rename: dict[str, str]
+    db: Session, f: DemandFile, rows: list[tuple[int, dict[str, Any]]], ref: Reference, report: DemandReport
 ) -> Checked:
     """The records of one file that are new and the changes to what was loaded; every other row is counted as loaded
     before or listed with its reason. A row that becomes several records (a joiner plan) is taken or left out whole."""
@@ -155,13 +170,16 @@ def _check_rows(
     seen: dict[tuple[Any, ...], int] = {}
     out = Checked()
     report.already[f.kind] = 0
-    for line, row in read_table(path, f.spec(), report, rename=rename, optional=f.optional):
+    for line, row in rows:
         missing = [c for c in f.required if row.get(c) is None]
         reason = (
             f"{', '.join(missing)} is required"
             if missing
             else check_qty(row[f.qty_column], f.qty_column) or f.check(row, ref)
         )
+        if not reason and f.kind in {"production_order", "sales_order", "demand_plan"}:
+            if row["product_code"] not in ref.items:
+                reason = f"{row['product_code']} is not an item"
         if not missing and f.kind == "production_order_line":
             out.docs.add(row["order_no"])
         new: list[dict[str, Any]] = []
@@ -183,6 +201,7 @@ def _check_rows(
             change, reason = classify(f, row, pairs, ref)
             if change is None and reason is None and not new:
                 report.already[f.kind] += 1
+                out.outcomes[line] = "unchanged"
                 continue
         if reason is not None:
             report.rejected.append(Problem(f.kind, line, reason))
@@ -191,9 +210,11 @@ def _check_rows(
             seen[tuple(rec[c] for c in f.key)] = line
         if change is not None:
             out.changes.append(change)
+            out.outcomes[line] = "updated"
         if new and status_of(row) != "cancelled":
             out.records += new
             out.rows += 1
+            out.outcomes[line] = "loaded"
     return out
 
 
@@ -207,6 +228,12 @@ def _insert(db: Session, f: DemandFile, records: list[dict[str, Any]], import_id
             ),
             rec,
         ).scalar_one()
+
+
+def _apply_checked(db: Session, f: DemandFile, checked: Checked, applier: Applier, import_id: int) -> None:
+    _insert(db, f, checked.records, import_id)
+    for change in checked.changes:
+        applier.apply(change)
 
 
 def import_demand(
@@ -242,7 +269,7 @@ def import_demand(
             ),
             {"s": source_name or source.name, "by": actor.identity},
         ).scalar_one()
-    ref = Reference.load(db)
+    ref = reference_for_import(db)
     applier = Applier(db, tenant, actor, import_id) if import_id is not None else None
     per_file: dict[str, dict[str, int]] = {}
     line_orders: set[str] = set()
@@ -250,15 +277,15 @@ def import_demand(
         version, mapping = current_mapping(db, f.kind)
         report.mappings[f.kind] = version
         rejected_before = len(report.rejected)
-        got = _check_rows(db, f, path, ref, report, {theirs: ours for ours, theirs in mapping.items()})
+        rows = read_table(
+            path, f.spec(), report, rename={theirs: ours for ours, theirs in mapping.items()}, optional=f.optional
+        )
+        got = _check_rows(db, f, rows, ref, report)
         line_orders |= got.docs
-        if import_id is not None:
-            _insert(db, f, got.records, import_id)
+        if import_id is not None and applier is not None:
+            _apply_checked(db, f, got, applier, import_id)
         for rec in got.records:
             f.accepted(rec, ref)
-        if applier is not None:
-            for change in got.changes:
-                applier.apply(change)
         report.loaded[f.kind] = got.rows
         report.changed[f.kind] = len(got.changes)
         report.changes += got.changes
@@ -311,6 +338,54 @@ def import_demand(
             )
     report.seconds = round(time.monotonic() - started, 2)
     return report
+
+
+def import_rows(
+    db: Session,
+    actor: Actor,
+    kind: str,
+    rows: list[tuple[int, dict[str, Any]]],
+    *,
+    source: str,
+    tenant: str | None,
+) -> tuple[dict[int, str], list[Problem]]:
+    """Validate and apply canonical demand rows with the same checks and change service as uploads."""
+    company_state.require_state(db, "demand")
+    db.execute(text("select pg_advisory_xact_lock(hashtext('store_check'))"))
+    f = KINDS[kind]
+    ref = reference_for_import(db)
+    report = DemandReport(dry_run=False)
+    got = _check_rows(db, f, rows, ref, report)
+    if not got.records and not got.changes:
+        return got.outcomes, report.rejected
+    import_id = db.execute(
+        text(
+            "insert into demand_import (source, files, loaded, changed, already_loaded, rejected, imported_by) "
+            "values (:s, cast(:files as jsonb), :l, :c, :a, :r, :by) returning id"
+        ),
+        {
+            "s": source,
+            "files": json.dumps({kind: len(rows)}),
+            "l": got.rows,
+            "c": len(got.changes),
+            "a": report.already[kind],
+            "r": len(report.rejected),
+            "by": actor.identity,
+        },
+    ).scalar_one()
+    applier = Applier(db, tenant, actor, import_id)
+    _apply_checked(db, f, got, applier, import_id)
+    audit.record(
+        db,
+        actor,
+        "demand.import",
+        "demand_import",
+        import_id,
+        after={"source": source, "loaded": got.rows, "changed": len(got.changes)},
+    )
+    db.commit()
+    applier.finish()
+    return got.outcomes, report.rejected
 
 
 # ---- what the next step reads -----------------------------------------------------------------

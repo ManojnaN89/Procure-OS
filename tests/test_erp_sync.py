@@ -3,7 +3,7 @@
 Given a tiny folder that stands in for the ERP (four items, a three-line bill of materials, stock, stock and one
 production order — and, in the tests that check them, open orders), when the administrator syncs, then every row is in
 the company's own tables, every row it sent has a record, and syncing the same rows again changes nothing but reports them
-as updated. An open order is written as the acknowledged order it is, so MRP's own read of incoming supply sees it.
+as unchanged. An open order is written as the acknowledged order it is, so MRP's own read of incoming supply sees it.
 """
 
 import csv
@@ -19,6 +19,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from p2p.agents import autopilot
 from p2p.erp import sync
 from p2p.erp.simulated import SimulatedErp
 from p2p.main import app
@@ -204,7 +205,8 @@ class Shop:
 
 
 @pytest.fixture
-def shop(control_db: str, tmp_path: Path) -> Iterator[Shop]:
+def shop(control_db: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Shop]:
+    monkeypatch.setattr(autopilot, "stage_mode", lambda db, stage, on: "erp")
     made = Shop(tmp_path)
     yield made
     made.db.close()
@@ -213,14 +215,8 @@ def shop(control_db: str, tmp_path: Path) -> Iterator[Shop]:
 
 def test_a_sync_loads_items_bom_stock_and_the_plan(shop: Shop) -> None:
     result = shop.sync()
-    assert result["status"] == "done"
-    assert result["counts"] == {
-        "item_master": {"loaded": 4, "updated": 0, "rejected": 0},
-        "bom": {"loaded": 3, "updated": 0, "rejected": 0},
-        "stock": {"loaded": 0, "updated": 2, "rejected": 0},
-        "open_po": {"loaded": 0, "updated": 0, "rejected": 0},  # this folder holds no open orders
-        "production_plan": {"loaded": 1, "updated": 0, "rejected": 0},
-    }
+    assert result["status"] == "complete"
+    assert result["counts"] == {"loaded": 8, "updated": 2, "rejected": 0, "ignored": 0, "unchanged": 0}
     assert result["last_sync_at"] is not None
     # the four fields MRP needs, on the item itself
     made = shop.db.execute(
@@ -259,9 +255,27 @@ def test_a_sync_loads_items_bom_stock_and_the_plan(shop: Shop) -> None:
 def test_a_row_the_erp_sends_badly_is_kept_with_its_reason(shop: Shop) -> None:
     _write(shop.folder, items=[*ITEMS, BAD_ITEM], bom=[*BOM, BAD_BOM], stock=[*STOCK, BAD_STOCK])
     result = shop.sync()
-    assert result["counts"]["item_master"] == {"loaded": 4, "updated": 0, "rejected": 1}
-    assert result["counts"]["bom"] == {"loaded": 3, "updated": 0, "rejected": 1}
-    assert result["counts"]["stock"] == {"loaded": 0, "updated": 2, "rejected": 1}
+    assert result["entities"]["item_master"]["counts"] == {
+        "loaded": 4,
+        "updated": 0,
+        "rejected": 1,
+        "ignored": 0,
+        "unchanged": 0,
+    }
+    assert result["entities"]["bom"]["counts"] == {
+        "loaded": 3,
+        "updated": 0,
+        "rejected": 1,
+        "ignored": 0,
+        "unchanged": 0,
+    }
+    assert result["entities"]["stock"]["counts"] == {
+        "loaded": 0,
+        "updated": 2,
+        "rejected": 1,
+        "ignored": 0,
+        "unchanged": 0,
+    }
     rejected = {r["entity"]: r for r in shop.records(result["run_id"]) if r["outcome"] == "rejected"}
     assert rejected["item_master"]["key"] == "RM-BAD"
     assert rejected["item_master"]["reason"] == "category NOPE is not an item category"
@@ -273,33 +287,63 @@ def test_a_row_the_erp_sends_badly_is_kept_with_its_reason(shop: Shop) -> None:
     assert shop.db.execute(text("select count(*) from bom_line")).scalar() == 3
 
 
-def test_a_second_sync_updates_and_adds_nothing(shop: Shop) -> None:
+def test_a_second_sync_reports_unchanged_without_writing_business_rows(shop: Shop) -> None:
     shop.sync()
     counts_before = {
         table: shop.db.execute(text(f"select count(*) from {table}")).scalar()  # noqa: S608 - a fixed table name
         for table in ("item", "bom", "bom_line", "stock_movement", "production_order", "demand_import")
     }
     again = shop.sync()
-    assert again["counts"]["item_master"] == {"loaded": 0, "updated": 4, "rejected": 0}
-    assert again["counts"]["bom"] == {"loaded": 0, "updated": 3, "rejected": 0}
-    assert again["counts"]["stock"] == {"loaded": 0, "updated": 2, "rejected": 0}
+    assert again["entities"]["item_master"]["counts"] == {
+        "loaded": 0,
+        "updated": 0,
+        "rejected": 0,
+        "ignored": 0,
+        "unchanged": 4,
+    }
+    assert again["entities"]["bom"]["counts"] == {
+        "loaded": 0,
+        "updated": 0,
+        "rejected": 0,
+        "ignored": 0,
+        "unchanged": 3,
+    }
+    assert again["entities"]["stock"]["counts"] == {
+        "loaded": 0,
+        "updated": 0,
+        "rejected": 0,
+        "ignored": 0,
+        "unchanged": 2,
+    }
     assert {r["reason"] for r in shop.records(again["run_id"]) if r["entity"] == "stock"} == {
         "the shelf already agrees"
     }
-    assert again["counts"]["production_plan"] == {"loaded": 0, "updated": 1, "rejected": 0}
+    assert again["entities"]["production_plan"]["counts"] == {
+        "loaded": 0,
+        "updated": 0,
+        "rejected": 0,
+        "ignored": 0,
+        "unchanged": 1,
+    }
     after = {
         table: shop.db.execute(text(f"select count(*) from {table}")).scalar()  # noqa: S608
         for table in ("item", "bom", "bom_line", "stock_movement", "production_order")
     }
     assert after == {table: rows for table, rows in counts_before.items() if table != "demand_import"}
-    assert shop.db.execute(text("select count(*) from demand_import")).scalar() == counts_before["demand_import"] + 1
+    assert shop.db.execute(text("select count(*) from demand_import")).scalar() == counts_before["demand_import"]
     # a changed quantity from the ERP is applied as an update, not a second order
     _write(
         shop.folder,
         plan=[{**PLAN[0], "qty": "60.0000"}],
     )
     changed = shop.sync(entities=["production_plan"])
-    assert changed["counts"]["production_plan"] == {"loaded": 0, "updated": 1, "rejected": 0}
+    assert changed["entities"]["production_plan"]["counts"] == {
+        "loaded": 0,
+        "updated": 1,
+        "rejected": 0,
+        "ignored": 0,
+        "unchanged": 0,
+    }
     assert (
         str(shop.db.execute(text("select qty from production_order where order_no = 'MO-9001'")).scalar()) == "60.0000"
     )
@@ -395,12 +439,18 @@ def test_the_plan_change_event_names_the_open_orders_when_it_cannot_change_one(s
 def test_a_retry_pulls_again_only_what_was_left_out(shop: Shop) -> None:
     _write(shop.folder, stock=[*STOCK, BAD_STOCK])
     first = shop.sync()
-    assert first["counts"]["stock"]["rejected"] == 1
+    assert first["entities"]["stock"]["counts"]["rejected"] == 1
     _write(shop.folder)  # the ERP is fixed
     second = sync.retry(shop.db, user(shop.admin), first["run_id"])
     assert second["run_id"] != first["run_id"]
-    assert set(second["counts"]) == {"stock"}
-    assert second["counts"]["stock"] == {"loaded": 0, "updated": 2, "rejected": 0}
+    assert set(second["entities"]) == {"stock"}
+    assert second["entities"]["stock"]["counts"] == {
+        "loaded": 0,
+        "updated": 0,
+        "rejected": 0,
+        "ignored": 0,
+        "unchanged": 2,
+    }
     with pytest.raises(sync.ErpError, match="nothing to retry"):
         sync.retry(shop.db, user(shop.admin), second["run_id"])
 
@@ -408,12 +458,12 @@ def test_a_retry_pulls_again_only_what_was_left_out(shop: Shop) -> None:
 def test_a_retry_pulls_every_row_of_the_entity_not_only_the_refused_one(shop: Shop) -> None:
     _write(shop.folder, stock=[*STOCK, BAD_STOCK])
     first = shop.sync()
-    assert first["counts"]["stock"]["rejected"] == 1
+    assert first["entities"]["stock"]["counts"]["rejected"] == 1
     # the ERP is fixed, and one row it had already sent has changed: a retry reads the whole stock file
     _write(shop.folder, stock=[{**STOCK[0], "qty": "90.0000"}, STOCK[1]])
     again = sync.retry(shop.db, user(shop.admin), first["run_id"])
     rows = {r["key"]: r for r in shop.records(again["run_id"])}
-    assert {key: row["outcome"] for key, row in rows.items()} == {"RM-06@PLT": "updated", "RM-07@PLT": "updated"}
+    assert {key: row["outcome"] for key, row in rows.items()} == {"RM-06@PLT": "updated", "RM-07@PLT": "unchanged"}
     assert "90" in rows["RM-06@PLT"]["reason"]  # a row the first run already took in was read again
     assert rows["RM-07@PLT"]["reason"] == "the shelf already agrees"  # and one that did not change says so
 
@@ -422,7 +472,13 @@ def test_an_order_the_erp_sends_is_written_as_an_acknowledged_order(shop: Shop) 
     shop.taxed()
     _write(shop.folder, pos=OPEN_POS)
     result = shop.sync(entities=["open_po"])
-    assert result["counts"]["open_po"] == {"loaded": 1, "updated": 0, "rejected": 0}
+    assert result["entities"]["open_po"]["counts"] == {
+        "loaded": 1,
+        "updated": 0,
+        "rejected": 0,
+        "ignored": 0,
+        "unchanged": 0,
+    }
     order = shop.db.execute(
         text(
             "select status, supplier_code, ship_to_location, sent_at is not null, acknowledged_at is not null, "
@@ -462,7 +518,13 @@ def test_a_second_sync_does_not_duplicate_the_order(shop: Shop) -> None:
     _write(shop.folder, pos=OPEN_POS)
     shop.sync(entities=["open_po"])
     again = shop.sync(entities=["open_po"])
-    assert again["counts"]["open_po"] == {"loaded": 0, "updated": 1, "rejected": 0}
+    assert again["entities"]["open_po"]["counts"] == {
+        "loaded": 0,
+        "updated": 0,
+        "rejected": 0,
+        "ignored": 0,
+        "unchanged": 1,
+    }
     assert shop.db.execute(text("select count(*) from po")).scalar() == 1
     assert shop.db.execute(text("select count(*) from po_line")).scalar() == 1
     assert str(shop.db.execute(text("select total from po")).scalar()) == "4484.00"
@@ -474,7 +536,13 @@ def test_an_order_naming_an_unknown_supplier_or_item_is_rejected_with_its_reason
     shop.taxed()
     _write(shop.folder, pos=[BAD_SUPPLIER_PO, BAD_ITEM_PO])
     result = shop.sync(entities=["open_po"])
-    assert result["counts"]["open_po"] == {"loaded": 0, "updated": 0, "rejected": 2}
+    assert result["entities"]["open_po"]["counts"] == {
+        "loaded": 0,
+        "updated": 0,
+        "rejected": 2,
+        "ignored": 0,
+        "unchanged": 0,
+    }
     reasons = {r["key"]: r["reason"] for r in shop.records(result["run_id"]) if r["outcome"] == "rejected"}
     assert reasons["PO-9002"] == "there is no supplier SUP-999"
     assert reasons["PO-9003"] == "RM-NOPE is not an item"
@@ -489,7 +557,7 @@ def test_the_mrp_read_of_incoming_sees_the_order_that_arrives_in_time(shop: Shop
     too_late = {**OPEN_POS[0], "po_no": "PO-CKN-2627-00052", "item_code": "RM-07", "qty": "30",
                 "price": "12.5000", "promised_date": "2026-12-20"}  # fmt: skip
     _write(shop.folder, pos=[in_time, too_late])
-    assert shop.sync(entities=["open_po"])["counts"]["open_po"]["loaded"] == 2
+    assert shop.sync(entities=["open_po"])["entities"]["open_po"]["counts"]["loaded"] == 2
     # the reader MRP itself uses: an acknowledged line, promised, at the place
     incoming = mrp_service._supply(shop.db, "PLT", date(2026, 12, 1))  # noqa: SLF001 - the netting's own read
     found = sorted((i.item, i.promised, str(i.qty)) for i in incoming)
@@ -515,7 +583,13 @@ def test_the_endpoints_the_screens_call_need_the_erp_permission(shop: Shop) -> N
     assert tested["ok"] is True and tested["system"] == "ERP (simulated)"
     synced = client.post("/api/erp/sync", json={}, headers=admin)
     assert synced.status_code == 200
-    assert synced.json()["counts"]["item_master"] == {"loaded": 4, "updated": 0, "rejected": 0}
+    assert synced.json()["entities"]["item_master"]["counts"] == {
+        "loaded": 4,
+        "updated": 0,
+        "rejected": 0,
+        "ignored": 0,
+        "unchanged": 0,
+    }
     run_id = synced.json()["run_id"]
     detail = client.get(f"/api/erp/runs/{run_id}", headers=admin).json()
     assert len(detail["records"]) == 10
@@ -527,3 +601,83 @@ def test_the_endpoints_the_screens_call_need_the_erp_permission(shop: Shop) -> N
     no_product = client.post("/api/erp/events/plan-change", json={"qty_delta": "5"}, headers=admin)
     assert no_product.status_code == 200 and no_product.json()["order_no"] == "MO-9001"
     assert client.post("/api/erp/sync", json={"entities": ["nonsense"]}, headers=admin).status_code == 422
+
+
+def test_rejected_writer_results_leave_freshness_at_the_last_success(
+    shop: Shop,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from p2p.erp import freshness
+
+    # Given an initial complete stock export and a valid new row
+    shop.sync(entities=["item_master", "stock"])
+    before = freshness.state(shop.db, "stock", connection_id=shop.connection)
+    _write(shop.folder, stock=[{**STOCK[0], "qty": "86"}])
+
+    # When the audited business writer raises independently of file parsing
+    def broken(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("simulated writer failure")
+
+    monkeypatch.setattr(sync.stock_service, "post_count", broken)
+    run = shop.sync(entities=["stock", "production_plan"])
+
+    # Then the plan still loads and the failed feed cannot advance its watermark
+    assert run["status"] == "partial"
+    assert run["entities"]["stock"]["status"] == "failed"
+    assert run["entities"]["production_plan"]["status"] == "complete"
+    assert run["records"][0]["reason"] == "simulated writer failure"
+    assert freshness.state(shop.db, "stock", connection_id=shop.connection).last_synced_at == before.last_synced_at
+
+
+def test_supplier_description_loads_but_platform_controlled_fields_are_refused(shop: Shop) -> None:
+    # Given a supplier export attempting activation and a bank change
+    path = shop.folder / "erp" / "supplier.csv"
+    path.write_text(
+        "code,legal_name,status,bank_account_no\nSUP-NEW,Synthetic Components,active,000000000\n",
+        encoding="utf-8",
+    )
+
+    # When the refused feed is retried without its protected fields
+    run = shop.sync(entities=["supplier_master"])
+    path.write_text("code,legal_name\nSUP-NEW,Synthetic Components\n", encoding="utf-8")
+    retried = sync.retry(shop.db, user(shop.admin), run["id"])
+
+    # Then the supplier stays a draft and the retry reports the accepted fields as unchanged
+    assert run["status"] == "partial"
+    record = run["records"][0]
+    assert record["key"] == "SUP-NEW" and record["row_no"] == 1
+    assert set(record["refusals"]) == {"status", "bank_account_no"}
+    assert shop.db.execute(text("select status from supplier where code = 'SUP-NEW'")).scalar() == "draft"
+    assert retried["status"] == "complete"
+    assert retried["counts"]["unchanged"] == 1
+
+
+def test_erp_request_changes_and_cancels_using_the_original_natural_key(shop: Shop) -> None:
+    # Given a valid item conversion and a gross requisition
+    shop.sync(entities=["item_master"])
+    folder = shop.folder / "erp"
+    (folder / "item_uom_conversion.csv").write_text(
+        "item_code,from_uom,to_uom,factor\nRM-06,BOX,NOS,10\n", encoding="utf-8"
+    )
+    path = folder / "erp_pr.csv"
+    columns = "pr_no,line_no,item_code,qty,unit,need_by,location_code,basis,status\n"
+
+    def send(quantity: str, status: str) -> dict[str, Any]:
+        path.write_text(columns + f"ERP-PR-5,1,RM-06,{quantity},BOX,2026-12-01,PLT,gross,{status}\n", encoding="utf-8")
+        return shop.sync(entities=["unit_conversions", "erp_purchase_requests"])
+
+    # When the same request arrives with a new quantity, then with a cancellation
+    first = send("2", "open")
+    changed = send("3", "open")
+    cancelled = send("3", "cancelled")
+    repeated = shop.sync(entities=["erp_purchase_requests"])
+
+    # Then the same requirement remains, with no second application of the cancellation
+    assert first["entities"]["erp_purchase_requests"]["counts"]["loaded"] == 1
+    assert changed["counts"]["updated"] == cancelled["counts"]["updated"] == 1
+    assert repeated["counts"]["unchanged"] == 1
+    assert {run["records"][-1]["key"] for run in (first, changed, cancelled, repeated)} == {"ERP-PR-5/1"}
+    row = shop.db.execute(
+        text("select status, base_qty from material_requirement where source_doc_no = 'ERP-PR-5'")
+    ).one()
+    assert row[0] == "cancelled" and row[1] == Decimal("30")

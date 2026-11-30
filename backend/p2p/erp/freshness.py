@@ -9,18 +9,20 @@ The clock decides here, not the business date: freshness is a measurement of age
 """
 
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from p2p.erp import ownership
+from p2p.erp.base import ENTITIES
+from p2p.formulas.calendar import business_today
 from p2p.platform import audit
 from p2p.platform.sod import Actor
 
-ENTITIES = ("item_master", "bom", "stock", "open_po", "production_plan")
-DEFAULTS = {"item_master": 168, "bom": 168, "stock": 24, "open_po": 24, "production_plan": 48}
+DEFAULT_HOURS = 48
 LABELS = {
     "item_master": "the item master",
     "bom": "the bills of materials",
@@ -41,6 +43,8 @@ class State:
     threshold_hours: Decimal
     hours_old: Decimal | None  # None: never synced, so not tracked
     stale: bool
+    revision: int | None = None
+    connection_id: int | None = None
 
     @property
     def label(self) -> str:
@@ -57,29 +61,80 @@ class State:
         )
 
 
-def _row(db: Session, entity: str) -> dict[str, Any] | None:
-    found = (
+def seed(db: Session, actor: Actor) -> None:
+    """Install the company's defaults while preserving explicit migrated values."""
+    result = db.execute(
+        text(
+            "insert into erp_freshness_policy_version "
+            "(entity, revision, effective_from, threshold_hours, actor, reason) "
+            "select e, 1, :effective, :hours, :actor, 'Initial ERP freshness policy' "
+            "from unnest(cast(:entities as text[])) e on conflict do nothing returning entity"
+        ),
+        {"entities": list(ENTITIES), "hours": DEFAULT_HOURS, "effective": date.min, "actor": actor.identity},
+    )
+    if result.first() is not None:
+        audit.record(
+            db,
+            actor,
+            "erp.freshness_defaults",
+            "erp_freshness_policy_version",
+            "initial",
+            after={"hours": DEFAULT_HOURS},
+        )
+
+
+def _policy(db: Session, entity: str, connection_id: int | None) -> Any:
+    return (
         db.execute(
-            text("select entity, last_synced_at, threshold_hours from erp_freshness where entity = :e"),
-            {"e": entity},
+            text(
+                "select threshold_hours, revision from erp_freshness_policy_version where entity = :e "
+                "and (connection_id is null or connection_id = :c) and effective_from <= :day "
+                "order by connection_id desc nulls last, effective_from desc, revision desc limit 1"
+            ),
+            {"e": entity, "c": connection_id, "day": business_today()},
         )
         .mappings()
         .first()
     )
-    return dict(found) if found is not None else None
 
 
-def state(db: Session, entity: str, now: datetime | None = None) -> State:
+def state(
+    db: Session,
+    entity: str,
+    now: datetime | None = None,
+    *,
+    connection_id: int | None = None,
+    required: bool = False,
+) -> State:
     now = now or datetime.now(UTC)
-    row = _row(db, entity)
-    if row is None:
-        return State(entity, None, Decimal(DEFAULTS.get(entity, 24)), None, False)
-    last = row["last_synced_at"]
-    threshold = Decimal(row["threshold_hours"])
+    observation = (
+        db.execute(
+            text(
+                "select connection_id, last_synced_at from erp_sync_observation "
+                "where entity = :e and (cast(:c as bigint) is null or connection_id = :c) "
+                "order by last_synced_at desc, connection_id limit 1"
+            ),
+            {"e": entity, "c": connection_id},
+        )
+        .mappings()
+        .first()
+    )
+    if observation is not None:
+        connection_id = observation["connection_id"]
+    elif connection_id is None:
+        connection_id = db.execute(text("select min(id) from erp_connection")).scalar()
+    policy = _policy(db, entity, connection_id)
+    threshold = Decimal(policy["threshold_hours"]) if policy else Decimal(DEFAULT_HOURS)
+    revision = policy["revision"] if policy else None
+    last = observation["last_synced_at"] if observation else None
     if last is None:
-        return State(entity, None, threshold, None, False)
-    age = Decimal((now - last).total_seconds()) / Decimal(3600)
-    return State(entity, last, threshold, age.quantize(Decimal("0.0001")), age > threshold)
+        return State(entity, None, threshold, None, required, revision, connection_id)
+    elapsed = now - last
+    seconds = Decimal(elapsed.days * 86400 + elapsed.seconds) + Decimal(elapsed.microseconds).scaleb(-6)
+    age = seconds / Decimal(3600)
+    return State(
+        entity, last, threshold, age.quantize(Decimal("0.0001")), seconds > threshold * 3600, revision, connection_id
+    )
 
 
 def states(
@@ -102,50 +157,88 @@ def paused(db: Session, entities: list[str] | tuple[str, ...] | None = None, now
     return "the ERP data is stale: " + "; ".join(s.reason for s in late) + ". Sync it before this runs by itself"
 
 
-def record(db: Session, entity: str, *, run_id: int | None = None, at: datetime | None = None) -> None:
-    """One entity arrived whole at this moment: the sync's own write, in the run's transaction."""
-    when = at or datetime.now(UTC)
+def record(db: Session, entity: str, *, connection_id: int, run_id: int, at: datetime) -> None:
+    """Advance a feed's watermark when its clean export is newer."""
     db.execute(
         text(
-            "insert into erp_freshness (entity, last_synced_at, last_run_id, threshold_hours, updated_at) "
-            "values (:e, :at, :r, :t, now()) on conflict (entity) do update set last_synced_at = :at, "
-            "last_run_id = :r, updated_at = now()"
+            "insert into erp_sync_observation (connection_id, entity, last_synced_at, last_run_id) "
+            "values (:c, :e, :at, :r) on conflict (connection_id, entity) do update "
+            "set last_synced_at = excluded.last_synced_at, last_run_id = excluded.last_run_id "
+            "where erp_sync_observation.last_synced_at < excluded.last_synced_at"
         ),
-        {"e": entity, "at": when, "r": run_id, "t": DEFAULTS.get(entity, 24)},
+        {"c": connection_id, "e": entity, "at": at, "r": run_id},
     )
 
 
-def set_threshold(db: Session, actor: Actor, entity: str, hours: Decimal | int | str, *, reason: str) -> None:
-    """The company's own threshold for one entity; a value that is not a positive number of hours is refused."""
+def set_threshold(
+    db: Session,
+    actor: Actor,
+    entity: str,
+    hours: Decimal | int | str,
+    *,
+    reason: str,
+    connection_id: int | None = None,
+    expected_revision: int | None = None,
+    tenant: str | None = None,
+) -> None:
     if entity not in ENTITIES:
-        raise FreshnessError(f"the ERP sends {', '.join(ENTITIES)}; there is no {entity} to time")
+        raise FreshnessError(f"unknown ERP entity {entity}")
     try:
         value = Decimal(str(hours))
-    except Exception:  # noqa: BLE001 - any unreadable value is the same refusal
+    except ArithmeticError:
         raise FreshnessError("the threshold must be a number of hours") from None
-    if value <= 0:
+    if not value.is_finite() or value <= 0:
         raise FreshnessError("the threshold must be above zero hours")
-    before = db.execute(text("select threshold_hours from erp_freshness where entity = :e"), {"e": entity}).scalar()
+    if not reason.strip():
+        raise FreshnessError("give a reason for changing the threshold")
+    db.execute(text("select pg_advisory_xact_lock(hashtext('erp_freshness_policy'))"))
+    seed(db, actor)
+    old = _policy(db, entity, connection_id)
+    if expected_revision is not None and (old["revision"] if old else 0) != expected_revision:
+        raise FreshnessError("freshness revision changed")
+    revision = db.execute(
+        text(
+            "select coalesce(max(revision), :fallback) + 1 from erp_freshness_policy_version "
+            "where entity = :e and connection_id is not distinct from cast(:c as bigint)"
+        ),
+        {"e": entity, "c": connection_id, "fallback": old["revision"] if old else 0},
+    ).scalar_one()
     db.execute(
         text(
-            "insert into erp_freshness (entity, threshold_hours, updated_at) values (:e, :h, now()) "
-            "on conflict (entity) do update set threshold_hours = :h, updated_at = now()"
+            "insert into erp_freshness_policy_version "
+            "(entity, connection_id, revision, effective_from, threshold_hours, actor, reason) "
+            "values (:e, :c, :revision, :day, :hours, :actor, :reason)"
         ),
-        {"e": entity, "h": value},
+        {
+            "e": entity,
+            "c": connection_id,
+            "revision": revision,
+            "day": business_today(),
+            "hours": value,
+            "actor": actor.identity,
+            "reason": reason,
+        },
     )
-    audit.record(
-        db, actor, "erp.freshness", "erp_freshness", entity,
-        before={"threshold_hours": str(before)} if before is not None else None,
-        after={"threshold_hours": str(value)}, reason=reason,
-    )  # fmt: skip
+    ownership.record_settings(
+        db,
+        actor,
+        tenant=tenant,
+        area="freshness",
+        key=f"{connection_id or 'company'}:{entity}",
+        old=dict(old) if old else None,
+        new={"threshold_hours": value, "revision": revision},
+        reason=reason,
+    )
     db.commit()
 
 
-def listing(db: Session, now: datetime | None = None) -> list[dict[str, Any]]:
+def listing(db: Session, now: datetime | None = None, *, connection_id: int | None = None) -> list[dict[str, Any]]:
     """What the ERP screen shows: each entity, when it last came, how old it is and the threshold it is judged by."""
     return [
         {
             "entity": s.entity,
+            "connection_id": s.connection_id,
+            "revision": s.revision,
             "label": s.label,
             "last_synced_at": s.last_synced_at.isoformat() if s.last_synced_at else None,
             "hours_old": None if s.hours_old is None else float(s.hours_old),
@@ -154,5 +247,5 @@ def listing(db: Session, now: datetime | None = None) -> list[dict[str, Any]]:
             "tracked": s.last_synced_at is not None,
             "reason": None if s.last_synced_at is None else s.reason,
         }
-        for s in states(db, now=now)
+        for s in (state(db, entity, now, connection_id=connection_id) for entity in ENTITIES)
     ]

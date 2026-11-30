@@ -8,11 +8,11 @@ documents posted out to it (one per number and version).
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from p2p.erp import external_ref, freshness, outbound, ownership, uom
+from p2p.erp import entity_import, external_ref, freshness, jobs, outbound, ownership, uom
 from p2p.erp import sync as syncing
-from p2p.erp.base import ENTITIES
 from p2p.platform import routing
 from p2p.platform.permissions import require
 from p2p.platform.sod import user
@@ -24,41 +24,71 @@ Manager = Annotated[routing.TenantContext, Depends(require("admin.erp"))]
 
 def _translate(exc: syncing.ErpError) -> HTTPException:
     message = str(exc)
+    if isinstance(exc, syncing.InvalidSync):
+        return HTTPException(422, message)
     if message.startswith("there is no"):
         return HTTPException(404, message)
     return HTTPException(409, message)
 
 
+class SyncRequest(BaseModel):
+    connection_id: int | None = Field(default=None, gt=0, strict=True)
+    entities: list[str] | None = None
+
+
+class ScheduleRequest(BaseModel):
+    cadence: str
+    local_time: str
+    time_zone: str
+    expected_revision: int = Field(ge=0, strict=True)
+    reason: str
+
+
+@router.get("/templates")
+def templates(db: Db, ctx: Manager) -> list[dict[str, Any]]:
+    return entity_import.templates()
+
+
 @router.get("/connections")
 def list_connections(db: Db, ctx: Manager) -> list[dict[str, Any]]:
-    """The link the company pulls from. A company set up without the ERP step gets the demo connection here, so the
-    screen always has the one it shows; it is made once and audited."""
-    syncing.ensure_connection(db, user(ctx.user_id), slug=ctx.slug)
     return syncing.connections(db)
 
 
 @router.post("/connections/{connection_id}/test")
 def test_connection(connection_id: int, db: Db, ctx: Manager) -> dict[str, Any]:
-    """Ask the ERP whether it answers; a system that cannot be reached is the answer, not an error."""
-    return syncing.test_connection(db, connection_id)
+    try:
+        syncing._connection(db, connection_id)
+        return syncing.test_connection(db, connection_id)
+    except syncing.ErpError as exc:
+        raise _translate(exc) from None
+
+
+@router.get("/connections/{connection_id}/schedule")
+def read_schedule(connection_id: int, db: Db, ctx: Manager) -> dict[str, Any]:
+    try:
+        return jobs.policy(db, connection_id).response()
+    except syncing.ErpError as exc:
+        raise _translate(exc) from None
+
+
+@router.put("/connections/{connection_id}/schedule")
+def write_schedule(connection_id: int, payload: ScheduleRequest, db: Db, ctx: Manager) -> dict[str, Any]:
+    try:
+        return jobs.set_schedule(
+            db, user(ctx.user_id), connection_id, tenant=ctx.slug, **payload.model_dump()
+        ).response()
+    except syncing.ErpError as exc:
+        raise _translate(exc) from None
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
 
 
 @router.post("/sync")
-def sync(db: Db, ctx: Manager, payload: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Pull what the ERP has, when the administrator presses Sync now; all five entities by default."""
-    body = payload or {}
-    connection_id = body.get("connection_id")
-    entities = body.get("entities")
-    if entities is not None and not isinstance(entities, list):
-        raise HTTPException(422, "entities must be a list of entity names")
-    if entities is not None and any(str(e) not in ENTITIES for e in entities):
-        raise HTTPException(422, f"entities must be one of {', '.join(ENTITIES)}")
+def sync(db: Db, ctx: Manager, payload: SyncRequest | None = None) -> dict[str, Any]:
+    body = payload or SyncRequest()
     try:
         return syncing.sync(
-            db,
-            user(ctx.user_id),
-            connection_id=int(connection_id) if connection_id is not None else None,
-            entities=[str(e) for e in entities] if entities is not None else None,
+            db, user(ctx.user_id), connection_id=body.connection_id, entities=body.entities, tenant=ctx.slug
         )
     except syncing.ErpError as exc:
         raise _translate(exc) from None
@@ -81,7 +111,7 @@ def run_detail(run_id: int, db: Db, ctx: Manager) -> dict[str, Any]:
 def retry(run_id: int, db: Db, ctx: Manager) -> dict[str, Any]:
     """Pull each entity with a refused row again in full, not just the row, as a new run."""
     try:
-        return syncing.retry(db, user(ctx.user_id), run_id)
+        return syncing.retry(db, user(ctx.user_id), run_id, tenant=ctx.slug)
     except syncing.ErpError as exc:
         raise _translate(exc) from None
 
@@ -106,28 +136,45 @@ def plan_change(payload: dict[str, Any], db: Db, ctx: Manager) -> dict[str, Any]
 # ---- how old the ERP's data is (WP12 12.3) ----------------------------------------------------------------------
 
 
+class FreshnessRequest(BaseModel):
+    hours: str | int
+    reason: str = "the company's own freshness threshold"
+    connection_id: int | None = Field(default=None, gt=0, strict=True)
+    expected_revision: int | None = Field(default=None, ge=0, strict=True)
+    revision: int | None = Field(default=None, ge=0, strict=True)
+
+
 @router.get("/freshness")
-def freshness_state(db: Db, ctx: Manager) -> list[dict[str, Any]]:
-    """Each entity the ERP sends: when it last came, how old it is and the threshold this company judges it by."""
-    return freshness.listing(db)
+def freshness_state(db: Db, ctx: Manager, connection_id: int | None = None) -> list[dict[str, Any]]:
+    try:
+        if connection_id is not None:
+            syncing._connection(db, connection_id)
+        return freshness.listing(db, connection_id=connection_id)
+    except syncing.ErpError as exc:
+        raise _translate(exc) from None
 
 
 @router.put("/freshness/{entity}")
-def set_freshness(entity: str, payload: dict[str, Any], db: Db, ctx: Manager) -> list[dict[str, Any]]:
-    """The company's own threshold for one entity, in hours."""
-    if payload.get("hours") is None:
-        raise HTTPException(422, "say how many hours the entity may go without an ERP sync, in hours")
+def set_freshness(entity: str, payload: FreshnessRequest, db: Db, ctx: Manager) -> list[dict[str, Any]]:
     try:
+        if payload.connection_id is not None:
+            syncing._connection(db, payload.connection_id)
+        expected = payload.expected_revision if payload.expected_revision is not None else payload.revision
         freshness.set_threshold(
             db,
             user(ctx.user_id),
             entity,
-            payload["hours"],
-            reason=str(payload.get("reason") or "the company's own freshness threshold"),
+            payload.hours,
+            reason=payload.reason,
+            connection_id=payload.connection_id,
+            expected_revision=expected,
+            tenant=ctx.slug,
         )
+        return freshness.listing(db, connection_id=payload.connection_id)
+    except syncing.ErpError as exc:
+        raise _translate(exc) from None
     except freshness.FreshnessError as exc:
-        raise HTTPException(422, str(exc)) from None
-    return freshness.listing(db)
+        raise HTTPException(409 if str(exc) == "freshness revision changed" else 422, str(exc)) from None
 
 
 # ---- who owns a field (WP12 12.2) -------------------------------------------------------------------------------
@@ -150,6 +197,7 @@ def set_ownership(entity: str, field: str, payload: dict[str, Any], db: Db, ctx:
             field,
             str(payload.get("owner") or ""),
             reason=str(payload.get("reason") or "the ownership matrix changed"),
+            tenant=ctx.slug,
         )
     except ownership.OwnershipError as exc:
         raise HTTPException(422, str(exc)) from None

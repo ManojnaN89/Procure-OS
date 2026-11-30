@@ -1,36 +1,27 @@
-"""The one writer of an ERP sync.
-
-A sync reads what the connector sends and writes it through the services that already own each kind of data:
-
-* items — `erp/master_sync.py`, a small audited upsert of the fields the ERP owns;
-* bills of materials — `masters/bom_import.py`;
-* stock — `receiving/stock.py:post_count`, so a synced quantity is a count with a reason, never an insert;
-* open orders — `erp/open_orders.py`, written as the acknowledged orders they are, so MRP counts them as incoming supply;
-* the production plan — one `demand_import` row for the run, then `production_order` upserted by order number.
-
-Every row the ERP sent leaves one `erp_sync_record` (loaded, updated or rejected with the reason), the counts on the
-screen are read from those records, and a second sync of the same rows updates instead of adding. An entity that raises
-leaves one record for the whole pull and makes the run `failed`, so Retry pulls that entity again and nothing else.
-"""
+"""Read ERP feeds and persist audited runs with one outcome per source row."""
 
 import json
-from dataclasses import dataclass
-from datetime import date
+from collections import defaultdict, deque
+from collections.abc import Mapping
+from datetime import UTC, date, datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import text
+from sqlalchemy import Engine, text
 from sqlalchemy.orm import Session
 
-from p2p.erp import external_ref, freshness, master_sync, open_orders, uom
-from p2p.erp.base import ENTITIES, ErpConnector, checked_at
+from p2p.agents import autopilot
+from p2p.erp import entity_import, external_ref, freshness, master_sync, open_orders, uom
+from p2p.erp.base import ENTITIES, LEGACY_ENTITIES, ErpConnector, PullResult, checked_at, export_timestamp
+from p2p.erp.entity_import import ImportContext, Outcome
 from p2p.erp.folder import FolderErp
 from p2p.erp.rest import RestErp
-from p2p.erp.simulated import SimulatedErp
-from p2p.formulas.money import to_decimal
+from p2p.erp.simulated import SimulatedErp, enabled_entities
+from p2p.formulas.calendar import business_today
+from p2p.formulas.money import round_money, to_decimal
 from p2p.masters import bom_import
-from p2p.platform import audit, settings
+from p2p.platform import audit, settings, tenants
 from p2p.platform.sod import Actor
 from p2p.receiving import stock as stock_service
 
@@ -61,12 +52,8 @@ class ErpError(Exception):
     """The connection or the event makes no sense (no dataset yet, no open order, nothing to retry)."""
 
 
-@dataclass
-class Outcome:
-    entity: str
-    key: str
-    outcome: str  # loaded, updated or rejected
-    reason: str | None = None
+class InvalidSync(ErpError):
+    """An invalid entity selection."""
 
 
 # ---- the connection ---------------------------------------------------------------------------------------------
@@ -125,9 +112,16 @@ def ensure_connection(
         after={"name": shown_name, "system": shown_system, "kind": "simulated", "schedule": "daily 05:00", **config},
         reason=f"the ERP connection for {slug}" if slug else "the ERP connection",
     )  # fmt: skip
+    _seed_policy(db, actor, int(made))
     db.commit()
     _schedule(db, slug, int(made))
     return int(made)
+
+
+def _seed_policy(db: Session, actor: Actor, connection_id: int) -> None:
+    from p2p.erp import jobs
+
+    jobs.seed(db, actor, connection_id)
 
 
 def _schedule(db: Session, slug: str | None, connection_id: int) -> None:
@@ -185,6 +179,7 @@ def set_connection(
         before=dict(before) if before is not None else None, after=shown,
         reason=f"the ERP connection is now a {kind} one",
     )  # fmt: skip
+    _seed_policy(db, actor, int(row))
     db.commit()
     _schedule(db, tenant, int(row))
     return int(row)
@@ -222,7 +217,8 @@ def _connector(db: Session, connection: dict[str, Any]) -> ErpConnector:
     kind = str(connection["kind"])
     name, system = str(connection["name"]), str(connection["system"])
     if kind == "simulated":
-        return SimulatedErp(_folder(connection), name=name)
+        pinned = connection["config"].get("exported_at")
+        return SimulatedErp(_folder(connection), name=name, pinned_at=export_timestamp(str(pinned)) if pinned else None)
     if kind == "sftp":
         drop = (connection["config"] or {}).get("folder")
         if not drop:
@@ -243,7 +239,11 @@ def test_connection(db: Session, connection_id: int | None = None) -> dict[str, 
         result = _connector(db, connection).test()
     except ErpError as exc:
         result = {"ok": False, "message": str(exc), "checked_at": checked_at()}
-    return {**result, "system": connection["system"]}
+    return {**result, "system": connection["system"], "display_system": _display(connection)}
+
+
+def _display(connection: Any) -> str:
+    return "Simulated" if connection["kind"] == "simulated" else str(connection["system"])
 
 
 def connections(db: Session) -> list[dict[str, Any]]:
@@ -253,6 +253,7 @@ def connections(db: Session) -> list[dict[str, Any]]:
             "name": row["name"],
             "system": row["system"],
             "kind": row["kind"],
+            "display_system": _display(row),
             "schedule": row["schedule"],
             "status": row["status"],
             "last_sync_at": row["last_sync_at"].isoformat() if row["last_sync_at"] else None,
@@ -267,12 +268,23 @@ def connections(db: Session) -> list[dict[str, Any]]:
 # ---- the sync ---------------------------------------------------------------------------------------------------
 
 
-def _wanted(entities: list[str] | tuple[str, ...] | None) -> list[str]:
+OUTCOMES = ("loaded", "updated", "unchanged", "rejected", "ignored")
+
+
+def _wanted(connection: dict[str, Any], entities: list[str] | tuple[str, ...] | None) -> list[str]:
     if entities is None:
-        return list(ENTITIES)
-    unknown = [e for e in entities if e not in ENTITIES]
-    if unknown:
-        raise ErpError(f"there is no entity {', '.join(unknown)}; the ERP sends {', '.join(ENTITIES)}")
+        config = connection["config"]
+        enabled = config.get("enabled_entities")
+        if enabled is not None:
+            entities = list(enabled)
+        elif connection["kind"] == "api":
+            entities = list(config.get("entities") or LEGACY_ENTITIES)
+        elif connection["kind"] == "simulated":
+            entities = enabled_entities(_folder(connection)) if config.get("dataset") else LEGACY_ENTITIES
+        else:
+            entities = enabled_entities(Path(str(config.get("folder") or "")))
+    if not entities or any(e not in ENTITIES for e in entities):
+        raise InvalidSync(f"choose one or more ERP entities from {', '.join(ENTITIES)}")
     return [e for e in ENTITIES if e in entities]
 
 
@@ -283,127 +295,360 @@ def sync(
     connection_id: int | None = None,
     entities: list[str] | None = None,
     trigger: str = "manual",
+    tenant: str | None = None,
+    now: datetime | None = None,
+    scheduled_for: datetime | None = None,
 ) -> dict[str, Any]:
-    """Pull what the ERP has and write it. Returns the run, its counts and when the connection last synced."""
-    wanted = _wanted(entities)
-    if connection_id is None:
-        connection_id = ensure_connection(db, actor)
+    """Serialise a run across the existing domain services' transaction boundaries."""
+    from p2p.erp import jobs
+
+    if entities is not None and (not entities or any(entity not in ENTITIES for entity in entities)):
+        raise InvalidSync(f"choose one or more ERP entities from {', '.join(ENTITIES)}")
     connection = _connection(db, connection_id)
-    connector = _connector(db, connection)  # a connection that cannot be read leaves no half-run behind
-    run_id = _start_run(db, actor, connection_id, trigger, wanted)
-    records: list[Outcome] = []
-    failures: list[tuple[str, str]] = []
-    for entity in wanted:
-        try:
-            got = _apply(
-                db,
-                entity,
-                connector,
-                actor,
-                source=f"ERP ({connection['kind']})",
-                system=external_system(connection),
+    connection_id = int(connection["id"])
+    system = external_system(connection)
+    clock = now
+    now = now or datetime.now(UTC)
+    if now.utcoffset() is None:
+        raise InvalidSync("the observation clock must include a time-zone offset")
+    bind = db.get_bind()
+    engine = bind if isinstance(bind, Engine) else bind.engine
+    if tenant is None:
+        tenant = tenants.slug_of(str(engine.url.database or ""))
+    # This independent transaction holds both locks while domain writers may commit.
+    with engine.begin() as lock:
+        for key in (f"erp-connection:{connection_id}", f"erp-source:{system}"):
+            if not lock.execute(text("select pg_try_advisory_xact_lock(hashtext(:key))"), {"key": key}).scalar():
+                raise ErpError("an overlapping ERP sync is already running")
+        plan = jobs.policy(db, connection_id)
+        inputs = jobs.mrp_inputs(connection)
+        modes = {
+            stage: autopilot.stage_mode(db, stage, business_today())
+            for stage in ("mrp", "request", "po", "receipt", "invoice")
+        }
+        existing = (
+            db.execute(
+                text("select id from erp_sync_run where connection_id = :c and scheduled_for = :slot"),
+                {"c": connection_id, "slot": scheduled_for},
+            ).scalar()
+            if scheduled_for
+            else None
+        )
+        previous = run_detail(db, int(existing)) if existing is not None else None
+        if previous is not None and previous["status"] != "running":
+            result = previous
+        else:
+            wanted = _wanted(connection, entities)
+            try:
+                connector = _connector(db, connection)
+                reader_error = None
+            except (ValueError, ErpError) as exc:
+                connector, reader_error = None, str(exc)
+            run_id = (
+                previous["id"]
+                if previous
+                else _start_run(db, actor, connection_id, trigger, now, plan.revision, scheduled_for)
             )
-            freshness.record(db, entity, run_id=run_id)  # the entity arrived whole, at this moment
-            db.commit()
-        except Exception as exc:  # noqa: BLE001 - one entity's trouble is recorded and the rest still run
-            db.rollback()  # what it wrote before it broke goes with it: nothing is half-loaded
-            message = str(exc) or type(exc).__name__
-            got = [Outcome(entity, "(the whole pull)", "rejected", message)]
-            failures.append((entity, message))
-        for outcome in got:
+            statuses: dict[str, Any] = previous["entities"] if previous else {}
+            snapshot = next((value["cursor"] for value in statuses.values() if value.get("cursor")), None)
+            for entity in wanted:
+                if entity in statuses:
+                    continue
+                pulled = PullResult(entity, note=reader_error or "", status="failed")
+                try:
+                    if connector is not None:
+                        pulled = connector.pull(entity)
+                    if pulled.cursor is not None and isinstance(connector, (FolderErp, SimulatedErp)):
+                        if snapshot is not None and pulled.cursor != snapshot:
+                            raise ValueError("the ERP snapshot changed during the run")
+                        snapshot = pulled.cursor
+                    report = _apply_feed(db, actor, entity, pulled, connection_id, run_id, system, tenant, modes, now)
+                except Exception as exc:  # noqa: BLE001 - another feed can still be accepted
+                    db.rollback()
+                    report = {
+                        "status": "failed",
+                        "reason": str(exc) or type(exc).__name__,
+                        "counts": {outcome: int(outcome == "rejected") for outcome in OUTCOMES},
+                    }
+                    _save_outcomes(db, run_id, [Outcome(entity, "", "rejected", report["reason"])], pulled.exported_at)
+                statuses[entity] = report
+                db.execute(
+                    text("update erp_sync_run set entities = cast(:e as jsonb) where id = :id"),
+                    {"id": run_id, "e": json.dumps(statuses, default=str)},
+                )
+                db.commit()
+            clean = sum(data["status"] == "complete" for data in statuses.values())
+            status = (
+                "complete"
+                if clean == len(statuses)
+                else "partial"
+                if clean or any(value["accepted"] for value in statuses.values() if "accepted" in value)
+                else "failed"
+            )
+            finished = clock or datetime.now(UTC)
             db.execute(
                 text(
-                    "insert into erp_sync_record (run_id, entity, key, outcome, reason) values (:r, :e, :k, :o, :why)"
+                    "update erp_sync_run set status = :s, finished_at = :at, entities = cast(:e as jsonb) where id = :id"
                 ),
-                {"r": run_id, "e": entity, "k": outcome.key, "o": outcome.outcome, "why": outcome.reason},
+                {"id": run_id, "s": status, "at": finished, "e": json.dumps(statuses, default=str)},
             )
-        db.commit()
-        records.extend(got)
-    counts = _counts(wanted, records)
-    finished = _finish_run(db, run_id, connection_id, counts, failures)
-    return {
-        "run_id": run_id,
-        "status": "failed" if failures else "done",
-        "counts": counts,
-        "last_sync_at": finished,
-    }
+            db.execute(
+                text("update erp_connection set last_sync_at = :at where id = :c"), {"at": finished, "c": connection_id}
+            )
+            audit.record(
+                db,
+                actor,
+                "erp.sync",
+                "erp_sync_run",
+                run_id,
+                after={"status": status, "entities": statuses},
+                rule_version=str(plan.revision),
+            )
+            db.commit()
+            result = run_detail(db, run_id)
+        if (
+            tenant
+            and modes["mrp"] == "local"
+            and result["status"] == "complete"
+            and all(result["entities"].get(entity, {}).get("status") == "complete" for entity in inputs)
+        ):
+            jobs.enqueue_mrp(tenant, result["id"], connection_id, now=now)
+        if trigger == "cli":
+            # The existing console command expects per-entity counts.
+            result = {**result, "counts": {entity: details["counts"] for entity, details in result["entities"].items()}}
+        return result
 
 
-def _start_run(db: Session, actor: Actor, connection_id: int, trigger: str, wanted: list[str]) -> int:
+def _start_run(
+    db: Session,
+    actor: Actor,
+    connection_id: int,
+    trigger: str,
+    now: datetime,
+    policy_revision: int,
+    scheduled_for: datetime | None,
+) -> int:
     made = db.execute(
         text(
-            "insert into erp_sync_run (connection_id, trigger, status, ran_by, note) "
-            "values (:c, :t, 'running', :by, :note) returning id"
+            "insert into erp_sync_run (connection_id, trigger, status, ran_by, started_at, policy_revision, scheduled_for) "
+            "values (:c, :t, 'running', :actor, :now, :revision, :slot) returning id"
         ),
         {
             "c": connection_id,
             "t": trigger,
-            "by": int(actor.id) if actor.kind == "user" and actor.id.isdigit() else None,
-            "note": f"pulling {', '.join(wanted)}",
+            "actor": int(actor.id) if actor.kind == "user" and actor.id.isdigit() else None,
+            "now": now,
+            "revision": policy_revision,
+            "slot": scheduled_for,
         },
     ).scalar_one()
+    audit.record(
+        db, actor, "erp.sync_start", "erp_sync_run", made, after={"connection_id": connection_id, "trigger": trigger}
+    )
     db.commit()
     return int(made)
 
 
-def _finish_run(
-    db: Session, run_id: int, connection_id: int, counts: dict[str, dict[str, int]], failures: list[tuple[str, str]]
-) -> str | None:
-    """Close the run. An entity that raised makes it `failed` with a note naming it, so Retry is offered; rows merely
-    left out for their own reasons still finish `done` with how many."""
-    rejected = sum(c["rejected"] for c in counts.values())
-    if failures:
-        status = "failed"
-        note = f"{', '.join(LABELS.get(e, e) for e, _ in failures)} could not be loaded: {failures[0][1]}"
-    else:
-        status = "done"
-        note = f"{rejected} rows left out" if rejected else "every row was taken in"
-    db.execute(
-        text("update erp_sync_run set finished_at = now(), status = :s, note = :n where id = :i"),
-        {"n": note, "s": status, "i": run_id},
-    )
-    db.execute(text("update erp_connection set last_sync_at = now() where id = :i"), {"i": connection_id})
-    db.commit()
-    value = db.execute(text("select last_sync_at from erp_connection where id = :i"), {"i": connection_id}).scalar()
-    return value.isoformat() if value is not None else None
-
-
-def _counts(wanted: list[str], records: list[Outcome]) -> dict[str, dict[str, int]]:
-    counts = {e: {"loaded": 0, "updated": 0, "rejected": 0} for e in wanted}
-    for outcome in records:
-        counts[outcome.entity][outcome.outcome] += 1
-    return counts
-
-
-def _apply(
+def _apply_feed(
     db: Session,
-    entity: str,
-    connector: ErpConnector,
     actor: Actor,
-    *,
-    source: str,
-    system: str = external_ref.DEFAULT_SYSTEM,
-) -> list[Outcome]:
-    pulled = connector.pull(entity)
-    if not pulled.rows:
-        # a file the ERP does not send is a problem; a file with no rows in it is simply nothing to do
-        if not pulled.note.startswith("missing:"):
-            return []
-        return [Outcome(entity, "(nothing sent)", "rejected", pulled.note.removeprefix("missing: "))]
+    entity: str,
+    pulled: PullResult,
+    connection_id: int,
+    run_id: int,
+    system: str,
+    tenant: str | None,
+    modes: Mapping[str, str],
+    now: datetime,
+) -> dict[str, Any]:
+    source_at = pulled.exported_at
+    status: str = pulled.status
+    reason = None
+    if status != "complete":
+        reason = pulled.note.removeprefix("missing: ")
+        records = [Outcome(entity, "", "rejected", reason)]
+    elif source_at is not None and source_at > now:
+        status, reason = "failed", "ERP export timestamp is in the future"
+        records = [Outcome(entity, "", "rejected", reason)]
+    else:
+        previous = db.execute(
+            text("select last_synced_at from erp_sync_observation where connection_id = :c and entity = :e"),
+            {"c": connection_id, "e": entity},
+        ).scalar()
+        if source_at is not None and previous is not None and source_at < previous:
+            records = [
+                Outcome(entity, entity_import.key_for(entity, row), "ignored", "older ERP snapshot", index)
+                for index, row in enumerate(pulled.rows, 1)
+            ]
+        else:
+            ctx = ImportContext(system, run_id, source_at, tenant, dict(modes))
+            with Session(bind=db.connection(), join_transaction_mode="create_savepoint") as writer:
+                records = _apply(writer, actor, entity, pulled.rows, ctx)
+                writer.commit()
+        if any(record.outcome == "rejected" or record.refusals for record in records):
+            status = "partial" if any(record.outcome != "rejected" for record in records) else "failed"
+        else:
+            freshness.record(db, entity, connection_id=connection_id, run_id=run_id, at=source_at or now)
+    _save_outcomes(db, run_id, records, source_at)
+    state = freshness.state(db, entity, now, connection_id=connection_id, required=True)
+    return {
+        "status": status,
+        "pull_status": pulled.status,
+        "reason": reason,
+        "source_at": source_at.isoformat() if source_at else None,
+        "cursor": pulled.cursor,
+        "last_synced_at": state.last_synced_at.isoformat() if state.last_synced_at else None,
+        "stale": state.stale,
+        "threshold_hours": state.threshold_hours,
+        "hours_old": state.hours_old,
+        "counts": {outcome: sum(row.outcome == outcome for row in records) for outcome in OUTCOMES},
+        "accepted": sum(r.outcome in ("loaded", "updated", "unchanged") for r in records),
+    }
+
+
+def _save_outcomes(db: Session, run_id: int, records: list[Outcome], source_at: datetime | None) -> None:
+    if records:
+        db.execute(
+            text(
+                "insert into erp_sync_record (run_id, entity, key, outcome, reason, row_no, source_at, refusals) "
+                "values (:r, :e, :k, :o, :why, :n, :at, cast(:refusals as jsonb))"
+            ),
+            [
+                {
+                    "r": run_id,
+                    "e": r.entity,
+                    "k": r.key,
+                    "o": r.outcome,
+                    "why": r.reason,
+                    "n": r.row_no,
+                    "at": source_at,
+                    "refusals": json.dumps(r.refusals),
+                }
+                for r in records
+            ],
+        )
+
+
+def _apply(db: Session, actor: Actor, entity: str, rows: list[dict[str, Any]], ctx: ImportContext) -> list[Outcome]:
+    if not rows:
+        return []
     if entity == "item_master":
-        got = master_sync.sync_items(db, actor, pulled.rows, system=system)
-        return [Outcome(entity, *row) for row in got.rows]
+        got = master_sync.sync_items(db, actor, rows, system=ctx.system)
+        return [
+            Outcome(
+                entity,
+                entity_import.key_for(entity, raw),
+                outcome,
+                reason,
+                index,
+                {
+                    part.removeprefix("kept the platform's own "): "field is owned by the platform"
+                    for part in (reason or "").split("; ")
+                    if part.startswith("kept the platform's own ")
+                },
+            )
+            for index, (raw, (_, outcome, reason)) in enumerate(zip(rows, got.rows, strict=True), 1)
+        ]
     if entity == "bom":
-        made = bom_import.import_bom(db, actor, pulled.rows)
-        return [Outcome(entity, *row) for row in made.rows]
+        return _bom(db, actor, rows)
     if entity == "stock":
-        return _stock(db, actor, pulled.rows)
-    if entity == "open_po":
-        ordered = open_orders.record(db, actor, pulled.rows, system=system)
-        return [Outcome(entity, *row) for row in ordered.rows]
-    if entity == "production_plan":
-        return _plan(db, actor, pulled.rows, source=source)
-    raise ErpError(f"nothing writes the entity {entity}")
+        return [
+            Outcome(entity, entity_import.key_for(entity, row), out.outcome, out.reason, index)
+            for index, (row, out) in enumerate(zip(rows, _stock(db, actor, rows), strict=True), 1)
+        ]
+    if entity == "open_po" and ctx.modes["po"] != "off":
+        return _orders(db, actor, rows, ctx.system)
+    return entity_import.apply(db, actor, entity, rows, ctx)
+
+
+def _orders(db: Session, actor: Actor, rows: list[dict[str, Any]], system: str) -> list[Outcome]:
+    by_order: dict[str, list[tuple[int, dict[str, Any]]]] = defaultdict(list)
+    for index, row in enumerate(rows, 1):
+        by_order[_text(row, "po_no")].append((index, row))
+    results = []
+    for group in by_order.values():
+        valid = []
+        for index, row in group:
+            try:
+                open_orders._check(db, row)
+            except ValueError as exc:
+                results.append(Outcome("open_po", entity_import.key_for("open_po", row), "rejected", str(exc), index))
+            else:
+                valid.append((index, {**row, "price": str(round_money(_text(row, "price")))}))
+        ordered = open_orders.record(db, actor, [row for _, row in valid], system=system)
+        for (index, row), (_, status, reason) in zip(valid, ordered.rows, strict=True):
+            if status == "updated":
+                reason = _order_conflict(db, row, system)
+                status = "rejected" if reason else "unchanged"
+            results.append(Outcome("open_po", entity_import.key_for("open_po", row), status, reason, index))
+    return sorted(results, key=lambda r: r.row_no or 0)
+
+
+def _order_conflict(db: Session, row: dict[str, Any], system: str) -> str | None:
+    number = _text(row, "po_no")
+    local = external_ref.resolve(db, "po", system, number) or number
+    line = open_orders._line(db, row)
+    stored = db.execute(
+        text(
+            "select p.supplier_code, p.ship_to_location, l.qty, l.uom, l.unit_price, l.promised_date "
+            "from po p join po_line l on l.po_no = p.no where p.no = :no and l.item_code = :item"
+        ),
+        {"no": local, "item": line.item.code},
+    ).all()
+    expected = (_text(row, "supplier_code"), _text(row, "location_code"), line.qty, line.uom, line.price, line.promised)
+    if expected not in map(tuple, stored):
+        return "the existing acknowledged order differs from the ERP row; reconcile the order before retrying"
+    return None
+
+
+def _bom(db: Session, actor: Actor, rows: list[dict[str, Any]]) -> list[Outcome]:
+    results = []
+    changed: list[dict[str, Any]] = []
+    indexes: dict[str, deque[int]] = defaultdict(deque)
+    for index, row in enumerate(rows, 1):
+        key = entity_import.key_for("bom", row)
+        try:
+            parent, version, start, status, kind, batch, yield_pct = bom_import._header(row)
+            line = bom_import._line(row, index)
+            if line.uom:
+                base = db.execute(text("select base_uom from item where code = :c"), {"c": line.component}).scalar()
+                if base and uom.factor(db, line.component, line.uom, base) is None:
+                    raise ValueError(uom.conflict(line.component, line.uom, base))
+        except ValueError as exc:
+            results.append(Outcome("bom", key, "rejected", str(exc), index))
+            continue
+        current = db.execute(
+            text(
+                "select b.effective_from, b.status, b.bom_type, b.batch_qty, b.yield_pct, "
+                "l.component_item_code, l.qty_per, l.uom, l.scrap_pct from bom b "
+                "join bom_line l on l.bom_id = b.id where b.parent_item_code = :p and b.version = :v and l.line_no = :n"
+            ),
+            {"p": parent, "v": version, "n": line.line_no},
+        ).first()
+        if current and tuple(current) == (
+            start,
+            status,
+            kind,
+            batch,
+            yield_pct,
+            line.component,
+            line.qty_per,
+            line.uom,
+            line.scrap_pct,
+        ):
+            results.append(Outcome("bom", key, "unchanged", None, index))
+        else:
+            changed.append(row)
+            indexes[line.key].append(index)
+            indexes[parent].append(index)
+    if changed:
+        for label, status, reason in bom_import.import_bom(db, actor, changed).rows:
+            pending = indexes[label]
+            while pending and any(record.row_no == pending[0] for record in results):
+                pending.popleft()
+            index = pending.popleft()
+            results.append(Outcome("bom", entity_import.key_for("bom", rows[index - 1]), status, reason, index))
+    return sorted(results, key=lambda r: r.row_no or 0)
 
 
 # ---- one entity at a time ---------------------------------------------------------------------------------------
@@ -489,116 +734,12 @@ def _stock(db: Session, actor: Actor, rows: list[dict[str, Any]]) -> list[Outcom
             have = Decimal(on_hand) if on_hand is not None else Decimal(0)
             if have == qty:
                 # the record's outcome is one of the three the table allows; the reason says nothing was written
-                out.append(Outcome("stock", key, "updated", "the shelf already agrees"))
+                out.append(Outcome("stock", key, "unchanged", "the shelf already agrees"))
                 continue
             stock_service.post_count(db, person, item, location, qty, "ERP stock on hand, synced")
             out.append(Outcome("stock", key, "updated", f"{_shown(have)} on the books, {_shown(qty)} at the ERP"))
         except (ValueError, stock_service.StockError) as exc:
             out.append(Outcome("stock", key or "a stock row", "rejected", str(exc)))
-    return out
-
-
-def _plan_values(db: Session, row: dict[str, Any]) -> dict[str, Any]:
-    order_no, product = _text(row, "order_no"), _text(row, "product_code")
-    if not order_no:
-        raise ValueError("order_no is missing")
-    if not product:
-        raise ValueError("product_code is missing")
-    if not _item_exists(db, product):
-        raise ValueError(f"{product} is not an item")
-    qty = _quantity(_text(row, "qty"), "qty")
-    if qty <= 0:
-        raise ValueError("qty must be above zero")
-    try:
-        need_by = date.fromisoformat(_text(row, "need_by"))
-    except ValueError:
-        raise ValueError(f"need_by '{_text(row, 'need_by')}' is not a date") from None
-    location = _text(row, "location_code")
-    if not location:
-        raise ValueError("location_code is missing")
-    return {
-        "order_no": order_no,
-        "product_code": product,
-        "qty": qty,
-        "need_by": need_by,
-        "location_code": location,
-        "reason": _text(row, "reason") or None,
-    }
-
-
-def _plan(db: Session, actor: Actor, rows: list[dict[str, Any]], *, source: str) -> list[Outcome]:
-    """The production plan as demand: one demand_import row for the run, then the orders by their number."""
-    import_id = db.execute(
-        text(
-            "insert into demand_import (source, files, loaded, already_loaded, rejected, imported_by) "
-            "values (:s, cast(:f as jsonb), 0, 0, 0, :by) returning id"
-        ),
-        {"s": source, "f": json.dumps({"production_plan.csv": len(rows)}), "by": actor.identity},
-    ).scalar_one()
-    out: list[Outcome] = []
-    for row in rows:
-        try:
-            order = _plan_values(db, row)
-        except ValueError as exc:
-            out.append(
-                Outcome("production_plan", _text(row, "order_no") or "an order without a number", "rejected", str(exc))
-            )
-            continue
-        before = (
-            db.execute(
-                text(
-                    "select qty, need_by, location_code, reason, product_code from production_order where order_no = :n"
-                ),
-                {"n": order["order_no"]},
-            )
-            .mappings()
-            .first()
-        )
-        if before is None:
-            db.execute(
-                text(
-                    "insert into production_order (order_no, product_code, qty, need_by, reason, location_code, "
-                    "status, import_id) values (:order_no, :product_code, :qty, :need_by, :reason, :location_code, "
-                    "'open', :import_id)"
-                ),
-                {**order, "import_id": import_id},
-            )
-            audit.record(
-                db, actor, "erp.production_order", "production_order", order["order_no"],
-                after={k: str(v) for k, v in order.items()}, reason="the ERP sent this production order",
-            )  # fmt: skip
-            out.append(Outcome("production_plan", order["order_no"], "loaded", None))
-            continue
-        changed = {
-            k: _shown(order[k])
-            for k in ("qty", "need_by", "location_code", "reason", "product_code")
-            if _shown(before[k]) != _shown(order[k])
-        }
-        if changed:
-            db.execute(
-                text(
-                    "update production_order set qty = :qty, need_by = :need_by, reason = :reason, "
-                    "location_code = :location_code, product_code = :product_code where order_no = :order_no"
-                ),
-                order,
-            )
-            audit.record(
-                db, actor, "erp.production_order", "production_order", order["order_no"],
-                before={k: _shown(before[k]) for k in changed}, after=changed,
-                reason="the ERP changed this production order",
-            )  # fmt: skip
-        out.append(Outcome("production_plan", order["order_no"], "updated", "the order was already here"))
-    loaded = sum(1 for o in out if o.outcome == "loaded")
-    already = sum(1 for o in out if o.outcome == "updated")
-    db.execute(
-        text("update demand_import set loaded = :l, already_loaded = :a, rejected = :r where id = :i"),
-        {"l": loaded, "a": already, "r": len(rows) - len(out), "i": import_id},
-    )
-    audit.record(
-        db, actor, "demand.import", "demand_import", import_id,
-        after={"file": "production_plan.csv", "rows": len(rows), "loaded": loaded, "rejected": len(rows) - len(out)},
-        reason="the ERP sent its production plan",
-    )  # fmt: skip
     return out
 
 
@@ -663,51 +804,22 @@ def plan_change(
 
 
 def list_runs(db: Session, *, connection_id: int | None = None, limit: int = 50) -> list[dict[str, Any]]:
-    """The runs newest first, each with the counts its records add up to."""
-    sql = "select id, connection_id, started_at, finished_at, status, trigger, note from erp_sync_run"
-    params: dict[str, Any] = {"n": limit}
-    if connection_id is not None:
-        sql += " where connection_id = :c"
-        params["c"] = connection_id
-    runs = [dict(r) for r in db.execute(text(sql + " order by id desc limit :n"), params).mappings()]
-    if not runs:
-        return []
-    counts = _run_counts(db, [int(r["id"]) for r in runs])
-    return [
-        {
-            "id": r["id"],
-            "connection_id": r["connection_id"],
-            "started_at": r["started_at"].isoformat() if r["started_at"] else None,
-            "finished_at": r["finished_at"].isoformat() if r["finished_at"] else None,
-            "status": r["status"],
-            "trigger": r["trigger"],
-            "note": r["note"],
-            "counts": counts.get(int(r["id"]), {}),
-        }
-        for r in runs
-    ]
-
-
-def _run_counts(db: Session, run_ids: list[int]) -> dict[int, dict[str, dict[str, int]]]:
-    out: dict[int, dict[str, dict[str, int]]] = {}
-    for row in db.execute(
+    ids = db.execute(
         text(
-            "select run_id, entity, outcome, count(*) as n from erp_sync_record "
-            "where run_id = any(:ids) group by run_id, entity, outcome"
+            "select id from erp_sync_run where (cast(:c as bigint) is null or connection_id = :c) "
+            "order by id desc limit :n"
         ),
-        {"ids": run_ids},
-    ):
-        out.setdefault(int(row[0]), {}).setdefault(str(row[1]), {"loaded": 0, "updated": 0, "rejected": 0})
-        out[int(row[0])][str(row[1])][str(row[2])] = int(row[3])
-    return out
+        {"c": connection_id, "n": limit},
+    ).scalars()
+    return [run_detail(db, run_id) for run_id in ids]
 
 
 def run_detail(db: Session, run_id: int) -> dict[str, Any]:
-    """One run with every row it touched, in the order it was written."""
     found = (
         db.execute(
             text(
-                "select id, connection_id, started_at, finished_at, status, trigger, note from erp_sync_run where id = :i"
+                "select r.id, r.connection_id, r.started_at, r.finished_at, r.status, r.trigger, r.entities, r.policy_revision, "
+                "r.note, c.system, c.kind from erp_sync_run r join erp_connection c on c.id = r.connection_id where r.id = :i"
             ),
             {"i": run_id},
         )
@@ -717,46 +829,41 @@ def run_detail(db: Session, run_id: int) -> dict[str, Any]:
     if found is None:
         raise ErpError("there is no such sync run")
     records = [
-        {"entity": r["entity"], "key": r["key"], "outcome": r["outcome"], "reason": r["reason"]}
-        for r in db.execute(
-            text("select entity, key, outcome, reason from erp_sync_record where run_id = :i order by id"),
+        {**row, "source_at": row["source_at"].isoformat() if row["source_at"] else None}
+        for row in db.execute(
+            text(
+                "select entity, key, row_no, outcome, reason, source_at, refusals from erp_sync_record "
+                "where run_id = :i order by id"
+            ),
             {"i": run_id},
         ).mappings()
     ]
+    counts = dict.fromkeys(OUTCOMES, 0)
+    for row in records:
+        counts[row["outcome"]] += 1
     return {
         "id": found["id"],
+        "run_id": found["id"],
         "connection_id": found["connection_id"],
-        "started_at": found["started_at"].isoformat() if found["started_at"] else None,
-        "finished_at": found["finished_at"].isoformat() if found["finished_at"] else None,
-        "status": found["status"],
+        "started_at": found["started_at"].isoformat(),
         "trigger": found["trigger"],
-        "note": found["note"],
-        "counts": _counts_from_records(records),
+        "finished_at": found["finished_at"].isoformat() if found["finished_at"] else None,
+        "last_sync_at": found["finished_at"].isoformat() if found["finished_at"] else None,
+        "status": "complete" if found["status"] == "done" else found["status"],
+        "policy_revision": found["policy_revision"],
+        "entities": found["entities"],
+        "counts": counts,
+        "display_system": _display(found),
         "records": records,
+        "note": found["note"],
     }
 
 
-def _counts_from_records(records: list[dict[str, Any]]) -> dict[str, dict[str, int]]:
-    counts: dict[str, dict[str, int]] = {}
-    for r in records:
-        counts.setdefault(str(r["entity"]), {"loaded": 0, "updated": 0, "rejected": 0})
-        counts[str(r["entity"])][str(r["outcome"])] += 1
-    return counts
-
-
-def retry(db: Session, actor: Actor, run_id: int) -> dict[str, Any]:
-    """Pull each entity with a refused row again in full (every row of it), as a new run."""
-    found = db.execute(text("select connection_id from erp_sync_run where id = :i"), {"i": run_id}).mappings().first()
-    if found is None:
-        raise ErpError("there is no such sync run")
-    entities = list(
-        db.execute(
-            text(
-                "select distinct entity from erp_sync_record where run_id = :i and outcome = 'rejected' order by entity"
-            ),
-            {"i": run_id},
-        ).scalars()
-    )
+def retry(db: Session, actor: Actor, run_id: int, *, tenant: str | None = None) -> dict[str, Any]:
+    previous = run_detail(db, run_id)
+    entities = [e for e, details in previous["entities"].items() if details["status"] != "complete"]
+    if not previous["entities"]:
+        entities = sorted({r["entity"] for r in previous["records"] if r["outcome"] == "rejected"})
     if not entities:
-        raise ErpError("that run has nothing to retry: every row was taken in")
-    return sync(db, actor, connection_id=int(found["connection_id"]), entities=entities, trigger="retry")
+        raise ErpError("that run has nothing to retry")
+    return sync(db, actor, connection_id=previous["connection_id"], entities=entities, trigger="retry", tenant=tenant)

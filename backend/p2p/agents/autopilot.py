@@ -22,6 +22,7 @@ from p2p.agents.autopilot_policy import (
     money,
     policy_in_force,
     require_tenant,
+    stage_mode,
 )
 from p2p.erp import freshness
 from p2p.formulas.calendar import business_now
@@ -1212,3 +1213,20 @@ def _run_retry(db: Session, tenant: str, event: events.EventRow) -> None:
     if handler is None:
         raise RuntimeError(f"The domain retry handler for {action} is not registered")
     handler(db, tenant, subject, row["case_key"], event.key, now)
+
+
+# The one front door for the steps that use Autopilot (spec step 4): policy and stage modes come from
+# autopilot_policy; capacity lives in autopilot_capacity, which imports this module, so it is reached lazily.
+__all__ = ["finish_po_capacity", "handover", "may_do", "policy_in_force", "reserve_po_capacity", "stage_mode"]
+
+
+def reserve_po_capacity(*args: Any, **kwargs: Any) -> Any:
+    from p2p.agents import autopilot_capacity
+
+    return autopilot_capacity.reserve_po_capacity(*args, **kwargs)
+
+
+def finish_po_capacity(*args: Any, **kwargs: Any) -> Any:
+    from p2p.agents import autopilot_capacity
+
+    return autopilot_capacity.finish_po_capacity(*args, **kwargs)

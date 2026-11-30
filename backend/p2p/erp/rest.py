@@ -30,11 +30,12 @@ not the connector's: it makes one call and says what happened.
 """
 
 import json
+from decimal import Decimal
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-from p2p.erp.base import ENTITIES, Document, ErpConnector, PostingUnsupported, PullResult, checked_at
+from p2p.erp.base import ENTITIES, Document, ErpConnector, PostingUnsupported, PullResult, checked_at, export_timestamp
 
 SYSTEM = "Client ERP (REST API)"
 TIMEOUT = 30
@@ -105,7 +106,11 @@ class RestErp(ErpConnector):
         problem = self._problem()
         if problem is not None:
             return {"ok": False, "message": problem, "checked_at": checked_at()}
-        entity = next(e for e in ENTITIES if e in self._endpoints())
+        entity = next((e for e in ENTITIES if e in self._endpoints()), None)
+        if entity is None:
+            return {"ok": False, "message": "no supported ERP entity endpoints", "checked_at": checked_at()}
+        if (problem := self._problem(entity)) is not None:
+            return {"ok": False, "message": problem, "checked_at": checked_at()}
         url = self._url(entity)
         try:
             self._fetch_json(url)
@@ -120,16 +125,28 @@ class RestErp(ErpConnector):
     def pull(self, entity: str) -> PullResult:
         if entity not in ENTITIES:
             raise ValueError(f"there is no entity {entity}; the ERP sends {', '.join(ENTITIES)}")
+        if self._endpoints() and not self._endpoint(entity):
+            return PullResult(entity, note=f"missing: no REST endpoint for {entity}", status="missing")
         problem = self._problem(entity)
         if problem is not None:
-            raise ValueError(problem)
-        url = self._url(entity)
-        answer = self._fetch_json(url)
-        if not isinstance(answer, list):
-            raise ValueError(f"the answer from {url} is not a list of rows")
-        fields = self._fields(entity)
-        rows = [self._row(raw, fields) for raw in answer if isinstance(raw, dict)]
-        return PullResult(entity, rows, f"{len(rows)} rows from {url}")
+            return PullResult(entity, note=problem, status="failed")
+        try:
+            answer = self._fetch_json(self._url(entity))
+            metadata = answer if isinstance(answer, dict) else {}
+            rows = metadata.get("rows") if metadata else answer
+            if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+                raise ValueError("the REST response must contain a list of rows")
+            exported_at = export_timestamp(str(metadata["exported_at"])) if metadata.get("exported_at") else None
+            cursor = str(metadata["cursor"]) if metadata.get("cursor") is not None else None
+            return PullResult(
+                entity,
+                [self._row(row, self._fields(entity)) for row in rows],
+                f"{len(rows)} rows from REST",
+                exported_at=exported_at,
+                cursor=cursor,
+            )
+        except ValueError as exc:
+            return PullResult(entity, note=str(exc), status="failed")
 
     def _fields(self, entity: str) -> dict[str, str]:
         fields = self._endpoint(entity).get("fields")
@@ -139,7 +156,11 @@ class RestErp(ErpConnector):
         """The client's row with our column names; a nested part is kept as JSON text (flattening is not written yet)."""
         return {
             fields.get(str(name), str(name)): (
-                value if not isinstance(value, (dict, list)) else json.dumps(value, default=str)
+                str(value)
+                if isinstance(value, (Decimal, float))
+                else json.dumps(value, default=str)
+                if isinstance(value, (dict, list))
+                else value
             )
             for name, value in raw.items()
         }
@@ -149,7 +170,7 @@ class RestErp(ErpConnector):
         request = Request(url, headers=self._headers(), method="GET")  # noqa: S310 - the client's own address
         try:
             with urlopen(request, timeout=TIMEOUT) as answer:  # noqa: S310
-                return json.loads(answer.read().decode("utf-8"))
+                return json.loads(answer.read().decode("utf-8"), parse_float=Decimal)
         except HTTPError as exc:
             raise ValueError(f"the ERP answered {exc.code} {exc.reason} for {url}") from None
         except URLError as exc:

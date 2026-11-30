@@ -12,7 +12,7 @@ masters in one transaction. Every later import matches rows by key and changes o
 
 import csv
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -87,6 +87,18 @@ def _check_dates(r: dict[str, Any], start: str, end: str) -> str | None:
     if r.get(start) and r.get(end) and r[end] < r[start]:
         return f"{end} {r[end]} is before {start} {r[start]}"
     return None
+
+
+def _check_contract(row: dict[str, Any]) -> str | None:
+    from p2p.masters.documents_and_contracts import TYPES
+
+    if row.get("type") not in TYPES:
+        return f"contract type must be one of {', '.join(TYPES)}"
+    if not row.get("supplier_code") or not row.get("valid_from"):
+        return "contract requires supplier_code and valid_from"
+    if row.get("max_value") is not None and row["max_value"] <= 0:
+        return "contract ceiling must be above zero"
+    return _check_dates(row, "valid_from", "valid_to")
 
 
 def _check_price_record(r: dict[str, Any]) -> str | None:
@@ -186,11 +198,11 @@ CHECKS: dict[str, Callable[[dict[str, Any]], str | None]] = {
     "supplier_address": lambda r: _check_gstin(r.get("gstin"), "gstin") or _check_pincode(r),
     "gst_registration": lambda r: _check_gstin(r.get("gstin"), "gstin"),
     "price_record": _check_price_record,
+    "contract": _check_contract,
     "tolerance": _check_tolerance,
     "supplier_category_scope": _check_scope,
     "market_benchmark": _check_benchmark,
     "price_threshold_rule": lambda r: _check_dates(r, "effective_from", "effective_to"),
-    "contract": lambda r: _check_dates(r, "valid_from", "valid_to"),
     "item_location": _check_item_location,
     "budget": lambda r: (
         "amount must not be negative"
@@ -282,12 +294,20 @@ def read_table(
         return []
     if absent is not None:
         absent.update(c for c in optional if c not in fieldnames)
+    return parse_rows(raw_rows, spec, report, first_line=2)
+
+
+def parse_rows(
+    raw_rows: Iterable[dict[str, Any]], spec: Table, report: ImportReport, *, first_line: int = 1
+) -> list[tuple[int, dict[str, Any]]]:
+    """Cast canonical rows from a file or a connector using the same column types."""
     out: list[tuple[int, dict[str, Any]]] = []
-    for line, raw in enumerate(raw_rows, start=2):
+    for line, raw in enumerate(raw_rows, start=first_line):
         row: dict[str, Any] = {}
         try:
             for col, sql_type in spec.columns:
-                row[col] = _cast(raw.get(col) or "", sql_type)
+                value = raw.get(col)
+                row[col] = _cast("" if value is None else str(value), sql_type)
         except (ValueError, InvalidOperation) as exc:
             report.rejected.append(Problem(spec.name, line, f"{col}: {exc}"))
             continue
@@ -547,3 +567,63 @@ def _warn_gst_rate_differs(db: Session, items: list[dict[str, Any]], report: Imp
                 f"{item['code']}: GST rate {mine.normalize():f}% differs from the rate table's {listed.igst.normalize():f}% for {code} today",
             )
         )
+
+
+def apply_erp_master(db: Session, actor: Actor, spec: Table, supplied: dict[str, Any]) -> tuple[str, str | None]:
+    """Apply one validated ownership projection through the shared master comparison."""
+    company = upsert.load(db, {s.name for s in TABLES if s.name != spec.name})
+    old = company.index.get(spec.name, {}).get(upsert.key_of(spec, supplied), [])
+    if len(old) > 1:
+        return "rejected", f"{upsert.key_text(spec, supplied)} identifies more than one record"
+    row = {column: supplied.get(column, old[0][column] if old else None) for column, _ in spec.columns}
+    if spec.name in {"supplier", "contract"} and not old:
+        row["status"] = "draft"
+    if spec.name == "price_record" and row.get("contract_code") and not old:
+        row["status"] = "draft"
+    if reason := upsert.refusal(db, spec, row, company, {spec.name: [(1, row)]}):
+        return "rejected", reason
+    if (check := CHECKS.get(spec.name)) and (reason := check(row)):
+        return "rejected", reason
+    for column, table, key in spec.foreign_keys:
+        if (
+            row[column] is not None
+            and db.execute(
+                text(f"select 1 from {table} where {key} = :value"),  # noqa: S608 - master schema
+                {"value": row[column]},
+            ).first()
+            is None
+        ):
+            return "rejected", f"{column} '{row[column]}' not found in {table}"
+    if old and spec.name in {"price_record", "budget"} and row != old[0]:
+        return "rejected", f"{spec.name} is versioned; send a new version"
+    if (
+        spec.name == "budget"
+        and not old
+        and db.execute(text("select 1 from budget_period_lock where period = :p"), {"p": row["period"]}).first()
+        is not None
+    ):
+        return "rejected", f"period {row['period']} is locked"
+    report = ImportReport(dry_run=False)
+    comparison = upsert._Comparison(spec, company, set(), report, actor)
+    if spec.name == "contract":
+        from p2p.masters import import_rules
+        from p2p.orders import contracts
+
+        if old and row["supplier_code"] != old[0]["supplier_code"]:
+            return "rejected", "contract supplier identifies the agreement; use a new external key"
+        if old and row["max_value"] != old[0]["max_value"] and row["max_value"] is not None:
+            if row["max_value"] < contracts.usage(db, str(row["code"])).used:
+                return "rejected", "contract ceiling is below the amount already committed"
+        terms = row.get("payment_terms_code")
+        if (
+            terms
+            and db.execute(text("select 1 from payment_terms where code = :code"), {"code": terms}).first() is None
+        ):
+            return "rejected", f"payment_terms_code '{terms}' not found"
+        comparison.policy = import_rules.Policy("U", ("status", "supplier_code"))
+    result = comparison.run([(1, row)])
+    upsert._write(db, result)
+    for change in report.changes:
+        audit.record(db, actor, "erp.master", spec.name, change.key, before=change.before or None, after=change.after)
+    outcome = "loaded" if result.inserts else "updated" if result.updates else "unchanged"
+    return outcome, "; ".join(problem.reason for problem in report.warnings) or None

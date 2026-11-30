@@ -38,6 +38,7 @@ class ReceiptReport(ImportReport):
     changed_rows: list[str] = field(default_factory=list)  # "already loaded; changed: ..."
     reversed: int = 0
     mapping_version: int = 0
+    outcomes: dict[int, str] = field(default_factory=dict)
 
     @property
     def left_out(self) -> list[Problem]:
@@ -87,8 +88,11 @@ def _existing(db: Session, erp_no: str, erp_line: str) -> dict[str, Any] | None:
     row = (
         db.execute(
             text(
-                "select g.no, g.po_no, g.delivery_challan_no, g.received_by, l.qty_received, l.qty_rejected, "
-                "l.reject_reason from goods_receipt g join gr_line l on l.gr_no = g.no "
+                "select g.no, g.po_no, g.delivery_challan_no as challan, g.received_by, l.qty_received, l.qty_rejected, "
+                "(g.gate_entry_at at time zone 'Asia/Kolkata')::date as received_on, l.po_line_no, "
+                "l.reject_reason, array(select s.serial from serial_number s where s.gr_no = g.no "
+                "and s.po_line_no = l.po_line_no order by s.serial) as serials "
+                "from goods_receipt g join gr_line l on l.gr_no = g.no "
                 "where g.external_ref = :e and l.external_line = :l order by g.no limit 1"
             ),
             {"e": erp_no, "l": erp_line},
@@ -105,6 +109,10 @@ def _changes(old: dict[str, Any], row: dict[str, Any]) -> list[str]:
         ("qty_received", "qty_received"),
         ("qty_rejected", "qty_rejected"),
         ("reject_reason", "reject_reason"),
+        ("po_no", "po_no"),
+        ("po_line_no", "po_line_no"),
+        ("received_on", "received_on"),
+        ("challan", "challan"),
     ):
         before, after = old.get(column), row.get(key)
         if column in ("qty_received", "qty_rejected"):
@@ -116,6 +124,9 @@ def _changes(old: dict[str, Any], row: dict[str, Any]) -> list[str]:
                 shown_before = "-" if before is None else str(before)
                 shown_after = "-" if after is None else str(after)
                 out.append(f"{column} {shown_before} -> {shown_after}")
+    sent_serials = sorted(s.strip() for s in str(row.get("serials") or "").split(";") if s.strip())
+    if sorted(old["serials"]) != sent_serials:
+        out.append("serials changed")
     return out
 
 
@@ -138,22 +149,48 @@ def import_receipts(
     version, mapping = demand.current_mapping(db, KIND)
     report.mapping_version = version
     rows = read_table(path, spec(), report, rename=mapping)
+    apply_rows(db, tenant, rows, report, actor=actor, source=path.name, user_id=user_id)
+    report.seconds = round(time.monotonic() - started, 2)
+    return report
+
+
+def apply_rows(
+    db: Session,
+    tenant: str | None,
+    rows: list[tuple[int, dict[str, Any]]],
+    report: ReceiptReport,
+    *,
+    actor: Actor,
+    source: str,
+    user_id: int = 0,
+) -> None:
+    """Apply typed receipt rows from either ingestion path."""
+    dry_run = report.dry_run
     plan: dict[tuple[str, str], list[dict[str, Any]]] = {}
     order: list[tuple[str, str]] = []
     loaded = 0
+    seen: set[tuple[str, str]] = set()
+    # Take the same receipt identity lock as an overlapping upload, in a stable order.
+    receipt_ids = {str(row[c]) for _, row in rows for c in ("erp_receipt_no", "reverses") if row.get(c)}
+    for receipt_id in sorted(receipt_ids):
+        db.execute(text("select pg_advisory_xact_lock(hashtext(:key))"), {"key": f"erp-receipt:{receipt_id}"})
     for line, row in rows:
+        key_in = (str(row.get("erp_receipt_no")), str(row.get("erp_line")))
         reason = None
         if not row.get("erp_receipt_no") or not row.get("erp_line"):
             reason = "erp_receipt_no and erp_line are required"
+        elif key_in in seen:
+            reason = "duplicate ERP receipt and line"
         elif row.get("reverses"):
             reason = None
-        elif row.get("po_no") is None or row.get("received_on") is None:
-            reason = "po_no and received_on are required"
+        elif any(row.get(column) is None for column in ("po_no", "po_line_no", "received_on")):
+            reason = "po_no, po_line_no and received_on are required"
         elif row.get("qty_received") is None or row["qty_received"] <= 0:
             reason = "qty_received must be above zero"
         if reason:
             report.rejected.append(Problem(KIND, line, reason))
             continue
+        seen.add(key_in)
         if row.get("reverses"):
             target = db.execute(
                 text("select no from goods_receipt where external_ref = :e order by created_at desc, no desc limit 1"),
@@ -161,6 +198,15 @@ def import_receipts(
             ).scalar()
             if target is None:
                 report.rejected.append(Problem(KIND, line, f"{row['reverses']} has not been loaded"))
+                continue
+            reversal_reason = f"Reversed by the ERP ({row['erp_receipt_no']})"
+            previous = db.execute(
+                text("select reversal_reason from goods_receipt where no = :no and status = 'reversed'"),
+                {"no": target},
+            ).scalar()
+            if previous == reversal_reason:
+                report.already += 1
+                report.outcomes[line] = "unchanged"
                 continue
             if dry_run:
                 report.reversed += 1
@@ -171,7 +217,7 @@ def import_receipts(
                     tenant,
                     str(target),
                     user_id,
-                    f"Reversed by the ERP ({row['erp_receipt_no']})",
+                    reversal_reason,
                     as_of=row.get("received_on") or business_today(),
                     force=True,
                     erp=True,
@@ -181,16 +227,19 @@ def import_receipts(
                 report.rejected.append(Problem(KIND, line, str(exc)))
                 continue
             report.reversed += 1
+            report.outcomes[line] = "loaded"
             continue
         old = _existing(db, str(row["erp_receipt_no"]), str(row["erp_line"]))
         if old is not None:
             changed = _changes(old, row)
             if changed:
+                report.rejected.append(Problem(KIND, line, f"posted receipt changed: {', '.join(changed)}"))
                 report.changed_rows.append(
                     f"already loaded; changed: {', '.join(changed)} ({row['erp_receipt_no']} line {row['erp_line']})"
                 )
             else:
                 report.already += 1
+                report.outcomes[line] = "unchanged"
             continue
         reason = _check_row(db, row)
         if reason:
@@ -200,7 +249,10 @@ def import_receipts(
         if key not in plan:
             plan[key] = []
             order.append(key)
-        plan[key].append(row)
+        elif any(plan[key][0][name] != row[name] for name in ("received_on", "challan", "received_by")):
+            report.rejected.append(Problem(KIND, line, "lines of the same receipt disagree on its header"))
+            continue
+        plan[key].append({**row, "_input_row": line})
     for key in order:
         group = plan[key]
         if dry_run:
@@ -236,10 +288,11 @@ def import_receipts(
             )
         except goods.ReceiptError as exc:
             db.rollback()
-            for _ in group:
-                report.rejected.append(Problem(KIND, 0, str(exc)))
+            for row in group:
+                report.rejected.append(Problem(KIND, row["_input_row"], str(exc)))
             continue
         loaded += len(group)
+        report.outcomes.update((row["_input_row"], "loaded") for row in group)
     report.loaded[KIND] = loaded
     if not dry_run:
         audit.record(
@@ -247,21 +300,19 @@ def import_receipts(
             actor,
             "erp_receipt.import",
             "dataset",
-            path.name,
+            source,
             after={
                 "loaded": loaded,
                 "already": report.already,
                 "changed": len(report.changed_rows),
                 "left_out": len(report.rejected),
                 "reversed": report.reversed,
-                "mapping_version": version,
+                "mapping_version": report.mapping_version,
             },
         )
         db.commit()
     else:
         db.rollback()
-    report.seconds = round(time.monotonic() - started, 2)
-    return report
 
 
 def _check_row(db: Session, row: dict[str, Any]) -> str | None:

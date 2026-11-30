@@ -1,62 +1,275 @@
-"""The scheduled ERP sync: one job per connection, at the connection's own hour.
+"""Versioned ERP schedules and the local planning follow-up."""
 
-An `sftp` (folder drop) or `api` connection is pulled every morning at 05:00 India time, before the store check, so the
-day's plan is in before anything is planned on it. A `simulated` connection is never pulled by the worker: the demo
-company syncs when the administrator presses Sync now, so a reset stays repeatable.
-
-One job key per connection (`connection:<id>`) and the next morning's run is queued when this one finishes, so the
-schedule is idempotent: queueing it again while a run waits or runs does nothing.
-"""
-
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
+from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from p2p.agents import autopilot
+from p2p.erp import freshness, ownership
 from p2p.erp import sync as syncing
-from p2p.formulas.calendar import IST
-from p2p.platform import audit, routing, tenants, worker
+from p2p.formulas.calendar import business_today
+from p2p.mrp import service as mrp
+from p2p.platform import audit, routing, worker
+from p2p.platform.sod import Actor
 
 JOB = "erp_sync"
-AT = time(5, 0)  # India time, after the night's export and before the 05:30 store check
-KINDS = ("sftp", "api")
 POST_JOB = "erp_post"
+MRP_JOB = "mrp.run"
+DEFAULT_TIME = time(5)
+DEFAULT_ZONE = "Asia/Kolkata"
+MRP_INPUTS = ("item_master", "bom", "stock", "open_po", "production_plan")
+DEMAND_INPUTS = {"production_order_line", "sales_orders", "demand_plan", "erp_purchase_requests"}
 
 
-def next_run(now: datetime, at: time = AT) -> datetime:
-    """`at` India time on the next calendar day (an ERP export does not take weekends off)."""
-    tomorrow: date = now.astimezone(IST).date() + timedelta(days=1)
-    return datetime.combine(tomorrow, at, tzinfo=IST).astimezone(UTC)
+@dataclass(frozen=True)
+class Schedule:
+    connection_id: int
+    cadence: str
+    local_time: time
+    time_zone: str
+    revision: int
+    effective_from: date
+
+    def response(self) -> dict[str, Any]:
+        return {
+            "connection_id": self.connection_id,
+            "cadence": self.cadence,
+            "local_time": self.local_time.isoformat(timespec="minutes"),
+            "time_zone": self.time_zone,
+            "revision": self.revision,
+            "effective_from": self.effective_from.isoformat(),
+        }
 
 
-def _queue(tenant: str, connection_id: int, run_at: datetime, *, exclude_id: int | None = None) -> int | None:
-    if exclude_id is not None:  # the running job releases its own key first, so the next morning can be queued
-        with tenants.control_engine().begin() as c:
-            c.execute(text("update job set dedupe_key = null where id = :i"), {"i": exclude_id})
-    return worker.enqueue(tenant, JOB, {"connection_id": connection_id}, run_at, key=f"connection:{connection_id}")
+def seed(db: Session, actor: Actor, connection_id: int) -> None:
+    made = db.execute(
+        text(
+            "insert into erp_sync_policy_version "
+            "(connection_id, revision, effective_from, cadence, local_time, time_zone, actor, reason) "
+            "values (:c, 1, :day, 'daily', :at, :zone, :actor, 'Initial ERP schedule') "
+            "on conflict do nothing returning revision"
+        ),
+        {"c": connection_id, "day": date.min, "at": DEFAULT_TIME, "zone": DEFAULT_ZONE, "actor": actor.identity},
+    ).scalar()
+    if made:
+        audit.record(
+            db,
+            actor,
+            "erp.schedule_default",
+            "erp_connection",
+            connection_id,
+            after={"cadence": "daily", "local_time": DEFAULT_TIME.isoformat(), "time_zone": DEFAULT_ZONE},
+        )
+    freshness.seed(db, actor)
+
+
+def policy(db: Session, connection_id: int) -> Schedule:
+    syncing._connection(db, connection_id)
+    row = (
+        db.execute(
+            text(
+                "select connection_id, cadence, local_time, time_zone, revision, effective_from "
+                "from erp_sync_policy_version where connection_id = :c and effective_from <= :day "
+                "order by effective_from desc, revision desc limit 1"
+            ),
+            {"c": connection_id, "day": business_today()},
+        )
+        .mappings()
+        .first()
+    )
+    if row is None:
+        return Schedule(connection_id, "daily", DEFAULT_TIME, DEFAULT_ZONE, 0, date.min)
+    return Schedule(**row)
+
+
+def set_schedule(
+    db: Session,
+    actor: Actor,
+    connection_id: int,
+    *,
+    tenant: str,
+    cadence: str,
+    local_time: str,
+    time_zone: str,
+    expected_revision: int,
+    reason: str,
+) -> Schedule:
+    try:
+        at = time.fromisoformat(local_time)
+        ZoneInfo(time_zone)
+    except (ValueError, ZoneInfoNotFoundError):
+        raise ValueError("use a valid local time and IANA time zone") from None
+    if cadence not in {"daily", "hourly"} or at.tzinfo or at.second or at.microsecond or not reason.strip():
+        raise ValueError("give a daily or hourly cadence, a local time to the minute and a reason")
+    if (
+        db.execute(text("select id from erp_connection where id = :c for update"), {"c": connection_id}).scalar()
+        is None
+    ):
+        raise syncing.ErpError("there is no such ERP connection")
+    old = policy(db, connection_id)
+    if old.revision != expected_revision:
+        raise syncing.ErpError("schedule revision changed")
+    new = Schedule(connection_id, cadence, at, time_zone, old.revision + 1, business_today())
+    db.execute(
+        text(
+            "insert into erp_sync_policy_version "
+            "(connection_id, revision, effective_from, cadence, local_time, time_zone, actor, reason) "
+            "values (:connection_id, :revision, :effective_from, :cadence, :local_time, :time_zone, :actor, :reason)"
+        ),
+        {
+            **new.response(),
+            "local_time": at,
+            "effective_from": new.effective_from,
+            "actor": actor.identity,
+            "reason": reason,
+        },
+    )
+    ownership.record_settings(
+        db,
+        actor,
+        tenant=tenant,
+        area="schedule",
+        key=str(connection_id),
+        old=old.response(),
+        new=new.response(),
+        reason=reason,
+    )
+    db.commit()
+    schedule(db, tenant, connection_id)
+    return new
+
+
+def _slot(now: datetime, policy: Schedule, *, inclusive: bool) -> datetime:
+    zone = ZoneInfo(policy.time_zone)
+    local = now.astimezone(zone)
+    if policy.cadence == "hourly":
+        hours = local.replace(minute=policy.local_time.minute, second=0, microsecond=0)
+        slot = hours
+        interval = timedelta(hours=1)
+    else:
+        slot = datetime.combine(local.date(), policy.local_time, tzinfo=zone)
+        interval = timedelta(days=1)
+    if slot < local or (slot == local and not inclusive):
+        slot += interval
+    return slot.astimezone(UTC)
+
+
+def next_run(now: datetime, at: time = DEFAULT_TIME) -> datetime:
+    return _slot(now, Schedule(0, "daily", at, DEFAULT_ZONE, 0, date.min), inclusive=False)
+
+
+def _queue(tenant: str, policy: Schedule, slot: datetime) -> int | None:
+    return worker.enqueue(
+        tenant,
+        JOB,
+        {"connection_id": policy.connection_id, "slot": slot.isoformat(), "revision": policy.revision},
+        slot,
+        key=f"connection:{policy.connection_id}:{policy.revision}:{slot.isoformat()}",
+    )
+
+
+def _enabled(connection: dict[str, Any]) -> bool:
+    return connection["kind"] in {"sftp", "api"} or bool(connection["config"].get("scheduled_simulation"))
 
 
 def schedule(db: Session, tenant: str, connection_id: int, now: datetime | None = None) -> int | None:
-    """Queue this connection's next run unless it already waits; a simulated connection queues nothing."""
-    kind = db.execute(text("select kind from erp_connection where id = :i"), {"i": connection_id}).scalar()
-    if kind not in KINDS:
+    connection = syncing._connection(db, connection_id)
+    if not _enabled(connection):
         return None
-    return _queue(tenant, connection_id, next_run(now or datetime.now(UTC)))
+    active = policy(db, connection_id)
+    return _queue(tenant, active, _slot(now or datetime.now(UTC), active, inclusive=True))
 
 
 @worker.register(JOB)
 def _run(ctx: worker.JobContext) -> None:
-    """Pull the connection once, as the system, and queue the next morning's run."""
     connection_id = int(ctx.payload["connection_id"])
     with Session(routing.engine_for(ctx.tenant)) as db:
-        kind = db.execute(text("select kind from erp_connection where id = :i"), {"i": connection_id}).scalar()
-        if kind not in KINDS:  # the connection was deleted, or turned back to the simulated ERP
-            return
         try:
-            syncing.sync(db, audit.SYSTEM, connection_id=connection_id, trigger="schedule")
+            connection = syncing._connection(db, connection_id)
         except syncing.ErpError:
-            db.rollback()  # nothing could be read this morning; the log is the sync's to keep, not the job's
-    _queue(ctx.tenant, connection_id, next_run(ctx.now), exclude_id=ctx.id)
+            return
+        if not _enabled(connection):
+            return
+        active = policy(db, connection_id)
+        if ctx.payload.get("revision", active.revision) != active.revision:
+            return
+        scheduled = datetime.fromisoformat(str(ctx.payload["slot"])) if "slot" in ctx.payload else ctx.now
+        if scheduled > ctx.now:
+            return
+        syncing.sync(
+            db,
+            audit.SYSTEM,
+            connection_id=connection_id,
+            trigger="schedule",
+            tenant=ctx.tenant,
+            now=ctx.now,
+            scheduled_for=scheduled,
+        )
+        _queue(ctx.tenant, active, _slot(ctx.now, active, inclusive=False))
+
+
+def mrp_inputs(connection: dict[str, Any]) -> tuple[str, ...]:
+    extra = connection["config"].get("mrp_demand_entities") or []
+    return (*MRP_INPUTS, *(entity for entity in extra if entity in DEMAND_INPUTS))
+
+
+def enqueue_mrp(tenant: str, run_id: int, connection_id: int, *, now: datetime) -> None:
+    worker.enqueue(tenant, MRP_JOB, {"run_id": run_id, "connection_id": connection_id}, now, key=f"erp-sync:{run_id}")
+
+
+@worker.register(MRP_JOB)
+def _run_mrp(ctx: worker.JobContext) -> None:
+    run_id, connection_id = int(ctx.payload["run_id"]), int(ctx.payload["connection_id"])
+    with Session(routing.engine_for(ctx.tenant)) as db:
+        run = (
+            db.execute(
+                text(
+                    "select status, mrp_completed, entities from erp_sync_run "
+                    "where id = :r and connection_id = :c for update"
+                ),
+                {"r": run_id, "c": connection_id},
+            )
+            .mappings()
+            .first()
+        )
+        day = business_today()
+        if run is None or run["mrp_completed"] or autopilot.stage_mode(db, "mrp", day) != "local":
+            return
+        inputs = mrp_inputs(syncing._connection(db, connection_id))
+        if run["status"] != "complete" or any(run["entities"].get(e, {}).get("status") != "complete" for e in inputs):
+            return
+        facts = [
+            {
+                "entity": state.entity,
+                "required": True,
+                "stale": state.stale,
+                "last_synced_at": state.last_synced_at,
+                "threshold_hours": state.threshold_hours,
+            }
+            for state in (freshness.state(db, e, ctx.now, connection_id=connection_id, required=True) for e in inputs)
+        ]
+        decision = autopilot.may_do(
+            db,
+            ctx.tenant,
+            MRP_JOB,
+            f"erp-sync:{run_id}",
+            subject={"type": "erp_sync_run", "ref": str(run_id), "version": run_id, "location": None},
+            facts={"freshness": facts, "rules": [{"resolved": True, "version": mrp.RULE_VERSION, "ref": "mrp"}]},
+            now=ctx.now,
+            attempt_key=f"erp-sync:{run_id}",
+        )
+        allowed = decision["allowed"] if isinstance(decision, dict) else decision.allowed
+        if allowed:
+            # The existing MRP service commits its own work. Hold that commit under the run marker.
+            with Session(bind=db.connection(), join_transaction_mode="create_savepoint") as writer:
+                mrp.run(writer, audit.SYSTEM, today=day)
+            db.execute(text("update erp_sync_run set mrp_completed = true where id = :r"), {"r": run_id})
+            audit.record(db, audit.SYSTEM, "erp.local_mrp", "erp_sync_run", run_id)
+        db.commit()
 
 
 @worker.register(POST_JOB)
