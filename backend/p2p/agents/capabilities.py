@@ -12,8 +12,10 @@ the capability's owner (planning's explanations are dropped with no task: they o
 records that only inform and the jobs that only reword them are left as they are or dropped, block 6).
 """
 
+import json
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
@@ -22,8 +24,9 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from p2p.agents import autonomy
+from p2p.formulas.calendar import IST
 from p2p.formulas.words import count
-from p2p.platform import audit, setting_changes, tasks, tenants, users, workflows
+from p2p.platform import audit, permissions, setting_changes, tasks, tenants, users, workflows
 from p2p.platform.setting_changes import Change
 from p2p.platform.sod import Actor
 
@@ -109,7 +112,7 @@ def _email_link(db: Session, email_id: int) -> tuple[str, str]:
     page = {"rfq": f"#/rfqs/{row[1]}", "po": f"#/purchase-orders/{row[1]}", "invoice": "#/invoices"}.get(
         str(row[0]), "#/requisitions" if row[0] is None else "#/exceptions"
     )
-    return f"the email “{row[2] or 'no subject'}” ({email_id})", page
+    return f"the email â€œ{row[2] or 'no subject'}â€ ({email_id})", page
 
 
 def _owner(db: Session, tenant: str, cap: Capability) -> int:
@@ -408,3 +411,249 @@ def active_people(tenant: str) -> list[int]:
                 {"tenant": tenant},
             ).scalars()
         ]
+
+
+# Versioned controls for the Step 10 API.
+AI_KEYS = frozenset(
+    {
+        "feed.read",
+        "decision.card",
+        "assistant.act",
+        "forecast.demand",
+        "planning.explain",
+        "price.intelligence",
+        "supplier.risk",
+        "monitor.stuck",
+        "digest.daily",
+        "spend.insights",
+        "request.suggest",
+    }
+)
+LEGACY_SWITCH = {"assistant.act": "assistant", "planning.explain": "planning", "monitor.stuck": "monitoring"}
+
+
+class AIError(Exception):
+    def __init__(self, status: int, code: str, detail: str) -> None:
+        super().__init__(detail)
+        self.status = status
+        self.code = code
+
+
+def policy_lock(db: Session, key: str, *, exclusive: bool = False) -> None:
+    if exclusive:
+        db.execute(text("select pg_advisory_xact_lock(hashtextextended(:k, 0))"), {"k": f"ai.policy:{key}"})
+    else:
+        db.execute(text("select pg_advisory_xact_lock_shared(hashtextextended(:k, 0))"), {"k": f"ai.policy:{key}"})
+
+
+def policy_at(db: Session, key: str, day: date) -> dict[str, Any]:
+    if key not in AI_KEYS:
+        raise AIError(404, "not_found", "Unknown AI capability")
+    found = (
+        db.execute(
+            text(
+                "select enabled, revision, effective_from, parameters from ai_capability_policy_version "
+                "where capability = :c and effective_from <= :d order by effective_from desc, revision desc limit 1"
+            ),
+            {"c": key, "d": day},
+        )
+        .mappings()
+        .first()
+    )
+    return dict(found) if found else {"enabled": False, "revision": None, "effective_from": None, "parameters": {}}
+
+
+def require_policy(db: Session, key: str, day: date, *, lock: bool = False) -> dict[str, Any]:
+    if lock:
+        policy_lock(db, key)
+    policy = policy_at(db, key, day)
+    legacy = LEGACY_SWITCH.get(key)
+    if legacy and lock:
+        db.execute(text("select code from ai_capability where code = :c for share"), {"c": legacy})
+    if not policy["enabled"] or (legacy and not is_on(db, legacy)):
+        raise AIError(409, "disabled", "This AI capability is switched off")
+    return policy
+
+
+def number_param(data: dict[str, Any], key: str, *, minimum: Decimal | None = None) -> Decimal:
+    value = data.get(key)
+    parsed = _number(str(value)) if isinstance(value, (str, int)) and not isinstance(value, bool) else None
+    if parsed is None or not parsed.is_finite() or (minimum is not None and parsed < minimum):
+        raise AIError(422, "invalid_policy", f"A valid {key} setting is required")
+    return parsed
+
+
+def int_param(data: dict[str, Any], key: str, *, minimum: int = 1) -> int:
+    value = number_param(data, key, minimum=Decimal(minimum))
+    if value != value.to_integral_value():
+        raise AIError(422, "invalid_policy", f"{key} must be a whole number")
+    return int(value)
+
+
+def page_limit(db: Session, key: str, day: date, requested: int | None) -> int:
+    params = policy_at(db, key, day)["parameters"]
+    if not params:
+        raise AIError(409, "disabled", "This AI capability has no company policy")
+    maximum = int_param(params, "page_max")
+    default = int_param(params, "page_default")
+    return min(default if requested is None else requested, maximum)
+
+
+def _readiness(
+    db: Session, tenant: str, key: str, params: dict[str, Any], evidence: dict[str, Any], now: datetime
+) -> None:
+    from p2p.ai_steps import costs  # noqa: PLC0415
+
+    if any(evidence.get(field) is not True for field in FLAGS):
+        raise AIError(422, "readiness", "Tracing and switch-off must have been tested")
+    eval_id = evidence.get("eval_id")
+    known = db.execute(
+        text("select value from app_setting where key = :key"), {"key": f"ai_eval_result:{key}:{eval_id}"}
+    ).scalar()
+    score = number_param(evidence, "score", minimum=Decimal(0))
+    target = number_param(evidence, "target", minimum=Decimal(0))
+    accepted_target = number_param(params, "eval_target", minimum=Decimal(0))
+    if not known or not eval_id or not evidence.get("fixture_ref") or not evidence.get("permission_test_ref"):
+        raise AIError(422, "readiness", "A recorded synthetic evaluation and permission test are required")
+    record = json.loads(known)
+    if (
+        record.get("fixture_ref") != evidence["fixture_ref"]
+        or number_param(record, "score") != score
+        or target != accepted_target
+        or score < target
+    ):
+        raise AIError(422, "readiness", "The evaluation does not meet the configured target")
+    if evidence.get("owner_id") not in active_people(tenant):
+        raise AIError(422, "readiness", "Name an active fallback owner")
+    budget = costs.cap(db)
+    if budget is None or costs.month_spend(db, now) >= budget:
+        raise AIError(422, "readiness", "An available model budget is required")
+
+
+def save_policy(
+    db: Session,
+    tenant: str,
+    actor: Actor,
+    key: str,
+    *,
+    enabled: bool,
+    parameters: dict[str, Any],
+    expected_revision: int | None,
+    effective_from: date,
+    reason: str,
+    evidence: dict[str, Any],
+    now: datetime,
+) -> dict[str, Any]:
+    from p2p.agents import ai_digest, recommendations  # noqa: PLC0415
+
+    permissions.need(db, int(actor.id), "admin.settings")
+    today = now.astimezone(IST).date()
+    policy_lock(db, key, exclusive=True)
+    previous = policy_at(db, key, today)
+    if previous["revision"] != expected_revision:
+        raise AIError(409, "stale", "The policy has changed")
+    if not reason.strip() or (enabled and effective_from < today):
+        raise AIError(422, "invalid_policy", "Give a reason and a current or future effective date")
+    if enabled:
+        _readiness(db, tenant, key, parameters, evidence, now)
+    else:
+        effective_from = today
+        parameters = {**previous["parameters"], **parameters}
+    # An immediate emergency off also shadows future scheduled versions.
+    latest = db.execute(
+        text("select coalesce(max(revision), 0) from ai_capability_policy_version where capability = :c"),
+        {"c": key},
+    ).scalar_one()
+    revision = int(latest) + 1
+    result = {"enabled": enabled, "revision": revision, "effective_from": effective_from, "parameters": parameters}
+    dates = [effective_from]
+    if not enabled:
+        dates.extend(
+            db.execute(
+                text(
+                    "select distinct effective_from from ai_capability_policy_version where capability = :c and effective_from > :d"
+                ),
+                {"c": key, "d": today},
+            ).scalars()
+        )
+    for offset, day in enumerate(dates):
+        db.execute(
+            text(
+                "insert into ai_capability_policy_version (capability, effective_from, revision, enabled, parameters, "
+                "reason, created_at, created_by) values (:key, :day, :revision, :enabled, cast(:params as jsonb), :reason, :now, :actor)"
+            ),
+            {
+                "key": key,
+                "day": day,
+                "revision": revision + offset,
+                "enabled": enabled,
+                "params": _json(parameters),
+                "reason": reason,
+                "now": now,
+                "actor": actor.identity,
+            },
+        )
+    task_ids: list[int] = []
+    if not enabled:
+        if key == "digest.daily":
+            ai_digest.cancel_queued(db, reason)
+        task_ids = recommendations.handover_ai(db, tenant, key, parameters, reason, now)
+    audit.record(
+        db,
+        actor,
+        "ai.policy.change",
+        "ai_capability_policy_version",
+        key,
+        before=previous,
+        after={**result, "readiness": evidence if enabled else None, "task_ids": task_ids},
+        reason=reason,
+        rule_version=str(result["revision"]),
+    )
+    hook = getattr(setting_changes, "record_applied", record_applied)
+    hook(db, actor, tenant=tenant, area="ai_capability", key=key, old=previous, new=result, reason=reason)
+    return {**result, "task_ids": task_ids}
+
+
+def record_applied(
+    db: Session,
+    actor: Actor,
+    *,
+    tenant: str,
+    area: str,
+    key: str,
+    old: Any,
+    new: Any,
+    reason: str,
+) -> int:
+    """Stub until step 3 merges. Keep local history and use the configured director."""
+    from p2p.approvals import rules  # noqa: PLC0415
+    from p2p.formulas.calendar import business_today  # noqa: PLC0415
+    from p2p.platform import notifications, outbox, setup_api  # noqa: PLC0415
+
+    setup_api.record_history(db, actor, area, key, old, new, reason)
+    change_id = int(db.execute(text("select currval(pg_get_serial_sequence('setup_change', 'id'))")).scalar_one())
+    try:
+        chain = rules.resolve_chain(db, ("director",), requester=None, department=None, on_date=business_today())
+    except rules.ApprovalRuleError:
+        chain = []
+    director = notifications.login_of(db, tenant, chain[0].approver) if chain else None
+    address = notifications.email_of(director) if director in active_people(tenant) and director is not None else None
+    if address:
+        outbox.queue_email(
+            db,
+            to=address,
+            subject="AI capability policy changed",
+            body=f"{key} is {'enabled' if new['enabled'] else 'disabled'} from {new['effective_from']}.\n{reason}",
+            linked_type="setup_change",
+            linked_ref=str(change_id),
+        )
+    else:
+        audit.record(
+            db,
+            actor,
+            "ai.policy.director_unavailable",
+            "setup_change",
+            change_id,
+            reason="No active configured director could receive the change",
+        )
+    return change_id
