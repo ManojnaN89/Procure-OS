@@ -2,7 +2,7 @@
 
 import json
 from collections.abc import Callable, Coroutine
-from datetime import date, datetime
+from datetime import date, datetime, time
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
@@ -14,9 +14,9 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from p2p.agents import ai_digest, ai_feed, ai_insights, assistant, capabilities, monitoring, recommendations
+from p2p.agents import ai_digest, ai_feed, ai_insights, ai_jobs, assistant, capabilities, monitoring, recommendations
 from p2p.formulas.calendar import IST, business_now
-from p2p.platform import audit, permissions, proposals, routing, workflows
+from p2p.platform import audit, permissions, proposals, routing, worker, workflows
 from p2p.platform.sod import user
 
 _CODES = {401: "unauthenticated", 403: "forbidden", 404: "not_found", 409: "conflict", 422: "validation"}
@@ -99,6 +99,12 @@ class Readiness(Body):
     permission_test_ref: str
     tracing: bool
     switch_off_tested: bool
+
+
+class EvalResultBody(Body):
+    eval_id: str = Field(min_length=1, max_length=200)
+    score: str = Field(min_length=1, max_length=50)
+    fixture_ref: str = Field(min_length=1, max_length=500)
 
 
 class PolicyBody(Body):
@@ -394,10 +400,25 @@ def get_policy(key: str, db: Db) -> dict[str, Any]:
     return capabilities.policy_at(db, key, business_now().astimezone(IST).date())
 
 
+@router.post("/setup/capabilities/{key}/eval-results")
+def record_eval_result(key: str, body: EvalResultBody, db: Db, ctx: Ctx, request_key: Key) -> dict[str, Any]:
+    permissions.need(db, ctx.user_id, "admin.settings")
+    return _mutate(
+        db,
+        ctx,
+        f"setup/capabilities/{key}/eval-results",
+        request_key,
+        body,
+        lambda work, now: capabilities.record_eval_result(
+            work, user(ctx.user_id), key, eval_id=body.eval_id, score=body.score, fixture_ref=body.fixture_ref
+        ),
+    )
+
+
 @router.put("/setup/capabilities/{key}")
 def put_policy(key: str, body: PolicyBody, db: Db, ctx: Ctx, request_key: Key) -> dict[str, Any]:
     permissions.need(db, ctx.user_id, "admin.settings")
-    return _mutate(
+    result = _mutate(
         db,
         ctx,
         f"setup/capabilities/{key}",
@@ -417,3 +438,10 @@ def put_policy(key: str, body: PolicyBody, db: Db, ctx: Ctx, request_key: Key) -
             now=now,
         ),
     )
+    if key == "digest.daily" and result["enabled"]:
+        ai_jobs.schedule_digest(ctx.slug, body.effective_from, ai_digest._send_at(result["parameters"]))
+    if key == "feed.read" and result["enabled"]:
+        now = business_now()
+        at = max(now, datetime.combine(body.effective_from, time.min, tzinfo=IST))
+        worker.enqueue(ctx.slug, ai_jobs.FEED, {}, at, key=f"policy:{result['revision']}")
+    return result

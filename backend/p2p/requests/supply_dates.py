@@ -24,7 +24,7 @@ from sqlalchemy.orm import Session
 
 from p2p.formulas import material as rules
 from p2p.formulas.calendar import business_today
-from p2p.platform import reference
+from p2p.platform import reference, settings
 
 ZERO = Decimal(0)
 LIVE = ("cancelled", "rejected")  # request statuses whose cover no longer counts
@@ -95,10 +95,8 @@ class LineCover:
         ]
 
 
-def buffer_days(db: Session, on: date | None = None) -> int:
-    from p2p.requests import need_check  # noqa: PLC0415 - need-check evidence uses the domain supply services
-
-    return need_check.planning_days(db, on or business_today(), "receiving_buffer_days")
+def buffer_days(db: Session) -> int:
+    return int(settings.number(db, "receiving_buffer_days", "0"))
 
 
 def _rl_parts(
@@ -150,7 +148,7 @@ def cover_by_date(db: Session, lines: list[dict[str, Any]], today: date | None =
     """Per material request line (rows with id, need_by, location_code): its supply still to come, dated, and its latest
     arrival. The quantities add up to what `material_request_cover` says is still coming for the line."""
     today = today or business_today()
-    buffer = buffer_days(db, today)
+    buffer = buffer_days(db)
     calendars: dict[str, Any] = {}
     out: dict[int, LineCover] = {}
     for ln in lines:

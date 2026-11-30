@@ -2,14 +2,14 @@
 
 import json
 from collections.abc import Mapping
-from datetime import datetime
+from datetime import datetime, time, timedelta
 from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from p2p.agents import capabilities
+from p2p.agents import ai_jobs, capabilities
 from p2p.formulas.calendar import IST
 from p2p.orders import autopilot_release
 from p2p.platform import audit, permissions, routing, worker
@@ -196,9 +196,27 @@ def publish(db: Session, source: Mapping[str, Any], *, now: datetime) -> FeedEnt
     return render(found[0], now, can_undo=False)
 
 
-def backfill(db: Session, *, now: datetime, after_log_id: int, after_step_id: int, limit: int) -> tuple[int, int]:
+def backfill(
+    db: Session,
+    *,
+    now: datetime,
+    after_log_id: int,
+    after_step_id: int,
+    limit: int,
+    unprojected_only: bool = False,
+) -> tuple[int, int]:
     """Project a bounded batch from each source. The caller commits and persists the returned cursors."""
-    for row in rows(db, "select * from autopilot_log where id > :i order by id limit :n", i=after_log_id, n=limit):
+    for row in rows(
+        db,
+        """
+        select l.* from autopilot_log l where l.id > :i and (not :only_new or not exists (
+            select 1 from ai_feed_entry f where f.source_key = 'autopilot:' || l.id
+        )) order by l.id limit :n
+        """,
+        i=after_log_id,
+        n=limit,
+        only_new=unprojected_only,
+    ):
         subject = _subject(row)
         publish(
             db,
@@ -232,10 +250,14 @@ def backfill(db: Session, *, now: datetime, after_log_id: int, after_step_id: in
         left join lateral (select id, kind, business_key, proposal_id from recommendation
                            where run_id = r.id order by id desc limit 1) rec on true
         left join proposal p on p.id = rec.proposal_id
-        where s.id > :i and s.kind in ('gate', 'wait', 'resume', 'error', 'tool') order by s.id limit :n
+        where s.id > :i and s.kind in ('gate', 'wait', 'resume', 'error', 'tool')
+          and (not :only_new or (coalesce(rec.business_key, p.document) is not null and not exists (
+              select 1 from ai_feed_entry f where f.source_key = 'agent:' || s.run_id || ':' || s.id
+          ))) order by s.id limit :n
         """,
         i=after_step_id,
         n=limit,
+        only_new=unprojected_only,
     ):
         after_step_id = row["id"]
         if not row["ref"]:
@@ -415,12 +437,23 @@ def undo_pending_po(
     return {"status": str(result["status"])}
 
 
-@worker.register("ai_feed_project")
+@worker.register(ai_jobs.FEED)
 def project_job(ctx: worker.JobContext) -> None:
-    """The integrator starts projection with both source cursors set to zero."""
+    """Project new feed entries and periodically catch up on late commits."""
+    local_day = ctx.now.astimezone(IST).date()
+    if ctx.payload.get("daily"):
+        tomorrow = local_day + timedelta(days=1)
+        worker.enqueue(
+            ctx.tenant,
+            ai_jobs.FEED,
+            {"daily": tomorrow},
+            datetime.combine(tomorrow, time.min, tzinfo=IST),
+            key=f"daily:{tomorrow}",
+        )
     with Session(routing.engine_for(ctx.tenant)) as db:
-        policy = capabilities.policy_at(db, "feed.read", ctx.now.astimezone(IST).date())
-        if not policy["parameters"]:
+        capabilities.policy_lock(db, "feed.read")
+        policy = capabilities.policy_at(db, "feed.read", local_day)
+        if not policy["enabled"]:
             return
         limit = capabilities.int_param(policy["parameters"], "page_max")
         log_id, step_id = backfill(
@@ -429,9 +462,14 @@ def project_job(ctx: worker.JobContext) -> None:
             after_log_id=int(ctx.payload.get("after_log_id", 0)),
             after_step_id=int(ctx.payload.get("after_step_id", 0)),
             limit=limit,
+            unprojected_only=True,
         )
         db.commit()
     if log_id != ctx.payload.get("after_log_id", 0) or step_id != ctx.payload.get("after_step_id", 0):
         worker.enqueue(
-            ctx.tenant, "ai_feed_project", {"after_log_id": log_id, "after_step_id": step_id}, key=f"{log_id}:{step_id}"
+            ctx.tenant,
+            ai_jobs.FEED,
+            {"after_log_id": log_id, "after_step_id": step_id},
+            ctx.now,
+            key=f"{log_id}:{step_id}",
         )

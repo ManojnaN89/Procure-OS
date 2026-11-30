@@ -137,7 +137,7 @@ def create_tenant(
             )
         )
         s.commit()
-    result = migrate_tenant(slug, script_dir=script_dir)
+    result = migrate_tenant(slug, script_dir=script_dir, start_ai_jobs=False)
     if result.ok and load_reference:
         from p2p.platform import reference
 
@@ -145,12 +145,14 @@ def create_tenant(
         try:
             with Session(engine_) as ts:
                 reference.load_reference(ts)
+                if script_dir is None:
+                    _schedule_ai_jobs(ts, slug)
         finally:
             engine_.dispose()
     return result
 
 
-def migrate_tenant(slug: str, *, script_dir: Path | None = None) -> MigrateResult:
+def migrate_tenant(slug: str, *, script_dir: Path | None = None, start_ai_jobs: bool = True) -> MigrateResult:
     """Bring one tenant database to the latest revision. Never raises: failures come back in the result."""
     with _owner_control_session() as s:
         row = s.execute(
@@ -162,24 +164,48 @@ def migrate_tenant(slug: str, *, script_dir: Path | None = None) -> MigrateResul
             from p2p.agents.runtime import setup_checkpoints
 
             setup_checkpoints(url)  # the agents' checkpoint tables: made by the owner, used by the app
-            tenant_engine = create_engine(url)
+            owner_db_engine = create_engine(url)
             try:
-                with tenant_engine.connect() as c:
+                with owner_db_engine.connect() as c:
                     rev = MigrationContext.configure(c).get_current_revision()
             finally:
-                tenant_engine.dispose()
+                owner_db_engine.dispose()
         except Exception as exc:  # noqa: BLE001 - one tenant failing must not stop the others
             return MigrateResult(slug, False, error=f"{type(exc).__name__}: {str(exc).splitlines()[0][:200]}")
         row.schema_revision = rev
         row.migrated_at = datetime.now(UTC)
         s.commit()
-        return MigrateResult(slug, True, revision=rev)
+    if script_dir is None:
+        from p2p.agents import capabilities
+        from p2p.formulas.calendar import business_now
+
+        try:
+            engine = tenant_engine(slug)
+            try:
+                with Session(engine) as db:
+                    now = business_now()
+                    capabilities.seed_policies(db, now)
+                    db.commit()
+                    if start_ai_jobs:
+                        _schedule_ai_jobs(db, slug)
+            finally:
+                engine.dispose()
+        except Exception as exc:  # noqa: BLE001 - a company's setup failure is reported with its migration result
+            return MigrateResult(slug, False, error=f"{type(exc).__name__}: {str(exc).splitlines()[0][:200]}")
+    return MigrateResult(slug, True, revision=rev)
 
 
 def migrate_all(*, script_dir: Path | None = None) -> list[MigrateResult]:
     with _owner_control_session() as s:
         slugs = list(s.scalars(select(Tenant.slug).where(Tenant.active).order_by(Tenant.slug)))
     return [migrate_tenant(slug, script_dir=script_dir) for slug in slugs]
+
+
+def _schedule_ai_jobs(db: Session, slug: str) -> None:
+    from p2p.agents import ai_jobs
+    from p2p.formulas.calendar import business_now
+
+    ai_jobs.schedule_initial(db, slug, business_now())
 
 
 def head_revision(script_dir: Path | None = None) -> str | None:

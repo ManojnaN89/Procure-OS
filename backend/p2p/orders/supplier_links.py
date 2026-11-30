@@ -16,7 +16,7 @@ The dispatch link needs no code (OP-3).
 
 import hmac
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -24,7 +24,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from p2p.masters import suppliers as supplier_records
-from p2p.platform import audit, otp, public_url, ratelimit
+from p2p.platform import audit, company_state, otp, public_url, ratelimit
 from p2p.platform.signing import SignatureError, Signer
 from p2p.platform.sod import Actor
 
@@ -60,6 +60,7 @@ class Link:
     supplier_code: str
     purpose: str
     expires: int
+    token: str = field(default="", repr=False, compare=False)
 
 
 def issue(
@@ -98,7 +99,7 @@ def read(token: str, *, now: float | None = None) -> Link:
         raise LinkError("this link is not valid") from None
     if (time.time() if now is None else now) > int(expires):
         raise LinkError("this link has expired: please reply to the order email instead")
-    return Link(str(tenant), int(link_id), str(po_no), str(supplier), str(purpose), int(expires))
+    return Link(str(tenant), int(link_id), str(po_no), str(supplier), str(purpose), int(expires), token)
 
 
 def check(
@@ -184,10 +185,16 @@ def send_code(db: Session, link: Link) -> str:
         raise LinkError(str(exc)) from None
 
 
+def _require_respond_link(db: Session, link: Link) -> None:
+    if link.purpose != "respond" or link != read(link.token) or link.tenant != company_state.slug_of_session(db):
+        raise LinkError("this link is not valid")
+
+
 def verify(db: Session, link: Link, code: str | None) -> dict[str, Any]:
     """Let an answer through with the right code. A wrong, expired or locked code is refused (otp commits that and
     nothing else). The link is locked and checked again once the code is accepted; the code is used in the caller's
     transaction, so it commits with the answer. Returns the link's row with `code_id` and `address`."""
+    _require_respond_link(db, link)
     row = check(db, link, lock=True)
     address = code_address(db, link, row)
     try:
@@ -206,9 +213,12 @@ def verify(db: Session, link: Link, code: str | None) -> dict[str, Any]:
     return row
 
 
-def verify_answer(db: Session, link: Link, code: str | None) -> dict[str, Any]:
+def verify_answer(db: Session, link: Link, code: str | None, *, version: int | None = None) -> dict[str, Any]:
     """Authenticate a new answer or a read of the already recorded result of this link."""
+    _require_respond_link(db, link)
     row = check(db, link, lock=True, allow_recorded=True)
+    if version is not None and row["po_version"] != version:
+        raise LinkError("this link does not answer that order version")
     if row["used_at"] is None:
         return verify(db, link, code)
     address = code_address(db, link, row)

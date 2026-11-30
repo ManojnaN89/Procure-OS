@@ -89,7 +89,7 @@ def _orders(
 ) -> list[dict[str, Any]]:
     rows = db.execute(
         text(
-            "select p.order_no, p.product_code, p.qty, p.need_by, p.location_code, exists ("
+            "select p.order_no, p.product_code, p.qty, p.need_by, p.location_code, p.project_code, exists ("
             "select 1 from material_requirement r where r.production_order_id = p.id "
             "and r.status in ('open', 'raised', 'fulfilled')) as components_accounted from production_order p "
             "where status = 'open' and (cast(:p as text) is null or order_no = :p) "
@@ -353,7 +353,7 @@ def _snapshot(db: Session, orders: list[dict[str, Any]], today: date) -> tuple[d
                 "item": row["product_code"],
                 "qty": row["qty"],
                 "need_on": row["need_by"],
-                "project_code": row.get("project_code"),
+                "project_code": row["project_code"],
                 "components_accounted": row["components_accounted"],
             }
             for row in orders
@@ -795,34 +795,34 @@ def _revalidate(db: Session, head: dict[str, Any], day: date) -> dict[str, Any]:
 def _requirements(db: Session, actor: Actor, head: dict[str, Any], rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     if not rows:
         return []
-    import_id = demand_sources.opening(db, actor, f"MRP {head['no']}", len(rows))
+    import_id = demand_sources.opening(db, actor, f"MRP {head['no']}", sum(len(line["pegs"]) for line in rows))
     released = []
     for line in rows:
-        # The operational requirement represents the whole item and need. The run line keeps each peg.
-        ref = line["item_code"]
-        qty = Decimal(line["release_qty"])
-        project_codes = {peg["project_code"] for peg in line["pegs"]}
-        demand_refs = {peg["demand_ref"] for peg in line["pegs"]}
-        demand_sources.record(
-            db,
-            import_id=import_id,
-            source_kind="mrp",
-            source_doc_no=head["no"],
-            line_key=ref,
-            requirement_kind="stock",
-            item_code=line["item_code"],
-            qty=qty,
-            unit=line["uom"],
-            base_qty=qty,
-            need_by=date.fromisoformat(line["need_on"]),
-            location_code=head["parameters"]["location"],
-            basis="net",
-            project_code=project_codes.pop() if len(project_codes) == 1 else None,
-            mrp_run_id=head["id"],
-            mrp_line_no=line["line_no"],
-            mrp_demand_ref=demand_refs.pop() if len(demand_refs) == 1 else None,
-        )
-        released.append({"line_no": line["line_no"], "demand_refs": [demand_sources.key("mrp", head["no"], ref)]})
+        refs = []
+        for peg in line["pegs"]:
+            qty = Decimal(peg["qty"])
+            ref = f"{line['item_code']}/{_json([peg['demand_ref'], peg['project_code']])}"
+            demand_sources.record(
+                db,
+                import_id=import_id,
+                source_kind="mrp",
+                source_doc_no=head["no"],
+                line_key=ref,
+                requirement_kind="stock",
+                item_code=line["item_code"],
+                qty=qty,
+                unit=line["uom"],
+                base_qty=qty,
+                need_by=date.fromisoformat(line["need_on"]),
+                location_code=head["parameters"]["location"],
+                basis="net",
+                project_code=peg["project_code"],
+                mrp_run_id=head["id"],
+                mrp_line_no=line["line_no"],
+                mrp_demand_ref=peg["demand_ref"],
+            )
+            refs.append(demand_sources.key("mrp", head["no"], ref))
+        released.append({"line_no": line["line_no"], "demand_refs": refs})
     return released
 
 

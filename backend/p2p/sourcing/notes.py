@@ -385,6 +385,7 @@ def write_ranking(db: Session, rfq_no: str, comp: Any, on: date) -> int:
             {
                 "line": ln.rfq_line_no, "name": ln.name, "recommended": ln.recommended, "cheapest": ln.cheapest,
                 "qualifying": ln.qualifying, "why": ln.why,
+                "supplier_allocation": ln.supplier_allocation,
                 "offers": [
                     {"supplier": o.supplier_code, "quote": o.quote_no, "revision": o.revision, "net_price": o.net_price,
                      "cost": o.cost, "score": o.score, "score_parts": o.score_parts, "rank": o.rank, "flags": o.flags}

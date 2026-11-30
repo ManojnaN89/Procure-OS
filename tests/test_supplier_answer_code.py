@@ -8,14 +8,16 @@ import json
 import uuid
 from datetime import UTC, datetime, timedelta
 
+import pytest
 from confirmation_support import audits, count, link_of, send_p, token_in
 from fastapi.testclient import TestClient
 from sqlalchemy import text
 from sqlalchemy.orm import Session
-from supplier_answer_support import ask_code, code_from, code_mail
+from supplier_answer_support import ask_code, code_from, code_mail, service_code
 from test_orders import PASSWORD, _headers, shop  # noqa: F401 - fixtures
 from test_sourcing import Outbox, db, outbox  # noqa: F401 - fixtures
 
+from p2p.formulas.calendar import business_now
 from p2p.main import app
 from p2p.orders import confirmation, dispatch, supplier_links
 from p2p.platform import routing, tenants, users
@@ -37,6 +39,33 @@ def _code_row(shop: Session) -> tuple[str, int]:
     shop.rollback()
     row = shop.execute(text("select status, attempts from one_time_code order by id desc limit 1")).one()
     return str(row[0]), int(row[1])
+
+
+def test_direct_supplier_answer_requires_the_signed_link_and_its_code(shop: Session, outbox: Outbox) -> None:
+    # Given a sent order and a code delivered to its registered contact.
+    po_no, _, token = send_p(shop, outbox)
+    code = service_code(shop, outbox.sent, token)
+    wrong = "000000" if code != "000000" else "111111"
+    args = {
+        "principal": {"supplier_code": "S1", "channel": "link", "auth_ref": str(link_of(token).id)},
+        "source": "link",
+        "source_ref": "caller-supplied",
+        "answer": {"kind": "accept"},
+        "now": business_now(),
+    }
+
+    # When a caller submits a reference without proof, or the link with an incorrect code.
+    with pytest.raises(confirmation.ConfirmationError, match="verified supplier identity"):
+        confirmation.supplier_answer(shop, shop.info["slug"], po_no, 1, **args)
+    with pytest.raises(supplier_links.LinkError, match="wrong code"):
+        confirmation.supplier_answer(shop, shop.info["slug"], po_no, 1, link_token=token, code=wrong, **args)
+    _nothing_written(shop, po_no)
+
+    # Then only the authenticated answer writes, and an authenticated retry returns that result.
+    first = confirmation.supplier_answer(shop, shop.info["slug"], po_no, 1, link_token=token, code=code, **args)
+    again = confirmation.supplier_answer(shop, shop.info["slug"], po_no, 1, link_token=token, code=code, **args)
+    assert first == again and first["acknowledged_version"] == 1
+    assert len(audits(shop, "po.acknowledge")) == 1
 
 
 def test_a_forwarded_link_decides_nothing_until_the_contacts_own_code(shop: Session, outbox: Outbox) -> None:  # noqa: F811

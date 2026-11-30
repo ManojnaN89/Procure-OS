@@ -394,7 +394,7 @@ def answer_order(
                     source_ref=keyed_hash(key),
                     answer={"kind": answer, "changes": mapped, "reason": reason, "promised_dates": []},
                     now=now,
-                    detail=dispatch.AckDetail(address=ctx.email, sender_auth={"source": "portal"}),
+                    portal=ctx,
                 )
                 if answer == "accept":
                     confirmation._tell_buyer(domain, ctx.tenant, po_no, f"{po_no} was accepted by the supplier", "")
@@ -436,13 +436,38 @@ def answer_order(
 
 
 def _erp_payment_status(db: Session, supplier: str, invoice_no: str) -> str | None:
-    # stub until step 5 merges: a missing authorised ERP fact must not expose the platform status.
-    return None
+    # Step 5 also retains reversed observations, which remain visible as payment issues.
+    status = db.execute(
+        text("""
+            select lower(payload ->> 'status')
+            from erp_document_observation
+            where entity = 'payment_status'
+              and payload ->> 'supplier_code' = :supplier
+              and payload ->> 'invoice_no' = :invoice
+            order by payload ->> 'as_of' desc nulls last, source_at desc nulls last,
+                     accepted_at desc, external_system, external_key
+            limit 1
+        """),
+        {"supplier": supplier, "invoice": invoice_no},
+    ).scalar()
+    if not isinstance(status, str):
+        return None
+    return {
+        "paid": "paid",
+        "part_paid": "part_paid",
+        "unpaid": "awaiting_payment",
+        "awaiting_payment": "awaiting_payment",
+        "nonpayment_clearing": "awaiting_payment",
+        "failed": "payment_issue",
+        "reversed": "payment_issue",
+        "payment_issue": "payment_issue",
+    }.get(status)
 
 
 def payments(ctx: PortalContext, after: int, limit: int | None) -> dict[str, Any]:
     size = page_limit(ctx, limit)
     erp = ownership.owner_of(ctx.db, "payment_status", "status") == "erp"
+    # With ERP ownership, count the page only after omitting invoices with no visible status.
     rows = ctx.db.execute(
         text(
             "select i.portal_id, i.supplier_invoice_no, i.status, "
@@ -458,7 +483,7 @@ def payments(ctx: PortalContext, after: int, limit: int | None) -> dict[str, Any
             "and i.type = 'invoice' and i.status in ('approved', 'part_paid', 'paid') "
             "order by i.portal_id limit :size"
         ),
-        {"s": ctx.supplier, "after": after, "size": size + 1},
+        {"s": ctx.supplier, "after": after, "size": None if erp else size + 1},
     )
     results = []
     for identity, number, status, has_settlement, issue in rows:
@@ -472,6 +497,8 @@ def payments(ctx: PortalContext, after: int, limit: int | None) -> dict[str, Any
             visible = "part_paid" if status == "part_paid" or has_settlement else "awaiting_payment"
         if visible is not None:
             results.append({"id": identity, "invoice_no": number, "status": visible})
+            if len(results) > size:
+                break
     return page(results, size)
 
 

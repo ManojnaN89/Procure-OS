@@ -47,6 +47,22 @@ def org_code_of(db: Session, user_id: int) -> str | None:
     return str(row[0]) if row else None
 
 
+def approval_actors(db: Session, request_nos: list[str]) -> dict[str, str | None]:
+    """Who approved each request's current version, if approval is complete."""
+    return {
+        no: ("policy" if decided_by.startswith("rule ") else decided_by) if decided_by else None
+        for no, decided_by in db.execute(
+            text("""
+            select r.no, v.decided_by
+            from request r left join request_version v
+              on v.request_no = r.no and v.version = r.version and v.status = 'approved'
+            where r.no = any(:nos)
+            """),
+            {"nos": request_nos},
+        )
+    }
+
+
 def name_of(db: Session, code: str | None) -> str:
     if not code:
         return "someone"

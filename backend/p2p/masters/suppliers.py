@@ -95,15 +95,15 @@ def create_supplier(db: Session, data: dict[str, Any], user_id: int) -> str:
     db.execute(
         text(
             "insert into supplier (code, legal_name, trade_name, legal_form, pan, gst_reg_type, gstin, state_code, "
-            "msme_category, udyam_no, agreed_payment_days, payment_terms_code, status) values "
-            "(:c, :ln, :tn, :lf, :pan, :gt, :gstin, :st, :msme, :ud, :days, :terms, 'draft')"
+            "msme_category, udyam_no, agreed_payment_days, payment_terms_code, status, registered_by) values "
+            "(:c, :ln, :tn, :lf, :pan, :gt, :gstin, :st, :msme, :ud, :days, :terms, 'draft', :by)"
         ),
         {
             "c": code, "ln": data["legal_name"], "tn": data.get("trade_name") or data["legal_name"],
             "lf": data.get("legal_form") or None, "pan": data["pan"], "gt": data.get("gst_reg_type") or "unregistered",
             "gstin": gstin, "st": state, "msme": data.get("msme_category") or "none", "ud": data.get("udyam_no") or None,
             "days": int(data["agreed_payment_days"]) if data.get("agreed_payment_days") not in (None, "") else None,
-            "terms": data.get("payment_terms_code") or None,
+            "terms": data.get("payment_terms_code") or None, "by": user(user_id).identity,
         },
     )  # fmt: skip
     if data.get("address") or data.get("city") or data.get("pincode"):
@@ -169,6 +169,11 @@ def update_supplier(db: Session, code: str, data: dict[str, Any], user_id: int) 
         if "gstin" in changed:
             sets += ", state_code = :st"
             params["st"] = rules.state_for(data["gstin"] or None, row["state_code"])
+        if set(changed) & {"legal_name", "legal_form", "pan", "gst_reg_type", "gstin"}:
+            sets += (
+                ", identity_checked_at = null, identity_checked_by = null, identity_method = null"
+                ", identity_document_ids = null, identity_note = null"
+            )
         db.execute(text(f"update supplier set {sets} where code = :c"), {**params, "c": code})  # noqa: S608 - fixed column names
     if contact_keys:
         primary = db.execute(
@@ -291,7 +296,7 @@ def _audit_bank(
 
 # ---- verifying a bank account -----------------------------------------------------------------
 
-DEFAULT_METHODS = "cancelled_cheque,bank_letter,penny_drop"
+DEFAULT_METHODS = "cancelled_cheque,bank_letter"
 CHANNELS = ("staff", "portal")
 
 

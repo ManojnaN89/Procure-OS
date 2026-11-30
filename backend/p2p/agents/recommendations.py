@@ -23,6 +23,7 @@ from p2p.platform.routing import TenantContext
 from p2p.platform.sod import Actor
 
 KEY = "_recommendation_id"  # in a proposal's payload: the recommendation it was made from (executors drop `_` keys)
+CARD_REVISION = "_card_revision"
 
 
 class RecommendationError(Exception):
@@ -56,6 +57,28 @@ def record(
         raise ValueError("a recommendation needs the engine's figures it was based on")
     figures = json.loads(json.dumps(engine_figures, default=str))
     basis_hash = workflows.hash_of(figures)
+    rules = json.loads(json.dumps(rule_versions or {}, default=str))
+    identity = {"k": kind, "b": business_key}
+    db.execute(
+        text("select pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+        {"key": json.dumps(["recommendation", kind, business_key])},
+    )
+    previous = db.execute(
+        text(
+            "select engine_figures, rule_versions from recommendation "
+            "where kind = :k and business_key = :b order by id desc limit 1"
+        ),
+        identity,
+    ).first()
+    revision = int(figures.get("revision", 1))
+    if previous is not None:
+        prior_figures = dict(previous.engine_figures)
+        revision = int(prior_figures.pop(CARD_REVISION, prior_figures.get("revision", 1)))
+        if workflows.hash_of(prior_figures) != basis_hash or previous.rule_versions != rules:
+            revision += 1
+    if revision != figures.get("revision", 1):
+        # Some producers already use "revision" as a field of their domain basis.
+        figures[CARD_REVISION] = revision
     rec_id = int(
         db.execute(
             text(
@@ -66,7 +89,7 @@ def record(
             {
                 "c": capability, "k": kind, "b": business_key, "w": workflow_id, "r": run_id, "e": event_id,
                 "s": summary, "ev": json.dumps(evidence, default=str), "f": json.dumps(figures),
-                "rv": json.dumps(rule_versions or {}, default=str), "h": basis_hash, "by": f"{actor.kind}:{actor.id}",
+                "rv": json.dumps(rules), "h": basis_hash, "by": f"{actor.kind}:{actor.id}",
                 "d": directed_by,
             },
         ).scalar_one()
@@ -80,7 +103,7 @@ def record(
     ).scalars()
     audit.record(
         db, actor, "recommendation.record", "recommendation", rec_id,
-        after={"capability": capability, "kind": kind, "key": business_key, "basis_hash": basis_hash,
+        after={"capability": capability, "kind": kind, "key": business_key, "basis_hash": basis_hash, "revision": revision,
                "supersedes": list(older)},
         rule_version=json.dumps(rule_versions, sort_keys=True, default=str) if rule_versions else None,
     )  # fmt: skip
@@ -297,7 +320,7 @@ def card(
     return (
         {
             "id": rec_id,
-            "revision": figures.get("revision", 1),
+            "revision": figures.get(CARD_REVISION, figures.get("revision", 1)),
             "subject": subject,
             "advice": rec["summary"],
             "facts": facts,

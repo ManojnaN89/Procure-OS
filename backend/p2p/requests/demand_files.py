@@ -44,6 +44,7 @@ class Reference:
     orders: dict[str, OrderHead] = field(default_factory=dict)
     departments: set[str] = field(default_factory=set)
     kits: dict[str, list[tuple[str, Decimal]]] = field(default_factory=dict)  # kit -> (item, base quantity per joiner)
+    projects: set[str] = field(default_factory=set)
 
     @classmethod
     def load(cls, db: Session) -> "Reference":
@@ -66,7 +67,8 @@ class Reference:
         for kit, item, base in db.execute(text("select kit, item_code, base_qty from joiner_kit order by kit, id")):
             kits.setdefault(kit, []).append((item, Decimal(base)))
         # a row that names no location goes to the main one: the first stock location
-        return cls(items, factors, set(locations), stock[0] if stock else None, orders, departments, kits)
+        projects = set(db.scalars(text("select code from project where lower(status) = 'active'")))
+        return cls(items, factors, set(locations), stock[0] if stock else None, orders, departments, kits, projects)
 
     def location(self, row: dict[str, Any]) -> str | None:
         """The row's location: the one it names, or the company's main stock location."""
@@ -182,15 +184,19 @@ class ProductionOrders(DemandFile):
         ("reason", "text"),
         ("location_code", "text"),
         ("status", "text"),
+        ("project_code", "text"),
     )
     required = ("order_no", "product_code", "qty", "need_by")
-    optional = frozenset({"reason", "location_code", "status"})
+    optional = frozenset({"reason", "location_code", "status", "project_code"})
     key = ("order_no",)
-    compared = ("product_code", "qty", "need_by", "location_code", "status")
+    compared = ("product_code", "qty", "need_by", "location_code", "status", "project_code")
     fixed = ("product_code", "location_code")
-    example = ("MO-1", "FG-01", "50", "2026-12-05", "SO-1001", "", "")
+    example = ("MO-1", "FG-01", "50", "2026-12-05", "SO-1001", "", "", "")
 
     def check(self, row: dict[str, Any], ref: Reference) -> str | None:
+        project = (row.get("project_code") or "").strip()
+        if project and project not in ref.projects:
+            return f"There is no active project {project}."
         return check_status(row) or ref.check_location(row)
 
     def doc(self, row: dict[str, Any]) -> tuple[str, str | None]:
@@ -211,6 +217,7 @@ class ProductionOrders(DemandFile):
             "reason": row.get("reason"),
             "location_code": ref.location(row),
             "status": status_of(row),
+            "project_code": (row.get("project_code") or "").strip() or None,
         }
 
     def accepted(self, rec: dict[str, Any], ref: Reference) -> None:

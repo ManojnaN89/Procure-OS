@@ -281,6 +281,12 @@ def _send(db: Session, tenant: str, rfq: dict[str, Any], now: datetime, attempt_
 
 
 def _recommended(line: quotes.LineComparison) -> list[tuple[str, Decimal]]:
+    if allocation := line.supplier_allocation:
+        return (
+            [(part["supplier_code"], part["qty"]) for part in allocation["parts"]]
+            if allocation["status"] == "ready"
+            else []
+        )
     if line.split_recommended and line.split:
         return [(p.supplier_code, p.qty) for p in line.split.parts]
     return [(line.recommended, line.qty)] if line.recommended else []
@@ -303,6 +309,12 @@ def close_rfq(db: Session, tenant: str, no: str, *, now: datetime) -> autopilot.
     comp = quotes.comparison(db, no, today, cutoff=cutoff)
     recommendation_id = notes.write_ranking(db, no, comp, today)
     selected = {line.rfq_line_no: _recommended(line) for line in comp.lines if not line.awarded}
+    stopped_shares = [
+        part["supplier_code"]
+        for line in comp.lines
+        if (allocation := line.supplier_allocation) and allocation["status"] == "stop" and not line.awarded
+        for part in allocation["parts"]
+    ]
     chosen = [
         (line, offer)
         for line in comp.lines
@@ -347,6 +359,10 @@ def close_rfq(db: Session, tenant: str, no: str, *, now: datetime) -> autopilot.
                     "documents_valid": offer.compliant,
                 }
                 for _, offer in chosen
+            ]
+            + [
+                {"code": code, "active": True, "eligible": False, "documents_valid": True}
+                for code in sorted(set(stopped_shares))
             ],
             "price": [
                 {

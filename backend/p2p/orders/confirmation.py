@@ -27,6 +27,7 @@ from p2p.orders import approved_versions, autopilot_followup, changes, dispatch,
 from p2p.orders import workflow as po_workflow
 from p2p.platform import audit, notifications, permissions, proposals, reference, tasks
 from p2p.platform.sod import Actor, user
+from p2p.platform.supplier_portal_auth import PortalContext
 from p2p.requests import supply_dates
 from p2p.sourcing import price_history
 
@@ -397,7 +398,28 @@ def supplier_answer(
     answer: dict[str, Any],
     now: datetime,
     detail: dispatch.AckDetail | None = None,
+    link_token: str | None = None,
+    code: str | None = None,
+    portal: PortalContext | None = None,
 ) -> dict[str, Any]:
+    """Record an answer with channel proof. The offline replay adapter supplies its own fixture identity."""
+    if principal.get("channel") != source:
+        raise ConfirmationError("A verified supplier identity is required.", 403)
+    if source == "link" and link_token:
+        link = supplier_links.read(link_token)
+        if (link.tenant, link.po_no, link.supplier_code) != (tenant, po_no, principal.get("supplier_code")):
+            raise ConfirmationError("The order was not found.", 404)
+        return answer_authenticated_link(db, tenant, link, answer, code, version=version, now=now)[0]
+    if (
+        source == "portal"
+        and portal is not None
+        and (portal.tenant, portal.supplier) == (tenant, principal.get("supplier_code"))
+        and db.connection() is portal.db.connection()
+    ):
+        principal = {"supplier_code": portal.supplier, "channel": "portal", "auth_ref": str(portal.session_id)}
+        detail = dispatch.AckDetail(address=portal.email, sender_auth={"source": "portal"})
+    elif source != "replay":
+        raise ConfirmationError("A verified supplier identity is required.", 403)
     return _supplier_answer(
         db,
         tenant,
@@ -424,6 +446,7 @@ def _supplier_answer(
     answer: dict[str, Any],
     now: datetime,
     detail: dispatch.AckDetail | None = None,
+    recorded_link: bool = False,
 ) -> dict[str, Any]:
     if (
         source not in {"link", "mail", "portal", "replay"}
@@ -444,6 +467,10 @@ def _supplier_answer(
     ).scalar()
     if prior is not None:
         return dict(prior)
+    if recorded_link:
+        raise supplier_links.LinkError("this link has already been used: it works once")
+    if source == "mail" and answer.get("kind") == "accept":
+        raise ConfirmationError("The supplier must accept from the signed link or portal.", 403)
     if version != po["version"]:
         raise ConfirmationError("The order has changed. Use the current version.", 409)
     if po["status"] not in ANSWERABLE:
@@ -465,6 +492,10 @@ def _supplier_answer(
         *[Proposed("qty", n, str(q)) for n, q in quantities.items()],
         *[Proposed("price", p["line_no"], str(p["proposed_unit_price"])) for p in prices],
     ]
+    if source == "mail" and (dates or prices):
+        pending.extend(batch)
+        reasons.append("The supplier must confirm binding changes from the signed link or portal.")
+        batch = []
     decision = None
     if batch and not pending:
         taxable = Decimal(po["taxable"])
@@ -676,25 +707,34 @@ def answer_authenticated_link(
     link: supplier_links.Link,
     answer: dict[str, Any],
     code: str | None,
+    *,
+    version: int | None = None,
+    now: datetime | None = None,
 ) -> tuple[dict[str, Any], bool]:
+    if link.tenant != tenant:
+        raise ConfirmationError("The order was not found.", 404)
     _order(db, link.po_no, lock=True)
-    row = supplier_links.verify_answer(db, link, code)
+    row = supplier_links.verify_answer(db, link, code, version=version)
     replayed = row["used_at"] is not None
     if not replayed:
-        supplier_links.use(db, link, answer["kind"])
-    now = business_now()
-    result = _supplier_answer(
-        db,
-        tenant,
-        link.po_no,
-        int(row["po_version"]),
-        source="link",
-        source_ref=str(link.id),
-        principal={"supplier_code": link.supplier_code, "channel": "link", "auth_ref": str(row["code_id"])},
-        answer=answer,
-        now=now,
-        detail=dispatch.AckDetail(address=row["address"], link_id=link.id, code_id=row["code_id"]),
-    )
+        supplier_links.use(db, link, str(answer.get("kind", "")))
+    try:
+        result = _supplier_answer(
+            db,
+            tenant,
+            link.po_no,
+            int(row["po_version"]),
+            source="link",
+            source_ref=str(link.id),
+            principal={"supplier_code": link.supplier_code, "channel": "link", "auth_ref": str(row["code_id"])},
+            answer=answer,
+            now=now or business_now(),
+            detail=dispatch.AckDetail(address=row["address"], link_id=link.id, code_id=row["code_id"]),
+            recorded_link=replayed,
+        )
+    except (ConfirmationError, supplier_links.LinkError):
+        db.rollback()
+        raise
     if not replayed and result["status"] == "accepted":
         _tell_buyer(db, tenant, link.po_no, f"{link.po_no} was accepted by the supplier", "")
     return result, replayed

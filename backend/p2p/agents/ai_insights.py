@@ -756,17 +756,29 @@ def select_advice(
 @worker.register("ai_monitor_stuck")
 @worker.register("ai_daily_digest")
 def run_job(ctx: worker.JobContext) -> None:
+    from p2p.agents import ai_digest, ai_jobs  # noqa: PLC0415
+
     capability = ctx.payload.get("capability")
     if capability not in {"monitor.stuck", "digest.daily"}:
         raise ValueError("Unknown AI worker capability")
     day = date.fromisoformat(ctx.payload["business_date"])
-    if day != ctx.now.astimezone(IST).date():
-        return
+    today = ctx.now.astimezone(IST).date()
     actor = Actor("service", "autopilot-ai")
     scope = WorkerContext(ctx.tenant, actor, capability)
     with routing.engine_for(ctx.tenant).begin() as connection:
         with Session(bind=connection, join_transaction_mode="create_savepoint") as db:
+            if ctx.payload.get("recurring"):
+                ai_jobs.schedule_next(db, ctx)
+                day = today
+            if day != today:
+                return
             try:
+                if capability == "digest.daily":
+                    policy = capabilities.require_policy(db, capability, day, lock=True)
+                    at = ai_digest._send_at(policy["parameters"])
+                    if ctx.now < datetime.combine(day, at, tzinfo=IST):
+                        ai_jobs.schedule_digest(ctx.tenant, day, at)
+                        return
                 run_capability(db, capability, scope, {"business_date": day}, now=ctx.now)
             except AIError as exc:
                 if exc.code != "disabled":

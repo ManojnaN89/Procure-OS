@@ -16,7 +16,7 @@ from p2p.formulas import need_check as rules
 from p2p.formulas.calendar import IST
 from p2p.platform import reference, setting_changes, settings, tenants
 from p2p.platform.sod import Actor
-from p2p.requests import drafts, duplicates, estimates, reservation
+from p2p.requests import drafts, duplicates, estimates, reservation, supply_dates
 from p2p.sourcing.price_history import last_paid_at
 
 
@@ -83,9 +83,9 @@ def save_policy(
             text("""
             insert into need_check_policy_version
                 (revision, effective_from, usage_lookback_days, unusual_qty_multiplier, unusual_price_pct,
-                 combine_window_days, receiving_buffer_days, actor, reason, created_at)
+                 combine_window_days, actor, reason, created_at)
             values (:revision, :effective_from, :usage_lookback_days, :unusual_qty_multiplier, :unusual_price_pct,
-                    :combine_window_days, :receiving_buffer_days, :actor, :reason, :now)
+                    :combine_window_days, :actor, :reason, :now)
             returning *
         """),
             {**fields, "revision": revision + 1, "actor": actor.identity, "reason": why, "now": now},
@@ -104,13 +104,6 @@ def save_policy(
         new=json.loads(json.dumps(new, default=str)),
         reason=why,
     )
-    if (
-        new["effective_from"] == now.astimezone(IST).date()
-        and old["receiving_buffer_days"] != new["receiving_buffer_days"]
-    ):
-        from p2p.requests import material  # noqa: PLC0415 - material reads this policy
-
-        material.check_after(db, tenant, material.all_places(db), why="Receiving buffer changed")
     return new
 
 
@@ -263,8 +256,18 @@ def _facts(db: Session, row: dict[str, Any], policy: dict[str, Any], window: int
             flags.append(coverage)
     count, used = db.execute(
         text("""
-        select count(*), coalesce(sum(qty), 0) from stock_movement
-        where item_code = :item and location_code = :loc and type = 'issue' and date >= :start and date < :day
+        select count(*), coalesce(sum(i.qty - coalesce(r.qty, 0)), 0)
+        from stock_movement i
+        left join lateral (
+            -- A positive stock adjustment referencing the issue movement puts that consumption back.
+            select least(i.qty, sum(a.qty)) as qty
+            from stock_movement a
+            where i.qty > 0 and a.item_code = i.item_code and a.location_code = i.location_code
+              and a.ref_doc = i.id and a.type = 'adjust' and a.qty > 0 and a.date >= i.date and a.date < :day
+            having count(*) > 0
+        ) r on true
+        where i.item_code = :item and i.location_code = :loc and i.type = 'issue'
+          and i.date >= :start and i.date < :day
     """),
         params,
     ).one()
@@ -337,7 +340,7 @@ def _facts(db: Session, row: dict[str, Any], policy: dict[str, Any], window: int
 def evaluate(db: Session, tenant: str, demand_ids: list[int], *, now: datetime) -> NeedCheck:
     require_tenant(db, tenant)
     today = now.astimezone(IST).date()
-    policy = policy_in_force(db, today)
+    policy = {**policy_in_force(db, today), "receiving_buffer_days": supply_dates.buffer_days(db)}
     try:
         gate = autopilot.policy_in_force(db, today)
     except NotImplementedError:

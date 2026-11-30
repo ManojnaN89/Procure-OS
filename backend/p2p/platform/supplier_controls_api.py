@@ -1,5 +1,5 @@
-"""Supplier controls (D61), API only: bank candidates entered by the buyer and made live by Finance, and the purchase
-manager's activation of a new supplier. The staff routes in `master_api` and `ui_api` call the same services; the
+"""Supplier controls (D61), API only: bank candidates entered by the buyer and made live by Finance, and supplier
+activation by the configured role. The staff routes in `master_api` and `ui_api` call the same services; the
 supplier portal (step 9) will enter candidates through `suppliers.submit_bank` with its own channel.
 """
 
@@ -94,7 +94,7 @@ class Activation(BaseModel):
 
 @router.post("/{code}/activate")
 def activate(code: str, body: Activation, db: Db, ctx: Activator) -> dict[str, Any]:
-    """The purchase manager activates a new supplier, alone and logged."""
+    """The configured activator makes a new supplier active in one audited step."""
     try:
         return supplier_status.activate(
             db, ctx.slug, code, user_actor(ctx.user_id), body.reason, today=business_today()

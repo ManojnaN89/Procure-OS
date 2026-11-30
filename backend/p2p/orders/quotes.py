@@ -39,6 +39,7 @@ from p2p.masters import prospects, regions
 from p2p.orders import selection_rule
 from p2p.platform import audit, proposals, worker
 from p2p.platform.sod import Actor
+from p2p.sourcing import documents, mrp_shares
 from p2p.suppliers import scoring
 
 AWARD_DECISION = "rfq.award"
@@ -335,6 +336,7 @@ class LineComparison:
     awarded_parts: list[tuple[str, Decimal]] = field(default_factory=list)
     award_reason: str | None = None  # the written reason kept with the award when it was not the recommendation
     award_overridden: bool = False
+    supplier_allocation: dict[str, Any] | None = None
 
     @property
     def split_recommended(self) -> bool:
@@ -497,7 +499,7 @@ def comparison(db: Session, rfq_no: str, as_of: date, *, cutoff: datetime | None
         dict(r)
         for r in db.execute(
             text(
-                "select l.*, i.gst_rate_before, i.gst_rate_after, i.gst_rate_change_date from rfq_line l "
+                "select l.*, i.base_uom, i.gst_rate_before, i.gst_rate_after, i.gst_rate_change_date from rfq_line l "
                 "left join item i on i.code = l.item_code where l.rfq_no = :n order by l.line_no"
             ),
             {"n": rfq_no},
@@ -647,6 +649,41 @@ def comparison(db: Session, rfq_no: str, as_of: date, *, cutoff: datetime | None
             why = "No offer qualifies; a buyer has to decide"
         else:
             why = "No quotes yet"
+        supplier_allocation = None
+        if line["item_code"] and mrp_shares.is_mrp_buy(db, line["request_no"], line["request_line_no"]):
+            eligible = {
+                o.supplier_code: o
+                for o in counting
+                if o.supplier_status == "active" and documents.check_supplier(db, o.supplier_code, as_of).ok
+            }
+
+            def takes_share(
+                code: str, qty: Decimal, facts: dict[str, Any] = line, offers: dict[str, Offer] = eligible
+            ) -> bool:
+                offer = offers.get(code)
+                if not offer or facts["uom"] != facts["base_uom"]:
+                    return False
+                moq = qlines[(offer.quote_no, facts["line_no"])]["moq"]
+                return (moq is None or qty >= moq) and (offer.qty_offered is None or qty <= offer.qty_offered)
+
+            allocation = mrp_shares.allocation_for(
+                db,
+                line["item_code"],
+                rfq["delivery_location"],
+                line["qty"],
+                as_of,
+                takes_share,
+            )
+            if allocation["status"] != "no_rule":
+                supplier_allocation = allocation
+                recommended = plan = None
+                why = f"MRP supplier share rule v{allocation['revision']}"
+                if allocation["status"] == "stop":
+                    why += f" needs a buyer review ({allocation['reason_code']})"
+                else:
+                    why += " allocates " + ", ".join(
+                        f"{part['supplier_code']} {format_qty(part['qty'])}" for part in allocation["parts"]
+                    )
         parts = awards.get(line["line_no"], [])
         result_lines.append(
             LineComparison(
@@ -667,6 +704,7 @@ def comparison(db: Session, rfq_no: str, as_of: date, *, cutoff: datetime | None
                 awarded_parts=parts,
                 award_reason=award_notes.get(line["line_no"], (None, False))[0],
                 award_overridden=award_notes.get(line["line_no"], (None, False))[1],
+                supplier_allocation=supplier_allocation,
             )
         )
     invited = [
@@ -784,6 +822,10 @@ def _check_split(line: LineComparison, parts: Parts) -> None:
 
 def _is_recommended(line: LineComparison, parts: Parts) -> bool:
     """The choice is the recommendation: the cheapest qualifying offer, or the split the comparison recommends."""
+    if allocation := line.supplier_allocation:
+        return allocation["status"] == "ready" and sorted(parts) == sorted(
+            (part["supplier_code"], part["qty"]) for part in allocation["parts"]
+        )
     if line.split_recommended and line.split is not None:
         return sorted(parts) == sorted((p.supplier_code, p.qty) for p in line.split.parts)
     if len(parts) != 1:
@@ -844,6 +886,8 @@ def award(
             _check_split(line, parts)
         else:
             parts = _parts_of_choice(line, asked[0][0])
+        if line.supplier_allocation and not _is_recommended(line, parts):
+            raise QuoteError(f"line {line_no}: {line.why}. The full share allocation must qualify before award")
         offers = {o.supplier_code: o for o in line.offers}
         for s, _ in parts:
             if not offers[s].counts:

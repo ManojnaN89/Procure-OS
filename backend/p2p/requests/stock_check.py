@@ -29,6 +29,7 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from p2p.agents import ai_jobs
 from p2p.approvals import deputies
 from p2p.formulas import material as rules
 from p2p.formulas.calendar import business_today
@@ -335,6 +336,8 @@ def propose(
                 "from_stock": {p.row["item_code"]: str(p.from_stock) for p in lines if p.from_stock},
             },
         )
+    if result.checks:
+        ai_jobs.monitor_after(db, as_of)
     if commit:
         db.commit()
     return result
@@ -615,6 +618,8 @@ def _confirmed(
         },
     )
     db.commit()
+    if status == "corrected":
+        ai_jobs.monitor_after(db, head["as_of"], discrepancy=True)
     if tenant and requests_made:
         for no in requests_made:
             owner = db.execute(text("select owner_code, total_value from request where no = :n"), {"n": no}).first()

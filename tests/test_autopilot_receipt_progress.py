@@ -6,16 +6,74 @@ from decimal import Decimal
 import pytest
 from sqlalchemy import text
 from sqlalchemy.orm import Session
-from test_orders import shop  # noqa: F401 - fixture
-from test_receiving import TODAY, _receive, _sent, store  # noqa: F401 - fixture
-from test_sourcing import Outbox, db, outbox  # noqa: F401 - fixtures
+from test_orders import _headers, shop  # noqa: F401 - fixture
+from test_receiving import TODAY, _receive, _sent, client, store  # noqa: F401 - fixture
+from test_sourcing import PASSWORD, Outbox, db, outbox  # noqa: F401 - fixtures
 
 from p2p.agents import autopilot
 from p2p.formulas.calendar import IST
 from p2p.formulas.receiving import max_receivable, split_excess
+from p2p.platform import users
 from p2p.receiving import autopilot_receipts, reversal
 
 D = Decimal
+
+
+def test_store_and_admin_can_reconcile_and_the_grant_can_be_removed(
+    store: Session, outbox: Outbox, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Given a case backed by a recorded receipt, with Store, Admin and Buyer logins.
+    po_no, logins = _sent(store)
+    slug = store.info["slug"]
+    admin = users.create_user(slug, f"receipt-admin-{slug}@x.example", PASSWORD, "Receipt admin", "Admin")
+    receipt = _receive(store, po_no, "6")
+    source_id, location, department = store.execute(
+        text("""
+            select s.id, p.ship_to_location, r.department_code from po_line_source s
+            join po p on p.no = s.po_no join request r on r.no = s.request_no
+            where s.po_no = :po
+        """),
+        {"po": po_no},
+    ).one()
+    allocation = {
+        "source_id": source_id,
+        "po_no": po_no,
+        "po_line_no": 1,
+        "po_version": 1,
+        "case_key": "case-review",
+        "need_by": TODAY,
+        "required": D("10"),
+        "demand_required": D("10"),
+        "demand_id": 1,
+        "po_status": "part_received",
+        "line_status": "part_received",
+        "ship_to_location": location,
+        "department": department,
+        "requester": None,
+    }
+    monkeypatch.setattr(autopilot_receipts, "allocations", lambda *args, **kwargs: [allocation])
+    route = "/api/autopilot/cases/case-review/receipt/reconcile"
+    payload = {"receipt_ref": receipt.no, "reason": "Recheck the accepted quantity"}
+    admin_headers = _headers(slug, admin, "Admin")
+
+    # When both roles reprocess the receipt, the projection reflects the recorded quantity.
+    for headers in (_headers(slug, logins["store"], "Store"), admin_headers):
+        result = client.post(route, headers=headers, json=payload)
+        assert result.status_code == 200, result.text
+        assert result.json()["state"] == "partial"
+        assert D(result.json()["lines"][0]["accepted"]) == D("6")
+    assert client.post(route, headers=_headers(slug, logins["buyer"], "Buyer"), json=payload).status_code == 403
+
+    # Then an administrator can remove the grant and the Store action is refused.
+    roles = client.get("/api/setup/roles", headers=admin_headers).json()["roles"]
+    current = next(row["permissions"] for row in roles if row["role"] == "Store")
+    edit = client.put(
+        "/api/setup/roles/Store",
+        headers=admin_headers,
+        json={"permissions": [p for p in current if p != "receipt.reconcile"], "reason": "Limit receipt review"},
+    )
+    assert edit.status_code == 200, edit.text
+    assert client.post(route, headers=_headers(slug, logins["store"], "Store"), json=payload).status_code == 403
 
 
 def test_a_reversal_removes_the_credits_from_its_own_receipt() -> None:

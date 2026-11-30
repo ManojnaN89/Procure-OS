@@ -56,6 +56,7 @@ WHAT: dict[str, str] = {
     "material.manage": "work on material requests and store checks",
     "demand.import": "load demand from the ERP",
     "mrp.run": "run material requirements planning",
+    "mrp.firm": "firm and unfirm planned MRP orders",
     "invoice.view": "see supplier invoices",
     "invoice.book": "book supplier invoices",
     "invoice.match": "work on invoice matching",

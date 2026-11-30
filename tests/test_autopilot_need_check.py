@@ -5,17 +5,20 @@ from decimal import Decimal
 from types import SimpleNamespace
 
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy import text
 from sqlalchemy.orm import Session
+from test_autopilot_0269 import _to
 from test_duplicates import _make, _po
-from test_sourcing import db  # noqa: F401 - fixture
+from test_sourcing import PASSWORD, _headers, db  # noqa: F401 - fixture
 
 from p2p.agents import autopilot
 from p2p.ai_steps import need_check_note
 from p2p.ai_steps.gateway import Gateway
 from p2p.formulas import need_check as rules
-from p2p.platform import audit, tenants
-from p2p.requests import demand_list, need_check
+from p2p.main import app
+from p2p.platform import audit, tenants, users
+from p2p.requests import demand_list, need_check, supply_dates
 
 D = Decimal
 
@@ -191,3 +194,57 @@ def test_order_after_latest_acceptable_receipt_is_late(
     assert result["figures"]["free_stock"] == D(4)
     assert result["figures"]["timely_po_qty"] == (D(6) if flag else D(0))
     assert ("already_ordered" in result["flags"]) is flag
+
+
+def test_need_check_uses_the_migrated_receiving_buffer_and_follows_settings_changes(db: Session) -> None:
+    slug = db.info["slug"]
+    now = datetime(2026, 11, 6, 5, tzinfo=UTC)
+    _to(slug, "0280")
+    db.execute(
+        text("""
+        insert into need_check_policy_version
+            (revision, effective_from, usage_lookback_days, unusual_qty_multiplier, unusual_price_pct,
+             combine_window_days, receiving_buffer_days, actor, reason, created_at)
+        select 2, date '2026-11-05', usage_lookback_days, unusual_qty_multiplier, unusual_price_pct,
+               combine_window_days, 1, 'user:7', 'Allow inspection', now()
+        from need_check_policy_version where revision = 1
+        """)
+    )
+    db.commit()
+
+    assert tenants.migrate_tenant(slug).ok
+
+    _po(db, "P-COVER", "acknowledged", "10", "0")
+    db.execute(text("update po_line set need_by = :day where po_no = 'P-COVER'"), {"day": now.date()})
+    demand_id = demand_list.record(
+        db, audit.SYSTEM, kind="manual", system="platform", ref="ONE", line="1", item="A", uom="NOS",
+        qty=D(10), need_by=now.date(), location="WH-BLR",
+    )  # fmt: skip
+    db.commit()
+    first = need_check.evaluate(db, slug, [demand_id], now=now)
+    assert first.policy_revision == 2 and supply_dates.buffer_days(db) == 1
+    assert first.lines[demand_id]["figures"]["receiving_buffer_days"] == 1
+    assert "already_ordered" not in first.lines[demand_id]["flags"]
+    assert "receiving_buffer_days" not in need_check.policy_in_force(db, now.date())
+    admin = users.create_user(slug, f"admin{db.info['sfx']}@x.example", PASSWORD, "An Admin", "Admin")
+    with TestClient(app) as client:
+        headers = _headers(slug, admin, "Admin")
+        changed = client.put(
+            "/api/setup/policies/receiving_buffer_days",
+            json={"value": "0", "reason": "No inspection delay"},
+            headers=headers,
+        )
+        assert changed.status_code == 200, changed.text
+        policy = client.get("/api/setup/need-check", headers=headers).json()
+        assert policy["receiving_buffer_days"] == 0
+        separate = client.put(
+            "/api/setup/need-check",
+            json={**policy, "expected_revision": 2, "effective_from": str(now.date()), "receiving_buffer_days": 1},
+            headers=headers,
+        )
+        assert separate.status_code == 422 and "under Policies" in separate.json()["detail"]
+
+    updated = need_check.evaluate(db, slug, [demand_id], now=now)
+    assert updated.policy_revision == 2 and supply_dates.buffer_days(db) == 0
+    assert updated.lines[demand_id]["figures"]["receiving_buffer_days"] == 0
+    assert "already_ordered" in updated.lines[demand_id]["flags"]

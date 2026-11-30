@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from p2p.formulas.calendar import business_now, business_today
 from p2p.platform import permissions, routing
 from p2p.platform.sod import user
-from p2p.requests import demand_list, need_check
+from p2p.requests import demand_list, need_check, supply_dates
 from p2p.requests.need_check import NeedError
 from p2p.sourcing import consolidation
 
@@ -49,7 +49,7 @@ class Policy(Reason):
     unusual_qty_multiplier: Decimal = Field(ge=0, max_digits=12, decimal_places=4)
     unusual_price_pct: Decimal = Field(ge=0, le=100, decimal_places=4)
     combine_window_days: int = Field(ge=0)
-    receiving_buffer_days: int = Field(ge=0)
+    receiving_buffer_days: int | None = Field(default=None, ge=0)
 
 
 @router.get("/demand-lines")
@@ -97,30 +97,35 @@ def decide(demand_id: int, payload: Review, db: Db, ctx: Ctx) -> dict[str, Any]:
         raise HTTPException(exc.status, str(exc)) from None
 
 
-def _policy_payload(row: dict[str, Any]) -> dict[str, Any]:
-    return {key: str(value) if isinstance(value, Decimal) else value for key, value in row.items()}
+def _policy_payload(db: Session, row: dict[str, Any]) -> dict[str, Any]:
+    return {
+        **{key: str(value) if isinstance(value, Decimal) else value for key, value in row.items()},
+        "receiving_buffer_days": supply_dates.buffer_days(db),
+    }
 
 
 @router.get("/setup/need-check")
 def get_policy(db: Db, ctx: Admin) -> dict[str, Any]:
-    return _policy_payload(need_check.policy_in_force(db, business_today()))
+    return _policy_payload(db, need_check.policy_in_force(db, business_today()))
 
 
 @router.put("/setup/need-check")
 def put_policy(payload: Policy, db: Db, ctx: Admin) -> dict[str, Any]:
     try:
+        if payload.receiving_buffer_days is not None and payload.receiving_buffer_days != supply_dates.buffer_days(db):
+            raise NeedError("Change the receiving buffer in Settings under Policies.", 422)
         row = need_check.save_policy(
             db,
             ctx.slug,
             user(ctx.user_id),
-            payload.model_dump(exclude={"expected_revision"}),
+            payload.model_dump(exclude={"expected_revision", "receiving_buffer_days"}),
             expected_revision=payload.expected_revision,
             now=business_now(),
         )
     except NeedError as exc:
         raise HTTPException(exc.status, str(exc)) from None
     db.commit()
-    return _policy_payload(row)
+    return _policy_payload(db, row)
 
 
 @router.post("/consolidation-proposals/{proposal_id}/reject")

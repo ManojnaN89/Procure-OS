@@ -1,6 +1,6 @@
 """Changing a supplier's status: activating, blocking, reactivating, or putting it back under review.
 
-Activating a new supplier (draft or prospect) is one person's step: the purchase manager, alone and logged (D61), and
+Activating a new supplier (draft or prospect) is one person's step: the configured activator, alone and logged (D61), and
 only when its identity is checked and every required document is valid. Blocking, unblocking and putting a supplier
 back under review stay proposals that a person with the permission approves (never the person who asked); the executor
 makes the change, writes the status history and the audit row. The document check is made when the proposal is made and
@@ -13,7 +13,8 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from p2p.platform import audit, notifications, permissions, proposals
+from p2p.approvals import rules as approval_rules
+from p2p.platform import audit, notifications, permissions, proposals, settings
 from p2p.platform.sod import Actor
 from p2p.sourcing import documents
 
@@ -24,9 +25,10 @@ ALLOWED = {  # from -> to
     "blocked": {"active"},
     "prospect": {"active", "blocked"},  # a prospect is activated once its identity is checked (D-03 R5, R11)
 }
-NEW = ("draft", "prospect")  # activating one of these is the purchase manager's own step
+NEW = ("draft", "prospect")
 WORDS = {"active": "Activate", "blocked": "Block", "draft": "Put under review"}
-PURCHASE_MANAGER = "purchase manager"
+ACTIVATION_ROLE = "supplier_activation_role"
+DEFAULT_ACTIVATION_ROLE = "purchase_manager"
 
 
 class SupplierStatusError(Exception):
@@ -62,49 +64,63 @@ def pending_change(db: Session, code: str) -> dict[str, Any] | None:
 def _check_move(db: Session, code: str, current: str, to: str, today: date) -> None:
     if to not in ALLOWED.get(current, set()):
         raise SupplierStatusError(f"a supplier that is {current} cannot be made {to}")
-    if to == "active" and current == "prospect":
-        checked = db.execute(text("select identity_checked_at from supplier where code = :c"), {"c": code}).scalar()
-        if checked is None:
-            raise SupplierStatusError("cannot be activated: its identity has not been checked by an independent person")
     if to == "active":
         check = documents.check_supplier(db, code, today)
         if not check.ok:
             raise SupplierStatusError("cannot be activated: " + "; ".join(check.blocking))
+        if current in NEW:
+            checked = db.execute(text("select identity_checked_at from supplier where code = :c"), {"c": code}).scalar()
+            if checked is None:
+                raise SupplierStatusError(
+                    "cannot be activated: its identity has not been checked by an independent person"
+                )
 
 
 def is_activation(db: Session, code: str, to: str) -> bool:
-    """Whether this move is activating a new supplier (the purchase manager's direct step), not unblocking one."""
+    """Whether this move is a direct activation of a new supplier."""
     current = db.execute(text("select status from supplier where code = :c"), {"c": code}).scalar()
     return to == "active" and current in NEW
 
 
-def is_purchase_manager(db: Session, user_id: int) -> bool:
-    """The person is the company's purchase manager: their login's email is on an active person whose designation is
-    the one the approver role of the purchase manager names (Purchase Manager by default)."""
+def can_activate(db: Session, user_id: int) -> bool:
+    """Activation requires both the permission and membership in the company's configured approver role."""
+    if not permissions.can_anywhere(db, user_id, "supplier.activate"):
+        return False
     email = notifications.email_of(user_id)
     if not email:
         return False
-    return bool(
-        db.execute(
-            text(
-                "select 1 from org_user where lower(email) = lower(:e) and coalesce(active, true) and ("
-                " lower(designation) = :pm or designation in (select value from approver_role "
-                " where source = 'designation' and role in ('purchase_manager', 'purchase_head'))) limit 1"
-            ),
-            {"e": email, "pm": PURCHASE_MANAGER},
-        ).first()
-    )
+    person = db.execute(
+        text("select code, designation, department_code from org_user where lower(email) = lower(:e) and active"),
+        {"e": email},
+    ).first()
+    if person is None:
+        return False
+    person_code = str(person.code)
+    role = settings.value(db, ACTIVATION_ROLE, DEFAULT_ACTIVATION_ROLE)
+    if role == DEFAULT_ACTIVATION_ROLE and not approval_rules.role_configured(db, role):
+        if not approval_rules.role_configured(db, "purchase_head"):
+            return str(person.designation or "").lower() == "purchase manager"
+        role = "purchase_head"
+    try:
+        approval_rules.resolve_role(
+            db, role, department=person.department_code, eligible=lambda code: code == person_code
+        )
+    except approval_rules.ApprovalRuleError:
+        return False
+    return True
 
 
 def activate(db: Session, tenant: str, code: str, actor: Actor, reason: str, *, today: date) -> dict[str, Any]:
-    """The purchase manager activates a new supplier in one step, alone and logged (D61). Again on an active supplier,
-    nothing changes. Commits."""
+    """The configured activator makes a new supplier active in one audited step. Repeats are idempotent."""
     reason = (reason or "").strip()
     if not reason:
         raise SupplierStatusError("a reason is needed", 422)
     uid = int(actor.id) if actor.kind == "user" and str(actor.id).isdigit() else None
-    if uid is None or not permissions.can_anywhere(db, uid, "supplier.activate") or not is_purchase_manager(db, uid):
-        raise SupplierStatusError("only the purchase manager activates a supplier", 403)
+    if uid is None or not can_activate(db, uid):
+        raise SupplierStatusError(
+            "only the company's configured supplier activation role (purchase manager by default) can activate a supplier",
+            403,
+        )
     current, _ = _supplier(db, code)
     if current == "active":
         db.rollback()
@@ -122,14 +138,14 @@ def request_change(
     db: Session, code: str, to: str, actor: Actor, reason: str, *, today: date, tenant: str | None = None
 ) -> int:
     """Ask for a supplier to be blocked, unblocked or put under review: a proposal. Nothing changes until a person
-    approves it. Activating a new supplier is not asked for: the purchase manager does it (`activate`)."""
+    approves it. New suppliers go through `activate`."""
     reason = reason.strip()
     if not reason:
         raise SupplierStatusError("a reason is needed", 422)
     current, name = _supplier(db, code)
     _check_move(db, code, current, to, today)
     if to == "active" and current in NEW:
-        raise SupplierStatusError("a new supplier is activated by the purchase manager, not proposed")
+        raise SupplierStatusError("use direct activation for a new supplier")
     if pending_change(db, code):
         raise SupplierStatusError("a change for this supplier is already waiting for approval")
     pid = proposals.propose(
@@ -172,8 +188,8 @@ def _apply(db: Session, payload: dict[str, Any], actor: Actor) -> dict[str, Any]
 
     code, to, reason = str(payload["supplier"]), str(payload["to"]), str(payload.get("reason") or "")
     current, _ = _supplier(db, code)
-    if to == "active" and current in NEW:  # an activation proposed before D61: the purchase manager's step now
-        raise SupplierStatusError("a new supplier is activated by the purchase manager, not by a proposal")
+    if to == "active" and current in NEW:
+        raise SupplierStatusError("use direct activation by the configured role (purchase manager by default)")
     _check_move(db, code, current, to, business_today())
     _write(db, code, current, to, reason, actor)
     db.commit()

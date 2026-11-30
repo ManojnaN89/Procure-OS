@@ -123,6 +123,17 @@ def world(db: Session) -> Session:  # noqa: F811
     return db
 
 
+@pytest.fixture
+def legacy_bank_methods(world: Session) -> None:
+    world.execute(
+        text(
+            "insert into org_setting (key, value) values "
+            "('bank_verification_methods', 'cancelled_cheque,bank_letter,penny_drop')"
+        )
+    )
+    world.commit()
+
+
 def _people(db_: Session) -> tuple[int, int, int]:
     slug, sfx = db_.info["slug"], db_.info["sfx"]
     buyer = users.create_user(slug, f"b{sfx}@x.example", PASSWORD, "A Buyer", "Buyer")
@@ -391,6 +402,7 @@ def _account(db_: Session, code: str) -> tuple[int, str | None, bool]:
     return int(row[0]), row[1], bool(row[2])
 
 
+@pytest.mark.usefixtures("legacy_bank_methods")
 def test_only_finance_verifies_a_bank_account_against_a_proof(
     world: Session,
 ) -> None:
@@ -477,6 +489,7 @@ def test_a_bank_candidate_keeps_the_verified_account_and_whoever_entered_it_cann
     assert (account, asked_by, verified) == (done["account_id"], str(buyer), True)  # the one who entered it
 
 
+@pytest.mark.usefixtures("legacy_bank_methods")
 def test_only_finance_verifies_over_the_api_others_see_four_digits_and_another_company_cannot_reach_it(
     world: Session,
 ) -> None:

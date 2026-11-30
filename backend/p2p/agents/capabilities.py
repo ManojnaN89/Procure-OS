@@ -24,6 +24,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from p2p.agents import autonomy
+from p2p.agents.ai_policy_defaults import BASELINE
 from p2p.formulas.calendar import IST
 from p2p.formulas.words import count
 from p2p.platform import audit, permissions, setting_changes, tasks, tenants, users, workflows
@@ -414,21 +415,7 @@ def active_people(tenant: str) -> list[int]:
 
 
 # Versioned controls for the Step 10 API.
-AI_KEYS = frozenset(
-    {
-        "feed.read",
-        "decision.card",
-        "assistant.act",
-        "forecast.demand",
-        "planning.explain",
-        "price.intelligence",
-        "supplier.risk",
-        "monitor.stuck",
-        "digest.daily",
-        "spend.insights",
-        "request.suggest",
-    }
-)
+AI_KEYS = frozenset(BASELINE)
 LEGACY_SWITCH = {"assistant.act": "assistant", "planning.explain": "planning", "monitor.stuck": "monitoring"}
 
 
@@ -444,6 +431,30 @@ def policy_lock(db: Session, key: str, *, exclusive: bool = False) -> None:
         db.execute(text("select pg_advisory_xact_lock(hashtextextended(:k, 0))"), {"k": f"ai.policy:{key}"})
     else:
         db.execute(text("select pg_advisory_xact_lock_shared(hashtextextended(:k, 0))"), {"k": f"ai.policy:{key}"})
+
+
+def seed_policies(db: Session, now: datetime) -> None:
+    """Backfill the baseline for tenants that ran 0279 before the seed was added."""
+    for key, params in BASELINE.items():
+        created = db.execute(
+            text("""
+                insert into ai_capability_policy_version
+                    (capability, effective_from, revision, enabled, parameters, reason, created_at, created_by)
+                values (:key, date '0001-01-01', 0, false, cast(:params as jsonb), 'Initial policy', :now, :actor)
+                on conflict (capability, revision) do nothing returning revision
+            """),
+            {"key": key, "params": _json(params), "now": now, "actor": audit.SYSTEM.identity},
+        ).first()
+        if created:
+            audit.record(
+                db,
+                audit.SYSTEM,
+                "ai.policy.seed",
+                "ai_capability_policy_version",
+                key,
+                after={"enabled": False, "parameters": params},
+                rule_version="0",
+            )
 
 
 def policy_at(db: Session, key: str, day: date) -> dict[str, Any]:
@@ -497,6 +508,38 @@ def page_limit(db: Session, key: str, day: date, requested: int | None) -> int:
     maximum = int_param(params, "page_max")
     default = int_param(params, "page_default")
     return min(default if requested is None else requested, maximum)
+
+
+def record_eval_result(
+    db: Session, actor: Actor, key: str, *, eval_id: str, score: str, fixture_ref: str
+) -> dict[str, str]:
+    """Record an administrator's synthetic evaluation attestation for one capability and run."""
+    permissions.need(db, int(actor.id), "admin.settings")
+    if key not in AI_KEYS:
+        raise AIError(404, "not_found", "Unknown AI capability")
+    if not eval_id.strip() or not fixture_ref.strip():
+        raise AIError(422, "validation", "Provide a run ID and a synthetic fixture reference")
+    try:
+        value = Decimal(score)
+    except InvalidOperation:
+        raise AIError(422, "validation", "The evaluation score must be a decimal") from None
+    if not value.is_finite() or value < 0:
+        raise AIError(422, "validation", "The evaluation score must be finite and nonnegative")
+    result = {"eval_id": eval_id, "score": str(value), "fixture_ref": fixture_ref}
+    setting = f"ai_eval_result:{key}:{eval_id}"
+    created = db.execute(
+        text("insert into app_setting (key, value) values (:key, :value) on conflict (key) do nothing returning key"),
+        {"key": setting, "value": _json(result)},
+    ).first()
+    if created:
+        audit.record(db, actor, "ai.eval.record", "ai_capability", key, after=result)
+    else:
+        known = db.execute(text("select value from app_setting where key = :key"), {"key": setting}).scalar_one()
+        prior = json.loads(known)
+        if prior.get("fixture_ref") != fixture_ref or number_param(prior, "score") != value:
+            raise AIError(409, "eval_conflict", "This run ID already has a different result")
+        result["score"] = prior["score"]
+    return result
 
 
 def _readiness(
@@ -554,11 +597,16 @@ def save_policy(
         raise AIError(409, "stale", "The policy has changed")
     if not reason.strip() or (enabled and effective_from < today):
         raise AIError(422, "invalid_policy", "Give a reason and a current or future effective date")
+    parameters = {**previous["parameters"], **parameters}
+    if key == "digest.daily":
+        ai_digest._send_at(parameters)
+    if key == "monitor.stuck":
+        int_param(parameters, "wait_days", minimum=0)
+        int_param(parameters, "escalate_days")
     if enabled:
         _readiness(db, tenant, key, parameters, evidence, now)
     else:
         effective_from = today
-        parameters = {**previous["parameters"], **parameters}
     # An immediate emergency off also shadows future scheduled versions.
     latest = db.execute(
         text("select coalesce(max(revision), 0) from ai_capability_policy_version where capability = :c"),

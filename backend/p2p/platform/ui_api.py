@@ -16,6 +16,7 @@ from typing import Annotated, Any
 import jwt
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, WebSocket, WebSocketDisconnect
 from fastapi.concurrency import run_in_threadpool
+from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse, StreamingResponse
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -51,6 +52,7 @@ from p2p.platform.permissions import (
     need_screen,
     reads,
     require,
+    require_any,
 )
 from p2p.platform.rows import rows as _rows
 from p2p.platform.tokens import decode_access_token
@@ -457,6 +459,7 @@ def get_vendor(vendor_id: str, db: Db, ctx: Ctx) -> dict[str, Any]:
         "can_check_identity": can_anywhere(db, ctx.user_id, "supplier.verify_docs"),
         "approved_for": categories.categories_of(db, vendor_id),
         "pending_change": supplier_status.pending_change(db, vendor_id),
+        "can_activate": r["status"] in supplier_status.NEW and supplier_status.can_activate(db, ctx.user_id),
         "can_propose": can_anywhere(db, ctx.user_id, "supplier.propose"),
         "rfq_count": 0,
         "score": score_numbers,
@@ -486,10 +489,9 @@ def propose_vendor_status(
     vendor_id: str,
     payload: dict[str, Any],
     db: Db,
-    ctx: Annotated[routing.TenantContext, Depends(require("supplier.propose"))],
+    ctx: Annotated[routing.TenantContext, Depends(require_any("supplier.propose", "supplier.activate"))],
 ) -> dict[str, Any]:
-    """Activate a new supplier (the purchase manager, at once, D61), or ask for one to be blocked, unblocked or put under
-    review (a person with the right permission approves)."""
+    """Activate a new supplier directly or propose another status change."""
     to = str(payload.get("to") or "")
     try:
         if supplier_status.is_activation(db, vendor_id, to):
@@ -497,6 +499,7 @@ def propose_vendor_status(
                 db, ctx.slug, vendor_id, sod.user(ctx.user_id), str(payload.get("reason") or ""),
                 today=business_today(),
             )  # fmt: skip
+        need_any(db, ctx.user_id, "supplier.propose")
         pid = supplier_status.request_change(
             db,
             vendor_id,
@@ -903,6 +906,7 @@ def get_requisition(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
         budget_check = ordinary_checks
     return {
         **_requisition(rows[0]),
+        "approved_by": approvals.approval_actors(db, [no]).get(no),
         "owner": rows[0]["owner_code"],
         "owner_name": rows[0]["owner_name"],
         "checks": {
@@ -1526,6 +1530,11 @@ def _comparison_json(db: Session, rfq_no: str, user_id: int) -> dict[str, Any]:
                 "awarded": line.awarded,
                 "award_reason": line.award_reason,
                 "award_overridden": line.award_overridden,
+                **(
+                    {"supplier_allocation": jsonable_encoder(line.supplier_allocation, custom_encoder={Decimal: str})}
+                    if line.supplier_allocation
+                    else {}
+                ),
                 "awarded_parts": [{"supplier_code": s, "qty": _qty(q)} for s, q in line.awarded_parts],
                 "needs_question": line.needs_question,
                 "cheapest": line.cheapest,

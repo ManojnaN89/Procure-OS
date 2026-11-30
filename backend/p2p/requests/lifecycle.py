@@ -15,10 +15,10 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from p2p.agents import intake
+from p2p.agents import ai_jobs, intake
 from p2p.approvals import deputies
 from p2p.approvals import workflow as approvals
-from p2p.formulas.calendar import business_today
+from p2p.formulas.calendar import IST, business_today
 from p2p.formulas.money import round_money
 from p2p.platform import audit, numbering, permissions, tasks
 from p2p.platform.sod import Actor, user
@@ -141,6 +141,7 @@ def withdraw(db: Session, tenant: str, no: str, user_id: int) -> str:
         before={"status": "submitted"}, after={"status": "draft", "by": me.code, **me.audited},
     )  # fmt: skip
     db.commit()
+    ai_jobs.monitor_after(db, req["created_at"].astimezone(IST).date())
     if waiting:
         approvals.notify_person(
             db,
@@ -295,5 +296,6 @@ def copy(db: Session, user_id: int, no: str, need_by: date | None = None, *, tod
         db, user(user_id), "request.copy", "request", new_no,
         after={"status": "draft", "copied_from": no, "lines": len(lines), "total_value": str(total), "on_behalf_of": person["code"]},
     )  # fmt: skip
+    ai_jobs.monitor_after(db, today)
     db.commit()
     return new_no

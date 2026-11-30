@@ -33,10 +33,11 @@ from p2p.formulas.money import format_inr, format_qty
 from p2p.formulas.sourcing import PriceOption, first_send_due, pick_contract_price
 from p2p.formulas.words import count
 from p2p.masters import regions
+from p2p.mrp import policy as mrp_policy
 from p2p.orders import contracts as contract_usage
 from p2p.platform import audit, email_layout, emails, numbering, outbox, permissions, proposals, reference, worker
 from p2p.platform.sod import Actor
-from p2p.sourcing import documents, notes, quote_sheet, rfq_document, route, templates
+from p2p.sourcing import documents, mrp_shares, notes, quote_sheet, rfq_document, route, templates
 from p2p.suppliers import scoring
 
 log = logging.getLogger(__name__)
@@ -75,6 +76,7 @@ class LineOutcome:
     needs_agreement: bool = False  # a direct buy the purchase manager must agree to
     proposal_id: int | None = None
     path_case: str | None = None  # 'waiting': a contract fits but the market is lower; the buyer chooses A or B (D40)
+    supplier_allocation: dict[str, Any] | None = None
 
 
 @dataclass
@@ -411,7 +413,8 @@ def source_request(
         for r in db.execute(
             text(
                 "select rl.line_no, rl.item_code, coalesce(i.name, rl.free_text) as name, rl.qty, rl.uom, rl.need_by, "
-                "rl.est_price, i.standard_price, coalesce(nullif(rl.category_code, ''), i.category_code) as category, "
+                "rl.est_price, i.standard_price, i.base_uom, "
+                "coalesce(nullif(rl.category_code, ''), i.category_code) as category, "
                 "coalesce(rl.delivery_location, r.ship_to_location) as delivery_location "
                 "from request_line rl join request r on r.no = rl.request_no "
                 "left join item i on i.code = rl.item_code where rl.request_no = :n "
@@ -430,9 +433,38 @@ def source_request(
     # one RFQ per category and delivery location (D44): who may be asked depends on where the goods go
     quote_lines: dict[tuple[str | None, str | None], list[tuple[dict[str, Any], LineOutcome]]] = {}
     for line in lines:
+        share_rule = None
+        if line["item_code"] and mrp_shares.is_mrp_buy(db, request_no, line["line_no"]):
+            mrp_policy.lock(db)
+            effective = mrp_policy.get_shares(db, line["item_code"], line["delivery_location"], as_of)
+            if effective["shares"]:
+                share_rule = effective
         outcome = _decide(
-            db, router, line, req["priority"] == "emergency", as_of, allow_best_vendor=autopilot_attempt is None
+            db,
+            router,
+            line,
+            req["priority"] == "emergency",
+            as_of,
+            allow_best_vendor=autopilot_attempt is None and share_rule is None,
         )
+        if share_rule:
+            buying_rule = route.rule_for(db, line["category"], as_of)
+            outcome = LineOutcome(
+                outcome.line_no,
+                outcome.item_code,
+                outcome.name,
+                outcome.qty,
+                outcome.uom,
+                "rfq",
+                f"MRP supplier share rule v{share_rule['revision']} requires qualifying quotes",
+                route="rfq",
+                route_rule=buying_rule.version,
+                checks=outcome.checks,
+                line_value=outcome.line_value,
+                window_value=outcome.window_value,
+                min_quotes=quotes_needed(outcome.window_value or Decimal(req["total_value"]), buying_rule),
+            )
+            line["mrp_shares"] = True
         result.lines.append(outcome)
         if outcome.method == "rfq":
             quote_lines.setdefault((line["category"], line["delivery_location"]), []).append((line, outcome))
@@ -488,8 +520,21 @@ def source_request(
             "rfqs": result.rfqs,
             "routes": {str(o.line_no): {"route": o.route, "rule": o.route_rule} for o in result.lines},
             "path_cases": [o.line_no for o in result.lines if o.path_case],
+            "supplier_shares": {str(o.line_no): o.supplier_allocation for o in result.lines if o.supplier_allocation},
         },
     )
+    for line, outcome in zip(lines, result.lines, strict=True):
+        allocation = outcome.supplier_allocation
+        if allocation and allocation["status"] == "stop" and outcome.item_code:
+            mrp_shares.hold(
+                db,
+                tenant,
+                f"{request_no}/{outcome.line_no}",
+                outcome.item_code,
+                line["delivery_location"],
+                allocation,
+                now=autopilot_attempt[0] if autopilot_attempt else business_now(),
+            )
     notes.flush(db)
     for outcome in result.lines:
         if outcome.path_case:
@@ -768,6 +813,36 @@ def _quotation(
     items = [line["item_code"] for line, _ in group if line["item_code"]]
     suppliers, left_out = eligible_suppliers(db, category, items, as_of, location)
     result.notes.extend(left_out)
+    eligible = {supplier.code for supplier in suppliers}
+    required: set[str] = set()
+    remaining = []
+    for line, outcome in group:
+        if line.get("mrp_shares"):
+            compatible = eligible if line["uom"] == line["base_uom"] else set()
+
+            def can_invite(code: str, _qty: Decimal, matches: set[str] = compatible) -> bool:
+                return code in matches
+
+            allocation = mrp_shares.allocation_for(
+                db,
+                line["item_code"],
+                location,
+                line["qty"],
+                as_of,
+                can_invite,
+            )
+            outcome.supplier_allocation = allocation
+            if allocation["status"] == "stop":
+                outcome.method = "manual"
+                outcome.reason = (
+                    f"MRP supplier share rule v{allocation['revision']} stopped: {allocation['reason_code']}"
+                )
+                continue
+            required.update(part["supplier_code"] for part in allocation["parts"])
+        remaining.append((line, outcome))
+    group = remaining
+    if not group:
+        return
     note = None
     if not suppliers:
         where = ""
@@ -779,7 +854,7 @@ def _quotation(
         # a registered prospect of the category can still be invited (D-03 R1): the RFQ waits for the buyer to do so
         note = f"{none_approved}: invite a prospect"
         result.notes.append(note)
-    invited = suppliers[:wanted]
+    invited = sorted(suppliers, key=lambda supplier: supplier.code not in required)[: max(wanted, len(required))]
 
     rfq_no = numbering.next_number(db, "rfq", as_of)
     from p2p.agents.autopilot_policy import policy_in_force

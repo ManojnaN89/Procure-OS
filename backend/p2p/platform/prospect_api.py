@@ -64,7 +64,7 @@ def identity_check(
     db: Db,
     ctx: Annotated[routing.TenantContext, Depends(require("supplier.verify_docs"))],
 ) -> dict[str, Any]:
-    """The independent basic identity check of a prospect: not by the buyer who registered or invited it (R2, R3)."""
+    """An independent person records the identity check of a draft or prospect."""
     try:
         ids = [int(x) for x in payload.get("document_ids") or []]
     except (TypeError, ValueError):

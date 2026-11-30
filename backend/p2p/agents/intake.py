@@ -998,6 +998,11 @@ def _create(
             )
         nos.append(no)
 
+    if nos:
+        from p2p.agents import ai_jobs  # noqa: PLC0415
+
+        ai_jobs.monitor_after(db, today)
+
     material_request: str | None = None
     if stock:
         manual: list[demand_sources.ManualLine] = []

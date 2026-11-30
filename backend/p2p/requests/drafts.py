@@ -13,8 +13,10 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from p2p.agents import ai_jobs
 from p2p.approvals import rules as approval_rules
 from p2p.approvals import workflow
+from p2p.formulas.calendar import business_today
 from p2p.formulas.money import round_money
 from p2p.platform import audit, numbering
 from p2p.platform.sod import Actor
@@ -215,6 +217,7 @@ def write(
             **(audit_extra or {}),
         },
     )
+    ai_jobs.monitor_after(db, business_today())
     return req.no
 
 

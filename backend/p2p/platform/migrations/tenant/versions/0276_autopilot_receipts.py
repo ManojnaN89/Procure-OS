@@ -128,7 +128,7 @@ def upgrade() -> None:
     op.execute("create index autopilot_receipt_event_by_po on autopilot_receipt_event (po_no, recorded_at desc)")
     op.execute(
         "insert into role_permission (role, action) "
-        "values ('Store Supervisor', 'receipt.reconcile') "
+        "values ('Store', 'receipt.reconcile'), ('Admin', 'receipt.reconcile') "
         "on conflict do nothing"
     )
     role = context.config.attributes["app_role"]

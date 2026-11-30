@@ -12,7 +12,7 @@ from fastapi import HTTPException
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from p2p.agents import autopilot_owners, capabilities
+from p2p.agents import ai_jobs, autopilot_owners, capabilities
 from p2p.agents.autopilot_policy import (
     Policy,
     Stage,
@@ -28,7 +28,7 @@ from p2p.erp import freshness
 from p2p.formulas.calendar import business_now
 from p2p.formulas.contracts import ceiling_breach
 from p2p.formulas.money import to_decimal
-from p2p.platform import audit, events, outbox, permissions, reference, settings, sod, tasks, workflows
+from p2p.platform import audit, events, outbox, permissions, reference, settings, sod, tasks, tenants, workflows
 from p2p.platform.rows import rows
 
 Outcome = Literal["allow", "stop", "trial", "external", "disabled"]
@@ -644,6 +644,9 @@ def _write(
         rule_version=str(policy.revision),
         after={"action": action, "outcome": outcome, "case_key": case_key},
     )
+    tenant = tenants.slug_of(str(db.get_bind().engine.url.database or ""))
+    if tenant:
+        ai_jobs.project_after(db, tenant, "autopilot", log_id, now)
     return Decision(
         outcome == "allow",
         outcome,

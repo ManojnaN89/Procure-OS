@@ -1,6 +1,11 @@
 """Versioned AI capability controls and the scoped activity feed."""
 
+import json
+
 from alembic import context, op
+from sqlalchemy import text
+
+from p2p.agents.ai_policy_defaults import BASELINE
 
 revision = "0279"
 down_revision = "0281"
@@ -53,6 +58,14 @@ def upgrade() -> None:
             primary key (actor_id, path, request_key)
         )
     """)
+    op.get_bind().execute(
+        text("""
+            insert into ai_capability_policy_version
+                (capability, effective_from, revision, enabled, parameters, reason, created_at, created_by)
+            values (:key, date '0001-01-01', 0, false, cast(:params as jsonb), 'Initial policy', now(), 'migration')
+        """),
+        [{"key": key, "params": json.dumps(params)} for key, params in BASELINE.items()],
+    )
     role = context.config.attributes.get("app_role")
     if not role:
         raise RuntimeError("Run migrations through p2p.cli with the app database role")

@@ -621,6 +621,43 @@ def test_erp_owned_payment_uses_the_authorized_imported_status(portal_world, mon
     assert result["items"][0]["status"] == "paid"
 
 
+def test_erp_payment_observations_show_only_the_suppliers_latest_status(portal_world):
+    # Given two suppliers with the same invoice number and ERP-owned payment status.
+    make, _, sent = portal_world
+    co = make()
+    headers = _login(co, sent)
+    co.db.execute(
+        text("""
+            insert into invoice (no, supplier_code, supplier_invoice_no, dedupe_key, invoice_date, fy,
+                                 received_on, taxable, total, status)
+            values ('INV-M', 'A', 'MISSING', 'M', :day, '2026-27', :day, 100, 100, 'paid'),
+                   ('INV-A', 'A', 'SHARED', 'A', :day, '2026-27', :day, 100, 100, 'approved'),
+                   ('INV-B', 'B', 'SHARED', 'B', :day, '2026-27', :day, 100, 100, 'paid')
+        """),
+        {"day": START.date()},
+    )
+    co.db.execute(text("insert into field_owner (entity, field, owner) values ('payment_status', 'status', 'erp')"))
+    # When Step 5 observations include a newer reversal and the other supplier's full settlement.
+    co.db.execute(
+        text("""
+            insert into erp_document_observation (external_system, entity, external_key, payload, version_hash, active)
+            select 'erp:fixture', 'payment_status', ref,
+                   jsonb_build_object('supplier_code', supplier, 'invoice_no', 'SHARED', 'status', status, 'as_of', day),
+                   ref, active
+            from (values ('a-1', 'A', 'part_paid', '2026-11-04', true),
+                         ('a-2', 'A', 'reversed', '2026-11-05', false),
+                         ('b-1', 'B', 'paid', '2026-11-06', true)) as observed(ref, supplier, status, day, active)
+        """)
+    )
+    co.db.commit()
+
+    # Then the portal shows the reversal and skips the missing ERP fact even with a one-row page.
+    result = client.get(f"{PATH}/payments", headers=headers, params={"limit": 1})
+    assert result.status_code == 200, result.text
+    assert [(row["invoice_no"], row["status"]) for row in result.json()["items"]] == [("SHARED", "payment_issue")]
+    assert result.json()["next_after_id"] is None
+
+
 def test_rejected_bank_submission_keeps_the_live_account_and_missing_proof_is_refused(portal_world):
     # Given a verified account and an authenticated supplier
     make, _, sent = portal_world

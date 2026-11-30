@@ -337,6 +337,21 @@ def test_a_request_just_over_the_limit_waits_for_the_person_the_rule_names(db: S
     assert workflow.can_act(db, no, logins.director) is False
 
 
+def test_request_api_shows_the_completed_policy_or_person_approval(db: Session, logins: Logins) -> None:
+    # Given two requests that fall on opposite sides of the automatic approval limit
+    automatic = _request(db, "R-AUTO", "15000.00")
+    human = _request(db, "R-HUMAN", "15000.01")
+    headers = _headers(db.info["slug"], logins.keeper, "Requester")
+    # When the requests are submitted
+    _submit(db, automatic)
+    _submit(db, human)
+    assert client.get(f"/api/requests/{automatic}", headers=headers).json()["approved_by"] == "policy"
+    assert client.get(f"/api/requests/{human}", headers=headers).json()["approved_by"] is None
+    # Then the final human decision names the actual approver
+    workflow.approve(db, db.info["slug"], human, logins.stores, "Confirmed")
+    assert client.get(f"/api/requests/{human}", headers=headers).json()["approved_by"] == "U3"
+
+
 def test_a_chain_of_two_people_is_worked_through_in_order(db: Session, logins: Logins) -> None:
     no = _request(db, "R-3", "600000.00")  # manager > dept head > director: the first two are the same person
     assert _submit(db, no).approvers == ["U3", "U1"]

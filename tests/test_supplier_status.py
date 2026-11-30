@@ -34,6 +34,7 @@ def _purchase_manager(db: Session) -> tuple[dict[str, str], int]:
         ),
         {"e": email},
     )
+    db.execute(text("update supplier set identity_checked_at = now() where code = 'S6'"))
     db.commit()
     return _headers(slug, uid, "Approver"), uid
 

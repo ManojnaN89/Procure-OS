@@ -254,18 +254,36 @@ def _erp(args: argparse.Namespace) -> int:
 
 
 def _capability(args: argparse.Namespace) -> int:
-    """The AI capability switches: list them, or switch one off at once as the service `cli`."""
+    """List capability switches, switch one off, or record a synthetic evaluation."""
     from fastapi import HTTPException
     from sqlalchemy.orm import Session
 
     from p2p.agents import capabilities
-    from p2p.platform.sod import Actor
+    from p2p.platform.sod import Actor, user
 
     with Session(routing.engine_for(args.tenant)) as db:
         if args.cmd == "list":
             for c in capabilities.listing(db, args.tenant):
                 work = ", ".join(f"{k} {v}" for k, v in c["open_work"].items() if v) or "nothing open"
                 print(f"{c['code']:<11} {'on ' if c['enabled'] else 'off'}  {c['label']} ({work})")
+            return 0
+        if args.cmd == "record-eval":
+            user_id = users.user_id_by_email(args.tenant, args.as_)
+            if user_id is None or user_id not in capabilities.active_people(args.tenant):
+                print("An active company administrator is required")
+                return 1
+            try:
+                result = capabilities.record_eval_result(
+                    db, user(user_id), args.code, eval_id=args.eval_id, score=args.score, fixture_ref=args.fixture_ref
+                )
+            except HTTPException as exc:
+                print(exc.detail)
+                return 1
+            except capabilities.AIError as exc:
+                print(exc)
+                return 1
+            db.commit()
+            print(f"Recorded evaluation {result['eval_id']} for {args.code} with score {result['score']}")
             return 0
         try:
             done = capabilities.switch_off(db, args.tenant, Actor("service", "cli"), args.code, args.reason)
@@ -403,6 +421,13 @@ def main(argv: list[str] | None = None) -> int:
     off.add_argument("tenant")
     off.add_argument("code")
     off.add_argument("--reason", required=True)
+    record = capab.add_parser("record-eval", help="attest a synthetic evaluation result for a capability")
+    record.add_argument("tenant")
+    record.add_argument("code")
+    record.add_argument("--eval-id", required=True)
+    record.add_argument("--score", required=True)
+    record.add_argument("--fixture-ref", required=True)
+    record.add_argument("--as", dest="as_", metavar="EMAIL", required=True)
     args = p.parse_args(argv)
 
     if args.group == "company":

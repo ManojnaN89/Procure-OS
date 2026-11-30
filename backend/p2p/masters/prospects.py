@@ -264,15 +264,15 @@ def _not_interested(db: Session, code: str, user_id: int, what: str) -> None:
 def check_identity(
     db: Session, code: str, user_id: int, *, method: str, document_ids: list[int], note: str
 ) -> dict[str, Any]:
-    """Record the independent basic identity check of a prospect (R2, R3, R11). Not an activation."""
+    """Record the independent identity check of a draft or prospect before activation."""
     row = db.execute(
         text("select status, identity_checked_at from supplier where code = :c for update"), {"c": code}
     ).first()
     if row is None:
         raise ProspectError(f"supplier {code} does not exist", 404)
     _not_interested(db, code, user_id, "check its identity")
-    if row[0] != "prospect":
-        raise ProspectError(f"{code} is {row[0]}, not a prospect", 409)
+    if row[0] not in ("draft", "prospect"):
+        raise ProspectError(f"{code} is {row[0]}; only drafts and prospects can have their identity checked", 409)
     if row[1] is not None:
         raise ProspectError(f"{code}'s identity is already checked", 409)
     if method not in methods(db):

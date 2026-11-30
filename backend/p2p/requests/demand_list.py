@@ -631,12 +631,16 @@ def advance(
 def _response(db: Session, results: list[DemandDecision]) -> dict[str, Any]:
     ids = [r.demand_id for r in results]
     pr_nos, mr_nos = _documents(db, ids)
+    actors = workflow.approval_actors(db, pr_nos) if pr_nos else {}
+    distinct = set(actors.values())
     return {
         "status": results[0].status,
         "demand_ids": ids,
         "request_nos": pr_nos,
         "material_request_nos": mr_nos,
         "task_id": results[0].task_id,
+        "approved_by": next(iter(distinct)) if len(distinct) == 1 else None,
+        "request_approvals": actors,
     }
 
 
@@ -721,6 +725,8 @@ def decide(
         "disposition": results[0].disposition,
         "request_nos": response["request_nos"],
         "task_id": response["task_id"],
+        "approved_by": response["approved_by"],
+        "request_approvals": response["request_approvals"],
     }
 
 
@@ -862,23 +868,51 @@ def record_material_cover(db: Session, actor: Actor, mr_line_id: int) -> None:
 
 
 def process_planning(
-    db: Session, tenant: str, *, now: datetime, places: list[tuple[str, str]] | None, location: str | None
+    db: Session,
+    tenant: str,
+    *,
+    now: datetime,
+    places: list[tuple[str, str]] | None = None,
+    location: str | None = None,
+    import_id: int | None = None,
+    source_system: str | None = None,
 ) -> None:
     if not is_enabled(db, now.astimezone(IST).date()):
+        if source_system is not None:
+            project_requirements(db, audit.SYSTEM)
+            db.commit()
         return
     from p2p.requests import material  # noqa: PLC0415 - the store check invokes this planner
 
-    material.make_requests(db, today=now.astimezone(IST).date())
+    if import_id is None:  # file uploads already made the material requests
+        material.make_requests(db, today=now.astimezone(IST).date())
     rows = db.execute(
         text("""
         select d.id, d.item_code, d.location_code from autopilot_demand_line d
         where d.source_kind in ('erp_mrp', 'erp_pr', 'joiner_plan')
+          and (cast(:system as text) is null or d.source_system = :system)
+          and (cast(:import_id as bigint) is null or exists (
+              select 1 from autopilot_demand_link l
+              join material_requirement q on cast(q.id as text) = l.document_ref
+              where l.demand_id = d.id and l.document_type = 'requirement' and l.role = 'origin'
+                and (q.import_id = :import_id or exists (
+                    select 1 from demand_change c
+                    where c.import_id = :import_id and (
+                        c.requirement_id = q.id
+                        or (c.doc_no = q.source_doc_no and (
+                            (c.kind = 'production_order' and q.source_kind = 'production_order')
+                            or (c.kind = 'joiner_plan' and q.source_kind = 'joiner')
+                        ))
+                    )
+                ))
+          ))
           and (d.status in ('pending', 'advancing') or (d.status = 'held' and (
              select l.reason_code from autopilot_log l where l.subject_type = 'autopilot_demand_line'
                and l.subject_ref = cast(d.id as text) and l.phase = 'decision' order by l.id desc limit 1
           ) = 'stale_data'))
         order by d.need_by, d.id
-    """)
+    """),
+        {"import_id": import_id, "system": source_system},
     ).all()
     ids = [
         r.id

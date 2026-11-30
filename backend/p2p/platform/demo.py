@@ -41,6 +41,7 @@ from p2p.formulas.calendar import business_now, business_today, today_is_pinned
 from p2p.formulas.orders import current_gst_rate
 from p2p.formulas.words import count
 from p2p.masters.importer import ImportReport, import_masters
+from p2p.masters.supplier_status import ACTIVATION_ROLE
 from p2p.orders import dispatch, quotes
 from p2p.orders import service as ordering
 from p2p.orders import workflow as order_workflow
@@ -227,6 +228,17 @@ def configure(db: Session, demo: DemoCompany, slug: str) -> None:
         "replenishment_department",
         after={"value": demo.replenishment_department},
     )
+    if activation_role := demo.data.get(ACTIVATION_ROLE):
+        db.execute(
+            text(
+                "insert into org_setting (key, value) values (:key, :role) "
+                "on conflict (key) do update set value = excluded.value"
+            ),
+            {"key": ACTIVATION_ROLE, "role": activation_role},
+        )
+        audit.record(
+            db, audit.SYSTEM, "demo.configure", "org_setting", ACTIVATION_ROLE, after={"value": activation_role}
+        )
     _buyer_band(db, slug)
     # the operating profile decides what this company must set up before go-live (WP2); the master data import does not
     # carry it, because it is a control the company chooses, not a master row

@@ -198,6 +198,8 @@ def _run(ctx: worker.JobContext) -> None:
         if ctx.payload.get("revision", active.revision) != active.revision:
             return
         scheduled = datetime.fromisoformat(str(ctx.payload["slot"])) if "slot" in ctx.payload else ctx.now
+        # The delivered slot can be ahead of a pinned worker clock.
+        _queue(ctx.tenant, active, _slot(max(ctx.now, scheduled), active, inclusive=False))
         if scheduled > ctx.now:
             return
         syncing.sync(
@@ -209,7 +211,6 @@ def _run(ctx: worker.JobContext) -> None:
             now=ctx.now,
             scheduled_for=scheduled,
         )
-        _queue(ctx.tenant, active, _slot(ctx.now, active, inclusive=False))
 
 
 def mrp_inputs(connection: dict[str, Any]) -> tuple[str, ...]:

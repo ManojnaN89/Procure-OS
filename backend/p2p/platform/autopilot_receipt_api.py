@@ -163,7 +163,7 @@ def reconcile_case(case_key: str, payload: ReviewInput, db: Db, ctx: Ctx) -> dic
         )
     ]
     if not allowed:
-        raise HTTPException(403, "This receipt review requires a scoped Store supervisor.")
+        raise permissions.refused("receipt.reconcile", what="reconcile receipts for this case")
     try:
         po_no = autopilot_receipts.receipt_order(db, payload.receipt_ref, {r["po_no"] for r in allowed})
         now = business_now()

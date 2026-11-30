@@ -8,12 +8,13 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import text
 from sqlalchemy.orm import Session
+from test_prospects import _proof
 from test_sourcing import PASSWORD, _headers, db  # noqa: F401 - fixture
 
 from p2p.invoices import runs
 from p2p.main import app
 from p2p.masters import suppliers
-from p2p.platform import supplier_controls_api, users
+from p2p.platform import demo, supplier_controls_api, users
 from p2p.platform.sod import user
 
 if not any(getattr(r, "path", "").startswith("/api/suppliers/{code}/bank-candidates") for r in app.routes):
@@ -46,6 +47,7 @@ class People:
             ),
             {"pm": f"pm{sfx}@x.example", "ph": f"ph{sfx}@x.example"},
         )
+        db.execute(text("update supplier set identity_checked_at = now() where code = 'S6'"))
         db.execute(
             text(
                 "insert into supplier_bank_account (supplier_code, bank_code, account_no, ifsc, verified, verified_on, "
@@ -242,3 +244,71 @@ def test_an_expired_document_blocks_the_activation(people: People) -> None:
     assert r.status_code == 409
     p.db.expire_all()
     assert p.db.execute(text("select status from supplier where code = 'S6'")).scalar() == "draft"
+
+
+def test_a_draft_with_valid_documents_waits_for_an_independent_identity_check(people: People) -> None:
+    p = people
+    p.db.execute(
+        text("update supplier set identity_checked_at = null, registered_by = :buyer where code = 'S6'"),
+        {"buyer": user(p.buyer).identity},
+    )
+    proof = _proof(p.db, "S6")
+    p.db.commit()
+    activate = "/api/suppliers/S6/activate"
+    body = {"reason": "Onboarding complete"}
+    pm = p.h(p.pm, "Approver")
+
+    refused = client.post(activate, json=body, headers=pm)
+
+    assert refused.status_code == 409 and "identity has not been checked" in refused.json()["detail"]
+    assert p.db.execute(text("select status from supplier where code = 'S6'")).scalar_one() == "draft"
+    check = {"method": "pan_and_gstin_online", "document_ids": [proof], "note": "PAN evidence checked"}
+    path = "/api/vendors/S6/identity-check"
+    assert client.post(path, json=check, headers=p.h(p.buyer, "Approver")).status_code == 403
+    assert client.post(path, json=check, headers=p.h(p.plant, "Approver")).status_code == 200
+    assert client.post(activate, json=body, headers=pm).status_code == 200
+
+
+def test_brightwave_selects_its_cfo_and_settings_can_select_another_role(people: People) -> None:
+    p = people
+    p.db.execute(text("update org_user set designation = 'Chief Financial Officer' where code = 'PH1'"))
+    demo.configure(p.db, demo.company("brightwave"), p.slug)
+    activate = "/api/suppliers/S6/activate"
+    setting = "/api/setup/policies/supplier_activation_role"
+    body = {"reason": "Onboarding complete"}
+    admin = p.h(p.admin, "Admin")
+    cfo = p.h(p.plant, "Approver")
+
+    assert client.post(activate, json=body, headers=p.h(p.pm, "Approver")).status_code == 403
+    assert client.get("/api/vendors/S6", headers=cfo).json()["can_activate"] is True
+    change = client.put(
+        setting,
+        json={"value": "purchase_manager", "reason": "Assign activation to Purchasing"},
+        headers=admin,
+    )
+    assert change.status_code == 200, change.text
+    assert client.post(activate, json=body, headers=cfo).status_code == 403
+    change = client.put(setting, json={"value": "cfo", "reason": "Assign activation to the CFO"}, headers=admin)
+    assert change.status_code == 200, change.text
+    done = client.post("/api/vendors/S6/status", json={**body, "to": "active"}, headers=cfo)
+    assert done.status_code == 200, done.text
+
+
+def test_penny_drop_requires_an_explicit_company_setting(people: People) -> None:
+    p = people
+    cid = _candidate(p)["candidate_id"]
+    path = f"/api/suppliers/S1/bank-candidates/{cid}/verify"
+    form = {"method": "penny_drop"}
+    finance = p.h(p.finance, "Finance")
+
+    refused = client.post(path, data=form, files=PROOF, headers=finance)
+
+    assert refused.status_code == 422 and "cancelled_cheque, bank_letter" in refused.json()["detail"]
+    assert _paid_into(p).endswith("1111")
+    changed = client.put(
+        "/api/setup/policies/bank_verification_methods",
+        json={"value": "cancelled_cheque,bank_letter,penny_drop", "reason": "Allow documented penny drops"},
+        headers=p.h(p.admin, "Admin"),
+    )
+    assert changed.status_code == 200, changed.text
+    assert client.post(path, data=form, files=PROOF, headers=finance).status_code == 200

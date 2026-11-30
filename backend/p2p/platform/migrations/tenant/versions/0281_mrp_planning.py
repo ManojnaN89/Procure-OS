@@ -53,6 +53,8 @@ def upgrade() -> None:
             (item_code, location, effective_from desc, revision desc);
         alter table mrp_run add column input_snapshot jsonb, add column release_result jsonb;
         alter table mrp_line add column planning_result jsonb;
+        alter table production_order add column project_code text references project(code);
+        insert into role_permission (role, action) values ('Planner', 'mrp.firm') on conflict do nothing;
         alter table material_requirement add column project_code text references project(code),
             add column mrp_line_no integer, add column mrp_demand_ref text;
         alter table material_request_line add column project_code text references project(code);
@@ -107,6 +109,8 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    op.execute("delete from role_permission where role = 'Planner' and action = 'mrp.firm'")
+    op.drop_column("production_order", "project_code")
     op.drop_table("mrp_exception")
     op.drop_table("mrp_firm_order")
     op.drop_column("material_request_line", "project_code")

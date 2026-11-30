@@ -11,8 +11,10 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 from test_approvals import _org
 
-from p2p.agents import ai_digest, ai_feed, ai_insights, assistant, capabilities, recommendations
-from p2p.platform import autopilot_ai_api, routing, tenants
+from p2p import cli
+from p2p.agents import ai_digest, ai_feed, ai_insights, ai_jobs, assistant, autopilot, capabilities, recommendations
+from p2p.agents.autopilot_policy import policy_in_force
+from p2p.platform import autopilot_ai_api, routing, tenants, users, worker
 from p2p.platform.sod import Actor
 
 NOW = datetime(2026, 11, 6, 4, tzinfo=UTC)
@@ -103,6 +105,151 @@ def _decide(db, slug, rec, *, uid=101, revision=1, action="accept", changes=None
         now=NOW,
         forecast_only=True,
     )
+
+
+def test_admin_records_a_synthetic_run_then_enables_a_seeded_capability(ai_company, monkeypatch):
+    db, slug = ai_company
+    assert all(not capabilities.policy_at(db, key, TODAY)["enabled"] for key in capabilities.AI_KEYS)
+    assert all(capabilities.policy_at(db, key, TODAY)["parameters"] for key in capabilities.AI_KEYS)
+    admin = users.create_user(slug, f"dir{slug}@x.example", "synthetic-admin-password", "Director", "Admin")
+    db.execute(text("insert into org_setting (key, value) values ('ai_monthly_cost_cap_usd', '5')"))
+    db.commit()
+
+    monkeypatch.setattr(autopilot_ai_api, "business_now", lambda: NOW)
+    app = FastAPI()
+    app.include_router(autopilot_ai_api.router)
+    app.dependency_overrides[routing.tenant_context] = lambda: _ctx(slug, admin, "Admin")
+    client = TestClient(app)
+    path = "/api/ai/setup/capabilities/feed.read"
+    seeded = client.get(path).json()
+    result = {"eval_id": "synthetic-run-1", "score": "1", "fixture_ref": "synthetic:feed"}
+    body = {
+        "enabled": True,
+        "parameters": seeded["parameters"],
+        "expected_revision": seeded["revision"],
+        "effective_from": TODAY.isoformat(),
+        "reason": "Synthetic evaluation passed",
+        "evidence": {
+            **result,
+            "target": "1",
+            "owner_id": admin,
+            "permission_test_ref": "synthetic:permission",
+            "tracing": True,
+            "switch_off_tested": True,
+        },
+    }
+    enable_headers = {"Idempotency-Key": "enable"}
+    assert client.put(path, json=body, headers=enable_headers).json()["code"] == "readiness"
+    record_headers = {"Idempotency-Key": "record"}
+    recorded = client.post(f"{path}/eval-results", json=result, headers=record_headers)
+    assert recorded.status_code == 200 and recorded.json() == result
+    assert client.post(f"{path}/eval-results", json=result, headers=record_headers).json() == result
+    conflict = client.post(
+        f"{path}/eval-results", json={**result, "score": "0"}, headers={"Idempotency-Key": "replace"}
+    )
+    assert conflict.status_code == 409
+    enabled = client.put(path, json=body, headers=enable_headers)
+    assert enabled.status_code == 200 and enabled.json()["enabled"]
+    assert capabilities.require_policy(db, "feed.read", TODAY)["enabled"]
+    assert db.execute(text("select count(*) from audit_event where action = 'ai.eval.record'")).scalar_one() == 1
+    assert (
+        cli.main(
+            [
+                "capability",
+                "record-eval",
+                slug,
+                "feed.read",
+                "--eval-id",
+                result["eval_id"],
+                "--score",
+                result["score"],
+                "--fixture-ref",
+                result["fixture_ref"],
+                "--as",
+                f"dir{slug}@x.example",
+            ]
+        )
+        == 0
+    )
+
+
+def test_company_jobs_repeat_and_autopilot_transition_wakes_the_feed(control_db):
+    slug = "ai" + uuid4().hex[:8]
+    created = tenants.create_tenant(slug)
+    assert created.ok, created.error
+
+    def queued():
+        with tenants.control_engine().connect() as control:
+            return control.execute(
+                text("select kind, payload from job where tenant_slug = :slug and status = 'queued'"), {"slug": slug}
+            ).all()
+
+    kinds = {ai_jobs.FEED, ai_jobs.MONITOR, ai_jobs.DIGEST}
+    assert {row.kind for row in queued()} == kinds
+    worker.run_once(now=NOW, tenant=slug)
+    tomorrow = (TODAY + timedelta(days=1)).isoformat()
+    assert {row.kind for row in queued() if tomorrow in row.payload.values()} == kinds
+
+    with Session(routing.engine_for(slug)) as db:
+        _policy(db, "feed.read", {"page_default": 20, "page_max": 100})
+        _policy(db, "monitor.stuck", {"wait_days": 2, "escalate_days": 1})
+        db.execute(text("update ai_capability set enabled = true where code = 'monitoring'"))
+        ai_jobs.monitor_after(db, TODAY, discrepancy=True)
+        assert any(
+            row.kind == ai_jobs.MONITOR
+            and row.payload["business_date"] == TODAY.isoformat()
+            and not row.payload["recurring"]
+            for row in queued()
+        )
+        decision = autopilot._write(
+            db,
+            "po.draft",
+            "synthetic-case",
+            "attempt",
+            {"type": "po", "ref": "PO-12", "version": 1},
+            NOW,
+            policy_in_force(db, TODAY),
+            "stop",
+            "no_budget",
+            "Synthetic hold",
+            [],
+        )
+        db.commit()
+        worker.run_once(now=NOW + timedelta(seconds=10), tenant=slug)
+        assert (
+            db.execute(
+                text("select why from ai_feed_entry where source_key = :key"), {"key": f"autopilot:{decision.log_id}"}
+            ).scalar_one()
+            == "no_budget"
+        )
+
+
+def test_recomputed_forecast_card_increments_revision_and_refuses_old_clicks(ai_company):
+    db, slug = ai_company
+    _policy(db, "forecast.demand", FORECAST)
+    _history(db)
+    old_id = _forecast(db, slug)["rows"][0]["recommendation_id"]
+    old, _, _ = recommendations.card(db, _ctx(slug), old_id)
+    assert old["revision"] == 1
+
+    db.execute(
+        text("""
+        insert into stock_movement (id, item_code, location_code, date, type, qty)
+        values ('issue:additional', 'TB', 'A', date '2026-09-15', 'issue', 10)
+        """)
+    )
+    new_id = _forecast(db, slug)["rows"][0]["recommendation_id"]
+    new, _, _ = recommendations.card(db, _ctx(slug), new_id)
+    assert new["revision"] == 2
+    repeat_id = _forecast(db, slug)["rows"][0]["recommendation_id"]
+    repeat, _, _ = recommendations.card(db, _ctx(slug), repeat_id)
+    assert repeat["revision"] == new["revision"]
+
+    for rec_id in (old_id, repeat_id):
+        with pytest.raises(capabilities.AIError) as stale:
+            _decide(db, slug, rec_id, revision=old["revision"])
+        assert (stale.value.status, stale.value.code) == (409, "stale")
+    assert _decide(db, slug, repeat_id, revision=repeat["revision"])["status"] == "accepted"
 
 
 def test_planner_accepts_or_changes_a_forecast_after_it_is_generated(ai_company, monkeypatch):

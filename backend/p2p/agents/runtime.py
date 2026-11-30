@@ -206,6 +206,7 @@ class AgentRuntime:
                 {"w": f"proposal {proposal_id}", "i": run_id},
             )
             self.db.commit()
+            self._project_feed(run_id)
             return RunOutcome("waiting", thread_id, run_id, None, proposal_id)
         self._finish(run_id, "done", out.get("result"))
         return RunOutcome("done", thread_id, run_id, out.get("result"))
@@ -380,3 +381,10 @@ class AgentRuntime:
             {"s": status, "r": result, "n": datetime.now(UTC), "i": run_id},
         )
         self.db.commit()
+        self._project_feed(run_id)
+
+    def _project_feed(self, run_id: int) -> None:
+        from p2p.agents import ai_jobs  # noqa: PLC0415
+        from p2p.formulas.calendar import business_now  # noqa: PLC0415
+
+        ai_jobs.project_after(self.db, self.tenant, "agent", run_id, business_now())

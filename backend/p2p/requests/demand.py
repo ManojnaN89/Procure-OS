@@ -28,10 +28,11 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from p2p.formulas.calendar import business_now
 from p2p.masters.importer import ImportReport, Problem, read_table
 from p2p.platform import audit, company_state, tenants
 from p2p.platform.sod import Actor
-from p2p.requests import material, reservation
+from p2p.requests import demand_list, material, reservation
 from p2p.requests.demand_changes import Applier, Change, classify
 from p2p.requests.demand_files import KINDS, TEMPLATES, DemandFile, Reference, check_qty, status_of
 
@@ -328,6 +329,8 @@ def import_demand(
         report.material_requests = material.make_requests(db, actor)
         why = f"the ERP's demand changed (import {import_id})"
         reservation.stock_rose(db, tenant, sorted(applier.released), why=why)
+        if tenant:
+            demand_list.process_planning(db, tenant, now=business_now(), import_id=import_id)
         if report.material_requests or applier.to_check:
             # the check runs by itself on new demand (D-3); it is a proposal the storekeeper confirms (D-4)
             material.store_check(

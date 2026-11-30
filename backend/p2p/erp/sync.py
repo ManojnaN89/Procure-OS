@@ -30,6 +30,7 @@ from p2p.masters import bom_import
 from p2p.platform import audit, settings, tenants
 from p2p.platform.sod import Actor
 from p2p.receiving import stock as stock_service
+from p2p.requests import demand_list
 
 DEFAULT_NAME = "ERP"  # a company that names no connection gets its system's own word, never a demo's
 DEFAULT_SYSTEMS = {"simulated": SimulatedErp.system, "sftp": FolderErp.system, "api": RestErp.system}
@@ -555,6 +556,12 @@ def sync(
             )
             db.commit()
             result = run_detail(db, run_id)
+        if tenant and any(
+            result["entities"].get(entity, {}).get("accepted")
+            for entity in ("production_plan", "production_order_line", "mrp_results", "erp_purchase_requests")
+        ):
+            # Advance only once the sync's demand and freshness facts are both committed.
+            demand_list.process_planning(db, tenant, now=clock or business_now(), source_system=system)
         if (
             tenant
             and modes["mrp"] == "local"

@@ -155,6 +155,38 @@ def test_a_scheduled_slot_survives_duplicate_delivery_and_manual_sync(shop: Shop
     assert queued == 1
 
 
+def test_an_erp_job_delivered_before_its_slot_keeps_the_schedule(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Given a 05:00 IST daily sync and a worker clock pinned before the delivered slot
+    first = datetime(2026, 11, 7, 23, 30, tzinfo=UTC)
+    pinned_now = first - timedelta(hours=1)
+    schedule = jobs.Schedule(1, "daily", time(5), "Asia/Kolkata", 1, date.min)
+    payload = {"connection_id": schedule.connection_id, "slot": first.isoformat(), "revision": schedule.revision}
+    connection = {"kind": "simulated", "config": {"scheduled_simulation": True}}
+    pull = Mock()
+    enqueue = Mock()
+    monkeypatch.setattr(jobs.routing, "engine_for", Mock(return_value=None))
+    monkeypatch.setattr(jobs, "policy", Mock(return_value=schedule))
+    monkeypatch.setattr(sync, "_connection", Mock(return_value=connection))
+    monkeypatch.setattr(sync, "sync", pull)
+    monkeypatch.setattr(worker, "enqueue", enqueue)
+
+    # When the worker delivers the slot early
+    worker.HANDLERS[jobs.JOB](worker.JobContext(1, "apex", payload, pinned_now))
+
+    # Then no pull runs early, and the next daily slot is queued under its own key
+    next_slot = first + timedelta(days=1)
+    successor = {**payload, "slot": next_slot.isoformat()}
+    pull.assert_not_called()
+    enqueue.assert_called_once_with(
+        "apex", jobs.JOB, successor, next_slot, key=f"connection:1:1:{next_slot.isoformat()}"
+    )
+
+    # When the successor is delivered on time, its pull runs for that slot
+    worker.HANDLERS[jobs.JOB](worker.JobContext(2, "apex", successor, next_slot))
+    assert pull.call_count == 1
+    assert pull.call_args.kwargs["scheduled_for"] == next_slot
+
+
 def test_erp_receipt_changes_are_refused_and_explicit_reversal_is_idempotent(shop: Shop) -> None:
     # Given an ERP-owned receiving stage and an existing ERP order
     _write(shop.folder, pos=OPEN_POS)

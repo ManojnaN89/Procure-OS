@@ -115,7 +115,7 @@ class Change:
 def stored_view(f: DemandFile, rec: dict[str, Any], count: Decimal | None = None) -> dict[str, Any]:
     """A stored or sent record as a change shows it (a joiner row by its number of joiners)."""
     out: dict[str, Any] = {"qty": format_qty(count if count is not None else rec["qty"]), "status": _state(rec)}
-    for col in ("need_by", "unit", "basis", "location_code", "customer", "period"):
+    for col in ("need_by", "unit", "basis", "location_code", "customer", "period", "project_code"):
         if rec.get(col) is not None:
             out[col] = _show(rec[col])
     if f.kind == "demand_plan":
@@ -170,6 +170,8 @@ def _what(f: DemandFile, pairs: list[tuple[dict[str, Any], dict[str, Any]]]) -> 
     if f.kind == "production_order":
         if old["qty"] != new["qty"]:
             what.append("header_qty")
+        if old["project_code"] != new["project_code"]:
+            what.append("project_code")
     else:
         qty = rules.qty_change(
             sum((Decimal(o["base_qty"]) for o, _ in pairs), ZERO), sum((Decimal(n["base_qty"]) for _, n in pairs), ZERO)
@@ -316,8 +318,8 @@ class Applier:
     def _header(self, change: Change) -> None:
         old, new = change.pairs[0]
         self.db.execute(
-            text("update production_order set qty = :q, need_by = :n, status = :s where id = :i"),
-            {"q": new["qty"], "n": new["need_by"], "s": new["status"], "i": old["id"]},
+            text("update production_order set qty = :q, need_by = :n, status = :s, project_code = :p where id = :i"),
+            {"q": new["qty"], "n": new["need_by"], "s": new["status"], "p": new["project_code"], "i": old["id"]},
         )
         if new["status"] == "cancelled":
             reqs = self._requirements("production_order_id = :o and status <> 'cancelled'", o=old["id"])

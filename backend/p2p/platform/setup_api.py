@@ -26,6 +26,7 @@ from p2p.agents import autonomy, planning
 from p2p.approvals.rules import chain_roles
 from p2p.formulas.calendar import business_today
 from p2p.invoices import tolerances as tolerance_versions
+from p2p.masters import supplier_status, suppliers
 from p2p.orders import document
 from p2p.platform import audit, checklist, profiles, readiness, routing, setting_changes, tenants, users
 from p2p.platform.permissions import need_any, require
@@ -77,6 +78,7 @@ PERMISSIONS: dict[str, str] = {
     "price.standard": "Set an item's standard price versions",
     "grn.create": "Receive and inspect goods",
     "grn.inspect": "Inspect goods",
+    "receipt.reconcile": "Reconcile cases from recorded receipts",
     "grn.unordered_approve": "Approve goods received without an order",
     "stock.view": "See stock",
     "stock.issue": "Issue stock for use",
@@ -88,6 +90,7 @@ PERMISSIONS: dict[str, str] = {
     "master.view": "See the master data: items, bills of material, suppliers, contracts and places",
     "mrp.run": "Run MRP over the open demand",
     "mrp.release": "Release what MRP plans to buy to the store's check",
+    "mrp.firm": "Firm and unfirm planned MRP orders",
     "admin.erp": "Set up the ERP connection and run its sync",
     "invoice.view": "See invoices",
     "invoice.book": "Enter invoices",
@@ -472,12 +475,22 @@ POLICIES: dict[str, tuple[str, str, str, str, str, float | None, float | None, t
         (),
     ),
     "supplier_document_warn_days": ("org", "int", "Warn before a document expires (days)", "", "30", 0, 365, ()),
+    supplier_status.ACTIVATION_ROLE: (
+        "org",
+        "choice",
+        "Supplier activation role",
+        "Use a role code from Approver roles. The person must also have the supplier activation permission.",
+        supplier_status.DEFAULT_ACTIVATION_ROLE,
+        None,
+        None,
+        (),
+    ),
     "bank_verification_methods": (
         "org",
         "list",
         "Ways a supplier bank account may be verified",
         "Comma-separated, for example cancelled_cheque, bank_letter, penny_drop",
-        "cancelled_cheque,bank_letter,penny_drop",
+        suppliers.DEFAULT_METHODS,
         None,
         None,
         (),
@@ -568,7 +581,7 @@ POLICIES: dict[str, tuple[str, str, str, str, str, float | None, float | None, t
         "int",
         "Receiving buffer (working days)",
         "Supply counts for a need only when it is usable by it: the arrival plus this many working days of receiving and "
-        "inspection (rule D-5, used by the store check and MRP)",
+        "inspection (rule D-5, used by the store check and need check)",
         "0",
         0,
         10,
@@ -1088,7 +1101,9 @@ def _role_permission(db: Session, actor: Actor, args: dict[str, Any], reason: st
         if not ADMIN_REQUIRED <= wanted:
             raise _422(f"Admin must keep {', '.join(sorted(ADMIN_REQUIRED))}, or nobody could run the setup")
         business = sorted(
-            a for a in wanted if not a.startswith(("admin.", "audit.")) and not a.endswith(".view")
+            a
+            for a in wanted
+            if not a.startswith(("admin.", "audit.")) and not a.endswith(".view") and a != "receipt.reconcile"
         )  # seeing is allowed
         if business:
             raise _422(f"Admin is a setup role and cannot take part in the purchase flow: {', '.join(business)}")
@@ -1507,6 +1522,10 @@ MAILBOXES = (
 
 
 def _stored(db: Session, store: str, key: str) -> str | None:
+    if store == "app" and key == "receiving_buffer_days":
+        legacy = _stored(db, "org", key)
+        if legacy:
+            return legacy
     table = "org_setting" if store == "org" else "app_setting"
     value = db.execute(text(f"select value from {table} where key = :k"), {"k": key}).scalar()  # noqa: S608 - fixed table names
     return None if value is None else str(value)
@@ -1520,10 +1539,19 @@ def _last_change(db: Session, area: str, key: str) -> dict[str, Any] | None:
     return {"at": _iso(r[0]), "by": r[1], "reason": r[2]} if r else None
 
 
+def _activation_roles(db: Session) -> tuple[str, ...]:
+    roles = db.execute(
+        text("select role from approver_role where source in ('designation', 'department_head', 'department_head_of')")
+    ).scalars()
+    return tuple(sorted({supplier_status.DEFAULT_ACTIVATION_ROLE, *roles}))
+
+
 @router.get("/policies")
 def list_policies(db: Db, ctx: SettingsAdmin) -> dict[str, Any]:
     settings = []
     for key, (store, kind, label, help_, default, low, high, choices) in POLICIES.items():
+        if key == supplier_status.ACTIVATION_ROLE:
+            choices = _activation_roles(db)
         value = _stored(db, store, key)
         settings.append(
             {
@@ -1577,6 +1605,8 @@ def _policy(db: Session, actor: Actor, args: dict[str, Any], reason: str, apply:
     if spec is None:
         raise HTTPException(404, f"there is no policy '{key}'")
     store, kind, label, _, default, low, high, choices = spec
+    if key == supplier_status.ACTIVATION_ROLE:
+        choices = _activation_roles(db)
     optional = default == "" and not str(body.value).strip()  # a setting whose default is empty can be emptied again
     check = TEXT_CHECKS.get(key, templates.problems)
     value = "" if optional else _validate(kind, body.value, low, high, choices, label, check)
@@ -1615,6 +1645,8 @@ def _write_policy(
             {"k": key, "v": value},
         )
     else:
+        if key == "receiving_buffer_days":
+            db.execute(text("delete from org_setting where key = :k"), {"k": key})
         db.execute(
             text(
                 "insert into app_setting (key, value) values (:k, :v) on conflict (key) do update set value = :v, updated_at = now()"
