@@ -22,6 +22,11 @@ Ctx = Annotated[routing.TenantContext, Depends(routing.tenant_context)]
 Admin = Annotated[routing.TenantContext, Depends(permissions.require("admin.settings"))]
 Store = Annotated[routing.TenantContext, Depends(permissions.require_any("grn.create", "grn.inspect"))]
 RECEIVING = ("grn.create", "grn.inspect")
+CASE_OPERATORS = (*RECEIVING, "po.create", "po.approve", "receipt.reconcile")
+CaseReader = Annotated[
+    routing.TenantContext,
+    Depends(permissions.require_any("request.view_own", *CASE_OPERATORS, what="read receipt progress")),
+]
 
 
 class PolicyInput(BaseModel):
@@ -125,14 +130,20 @@ def due_today(
 
 def _visible(db: Session, user_id: int, row: dict[str, Any]) -> bool:
     requester = org_code_of(db, user_id)
-    return (requester is not None and requester == row["requester"]) or any(
+    return (
+        requester is not None
+        and requester == row["requester"]
+        and permissions.can(
+            db, user_id, "request.view_own", location=row["ship_to_location"], department=row["department"]
+        )
+    ) or any(
         permissions.can(db, user_id, action, location=row["ship_to_location"], department=row["department"])
-        for action in (*RECEIVING, "po.create", "po.approve", "receipt.reconcile")
+        for action in CASE_OPERATORS
     )
 
 
 @router.get("/api/autopilot/cases/{case_key}/receipt")
-def case_receipt(case_key: str, db: Db, ctx: Ctx) -> dict[str, Any]:
+def case_receipt(case_key: str, db: Db, ctx: CaseReader) -> dict[str, Any]:
     rows = [r for r in autopilot_receipts.allocations(db, case_key=case_key) if _visible(db, ctx.user_id, r)]
     if not rows:
         raise HTTPException(404, "Receipt case not found.")

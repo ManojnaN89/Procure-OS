@@ -100,6 +100,7 @@ def record(
     invoice_no: str | None = None,
     email_id: int | None = None,
     link: supplier_links.Link | None = None,
+    replay_link: bool = True,
     version: int | None = None,
     source_ref: str | None = None,
     supplier_code: str | None = None,
@@ -113,7 +114,7 @@ def record(
     if po is None:
         raise DispatchNoteError(f"{po_no} does not exist", 404)
     if link is not None:
-        row = supplier_links.check(db, link, lock=True, allow_recorded=True)
+        row = supplier_links.check(db, link, lock=True, allow_recorded=replay_link)
         version, source_ref, supplier_code = int(row["po_version"]), str(link.id), link.supplier_code
     if supplier_code is not None and supplier_code != po.supplier_code:
         raise DispatchNoteError(f"{po_no} does not exist", 404)

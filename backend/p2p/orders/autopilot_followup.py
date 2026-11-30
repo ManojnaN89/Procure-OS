@@ -81,6 +81,14 @@ def publish(
     return saved
 
 
+def managed(db: Session, on: date) -> bool:
+    """An explicit policy takes ownership of automation, including when that policy turns it off."""
+    from p2p.agents import autopilot_policy
+
+    policy = autopilot_policy.policy_in_force(db, on)
+    return policy.enabled or policy.created_by != "service:migration"
+
+
 def gate(
     db: Session,
     tenant: str,

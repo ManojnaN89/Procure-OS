@@ -72,7 +72,9 @@ def _sent(db: Session, po_no: str, version: int, kind: str, due: date) -> tuple[
     return [when for when, _ in rows], any(status == "queued" for _, status in rows)
 
 
-def due_reminders(db: Session, as_of: date) -> list[tuple[str, date, str, int, list[dict[str, Any]]]]:
+def due_reminders(
+    db: Session, as_of: date, *, legacy: bool = False
+) -> list[tuple[str, date, str, int, list[dict[str, Any]]]]:
     policy = autopilot_followup.policy_in_force(db, as_of)
     groups: dict[tuple[str, int, date], list[dict[str, Any]]] = {}
     for line in open_lines(db):
@@ -88,6 +90,8 @@ def due_reminders(db: Session, as_of: date) -> list[tuple[str, date, str, int, l
         if unshipped and deliveries.before_reminder_due(when, policy["delivery_reminder_before_days"], as_of, calendar):
             if not _sent(db, po_no, version, "before", when)[0]:
                 due.append((po_no, when, "before", 1, unshipped))
+        if legacy and any(ln["received_qty"] for ln in lines):
+            continue
         sent, pending = _sent(db, po_no, version, "overdue", when)
         if pending:
             continue
@@ -99,7 +103,8 @@ def due_reminders(db: Session, as_of: date) -> list[tuple[str, date, str, int, l
             slot = max(slot, calendar.add_working_days(sent[-1].astimezone(IST).date(), every))
         if as_of >= slot:
             kind = "stop" if len(sent) >= policy["delivery_overdue_max"] else "overdue"
-            due.append((po_no, when, kind, len(sent) + 1, lines))
+            if not legacy or kind != "stop":
+                due.append((po_no, when, kind, len(sent) + 1, lines))
     return due
 
 
@@ -139,7 +144,8 @@ def run(
     now = datetime.combine(as_of, (now or datetime.now(UTC)).astimezone(IST).timetz())
     policy = autopilot_followup.policy_in_force(db, as_of)
     company = db.execute(text("select coalesce(short_name, legal_name) from company limit 1")).scalar() or "Our company"
-    for po_no, when, kind, number, lines in due_reminders(db, as_of):
+    legacy = not autopilot_followup.managed(db, as_of)
+    for po_no, when, kind, number, lines in due_reminders(db, as_of, legacy=legacy):
         if dry_run:
             result.sent.append((po_no, kind, number))
             continue
@@ -147,7 +153,10 @@ def run(
         po = dict(db.execute(text("select * from po where no = :p for update"), {"p": po_no}).mappings().one())
         if int(po["version"]) != version:
             continue
-        current = next((group for group in due_reminders(db, as_of) if group[:4] == (po_no, when, kind, number)), None)
+        current = next(
+            (group for group in due_reminders(db, as_of, legacy=legacy) if group[:4] == (po_no, when, kind, number)),
+            None,
+        )
         if current is None:
             continue
         lines = current[4]
@@ -157,20 +166,22 @@ def run(
                 result.stops.append((po_no, "late_delivery"))
             continue
         obligation = f"{po_no}:{when}:{kind}"
-        decision = autopilot_followup.gate(
-            db,
-            tenant,
-            "delivery.remind",
-            po,
-            now=now,
-            obligation=obligation,
-            attempt_key=f"delivery:{po_no}:{version}:{when}:{kind}:{number}:{as_of}",
-            facts={"authenticated": True, "policy_revision": policy["revision"], "due_on": when},
-        )
-        if not decision["allowed"]:
-            result.stops.append((po_no, str(decision["reason_code"])))
-            db.commit()
-            continue
+        decision = None
+        if not legacy:
+            decision = autopilot_followup.gate(
+                db,
+                tenant,
+                "delivery.remind",
+                po,
+                now=now,
+                obligation=obligation,
+                attempt_key=f"delivery:{po_no}:{version}:{when}:{kind}:{number}:{as_of}",
+                facts={"authenticated": True, "policy_revision": policy["revision"], "due_on": when},
+            )
+            if not decision["allowed"]:
+                result.stops.append((po_no, str(decision["reason_code"])))
+                db.commit()
+                continue
         supplier = po["supplier_code"]
         contact = supplier_records.order_contact(db, str(supplier))
         if contact is None:
@@ -212,7 +223,8 @@ def run(
         db.execute(
             text("update delivery_reminder set message_id = :m where id = :i"), {"m": message_id, "i": inserted[0]}
         )
-        autopilot_followup.queue_mail(db, tenant, po, decision, message_id, now=now, obligation=obligation)
+        if decision is not None:
+            autopilot_followup.queue_mail(db, tenant, po, decision, message_id, now=now, obligation=obligation)
         emails.commit_and_send(db)  # the reminder row and its mail together; a refused mail is retried by the job
         result.sent.append((po_no, kind, number))
     db.commit()

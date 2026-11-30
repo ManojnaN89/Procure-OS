@@ -21,9 +21,10 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
+from p2p.agents import autopilot_policy
 from p2p.formulas.calendar import IST, business_today
 from p2p.formulas.money import format_inr, format_qty
-from p2p.orders import changes, confirmation, dispatch_notes, supplier_links, versions
+from p2p.orders import autopilot_followup, changes, confirmation, dispatch_notes, supplier_links, versions
 from p2p.platform import routing
 from p2p.platform.link_pages import Refused, bad_link, guard, open_company, page, refuse
 
@@ -348,7 +349,11 @@ def _answer(token: str, link: supplier_links.Link, form: dict[str, str]) -> HTML
     action = form.get("action", "")
     code = form.get("code", "").strip()[:12] or None
     with Session(routing.engine_for(link.tenant)) as db:
-        if action in ("accept", "change", "decline") and link.purpose == "respond":
+        if (
+            action in ("accept", "change", "decline")
+            and link.purpose == "respond"
+            and autopilot_policy.policy_in_force(db, business_today()).enabled
+        ):
             payload = {
                 "kind": action,
                 "reason": form.get("reason") or form.get("note"),
@@ -377,6 +382,27 @@ def _answer(token: str, link: supplier_links.Link, form: dict[str, str]) -> HTML
                 f"Order {link.po_no} accepted",
                 f"<p>Thank you. When you ship, <a href='/supplier/{escape(dispatch_token)}'>record a dispatch</a>.</p>",
             )
+        if action == "accept" and link.purpose == "respond":
+            dispatch_token, warnings = confirmation.accept_by_link(
+                db, link.tenant, link, _line_dates(form), form.get("note"), code
+            )
+            late = f"<p class=note>Noted: {escape('; '.join(warnings))}.</p>" if warnings else ""
+            return page(
+                f"Order {link.po_no} accepted",
+                f"<p>Thank you. The buyer has been told.</p>{late}<p>When you ship, record the dispatch here (we have "
+                f"emailed you this link too): <a href='/supplier/{escape(dispatch_token)}'>record a dispatch</a>.</p>",
+            )
+        if action in ("change", "decline") and link.purpose == "respond":
+            asked = [confirmation.Proposed("decline")] if action == "decline" else _asked(form)
+            if not asked:
+                raise confirmation.ConfirmationError("fill in at least one new date, quantity or price")
+            confirmation.answer_by_link(db, link.tenant, link, asked, form.get("reason"), code)
+            said = "that you cannot supply the order" if action == "decline" else "the change you asked for"
+            return page(
+                f"Order {link.po_no}",
+                f"<p>Thank you. The buyer has {escape(said)} and will reply by email. Until then the order stands as "
+                "it is.</p><p class=muted>You can close this page.</p>",
+            )
         if action == "dispatch" and link.purpose == "dispatch":
             return _record_dispatch(db, link, form)
     raise confirmation.ConfirmationError("this link cannot do that")
@@ -393,6 +419,7 @@ def _record_dispatch(db: Session, link: supplier_links.Link, form: dict[str, str
         db, link.tenant, link.po_no, quantities, shipped_on=shipped_on, actor=confirmation.supplier_actor(link.supplier_code),
         source="link", expected_on=_date(form.get("expected_on"), "the date expected"), vehicle=form.get("vehicle"),
         lr_no=form.get("lr_no"), invoice_no=form.get("invoice_no"), link=link,
+        replay_link=autopilot_followup.managed(db, business_today()),
     )  # fmt: skip
     rest = ""
     if done.partial and not done.replayed:
@@ -428,7 +455,10 @@ async def answer(token: str, request: Request) -> HTMLResponse:
                     return _form(token, link, str(exc), 409)
                 raise Refused(409, str(exc)) from None
             except (confirmation.ConfirmationError, dispatch_notes.DispatchNoteError) as exc:
-                raise Refused(getattr(exc, "status", 422), str(exc)) from None
+                with Session(routing.engine_for(link.tenant)) as db:
+                    if not autopilot_policy.policy_in_force(db, business_today()).enabled:
+                        return _form(token, link, str(exc), 409)
+                raise Refused(exc.status, str(exc)) from None
         except Refused as error:
             return refuse(error)
 
