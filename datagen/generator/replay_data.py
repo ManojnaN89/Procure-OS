@@ -21,7 +21,7 @@ import shutil
 import tempfile
 from collections import defaultdict
 from datetime import date, datetime, timedelta
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
@@ -109,6 +109,16 @@ def dataset_hash(out: Path) -> str:
         h.update(path.read_bytes())
         h.update(b"\0")
     return h.hexdigest()
+
+
+def po_total(qty: Decimal, price: Decimal, rate: Decimal, intra: bool) -> tuple[Decimal, Decimal, Decimal, Decimal]:
+    """A one-line PO: taxable half-up to paise, then each GST head half-up (CGST and SGST within the state, else IGST),
+    and the total with GST: (taxable, CGST, SGST, IGST) summed as the platform's order does."""
+    cent = Decimal("0.01")
+    taxable = (qty * price).quantize(cent, ROUND_HALF_UP)
+    half = (taxable * rate / 200).quantize(cent, ROUND_HALF_UP) if intra else Decimal(0)
+    igst = Decimal(0) if intra else (taxable * rate / 100).quantize(cent, ROUND_HALF_UP)
+    return taxable, half, igst, taxable + 2 * half + igst
 
 
 def write_rows(path: Path, header: str, rows: list[dict[str, Any]]) -> int:
@@ -570,13 +580,23 @@ class Window:
         approver = {"request": "the director (REQ-03)", "100000.00": "PO-01: the buyer issues it",
                     "100000.01": "PO-02: the purchase manager", "500000.00": "PO-02: the purchase manager",
                     "500000.01": "PO-03: the director"}  # fmt: skip
-        for pid, d, _item, _qty, what, value in p["tier"]:
+        for pid, d, item, qty, what, value in p["tier"]:
             if what == "request":
                 self.plant(pid, "tier", day_of(d), keys(self.edge_prs[pid]), "over_limit_request",
                            f"request of Rs {value} at the last price paid: {approver['request']}")
             else:
                 self.plant(pid, "tier", day_of(d), keys(self.edge_prs[pid]), "over_limit_po",
-                           f"PO of Rs {value} before GST: {approver[value]} (after the request's own approval)")
+                           f"PO total with GST of Rs {value} ({self.po_figures(item, qty, d)}): {approver[value]}, "
+                           "after the request's own approval")
+
+    def po_figures(self, item: str, qty: str, day: str) -> str:
+        """The tier PO's figures from the lowest quote in force on its requisition's day."""
+        live = [r for r in self.r["quote_spans"] if r[1] == item and r[2] <= day <= r[3]]
+        supplier, _, _, _, price, _ = min(live, key=lambda r: Decimal(r[4]))
+        intra = next(s["state_code"] for s in self.m["supplier"] if s["code"] == supplier) == self.m["location"][0]["state_code"]
+        taxable, half, igst, total = po_total(Decimal(qty), Decimal(price), Decimal(self.items[item]["gst_rate_after"]), intra)
+        gst = f"CGST {half} + SGST {half}" if intra else f"IGST {igst}"
+        return f"{supplier} {qty} x {price}: taxable {taxable} + {gst}"
 
     def open_order(self) -> dict[str, Any]:
         return self.placed["P-MAN-3"]["line"]
@@ -1617,19 +1637,25 @@ class Checker:
                 got = (Decimal(qty) * (last_paid(self.h["po"], self.h["po_line"], item, iso(day)) or Decimal(0))).quantize(Decimal("0.01"))
                 self.expect(pid, "over_limit_request")
             else:
-                prices = []
+                lowest = []
                 for k in range(11):
                     on = iso(day + timedelta(days=k))
-                    book = [Decimal(r["unit_price"]) for r in self.f["quote_book"] if r["item_code"] == item and r["valid_from"] <= on <= r["valid_to"] and r["replies"] == "yes"]
+                    book = [r for r in self.f["quote_book"] if r["item_code"] == item and r["valid_from"] <= on <= r["valid_to"] and r["replies"] == "yes"]
                     if len(book) < 3:
                         self.bad(f"{pid}: fewer than three quotes for {item} on {on}")
-                    prices.append(min(book, default=Decimal(0)))
-                if len(set(prices)) != 1:
+                        return
+                    best = min(book, key=lambda r: Decimal(r["unit_price"]))
+                    lowest.append((best["supplier_code"], best["unit_price"]))
+                if len(set(lowest)) != 1:
                     self.bad(f"{pid}: the lowest quote changes within ten days of the requisition")
-                got = (Decimal(qty) * prices[0]).quantize(Decimal("0.01"))
+                got = po_total(Decimal(qty), Decimal(lowest[0][1]), Decimal(self.items[item]["gst_rate_after"]),
+                               self.supplier_state(lowest[0][0]) == self.m["location"][0]["state_code"])[3]
                 self.expect(pid, "over_limit_po")
             if got != Decimal(value):
                 self.bad(f"{pid}: comes to Rs {got}, not {value}")
+
+    def supplier_state(self, code: str) -> str:
+        return next(s["state_code"] for s in self.m["supplier"] if s["code"] == code)
 
     def contracts(self) -> None:
         """Every contract keeps room for all the window could ask of it at its prices."""

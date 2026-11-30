@@ -10,7 +10,7 @@ import shutil
 import sys
 from collections.abc import Callable
 from datetime import datetime
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from typing import Any
 
@@ -215,7 +215,9 @@ def test_the_tier_edges_and_the_stock_edges_come_out_exactly(dataset: Path) -> N
             for r in book
             if r["item_code"] == line["item_code"] and r["valid_from"] <= day <= r["valid_to"]
         ]
-        assert (Decimal(line["qty"]) * min(live)).quantize(Decimal("0.01")) == Decimal(value), pid
+        taxable = (Decimal(line["qty"]) * min(live)).quantize(Decimal("0.01"), ROUND_HALF_UP)
+        half = (taxable * 18 / 200).quantize(Decimal("0.01"), ROUND_HALF_UP)  # 18% within Maharashtra: CGST and SGST
+        assert taxable + 2 * half == Decimal(value), pid  # the tiers judge the total with GST
     (tier1,) = _pr_lines(dataset, planted["P-TIER-1"]["refs"])
     assert Decimal(tier1["qty"]) * Decimal("1000.0001") == Decimal("100000.01")
     stock = {r["item_code"]: Decimal(r["qty"]) for r in _rows(dataset / "master" / "stock_opening.csv")}
