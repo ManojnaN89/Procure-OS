@@ -53,6 +53,7 @@ def load_handlers() -> None:
         ai_digest,
         ai_feed,
         ai_insights,
+        autonomy,
         capabilities,
         intake,
         planning,
@@ -67,7 +68,16 @@ def load_handlers() -> None:
     )
     from p2p.orders import closure  # noqa: F401, PLC0415 - the daily order closure check
     from p2p.orders import jobs as order_jobs  # noqa: F401, PLC0415
-    from p2p.platform import alerts, emails, events, exception_cases, notifications, outbox, setting_changes, tasks  # noqa: F401, PLC0415
+    from p2p.platform import (  # noqa: F401, PLC0415
+        alerts,
+        emails,
+        events,
+        exception_cases,
+        notifications,
+        outbox,
+        setting_changes,
+        tasks,
+    )
     from p2p.requests import jobs  # noqa: F401, PLC0415
     from p2p.sourcing import jobs as sourcing_jobs  # noqa: F401, PLC0415
     from p2p.sourcing import reminders  # noqa: F401, PLC0415

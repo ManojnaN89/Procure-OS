@@ -507,19 +507,20 @@ const VendorsView = {
   },
 
   async identity(box, id, supplier, profile) {
-    if (!box || !supplier.identity || !(supplier.identity.prospect || supplier.identity.checked || (supplier.identity.flags || []).length)) return;
+    const needsCheck = ["draft", "prospect"].includes(supplier.status);
+    if (!box || !supplier.identity || !(needsCheck || supplier.identity.checked || (supplier.identity.flags || []).length)) return;
     const identity = supplier.identity;
     const files = (profile && profile.files) || {};
     const proofs = (supplier.documents && supplier.documents.on_file || []).filter((document) => files[String(document.id)]);
     let methods = [];
-    if (identity.prospect && !identity.checked && supplier.can_check_identity) {
+    if (needsCheck && !identity.checked && supplier.can_check_identity) {
       try { methods = (await API.getJSON(`/api/vendors/${encodeURIComponent(id)}/identity`)).methods || []; } catch { /* the check form is left out */ }
     }
     if (!document.body.contains(box)) return;
     const flags = identity.flags || [];
     box.innerHTML = UI.card({
       title: "Identity check",
-      sub: identity.checked ? `Checked by ${this.esc(identity.checked_by)} on ${this.esc(formatDate(identity.checked_at))}` : "An independent person checks a prospect before its quote counts.",
+      sub: identity.checked ? `Checked by ${this.esc(identity.checked_by)} on ${this.esc(formatDate(identity.checked_at))}` : "An independent person checks the supplier's identity before activation.",
       body: `${identity.checked ? `<p>${this.esc(String(identity.method || "").replace(/_/g, " "))} · proof ${this.esc((identity.documents || []).join(", ") || "none")}${identity.note ? ` · ${this.esc(identity.note)}` : ""}</p>` : ""}
         ${identity.registered_by ? `<p class="help">Registered by ${this.esc(identity.registered_by)}. They do not check its identity or clear its flags.</p>` : ""}
         ${flags.length ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Flag</th><th>Matched with</th><th>What matched</th><th>State</th></tr></thead><tbody>${flags.map((flag) => `<tr>
@@ -679,39 +680,37 @@ const VendorsView = {
 
   statusDecision(box, id, supplier) {
     if (!box) return;
-    const transitions = ({ draft: [["active", "Activate"]], active: [["blocked", "Block"], ["draft", "Put under review"]], blocked: [["active", "Reactivate"]], prospect: [["active", "Activate"], ["blocked", "Block"]] })[supplier.status] || [];
+    const isActivation = (value) => value === "active" && ["draft", "prospect"].includes(supplier.status);
     const pending = supplier.pending_change;
-    // one bar for every role: the fields and button belong to a person who may propose, the bar belongs to the page
-    const canChange = supplier.can_propose && !pending && transitions.length > 0;
+    const transitions = (({ draft: [["active", "Activate"]], active: [["blocked", "Block"], ["draft", "Put under review"]], blocked: [["active", "Reactivate"]], prospect: [["active", "Activate"], ["blocked", "Block"]] })[supplier.status] || [])
+      .filter(([value]) => isActivation(value) ? supplier.can_activate : supplier.can_propose && !pending);
+    const canChange = transitions.length > 0;
     const actions = canChange
       ? `<label class="field" for="supplierStatusTo"><span>Requested status</span><select id="supplierStatusTo">${transitions.map(([value, label]) => `<option value="${value}">${label}</option>`).join("")}</select></label>
          <label class="field" for="supplierStatusReason"><span>Reason</span><input id="supplierStatusReason" required></label>`
       : "";
-    const buttons = canChange ? '<button type="button" class="btn btn-primary" id="sendSupplierStatus">Send for approval</button>' : "";
-    const note = !supplier.can_propose
-      ? "You do not have permission to propose a supplier status change."
-      : pending
-        ? "A change is waiting for approval. Nothing can be proposed again until it is decided."
-        : transitions.length
-          ? "Another person with the right permission approves this change."
-          : "No status change is available for the current state.";
+    const buttons = canChange ? '<button type="button" class="btn btn-primary" id="sendSupplierStatus"></button>' : "";
+    const note = canChange ? "" : "No status change is available.";
     box.innerHTML = UI.card({
       title: "Supplier status",
-      sub: "A status change is a proposal. It never applies itself.",
       body: `${pending ? UI.callout("warning", "Waiting for approval", `${this.esc(pending.summary)}. Approve it in the <a href="/admin/approvals">Admin approvals</a> screen.`) : ""}
         ${UI.decisionBar({ label: "Supplier status decision", note, fields: actions, actions: buttons })}
         <div id="supplierStatusNote" class="field-error" role="alert"></div>`,
     });
     const send = box.querySelector("#sendSupplierStatus");
     if (!send) return;
+    const status = box.querySelector("#supplierStatusTo");
+    const label = () => { send.textContent = isActivation(status.value) ? "Activate supplier" : "Send for approval"; };
+    status.addEventListener("change", label);
+    label();
     send.addEventListener("click", async () => {
       const reason = box.querySelector("#supplierStatusReason").value.trim();
       const note = box.querySelector("#supplierStatusNote");
       if (!reason) { note.textContent = "A reason is needed."; return; }
       send.disabled = true;
-      const result = await API.postJSON(`/api/vendors/${encodeURIComponent(id)}/status`, { to: box.querySelector("#supplierStatusTo").value, reason }).catch(() => ({ ok: false, data: { detail: "The server could not be reached." } }));
+      const result = await API.postJSON(`/api/vendors/${encodeURIComponent(id)}/status`, { to: status.value, reason }).catch(() => ({ ok: false, data: { detail: "The server could not be reached." } }));
       if (!result.ok) { note.textContent = result.data.detail || "The status change was not sent."; send.disabled = false; return; }
-      UI.toast(`Sent for approval (proposal ${result.data.proposal_id}).`, "success");
+      UI.toast(result.data.status === "active" ? "Supplier activated." : `Sent for approval (proposal ${result.data.proposal_id}).`, "success");
       this.detail(document.getElementById("appContent"), id);
     });
   },

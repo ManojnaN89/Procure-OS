@@ -9,7 +9,7 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from p2p.agents import autopilot, autopilot_capacity
+from p2p.agents import autonomy, autopilot, autopilot_capacity
 from p2p.agents.autopilot_policy import business_date, lock_switch, policy_in_force, require_tenant
 from p2p.approvals import budget, budget_periods, rules
 from p2p.approvals.workflow import org_code_of
@@ -519,7 +519,7 @@ def claim(db: Session, tenant: str, entry: dict[str, Any], now: datetime) -> boo
         if policy.po_mode != "local":
             return False
         if row["capacity_ref"] is not None and row["external_at"] is not None:
-            if lock_switch(db) or not policy.enabled or policy.trial_mode:
+            if autonomy.switch_is_on(db) or not policy.enabled or policy.trial_mode:
                 return False
         if row["capacity_ref"] is not None and row["external_at"] is None:
             decision = _gate(db, tenant, po, row, now, "po.send")

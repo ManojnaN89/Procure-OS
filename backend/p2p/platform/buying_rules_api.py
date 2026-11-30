@@ -98,6 +98,11 @@ def _plain(values: dict[str, Any]) -> dict[str, str | None]:
     return {k: None if v is None else format(D(v).normalize(), "f") for k, v in values.items()}
 
 
+def _decimal_values(values: dict[str, Any]) -> dict[str, Decimal | None]:
+    """Compare numbers directly and keep the existing decimal text in history."""
+    return {k: None if v is None else D(v) for k, v in _plain(values).items()}
+
+
 # ---- the buying route ----------------------------------------------------------------------------
 
 
@@ -138,8 +143,8 @@ def _buying_route(db: Session, actor: Actor, args: dict[str, Any], reason: str, 
         raise _422(f"there is no item category {category}")
     _check_start(db, "buying_route_rule", body.effective_from, "category_code is not distinct from :c", c=category)
     old = route.in_force_row(db, category, body.effective_from)
-    before = _plain({k: old[k] for k in ROUTE_FIELDS}) if old else None
-    after = _plain(dict(body.values))
+    before = _decimal_values({k: old[k] for k in ROUTE_FIELDS}) if old else None
+    after = _decimal_values(dict(body.values))
     key = category or "company"
     try:
         if apply:
@@ -210,10 +215,10 @@ def _supplier_selection(db: Session, actor: Actor, args: dict[str, Any], reason:
     if weights.total != 100:
         raise _422(f"the weights must add up to 100; they add up to {format(weights.total.normalize(), 'f')}")
     old = selection_rule.rule_for(db, body.effective_from)
-    new = {**body.model_dump(exclude={"reason", "effective_from"}), "weights": _plain(dict(body.weights))}
+    new = {**body.model_dump(exclude={"reason", "effective_from"}), "weights": _decimal_values(dict(body.weights))}
     before = {
         "method": old.method,
-        "weights": _plain(
+        "weights": _decimal_values(
             {
                 "price": old.weights.price,
                 "delivery": old.weights.delivery,
@@ -276,8 +281,8 @@ def _touchless(db: Session, actor: Actor, args: dict[str, Any], reason: str, app
     body = TouchlessVersion.model_validate(args)
     _check_start(db, "touchless_rule", body.effective_from)
     old = touchless.rule_for(db, body.effective_from)
-    before = _plain({"value_limit": old.value_limit, "price_pct": old.price_pct})
-    after = _plain({"value_limit": body.value_limit, "price_pct": body.price_pct})
+    before = _decimal_values({"value_limit": old.value_limit, "price_pct": old.price_pct})
+    after = _decimal_values({"value_limit": body.value_limit, "price_pct": body.price_pct})
     try:
         if apply:
             record_history(db, actor, "touchless_rule", "company", before, after, reason)
@@ -372,8 +377,8 @@ def _forward_buy(db: Session, actor: Actor, args: dict[str, Any], reason: str, a
         scope,
     ).mappings().first()  # fmt: skip
     label = body.item_code and f"{body.item_code}{'@' + body.location_code if body.location_code else ''}"
-    before = {k: None if old is None or old[k] is None else str(old[k]) for k in FORWARD_FIELDS}
-    after = {k: None if values[k] is None else str(values[k]) for k in FORWARD_FIELDS}
+    before = {k: None if old is None else old[k] for k in FORWARD_FIELDS}
+    after = {k: values[k] for k in FORWARD_FIELDS}
     try:
         if apply:
             record_history(
@@ -436,8 +441,8 @@ def _price_threshold(db: Session, actor: Actor, args: dict[str, Any], reason: st
         raise _422(f"there is no item category {category}")
     _check_start(db, "price_threshold_rule", body.effective_from, "category_code is not distinct from :c", c=category)
     old = price_review.in_force_row(db, category, body.effective_from)
-    before = _plain({k: old[k] for k in THRESHOLD_FIELDS}) if old else None
-    after = _plain(dict(body.values))
+    before = _decimal_values({k: old[k] for k in THRESHOLD_FIELDS}) if old else None
+    after = _decimal_values(dict(body.values))
     key = category or "company"
     try:
         if apply:
@@ -518,7 +523,7 @@ def _non_po_rule(db: Session, actor: Actor, args: dict[str, Any], reason: str, a
         ),
         {"c": body.category_code, "d": body.effective_from},
     ).first()
-    after = {"enabled": body.enabled, "max_value": str(body.max_value), "supporting_doc": body.supporting_doc}
+    after = {"enabled": body.enabled, "max_value": body.max_value, "supporting_doc": body.supporting_doc}
     change = Change("non_po_rule", body.category_code, dict(before._mapping) if before else None, after)
     if not apply:
         return change

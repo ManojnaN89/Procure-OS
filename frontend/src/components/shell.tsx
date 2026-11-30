@@ -9,7 +9,6 @@ import { useEffect, useState } from "react";
 import { logout } from "../lib/api";
 import { formatDateTime } from "../lib/format";
 import { can, useMe } from "../lib/me";
-import { pendingCounts, usePending } from "../lib/pending";
 import { isDark, toggleTheme } from "../lib/theme";
 import { cn } from "../lib/utils";
 import { DevSwitcher } from "./dev-switcher";
@@ -151,7 +150,6 @@ export function Shell() {
 	const [open, setOpen] = useState(false);
 	const permissions = me.data?.permissions ?? [];
 	const items = NAV.filter((n) => n.show(permissions));
-	const counts = pendingCounts(usePending().data);
 	const path = useRouterState({ select: (st) => st.location.pathname });
 	const blocked = NEEDS.find(
 		([prefix, needs]) =>
@@ -194,15 +192,6 @@ export function Shell() {
 							activeOptions={{ exact: n.to === "/" }}
 						>
 							{n.label}
-							{n.to === "/setup" && counts.forMe > 0 ? (
-								<span
-									role="status"
-									aria-label={`${counts.forMe} ${counts.forMe === 1 ? "change" : "changes"} waiting for you`}
-									className="ml-2 inline-flex min-w-5 items-center justify-center rounded-full bg-warning-soft px-1.5 text-xs font-semibold text-warning-text"
-								>
-									{counts.forMe}
-								</span>
-							) : null}
 						</Link>
 					))}
 				</div>

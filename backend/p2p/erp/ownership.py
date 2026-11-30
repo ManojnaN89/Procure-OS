@@ -125,14 +125,20 @@ def connector_fields(db: Session, spec: Table) -> set[str]:
 def record_settings(
     db: Session, actor: Any, *, tenant: str | None, area: str, key: str, old: Any, new: Any, reason: str
 ) -> None:
-    """Join the settings transaction and let Step 3 send the director's notification when available."""
-    from p2p.platform import audit, setting_changes
+    """Record ERP settings through D60, preserving the audit action used by existing callers."""
+    from p2p.platform import setting_changes
 
-    hook = getattr(setting_changes, "record_applied", None)
-    if hook is not None and tenant is not None:
-        hook(db, actor, tenant=tenant, area=area, key=key, old=old, new=new, reason=reason)
-    else:
-        audit.record(db, actor, f"erp.{area}", area, key, before=old, after=new, reason=reason)
+    setting_changes.record_applied(
+        db,
+        actor,
+        tenant=tenant,
+        area=area,
+        key=key,
+        old=old,
+        new=new,
+        reason=reason,
+        audit_action=f"erp.{area}" if tenant is None else None,
+    )
 
 
 def refuse_edit(db: Session, entity: str, changes: dict[str, Any], *, who: str = "the ERP") -> None:

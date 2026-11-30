@@ -16,7 +16,6 @@ type Capability = {
 	checks: Record<string, unknown> | null;
 	changed_at: string | null;
 	changed_by: string | null;
-	waiting: number | null;
 	open_work: Record<string, number>;
 };
 type Capabilities = { capabilities: Capability[]; kill_switch: boolean };
@@ -52,7 +51,7 @@ const CHECK_LABEL = {
 	eval_result: "The eval's result",
 };
 
-/** The AI capabilities (D49): one switch each. On waits for a second administrator with the D54 checks; off is at once
+/** The AI capabilities (D49): one switch each. Turning on takes effect after the D54 checks. Turning off is immediate
  * and hands the open work to people. Below it, this month's AI spend against its budget. */
 export function CapabilitiesCard({ reason }: { reason: string }) {
 	const queryClient = useQueryClient();
@@ -83,12 +82,12 @@ export function CapabilitiesCard({ reason }: { reason: string }) {
 			setMessage(
 				got.handed_over
 					? `Switched off. Handed to people: ${got.handed_over.tasks} tasks.`
-					: "Saved for approval: another administrator has to approve it.",
+					: "Switched on immediately and logged. The director is emailed.",
 			);
 			setOpening(null);
 			setChecks(NO_CHECKS);
 			await queryClient.invalidateQueries({ queryKey: ["setup-capabilities"] });
-			await queryClient.invalidateQueries({ queryKey: ["setup-pending"] });
+			await queryClient.invalidateQueries({ queryKey: ["setup-history"] });
 		} catch (e) {
 			setMessage((e as Error).message);
 		} finally {
@@ -127,11 +126,6 @@ export function CapabilitiesCard({ reason }: { reason: string }) {
 								<Badge tone={cap.enabled ? "success" : "info"}>
 									{cap.enabled ? "on" : "off"}
 								</Badge>
-								{cap.waiting ? (
-									<div className="text-xs text-muted-foreground">
-										switch-on waiting (change {cap.waiting})
-									</div>
-								) : null}
 							</Td>
 							<Td className="text-xs">
 								{cap.decisions
@@ -153,7 +147,7 @@ export function CapabilitiesCard({ reason }: { reason: string }) {
 											// switching off is at once and hands open work to people: say so first
 											if (
 												window.confirm(
-													`Switch off ${cap.label} now? Its open work goes to people at once; switching it on again waits for a second administrator.`,
+													`Switch off ${cap.label} now? Its open work goes to people immediately.`,
 												)
 											)
 												put(cap.code, { on: false, reason: reason.trim() });
@@ -164,12 +158,12 @@ export function CapabilitiesCard({ reason }: { reason: string }) {
 								) : (
 									<Button
 										variant="outline"
-										disabled={cap.waiting !== null}
+										disabled={busy}
 										onClick={() =>
 											setOpening(opening === cap.code ? null : cap.code)
 										}
 									>
-										Ask to switch on
+										Switch on
 									</Button>
 								)}
 							</Td>
@@ -182,7 +176,8 @@ export function CapabilitiesCard({ reason }: { reason: string }) {
 					<div className="text-sm">
 						Before {opening} is switched on: name the permission tests, the eval
 						with its threshold and result, and confirm tracing and the
-						switch-off were tried. A second administrator approves.
+						switch-off were tried. The change applies immediately, is logged,
+						and the director is emailed.
 					</div>
 					{(
 						[
@@ -220,7 +215,7 @@ export function CapabilitiesCard({ reason }: { reason: string }) {
 								put(opening, { on: true, reason: reason.trim(), checks })
 							}
 						>
-							Ask to switch on
+							Switch on
 						</Button>
 					</div>
 				</CardBody>

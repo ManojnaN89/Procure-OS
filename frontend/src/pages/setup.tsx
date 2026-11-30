@@ -1,4 +1,4 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
@@ -23,7 +23,7 @@ import {
 } from "./setup-buying";
 import { GoLive } from "./setup-golive";
 import { History, Policies } from "./setup-policies";
-import { PendingChanges, type Shared, select, useChange } from "./setup-shared";
+import { type Shared, select, useChange } from "./setup-shared";
 
 type Person = {
 	user_id: number;
@@ -144,7 +144,7 @@ export function SetupPage() {
 
 	return (
 		<>
-			<PageTitle sub="Who the people are and what they may do, who approves what, how things are bought, and the company's policies. Every change is logged with its reason.">
+			<PageTitle sub="Who the people are and what they may do, who approves what, how things are bought, and the company's policies. Changes apply immediately, are logged with their reasons, and the director is emailed.">
 				Company setup
 			</PageTitle>
 			{READ_ONLY.includes(active) ? null : (
@@ -165,7 +165,6 @@ export function SetupPage() {
 					{error}
 				</p>
 			) : null}
-			<PendingChanges />
 			{me.data && tabs.length === 0 ? (
 				<p className="text-sm text-muted-foreground">
 					You do not have access to the company setup. It is for the Admin.
@@ -237,7 +236,6 @@ export function SetupPage() {
 }
 
 function PeopleTab(shared: Shared) {
-	const queryClient = useQueryClient();
 	const data = useQuery({
 		queryKey: ["setup-people"],
 		queryFn: () => api<People>("/api/setup/people"),
@@ -306,7 +304,6 @@ function PeopleTab(shared: Shared) {
 		);
 		shared.fail("");
 		await data.refetch();
-		await queryClient.invalidateQueries({ queryKey: ["setup-pending"] });
 	}
 	const userSelect = (value: string, onChange: (v: string) => void) => (
 		<select
@@ -364,7 +361,7 @@ function PeopleTab(shared: Shared) {
 												onClick={() =>
 													setAsk({
 														title: `Remove the ${r.role} role from ${p.name}?`,
-														body: `${p.name} can no longer do what ${r.role} allows${r.location ? ` at ${r.location}` : ""}, from their next page load. If this is their only role, they can sign in but do nothing. Work waiting for them in that role needs someone else. A role change waits for a second administrator.`,
+														body: `${p.name} can no longer do what ${r.role} allows${r.location ? ` at ${r.location}` : ""}, from their next page load. If this is their only role, they can sign in but do nothing. Work waiting for them in that role needs someone else. This change applies immediately, is logged, and the director is emailed.`,
 														label: "Remove role",
 														run: (why) =>
 															act(
@@ -393,7 +390,7 @@ function PeopleTab(shared: Shared) {
 												onClick={() =>
 													setAsk({
 														title: `Remove ${p.name}'s ${docName(l.document).toLowerCase()} limit?`,
-														body: `${p.name} can no longer approve ${docName(l.document).toLowerCase()} up to ${formatInr(l.max_value)}. Anything above what is left of their limits needs another approver. The change waits for a second administrator.`,
+														body: `${p.name} can no longer approve ${docName(l.document).toLowerCase()} up to ${formatInr(l.max_value)}. Anything above what is left of their limits needs another approver. This change applies immediately, is logged, and the director is emailed.`,
 														label: "Remove limit",
 														run: (why) =>
 															act(

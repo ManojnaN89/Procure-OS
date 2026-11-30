@@ -309,6 +309,25 @@ def _reopen(page: Page, tab: str) -> None:
     page.get_by_role("tab", name=tab).click()
 
 
+def test_company_setup_explains_immediate_changes_and_omits_the_second_approval_queue(
+    company: Company, browser: Any
+) -> None:
+    page = open_page(browser, LAPTOP)
+    sign_in(page, company.emails["Admin"])
+    page.get_by_role("link", name="Company setup").click()
+
+    expect(
+        page.get_by_text("Changes apply immediately, are logged with their reasons, and the director is emailed.")
+    ).to_be_visible()
+    page.get_by_role("tab", name="Policies").click()
+    page.get_by_label(REASON).fill("Set a longer quotation window")
+    days = _row(page, "Days suppliers get to quote")
+    days.get_by_role("textbox").fill("6")
+    days.get_by_role("button", name="Save").click()
+    expect(days).to_contain_text("Set a longer quotation window")
+    expect(page.get_by_text("Changes waiting for a second administrator")).to_have_count(0)
+
+
 def test_company_setup_opens_every_tab_for_the_admin(company: Company, browser: Any) -> None:
     page = open_page(browser, LAPTOP)
     sign_in(page, company.emails["Admin"])

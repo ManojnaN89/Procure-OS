@@ -35,6 +35,12 @@ DIMENSIONS = {
     "spend_type": "spend_type",
 }
 DEFAULT_PRECEDENCE = "category>department>location>spend_type"
+BUYER_BAND_ERROR = "a buyer-only chain is allowed only in the lowest purchase order band"
+
+
+def buyer_band(document: str, min_value: Decimal) -> bool:
+    """The first band covers zero or starts at the smallest positive amount."""
+    return document == "po" and Decimal(0) <= min_value <= Decimal("0.01")
 
 
 class ApprovalRuleError(Exception):
@@ -154,7 +160,14 @@ def find_rule(
         codes = ", ".join(sorted({r["rule_code"] for r in best}))
         raise ApprovalRuleError(f"rules {codes} all fit a {document} of {value}; the rule table is ambiguous")
     base = best[0]  # the highest version of the one rule
-    roles = list(chain_roles(str(base["approver_chain"]))[1])
+    chain = str(base["approver_chain"])
+    roles = list(chain_roles(chain)[1])
+    if (
+        not roles
+        and chain.strip() != "auto"
+        and not (chain.strip() == "buyer" and buyer_band(document, base["min_value"]))
+    ):
+        raise ApprovalRuleError(f"{base['rule_code']}: {BUYER_BAND_ERROR}")
     sources = [Source(int(base["id"]), base["rule_code"], int(base["version"]), _why(base, value, False))] * len(roles)
     seen: set[str] = set()
     for r in sorted(
@@ -163,7 +176,10 @@ def find_rule(
         if r["rule_code"] in seen:
             continue  # one version of each adding rule
         seen.add(r["rule_code"])
-        for role in chain_roles(str(r["approver_chain"]))[1]:
+        added_roles = chain_roles(str(r["approver_chain"]))[1]
+        if not added_roles:
+            raise ApprovalRuleError(f"{r['rule_code']}: an adding chain needs at least one approver")
+        for role in added_roles:
             if role not in roles:
                 roles.append(role)
                 sources.append(Source(int(r["id"]), r["rule_code"], int(r["version"]), _why(r, value, True)))

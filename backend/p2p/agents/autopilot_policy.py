@@ -94,14 +94,14 @@ class Policy(PolicyValues):
     reason: str
 
 
-def lock_switch(db: Session, *, exclusive: bool = False) -> bool:
-    """Keep a live decision and its business write on the same side of a switch change."""
+def lock_switch(db: Session, *, exclusive: bool = False) -> None:
+    """Serialize Autopilot business writes with policy publication and switch handover."""
     query = (
-        "select kill_switch from autonomy_global where id = 1 for update"
+        "select id from autonomy_global where id = 1 for update"
         if exclusive
-        else "select kill_switch from autonomy_global where id = 1 for share"
+        else "select id from autonomy_global where id = 1 for share"
     )
-    return bool(db.execute(text(query)).scalar_one())
+    db.execute(text(query))
 
 
 def policy_in_force(db: Session, on: date) -> Policy:
@@ -138,7 +138,6 @@ def mode_for(policy: Policy, stage: Stage) -> Mode:
 
 
 def listing(db: Session, on: date) -> dict[str, Any]:
-    lock_switch(db)
     policy = policy_in_force(db, on)
     versions = db.execute(
         text(

@@ -112,6 +112,19 @@ CARRIED: dict[str, str | None] = {
             "non_po_rule",  # block 10: which categories may be billed without an order, and their limits
             "consolidation_rule",  # WP10: the versioned rule that decides a merge
             "freight_rate",  # WP10: what a delivery from a supplier costs, a lane
+            # Autopilot configuration, supplier identities and ERP master data
+            "autopilot_policy_version",
+            "erp_item_supplier_source",
+            "erp_sync_policy_version",
+            "erp_freshness_policy_version",
+            "need_check_policy_version",
+            "autopilot_rfq_policy_version",
+            "autopilot_delivery_policy_version",
+            "supplier_portal_user",
+            "supplier_portal_policy_version",
+            "ai_capability_policy_version",
+            "mrp_policy_version",
+            "mrp_supplier_share_version",
         )
     },  # fmt: skip
     "stock_movement": "source = 'import'",  # the loaded history; what the platform posted in setup is test data
@@ -150,6 +163,13 @@ NOT_CARRIED = (
     "period_demand_line", "award_decision", "award_letter", "contract_link",
     # Autopilot step 3: the setup history's emails and bank candidates stay with the history and the setup data
     "setup_change_notice", "supplier_bank_candidate",
+    # Autopilot transactions, observations, session state and logs
+    "autopilot_log", "autopilot_day_usage", "autopilot_po_capacity", "erp_document_observation", "erp_sync_observation",
+    "autopilot_demand_line", "autopilot_demand_link", "autopilot_po_release", "autopilot_buying_intent",
+    "autopilot_quote_ingress", "autopilot_supplier_answer", "autopilot_receipt_state", "autopilot_receipt_event",
+    "supplier_portal_session", "supplier_portal_rate_hit", "supplier_portal_quote_draft", "supplier_portal_submission",
+    "supplier_portal_write", "ai_feed_entry", "ai_mutation_receipt", "ai_forecast_snapshot", "ai_digest_delivery",
+    "mrp_firm_order", "mrp_exception",
     # block 7: the versions of an order
     "po_version",
     # block 9: goods above an order, returns and recovery claims (platform transactions)

@@ -114,7 +114,7 @@ export function Approvers(shared: Shared) {
 											shared={shared}
 											name={`Remove the approver role ${r.role}`}
 											title={`Remove the approver role ${r.role}?`}
-											body={`The role ${r.role} stops resolving to a person. It is not used in any approval chain now, so no approval is affected. A role change waits for a second administrator.`}
+											body={`The role ${r.role} stops resolving to a person. It is not used in any approval chain now, so no approval is affected. This change applies immediately, is logged, and the director is emailed.`}
 											onRemove={(why) => remove(r.role, why)}
 										/>
 									)}

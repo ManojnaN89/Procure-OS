@@ -4,10 +4,9 @@ a change in one action: it takes effect at once (a future-dated version governs 
 the audit log record it, and a short email to the director is queued in the same transaction. No second administrator
 approves it; the change of control is visible after the fact instead.
 
-Each kind of change has one handler that checks the change and, when told to, writes it. `submit` runs it twice: once
-inside a savepoint that is always undone (to refuse nonsense and to see the old and the new value), then for real, under
-a lock on the setting, so two administrators changing the same setting one after the other each see the other's value.
-Nobody changes their own access, roles, limits or manager.
+Each kind of change has one handler that checks the change and, when told to, writes it. `submit` previews the change
+inside a savepoint, locks the setting, then previews it again to see what the previous writer committed. It only writes
+if the values differ. Nobody changes their own access, roles, limits or manager.
 
 The maker-checker proposals of D-22 (`ACTION`) are retired: old rows stay readable, none is executed again.
 """
@@ -93,9 +92,10 @@ def submit(
     change = _check(db, fn, maker, args, reason)
     if change.person is not None and str(change.person) == maker.id:
         raise HTTPException(403, "you cannot change your own access, roles or limits; another administrator has to")
-    if _json(change.old) == _json(change.new):
-        return _answer("unchanged", change, None)
     _lock(db, change)
+    change = _check(db, fn, maker, args, reason)
+    if change.old == change.new:
+        return _answer("unchanged", change, None)
     written = _WRITTEN.set([])
     effective = _EFFECTIVE.set(str(args["effective_from"]) if args.get("effective_from") else None)
     try:
@@ -169,13 +169,24 @@ def history(db: Session, actor: Actor, area: str, key: str, old: Any, new: Any, 
 
 
 def record_applied(
-    db: Session, actor: Actor, *, tenant: str, area: str, key: str, old: Any, new: Any, reason: str
+    db: Session,
+    actor: Actor,
+    *,
+    tenant: str | None,
+    area: str,
+    key: str,
+    old: Any,
+    new: Any,
+    reason: str,
+    audit_action: str | None = None,
 ) -> int:
     """For a settings writer that owns its validation (other steps): the history row, the audit row and the director's
     email, in the caller's transaction (the caller commits). Returns the history id."""
     _tenant(db, tenant)
     change_id = history(db, actor, area, key, old, new, reason)
-    audit.record(db, actor, f"setup.{area}", area, key, before=_safe(old), after=_safe(new), reason=reason)
+    audit.record(
+        db, actor, audit_action or f"setup.{area}", area, key, before=_safe(old), after=_safe(new), reason=reason
+    )
     return change_id
 
 

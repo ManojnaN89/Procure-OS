@@ -21,7 +21,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from p2p.agents import assistant, intake
+from p2p.agents import assistant, autonomy, intake
 from p2p.ai_steps.gateway import Gateway
 from p2p.approvals import budget, deputies
 from p2p.approvals import rules as approval_rules
@@ -105,7 +105,12 @@ def _iso(value: datetime | None) -> str | None:
 
 
 def all_settings(db: Session) -> dict[str, str]:
-    stored = {r[0]: r[1] for r in db.execute(text("select key, value from app_setting"))}
+    stored = {
+        r[0]: r[1]
+        for r in db.execute(
+            text("select key, value from app_setting where key <> :internal"), {"internal": autonomy.PENDING_STOP}
+        )
+    }
     return {**DEFAULT_SETTINGS, **stored}
 
 

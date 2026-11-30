@@ -65,7 +65,7 @@ def upgrade() -> None:
     if not role:
         raise RuntimeError("run migrations through p2p.cli")
     quoted_role = '"' + str(role).replace('"', '""') + '"'
-    op.execute(f"revoke update, delete on supplier_portal_policy_version from {quoted_role}")
+    op.execute(f"revoke update, delete on supplier_portal_policy_version, supplier_portal_rate_hit from {quoted_role}")
 
 
 def downgrade() -> None:

@@ -11,7 +11,7 @@ import { api } from "../lib/api";
 import { can, useMe } from "../lib/me";
 import { plainWords } from "../lib/words";
 import { CapabilitiesCard } from "./automation-capabilities";
-import { PendingChanges, select } from "./setup-shared";
+import { select } from "./setup-shared";
 
 type Decision = {
 	decision_type: string;
@@ -67,15 +67,19 @@ export function AutomationPage() {
 		}
 		setBusy(true);
 		try {
-			await api(path, { method: "PUT", json });
+			const result = await api<{ status: string }>(path, {
+				method: "PUT",
+				json,
+			});
 			setError("");
 			setSaved(
-				"Sent. A change to the controls applies once a second administrator approves it; it is listed under Changes waiting.",
+				result.status === "unchanged"
+					? "No change was needed."
+					: "Applied immediately and logged. The director is emailed.",
 			);
 			setEdits({});
 			await queryClient.invalidateQueries({ queryKey: ["setup-automation"] });
 			await queryClient.invalidateQueries({ queryKey: ["setup-history"] });
-			await queryClient.invalidateQueries({ queryKey: ["setup-pending"] });
 		} catch (e) {
 			setError((e as Error).message);
 		} finally {
@@ -119,7 +123,7 @@ export function AutomationPage() {
 						<div className="text-sm text-muted-foreground">
 							Stopping takes effect at once and stops every automatic action at
 							its next decision. People can still do everything by hand.
-							Starting automation again waits for a second administrator.
+							Starting automation again also takes effect immediately.
 							{d.last_kill_switch
 								? ` Last changed ${d.last_kill_switch.at.slice(0, 10)}: ${d.last_kill_switch.reason}`
 								: ""}
@@ -162,7 +166,6 @@ export function AutomationPage() {
 					{saved}
 				</p>
 			) : null}
-			<PendingChanges />
 			<Tabs
 				id="automation"
 				className="mb-4"

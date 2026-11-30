@@ -19,7 +19,7 @@ export function useAutomationStopped() {
 	return q.data ? q.data.kill_switch : null;
 }
 
-/** Sends the stop (at once) or the request to start again (a second administrator approves it). */
+/** Stops or restarts automation immediately. */
 export function useSwitch() {
 	const queryClient = useQueryClient();
 	return async (on: boolean, reason: string) => {
@@ -30,13 +30,12 @@ export function useSwitch() {
 		await queryClient.invalidateQueries({ queryKey: ["setup-automation"] });
 		await queryClient.invalidateQueries({ queryKey: ["automation-state"] });
 		await queryClient.invalidateQueries({ queryKey: ["setup-history"] });
-		await queryClient.invalidateQueries({ queryKey: ["setup-pending"] });
 	};
 }
 
 /**
  * The stop and start question, one for every place that has the button. Stopping asks nothing that slows it: what
- * stops is restated, the reason is optional. Starting again is a proposal, so it asks for a reason.
+ * stops is restated, the reason is optional. Starting again asks for a reason.
  */
 export function SwitchDialog({
 	stopped,
@@ -48,8 +47,8 @@ export function SwitchDialog({
 	const send = useSwitch();
 	return stopped ? (
 		<ConfirmDialog
-			title="Ask to start automation again?"
-			confirmLabel="Send for approval"
+			title="Start automation again?"
+			confirmLabel="Start automation now"
 			danger={false}
 			reasonRequired
 			reasonLabel="Why is it safe to start again"
@@ -57,8 +56,8 @@ export function SwitchDialog({
 			onConfirm={(reason) => send(false, reason)}
 			body={
 				<p>
-					Automation stays stopped until a second administrator approves this.
-					People can do everything by hand in the meantime.
+					Automation restarts immediately. The change is logged and the director
+					is emailed.
 				</p>
 			}
 		/>
@@ -76,8 +75,8 @@ export function SwitchDialog({
 						documents, chasing suppliers. It takes effect immediately.
 					</p>
 					<p>
-						People can still do everything by hand. Starting automation again
-						needs a second administrator.
+						People can still do everything by hand. The stop is logged and the
+						director is emailed.
 					</p>
 				</>
 			}

@@ -9,6 +9,7 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from p2p.agents import autonomy
 from p2p.formulas import deliveries
 from p2p.formulas.calendar import IST
 from p2p.formulas.money import format_qty
@@ -135,7 +136,7 @@ def run(
 ) -> ReminderResult:
     """Send every reminder due on the date. With a tenant, each email carries a link to record the dispatch."""
     result = ReminderResult()
-    if db.execute(text("select kill_switch from autonomy_global where id = 1")).scalar_one():
+    if autonomy.switch_is_on(db):
         result.stopped = "the kill switch is on"
         return result
     tenant = tenant or outbox.tenant_of(db)

@@ -2,7 +2,7 @@
 
 import json
 from collections.abc import Callable, Mapping
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import date, datetime
 from decimal import Decimal, DecimalException
 from typing import Any, Literal
@@ -12,7 +12,7 @@ from fastapi import HTTPException
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from p2p.agents import ai_jobs, autopilot_owners, capabilities
+from p2p.agents import ai_jobs, autonomy, autopilot_owners, capabilities
 from p2p.agents.autopilot_policy import (
     Policy,
     Stage,
@@ -738,18 +738,21 @@ def may_do(
     if not case_key or not attempt_key or not subject.get("type") or not subject.get("ref"):
         raise ValueError("Autopilot requires an action, case, subject and attempt reference")
     today = business_date(now)
-    kill = lock_switch(db)
+    lock_switch(db)
     _lock_subject(db, action, subject)
     if old := _prior(db, action, case_key, attempt_key):
         if _subject_key(action, _subject(old)) != _subject_key(action, subject) or not _same_version(
             _subject(old), subject
         ):
             raise ValueError("This Autopilot attempt refers to a different subject or version")
-        return _decision(old)
+        previous = _decision(old)
+        if previous.allowed and autonomy.switch_is_on(db):
+            return replace(previous, allowed=False, outcome="stop", reason_code="autopilot_off",
+                           reason="Autopilot is switched off")  # fmt: skip
+        return previous
     policy = policy_in_force(db, today)
     if "erp_entities" in facts and "freshness" not in facts:
         facts = {**facts, "freshness": freshness_facts(db, facts["erp_entities"], now=now)}
-    prerequisite = _prerequisite(action, policy, kill, facts)
     cap = None
     if action in RELEASE or (action in {"po.draft", "rfq.award", "source.route"} and "po_taxable" in facts):
         cap = autopilot_capacity.check(
@@ -764,6 +767,7 @@ def may_do(
     outcome: Outcome = "stop" if failure else "allow"
     code, reason = (failure.code, failure.detail) if failure else ("allowed", "The applicable Autopilot checks passed")
     stop = _latest_stop(db, action, subject)
+    prerequisite = _prerequisite(action, policy, autonomy.switch_is_on(db), facts)
     if prerequisite:
         outcome, code, reason = prerequisite
     elif policy.trial_mode:
@@ -859,7 +863,7 @@ def live_intent(db: Session, tenant: str, log_id: int, *, subject: Facts, now: d
     """Recheck a version-bound allowed decision before starting queued work or handing mail to transport."""
     require_tenant(db, tenant)
     day = business_date(now)
-    kill = lock_switch(db)
+    lock_switch(db)
     matches = rows(
         db, "select * from autopilot_log where id = :id and phase = 'decision' and decision = 'allow'", id=log_id
     )
@@ -872,7 +876,7 @@ def live_intent(db: Session, tenant: str, log_id: int, *, subject: Facts, now: d
     ):
         return False
     _lock_subject(db, action, subject)
-    return _live_intent(db, original, subject, policy_in_force(db, day), kill, day)
+    return _live_intent(db, original, subject, policy_in_force(db, day), autonomy.switch_is_on(db), day)
 
 
 def record_phase(
@@ -889,7 +893,7 @@ def record_phase(
     """Record durable work in the caller's transaction. Associate only its automatic outbox messages."""
     require_tenant(db, tenant)
     day = business_date(now)
-    kill = lock_switch(db)
+    lock_switch(db)
     policy = policy_in_force(db, day)
     found = rows(db, "select * from autopilot_log where id = :id and phase = 'decision'", id=decision.log_id)
     if not found or found[0]["decision"] != "allow":
@@ -905,7 +909,9 @@ def record_phase(
     key = f"phase:{decision.log_id}:{phase}"
     if previous := _prior(db, action, case, key):
         return int(previous["id"])
-    if phase in {"queued", "committed"} and not _live_intent(db, original, subject, policy, kill, day):
+    if phase in {"queued", "committed"} and not _live_intent(
+        db, original, subject, policy, autonomy.switch_is_on(db), day
+    ):
         raise ValueError("This transition requires a fresh live Autopilot decision")
     latest = _pending(db, action, subject)
     if phase == "sent" and (not latest or latest["phase"] not in {"queued", "committed"}):
@@ -1132,7 +1138,7 @@ def queue_retry(
     require_tenant(db, tenant)
     if not reason.strip():
         raise HTTPException(422, "Give a reason for retrying the stop")
-    kill = lock_switch(db)
+    lock_switch(db)
     found = rows(
         db,
         "select l.*, t.assignee as current_assignee from autopilot_log l join task t on t.id = l.task_id "
@@ -1156,7 +1162,12 @@ def queue_retry(
     current = _latest_stop(db, action, subject)
     if not current or current["id"] != log_id:
         raise HTTPException(409, "This Autopilot stop has been superseded")
-    if kill or not policy.enabled or policy.trial_mode or mode_for(policy, STAGES[action]) != "local":
+    if (
+        autonomy.switch_is_on(db)
+        or not policy.enabled
+        or policy.trial_mode
+        or mode_for(policy, STAGES[action]) != "local"
+    ):
         raise HTTPException(409, "Autopilot is disabled for this transition")
     case = row["case_key"]
     attempt = f"retry:{log_id}"
@@ -1199,7 +1210,7 @@ def _run_retry(db: Session, tenant: str, event: events.EventRow) -> None:
     now = business_now()
     if current_assignee != user_id or not _can_retry(db, tenant, user_id, row, business_date(now)):
         return
-    if db.execute(text("select kill_switch from autonomy_global where id = 1")).scalar_one():
+    if autonomy.switch_is_on(db):
         return
     policy = policy_in_force(db, business_date(now))
     if not policy.enabled or policy.trial_mode or mode_for(policy, STAGES[action]) != "local":

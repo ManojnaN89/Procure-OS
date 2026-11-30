@@ -25,7 +25,7 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from p2p.agents import autopilot
+from p2p.agents import autonomy, autopilot
 from p2p.formulas import deliveries
 from p2p.formulas.calendar import IST, BusinessCalendar, business_today
 from p2p.formulas.money import format_inr, format_qty
@@ -461,7 +461,7 @@ def _auto_send(ctx: worker.JobContext) -> None:
         covered = version is not None and autopilot_release.find(db, no, version)
         if requires_confirmation(db) and not covered:
             return  # the company wants a person to send orders
-        if db.execute(text("select kill_switch from autonomy_global where id = 1")).scalar_one():
+        if autonomy.switch_is_on(db):
             return
         try:
             send_po(db, no, tenant=ctx.tenant, now=ctx.now)

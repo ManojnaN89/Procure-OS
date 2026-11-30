@@ -6,19 +6,24 @@ becomes a proposal for a person. The settings are data, changed by an administra
 time, so flipping the kill switch stops automatic action on the next decision.
 """
 
+import json
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 from sqlalchemy import text
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
-from p2p.formulas.calendar import business_today
+from p2p.formulas.calendar import business_now, business_today
 from p2p.formulas.money import format_inr
-from p2p.platform import audit
+from p2p.platform import audit, routing, setting_changes, tenants, worker
 from p2p.platform.sod import Actor
 
 WINDOW = timedelta(days=30)
+PENDING_STOP = "autonomy_pending_stop"
+STOP_JOB = "autonomy_finish_stop"
+STOP_LOCK_TIMEOUT = text("set local lock_timeout = '150ms'")
 
 # These transitions require an audited, subject-specific decision from agents.autopilot.
 AUTOPILOT_ONLY = frozenset({"rfq.send", "stock_check.confirm"})
@@ -85,10 +90,20 @@ def _requires_autopilot(db: Session, decision_type: str, now: datetime | None = 
     from p2p.agents import autopilot_policy
 
     on = autopilot_policy.business_date(now) if now is not None else business_today()
-    autopilot_policy.lock_switch(db)
     policy = autopilot_policy.policy_in_force(db, on)
     # Keep the legacy award controls until the company publishes its own policy. A later stop must still hold awards.
     return policy.enabled or policy.created_by != "service:migration"
+
+
+def switch_is_on(db: Session) -> bool:
+    active = db.execute(
+        text(
+            "select kill_switch or exists (select 1 from app_setting where key = :key) "
+            "from autonomy_global where id = 1"
+        ),
+        {"key": PENDING_STOP},
+    ).scalar_one()
+    return bool(active)
 
 
 def gate(
@@ -102,15 +117,14 @@ def gate(
     name = label(decision_type)
     if decision_type in HUMAN_ONLY:
         return GateDecision(False, f"“{name}” is always decided by a person")
+    if switch_is_on(db):
+        return GateDecision(False, "the kill switch is on")
     from p2p.agents import capabilities  # noqa: PLC0415 - the switch's module reads the automation settings
 
     cap = capabilities.of_decision(decision_type)
     if cap is not None and not capabilities.is_on(db, cap.code):
         return GateDecision(False, f"the {cap.label} capability is switched off")
-    requires_autopilot = _requires_autopilot(db, decision_type, now)
-    if db.execute(text("select kill_switch from autonomy_global where id = 1")).scalar_one():
-        return GateDecision(False, "the kill switch is on")
-    if requires_autopilot:
+    if _requires_autopilot(db, decision_type, now):
         if decision_type == "rfq.send":
             return GateDecision(False, f"“{name}” is always decided by a person")
         return GateDecision(False, f"{name} requires a live Autopilot decision")
@@ -141,6 +155,8 @@ def gate(
         return GateDecision(
             False, f"{wrong} of {n} automatic decisions in 30 days were wrong, more than the {allowed} allowed"
         )
+    if switch_is_on(db):
+        return GateDecision(False, "the kill switch is on")
     return GateDecision(True, "allowed by the automation settings")
 
 
@@ -211,16 +227,88 @@ def configure(
     db.commit()
 
 
-def set_kill_switch(db: Session, actor: Actor, on: bool, reason: str) -> None:
-    db.execute(text("update autonomy_global set kill_switch = :o where id = 1"), {"o": on})
-    if on:
-        from p2p.agents import autopilot
-        from p2p.formulas.calendar import business_now
-        from p2p.platform import tenants
-
-        tenant = tenants.slug_of(str(db.get_bind().engine.url.database or ""))
-        if tenant is None:
-            raise ValueError("The kill switch requires a company session")
-        autopilot.handover(db, tenant, reason=reason, now=business_now())
+def _audit_switch(db: Session, tenant: str, actor: Actor, on: bool, reason: str, *, before: bool, setup: bool) -> None:
     audit.record(db, actor, "autonomy.kill_switch", "autonomy_global", 1, after={"on": on}, reason=reason)
+    if setup:
+        setting_changes.record_applied(
+            db, actor, tenant=tenant, area="automation", key="kill_switch", old={"on": before}, new={"on": on},
+            reason=reason,
+        )  # fmt: skip
+
+
+def _finish_stop(db: Session, tenant: str) -> bool:
+    from p2p.agents import autopilot
+
+    db.execute(text("select id from autonomy_global where id = 1 for update"))
+    pending = db.execute(
+        text("select value from app_setting where key = :key"), {"key": PENDING_STOP}
+    ).scalar_one_or_none()
+    if pending is None:
+        return False
+    stop = json.loads(pending)
+    db.execute(text("update autonomy_global set kill_switch = true where id = 1"))
+    via = audit.VIA.set(stop["via"])
+    try:
+        autopilot.handover(db, tenant, reason=stop["reason"], now=business_now())
+        _audit_switch(
+            db, tenant, Actor(stop["actor_kind"], stop["actor_id"]), True, stop["reason"],
+            before=stop["before"], setup=stop["setup"],
+        )  # fmt: skip
+    finally:
+        audit.VIA.reset(via)
+    return True
+
+
+def _clear_pending_stop(db: Session) -> None:
+    db.execute(text("delete from app_setting where key = :key"), {"key": PENDING_STOP})
+
+
+@worker.register(STOP_JOB)
+def _finish_stop_job(ctx: worker.JobContext) -> None:
+    with Session(routing.engine_for(ctx.tenant)) as db, db.begin():
+        db.execute(STOP_LOCK_TIMEOUT)
+        if _finish_stop(db, ctx.tenant):
+            _clear_pending_stop(db)
+
+
+def set_kill_switch(db: Session, actor: Actor, on: bool, reason: str, *, setup: bool = False) -> None:
+    tenant = tenants.slug_of(str(db.get_bind().engine.url.database or ""))
+    if tenant is None:
+        raise ValueError("The kill switch requires a company session")
+    before = switch_is_on(db)
+    if on:
+        # Commit the stop and its audit details before touching any row held by live automation.
+        # Gates treat this pending stop as on until handover and the audit log commit together.
+        pending = {
+            "actor_kind": actor.kind,
+            "actor_id": actor.id,
+            "reason": reason,
+            "before": before,
+            "setup": setup,
+            "via": audit.VIA.get(),
+        }
+        db.execute(STOP_LOCK_TIMEOUT)
+        db.execute(
+            text("insert into app_setting (key, value) values (:key, :value) on conflict (key) do nothing"),
+            {"key": PENDING_STOP, "value": json.dumps(pending)},
+        )
+        db.commit()
+        try:
+            db.execute(STOP_LOCK_TIMEOUT)
+            if _finish_stop(db, tenant):
+                _clear_pending_stop(db)
+            db.commit()
+        except OperationalError as exc:
+            db.rollback()
+            if getattr(exc.orig, "sqlstate", None) not in {"55P03", "40P01"}:
+                raise
+            worker.enqueue(tenant, STOP_JOB, {}, run_at=business_now())
+        return
+
+    db.execute(STOP_LOCK_TIMEOUT)
+    finished_stop = _finish_stop(db, tenant)
+    db.execute(text("update autonomy_global set kill_switch = false where id = 1"))
+    _audit_switch(db, tenant, actor, False, reason, before=before, setup=setup)
+    if finished_stop:
+        _clear_pending_stop(db)
     db.commit()

@@ -8,7 +8,7 @@ from typing import Any, Literal
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from p2p.agents import autopilot
+from p2p.agents import autonomy, autopilot
 from p2p.agents.autopilot_policy import Policy, business_date, lock_switch, money, policy_in_force, require_tenant
 from p2p.platform import audit
 from p2p.platform.rows import rows
@@ -143,19 +143,19 @@ def reserve_po_capacity(
     require_tenant(db, tenant)
     taxable = money(taxable)
     today = business_date(now)
-    kill = lock_switch(db)
+    lock_switch(db)
     policy = policy_in_force(db, today)
     subject = {"type": "po", "ref": po_no, "version": version}
     action = "po.issue"
     autopilot._lock_subject(db, action, subject)
     capacity = _capacity(db, po_no, version)
     _lock_days(db, today, capacity)
-    live = autopilot._prerequisite(action, policy, kill, {})
     usage = _usage(db, today)
     cap = _verdict(policy, today, taxable, usage, capacity)
     limit = autopilot._limit(policy, taxable, "over_limit_po")
     outcome: autopilot.Outcome = "allow"
     code, reason = "capacity_reserved", "Automatic PO capacity is reserved"
+    live = autopilot._prerequisite(action, policy, autonomy.switch_is_on(db), {})
     if live:
         outcome, code, reason = live
     elif policy.trial_mode:
@@ -219,7 +219,7 @@ def finish_po_capacity(
     if disposition not in ("commit", "release"):
         raise ValueError("Use commit or release for the capacity disposition")
     today = business_date(now)
-    kill = lock_switch(db)
+    lock_switch(db)
     subject = {"type": "po", "ref": po_no, "version": version}
     action = "po.issue"
     autopilot._lock_subject(db, action, subject)
@@ -233,7 +233,7 @@ def finish_po_capacity(
     if disposition == "commit":
         if (
             capacity.business_date != today
-            or autopilot._prerequisite(action, policy, kill, {})
+            or autopilot._prerequisite(action, policy, autonomy.switch_is_on(db), {})
             or policy.trial_mode
             or capacity.taxable > policy.autopilot_limit
             or _verdict(policy, today, capacity.taxable, _usage(db, today), capacity).status == "fail"

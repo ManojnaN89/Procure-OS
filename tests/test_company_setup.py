@@ -15,6 +15,7 @@ from test_approvals import PASSWORD, db  # noqa: F401 - the fixture
 
 from p2p.agents import autonomy
 from p2p.approvals import rules as approval_rules
+from p2p.erp import ownership
 from p2p.main import app
 from p2p.platform import permissions, sod, users
 from p2p.platform.setup_api import ADMIN_REQUIRED, PERMISSIONS, policy_value_on
@@ -122,6 +123,119 @@ def test_no_change_is_possible_without_the_admin_role_or_without_a_reason(s: Set
         r = getattr(client, verb)(path, json=no_reason, headers=s.a)
         assert r.status_code == 422, (path, r.text)
     assert s.changes() == []
+
+
+def test_repeating_an_automation_setting_with_a_different_decimal_scale_is_unchanged(s: Setup) -> None:
+    path = "/api/setup/automation/rfq.award"
+    body = {"level": "propose", "min_confidence": "0.9", "value_cap": "125", "reason": "Review the award"}
+    first = client.put(path, json=body, headers=s.a)
+    assert first.status_code == 200
+    assert first.json()["status"] == "applied"
+
+    for repeated in (body, {**body, "min_confidence": "0.900", "value_cap": "125.00"}):
+        again = client.put(path, json=repeated, headers=s.a)
+        assert again.status_code == 200
+        assert (again.json()["status"], again.json()["change_id"]) == ("unchanged", None)
+
+    assert len(s.changes("automation", "rfq.award")) == 1
+    assert s.db.execute(
+        text("select to_addr from email_message where linked_type = 'setup_change' and linked_id = :id"),
+        {"id": str(first.json()["change_id"])},
+    ).scalars().all() == [f"dir{s.db.info['sfx']}@x.example"]
+
+
+def test_field_ownership_without_an_explicit_company_records_setup_and_emails_the_director(s: Setup) -> None:
+    ownership.set_owner(s.db, sod.user(s.admin), "item", "standard_price", "platform", reason="Buyer owns prices")
+
+    (change,) = s.changes("field_owner", "item.standard_price")
+    assert change["new_value"] == {"owner": "platform"}
+    assert change["reason"] == "Buyer owns prices"
+    assert (
+        s.db.execute(
+            text(
+                "select e.to_addr from setup_change c join setup_change_notice n on n.change_id = c.id "
+                "join email_message e on e.message_id = n.message_id where c.area = 'field_owner' and c.key = :key"
+            ),
+            {"key": "item.standard_price"},
+        ).scalar_one()
+        == f"dir{s.db.info['sfx']}@x.example"
+    )
+
+
+def test_a_buyer_only_chain_is_valid_only_in_the_lowest_po_band(s: Setup) -> None:
+    path = "/api/setup/approval-rules"
+    body = {
+        "max_value": "200",
+        "approver_chain": "buyer",
+        "effective_from": TODAY.isoformat(),
+        "reason": "Update the approval chain",
+    }
+    for document, minimum in (("request", "0"), ("po", "100.01"), ("payment_run", "0")):
+        response = client.post(path, json={**body, "document": document, "min_value": minimum}, headers=s.a)
+        assert response.status_code == 422
+        assert "only in the lowest purchase order band" in response.json()["detail"]
+    assert s.changes("approval_rule") == []
+
+    response = client.post(
+        path,
+        json={**body, "document": "po", "min_value": "0"},
+        headers=s.a,
+    )
+    assert response.status_code in (200, 201), response.text
+    assert approval_rules.find_rule(s.db, "po", D("100"), TODAY).code == response.json()["rule_code"]
+
+    # A rule already in the database must also fail closed.
+    s.db.execute(text("update approval_rule set approver_chain = 'buyer' where rule_code = 'REQ-01'"))
+    with pytest.raises(approval_rules.ApprovalRuleError, match="only in the lowest purchase order band"):
+        approval_rules.find_rule(s.db, "request", D("1"), TODAY, spend_type="opex")
+
+
+def test_the_app_can_append_but_cannot_edit_autopilot_policies_and_ledgers(db: Session) -> None:
+    append_only = [
+        "autopilot_policy_version",
+        "autopilot_log",
+        "erp_sync_policy_version",
+        "erp_freshness_policy_version",
+        "need_check_policy_version",
+        "autopilot_rfq_policy_version",
+        "autopilot_quote_ingress",
+        "autopilot_delivery_policy_version",
+        "autopilot_supplier_answer",
+        "autopilot_receipt_event",
+        "supplier_portal_policy_version",
+        "supplier_portal_rate_hit",
+        "supplier_portal_write",
+        "supplier_portal_quote_draft",
+        "ai_capability_policy_version",
+        "ai_feed_entry",
+        "ai_mutation_receipt",
+        "ai_forecast_snapshot",
+        "mrp_policy_version",
+        "mrp_supplier_share_version",
+        "mrp_firm_order",
+        "mrp_exception",
+    ]
+    writable = [
+        "setup_change_notice",
+        "erp_document_observation",
+        "autopilot_demand_link",
+        "autopilot_buying_intent",
+        "supplier_portal_session",
+        "ai_digest_delivery",
+    ]
+    rows = db.execute(
+        text(
+            "select name, has_table_privilege(current_user, name, 'SELECT'), "
+            "has_table_privilege(current_user, name, 'INSERT'), has_table_privilege(current_user, name, 'UPDATE'), "
+            "has_table_privilege(current_user, name, 'DELETE') from unnest(cast(:tables as text[])) as name"
+        ),
+        {"tables": append_only + writable},
+    )
+    grants = {name: (read, insert, update, delete) for name, read, insert, update, delete in rows}
+    assert grants == {
+        **dict.fromkeys(append_only, (True, True, False, False)),
+        **dict.fromkeys(writable, (True, True, True, True)),
+    }
 
 
 # ---- people ------------------------------------------------------------------------------------

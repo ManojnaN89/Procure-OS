@@ -14,6 +14,7 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from p2p.agents import autonomy
 from p2p.formulas.calendar import IST, business_today
 from p2p.formulas.sourcing import reminder_due
 from p2p.platform import audit, emails, reference, routing, worker
@@ -59,7 +60,7 @@ def _body(rfq: dict[str, Any], lines: list[dict[str, Any]], contact: str | None,
 def run(db: Session, *, as_of: date, now: datetime | None = None, dry_run: bool = False) -> ReminderResult:
     """Remind every supplier that is due a reminder as of the date. Returns who was reminded."""
     result = ReminderResult()
-    if db.execute(text("select kill_switch from autonomy_global where id = 1")).scalar_one():
+    if autonomy.switch_is_on(db):
         result.stopped = "the kill switch is on"
         return result
     after_days = int(_org_setting(db, "rfq_reminder_after_days", "2"))

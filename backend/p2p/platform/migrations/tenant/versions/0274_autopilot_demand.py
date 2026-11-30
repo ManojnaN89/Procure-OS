@@ -1,6 +1,6 @@
 """Version the need check and record the source identity of demand."""
 
-from alembic import op
+from alembic import context, op
 
 revision = "0274"
 down_revision = "0273"
@@ -32,6 +32,9 @@ def upgrade() -> None:
                      (select nullif(value, '') from app_setting where key = 'receiving_buffer_days'), '0')::integer,
             'service:migration', 'Initial need-check policy', now()
     """)
+    role = context.config.attributes["app_role"]
+    app = '"' + str(role).replace('"', '""') + '"'
+    op.execute(f"revoke update, delete on need_check_policy_version from {app}")
     op.execute("""
         create table autopilot_demand_line (
             id bigserial primary key,

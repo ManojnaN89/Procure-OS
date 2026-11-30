@@ -4,7 +4,6 @@ import { useAutomationStopped } from "../components/kill-switch";
 import { Card, CardBody, PageTitle } from "../components/ui/card";
 import { api } from "../lib/api";
 import { can, useMe } from "../lib/me";
-import { pendingCounts, usePending } from "../lib/pending";
 
 const GO = [
 	{
@@ -44,8 +43,6 @@ export function HomePage() {
 		enabled: canDecide,
 	});
 
-	const waiting = usePending();
-	const counts = pendingCounts(waiting.data);
 	const stopped = useAutomationStopped();
 
 	return (
@@ -69,30 +66,6 @@ export function HomePage() {
 							>
 								Open Approvals
 							</Link>
-						</CardBody>
-					</Card>
-				) : null}
-				{waiting.data ? (
-					<Card>
-						<CardBody>
-							<div className="text-3xl font-semibold">{counts.forMe}</div>
-							<div className="text-sm text-muted-foreground">
-								{counts.forMe === 1
-									? "setup change waits for you to approve"
-									: "setup changes wait for you to approve"}
-								{counts.mine
-									? `; ${counts.mine} of yours ${counts.mine === 1 ? "waits" : "wait"} for another administrator`
-									: ""}
-							</div>
-							{counts.forMe + counts.mine > 0 ? (
-								<Link
-									to="/setup"
-									hash="changes-waiting"
-									className="mt-2 inline-block text-sm text-primary underline"
-								>
-									Review the changes
-								</Link>
-							) : null}
 						</CardBody>
 					</Card>
 				) : null}

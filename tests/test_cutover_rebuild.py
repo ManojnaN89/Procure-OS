@@ -173,3 +173,35 @@ def test_every_company_table_is_carried_or_left_in_the_archive(cut: Cut, on: Own
     tables.discard("alembic_version")
     assert not set(cutover.CARRIED) & set(cutover.NOT_CARRIED)
     assert tables == set(cutover.CARRIED) | set(cutover.NOT_CARRIED)
+
+
+def test_cutover_keeps_autopilot_policy_and_leaves_runtime_records_in_the_archive(control_db: str, on: Owner) -> None:
+    slug = "ap" + uuid.uuid4().hex[:8]
+    demo.reset_company(demo.company("brightwave"), None, credentials=None, slug=slug, state="setup")
+    database = tenants.tenant_db_name(slug)
+    try:
+        with on(database) as setup:
+            setup.execute(
+                text(
+                    "insert into need_check_policy_version (revision, effective_from, usage_lookback_days, "
+                    "unusual_qty_multiplier, unusual_price_pct, combine_window_days, actor, reason) "
+                    "values (99, :today, 91, 2, 15, 7, 'test', 'Set up planning')"
+                ),
+                {"today": business_today()},
+            )
+            setup.execute(text("insert into supplier_portal_rate_hit values ('cutover-test', now())"))
+            setup.commit()
+        done = cutover.archive_and_rebuild(slug, reason="Start live", operator="Test Operator")
+        with on(database) as live, on(done.archive) as archive:
+            assert (
+                live.execute(
+                    text("select usage_lookback_days from need_check_policy_version where revision = 99")
+                ).scalar_one()
+                == 91
+            )
+            hits = text("select count(*) from supplier_portal_rate_hit where bucket = 'cutover-test'")
+            assert archive.execute(hits).scalar_one() == 1
+            assert live.execute(hits).scalar_one() == 0
+    finally:
+        routing.clear_engine_cache()
+        tenants.drop_tenant(slug)

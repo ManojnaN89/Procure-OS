@@ -9,10 +9,9 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from p2p.agents import capabilities
+from p2p.agents import autonomy, capabilities
 from p2p.ai_steps import costs
 from p2p.platform import permissions, routing, setting_changes
 from p2p.platform.permissions import require
@@ -32,7 +31,7 @@ READERS = ("admin.settings", "audit.view")
 @router.get("/api/setup/capabilities")
 def list_capabilities(db: Db, ctx: Ctx) -> dict[str, Any]:
     permissions.need_any(db, ctx.user_id, *READERS)
-    kill = bool(db.execute(text("select kill_switch from autonomy_global where id = 1")).scalar_one())
+    kill = autonomy.switch_is_on(db)
     return {"capabilities": capabilities.listing(db, ctx.slug), "kill_switch": kill}
 
 

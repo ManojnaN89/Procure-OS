@@ -12,7 +12,7 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from p2p.agents import capabilities
+from p2p.agents import autonomy, capabilities
 from p2p.ai_steps import consolidation_note, grounded_note
 from p2p.formulas.money import format_inr
 from p2p.platform import audit
@@ -59,7 +59,7 @@ def model_allowed(db: Session) -> bool:
     """The sourcing switch and the autonomy kill switch both stop model work."""
     if not capabilities.is_on(db, "sourcing"):
         return False
-    return not bool(db.execute(text("select kill_switch from autonomy_global where id = 1")).scalar_one())
+    return not autonomy.switch_is_on(db)
 
 
 def explain(db: Session, proposal_id: int, gateway: Any) -> str:

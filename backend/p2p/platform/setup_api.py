@@ -23,7 +23,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from p2p.agents import autonomy, planning
-from p2p.approvals.rules import chain_roles
+from p2p.approvals.rules import BUYER_BAND_ERROR, buyer_band, chain_roles
 from p2p.formulas.calendar import business_today
 from p2p.invoices import tolerances as tolerance_versions
 from p2p.masters import supplier_status, suppliers
@@ -1391,6 +1391,8 @@ def _approval_rule(db: Session, actor: Actor, args: dict[str, Any], reason: str,
     if body.min_value < 0 or body.max_value < body.min_value:
         raise _422("the band must run from zero or more up to a value that is not smaller")
     chain = _chain(db, body.approver_chain)
+    if chain == "buyer" and not buyer_band(body.document, body.min_value):
+        raise _422(BUYER_BAND_ERROR)
     code = body.rule_code
     old: dict[str, Any] | None = None
     if code:
@@ -1635,7 +1637,19 @@ def _write_policy(
     db: Session, actor: Actor, key: str, store: str, value: str, default: str, reason: str, apply: bool
 ) -> Change:
     old = _stored(db, store, key)
-    before, after = {"value": old if old is not None else default}, {"value": value}
+    old = old if old is not None else default
+    spec = POLICIES.get(key)
+    before: dict[str, str | Decimal] = {"value": old}
+    after: dict[str, str | Decimal] = {"value": value}
+    if spec is not None and spec[1] in ("int", "decimal") and value:
+        after["value"] = D(value)
+        if old:
+            try:
+                number = D(old)
+                if number.is_finite():
+                    before["value"] = number
+            except InvalidOperation:
+                pass  # an invalid legacy value can still be replaced
     change = Change("policy", key, before, after, {"key": key, "value": value})
     if not apply:
         return change
@@ -1800,7 +1814,7 @@ def _track_record(db: Session, decision_type: str) -> dict[str, int]:
 
 @router.get("/automation")
 def list_automation(db: Db, ctx: SettingsAdmin) -> dict[str, Any]:
-    kill = bool(db.execute(text("select kill_switch from autonomy_global where id = 1")).scalar_one())
+    kill = autonomy.switch_is_on(db)
     rows = []
     for dt, (label, help_) in DECISIONS.items():
         if dt == "po.send":
@@ -2080,14 +2094,12 @@ def _kill_switch_off(db: Session, actor: Actor, args: dict[str, Any], reason: st
 
 
 def _kill_switch(db: Session, actor: Actor, on: bool, reason: str, apply: bool) -> Change:
-    old = bool(db.execute(text("select kill_switch from autonomy_global where id = 1")).scalar_one())
+    old = autonomy.switch_is_on(db)
     if not on and not old:
         raise HTTPException(409, "the kill switch is already off")
     change = Change("automation", "kill_switch", {"on": old}, {"on": on}, {"kill_switch": on})
     if apply:
-        autonomy.set_kill_switch(db, actor, on, reason)
-        _log(db, actor, "automation", "kill_switch", {"on": old}, {"on": on}, reason)
-        db.commit()
+        autonomy.set_kill_switch(db, actor, on, reason, setup=True)
     return change
 
 

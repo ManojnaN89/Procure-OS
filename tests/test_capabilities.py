@@ -3,6 +3,8 @@ and hands every piece of open work to a person; a switched-off capability makes 
 
 import uuid
 from collections.abc import Iterator
+from contextlib import contextmanager
+from time import monotonic
 from typing import Any
 
 import pytest
@@ -15,6 +17,7 @@ from p2p.agents import autonomy, capabilities, recommendations
 from p2p.agents.runtime import AgentRuntime, Decision, Message
 from p2p.agents.tools import Tool, ToolRegistry
 from p2p.ai_steps.runner import AiStep, run_step
+from p2p.formulas.calendar import business_now
 from p2p.main import app
 from p2p.platform import proposals, routing, tenants, users, worker, workflows
 from p2p.platform.sod import Actor
@@ -56,6 +59,19 @@ def env(control_db: str) -> Iterator[Env]:
     yield e
     e.db.close()
     routing.clear_engine_cache()
+
+
+@contextmanager
+def _stop_session(env: Env) -> Iterator[Session]:
+    with routing.engine_for(env.slug).connect() as connection:
+        connection.execute(text("set statement_timeout = '900ms'"))
+        connection.commit()
+        try:
+            with Session(connection) as db:
+                yield db
+        finally:
+            connection.execute(text("reset statement_timeout"))
+            connection.commit()
 
 
 def test_seven_capabilities_are_listed_with_monitoring_off(env: Env) -> None:
@@ -100,6 +116,44 @@ def test_switching_on_applies_at_once_with_the_checks(env: Env) -> None:
         )
     ).scalar()
     assert history == 2  # off, then on
+
+
+def test_an_open_gate_transaction_does_not_delay_the_emergency_stop(env: Env) -> None:
+    actor = Actor("user", str(env.admin))
+    autonomy.configure(env.db, actor, "rfq.award", level="auto")
+    assert autonomy.gate(env.db, "rfq.award", value=None, confidence=1.0).allowed
+    assert env.db.in_transaction()
+
+    with _stop_session(env) as stop_db:
+        started = monotonic()
+        autonomy.set_kill_switch(stop_db, actor, True, "incident")
+        assert monotonic() - started < 1
+        assert stop_db.execute(text("select kill_switch from autonomy_global where id = 1")).scalar_one() is True
+
+    verdict = autonomy.gate(env.db, "rfq.award", value=None, confidence=1.0)
+    assert verdict == autonomy.GateDecision(False, "the kill switch is on")
+
+
+def test_the_emergency_stop_is_visible_while_the_switch_row_is_locked(env: Env) -> None:
+    actor = Actor("user", str(env.admin))
+    autonomy.configure(env.db, actor, "rfq.award", level="auto")
+    env.db.execute(text("select id from autonomy_global where id = 1 for share"))
+
+    with _stop_session(env) as stop_db:
+        started = monotonic()
+        autonomy.set_kill_switch(stop_db, actor, True, "incident")
+        assert monotonic() - started < 1
+        assert stop_db.execute(text("select kill_switch from autonomy_global where id = 1")).scalar_one() is False
+        assert autonomy.gate(stop_db, "rfq.award", value=None, confidence=1.0) == autonomy.GateDecision(
+            False, "the kill switch is on"
+        )
+
+    env.db.rollback()
+    assert worker.run_once(now=business_now(), tenant=env.slug) == 1
+    assert env.db.execute(text("select kill_switch from autonomy_global where id = 1")).scalar_one() is True
+    assert env.db.execute(
+        text("select reason from audit_event where action = 'autonomy.kill_switch'")
+    ).scalar_one() == ("incident")
 
 
 def test_another_company_cannot_see_or_switch_this_one(env: Env) -> None:
