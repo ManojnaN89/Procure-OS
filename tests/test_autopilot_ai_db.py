@@ -35,6 +35,12 @@ def ai_company(control_db):
         db.execute(
             text("insert into location (code, name, loc_short) values ('A', 'Apex', 'AP'), ('B', 'Birch', 'BI')")
         )
+        db.execute(
+            text(
+                "insert into number_series (document_type, prefix, scope, format, reset) "
+                "values ('request', 'PR', 'location', '{prefix}-{loc}-{fy4}-{seq:05d}', 'fy')"
+            )
+        )
         db.execute(text("insert into item_category (code, name) values ('CAT', 'Electrical')"))
         db.execute(
             text(

@@ -545,8 +545,10 @@ def _explain_job(ctx: worker.JobContext) -> None:
 
 
 def list_for_run(db: Session, actor: Actor, run_no: str) -> list[dict[str, Any]]:
-    """Stub until step 11 merges. The integrator binds mrp.exceptions.list_for_run here."""
-    return []
+    """The MRP run's exceptions, from step 11's service."""
+    from p2p.mrp import exceptions  # noqa: PLC0415 - mrp builds on the agents
+
+    return exceptions.list_for_run(db, actor, run_no)
 
 
 def explain_ai(
