@@ -1,4 +1,4 @@
-"""One switch per AI capability (task 11a.5, D49, D54): on needs two administrators and the D54 checks, off is at once
+"""One switch per AI capability (task 11a.5, D49, D54): on needs the D54 checks and applies at once (D60), off is at once
 and hands every piece of open work to a person; a switched-off capability makes no model call."""
 
 import uuid
@@ -81,7 +81,7 @@ def test_switching_off_is_immediate_and_the_gate_names_the_capability(env: Env) 
     assert env.db.execute(text("select count(*) from audit_event where action = 'capability.off'")).scalar() == 1
 
 
-def test_switching_on_waits_for_a_second_administrator_with_the_checks(env: Env) -> None:
+def test_switching_on_applies_at_once_with_the_checks(env: Env) -> None:
     env.put("invoice_ap", {"on": False, "reason": "incident"})
 
     for bad in ({**CHECKS, "eval": " "}, {**CHECKS, "tracing": False}, {**CHECKS, "eval_result": "0.8"}):
@@ -89,14 +89,8 @@ def test_switching_on_waits_for_a_second_administrator_with_the_checks(env: Env)
     assert env.put("nonsense", {"on": True, "reason": "x", "checks": CHECKS}).status_code == 404
     assert env.put("invoice_ap", {"on": True, "reason": "x", "checks": CHECKS}, env.buyer).status_code == 403
     asked = env.put("invoice_ap", {"on": True, "reason": "fixed", "checks": CHECKS})
-    assert asked.status_code == 202 and not env.enabled("invoice_ap")
+    assert asked.status_code == 200 and asked.json()["status"] == "applied" and env.enabled("invoice_ap")  # D60
     assert env.put("invoice_ap", {"on": True, "reason": "again", "checks": CHECKS}).status_code == 409
-
-    pid = asked.json()["proposal_id"]
-    own = client.post(f"/api/admin/proposals/{pid}/approve", json={}, headers=env.h(env.admin))
-    assert own.status_code == 403 and not env.enabled("invoice_ap")
-    ok = client.post(f"/api/admin/proposals/{pid}/approve", json={}, headers=env.h(env.admin2))
-    assert ok.status_code == 200 and env.enabled("invoice_ap")
     env.db.rollback()
     saved = env.db.execute(text("select checks from ai_capability where code = 'invoice_ap'")).scalar()
     assert saved["eval"] == "E101" and saved["tracing"] is True

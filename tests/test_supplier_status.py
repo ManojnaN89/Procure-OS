@@ -1,4 +1,5 @@
-"""Changing a supplier's status is a proposal: asked by one person, approved by another, only with good documents."""
+"""A supplier's status. Activating a new supplier is the purchase manager's own step (D61), only with its documents good;
+blocking, unblocking and putting it back under review stay proposals: asked by one person, approved by another."""
 
 import pytest
 from fastapi.testclient import TestClient
@@ -8,6 +9,7 @@ from test_sourcing import PASSWORD, _headers, db  # noqa: F401 - fixture
 
 from p2p.main import app
 from p2p.platform import permissions, proposals, users
+from p2p.platform.sod import user
 
 client = TestClient(app)
 
@@ -20,87 +22,91 @@ def _people(db: Session) -> tuple[dict[str, str], dict[str, str], int, int]:
     return _headers(slug, buyer, "Buyer"), _headers(slug, other, "Requester"), buyer, boss
 
 
+def _purchase_manager(db: Session) -> tuple[dict[str, str], int]:
+    """An approver who is the company's purchase manager in the organisation's own table."""
+    slug, sfx = db.info["slug"], db.info["sfx"]
+    email = f"pm{sfx}@x.example"
+    uid = users.create_user(slug, email, PASSWORD, "Purchase Manager", "Approver")
+    db.execute(
+        text(
+            "insert into org_user (code, name, designation, email, active) "
+            "values ('PM1', 'Pooja Manager', 'Purchase Manager', :e, true)"
+        ),
+        {"e": email},
+    )
+    db.commit()
+    return _headers(slug, uid, "Approver"), uid
+
+
 def _status(db: Session, code: str = "S6") -> str:
     db.expire_all()
     return str(db.execute(text("select status from supplier where code = :c"), {"c": code}).scalar_one())
 
 
-def test_a_buyer_asks_for_an_activation_and_nothing_changes_until_an_approver_agrees(db: Session) -> None:  # noqa: F811
-    buyer, _, _, boss = _people(db)  # S6 is a draft supplier with its PAN and bank proof on file
+def test_the_purchase_manager_activates_a_new_supplier_in_one_step(db: Session) -> None:  # noqa: F811
+    pm, pm_id = _purchase_manager(db)  # S6 is a draft supplier with its PAN and bank proof on file
 
-    r = client.post("/api/vendors/S6/status", json={"to": "active", "reason": "Onboarding complete"}, headers=buyer)
+    r = client.post("/api/vendors/S6/status", json={"to": "active", "reason": "Onboarding complete"}, headers=pm)
 
-    assert r.status_code == 200
-    pid = r.json()["proposal_id"]
-    assert _status(db) == "draft"
-    summary, perm = db.execute(
-        text("select summary, required_permission from proposal where id = :i"), {"i": pid}
-    ).one()
-    assert "Activate: Foxtrot Draft (S6) is draft" in summary and perm == "supplier.activate"
-
-    proposals.approve(db, pid, boss)
-
+    assert r.status_code == 200 and r.json() == {"supplier_code": "S6", "status": "active"}
     assert _status(db) == "active"
-    row = db.execute(text("select from_status, to_status, reason from supplier_status_history")).one()
-    assert row == ("draft", "active", "Onboarding complete")
+    row = db.execute(text("select from_status, to_status, reason, by_user from supplier_status_history")).one()
+    assert row == ("draft", "active", "Onboarding complete", str(pm_id))
+    assert db.execute(text("select count(*) from proposal")).scalar_one() == 0
     assert (
         db.execute(text("select count(*) from audit_event where action = 'supplier.status_change'")).scalar_one() == 1
     )
 
 
-def test_the_person_who_asked_cannot_approve_their_own_request(db: Session) -> None:  # noqa: F811
-    _, _, _, boss = _people(db)
-    headers = _headers(db.info["slug"], boss, "Approver")  # an approver may ask too
-    pid = client.post("/api/vendors/S6/status", json={"to": "active", "reason": "ok"}, headers=headers).json()[
-        "proposal_id"
-    ]
+def test_a_buyer_or_another_approver_cannot_activate_and_nothing_waits(db: Session) -> None:  # noqa: F811
+    buyer, requester, _, boss = _people(db)
+    boss_h = _headers(db.info["slug"], boss, "Approver")
 
-    with pytest.raises(permissions.PermissionDenied):
-        proposals.approve(db, pid, boss)
+    by_buyer = client.post("/api/vendors/S6/status", json={"to": "active", "reason": "x"}, headers=buyer)
+    by_boss = client.post("/api/vendors/S6/status", json={"to": "active", "reason": "x"}, headers=boss_h)
 
-    assert _status(db) == "draft"
-
-
-def test_a_requester_cannot_ask_and_a_buyer_cannot_approve(db: Session) -> None:  # noqa: F811
-    buyer, requester, buyer_id, _ = _people(db)
-
+    assert (by_buyer.status_code, by_boss.status_code) == (403, 403)
+    assert "purchase manager" in by_boss.json()["detail"]
     assert (
         client.post("/api/vendors/S6/status", json={"to": "active", "reason": "x"}, headers=requester).status_code
         == 403
     )
     assert client.post("/api/vendors/S6/status", json={"to": "active", "reason": "x"}).status_code == 401
-    pid = client.post("/api/vendors/S6/status", json={"to": "active", "reason": "x"}, headers=buyer).json()[
-        "proposal_id"
-    ]
-    with pytest.raises(permissions.PermissionDenied):
-        proposals.approve(db, pid, buyer_id)
-    assert _status(db) == "draft"
+    assert _status(db) == "draft" and db.execute(text("select count(*) from proposal")).scalar_one() == 0
 
 
-def test_a_supplier_with_a_missing_document_cannot_even_be_proposed_for_activation(db: Session) -> None:  # noqa: F811
-    buyer, _, _, _ = _people(db)
+def test_a_supplier_with_a_missing_document_cannot_be_activated(db: Session) -> None:  # noqa: F811
+    pm, _ = _purchase_manager(db)
     db.execute(text("delete from supplier_document where supplier_code = 'S6' and doc_type = 'pan'"))
     db.commit()
 
-    r = client.post("/api/vendors/S6/status", json={"to": "active", "reason": "x"}, headers=buyer)
+    r = client.post("/api/vendors/S6/status", json={"to": "active", "reason": "x"}, headers=pm)
 
     assert r.status_code == 409 and "PAN card is missing" in r.json()["detail"]
-    assert db.execute(text("select count(*) from proposal")).scalar_one() == 0
+    assert _status(db) == "draft"
 
 
-def test_documents_that_go_bad_before_the_approval_stop_the_activation(db: Session) -> None:  # noqa: F811
-    buyer, _, _, boss = _people(db)
-    pid = client.post("/api/vendors/S6/status", json={"to": "active", "reason": "x"}, headers=buyer).json()[
-        "proposal_id"
-    ]
-    db.execute(text("update supplier_document set verified = false where supplier_code = 'S6' and doc_type = 'pan'"))
-    db.commit()
+def test_an_activation_without_a_reason_is_refused(db: Session) -> None:  # noqa: F811
+    pm, _ = _purchase_manager(db)
+
+    r = client.post("/api/vendors/S6/status", json={"to": "active", "reason": "  "}, headers=pm)
+
+    assert r.status_code == 422 and _status(db) == "draft"
+
+
+def test_an_old_activation_proposal_does_not_run(db: Session) -> None:  # noqa: F811
+    _, _, buyer_id, boss = _people(db)
+    pid = proposals.propose(
+        db, user(buyer_id), action="supplier.set_status",
+        summary="Activate: Foxtrot Draft (S6) is draft", payload={"supplier": "S6", "to": "active", "reason": "x"},
+        required_permission="supplier.activate",
+    )  # fmt: skip
 
     proposals.approve(db, pid, boss)
 
     assert _status(db) == "draft"
-    execution = db.execute(text("select result::text from proposal where id = :i"), {"i": pid}).scalar_one()
-    assert "PAN card is not verified" in execution
+    result = db.execute(text("select result::text from proposal where id = :i"), {"i": pid}).scalar_one()
+    assert "purchase manager" in result
 
 
 @pytest.mark.parametrize(
@@ -110,7 +116,7 @@ def test_documents_that_go_bad_before_the_approval_stop_the_activation(db: Sessi
         ("S1", "active", "x", "a supplier that is active cannot be made active"),
         ("S1", "blocked", "  ", "a reason is needed"),
         ("S1", "banana", "x", "cannot be made banana"),
-        ("NOPE", "active", "x", "does not exist"),
+        ("NOPE", "blocked", "x", "does not exist"),
     ],
 )
 def test_a_change_that_makes_no_sense_is_refused(db: Session, code: str, to: str, reason: str, message: str) -> None:  # noqa: F811
@@ -118,18 +124,20 @@ def test_a_change_that_makes_no_sense_is_refused(db: Session, code: str, to: str
 
     r = client.post(f"/api/vendors/{code}/status", json={"to": to, "reason": reason}, headers=buyer)
 
-    assert r.status_code in (404, 409) and message in r.json()["detail"]
+    assert r.status_code in (404, 409, 422) and message in r.json()["detail"]
     assert db.execute(text("select count(*) from proposal")).scalar_one() == 0
 
 
-def test_blocking_and_reactivating_are_proposals_too_and_one_change_waits_at_a_time(db: Session) -> None:  # noqa: F811
-    buyer, _, _, boss = _people(db)
+def test_blocking_and_reactivating_are_proposals_and_one_change_waits_at_a_time(db: Session) -> None:  # noqa: F811
+    buyer, _, buyer_id, boss = _people(db)
     first = client.post("/api/vendors/S1/status", json={"to": "blocked", "reason": "Quality problems"}, headers=buyer)
     again = client.post("/api/vendors/S1/status", json={"to": "draft", "reason": "Review"}, headers=buyer)
 
     assert again.status_code == 409 and "already waiting" in again.json()["detail"]
     detail = client.get("/api/vendors/S1", headers=buyer).json()
     assert detail["pending_change"]["id"] == first.json()["proposal_id"] and detail["can_propose"] is True
+    with pytest.raises(permissions.PermissionDenied):  # the person who asked never approves
+        proposals.approve(db, first.json()["proposal_id"], buyer_id)
 
     proposals.approve(db, first.json()["proposal_id"], boss)
     assert _status(db, "S1") == "blocked"

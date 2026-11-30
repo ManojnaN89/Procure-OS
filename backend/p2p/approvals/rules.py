@@ -89,11 +89,12 @@ def specificity(row: dict[str, Any], order: tuple[str, ...]) -> int:
 
 
 def chain_roles(chain: str) -> tuple[bool, tuple[str, ...]]:
-    """(adds, roles) of an approver_chain: '+role>role' adds, 'auto' is no roles."""
+    """(adds, roles) of an approver_chain: '+role>role' adds, 'auto' is no roles. 'buyer' alone (the lowest order band
+    since Autopilot step 3) is the buyer's tier: no other approver, as 'auto' was, until step 7 gives it its own steps."""
     raw = chain.strip()
     adds = raw.startswith("+")
     roles = tuple(p.strip() for p in raw.lstrip("+").split(">") if p.strip())
-    return adds, () if roles == ("auto",) else roles
+    return adds, () if roles in (("auto",), ("buyer",)) else roles
 
 
 def _why(r: dict[str, Any], value: Decimal, adds: bool) -> str:

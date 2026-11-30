@@ -1,9 +1,10 @@
-"""Creating and maintaining supplier records: the onboarding form, edits, and bank-detail changes.
+"""Creating and maintaining supplier records: the onboarding form, edits, and bank details.
 
-A new supplier is always saved as a draft: it cannot be used until its documents are verified and a person activates it
-(see supplier_status.py). Changing the bank account of a supplier that is already in use is a sensitive action (rule 5),
-so it only creates a proposal that another person approves. A new or changed account is paid into only after a second
-person verifies it against its proof (method, file, who and when). Every write is audited.
+A new supplier is always saved as a draft: it cannot be used until its documents are verified and the purchase manager
+activates it (see supplier_status.py). A new bank account for a supplier in use is a candidate, entered by the buyer (or,
+from step 9, by the supplier with its proof): the verified account in force is still the one paid into until Finance,
+the person responsible for payments, checks the candidate against a cancelled cheque or the bank's letter and makes it
+live, alone and logged (D61). Every write is audited; an account number is only ever logged by its last four digits.
 """
 
 from dataclasses import dataclass
@@ -15,7 +16,7 @@ from sqlalchemy.orm import Session
 from p2p.formulas import supplier_master as rules
 from p2p.formulas.calendar import business_today
 from p2p.invoices import runs
-from p2p.platform import audit, files, proposals, settings
+from p2p.platform import audit, files, outbox, permissions, proposals, settings
 from p2p.platform.sod import Actor, user
 
 IDENTITY_FIELDS = (
@@ -32,7 +33,9 @@ FROZEN_WHEN_IN_USE = (
 
 
 class SupplierError(Exception):
-    pass
+    def __init__(self, message: str, status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status  # the HTTP answer, when the words alone do not say it
 
 
 def _terms(db: Session) -> set[str]:
@@ -200,46 +203,41 @@ def update_supplier(db: Session, code: str, data: dict[str, Any], user_id: int) 
 
 
 def change_bank(db: Session, code: str, data: dict[str, Any], actor: Actor, reason: str) -> dict[str, Any]:
-    """A draft supplier's bank account is simply set. For any other supplier a person must approve the change."""
+    """The staff bank entry (kept for the supplier screens). A draft supplier's account is simply set, unverified. For a
+    supplier in use it becomes a pending candidate that Finance verifies and makes live (D61); the verified account in
+    force stays the one paid into until then."""
     data = _clean(data)
     _refuse(rules.check_bank(data))
     status = db.execute(text("select status from supplier where code = :c for update"), {"c": code}).scalar()
     if status is None:
-        raise SupplierError(f"supplier {code} does not exist")
+        raise SupplierError(f"supplier {code} does not exist", 404)
     dup = _duplicate_of(db, {"account_no": data["account_no"]}, own=code)
     if dup:
         raise SupplierError(f"possible duplicate: {dup}")
     if status == "draft":
-        _set_bank(
-            db, code, str(data["account_no"]), str(data["ifsc"]), actor, reason or "set while the supplier is a draft"
-        )
+        old = _install(db, code, str(data["account_no"]), str(data["ifsc"]), actor, "set while the supplier is a draft")
+        _proof_again(db, code)
+        _audit_bank(db, actor, "supplier.bank_change", code, old, str(data["account_no"]), str(data["ifsc"]), reason)
         db.commit()
-        return {"changed": True, "proposal": None}
+        return {"changed": True, "proposal": None, "candidate": None}
     if not reason.strip():
         raise SupplierError("a reason is needed to change the bank account of a supplier in use")
-    pid = proposals.propose(
-        db,
-        actor,
-        action="supplier.set_bank",
-        summary=f"New bank account for {code}: {mask(data['account_no'])}, IFSC {data['ifsc']}. Reason: {reason.strip()}",
-        payload={"supplier": code, "account_no": data["account_no"], "ifsc": data["ifsc"], "reason": reason.strip()},
-        required_permission="supplier.activate",
-        risk="high",
-        document="supplier_bank",
+    made = submit_bank(
+        db, outbox.tenant_of(db), code, actor, str(data["account_no"]), str(data["ifsc"]), reason, channel="staff"
     )
-    return {"changed": False, "proposal": pid}
+    return {"changed": False, "proposal": None, "candidate": made["candidate_id"], "status": made["status"]}
 
 
-def _set_bank(
-    db: Session, code: str, account_no: str, ifsc: str, actor: Actor, reason: str, submitted_by: str | None = None
-) -> None:
-    """The new account replaces the old one, unverified: nothing is paid into it until a second person verifies it, and
-    the supplier's payments still waiting in a run leave it (a bank file already made for that run is voided)."""
+def _install(
+    db: Session, code: str, account_no: str, ifsc: str, actor: Actor, why: str, submitted_by: str | None = None
+) -> list[str]:
+    """The new account replaces the old one, unverified; the supplier's payments still waiting in a run leave it (a bank
+    file already made for that run is voided). Returns the old accounts, masked. The caller writes the audit row."""
     old = db.execute(
         text("select account_no, ifsc from supplier_bank_account where supplier_code = :c order by id"), {"c": code}
     ).all()
     # a payment waiting in a run holds its account (payment.bank_account_id): it leaves the run first
-    runs.take_out_supplier(db, code, actor, f"the bank account of {code} changed and is not verified yet")
+    runs.take_out_supplier(db, code, actor, f"the bank account of {code} changed: {why}")
     db.execute(
         text(
             "delete from supplier_bank_account a where a.supplier_code = :c "
@@ -266,49 +264,33 @@ def _set_bank(
             ),
             values,
         )
-    # the bank proof on file belonged to the old account: it must be checked again against the new one
+    return [f"{mask(a)} {i}" for a, i in old]
+
+
+def _proof_again(db: Session, code: str) -> None:
+    """The bank proof on file belonged to the old account: it must be checked again against the new one."""
     db.execute(
         text(
             "update supplier_document set verified = false where supplier_code = :c and doc_type = 'cancelled_cheque'"
         ),
         {"c": code},
     )
+
+
+def _audit_bank(
+    db: Session, actor: Actor, action: str, code: str, old: list[str], account_no: str, ifsc: str, reason: str,
+    **more: Any,
+) -> None:  # fmt: skip
     audit.record(
-        db, actor, "supplier.bank_change", "supplier", code,
-        before={"accounts": [f"{mask(a)} {i}" for a, i in old]}, after={"account": f"{mask(account_no)} {ifsc}"},
-        reason=reason,
+        db, actor, action, "supplier", code, before={"accounts": old},
+        after={"account": f"{mask(account_no)} {ifsc}", **more}, reason=reason,
     )  # fmt: skip
-
-
-@proposals.executor("supplier.set_bank")
-def _apply_bank(db: Session, payload: dict[str, Any], actor: Actor) -> dict[str, Any]:
-    code = str(payload["supplier"])
-    problems = rules.check_bank(payload)
-    if problems or db.execute(text("select 1 from supplier where code = :c"), {"c": code}).first() is None:
-        raise SupplierError("the bank details in this proposal are no longer valid")
-    dup = _duplicate_of(db, {"account_no": payload["account_no"]}, own=code)
-    if dup:
-        raise SupplierError(f"possible duplicate: {dup}")
-    # who asked for the change, read from the proposal being run (not from its payload): that person never verifies it
-    asked_by = db.execute(
-        text(
-            "select proposed_by_id from proposal where action = 'supplier.set_bank' and status = 'approved' "
-            "and execution is null and payload ->> 'supplier' = :c and payload ->> 'account_no' = :a "
-            "order by decided_at desc limit 1"
-        ),
-        {"c": code, "a": str(payload["account_no"])},
-    ).scalar()
-    _set_bank(
-        db, code, str(payload["account_no"]), str(payload["ifsc"]), actor, str(payload.get("reason") or ""),
-        submitted_by=str(asked_by) if asked_by is not None else None,
-    )  # fmt: skip
-    db.commit()
-    return {"supplier": code, "bank_changed": True}
 
 
 # ---- verifying a bank account -----------------------------------------------------------------
 
 DEFAULT_METHODS = "cancelled_cheque,bank_letter,penny_drop"
+CHANNELS = ("staff", "portal")
 
 
 @dataclass(frozen=True)
@@ -332,10 +314,40 @@ def verification_methods(db: Session) -> list[str]:
     return [w.strip() for w in words if w.strip()]
 
 
+def is_finance(db: Session, user_id: int) -> bool:
+    """The person responsible for payments (D61): the Finance role, holding `supplier.verify_bank`. A stray grant of
+    the permission to another role does not make its holders Finance."""
+    return bool(
+        db.execute(
+            text(
+                "select 1 from user_role ur join role_permission rp on rp.role = ur.role "
+                "where ur.user_id = :u and ur.role = 'Finance' and rp.action = 'supplier.verify_bank' limit 1"
+            ),
+            {"u": user_id},
+        ).first()
+    )
+
+
+def _need_finance(db: Session, user_id: int) -> None:
+    if not is_finance(db, user_id):
+        raise SupplierError("only Finance verifies a supplier's bank account and makes it live", 403)
+
+
+def _save(db: Session, evidence: Evidence, user_id: int | None, linked_type: str, linked_id: str) -> int:
+    if not evidence.data:
+        raise SupplierError("the proof the account was checked against is needed")
+    return files.save_file(
+        db, evidence.tenant, evidence.data, filename=evidence.filename, content_type=evidence.content_type,
+        doc_type="bank_verification", uploaded_by=user_id, linked_type=linked_type, linked_id=linked_id, commit=False,
+    ).id  # fmt: skip
+
+
 def verify_bank(
     db: Session, code: str, account_id: int, method: str, evidence: Evidence, user_id: int
 ) -> dict[str, Any]:
-    """A second person checks the account against its proof. Until then the supplier is never put in a payment run."""
+    """Finance checks an unverified account (a draft supplier's, or one entered before D61) against its proof. Until
+    then the supplier is never put in a payment run."""
+    _need_finance(db, user_id)
     row = db.execute(
         text(
             "select account_no, submitted_by, coalesce(verified, false) from supplier_bank_account "
@@ -344,39 +356,209 @@ def verify_bank(
         {"i": account_id, "c": code},
     ).first()
     if row is None:
-        raise SupplierError(f"bank account {account_id} of {code} does not exist")
+        raise SupplierError(f"bank account {account_id} of {code} does not exist", 404)
     if row[2]:
-        raise SupplierError("this bank account is already verified")
+        raise SupplierError("this bank account is already verified", 409)
     methods = verification_methods(db)
     if method not in methods:
         raise SupplierError(f"the method must be one of {', '.join(methods)}")
     if row[1] == str(user_id):
         raise SupplierError(
-            "segregation of duties: the person who entered or asked for a bank account cannot verify it"
+            "segregation of duties: the person who entered or asked for a bank account cannot verify it", 403
         )
-    if not evidence.data:
-        raise SupplierError("the proof the account was checked against is needed")
-    saved = files.save_file(
-        db, evidence.tenant, evidence.data, filename=evidence.filename, content_type=evidence.content_type,
-        doc_type="bank_verification", uploaded_by=user_id, linked_type="supplier_bank_account", linked_id=str(account_id),
-    )  # fmt: skip
-    done = db.execute(  # saving the file committed: verify only if nobody changed or verified the account meanwhile
+    saved = _save(db, evidence, user_id, "supplier_bank_account", str(account_id))
+    db.execute(
         text(
             "update supplier_bank_account set verified = true, verified_on = :d, verified_at = now(), verified_by = :u, "
-            "verification_method = :m, evidence_document_id = :f where id = :i and not coalesce(verified, false) "
-            "returning id"
+            "verification_method = :m, evidence_document_id = :f where id = :i"
         ),
-        {"d": business_today(), "u": str(user_id), "m": method, "f": saved.id, "i": account_id},
-    ).first()
-    if done is None:
-        db.rollback()
-        raise SupplierError(f"bank account {account_id} of {code} changed while it was being verified")
+        {"d": business_today(), "u": str(user_id), "m": method, "f": saved, "i": account_id},
+    )
     audit.record(
         db, user(user_id), "supplier.bank_verify", "supplier", code, before={"verified": False},
-        after={"account": mask(row[0]), "method": method, "evidence": saved.id},
+        after={"account": mask(row[0]), "method": method, "evidence": saved},
     )  # fmt: skip
     db.commit()
-    return {"verified": True, "method": method, "evidence": saved.id}
+    return {"verified": True, "method": method, "evidence": saved}
+
+
+# ---- bank candidates: entered by the buyer or the supplier, made live by Finance (D61) -------------------------------
+
+# a bank change used to be a proposal another person approved (D-22): old ones are read, never run
+proposals.retire("supplier.set_bank", "a new bank account is a candidate that Finance verifies and makes live (D61)")
+
+
+def _supplier_locked(db: Session, code: str) -> str:
+    status = db.execute(text("select status from supplier where code = :c for update"), {"c": code}).scalar()
+    if status is None:
+        raise SupplierError(f"supplier {code} does not exist", 404)
+    return str(status)
+
+
+def submit_bank(
+    db: Session,
+    tenant: str,
+    code: str,
+    actor: Actor,
+    account_no: str,
+    ifsc: str,
+    reason: str,
+    *,
+    channel: str,
+    evidence: Evidence | None = None,
+) -> dict[str, Any]:
+    """A new bank account for a supplier, pending until Finance verifies it. A pending one it replaces is superseded
+    (kept, with its status). The buyer enters it on the supplier's page; a supplier from the portal (step 9) must attach
+    the proof and be the supplier it names. Commits; returns the candidate."""
+    if channel not in CHANNELS:
+        raise SupplierError(f"the channel must be one of {', '.join(CHANNELS)}")
+    if not (reason or "").strip():
+        raise SupplierError("a reason is needed")
+    data = _clean({"account_no": account_no, "ifsc": ifsc})
+    _refuse(rules.check_bank(data))
+    _supplier_locked(db, code)
+    if channel == "staff":
+        if actor.kind != "user" or not permissions.can_anywhere(db, int(actor.id), "supplier.propose"):
+            raise SupplierError("only a buyer enters a supplier's bank details", 403)
+    elif actor.kind != "supplier" or actor.id != code or evidence is None:
+        raise SupplierError("a supplier enters its own bank details, with the proof attached", 403)
+    dup = _duplicate_of(db, {"account_no": data["account_no"]}, own=code)
+    if dup:
+        raise SupplierError(f"possible duplicate: {dup}")
+    superseded = [
+        int(r[0])
+        for r in db.execute(
+            text(
+                "update supplier_bank_candidate set status = 'superseded', decided_at = now() "
+                "where supplier_code = :c and status = 'pending' returning id"
+            ),
+            {"c": code},
+        )
+    ]
+    uploader = int(actor.id) if actor.kind == "user" and str(actor.id).isdigit() else None
+    evidence_id = _save(db, evidence, uploader, "supplier", code) if evidence is not None else None
+    cid = int(
+        db.execute(
+            text(
+                "insert into supplier_bank_candidate (supplier_code, account_no, ifsc, submitted_by, channel, "
+                "evidence_document_id, reason, status) values (:c, :a, :i, :u, :ch, :e, :r, 'pending') returning id"
+            ),
+            {
+                "c": code, "a": data["account_no"], "i": data["ifsc"], "u": actor.id, "ch": channel, "e": evidence_id,
+                "r": reason.strip(),
+            },
+        ).scalar_one()
+    )  # fmt: skip
+    audit.record(
+        db, actor, "supplier.bank_candidate", "supplier", code,
+        after={"candidate": cid, "account": f"{mask(data['account_no'])} {data['ifsc']}", "channel": channel,
+               "evidence": evidence_id, "superseded": superseded},
+        reason=reason.strip(),
+    )  # fmt: skip
+    db.commit()
+    return {"candidate_id": cid, "status": "pending", "account_mask": mask(data["account_no"])}
+
+
+def verify_candidate(
+    db: Session,
+    tenant: str,
+    code: str,
+    candidate_id: int,
+    user_id: int,
+    method: str,
+    *,
+    evidence: Evidence | None = None,
+) -> dict[str, Any]:
+    """Finance checks the candidate against a cancelled cheque or the bank's letter (uploaded now or attached when it
+    was entered) and makes it the live account, alone, in one step (D61). The supplier and the candidate are locked, so
+    of two racing verifications or a verification racing a newer candidate exactly one wins; the other gets a 409.
+    Payments of the supplier waiting in a run leave it before any later file can use the old details. Commits."""
+    _supplier_locked(db, code)
+    row = db.execute(
+        text(
+            "select account_no, ifsc, submitted_by, status, evidence_document_id, reason from supplier_bank_candidate "
+            "where id = :i and supplier_code = :c for update"
+        ),
+        {"i": candidate_id, "c": code},
+    ).first()
+    if row is None:
+        raise SupplierError(f"bank candidate {candidate_id} of {code} does not exist", 404)
+    _need_finance(db, user_id)
+    if row[3] != "pending":
+        raise SupplierError(f"bank candidate {candidate_id} is {row[3]}; only a pending one is made live", 409)
+    methods = verification_methods(db)
+    if method not in methods:
+        raise SupplierError(f"the method must be one of {', '.join(methods)}")
+    if row[2] == str(user_id):
+        raise SupplierError(
+            "segregation of duties: the person who entered or asked for a bank account cannot verify it", 403
+        )
+    if evidence is not None:
+        evidence_id = _save(db, evidence, user_id, "supplier_bank_candidate", str(candidate_id))
+    elif row[4] is not None:
+        evidence_id = int(row[4])
+    else:
+        raise SupplierError("a cancelled cheque or the bank's letter is needed to verify the account")
+    dup = _duplicate_of(db, {"account_no": row[0]}, own=code)
+    if dup:
+        raise SupplierError(f"possible duplicate: {dup}", 409)
+    actor = user(user_id)
+    old = _install(db, code, str(row[0]), str(row[1]), actor, "Finance made a new account live", str(row[2]))
+    account_id = int(
+        db.execute(
+            text(
+                "update supplier_bank_account set verified = true, verified_on = :d, verified_at = now(), "
+                "verified_by = :u, verification_method = :m, evidence_document_id = :f where supplier_code = :c "
+                "and account_no = :a returning id"
+            ),
+            {"d": business_today(), "u": str(user_id), "m": method, "f": evidence_id, "c": code, "a": row[0]},
+        ).scalars().first()
+        or 0
+    )  # fmt: skip
+    db.execute(
+        text(
+            "update supplier_bank_candidate set status = 'live', decided_at = now(), decided_by = :u, "
+            "evidence_document_id = :f, account_id = :acc where id = :i"
+        ),
+        {"u": str(user_id), "f": evidence_id, "acc": account_id, "i": candidate_id},
+    )
+    _audit_bank(
+        db, actor, "supplier.bank_live", code, old, str(row[0]), str(row[1]), str(row[5]),
+        candidate=candidate_id, method=method, evidence=evidence_id,
+    )  # fmt: skip
+    db.commit()
+    return {"candidate_id": candidate_id, "status": "live", "account_id": account_id, "evidence_id": evidence_id}
+
+
+def candidates(db: Session, code: str) -> list[dict[str, Any]]:
+    """The supplier's bank candidates, newest first, account numbers masked."""
+    if db.execute(text("select 1 from supplier where code = :c"), {"c": code}).first() is None:
+        raise SupplierError(f"supplier {code} does not exist", 404)
+    return [
+        {
+            "candidate_id": int(r[0]), "status": str(r[1]), "account_mask": mask(r[2]),
+            "submitted_at": r[3].isoformat() if r[3] else None, "evidence_id": r[4],
+        }
+        for r in db.execute(
+            text(
+                "select id, status, account_no, submitted_at, evidence_document_id from supplier_bank_candidate "
+                "where supplier_code = :c order by id desc"
+            ),
+            {"c": code},
+        )
+    ]  # fmt: skip
+
+
+def http_status(exc: SupplierError) -> int:
+    """The HTTP answer for a refusal: its own status when it has one, else from its words (the older refusals)."""
+    if exc.status is not None:
+        return exc.status
+    message = str(exc)
+    if "does not exist" in message:
+        return 404
+    if message.startswith("segregation"):
+        return 403
+    return 409 if message.startswith(("possible duplicate", "this bank account is already")) else 422
 
 
 # ---- the supplier's registered contacts (D53) ------------------------------------------------------------------------

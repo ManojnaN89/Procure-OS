@@ -150,36 +150,26 @@ def test_the_counts_add_up_and_the_one_blocker_is_the_cutover(apex: str) -> None
 
 
 def test_a_gap_planted_in_the_company_shows_in_the_checklist(apex: str) -> None:
-    """The checklist has no checks of its own: making a change wait for approval makes that area block, in readiness and
-    in the checklist at once."""
-    h = {"admin": _h(apex, "admin"), "admin2": _h(apex, "admin2")}
-    asked = client.put(
-        "/api/setup/policies/combine_window_days",
-        json={"value": "11", "reason": "checklist check"},
-        headers=h["admin"],
-    )
-    assert asked.status_code == 202, asked.text
-    pid = asked.json()["proposal_id"]
-    try:
-        with Session(routing.engine_for(apex)) as db:
-            found = checklist.view(db, apex)
-        area = next(a for a in found["areas"] if a["code"] == "pending_changes")
-        assert area["blocked"] and not area["ok"]
-        assert any("waits for approval" in p for p in area["checks"][0]["problems"])
-    finally:
-        assert (
-            client.post(
-                f"/api/admin/proposals/{pid}/reject",
-                json={"reason": "done"},
-                headers=h["admin2"],
-            ).status_code
-            == 200
-        )
+    """The checklist has no checks of its own: a control change still waiting from before D60 makes that area block, in
+    readiness and in the checklist at once."""
     with Session(routing.engine_for(apex)) as db:
-        assert not next(a for a in checklist.view(db, apex)["areas"] if a["code"] == "pending_changes")["blocked"]
-
-
-# ---- the API ---------------------------------------------------------------------------------------------------------
+        pid = db.execute(
+            text(
+                "insert into proposal (action, summary, payload, proposed_by_type, proposed_by_id, risk, "
+                "required_permission, status) values ('setup.change', 'old', cast(:p as jsonb), 'user', '1', 'high', "
+                "'admin.settings', 'pending') returning id"
+            ),
+            {"p": '{"area": "policy", "key": "combine_window_days"}'},
+        ).scalar_one()
+        db.commit()
+        try:
+            found = checklist.view(db, apex)
+            area = next(a for a in found["areas"] if a["code"] == "pending_changes")
+            assert area["blocked"] and not area["ok"]
+            assert any("waits for approval" in p for p in area["checks"][0]["problems"])
+        finally:
+            db.execute(text("delete from proposal where id = :i"), {"i": pid})
+            db.commit()
 
 
 def test_only_the_setup_people_and_auditors_read_the_checklist(apex: str) -> None:
@@ -204,8 +194,8 @@ def test_only_the_setup_people_and_auditors_read_the_checklist(apex: str) -> Non
     assert named.json()["profile"]["code"] == profiles.MANUFACTURING_ERP
 
 
-def test_changing_the_profile_needs_a_second_administrator(apex: str) -> None:
-    admin, admin2 = _h(apex, "admin"), _h(apex, "admin2")
+def test_changing_the_profile_applies_at_once(apex: str) -> None:
+    admin = _h(apex, "admin")
     assert (
         client.put(
             "/api/setup/operating-profile",
@@ -227,34 +217,13 @@ def test_changing_the_profile_needs_a_second_administrator(apex: str) -> None:
         json={"profile": "services_trading", "reason": "no plant"},
         headers=admin,
     )
-    assert asked.status_code == 202, asked.text
-    assert asked.json()["status"] == "waiting"
-    pid = asked.json()["proposal_id"]
-    assert (
-        client.put(
-            "/api/setup/operating-profile",
-            json={"profile": "manufacturing_erp", "reason": "again"},
-            headers=admin2,
-        ).status_code
-        == 409
-    )  # one change to a setting at a time
-    with Session(routing.engine_for(apex)) as db:
-        assert db.execute(text("select operating_profile from company")).scalar() == profiles.MANUFACTURING_ERP
-    assert client.post(f"/api/admin/proposals/{pid}/approve", json={}, headers=admin).status_code == 403
-    done = client.post(f"/api/admin/proposals/{pid}/approve", json={}, headers=admin2)
-    assert done.status_code == 200 and done.json()["execution"] == "ok", done.text
+    assert asked.status_code == 200 and asked.json()["status"] == "applied", asked.text  # at once (D60)
     with Session(routing.engine_for(apex)) as db:
         assert db.execute(text("select operating_profile from company")).scalar() == profiles.SERVICES_TRADING
         history = db.execute(
             text("select area, key, reason, approved_by from setup_change where key = 'operating_profile'")
         ).all()
-        with tenants.control_session() as s:
-            admin2_id = s.execute(
-                text("select id from app_user where email = :e"),
-                {"e": "admin2@apexpumps.example"},
-            ).scalar()
-        assert [(h[0], h[1], h[2]) for h in history] == [("company", "operating_profile", "no plant")]
-        assert str(history[0][3]) == str(admin2_id)
+        assert [tuple(h) for h in history] == [("company", "operating_profile", "no plant", None)]
         assert checklist.view(db, apex)["profile"]["code"] == profiles.SERVICES_TRADING
     # put it back for the tests that follow
     back = client.put(
@@ -262,12 +231,4 @@ def test_changing_the_profile_needs_a_second_administrator(apex: str) -> None:
         json={"profile": "manufacturing_erp", "reason": "eval done"},
         headers=admin,
     )
-    assert back.status_code == 202
-    assert (
-        client.post(
-            f"/api/admin/proposals/{back.json()['proposal_id']}/approve",
-            json={},
-            headers=admin2,
-        ).status_code
-        == 200
-    )
+    assert back.status_code == 200

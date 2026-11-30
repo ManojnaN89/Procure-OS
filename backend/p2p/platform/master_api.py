@@ -226,14 +226,7 @@ def _supplier_call(call: Callable[[], dict[str, Any]], db: Session) -> dict[str,
         return call()
     except suppliers.SupplierError as exc:
         db.rollback()
-        message = str(exc)
-        if "does not exist" in message:
-            raise HTTPException(404, message) from None
-        if message.startswith("segregation"):
-            raise HTTPException(403, message) from None
-        raise HTTPException(
-            409 if message.startswith(("possible duplicate", "this bank account is already")) else 422, message
-        ) from None
+        raise HTTPException(suppliers.http_status(exc), str(exc)) from None
 
 
 @router.get("/payment-terms")
@@ -273,7 +266,7 @@ def change_vendor_bank(
     db: Db,
     ctx: Annotated[routing.TenantContext, Depends(require("supplier.propose"))],
 ) -> dict[str, Any]:
-    """Set a draft supplier's bank account, or ask for a change on a supplier in use (a person approves it)."""
+    """Set a draft supplier's bank account, or enter a new one for a supplier in use: a candidate Finance makes live."""
     data = {"account_no": payload.get("account_no"), "ifsc": payload.get("ifsc")}
     reason = str(payload.get("reason") or "")
     return _supplier_call(lambda: suppliers.change_bank(db, vendor_id, data, user_actor(ctx.user_id), reason), db)
@@ -320,7 +313,7 @@ def vendor_profile(vendor_id: str, db: Db, ctx: Ctx) -> dict[str, Any]:
         bank is not None
         and not bank["verified"]
         and bank["submitted_by"] != str(ctx.user_id)
-        and can_anywhere(db, ctx.user_id, "supplier.verify_bank")
+        and suppliers.is_finance(db, ctx.user_id)
     )
     attached = db.execute(
         text(
@@ -381,7 +374,7 @@ async def verify_vendor_bank(
     db: Db,
     ctx: Annotated[routing.TenantContext, Depends(require("supplier.verify_bank"))],
 ) -> dict[str, Any]:
-    """A second person verifies the supplier's bank account: how it was checked and the proof (PDF or picture)."""
+    """Finance verifies an unverified bank account: how it was checked and the proof (PDF or picture)."""
     name = file.filename or "file"
     if not name.lower().endswith(FILE_TYPES):
         raise HTTPException(422, "the proof must be a PDF, PNG or JPG file")

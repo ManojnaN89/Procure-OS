@@ -147,19 +147,23 @@ def test_a_company_set_up_on_the_screens_is_never_replaced(control_db: str, data
 # ---- suppliers: status, bank accounts, identity -----------------------------------------------
 
 
-def test_a_blocked_supplier_and_its_changed_bank_account_stay_as_the_proposals_left_them(
+def test_a_blocked_supplier_and_its_changed_bank_account_stay_as_people_left_them(
     db: Session,
     dataset: Path,
     tmp_path: Path,  # noqa: F811
 ) -> None:
-    # given SUP-001 blocked and SUP-002's account changed, each through its proposal and another person's approval
+    # given SUP-001 blocked through its proposal, and SUP-002's new account made live by Finance (D61)
     buyer, approver = _people(db)
+    finance = users.create_user(db.info["slug"], f"f{uuid.uuid4().hex[:5]}@x.example", PASSWORD, "Finance", "Finance")
     pid = supplier_status.request_change(db, "SUP-001", "blocked", user(buyer), "Quality", today=date(2026, 11, 6))
     proposals.approve(db, pid, approver)
     asked = suppliers.change_bank(
         db, "SUP-002", {"account_no": "000155555555", "ifsc": "ICIC0004321"}, user(buyer), "Moved"
     )
-    proposals.approve(db, asked["proposal"], approver)
+    proof = suppliers.Evidence(db.info["slug"], b"%PDF-1.4 letter", "letter.pdf", "application/pdf")
+    suppliers.verify_candidate(
+        db, db.info["slug"], "SUP-002", asked["candidate"], finance, "bank_letter", evidence=proof
+    )
     bank = db.execute(
         text("select account_no, verified, submitted_by from supplier_bank_account where supplier_code = 'SUP-002'")
     ).all()

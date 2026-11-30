@@ -557,7 +557,7 @@ def test_the_decisions_inbox_lists_what_waits_on_one_person_oldest_first(store: 
     assert client.get("/api/decisions").status_code == 401
 
 
-def test_the_inbox_names_a_supplier_change_a_setup_change_and_a_service_but_never_own_proposals(
+def test_the_inbox_names_a_supplier_change_and_a_service_but_never_own_proposals(
     store: Session, outbox: Outbox
 ) -> None:  # noqa: F811
     people = _roles(store)
@@ -575,10 +575,6 @@ def test_the_inbox_names_a_supplier_change_a_setup_change_and_a_service_but_neve
         store, buyer, action="supplier.set_status", summary="Block: Alpha Traders (S1) is active. Reason: unpaid",
         payload={"supplier": "S1", "to": "blocked", "reason": "unpaid"}, required_permission="supplier.activate",
     )  # fmt: skip
-    proposals.propose(
-        store, buyer, action="setup.change", summary="Change: the buyer's limit for a purchase order",
-        payload={"kind": "limit"}, required_permission="admin.users",
-    )  # fmt: skip
 
     approver = _inbox(store, people["Approver"], "Approver")
     assert [(i["kind"], i["kind_label"]) for i in approver["items"]] == [("supplier.set_status", "Supplier status")]
@@ -587,7 +583,7 @@ def test_the_inbox_names_a_supplier_change_a_setup_change_and_a_service_but_neve
     )
 
     boss = _inbox(store, admin, "Admin")
-    assert [(i["kind_label"], i["link"]) for i in boss["items"]] == [("Setup change", "/admin/setup")]
+    assert boss["items"] == []  # a setup change applies at once (D60): nothing waits for an administrator
     assert _inbox(store, people["Buyer"], "Buyer")["items"] == []  # nobody decides their own proposal
 
     # a service the requester asked for waits for their confirmation, and is worth what is left to confirm

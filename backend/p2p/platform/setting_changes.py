@@ -1,37 +1,43 @@
-"""Maker-checker on the company's controls (D-22): a change to rules, rule versions, policies and tolerances, automation,
-roles, permissions, limits, whether a person may log in and who their manager is, is a proposal that a different
-administrator approves. Nothing changes before that. A change not approved within seven days expires (nothing applied),
-and while one change to a setting waits, a second change to the same setting is refused.
+"""Changes to the company's controls (D60): rules, rule versions, policies and tolerances, automation, roles,
+permissions, limits, whether a person may log in and who their manager is. An administrator with the permission applies
+a change in one action: it takes effect at once (a future-dated version governs from its date), the setup history and
+the audit log record it, and a short email to the director is queued in the same transaction. No second administrator
+approves it; the change of control is visible after the fact instead.
 
-Each kind of change has one handler that checks the change and, when told to, writes it. The handler runs twice: when
-the change is proposed (to refuse nonsense at once and to show the old and the new value) and when it is approved
-(checked again against the setup as it is then, and written with the setup history and the audit row, in the name of the
-administrator who proposed it, and the history row names the one who approved it). The proposer never approves
-(segregation of duties in `proposals`), and nobody approves a change to their own access, roles, limits or manager. Stopping automation (the kill switch on) is not a change of this kind: it is
-immediate.
+Each kind of change has one handler that checks the change and, when told to, writes it. `submit` runs it twice: once
+inside a savepoint that is always undone (to refuse nonsense and to see the old and the new value), then for real, under
+a lock on the setting, so two administrators changing the same setting one after the other each see the other's value.
+Nobody changes their own access, roles, limits or manager.
+
+The maker-checker proposals of D-22 (`ACTION`) are retired: old rows stay readable, none is executed again.
 """
 
 import json
 from collections.abc import Callable
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 from fastapi import HTTPException
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from p2p.platform import proposals, routing, sod, worker
-from p2p.platform.rows import rows as _rows
+from p2p.platform import audit, notifications, outbox, permissions, proposals, routing, tenants, worker
 from p2p.platform.sod import Actor
 
-ACTION = "setup.change"
+ACTION = "setup.change"  # the retired maker-checker proposal (D-22): read for history, never executed again
 EXPIRE_JOB = "setup_change_expire"
 EXPIRES_AFTER = timedelta(days=7)
+RETIRED = "control changes apply at once since D60; nothing waits for a second administrator"
 
-# While an approved change is written: who approved it (the setup history records it beside the proposer).
+# Kept for old readers during the rollout: who approved a change. Always None for a change applied at once.
 APPROVED_BY: ContextVar[str | None] = ContextVar("setup_change_approved_by", default=None)
+# While `submit` applies a change: the setup history rows it wrote (the first is the change's id and carries its email).
+_WRITTEN: ContextVar[list[int] | None] = ContextVar("setup_change_written", default=None)
+_EFFECTIVE: ContextVar[str | None] = ContextVar("setup_change_effective", default=None)  # a version's start, if any
+
+SECRET_KEYS = ("password", "secret", "token", "credential", "api_key")
 
 
 @dataclass(frozen=True)
@@ -47,7 +53,7 @@ class Change:
 
 
 Handler = Callable[[Session, Actor, dict[str, Any], str, bool], Change]
-HANDLERS: dict[str, tuple[str, Handler]] = {}  # kind -> (permission to propose and approve it, handler)
+HANDLERS: dict[str, tuple[str, Handler]] = {}  # kind -> (permission to make it, handler)
 
 
 def _json(value: Any) -> Any:
@@ -63,63 +69,67 @@ def handler(kind: str, permission: str) -> Callable[[Handler], Handler]:
     return wrap
 
 
+def _tenant(db: Session, tenant: str | None) -> str:
+    slug = tenant or tenants.slug_of(str(db.get_bind().engine.url.database or ""))
+    if not slug:
+        raise HTTPException(400, "a control change needs a company")
+    return slug
+
+
 def submit(
     db: Session, maker: Actor, kind: str, args: dict[str, Any], reason: str, *, tenant: str | None = None
 ) -> dict[str, Any]:
-    """Check the change and record it as a proposal for another administrator. Raises the handler's HTTP error."""
+    """Check the change and apply it at once. Raises the handler's HTTP error (403, 404, 409, 422).
+
+    Returns {status: applied, area, key, old, new, change_id, result} with the handler's result also at the top level
+    (what the screens read before D60); an identical change returns status unchanged and no change id."""
+    slug = _tenant(db, tenant)
+    reason = (reason or "").strip()
+    if not reason:
+        raise HTTPException(422, "a reason is needed")
     permission, fn = HANDLERS[kind]
+    if maker.kind == "user" and not permissions.can_anywhere(db, int(maker.id), permission):
+        raise permissions.refusal(permission, None, None)
     change = _check(db, fn, maker, args, reason)
     if change.person is not None and str(change.person) == maker.id:
         raise HTTPException(403, "you cannot change your own access, roles or limits; another administrator has to")
-    _none_waiting(db, change)
-    pid = proposals.propose(
-        db,
-        maker,
-        action=ACTION,
-        summary=f"Change {change.area.replace('_', ' ')} {change.key}: {reason}",
-        payload={
-            "kind": kind,
-            "args": args,
-            "reason": reason,
-            "area": change.area,
-            "key": change.key,
-            "old": _json(change.old),
-            "new": _json(change.new),
-        },
-        required_permission=permission,
-        risk="high",
-        expires_at=datetime.now(UTC) + EXPIRES_AFTER,
-    )
-    if tenant:  # the worker expires it when its time is up, even if nobody opens the list of waiting changes
-        worker.enqueue(tenant, EXPIRE_JOB, {"proposal_id": pid}, run_at=datetime.now(UTC) + EXPIRES_AFTER)
+    if _json(change.old) == _json(change.new):
+        return _answer("unchanged", change, None)
+    _lock(db, change)
+    written = _WRITTEN.set([])
+    effective = _EFFECTIVE.set(str(args["effective_from"]) if args.get("effective_from") else None)
+    try:
+        change = fn(db, maker, args, reason, True)
+        ids = list(_WRITTEN.get() or [])
+    finally:
+        _WRITTEN.reset(written)
+        _EFFECTIVE.reset(effective)
+    db.commit()  # most handlers commit their own write; this covers the rest
+    outbox_send(db, slug, ids[:1])
+    return _answer("applied", change, ids[0] if ids else None)
+
+
+def _answer(status: str, change: Change, change_id: int | None) -> dict[str, Any]:
+    result = _json(change.result)
     return {
-        "status": "waiting",
-        "proposal_id": pid,
+        **result,
+        "status": status,
+        "area": change.area,
+        "key": change.key,
         "old": _json(change.old),
         "new": _json(change.new),
-        "message": "Saved for approval: another administrator has to approve it before it applies",
+        "change_id": change_id,
+        "result": result,
     }
 
 
-WHOLE_SET = {"tolerance": "the tolerances"}  # one waiting change for the whole set (owner decision 10, 22 Nov 2026)
+WHOLE_SET = {"tolerance": "the tolerances"}  # the tolerances are versioned as one set (owner decision 10, 22 Nov 2026)
 
 
-def _none_waiting(db: Session, change: Change) -> None:
-    """One change at a time to a setting: a second one while the first waits would be decided against a stale value.
-    The tolerances are one setting: they are versioned as a set."""
-    whole = change.area in WHOLE_SET
-    waiting = db.execute(
-        text(
-            "select id from proposal where action = :a and status = 'pending' and (expires_at is null or expires_at > now()) "
-            "and payload->>'area' = :area and (:whole or payload->>'key' = :key) limit 1"
-        ),
-        {"a": ACTION, "area": change.area, "key": change.key, "whole": whole},
-    ).scalar()
-    if waiting is not None:
-        what = WHOLE_SET[change.area] if whole else f"{change.area.replace('_', ' ')} {change.key}"
-        raise HTTPException(
-            409, f"a change to {what} is already waiting for approval (proposal {waiting}); approve or reject it first"
-        )
+def _lock(db: Session, change: Change) -> None:
+    """One writer at a time per setting (per set for the tolerances), to the end of the transaction."""
+    key = change.area if change.area in WHOLE_SET else f"{change.area}:{change.key}"
+    db.execute(text("select pg_advisory_xact_lock(hashtext(:k))"), {"k": f"setup:{key}"})
 
 
 def _check(db: Session, fn: Handler, maker: Actor, args: dict[str, Any], reason: str) -> Change:
@@ -132,91 +142,210 @@ def _check(db: Session, fn: Handler, maker: Actor, args: dict[str, Any], reason:
         savepoint.rollback()
 
 
-def _run(db: Session, payload: dict[str, Any], apply: bool, maker: Actor) -> Change:
-    entry = HANDLERS.get(str(payload.get("kind")))
-    if entry is None:
-        raise ValueError(f"unknown setup change '{payload.get('kind')}'")
-    args, reason = dict(payload.get("args") or {}), str(payload.get("reason") or "")
-    try:
-        return entry[1](db, maker, args, reason, True) if apply else _check(db, entry[1], maker, args, reason)
-    except HTTPException as exc:  # refused now: the setup changed since it was proposed
-        raise ValueError(str(exc.detail)) from None
+# ---- the history and the director's email --------------------------------------------------------------------------
 
 
-@proposals.guard(ACTION)
-def _not_for_yourself(db: Session, payload: dict[str, Any], approver: Actor) -> None:
-    """Nobody widens their own powers, as maker or as checker (DF-15)."""
-    try:
-        change = _run(db, payload, False, approver)
-    except ValueError:
-        return  # no longer possible: approving records why, so the proposer sees it
-    if change.person is not None and str(change.person) == approver.id:
-        raise PermissionError("this changes your own access, roles or limits; another administrator has to approve it")
+def history(db: Session, actor: Actor, area: str, key: str, old: Any, new: Any, reason: str) -> int:
+    """The setup history row of an applied change, and its email to the director, in the caller's transaction. A
+    change `submit` applies may write several rows (one per tolerance value): the first carries the one email."""
+    change_id = int(
+        db.execute(
+            text(
+                "insert into setup_change (by_user, area, key, old_value, new_value, reason, approved_by) "
+                "values (:u, :a, :k, cast(:o as jsonb), cast(:n as jsonb), :r, :ap) returning id"
+            ),
+            {
+                "u": actor.id, "ap": APPROVED_BY.get(), "a": area, "k": key,
+                "o": json.dumps(old, default=str), "n": json.dumps(new, default=str), "r": reason,
+            },
+        ).scalar_one()
+    )  # fmt: skip
+    written = _WRITTEN.get()
+    if written is None or not written:
+        _queue_notice(db, change_id, actor, area, key, old, new, reason)
+    if written is not None:
+        written.append(change_id)
+    return change_id
+
+
+def record_applied(
+    db: Session, actor: Actor, *, tenant: str, area: str, key: str, old: Any, new: Any, reason: str
+) -> int:
+    """For a settings writer that owns its validation (other steps): the history row, the audit row and the director's
+    email, in the caller's transaction (the caller commits). Returns the history id."""
+    _tenant(db, tenant)
+    change_id = history(db, actor, area, key, old, new, reason)
+    audit.record(db, actor, f"setup.{area}", area, key, before=_safe(old), after=_safe(new), reason=reason)
+    return change_id
+
+
+def _safe(value: Any) -> Any:
+    """A value as the email and the audit log may show it: no password or key, an account number by its last digits."""
+    if isinstance(value, dict):
+        out = {}
+        for k, v in value.items():
+            name = str(k).lower()
+            if any(s in name for s in SECRET_KEYS):
+                out[k] = "(hidden)"
+            elif "account_no" in name and v:
+                out[k] = f"****{str(v)[-4:]}"
+            else:
+                out[k] = _safe(v)
+        return out
+    if isinstance(value, list):
+        return [_safe(v) for v in value]
+    return value
+
+
+def director(db: Session) -> tuple[str, str] | None:
+    """The director the company's change emails go to: the person the approver role `director` names by designation,
+    else anyone active whose designation says director, else the head of the organisation (the active person with no
+    manager). (email, name), or None when there is nobody with an email."""
+    row = db.execute(
+        text(
+            "select o.email, o.name from org_user o where coalesce(o.active, true) and o.email is not null and ("
+            " o.designation in (select value from approver_role where role = 'director' and source = 'designation')"
+            " or lower(o.designation) like '%director%' or coalesce(o.manager_code, '') = '') "
+            "order by coalesce(o.designation in (select value from approver_role where role = 'director'), false) desc, "
+            "coalesce(lower(o.designation) like '%director%', false) desc, o.code limit 1"
+        )
+    ).first()
+    return (str(row[0]), str(row[1] or row[0])) if row else None
+
+
+def _effective(new: Any) -> str | None:
+    if _EFFECTIVE.get():
+        return _EFFECTIVE.get()
+    if isinstance(new, dict):
+        for k in ("effective_from", "from"):
+            if new.get(k):
+                return str(new[k])
+    return None
+
+
+def _words(value: Any) -> str:
+    plain = _json(_safe(value))
+    if isinstance(plain, dict) and set(plain) == {"value"}:
+        plain = plain["value"]
+    return "(none)" if plain in (None, "", {}) else json.dumps(plain) if not isinstance(plain, str) else plain
+
+
+def _actor_name(db: Session, actor: Actor) -> str:
+    if actor.kind == "user" and str(actor.id).isdigit():
+        name = db.execute(text("select display_name from user_profile where user_id = :u"), {"u": int(actor.id)})
+        found = name.scalar()
+        if found:
+            return str(found)
+    return f"{actor.kind} {actor.id}"
+
+
+def _queue_notice(
+    db: Session, change_id: int, actor: Actor, area: str, key: str, old: Any, new: Any, reason: str
+) -> None:
+    """Queue the change's email to the director, keyed by the change id; with no director, a notice waiting to be
+    sent again (shown in the setup history and sent once a director is set up)."""
+    found = director(db)
+    if found is None:
+        db.execute(
+            text(
+                "insert into setup_change_notice (change_id, status, problem) values (:c, 'no_director', :p) "
+                "on conflict (change_id) do nothing"
+            ),
+            {"c": change_id, "p": "no active director with an email: the change email waits until one is set up"},
+        )
+        return
+    email, name = found
+    what = f"{area.replace('_', ' ')} {key}".strip()
+    lines = [
+        f"{_actor_name(db, actor)} changed {what}.",
+        f"From: {_words(old)}",
+        f"To: {_words(new)}",
+        *([f"Effective from: {eff}"] if (eff := _effective(_json(new))) else []),
+        f"Reason: {reason}",
+        f"Change {change_id} in the setup history.",
+    ]
+    message_id = outbox.queue_email(
+        db,
+        to=email,
+        subject=notifications.short_subject(f"Setting changed: {what}"),
+        body="\n".join(lines),
+        linked_type="setup_change",
+        linked_ref=str(change_id),
+    )
+    db.execute(
+        text(
+            "insert into setup_change_notice (change_id, status, message_id, director) values (:c, 'queued', :m, :d) "
+            "on conflict (change_id) do update set status = 'queued', message_id = :m, director = :d, problem = null, "
+            "updated_at = now()"
+        ),
+        {"c": change_id, "m": message_id, "d": name},
+    )
+
+
+def retry_notices(db: Session, tenant: str) -> int:
+    """Send the change emails that waited for a director, now that one may be set up. The same change id each time;
+    no setting is edited again. Commits; returns how many were queued."""
+    _tenant(db, tenant)
+    if director(db) is None:
+        return 0
+    waiting = db.execute(
+        text(
+            "select c.id, c.by_user, c.area, c.key, c.old_value, c.new_value, c.reason from setup_change_notice n "
+            "join setup_change c on c.id = n.change_id where n.status = 'no_director' order by c.id"
+        )
+    ).all()
+    for r in waiting:
+        who = Actor("user" if str(r[1]).isdigit() else "service", str(r[1]))
+        _queue_notice(db, int(r[0]), who, str(r[2]), str(r[3]), r[4], r[5], str(r[6]))
+    db.commit()
+    queued = [
+        str(m[0])
+        for m in db.execute(
+            text("select message_id from setup_change_notice where change_id = any(:i) and message_id is not null"),
+            {"i": [int(r[0]) for r in waiting]},
+        )
+    ]
+    if queued:
+        outbox.send_now(tenant, queued, engine=db.get_bind().engine)
+    return len(waiting)
+
+
+def outbox_send(db: Session, tenant: str, change_ids: list[int]) -> None:
+    """After the commit: send the change's email now (the outbox job is the safety net when the mail server is down)."""
+    if not change_ids:
+        return
+    ids = [
+        str(r[0])
+        for r in db.execute(
+            text("select message_id from setup_change_notice where change_id = any(:i) and message_id is not null"),
+            {"i": change_ids},
+        )
+    ]
+    if ids:
+        try:
+            outbox.send_now(tenant, ids, engine=db.get_bind().engine)
+        except Exception:  # noqa: BLE001 - the change is applied; the email job retries the same message
+            return
+
+
+# ---- the retired maker-checker proposals ----------------------------------------------------------------------------
+
+proposals.retire(ACTION, RETIRED)
 
 
 @proposals.executor(ACTION)
-def _apply(db: Session, payload: dict[str, Any], approver: Actor) -> dict[str, Any]:
-    running = proposals.RUNNING.get()
-    maker = running[1] if running else approver
-    token = APPROVED_BY.set(approver.id)
-    try:
-        return _run(db, payload, True, maker).result
-    finally:
-        APPROVED_BY.reset(token)
+def _refuse(db: Session, payload: dict[str, Any], approver: Actor) -> dict[str, Any]:
+    """A retired setup proposal never runs, from any API."""
+    raise ValueError(RETIRED)
 
 
 def pending(db: Session, now: datetime | None = None) -> list[dict[str, Any]]:
-    """Changes waiting for a second administrator, with the old value as it is now, the new value and the reason; and
-    those that expired in the last seven days unapproved (nothing applied), so the proposer sees what became of them."""
-    now = now or datetime.now(UTC)
-    proposals.expire_due(db, now, action=ACTION)
-    names = {r[0]: str(r[1]) for r in db.execute(text("select user_id, display_name from user_profile"))}
-    out = []
-    for p in _rows(
-        db,
-        "select id, payload, proposed_by_id, required_permission, created_at, status, expires_at from proposal "
-        "where action = :a and (status = 'pending' or (status = 'expired' and decided_at > :since)) order by id",
-        a=ACTION,
-        since=now - EXPIRES_AFTER,
-    ):
-        payload = p["payload"]
-        maker = sod.user(int(p["proposed_by_id"]))
-        stored = {"area": payload.get("area") or payload.get("kind"), "key": payload.get("key") or ""}
-        row: dict[str, Any] = {**stored, "old": payload.get("old"), "new": payload.get("new"), "problem": None}
-        if p["status"] == "pending":
-            try:
-                change = _run(db, payload, False, maker)
-                row.update(area=change.area, key=change.key, old=_json(change.old), new=_json(change.new))
-            except ValueError as exc:
-                row["problem"] = str(exc)
-        out.append(
-            {
-                **row,
-                "label": _label(row["area"], row["key"]),
-                "proposal_id": p["id"],
-                "reason": payload.get("reason"),
-                "by": int(p["proposed_by_id"]),
-                "by_name": names.get(int(p["proposed_by_id"]), str(p["proposed_by_id"])),
-                "at": p["created_at"].isoformat(),
-                "permission": p["required_permission"],
-                "expired": p["status"] == "expired",
-                "expires_at": p["expires_at"].isoformat() if p["expires_at"] else None,
-            }
-        )
-    return out
-
-
-def _label(area: str | None, key: str) -> str:
-    """The change in words for the screen: an automation decision by its label, else the key with spaces."""
-    from p2p.agents import autonomy  # noqa: PLC0415 - the agents package imports this module
-
-    if area == "automation" and key in autonomy.LABELS:
-        return autonomy.LABELS[key]
-    return key.replace("_", " ")
+    """Nothing waits for a second administrator any more (D60): retired proposals are not listed as waiting."""
+    return []
 
 
 @worker.register(EXPIRE_JOB)
 def _expire(ctx: worker.JobContext) -> None:
-    """A control change nobody decided within its time: it expires and nothing is applied."""
+    """A job queued before D60 for a proposal that may still be waiting: it expires, nothing is applied."""
     with Session(routing.engine_for(ctx.tenant)) as db:
         proposals.expire_due(db, ctx.now, action=ACTION)

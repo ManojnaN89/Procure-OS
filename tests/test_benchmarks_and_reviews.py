@@ -324,7 +324,7 @@ def test_a_buyer_always_opens_a_review_and_a_second_request_joins_it(market: Ses
     assert actions == ["review.open", "review.joined", "review.closed"]
 
 
-def test_a_threshold_change_waits_for_a_second_administrator_and_is_used_from_its_date(market: Session) -> None:
+def test_a_threshold_change_applies_at_once_and_is_used_from_its_date(market: Session) -> None:
     slug = market.info["slug"]
     ha, hb = _headers(slug, market.info["admin"], "Admin"), _headers(slug, market.info["admin2"], "Admin")
     start = (business_today() + timedelta(days=1)).isoformat()
@@ -346,10 +346,7 @@ def test_a_threshold_change_waits_for_a_second_administrator_and_is_used_from_it
     )
 
     assert bad.status_code == 422 and past.status_code == 422
-    assert asked.status_code == 202
-    own = client.post(f"/api/admin/proposals/{asked.json()['proposal_id']}/approve", json={}, headers=ha)
-    done = client.post(f"/api/admin/proposals/{asked.json()['proposal_id']}/approve", json={}, headers=hb)
-    assert own.status_code == 403 and done.json()["execution"] == "ok", done.text
+    assert asked.status_code == 200 and asked.json()["status"] == "applied", asked.text  # at once (D60)
     rules_now = client.get("/api/setup/price-thresholds", headers=hb).json()
     assert [v["version"] for v in rules_now["versions"]] == [2, 1]
     assert "needs validation" in rules_now["banner"].lower() or "need validation" in rules_now["banner"].lower()

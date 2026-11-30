@@ -6,19 +6,18 @@ new value, why). A decision made earlier stays explainable, because the value in
 the history. Admin is a setup role: it can change this but holds no business permission, and it cannot give itself one.
 
 A change to a control (roles, permissions, limits, who approves, approval rules, policies, tolerances, automation, the
-kill switch going off, whether a person may log in, a person's manager) is proposed by one administrator and applied
-when another approves it (D-22, `setting_changes`): the endpoint checks it and answers 202 with the proposal. Stopping
-automation and adding a person who is not an administrator apply at once.
+kill switch, whether a person may log in, a person's manager) applies at once through `setting_changes` (D60): checked,
+written with the history and the audit row, and the director gets a short email about it. Nobody changes their own
+access.
 """
 
-import json
 import re
 from collections.abc import Callable
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -704,23 +703,9 @@ def _log(db: Session, actor: Actor, area: str, key: str, old: Any, new: Any, rea
 
 
 def record_history(db: Session, actor: Actor, area: str, key: str, old: Any, new: Any, reason: str) -> None:
-    """The setup history row alone, for a change whose service writes its own audit row. A change applied on a second
-    administrator's approval names them too."""
-    db.execute(
-        text(
-            "insert into setup_change (by_user, area, key, old_value, new_value, reason, approved_by) "
-            "values (:u, :a, :k, cast(:o as jsonb), cast(:n as jsonb), :r, :ap)"
-        ),
-        {
-            "u": actor.id,
-            "ap": setting_changes.APPROVED_BY.get(),
-            "a": area,
-            "k": key,
-            "o": json.dumps(old, default=str),
-            "n": json.dumps(new, default=str),
-            "r": reason,
-        },
-    )
+    """The setup history row (and its email to the director) alone, for a change whose service writes its own audit
+    row."""
+    setting_changes.history(db, actor, area, key, old, new, reason)
 
 
 def _submit(db: Session, ctx: routing.TenantContext, kind: str, args: dict[str, Any], reason: str) -> dict[str, Any]:
@@ -819,7 +804,7 @@ class NewPerson(BaseModel):
     reason: str = "New starter"
 
 
-ADMIN_NEEDS_A_SECOND = "add the person with another role, then give the Admin role: another administrator approves it"
+ADMIN_NEEDS_A_SECOND = "add the person with another role, then give them the Admin role"
 
 
 @router.post("/people", status_code=201)
@@ -851,7 +836,7 @@ class ActiveBody(BaseModel):
     reason: str | None = None
 
 
-@router.post("/people/{user_id}/active", status_code=202)
+@router.post("/people/{user_id}/active")
 def set_active(user_id: int, body: ActiveBody, db: Db, ctx: PeopleAdmin) -> dict[str, Any]:
     reason = need_reason(body.reason)
     if user_id == ctx.user_id and not body.active:
@@ -892,7 +877,7 @@ def _not_yourself(user_id: int, ctx: routing.TenantContext, what: str) -> None:
         raise HTTPException(403, f"you cannot {what}; another administrator has to")
 
 
-@router.post("/people/{user_id}/roles", status_code=202)
+@router.post("/people/{user_id}/roles")
 def give_role(user_id: int, body: RoleGrant, db: Db, ctx: PeopleAdmin) -> dict[str, Any]:
     reason = need_reason(body.reason)
     _not_yourself(user_id, ctx, "give yourself a role")
@@ -927,7 +912,7 @@ def _role_grant(db: Session, actor: Actor, args: dict[str, Any], reason: str, ap
     return change
 
 
-@router.delete("/people/{user_id}/roles/{row_id}", status_code=202)
+@router.delete("/people/{user_id}/roles/{row_id}")
 def take_role(user_id: int, row_id: int, db: Db, ctx: PeopleAdmin, reason: str = "") -> dict[str, Any]:
     reason = need_reason(reason)
     return _submit(db, ctx, "role_revoke", {"user_id": user_id, "row_id": row_id}, reason)
@@ -963,7 +948,7 @@ class LimitBody(BaseModel):
     reason: str | None = None
 
 
-@router.put("/people/{user_id}/limits", status_code=202)
+@router.put("/people/{user_id}/limits")
 def put_limit(user_id: int, body: LimitBody, db: Db, ctx: PeopleAdmin) -> dict[str, Any]:
     reason = need_reason(body.reason)
     _not_yourself(user_id, ctx, "set your own approval limit")
@@ -998,7 +983,7 @@ def _limit_set(db: Session, actor: Actor, args: dict[str, Any], reason: str, app
     return change
 
 
-@router.delete("/people/{user_id}/limits/{limit_id}", status_code=202)
+@router.delete("/people/{user_id}/limits/{limit_id}")
 def drop_limit(user_id: int, limit_id: int, db: Db, ctx: PeopleAdmin, reason: str = "") -> dict[str, Any]:
     reason = need_reason(reason)
     return _submit(db, ctx, "limit_drop", {"user_id": user_id, "limit_id": limit_id}, reason)
@@ -1025,7 +1010,7 @@ class ManagerBody(BaseModel):
     reason: str | None = None
 
 
-@router.put("/people/{user_id}/manager", status_code=202)
+@router.put("/people/{user_id}/manager")
 def put_manager(user_id: int, body: ManagerBody, db: Db, ctx: PeopleAdmin) -> dict[str, Any]:
     reason = need_reason(body.reason)
     return _submit(db, ctx, "manager", {"user_id": user_id, **_args(body)}, reason)
@@ -1084,7 +1069,7 @@ class RolePermissions(BaseModel):
     reason: str | None = None
 
 
-@router.put("/roles/{role}", status_code=202)
+@router.put("/roles/{role}")
 def put_role(role: str, body: RolePermissions, db: Db, ctx: PeopleAdmin) -> dict[str, Any]:
     reason = need_reason(body.reason)
     return _submit(db, ctx, "role_permission", {"role": role, **_args(body)}, reason)
@@ -1169,7 +1154,7 @@ class ApproverBody(BaseModel):
     reason: str | None = None
 
 
-@router.put("/approvers/{role}", status_code=202)
+@router.put("/approvers/{role}")
 def put_approver(role: str, body: ApproverBody, db: Db, ctx: RulesAdmin) -> dict[str, Any]:
     reason = need_reason(body.reason)
     return _submit(db, ctx, "approver_role", {"role": role, **_args(body)}, reason)
@@ -1217,7 +1202,7 @@ def _approver_role(db: Session, actor: Actor, args: dict[str, Any], reason: str,
     return change
 
 
-@router.delete("/approvers/{role}", status_code=202)
+@router.delete("/approvers/{role}")
 def drop_approver(role: str, db: Db, ctx: RulesAdmin, reason: str = "") -> dict[str, Any]:
     reason = need_reason(reason)
     return _submit(db, ctx, "approver_role_drop", {"role": role}, reason)
@@ -1247,7 +1232,7 @@ class HeadBody(BaseModel):
     reason: str | None = None
 
 
-@router.put("/departments/{code}/head", status_code=202)
+@router.put("/departments/{code}/head")
 def put_head(code: str, body: HeadBody, db: Db, ctx: RulesAdmin) -> dict[str, Any]:
     reason = need_reason(reason=body.reason)
     return _submit(db, ctx, "department_head", {"code": code, **_args(body)}, reason)
@@ -1281,13 +1266,14 @@ CENT = D("0.01")
 
 
 def _chain(db: Session, chain: str) -> str:
-    """The chain as stored: 'auto', roles joined by '>', or '+' and roles for a row that adds approvers."""
+    """The chain as stored: 'auto', 'buyer' (the buyer's tier), roles joined by '>', or '+' and roles for a row that
+    adds approvers."""
     adds, roles = chain_roles(chain)
     parts = list(roles)
     if not parts:
-        if adds or chain.strip() != "auto":
+        if adds or chain.strip() not in ("auto", "buyer"):
             raise _422("a chain needs at least one step, or 'auto'")
-        return "auto"
+        return chain.strip()
     known = {r[0] for r in db.execute(text("select role from approver_role"))}
     missing = [p for p in parts if p not in known]
     if missing:
@@ -1338,7 +1324,7 @@ def _rule_json(r: dict[str, Any], today: date) -> dict[str, Any]:
         "location": r.get("location_code") or "ANY",
         "spend_type": r["spend_type"],
         "adds": chain_roles(str(r["approver_chain"]))[0],
-        "chain": list(chain_roles(str(r["approver_chain"]))[1]) or ["auto"],
+        "chain": list(chain_roles(str(r["approver_chain"]))[1]) or [str(r["approver_chain"]).strip()],
         "version": r["version"],
         "effective_from": _iso(r["effective_from"]),
         "effective_to": _iso(r["effective_to"]),
@@ -1373,7 +1359,7 @@ class RuleVersion(BaseModel):
     reason: str | None = None
 
 
-@router.post("/approval-rules", status_code=202)
+@router.post("/approval-rules")
 def new_rule_version(body: RuleVersion, db: Db, ctx: RulesAdmin) -> dict[str, Any]:
     """A change to who approves is a new version from a date. Past decisions keep the version they used."""
     reason = need_reason(body.reason)
@@ -1578,7 +1564,7 @@ class PolicyBody(BaseModel):
     reason: str | None = None
 
 
-@router.put("/policies/{key}", status_code=202)
+@router.put("/policies/{key}")
 def put_policy(key: str, body: PolicyBody, db: Db, ctx: SettingsAdmin) -> dict[str, Any]:
     reason = need_reason(body.reason)
     return _submit(db, ctx, "policy", {"key": key, **_args(body)}, reason)
@@ -1619,8 +1605,6 @@ def _write_policy(
     db: Session, actor: Actor, key: str, store: str, value: str, default: str, reason: str, apply: bool
 ) -> Change:
     old = _stored(db, store, key)
-    if (old if old is not None else default) == value and old is not None:
-        raise HTTPException(409, "that is already the value")
     before, after = {"value": old if old is not None else default}, {"value": value}
     change = Change("policy", key, before, after, {"key": key, "value": value})
     if not apply:
@@ -1671,21 +1655,20 @@ class ToleranceValue(BaseModel):
 
 
 class ToleranceSet(BaseModel):
-    """Several tolerance values that apply together, in one version, when another administrator approves (owner
-    decision 10, 22 Nov 2026)."""
+    """Several tolerance values that apply together, in one version (owner decision 10, 22 Nov 2026)."""
 
     values: list[ToleranceValue]
     reason: str | None = None
     effective_from: date | None = None  # default: today
 
 
-@router.put("/tolerances", status_code=202)
+@router.put("/tolerances")
 def put_tolerances(body: ToleranceSet, db: Db, ctx: SettingsAdmin) -> dict[str, Any]:
     reason = need_reason(body.reason)
     return _submit(db, ctx, "tolerance", _args(body), reason)
 
 
-@router.put("/tolerances/{key}", status_code=202)
+@router.put("/tolerances/{key}")
 def put_tolerance(key: str, body: ToleranceBody, db: Db, ctx: SettingsAdmin) -> dict[str, Any]:
     reason = need_reason(body.reason)
     one = ToleranceSet(
@@ -1833,7 +1816,7 @@ class AutomationBody(BaseModel):
     reason: str | None = None
 
 
-@router.put("/automation/{decision_type}", status_code=202)
+@router.put("/automation/{decision_type}")
 def put_automation(decision_type: str, body: AutomationBody, db: Db, ctx: SettingsAdmin) -> dict[str, Any]:
     reason = need_reason(body.reason)
     return _submit(db, ctx, "automation", {"decision_type": decision_type, **_args(body)}, reason)
@@ -1917,9 +1900,9 @@ class ItemPlanningBody(BaseModel):
 PLANNING_KEYS = ("safety_stock", "reorder_policy", "reorder_point", "max_qty")
 
 
-@router.post("/item-planning", status_code=202)
+@router.post("/item-planning")
 def post_item_planning(payload: dict[str, Any], db: Db, ctx: SettingsAdmin) -> dict[str, Any]:
-    """Change an item's planning values at a place: waits for a second administrator (C4 is a control, D-22). Only the
+    """Change an item's planning values at a place: applies at once (C4 is a control, D60). Only the
     keys given change."""
     reason = need_reason(payload.get("reason"))
     args = {k: payload[k] for k in ("item_code", "location", *PLANNING_KEYS) if k in payload}
@@ -2014,9 +1997,9 @@ class OperatingProfile(BaseModel):
     reason: str | None = None
 
 
-@router.put("/operating-profile", status_code=202)
+@router.put("/operating-profile")
 def put_operating_profile(body: OperatingProfile, db: Db, ctx: SettingsAdmin) -> dict[str, Any]:
-    """Change the operating profile: what the company must set up is a control, so a second administrator approves it."""
+    """Change the operating profile: what the company must set up is a control, applied at once and logged."""
     reason = need_reason(body.reason)
     return _submit(db, ctx, "operating_profile", {"profile": body.profile}, reason)
 
@@ -2050,11 +2033,10 @@ class KillSwitch(BaseModel):
 
 
 @router.put("/automation-kill-switch")
-def put_kill_switch(body: KillSwitch, db: Db, ctx: SettingsAdmin, response: Response) -> dict[str, Any]:
-    """Stopping automation is immediate, for safety. Starting it again waits for a second administrator."""
+def put_kill_switch(body: KillSwitch, db: Db, ctx: SettingsAdmin) -> dict[str, Any]:
+    """Stopping automation and starting it again both apply at once, logged, and the director is told."""
     reason = need_reason(body.reason)
     if not body.on:
-        response.status_code = 202
         return _submit(db, ctx, "kill_switch_off", {}, reason)
     _kill_switch(db, user_actor(ctx.user_id), True, reason, apply=True)
     return {"kill_switch": True}
@@ -2077,14 +2059,13 @@ def _kill_switch(db: Session, actor: Actor, on: bool, reason: str, apply: bool) 
     return change
 
 
-# ---- changes waiting for a second administrator ---------------------------------------------------
+# ---- changes waiting for a second administrator (none since D60) ---------------------------------
 
 
 @router.get("/pending")
 def list_pending(db: Db, ctx: AuditViewer) -> list[dict[str, Any]]:
-    """Every change waiting for approval, old value (as it is now), new value, reason, who proposed it. `mine` marks the
-    ones the caller proposed (they cannot approve those)."""
-    return [{**c, "mine": c["by"] == ctx.user_id} for c in setting_changes.pending(db)]
+    """Kept for old screens: a control change applies at once (D60), so nothing waits here."""
+    return setting_changes.pending(db)
 
 
 # ---- the history ------------------------------------------------------------------------------
@@ -2101,8 +2082,11 @@ def _name(names: dict[Any, Any], user: str | None) -> str | None:
 def list_changes(db: Db, ctx: AuditViewer, area: str | None = None, key: str | None = None, limit: int = 100) -> Rows:
     rows = _rows(
         db,
-        "select id, at, by_user, approved_by, area, key, old_value, new_value, reason from setup_change "
-        "where (cast(:a as text) is null or area = :a) and (cast(:k as text) is null or key = :k) order by id desc limit :n",
+        "select c.id, c.at, c.by_user, c.approved_by, c.area, c.key, c.old_value, c.new_value, c.reason, "
+        "n.status as notice, n.problem as notice_problem from setup_change c "
+        "left join setup_change_notice n on n.change_id = c.id "
+        "where (cast(:a as text) is null or c.area = :a) and (cast(:k as text) is null or c.key = :k) "
+        "order by c.id desc limit :n",
         a=area,
         k=key,
         n=max(1, min(limit, 500)),

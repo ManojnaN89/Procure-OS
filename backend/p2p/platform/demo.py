@@ -26,7 +26,7 @@ machine. Running it twice leaves one company and one set of logins.
 import importlib.util
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -227,6 +227,7 @@ def configure(db: Session, demo: DemoCompany, slug: str) -> None:
         "replenishment_department",
         after={"value": demo.replenishment_department},
     )
+    _buyer_band(db, slug)
     # the operating profile decides what this company must set up before go-live (WP2); the master data import does not
     # carry it, because it is a control the company chooses, not a master row
     db.execute(
@@ -284,6 +285,48 @@ def require_local_database() -> None:
             f"the demo company has a published development password, so it is only made on this machine; "
             f"the control database is at '{host}'"
         )
+
+
+def _buyer_band(db: Session, slug: str) -> None:
+    """As migration 0269 does for a company that existed before it: the lowest automatic order band in force becomes the
+    buyer's from the reset day, a new version with the same limits and scope (the dataset's history keeps version 1).
+    The dataset keeps `auto`, because its history and cutover files are generated from that band."""
+    today = business_today()
+    rows = (
+        db.execute(
+            text(
+                "select * from approval_rule where document = 'po' and approver_chain = 'auto' and effective_from <= :d "
+                "and (effective_to is null or effective_to >= :d) and min_value = (select min(min_value) from approval_rule "
+                "x where x.document = 'po' and x.effective_from <= :d and (x.effective_to is null or x.effective_to >= :d))"
+            ),
+            {"d": today},
+        )
+        .mappings()
+        .all()
+    )
+    for r in rows:
+        db.execute(
+            text("update approval_rule set effective_to = :e where id = :i"),
+            {"e": today - timedelta(days=1), "i": r["id"]},
+        )
+        version = db.execute(
+            text("select max(version) + 1 from approval_rule where rule_code = :c"), {"c": r["rule_code"]}
+        ).scalar_one()
+        db.execute(
+            text(
+                "insert into approval_rule (rule_code, document, min_value, max_value, category_code, department_code, "
+                "spend_type, approver_chain, version, effective_from, location_code) values (:rc, 'po', :lo, :hi, :cat, "
+                ":dep, :sp, 'buyer', :v, :d, :loc)"
+            ),
+            {
+                "rc": r["rule_code"], "lo": r["min_value"], "hi": r["max_value"], "cat": r["category_code"],
+                "dep": r["department_code"], "sp": r["spend_type"], "v": version, "d": today, "loc": r["location_code"],
+            },
+        )  # fmt: skip
+        audit.record(
+            db, audit.SYSTEM, "demo.configure", "approval_rule", r["rule_code"],
+            after={"approver_chain": "buyer", "version": version, "from": today}, reason=f"{slug}: the buyer's band",
+        )  # fmt: skip
 
 
 def reset_company(
