@@ -431,6 +431,11 @@ def release_excess(db: Session, hold_id: int, by: str, on: date) -> Decimal:
         lot["id"] if lot else None,
     )  # fmt: skip
     _close(db, hold_id, str(h["gr_no"] or hold_id))
+    if h["gr_no"]:
+        from p2p.receiving import autopilot_receipts
+
+        po_no = db.execute(text("select po_no from goods_receipt where no = :no"), {"no": h["gr_no"]}).scalar_one()
+        autopilot_receipts.queue(db, po_no, h["gr_no"], f"excess:{hold_id}", on=on)
     return qty
 
 
