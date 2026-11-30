@@ -937,3 +937,268 @@ quote_scenarios:
 # its date and the version before ends the day before it.
 standard_price_versions:
   - [RM-08, "950.00", 2, "2026-12-01", "Supplier price list rise for copper wire"]
+
+# Autopilot step 2: the replay dataset (`company_profile.py apex --replay` -> data/datasets/apex-replay-v1, written by
+# datagen/generator/replay_data.py). The history of nine months (start to cutoff) is loaded before the window; the window
+# is played day by day from replay/. Everything else (people, items, suppliers, contracts, rules, budgets, history.*) is
+# the company above; the keys here change it for the replay only. apex-v1 never reads this section.
+replay:
+  dataset: apex-replay-v1
+  description: Apex Pumps for the Autopilot replay. Nine months of history (1 Dec 2025 - 31 Aug 2026) to load, then 1 Sep - 30 Nov 2026 as the ERP sends it day by day, with the planted cases of the step 2 spec.
+  start: "2025-12-01"
+  cutoff: "2026-08-31"
+  window: ["2026-09-01", "2026-11-30"]
+  seed: 4242
+  history:  # history keys that move with the shorter history
+    planned_buy_by: "2026-07-31"
+    last_start: "2026-08-21"
+    # nothing open at the cutoff for any material or carton: the window starts from the stock below, and only spares
+    # and services may still be on order
+    closed_at_cutoff: [RM-01, RM-02, RM-03, RM-04, RM-05, RM-06, RM-07, RM-08, RM-09, RM-10, RM-11, RM-12, PK-01, FA-01, CA-01]
+  price_list_dates: ["2026-08-31", "2026-11-30"]  # the last prices paid at the cutoff, valid through the window
+  locks_through: "2026-07"  # months closed before the window
+  on_hand: {RM-12: 0}  # stock at the cutoff where it differs from the company's
+  # The window's builds per month and product (more than the history: the summer build-up), and the range the
+  # sales-driven production orders must fall in. Plan-driven builds become the ERP's MRP lines, never production orders.
+  production: {orders_per_month: {FG-01: [6, 8], FG-02: [6, 8]}, sales_orders: [24, 36], mrp_day: 20, plan_day: 15}
+  quote_rise_pct: "1.00"  # quotes in the window are the last prices paid plus this
+  quote_valid_days: 30
+  export_at: "05:00"  # the ERP's daily export; replay/erp_export.csv gives every day's
+  quiet_working_days: 10  # before each daily-cap day nothing new arrives, so only the planted orders are issued on it
+  erp_pr_lines: [15, 20]  # the ERP's own requisitions besides the planted ones: spares and the calibrations
+  manual_requests: 7  # requests people type in besides the planted ones
+  maintenance_items: [SP-04, SP-05, SP-06, SP-11, SP-12, SP-13]  # what the ERP and people ask for besides the planted cases
+  consumption_lag_working_days: 26  # a spare reordered today is surely in stock this many working days later
+  # every number both sides use (rule 8): written into the tenant as versioned rows and settings before day 1
+  policy:
+    - [autopilot_limit, "50000.00", "D55/D56: Autopilot limit per request and per PO, before GST"]
+    - [daily_cap_count, "20", "AP 1 defaults: automatic POs a day at most"]
+    - [daily_cap_value, "500000.00", "AP 1 defaults and Q2: automatic PO value a day at most, before GST"]
+    - [undo_minutes, "120", "D55: an automatic PO is sent this many minutes after it is drafted"]
+    - [price_check_pct, "10", "AP 2 check: a price more than this above the last price paid stops"]
+    - [rfq_response_days, "5", "setting default_rfq_response_days: working days suppliers get to quote"]
+    - [rfq_reminder_after_days, "2", "setting rfq_reminder_after_days"]
+    - [agree_above, "25000.00", "D37 buying route rule v1: single source above this 30-day value needs the purchase manager"]
+    - [reorder_within_days, "90", "D37 buying route rule v1: safe reorder, same supplier within"]
+    - [reorder_on_time_pct, "80", "D37 buying route rule v1: safe reorder, on time at least"]
+    - [reorder_line_below, "25000.00", "D37 buying route rule v1: safe reorder, line below"]
+    - [reorder_price_pct, "2", "D37 buying route rule v1: safe reorder, price rise at most"]
+    - [two_quotes_from, "25000.00", "D37 buying route rule v1: two quotes from this 30-day value"]
+    - [three_quotes_above, "200000.00", "D37 buying route rule v1: three quotes above this 30-day value"]
+    - [value_window_days, "30", "D37 buying route rule v1: the value is counted per item over these days"]
+    - [selection_method, total_cost, "supplier_selection_rule v1 (E39)"]
+    - [tie_break, "earlier_delivery,vendor_score", "supplier_selection_rule v1 (E39)"]
+    - [freshness_hours, "48", "AP 2 check 1: ERP data older than this stops every automatic step"]
+    - [combine_window_days, "7", "setting combine_window_days (E38)"]
+    - [duplicate_window_days, "14", "setting duplicate_window_days"]
+  policy_alt:  # replay/policy-alt.csv: another company's numbers; the oracle's answers must move with them (E-RP5)
+    autopilot_limit: "100000.00"
+    daily_cap_count: "10"
+    daily_cap_value: "200000.00"
+    price_check_pct: "5"
+    freshness_hours: "24"
+  # who acts on each kind of stop and what they do (spec 4.4): role, action, working days after the stop, reason
+  people:
+    - [stale_data, nobody, wait, 0, "replay: nobody acts; the step runs at the next fresh slot"]
+    - [duplicate, buyer, cancel, 1, "replay: a duplicate of an open request line"]
+    - [no_budget, approver, reject, 1, "replay: no budget left"]
+    - [supplier_inactive, buyer, go_on, 1, "replay: as recommended"]
+    - [supplier_documents, buyer, go_on, 1, "replay: as recommended, without the supplier"]
+    - [no_supplier, nobody, wait, 0, "replay: retried every day"]
+    - [contract_room, buyer, go_on, 1, "replay: as recommended"]
+    - [price_jump, buyer, go_on, 1, "replay: as recommended"]
+    - [too_few_quotes, buyer, go_on, 1, "replay: as recommended"]
+    - [daily_cap, buyer, go_on, 1, "replay: as recommended"]
+    - [rule_unclear, buyer, go_on, 1, "replay: as recommended"]
+    - [over_limit_request, approver, approve, 1, "replay: approved"]
+    - [over_limit_po, po_approver, approve, 1, "replay: approved"]
+    - [need_check_flag, manager, withdraw_if_covered, 1, "replay: withdrawn when stock or an open order covers it, else approved"]
+    - [supplier_declined, buyer, source_again, 1, "replay: sourced again without that supplier"]
+    - [no_confirmation, nobody, wait, 0, "replay: the system reminds the supplier"]
+    - [late_delivery, nobody, wait, 0, "replay: the system reminds the supplier; the case waits for the goods"]
+    - [short_delivery, nobody, wait, 0, "replay: the rest stays open"]
+    - [rejected, nobody, wait, 0, "replay: the rejected quantity goes back; the rest of the case goes on"]
+    - [not_built, buyer, do_as_oracle, 1, "replay: the buyer does what the oracle says the system should have done"]
+  # items and a contract planted for the cases below (spec 2.4)
+  items:
+    - {code: HW-01, name: Hex bolt M8x25 pack, description: "Hex bolts M8x25, pack of 10", category: RAW, unit: NOS, hsn: "731815", gst: [18, 18], price: "25.00", lead: 3, on_hand: 0}
+    - {code: HW-02, name: Hex bolt M10x30 pack, description: "Hex bolts M10x30, pack of 10", category: RAW, unit: NOS, hsn: "731815", gst: [18, 18], price: "40.00", lead: 3, on_hand: 0}
+    - {code: HW-03, name: Spring washer M8 pack, description: "Spring washers M8, pack of 50", category: RAW, unit: NOS, hsn: "731821", gst: [18, 18], price: "50.00", lead: 3, on_hand: 0}
+    - {code: HW-04, name: Flat washer M10 pack, description: "Flat washers M10, pack of 50", category: RAW, unit: NOS, hsn: "731822", gst: [18, 18], price: "80.00", lead: 3, on_hand: 0}
+    - {code: HW-05, name: Cable gland 20 mm, description: Nylon cable gland for a 20 mm entry, category: RAW, unit: NOS, hsn: "853690", gst: [18, 18], price: "100.00", lead: 3, on_hand: 0}
+    - {code: HW-06, name: O-ring kit, description: Nitrile O-ring kit for the pump casing, category: RAW, unit: NOS, hsn: "401693", gst: [18, 18], price: "125.00", lead: 3, on_hand: 0}
+    - {code: HW-07, name: Terminal lug pack, description: "Copper terminal lugs, pack of 25", category: RAW, unit: NOS, hsn: "853690", gst: [18, 18], price: "200.00", lead: 3, on_hand: 0}
+    - {code: HW-08, name: Seal gasket set, description: Gasket set for the mechanical seal housing, category: RAW, unit: NOS, hsn: "401693", gst: [18, 18], price: "250.00", lead: 3, on_hand: 0, inspection: true}
+    - {code: HW-09, name: Drain plug set, description: Drain and priming plugs with washers, category: RAW, unit: NOS, hsn: "732690", gst: [18, 18], price: "400.00", lead: 3, on_hand: 0}
+    - {code: HW-10, name: Stainless name plate, description: Engraved stainless steel name plate, category: RAW, unit: NOS, hsn: "830249", gst: [18, 18], price: "500.00", lead: 3, on_hand: 0}
+    - {code: HW-11, name: Coupling rubber insert, description: Rubber spider for the motor coupling, category: RAW, unit: NOS, hsn: "401693", gst: [18, 18], price: "625.00", lead: 3, on_hand: 0}
+    - {code: HW-12, name: Hex nut M8 pack, description: "Hex nuts M8, pack of 50", category: RAW, unit: NOS, hsn: "731816", gst: [18, 18], price: "30.00", lead: 3, on_hand: 0}
+    - {code: HW-13, name: Hex nut M10 pack, description: "Hex nuts M10, pack of 50", category: RAW, unit: NOS, hsn: "731816", gst: [18, 18], price: "45.00", lead: 3, on_hand: 0}
+    - {code: HW-14, name: Socket screw M6 pack, description: "Socket head screws M6, pack of 20", category: RAW, unit: NOS, hsn: "731815", gst: [18, 18], price: "35.00", lead: 3, on_hand: 0}
+    - {code: HW-15, name: Lock washer M6 pack, description: "Lock washers M6, pack of 50", category: RAW, unit: NOS, hsn: "731821", gst: [18, 18], price: "20.00", lead: 3, on_hand: 0}
+    - {code: HW-16, name: Cable tie pack, description: "Nylon cable ties 200 mm, pack of 100", category: RAW, unit: NOS, hsn: "392690", gst: [18, 18], price: "60.00", lead: 3, on_hand: 0}
+    - {code: HW-17, name: Heat shrink sleeve pack, description: "Heat shrink sleeves, assorted, pack of 50", category: RAW, unit: NOS, hsn: "392690", gst: [18, 18], price: "70.00", lead: 3, on_hand: 0}
+    - {code: HW-18, name: Earthing terminal, description: Brass earthing terminal for the motor body, category: RAW, unit: NOS, hsn: "853690", gst: [18, 18], price: "90.00", lead: 3, on_hand: 0}
+    - {code: HW-19, name: Junction strip 12-way, description: 12-way terminal junction strip, category: RAW, unit: NOS, hsn: "853690", gst: [18, 18], price: "110.00", lead: 3, on_hand: 0}
+    - {code: HW-20, name: Anti-vibration pad, description: Rubber anti-vibration mounting pad, category: RAW, unit: NOS, hsn: "401693", gst: [18, 18], price: "150.00", lead: 3, on_hand: 0}
+    - {code: HW-21, name: Eye bolt M12, description: Forged eye bolt M12 for lifting the pump, category: RAW, unit: NOS, hsn: "731815", gst: [18, 18], price: "160.00", lead: 3, on_hand: 0}
+    - {code: HW-22, name: Circlip set, description: "Internal and external circlips, assorted", category: RAW, unit: NOS, hsn: "731829", gst: [18, 18], price: "85.00", lead: 3, on_hand: 0}
+    - {code: SP-04, name: Coolant pump seal kit, description: Seal kit for the lathe coolant pump, category: MRO, unit: NOS, hsn: "848420", gst: [18, 18], price: "1000.00", lead: 5, on_hand: 0}
+    - {code: SP-05, name: Spindle drive belt set, description: Matched V-belt set for the lathe spindle drive, category: MRO, unit: NOS, hsn: "401032", gst: [18, 18], price: "1000.00", lead: 5, on_hand: 0}
+    - {code: SP-06, name: Lathe spindle bearing set, description: Angular contact bearing set for the lathe spindle, category: MRO, unit: NOS, hsn: "848210", gst: [18, 18], price: "9500.00", lead: 7, on_hand: 0}
+    - {code: SP-07, name: Inductive proximity sensor, description: "M18 inductive proximity sensor, PNP", category: MRO, unit: NOS, hsn: "853650", gst: [18, 18], price: "1800.00", lead: 5, on_hand: 0}
+    - {code: SP-08, name: Spindle encoder, description: Rotary encoder for the CNC spindle (imported), category: MRO, unit: NOS, hsn: "903289", gst: [18, 18], price: "4800.00", lead: 30, on_hand: 0}
+    - {code: SP-09, name: Limit switch, description: Roller lever limit switch, category: MRO, unit: NOS, hsn: "853650", gst: [18, 18], price: "650.00", lead: 5, on_hand: 0}
+    - {code: SP-10, name: Pressure gauge, description: "Pressure gauge 0-10 bar, 100 mm dial", category: MRO, unit: NOS, hsn: "902620", gst: [18, 18], price: "1200.00", lead: 5, on_hand: 0}
+    - {code: SP-11, name: Grinding wheel 200 mm, description: "Aluminium oxide grinding wheel 200 x 25 mm", category: MRO, unit: NOS, hsn: "680422", gst: [18, 18], price: "900.00", lead: 5, on_hand: 0}
+    - {code: SP-12, name: Way lube oil, description: "Slideway lubricating oil ISO VG 68, per litre", category: MRO, unit: LTR, hsn: "340319", gst: [18, 18], price: "260.00", lead: 5, on_hand: 0}
+    - {code: SP-13, name: Contactor 32 A, description: "Three-pole power contactor 32 A, 415 V coil", category: MRO, unit: NOS, hsn: "853690", gst: [18, 18], price: "2600.00", lead: 5, on_hand: 0}
+  contracts:
+    - code: CNT-0002
+      supplier: SUP-006
+      type: rate_contract
+      valid_from: "2026-08-01"
+      valid_to: "2027-03-31"
+      max_value: "1000000.00"
+      terms: NET30
+      lead: 3
+      region: MH
+      prices: {HW-01: "25.00", HW-02: "40.00", HW-03: "50.00", HW-04: "80.00", HW-05: "100.00", HW-06: "125.00", HW-07: "200.00", HW-08: "250.00", HW-09: "400.00", HW-10: "500.00", HW-11: "625.00", HW-12: "30.00", HW-13: "45.00", HW-14: "35.00", HW-15: "20.00", HW-16: "60.00", HW-17: "70.00", HW-18: "90.00", HW-19: "110.00", HW-20: "150.00", HW-21: "160.00", HW-22: "85.00"}
+  extra_quotes:  # suppliers who quote in the window for items they hold no price for: supplier, item, unit price
+    - [SUP-001, RM-12, "515.0000"]
+    - [SUP-006, RM-12, "528.0000"]
+    - [SUP-003, HW-05, "104.0000"]
+    - [SUP-006, FA-01, "47.0000"]
+  # orders planted in the history, each received and used up unless open
+  past_orders:
+    - {for: P-PRICE-1, day: "2026-05-13", item: SP-04, qty: "2", supplier: SUP-006, price: "1000.0000"}
+    - {for: P-PRICE-2, day: "2026-05-13", item: SP-05, qty: "2", supplier: SUP-006, price: "1000.0000"}
+    - {for: P-LIM-2, day: "2026-06-02", item: RM-12, qty: "100", supplier: SUP-001, price: "500.0001"}
+    - {for: P-MAN-3, day: "2026-08-10", item: SP-08, qty: "4", supplier: SUP-006, price: "4800.0000", open: true}
+  guard_order: {for: P-LIM-3, item: RM-08, supplier: SUP-003, price: "920.0000", at_least: "909.10"}  # planted only when needed
+  # The edge cases of E-RP1/2/3/4 besides spec 2.4: their own category, suppliers, items, kits and past orders, so no
+  # other demand, quote or delivery touches them.
+  categories:
+    - {code: TLS, name: Tools and kit parts, kind: goods, gl: 1430, stocked: true, approval_category: mro, tds: 194Q}
+  cost_centre: {TLS: CC-MNT}
+  suppliers:
+    - {code: SUP-012, name: Sahyadri Tooling Pvt Ltd, form: pvt_ltd, pan: SAHCT0000L, state: "27", city: Pune, pincode: "411026", e_invoice: false, hsn_digits: "4", msme: none, terms: NET30, turnover: 1.5-5cr, bank: HDFC, domain: sahyadritooling, categories: [TLS]}
+    - {code: SUP-013, name: Bhosari Hardware Mart, form: partnership, pan: BHOFB0000H, state: "27", city: Pune, pincode: "411018", e_invoice: false, hsn_digits: "4", msme: none, terms: NET30, turnover: 1.5-5cr, bank: ICICI, domain: bhosarihardware, categories: [TLS]}
+    - {code: SUP-014, name: Indrayani Tools, form: proprietorship, pan: INDPI0000T, state: "27", city: Pune, pincode: "411019", e_invoice: false, hsn_digits: "4", msme: none, terms: NET30, turnover: 1.5-5cr, bank: AXIS, domain: indrayanitools, categories: [TLS]}
+  behaviour:  # their habits (history.suppliers): on time unless a planted order says late, whole, no date changes
+    SUP-012: {on_time: 1.0, late: [2, 2], part: 0.0, reject: 0.0, ack: [0, 1], reply: [1, 1], date_change: 0.0, slip: [1, 1], lead_extra: 0}
+    SUP-013: {on_time: 1.0, late: [2, 2], part: 0.0, reject: 0.0, ack: [0, 1], reply: [1, 1], date_change: 0.0, slip: [1, 1], lead_extra: 0}
+    SUP-014: {on_time: 1.0, late: [2, 2], part: 0.0, reject: 0.0, ack: [0, 1], reply: [1, 1], date_change: 0.0, slip: [1, 1], lead_extra: 0}
+  price_records:
+    - {supplier: SUP-012, lead: 3, prices: {TL-01: "800.00", TL-02: "650.00", TL-03: "720.00", TL-07: "1500.00", TL-08: "2400.00", ST-01: "25.00", ST-02: "15.00", ST-03: "40.00", ST-04: "20.00", ST-05: "55.00", ST-07: "90.00", ST-08: "120.00"}}
+    - {supplier: SUP-012, lead: 60, prices: {ST-06: "300.00"}}  # an imported coupling: long lead
+    - {supplier: SUP-013, lead: 3, prices: {TL-04: "450.00"}}
+    - {supplier: SUP-014, lead: 3, prices: {TL-05: "300.00"}}
+  more_items:
+    - {code: TL-01, name: Carbide end mill 10 mm, description: Solid carbide end mill 10 mm for the CNC mill, category: TLS, unit: NOS, hsn: "820760", gst: [18, 18], price: "800.00", lead: 5, on_hand: 0}
+    - {code: TL-02, name: HSS drill set, description: "HSS twist drills 1-13 mm, set of 25", category: TLS, unit: NOS, hsn: "820750", gst: [18, 18], price: "650.00", lead: 5, on_hand: 0}
+    - {code: TL-03, name: Tap and die set, description: "Metric tap and die set M3-M12", category: TLS, unit: NOS, hsn: "820790", gst: [18, 18], price: "720.00", lead: 5, on_hand: 0}
+    - {code: TL-04, name: Combination spanner set, description: "Combination spanners 6-24 mm, set of 12", category: TLS, unit: NOS, hsn: "820412", gst: [18, 18], price: "450.00", lead: 5, on_hand: 0}
+    - {code: TL-05, name: Adjustable wrench, description: Adjustable wrench 300 mm, category: TLS, unit: NOS, hsn: "820411", gst: [18, 18], price: "300.00", lead: 5, on_hand: 0}
+    - {code: TL-06, name: Abrasive cloth roll, description: "Aluminium oxide abrasive cloth roll, 50 m", category: TLS, unit: NOS, hsn: "680530", gst: [18, 18], price: "500.00", lead: 5, on_hand: 0}
+    - {code: TL-07, name: Dial gauge, description: "Dial gauge 0-10 mm with magnetic stand", category: TLS, unit: NOS, hsn: "903180", gst: [18, 18], price: "1500.00", lead: 5, on_hand: 0}
+    - {code: TL-08, name: Torque wrench, description: "Torque wrench 40-200 Nm", category: TLS, unit: NOS, hsn: "820412", gst: [18, 18], price: "2400.00", lead: 5, on_hand: 0}
+    - {code: ST-01, name: Kit pouch, description: Zip pouch for a service kit, category: TLS, unit: NOS, hsn: "391990", gst: [18, 18], price: "25.00", lead: 5, on_hand: 30}
+    - {code: ST-02, name: Spare impeller nut, description: Impeller lock nut for a service kit, category: TLS, unit: NOS, hsn: "731816", gst: [18, 18], price: "15.00", lead: 5, on_hand: 30}
+    - {code: ST-03, name: Spare casing gasket, description: Casing gasket for a service kit, category: TLS, unit: NOS, hsn: "401693", gst: [18, 18], price: "40.00", lead: 5, on_hand: 0}
+    - {code: ST-04, name: Spare O-ring, description: Shaft O-ring for a service kit, category: TLS, unit: NOS, hsn: "401693", gst: [18, 18], price: "20.00", lead: 5, on_hand: 0}
+    - {code: ST-05, name: Spare seal ring, description: Seal ring for a service kit, category: TLS, unit: NOS, hsn: "401699", gst: [18, 18], price: "55.00", lead: 5, on_hand: 0}
+    - {code: ST-06, name: Spare coupling, description: Flexible coupling for a service kit (imported), category: TLS, unit: NOS, hsn: "848390", gst: [18, 18], price: "300.00", lead: 5, on_hand: 0}
+    - {code: ST-07, name: Shop towel pack, description: "Shop towels, pack of 50", category: TLS, unit: NOS, hsn: "391990", gst: [18, 18], price: "90.00", lead: 5, on_hand: 10, reorder: [10, 30]}
+    - {code: ST-08, name: Marking paint can, description: Marking paint for the stores, category: TLS, unit: NOS, hsn: "391990", gst: [18, 18], price: "120.00", lead: 5, on_hand: 11, reorder: [10, 30]}
+    - {code: TR-01, name: Stainless shaft forging, description: Stainless steel shaft forging for the 5 HP pump, category: RAW, unit: NOS, hsn: "848390", gst: [18, 18], price: "1000.00", lead: 10, on_hand: 0}
+    - {code: TR-02, name: Motor stator stack, description: Laminated stator stack for the 3 HP motor, category: RAW, unit: NOS, hsn: "850300", gst: [18, 18], price: "850.00", lead: 10, on_hand: 0}
+    - {code: TR-03, name: Large motor frame, description: Cast motor frame for the 10 HP motor, category: RAW, unit: NOS, hsn: "850300", gst: [18, 18], price: "4240.00", lead: 10, on_hand: 0}
+  products:  # service kits made at the plant from one planted part each; their production orders are netted against stock
+    - [KT-01, Service kit pouch, NOS]
+    - [KT-02, Service kit nut, NOS]
+    - [KT-03, Service kit gasket, NOS]
+    - [KT-04, Service kit O-ring, NOS]
+    - [KT-05, Service kit seal, NOS]
+    - [KT-06, Service kit coupling, NOS]
+  bom:
+    - [KT-01, ST-01, "1", NOS]
+    - [KT-02, ST-02, "1", NOS]
+    - [KT-03, ST-03, "1", NOS]
+    - [KT-04, ST-04, "1", NOS]
+    - [KT-05, ST-05, "1", NOS]
+    - [KT-06, ST-06, "1", NOS]
+  held:  # history/stock_held.csv: id, item, location, date, quality, qty, reason, reference (held stock is not on hand)
+    - [H-RPL-01, ST-05, PLT-CKN, "2026-08-28", quarantine, "20", "Seal rings waiting for the hardness check", DC/STL/2627/0088]
+  # orders of the past for the route cases, at fixed days (the planted suppliers deliver on time unless `late`)
+  edge_orders:
+    - {for: P-RTE-3, day: "2026-06-11", item: TL-01, qty: "2", supplier: SUP-012, price: "800.0000"}
+    - {for: P-RTE-4, day: "2026-06-12", item: TL-02, qty: "2", supplier: SUP-012, price: "650.0000"}
+    - {for: P-RTE-5, day: "2026-06-12", item: TL-03, qty: "2", supplier: SUP-012, price: "720.0000"}
+    - {for: P-RTE-2, day: "2026-07-15", item: TL-08, qty: "1", supplier: SUP-012, price: "2400.0000"}
+    - {for: P-TIER-1, day: "2026-07-20", item: TR-01, qty: "2", supplier: SUP-003, price: "1000.0001"}
+    - {for: P-STK-6, day: "2026-08-10", item: ST-06, qty: "40", supplier: SUP-012, price: "300.0000", open: true}
+  series:  # a supplier's record: count orders every so many working days from a day; every late_every-th (from the first) late
+    - {for: P-RTE-6, supplier: SUP-013, item: TL-04, qty: "1", price: "450.0000", from: "2025-12-02", every: 18, count: 10, late_every: 5}
+    - {for: P-RTE-7, supplier: SUP-014, item: TL-05, qty: "1", price: "300.0000", from: "2025-12-02", every: 2, count: 99, late_every: 5}
+  quote_spans:  # quotes set by hand for a span of days: supplier, item, from, to, unit price, lead days
+    - [SUP-012, TL-06, "2026-09-01", "2026-11-30", "500.0000", 3]
+    - [SUP-013, TL-06, "2026-09-01", "2026-11-30", "500.0000", 6]
+    - [SUP-003, TR-01, "2026-09-01", "2026-11-30", "990.0000", 10]
+    - [SUP-005, TR-01, "2026-09-01", "2026-11-30", "995.0000", 10]
+    - [SUP-006, TR-01, "2026-09-01", "2026-11-30", "1000.0000", 10]
+    - [SUP-003, TR-02, "2026-09-01", "2026-10-14", "847.4576", 10]
+    - [SUP-003, TR-02, "2026-10-15", "2026-11-30", "847.4577", 10]
+    - [SUP-005, TR-02, "2026-09-01", "2026-11-30", "847.5000", 10]
+    - [SUP-006, TR-02, "2026-09-01", "2026-11-30", "848.0000", 10]
+    - [SUP-003, TR-03, "2026-09-01", "2026-10-14", "4237.2882", 10]
+    - [SUP-003, TR-03, "2026-10-15", "2026-11-30", "4237.2883", 10]
+    - [SUP-005, TR-03, "2026-09-01", "2026-11-30", "4237.5000", 10]
+    - [SUP-006, TR-03, "2026-09-01", "2026-11-30", "4238.0000", 10]
+  # the planted cases (spec 2.4); each becomes rows of replay/ and one row of replay/planted.csv
+  planted:
+    dup: {id: P-DUP-1, dates: ["2026-09-03", "2026-09-04"], item: SP-02, qty: ["50", "45"]}
+    quote: {id: P-QUOTE-1, date: "2026-09-07", item: CA-01, qty: "400", replies: SUP-003, silent: SUP-005, price: "84.5000"}
+    lim_1: {id: P-LIM-1, date: "2026-09-17", lines: [[RM-01, "40"], [RM-02, "50"]], value: "50000.00"}
+    lim_2: {id: P-LIM-2, date: "2026-09-18", lines: [[RM-12, "100"]], value: "50000.01"}
+    price_1: {id: P-PRICE-1, date: "2026-09-22", item: SP-04, qty: "2", quote: "1100.0000"}
+    price_2: {id: P-PRICE-2, date: "2026-09-23", item: SP-05, qty: "2", quote: "1100.1000"}
+    stale_1: {id: P-STALE-1, saturday: "2026-09-26", sat_at: "05:30", monday_at: "06:00"}
+    lim_3: {id: P-LIM-3, date: "2026-09-30", item: RM-08, qty: "50", quotes: {SUP-003: "1000.0000", SUP-005: "1000.0002", SUP-006: "1000.0010"}, value: "50000.00"}
+    cap_1: {id: P-CAP-1, date: "2026-10-12", qty: "20", items: [HW-01, HW-02, HW-03, HW-04, HW-05, HW-06, HW-07, HW-08, HW-09, HW-10, HW-11, HW-12, HW-13, HW-14, HW-15, HW-16, HW-17, HW-18, HW-19, HW-20, HW-21, HW-22]}
+    budget: {id: P-BUD-1, cut: "2026-10-13", date: "2026-10-14", restore: "2026-10-19", cost_centre: CC-MNT, gl: "1430", months: ["2026-04", "2026-10"], cut_to: "1000.00", item: SP-06, qty: "2"}
+    documents: {id: P-DOC-1, supplier: SUP-002, doc_type: udyam, expires: "2026-10-15", renewed: "2026-11-02", renewed_to: "2027-11-01"}
+    stale_2: {id: P-STALE-2, saturday: "2026-10-31", sat_at: "05:00", monday_at: "09:30"}
+    lim_3b: {id: P-LIM-3B, date: "2026-11-06", item: RM-08, qty: "50", quotes: {SUP-003: "1000.0004", SUP-005: "1000.0002", SUP-006: "1000.0010"}, value: "50000.01"}
+    cap_2: {id: P-CAP-2, date: "2026-11-19", value: "50000.00", items: [HW-01, HW-02, HW-03, HW-04, HW-05, HW-06, HW-07, HW-08, HW-09, HW-10, HW-11]}
+    # the answers to four of P-CAP-1's orders (issued in its week): a decline, a late and a short delivery, a rejection
+    supplier: {ids: [P-SUP-1, P-SUP-2, P-SUP-3, P-SUP-4], items: [HW-05, HW-06, HW-07, HW-08], late_days: 6, first_lot_pct: 60, reject_pct: 25}
+    manual:  # one request people type in of each planted kind: id, kind, date, requester, item, qty
+      - [P-MAN-1, genuine, "2026-10-21", U11, SP-07, "2"]
+      - [P-MAN-2, stock_covers, "2026-09-08", U01, FA-01, "30"]
+      - [P-MAN-3, already_ordered, "", U01, SP-08, "2"]  # dated from the open order of SP-08
+      - [P-MAN-4, unusual_qty, "2026-10-26", U11, SP-09, "60"]
+      - [P-MAN-5, unusual_price, "2026-10-27", U12, SP-10, "1"]
+    # E-RP1: production orders of the kits, netted against stock: id, kit, release day, [need-by, quantity] per order
+    stock:
+      - [P-STK-1, KT-01, "2026-09-24", [["2026-10-05", "30"]]]  # free stock exactly the need: no request
+      - [P-STK-2, KT-02, "2026-09-24", [["2026-10-05", "31"]]]  # one unit more: a request for 1
+      - [P-STK-3, KT-03, "2026-10-22", [["2026-11-02", "10"], ["2026-11-09", "12"]]]  # 7 days apart: one line
+      - [P-STK-4, KT-04, "2026-10-23", [["2026-10-30", "10"], ["2026-11-07", "12"]]]  # 8 days apart: two lines
+      - [P-STK-5, KT-05, "2026-09-25", [["2026-10-07", "15"]]]  # only held stock: it never covers
+      - [P-STK-6, KT-06, "2026-09-24", [["2026-10-03", "30"]]]  # an open order due after the need: never covers
+    reorder: [[P-STK-7, ST-07], [P-STK-8, ST-08]]  # at the reorder point on day one, and one unit above it
+    # E-RP3: the buying route of one requisition line each
+    single: {id: P-RTE-1, date: "2026-09-22", item: TL-07, qty: "4", supplier: SUP-012}
+    emergency: {id: P-RTE-2, date: "2026-09-23", item: TL-08, qty: "2", requester: U01, supplier: SUP-012}
+    reorder_days: [[P-RTE-3, "2026-09-08", TL-01, "2", 89], [P-RTE-4, "2026-09-10", TL-02, "2", 90], [P-RTE-5, "2026-09-11", TL-03, "2", 91]]
+    on_time: [[P-RTE-6, "2026-09-15", TL-04, "2", SUP-013, 8, 10], [P-RTE-7, "2026-09-16", TL-05, "2", SUP-014, 79, 99]]
+    tie: {id: P-RTE-8, date: "2026-09-21", item: TL-06, qty: "4", winner: SUP-012}
+    # E-RP2/E-RP4: id, day, item, qty, what the value is of: the request at the last price paid (before GST, like the
+    # limit) or the PO's total with GST (the tiers of the po rows judge the total), value
+    tier:
+      - [P-TIER-1, "2026-10-28", TR-01, "100", request, "100000.01"]
+      - [P-TIER-2, "2026-09-10", TR-02, "100", po, "100000.00"]
+      - [P-TIER-3, "2026-10-26", TR-02, "100", po, "100000.01"]
+      - [P-TIER-4, "2026-09-11", TR-03, "100", po, "500000.00"]
+      - [P-TIER-5, "2026-10-27", TR-03, "100", po, "500000.01"]

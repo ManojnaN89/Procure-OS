@@ -3,6 +3,7 @@
     python -I datagen/generator/company_profile.py apex [--out DIR]       # -> data/datasets/apex-v1
     python -I datagen/generator/company_profile.py brightwave             # -> data/datasets/brightwave-v1
     python -I datagen/generator/company_profile.py --check data/datasets/apex-v1
+    python -I datagen/generator/company_profile.py apex --replay          # -> data/datasets/apex-replay-v1 (replay_data.py)
 
 A company is one file, datagen/catalog/<name>/company.yaml: who works there, what it buys, from whom, its rules and
 budgets, and its ERP input files. A new company is a new file. The master folder has the files, headers and value
@@ -1263,11 +1264,26 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("company", nargs="?", help="a folder name under datagen/catalog, e.g. apex")
     p.add_argument("--out", help="default: data/datasets/<dataset>")
     p.add_argument("--check", metavar="DATASET", help="only check an existing dataset")
+    p.add_argument("--replay", action="store_true", help="the Autopilot replay dataset of the company (replay_data.py)")
     args = p.parse_args(argv)
     if args.check:
         folder = Path(args.check)
-        name = json.loads((folder / "manifest.json").read_text(encoding="utf-8")).get("profile")
-        problems = check(folder, CompanyProfile.named(name) if name else None)
+        manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
+        name = manifest.get("profile")
+        if manifest.get("replay"):
+            import replay_data
+
+            problems = replay_data.problems(folder, CompanyProfile.named(name), rebuild=True)
+        else:
+            problems = check(folder, CompanyProfile.named(name) if name else None)
+    elif args.company and args.replay:
+        import replay_data
+
+        profile = CompanyProfile.named(args.company)
+        folder = Path(args.out) if args.out else DATASETS / profile["replay"]["dataset"]
+        counts = replay_data.build(profile, folder)
+        problems = replay_data.problems(folder, profile)
+        print(f"wrote the replay dataset to {folder}: " + ", ".join(f"{sum(c.values())} {k} rows" for k, c in counts.items()))
     elif args.company:
         profile = CompanyProfile.named(args.company)
         folder = Path(args.out) if args.out else DATASETS / profile.dataset
