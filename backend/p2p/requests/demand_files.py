@@ -408,12 +408,13 @@ class SalesOrders(DemandFile):
         ("product_code", "text"),
         ("qty", "numeric"),
         ("need_date", "date"),
+        ("status", "text"),
     )
     required = ("order_no", "product_code", "qty", "need_date")
-    optional = frozenset({"customer"})
+    optional = frozenset({"customer", "status"})
     key = ("kind", "doc_no", "product_code")
-    compared = ("customer", "qty", "need_by")
-    example = ("SO-1001", "Sahyadri Pump Distributors", "FG-01", "60", "2026-12-10")
+    compared = ("customer", "qty", "need_by", "status")
+    example = ("SO-1001", "Sahyadri Pump Distributors", "FG-01", "60", "2026-12-10", "")
 
     def doc(self, row: dict[str, Any]) -> tuple[str, str | None]:
         return row["order_no"], row["product_code"]
@@ -427,7 +428,7 @@ class SalesOrders(DemandFile):
             "qty": row["qty"],
             "need_by": row["need_date"],
             "period": None,
-            "status": None,
+            "status": row.get("status"),
         }
 
 

@@ -100,6 +100,12 @@ class ErpConnector(ABC):
     def pull(self, entity: str) -> PullResult:
         """The rows of one entity, as sent; with a status that distinguishes absent and empty exports."""
 
+    incremental: bool = False
+
+    def pull_since(self, entity: str, cursor: str | None) -> PullResult:
+        """Incremental drivers override this and opt in with incremental=True."""
+        return self.pull(entity)
+
     def post(self, document: Document) -> str:
         """Hand one document over; returns the ERP's own document number. Raises `PostingUnsupported` or a ValueError."""
         raise PostingUnsupported(self.posting_problem or f"{self.system} cannot take a document back from us")

@@ -50,6 +50,11 @@ class Settings(BaseSettings):
     dev_superadmin: bool = False
     superadmin_email: str = ""
     superadmin_password: str = ""  # in .env only, never in the repository
+    odoo_url: str = ""
+    odoo_database: str = ""
+    odoo_company_id: str = ""
+    odoo_tenant: str = ""
+    odoo_api_key: str = ""
 
 
 @lru_cache

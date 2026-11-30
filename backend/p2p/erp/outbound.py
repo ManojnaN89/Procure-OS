@@ -111,13 +111,20 @@ def submit(
 ) -> dict[str, Any]:
     """Post one version of one order, or hand back the posting that already is it. Commits."""
     now = now or datetime.now(UTC)
-    head = db.execute(text("select status from po where no = :n"), {"n": po_no}).mappings().first()
+    head = (
+        db.execute(text("select status, version, approved_version from po where no = :n"), {"n": po_no})
+        .mappings()
+        .first()
+    )
     if head is None:
         raise PostingError(f"there is no order {po_no}")
     if str(head["status"]) not in POSTABLE:
         raise PostingError(f"{po_no} is {head['status']}: only an approved order is posted to the ERP")
     connection = _connection(db)
     number = version or _current_version(db, po_no)
+    if connection["config"].get("driver") == "odoo":
+        if head["approved_version"] is None or number != head["version"]:
+            raise PostingError("Only the current approved platform order version can be mirrored to Odoo.")
     versions.snapshot_of(db, po_no, number)  # refuses a version the order does not have
     existing = (
         db.execute(
@@ -175,16 +182,19 @@ def attempt(
             f"posting {posting.document_no} v{posting.version} waits until "
             f"{posting.next_attempt_at.isoformat(timespec='minutes')} after {posting.attempts} failed attempts"
         )
-    connector = _connector(db, posting.connection_id)
     try:
+        connector = _connector(db, posting.connection_id, posting.system)
         document = Document(
-            ENTITY, posting.document_no, posting.version, _payload(db, posting.document_no, posting.version)
+            ENTITY,
+            posting.document_no,
+            posting.version,
+            _payload(db, posting.document_no, posting.version, odoo=posting.system.startswith("erp:odoo:")),
         )
         erp_number = connector.post(document)
         _posted(db, actor, posting, erp_number, tenant=tenant)
         db.commit()
         return _shown(_again(db, posting.id))
-    except (PostingUnsupported, ValueError) as exc:
+    except (PostingError, PostingUnsupported, ValueError) as exc:
         _failed(db, actor, posting, str(exc), tenant=tenant, now=now)
         db.commit()
         return _shown(_again(db, posting.id))
@@ -214,17 +224,28 @@ def run_due(
     return out
 
 
-def _connector(db: Session, connection_id: int) -> ErpConnector:
+def _connector(db: Session, connection_id: int, expected_system: str) -> ErpConnector:
     from p2p.erp import sync as syncing  # noqa: PLC0415 - the sync owns how a connection becomes a reader
 
     connection = syncing._connection(db, connection_id)  # noqa: SLF001 - the one reader of a connection row
+    if external_system(connection) != expected_system:
+        raise PostingError("the ERP source changed after this purchase order was queued; review the posting")
     return syncing._connector(db, connection)  # noqa: SLF001
 
 
-def _payload(db: Session, po_no: str, version: int) -> dict[str, Any]:
+def _payload(db: Session, po_no: str, version: int, *, odoo: bool = False) -> dict[str, Any]:
     """What the ERP is given: the order as that version says it, from the version's own snapshot."""
     snapshot = versions.snapshot_of(db, po_no, version)
-    return {"document": snapshot.as_json()}
+    document = snapshot.as_json()
+    if odoo:
+        ordered = db.execute(
+            text(
+                "select (made_at at time zone 'Asia/Kolkata')::date from po_version where po_no = :p and version = :v"
+            ),
+            {"p": po_no, "v": version},
+        ).scalar_one()
+        document.update(currency="INR", ordered_on=ordered.isoformat())
+    return {"document": document}
 
 
 def _posted(db: Session, actor: Actor, posting: Posting, erp_number: str, *, tenant: str | None) -> None:
