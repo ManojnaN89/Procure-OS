@@ -55,8 +55,13 @@ def extend(db: Session, rfq_no: str, user_id: int, new_date: date, reason: str, 
     """Move the closing date of an RFQ that is out to a later working day, and tell the suppliers. Commits."""
     if not (reason or "").strip():
         raise ClosingError("a reason is needed to extend the closing date")
+    from p2p.orders import autopilot_release
+    from p2p.sourcing import autopilot_buying
+
+    autopilot_release.lock_cases(db, autopilot_release.rfq_cases(db, rfq_no))
     rfq = db.execute(
-        text("select status, due_date, delivery_location from rfq where no = :n for update"), {"n": rfq_no}
+        text("select status, due_date, delivery_location, autopilot_policy_revision from rfq where no = :n for update"),
+        {"n": rfq_no},
     ).first()
     if rfq is None:
         raise ClosingError(f"{rfq_no} does not exist", 404)
@@ -68,7 +73,10 @@ def extend(db: Session, rfq_no: str, user_id: int, new_date: date, reason: str, 
         raise ClosingError(f"{new_date:%d %b %Y} is not a working day")
     if new_date <= rfq[1]:
         raise ClosingError(f"the new closing date must be after the current one ({rfq[1]:%d %b %Y})")
-    db.execute(text("update rfq set due_date = :d where no = :n"), {"d": new_date, "n": rfq_no})
+    db.execute(
+        text("update rfq set due_date = :d, autopilot_closed_at = null, autopilot_cutoff = null where no = :n"),
+        {"d": new_date, "n": rfq_no},
+    )
     mailed = _tell_suppliers(db, rfq_no, new_date)
     actor = Actor("user", str(user_id))
     audit.record(
@@ -76,13 +84,19 @@ def extend(db: Session, rfq_no: str, user_id: int, new_date: date, reason: str, 
         after={"from": rfq[1], "to": new_date, "due_date": new_date, "mailed": mailed}, reason=reason.strip(),
     )  # fmt: skip
     emails.commit_and_send(db)
+    if rfq[3] is not None:
+        from p2p.platform.outbox import tenant_of
+
+        autopilot_buying.schedule_close(tenant_of(db), {"no": rfq_no, "due_date": new_date})
     settle(db, rfq_no, "the closing date was extended")
     return {"due_date": new_date.isoformat(), "mailed": mailed}
 
 
 def _tell_suppliers(db: Session, rfq_no: str, new_date: date) -> int:
+    from p2p.orders import autopilot_release
     from p2p.sourcing import service, templates  # noqa: PLC0415 - the service imports this module's neighbours
 
+    cases = autopilot_release.rfq_cases(db, rfq_no)
     company = service.company_name(db)
     rows = db.execute(
         text(
@@ -99,7 +113,8 @@ def _tell_suppliers(db: Session, rfq_no: str, new_date: date) -> int:
             {"contact": contact or "Sir or Madam", "reference": rfq_no, "due_date": f"{new_date:%d %b %Y}",
              "company": company},
         )  # fmt: skip
-        emails.send_linked_email(db, str(address), subject, body, linked_type="rfq", linked_ref=rfq_no)
+        message = emails.send_linked_email(db, str(address), subject, body, linked_type="rfq", linked_ref=rfq_no)
+        autopilot_release.associate(db, "mail", message, cases)
     return len(rows)
 
 
@@ -126,7 +141,7 @@ def _closed_without_selection(db: Session, as_of: date) -> list[dict[str, Any]]:
         dict(r)
         for r in db.execute(
             text(
-                "select r.no, r.due_date from rfq r where r.status = 'sent' and r.due_date < :d and not exists ("
+                "select r.no, r.due_date from rfq r where r.status = 'sent' and r.due_date < :d and r.autopilot_policy_revision is null and not exists ("
                 "select 1 from award a where a.rfq_no = r.no and a.lapsed_at is null "
                 "and a.status in ('final', 'approved', 'proposed')) order by r.no"
             ),

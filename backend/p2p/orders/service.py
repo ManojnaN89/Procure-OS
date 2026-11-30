@@ -9,7 +9,7 @@ holds the order until a person accepts the variance (rule 5), then it goes for a
 """
 
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 
@@ -244,11 +244,18 @@ def order_request(
     *,
     as_of: date,
     consolidate: bool = True,
+    now: datetime | None = None,
 ) -> OrderResult:
     """Make a purchase order for each supplier of the request's ready lines.
 
     Unless `consolidate` is false (a released hold that must be ordered normally), approved lines are offered to the
     consolidation engine first. Its holds are then skipped by `ready_lines`."""
+    from p2p.agents.autopilot_policy import policy_in_force
+    from p2p.orders import autopilot_release
+
+    if policy_in_force(db, as_of).po_mode != "local":
+        return OrderResult(request_no)
+    autopilot_release.lock_cases(db, autopilot_release.request_cases(db, [request_no]))
     db.execute(text("select pg_advisory_xact_lock(hashtext('ordering'))"))
     req = db.execute(text("select * from request where no = :n for update"), {"n": request_no}).mappings().first()
     result = OrderResult(request_no)
@@ -262,7 +269,7 @@ def order_request(
     expired = expired_awards(db, request_no, as_of)
     lines, notes = ready_lines(db, request_no, as_of)
     result.skipped.extend(notes)
-    place(db, tenant, dict(req), lines, result, actor, as_of=as_of)
+    place(db, tenant, dict(req), lines, result, actor, as_of=as_of, now=now)
     for found in expired:
         lapse_expired(db, tenant, found)
     return result
@@ -337,6 +344,7 @@ def place(
     actor: Actor,
     *,
     as_of: date,
+    now: datetime | None = None,
 ) -> None:
     """Make the orders for lines that are ready and send each for approval (or approve it, when the rule says so). Also
     used for the order a buyer raises after goods came without one (receiving/unordered.py)."""
@@ -359,9 +367,25 @@ def place(
         outcome = _create_po(db, tenant, req, supplier, group, as_of, actor, result)
         if outcome:
             created.append(outcome)
+    from p2p.agents.autopilot_policy import policy_in_force
+    from p2p.formulas.calendar import business_now
+    from p2p.orders import autopilot_release
+
+    policy = policy_in_force(db, as_of)
+    releases = {}
+    if policy.enabled and policy.po_mode == "local" and not policy.trial_mode:
+        for po_no, held in created:
+            if not held:
+                version = int(db.execute(text("select version from po where no = :n"), {"n": po_no}).scalar_one())
+                releases[po_no] = autopilot_release.prepare_release(
+                    db, tenant, po_no, version, now=now or business_now()
+                )
     db.commit()
     for po_no, held in created:
         if held:
+            continue
+        if po_no in releases and releases[po_no].state in {"held", "stopped"}:
+            result.held.append(po_no)
             continue
         status = workflow.submit(db, tenant, po_no, actor, today=as_of)
         (result.approved if status == "approved" else result.held if status == "held" else result.waiting).append(po_no)

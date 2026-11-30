@@ -6,9 +6,9 @@ from datetime import timedelta
 
 from sqlalchemy.orm import Session
 
-from p2p.formulas.calendar import IST, business_today
+from p2p.formulas.calendar import IST
 from p2p.platform import routing, worker
-from p2p.sourcing import award_approval, notes, price_review, reminders, service  # noqa: F401 - their event routes
+from p2p.sourcing import autopilot_buying, award_approval, notes, price_review, reminders, service  # noqa: F401 - their event routes
 
 log = logging.getLogger(__name__)
 JOB = "source_request"
@@ -18,7 +18,9 @@ JOB = "source_request"
 def _run(ctx: worker.JobContext) -> None:
     with Session(routing.engine_for(ctx.tenant)) as db:
         try:
-            service.source_request(db, ctx.tenant, str(ctx.payload["request_no"]), as_of=business_today())
+            autopilot_buying.advance_buying(
+                db, ctx.tenant, str(ctx.payload["request_no"]), now=ctx.now, attempt_key=f"job:{ctx.id}"
+            )
         except service.SourcingError as exc:
             # not approved (any more) or gone: nothing to do, and trying again later would not change that
             db.rollback()

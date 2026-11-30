@@ -111,13 +111,26 @@ def submit(
 ) -> dict[str, Any]:
     """Post one version of one order, or hand back the posting that already is it. Commits."""
     now = now or datetime.now(UTC)
-    head = db.execute(text("select status from po where no = :n"), {"n": po_no}).mappings().first()
+    from p2p.agents.autopilot_policy import business_date, policy_in_force
+    from p2p.orders import autopilot_release
+
+    cases = autopilot_release.po_cases(db, po_no)
+    autopilot_release.lock_cases(db, cases)
+    if policy_in_force(db, business_date(now)).po_mode != "local":
+        raise PostingError("The purchase order stage is not owned locally")
+    head = db.execute(text("select status from po where no = :n for update"), {"n": po_no}).mappings().first()
     if head is None:
         raise PostingError(f"there is no order {po_no}")
     if str(head["status"]) not in POSTABLE:
         raise PostingError(f"{po_no} is {head['status']}: only an approved order is posted to the ERP")
     connection = _connection(db)
     number = version or _current_version(db, po_no)
+    current = _current_version(db, po_no)
+    if number != current:
+        raise PostingError("Only the current PO version can be posted")
+    release = autopilot_release.find(db, po_no, number)
+    if release and release["state"] not in {"awaiting_approval", "releasing", "sent"}:
+        raise PostingError("The Autopilot release does not permit posting")
     versions.snapshot_of(db, po_no, number)  # refuses a version the order does not have
     existing = (
         db.execute(
@@ -146,6 +159,14 @@ def submit(
             "s": external_system(connection),
         },
     ).scalar_one()
+    autopilot_release.associate(
+        db,
+        "erp",
+        str(made),
+        cases,
+        po_no=po_no if release else None,
+        version=number if release else None,
+    )
     audit.record(
         db, actor, "erp.posting", ENTITY, po_no,
         after={"version": number, "connection": connection["id"], "key": key_of(po_no, number)},
@@ -160,6 +181,16 @@ def attempt(
 ) -> dict[str, Any]:
     """Make one attempt: the ERP's own number on success, else a counted failure and a later try. Commits."""
     now = now or datetime.now(UTC)
+    from p2p.agents.autopilot_policy import business_date, policy_in_force
+    from p2p.orders import autopilot_release
+    from p2p.platform.outbox import tenant_of
+
+    entry = autopilot_release.intent(db, "erp", str(posting_id))
+    if entry:
+        autopilot_release.lock_cases(db, entry["case_keys"])
+        entry = autopilot_release.intent(db, "erp", str(posting_id))
+    if policy_in_force(db, business_date(now)).po_mode != "local":
+        raise PostingError("The purchase order stage is not owned locally")
     row = db.execute(text("select * from erp_posting where id = :i for update"), {"i": posting_id}).mappings().first()
     if row is None:
         raise PostingError("there is no such posting")
@@ -180,6 +211,11 @@ def attempt(
         document = Document(
             ENTITY, posting.document_no, posting.version, _payload(db, posting.document_no, posting.version)
         )
+        if entry and entry["po_no"] and entry["claimed_at"] is None:
+            if not autopilot_release.claim(db, tenant or tenant_of(db), entry, now):
+                db.commit()
+                raise PostingError("Autopilot refused this ERP handoff")
+            db.commit()
         erp_number = connector.post(document)
         _posted(db, actor, posting, erp_number, tenant=tenant)
         db.commit()

@@ -1,0 +1,153 @@
+"""Version-bound release, the taxable boundary and dispatch under a pinned business clock."""
+
+from datetime import timedelta
+from decimal import Decimal
+
+import pytest
+from sqlalchemy import text
+from test_autopilot_policy import NOW, TODAY
+from test_orders import _logins, shop  # noqa: F401 - shared company fixture
+from test_sourcing import _price, _request, db, outbox  # noqa: F401 - shared company and mail fixtures
+
+from p2p.agents import autopilot
+from p2p.approvals import rules
+from p2p.approvals import workflow as approval
+from p2p.formulas.orders import line_amounts
+from p2p.orders import autopilot_release
+from p2p.platform import outbox as delivery
+from p2p.platform import sod
+from p2p.sourcing.autopilot_buying import advance_buying
+
+D = Decimal
+
+
+@pytest.mark.parametrize(
+    ("unit_price", "taxable", "total"),
+    [("1000.0000", "50000.00", "59000.00"), ("1000.0002", "50000.01", "59000.01")],
+)
+def test_pure_line_rounding_reaches_the_taxable_limit_at_the_paisa(unit_price, taxable, total):
+    # Given fifty locally supplied units at the specified price and 18 percent GST
+    # When the order engine rounds taxable and splits GST between heads
+    result = line_amounts(D("50"), D(unit_price), D("18"), "29", "29")
+    # Then the taxable comparison sees the full paisa difference.
+    assert result.taxable == D(taxable)
+    assert (result.cgst, result.sgst, result.igst) == (D("4500.00"), D("4500.00"), D("0.00"))
+    assert result.taxable + result.cgst + result.sgst + result.igst == D(total)
+
+
+@pytest.mark.parametrize("elapsed,can_undo", [(7199, True), (7200, False), (7201, False)])
+def test_pure_undo_expires_at_the_exact_boundary(monkeypatch, elapsed, can_undo):
+    # Given a held internal draft with a two-hour window
+    monkeypatch.setattr(autopilot_release, "_external", lambda *_: None)
+    row = {
+        "po_no": "PO-1",
+        "version": 1,
+        "state": "held",
+        "case_keys": ["request:PR-1"],
+        "drafted_at": NOW,
+        "available_at": NOW + timedelta(hours=2),
+        "policy_revision": 1,
+        "external_at": None,
+        "reason_code": None,
+        "task_id": None,
+    }
+    # When the release is read around the deadline, then eligibility changes exactly at expiry.
+    assert autopilot_release.present(None, row, NOW + timedelta(seconds=elapsed)).can_undo is can_undo
+
+
+def _draft(shop, price="1000.0000", *, number="PR-AP-7"):
+    shop.execute(text("update autopilot_policy_version set enabled = true where revision = 1"))
+    shop.execute(text("update supplier set state_code = '29', gstin = '29AAAAA0000A1Z2' where code = 'S1'"))
+    _price(shop, "S1", "A", price)
+    request = _request(shop, number, [("A", "50", None, "C1")], status="draft", total="10000.00")
+    shop.execute(text("update request_line set est_price = 1000 where request_no = :n"), {"n": request})
+    approval.submit(shop, shop.info["slug"], request, autopilot.ACTOR, today=TODAY)
+    progress = advance_buying(shop, shop.info["slug"], request, now=NOW, attempt_key=request)
+    assert len(progress.po_nos) == 1, progress
+    return progress.po_nos[0]
+
+
+@pytest.mark.parametrize(("price", "state"), [("1000.0000", "held"), ("1000.0002", "awaiting_approval")])
+def test_final_po_taxable_not_the_request_estimate_selects_the_path(shop, outbox, price, state):
+    # Given an approved request and a contract price at or one paisa over the limit
+    no = _draft(shop, price)
+    # When the release and final amounts are read
+    decision = autopilot_release.decision_view(shop, no, NOW)
+    # Then the held and human routes differ at the final taxable boundary.
+    assert decision["release"]["state"] == state
+    assert decision["tier"] == "PO-01"
+    assert decision["taxable"] == ("50000.00" if state == "held" else "50000.01")
+
+
+@pytest.mark.parametrize(
+    ("gross", "tier"),
+    [("100000.00", "PO-01"), ("100000.01", "PO-02"), ("500000.00", "PO-02"), ("500000.01", "PO-03")],
+)
+def test_po_approval_tiers_split_on_the_paisa_of_the_gst_inclusive_total(shop, gross, tier):
+    # Given the three Apex PO bands in the company's approval matrix
+    shop.execute(
+        text("""
+        update approval_rule set
+            min_value = case rule_code when 'PO-01' then 0 when 'PO-02' then 100000.01 else 500000.01 end,
+            max_value = case rule_code when 'PO-01' then 100000 when 'PO-02' then 500000 else 999999999 end
+        where document = 'po'
+    """)
+    )
+    # When the workflow's approval rules are resolved on the final gross value
+    band = rules.find_rule(shop, "po", D(gross), TODAY)
+    # Then equality stays in the lower band and one paisa moves to the next.
+    assert band.code == tier
+
+
+def test_live_supplier_suspension_stops_at_the_release_boundary(shop, outbox):
+    # Given a held order with a supplier that was active at draft
+    no = _draft(shop)
+    tenant = shop.info["slug"]
+    before = NOW + timedelta(minutes=119, seconds=59)
+    assert autopilot_release.release_due(shop, tenant, no, 1, now=before).state == "held"
+    shop.execute(text("update supplier set status = 'inactive' where code = 'S1'"))
+    shop.commit()
+    # When release runs at the first eligible instant
+    result = autopilot_release.release_due(shop, tenant, no, 1, now=NOW + timedelta(minutes=120))
+    # Then an inactive supplier prevents either outbound channel from taking an intent.
+    assert result.state == "stopped"
+    assert (
+        shop.execute(text("select count(*) from autopilot_buying_intent where po_no = :n"), {"n": no}).scalar_one() == 0
+    )
+
+
+def test_a_due_version_sends_once_and_the_same_intent_cannot_be_claimed_again(shop, outbox):
+    # Given an active supplier and a held contract order at the limit
+    no = _draft(shop)
+    tenant = shop.info["slug"]
+    due = NOW + timedelta(minutes=120)
+    # When the release and its outbox job are both replayed
+    result = autopilot_release.release_due(shop, tenant, no, 1, now=due)
+    assert result.state == "releasing"
+    message = shop.execute(
+        text("select intent_ref from autopilot_buying_intent where channel = 'mail' and po_no = :n"), {"n": no}
+    ).scalar_one()
+    shop.rollback()
+    assert delivery.deliver(shop, message, tenant, now=due) == "sent"
+    assert delivery.deliver(shop, message, tenant, now=due) == "sent"
+    # Then only one message was transmitted for that version.
+    assert [m["message_id"] for m in outbox.sent].count(message) == 1
+    assert autopilot_release.release_due(shop, tenant, no, 1, now=due).state == "sent"
+
+
+def test_buyer_undo_reopens_the_need_and_returns_the_same_task_on_replay(shop, outbox):
+    # Given a held contract order with no transmission and a buyer
+    buyer = _logins(shop)["buyer"]
+    no = _draft(shop)
+    actor = sod.user(buyer)
+    # When the buyer undoes the order inside the window and repeats the same command
+    result = autopilot_release.undo_release(
+        shop, shop.info["slug"], no, 1, actor, "Need was withdrawn", now=NOW + timedelta(minutes=10)
+    )
+    repeat = autopilot_release.undo_release(
+        shop, shop.info["slug"], no, 1, actor, "Need was withdrawn", now=NOW + timedelta(minutes=10)
+    )
+    # Then the order is cancelled and exactly one task identifies the undo.
+    assert result == repeat
+    assert result["status"] == "undone"
+    assert shop.execute(text("select status from po where no = :n"), {"n": no}).scalar_one() == "cancelled"

@@ -19,12 +19,13 @@ import json
 import logging
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import date, datetime
 from typing import Any
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from p2p.agents import autopilot
 from p2p.formulas import deliveries
 from p2p.formulas.calendar import IST, BusinessCalendar, business_today
 from p2p.formulas.money import format_inr, format_qty
@@ -116,12 +117,42 @@ def _body(
     )
 
 
-def send_po(db: Session, po_no: str, actor: Actor = SERVICE, *, tenant: str | None = None) -> str:
+def send_po(
+    db: Session,
+    po_no: str,
+    actor: Actor = SERVICE,
+    *,
+    tenant: str | None = None,
+    now: datetime | None = None,
+    decision: autopilot.Decision | None = None,
+) -> str:
     """Email the order to the supplier's main contact and mark it sent. Returns the address it went to. With the tenant,
     the email carries the supplier's link to answer it, and the delivery reminders are scheduled."""
+    from p2p.agents.autopilot_policy import business_date, policy_in_force
+    from p2p.formulas.calendar import business_now
+    from p2p.orders import autopilot_release
+
+    now = now or business_now()
+    cases = autopilot_release.po_cases(db, po_no)
+    autopilot_release.lock_cases(db, cases)
     po = db.execute(text("select * from po where no = :n for update"), {"n": po_no}).mappings().first()
     if po is None:
         raise DispatchError(f"{po_no} does not exist")
+    release = autopilot_release.find(db, po_no, po["version"])
+    if policy_in_force(db, business_date(now)).po_mode != "local":
+        raise DispatchError("The purchase order stage is not owned locally")
+    if release and release["state"] not in {"releasing", "awaiting_approval"}:
+        raise DispatchError("The Autopilot release does not permit dispatch")
+    if release:
+        prior = db.execute(
+            text("""
+            select m.to_addr from autopilot_buying_intent i join email_message m on m.message_id = i.intent_ref
+            where i.channel = 'mail' and i.po_no = :n and i.version = :v
+        """),
+            {"n": po_no, "v": po["version"]},
+        ).scalar()
+        if prior is not None:
+            return str(prior)
     if po["status"] != "approved":
         raise DispatchError(f"{po_no} is {po['status']}; only an approved order can be sent")
     if po["hold_reason"]:
@@ -144,7 +175,7 @@ def send_po(db: Session, po_no: str, actor: Actor = SERVICE, *, tenant: str | No
         )  # fmt: skip
         db.commit()
         raise DispatchError(f"the supplier {po['supplier_code']} is {supplier[0]}, so the order cannot be sent")
-    check = documents.check_supplier(db, po["supplier_code"], business_today())
+    check = documents.check_supplier(db, po["supplier_code"], business_date(now))
     if not check.ok:
         raise DispatchError("the supplier cannot be used: " + "; ".join(check.blocking))
     contact = supplier_records.order_contact(db, po["supplier_code"])
@@ -163,7 +194,12 @@ def send_po(db: Session, po_no: str, actor: Actor = SERVICE, *, tenant: str | No
     company = db.execute(text("select coalesce(short_name, legal_name) from company limit 1")).scalar() or "Our company"
     name, address = document.delivery_place(db, po["ship_to_location"])
     ship_to = f"{name} ({po['ship_to_location']})" + (f", {address}" if address else "")
-    issued = versions.issue_document(db, tenant or outbox.tenant_of(db), po_no)
+    if release:
+        with Session(db.connection(), join_transaction_mode="create_savepoint") as writer:
+            issued = versions.issue_document(writer, tenant or outbox.tenant_of(db), po_no)
+            writer.commit()
+    else:
+        issued = versions.issue_document(db, tenant or outbox.tenant_of(db), po_no)
     if issued is None:  # sent as text; the document's failure is audited, and the order is locked again
         po = db.execute(text("select * from po where no = :n for update"), {"n": po_no}).mappings().one()
     version = f" (version {po['version']})" if int(po["version"]) > 1 else ""
@@ -191,6 +227,23 @@ def send_po(db: Session, po_no: str, actor: Actor = SERVICE, *, tenant: str | No
         document_ids=[issued.document_id] if issued else None,
     )
     versions.mail_carries(db, message_id, int(po["version"]))
+    if release:
+        active_tenant = tenant or outbox.tenant_of(db)
+        log_id = decision.log_id if decision else None
+        autopilot_release.associate(db, "mail", message_id, cases, po_no=po_no, version=po["version"], log_id=log_id)
+        if decision:
+            autopilot.record_phase(
+                db,
+                active_tenant,
+                decision,
+                subject={"type": "po", "ref": po_no, "version": po["version"]},
+                phase="queued",
+                now=now,
+                message_ids=(message_id,),
+            )
+        db.commit()
+        return str(contact[0])
+    autopilot_release.associate(db, "mail", message_id, cases)
     db.execute(
         text("update po set status = 'sent', sent_at = now(), sent_to = :t where no = :n"),
         {"t": contact[0], "n": po_no},
@@ -400,13 +453,18 @@ def ack_overdue(db: Session, po: Mapping[str, Any], today: date) -> bool:
 
 @worker.register(JOB)
 def _auto_send(ctx: worker.JobContext) -> None:
+    from p2p.orders import autopilot_release
+
     with Session(routing.engine_for(ctx.tenant)) as db:
-        if requires_confirmation(db):
+        no = str(ctx.payload["po_no"])
+        version = db.execute(text("select version from po where no = :n"), {"n": no}).scalar()
+        covered = version is not None and autopilot_release.find(db, no, version)
+        if requires_confirmation(db) and not covered:
             return  # the company wants a person to send orders
         if db.execute(text("select kill_switch from autonomy_global where id = 1")).scalar_one():
             return
         try:
-            send_po(db, str(ctx.payload["po_no"]), tenant=ctx.tenant)
+            send_po(db, no, tenant=ctx.tenant, now=ctx.now)
         except DispatchError as exc:
             db.rollback()
             log.info("order %s was not sent: %s", ctx.payload.get("po_no"), exc)
@@ -414,5 +472,10 @@ def _auto_send(ctx: worker.JobContext) -> None:
 
 def queue_if_automatic(db: Session, tenant: str, po_no: str) -> None:
     """Called when an order has just been approved: queue the send if the company has turned confirmation off."""
-    if not requires_confirmation(db):
-        worker.enqueue(tenant, JOB, {"po_no": po_no}, run_at=datetime.now(UTC))
+    from p2p.formulas.calendar import business_now
+    from p2p.orders import autopilot_release
+
+    version = db.execute(text("select version from po where no = :n"), {"n": po_no}).scalar()
+    covered = version is not None and autopilot_release.find(db, po_no, version)
+    if covered or not requires_confirmation(db):
+        worker.enqueue(tenant, JOB, {"po_no": po_no}, run_at=business_now(), key=f"{po_no}:{version}")

@@ -17,16 +17,17 @@ import json
 import logging
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from p2p.agents import autonomy
+from p2p.agents import autonomy, autopilot
+from p2p.agents.autopilot_policy import business_date
 from p2p.formulas.buying_route import Check, is_tighter, quotes_needed
-from p2p.formulas.calendar import business_today
+from p2p.formulas.calendar import business_now, business_today
 from p2p.formulas.contracts import ceiling_breach
 from p2p.formulas.money import format_inr, format_qty
 from p2p.formulas.sourcing import PriceOption, first_send_due, pick_contract_price
@@ -84,6 +85,7 @@ class SourcingResult:
     sent: int = 0  # emails sent now
     proposals: list[int] = field(default_factory=list)  # RFQs waiting for a buyer to approve sending
     notes: list[str] = field(default_factory=list)
+    autopilot_decision: autopilot.Decision | None = None
 
     def count(self, method: str) -> int:
         return sum(1 for line in self.lines if line.method == method)
@@ -227,7 +229,15 @@ def _best_vendor(db: Session, line: dict[str, Any], as_of: date, base: dict[str,
     )
 
 
-def _decide(db: Session, router: route.Router, line: dict[str, Any], emergency: bool, as_of: date) -> LineOutcome:
+def _decide(
+    db: Session,
+    router: route.Router,
+    line: dict[str, Any],
+    emergency: bool,
+    as_of: date,
+    *,
+    allow_best_vendor: bool = True,
+) -> LineOutcome:
     """The buying route of the line (D37): contract, single source, emergency, safe reorder, else quotation."""
     base = {
         "line_no": line["line_no"],
@@ -236,7 +246,7 @@ def _decide(db: Session, router: route.Router, line: dict[str, Any], emergency: 
         "qty": line["qty"],
         "uom": line["uom"],
     }
-    if line["item_code"] and _sourcing_mode(db) == "best_vendor":
+    if allow_best_vendor and line["item_code"] and _sourcing_mode(db) == "best_vendor":
         chosen = _best_vendor(db, line, as_of, base)
         if chosen is not None:
             chosen.route = "best_vendor"
@@ -378,7 +388,15 @@ def _sanctioned_names(db: Session) -> set[str]:
 
 
 def source_request(
-    db: Session, tenant: str, request_no: str, actor: Actor = SERVICE, *, as_of: date, dispatch: bool = True
+    db: Session,
+    tenant: str,
+    request_no: str,
+    actor: Actor = SERVICE,
+    *,
+    as_of: date,
+    dispatch: bool = True,
+    queue_orders: bool = True,
+    autopilot_attempt: tuple[datetime, str, str] | None = None,
 ) -> SourcingResult:
     """Decide how every open line of an approved request is bought, make the RFQs and send them (or propose sending)."""
     db.execute(text("select pg_advisory_xact_lock(hashtext('sourcing'))"))
@@ -412,10 +430,41 @@ def source_request(
     # one RFQ per category and delivery location (D44): who may be asked depends on where the goods go
     quote_lines: dict[tuple[str | None, str | None], list[tuple[dict[str, Any], LineOutcome]]] = {}
     for line in lines:
-        outcome = _decide(db, router, line, req["priority"] == "emergency", as_of)
+        outcome = _decide(
+            db, router, line, req["priority"] == "emergency", as_of, allow_best_vendor=autopilot_attempt is None
+        )
         result.lines.append(outcome)
         if outcome.method == "rfq":
             quote_lines.setdefault((line["category"], line["delivery_location"]), []).append((line, outcome))
+
+    if autopilot_attempt is not None:
+        now, attempt_key, case = autopilot_attempt
+        decision = autopilot.may_do(
+            db,
+            tenant,
+            "source.route",
+            case,
+            subject={
+                "type": "request",
+                "ref": request_no,
+                "version": req["version"],
+                "location": req["ship_to_location"],
+            },
+            facts={
+                "department": req["department_code"],
+                "buying_route": [o.route for o in result.lines],
+                "rules": [
+                    {"ref": "buying_route", "version": o.route_rule, "resolved": o.route_rule is not None}
+                    for o in result.lines
+                ],
+            },
+            now=now,
+            attempt_key=attempt_key,
+        )
+        result.autopilot_decision = decision
+        if not decision.allowed:
+            db.commit()
+            return result
 
     for (category, location), group in quote_lines.items():
         _quotation(db, req, category, location, group, as_of, actor, result)
@@ -449,7 +498,9 @@ def source_request(
     for outcome in result.lines:
         if outcome.method == "direct" and outcome.needs_agreement:
             result.proposals.append(_propose_direct(db, tenant, request_no, outcome))
-    if result.count("contract") or any(o.method == "direct" and not o.needs_agreement for o in result.lines):
+    if queue_orders and (
+        result.count("contract") or any(o.method == "direct" and not o.needs_agreement for o in result.lines)
+    ):
         worker.enqueue(tenant, "order_request", {"request_no": request_no})  # these lines can be ordered at once
     if dispatch:
         for rfq_no in result.rfqs:
@@ -641,20 +692,28 @@ def write_rfq(
     suppliers: list[Invitee],
     rfq_type: str = "commercial",
     after: dict[str, Any] | None = None,
+    on: date | None = None,
 ) -> None:
     """Write a request for quotation with its lines and the suppliers asked, and record it. Does not commit or send.
 
     `request_no` is the request when one request is quoted; None for a period RFQ and for a combined one, whose lines
     each carry their own request. `rfq_type` is 'combined' when the lines come from several requests.
     """
+    from p2p.agents.autopilot_policy import policy_in_force
+    from p2p.sourcing.autopilot_buying import rfq_policy
+
+    on = on or business_today()
+    policy = policy_in_force(db, on)
+    revision = rfq_policy(db, on)["revision"] if policy.enabled and not policy.trial_mode and request_no else None
     db.execute(
         text(
             "insert into rfq (no, buyer, request_no, category_code, due_date, status, note, min_quotes, min_quotes_rule, "
-            "delivery_location, type) values (:no, :buyer, :req, :cat, :due, 'draft', :note, :mq, :mqr, :loc, :type)"
+            "delivery_location, type, autopilot_policy_revision) values "
+            "(:no, :buyer, :req, :cat, :due, 'draft', :note, :mq, :mqr, :loc, :type, :rev)"
         ),
         {
             "no": no, "buyer": buyer, "req": request_no, "cat": category, "due": due, "note": note, "mq": min_quotes,
-            "mqr": min_rule, "loc": location, "type": rfq_type,
+            "mqr": min_rule, "loc": location, "type": rfq_type, "rev": revision,
         },
     )  # fmt: skip
     for n, line in enumerate(lines, start=1):
@@ -723,8 +782,16 @@ def _quotation(
     invited = suppliers[:wanted]
 
     rfq_no = numbering.next_number(db, "rfq", as_of)
+    from p2p.agents.autopilot_policy import policy_in_force
+    from p2p.sourcing.autopilot_buying import rfq_policy
+
+    response_days = (
+        rfq_policy(db, as_of)["default_rfq_response_days"]
+        if policy_in_force(db, as_of).enabled
+        else int(_org_setting(db, "default_rfq_response_days", "5"))
+    )
     due = reference.calendar_for_location(db, location).add_working_days(
-        as_of, int(_org_setting(db, "default_rfq_response_days", "5"))
+        as_of, response_days
     )  # the working days of the place the goods go to (its week and its state's holidays)
     if invited and len(invited) < min_quotes:
         note = f"Only {count(len(invited), 'supplier')} {'is' if len(invited) == 1 else 'are'} approved for {category}; at least {min_quotes} quotes are wanted"
@@ -736,7 +803,7 @@ def _quotation(
             DraftLine(req["no"], line["line_no"], line["item_code"], line["name"], line["qty"], line["uom"], line["need_by"])
             for line, _ in group
         ],
-        suppliers=invited, after={"request": req["no"]},
+        suppliers=invited, after={"request": req["no"]}, on=as_of,
     )  # fmt: skip
     for _, outcome in group:
         outcome.rfq_no, outcome.min_quotes = rfq_no, min_quotes
@@ -1261,15 +1328,21 @@ def _mail(
     )  # fmt: skip
 
 
-def _due_on_send(db: Session, rfq: dict[str, Any], *, pending: bool) -> date:
+def _due_on_send(db: Session, rfq: dict[str, Any], *, pending: bool, today: date | None = None) -> date:
     """The reply-by date the mail asks for: a supplier invited on the first sending gets the full reply time (OP-6)."""
     if not pending or rfq["sent_at"] is not None:
         asked: date = rfq["due_date"]
         return asked
-    days = int(_org_setting(db, "default_rfq_response_days", "5"))
-    return first_send_due(
-        rfq["due_date"], business_today(), days, reference.calendar_for_location(db, rfq["delivery_location"])
+    from p2p.sourcing.autopilot_buying import rfq_policy
+
+    today = today or business_today()
+    revision = rfq.get("autopilot_policy_revision")
+    days = (
+        rfq_policy(db, today, revision)["default_rfq_response_days"]
+        if revision
+        else int(_org_setting(db, "default_rfq_response_days", "5"))
     )
+    return first_send_due(rfq["due_date"], today, days, reference.calendar_for_location(db, rfq["delivery_location"]))
 
 
 def preview_mail(db: Session, rfq_no: str, supplier_code: str) -> Preview:
@@ -1301,13 +1374,27 @@ def preview_mail(db: Session, rfq_no: str, supplier_code: str) -> Preview:
     ).preview()  # fmt: skip
 
 
-def send_rfq(db: Session, rfq_no: str, actor: Actor = SERVICE) -> int:
+def send_rfq(
+    db: Session,
+    rfq_no: str,
+    actor: Actor = SERVICE,
+    *,
+    now: datetime | None = None,
+    autopilot_decision: autopilot.Decision | None = None,
+) -> int:
     """Email the RFQ to every invited supplier it has not invited yet. Returns how many emails were queued now.
 
     All in one transaction under the RFQ's lock (DF-28): a second call waits, then finds nobody left to invite. The mails
     leave right after the commit (platform/outbox.py); one that fails is shown on the supplier's row (`send_error`) and
     retried by the email job, and the others are not held up.
     """
+    from p2p.orders import autopilot_release
+    from p2p.sourcing import autopilot_buying
+
+    cases = autopilot_release.rfq_cases(db, rfq_no)
+    autopilot_release.lock_cases(db, cases)
+    now = now or business_now()
+    today = business_date(now)
     found = db.execute(text("select * from rfq where no = :n for update"), {"n": rfq_no}).mappings().first()
     if found is None:
         db.rollback()
@@ -1316,12 +1403,11 @@ def send_rfq(db: Session, rfq_no: str, actor: Actor = SERVICE) -> int:
     if rfq["status"] not in ("draft", "sent"):
         db.rollback()
         raise SourcingError(f"{rfq_no} is {rfq['status']} and cannot be sent")
-    if rfq["confirmed_at"] is None:
+    if rfq["confirmed_at"] is None and not (autopilot_decision and autopilot_decision.allowed):
         db.rollback()
         raise SourcingError(f"{rfq_no} has no buyer's confirmation: it is not sent (D42)")
-    lines = rfq_document.lines(db, rfq_no, business_today())
+    lines = rfq_document.lines(db, rfq_no, today)
     due_before = rfq["due_date"]
-    today = business_today()
     company = company_name(db)
     category = db.execute(text("select name from item_category where code = :c"), {"c": rfq["category_code"]}).scalar()
     place = deliver_to(db, dict(rfq))
@@ -1334,6 +1420,14 @@ def send_rfq(db: Session, rfq_no: str, actor: Actor = SERVICE) -> int:
         {"n": rfq_no},
     ).all()
     refused = _not_eligible(db, rfq, lines, [str(p[0]) for p in pending], today)
+    if autopilot_decision:
+        eligible = {
+            code
+            for check in autopilot_decision.checks
+            if check.code == "supplier_ineligible"
+            for code in check.evidence.get("eligible_invitees", [])
+        }
+        pending = [invite for invite in pending if str(invite[0]) in eligible]
     for code, why in refused.items():  # one supplier no longer eligible does not hold up the others (OP-26)
         db.execute(
             text("update rfq_supplier set send_error = :e where rfq_no = :n and supplier_code = :s"),
@@ -1341,7 +1435,7 @@ def send_rfq(db: Session, rfq_no: str, actor: Actor = SERVICE) -> int:
         )
     pending = [p for p in pending if str(p[0]) not in refused]
     if pending:  # the first sending: suppliers get the full reply time (OP-6)
-        rfq["due_date"] = _due_on_send(db, rfq, pending=True)
+        rfq["due_date"] = _due_on_send(db, rfq, pending=True, today=today)
         db.execute(text("update rfq set due_date = :d where no = :n"), {"d": rfq["due_date"], "n": rfq_no})
     queued: list[str] = []
     kept = 0
@@ -1371,6 +1465,9 @@ def send_rfq(db: Session, rfq_no: str, actor: Actor = SERVICE) -> int:
             ),
             {"m": message_id, "n": rfq_no, "s": code},
         )
+        autopilot_release.associate(
+            db, "mail", message_id, cases, log_id=autopilot_decision.log_id if autopilot_decision else None
+        )
         queued.append(message_id)
     if queued:
         db.execute(
@@ -1382,8 +1479,20 @@ def send_rfq(db: Session, rfq_no: str, actor: Actor = SERVICE) -> int:
             before={"due_date": due_before},
             after={"queued": len(queued), "documents": kept, "due_date": rfq["due_date"], "not_sent": refused},
         )  # fmt: skip
+    if queued and autopilot_decision:
+        autopilot.record_phase(
+            db,
+            outbox.tenant_of(db),
+            autopilot_decision,
+            subject={"type": "rfq", "ref": rfq_no, "version": 1},
+            phase="queued",
+            now=now,
+            message_ids=tuple(queued),
+        )
     db.commit()  # one transaction: the RFQ stays locked until every invitation is queued
-    outbox.send_now(outbox.tenant_of(db), queued, engine=db.get_bind().engine)  # then they leave
+    if queued and rfq.get("autopilot_policy_revision"):
+        autopilot_buying.schedule_close(outbox.tenant_of(db), rfq)
+    outbox.send_now(outbox.tenant_of(db), queued, engine=db.get_bind().engine, now=now)  # then they leave
     return len(queued)
 
 
@@ -1421,6 +1530,9 @@ BULK_LIMIT = 50
 def confirm(db: Session, rfq_no: str, user_id: int, *, via: str = "proposal") -> None:
     """Record the buyer's confirmation to send the RFQ (D42), in the transaction that then sends it. An RFQ confirmed
     before keeps its first confirmation. Does not commit."""
+    from p2p.orders import autopilot_release
+
+    autopilot_release.lock_cases(db, autopilot_release.rfq_cases(db, rfq_no))
     row = db.execute(text("select status, confirmed_at from rfq where no = :n for update"), {"n": rfq_no}).first()
     if row is None:
         raise SourcingError(f"{rfq_no} does not exist")
