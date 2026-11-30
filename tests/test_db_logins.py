@@ -20,6 +20,31 @@ from p2p.platform import crypto, db_logins, routing, tenants
 BACKEND = Path(__file__).resolve().parents[1] / "backend" / "p2p"
 FULL = {"SELECT", "INSERT", "UPDATE", "DELETE"}
 NEVER = ("TRUNCATE", "REFERENCES", "TRIGGER")
+INSERT_ONLY = {
+    "ai_capability_policy_version",
+    "ai_feed_entry",
+    "ai_forecast_snapshot",
+    "ai_mutation_receipt",
+    "audit_event",
+    "autopilot_delivery_policy_version",
+    "autopilot_log",
+    "autopilot_quote_ingress",
+    "autopilot_receipt_event",
+    "autopilot_rfq_policy_version",
+    "autopilot_supplier_answer",
+    "erp_freshness_policy_version",
+    "erp_sync_policy_version",
+    "mrp_exception",
+    "mrp_firm_order",
+    "mrp_policy_version",
+    "mrp_supplier_share_version",
+    "need_check_policy_version",
+    "setup_change",
+    "supplier_portal_policy_version",
+    "supplier_portal_quote_draft",
+    "supplier_portal_rate_hit",
+    "supplier_portal_write",
+}
 
 
 def _company() -> str:
@@ -87,7 +112,7 @@ def test_every_company_table_grants_the_app_exactly_its_rights(control_db: str) 
                 for p in (*FULL, *NEVER)
                 if conn.execute(text(f"select has_table_privilege('{table}', '{p}')")).scalar()  # noqa: S608 - names from the catalogue
             }
-            expected = {"SELECT", "INSERT"} if table in ("audit_event", "setup_change") else FULL
+            expected = {"SELECT", "INSERT"} if table in INSERT_ONLY else FULL
             expected = {"SELECT"} if table == "alembic_version" else expected
             if rights != expected:
                 wrong.append((table, sorted(rights)))

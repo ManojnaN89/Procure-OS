@@ -799,9 +799,9 @@ def _requirements(db: Session, actor: Actor, head: dict[str, Any], rows: list[di
     released = []
     for line in rows:
         refs = []
-        for peg in line["pegs"]:
+        for peg_no, peg in enumerate(line["pegs"], start=1):
             qty = Decimal(peg["qty"])
-            ref = f"{line['item_code']}/{_json([peg['demand_ref'], peg['project_code']])}"
+            ref = f"{line['line_no']}/{peg_no}"
             demand_sources.record(
                 db,
                 import_id=import_id,

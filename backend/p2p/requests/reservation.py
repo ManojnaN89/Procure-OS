@@ -47,7 +47,7 @@ OWNERS = ("platform", "erp")
 
 _OPEN_LINES = """
     select l.id, l.mr_no, l.line_no, l.item_code, l.location_code, l.uom, ml.project_code, l.need_qty, l.reserved_qty, l.issued_qty,
-           l.need_by, l.requested_qty, m.order_no, m.department_code, q.basis
+           l.need_by, l.requested_qty, m.order_no, m.department_code, q.basis, q.mrp_line_no
     from material_request_cover l join material_request m on m.no = l.mr_no
     join material_request_line ml on ml.id = l.id join material_requirement q on q.id = ml.requirement_id
     where l.status = 'open' and m.status = 'open' {where}

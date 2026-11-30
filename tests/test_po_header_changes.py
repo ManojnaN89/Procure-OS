@@ -18,8 +18,9 @@ from test_receiving import _receive, store  # noqa: F401 - fixtures
 from test_sourcing import Outbox, _price, _request, _source, db, outbox  # noqa: F401 - fixtures
 from test_supplier_confirmation import _token
 
+from p2p.formulas.calendar import business_today
 from p2p.main import app
-from p2p.orders import changes, confirmation, dispatch, service, supplier_links, workflow
+from p2p.orders import changes, confirmation, dispatch, dispatch_notes, service, supplier_links, workflow
 from p2p.orders import versions as order_versions
 from p2p.platform import notifications, sod
 
@@ -132,13 +133,16 @@ def test_the_delivery_place_is_fixed_once_goods_arrive_or_the_supplier_records_a
 ) -> None:
     second_place(store)
     po_no, logins, _ = sent_order(store, outbox)
-    store.execute(
-        text(
-            "insert into dispatch_note (po_no, shipped_on, source, recorded_by) values (:n, '2026-11-10', 'link', 'S1')"
-        ),
-        {"n": po_no},
+    dispatch_notes.record(
+        store,
+        store.info["slug"],
+        po_no,
+        {1: D("5")},
+        shipped_on=business_today(),
+        actor=confirmation.supplier_actor("S1"),
+        source="link",
+        version=order(store, po_no)["version"],
     )
-    store.commit()
     shipped = revise(store, logins, po_no, {"header": {"ship_to_location": "WH-PUN"}})
     assert (shipped.status_code, shipped.json()["detail"]) == (
         409, "the supplier has recorded a dispatch to Bengaluru store: agree the new place with it first",

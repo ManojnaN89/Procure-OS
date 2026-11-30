@@ -46,15 +46,32 @@ class Apex:
 
 
 @pytest.fixture(scope="module")
-def apex(control_db: str, tmp_path_factory: pytest.TempPathFactory) -> Iterator[Apex]:
+def apex_dataset(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    return tmp_path_factory.mktemp("apex") / "dataset"
+
+
+@pytest.fixture
+def apex(control_db: str, apex_dataset: Path) -> Iterator[Apex]:
     slug = "ci" + uuid.uuid4().hex[:8]
-    dataset = tmp_path_factory.mktemp("apex") / "dataset"
-    demo.reset_company(demo.company("apex"), dataset, credentials=None, slug=slug, state="setup")
+    demo.reset_company(demo.company("apex"), apex_dataset, credentials=None, slug=slug, state="setup")
     finance = users.user_id_by_email(slug, f"finance@{DOMAIN}")
     assert finance
-    yield Apex(slug, dataset, finance)
+    yield Apex(slug, apex_dataset, finance)
     routing.clear_engine_cache()
     tenants.drop_tenant(slug)
+
+
+@pytest.fixture
+def at_cutover(apex: Apex) -> Apex:
+    cutover.archive_and_rebuild(apex.slug, reason="cutover import test", operator="Test Operator")
+    return apex
+
+
+@pytest.fixture
+def imported_apex(at_cutover: Apex) -> Apex:
+    report = at_cutover.load(at_cutover.dataset / "cutover")
+    assert not report.rejected and report.control_ok
+    return at_cutover
 
 
 def _truth(dataset: Path) -> list[dict[str, str]]:
@@ -73,10 +90,10 @@ def test_the_import_is_only_for_a_company_in_cutover(apex: Apex) -> None:
     files = [("files", ("po.csv", (apex.dataset / "cutover" / "po.csv").read_bytes(), "text/csv"))]
     r = client.post("/api/company/cutover/import", files=files, data={"dry_run": "true"}, headers=headers)
     assert r.status_code == 409 and "it is setup" in r.json()["detail"]
-    cutover.archive_and_rebuild(apex.slug, reason="cutover import test", operator="Test Operator")
 
 
-def test_every_planted_row_is_left_out_with_its_reason_and_a_dry_run_writes_nothing(apex: Apex) -> None:
+def test_every_planted_row_is_left_out_with_its_reason_and_a_dry_run_writes_nothing(at_cutover: Apex) -> None:
+    apex = at_cutover
     bad = apex.dataset / "cutover-bad"
     counts = {t: apex.count(t) for t in ("po", "invoice", "audit_event", "stock_movement", "cutover_import")}
     dry = apex.load(bad, dry_run=True)
@@ -99,7 +116,10 @@ def test_every_planted_row_is_left_out_with_its_reason_and_a_dry_run_writes_noth
     assert apex.count("stock_movement") == counts["stock_movement"]
 
 
-def test_the_good_files_load_the_rest_and_a_second_load_loads_nothing(apex: Apex) -> None:
+def test_the_good_files_load_the_rest_and_a_second_load_loads_nothing(at_cutover: Apex) -> None:
+    apex = at_cutover
+    partial = apex.load(apex.dataset / "cutover-bad")
+    assert partial.rejected and not partial.control_ok
     good = apex.dataset / "cutover"
     moves = apex.count("stock_movement")
     first = apex.load(good)
@@ -136,7 +156,8 @@ def test_the_good_files_load_the_rest_and_a_second_load_loads_nothing(apex: Apex
         assert db.execute(text("select count(*) from audit_event where action = 'cutover.invoice'")).scalar() == 44
 
 
-def test_a_changed_document_is_left_out_as_already_loaded_and_changed(apex: Apex, tmp_path: Path) -> None:
+def test_a_changed_document_is_left_out_as_already_loaded_and_changed(imported_apex: Apex, tmp_path: Path) -> None:
+    apex = imported_apex
     folder = tmp_path / "changed"
     shutil.copytree(apex.dataset / "cutover", folder)
     path = folder / "invoice.csv"
@@ -152,7 +173,8 @@ def test_a_changed_document_is_left_out_as_already_loaded_and_changed(apex: Apex
     ]
 
 
-def test_numbers_continue_above_the_loaded_ones(apex: Apex) -> None:
+def test_numbers_continue_above_the_loaded_ones(imported_apex: Apex) -> None:
+    apex = imported_apex
     with apex.db() as db:
         po = numbering.next_number(db, "po", date(2026, 11, 6), location_code="PLT-CKN")
         invoice = numbering.next_number(db, "invoice_booking", date(2026, 11, 6))
@@ -160,7 +182,8 @@ def test_numbers_continue_above_the_loaded_ones(apex: Apex) -> None:
     assert po == "PO-CKN-2627-00204" and invoice == "PI-2627-000281"
 
 
-def test_the_next_invoice_takes_the_advance_off_and_tax_counts_the_year_so_far(apex: Apex) -> None:
+def test_the_next_invoice_takes_the_advance_off_and_tax_counts_the_year_so_far(imported_apex: Apex) -> None:
+    apex = imported_apex
     with apex.db() as db:
         ytd = db.execute(text("select taxable from cutover_supplier_ytd where supplier_code = 'SUP-005'")).scalar_one()
         on_file = tds_rules.cumulative(db, "SUP-005", "194Q", date(2026, 11, 6))

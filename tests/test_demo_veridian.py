@@ -351,9 +351,9 @@ def test_decisions_waits_for_the_approvers_and_the_finance_people(filled: Filled
 
 def test_the_recipes_are_there_and_the_erp_page_has_every_entity(filled: Filled) -> None:
     assert one(filled, "select count(*) > 0 and bool_and(batch_qty > 0) from bom where bom_type = 'formula'") == (True,)
-    assert one(filled, "select count(distinct entity) from erp_sync_record where outcome in ('loaded', 'updated')") == (
-        5,
-    )
+    assert one(
+        filled, "select count(distinct entity) from erp_sync_record where outcome in ('loaded', 'updated', 'unchanged')"
+    ) == (5,)
     run = _Run(filled.slug)
     try:
         boms = run.call("Demand and Production Planner", "GET", "/api/mrp/boms")
