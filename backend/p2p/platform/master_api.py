@@ -5,18 +5,24 @@ from collections.abc import Callable
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from typing import Annotated, Any
+from uuid import uuid4
 
-from fastapi import APIRouter, Depends, Form, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, Form, Header, HTTPException, Query, Request, UploadFile
+from fastapi.responses import JSONResponse
 from sqlalchemy import text
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
+from starlette.datastructures import UploadFile as FormFile
 
-from p2p.formulas.calendar import business_today
+from p2p.formulas.calendar import IST, business_now, business_today
 from p2p.formulas.orders import current_gst_rate
 from p2p.masters import categories, prospects, suppliers
 from p2p.masters import documents_and_contracts as masters
 from p2p.platform import audit, files, ratelimit, routing
 from p2p.platform.permissions import PermissionDenied, can_anywhere, reads, require, require_any
 from p2p.platform.sod import user as user_actor
+from p2p.platform.supplier_portal_auth import PortalError, policy_for
+from p2p.suppliers import portal_details
 
 router = APIRouter(prefix="/api", tags=["masters"])
 Db = Annotated[Session, Depends(routing.tenant_session)]
@@ -259,17 +265,49 @@ def update_vendor(
     )
 
 
-@router.post("/vendors/{vendor_id}/bank")
-def change_vendor_bank(
+@router.post("/vendors/{vendor_id}/bank", response_model=None)
+async def change_vendor_bank(
     vendor_id: str,
-    payload: dict[str, Any],
+    request: Request,
     db: Db,
     ctx: Annotated[routing.TenantContext, Depends(require("supplier.propose"))],
-) -> dict[str, Any]:
-    """Set a draft supplier's bank account, or enter a new one for a supplier in use: a candidate Finance makes live."""
-    data = {"account_no": payload.get("account_no"), "ifsc": payload.get("ifsc")}
-    reason = str(payload.get("reason") or "")
-    return _supplier_call(lambda: suppliers.change_bank(db, vendor_id, data, user_actor(ctx.user_id), reason), db)
+    key: Annotated[str | None, Header(alias="Idempotency-Key", min_length=1, max_length=200)] = None,
+) -> dict[str, Any] | JSONResponse:
+    """Edit draft bank details or submit a change for Finance review."""
+    try:
+        proof = None
+        if request.headers.get("content-type", "").lower().startswith("multipart/form-data"):
+            await run_in_threadpool(ratelimit.take, "upload", f"{ctx.slug}:{ctx.user_id}")
+            version = await run_in_threadpool(policy_for, db, business_now().astimezone(IST).date())
+            async with request.form(max_files=1) as form:
+                payload = dict(form)
+                if not isinstance(file := form.get("file"), FormFile):
+                    raise HTTPException(422, "A proof file is required")
+                proof = (file.filename or "", await file.read(version.policy.max_upload_bytes + 1))
+        else:
+            payload = await request.json()
+            if not isinstance(payload, dict):
+                raise HTTPException(422, "Bank details are required")
+        data = {name: payload.get(name) for name in ("account_no", "ifsc", "proof_type")}
+        reason = str(payload.get("reason") or "")
+        return await run_in_threadpool(
+            _supplier_call,
+            lambda: portal_details.submit_buyer_bank(
+                db,
+                ctx.slug,
+                vendor_id,
+                ctx.user_id,
+                data,
+                reason,
+                key if key is not None else uuid4().hex,
+                proof=proof,
+            ),
+            db,
+        )
+    except PortalError as exc:
+        return JSONResponse({"detail": str(exc), "code": exc.code}, status_code=exc.status)
+    except ValueError:
+        raise HTTPException(422, "Invalid bank details") from None
 
 
 @router.get("/vendors/{vendor_id}/profile", dependencies=[reads("suppliers")])

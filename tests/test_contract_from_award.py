@@ -9,9 +9,9 @@ from decimal import Decimal
 
 import pytest
 from period_support import P1_DAY, Co, clear, client, make, p1_to_proposal
-from stock_check_support import confirm_all
 from sqlalchemy import text
 from sqlalchemy.orm import Session
+from stock_check_support import confirm_all
 
 from p2p.formulas.calendar import pin_today
 from p2p.masters import contract_acceptance as acceptance

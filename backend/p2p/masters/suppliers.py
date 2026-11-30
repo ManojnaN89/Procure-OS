@@ -7,6 +7,7 @@ the person responsible for payments, checks the candidate against a cancelled ch
 live, alone and logged (D61). Every write is audited; an account number is only ever logged by its last four digits.
 """
 
+import hashlib
 from dataclasses import dataclass
 from typing import Any
 
@@ -16,7 +17,7 @@ from sqlalchemy.orm import Session
 from p2p.formulas import supplier_master as rules
 from p2p.formulas.calendar import business_today
 from p2p.invoices import runs
-from p2p.platform import audit, files, outbox, permissions, proposals, settings
+from p2p.platform import audit, company_state, files, outbox, permissions, proposals, settings
 from p2p.platform.sod import Actor, user
 
 IDENTITY_FIELDS = (
@@ -211,10 +212,11 @@ def change_bank(db: Session, code: str, data: dict[str, Any], actor: Actor, reas
     status = db.execute(text("select status from supplier where code = :c for update"), {"c": code}).scalar()
     if status is None:
         raise SupplierError(f"supplier {code} does not exist", 404)
-    dup = _duplicate_of(db, {"account_no": data["account_no"]}, own=code)
-    if dup:
-        raise SupplierError(f"possible duplicate: {dup}")
     if status == "draft":
+        _lock_account(db, str(data["account_no"]))
+        dup = _duplicate_of(db, {"account_no": data["account_no"]}, own=code)
+        if dup:
+            raise SupplierError(f"possible duplicate: {dup}")
         old = _install(db, code, str(data["account_no"]), str(data["ifsc"]), actor, "set while the supplier is a draft")
         _proof_again(db, code)
         _audit_bank(db, actor, "supplier.bank_change", code, old, str(data["account_no"]), str(data["ifsc"]), reason)
@@ -303,9 +305,29 @@ class Evidence:
     content_type: str
 
 
-def mask(account_no: object) -> str:
+def mask(account_no: object, suffix_digits: int = 4) -> str:
     """Only the last four digits of an account number are shown in a list or kept in the audit log."""
-    return f"****{str(account_no)[-4:]}"
+    number = str(account_no)
+    visible = min(suffix_digits, len(number) - 1)
+    return "****" + (number[-visible:] if visible > 0 else "")
+
+
+def validate_portal_bank(db: Session, code: str, fields: dict[str, Any]) -> tuple[str, str]:
+    clean = _clean(fields)
+    _refuse(rules.check_bank(clean))
+    if _duplicate_of(db, {"account_no": clean["account_no"]}, own=code):
+        raise SupplierError("The account is already registered")
+    return str(clean["account_no"]), str(clean["ifsc"])
+
+
+def portal_finance_assignee(db: Session) -> int:
+    from p2p.agents.capabilities import active_people  # noqa: PLC0415
+
+    active = active_people(company_state.slug_of_session(db))
+    for identity in sorted(active):
+        if is_finance(db, identity):
+            return identity
+    raise SupplierError("The company has no Finance verifier")
 
 
 def verification_methods(db: Session) -> list[str]:
@@ -395,6 +417,11 @@ def _supplier_locked(db: Session, code: str) -> str:
     return str(status)
 
 
+def _lock_account(db: Session, account_no: str) -> None:
+    key = hashlib.sha256(account_no.encode()).hexdigest()
+    db.execute(text("select pg_advisory_xact_lock(hashtextextended(:key, 0))"), {"key": f"supplier-bank:{key}"})
+
+
 def submit_bank(
     db: Session,
     tenant: str,
@@ -406,6 +433,7 @@ def submit_bank(
     *,
     channel: str,
     evidence: Evidence | None = None,
+    private_proof_id: int | None = None,
 ) -> dict[str, Any]:
     """A new bank account for a supplier, pending until Finance verifies it. A pending one it replaces is superseded
     (kept, with its status). The buyer enters it on the supplier's page; a supplier from the portal (step 9) must attach
@@ -420,11 +448,13 @@ def submit_bank(
     if channel == "staff":
         if actor.kind != "user" or not permissions.can_anywhere(db, int(actor.id), "supplier.propose"):
             raise SupplierError("only a buyer enters a supplier's bank details", 403)
-    elif actor.kind != "supplier" or actor.id != code or evidence is None:
+    elif actor.kind != "supplier" or actor.id != code or (evidence is None and private_proof_id is None):
         raise SupplierError("a supplier enters its own bank details, with the proof attached", 403)
     dup = _duplicate_of(db, {"account_no": data["account_no"]}, own=code)
     if dup:
-        raise SupplierError(f"possible duplicate: {dup}")
+        raise SupplierError(
+            "The account is already registered" if channel == "portal" else f"possible duplicate: {dup}"
+        )
     superseded = [
         int(r[0])
         for r in db.execute(
@@ -436,7 +466,16 @@ def submit_bank(
         )
     ]
     uploader = int(actor.id) if actor.kind == "user" and str(actor.id).isdigit() else None
-    evidence_id = _save(db, evidence, uploader, "supplier", code) if evidence is not None else None
+    if (
+        private_proof_id is not None
+        and not db.execute(
+            text("select 1 from document where id = :id and doc_type = 'portal_private_proof'"),
+            {"id": private_proof_id},
+        ).scalar()
+    ):
+        raise SupplierError("The bank proof file is missing")
+    evidence_id = _save(db, evidence, uploader, "supplier", code) if evidence is not None else private_proof_id
+    reason = reason.strip().replace(str(data["account_no"]), "****")
     cid = int(
         db.execute(
             text(
@@ -449,12 +488,17 @@ def submit_bank(
             },
         ).scalar_one()
     )  # fmt: skip
+    audit_actor = Actor("service", actor.identity.removeprefix("service:")) if channel == "portal" else actor
     audit.record(
-        db, actor, "supplier.bank_candidate", "supplier", code,
+        db, audit_actor, "supplier.bank_candidate", "supplier", code,
         after={"candidate": cid, "account": f"{mask(data['account_no'])} {data['ifsc']}", "channel": channel,
                "evidence": evidence_id, "superseded": superseded},
         reason=reason.strip(),
     )  # fmt: skip
+    if superseded:
+        from p2p.suppliers import portal_details  # noqa: PLC0415
+
+        portal_details.sync_bank_reviews(db, superseded, audit_actor, "superseded")
     db.commit()
     return {"candidate_id": cid, "status": "pending", "account_mask": mask(data["account_no"])}
 
@@ -499,6 +543,7 @@ def verify_candidate(
         evidence_id = int(row[4])
     else:
         raise SupplierError("a cancelled cheque or the bank's letter is needed to verify the account")
+    _lock_account(db, str(row[0]))
     dup = _duplicate_of(db, {"account_no": row[0]}, own=code)
     if dup:
         raise SupplierError(f"possible duplicate: {dup}", 409)
@@ -526,8 +571,39 @@ def verify_candidate(
         db, actor, "supplier.bank_live", code, old, str(row[0]), str(row[1]), str(row[5]),
         candidate=candidate_id, method=method, evidence=evidence_id,
     )  # fmt: skip
+    from p2p.suppliers import portal_details  # noqa: PLC0415
+
+    portal_details.sync_bank_reviews(db, [candidate_id], actor, "verified")
     db.commit()
     return {"candidate_id": candidate_id, "status": "live", "account_id": account_id, "evidence_id": evidence_id}
+
+
+def reject_candidate(db: Session, code: str, candidate_id: int, user_id: int, reason: str) -> None:
+    _need_finance(db, user_id)
+    _supplier_locked(db, code)
+    row = db.execute(
+        text(
+            "select status, submitted_by from supplier_bank_candidate where supplier_code = :c and id = :i for update"
+        ),
+        {"c": code, "i": candidate_id},
+    ).first()
+    if row is None:
+        raise SupplierError("The bank candidate was not found", 404)
+    if row.status != "pending":
+        raise SupplierError("Only a pending bank candidate can be rejected", 409)
+    if row.submitted_by == str(user_id):
+        raise SupplierError("The submitter cannot review this bank candidate", 403)
+    if not reason.strip():
+        raise SupplierError("A rejection reason is required")
+    db.execute(
+        text(
+            "update supplier_bank_candidate set status = 'rejected', decided_at = now(), decided_by = :u where id = :i"
+        ),
+        {"u": str(user_id), "i": candidate_id},
+    )
+    audit.record(
+        db, user(user_id), "supplier.bank_rejected", "supplier", code, after={"candidate": candidate_id}, reason=reason
+    )
 
 
 def candidates(db: Session, code: str) -> list[dict[str, Any]]:

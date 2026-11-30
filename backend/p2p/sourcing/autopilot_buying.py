@@ -438,7 +438,7 @@ class QuoteLine(BaseModel):
     line_no: int = Field(gt=0)
     qty: Decimal = Field(gt=0)
     unit_price: Decimal = Field(gt=0)
-    lead_days: int = Field(ge=0)
+    lead_days: int | None = Field(ge=0)
     freight: Decimal = Field(default=Decimal(0), ge=0)
     valid_until: date | None = None
     uom: str | None = None
@@ -561,10 +561,20 @@ def accept_quote(
         try:
             values = [QuoteLine.model_validate(line) for line in lines]
             data = _input(db, rfq_no, supplier_code, source, source_ref, values, business_date(now))
+            if source != "portal" and any(line.lead_days is None for line in values):
+                raise quotes.QuoteError("A quote needs delivery lead times")
             if source == "mail" and (not values or any(line.gst_rate is None for line in values)):
                 raise quotes.QuoteError("The mail needs complete prices, quantities, tax and delivery")
             with Session(db.connection(), join_transaction_mode="create_savepoint") as writer:
-                quote = quotes.enter_quote(writer, rfq_no, data, actor, now=now, after_quote=False)
+                if source == "portal":
+                    data.channel = "portal"
+                    data.contact_id = evidence.get("contact_id")
+                    data.sender_address = evidence.get("email")
+                    data.received_on = business_date(now)
+                    quote = quotes.enter_portal_quote(writer, rfq_no, data, actor, now=now)
+                    writer.commit()
+                else:
+                    quote = quotes.enter_quote(writer, rfq_no, data, actor, now=now, after_quote=False)
             result = QuoteResult(quote, draft, "accepted", [])
         except (ValidationError, quotes.QuoteError) as exc:
             result = QuoteResult(None, draft, "needs_review", [str(exc)])
@@ -575,7 +585,8 @@ def accept_quote(
     """),
         {**params, "result": json.dumps(asdict(result))},
     )
-    audit.record(db, actor, "autopilot.quote_ingress", "rfq", rfq_no, after=asdict(result))
+    audit_actor = Actor("service", actor.identity.removeprefix("service:")) if source == "portal" else actor
+    audit.record(db, audit_actor, "autopilot.quote_ingress", "rfq", rfq_no, after=asdict(result))
     db.commit()
     return result
 

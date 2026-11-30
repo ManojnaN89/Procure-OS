@@ -34,7 +34,9 @@ LOT_DETAILS = (
 @pytest.fixture(scope="module", autouse=True)
 def _seed_day() -> Iterator[None]:
     previous = business_today() if today_is_pinned() else None
-    pin_today(business_today())  # the company is made on the real day and its lots are dated from it; the server follows
+    pin_today(
+        business_today()
+    )  # the company is made on the real day and its lots are dated from it; the server follows
     try:
         yield
     finally:

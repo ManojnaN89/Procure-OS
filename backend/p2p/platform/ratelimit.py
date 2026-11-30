@@ -9,16 +9,21 @@ The numbers are settings (`login_ip_max_failures`, `login_ip_window_seconds`, `u
 `model_calls_max_per_minute`). The address is the one the connection comes from; behind a proxy that must be the proxy's job.
 """
 
+import math
 import threading
 import time
 from collections import defaultdict, deque
 from collections.abc import Callable
+from datetime import datetime, timedelta
 from typing import Annotated, Any
 
 from fastapi import Depends, HTTPException
+from sqlalchemy import text
+from sqlalchemy.orm import Session
 
 from p2p.config import get_settings
-from p2p.platform import routing
+from p2p.platform import audit, routing
+from p2p.platform.sod import Actor
 
 _lock = threading.Lock()
 _hits: dict[str, deque[float]] = defaultdict(deque)
@@ -109,3 +114,35 @@ def limited(bucket: str) -> Any:
         take(bucket, f"{ctx.slug}:{ctx.user_id}")
 
     return Depends(dependency)
+
+
+def take_portal(
+    db: Session, buckets: list[str], limit: int, window: int, now: datetime, actor: Actor, revision: int
+) -> None:
+    """Count a hit in each tenant-local bucket, including attempts that later fail validation."""
+    from p2p.platform.supplier_portal_auth import PortalError
+
+    oldest = now - timedelta(seconds=window)
+    retry = 0
+    for bucket in sorted(buckets):
+        db.execute(text("select pg_advisory_xact_lock(hashtextextended(:b, 0))"), {"b": bucket})
+        hit = db.execute(
+            text(
+                "select hit_at from supplier_portal_rate_hit "
+                "where bucket = :b and hit_at > :old and hit_at <= :now "
+                "order by hit_at desc offset :offset limit 1"
+            ),
+            {"b": bucket, "old": oldest, "now": now, "offset": limit - 1},
+        ).scalar()
+        if hit is not None:
+            retry = max(retry, math.ceil((hit - oldest).total_seconds()))
+    if retry:
+        raise PortalError(429, "rate_limited", "Too many requests", retry_after=retry)
+    db.execute(
+        text("insert into supplier_portal_rate_hit (bucket, hit_at) values (:b, :n)"),
+        [{"b": bucket, "n": now} for bucket in buckets],
+    )
+    audit.record(
+        db, actor, "supplier_portal.rate_hit", "supplier_portal_rate_hit", "portal", rule_version=str(revision)
+    )
+    db.commit()

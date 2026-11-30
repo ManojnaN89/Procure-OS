@@ -396,9 +396,19 @@ def supplier_answer(
     source_ref: str,
     answer: dict[str, Any],
     now: datetime,
+    detail: dispatch.AckDetail | None = None,
 ) -> dict[str, Any]:
     return _supplier_answer(
-        db, tenant, po_no, version, principal=principal, source=source, source_ref=source_ref, answer=answer, now=now
+        db,
+        tenant,
+        po_no,
+        version,
+        principal=principal,
+        source=source,
+        source_ref=source_ref,
+        answer=answer,
+        now=now,
+        detail=detail,
     )
 
 
@@ -438,6 +448,14 @@ def _supplier_answer(
         raise ConfirmationError("The order has changed. Use the current version.", 409)
     if po["status"] not in ANSWERABLE:
         raise ConfirmationError("The order is no longer waiting for a supplier answer.", 409)
+
+    if source == "portal":
+        _current_supplier_answer(db, po_no, version, po["supplier_code"])
+        if not db.execute(
+            text("select sent_at from po_version where po_no = :n and version = :v"),
+            {"n": po_no, "v": version},
+        ).scalar():
+            raise ConfirmationError("The current sent version has changed", 409)
 
     on = now.astimezone(IST).date()
     pending, reasons, dates, quantities, prices, rule_version = _answer_changes(db, po, answer, on)
@@ -632,6 +650,23 @@ def _amend(
     return successor
 
 
+def _current_supplier_answer(db: Session, po_no: str, version: int, supplier_code: str) -> None:
+    """Serialize answers from a signed link and the portal against the same sent version."""
+    po = _order(db, po_no, lock=True)
+    if po["supplier_code"] != supplier_code:
+        raise dispatch.DispatchError("Resource not found", 404)
+    if po["version"] != version or po["status"] != "sent":
+        raise dispatch.DispatchError("The current sent version has changed")
+    if db.execute(
+        text(
+            "select 1 from po_change where po_no = :n and po_version = :v "
+            "and status in ('proposed', 'waiting_approval')"
+        ),
+        {"n": po_no, "v": version},
+    ).first():
+        raise dispatch.DispatchError("An answer to this version is already with the buyer")
+
+
 # ---- the supplier's answer from the link -------------------------------------------------------------
 
 
@@ -677,8 +712,9 @@ def accept_by_link(
     given: the line's date). Returns a link to record the dispatch (also emailed to the supplier) and the lines later
     than ordered. A wrong code or a date refused writes nothing and leaves the code open."""
     row = supplier_links.verify(db, link, code)
-    supplier_links.use(db, link, "accept")
     try:
+        _current_supplier_answer(db, link.po_no, int(row["po_version"]), link.supplier_code)
+        supplier_links.use(db, link, "accept")
         warnings = dispatch.acknowledge(
             db,
             link.po_no,
@@ -713,11 +749,19 @@ def answer_by_link(
     changes for the buyer. A wrong code or a change refused writes nothing and leaves the code open."""
     if any(a.kind == "decline" for a in asked) and not (reason or "").strip():
         raise ConfirmationError("please say why the order cannot be supplied")
-    supplier_links.verify(db, link, code)
+    row = supplier_links.verify(db, link, code)
+    try:
+        _current_supplier_answer(db, link.po_no, int(row["po_version"]), link.supplier_code)
+    except dispatch.DispatchError as exc:
+        db.rollback()
+        raise ConfirmationError(str(exc)) from None
     supplier_links.use(db, link, "decline" if any(a.kind == "decline" for a in asked) else "change")
-    return propose(
-        db, tenant, link.po_no, asked, source="link", reason=reason, actor=supplier_actor(link.supplier_code)
-    )
+    with Session(db.connection(), join_transaction_mode="create_savepoint") as domain:
+        ids = propose(
+            domain, tenant, link.po_no, asked, source="link", reason=reason, actor=supplier_actor(link.supplier_code)
+        )
+    db.commit()
+    return ids
 
 
 def _tell_buyer(db: Session, tenant: str, po_no: str, title: str, body: str) -> None:

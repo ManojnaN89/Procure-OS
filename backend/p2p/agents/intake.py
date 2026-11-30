@@ -23,6 +23,7 @@ untrusted text into a schema and has no authority to submit or approve demand.
 
 import hashlib
 import re
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -557,6 +558,8 @@ def create_from_form(
     gl_code: str | None = None,
     attachment_ids: list[int] | None = None,
     allocations_by_item: dict[str, list[request_structure.Split]] | None = None,
+    project_codes: list[str | None] | None = None,
+    allocations_by_line: dict[int, list[request_structure.Split]] | None = None,
 ) -> IntakeResult:
     """A request filled in on the Requests screen: catalogue items and quantities, with no model involved. It is a draft
     exactly like one the assistant makes, so the same checks (open requests, split orders) and the same audit row apply:
@@ -573,8 +576,6 @@ def create_from_form(
     if need_by < today:
         raise FormError("The date it is needed by is in the past.")
     codes = [c for c, _ in lines]
-    if len(set(codes)) != len(codes):
-        raise FormError("An item is listed twice: put the total on one line.")
     names = {
         r[0]: (r[1], r[2], r[3])
         for r in db.execute(
@@ -603,20 +604,35 @@ def create_from_form(
     place = location if location else _location(db, None, person)[0]
     if place not in places:
         raise FormError("Choose where it is to be delivered.")
-    if allocations_by_item:
+    projects = project_codes if project_codes is not None else [None] * len(lines)
+    if len(projects) != len(lines):
+        raise FormError("Each project must belong to an input line.")
+    normal_projects = [
+        _checked_project(db, code, str(place), person.get("department_code"), user_id) for code in projects
+    ]
+    if len(set(zip(codes, normal_projects, strict=True))) != len(codes):
+        raise FormError("An item is listed twice for the same project: put the total on one line.")
+    indexed_allocations = {
+        id(line): parts
+        for idx, (line, candidate, _) in enumerate(resolved)
+        if (
+            parts := (allocations_by_line or {}).get(idx)
+            or (allocations_by_item or {}).get(candidate.code if candidate else "")
+        )
+    }
+    if indexed_allocations:
         permissions.need(
             db, user_id, "request.allocate", location=str(place), department=person["department_code"] or None
         )
-        for item_code, parts in allocations_by_item.items():
-            if len(parts) < 2:
-                raise FormError(f"{item_code}: a cost-centre split needs at least two parts.")
-        kinds = demand_sources.item_kinds(db, list(allocations_by_item))
-        unsupported = sorted(code for code in allocations_by_item if kinds.get(code, "stock") == "stock")
-        if unsupported:
-            raise FormError(
-                f"Cost-centre splits are only supported for purchase request lines; "
-                f"{', '.join(unsupported)} is handled by the store."
-            )
+        kinds = demand_sources.item_kinds(db, codes)
+        for code, (line, _, _) in zip(codes, resolved, strict=True):
+            if parts := indexed_allocations.get(id(line)):
+                if len(parts) < 2:
+                    raise FormError(f"{code}: a cost-centre split needs at least two parts.")
+                if kinds.get(code, "stock") == "stock":
+                    raise FormError(
+                        f"Cost-centre splits require a purchase request line. {code} is handled by the store."
+                    )
     cost_centre = (
         _checked_cost_centre(db, cost_centre) or _cost_centre(db, None, person.get("department_code"), str(place))[0]
     )
@@ -649,8 +665,48 @@ def create_from_form(
         cost_centre=cost_centre,
         gl_code=gl_code,
         attachment_ids=attachment_ids or [],
-        allocations_by_item=allocations_by_item or {},
+        input_allocations=indexed_allocations,
+        input_projects={id(line): code for (line, _, _), code in zip(resolved, normal_projects, strict=True)},
     )
+
+
+def _checked_project(
+    db: Session,
+    chosen: str | None,
+    location: str,
+    department: str | None,
+    user_id: int,
+) -> str | None:
+    code = chosen.strip() if chosen is not None else ""
+    if not code:
+        return None
+    row = (
+        db.execute(
+            text("""
+        select p.code, p.cost_centre_code, c.active, c.location_code, c.department_code
+        from project p left join cost_centre c on c.code = p.cost_centre_code
+        where p.code = :code and lower(p.status) = 'active'
+        """),
+            {"code": code},
+        )
+        .mappings()
+        .first()
+    )
+    if row is None:
+        raise FormError(f"There is no active project {code}.")
+    if row["cost_centre_code"] and (
+        not row["active"]
+        or (row["location_code"] and row["location_code"] != location)
+        or not permissions.can(
+            db,
+            user_id,
+            "request.create",
+            location=row["location_code"] or location,
+            department=row["department_code"] or department,
+        )
+    ):
+        raise FormError(f"Project {code} is outside your request scope.")
+    return code
 
 
 def _checked_cost_centre(db: Session, chosen: str | None) -> str | None:
@@ -738,8 +794,9 @@ def _create(
     cost_centre: str | None = None,
     gl_code: str | None = None,
     attachment_ids: list[int] | None = None,
-    allocations_by_item: dict[str, list[request_structure.Split]] | None = None,
     intake_ref: str | None = None,
+    input_allocations: dict[int, list[request_structure.Split]] | None = None,
+    input_projects: dict[int, str | None] | None = None,
 ) -> IntakeResult:
     """The demand entry a reading makes: what the store can supply becomes one material request (so the store checks it),
     what it cannot (a service, a capital item, a thing the company does not stock) becomes one draft purchase request.
@@ -831,7 +888,7 @@ def _create(
         # how each line is met: None for a line with no catalogue item (nothing to name in the requirement), else the
         # item's kind - a service or a non-stock item is bought, so its need is recorded `raised` beside the request
         met_by: list[str | None] = []
-        for _, cand, li in entries:
+        for line, cand, li in entries:
             row_info = info.get(cand.code) if cand else None
             estimate = (
                 estimates.for_item(
@@ -859,6 +916,7 @@ def _create(
                     "need": need_by or today + timedelta(days=lead),
                     "gl": gl_code or ((row_info["default_gl"] or row_info["cat_gl"]) if row_info else None),
                     "cat": category or None, "cc": cost_centre,
+                    "project": (input_projects or {}).get(id(line)),
                     "reason": f'Asked for in the message as "{li.phrase}" (quantity {format_qty(li.qty)}); '
                     + (f"matched to {li.item_code} by {li.matched_by}" if li.item_code else "not matched to a catalogue item"),
                 },
@@ -883,18 +941,18 @@ def _create(
             db.execute(
                 text(
                     "insert into request_line (request_no, line_no, item_code, free_text, qty, uom, base_qty, est_price, need_by, "
-                    "delivery_location, cost_centre_code, gl_code, category_code, reason, status, est_source) values (:no, :n, "
-                    ":item, :free, :qty, :uom, :base, :price, :need, :loc, :cc, :gl, :cat, :reason, 'open', :src)"
+                    "delivery_location, cost_centre_code, gl_code, category_code, reason, status, est_source, project_code) values (:no, :n, "
+                    ":item, :free, :qty, :uom, :base, :price, :need, :loc, :cc, :gl, :cat, :reason, 'open', :src, :project)"
                 ),
                 {**r, "no": no, "n": n, "loc": location},
             )
-            if allocations_by_item and r["item"] in allocations_by_item:
+            if parts := (input_allocations or {}).get(id(entries[n - 1][0])):
                 request_structure.set_line(
                     db,
                     tenant,
                     no,
                     n,
-                    allocations_by_item[str(r["item"])],
+                    parts,
                     sod.user(user_id),
                     commit=False,
                     restrict_to_request_scope=True,
@@ -913,7 +971,8 @@ def _create(
         )  # fmt: skip
         # what the store never meets is still demand: a service or a non-stock item is recorded `raised` beside its
         # purchase request, so one table holds every need and a general demand link (WP9 9.5) can start here
-        for r, met in zip(rows, met_by, strict=True):
+        item_counts = Counter(r["item"] for r in rows)
+        for n, (r, met) in enumerate(zip(rows, met_by, strict=True), 1):
             if met not in ("service", "non_stock") or r["item"] is None:
                 continue
             if demand_import is None:
@@ -925,7 +984,8 @@ def _create(
                 import_id=demand_import,
                 source_kind="manual",
                 source_doc_no=no,
-                line_key=str(r["item"]),
+                line_key=str(r["item"]) if item_counts[r["item"]] == 1 else f"{r['item']}/{n}",
+                project_code=r["project"],
                 requirement_kind=met,
                 item_code=str(r["item"]),
                 qty=Decimal(r["qty"]),
@@ -941,7 +1001,7 @@ def _create(
     material_request: str | None = None
     if stock:
         manual: list[demand_sources.ManualLine] = []
-        for _line, cand, li in stock:
+        for line, cand, li in stock:
             it = info[cand.code]
             factor = Decimal(it["factor"] or (Decimal(it["pack_size"] or 1) if it["uom"] != it["base_uom"] else 1))
             manual.append(
@@ -951,6 +1011,7 @@ def _create(
                     unit=str(li.uom or it["base_uom"]),
                     base_qty=li.qty * factor,
                     customer_note=li.phrase,
+                    project_code=(input_projects or {}).get(id(line)),
                 )
             )
         # a request with no date takes the lead time of what it asks for, as a purchase request line does

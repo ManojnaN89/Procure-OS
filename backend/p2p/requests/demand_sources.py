@@ -16,6 +16,7 @@ Each requirement carries its `demand_key` explicitly (`<source>:<document>:<line
 recorded twice, whatever raised it.
 """
 
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal
@@ -99,6 +100,10 @@ def record(
     basis: str = "gross",
     netted_by_erp: bool = False,
     status: str = "open",
+    project_code: str | None = None,
+    mrp_run_id: int | None = None,
+    mrp_line_no: int | None = None,
+    mrp_demand_ref: str | None = None,
 ) -> int:
     """Write one requirement and return its id. The caller commits."""
     if requirement_kind not in KINDS:
@@ -112,8 +117,8 @@ def record(
             text(
                 "insert into material_requirement (source_kind, source_doc_no, line_key, demand_key, requirement_kind, "
                 "netted_by_erp, production_order_id, item_code, qty, unit, base_qty, need_by, location_code, "
-                "department_code, basis, status, import_id) values (:sk, :doc, :line, :key, :kind, :netted, null, "
-                ":item, :qty, :unit, :base, :need, :loc, :dep, :basis, :status, :imp) returning id"
+                "department_code, basis, status, import_id, project_code, mrp_run_id, mrp_line_no, mrp_demand_ref) values (:sk, :doc, :line, :key, :kind, :netted, null, "
+                ":item, :qty, :unit, :base, :need, :loc, :dep, :basis, :status, :imp, :project, :run, :mrp_line, :mrp_ref) returning id"
             ),
             {
                 "sk": source_kind,
@@ -132,6 +137,10 @@ def record(
                 "basis": basis,
                 "status": status,
                 "imp": import_id,
+                "project": project_code,
+                "run": mrp_run_id,
+                "mrp_line": mrp_line_no,
+                "mrp_ref": mrp_demand_ref,
             },
         ).scalar_one()
     )
@@ -150,6 +159,7 @@ class ManualLine:
     unit: str
     base_qty: Decimal
     customer_note: str | None = None  # how the requester wrote it, when the words differed from the item
+    project_code: str | None = None
 
 
 @dataclass
@@ -220,6 +230,7 @@ def manual(
         },
     )
     result = ManualResult(no)
+    item_counts = Counter(line.item_code for line in lines)
     for n, line in enumerate(lines, start=1):
         unit = base[line.item_code]
         result.requirement_ids.append(
@@ -228,7 +239,8 @@ def manual(
                 import_id=import_id,
                 source_kind="manual",
                 source_doc_no=no,
-                line_key=line.item_code,
+                line_key=line.item_code if item_counts[line.item_code] == 1 else f"{line.item_code}/{n}",
+                project_code=line.project_code,
                 requirement_kind="stock",
                 item_code=line.item_code,
                 qty=line.qty.quantize(QTY),
@@ -242,7 +254,7 @@ def manual(
         db.execute(
             text(
                 "insert into material_request_line (mr_no, line_no, requirement_id, item_code, location_code, uom, "
-                "need_qty, need_by) values (:no, :n, :req, :item, :loc, :uom, :qty, :need)"
+                "need_qty, need_by, project_code) values (:no, :n, :req, :item, :loc, :uom, :qty, :need, :project)"
             ),
             {
                 "no": no,
@@ -253,6 +265,7 @@ def manual(
                 "uom": unit,
                 "qty": line.base_qty,
                 "need": need_by,
+                "project": line.project_code,
             },
         )
     audit.record(
@@ -267,6 +280,7 @@ def manual(
             "location": location_code,
             "need_by": need_by.isoformat(),
             "lines": [f"{line.item_code} {format_qty(line.qty)} {line.unit}" for line in lines],
+            "projects": [line.project_code for line in lines],
             "from": source,
         },
     )

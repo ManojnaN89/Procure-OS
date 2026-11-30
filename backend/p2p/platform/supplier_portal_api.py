@@ -1,0 +1,354 @@
+"""Supplier portal and internal supplier review APIs."""
+
+from collections.abc import Callable, Coroutine
+from datetime import date
+from typing import Annotated, Any, Literal
+
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.routing import APIRoute
+from pydantic import BaseModel, Field, PositiveInt, ValidationError
+from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
+from starlette.datastructures import FormData, UploadFile
+
+from p2p.formulas.calendar import IST, business_now
+from p2p.masters import suppliers
+from p2p.platform import permissions, routing
+from p2p.platform.sod import user
+from p2p.platform.supplier_portal_auth import (
+    Issued,
+    PolicyVersion,
+    PortalContext,
+    PortalError,
+    PortalSession,
+    authenticate,
+    count_upload,
+    issue_code,
+    logout,
+    policy_for,
+    verify_code,
+)
+from p2p.suppliers import portal, portal_details, portal_quotes
+
+NO_STORE = {"Cache-Control": "no-store"}
+
+
+class PortalRoute(APIRoute):
+    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+        route = super().get_route_handler()
+
+        async def respond(request: Request) -> Response:
+            try:
+                response = await route(request)
+            except PortalError as exc:
+                headers = {"Retry-After": str(exc.retry_after)} if exc.retry_after else {}
+                response = JSONResponse({"detail": str(exc), "code": exc.code}, exc.status, headers=headers)
+            except (RequestValidationError, ValidationError, ValueError):
+                response = JSONResponse({"detail": "Invalid request fields", "code": "invalid_input"}, 422)
+            except permissions.Refused as exc:
+                response = JSONResponse({"detail": exc.detail, "code": "forbidden"}, 403)
+            except HTTPException as exc:
+                response = JSONResponse(
+                    {"detail": exc.detail, "code": "request_refused"}, exc.status_code, headers=exc.headers
+                )
+            except suppliers.SupplierError as exc:
+                response = JSONResponse({"detail": str(exc), "code": "invalid_input"}, 422)
+            response.headers.update(NO_STORE)
+            return response
+
+        return respond
+
+
+router = APIRouter(prefix="/api", tags=["supplier portal"], route_class=PortalRoute)
+external = APIRouter(prefix="/supplier-portal", route_class=PortalRoute)
+Ctx = Annotated[PortalContext, Depends(authenticate)]
+Db = Annotated[Session, Depends(routing.tenant_session)]
+Admin = Annotated[routing.TenantContext, Depends(permissions.require("admin.settings"))]
+Finance = Annotated[routing.TenantContext, Depends(permissions.require("supplier.verify_bank"))]
+Buyer = Annotated[routing.TenantContext, Depends(permissions.require("supplier.propose"))]
+Key = Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=200)]
+After = Annotated[int, Query(ge=0)]
+
+
+class Credentials(BaseModel):
+    company: str = Field(min_length=1, max_length=100)
+    supplier_code: str = Field(min_length=1, max_length=100)
+    email: str = Field(min_length=1, max_length=320)
+
+
+class Verify(Credentials):
+    code: str = Field(max_length=128)
+
+
+def _ip(request: Request) -> str:
+    return request.client.host if request.client else ""
+
+
+@external.post("/auth/code", status_code=202)
+def send_code(body: Credentials, request: Request) -> Issued:
+    return issue_code(body.company, body.supplier_code, body.email, ip=_ip(request), now=business_now())
+
+
+@external.post("/auth/verify")
+def confirm_code(body: Verify, request: Request) -> PortalSession:
+    return verify_code(body.company, body.supplier_code, body.email, body.code, ip=_ip(request), now=business_now())
+
+
+@external.post("/auth/logout", status_code=204)
+def end_session(ctx: Ctx, key: Key) -> Response:
+    if not key.strip():
+        raise portal.invalid("An Idempotency-Key is required")
+    logout(ctx, business_now())
+    return Response(status_code=204)
+
+
+@external.get("/rfqs")
+def rfqs(ctx: Ctx, after_id: After = 0, limit: int | None = None) -> dict[str, Any]:
+    return portal.rfqs(ctx, after_id, limit, business_now())
+
+
+@external.get("/rfqs/{no}")
+def rfq(no: str, ctx: Ctx) -> dict[str, Any]:
+    return portal.rfq(ctx, no, business_now())
+
+
+class Revision(BaseModel):
+    revision: PositiveInt
+
+
+class QuoteEdit(Revision):
+    lines: list[portal_quotes.Line]
+
+
+class NewQuote(BaseModel):
+    rfq_revision: PositiveInt
+    lines: list[portal_quotes.Line]
+
+
+class FileQuote(BaseModel):
+    rfq_revision: PositiveInt
+
+
+async def _upload(form: FormData, maximum: int) -> tuple[str, bytes]:
+    file = form.get("file")
+    if not isinstance(file, UploadFile):
+        raise portal.invalid("A file is required")
+    data = await file.read(maximum + 1)
+    if len(data) > maximum:
+        raise PortalError(413, "file_too_large", "The file is too large")
+    return file.filename or "", data
+
+
+@external.post("/rfqs/{no}/quotes", status_code=201)
+async def save_quote(no: str, request: Request, ctx: Ctx, key: Key) -> dict[str, Any]:
+    now = business_now()
+    await run_in_threadpool(portal.rfq_row, ctx, no)
+    if request.headers.get("content-type", "").lower().startswith("multipart/form-data"):
+        await run_in_threadpool(count_upload, ctx, now)
+        async with request.form(max_files=1) as form:
+            body = FileQuote.model_validate(form)
+            file = await _upload(form, ctx.policy.max_upload_bytes)
+        return await run_in_threadpool(
+            portal_quotes.save_quote, ctx, no, rfq_revision=body.rfq_revision, lines=None, file=file, key=key, now=now
+        )
+    body_json = NewQuote.model_validate_json(await request.body())
+    return await run_in_threadpool(
+        portal_quotes.save_quote,
+        ctx,
+        no,
+        rfq_revision=body_json.rfq_revision,
+        lines=body_json.lines,
+        file=None,
+        key=key,
+        now=now,
+    )
+
+
+@external.get("/quotes/{draft_id}")
+def draft(draft_id: int, ctx: Ctx) -> dict[str, Any]:
+    return portal_quotes.draft(ctx, draft_id)
+
+
+@external.put("/quotes/{draft_id}")
+def edit_quote(draft_id: int, body: QuoteEdit, ctx: Ctx, key: Key) -> dict[str, Any]:
+    return portal_quotes.edit_quote(ctx, draft_id, body.revision, body.lines, key, business_now())
+
+
+@external.post("/quotes/{draft_id}/submit")
+def submit_quote(draft_id: int, body: Revision, ctx: Ctx, key: Key) -> dict[str, Any]:
+    return portal_quotes.submit_quote(ctx, draft_id, revision=body.revision, key=key, now=business_now())
+
+
+@external.get("/orders")
+def orders(ctx: Ctx, after_id: After = 0, limit: int | None = None) -> dict[str, Any]:
+    return portal.orders(ctx, after_id, limit)
+
+
+@external.get("/orders/{no}")
+def order(no: str, ctx: Ctx) -> dict[str, Any]:
+    return portal.order(ctx, no)
+
+
+class LineChange(BaseModel):
+    line_no: PositiveInt
+    field: Literal["delivery_on", "qty", "unit_price"]
+    value: str
+
+
+class Answer(BaseModel):
+    po_version: PositiveInt
+    answer: Literal["accept", "decline", "change"]
+    changes: list[LineChange] = Field(default_factory=list)
+    reason: str | None = Field(default=None, max_length=500)
+
+
+@external.post("/orders/{no}/answer")
+def answer_order(no: str, body: Answer, ctx: Ctx, key: Key) -> dict[str, Any]:
+    return portal.answer_order(
+        ctx,
+        no,
+        po_version=body.po_version,
+        answer=body.answer,
+        changes=[change.model_dump() for change in body.changes],
+        reason=body.reason,
+        key=key,
+        now=business_now(),
+    )
+
+
+@external.get("/payments")
+def payments(ctx: Ctx, after_id: After = 0, limit: int | None = None) -> dict[str, Any]:
+    return portal.payments(ctx, after_id, limit)
+
+
+@external.get("/details")
+def details(ctx: Ctx) -> dict[str, Any]:
+    return portal_details.details(ctx)
+
+
+class BankFields(BaseModel):
+    account_no: str
+    ifsc: str
+    proof_type: Literal["cancelled_cheque", "bank_letter"]
+
+
+class DocumentFields(BaseModel):
+    document_type: str
+    expires_on: date | None = None
+
+
+async def _submit_detail(
+    request: Request, ctx: PortalContext, kind: str, schema: type[BaseModel], key: str
+) -> dict[str, Any]:
+    await run_in_threadpool(count_upload, ctx, business_now())
+    async with request.form(max_files=1) as form:
+        fields = schema.model_validate(form).model_dump(mode="json")
+        proof = await _upload(form, ctx.policy.max_upload_bytes)
+    return await run_in_threadpool(portal_details.submit_detail, ctx, kind=kind, fields=fields, proof=proof, key=key)
+
+
+@external.post("/details/bank", status_code=201)
+async def submit_bank(request: Request, ctx: Ctx, key: Key) -> dict[str, Any]:
+    return await _submit_detail(request, ctx, "bank", BankFields, key)
+
+
+@external.post("/details/documents", status_code=201)
+async def submit_document(request: Request, ctx: Ctx, key: Key) -> dict[str, Any]:
+    return await _submit_detail(request, ctx, "document", DocumentFields, key)
+
+
+@router.get("/setup/supplier-portal-policy")
+def get_policy(db: Db, ctx: Admin) -> PolicyVersion:
+    permissions.need(db, ctx.user_id, "admin.settings")
+    return policy_for(db, business_now().astimezone(IST).date())
+
+
+@router.put("/setup/supplier-portal-policy")
+def put_policy(body: portal.PolicyEdit, db: Db, ctx: Admin, key: Key) -> dict[str, Any]:
+    return portal.publish_policy(db, ctx.slug, ctx.user_id, body, key, business_now())
+
+
+class Membership(BaseModel):
+    email: str = Field(min_length=1, max_length=320)
+    enabled: bool
+    expected_revision: PositiveInt | None
+    reason: str
+
+
+@router.put("/vendors/{code}/portal-users")
+def set_membership(code: str, body: Membership, db: Db, ctx: Buyer, key: Key) -> dict[str, Any]:
+    return portal.set_membership(
+        db, code, ctx.user_id, body.email, body.enabled, body.expected_revision, body.reason, key, business_now()
+    )
+
+
+class Decision(Revision):
+    decision: Literal["verify", "reject"]
+    reason: str
+
+
+class BankDecision(Decision):
+    method: str | None = None
+    confirmed_account_no: str | None = None
+
+
+@router.get("/vendors/{code}/bank-submissions/{identity}")
+def review_bank(code: str, identity: int, db: Db, ctx: Finance) -> dict[str, Any]:
+    return portal_details.review(db, ctx.user_id, code, "bank", identity)
+
+
+@router.get("/vendors/{code}/document-submissions/{identity}")
+def review_document(code: str, identity: int, db: Db, ctx: Finance) -> dict[str, Any]:
+    return portal_details.review(db, ctx.user_id, code, "document", identity)
+
+
+def _proof(code: str, identity: int, kind: str, db: Session, ctx: routing.TenantContext) -> Response:
+    data, name, mime = portal_details.read_proof(db, ctx.slug, ctx.user_id, code, kind, identity)
+    return StreamingResponse(
+        iter((data,)),
+        media_type=mime,
+        headers={"Content-Disposition": f'attachment; filename="{name}"', "X-Content-Type-Options": "nosniff"},
+    )
+
+
+@router.get("/vendors/{code}/bank-submissions/{identity}/proof")
+def bank_proof(code: str, identity: int, db: Db, ctx: Finance) -> Response:
+    return _proof(code, identity, "bank", db, ctx)
+
+
+@router.get("/vendors/{code}/document-submissions/{identity}/proof")
+def document_proof(code: str, identity: int, db: Db, ctx: Finance) -> Response:
+    return _proof(code, identity, "document", db, ctx)
+
+
+@router.post("/vendors/{code}/bank-submissions/{identity}/decide")
+def decide_bank(code: str, identity: int, body: BankDecision, db: Db, ctx: Finance, key: Key) -> dict[str, Any]:
+    portal_details.need_finance(db, ctx.user_id)
+    actor = user(ctx.user_id)
+    return portal.replay(
+        db,
+        actor,
+        f"bank-decision/{code}/{identity}",
+        key,
+        body.model_dump(mode="json"),
+        lambda: portal_details.decide_bank(db, actor, code, identity, **body.model_dump()),
+    )
+
+
+@router.post("/vendors/{code}/document-submissions/{identity}/decide")
+def decide_document(code: str, identity: int, body: Decision, db: Db, ctx: Finance, key: Key) -> dict[str, Any]:
+    portal_details.need_finance(db, ctx.user_id)
+    actor = user(ctx.user_id)
+    return portal.replay(
+        db,
+        actor,
+        f"document-decision/{code}/{identity}",
+        key,
+        body.model_dump(mode="json"),
+        lambda: portal_details.decide_document(db, actor, code, identity, **body.model_dump()),
+    )
+
+
+router.include_router(external)

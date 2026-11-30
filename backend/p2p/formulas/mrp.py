@@ -23,10 +23,16 @@ Two kinds of bill of materials, told apart by data (`ItemFacts.batch_size`), nev
   up to whole batches of good output and every component is claimed once per batch started.
 """
 
+from collections import defaultdict
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import ROUND_CEILING, ROUND_HALF_UP, Decimal, InvalidOperation
+from fractions import Fraction
+from graphlib import TopologicalSorter
+from itertools import groupby
+from math import lcm
+from typing import Any
 
 from p2p.formulas.calendar import BusinessCalendar
 
@@ -300,3 +306,422 @@ def explode(
                 claim(part.component, part.required_for_batches(started), planned[-1].order_by, code, root)
     planned.sort(key=lambda line: (line.level, line.item))
     return planned
+
+
+@dataclass
+class PlanResult:
+    lines: list[dict[str, Any]]
+    exceptions: list[dict[str, Any]]
+
+
+def _units(value: Decimal, quantum: Decimal) -> int:
+    if not value.is_finite() or value < 0 or value % quantum:
+        raise ValueError("Quantity must be a non-negative multiple of the allocation quantum")
+    return int(value / quantum)
+
+
+def lot_qty(
+    net: Decimal,
+    minimum: Decimal,
+    fixed: Decimal | None,
+    pack: Decimal | None,
+    good_per_batch: Decimal | None,
+    quantum: Decimal,
+) -> Decimal:
+    """Return the smallest lot that satisfies all enabled increments."""
+    if not quantum.is_finite() or quantum <= 0:
+        raise ValueError("Quantity quantum must be positive")
+    increments = [_units(q, quantum) for q in (fixed, pack, good_per_batch) if q is not None]
+    if 0 in increments:
+        raise ValueError("Enabled lot increments must be positive")
+    if net <= 0:
+        return Decimal(0)
+    multiple = lcm(1, *increments)
+    wanted = int((max(net, minimum) / quantum).to_integral_value(rounding=ROUND_CEILING))
+    return ((wanted + multiple - 1) // multiple * multiple) * quantum
+
+
+def split_qty(qty: Decimal, shares: Sequence[Mapping[str, Any]], quantum: Decimal) -> list[dict[str, Any]]:
+    """Allocate whole quanta by largest remainder, with supplier-code tie breaking."""
+    if not quantum.is_finite() or quantum <= 0:
+        raise ValueError("Quantity quantum must be positive")
+    units = _units(qty, quantum)
+    percentages = {str(row["supplier_code"]): Decimal(row["pct"]) for row in shares}
+    if (
+        not units
+        or len(percentages) != len(shares)
+        or any(not code or not pct.is_finite() or pct <= 0 for code, pct in percentages.items())
+        or sum(percentages.values()) != 100
+    ):
+        raise ValueError("Use a positive quantity and unique positive shares totalling 100%")
+    exact = {code: units * Fraction(pct) / 100 for code, pct in percentages.items()}
+    floors = {code: int(share) for code, share in exact.items()}
+    ranked = sorted(exact, key=lambda code: (floors[code] - exact[code], code))
+    for code in ranked[: units - sum(floors.values())]:
+        floors[code] += 1
+    return [{"supplier_code": code, "qty": floors[code] * quantum} for code in sorted(floors) if floors[code]]
+
+
+def _day(value: Any) -> date:
+    return value if isinstance(value, date) else date.fromisoformat(value)
+
+
+def effective_boms(boms: Sequence[dict[str, Any]], on: date) -> dict[str, dict[str, Any]]:
+    selected: dict[str, dict[str, Any]] = {}
+    for row in sorted(boms, key=lambda bom: (bom["parent"], bom["version"])):
+        if (
+            row["status"] == "active"
+            and _day(row["effective_from"]) <= on
+            and (row["effective_to"] is None or _day(row["effective_to"]) >= on)
+        ):
+            selected[row["parent"]] = row
+    return selected
+
+
+def _levels(edges: Mapping[str, Sequence[str]]) -> dict[str, int]:
+    if circle := loop(edges):
+        raise ValueError(f"the bill of materials loops: {' -> '.join(circle)}")
+    parents: dict[str, set[str]] = {parent: set() for parent in edges}
+    for parent, children in edges.items():
+        for child in children:
+            parents.setdefault(child, set()).add(parent)
+    levels: dict[str, int] = {}
+    for item in TopologicalSorter(parents).static_order():
+        levels[item] = max((levels[parent] + 1 for parent in parents[item]), default=0)
+    return levels
+
+
+def _workdays(start: date, end: date, calendar: BusinessCalendar) -> int:
+    if start > end:
+        return -_workdays(end, start, calendar)
+    return sum(calendar.is_working_day(start + timedelta(days=day)) for day in range(1, (end - start).days + 1))
+
+
+@dataclass
+class _Supply:
+    ref: str
+    qty: Decimal
+    due: date
+    firm: bool
+    source_type: str
+    components_accounted: bool
+    pegs: list[dict[str, Any]]
+
+    @property
+    def reschedulable(self) -> bool:
+        return self.source_type != "released_requirement"
+
+
+def _advice(
+    row: _Supply,
+    line: dict[str, Any],
+    kind: str,
+    qty: Decimal,
+    target: date | None,
+    fence_end: date | None,
+    policy: Mapping[str, Any],
+    calendar: BusinessCalendar,
+) -> dict[str, Any] | None:
+    if not row.reschedulable or qty <= Decimal(policy.get("qty_tolerance", 0)):
+        return None
+    if target is not None and abs(_workdays(row.due, target, calendar)) <= policy.get("date_tolerance_workdays", 0):
+        return None
+    return {
+        "line_no": line["line_no"],
+        "item_code": line["item_code"],
+        "source_ref": row.ref,
+        "kind": kind,
+        "qty": qty,
+        "uom": line["uom"],
+        "current_due_on": row.due,
+        "target_due_on": target,
+        "firm": row.firm,
+        "inside_fence": fence_end is not None and min(row.due, target or row.due) <= fence_end,
+        "policy_revision": line["policy_revision"],
+    }
+
+
+def _cover(
+    remaining: Decimal,
+    rows: Sequence[_Supply],
+    target: date,
+    need: date,
+    *,
+    late: bool,
+) -> tuple[Decimal, list[tuple[_Supply, Decimal]]]:
+    used = []
+    for row in rows:
+        cutoff = target if row.reschedulable else need
+        if (row.due > cutoff) != late or (late and not row.reschedulable) or not row.qty or not remaining:
+            continue
+        take = min(remaining, row.qty)
+        row.qty -= take
+        remaining -= take
+        used.append((row, take))
+    return remaining, used
+
+
+def _components(
+    demands: dict[str, list[dict[str, Any]]],
+    code: str,
+    bom: Mapping[str, Any],
+    total: Decimal,
+    per_batch: Decimal | None,
+    start: date,
+    pegs: list[dict[str, Any]],
+) -> None:
+    for child in bom["parts"]:
+        part = BomPart(code, child["component"], Decimal(child["qty_per"]), Decimal(child.get("scrap_pct", 0)))
+        required = part.required_for(total / per_batch if per_batch else total)
+        cumulated = assigned = Decimal(0)
+        for peg in pegs:
+            cumulated += peg["qty"]
+            share = quantity(required * cumulated / total) - assigned
+            assigned += share
+            if share:
+                demands[part.component].append({**peg, "qty": share, "need_on": start, "parent": code})
+
+
+def _plan_item(
+    code: str,
+    item: Mapping[str, Any],
+    bom: dict[str, Any] | None,
+    stock: Mapping[str, Any],
+    supply: list[_Supply],
+    policy: Mapping[str, Any],
+    demands: dict[str, list[dict[str, Any]]],
+    result: PlanResult,
+    day: date,
+    calendar: BusinessCalendar,
+) -> None:
+    make = item["make_or_buy"] == "make"
+    required = sorted(
+        demands[code], key=lambda row: (_day(row["need_on"]), row["demand_ref"] or "", row["project_code"] or "")
+    )
+    starts = [row for row in supply if make and row.firm and not row.components_accounted]
+    if make and (required or starts) and (bom is None or not bom["parts"]):
+        refs = sorted({claim["demand_ref"] for claim in required if claim["demand_ref"]} | {row.ref for row in starts})
+        origin = f"{', '.join(refs)} asks for " if refs else ""
+        raise ValueError(
+            f"{origin}{code}, which is made but has no bill of materials in force: "
+            f"add its bill of materials or mark {code} as bought"
+        )
+    good = None
+    if make and bom and bom["batch_qty"] is not None:
+        good = quantity(Decimal(bom["batch_qty"]) * Decimal(bom["yield_pct"]) / 100)
+        if good <= 0:
+            raise ValueError(f"A formula batch for {code} must produce a positive quantity")
+    buffer = policy.get("receiving_buffer_workdays", 0)
+    lead = item["lead_days"]
+    for row in starts:
+        if good is not None and row.qty % good:
+            raise ValueError(f"Firm supply {row.ref} for {code} is not a whole number of good batches")
+        old_total = sum((Decimal(peg["qty"]) for peg in row.pegs), Decimal(0))
+        apportioned = cumulative = Decimal(0)
+        pegs = []
+        for peg in row.pegs:
+            cumulative += Decimal(peg["qty"])
+            share = quantity(row.qty * cumulative / old_total) - apportioned
+            apportioned += share
+            if share:
+                pegs.append({**peg, "qty": share})
+        if not pegs:
+            pegs = [{"demand_ref": row.ref, "project_code": None, "qty": row.qty}]
+        _components(demands, code, bom or {}, row.qty, good, offset(row.due, lead, calendar), pegs)
+
+    fence = policy.get("fence_workdays")
+    fence_end = calendar.add_working_days(day, fence) if fence is not None else None
+    on_hand = Decimal(stock.get("usable", 0))
+    safety = Decimal(stock.get("safety", 0)) if required else Decimal(0)
+    gross_total = stock_used = incoming = net_total = reschedule_qty = Decimal(0)
+    pegged: dict[tuple[str | None, str | None, bool], dict[str, Any]] = {}
+    earliest_short = None
+    portions: list[tuple[str, _Supply, Decimal, date]] = []
+    firm_refs = {row.ref for row in supply if row.firm}
+    shortages = []
+    # Give timely supply to each date before considering reschedules for earlier shortages.
+    for need, grouped in groupby(required, key=lambda row: _day(row["need_on"])):
+        claims = list(grouped)
+        gross = sum((row["qty"] for row in claims), Decimal(0))
+        wanted = gross + (safety if not gross_total else Decimal(0))
+        gross_total += gross
+        used = min(on_hand, wanted)
+        stock_used += used
+        on_hand -= used
+        target = offset(need, buffer, calendar)
+        net, timely = _cover(wanted - used, supply, target, need, late=False)
+        net_total += net
+        incoming += sum((qty for _, qty in timely), Decimal(0))
+        portions.extend(("push_out", row, qty, target) for row, qty in timely)
+        shortages.append((need, target, gross, net, claims))
+    for need, target, gross, net, claims in shortages:
+        # Suggested reschedules are separate from the confirmed cover used to size the release.
+        _, late = _cover(net, supply, target, need, late=True)
+        reschedule_qty += sum((qty for _, qty in late), Decimal(0))
+        if net and earliest_short is None:
+            earliest_short = need
+        portions.extend(("bring_forward", row, qty, target) for row, qty in late)
+        cover = max(gross - net, Decimal(0))
+        for claim in claims:
+            taken = min(cover, claim["qty"])
+            cover -= taken
+            if taken < claim["qty"]:
+                key = claim["demand_ref"], claim["project_code"], claim.get("components_accounted", False)
+                if key in pegged:
+                    pegged[key]["qty"] += claim["qty"] - taken
+                else:
+                    pegged[key] = {**claim, "qty": claim["qty"] - taken}
+
+    need = earliest_short or (_day(required[0]["need_on"]) if required else day)
+    order_by = offset(need, lead, calendar)
+    fixed = policy.get("fixed_lot")
+    pack = policy.get("pack_qty")
+    planned = lot_qty(
+        net_total,
+        Decimal(item["lot_size_min"]),
+        Decimal(fixed) if fixed is not None else None,
+        Decimal(pack) if pack is not None else None,
+        good,
+        Decimal(policy.get("qty_quantum", QTY)),
+    )
+    held = bool(planned and fence_end is not None and order_by <= fence_end)
+    pegs = list(pegged.values())
+    unallocated = planned - sum((peg["qty"] for peg in pegs), Decimal(0))
+    if unallocated > 0:
+        pegs.append({"demand_ref": None, "project_code": None, "qty": unallocated})
+    line = {
+        "line_no": len(result.lines) + 1,
+        "item_code": code,
+        "need_on": need,
+        "order_by": order_by,
+        "uom": item["uom"],
+        "gross": gross_total,
+        "on_hand": stock_used,
+        "incoming": incoming,
+        "safety": safety,
+        "net": net_total,
+        "reschedule_qty": reschedule_qty,
+        "planned_qty": planned,
+        "release_qty": planned if planned and not held and not make else Decimal(0),
+        "batches": planned / good if good else Decimal(0),
+        "disposition": "held_by_fence" if held else "ready" if planned else "no_new_supply",
+        "policy_revision": policy.get("revision"),
+        "bom_version": bom["version"] if bom else None,
+        "firm_refs": sorted(firm_refs),
+        "supply_refs": sorted({row.ref for _, row, _, _ in portions}),
+        "pegs": [{key: peg[key] for key in ("demand_ref", "project_code", "qty")} for peg in pegs],
+        "level": 0,
+        "make_or_buy": item["make_or_buy"],
+        "lead_days": lead,
+        "pegged_parent": next((claim["parent"] for claim in demands[code] if claim.get("parent")), None),
+        "pegged_order_no": next((claim["demand_ref"] for claim in required if claim["demand_ref"]), None),
+    }
+    result.lines.append(line)
+    for kind, row, qty, target in portions:
+        if message := _advice(row, line, kind, qty, target, fence_end, policy, calendar):
+            result.exceptions.append(message)
+    for row in supply:
+        if message := _advice(row, line, "cancel_extra", row.qty, None, fence_end, policy, calendar):
+            result.exceptions.append(message)
+    if make and planned:
+        _components(
+            demands,
+            code,
+            bom or {},
+            planned,
+            good,
+            order_by,
+            [peg for peg in pegs if not peg.get("components_accounted")],
+        )
+
+
+def plan(snapshot: Mapping[str, Any]) -> PlanResult:
+    """Replay a normalized snapshot using only the facts it contains."""
+    result = plan_with_details(snapshot)
+    legacy = {"level", "make_or_buy", "lead_days", "pegged_parent", "pegged_order_no", "supply_refs"}
+    return PlanResult(
+        [{key: value for key, value in line.items() if key not in legacy} for line in result.lines], result.exceptions
+    )
+
+
+def plan_with_details(snapshot: Mapping[str, Any]) -> PlanResult:
+    """Include the existing run view's fields and supply provenance for persistence."""
+    day = _day(snapshot["business_date"])
+    schedule = snapshot["calendar"]
+    weekdays = set(schedule["working_weekdays"])
+    if not weekdays or not weekdays <= set(range(7)):
+        raise ValueError("Use at least one valid working weekday")
+    calendar = BusinessCalendar(frozenset(map(_day, schedule["holidays"])), frozenset(set(range(7)) - weekdays))
+    items = {row["code"]: row for row in snapshot["items"]}
+    boms = effective_boms(snapshot["boms"], day)
+    levels = _levels(
+        {
+            code: [part["component"] for part in bom["parts"]]
+            for code, bom in boms.items()
+            if code in items and items[code]["make_or_buy"] == "make"
+        }
+    )
+    demands: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for row in snapshot["demands"]:
+        demands[row["item"]].append(
+            {
+                "demand_ref": row["ref"],
+                "qty": Decimal(row["qty"]),
+                "need_on": row["need_on"],
+                "project_code": row.get("project_code"),
+                "components_accounted": row.get("components_accounted", False),
+            }
+        )
+    supply: dict[str, list[_Supply]] = defaultdict(list)
+    seen: dict[tuple[str, str], dict[str, Any]] = {}
+    for row in snapshot["supply"]:
+        key = row["source_type"], row["ref"]
+        if key in seen:
+            if seen[key] != row:
+                raise ValueError(f"Conflicting facts for incoming supply {row['ref']}")
+            continue
+        seen[key] = row
+        supply[row["item"]].append(
+            _Supply(
+                row["ref"],
+                Decimal(row["qty"]),
+                _day(row["due_on"]),
+                row["firm"],
+                row["source_type"],
+                row.get("components_accounted", row["source_type"] == "production_order"),
+                row.get("pegs", []),
+            )
+        )
+    stock = {row["item"]: row for row in snapshot["stock"]}
+    policies = {row["item"]: row for row in snapshot["policy"]}
+    result = PlanResult([], [])
+    for code in sorted(
+        items.keys() | demands.keys() | supply.keys() | levels.keys(), key=lambda code: (levels.get(code, 0), code)
+    ):
+        if code not in demands and code not in supply:
+            continue
+        if code not in items:
+            raise ValueError(f"Unknown planning item {code}")
+        first = len(result.lines)
+        _plan_item(
+            code,
+            items[code],
+            boms.get(code),
+            stock.get(code, {}),
+            sorted(supply[code], key=lambda row: (row.due, row.ref)),
+            policies.get(code, {}),
+            demands,
+            result,
+            day,
+            calendar,
+        )
+        for line in result.lines[first:]:
+            line["level"] = levels.get(code, 0)
+        for part in boms.get(code, {}).get("parts", []):
+            component = part["component"]
+            if demands.get(component) and part.get("uom") and part["uom"] != items.get(component, {}).get("uom"):
+                raise ValueError(f"Bill of materials for {code} uses a different unit for {component}")
+    result.exceptions.sort(
+        key=lambda row: (row["item_code"], row["source_ref"], row["kind"], row["target_due_on"] or date.min)
+    )
+    return result

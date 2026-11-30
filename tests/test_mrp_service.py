@@ -1,6 +1,6 @@
 """MRP runs on a small pump, three levels deep: the plan explodes through the bill of materials, a shared component is one
 line, the netting counts usable stock only and an acknowledged order only when it is promised in time, and the release
-hands the buy lines to the store check as net requirements (a second release is refused)."""
+hands the buy lines to the store check as net requirements (retries return the original references)."""
 
 import uuid
 from collections.abc import Iterator
@@ -10,17 +10,20 @@ from decimal import Decimal
 from pathlib import Path
 
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from p2p.formulas import mrp
 from p2p.formulas.calendar import business_today
 from p2p.main import app
 from p2p.mrp import service
-from p2p.platform import demo, routing, tenants, users
+from p2p.platform import demo, mrp_setup_api, routing, tenants, users
 from p2p.platform.sod import Actor, user
 from p2p.platform.tokens import create_access_token
 from p2p.receiving.stock import post_count
+from p2p.requests import stock_check
 
 ROOT = Path(__file__).resolve().parents[1]
 APEX = ROOT / "data" / "datasets" / "apex-v1"
@@ -44,10 +47,10 @@ class World:
 
     @property
     def actor(self) -> Actor:
-        return user(self.uid("buyer"))
+        return user(self.uid("planner"))
 
 
-@pytest.fixture(scope="module")
+@pytest.fixture
 def company(control_db: str) -> Iterator[World]:
     slug = "mrp" + uuid.uuid4().hex[:8]
     # made in setup: MRP does not depend on the company having gone live, and go-live readiness is another step's business
@@ -61,6 +64,15 @@ def company(control_db: str) -> Iterator[World]:
 def _clear(db: Session) -> None:
     """The demo company's own demand, orders, runs and this test's items: each test starts from the plan below alone."""
     db.rollback()
+    # The application's login cannot delete advisory rows. Clear them as the test tenant owner.
+    slug = tenants.slug_of(str(db.get_bind().engine.url.database))
+    assert slug is not None
+    owner = tenants.owner_engine(slug)
+    try:
+        with owner.begin() as conn:
+            conn.execute(text("delete from mrp_exception"))
+    finally:
+        owner.dispose()
     for sql in (
         "delete from demand_change_case",
         "delete from demand_change",
@@ -217,7 +229,15 @@ def world(company: World) -> World:
     db.commit()
     _stock(company)
     _orders(db)
+    _mode(db, "local")
+    db.execute(text("insert into role_permission (role, action) values ('Planner', 'mrp.firm') on conflict do nothing"))
+    db.commit()
     return company
+
+
+def _mode(db: Session, mode: str) -> None:
+    db.execute(text("update autopilot_policy_version set mrp_mode = :mode, enabled = true"), {"mode": mode})
+    db.commit()
 
 
 def _run(world: World) -> dict[str, object]:
@@ -335,12 +355,17 @@ def test_release_writes_net_requirements_asks_for_the_request_and_proposes_the_c
     assert per_line[PUMP] == (None, None)  # a make line became nothing
 
 
-def test_that_run_cannot_be_released_twice(world: World) -> None:
+def test_a_second_release_returns_the_original_references(world: World) -> None:
+    # Given a released local plan
     run = _run(world)
-    service.release(world.db, str(run["no"]), world.actor)
+    first = service.release(world.db, str(run["no"]), world.actor)
 
-    with pytest.raises(service.MrpError, match="already with the store"):
-        service.release(world.db, str(run["no"]), world.actor)
+    # When the planner retries through the API
+    planner = {"Authorization": f"Bearer {create_access_token(world.uid('planner'), world.slug, 'Planner')}"}
+    second = TestClient(app).post(f"/api/mrp/runs/{run['no']}/release", headers=planner)
+
+    # Then the API returns the original result
+    assert second.status_code == 200 and second.json() == first
 
     # and the second attempt added nothing
     assert world.db.execute(text("select count(*) from material_requirement")).scalar_one() == 3
@@ -372,7 +397,7 @@ def test_release_says_so_when_nothing_is_short(world: World) -> None:
     run = _run(world)
 
     # when the planner releases it
-    with pytest.raises(service.MrpError, match="nothing is short"):
+    with pytest.raises(service.MrpError, match="(?i)nothing is short"):
         service.release(db, str(run["no"]), world.actor)
 
     # then nothing was written and the run still waits
@@ -415,7 +440,7 @@ def test_the_api_takes_an_empty_body_and_shows_what_the_release_made(world: Worl
     assert client.post("/api/mrp/run", headers=admin).status_code == 403
     assert client.post(f"/api/mrp/runs/{no}/release", headers=admin).status_code == 403
     released = client.post(f"/api/mrp/runs/{no}/release", headers=planner).json()
-    assert set(released) == {"material_requests", "checks", "make", "carried"}
+    assert set(released) == {"material_requests", "checks", "make", "carried", "released", "held"}
     assert released["carried"] == {}  # nothing was released before this run
 
     # and after it the panel survives a reload
@@ -434,3 +459,283 @@ def test_the_api_takes_an_empty_body_and_shows_what_the_release_made(world: Worl
     assert {b["parent_item_code"] for b in client.get("/api/mrp/boms", headers=planner).json()} == {PUMP, SUBS}
     assert client.get("/api/mrp/runs/NOPE", headers=planner).status_code == 404
     assert client.get("/api/mrp/items/NOPE", headers=planner).status_code == 404
+
+
+@pytest.mark.parametrize("mode", ["erp", "off"])
+def test_a_planner_can_run_and_release_in_external_and_off_modes(world: World, mode: str) -> None:
+    # Given a planner and a tenant in ERP or off mode
+    _mode(world.db, mode)
+    planner = {"Authorization": f"Bearer {create_access_token(world.uid('planner'), world.slug, 'Planner')}"}
+    client = TestClient(app)
+
+    # When the planner runs MRP and releases that run
+    ran = client.post("/api/mrp/run", headers=planner)
+    assert ran.status_code == 200, ran.text
+    released = client.post(f"/api/mrp/runs/{ran.json()['no']}/release", headers=planner)
+
+    # Then the planner's release creates net demand without an Autopilot decision
+    assert released.status_code == 200, released.text
+    assert released.json()["released"]
+    assert world.db.execute(text("select count(*) from material_requirement")).scalar_one() == 3
+    assert world.db.execute(text("select count(*) from autopilot_log where action = 'mrp.run'")).scalar_one() == 0
+
+
+def test_messages_persist_and_bom_edits_leave_replay_unchanged(world: World) -> None:
+    # Given an MRP run against the first version of the pump bill
+    run = _run(world)
+    db = world.db
+    retained = db.execute(text("select input_snapshot from mrp_run where no = :no"), run).scalar_one()
+    prior = mrp.plan(retained)
+
+    # When an existing bill changes and history is read
+    db.execute(text("update bom_line set qty_per = 10 where component_item_code = :item"), {"item": PART_A})
+    db.commit()
+    planner = {"Authorization": f"Bearer {create_access_token(world.uid('planner'), world.slug, 'Planner')}"}
+    response = TestClient(app).get(f"/api/mrp/runs/{run['no']}/exceptions", headers=planner)
+
+    # Then the same exception shape and original input remain on record
+    assert response.status_code == 200
+    rows = response.json()["items"]
+    assert len(rows) == run["exception_count"] and rows
+    assert [row["id"] for row in rows] == sorted(row["id"] for row in rows)
+    advised = next(row for row in rows if row["item_code"] == PART_A)
+    assert advised == {
+        "id": advised["id"],
+        "run_no": run["no"],
+        "line_no": advised["line_no"],
+        "item_code": PART_A,
+        "location": LOC,
+        "source_ref": f"PO-T-{PART_A}/1",
+        "kind": "bring_forward",
+        "qty": "12.0000",
+        "uom": "NOS",
+        "current_due_on": "2026-12-09",
+        "target_due_on": "2026-12-08",
+        "firm": False,
+        "inside_fence": False,
+        "policy_revision": 1,
+    }
+    assert mrp.plan(db.execute(text("select input_snapshot from mrp_run where no = :no"), run).scalar_one()) == prior
+    with pytest.raises(service.Conflict, match="Planning inputs changed"):
+        service.release(db, str(run["no"]), world.actor)
+
+
+def test_firming_is_scoped_idempotent_immutable_and_audited(world: World) -> None:
+    # Given a local plan and the planner's scoped permission
+    run = _run(world)
+    line = _line(run["lines"], PART_A)
+    no = run["no"]
+    path = f"/api/mrp/runs/{no}/lines/{line['line_no']}/firm"
+    planner = {
+        "Authorization": f"Bearer {create_access_token(world.uid('planner'), world.slug, 'Planner')}",
+        "Idempotency-Key": "firm-test",
+    }
+    store = {
+        "Authorization": f"Bearer {create_access_token(world.uid('store'), world.slug, 'Store')}",
+        "Idempotency-Key": "firm-test",
+    }
+    client = TestClient(app)
+
+    # When the planner firms the calculated line and retries it
+    assert client.post(path, json={"reason": "confirmed"}, headers=store).status_code == 403
+    response = client.post(path, json={"reason": "confirmed"}, headers=planner)
+    assert response.status_code == 201, response.text
+    firm = response.json()
+
+    # Then the original response is stable, changed bodies conflict and replanning counts firm supply once
+    assert client.post(path, json={"reason": "confirmed"}, headers=planner).json() == firm
+    assert client.post(path, json={"reason": "changed"}, headers=planner).status_code == 409
+    second = _line(_run(world)["lines"], PART_A)
+    assert second["firm_refs"] == [firm["source_ref"]] and second["release_qty"] == "0.0000"
+    edit = {
+        "revision": firm["revision"],
+        "qty": firm["qty"],
+        "due_on": firm["due_on"],
+        "status": "unfirmed",
+        "reason": "Return to planning",
+    }
+    revised = client.put(f"/api/mrp/firm-orders/{firm['id']}", json=edit, headers=planner)
+    assert revised.status_code == 200 and revised.json()["revision"] == 2
+    assert client.put(f"/api/mrp/firm-orders/{firm['id']}", json=edit, headers=planner).status_code == 409
+    assert world.db.execute(text("select revision, status from mrp_firm_order order by revision")).all() == [
+        (1, "firm"),
+        (2, "unfirmed"),
+    ]
+    assert world.db.execute(text("select count(*) from audit_event where action like 'mrp.firm%'")).scalar_one() == 2
+
+
+def test_versioned_setup_uses_business_date_scope_and_stale_revision(world: World) -> None:
+    # Given the seeded baseline and the administrator setup router
+    setup_app = FastAPI()
+    setup_app.include_router(mrp_setup_api.router)
+    client = TestClient(setup_app)
+    admin = {"Authorization": f"Bearer {create_access_token(world.uid('admin'), world.slug, 'Admin')}"}
+    path = "/api/setup/mrp-policy"
+    before = client.get(path, headers=admin).json()
+    edit = {
+        "item_code": PART_A,
+        "location": LOC,
+        "policy": {"lot_mode": "fixed_pack", "fixed_lot": "12", "pack_qty": "8"},
+        "effective_from": "2026-11-09",
+        "expected_revision": before["revision"],
+        "reason": "Order in supplier packs",
+    }
+
+    # When the scoped policy is published
+    response = client.put(path, headers=admin, json=edit)
+
+    # Then only the matching scope and date resolve it, and retrying the stale edit is refused
+    assert response.status_code == 200, response.text
+    assert client.get(path, headers=admin, params={"item_code": PART_A, "location": LOC}).json() == before
+    resolved = client.get(path, headers=admin, params={"item_code": PART_A, "location": LOC, "on": "2026-11-09"}).json()
+    assert resolved["revision"] == response.json()["revision"]
+    assert resolved["policy"]["fixed_lot"] == "12.0000" and resolved["policy"]["pack_qty"] == "8.0000"
+    assert client.put(path, headers=admin, json=edit).status_code == 409
+    assert world.db.execute(text("select count(*) from setup_change where area = 'mrp_policy'")).scalar_one() == 1
+
+
+def test_projects_survive_a_manual_shortage_and_purchase_request_copy(world: World) -> None:
+    # Given a requester entering one stocked item for two projects and one unallocated demand
+    db = world.db
+    db.execute(text("insert into project (code, name, status) values ('P1', 'One', 'active'), ('P2', 'Two', 'active')"))
+    db.execute(
+        text("""
+        update item set stocked = true, category_code = (select category_code from item where code = 'RM-08')
+        where code = :item
+        """),
+        {"item": PART_A},
+    )
+    db.execute(text("update po set status = 'cancelled' where no = :po"), {"po": f"PO-T-{PART_A}"})
+    db.commit()
+    sensitive_writes = text("select count(*) from audit_event where action ~ '(invoice|bank|payment)'")
+    before = db.execute(sensitive_writes).scalar_one()
+    login = world.uid("planner")
+    headers = {"Authorization": f"Bearer {create_access_token(login, world.slug, 'Planner')}"}
+    client = TestClient(app)
+    payload = {
+        "need_by": "2026-11-20",
+        "location": LOC,
+        "lines": [
+            {"item_code": PART_A, "qty": str(qty), "project_code": code}
+            for qty, code in [(1, " P1 "), (2, "P2"), (3, " ")]
+        ],
+    }
+    bad = {**payload, "lines": [{**payload["lines"][0], "project_code": "UNKNOWN"}]}
+    assert client.post("/api/requisitions", headers=headers, json=bad).status_code == 422
+
+    # When the store confirms the shortage and the buyer's request is copied
+    response = client.post("/api/requisitions", headers=headers, json=payload)
+    assert response.status_code == 200, response.text
+    (material_no,) = response.json()["material_request_nos"]
+    assert db.execute(
+        text("select project_code, need_qty from material_request_line where mr_no = :no order by line_no"),
+        {"no": material_no},
+    ).all() == [("P1", D(1)), ("P2", D(2)), (None, D(3))]
+    check = db.execute(text("select id from stock_check where mr_no = :no"), {"no": material_no}).scalar_one()
+    stock_check.confirm(db, user(world.uid("store")), check, submit=False)
+    (no,) = db.execute(text("select distinct request_no from material_request_buy")).scalars()
+    copied = client.post(f"/api/requisitions/{no}/copy", headers=headers)
+    assert copied.status_code == 200, copied.text
+
+    # Then each document retains the original per-project quantities
+    for request_no in (no, copied.json()["id"]):
+        detail = client.get(f"/api/requests/{request_no}", headers=headers)
+        assert detail.status_code == 200, detail.text
+        assert [(row["project_code"], D(row["qty"])) for row in detail.json()["lines"]] == [
+            ("P1", D(1)),
+            ("P2", D(2)),
+            (None, D(3)),
+        ]
+
+    assert db.execute(sensitive_writes).scalar_one() == before
+
+
+def test_bom_import_rejects_a_cycle_only_while_it_is_effective(world: World) -> None:
+    from p2p.masters import bom_import
+
+    # Given a proposed reverse edge to a currently selected pump BOM
+    base = {
+        "parent_item_code": SUBS,
+        "version": "2",
+        "line_no": "1",
+        "component_item_code": PUMP,
+        "qty_per": "1",
+        "status": "active",
+        "effective_from": "2026-11-01",
+        "effective_to": "2026-11-25",
+    }
+
+    # When the active version would close a cycle during that interval
+    rejected = bom_import.import_bom(world.db, world.actor, [base])
+
+    # Then active dates reject the change, while a draft of the same graph is safe
+    assert len(rejected.rejected) == 1 and "loops" in rejected.rejected[0][1]
+    draft = bom_import.import_bom(world.db, world.actor, [{**base, "status": "draft"}])
+    assert draft.loaded == 1
+    assert world.db.execute(
+        text("select effective_to from bom where parent_item_code = :item and version = 2"), {"item": SUBS}
+    ).scalar_one() == date(2026, 11, 25)
+
+
+def test_versioned_supplier_shares_can_be_resolved_disabled_and_checked(world: World) -> None:
+    from p2p.sourcing import mrp_shares
+
+    # Given an administrator and two suppliers on a scoped rule
+    setup_app = FastAPI()
+    setup_app.include_router(mrp_setup_api.router)
+    client = TestClient(setup_app)
+    admin = {"Authorization": f"Bearer {create_access_token(world.uid('admin'), world.slug, 'Admin')}"}
+    a, b = world.db.execute(text("select code from supplier where status = 'active' order by code limit 2")).scalars()
+    path = "/api/setup/mrp-supplier-shares"
+    rule = {
+        "item_code": PART_A,
+        "location": LOC,
+        "reason": "Share by policy",
+        "effective_from": "2026-11-06",
+        "expected_revision": None,
+        "shares": [{"supplier_code": a, "pct": "50"}, {"supplier_code": b, "pct": "50"}],
+    }
+
+    # When the rule is published and sourcing supplies live eligibility
+    response = client.put(path, headers=admin, json=rule)
+    assert response.status_code == 200, response.text
+    revision = response.json()["revision"]
+    good = mrp_shares.allocation_for(world.db, PART_A, LOC, D(3), business_today(), lambda code, qty: True)
+    stop = mrp_shares.allocation_for(world.db, PART_A, LOC, D(3), business_today(), lambda code, qty: code == a)
+    world.db.rollback()
+
+    # Then sourcing receives the complete split or a stop, and an empty version disables the rule
+    assert good["status"] == "ready" and good["revision"] == revision
+    assert good["parts"] == [{"supplier_code": a, "qty": D("1.5")}, {"supplier_code": b, "qty": D("1.5")}]
+    assert stop["status"] == "stop" and len(stop["parts"]) == 2
+    disabled = client.put(path, headers=admin, json={**rule, "shares": [], "expected_revision": revision})
+    assert disabled.status_code == 200, disabled.text
+    assert (
+        mrp_shares.allocation_for(world.db, PART_A, LOC, D(3), business_today(), lambda code, qty: True)["status"]
+        == "no_rule"
+    )
+
+
+def test_a_run_and_its_exceptions_are_hidden_outside_planner_location(world: World) -> None:
+    # Given a run and a planner whose grants now reach a different location
+    saved = _run(world)
+    db = world.db
+    other = db.execute(
+        text("select code from location where code <> :loc order by code limit 1"), {"loc": LOC}
+    ).scalar_one()
+    db.execute(
+        text("update user_role set scope_location = :loc where user_id = :uid and role = 'Planner'"),
+        {"loc": other, "uid": world.uid("planner")},
+    )
+    db.commit()
+    headers = {"Authorization": f"Bearer {create_access_token(world.uid('planner'), world.slug, 'Planner')}"}
+    client = TestClient(app)
+
+    # When the user reads history or tries to release the out-of-scope run
+    path = f"/api/mrp/runs/{saved['no']}"
+
+    # Then both history and writes are isolated by location
+    assert client.get("/api/mrp/runs", headers=headers).json() == []
+    assert client.get(path, headers=headers).status_code == 404
+    assert client.get(f"{path}/exceptions", headers=headers).status_code == 404
+    assert client.post(f"{path}/release", headers=headers).status_code == 404

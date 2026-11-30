@@ -15,6 +15,7 @@ from p2p.platform.agent_api import router as agent_router
 from p2p.platform.ai_api import router as ai_router
 from p2p.platform.approval_link_api import router as approval_link_router
 from p2p.platform.auth import router as auth_router
+from p2p.platform.autopilot_ai_api import router as autopilot_ai_router
 from p2p.platform.autopilot_api import router as autopilot_router
 from p2p.platform.autopilot_buying_api import router as autopilot_buying_router
 from p2p.platform.autopilot_demand_api import router as autopilot_demand_router
@@ -40,6 +41,7 @@ from p2p.platform.master_api import router as master_router
 from p2p.platform.material_api import router as material_router
 from p2p.platform.material_api import store_router
 from p2p.platform.mrp_api import router as mrp_router
+from p2p.platform.mrp_setup_api import router as mrp_setup_router
 from p2p.platform.order_api import router as order_router
 from p2p.platform.payment_api import router as payment_router
 from p2p.platform.period_rfq_api import router as period_rfq_router
@@ -53,7 +55,9 @@ from p2p.platform.service_entry_api import router as service_entry_router
 from p2p.platform.setup_api import router as setup_router
 from p2p.platform.stock_api import router as stock_router
 from p2p.platform.supplier_agent_api import router as supplier_agent_router
+from p2p.platform.supplier_controls_api import router as supplier_controls_router
 from p2p.platform.supplier_link_api import router as supplier_link_router
+from p2p.platform.supplier_portal_api import router as supplier_portal_router
 from p2p.platform.trace_api import router as trace_router
 from p2p.platform.ui_api import router as ui_router
 from p2p.platform.ui_api import sockets as ui_sockets
@@ -122,6 +126,7 @@ app.include_router(stock_router)
 app.include_router(trace_router)
 app.include_router(setup_router)
 app.include_router(buying_rules_router)
+app.include_router(autopilot_ai_router)
 app.include_router(autopilot_router)
 app.include_router(autopilot_buying_router)
 app.include_router(autopilot_demand_router)
@@ -138,13 +143,16 @@ app.include_router(labels_router)
 app.include_router(master_router)
 app.include_router(org_router)
 app.include_router(mrp_router)
+app.include_router(mrp_setup_router)
 app.include_router(prospect_router)
 app.include_router(price_router)
 app.include_router(quote_router)
 app.include_router(order_router)
 app.include_router(agent_router)
 app.include_router(approval_link_router)
+app.include_router(supplier_controls_router)
 app.include_router(supplier_link_router)
+app.include_router(supplier_portal_router)
 app.include_router(contract_link_router)
 app.include_router(period_rfq_router)
 app.include_router(payment_router)

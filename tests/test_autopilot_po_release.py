@@ -60,7 +60,25 @@ def _draft(shop, price="1000.0000", *, number="PR-AP-7"):
     shop.execute(text("update supplier set state_code = '29', gstin = '29AAAAA0000A1Z2' where code = 'S1'"))
     _price(shop, "S1", "A", price)
     request = _request(shop, number, [("A", "50", None, "C1")], status="draft", total="10000.00")
-    shop.execute(text("update request_line set est_price = 1000 where request_no = :n"), {"n": request})
+    shop.execute(text("insert into gl_account (code, name) values ('AP-GL', 'Materials')"))
+    shop.execute(
+        text(
+            "insert into cost_centre (code, name, location_code, active) values ('AP-CC', 'Production', 'WH-BLR', true)"
+        )
+    )
+    shop.execute(
+        text(
+            "insert into budget (cost_centre_code, gl_code, period, amount, version, policy) "
+            "values ('AP-CC', 'AP-GL', :period, 100000, 1, 'block')"
+        ),
+        {"period": TODAY.strftime("%Y-%m")},
+    )
+    shop.execute(
+        text(
+            "update request_line set est_price = 1000, gl_code = 'AP-GL', cost_centre_code = 'AP-CC' where request_no = :n"
+        ),
+        {"n": request},
+    )
     approval.submit(shop, shop.info["slug"], request, autopilot.ACTOR, today=TODAY)
     progress = advance_buying(shop, shop.info["slug"], request, now=NOW, attempt_key=request)
     assert len(progress.po_nos) == 1, progress

@@ -1,0 +1,292 @@
+"""Versioned portal policy and supplier-only authentication."""
+
+import hashlib
+import hmac
+import json
+import secrets
+from collections.abc import Iterator
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, timedelta
+from typing import Annotated, Any, Literal
+
+import jwt
+from fastapi import Request
+from pydantic import BaseModel, Field, PositiveInt, model_validator
+from sqlalchemy import text
+from sqlalchemy.orm import Session
+
+from p2p.config import get_settings
+from p2p.formulas.calendar import IST, business_now
+from p2p.platform import audit, files, otp, ratelimit, routing, tokens
+from p2p.platform.sod import Actor
+
+AUDIENCE = "supplier_portal"
+PURPOSE = "supplier_portal_login"
+
+
+class PortalError(Exception):
+    def __init__(self, status: int, code: str, detail: str, *, retry_after: int | None = None) -> None:
+        super().__init__(detail)
+        self.status, self.code, self.retry_after = status, code, retry_after
+
+
+class Policy(BaseModel):
+    otp_digits: Annotated[int, Field(ge=1, le=32)]
+    otp_ttl_seconds: PositiveInt
+    otp_max_attempts: PositiveInt
+    resend_seconds: PositiveInt
+    auth_window_seconds: PositiveInt
+    code_request_limit: PositiveInt
+    verify_request_limit: PositiveInt
+    session_ttl_seconds: PositiveInt
+    upload_limit: PositiveInt
+    upload_window_seconds: PositiveInt
+    max_upload_bytes: Annotated[int, Field(gt=0, le=files.MAX_BYTES // 2)]
+    account_suffix_digits: PositiveInt
+    page_default: PositiveInt
+    page_max: PositiveInt
+
+    @model_validator(mode="after")
+    def check_paging(self) -> "Policy":
+        if self.page_default > self.page_max:
+            raise ValueError("The default page size must be within the maximum")
+        return self
+
+
+class PolicyVersion(BaseModel):
+    policy: Policy
+    revision: int
+    effective_from: date
+
+
+class Issued(BaseModel):
+    status: Literal["accepted"] = "accepted"
+
+
+class PortalSession(BaseModel):
+    token: str
+    expires_at: datetime
+
+
+@dataclass(frozen=True)
+class PortalContext:
+    db: Session
+    tenant: str
+    supplier: str
+    contact_id: int
+    email: str
+    user_id: int
+    session_id: int
+    policy_version: PolicyVersion
+
+    @property
+    def actor(self) -> Actor:
+        return Actor("service", f"supplier-portal:{self.user_id}")
+
+    @property
+    def policy(self) -> Policy:
+        return self.policy_version.policy
+
+
+def canonical_email(email: str) -> str:
+    return email.strip().lower()
+
+
+def keyed_hash(value: str) -> str:
+    return hmac.new(get_settings().jwt_secret.encode(), value.encode(), hashlib.sha256).hexdigest()
+
+
+def policy_for(db: Session, day: date) -> PolicyVersion:
+    row = (
+        db.execute(
+            text(
+                "select policy, revision, effective_from from supplier_portal_policy_version "
+                "where effective_from <= :d order by effective_from desc, revision desc limit 1"
+            ),
+            {"d": day},
+        )
+        .mappings()
+        .first()
+    )
+    if row is None:
+        raise PortalError(409, "policy_missing", "Supplier portal policy is unavailable")
+    return PolicyVersion.model_validate(dict(row))
+
+
+def _codes(policy: Policy) -> otp.OneTimeCodes:
+    return otp.OneTimeCodes(
+        PURPOSE,
+        ttl=timedelta(seconds=policy.otp_ttl_seconds),
+        max_attempts=policy.otp_max_attempts,
+        resend_gap=timedelta(seconds=policy.resend_seconds),
+        digits=policy.otp_digits,
+        exclusive_expiry=True,
+    )
+
+
+def _membership(db: Session, supplier: str, email: str) -> Any:
+    return db.execute(
+        text(
+            "select u.id, u.revision from supplier_portal_user u "
+            "join supplier_contact c on c.id = u.contact_id and c.supplier_code = u.supplier_code "
+            "join supplier s on s.code = u.supplier_code "
+            "where u.supplier_code = :s and u.canonical_email = :e and lower(trim(c.email)) = :e "
+            "and u.enabled and s.status = 'active' for update of u for share of c"
+        ),
+        {"s": supplier, "e": email},
+    ).first()
+
+
+def _credential_error() -> PortalError:
+    return PortalError(401, "invalid_code", "Invalid or expired code")
+
+
+def _session_error() -> PortalError:
+    return PortalError(401, "invalid_session", "Invalid or expired supplier session")
+
+
+def _count_auth(
+    db: Session, operation: str, supplier: str, email: str, ip: str, now: datetime, version: PolicyVersion
+) -> None:
+    policy = version.policy
+    limit = policy.code_request_limit if operation == "issue" else policy.verify_request_limit
+    buckets = [keyed_hash(json.dumps([operation, "ip", ip])), keyed_hash(json.dumps([operation, supplier, email]))]
+    ratelimit.take_portal(db, buckets, limit, policy.auth_window_seconds, now, audit.SYSTEM, version.revision)
+
+
+def issue_code(tenant: str, supplier_code: str, email: str, *, ip: str, now: datetime) -> Issued:
+    tenant, supplier_code = tenant.strip().lower(), supplier_code.strip()
+    if routing._tenant_state(tenant) != "live":
+        return Issued()
+    email = canonical_email(email)
+    with Session(routing.engine_for(tenant)) as db:
+        version = policy_for(db, now.astimezone(IST).date())
+        _count_auth(db, "issue", supplier_code, email, ip, now, version)
+        row = _membership(db, supplier_code, email)
+        if row:
+            try:
+                _codes(version.policy).issue_to(
+                    db,
+                    f"{row.id}:{row.revision}",
+                    email,
+                    subject="Supplier portal sign-in",
+                    now=now,
+                    rule_version=str(version.revision),
+                )
+            except otp.CodeError:
+                pass  # Unknown memberships and resends have the same public response.
+    return Issued()
+
+
+def verify_code(tenant: str, supplier_code: str, email: str, code: str, *, ip: str, now: datetime) -> PortalSession:
+    tenant, supplier_code = tenant.strip().lower(), supplier_code.strip()
+    if routing._tenant_state(tenant) != "live":
+        raise _credential_error()
+    email = canonical_email(email)
+    with Session(routing.engine_for(tenant)) as db:
+        version = policy_for(db, now.astimezone(IST).date())
+        _count_auth(db, "verify", supplier_code, email, ip, now, version)
+        row = _membership(db, supplier_code, email)
+        if not row:
+            raise _credential_error()
+        try:
+            _codes(version.policy).verify_address(
+                db,
+                f"{row.id}:{row.revision}",
+                email,
+                code,
+                now=now,
+                rule_version=str(version.revision),
+            )
+        except otp.CodeError:
+            raise _credential_error() from None
+        expires_at = (now + timedelta(seconds=version.policy.session_ttl_seconds)).astimezone(UTC)
+        token = tokens.encode_claims(
+            {
+                "aud": AUDIENCE,
+                "tenant": tenant,
+                "exp": expires_at,
+                "jti": secrets.token_urlsafe(),
+            }
+        )
+        session_id = db.execute(
+            text(
+                "insert into supplier_portal_session "
+                "(user_id, principal_revision, token_hash, issued_at, expires_at, policy_revision) "
+                "values (:u, :r, :h, :n, :e, :p) returning id"
+            ),
+            {"u": row.id, "r": row.revision, "h": keyed_hash(token), "n": now, "e": expires_at, "p": version.revision},
+        ).scalar_one()
+        audit.record(
+            db,
+            Actor("service", f"supplier-portal:{row.id}"),
+            "supplier_portal.login",
+            "supplier_portal_session",
+            session_id,
+            rule_version=str(version.revision),
+        )
+        db.commit()
+    return PortalSession(token=token, expires_at=expires_at)
+
+
+def authenticate(request: Request) -> Iterator[PortalContext]:
+    scheme, _, token = request.headers.get("authorization", "").partition(" ")
+    if scheme.lower() != "bearer" or not token:
+        raise _session_error()
+    try:
+        claims = jwt.decode(
+            token,
+            get_settings().jwt_secret,
+            algorithms=[tokens.ALGORITHM],
+            audience=AUDIENCE,
+            options={"verify_exp": False, "require": ["exp", "tenant", "jti"]},
+        )
+    except jwt.PyJWTError:
+        raise _session_error() from None
+    tenant = claims["tenant"]
+    if not isinstance(tenant, str) or routing._tenant_state(tenant) != "live":
+        raise _session_error()
+    now = business_now()
+    with Session(routing.engine_for(tenant)) as db:
+        row = db.execute(
+            text(
+                "select u.id as user_id, u.supplier_code, u.contact_id, u.canonical_email, p.id as session_id "
+                "from supplier_portal_session p join supplier_portal_user u on u.id = p.user_id "
+                "join supplier_contact c on c.id = u.contact_id and c.supplier_code = u.supplier_code "
+                "join supplier s on s.code = u.supplier_code "
+                "where p.token_hash = :h and p.revoked_at is null and p.expires_at > :now "
+                "and p.principal_revision = u.revision and u.enabled and lower(trim(c.email)) = u.canonical_email "
+                "and s.status = 'active' for share of u, c"
+            ),
+            {"h": keyed_hash(token), "now": now},
+        ).first()
+        if row is None:
+            raise _session_error()
+        version = policy_for(db, now.astimezone(IST).date())
+        yield PortalContext(
+            db, tenant, row.supplier_code, row.contact_id, row.canonical_email, row.user_id, row.session_id, version
+        )
+
+
+def count_upload(ctx: PortalContext, now: datetime) -> None:
+    # Use an independent transaction so even an unparseable upload consumes a hit.
+    with Session(ctx.db.get_bind()) as db:
+        ratelimit.take_portal(
+            db,
+            [f"upload:{ctx.supplier}:{ctx.session_id}"],
+            ctx.policy.upload_limit,
+            ctx.policy.upload_window_seconds,
+            now,
+            ctx.actor,
+            ctx.policy_version.revision,
+        )
+
+
+def logout(ctx: PortalContext, now: datetime) -> None:
+    changed = ctx.db.execute(
+        text("update supplier_portal_session set revoked_at = :now where id = :id and revoked_at is null returning id"),
+        {"now": now, "id": ctx.session_id},
+    ).scalar()
+    if changed:
+        audit.record(ctx.db, ctx.actor, "supplier_portal.logout", "supplier_portal_session", changed)
+    ctx.db.commit()

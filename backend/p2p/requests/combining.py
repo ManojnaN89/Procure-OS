@@ -46,7 +46,14 @@ def window_days(db: Session, on: date | None = None) -> int:
 
 
 def open_line(
-    db: Session, item: str, location: str, need_by: date, window: int, department: str | None
+    db: Session,
+    item: str,
+    location: str,
+    need_by: date,
+    window: int,
+    department: str | None,
+    *,
+    project_code: str | None = None,
 ) -> dict[str, Any] | None:
     """An open line of a draft planning request this need can join: same item, delivery location and department (the
     request is raised for, and charged to, one department), every need-by within the window. The request is locked.
@@ -59,9 +66,9 @@ def open_line(
             "on k.request_no = rl.request_no and k.request_line_no = rl.line_no "
             "where r.status = 'draft' and r.channel = 'planning' and rl.status = 'open' and rl.stock_qty is not null "
             "and rl.item_code = :i and rl.delivery_location = :l and r.department_code is not distinct from :d "
-            "order by rl.need_by, rl.request_no, rl.line_no"
+            "and rl.project_code is not distinct from :project order by rl.need_by, rl.request_no, rl.line_no"
         ),
-        {"i": item, "l": location, "d": department},
+        {"i": item, "l": location, "d": department, "project": project_code},
     ).mappings()
     for r in rows:
         dates = [r["need_by"], need_by] + ([r["latest"]] if r["latest"] else [])

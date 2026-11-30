@@ -53,7 +53,7 @@ class Decided:
     hold_id: int
     left_qty: Decimal
     blocked_hold_id: int | None = None
-    reserved_now: dict[str, dict[str, Decimal]] = field(default_factory=dict)
+    reservations: dict[str, dict[str, Decimal]] = field(default_factory=dict)
 
 
 def _requalify(

@@ -45,6 +45,13 @@ PUBLIC = {  # answered without signing in
     "/api/dev/emails/{message_id}": "development switcher",
     "/admin": "the admin app's page files; its data comes from the API behind the same sign-in",
     "/admin/{path:path}": "the admin app's page files",
+    "/api/supplier-portal/rfqs": "the supplier portal: the supplier's own session is the credential (authenticate)",
+    "/api/supplier-portal/rfqs/{no}": "the supplier portal session",
+    "/api/supplier-portal/quotes/{draft_id}": "the supplier portal session",
+    "/api/supplier-portal/orders": "the supplier portal session",
+    "/api/supplier-portal/orders/{no}": "the supplier portal session",
+    "/api/supplier-portal/payments": "the supplier portal session",
+    "/api/supplier-portal/details": "the supplier portal session",
 }
 
 SIGNED_IN = {  # any signed-in person: their own things, labels and reference data every screen needs to draw
