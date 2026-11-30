@@ -60,10 +60,10 @@ def test_given_source_scope_when_tested_then_all_feeds_consistent_with_the_platf
 
     # When the connector tests the scope
     result = reader(probe).test()
-    # Then the required feeds and canonical keys agree
+    # Then the feeds agree, with Odoo identifying PO rows by order and item.
     assert result["ok"]
     assert datetime.fromisoformat(result["checked_at"]).utcoffset() is not None
-    assert PROJECTION["KEYS"] == entity_import.KEYS
+    assert PROJECTION["KEYS"] == {**entity_import.KEYS, "open_po": (*entity_import.KEYS["open_po"], "item_code")}
     assert all(hasattr(PROJECTION["Projection"], entity) for entity in ENTITIES)
 
 

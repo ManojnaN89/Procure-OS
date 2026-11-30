@@ -124,7 +124,7 @@ def record(
             )
             continue
         try:
-            _write(db, actor, ours, lines)
+            _write(db, actor, ours, lines, system)
             external_ref.remember(
                 db, actor, entity="po", system=system, external_key=po_no, internal_id=ours, label=po_no
             )
@@ -265,9 +265,7 @@ def _exists(db: Session, po_no: str) -> bool:
     return db.execute(text("select 1 from po where no = :n"), {"n": po_no}).first() is not None
 
 
-def _write(
-    db: Session, actor: Actor, po_no: str, rows: list[dict[str, Any]], *, odoo_system: str | None = None
-) -> None:
+def _write(db: Session, actor: Actor, po_no: str, rows: list[dict[str, Any]], system: str) -> None:
     """One acknowledged order: the ERP's number, its supplier and delivery place, its lines and their tax."""
     supplier = _supplier(db, _text(rows[0], "supplier_code"))
     location = _text(rows[0], "location_code")
@@ -293,6 +291,18 @@ def _write(
 
     today = business_today()
     lines = [_line(db, row) for row in rows]
+    odoo = system.startswith("erp:odoo:")
+    sap = system.startswith("sap:")
+    # Odoo and SAP keep their own line identities, which their receipts refer to.
+    if odoo:
+        line_numbers = [int(row["source_line"]) for row in rows]
+    elif sap:
+        line_numbers = [external_ref.sap_po_line_number(row.get("po_line_no")) for row in rows]
+    else:
+        line_numbers = list(range(1, len(rows) + 1))
+    if len(set(line_numbers)) != len(line_numbers):
+        raise ValueError("The ERP order repeats a purchase order item number.")
+    source = system if odoo or sap else SOURCE_REF
     amounts: list[LineAmounts] = []
     rates: list[Decimal] = []
     for line in lines:
@@ -329,9 +339,7 @@ def _write(
             "note": NOTE,
         },
     )
-    source = odoo_system or SOURCE_REF
-    for index, (line, rate, amount) in enumerate(zip(lines, rates, amounts, strict=True), start=1):
-        line_no = int(rows[index - 1]["source_line"]) if odoo_system else index
+    for line_no, line, rate, amount in zip(line_numbers, lines, rates, amounts, strict=True):
         db.execute(
             text(
                 "insert into po_line (po_no, line_no, request_no, request_line_no, item_code, description, qty, uom, "
@@ -368,7 +376,7 @@ def _write(
             {"po": po_no, "n": line_no, "q": line.qty, "need": line.promised, "ref": source},
         )
     # the order's version, so its document and history read like any other order's
-    versions.record(db, po_no, made_by=odoo_system or MADE_BY, reason=NOTE)
+    versions.record(db, po_no, made_by=system if odoo else MADE_BY, reason=NOTE)
     # the platform's own series never issues the ERP's number again
     numbering.keep_above(db, "po", po_no)
     audit.record(
@@ -437,7 +445,7 @@ def record_odoo(db: Session, actor: Actor, rows: list[dict[str, Any]], *, system
     created = local is None
     if local is None:
         local = number
-        _write(db, actor, local, ordered, odoo_system=system)
+        _write(db, actor, local, ordered, system)
         external_ref.remember(db, actor, entity="po", system=system, external_key=number, internal_id=local)
     header = db.execute(
         text("select supplier_code, ship_to_location, status from po where no = :p for update"), {"p": local}

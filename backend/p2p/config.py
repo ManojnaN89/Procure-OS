@@ -50,11 +50,18 @@ class Settings(BaseSettings):
     dev_superadmin: bool = False
     superadmin_email: str = ""
     superadmin_password: str = ""  # in .env only, never in the repository
-    odoo_url: str = ""
-    odoo_database: str = ""
-    odoo_company_id: str = ""
-    odoo_tenant: str = ""
     odoo_api_key: str = ""
+    odoo_company_id: str = ""
+    odoo_database: str = ""
+    odoo_tenant: str = ""
+    odoo_url: str = ""
+    sap_sandbox_api_key: str = ""
+    sap_sandbox_source: str = ""
+    sap_test_bearer_token: str = ""
+    sap_test_password: str = ""
+    sap_test_posting_source: str = ""
+    sap_test_source: str = ""
+    sap_test_user: str = ""
 
 
 @lru_cache

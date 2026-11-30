@@ -1,0 +1,5 @@
+<odoo>
+    <record id="group_bridge" model="res.groups">
+        <field name="name">P2P scoped integration</field>
+    </record>
+</odoo>
