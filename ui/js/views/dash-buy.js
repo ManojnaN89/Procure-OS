@@ -17,26 +17,15 @@
       phone: ["inbox", "issues", "awaiting", "value", "delayed", "gaps", "recent", "plantValue", "pipeline"] },
   };
   const periods = { 1: "Today", 7: "Last 7 days", 30: "Last 30 days" };
-  const decisionActions = {
-    "request.approve": ["requisitions", "Purchase requisition", "Approved"],
-    "request.reject": ["requisitions", "Purchase requisition", "Rejected"],
-    "request.return": ["requisitions", "Purchase requisition", "Returned"],
-    "po.approve": ["purchase-orders", "Purchase order", "Approved"],
-    "po.reject": ["purchase-orders", "Purchase order", "Rejected"],
-    "award.approve": ["rfqs", "Quotation award", "Approved"],
-    "award.reject": ["rfqs", "Quotation award", "Rejected"],
-    "payment_run.step_approved": ["payments", "Payment run", "Approved"],
-    "payment_run.reject": ["payments", "Payment run", "Rejected"],
-  };
   const labels = {
-    auto: "Automated purchasing exceptions", source: "Requisitions to source", quote: "Quote drafts to check", follow: "Orders needing follow-up",
-    attention: "Purchases needing attention", reasons: "Open buying stops by reason", drafts: "Quote drafts to check", orders: "Orders needing follow-up",
-    requisitions: "Requisitions to source", risk: "Orders at risk by delivery date", awaiting: "Decisions awaiting you", overdue: "Overdue decisions",
-    urgent: "Urgent plant requests", inbox: "Approval Inbox", urgentList: "Urgent plant requests", needBy: "Plant requests by need-by date",
-    recent: "Recent decisions", flagged: "Orders with buying exceptions", supplier: "Supplier decisions awaiting you",
-    flags: "Pending orders by commercial flag", flaggedList: "Orders with buying exceptions", suppliers: "Supplier decisions awaiting you",
-    value: "Order value awaiting your decision", delayed: "Delayed approval steps", gaps: "Approval routing gaps",
-    issues: "Approval delays and routing gaps", plantValue: "PO value awaiting you by plant", pipeline: "Cross-plant pipeline",
+    auto: "Purchases needing attention", source: "Requisitions and stock to source", quote: "Quotes to check", follow: "Orders needing follow-up",
+    attention: "Purchases needing attention", reasons: "Open buying stops by reason", drafts: "Quotes to check", orders: "Orders needing follow-up",
+    requisitions: "Requisitions and stock to source", risk: "Open deliveries by due date", awaiting: "Decisions awaiting you", overdue: "Overdue decisions",
+    urgent: "Urgent plant requests", inbox: "Approval Inbox", urgentList: "Plant requests by urgency", needBy: "Plant requests by need-by date",
+    recent: "Recent decisions", flagged: "Commercial reviews", supplier: "Supplier reviews",
+    flags: "Orders by review reason", flaggedList: "Commercial reviews", suppliers: "Supplier reviews",
+    value: "Order and award value awaiting you", delayed: "Delayed approval steps", gaps: "Approval routing gaps",
+    issues: "Approval coverage", plantValue: "Order and award value by plant", pipeline: "Cross-plant pipeline",
   };
   const colours = { primary: "var(--color-primary)", warning: "var(--color-warning)", neutral: "var(--color-text-muted)" };
   const scrollPositions = new Map();
@@ -76,13 +65,6 @@
     return linkTo("dashboard", { period: ctx.period, plant: ctx.plant, queue, ...filters });
   }
 
-  function dayKey(value) {
-    if (!value) return "";
-    if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
-    const time = new Date(value);
-    return Number.isNaN(time.valueOf()) ? "" : new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(time);
-  }
-
   function shift(day, offset) {
     const date = new Date(day + "T00:00:00Z");
     date.setUTCDate(date.getUTCDate() + offset);
@@ -93,23 +75,18 @@
   function age(value) { return value == null ? "—" : esc(plural(value, "working day")); }
   function paise(value) { return AutomatedReportView.paise(value); }
   function money(value) { return esc(AutomatedReportView.money(paise(value))); }
-  function readDoc(ctx, route, id) { return ctx.read("/api/" + route + "/" + encodeURIComponent(id)); }
   function version(value) { return value == null ? "" : " · v" + value; }
-  function missing(text) { return UI.emptyState({ title: "Not available yet", text, compact: true }); }
-
-  async function batches(rows, read) {
-    const result = [];
-    for (let start = 0; start < rows.length; start += 8) {
-      result.push(...await Promise.allSettled(rows.slice(start, start + 8).map(read)));
-    }
-    return { rows: result.flatMap((item) => item.value == null ? [] : [item.value]),
-      partial: result.some((item) => item.status === "rejected") };
+  function dayKey(value) { return AutomatedReportView.dayKey(value); }
+  function details(...args) { return AutomatedReportView.details(...args); }
+  function read(ctx, url) { return AutomatedReportView.read(ctx.read, url); }
+  function loadError() {
+    return UI.errorState({ title: "Unable to load records", text: "Reload the page to try again." });
   }
 
-  function metric(ctx, key, value, queue, definition, filters = {}) {
-    return UI.kpi({ label: labels[key], value: value ?? "Not available yet",
-      sub: definition + " · Comparison unavailable",
-      href: value == null ? "" : drill(ctx, queue, filters) });
+  function metric(ctx, key, value, queue, definition, filters = {}, error) {
+    if (error && value == null) return UI.card({ title: labels[key], body: loadError() });
+    return UI.kpi({ label: labels[key], value, sub: definition + (error ? " · Some records could not load" : ""),
+      href: drill(ctx, queue, filters) });
   }
 
   function preview(columns, rows, action, options = {}) {
@@ -117,21 +94,20 @@
   }
 
   function listTable(list, rows) {
-    if (!rows.length) return list.notice ? missing(list.notice) : UI.emptyState({ title: list.empty || "No matching records", compact: true });
+    if (!rows.length) return list.error ? loadError() : UI.emptyState({ title: list.empty || "No matching records", compact: true });
     return '<div class="table-wrap"><table class="data-table"><thead><tr>' +
       list.columns.map((col) => '<th scope="col">' + esc(col) + '</th>').join("") + '<th scope="col">Action</th></tr></thead><tbody>' +
       rows.map((row) => '<tr data-buy-record>' + row.cells.map((value, index) => {
         const numeric = list.numeric?.includes(index);
         return '<td data-label="' + esc(list.columns[index]) + '"' + (numeric ? ' class="num" data-buy-number' : '') + '>' + value + '</td>';
       }).join("") + '<td>' + link(row.href, list.action, "btn btn-sm") + '</td></tr>').join("") + '</tbody></table></div>' +
-      (list.notice ? '<p class="cell-muted u-mt-3">' + esc(list.notice) + '</p>' : "");
+      (list.error ? '<p class="cell-muted u-mt-3">Some records could not load.</p>' : "");
   }
 
   function listCard(ctx, key, list, full = false) {
     const rows = full ? list.rows.filter((row) => !list.filter || list.filter(row, ctx.params)) : list.rows.slice(0, list.limit || 5);
-    return UI.card({ title: labels[key], sub: full && list.filterLabel ? esc(list.filterLabel(ctx.params)) : "",
-      actions: list.rows.length || !list.notice || full
-        ? link(full ? drill(ctx, "") : drill(ctx, key), full ? "Back to dashboard" : "View all", "btn btn-sm") : "",
+    return UI.card({ title: labels[key], sub: esc([list.note, full && list.filterLabel?.(ctx.params)].filter(Boolean).join(" · ")),
+      actions: link(full ? drill(ctx, "") : drill(ctx, key), full ? "Back to dashboard" : "View all", "btn btn-sm"),
       body: listTable(list, rows) });
   }
 
@@ -147,8 +123,9 @@
       '<title>' + esc(point.label + " · " + point.text) + '</title>' + svg + '</a>';
   }
 
-  function chart(key, series, { label, unit, horizontal = false, note = "" }) {
-    if (!series.length) return UI.card({ title: labels[key], body: UI.emptyState({ title: "No matching records", compact: true }) });
+  function chart(key, series, { label, unit, horizontal = false, note = "", error }) {
+    if (!series.length) return UI.card({ title: labels[key], sub: esc(note),
+      body: error ? loadError() : UI.emptyState({ title: "No matching records", compact: true }) });
     const largest = Math.max(1, ...series.map((point) => point.size));
     const header = '<svg class="buy-chart" aria-label="' + esc(labels[key] + " · " + unit) + '" role="group"';
     let svg;
@@ -175,342 +152,386 @@
         }).join("") + '</svg>';
     }
     return UI.card({ title: labels[key], sub: esc(unit), body: svg + chartTable(series, label) +
-      (note ? '<p class="cell-muted u-mt-3">' + esc(note) + '</p>' : "") });
+      (note ? '<p class="cell-muted u-mt-3">' + esc(note) + '</p>' : "") +
+      (error ? '<p class="cell-muted u-mt-3">Some records could not load.</p>' : "") });
   }
 
-  function gapCard(key, reason, target) {
-    return UI.card({ title: labels[key], body: missing(reason), actions: target ? link(target, "View all", "btn btn-sm") : "" });
+  function groups(ctx, rows, queue, keys) {
+    const counts = new Map();
+    for (const row of rows) for (const key of keys(row)) counts.set(key, (counts.get(key) || 0) + 1);
+    return [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 5)
+      .map(([label, count]) => ({ label, size: count, text: String(count), href: drill(ctx, queue, { filter: label }) }));
   }
 
-  function distinct(rows) {
-    return [...new Map(rows.map((row) => [row.id, row])).values()];
+  function countMetric(ctx, key, rows, queue, note, error, filters) {
+    return metric(ctx, key, rows.length || (error ? null : 0), queue, note, filters, error);
   }
 
-  async function quoteDrafts(ctx) {
-    const work = await ctx.read("/api/workspace");
-    const drafts = work.sections.find((section) => section.key === "drafts");
-    const rows = drafts?.rows || [];
-    const refs = [...new Set(rows.map((row) => row.link.split("/").at(-1)))];
-    const found = await batches(refs, async (id) => {
-      const rfq = await readDoc(ctx, "rfqs", id);
-      if (!inScope(ctx, rfq.delivery_location)) return [];
-      return (rfq.drafts || []).filter((draft) => ["pending", "needs_person"].includes(draft.status)).map((draft) => ({
-        id: id + ":" + draft.id, due: rfq.due_date, href: linkTo("rfqs", { id, tab: "drafts" }),
-        cells: [esc(id + version(rfq.version)), esc(draft.supplier_name || draft.supplier_code || "—"),
-          esc(tidyMoney(draft.problems?.filter(Boolean).join(" · ") || "Supplier reply needs review")), day(rfq.due_date)],
-      }));
+  function dateBucket(due, today) {
+    return !due ? "Undated" : due < today ? "Overdue" : due <= shift(today, 7) ? "Next 7 days" : "Later";
+  }
+
+  function dateSeries(ctx, rows, queue, dateOf) {
+    return ["Overdue", "Next 7 days", "Later", "Undated"].map((label) => {
+      const count = rows.filter((row) => dateBucket(dateOf(row), ctx.today) === label).length;
+      return { label, size: count, text: String(count), href: drill(ctx, queue, { filter: label }) };
     });
-    const uncapped = !found.partial && (drafts ? drafts.count <= rows.length : work.roles?.includes("Buyer"));
-    return { rows: distinct(found.rows.flat()).sort((a, b) => dated(a.due, b.due) || byId(a, b)), complete: uncapped };
   }
 
-  async function buyerModel(ctx) {
-    const drafts = ctx.me?.permissions?.includes("rfq.create")
-      ? await quoteDrafts(ctx).catch(() => ({ rows: [], complete: false })) : { rows: [], complete: false };
-    const stopGap = "Current automation tasks with a named buyer, primary reason and deadline are not available yet.";
-    const sourceGap = "Approved lines with a current assigned sourcing action and positive unsourced quantity are not available yet.";
-    const followGap = "Buyer assignment, current supplier reply and the earliest affected delivery schedule are not available together yet.";
-    return {
-      metrics: {
-        auto: metric(ctx, "auto", null, "attention", "Open automation cases assigned to you"),
-        source: metric(ctx, "source", null, "requisitions", "Assigned lines with an open sourcing action"),
-        quote: metric(ctx, "quote", drafts.complete ? drafts.rows.length : null, "drafts", "Current supplier replies flagged for review"),
-        follow: metric(ctx, "follow", null, "orders", "Open PO versions requiring buyer follow-up"),
-      },
-      lists: {
-        attention: preview(["Case", "Item", "Stopped step", "Reason", "Waiting", "Owner and next step"], [], "Review exception", { notice: stopGap }),
-        drafts: preview(["RFQ / revision", "Supplier", "Draft issue", "Cutoff"], drafts.rows, "Review quote draft",
-          { notice: drafts.complete ? "" : "The available draft preview may omit supplier replies.", empty: "No quote drafts need review" }),
-        orders: preview(["PO / version", "Supplier", "Delivery due", "Current reply", "Next action"], [], "Review order", { notice: followGap }),
-        requisitions: preview(["Request / line", "Item", "Plant", "Remaining quantity", "Need by"], [], "Open sourcing", { notice: sourceGap }),
-      },
-      cards: {
-        reasons: gapCard("reasons", stopGap),
-        risk: gapCard("risk", followGap),
-      },
-    };
-  }
-
-  function commercialFlags(doc, buying) {
+  function quoteRows(rfq, doc, work) {
+    const href = linkTo("rfqs", { id: doc.id });
+    const latest = new Map();
+    if (["Compare and award", "Closed short"].includes(work)) {
+      for (const quote of doc.quotes) {
+        if ((latest.get(quote.supplier_code)?.revision ?? -1) < quote.revision) latest.set(quote.supplier_code, quote);
+      }
+    }
+    const suppliers = new Map(doc.suppliers.map((supplier) => [supplier.code, supplier.name]));
     return [
-      ...(doc.hold_reason ? [{ key: "hold", label: "Order on hold", detail: doc.hold_reason }] : []),
-      ...(buying?.comparison?.some((line) => line.qualifying_count < line.minimum)
-        ? [{ key: "quotes", label: "Too few qualifying quotations" }] : []),
+      ...doc.drafts.filter((draft) => ["pending", "needs_person"].includes(draft.status)).map((draft) => ({
+        id: "draft:" + draft.id, due: rfq.due_date, href,
+        cells: [esc(doc.id), esc(draft.supplier_name || draft.supplier_code),
+          esc(tidyMoney(draft.problems?.join(" · ") || "Supplier reply needs review")), day(rfq.due_date)],
+      })),
+      ...[...latest.values()].map((quote) => ({ id: "quote:" + quote.quote_no, due: rfq.due_date, href,
+        cells: [esc(doc.id + " · Quote" + version(quote.revision)), esc(suppliers.get(quote.supplier_code) || quote.supplier_code),
+          esc(work + " · " + quote.channel), day(rfq.due_date)] })),
     ];
   }
 
-  async function approvalQueue(ctx) {
-    const [{ items, as_of: today }, followUps] = await Promise.all([
-      ctx.read("/api/decisions"),
-      ctx.read("/api/exceptions?kind=approval&mine=true").catch(() => null),
+  function orderFollowUp(doc) {
+    const open = doc.lines.filter((line) => ["open", "part_received"].includes(line.status));
+    const supply = ["sent", "acknowledged", "part_received"].includes(doc.status) && open.length > 0;
+    const due = open.sort((a, b) => dated(a.due, b.due))[0]?.due;
+    const excess = doc.excess.some((item) => item.status === "waiting");
+    const next = doc.hold_reason || (excess ? "Review excess receipt" : doc.status === "approved" ? "Send approved order" :
+      doc.status === "sent" ? "Follow up supplier acknowledgement" : supply ? "Track remaining delivery" : "");
+    if (!next || doc.status === "cancelled") return null;
+    const reply = doc.acknowledged_version === doc.version ? "Acknowledged" : doc.status.replaceAll("_", " ");
+    return { id: doc.id, href: linkTo("purchase-orders", { id: doc.id }), due, supply,
+      cells: [esc(doc.id + version(doc.version)), esc(doc.supplier), day(due), esc(reply), esc(tidyMoney(next))] };
+  }
+
+  function sourceLine(doc, line, route, plant, next) {
+    const ref = line.request_no || doc.id;
+    return { id: doc.id + ":" + line.line_no, due: line.need_by, href: linkTo(route, { id: doc.id }),
+      cells: [esc(ref + " / " + (line.request_line_no || line.line_no)), esc(line.name), esc(plant || "—"),
+        esc([line.qty, line.uom].filter(Boolean).join(" ")), day(line.need_by), esc(next)] };
+  }
+
+  async function buyerModel(ctx) {
+    const [reqs, rfqs, pos, exceptions, inventory] = await Promise.all([
+      read(ctx, "/api/requisitions"), read(ctx, "/api/rfqs"), read(ctx, "/api/purchase-orders"),
+      read(ctx, "/api/exceptions?mine=true"), read(ctx, "/api/inventory"),
     ]);
-    const reminders = new Map((followUps?.rows || []).map((row) => [row.ref, row.case]));
-    const routes = { request_approval: "requisitions", order_approval: "purchase-orders", award: "rfqs" };
-    const routed = items.filter((item) => Object.hasOwn(routes, item.kind));
-    const found = await batches(routed, async (item) => {
-      const request = item.kind === "request_approval";
-      const order = item.kind === "order_approval";
-      const route = routes[item.kind];
-      const doc = await readDoc(ctx, route, item.record);
-      const canAct = request || order ? doc.approval?.can_act : doc.award_decision?.can_decide;
-      const plant = doc.ship_to || doc.delivery_location || "";
-      if (!canAct || !inScope(ctx, plant)) return null;
-      const pending = doc.approval?.steps?.find((step) => step.status === "pending");
-      const reminder = request && pending?.reminded_at ? reminders.get(item.record) : null;
-      const openLines = (doc.lines || []).filter((line) => !["cancelled", "rejected", "closed"].includes(line.status));
-      const firstLine = [...openLines].sort((a, b) => dated(a.need_by, b.need_by) || (a.line_no || 0) - (b.line_no || 0))[0];
-      const buying = order ? await ctx.read("/api/purchase-orders/" + encodeURIComponent(item.record) + "/buying-decision").catch(() => null) : null;
-      const current = buying && String(buying.version) === String(doc.version) ? buying : null;
-      const rec = current?.recommendation;
-      const card = Number.isInteger(rec?.id) ? await ctx.read("/api/ai/cards/" + rec.id).catch(() => null) : null;
-      const advice = card && !["stale", "handed_over", "changed"].includes(card.status) ? card.advice : "";
-      const revision = doc.version ?? doc.award_decision?.round;
-      return { id: item.kind + ":" + item.record + ":" + (pending?.step ?? ""), record: item.record, kind: item.kind_label,
-        href: linkTo(route, { id: item.record }), version: revision, plant, request, order, doc, needBy: firstLine?.need_by || "",
-        item: firstLine?.name || doc.title, due: dayKey(pending?.due_at || item.due_at || reminder?.due_at), age: item.age_days,
-        escalated: Boolean(pending?.escalated || item.escalated || reminder?.level > 0), advice, evidence: advice || rec?.explanation || "",
-        flags: order ? commercialFlags(doc, current) : [], controls: !order || Boolean(current),
-        amount: item.value, basis: request ? "Estimated value" : "Including GST" };
+    ctx.today = exceptions.data?.as_of || ctx.today;
+    const refs = new Set((exceptions.data?.rows || []).map((row) => row.ref.split("/")[0]));
+    const rfqCandidates = (rfqs.data || []).filter((row) => ["draft", "sent", "award_proposed"].includes(row.status) || refs.has(row.id));
+    const inPlant = (plant) => inScope(ctx, plant);
+    const [requests, quotations, orders] = await Promise.all([
+      details(ctx.read, "requisitions", (reqs.data || []).filter((row) => row.status === "approved" || refs.has(row.id)).map((row) => row.id)),
+      details(ctx.read, "rfqs", rfqCandidates.map((row) => row.id)),
+      details(ctx.read, "purchase-orders", (pos.data || []).filter((row) => inPlant(row.ship_to) &&
+        (row.held || ["approved", "sent", "acknowledged", "part_received"].includes(row.status) || refs.has(row.id))).map((row) => row.id)),
+    ]);
+    const rfqById = new Map(rfqCandidates.map((row) => [row.id, row]));
+    const plants = new Map([...requests.rows.map((row) => [row.id, row.ship_to]),
+      ...quotations.rows.map((row) => [row.id, row.delivery_location]), ...(pos.data || []).map((row) => [row.id, row.ship_to])]);
+    const documents = new Map([...requests.rows, ...quotations.rows, ...orders.rows].map((row) => [row.id, row]));
+    const current = AutomatedReportView.openStops(exceptions.data?.rows || [], inPlant, plants).map((row) => {
+      const doc = documents.get(row.ref.split("/")[0]);
+      return { id: row.kind + ":" + row.ref, key: row.kind_title, href: row.link,
+        cells: [esc(row.ref), esc(doc?.lines?.[0]?.name || doc?.title || row.kind_title), esc(row.kind_title),
+          esc(tidyMoney(row.reason)), age(row.age_days), esc([row.case?.assignee_name || row.owner, row.next_step].filter(Boolean).join(" · "))] };
     });
-    const supplierKinds = new Set(["supplier.set_status", "supplier.approve_category"]);
-    const kinds = new Set([...Object.keys(routes), "store_check", "service_confirmation"]);
-    let payments = { rows: [], partial: false };
-    if (ctx.role === "director" && !ctx.locations.length && ctx.me?.permissions?.includes("payment.approve")) {
-      try {
-        const runs = await ctx.read("/api/payment-runs");
-        payments = await batches(runs.filter((run) => run.status === "proposed"), async (run) => {
-          const doc = await readDoc(ctx, "payment-runs", run.id);
-          if (!doc.can_approve || String(doc.proposed_by) === String(ctx.me.user_id)) return null;
-          const step = doc.steps?.find((item) => !item.approved_at);
-          return { id: "payment:" + run.id + ":" + (step?.step ?? ""), record: run.id, kind: "Payment run",
-            href: linkTo("payments", { id: run.id }), amount: doc.total, basis: "Net payable",
-            due: dayKey(step?.due_at), age: step?.age_days, advice: "", evidence: "", flags: [] };
-        });
-        kinds.add("payment_run.approve");
-      } catch { payments.partial = true; }
+    const sourcing = requests.rows.filter((doc) => inPlant(doc.ship_to) && doc.status === "approved").flatMap((doc) =>
+      doc.lines.filter((line) => line.status === "open" && !line.source).map((line) =>
+        sourceLine(doc, line, "requisitions", doc.ship_to, "Source approved line")));
+    const replies = [];
+    for (const doc of quotations.rows.filter((row) => inPlant(row.delivery_location))) {
+      const rfq = rfqById.get(doc.id);
+      const work = AutomatedReportView.rfqWork(rfq, doc);
+      if (["Ready to send", "Compare and award", "Awaiting quotes"].includes(work)) {
+        sourcing.push(...doc.lines.filter((line) => line.request_no).map((line) =>
+          sourceLine(doc, line, "rfqs", doc.delivery_location, work)));
+      }
+      replies.push(...quoteRows(rfq, doc, work));
+      if (["Ready to send", "Award awaiting approval"].includes(work)) {
+        current.push({ id: doc.id, key: work, href: linkTo("rfqs", { id: doc.id }),
+          cells: [esc(doc.id), esc(doc.items.join(", ")), "Quotation request", esc(work),
+            esc("Cutoff " + formatDate(rfq.due_date)), esc(doc.award_decision?.approver_name || "Buyer")] });
+      }
     }
-    const unsupported = items.some((item) => !kinds.has(item.kind));
-    return { today, rows: distinct([...found.rows, ...payments.rows]), partial: found.partial || payments.partial, ordersPartial: found.partial, unsupported,
+    for (const item of (inventory.data?.lines || []).filter((row) => inPlant(row.location_code) &&
+      ["stockout", "below_safety", "reorder"].includes(row.status))) {
+      sourcing.push({ id: item.location_code + ":" + item.item_code, href: linkTo("inventory", { location: item.location_code, search: item.item_code }),
+        cells: [esc(item.item_code), esc(item.item_name), esc(item.location_code), esc(item.available + " " + item.uom + " available"), "—", "Review replenishment"] });
+    }
+    const follow = orders.rows.map(orderFollowUp).filter(Boolean);
+    for (const rows of [sourcing, replies, follow]) rows.sort((a, b) => dated(a.due, b.due) || byId(a, b));
+    const deliveries = follow.filter((row) => row.supply);
+    const quoteError = rfqs.error || quotations.error;
+    const orderError = pos.error || orders.error;
+    const stopsError = exceptions.error || quoteError || ((ctx.plant || ctx.locations.length) && (pos.error || requests.error));
+    const sourceError = reqs.error || requests.error || quoteError || inventory.error;
+    return {
+      metrics: {
+        auto: countMetric(ctx, "auto", current, "attention", "Open buying cases and RFQs awaiting send or award approval", stopsError),
+        source: countMetric(ctx, "source", sourcing, "requisitions", "Approved lines, live RFQ lines and low-stock item locations", sourceError),
+        quote: countMetric(ctx, "quote", replies, "drafts", "Reply drafts and latest entered quotes on RFQs that need review", quoteError),
+        follow: countMetric(ctx, "follow", follow, "orders", "Orders to dispatch, acknowledge, receive or resolve", orderError),
+      },
+      lists: {
+        attention: preview(["Record", "Item / case type", "Step", "Reason", "Wait / cutoff", "Owner / next step"], current, "Review case",
+          { error: stopsError, filter: (row, params) => !params.filter || row.key === params.filter }),
+        drafts: preview(["RFQ / quote revision", "Supplier", "Review reason", "Cutoff"], replies, "Open quotation request", { error: quoteError }),
+        orders: preview(["PO / version", "Supplier", "Earliest open due", "Current state", "Next action"], follow, "Review order",
+          { error: orderError, filter: (row, params) => !params.filter || row.supply && dateBucket(row.due, ctx.today) === params.filter }),
+        requisitions: preview(["Request line / item", "Item", "Plant", "Quantity", "Need by", "Next step"], sourcing, "Open record",
+          { error: sourceError, note: "Quantity is the requisition or RFQ quantity, or available stock for replenishment rows." }),
+      },
+      cards: {
+        reasons: chart("reasons", groups(ctx, current, "attention", (row) => [row.key]),
+          { horizontal: true, label: "Reason", unit: "Open cases", error: stopsError }),
+        risk: chart("risk", orderError && !deliveries.length ? [] : dateSeries(ctx, deliveries, "orders", (row) => row.due),
+          { label: "Earliest due", unit: "Orders with supply still due", error: orderError }),
+      },
+    };
+  }
+
+  const approvalRoutes = { request_approval: "requisitions", order_approval: "purchase-orders", award: "rfqs" };
+  const supplierKinds = new Set(["supplier.set_status", "supplier.set_bank", "supplier.approve_category"]);
+  const commercialKinds = new Set(["po.accept_variance", "po.supplier_price", "po.reduce_source", "invoice.release_block"]);
+  const decisionOutcomes = { approved: "Approved", rejected: "Rejected", returned: "Returned", closed: "Balance closed" };
+
+  function workingDecision(item, doc, reminder) {
+    const request = item.kind === "request_approval";
+    const order = item.kind === "order_approval";
+    const pending = doc?.approval?.steps.find((step) => step.status === "pending");
+    const line = doc?.lines.filter((line) => !["cancelled", "rejected", "closed"].includes(line.status))
+      .sort((a, b) => dated(a.need_by, b.need_by))[0];
+    return { id: item.kind + ":" + item.record, record: item.record, kind: item.kind_label, key: item.kind,
+      href: item.link.startsWith("#/") ? item.link : linkTo("decisions"),
+      request, order, award: item.kind === "award", doc, version: doc?.version ?? doc?.award_decision?.round,
+      plant: doc?.ship_to || doc?.delivery_location, amount: item.value, age: item.age_days,
+      due: dayKey(reminder?.case?.due_at), overdue: Boolean(reminder?.case?.overdue), needBy: line?.need_by || doc?.need_by,
+      item: line?.name || doc?.title, basis: request ? "Estimated value" : approvalRoutes[item.kind] ? "Including GST" : "",
+      reason: pending?.why || doc?.hold_reason || doc?.award_decision?.reason || item.detail || item.what,
+      owner: pending?.stand_in || pending?.name || doc?.award_decision?.approver_name };
+  }
+
+  async function approvalQueue(ctx) {
+    const [queue, reminders, work, runs] = await Promise.all([
+      read(ctx, "/api/decisions"), read(ctx, "/api/exceptions?kind=approval&mine=true"), read(ctx, "/api/workspace"),
+      ctx.role === "director" ? read(ctx, "/api/payment-runs") : {},
+    ]);
+    const items = queue.data?.items || [];
+    const records = (kind) => items.filter((item) => item.kind === kind).map((item) => item.record);
+    const sections = work.data?.sections || [];
+    const billSections = sections.filter((row) => ["bills_to_authorise", "bills_to_approve"].includes(row.key));
+    const billIds = [...new Set(billSections.flatMap((section) => section.rows.map((item) => item.link.split("/").at(-1))))];
+    const [reqs, pos, rfqs, payments, bills] = await Promise.all([
+      details(ctx.read, "requisitions", records("request_approval")),
+      details(ctx.read, "purchase-orders", records("order_approval")),
+      details(ctx.read, "rfqs", records("award")),
+      details(ctx.read, "payment-runs", (runs.data || []).filter((row) => row.status === "proposed").map((row) => row.id)),
+      details(ctx.read, "invoices", billIds),
+    ]);
+    const byRef = new Map([...reqs.rows, ...pos.rows, ...rfqs.rows].map((row) => [row.id, row]));
+    const billsById = new Map(bills.rows.map((row) => [row.id, row]));
+    const byReminder = new Map((reminders.data?.rows || []).map((row) => [row.ref, row]));
+    const rows = [];
+    const releases = new Set(sections.find((section) => section.key === "releases")?.rows.map((row) => "proposal " + row.id));
+    for (const item of items) {
+      // These decisions have a named approver in addition to a permission check.
+      if (item.kind === "payment_run.approve") continue;
+      if (item.kind === "invoice.release_block" && !releases.has(item.record)) continue;
+      const doc = byRef.get(item.record);
+      const canDecide = item.kind === "award" ? doc?.award_decision?.can_decide : doc?.approval?.can_act;
+      if (canDecide === false) continue;
+      const row = workingDecision(item, doc, byReminder.get(item.record));
+      if (row.plant ? inScope(ctx, row.plant) : !doc || inScope(ctx, row.plant)) rows.push(row);
+    }
+    if (!ctx.plant && !ctx.locations.length) {
+      for (const run of payments.rows.filter((run) => run.can_approve && String(run.proposed_by) !== String(ctx.me.user_id))) {
+        const name = run.steps.find((step) => !step.approved_at)?.name;
+        rows.push({ id: "payment:" + run.id, record: run.id, kind: "Payment run", href: linkTo("payments", { id: run.id }),
+          amount: run.total, due: run.run_date, basis: "Net payable", reason: "Scheduled bank run" + (name ? " · " + name : "") });
+      }
+    }
+    for (const section of billSections) {
+      for (const item of section.rows) {
+        const record = item.link.split("/").at(-1);
+        const bill = billsById.get(record);
+        rows.push({ id: "bill:" + item.id, record, kind: section.key === "bills_to_authorise" ? "Bill authorisation" : "Bill approval",
+          href: item.link, amount: bill?.total, basis: bill ? "Including GST" : "",
+          reason: [bill?.supplier, item.label].filter(Boolean).join(" · ") });
+      }
+    }
+    const today = queue.data?.as_of || work.data?.as_of || ctx.today;
+    rows.sort((a, b) => Number(Boolean(b.overdue)) - Number(Boolean(a.overdue)) || (b.age ?? -1) - (a.age ?? -1) ||
+      dated(a.needBy, b.needBy) || byId(a, b));
+    return { today, rows, reminderError: reminders.error, requestError: reqs.error || queue.error,
+      orderError: pos.error || queue.error, awardError: rfqs.error || queue.error, decisionError: queue.error,
+      error: queue.error || work.error || reminders.error || reqs.error || pos.error || rfqs.error || runs.error || payments.error || bills.error,
       supplier: items.filter((item) => supplierKinds.has(item.kind)) };
   }
 
-  function urgency(row, today) {
-    if (row.escalated) return 0;
-    if (row.due && row.due < today) return 1;
-    if (row.due === today) return 2;
-    return 3;
-  }
-
-  function decisionSort(role, today) {
-    return (a, b) => {
-      let tie = 0;
-      if (role === "plant_head") tie = dated(a.needBy, b.needBy);
-      if (role === "purchase_manager") tie = Number(Boolean(b.flags.length)) - Number(Boolean(a.flags.length));
-      if (role === "director" && a.basis === b.basis) {
-        const left = paise(a.amount);
-        const right = paise(b.amount);
-        if (left != null && right != null) tie = left > right ? -1 : left < right ? 1 : 0;
-      }
-      return urgency(a, today) - urgency(b, today) || (b.age ?? -1) - (a.age ?? -1) || tie || byId(a, b);
-    };
-  }
-
-  function adviceLine(row) {
-    const text = row.evidence.trim().split(/(?<=[.!?])\s+|\r?\n/, 1)[0];
-    const summary = text.length > 140 ? text.slice(0, 137).trimEnd() + "…" : text;
-    const parts = [row.flags.map((flag) => flag.label).join(" · "), summary].filter(Boolean);
-    return parts.length ? (row.advice ? UI.pill("AI", "ai", { dot: false }) + " " : "") + esc(tidyMoney(parts.join(" · ")))
-      : '<span class="cell-muted">Advice not available yet</span>';
-  }
-
-  function inbox(rows, today, notice) {
-    return preview(["Record / type / version", "Plant", "Amount and basis", "Decision due", "Waiting", "Advice / flag"],
+  function inbox(rows, error) {
+    return preview(["Record / type", "Plant", "Amount / basis", "Due / run date", "Waiting", "Decision context"],
       rows.map((row) => ({ ...row, cells: [esc(row.record + version(row.version)) + '<div class="cell-muted">' + esc(row.kind) + '</div>',
-        esc(row.plant || "—"), money(row.amount) + '<div class="cell-muted">' + esc(row.basis) + '</div>',
-        day(row.due), age(row.age), adviceLine(row)] })), "Review decision", { numeric: [2, 4], notice,
-        empty: "No decisions are waiting for you", filter: (row, params) => params.filter !== "overdue" || row.due && row.due < today,
-        filterLabel: (params) => params.filter === "overdue" ? "Overdue" : "" });
+        esc(row.plant || "—"), money(row.amount) + '<div class="cell-muted">' + esc(row.basis || "") + '</div>',
+        day(row.due), age(row.age), esc(tidyMoney(row.reason))] })), "Review decision", { numeric: [2, 4], error,
+        note: "Waiting is in working days. Dates come from approval reminders or the scheduled bank run.",
+        empty: "No decisions are waiting for you", filter: (row, params) => params.filter !== "overdue" || row.overdue });
   }
 
   async function recentDecisions(ctx) {
-    const broad = ctx.role === "director" || ctx.role === "purchase_manager";
-    const columns = ["Record / type" + (broad ? " / version" : ""), ...(broad ? ["Plant"] : []),
-      ...(ctx.role === "director" ? ["Amount and basis"] : []), "Outcome", "Decided on"];
-    const makeList = (rows, notice = "") => preview(columns, rows, "View decision", { notice, limit: broad ? 5 : 4,
-      numeric: ctx.role === "director" ? [2] : [], empty: "No purchasing decisions in this period" });
-    if (!ctx.me?.permissions?.includes("audit.view") || ctx.me.user_id == null) {
-      return makeList([], "Personal decision history is not available for this login.");
-    }
+    const [requests, orders] = await Promise.all([
+      read(ctx, "/api/requisitions"), ctx.role === "plant_head" ? {} : read(ctx, "/api/purchase-orders"),
+    ]);
+    const reqIds = (requests.data || []).filter((row) => !["draft", "cancelled", "withdrawn"].includes(row.status)).map((row) => row.id);
+    const poIds = (orders.data || []).filter((row) => inScope(ctx, row.ship_to) && row.status !== "draft").map((row) => row.id);
+    const [reqs, pos] = await Promise.all([details(ctx.read, "requisitions", reqIds), details(ctx.read, "purchase-orders", poIds)]);
+    const rows = [];
     const from = shift(ctx.today, 1 - ctx.period);
-    const query = new URLSearchParams({ actor_id: ctx.me.user_id, since: from + "T00:00:00+05:30", limit: 500 });
-    const audit = await ctx.read("/api/admin/audit?" + query);
-    const events = audit.filter((row) => row.actor_type === "user" &&
-      dayKey(row.at) <= ctx.today && Object.hasOwn(decisionActions, row.action));
-    const rows = events.flatMap((row) => {
-      const [route, kind, outcome] = decisionActions[row.action];
-      const plant = row.after?.ship_to_location || row.after?.location || "";
-      if (ctx.role !== "director" && route === "payments" || !inScope(ctx, plant)) return [];
-      const value = route === "purchase-orders" && paise(row.after?.taxable) != null ? money(row.after.taxable) + " before GST" : "—";
-      return [{ id: row.id, at: row.at, href: linkTo(route, { id: row.entity_id }),
-        cells: [esc(row.entity_id + " · " + kind + (broad ? version(row.after?.version) : "")), ...(broad ? [esc(plant || "—")] : []),
-          ...(ctx.role === "director" ? [value] : []), esc(outcome), esc(topbarWhen(row.at))] }];
-    }).sort((a, b) => Date.parse(b.at) - Date.parse(a.at) || byId(a, b));
-    const limited = audit.length === 500 ? "The audit feed returned its latest 500 events for this period." : "";
-    const locationGap = ctx.locations.length && events.some((row) => !row.after?.ship_to_location && !row.after?.location)
-      ? "Historical plant scope is not available yet for some decisions." : "";
-    return makeList(rows, [limited, locationGap].filter(Boolean).join(" "));
-  }
-
-  function requestBuckets(today) {
-    return [{ key: "past", label: "Past need-by", short: "Past", colour: colours.warning },
-      ...Array.from({ length: 7 }, (_, n) => {
-        const date = shift(today, n);
-        return { key: date, label: formatDate(date), short: new Date(date + "T00:00:00Z")
-          .toLocaleDateString(AppConfig.currencyLocale, { day: "numeric", month: "short", timeZone: "UTC" }) };
-      }), { key: "later", label: "Later" }, { key: "undated", label: "Undated", colour: colours.neutral }];
+    const recent = (value) => dayKey(value) >= from && dayKey(value) <= ctx.today;
+    for (const [route, docs, label] of [
+      ["requisitions", reqs.rows, "Requisition"], ["purchase-orders", pos.rows, "Purchase order"],
+    ]) {
+      for (const doc of docs.filter((row) => inScope(ctx, row.ship_to))) {
+        const add = (outcome, at, name, id) => rows.push({ id: doc.id + ":" + id, at, href: linkTo(route, { id: doc.id }),
+          cells: [esc(doc.id + version(doc.version) + " · " + label), esc(doc.ship_to || "—"), esc(name || "—"),
+            esc(decisionOutcomes[outcome]), esc(topbarWhen(at))] });
+        for (const step of doc.approval.steps.filter((row) => recent(row.acted_at) && Object.hasOwn(decisionOutcomes, row.status))) {
+          add(step.status, step.acted_at, step.stand_in || step.name, step.step);
+        }
+        for (const close of (doc.closure?.short_closes || []).filter((row) => row.status === "closed" && recent(row.decided_at))) {
+          add(close.status, close.decided_at, close.approver, "close:" + close.id);
+        }
+      }
+    }
+    rows.sort((a, b) => Date.parse(b.at) - Date.parse(a.at) || byId(a, b));
+    return preview(["Record / type", "Plant", "Approval owner", "Outcome", "Decided on"], rows, "View decision", {
+      error: requests.error || orders.error || reqs.error || pos.error, empty: "No completed purchasing approvals in this period",
+      note: ctx.role === "plant_head" ? "Latest requisition approval steps at your plants." :
+        "Latest requisition and PO approval steps in this scope, including short closes.",
+    });
   }
 
   function plantModel(ctx, model, queue) {
-    const { today, rows, partial } = queue;
-    const latest = shift(today, 6);
-    const requestBucket = (row) => !row.needBy ? "undated" : row.needBy < today ? "past" : row.needBy > latest ? "later" : row.needBy;
-    const urgent = (row) => Boolean(row.needBy && row.needBy <= latest);
-    const requests = distinct(rows.filter((row) => row.request).map((row) => ({ ...row, id: row.record })))
-      .sort((a, b) => dated(a.needBy, b.needBy) || byId(a, b));
-    const all = preview(["Request", "Requester", "Item", "Need by", "Need-check flag"], requests.map((row) => ({
-      ...row, cells: [esc(row.record), esc(row.doc.requested_by || "—"), esc(row.item || "—"), day(row.needBy), "Not available yet"],
-    })), "Review request", { empty: "No eligible requests in this need-by range",
-      filter: (row, params) => params.filter ? requestBucket(row) === params.filter : urgent(row),
-      filterLabel: (params) => requestBuckets(today).find((bucket) => bucket.key === params.filter)?.label ||
-        "Need by " + formatDate(latest) + " or earlier" });
-    const urgentRows = all.rows.filter(urgent);
-    const complete = !partial && ctx.locations.length;
-    const dueComplete = complete && !queue.unsupported && rows.every((row) => row.due);
-    model.metrics.overdue = metric(ctx, "overdue", dueComplete ? rows.filter((row) => row.due < today).length : null,
-      "inbox", "Eligible steps due before today", { filter: "overdue" });
-    model.metrics.urgent = metric(ctx, "urgent", complete ? urgentRows.length : null, "urgentList", "Eligible requests due by " + formatDate(latest));
-    model.lists.urgentList = { ...all, rows: urgentRows, fullCohort: all.rows, notice: complete ? "" : "Plant-scoped eligibility is not available for some requests." };
-    model.cards.needBy = complete ? chart("needBy", requestBuckets(today).map((bucket) => {
-      const count = requests.filter((row) => requestBucket(row) === bucket.key).length;
-      return { ...bucket, size: count, text: String(count), href: drill(ctx, "urgentList", { filter: bucket.key }) };
-    }), { label: "Need by", unit: "Eligible purchase requisitions" }) :
-      gapCard("needBy", "The plant or current requisition eligibility is unavailable.");
+    const latest = shift(ctx.today, 7);
+    const requests = queue.rows.filter((row) => row.request).sort((a, b) => dated(a.needBy, b.needBy) || byId(a, b));
+    const urgent = (row) => row.needBy && row.needBy <= latest;
+    model.metrics.overdue = countMetric(ctx, "overdue", queue.rows.filter((row) => row.overdue), "inbox",
+      "Open approval reminders marked overdue", queue.reminderError || queue.decisionError, { filter: "overdue" });
+    model.metrics.urgent = countMetric(ctx, "urgent", requests.filter(urgent), "urgentList",
+      "Your pending requests due by " + formatDate(latest), queue.requestError, { filter: "urgent" });
+    model.lists.urgentList = preview(["Request", "Requester", "Item", "Need by", "Priority"], requests.map((row) => ({
+      ...row, cells: [esc(row.record), esc(row.doc?.requested_by || "—"), esc(row.item || "—"), day(row.needBy), esc(row.doc?.priority || "—")],
+    })), "Review request", { error: queue.requestError, note: "Pending requests assigned to you, earliest need-by first.",
+      filter: (row, params) => !params.filter || (params.filter === "urgent" ? urgent(row) : dateBucket(row.needBy, ctx.today) === params.filter),
+      filterLabel: (params) => params.filter === "urgent" ? "Due within 7 days or overdue" : params.filter });
+    model.cards.needBy = chart("needBy", queue.requestError && !requests.length ? [] : dateSeries(ctx, requests, "urgentList", (row) => row.needBy),
+      { label: "Need by", unit: "Pending requisitions assigned to you", error: queue.requestError });
   }
 
-  async function supplierList(ctx, proposals) {
-    const eligible = ctx.me?.permissions?.includes("supplier.activate");
-    let candidates = [];
-    if (eligible) {
-      const results = await Promise.allSettled(["draft", "prospect"].map((status) => ctx.read("/api/vendors?status=" + status)));
-      const found = await batches(results.flatMap((result) => result.value || []).filter((supplier) => supplier.identity_checked),
-        (supplier) => readDoc(ctx, "vendors", supplier.id));
-      candidates = found.rows.filter((vendor) => vendor.can_activate && vendor.identity_checked && vendor.documents?.ok)
-        .map((vendor) => ({ id: vendor.id, href: linkTo("vendors", { id: vendor.id }), cells: [esc(vendor.name), "Ready for activation", "—", "—"] }))
-        .sort(byId);
+  async function managerModel(ctx, model, queue, vendors) {
+    const waiting = queue.rows.filter((row) => row.order && row.doc);
+    const controls = await Promise.all(waiting.map((row) =>
+      read(ctx, "/api/purchase-orders/" + encodeURIComponent(row.record) + "/buying-decision")));
+    const flags = waiting.map((row, index) => {
+      const doc = row.doc;
+      const buying = controls[index].data;
+      const current = buying?.version === doc.version ? buying : null;
+      const reasons = [
+        doc.hold_reason ? "Order on hold" : "",
+        current?.comparison.some((line) => line.qualifying_count < line.minimum) ? "Too few qualifying quotations" : "",
+        current?.override_reason ? "Supplier selection overridden" : "",
+      ].filter(Boolean);
+      if (!reasons.length) reasons.push("PO approval");
+      return { ...row, reasons, cells: [esc(row.record + version(row.version)), esc(doc.supplier), money(doc.taxable),
+        esc(tidyMoney(doc.hold_reason || reasons.join(" · "))), esc(row.owner || doc.waiting_for || "—")] };
+    });
+    const commercial = queue.rows.filter((row) => commercialKinds.has(row.key)).map((row) => ({
+      ...row, reasons: [row.kind], cells: [esc(row.record), "—", money(row.amount), esc(tidyMoney(row.reason)), "—"],
+    }));
+    const reviews = [...flags, ...commercial];
+    const supplier = queue.supplier.map((item) => ({ id: item.record, href: item.link,
+      cells: [esc(item.what), esc(item.kind_label), age(item.age_days)] }));
+    for (const vendor of (vendors.data || []).filter((row) => ["draft", "prospect"].includes(row.status))) {
+      const state = !vendor.identity_checked && vendor.status === "prospect" ? "Identity check pending" : "Onboarding review";
+      supplier.push({ id: vendor.id, href: linkTo("vendors", { id: vendor.id }), cells: [esc(vendor.name),
+        esc(state + (vendor.open_flags ? " · " + plural(vendor.open_flags, "open flag") : "")), "—"] });
     }
-    const rows = [...proposals.map((item) => ({ id: item.record, due: dayKey(item.due_at), age: item.age_days, href: linkTo("decisions"),
-      cells: [esc(item.what), esc(item.kind_label), age(item.age_days), day(dayKey(item.due_at))] })), ...candidates];
-    const overdue = (row) => Number(Boolean(row.due && row.due < ctx.today));
-    rows.sort((a, b) => overdue(b) - overdue(a) || (b.age ?? -1) - (a.age ?? -1) || byId(a, b));
-    return preview(["Supplier", "Decision / reason", "Waiting", "Decision due"], rows, "Review supplier decision",
-      { numeric: [2], notice: "Named supplier steps and complete due dates are not available yet. These are eligible proposals and activation candidates." });
+    const error = queue.orderError || controls.find((result) => result.error)?.error;
+    const supplierError = vendors.error || queue.decisionError;
+    model.metrics.flagged = countMetric(ctx, "flagged", reviews, "flaggedList", "Pending PO approvals and commercial proposals in your inbox", error);
+    model.metrics.supplier = countMetric(ctx, "supplier", supplier, "suppliers", "Supplier proposals and suppliers still in onboarding", supplierError);
+    model.lists.flaggedList = preview(["Record / version", "Supplier", "Value", "Review reason", "Approval owner"], reviews, "Open review",
+      { numeric: [2], error, note: "Order values are before GST. Proposal values use the amount on the decision record.",
+        filter: (row, params) => !params.filter || row.reasons.includes(params.filter), filterLabel: (params) => params.filter });
+    model.lists.suppliers = preview(["Supplier / proposal", "Review reason", "Waiting"], supplier, "Review supplier",
+      { numeric: [2], error: supplierError });
+    const orderFlags = flags.length ? flags : commercial;
+    model.cards.flags = chart("flags", groups(ctx, orderFlags, "flaggedList", (row) => row.reasons),
+      { horizontal: true, label: "Review reason", unit: flags.length ? "Pending orders per reason" : "Commercial proposals per reason", error });
   }
 
-  async function managerModel(ctx, model, queue) {
-    const orders = queue.rows.filter((row) => row.order);
-    const flagged = orders.filter((row) => row.flags.length).map((row) => ({ ...row,
-      cells: [esc(row.record + version(row.version)), esc(row.doc.supplier || "—"), money(row.doc.taxable),
-        esc(tidyMoney(row.flags.map((flag) => flag.detail || flag.label).join(" · "))), day(row.due)] }));
-    flagged.sort((a, b) => Number(urgency(a, queue.today) > 1) - Number(urgency(b, queue.today) > 1) ||
-      (b.age ?? -1) - (a.age ?? -1) || byId(a, b));
-    const complete = !queue.partial && orders.every((row) => row.controls);
-    const flagGroups = new Map();
-    for (const row of flagged) for (const flag of row.flags) {
-      const group = flagGroups.get(flag.key) || { ...flag, count: 0 };
-      group.count++;
-      flagGroups.set(flag.key, group);
-    }
-    model.metrics.flagged = metric(ctx, "flagged", complete ? flagged.length : null, "flaggedList", "Eligible PO versions with an open commercial flag");
-    model.metrics.supplier = metric(ctx, "supplier", null, "suppliers", "Assigned, eligible supplier decision steps");
-    model.lists.flaggedList = preview(["PO / version", "Supplier", "Value before GST", "Open flag", "Decision due"], flagged,
-      "Review order controls", { numeric: [2], notice: complete ? "" : "Some current PO buying controls are unavailable.",
-        filter: (row, params) => !params.filter || row.flags.some((flag) => flag.key === params.filter),
-        filterLabel: (params) => flagGroups.get(params.filter)?.label || "" });
-    model.lists.suppliers = await supplierList(ctx, queue.supplier);
-    model.cards.flags = complete ? chart("flags", [...flagGroups.values()].sort((a, b) => b.count - a.count || a.label.localeCompare(b.label))
-      .slice(0, 5).map((flag) => ({ label: flag.label, size: flag.count, text: String(flag.count),
-        href: drill(ctx, "flaggedList", { filter: flag.key }) })), { horizontal: true, label: "Commercial flag", unit: "Eligible PO versions per flag" }) :
-      gapCard("flags", "Current unresolved commercial flags or quotation comparison are unavailable for part of the eligible queue.");
-  }
-
-  async function directorModel(ctx, model, queue) {
-    const orders = distinct(queue.rows.filter((row) => row.order).map((row) => ({ ...row,
-      id: row.record + ":" + row.version, value: paise(row.doc.taxable),
-      cells: [esc(row.record + version(row.version)), esc(row.plant || "Plant unavailable"),
-        esc(row.doc.supplier || "—"), money(row.doc.taxable), day(row.due)] })));
-    const complete = !queue.ordersPartial && orders.every((row) => row.value != null && row.version != null);
-    const total = complete ? orders.reduce((sum, row) => sum + row.value, 0n) : null;
+  function directorModel(ctx, model, queue, coverage, tower) {
+    const buying = queue.rows.filter((row) => row.order || row.award).map((row) => ({
+      ...row, value: paise(row.amount), cells: [esc(row.record + version(row.version)), esc(row.plant || "Unassigned"),
+        esc(row.kind), money(row.amount), age(row.age)],
+    }));
+    const total = buying.reduce((sum, row) => sum + (row.value ?? 0n), 0n);
     const byPlant = new Map();
-    for (const row of orders) {
-      const group = byPlant.get(row.plant) || { value: 0n, plants: [row.plant], label: row.plant || "Plant unavailable" };
-      group.value += row.value ?? 0n;
-      byPlant.set(row.plant, group);
+    for (const row of buying) {
+      const plant = row.plant || "Unassigned";
+      byPlant.set(plant, (byPlant.get(plant) || 0n) + (row.value ?? 0n));
     }
-    const ranked = [...byPlant.values()].filter((row) => row.plants[0])
-      .sort((a, b) => a.value === b.value ? a.label.localeCompare(b.label) : a.value > b.value ? -1 : 1);
-    const top = ranked.slice(0, 6);
-    if (ranked.length > 6) top.push({ label: "Other", plants: ranked.slice(6).flatMap((row) => row.plants),
-      value: ranked.slice(6).reduce((sum, row) => sum + row.value, 0n) });
-    if (byPlant.has("")) top.push(byPlant.get(""));
-    const selectedPlants = (params) => {
-      if (!params.plants) return null;
-      try {
-        const plants = JSON.parse(params.plants);
-        return Array.isArray(plants) ? plants : [];
-      } catch { return []; }
-    };
-    model.metrics.value = metric(ctx, "value", total == null ? null : AutomatedReportView.money(total), "plantValue", "Distinct eligible PO versions · Before GST");
-    model.lists.plantValue = preview(["Order / version", "Plant", "Supplier", "Value before GST", "Decision due"], orders, "Review decision",
-      { numeric: [3], filter: (row, params) => selectedPlants(params)?.includes(row.plant) ?? true,
-        filterLabel: (params) => selectedPlants(params)?.map((plant) => plant || "Plant unavailable").join(" · ") || "",
-        notice: complete ? "" : "Complete version-bound INR order values are not available yet." });
-    model.cards.plantValue = complete ? chart("plantValue", top.map((group) => ({
-      label: group.label, size: Number(group.value), text: AutomatedReportView.money(group.value),
-      href: drill(ctx, "plantValue", { plants: JSON.stringify(group.plants) }),
-    })), { horizontal: true, label: "Plant", unit: "INR before GST" }) :
-      gapCard("plantValue", "Complete version-bound INR order values are not available yet.");
-    model.metrics.delayed = metric(ctx, "delayed", null, "issues", "Overdue approval steps with eligible coverage");
-    model.metrics.gaps = metric(ctx, "gaps", null, "issues", "Pending approval steps with no eligible owner");
-    const scopes = ctx.plant ? [ctx.plant] : ctx.locations.length ? ctx.locations : [""];
-    const coverage = await Promise.allSettled(scopes.map((plant) => ProcurementOverviewView.approvalCoverage({ getJSON: ctx.read }, plant)));
-    const issues = coverage.flatMap((result) => result.value?.rows || []).map((row) => ({
-      id: row.kind + ":" + row.ref, routing: row.kind === "order", age: row.age_days, href: row.link,
-      cells: [esc(row.ref) + '<div class="cell-muted">' + esc(row.status) + '</div>', esc(row.plant || "—"), age(row.age_days),
-        esc(row.case?.assignee_name || row.owner || "—"), esc(tidyMoney(row.reason))],
-    })).sort((a, b) => Number(b.routing) - Number(a.routing) || b.age - a.age || byId(a, b));
-    model.lists.issues = preview(["Record / step", "Plant", "Oldest wait", "Owner / coverage", "Reason"], distinct(issues),
-      "Open control issue", { numeric: [2], notice: "This preview shows documented reminders and routing holds. Complete approval deadlines and eligible coverage are not available yet." });
-    model.cards.pipeline = gapCard("pipeline", "Stage records are available. A shared case ID and owning plant across stages are not available yet.",
-      linkTo("procurement-overview", { plant: ctx.plant }));
+    const orderError = queue.orderError || queue.awardError;
+    model.metrics.value = metric(ctx, "value", buying.length || !orderError ? AutomatedReportView.money(total) : null,
+      "plantValue", "Pending order and award approval values, including GST", {}, orderError);
+    model.lists.plantValue = preview(["Record / version", "Plant", "Type", "Value including GST", "Waiting"], buying, "Review decision",
+      { numeric: [3, 4], filter: (row, params) => !params.filter || (row.plant || "Unassigned") === params.filter,
+        filterLabel: (params) => params.filter, error: orderError });
+    model.cards.plantValue = chart("plantValue", [...byPlant].map(([plant, value]) => ({
+      label: plant, size: Number(value), text: AutomatedReportView.money(value), href: drill(ctx, "plantValue", { filter: plant }),
+    })), { horizontal: true, label: "Plant", unit: "Pending order and award value including GST", error: orderError });
+    const issues = coverage.rows.map((row) => ({ ...row, id: row.kind + ":" + row.ref, href: row.link,
+      cells: [esc(row.ref), esc(row.plant || "—"), age(row.age_days), esc(row.owner), esc(tidyMoney(row.reason))] }));
+    const issueMetric = (key, field, note) => countMetric(ctx, key, issues.filter((row) => row[field]), "issues", note,
+      coverage.error, { filter: field });
+    model.metrics.delayed = issueMetric("delayed", "delayed", "Open requisitions with an approval reminder");
+    model.metrics.gaps = issueMetric("gaps", "routing", "PO drafts held because nobody may approve");
+    model.lists.issues = preview(["Record", "Plant", "Waiting", "Approval owner", "Status / reason"], issues,
+      "Open approval", { numeric: [2], error: coverage.error, note: "Open requisition and PO stages, including reminders and routing holds.",
+        filter: (row, params) => !params.filter || row[params.filter] === true });
+    model.cards.pipeline = chart("pipeline", (tower.data?.stages || []).map((stage) => ({
+      label: stage.title, size: stage.count, text: String(stage.count),
+      href: linkTo("procurement-overview", { stage: stage.stage, plant: ctx.plant }),
+    })), { horizontal: true, label: "Stage", unit: "Open records at each stage", note: "Each stage counts its own records in the selected plants.",
+      error: tower.error });
   }
 
   async function approverModel(ctx) {
-    let queue;
-    if (ctx.role === "plant_head" && !ctx.locations.length) queue = { rows: [], today: ctx.today, partial: true, unsupported: true, supplier: [] };
-    else queue = await approvalQueue(ctx);
-    ctx.today = queue.today || ctx.today;
-    queue.rows.sort(decisionSort(ctx.role, ctx.today));
-    const notice = queue.partial || queue.unsupported
-      ? "Some decision types or current step eligibility are not available yet." : "";
+    const api = { getJSON: ctx.read };
+    const scopes = ctx.plant ? [ctx.plant] : ctx.locations.length ? ctx.locations : [""];
+    const [queue, recent, vendors, coverage, tower] = await Promise.all([
+      approvalQueue(ctx), recentDecisions(ctx),
+      ctx.role === "purchase_manager" ? read(ctx, "/api/vendors") : {},
+      ctx.role === "director" ? ProcurementOverviewView.coverageFor(api, scopes) : null,
+      ctx.role === "director" ? ProcurementOverviewView.towerFor(api, scopes) : null,
+    ]);
+    ctx.today = queue.today;
     const model = {
-      metrics: { awaiting: metric(ctx, "awaiting", notice ? null : queue.rows.length, "inbox", "Current steps assigned and eligible for your decision") },
-      lists: { inbox: inbox(queue.rows, ctx.today, notice), recent: await recentDecisions(ctx).catch(() =>
-        preview(["Record", "Outcome", "Decided on"], [], "View decision", { notice: "Personal decision history could not load." })) },
+      metrics: { awaiting: countMetric(ctx, "awaiting", queue.rows, "inbox", "Current decisions and assigned bills", queue.error) },
+      lists: { inbox: inbox(queue.rows, queue.error), recent },
       cards: {},
     };
     if (ctx.role === "plant_head") plantModel(ctx, model, queue);
-    if (ctx.role === "purchase_manager") await managerModel(ctx, model, queue);
-    if (ctx.role === "director") await directorModel(ctx, model, queue);
+    if (ctx.role === "purchase_manager") await managerModel(ctx, model, queue, vendors);
+    if (ctx.role === "director") directorModel(ctx, model, queue, coverage, tower);
     return model;
   }
 
@@ -551,7 +572,7 @@
         jobs.map((key) => '<option value="' + esc(key) + '"' + (key === ctx.role ? ' selected' : '') + '>' + esc(WorkViews.label(key)) + '</option>').join("") +
         '</select></label>' : "") + '<button type="submit" class="btn btn-sm">Apply</button>';
     const scope = ctx.plant || (ctx.locations.length ? ctx.locations.join(" · ") :
-      ctx.role === "plant_head" ? "Plant assignment not available yet" : ctx.role === "director" ? "All authorised plants" : "Assigned procurement scope");
+      ctx.role === "plant_head" ? "Assigned decisions" : ctx.role === "director" ? "All authorised plants" : "Assigned procurement scope");
     const overview = ["plant_head", "director"].includes(ctx.role) ? link(linkTo("procurement-overview", { plant: ctx.plant }), "Procurement Overview", "btn btn-sm") : "";
     return '<header class="page-header page-header-row buy-header"><div><h1>' + esc(role.title) +
       '</h1><p>' + esc(role.job + " · " + scope) + ' <span data-buy-freshness></span></p></div><div class="page-actions">' +
@@ -580,11 +601,14 @@
     mountStyles();
     const params = typeof Router !== "undefined" ? Router.context?.params || {} : {};
     const period = Object.hasOwn(periods, params.period) ? Number(params.period) : 7;
-    const queriedAt = [];
-    const read = async (url) => {
-      const data = await context.api.getJSON(url);
-      queriedAt.push(Date.now());
-      return data;
+    let loaded = false;
+    const requests = new Map();
+    const read = (url) => {
+      if (!requests.has(url)) requests.set(url, context.api.getJSON(url).then((data) => {
+        loaded = true;
+        return data;
+      }));
+      return requests.get(url);
     };
     const ctx = { ...context, params, period, read, today: businessToday() };
     Object.assign(ctx, activeLocations(ctx));
@@ -597,7 +621,7 @@
     const grid = host.querySelector("[data-buy-grid]");
     if (!params.queue) layout(grid, role);
     host.onclick = (event) => {
-      const anchor = event.target.closest('a[href^="#/"]') || event.target.closest("[data-buy-number]")?.closest("tr")?.querySelector("a");
+      const anchor = event.target.closest('a[href^="#/"]') || event.target.closest("[data-buy-record]")?.querySelector("a");
       if (!anchor || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
       const target = anchor.getAttribute("href");
       if (!target?.startsWith("#/")) return;
@@ -637,7 +661,7 @@
         });
       }
       const freshness = host.querySelector("[data-buy-freshness]");
-      freshness.textContent = queriedAt.length ? " · Data last updated " + topbarWhen(new Date(Math.min(...queriedAt)).toISOString()) : " · Data last updated not available yet";
+      freshness.textContent = loaded ? " · As of " + formatDate(ctx.today) : "";
       UI.enhanceTables(grid);
       if (scrollPositions.has(place)) window.scrollTo(0, scrollPositions.get(place));
     } catch (error) {

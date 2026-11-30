@@ -359,3 +359,11 @@ a.stage:hover { background: var(--color-hover); color: var(--color-text); }
   .stage-meta { max-width: 120px; }
   .decision-bar.is-sticky { position: static; }
 }
+
+/* Dashboards: a narrow card never squeezes a column to one letter per line. Words wrap whole, and a table that
+   still does not fit scrolls inside its card (fitTables marks it is-scroll). */
+.role-dashboard :is(.data-table, .table) td { overflow-wrap: break-word; word-break: normal; }
+.role-dashboard :is(.data-table, .table) th { white-space: nowrap; }
+.role-dashboard :is(.data-table, .table) td :is(.btn, button, a.btn) { white-space: nowrap; }
+/* the first column holds the document number (PO-CKN-2627-00004): one line, never split at its hyphens */
+.role-dashboard :is(.data-table, .table) td:first-child { white-space: nowrap; }

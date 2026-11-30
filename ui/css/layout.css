@@ -25,7 +25,7 @@
   color: var(--sidebar-fg-strong);
   --brand-accent: var(--sidebar-accent);
 }
-.brand { display: flex; align-items: center; gap: var(--space-2); font-size: var(--text-2xl); font-weight: 700; letter-spacing: -0.05em; }
+.brand { text-decoration: none; display: flex; align-items: center; gap: var(--space-2); font-size: var(--text-2xl); font-weight: 700; letter-spacing: -0.05em; }
 .brand:hover { text-decoration: none; }
 .wordmark > span { font-weight: 430; }
 .brandmark { position: relative; width: 33px; height: 34px; flex: none; }

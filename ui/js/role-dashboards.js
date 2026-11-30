@@ -87,6 +87,6 @@ window.RoleDashboards = (() => {
   return {
     register(roleKey, spec) { dashboards.set(roleKey, spec); },
     has(roleKey) { return dashboards.has(roleKey); },
-    render(roleKey, host, ctx) { return dashboards.get(roleKey)?.render(host, ctx); },
+    render(roleKey, host, ctx) { host.classList.add("role-dashboard"); return dashboards.get(roleKey)?.render(host, ctx); },
   };
 })();

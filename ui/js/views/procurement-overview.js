@@ -25,90 +25,70 @@ const ProcurementOverviewView = (() => {
       : UI.errorState({ title: `Unable to load ${what}`, text: "Reload the page to try again." });
   }
 
-  async function plantExceptions(api, stages, path, kind) {
-    const rows = [];
-    let partial = false;
-    for (let index = 0; index < stages.length; index += 8) {
-      const batch = await Promise.allSettled(stages.slice(index, index + 8).map(async (stage) => {
-        const doc = await api.getJSON(`/api/${path}/${encodeURIComponent(stage.id)}`);
-        const step = doc.approval?.steps?.find((item) => item.status === "pending" && item.reminded_at);
-        if (kind === "approval" && step) return { ...stage, ref: stage.id, kind, status: "Approval reminder",
-          owner: step.stand_in || step.name, reason: `Reminded on ${formatDate(step.reminded_at)}`, plant: stage.location };
-        if (kind === "order" && doc.hold_reason?.startsWith("Nobody may approve it:")) return { ...stage,
-          ref: stage.id, kind, status: "Routing gap", owner: "Approval rules administrator", reason: doc.hold_reason, plant: stage.location };
-        return null;
-      }));
-      partial ||= batch.some((result) => result.status === "rejected");
-      rows.push(...batch.map((result) => result.value).filter(Boolean));
-    }
-    return { rows, partial };
-  }
-
-  async function approvalCoverage(api, location = "") {
-    const reads = [api.getJSON(source("/request_approval", location)), api.getJSON(source("/po_approval", location)), api.getJSON("/api/decisions")];
-    if (!location) reads.push(api.getJSON("/api/exceptions?kind=approval"), api.getJSON("/api/exceptions?kind=order"));
-    const [requests, orders, decisions, delays, gaps] = await Promise.allSettled(reads);
-    const data = (result) => result.status === "fulfilled" ? result.value : null;
-    const requestById = new Map((data(requests)?.rows || []).map((row) => [row.id, row]));
-    const orderById = new Map((data(orders)?.rows || []).map((row) => [row.id, row]));
-    const personal = data(decisions)?.items.filter((item) => (
-      item.kind === "request_approval" && requestById.has(item.record) || item.kind === "order_approval" && orderById.has(item.record)
-    ));
-    let partial = [requests, orders].some((result) => result.status === "rejected");
-    let rows;
-    if (location) {
-      const results = await Promise.all([
-        plantExceptions(api, [...requestById.values()], "requisitions", "approval"),
-        plantExceptions(api, [...orderById.values()], "purchase-orders", "order"),
-      ]);
-      rows = results.flatMap((result) => result.rows);
-      partial ||= results.some((result) => result.partial);
-    } else {
-      rows = [[delays, requestById, "Approval reminder"], [gaps, orderById, "Routing gap"]].flatMap(([result, byId, status]) =>
-        (data(result)?.rows || []).filter((item) => byId.has(item.ref)).map((item) => ({ ...item, status, plant: byId.get(item.ref).location })));
-      partial ||= [delays, gaps].some((result) => result.status === "rejected");
-    }
-    rows.sort((a, b) => Number(b.kind === "order") - Number(a.kind === "order") ||
-      b.age_days - a.age_days || a.ref.localeCompare(b.ref));
-    return { rows, personal, partial };
-  }
-
-  async function towerFor(api, locations) {
-    const views = await Promise.all(locations.map((plant) => api.getJSON(source("", plant))));
-    if (views.length === 1) return views[0];
-    const stages = new Map();
-    views.flatMap((view) => view.stages).forEach((stage) => {
-      const total = stages.get(stage.stage) || { ...stage, count: 0, valuePaise: 0n, buckets: {}, by_location: {}, oldest_days: 0 };
-      total.count += stage.count;
-      const value = AutomatedReportView.paise(stage.value);
-      total.valuePaise = value == null || total.valuePaise == null ? null : total.valuePaise + value;
-      total.oldest_days = Math.max(total.oldest_days, stage.oldest_days);
-      for (const bucket of Object.keys(buckets)) total.buckets[bucket] = (total.buckets[bucket] || 0) + (stage.buckets[bucket] || 0);
-      Object.assign(total.by_location, stage.by_location);
-      stages.set(stage.stage, total);
-    });
-    return { as_of: views[0].as_of, locations, stages: [...stages.values()] };
-  }
-
-  async function coverageFor(api, locations) {
-    const results = await Promise.all(locations.map((plant) => approvalCoverage(api, plant)));
-    return {
-      rows: results.flatMap((result) => result.rows).sort((a, b) => Number(b.kind === "order") - Number(a.kind === "order") ||
-        b.age_days - a.age_days || a.ref.localeCompare(b.ref)),
-      personal: results.every((result) => result.personal != null) ? results.flatMap((result) => result.personal) : undefined,
-      partial: results.some((result) => result.partial),
-    };
+  function read(api, url) { return AutomatedReportView.read((path) => api.getJSON(path), url); }
+  function readDetails(api, path, rows) {
+    return AutomatedReportView.details((url) => api.getJSON(url), path, rows.map((row) => row.id));
   }
 
   async function stageFor(api, stage, locations, bucket) {
-    const results = await Promise.all(locations.map((plant) => api.getJSON(source("/" + stage, plant, bucket))));
-    return { ...results[0], rows: results.flatMap((result) => result.rows).sort((a, b) => b.age_days - a.age_days || a.id.localeCompare(b.id)) };
+    const results = await Promise.all(locations.map((plant) => read(api, source("/" + stage, plant, bucket))));
+    const views = results.flatMap((result) => result.data ? [result.data] : []);
+    const rows = views.flatMap((view) => view.rows).sort((a, b) => b.age_days - a.age_days || a.id.localeCompare(b.id));
+    return { ...views[0], rows, error: results.find((result) => result.error)?.error };
+  }
+
+  async function coverageFor(api, locations) {
+    const [requests, orders, decisions] = await Promise.all([
+      stageFor(api, approvalStages[0], locations), stageFor(api, approvalStages[1], locations), read(api, "/api/decisions"),
+    ]);
+    const [requestDocs, orderDocs] = await Promise.all([
+      readDetails(api, "requisitions", requests.rows), readDetails(api, "purchase-orders", orders.rows),
+    ]);
+    const personal = decisions.data?.items.filter((item) =>
+      (item.kind === "request_approval" ? requests.rows : item.kind === "order_approval" ? orders.rows : [])
+        .some((row) => row.id === item.record));
+    const rows = [[requests.rows, requestDocs.rows, "request"], [orders.rows, orderDocs.rows, "order"]]
+      .flatMap(([stages, docs, kind]) => {
+        const byId = new Map(docs.map((doc) => [doc.id, doc]));
+        return stages.map((stage) => {
+          const doc = byId.get(stage.id);
+          const step = doc?.approval.steps.find((item) => item.status === "pending");
+          const delayed = Boolean(step?.reminded_at);
+          const routing = kind === "order" && Boolean(doc?.hold_reason?.startsWith("Nobody may approve it:"));
+          const status = routing ? "Routing gap" : delayed ? "Approval reminder" : doc?.status === "draft"
+            ? "Draft order" : "Awaiting approval";
+          const reason = doc?.hold_reason || (delayed ? `Reminded on ${formatDate(step.reminded_at)}` : step?.why || status);
+          return { ...stage, ref: stage.id, plant: stage.location, kind, delayed, routing, status,
+            owner: step?.stand_in || step?.name || doc?.waiting_for || (routing ? "Approval rules administrator" : "—"), reason };
+        });
+      }).sort((a, b) => Number(b.routing) - Number(a.routing) || Number(b.delayed) - Number(a.delayed) ||
+        b.age_days - a.age_days || a.ref.localeCompare(b.ref));
+    return { rows, personal, error: requests.error || orders.error || requestDocs.error || orderDocs.error,
+      personalError: decisions.error };
+  }
+
+  async function towerFor(api, locations) {
+    const results = await Promise.all(locations.map((plant) => read(api, source("", plant))));
+    const views = results.flatMap((result) => result.data ? [result.data] : []);
+    const error = results.find((result) => result.error)?.error;
+    if (views.length <= 1) return { data: views[0], error };
+    const stages = new Map();
+    for (const stage of views.flatMap((view) => view.stages)) {
+      const total = stages.get(stage.stage) || { ...stage, count: 0, valuePaise: 0n, buckets: {}, by_location: {}, oldest_days: 0 };
+      total.count += stage.count;
+      total.valuePaise += AutomatedReportView.paise(stage.value);
+      total.oldest_days = Math.max(total.oldest_days, stage.oldest_days);
+      for (const bucket of Object.keys(buckets)) total.buckets[bucket] = (total.buckets[bucket] || 0) + stage.buckets[bucket];
+      Object.assign(total.by_location, stage.by_location);
+      stages.set(stage.stage, total);
+    }
+    return { data: { as_of: views[0].as_of, locations, stages: [...stages.values()] }, error };
   }
 
   function table(columns, rows, empty) {
     if (!rows.length) return UI.emptyState({ title: empty, compact: true });
     return `<div class="table-wrap"><table class="data-table"><thead><tr>${columns.map((label) => `<th scope="col">${label}</th>`).join("")}</tr></thead>
-      <tbody>${rows.map((cells) => `<tr>${cells.map((cell) => `<td>${cell}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
+      <tbody>${rows.map((cells) => `<tr data-overview-row>${cells.map((cell) => `<td>${cell}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
   }
 
   function record(link, label) {
@@ -142,14 +122,15 @@ const ProcurementOverviewView = (() => {
   }
 
   function renderCoverage(data, director) {
-    const personal = data.personal == null ? "" : `<p class="u-mb-3"><a href="#/decisions">${esc(plural(data.personal.length, "request or order approval"))} awaiting you in this scope</a></p>`;
-    return UI.card({ title: "Approval Coverage", cls: "u-mt-4", sub: "Approval reminders and order routing gaps in the records available to you.",
+    const personal = data.personal == null ? (data.personalError ? "<p>Unable to load your decision count.</p>" : "")
+      : `<p class="u-mb-3"><a href="#/decisions">${esc(plural(data.personal.length, "request or order approval"))} awaiting you in this scope</a></p>`;
+    return UI.card({ title: "Approval Coverage", cls: "u-mt-4", sub: "Open requisition and PO stages with the approver, reminder or routing hold recorded on each document.",
       actions: director ? `<a class="btn btn-sm" href="#/automated-report">Automated Purchasing Report</a>` : "",
       body: personal + table(["Record", "Plant", "Status", "Reason", "Owner", "Waiting"], data.rows.map((row) => [
-        record(row.link, row.ref), esc(row.plant || "—"), UI.pill(row.status, row.kind === "order" ? "blocked" : "waiting"),
-        esc(tidyMoney(row.reason)), esc(row.case?.assignee_name || row.owner), esc(plural(row.age_days, "working day")),
-      ]), data.partial ? "Some approval evidence could not load" : "No approval exceptions surfaced in this scope") +
-      `<p class="cell-muted u-mt-3">Full approval routing coverage is not available yet.</p>` });
+        record(row.link, row.ref), esc(row.plant || "—"), UI.pill(row.status, row.routing ? "blocked" : "waiting"),
+        esc(tidyMoney(row.reason)), esc(row.owner), esc(plural(row.age_days, "working day")),
+      ]), data.error ? "Unable to load approval coverage" : "No open requisition or PO approvals in this scope") +
+      (data.error && data.rows.length ? '<p class="cell-muted u-mt-3">Some approval records could not load.</p>' : "") });
   }
 
   function renderDrill(data, filters) {
@@ -160,7 +141,8 @@ const ProcurementOverviewView = (() => {
       body: table(["Record", "Plant", "Since", "Waiting", "Value"], rows.map((row) => [
         record(data.stage === "awaiting_invoice" ? `#/purchase-orders/${encodeURIComponent(row.id)}` : row.link, row.label),
         esc(row.location || "—"), esc(formatDate(row.since)), esc(plural(row.age_days, "working day")), esc(formatMoney(row.value)),
-      ]), "No cases match this stage and age band") });
+      ]), data.error ? "Unable to load stage records" : "No cases match this stage and age band") +
+        (data.error && rows.length ? '<p class="cell-muted u-mt-3">Some stage records could not load.</p>' : "") });
   }
 
   function open(params, target) {
@@ -187,25 +169,28 @@ const ProcurementOverviewView = (() => {
     const body = container.querySelector("[data-procurement-overview]");
     try {
       if (!director && !locations.length) {
-        body.innerHTML = UI.emptyState({ title: "Plant scope is not available yet", text: "Ask your administrator to check your plant assignment." });
+        body.innerHTML = UI.card({ title: "Approval Coverage", body: failure("plant-scoped records", { status: 403 }) });
         return;
       }
-      const [tower, coverage, kpis] = await Promise.allSettled([
+      const [tower, coverage, kpis] = await Promise.all([
         towerFor(api, scopes), coverageFor(api, scopes),
-        director && !location && !locations.length ? api.getJSON("/api/kpis") : null,
+        director && !location && !locations.length ? read(api, "/api/kpis") : {},
       ]);
       if (!body.isConnected) return;
-      const stage = tower.value?.stages.some((row) => row.stage === query.stage) ? query.stage : "";
+      const stage = tower.data?.stages.some((row) => row.stage === query.stage) ? query.stage : "";
       const filters = { plant: location, stage, scopeLabel: locations.length ? "All assigned plants" : "All plants",
         bucket: Object.hasOwn(buckets, query.bucket) ? query.bucket : "",
         unassigned: director && !location && !locations.length ? query.unassigned : "" };
-      const kpi = kpis.value?.spend_under_management;
-      body.innerHTML = (tower.status === "fulfilled" ? renderPipeline(tower.value, location, locations, director, stage) : failure("the procurement pipeline", tower.reason)) +
-        (coverage.status === "fulfilled" ? renderCoverage(coverage.value, director) : failure("approval coverage", coverage.reason)) +
+      const kpi = kpis.data?.spend_under_management;
+      body.innerHTML = (tower.data ? renderPipeline(tower.data, location, locations, director, stage) : failure("the procurement pipeline", tower.error)) +
+        (tower.data && tower.error ? '<p class="cell-muted">Some plant stages could not load.</p>' : "") +
+        renderCoverage(coverage, director) +
         (kpi?.pct != null ? UI.card({ title: "Company-wide purchasing measures", cls: "u-mt-4", body: UI.kpi({ label: "Spend under management",
-          value: `${kpi.pct}%`, sub: "Purchase order value on contracts or awarded quotations · All recorded dates", href: "#/control-tower" }) }) : "");
+          value: `${kpi.pct}%`, sub: "Purchase order value on contracts or awarded quotations · All recorded dates", href: "#/purchase-orders" }) })
+          : kpis.error ? failure("purchasing measures", kpis.error) : "");
       body.addEventListener("click", (event) => {
-        const link = event.target.closest('a[href^="#/"]');
+        if (event.target.closest("button, input, select")) return;
+        const link = event.target.closest('a[href^="#/"]') || event.target.closest("[data-overview-row]")?.querySelector("a");
         if (!link || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
         event.preventDefault();
         open(params, link.getAttribute("href"));
@@ -220,7 +205,7 @@ const ProcurementOverviewView = (() => {
       try {
         const data = await stageFor(api, stage, scopes, filters.bucket);
         if (!drill.isConnected) return;
-        drill.innerHTML = renderDrill(data, filters);
+        drill.innerHTML = data.title ? renderDrill(data, filters) : failure("stage records", data.error);
         UI.enhanceTables(drill);
       } catch (error) {
         if (drill.isConnected) drill.innerHTML = failure("stage records", error);
@@ -230,7 +215,7 @@ const ProcurementOverviewView = (() => {
     }
   }
 
-  return { render, roleFor, approvalCoverage };
+  return { render, roleFor, towerFor, coverageFor };
 })();
 
 {
