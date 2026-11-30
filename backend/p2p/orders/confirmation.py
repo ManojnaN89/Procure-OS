@@ -21,7 +21,7 @@ accepted, whose last version carried its approval, is the supplier's acknowledge
 
 import logging
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any
 
@@ -32,7 +32,7 @@ from p2p.approvals import rules as approval_rules
 from p2p.approvals.workflow import name_of, org_code_of
 from p2p.formulas import po_versions
 from p2p.formulas import supplier_changes as judge
-from p2p.formulas.calendar import business_today
+from p2p.formulas.calendar import IST, business_today
 from p2p.formulas.money import format_inr, format_qty
 from p2p.invoices import tolerances
 from p2p.orders import approved_versions, changes, dispatch, supplier_links
@@ -230,6 +230,89 @@ def _supplier_name(db: Session, code: str) -> str:
     )
 
 
+def supplier_answer(
+    db: Session,
+    tenant: str,
+    po_no: str,
+    version: int,
+    *,
+    principal: dict[str, Any],
+    source: str,
+    source_ref: str,
+    answer: dict[str, Any],
+    now: datetime,
+) -> dict[str, Any]:
+    """Local adapter for portal answers, stub until step 8 merges."""
+    _current_supplier_answer(db, po_no, version, principal["supplier_code"])
+    sent = db.execute(
+        text("select sent_at from po_version where po_no = :n and version = :v"),
+        {"n": po_no, "v": version},
+    ).scalar()
+    if not sent:
+        raise dispatch.DispatchError("The current sent version has changed")
+    actor = principal["actor"]
+    kind = answer["kind"]
+    ids: list[int] = []
+    task_id = None
+    if kind == "accept":
+        dispatch.acknowledge(
+            db,
+            po_no,
+            actor,
+            version=version,
+            via="link",
+            note=answer.get("reason"),
+            tenant=tenant,
+            today=now.astimezone(IST).date(),
+            detail=dispatch.AckDetail(address=principal["email"], sender_auth={"source": source}),
+        )
+        _tell_buyer(db, tenant, po_no, f"{po_no} was accepted by the supplier", "")
+        status = "accepted"
+    else:
+        asked = (
+            [Proposed("decline")]
+            if kind == "decline"
+            else [Proposed(change["kind"], change["line_no"], change["value"]) for change in answer["changes"]]
+        )
+        ids = propose(db, tenant, po_no, asked, source="link", reason=answer.get("reason"), actor=actor)
+        task_id = db.execute(text("select task_id from po_change where id = :i"), {"i": ids[0]}).scalar()
+        status = "declined" if kind == "decline" else "to_buyer"
+    audit.record(
+        db,
+        actor,
+        "supplier_portal.order_answer",
+        "po",
+        po_no,
+        after={"version": version, "status": status, "task_id": task_id, "source": source, "source_ref": source_ref},
+    )
+    return {
+        "po_no": po_no,
+        "version": version,
+        "status": status,
+        "acknowledged_version": version if kind == "accept" else None,
+        "change_ids": ids,
+        "task_id": task_id,
+        "reasons": [],
+    }
+
+
+def _current_supplier_answer(db: Session, po_no: str, version: int, supplier_code: str) -> None:
+    """Serialize answers from a signed link and the portal against the same sent version."""
+    po = _order(db, po_no, lock=True)
+    if po["supplier_code"] != supplier_code:
+        raise dispatch.DispatchError("Resource not found", 404)
+    if po["version"] != version or po["status"] != "sent":
+        raise dispatch.DispatchError("The current sent version has changed")
+    if db.execute(
+        text(
+            "select 1 from po_change where po_no = :n and po_version = :v "
+            "and status in ('proposed', 'waiting_approval')"
+        ),
+        {"n": po_no, "v": version},
+    ).first():
+        raise dispatch.DispatchError("An answer to this version is already with the buyer")
+
+
 # ---- the supplier's answer from the link -------------------------------------------------------------
 
 
@@ -245,8 +328,9 @@ def accept_by_link(
     given: the line's date). Returns a link to record the dispatch (also emailed to the supplier) and the lines later
     than ordered. A wrong code or a date refused writes nothing and leaves the code open."""
     row = supplier_links.verify(db, link, code)
-    supplier_links.use(db, link, "accept")
     try:
+        _current_supplier_answer(db, link.po_no, int(row["po_version"]), link.supplier_code)
+        supplier_links.use(db, link, "accept")
         warnings = dispatch.acknowledge(
             db,
             link.po_no,
@@ -281,11 +365,19 @@ def answer_by_link(
     changes for the buyer. A wrong code or a change refused writes nothing and leaves the code open."""
     if any(a.kind == "decline" for a in asked) and not (reason or "").strip():
         raise ConfirmationError("please say why the order cannot be supplied")
-    supplier_links.verify(db, link, code)
+    row = supplier_links.verify(db, link, code)
+    try:
+        _current_supplier_answer(db, link.po_no, int(row["po_version"]), link.supplier_code)
+    except dispatch.DispatchError as exc:
+        db.rollback()
+        raise ConfirmationError(str(exc)) from None
     supplier_links.use(db, link, "decline" if any(a.kind == "decline" for a in asked) else "change")
-    return propose(
-        db, tenant, link.po_no, asked, source="link", reason=reason, actor=supplier_actor(link.supplier_code)
-    )
+    with Session(db.connection(), join_transaction_mode="create_savepoint") as domain:
+        ids = propose(
+            domain, tenant, link.po_no, asked, source="link", reason=reason, actor=supplier_actor(link.supplier_code)
+        )
+    db.commit()
+    return ids
 
 
 def _tell_buyer(db: Session, tenant: str, po_no: str, title: str, body: str) -> None:

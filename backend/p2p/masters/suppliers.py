@@ -7,15 +7,16 @@ person verifies it against its proof (method, file, who and when). Every write i
 """
 
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from p2p.formulas import supplier_master as rules
-from p2p.formulas.calendar import business_today
+from p2p.formulas.calendar import IST, business_today
 from p2p.invoices import runs
-from p2p.platform import audit, files, proposals, settings
+from p2p.platform import audit, company_state, files, permissions, proposals, settings
 from p2p.platform.sod import Actor, user
 
 IDENTITY_FIELDS = (
@@ -231,7 +232,15 @@ def change_bank(db: Session, code: str, data: dict[str, Any], actor: Actor, reas
 
 
 def _set_bank(
-    db: Session, code: str, account_no: str, ifsc: str, actor: Actor, reason: str, submitted_by: str | None = None
+    db: Session,
+    code: str,
+    account_no: str,
+    ifsc: str,
+    actor: Actor,
+    reason: str,
+    submitted_by: str | None = None,
+    *,
+    suffix_digits: int = 4,
 ) -> None:
     """The new account replaces the old one, unverified: nothing is paid into it until a second person verifies it, and
     the supplier's payments still waiting in a run leave it (a bank file already made for that run is voided)."""
@@ -275,7 +284,8 @@ def _set_bank(
     )
     audit.record(
         db, actor, "supplier.bank_change", "supplier", code,
-        before={"accounts": [f"{mask(a)} {i}" for a, i in old]}, after={"account": f"{mask(account_no)} {ifsc}"},
+        before={"accounts": [f"{mask(a, suffix_digits)} {i}" for a, i in old]},
+        after={"account": f"{mask(account_no, suffix_digits)} {ifsc}"},
         reason=reason,
     )  # fmt: skip
 
@@ -321,9 +331,87 @@ class Evidence:
     content_type: str
 
 
-def mask(account_no: object) -> str:
+def mask(account_no: object, suffix_digits: int = 4) -> str:
     """Only the last four digits of an account number are shown in a list or kept in the audit log."""
-    return f"****{str(account_no)[-4:]}"
+    number = str(account_no)
+    visible = min(suffix_digits, len(number) - 1)
+    return "****" + (number[-visible:] if visible > 0 else "")
+
+
+def validate_portal_bank(db: Session, code: str, fields: dict[str, Any]) -> tuple[str, str]:
+    clean = _clean(fields)
+    _refuse(rules.check_bank(clean))
+    if _duplicate_of(db, {"account_no": clean["account_no"]}, own=code):
+        raise SupplierError("The account is already registered")
+    return str(clean["account_no"]), str(clean["ifsc"])
+
+
+_PORTAL_FINANCE = (
+    "select distinct ur.user_id from user_role ur join role_permission rp on rp.role = ur.role "
+    "where ur.role = 'Finance' and rp.action = 'supplier.verify_bank' "
+    "and exists (select 1 from role_permission p where p.role = ur.role and p.action = 'payment.record') "
+    "and ur.scope_location is null and ur.scope_department is null"
+)
+
+
+def need_portal_finance(db: Session, user_id: int) -> None:
+    """Payment-responsible role check, stub until step 3 merges."""
+    if user_id not in portal_finance_users(db):
+        raise permissions.refused("supplier.verify_bank")
+
+
+def portal_finance_users(db: Session) -> list[int]:
+    from p2p.agents.capabilities import active_people  # noqa: PLC0415 - builds on master services
+
+    active = active_people(company_state.slug_of_session(db))
+    return [
+        int(identity)
+        for identity in db.execute(
+            text(_PORTAL_FINANCE + " and ur.user_id = any(:active) order by ur.user_id"),
+            {"active": active},
+        ).scalars()
+    ]
+
+
+def portal_finance_assignee(db: Session) -> int:
+    reviewers = portal_finance_users(db)
+    if not reviewers:
+        raise SupplierError("The company has no Finance verifier")
+    return reviewers[0]
+
+
+def promote_portal_bank(
+    db: Session,
+    supplier: str,
+    account: str,
+    ifsc: str,
+    actor: Actor,
+    reason: str,
+    method: str,
+    proof_id: int,
+    submitted_by: str,
+    now: datetime,
+    suffix_digits: int,
+) -> None:
+    need_portal_finance(db, int(actor.id))
+    _set_bank(db, supplier, account, ifsc, actor, reason, submitted_by=submitted_by, suffix_digits=suffix_digits)
+    db.execute(
+        text(
+            "update supplier_bank_account set verified = true, verified_on = :day, verified_by = :u, "
+            "verified_at = :now, verification_method = :method, evidence_document_id = :proof "
+            "where supplier_code = :s and account_no = :account and ifsc = :ifsc"
+        ),
+        {
+            "day": now.astimezone(IST).date(),
+            "u": actor.id,
+            "now": now,
+            "method": method,
+            "proof": proof_id,
+            "s": supplier,
+            "account": account,
+            "ifsc": ifsc,
+        },
+    )
 
 
 def verification_methods(db: Session) -> list[str]:
@@ -336,6 +424,7 @@ def verify_bank(
     db: Session, code: str, account_id: int, method: str, evidence: Evidence, user_id: int
 ) -> dict[str, Any]:
     """A second person checks the account against its proof. Until then the supplier is never put in a payment run."""
+    need_portal_finance(db, user_id)
     row = db.execute(
         text(
             "select account_no, submitted_by, coalesce(verified, false) from supplier_bank_account "
@@ -359,8 +448,9 @@ def verify_bank(
     saved = files.save_file(
         db, evidence.tenant, evidence.data, filename=evidence.filename, content_type=evidence.content_type,
         doc_type="bank_verification", uploaded_by=user_id, linked_type="supplier_bank_account", linked_id=str(account_id),
+        commit=False,
     )  # fmt: skip
-    done = db.execute(  # saving the file committed: verify only if nobody changed or verified the account meanwhile
+    done = db.execute(
         text(
             "update supplier_bank_account set verified = true, verified_on = :d, verified_at = now(), verified_by = :u, "
             "verification_method = :m, evidence_document_id = :f where id = :i and not coalesce(verified, false) "

@@ -68,6 +68,7 @@ class OneTimeCodes:
     max_attempts: int = 5
     resend_gap: timedelta = timedelta(seconds=30)
     digits: int = 6
+    exclusive_expiry: bool = False
 
     def _hash(self, ref: str, who: str, code: str) -> str:
         secret = get_settings().jwt_secret
@@ -83,13 +84,31 @@ class OneTimeCodes:
             raise CodeError("there is no email address to send the code to")
         return self._issue(db, ref, _Who(user_id, None), address, subject, now)
 
-    def issue_to(self, db: Session, ref: str, address: str, *, subject: str, now: datetime | None = None) -> str:
+    def issue_to(
+        self,
+        db: Session,
+        ref: str,
+        address: str,
+        *,
+        subject: str,
+        now: datetime | None = None,
+        rule_version: str | None = None,
+    ) -> str:
         """The same for an address with no login (the supplier's contact a letter went to). Returns the address."""
         if not address or "@" not in address:
             raise CodeError("there is no email address to send the code to")
-        return self._issue(db, ref, _Who(None, address), address, subject, now)
+        return self._issue(db, ref, _Who(None, address), address, subject, now, rule_version)
 
-    def _issue(self, db: Session, ref: str, who: _Who, address: str, subject: str, now: datetime | None) -> str:
+    def _issue(
+        self,
+        db: Session,
+        ref: str,
+        who: _Who,
+        address: str,
+        subject: str,
+        now: datetime | None,
+        rule_version: str | None = None,
+    ) -> str:
         now = now or datetime.now(UTC)
         recent = db.execute(
             text(
@@ -129,7 +148,7 @@ class OneTimeCodes:
         except OSError:
             db.rollback()
             raise CodeError("the code could not be sent; try again in a moment") from None
-        audit.record(db, who.actor, "otp.issue", "one_time_code", f"{self.purpose}:{ref}")
+        audit.record(db, who.actor, "otp.issue", "one_time_code", f"{self.purpose}:{ref}", rule_version=rule_version)
         db.commit()
         return address
 
@@ -139,12 +158,21 @@ class OneTimeCodes:
         self._verify(db, ref, _Who(user_id, None), code, now)
 
     def verify_address(
-        self, db: Session, ref: str, address: str, code: str | None, *, now: datetime | None = None
+        self,
+        db: Session,
+        ref: str,
+        address: str,
+        code: str | None,
+        *,
+        now: datetime | None = None,
+        rule_version: str | None = None,
     ) -> None:
         """The same for a code sent to an address with no login."""
-        self._verify(db, ref, _Who(None, address), code, now)
+        self._verify(db, ref, _Who(None, address), code, now, rule_version)
 
-    def _verify(self, db: Session, ref: str, who: _Who, code: str | None, now: datetime | None) -> None:
+    def _verify(
+        self, db: Session, ref: str, who: _Who, code: str | None, now: datetime | None, rule_version: str | None = None
+    ) -> None:
         now = now or datetime.now(UTC)
         row = (
             db.execute(
@@ -160,9 +188,9 @@ class OneTimeCodes:
         actor, entity = who.actor, f"{self.purpose}:{ref}"
         if row is None:
             raise CodeError("this needs a one-time code: ask for one (a code works once)")
-        if now > row["expires_at"]:
+        if now > row["expires_at"] or (self.exclusive_expiry and now == row["expires_at"]):
             db.execute(text("update one_time_code set status = 'expired' where id = :i"), {"i": row["id"]})
-            audit.record(db, actor, "otp.expired", "one_time_code", entity)
+            audit.record(db, actor, "otp.expired", "one_time_code", entity, rule_version=rule_version)
             db.commit()
             raise CodeError("the code has expired; ask for a new one")
         given = (code or "").strip()
@@ -174,7 +202,13 @@ class OneTimeCodes:
                 {"a": attempts, "s": "locked" if locked else "open", "i": row["id"]},
             )
             audit.record(
-                db, actor, "otp.wrong", "one_time_code", entity, after={"attempts": attempts, "locked": locked}
+                db,
+                actor,
+                "otp.wrong",
+                "one_time_code",
+                entity,
+                after={"attempts": attempts, "locked": locked},
+                rule_version=rule_version,
             )
             db.commit()
             if locked:
@@ -183,4 +217,4 @@ class OneTimeCodes:
         db.execute(
             text("update one_time_code set status = 'used', used_at = :n where id = :i"), {"n": now, "i": row["id"]}
         )
-        audit.record(db, actor, "otp.use", "one_time_code", entity)
+        audit.record(db, actor, "otp.use", "one_time_code", entity, rule_version=rule_version)

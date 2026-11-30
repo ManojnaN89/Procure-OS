@@ -110,15 +110,30 @@ def enter_quote(db: Session, rfq_no: str, data: QuoteInput, actor: Actor, *, now
 
     A first quote received after the RFQ closed (the end of its due date) is refused; a revision from a supplier that
     quoted on time is accepted (12.6, OP-2). A typed quote is received the day it is entered: no backdating (OP-3)."""
-    now = now or datetime.now(UTC)
+    if data.channel not in ("entered", "email"):
+        raise QuoteError("A quote must be entered by staff or received by email")
+    quote_no = _enter_quote(db, rfq_no, data, actor, now=now or datetime.now(UTC))
+    db.commit()
+    _after_quote(db, rfq_no)
+    return quote_no
+
+
+def enter_portal_quote(db: Session, rfq_no: str, data: QuoteInput, actor: Actor, *, now: datetime) -> str:
+    """Write a reviewed quote inside the trusted portal adapter's locked transaction."""
+    if data.channel != "portal" or actor.kind != "service" or not actor.id.startswith("supplier-portal:"):
+        raise QuoteError("A supplier portal session is required")
+    if data.contact_id is None or not data.sender_address or data.received_on is None:
+        raise QuoteError("The portal quote has no contact provenance")
+    return _enter_quote(db, rfq_no, data, actor, now=now)
+
+
+def _enter_quote(db: Session, rfq_no: str, data: QuoteInput, actor: Actor, *, now: datetime) -> str:
     rfq = db.execute(text("select status, due_date from rfq where no = :n for update"), {"n": rfq_no}).first()
     if rfq is None:
         raise QuoteError(f"{rfq_no} does not exist")
     if rfq[0] != "sent":
         raise QuoteError(f"{rfq_no} is {rfq[0]}; quotes can only be entered while it is out with the suppliers")
-    if data.channel not in ("entered", "email"):
-        raise QuoteError(f"a quote comes by email or is entered, not by {data.channel}")
-    received_on = data.received_on if data.channel == "email" and data.received_on else business_today()
+    received_on = data.received_on if data.channel in ("email", "portal") and data.received_on else business_today()
     if is_late(received_on, rfq[1]) and not quoted_on_time(db, rfq_no, data.supplier_code, rfq[1]):
         raise QuoteError(late_words(rfq_no, rfq[1]))
     invited = db.execute(
@@ -235,9 +250,11 @@ def enter_quote(db: Session, rfq_no: str, data: QuoteInput, actor: Actor, *, now
             "channel": data.channel, "verdict": auth.get("verdict", "login"), "received_on": received_on,
         },
     )  # fmt: skip
-    db.commit()
-    _after_quote(db, rfq_no)
     return quote_no
+
+
+def after_portal_quote(db: Session, rfq_no: str) -> None:
+    _after_quote(db, rfq_no)
 
 
 def _after_quote(db: Session, rfq_no: str) -> None:
