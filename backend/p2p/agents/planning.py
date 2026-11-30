@@ -12,10 +12,13 @@ figures it was given; the same figures are never explained twice. The capability
 `planning.explain` is set to act (by two administrators); the kill switch stops it.
 """
 
+from __future__ import annotations
+
 import json
 import logging
 import re
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -35,6 +38,7 @@ from p2p.approvals.workflow import name_of, org_code_of
 from p2p.formulas.calendar import business_today
 from p2p.formulas.money import format_qty
 from p2p.platform import audit, events, routing, tenants, worker, workflows
+from p2p.platform.routing import TenantContext
 from p2p.platform.sod import Actor
 from p2p.requests import shortfall
 
@@ -538,3 +542,134 @@ def _explain_job(ctx: worker.JobContext) -> None:
             if basis is None or got.note_id is None or _note_hash(db, got.note_id) == basis:
                 workflows.close(db, int(workflow_id), "done", "explained")
             db.commit()  # figures newer than the note keep it open for their own event
+
+
+def list_for_run(db: Session, actor: Actor, run_no: str) -> list[dict[str, Any]]:
+    """Stub until step 11 merges. The integrator binds mrp.exceptions.list_for_run here."""
+    return []
+
+
+def explain_ai(
+    db: Session, ctx: TenantContext, args: Mapping[str, Any], day: date, policy: dict[str, Any], *, now: datetime
+) -> dict[str, Any]:
+    from dataclasses import asdict  # noqa: PLC0415
+
+    from p2p.agents import ai_feed, ai_insights, capabilities  # noqa: PLC0415
+    from p2p.erp import freshness  # noqa: PLC0415
+    from p2p.formulas.ai_insights import unusual  # noqa: PLC0415
+    from p2p.mrp import service as mrp  # noqa: PLC0415
+    from p2p.platform import permissions  # noqa: PLC0415
+
+    kind, ref = args["subject_type"], args["ref"]
+    subject = {"type": kind, "ref": ref, "version": None}
+    exceptions = []
+    if kind == "material_request":
+        if not ai_feed.can_read(db, ctx.user_id, subject):
+            raise capabilities.AIError(404, "not_found", "Material request not found")
+        snapshot = request_figures(db, ref)
+        location, lines = snapshot["location"], snapshot["lines"]
+    else:
+        head = db.execute(text("select parameters->>'location' from mrp_run where no = :n"), {"n": ref}).scalar()
+        if not head or not permissions.can(db, ctx.user_id, "mrp.run", location=head):
+            raise capabilities.AIError(404, "not_found", "MRP run not found")
+        snapshot = mrp.run_detail(db, ref)
+        location = head
+        lines = _mrp_lines(db, ref, snapshot["lines"])
+        exceptions = list_for_run(db, Actor("user", str(ctx.user_id)), ref)
+    params = policy["parameters"]
+    stale = [asdict(freshness.state(db, e, now)) for e in params.get("freshness_entities", [])]
+    facts = [
+        ai_feed.fact(
+            f"freshness:{row['entity']}",
+            "ERP last synced",
+            row["last_synced_at"],
+            {"type": "erp_freshness", "ref": row["entity"], "version": row.get("revision")},
+        )
+        for row in stale
+    ]
+    output = []
+    for line in lines:
+        item, number = line["item_code"], line["line_no"]
+        prefix = f"{number}:"
+        line_facts = ai_insights.evidence(
+            subject,
+            {
+                k: v
+                for k, v in line.items()
+                if k
+                in {
+                    "need",
+                    "issued",
+                    "set_aside",
+                    "timely",
+                    "late",
+                    "short",
+                    "at_risk",
+                    "latest_arrival",
+                    "net",
+                    "gross",
+                    "incoming",
+                    "on_hand",
+                    "safety",
+                    "planned_qty",
+                    "need_date",
+                    "order_by",
+                }
+            },
+            prefix=prefix,
+        )
+        linked = [exc for exc in exceptions if exc.get("line_no") == number or exc.get("item_code") == item]
+        flags = []
+        if Decimal(line.get("short", line.get("net", "0"))) > 0:
+            flags.append("short")
+        if Decimal(line.get("late", "0")) > 0 or any(exc.get("code") == "bring_forward" for exc in linked):
+            flags.append("late_supply")
+        if any(row["stale"] for row in stale):
+            flags.append("stale_data")
+        if "history_months" in params and "unusual_pct" in params:
+            history = ai_insights._source_series(
+                db, item, location, day, capabilities.int_param(params, "history_months")
+            )
+            history_qty = [Decimal(row["qty"]) for row in history if row["qty"] is not None]
+            if history_qty and len(history_qty) == len(history):
+                baseline = sum(history_qty, Decimal(0)) / len(history_qty)
+                current = Decimal(line.get("need", line.get("gross", "0")))
+                line_facts.extend(
+                    ai_insights.evidence(subject, {"baseline": baseline, "current_demand": current}, prefix=prefix)
+                )
+                if unusual(current, baseline, capabilities.number_param(params, "unusual_pct")):
+                    flags.append("unusual_demand")
+        for code in line.get("causes", []):
+            line_facts.append(ai_feed.fact(f"{prefix}cause:{code}", "Cause", code, subject))
+        facts.extend(line_facts)
+        output.append(
+            {
+                "subject": subject,
+                "line_no": number,
+                "item_code": item,
+                "location": location,
+                "flags": flags,
+                "exception_ids": [exc["id"] for exc in linked],
+                "explanation": ", ".join(flag.replace("_", " ") for flag in flags) or "No planning flags",
+            }
+        )
+    option = {"id": "explain", "wording_key": "planning_snapshot", "evidence_ids": [f["id"] for f in facts]}
+    picked, trace_id = ai_insights.select_advice(db, ctx, "planning.explain", policy, facts, [option], now=now)
+    status = "ready" if picked else "facts_only"
+    return ai_insights.result(
+        "planning.explain", day, policy, facts=facts, items=output, status=status, trace_id=trace_id
+    )
+
+
+def _mrp_lines(db: Session, ref: str, lines: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    numbers: dict[str, int] = dict(
+        db.execute(
+            text("""
+        select l.item_code, l.line_no from mrp_line l join mrp_run r on r.id = l.run_id where r.no = :n
+    """),
+            {"n": ref},
+        )
+        .tuples()
+        .all()
+    )
+    return [{**line, "line_no": numbers[line["item_code"]]} for line in lines]

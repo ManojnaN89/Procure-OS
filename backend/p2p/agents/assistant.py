@@ -8,7 +8,9 @@ tools returned: a number that is not in any tool result is not trusted, and the 
 
 import re
 import uuid
+from contextvars import ContextVar
 from dataclasses import dataclass
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -16,15 +18,18 @@ from pydantic import BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from p2p.agents import capabilities
 from p2p.agents.decider import GatewayDecider
 from p2p.agents.runtime import AgentRuntime
 from p2p.agents.tools import Tool, ToolRegistry
 from p2p.ai_steps.adapters import ModelError
 from p2p.ai_steps.evidence import numbers_in
 from p2p.approvals import workflow as approvals
+from p2p.formulas.calendar import IST, business_now
 from p2p.formulas.money import format_qty
 from p2p.masters import prospects
-from p2p.platform import audit, permissions
+from p2p.platform import audit, permissions, proposals
+from p2p.platform.routing import TenantContext
 from p2p.platform.rows import rows as _rows
 from p2p.platform.sod import Actor
 from p2p.receiving.stock import stock_levels
@@ -441,3 +446,260 @@ def _tool_steps(db: Session, run_id: int) -> list[tuple[str, Any]]:
         result = (detail or {}).get("result") if isinstance(detail, dict) else None
         out.append((str(name), result))
     return out
+
+
+_ai_confirmation: ContextVar[datetime | None] = ContextVar("ai_confirmation", default=None)
+
+# Only this intent may create a proposal through the Step 10 assistant.
+_DRAFT = re.compile(r"^(?:buy|purchase|request|order)\s+(\d+(?:\.\d+)?)\s+(.+?)\s*[.!]?$", re.IGNORECASE)
+_STATUS = re.compile(r"\b((?:PO|REQ|RFQ)-[A-Z0-9-]+)\b", re.IGNORECASE)
+DRAFT_ACTION = "request.draft"
+
+
+def _draft_basis(db: Session, user_id: int, code: str, location: str, qty: Decimal, day: date) -> dict[str, Any]:
+    from p2p.agents import intake  # noqa: PLC0415
+    from p2p.requests import drafts, estimates  # noqa: PLC0415
+
+    person = intake._person(db, user_id)
+    item = drafts.item_info(db, [code]).get(code)
+    if not person or not item or not item["active"] or person["location_code"] != location:
+        raise capabilities.AIError(409, "stale", "The item or requester location changed")
+    permissions.need(db, user_id, "request.create", location=location, department=person["department_code"])
+    unit, factor = drafts.purchase_unit(item)
+    estimate = estimates.for_item(db, code, unit, qty, day, item["standard_price"], location)
+    return {
+        "owner": person["code"],
+        "department": person["department_code"],
+        "unit": unit,
+        "factor": str(factor),
+        "name": item["name"],
+        "category": item["category_code"],
+        "gl": item["gl"],
+        "unit_price": str(estimate.price) if estimate else "0",
+        "estimate_source": estimate.source if estimate else None,
+        "cost_centre": drafts.cost_centre(db, person["department_code"], location),
+    }
+
+
+def ask_ai(db: Session, ctx: TenantContext, question: str, *, now: datetime) -> dict[str, Any]:
+    from p2p.agents import ai_feed, ai_insights, intake  # noqa: PLC0415
+    from p2p.ai_steps import item_matching  # noqa: PLC0415
+    from p2p.platform import proposals, workflows  # noqa: PLC0415
+
+    day = now.astimezone(IST).date()
+    policy = capabilities.require_policy(db, "assistant.act", day, lock=True)
+    proposal = None
+    facts: list[dict[str, Any]] = []
+    status = "clarify"
+    trace_id = None
+    answer = "Give the number of a request, order or quotation, or an item and quantity to draft."
+    if parsed := _DRAFT.fullmatch(question.strip()):
+        person = intake._person(db, ctx.user_id)
+        if not person or not person["location_code"]:
+            raise permissions.refused("request.create")
+        location = person["location_code"]
+        permissions.need(db, ctx.user_id, "request.create", location=location, department=person["department_code"])
+        qty = Decimal(parsed[1])
+        scale = capabilities.int_param(policy["parameters"], "quantity_scale", minimum=0)
+        allowed_scale = qty.normalize().as_tuple().exponent
+        if qty <= 0 or not isinstance(allowed_scale, int) or allowed_scale < -scale:
+            raise capabilities.AIError(422, "validation", "Enter a positive quantity at the configured precision")
+        phrase = parsed[2].casefold().strip()
+        matching = [
+            item
+            for item in item_matching.catalogue(db)
+            if phrase == item["code"].casefold()
+            or phrase.rstrip("s") == item["name"].casefold().rstrip("s")
+            or phrase.replace("boxes", "box") == item["name"].casefold()
+        ]
+        if len(matching) == 1:
+            item = matching[0]
+            basis = _draft_basis(db, ctx.user_id, item["code"], location, qty, day)
+            subject = {"type": "item", "ref": item["code"], "version": None}
+            facts = ai_insights.evidence(
+                subject, {"item_code": item["code"], "qty": parsed[1], "uom": basis["unit"], "location": location}
+            )
+            payload = {
+                "requester": ctx.user_id,
+                "item_code": item["code"],
+                "qty": parsed[1],
+                "location": location,
+                "tenant": ctx.slug,
+                "basis": workflows.hash_of(basis),
+                "revision": policy["revision"],
+            }
+            expires = now + timedelta(minutes=capabilities.int_param(policy["parameters"], "proposal_minutes"))
+            pid = proposals.propose(
+                db,
+                Actor("service", "assistant"),
+                action=DRAFT_ACTION,
+                payload=payload,
+                summary="Confirm the assistant's request draft",
+                required_permission="request.create",
+                expires_at=expires,
+            )
+            proposal = {
+                "id": pid,
+                "revision": policy["revision"],
+                "action": DRAFT_ACTION,
+                "item_code": item["code"],
+                "qty": parsed[1],
+                "uom": basis["unit"],
+                "location": location,
+            }
+            status, answer = "confirm", f"Draft a request for {parsed[1]} {basis['unit']} of {basis['name']}?"
+        else:
+            answer = "Give the exact item code so I can identify what to request."
+    elif match := _STATUS.search(question):
+        ref = match[1].upper()
+        kind = {"PO": "po", "REQ": "request", "RFQ": "rfq"}[ref.split("-", 1)[0]]
+        subject = {"type": kind, "ref": ref, "version": None}
+        if not ai_feed.can_read(db, ctx.user_id, subject):
+            raise capabilities.AIError(404, "not_found", "Document not found")
+        if kind == "po":
+            values = _rows(
+                db,
+                """
+                select p.status, min(l.promised_date) filter (where l.received_qty < l.qty and l.status <> 'cancelled')
+                    as next_promised, p.sent_at
+                from po p left join po_line l on l.po_no = p.no where p.no = :n group by p.no
+                """,
+                n=ref,
+            )[0]
+            values["late"] = bool(values["next_promised"] and values["next_promised"] < day)
+        elif kind == "request":
+            values = _rows(db, "select status from request where no = :n", n=ref)[0]
+        else:
+            values = _rows(db, "select status, due_date from rfq where no = :n", n=ref)[0]
+        facts = ai_insights.evidence(subject, values)
+        options = [{"id": "status", "wording_key": "document_status", "evidence_ids": [f["id"] for f in facts]}]
+        _, trace_id = ai_insights.select_advice(db, ctx, "assistant.act", policy, facts, options, now=now)
+        status, answer = "answered", f"{ref}\n" + _plain_facts([("status", values)])
+    if trace_id is None:
+        trace_id = ai_insights.record_trace(
+            db, "assistant.act", Actor("user", str(ctx.user_id)), policy, facts, status, now
+        )
+    return {"status": status, "answer": answer, "facts": facts, "trace_id": trace_id, "proposal": proposal}
+
+
+def _check_draft(db: Session, payload: dict[str, Any], actor: Actor, now: datetime) -> dict[str, Any]:
+    from p2p.platform import workflows  # noqa: PLC0415
+
+    if actor.kind != "user" or str(payload["requester"]) != actor.id:
+        raise capabilities.AIError(403, "forbidden", "Only the requesting person may confirm")
+    day = now.astimezone(IST).date()
+    policy = capabilities.require_policy(db, "assistant.act", day, lock=True)
+    qty = Decimal(payload["qty"])
+    basis = _draft_basis(db, int(actor.id), payload["item_code"], payload["location"], qty, day)
+    if policy["revision"] != payload["revision"] or workflows.hash_of(basis) != payload["basis"]:
+        raise capabilities.AIError(409, "stale", "The draft inputs have changed")
+    return basis
+
+
+@proposals.guard(DRAFT_ACTION)
+def _guard_draft(db: Session, payload: dict[str, Any], actor: Actor) -> None:
+    # The executor repeats this check because legacy proposal approval commits before execution.
+    if _ai_confirmation.get() is None:
+        raise permissions.PermissionDenied("Use the assistant's explicit confirmation endpoint")
+    _check_draft(db, payload, actor, _ai_confirmation.get() or business_now())
+
+
+@proposals.executor(DRAFT_ACTION)
+def _write_draft(db: Session, payload: dict[str, Any], actor: Actor) -> dict[str, Any]:
+    from p2p.formulas.money import round_money  # noqa: PLC0415
+    from p2p.requests import drafts  # noqa: PLC0415
+
+    now = _ai_confirmation.get() or business_now()
+    basis = _check_draft(db, payload, actor, now)
+    qty, price = Decimal(payload["qty"]), Decimal(basis["unit_price"])
+    line = drafts.DraftLine(
+        payload["item_code"],
+        basis["name"],
+        qty,
+        basis["unit"],
+        qty * Decimal(basis["factor"]),
+        price,
+        round_money(qty * price),
+        now.astimezone(IST).date(),
+        basis["gl"],
+        "Confirmed assistant draft",
+        category_code=basis["category"],
+        est_source=basis["estimate_source"],
+        cost_centre_code=basis["cost_centre"],
+    )
+    draft = drafts.DraftRequest(
+        payload["location"],
+        basis["category"],
+        "normal",
+        [line],
+        department=basis["department"],
+        owner_code=basis["owner"],
+    )
+    running = proposals.RUNNING.get()
+    no = drafts.write(
+        db,
+        actor,
+        draft,
+        as_of=now.astimezone(IST).date(),
+        source_ref=f"assistant:{running[0] if running else ''}",
+        justification="Confirmed assistant draft",
+        audit_extra={"basis": payload["basis"], "policy_revision": payload["revision"]},
+    )
+    return {"request_no": no}
+
+
+def confirm_ai(
+    db: Session, ctx: TenantContext, id_: int, *, revision: int, accept: bool, now: datetime
+) -> dict[str, Any]:
+    found = _rows(db, "select * from proposal where id = :id and action = :a for update", id=id_, a=DRAFT_ACTION)
+    if not found or found[0]["payload"].get("requester") != ctx.user_id:
+        raise capabilities.AIError(404, "not_found", "Assistant proposal not found")
+    row = found[0]
+    if row["status"] != "pending" or row["payload"]["revision"] != revision or now >= row["expires_at"]:
+        raise capabilities.AIError(409, "stale", "The proposal changed or expired")
+    _check_draft(db, row["payload"], Actor("user", str(ctx.user_id)), now)
+    if not accept:
+        proposals.reject(db, id_, ctx.user_id, "Requester declined the draft", now=now)
+        return {"status": "declined", "request_no": None}
+    confirmation = _ai_confirmation.set(now)
+    try:
+        proposals.approve(db, id_, ctx.user_id, now=now)
+    finally:
+        _ai_confirmation.reset(confirmation)
+    outcome = _rows(db, "select execution, result from proposal where id = :id", id=id_)[0]
+    if outcome["execution"] != "ok":
+        raise capabilities.AIError(409, "conflict", "The draft could not be created")
+    return {"status": "drafted", "request_no": outcome["result"]["request_no"]}
+
+
+def check_replay(db: Session, ctx: TenantContext, question: str) -> None:
+    from p2p.agents import ai_feed, intake  # noqa: PLC0415
+
+    if _DRAFT.fullmatch(question.strip()):
+        person = intake._person(db, ctx.user_id)
+        if not person:
+            raise permissions.refused("request.create")
+        permissions.need(
+            db, ctx.user_id, "request.create", location=person["location_code"], department=person["department_code"]
+        )
+    elif match := _STATUS.search(question):
+        ref = match[1].upper()
+        kind = {"PO": "po", "REQ": "request", "RFQ": "rfq"}[ref.split("-", 1)[0]]
+        if not ai_feed.can_read(db, ctx.user_id, {"type": kind, "ref": ref, "version": None}):
+            raise capabilities.AIError(404, "not_found", "Document not found")
+
+
+def recheck_confirmation_scope(db: Session, ctx: TenantContext, id_: int) -> None:
+    from p2p.agents import intake  # noqa: PLC0415
+
+    found = _rows(db, "select payload from proposal where id = :id and action = :a", id=id_, a=DRAFT_ACTION)
+    person = intake._person(db, ctx.user_id)
+    if not found or not person or found[0]["payload"]["requester"] != ctx.user_id:
+        raise capabilities.AIError(404, "not_found", "Assistant proposal not found")
+    permissions.need(
+        db,
+        ctx.user_id,
+        "request.create",
+        location=found[0]["payload"]["location"],
+        department=person["department_code"],
+    )
