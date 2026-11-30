@@ -335,6 +335,60 @@ def _maybe_apply(
         return
     if verdict != sender_auth.PASS:
         return
+    from p2p.agents.autopilot import ACTOR
+    from p2p.formulas.calendar import business_now
+    from p2p.sourcing.autopilot_buying import accept_quote
+
+    found = (
+        db.execute(
+            text("""
+        select d.rfq_no, d.supplier_code, d.email_id, r.autopilot_policy_revision
+        from quote_draft d join rfq r on r.no = d.rfq_no where d.id = :id
+    """),
+            {"id": draft},
+        )
+        .mappings()
+        .one()
+    )
+    if found["autopilot_policy_revision"] is not None:
+        if reading.intent != "quote":
+            return
+        quantities = {line.line_no: line.qty for line in _rfq_lines(db, found["rfq_no"], as_of)}
+        result = accept_quote(
+            db,
+            tenant,
+            found["rfq_no"],
+            found["supplier_code"],
+            actor=ACTOR,
+            source="mail",
+            source_ref=str(found["email_id"]),
+            now=business_now(),
+            evidence={"authenticated": True, "registered": True, "grounded": True, "draft_id": draft},
+            lines=[
+                {
+                    "line_no": ln.rfq_line_no,
+                    "qty": quantities.get(ln.rfq_line_no),
+                    "unit_price": ln.unit_price,
+                    "gst_rate": ln.gst_rate,
+                    "lead_days": ln.delivery_days,
+                    "discount_pct": ln.discount_pct,
+                    "valid_until": proposal.valid_until,
+                    "freight": proposal.freight if index == 0 else Decimal(0),
+                }
+                for index, ln in enumerate(proposal.lines)
+            ],
+        )
+        if result.quote_no is not None:
+            db.execute(
+                text("""
+                update quote_draft set quote_no = :q, status = 'applied', decided_by = 'service:autopilot',
+                    decided_at = :at where id = :id
+            """),
+                {"q": result.quote_no, "at": business_now(), "id": draft},
+            )
+            audit.record(db, ACTOR, "quote_draft.confirm", "quote_draft", draft, after={"quote_no": result.quote_no})
+            db.commit()
+        return
     value = sum((ln.unit_price for ln in proposal.lines), Decimal(0))
     if not autonomy.gate(db, DECISION_TYPE, value=value, confidence=reading.confidence).allowed:
         return

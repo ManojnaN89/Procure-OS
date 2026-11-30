@@ -40,7 +40,7 @@ def _sla_hours(db: Session) -> Decimal:
 # price is that person's approval, not their making, so it is left out.
 _MAKERS_SQL = """
 select actor_id from audit_event
- where actor_type = 'user' and entity = 'po' and entity_id = :n and action = 'po.submit'
+ where actor_type = 'user' and entity = 'po' and entity_id = :n and action in ('po.submit', 'po.create')
 union
 select r.changed_by from po_revision r
  where r.po_no = :n and not exists (
@@ -69,7 +69,19 @@ def makers(db: Session, po: dict[str, Any]) -> frozenset[str]:
     """Who made the order: its buyer, who submitted or revised it, who awarded its quotation, who changed its lines'
     buying route, who chose path A or B for a line (D43), and who confirmed its consolidation. None of them approves it
     or its price, at any value, by any path (C1)."""
-    people = {str(po["buyer"])} if po["buyer"] else set()
+    covered = db.execute(
+        text("select 1 from autopilot_po_release where po_no = :n and version = :v"),
+        {"n": po["no"], "v": po["version"]},
+    ).first()
+    people = {str(po["buyer"])} if po["buyer"] and not covered else set()
+    for (requester,) in db.execute(
+        text("""
+        select distinct r.requester from request r join po_line_source s on s.request_no = r.no
+        where s.po_no = :n and s.status <> 'cancelled' and r.requester is not null
+    """),
+        {"n": po["no"]},
+    ):
+        people.add(str(requester))
     for (uid,) in db.execute(text(_MAKERS_SQL), {"n": po["no"]}):
         code = org_code_of(db, int(uid)) if str(uid).isdigit() else None
         if code:
@@ -105,7 +117,13 @@ def _chain(
         if not rule.is_automatic:
             try:
                 return rule, rules.resolve_chain(
-                    db, rule.roles, requester=None, department=None, on_date=today, exclude=never
+                    db,
+                    rule.roles,
+                    requester=None,
+                    department=None,
+                    on_date=today,
+                    location=po["ship_to_location"],
+                    exclude=never,
                 )
             except rules.ApprovalRuleError:
                 pass  # nobody left once the makers are taken out
@@ -162,8 +180,33 @@ def submit(db: Session, tenant: str, po_no: str, actor: Actor, *, today: date | 
 
     Only the company's touchless policy approves without a person (approval by the rule, never by the buyer). Every
     other order goes to people, none of whom made it."""
+    from p2p.agents.autopilot_policy import policy_in_force
+    from p2p.formulas.calendar import business_now
+    from p2p.orders import autopilot_release
+
     today = today or business_today()
+    cases = autopilot_release.po_cases(db, po_no)
+    autopilot_release.lock_cases(db, cases)
     po = _locked(db, po_no)
+    release = autopilot_release.find(db, po_no, po["version"])
+    policy = policy_in_force(db, today)
+    if policy.po_mode != "local":
+        raise ApprovalError("The purchase order stage is not owned locally")
+    if (
+        cases
+        and not release
+        and policy.enabled
+        and not policy.trial_mode
+        and po["status"] == "draft"
+        and not po["hold_reason"]
+    ):
+        prepared = autopilot_release.prepare_release(db, tenant, po_no, po["version"], now=business_now())
+        if prepared.state in {"held", "stopped"}:
+            db.commit()
+            return "held"
+        release = autopilot_release.find(db, po_no, po["version"])
+    if release and release["state"] != "awaiting_approval":
+        raise ApprovalError("This order is controlled by its Autopilot release")
     if po["status"] != "draft":
         raise ApprovalError(f"{po_no} is {po['status']}; only a draft order can be submitted")
     if po["hold_reason"] and str(po["hold_reason"]).startswith(NO_APPROVER):  # tried again once the rules may allow it
@@ -181,14 +224,14 @@ def submit(db: Session, tenant: str, po_no: str, actor: Actor, *, today: date | 
     if any(c.policy == "block" for c in over) and not po["budget_accepted"]:
         return _hold_for_budget(db, tenant, po_no, budget.summary(checks), actor)
     round_no = int(po["approval_round"]) + 1
-    if first.is_automatic and touchless.decide(db, po_no, first, today):
+    if not release and first.is_automatic and touchless.decide(db, po_no, first, today):
         return _approve_by_rule(db, tenant, po_no, po, first, round_no, actor, budget_note)
     submitter = org_code_of(db, int(actor.id)) if actor.kind == "user" and str(actor.id).isdigit() else None
     try:
         rule, steps = _chain(db, po, first, today, frozenset({submitter}) if submitter else frozenset())
     except ApprovalError as exc:  # every approver the rules name made it: held, with the reason on the order (C1)
         return _hold_no_approver(db, tenant, po, str(exc), actor)
-    if rule is not first:
+    if release or rule is not first:
         db.execute(text("update po set approval_tier = :t where no = :n"), {"t": touchless.tier_of(rule), "n": po_no})
     audit.record(
         db,
@@ -229,7 +272,7 @@ def submit(db: Session, tenant: str, po_no: str, actor: Actor, *, today: date | 
         {"rc": rule.code, "rv": rule.version, "r": round_no, "why": why + budget_note.rstrip(), "n": po_no},
     )
     db.commit()
-    if not first.is_automatic:
+    if not release and not first.is_automatic:
         touchless.decide(db, po_no, rule, today)  # never touchless above the touchless band; the note says so
     _open_step(db, tenant, po_no, po["total"], 1, round_no)
     return "submitted"
@@ -410,7 +453,13 @@ def approve(
 ) -> str:
     """Approve the open step of the version the person saw (`version`; omitted: the current one, recorded). Above the
     code limit the person's one-time code for this version and step is needed first; it is used up with the approval."""
+    from p2p.orders import autopilot_release
+
+    autopilot_release.lock_cases(db, autopilot_release.po_cases(db, po_no))
     po, step, me = _acting(db, po_no, user_id, version)
+    release = autopilot_release.find(db, po_no, po["version"])
+    if release and (version is None or release["state"] != "awaiting_approval"):
+        raise ApprovalError("Approve the current buying decision version")
     with_code = needs_code(db, po)
     if with_code:
         _check_code(db, po, step, user_id, code)

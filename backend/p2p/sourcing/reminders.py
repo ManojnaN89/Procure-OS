@@ -64,17 +64,16 @@ def run(db: Session, *, as_of: date, now: datetime | None = None, dry_run: bool 
         return result
     after_days = int(_org_setting(db, "rfq_reminder_after_days", "2"))
     max_reminders = int(_app_setting(db, "rfq_max_reminders", "2"))
-    calendar = reference.calendar_for(db)
     company = db.execute(text("select coalesce(short_name, legal_name) from company limit 1")).scalar() or "Our company"
     rows = (
         db.execute(
             text(
-                "select rs.rfq_no, rs.supplier_code, rs.email, rs.reminders_sent, r.due_date, r.category_code, "
+                "select rs.rfq_no, rs.supplier_code, rs.email, rs.reminders_sent, r.due_date, r.category_code, r.delivery_location, r.autopilot_policy_revision, "
                 "(coalesce(rs.last_reminded_at, rs.invited_at) at time zone 'Asia/Kolkata')::date as last_contact, "
                 "(select c.name from supplier_contact c where c.supplier_code = rs.supplier_code and c.email = rs.email "
                 "limit 1) as contact "
                 "from rfq_supplier rs join rfq r on r.no = rs.rfq_no "
-                "where r.status = 'sent' and r.confirmed_at is not null and rs.invited_at is not null "
+                "where r.status = 'sent' and (r.confirmed_at is not null or r.autopilot_policy_revision is not null) and rs.invited_at is not null "
                 "and rs.responded_at is null and not rs.declined "
                 "and rs.email is not null "
                 "and not exists (select 1 from quote_draft d where d.rfq_no = rs.rfq_no "
@@ -87,15 +86,20 @@ def run(db: Session, *, as_of: date, now: datetime | None = None, dry_run: bool 
         .mappings()
         .all()
     )
+    from p2p.orders import autopilot_release
+    from p2p.sourcing.autopilot_buying import rfq_policy
+
     for row in rows:
+        rev = row["autopilot_policy_revision"]
+        pinned = rfq_policy(db, as_of, rev) if rev is not None else {}
         if not reminder_due(
             last_contact=row["last_contact"],
             reminders_sent=row["reminders_sent"],
-            max_reminders=max_reminders,
-            after_days=after_days,
+            max_reminders=pinned.get("rfq_max_reminders", max_reminders),
+            after_days=pinned.get("rfq_reminder_after_days", after_days),
             today=as_of,
             due_date=row["due_date"],
-            calendar=calendar,
+            calendar=reference.calendar_for_location(db, row["delivery_location"]),
         ):
             continue
         key = (row["rfq_no"], row["supplier_code"])
@@ -114,7 +118,9 @@ def run(db: Session, *, as_of: date, now: datetime | None = None, dry_run: bool 
         ).scalar()
         subject = f"Reminder: request for quotation {row['rfq_no']}" + (f": {category}" if category else "")
         nth = row["reminders_sent"] + 1
-        emails.send_linked_email(
+        cases = autopilot_release.rfq_cases(db, row["rfq_no"])
+        autopilot_release.lock_cases(db, cases)
+        message_id = emails.send_linked_email(
             db,
             row["email"],
             subject,
@@ -122,6 +128,7 @@ def run(db: Session, *, as_of: date, now: datetime | None = None, dry_run: bool 
             linked_type="rfq",
             linked_ref=row["rfq_no"],
         )
+        autopilot_release.associate(db, "mail", message_id, cases)
         db.execute(
             text(
                 "update rfq_supplier set reminders_sent = reminders_sent + 1, last_reminded_at = :n "

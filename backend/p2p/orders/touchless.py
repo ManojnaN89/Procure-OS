@@ -252,6 +252,11 @@ def decide(db: Session, po_no: str, rule: rules.ApprovalRule, today: date) -> bo
 
 def issue(db: Session, po_no: str, tenant: str | None = None) -> bool:
     """Send a touchless order to its supplier, as the system. If it cannot go, it waits for the buyer, and says why."""
+    from p2p.orders import autopilot_release
+
+    version = db.execute(text("select version from po where no = :n"), {"n": po_no}).scalar()
+    if version is not None and autopilot_release.find(db, po_no, version):
+        return False
     label = db.execute(text("select touchless_rule from po where no = :n"), {"n": po_no}).scalar()
     actor = Actor("rule", str(label))
     try:

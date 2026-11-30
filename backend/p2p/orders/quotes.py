@@ -29,7 +29,7 @@ from p2p.agents import autonomy
 from p2p.approvals.rules import ApprovalRuleError
 from p2p.formulas import comparison as rules
 from p2p.formulas import selection as sel
-from p2p.formulas.calendar import business_today
+from p2p.formulas.calendar import IST, business_today
 from p2p.formulas.money import format_inr, format_qty, round_money
 from p2p.formulas.orders import current_gst_rate, net_unit_price
 from p2p.formulas.scoring import NEUTRAL
@@ -105,11 +105,20 @@ def late_words(rfq_no: str, due_date: date) -> str:
     return f"{rfq_no} closed on {due_date:%d %b %Y}: a quote received after the closing date is refused (late bid)"
 
 
-def enter_quote(db: Session, rfq_no: str, data: QuoteInput, actor: Actor, *, now: datetime | None = None) -> str:
+def enter_quote(
+    db: Session,
+    rfq_no: str,
+    data: QuoteInput,
+    actor: Actor,
+    *,
+    now: datetime | None = None,
+    after_quote: bool = True,
+) -> str:
     """Record what a supplier offered. A second quote from the same supplier is a new revision (a negotiation round).
 
     A first quote received after the RFQ closed (the end of its due date) is refused; a revision from a supplier that
     quoted on time is accepted (12.6, OP-2). A typed quote is received the day it is entered: no backdating (OP-3)."""
+    today = now.astimezone(IST).date() if now is not None else business_today()
     now = now or datetime.now(UTC)
     rfq = db.execute(text("select status, due_date from rfq where no = :n for update"), {"n": rfq_no}).first()
     if rfq is None:
@@ -118,7 +127,7 @@ def enter_quote(db: Session, rfq_no: str, data: QuoteInput, actor: Actor, *, now
         raise QuoteError(f"{rfq_no} is {rfq[0]}; quotes can only be entered while it is out with the suppliers")
     if data.channel not in ("entered", "email"):
         raise QuoteError(f"a quote comes by email or is entered, not by {data.channel}")
-    received_on = data.received_on if data.channel == "email" and data.received_on else business_today()
+    received_on = data.received_on if data.channel == "email" and data.received_on else today
     if is_late(received_on, rfq[1]) and not quoted_on_time(db, rfq_no, data.supplier_code, rfq[1]):
         raise QuoteError(late_words(rfq_no, rfq[1]))
     invited = db.execute(
@@ -236,7 +245,8 @@ def enter_quote(db: Session, rfq_no: str, data: QuoteInput, actor: Actor, *, now
         },
     )  # fmt: skip
     db.commit()
-    _after_quote(db, rfq_no)
+    if after_quote:
+        _after_quote(db, rfq_no)
     return quote_no
 
 
@@ -451,7 +461,7 @@ def _why(best: Offer, n: int, rule: sel.SelectionRule, basis: str, tie: str | No
     return f"{why}; {tie}" if tie else why
 
 
-def comparison(db: Session, rfq_no: str, as_of: date) -> Comparison:
+def comparison(db: Session, rfq_no: str, as_of: date, *, cutoff: datetime | None = None) -> Comparison:
     found = db.execute(text("select * from rfq where no = :n"), {"n": rfq_no}).mappings().first()
     if found is None:
         raise QuoteError(f"{rfq_no} does not exist")
@@ -485,10 +495,11 @@ def comparison(db: Session, rfq_no: str, as_of: date) -> Comparison:
                 "(cast(:cat as text) is null or exists (select 1 from supplier_category c where c.supplier_code = s.code "
                 f"and c.category_code = :cat and (c.approved_from is null or c.approved_from <= :d) and {regions.approved_in_scope('c')})) as approved "
                 "from quote q join supplier s on s.code = q.supplier_code where q.rfq_no = :n and q.revision = "
-                "(select max(revision) from quote x where x.rfq_no = q.rfq_no and x.supplier_code = q.supplier_code) "
+                "(select max(revision) from quote x where x.rfq_no = q.rfq_no and x.supplier_code = q.supplier_code "
+                "and (cast(:cutoff as timestamptz) is null or x.received_at < :cutoff)) "
                 "order by q.supplier_code"
             ),
-            {"n": rfq_no, "cat": rfq["category_code"], "d": as_of, "loc": rfq["delivery_location"]},
+            {"n": rfq_no, "cat": rfq["category_code"], "d": as_of, "loc": rfq["delivery_location"], "cutoff": cutoff},
         ).mappings()
     ]
     where = regions.names(db).get(rfq["delivery_location"]) if rfq["delivery_location"] else None
@@ -776,6 +787,8 @@ def award(
     splits: dict[int, Parts] | None = None,
     agreed: bool = False,
     regret_notes: bool = True,
+    internal_recommendation: bool = False,
+    cutoff: datetime | None = None,
 ) -> AwardResult:
     """Select a supplier for RFQ lines (or share a line between suppliers, `splits`: line to supplier and quantity).
 
@@ -797,7 +810,7 @@ def award(
         raise QuoteError("choose a supplier for at least one line")
     if rfq[3] == "combined":  # the lines of several requests: one that moved since the mailing makes the choice stale
         _refuse_changed(db, rfq_no, list(wanted))
-    comp = comparison(db, rfq_no, as_of)
+    comp = comparison(db, rfq_no, as_of, cutoff=cutoff)
     by_line = {line.rfq_line_no: line for line in comp.lines}
     overridden: list[int] = []
     short: list[str] = []
@@ -821,7 +834,10 @@ def award(
             if expired:  # an award is refused after the quote's validity, with or without a reason (Rev s12 #16, OP-9)
                 raise QuoteError(f"{s}'s quote {expired}: ask for a renewed price before selecting it")
         chosen[line_no] = [(offers[s], q) for s, q in parts]
-        if not _is_recommended(line, parts) or not all(offers[s].compliant for s, _ in parts):
+        recommended = _is_recommended(line, parts) or (
+            internal_recommendation and len(parts) == 1 and parts[0][0] == line.recommended
+        )
+        if not recommended or not all(offers[s].compliant for s, _ in parts):
             overridden.append(line_no)
         if line.qualifying < comp.min_quotes:
             dropped = len(line.offers) - line.qualifying
@@ -935,7 +951,8 @@ def award(
         reason=reason,
         rule_version=comp.rule,
     )
-    _decide_ranking(db, rfq_no, actor, overridden, reason)
+    if not internal_recommendation:
+        _decide_ranking(db, rfq_no, actor, overridden, reason)
     db.commit()
     if complete:
         _settle(db, rfq_no, "every line has a supplier selected")
@@ -1033,7 +1050,8 @@ def auto_award(db: Session, tenant: str, rfq_no: str, *, as_of: date) -> AwardRe
     Only when every invited supplier has replied or declined, and every line has enough qualifying quotes and a single
     recommended offer that is also the cheapest and raises no price question. Otherwise the buyer decides.
     """
-    if db.execute(text("select kind from rfq where no = :n"), {"n": rfq_no}).scalar() == "period":
+    header = db.execute(text("select kind, autopilot_policy_revision from rfq where no = :n"), {"n": rfq_no}).one()
+    if header[0] == "period" or header[1] is not None:
         return None  # a period award is always proposed by a buyer and decided by the band's approver
     comp = comparison(db, rfq_no, as_of)
     if comp.waiting_for or comp.quotes_received < comp.min_quotes:

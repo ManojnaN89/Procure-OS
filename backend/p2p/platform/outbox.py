@@ -86,20 +86,28 @@ def queue_email(
     return message_id
 
 
-def send_now(tenant: str, message_ids: list[str], *, engine: Engine | None = None) -> None:
+def send_now(tenant: str, message_ids: list[str], *, engine: Engine | None = None, now: datetime | None = None) -> None:
     """After the caller's commit: try each mail at once (so it leaves at the same moment as before the outbox). A failure
     is logged and left to the job; a mail whose transaction was rolled back is simply not found."""
     for message_id in message_ids:
         try:
             with Session(engine or routing.engine_for(tenant)) as db:
-                deliver(db, message_id, tenant)
+                deliver(db, message_id, tenant, now=now)
         except Exception:  # noqa: BLE001 - the email job retries it
             log.warning("mail %s not sent now; the job will retry", message_id, exc_info=True)
 
 
-def deliver(db: Session, message_id: str, tenant: str | None = None) -> str:
+def deliver(db: Session, message_id: str, tenant: str | None = None, *, now: datetime | None = None) -> str:
     """Send one queued mail: `sent`, or what it already is (`sent`, `cancelled`, `failed`), `busy` (another sender holds
     it) or `absent` (not committed, or rolled back). An SMTP error is recorded on the row and raised."""
+    from p2p.formulas.calendar import business_now
+    from p2p.orders import autopilot_release
+
+    now = now or business_now()
+    entry = autopilot_release.intent(db, "mail", message_id)
+    if entry:
+        autopilot_release.lock_cases(db, entry["case_keys"])
+        entry = autopilot_release.intent(db, "mail", message_id)
     row = (
         db.execute(
             text(
@@ -119,13 +127,26 @@ def deliver(db: Session, message_id: str, tenant: str | None = None) -> str:
         db.rollback()
         return str(row["status"])
     sealed = json.loads(crypto.decrypt(str(row["sealed"])))
+    attachments = _attachments(db, tenant or tenant_of(db), row)
+    guarded = entry is not None and (entry["po_no"] is not None or entry["log_id"] is not None)
+    if guarded and entry is not None:
+        if entry["claimed_at"] is not None:
+            db.rollback()
+            return "claimed"
+        if not autopilot_release.claim(db, tenant or tenant_of(db), entry, now):
+            cancel(db, message_id, "Autopilot refused the queued transmission")
+            db.commit()
+            return "cancelled"
+        db.commit()  # an ambiguous result is never retried as though the transport had not seen it
     try:
         mail.send_email(
             str(row["to_addr"]), str(row["subject"] or ""), str(sealed["body"]), sender=str(row["sender"] or mail.DEFAULT_SENDER),
-            reply_to=row["reply_to"], message_id=message_id, attachments=_attachments(db, tenant or tenant_of(db), row),
+            reply_to=row["reply_to"], message_id=message_id, attachments=attachments,
             html=sealed.get("html"),
         )  # fmt: skip
     except Exception as exc:
+        if guarded and entry is not None:
+            autopilot_release.lock_cases(db, entry["case_keys"])
         error = f"{type(exc).__name__}: {str(exc)[:300]}"
         db.execute(
             text("update email_message set attempts = attempts + 1, last_error = :e where id = :i"),
@@ -139,23 +160,33 @@ def deliver(db: Session, message_id: str, tenant: str | None = None) -> str:
         db.commit()
         schedule_sweep(tenant or tenant_of(db))
         raise
+    if guarded and entry is not None:
+        autopilot_release.lock_cases(db, entry["case_keys"])
     db.execute(
         text(
-            "update email_message set status = 'sent', sent_at = now(), sealed = null, attempts = attempts + 1, "
+            "update email_message set status = 'sent', sent_at = :at, sealed = null, attempts = attempts + 1, "
             "last_error = null where id = :i"
         ),
-        {"i": row["id"]},
+        {"i": row["id"], "at": now},
     )
     if row["linked_type"] == "rfq":
         db.execute(
             text("update rfq_supplier set send_error = null where rfq_no = :n and message_id = :m"),
             {"n": row["linked_id"], "m": message_id},
         )
+    if entry and entry["po_no"]:
+        autopilot_release.mark_sent(db, entry, now, str(row["to_addr"]))
+    if entry and entry["log_id"] is not None:
+        autopilot_release.mark_phase_sent(db, tenant or tenant_of(db), entry, now)
     audit.record(
         db, audit.SYSTEM, "email.send", "email", message_id,
         after={"to": row["to_addr"], "subject": row["subject"], "linked": row["linked_id"]},
     )  # fmt: skip
     db.commit()
+    if entry and entry["po_no"]:
+        from p2p.orders import delivery_reminders
+
+        delivery_reminders.schedule(tenant or tenant_of(db))
     return "sent"
 
 
@@ -174,7 +205,9 @@ def cancel(db: Session, message_id: str, reason: str) -> bool:
     done = db.execute(
         text(
             "update email_message set status = 'cancelled', sealed = null, last_error = :r "
-            "where message_id = :m and status = 'queued' returning id"
+            "where message_id = :m and status = 'queued' and not exists ("
+            "select 1 from autopilot_buying_intent where channel = 'mail' and intent_ref = :m and claimed_at is not null"
+            ") returning id"
         ),
         {"m": message_id, "r": reason},
     ).first()
@@ -187,7 +220,7 @@ def cancel(db: Session, message_id: str, reason: str) -> bool:
 def _email_job(ctx: worker.JobContext) -> None:
     message_id = str(ctx.payload["message_id"])
     with Session(routing.engine_for(ctx.tenant)) as db:
-        got = deliver(db, message_id, ctx.tenant)
+        got = deliver(db, message_id, ctx.tenant, now=ctx.now)
     if got == "busy":
         raise RuntimeError("another sender holds this mail; try again")
     if got == "absent" and ctx.now - (ctx.created_at or ctx.now) < GRACE:
