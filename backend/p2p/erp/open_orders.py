@@ -265,7 +265,9 @@ def _exists(db: Session, po_no: str) -> bool:
     return db.execute(text("select 1 from po where no = :n"), {"n": po_no}).first() is not None
 
 
-def _write(db: Session, actor: Actor, po_no: str, rows: list[dict[str, Any]]) -> None:
+def _write(
+    db: Session, actor: Actor, po_no: str, rows: list[dict[str, Any]], *, odoo_system: str | None = None
+) -> None:
     """One acknowledged order: the ERP's number, its supplier and delivery place, its lines and their tax."""
     supplier = _supplier(db, _text(rows[0], "supplier_code"))
     location = _text(rows[0], "location_code")
@@ -327,7 +329,9 @@ def _write(db: Session, actor: Actor, po_no: str, rows: list[dict[str, Any]]) ->
             "note": NOTE,
         },
     )
-    for line_no, (line, rate, amount) in enumerate(zip(lines, rates, amounts, strict=True), start=1):
+    source = odoo_system or SOURCE_REF
+    for index, (line, rate, amount) in enumerate(zip(lines, rates, amounts, strict=True), start=1):
+        line_no = int(rows[index - 1]["source_line"]) if odoo_system else index
         db.execute(
             text(
                 "insert into po_line (po_no, line_no, request_no, request_line_no, item_code, description, qty, uom, "
@@ -352,7 +356,7 @@ def _write(db: Session, actor: Actor, po_no: str, rows: list[dict[str, Any]]) ->
                 "sg": amount.sgst,
                 "ig": amount.igst,
                 "promised": line.promised,
-                "ref": SOURCE_REF,
+                "ref": source,
             },
         )
         # the line's one source, under the ERP's order number where a request number would be (as the line itself)
@@ -361,10 +365,10 @@ def _write(db: Session, actor: Actor, po_no: str, rows: list[dict[str, Any]]) ->
                 "insert into po_line_source (po_no, po_line_no, request_no, request_line_no, qty, need_by, source_ref) "
                 "values (:po, :n, :po, :n, :q, :need, :ref)"
             ),
-            {"po": po_no, "n": line_no, "q": line.qty, "need": line.promised, "ref": SOURCE_REF},
+            {"po": po_no, "n": line_no, "q": line.qty, "need": line.promised, "ref": source},
         )
     # the order's version, so its document and history read like any other order's
-    versions.record(db, po_no, made_by=MADE_BY, reason=NOTE)
+    versions.record(db, po_no, made_by=odoo_system or MADE_BY, reason=NOTE)
     # the platform's own series never issues the ERP's number again
     numbering.keep_above(db, "po", po_no)
     audit.record(
@@ -379,7 +383,103 @@ def _write(db: Session, actor: Actor, po_no: str, rows: list[dict[str, Any]]) ->
             "tax": str(totals.cgst + totals.sgst + totals.igst),
             "total": str(totals.total),
             "status": "acknowledged",
-            "source": SOURCE_REF,
+            "source": source,
         },
         reason=NOTE,
     )  # fmt: skip
+
+
+def record_odoo(db: Session, actor: Actor, rows: list[dict[str, Any]], *, system: str) -> list[tuple[str, str | None]]:
+    """Reconcile one complete Odoo order, using its original line identities for receipt imports."""
+    number = _text(rows[0], "po_no")
+    local = external_ref.resolve(db, "po", system, number)
+    origin = _text(rows[0], "platform_po_no")
+    if origin:
+        confirmed = db.execute(
+            text(
+                "select 1 from erp_posting where system = :s and document_no = :p and version = :v "
+                "and erp_document_no = :n and status = 'posted'"
+            ),
+            {"s": system, "p": origin, "v": rows[0].get("platform_version"), "n": number},
+        ).scalar()
+        if local != origin or not confirmed:
+            raise ValueError("finish the platform posting before accepting its Odoo mirror")
+        if any(row.get("mirror_matches") is not True for row in rows):
+            raise ValueError("the Odoo mirror differs from the posted platform order; review it in Purchase")
+        return [("unchanged", None) for _ in rows]
+
+    if not number or (local is None and _exists(db, number)):
+        raise ValueError("the Odoo order needs a distinct external reference")
+    if len({_text(row, "item_code") for row in rows}) != len(rows):
+        raise ValueError("Odoo has several lines for one item; the source lines cannot be reconciled")
+    source_lines = [int(row.get("source_line") or 0) for row in rows]
+    if min(source_lines) <= 0 or len(set(source_lines)) != len(rows):
+        raise ValueError("the Odoo order has a missing or duplicate line reference")
+    received, ordered = [], []
+    for row in rows:
+        qty = _quantity(_text(row, "ordered_qty"), "ordered quantity")
+        got = _quantity(_text(row, "received_qty"), "received quantity")
+        left = _quantity(_text(row, "qty"), "remaining quantity")
+        status = _text(row, "status")
+        expected = "closed" if not left else "part_received" if got else "acknowledged"
+        if got < 0 or left < 0 or qty != left + got or status not in {expected, "cancelled"}:
+            raise ValueError("the Odoo ordered, received and remaining quantities disagree")
+        received.append(got)
+        canonical = {**row, "qty": str(qty), "status": "acknowledged"}
+        _check(db, canonical)
+        ordered.append(canonical)
+    cancelled = all(row["status"] == "cancelled" for row in rows)
+    if any(row["status"] == "cancelled" for row in rows) and not cancelled:
+        raise ValueError("Odoo reported cancellation for only part of the order")
+    if local is None and cancelled and not any(received):
+        return [("unchanged", None) for _ in rows]
+
+    created = local is None
+    if local is None:
+        local = number
+        _write(db, actor, local, ordered, odoo_system=system)
+        external_ref.remember(db, actor, entity="po", system=system, external_key=number, internal_id=local)
+    header = db.execute(
+        text("select supplier_code, ship_to_location, status from po where no = :p for update"), {"p": local}
+    ).one()
+    stored = {
+        line.line_no: line
+        for line in db.execute(
+            text(
+                "select line_no, item_code, qty, uom, unit_price, promised_date, source_ref, received_qty, status "
+                "from po_line where po_no = :p for update"
+            ),
+            {"p": local},
+        )
+    }
+    if set(stored) != set(source_lines) or any(line.source_ref != system for line in stored.values()):
+        raise ValueError("the Odoo source lines differ from the existing order; reconcile them before retrying")
+    for row, line_id in zip(ordered, source_lines, strict=True):
+        new = _line(db, row)
+        old = stored[line_id]
+        if tuple(header[:2]) != (_text(row, "supplier_code"), _text(row, "location_code")) or (
+            old.item_code,
+            old.qty,
+            old.uom,
+            old.unit_price,
+            old.promised_date,
+        ) != (new.item.code, new.qty, new.uom, new.price, new.promised):
+            raise ValueError("the acknowledged Odoo order differs from its baseline; reconcile it before retrying")
+    if any(stored[line_id].received_qty != qty for line_id, qty in zip(source_lines, received, strict=True)):
+        return [
+            ("rejected", "apply the Odoo receipts or reversals before accepting the remaining supply") for _ in rows
+        ]
+    if cancelled and header.status != "cancelled":
+        if any(received):
+            raise ValueError("the Odoo order has receipts; review its cancellation before closing the balance")
+        db.execute(text("update po_line set status = 'cancelled' where po_no = :p"), {"p": local})
+        db.execute(text("update po set status = 'cancelled' where no = :p"), {"p": local})
+        audit.record(
+            db, actor, "erp.open_order_cancel", "po", local,
+            before={"status": header.status}, after={"status": "cancelled", "source": system},
+            reason="Odoo explicitly cancelled the ERP-owned order",
+        )  # fmt: skip
+        return [("updated", None) for _ in rows]
+    if not cancelled and header.status == "cancelled":
+        raise ValueError("the Odoo order reopened after cancellation; review it before restoring supply")
+    return [("loaded" if created else "unchanged", None) for _ in rows]

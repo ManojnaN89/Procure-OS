@@ -21,7 +21,7 @@ from p2p.platform import audit
 from p2p.platform.sod import Actor
 from p2p.receiving import erp_receipts
 from p2p.requests import demand
-from p2p.requests.demand_files import KINDS
+from p2p.requests.demand_files import KINDS, check_status
 
 MASTER_ENTITIES = {
     "plants": "location",
@@ -207,7 +207,20 @@ def _typed_rows(
         if entity in {"goods_receipts", "invoices"} and row.get("po_no"):
             external = row["po_no"]
             linked = external_ref.resolve(db, "po", ctx.system, external)
+            if (
+                entity == "goods_receipts"
+                and ctx.system.startswith("erp:odoo:")
+                and ctx.modes["receipt"] == "erp"
+                and linked is None
+            ):
+                errors[index] = "import the Odoo purchase order before receiving against its source line"
+                continue
             row["po_no"] = linked or external
+        if entity == "open_po" and ctx.system.startswith("erp:odoo:"):
+            row["ordered_qty"] = rows[index - 1].get("ordered_qty")
+        if entity == "planned_orders" and ctx.system.startswith("erp:odoo:"):
+            for key in ("proposal_no", "proposal_line", "orderpoint_ref"):
+                row[key] = rows[index - 1].get(key)
         if entity in MASTERS:
             row = {c: v for c, v in row.items() if c in projected[index - 1]}
         for column in ("price", "max_value", "amount", "taxable", "gst", "total"):
@@ -232,10 +245,22 @@ def apply(db: Session, actor: Actor, entity: str, rows: list[dict[str, Any]], ct
         )
         errors.update((p.line, p.reason) for p in problems)
     elif entity == "goods_receipts" and ctx.modes["receipt"] == "erp":
-        report = erp_receipts.ReceiptReport(dry_run=False)
-        erp_receipts.apply_rows(db, ctx.tenant, typed, report, actor=actor, source=f"ERP:{ctx.system}")
-        outcomes = report.outcomes
-        errors.update((p.line, p.reason) for p in report.rejected)
+        groups: dict[str, list[tuple[int, dict[str, Any]]]] = {}
+        if ctx.system.startswith("erp:odoo:"):
+            bad_groups = {str(rows[index - 1].get("erp_receipt_no")) for index in errors}
+            for index, row in sorted(typed, key=lambda entry: str(rows[entry[0] - 1].get("source_at") or "")):
+                receipt_no = str(row["erp_receipt_no"])
+                if receipt_no in bad_groups:
+                    errors[index] = "another row in this Odoo receipt was refused"
+                else:
+                    groups.setdefault(receipt_no, []).append((index, row))
+        else:
+            groups[""] = typed
+        for group in groups.values():
+            report = erp_receipts.ReceiptReport(dry_run=False)
+            erp_receipts.apply_rows(db, ctx.tenant, group, report, actor=actor, source=f"ERP:{ctx.system}")
+            outcomes.update(report.outcomes)
+            errors.update((p.line, p.reason) for p in report.rejected)
     else:
         seen: set[str] = set()
         for index, row in typed:
@@ -281,6 +306,9 @@ def apply(db: Session, actor: Actor, entity: str, rows: list[dict[str, Any]], ct
 
 
 def _domain_demand(entity: str, ctx: ImportContext) -> bool:
+    if entity == "production_order_line" and ctx.system.startswith("erp:odoo:"):
+        # Native component moves document the MO; local MRP explodes its BOM and ERP MRP supplies its net results.
+        return False
     if entity == "mrp_results":
         return ctx.modes["mrp"] == "erp"
     if entity == "erp_purchase_requests":
@@ -462,7 +490,11 @@ def _check_observation(db: Session, entity: str, row: dict[str, Any], system: st
         from p2p.requests.demand_files import check_qty
 
         ref = demand.reference_for_import(db)
-        reason = check_qty(row["qty"]) or KINDS[kind].check(row, ref)
+        reason = check_qty(row["qty"])
+        if not reason and entity == "production_order_line" and system.startswith("erp:odoo:"):
+            reason = check_status(row) or ref.check_material(row)
+        elif not reason:
+            reason = KINDS[kind].check(row, ref)
         if reason:
             raise ValueError(reason)
         if entity == "planned_orders":
@@ -476,7 +508,10 @@ def _check_observation(db: Session, entity: str, row: dict[str, Any], system: st
     if entity == "open_po":
         from p2p.erp import open_orders
 
-        open_orders._check(db, row)
+        if system.startswith("erp:odoo:"):
+            open_orders._check(db, {**row, "qty": row["ordered_qty"], "status": "acknowledged"})
+        else:
+            open_orders._check(db, row)
     if entity == "goods_receipts" and not row.get("reverses"):
         if not all(row.get(c) is not None for c in ("po_no", "po_line_no", "received_on", "qty_received")):
             raise ValueError("po_no, po_line_no, received_on and qty_received are required")
