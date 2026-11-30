@@ -26,7 +26,7 @@ from p2p.platform.sod import Actor
 from p2p.requests import demand_sources, material, reservation, stock_check
 
 ZERO = Decimal(0)
-RULE_VERSION = "mrp v3 (D65)"
+RULE_VERSION = "mrp v4 (D65)"
 ACKNOWLEDGED = ("acknowledged", "part_received")  # the supplier has said yes: the goods are expected and dated
 
 # an order source whose request line is already pegged to an open material request line, or the line it is on when a
@@ -85,7 +85,7 @@ class Incoming:
 
 
 def _orders(
-    db: Session, plan: str | None, *, location: str | None = None, actor: Actor | None = None
+    db: Session, plan: str | None, *, location: str | None = None, locations: set[str] | None = None
 ) -> list[dict[str, Any]]:
     rows = db.execute(
         text(
@@ -98,15 +98,11 @@ def _orders(
         {"p": plan, "loc": location},
     ).mappings()
     orders = [dict(r) for r in rows]
-    if actor is not None and actor.kind == "user":
-        if not permissions.can_anywhere(db, int(actor.id), "mrp.run"):
-            raise permissions.refusal("mrp.run", None, None)
-        permitted = [
-            row for row in orders if permissions.can(db, int(actor.id), "mrp.run", location=row["location_code"])
-        ]
-        if orders and not permitted:
+    if locations is not None:
+        scoped = [row for row in orders if row["location_code"] in locations]
+        if orders and not scoped:
             raise NoSuchRun("There is no open production order in your scope")
-        orders = permitted
+        orders = scoped
     if not orders:
         if plan:
             raise MrpError(f"there is no open production order {plan}: nothing to plan")
@@ -376,7 +372,7 @@ def _snapshot(db: Session, orders: list[dict[str, Any]], today: date) -> tuple[d
     }, names
 
 
-def _gate(db: Session, ref: str, snapshot: dict[str, Any], day: date, operation: str) -> None:
+def _gate(db: Session, ref: str, snapshot: dict[str, Any], day: date) -> None:
     tenant = tenants.slug_of(str(db.get_bind().engine.url.database or ""))
     if tenant is None:
         raise MrpError("An MRP run requires a company database")
@@ -388,7 +384,7 @@ def _gate(db: Session, ref: str, snapshot: dict[str, Any], day: date, operation:
         db,
         tenant,
         "mrp.run",
-        f"{operation}:{ref}",
+        f"run:{ref}",
         subject={"type": "mrp_run", "ref": ref, "version": 1},
         facts={
             "location": snapshot["location"],
@@ -493,17 +489,25 @@ def _next_no(db: Session, today: date) -> str:
     return f"{prefix}{int(last) + 1:04d}"
 
 
-def run(db: Session, actor: Actor, *, plan: str | None = None, today: date | None = None) -> dict[str, Any]:
+def run(
+    db: Session,
+    actor: Actor,
+    *,
+    plan: str | None = None,
+    today: date | None = None,
+    locations: set[str] | None = None,
+    automatic: bool = False,
+) -> dict[str, Any]:
     """Run the plan through the bills of materials and store the result: supersedes the run before it, writes one
-    `mrp_line` per item and audits `mrp.run`. Commits."""
+    `mrp_line` per item and audits `mrp.run`. Background callers set `automatic=True`. Commits."""
     day = today or business_today()
     policy.lock(db)
-    orders = _orders(db, plan, actor=actor)
+    orders = _orders(db, plan, locations=locations)
     location = str(orders[0]["location_code"])
-    _scope(db, actor, "mrp.run", location)
     snapshot, names = _snapshot(db, orders, day)
     no = _next_no(db, day)
-    _gate(db, no, snapshot, day, "run")
+    if automatic:
+        _gate(db, no, snapshot, day)
     try:
         result = mrp.plan_with_details(snapshot)
     except (ValueError, OverflowError) as exc:
@@ -752,22 +756,32 @@ def _make_rows(db: Session, run_id: int) -> list[dict[str, Any]]:
     ]
 
 
-def run_header(db: Session, run_no: str, actor: Actor, action: str, *, lock: bool = False) -> dict[str, Any]:
+def _run_header(db: Session, run_no: str, *, lock: bool = False) -> dict[str, Any]:
     query = (
         text("select * from mrp_run where no = :n for update") if lock else text("select * from mrp_run where no = :n")
     )
     head = db.execute(query, {"n": run_no}).mappings().first()
     if head is None:
         raise NoSuchRun(f"There is no MRP run {run_no}")
-    _scope(db, actor, action, head["parameters"].get("location"), hide=True)
     return dict(head)
+
+
+def run_header(db: Session, run_no: str, actor: Actor, action: str, *, lock: bool = False) -> dict[str, Any]:
+    head = _run_header(db, run_no, lock=lock)
+    _scope(db, actor, action, head["parameters"].get("location"), hide=True)
+    return head
 
 
 def _revalidate(db: Session, head: dict[str, Any], day: date) -> dict[str, Any]:
     snapshot: dict[str, Any] | None = head["input_snapshot"]
     if head["status"] == "superseded":
         raise Conflict("This run was superseded by a later run", "stale_run")
-    if head["status"] != "done" or not snapshot or snapshot["business_date"] != day.isoformat():
+    if (
+        head["status"] != "done"
+        or not snapshot
+        or head["parameters"].get("rule") != RULE_VERSION
+        or snapshot["business_date"] != day.isoformat()
+    ):
         raise Conflict("Run MRP again before using this plan", "stale_run")
     try:
         live, _ = _snapshot(db, _orders(db, head["plan_no"], location=snapshot["location"]), day)
@@ -781,43 +795,53 @@ def _revalidate(db: Session, head: dict[str, Any], day: date) -> dict[str, Any]:
 def _requirements(db: Session, actor: Actor, head: dict[str, Any], rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     if not rows:
         return []
-    import_id = demand_sources.opening(db, actor, f"MRP {head['no']}", sum(len(row["pegs"]) for row in rows))
+    import_id = demand_sources.opening(db, actor, f"MRP {head['no']}", len(rows))
     released = []
     for line in rows:
-        refs = []
-        for number, peg in enumerate(line["pegs"], 1):
-            ref = f"{line['line_no']}/{number}"
-            qty = Decimal(peg["qty"])
-            demand_sources.record(
-                db,
-                import_id=import_id,
-                source_kind="mrp",
-                source_doc_no=head["no"],
-                line_key=ref,
-                requirement_kind="stock",
-                item_code=line["item_code"],
-                qty=qty,
-                unit=line["uom"],
-                base_qty=qty,
-                need_by=date.fromisoformat(line["need_on"]),
-                location_code=head["parameters"]["location"],
-                basis="net",
-                project_code=peg["project_code"],
-                mrp_run_id=head["id"],
-                mrp_line_no=line["line_no"],
-                mrp_demand_ref=peg["demand_ref"],
-            )
-            refs.append(demand_sources.key("mrp", head["no"], ref))
-        released.append({"line_no": line["line_no"], "demand_refs": refs})
+        # The operational requirement represents the whole item and need. The run line keeps each peg.
+        ref = line["item_code"]
+        qty = Decimal(line["release_qty"])
+        project_codes = {peg["project_code"] for peg in line["pegs"]}
+        demand_refs = {peg["demand_ref"] for peg in line["pegs"]}
+        demand_sources.record(
+            db,
+            import_id=import_id,
+            source_kind="mrp",
+            source_doc_no=head["no"],
+            line_key=ref,
+            requirement_kind="stock",
+            item_code=line["item_code"],
+            qty=qty,
+            unit=line["uom"],
+            base_qty=qty,
+            need_by=date.fromisoformat(line["need_on"]),
+            location_code=head["parameters"]["location"],
+            basis="net",
+            project_code=project_codes.pop() if len(project_codes) == 1 else None,
+            mrp_run_id=head["id"],
+            mrp_line_no=line["line_no"],
+            mrp_demand_ref=demand_refs.pop() if len(demand_refs) == 1 else None,
+        )
+        released.append({"line_no": line["line_no"], "demand_refs": [demand_sources.key("mrp", head["no"], ref)]})
     return released
 
 
-def release(db: Session, run_no: str, actor: Actor, *, today: date | None = None) -> dict[str, Any]:
-    """Release the frozen BUY pegs through the net-demand and store-check services."""
+def release(
+    db: Session,
+    run_no: str,
+    actor: Actor,
+    *,
+    today: date | None = None,
+    idempotent: bool = False,
+) -> dict[str, Any]:
+    """Release each BUY line through the existing net-demand and store-check services."""
     day = today or business_today()
     policy.lock(db)
-    head = run_header(db, run_no, actor, "mrp.release", lock=True)
+    head = _run_header(db, run_no, lock=True)
     if head["status"] == "released":
+        if not idempotent:
+            when = head["released_at"].strftime("%d %b %Y") if head["released_at"] else "before"
+            raise MrpError(f"{run_no} was released on {when}: its requirements are already with the store")
         if head["release_result"] is not None:
             return dict(head["release_result"])
         requests, checks = _release_links(db, head["id"])
@@ -830,13 +854,8 @@ def release(db: Session, run_no: str, actor: Actor, *, today: date | None = None
             "held": [],
         }
     snapshot = _revalidate(db, head, day)
-    _gate(db, run_no, snapshot, day, "release")
     stored = lines(db, head["id"])
-    held = [
-        {"line_no": line["line_no"], "code": "fence" if line["disposition"] == "held_by_fence" else "advice_only"}
-        for line in stored
-        if line["disposition"] == "held_by_fence" or Decimal(line["reschedule_qty"]) > 0
-    ]
+    held = [{"line_no": line["line_no"], "code": "fence"} for line in stored if line["disposition"] == "held_by_fence"]
     buys = [line for line in stored if Decimal(line["release_qty"]) > 0]
     makes = _make_rows(db, head["id"])
     if not buys and not held and not makes and not any(line["firm_refs"] for line in stored):

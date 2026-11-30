@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from p2p.formulas.calendar import IST, business_now
 from p2p.formulas.suppliers import LABELS
 from p2p.masters import documents_and_contracts, suppliers
-from p2p.platform import audit, crypto, files, storage, tasks
+from p2p.platform import audit, crypto, files, permissions, storage, tasks
 from p2p.platform.sod import Actor, user
 from p2p.platform.supplier_portal_auth import PolicyVersion, PortalContext, PortalError, keyed_hash, policy_for
 from p2p.suppliers import portal
@@ -122,9 +122,11 @@ def details(ctx: PortalContext) -> dict[str, Any]:
     }
 
 
-def _lock_supplier(db: Session, supplier: str) -> None:
-    if db.execute(text("select code from supplier where code = :s for update"), {"s": supplier}).scalar() is None:
+def _lock_supplier(db: Session, supplier: str) -> str:
+    row = db.execute(text("select status from supplier where code = :s for update"), {"s": supplier}).first()
+    if row is None:
         raise portal.missing()
+    return str(row.status)
 
 
 def _bank_fields(db: Session, supplier: str, fields: dict[str, Any]) -> dict[str, Any]:
@@ -275,14 +277,24 @@ def submit_buyer_bank(
     *,
     proof: tuple[str, bytes] | None = None,
 ) -> dict[str, Any]:
-    portal.scoped_buyer(db, user_id)
-    if not reason.strip():
-        raise portal.invalid("A reason is required")
+    draft_edit = _lock_supplier(db, supplier) == "draft" and proof is None
+    if draft_edit:
+        permissions.need(db, user_id, "supplier.propose")
+    else:
+        portal.scoped_buyer(db, user_id)
     now = business_now()
-    version = policy_for(db, now.astimezone(IST).date())
+    version = None if draft_edit else policy_for(db, now.astimezone(IST).date())
     actor = user(user_id)
 
     def write() -> dict[str, Any]:
+        if version is None:
+            # Keep the draft edit and its replay record in the same transaction.
+            with Session(db.connection(), join_transaction_mode="create_savepoint") as domain:
+                return suppliers.change_bank(
+                    domain, supplier, fields, actor, _redact(reason, str(fields.get("account_no") or ""))
+                )
+        if not reason.strip():
+            raise portal.invalid("A reason is required")
         result = _new_submission(db, tenant, supplier, actor, version, kind="bank", fields=fields, proof=proof, now=now)
         audit.record(
             db,
@@ -303,7 +315,7 @@ def submit_buyer_bank(
         [fields, reason.strip()],
         write,
         file=proof[1] if proof else None,
-        policy_revision=version.revision,
+        policy_revision=version.revision if version is not None else None,
     )
 
 

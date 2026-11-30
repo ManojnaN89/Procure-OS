@@ -64,6 +64,15 @@ def company(control_db: str) -> Iterator[World]:
 def _clear(db: Session) -> None:
     """The demo company's own demand, orders, runs and this test's items: each test starts from the plan below alone."""
     db.rollback()
+    # The application's login cannot delete advisory rows. Clear them as the test tenant owner.
+    slug = tenants.slug_of(str(db.get_bind().engine.url.database))
+    assert slug is not None
+    owner = tenants.owner_engine(slug)
+    try:
+        with owner.begin() as conn:
+            conn.execute(text("delete from mrp_exception"))
+    finally:
+        owner.dispose()
     for sql in (
         "delete from demand_change_case",
         "delete from demand_change",
@@ -312,7 +321,7 @@ def test_release_writes_net_requirements_asks_for_the_request_and_proposes_the_c
     }
     # every buy line with something to buy is a requirement, net of the stock the plan already counted
     assert requirements == {
-        PART_A: ("net", D(28), "2026-12-08", LOC, run["no"]),
+        PART_A: ("net", D(40), "2026-12-08", LOC, run["no"]),
         PART_B: ("net", D(12), "2026-12-08", LOC, run["no"]),
         SHARED: ("net", D(29), "2026-12-08", LOC, run["no"]),
     }
@@ -351,11 +360,12 @@ def test_a_second_release_returns_the_original_references(world: World) -> None:
     run = _run(world)
     first = service.release(world.db, str(run["no"]), world.actor)
 
-    # When the caller retries
-    second = service.release(world.db, str(run["no"]), world.actor)
+    # When the planner retries through the API
+    planner = {"Authorization": f"Bearer {create_access_token(world.uid('planner'), world.slug, 'Planner')}"}
+    second = TestClient(app).post(f"/api/mrp/runs/{run['no']}/release", headers=planner)
 
-    # Then the service returns the original result
-    assert second == first
+    # Then the API returns the original result
+    assert second.status_code == 200 and second.json() == first
 
     # and the second attempt added nothing
     assert world.db.execute(text("select count(*) from material_requirement")).scalar_one() == 3
@@ -451,21 +461,23 @@ def test_the_api_takes_an_empty_body_and_shows_what_the_release_made(world: Worl
     assert client.get("/api/mrp/items/NOPE", headers=planner).status_code == 404
 
 
-@pytest.mark.parametrize(("mode", "code"), [("erp", "stage_external"), ("off", "stage_disabled")])
-def test_external_and_off_modes_stop_local_run_and_release(world: World, mode: str, code: str) -> None:
-    # Given a saved local plan and a change of stage mode
-    run = _run(world)
+@pytest.mark.parametrize("mode", ["erp", "off"])
+def test_a_planner_can_run_and_release_in_external_and_off_modes(world: World, mode: str) -> None:
+    # Given a planner and a tenant in ERP or off mode
     _mode(world.db, mode)
-
-    # When anyone tries to run or release local MRP
     planner = {"Authorization": f"Bearer {create_access_token(world.uid('planner'), world.slug, 'Planner')}"}
     client = TestClient(app)
-    for path in ("/api/mrp/run", f"/api/mrp/runs/{run['no']}/release"):
-        response = client.post(path, headers=planner)
 
-        # Then the Step 4 decision stops the transition and no release is created
-        assert response.status_code == 409 and response.json()["code"] == code
-    assert world.db.execute(text("select count(*) from material_requirement")).scalar_one() == 0
+    # When the planner runs MRP and releases that run
+    ran = client.post("/api/mrp/run", headers=planner)
+    assert ran.status_code == 200, ran.text
+    released = client.post(f"/api/mrp/runs/{ran.json()['no']}/release", headers=planner)
+
+    # Then the planner's release creates net demand without an Autopilot decision
+    assert released.status_code == 200, released.text
+    assert released.json()["released"]
+    assert world.db.execute(text("select count(*) from material_requirement")).scalar_one() == 3
+    assert world.db.execute(text("select count(*) from autopilot_log where action = 'mrp.run'")).scalar_one() == 0
 
 
 def test_messages_persist_and_bom_edits_leave_replay_unchanged(world: World) -> None:

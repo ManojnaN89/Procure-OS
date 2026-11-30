@@ -75,19 +75,10 @@ SIGNED_IN = {  # any signed-in person: their own things, labels and reference da
     "/api/services/to-confirm": "the services this person asked for (their own)",
     "/api/company/state": "the company's state banner; its history only for those who may read it",
     "/api/admin/proposals": "only the proposals that ask for a permission the person holds",
-    "/api/ai/feed": "only the cards of cases the caller may read (ai_feed.can_read)",
-    "/api/ai/digest": "the caller's own digest status",
-    "/api/ai/monitor": "only tasks of cases the caller may read (monitoring.page_ai)",
-    "/api/ai/request-suggestions": "only items, categories and suppliers in the caller's scope (ai_insights.suggestions)",
-    "/api/ai/price": "role and location checked in ai_insights.price; required query parameters answer 422 first",
-    "/api/ai/supplier-risk/{code}": "role and location checked in ai_insights.supplier_risk",
-    "/api/ai/spend": "role and location checked in ai_insights.spend; required query parameters answer 422 first",
 }
 
 HANDLER_GUARDED = {  # no permission dependency: the handler or its service asks, and a requester is refused below
     "/api/company/readiness": "need_any in the handler",
-    "/api/ai/cards/{id}": "the card's case readers (recommendations.card)",
-    "/api/ai/setup/capabilities/{key}": "admin.settings in the handler",
     "/api/setup/capabilities": "need_any in the handler",
     "/api/setup/ai-cost": "need_any in the handler",
     "/api/files/{file_id}": "the uploader, or a reader of the screen the document belongs to (files.DOCUMENT_SCREEN)",

@@ -9,9 +9,39 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from p2p.platform import supplier_portal_api
+from p2p.platform import master_api, permissions, routing, supplier_portal_api
 from p2p.platform.supplier_portal_auth import PortalError
 from p2p.suppliers import portal, portal_details, portal_quotes
+
+
+def test_staff_bank_route_accepts_the_vendor_screen_request_without_an_idempotency_key(monkeypatch) -> None:
+    # Given a staff bank form and a recording submission service
+    app = FastAPI()
+    app.include_router(master_api.router)
+    app.dependency_overrides[routing.tenant_context] = lambda: routing.TenantContext("synthetic", 1, "Buyer")
+    app.dependency_overrides[routing.tenant_session] = lambda: None
+    monkeypatch.setattr(permissions, "can_anywhere", lambda *_: True)
+    keys: list[str] = []
+
+    def submit(db, tenant, supplier, user_id, fields, reason, key, *, proof):
+        keys.append(key)
+        return {"changed": False, "proposal": None}
+
+    monkeypatch.setattr(portal_details, "submit_buyer_bank", submit)
+    client = TestClient(app)
+    path = "/api/vendors/SUP-TEST/bank"
+    payload = {"account_no": "123456789012", "ifsc": "ABCD0123456", "reason": "Updated details"}
+
+    # When the vendor screen submits without a header and another client supplies one
+    first = client.post(path, json=payload)
+    second = client.post(path, json=payload)
+    keyed = client.post(path, json=payload, headers={"Idempotency-Key": "staff-retry-key"})
+
+    # Then the service receives a fresh key for each headerless request and retains the explicit key
+    assert [first.status_code, second.status_code, keyed.status_code] == [200, 200, 200]
+    first_key, second_key, supplied_key = keys
+    assert first_key and second_key and first_key != second_key
+    assert supplied_key == "staff-retry-key"
 
 
 def test_date_only_invitation_closes_at_the_next_company_midnight() -> None:

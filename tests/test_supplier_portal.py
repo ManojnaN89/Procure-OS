@@ -16,7 +16,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from p2p.config import get_settings
-from p2p.platform import mail, routing, supplier_portal_api, supplier_portal_auth, tenants, users
+from p2p.platform import mail, master_api, routing, supplier_portal_api, supplier_portal_auth, tenants, users
 from p2p.platform.tokens import create_access_token
 
 PATH = "/api/supplier-portal"
@@ -25,6 +25,7 @@ CONTACT = "shop@supplier.example"
 PROOF = ("synthetic.pdf", b"%PDF-1.4\nsynthetic proof\n%%EOF", "application/pdf")
 app = FastAPI()
 app.include_router(supplier_portal_api.router)
+app.include_router(master_api.router)
 client = TestClient(app)
 
 
@@ -125,6 +126,50 @@ def _credentials(co, supplier="A"):
 
 def _issue(co, supplier="A"):
     return client.post(f"{PATH}/auth/code", json=_credentials(co, supplier))
+
+
+def test_staff_draft_bank_edit_saves_unverified_details_and_live_edit_goes_to_finance(portal_world):
+    # Given a draft supplier and a supplier in use with a verified account
+    make, _, _ = portal_world
+    co = make()
+    co.db.execute(text("update supplier set status = 'draft' where code = 'B'"))
+    co.db.execute(
+        text(
+            "insert into supplier_bank_account (supplier_code, bank_code, account_no, ifsc, verified) "
+            "values ('A', 'ABCD', '111122221111', 'ABCD0123456', true)"
+        )
+    )
+    co.db.commit()
+    fields = {"account_no": "111122223333", "ifsc": "ABCD0123456"}
+
+    # When staff edit the draft without a reason and retry using the same key
+    draft = client.post("/api/vendors/B/bank", json=fields, headers=co.headers("Buyer", "draft"))
+    retry = client.post("/api/vendors/B/bank", json=fields, headers=co.headers("Buyer", "draft"))
+    assert draft.status_code == retry.status_code == 200
+    assert draft.json() == retry.json() == {"changed": True, "proposal": None}
+    assert co.db.execute(
+        text("select account_no, verified from supplier_bank_account where supplier_code = 'B'")
+    ).one() == ("111122223333", False)
+    assert (
+        co.db.execute(
+            text("select count(*) from audit_event where action = 'supplier.bank_change' and entity_id = 'B'")
+        ).scalar_one()
+        == 1
+    )
+    co.db.rollback()
+
+    # Then the live edit still needs a reason and leaves the verified account in place pending Finance review
+    live = "/api/vendors/A/bank"
+    live_headers = co.headers("Buyer", "live")
+    assert client.post(live, json=fields, headers=live_headers).status_code == 422
+    pending = client.post(
+        live, json={**fields, "account_no": "111122224444", "reason": "Bank change requested"}, headers=live_headers
+    )
+    assert pending.status_code == 200, pending.text
+    assert pending.json()["submission"]["status"] == "pending"
+    assert co.db.execute(
+        text("select account_no, verified from supplier_bank_account where supplier_code = 'A'")
+    ).one() == ("111122221111", True)
 
 
 def _verify(co, code, supplier="A"):

@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 from p2p.agents import ai_digest, ai_feed, ai_insights, capabilities
 from p2p.formulas import ai_insights as formula
 from p2p.formulas.calendar import BusinessCalendar
+from p2p.platform import permissions, routing
 from p2p.platform.autopilot_ai_api import router
 
 D = Decimal
@@ -160,3 +161,38 @@ def test_fractional_settings_are_not_silently_truncated():
         capabilities.int_param({"page_max": "1.5"}, "page_max")
     # Then the bad policy is reported rather than used.
     assert exc.value.code == "invalid_policy"
+
+
+def test_ai_reads_refuse_a_requester_before_validating_the_request(monkeypatch):
+    # Given a signed-in requester who can raise and view their own requests.
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[routing.tenant_context] = lambda: routing.TenantContext("synthetic", 1, "Requester")
+    app.dependency_overrides[routing.tenant_session] = lambda: None
+    monkeypatch.setattr(
+        permissions,
+        "can_anywhere",
+        lambda db, uid, action: action in {"request.create", "request.view_own"},
+    )
+
+    # When the requester opens a read, including requests with missing or malformed parameters.
+    paths = (
+        "/feed?limit=0",
+        "/digest?on=invalid",
+        "/monitor?after_id=-1",
+        "/request-suggestions",
+        "/price",
+        "/price?item_code=ITEM&location=WH&uom=EA",
+        "/supplier-risk/SUPPLIER",
+        "/spend",
+        "/cards/invalid",
+        "/setup/capabilities/unknown",
+    )
+    with TestClient(app) as client:
+        for path in paths:
+            response = client.get(f"/api/ai{path}")
+
+            # Then the permission dependency refuses the request before the handler or validation responds.
+            assert response.status_code == 403, (path, response.json())
+            assert response.json()["code"] == "forbidden"
+            assert response.json()["detail"].startswith("You need permission")

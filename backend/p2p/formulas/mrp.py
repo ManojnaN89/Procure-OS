@@ -380,7 +380,7 @@ def effective_boms(boms: Sequence[dict[str, Any]], on: date) -> dict[str, dict[s
 
 def _levels(edges: Mapping[str, Sequence[str]]) -> dict[str, int]:
     if circle := loop(edges):
-        raise ValueError(f"The bill of materials loops: {' -> '.join(circle)}")
+        raise ValueError(f"the bill of materials loops: {' -> '.join(circle)}")
     parents: dict[str, set[str]] = {parent: set() for parent in edges}
     for parent, children in edges.items():
         for child in children:
@@ -500,7 +500,12 @@ def _plan_item(
     )
     starts = [row for row in supply if make and row.firm and not row.components_accounted]
     if make and (required or starts) and (bom is None or not bom["parts"]):
-        raise ValueError(f"No usable bill of materials for {code}")
+        refs = sorted({claim["demand_ref"] for claim in required if claim["demand_ref"]} | {row.ref for row in starts})
+        origin = f"{', '.join(refs)} asks for " if refs else ""
+        raise ValueError(
+            f"{origin}{code}, which is made but has no bill of materials in force: "
+            f"add its bill of materials or mark {code} as bought"
+        )
     good = None
     if make and bom and bom["batch_qty"] is not None:
         good = quantity(Decimal(bom["batch_qty"]) * Decimal(bom["yield_pct"]) / 100)
@@ -528,7 +533,7 @@ def _plan_item(
     fence_end = calendar.add_working_days(day, fence) if fence is not None else None
     on_hand = Decimal(stock.get("usable", 0))
     safety = Decimal(stock.get("safety", 0)) if required else Decimal(0)
-    gross_total = stock_used = incoming = net_total = residual_total = Decimal(0)
+    gross_total = stock_used = incoming = net_total = reschedule_qty = Decimal(0)
     pegged: dict[tuple[str | None, str | None, bool], dict[str, Any]] = {}
     earliest_short = None
     portions: list[tuple[str, _Supply, Decimal, date]] = []
@@ -550,12 +555,13 @@ def _plan_item(
         portions.extend(("push_out", row, qty, target) for row, qty in timely)
         shortages.append((need, target, gross, net, claims))
     for need, target, gross, net, claims in shortages:
-        residual, late = _cover(net, supply, target, need, late=True)
-        residual_total += residual
-        if residual and earliest_short is None:
+        # Suggested reschedules are separate from the confirmed cover used to size the release.
+        _, late = _cover(net, supply, target, need, late=True)
+        reschedule_qty += sum((qty for _, qty in late), Decimal(0))
+        if net and earliest_short is None:
             earliest_short = need
         portions.extend(("bring_forward", row, qty, target) for row, qty in late)
-        cover = max(gross - residual, Decimal(0))
+        cover = max(gross - net, Decimal(0))
         for claim in claims:
             taken = min(cover, claim["qty"])
             cover -= taken
@@ -571,7 +577,7 @@ def _plan_item(
     fixed = policy.get("fixed_lot")
     pack = policy.get("pack_qty")
     planned = lot_qty(
-        residual_total,
+        net_total,
         Decimal(item["lot_size_min"]),
         Decimal(fixed) if fixed is not None else None,
         Decimal(pack) if pack is not None else None,
@@ -594,7 +600,7 @@ def _plan_item(
         "incoming": incoming,
         "safety": safety,
         "net": net_total,
-        "reschedule_qty": net_total - residual_total,
+        "reschedule_qty": reschedule_qty,
         "planned_qty": planned,
         "release_qty": planned if planned and not held and not make else Decimal(0),
         "batches": planned / good if good else Decimal(0),

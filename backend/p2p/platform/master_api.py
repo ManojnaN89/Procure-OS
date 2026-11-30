@@ -5,6 +5,7 @@ from collections.abc import Callable
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from typing import Annotated, Any
+from uuid import uuid4
 
 from fastapi import APIRouter, Depends, Form, Header, HTTPException, Query, Request, UploadFile
 from fastapi.responses import JSONResponse
@@ -277,9 +278,9 @@ async def change_vendor_bank(
     request: Request,
     db: Db,
     ctx: Annotated[routing.TenantContext, Depends(require("supplier.propose"))],
-    key: Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=200)],
+    key: Annotated[str | None, Header(alias="Idempotency-Key", min_length=1, max_length=200)] = None,
 ) -> dict[str, Any] | JSONResponse:
-    """Submit the bank details to Finance without changing the live account."""
+    """Edit draft bank details or submit a change for Finance review."""
     try:
         proof = None
         if request.headers.get("content-type", "").lower().startswith("multipart/form-data"):
@@ -305,7 +306,7 @@ async def change_vendor_bank(
                 ctx.user_id,
                 data,
                 reason,
-                key,
+                key if key is not None else uuid4().hex,
                 proof=proof,
             ),
             db,

@@ -157,7 +157,7 @@ def _mutate(
     return dict(response)
 
 
-@router.get("/feed")
+@router.get("/feed", dependencies=[Depends(permissions.require_any(*ai_feed.SUBJECT_READ_PERMISSIONS))])
 def feed(
     db: Db,
     ctx: Ctx,
@@ -166,16 +166,6 @@ def feed(
     after_id: Cursor = 0,
     limit: Limit = None,
 ) -> dict[str, Any]:
-    permissions.need_any(
-        db,
-        ctx.user_id,
-        *permissions.ORDERS,
-        *permissions.REQUESTS,
-        *permissions.QUOTATIONS,
-        "material.manage",
-        "mrp.run",
-        "stock.view",
-    )
     now = business_now()
     size = capabilities.page_limit(db, "feed.read", now.astimezone(IST).date(), limit)
     return ai_feed.page(db, ctx, case_key=case_key, capability=capability, after_id=after_id, limit=size, now=now)
@@ -197,7 +187,7 @@ def undo(id: int, body: UndoBody, db: Db, ctx: Ctx, key: Key) -> dict[str, Any]:
     )
 
 
-@router.get("/cards/{id}")
+@router.get("/cards/{id}", dependencies=[Depends(permissions.require_any(*ai_feed.SUBJECT_READ_PERMISSIONS))])
 def card(id: int, db: Db, ctx: Ctx) -> dict[str, Any]:
     return recommendations.card(db, ctx, id)[0]
 
@@ -297,7 +287,7 @@ def _read_subject(db: Session, ctx: routing.TenantContext, kind: str, ref: str) 
         raise capabilities.AIError(404, "not_found", "Document not found")
 
 
-@router.get("/price")
+@router.get("/price", dependencies=[Depends(permissions.require_any("po.create", "po.approve"))])
 def price(
     item_code: str,
     location: str,
@@ -322,25 +312,52 @@ def price(
     )
 
 
-@router.get("/supplier-risk/{code}")
+@router.get("/supplier-risk/{code}", dependencies=[Depends(permissions.require("po.create"))])
 def supplier_risk(code: str, location: str, db: Db, ctx: Ctx, on: date | None = None) -> dict[str, Any]:
     return ai_insights.run_capability(
         db, "supplier.risk", ctx, {"code": code, "location": location, "on": on}, now=business_now()
     )
 
 
-@router.get("/monitor")
+@router.get(
+    "/monitor",
+    dependencies=[
+        Depends(permissions.require_any("request.view", "request.approve", "material.manage", "mrp.run", "stock.view"))
+    ],
+)
 def monitor(db: Db, ctx: Ctx, after_id: Cursor = 0, limit: Limit = None) -> dict[str, Any]:
     size = capabilities.page_limit(db, "monitor.stuck", business_now().astimezone(IST).date(), limit)
     return monitoring.page_ai(db, ctx, after_id, size)
 
 
-@router.get("/digest")
+@router.get(
+    "/digest",
+    dependencies=[
+        Depends(
+            permissions.require_any(
+                "request.approve",
+                "po.create",
+                "po.approve",
+                "stock.view",
+                "material.manage",
+                "invoice.view",
+                "payment.propose",
+                "payment.approve",
+                "mrp.run",
+            )
+        )
+    ],
+)
 def digest(db: Db, ctx: Ctx, on: date | None = None) -> dict[str, str]:
     return ai_digest.status(db, ctx.user_id, on or business_now().astimezone(IST).date())
 
 
-@router.get("/spend")
+@router.get(
+    "/spend",
+    dependencies=[
+        Depends(permissions.require_any("po.create", "payment.propose", "payment.record", "payment.approve"))
+    ],
+)
 def spend(
     db: Db,
     ctx: Ctx,
@@ -363,7 +380,7 @@ def spend(
     )
 
 
-@router.get("/request-suggestions")
+@router.get("/request-suggestions", dependencies=[Depends(permissions.require("po.create"))])
 def suggestions(
     db: Db, ctx: Ctx, q: str, location: str, kind: Literal["item", "category", "supplier"]
 ) -> dict[str, Any]:
@@ -372,9 +389,8 @@ def suggestions(
     )
 
 
-@router.get("/setup/capabilities/{key}")
-def get_policy(key: str, db: Db, ctx: Ctx) -> dict[str, Any]:
-    permissions.need(db, ctx.user_id, "admin.settings")
+@router.get("/setup/capabilities/{key}", dependencies=[Depends(permissions.require("admin.settings"))])
+def get_policy(key: str, db: Db) -> dict[str, Any]:
     return capabilities.policy_at(db, key, business_now().astimezone(IST).date())
 
 

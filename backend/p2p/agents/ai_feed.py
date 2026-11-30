@@ -49,6 +49,8 @@ _PERMISSIONS = {
     "forecast": ("mrp.run",),
 }
 
+SUBJECT_READ_PERMISSIONS = tuple(dict.fromkeys(action for actions in _PERMISSIONS.values() for action in actions))
+
 
 def scope_of(db: Session, subject: Mapping[str, Any]) -> dict[str, Any] | None:
     kind = subject["type"]

@@ -9,12 +9,13 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Depends, Header, HTTPException
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, StrictInt
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from p2p.formulas.calendar import business_today
 from p2p.mrp import exceptions, policy, service
 from p2p.platform import routing
-from p2p.platform.permissions import require
+from p2p.platform.permissions import can, require
 from p2p.platform.sod import user
 
 router = APIRouter(prefix="/api/mrp", tags=["mrp"])
@@ -30,7 +31,14 @@ def run_mrp(db: Db, ctx: Runner, payload: dict[str, Any] | None = None) -> Any:
     """Run MRP now: the whole open plan, or the one production order named in `plan`. Supersedes the run before it."""
     plan = (payload or {}).get("plan")
     try:
-        return service.run(db, user(ctx.user_id), plan=str(plan) if plan else None)
+        locations = None
+        if not can(db, ctx.user_id, "mrp.run"):
+            locations = {
+                location
+                for location in db.execute(text("select code from location")).scalars()
+                if can(db, ctx.user_id, "mrp.run", location=location)
+            }
+        return service.run(db, user(ctx.user_id), plan=str(plan) if plan else None, locations=locations)
     except service.Conflict as exc:
         return _conflict(exc)
     except service.NoSuchRun as exc:
@@ -58,7 +66,9 @@ def run_detail(no: str, db: Db, ctx: Runner) -> dict[str, Any]:
 def release(no: str, db: Db, ctx: Releaser) -> Any:
     """Release the buy lines to the store check (one open requirement each, basis net) and show the make lines."""
     try:
-        return service.release(db, no, user(ctx.user_id))
+        actor = user(ctx.user_id)
+        service.run_header(db, no, actor, "mrp.release")
+        return service.release(db, no, actor, idempotent=True)
     except service.Conflict as exc:
         return _conflict(exc)
     except service.NoSuchRun as exc:

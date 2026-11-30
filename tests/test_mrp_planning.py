@@ -159,11 +159,11 @@ def test_reschedule_advice_uses_signed_working_dates_and_remaining_supply(due, q
     # When the engine pegs the supply
     result = mrp.plan(data)
 
-    # Then the correct advice is kept and the receipt is never released again
+    # Then the advice describes the receipt without changing the purchase quantity
     assert [(row["kind"], row["target_due_on"], row["qty"]) for row in result.exceptions] == [
         (kind, target, D(amount)) for kind, target, amount in expected
     ]
-    assert result.lines[0]["release_qty"] == D(0)
+    assert result.lines[0]["release_qty"] == (D(10) if due == THU else D(0))
     if due == THU:
         assert (result.lines[0]["incoming"], result.lines[0]["net"], result.lines[0]["reschedule_qty"]) == (0, 10, 10)
 
