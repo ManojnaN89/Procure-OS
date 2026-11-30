@@ -142,6 +142,16 @@ def user_id_by_email(tenant_slug: str, email: str) -> int | None:
         )
 
 
+def role_locations(db: Session, user_id: int) -> dict[str, set[str | None]]:
+    """The person's login roles and their location grants. A null scope covers all locations for that role."""
+    scopes: dict[str, set[str | None]] = {}
+    for role, location in db.execute(
+        text("select role, scope_location from user_role where user_id = :u order by role"), {"u": user_id}
+    ):
+        scopes.setdefault(role, set()).add(location)
+    return scopes
+
+
 def grant_role(
     tenant_slug: str,
     user_id: int,

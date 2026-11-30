@@ -108,6 +108,30 @@ def test_each_of_the_twelve_people_signs_in_with_the_role_the_script_names(apex:
         assert me["role"] == role
 
 
+def test_apex_logins_get_their_dashboard_role_and_location_scope(apex: Apex) -> None:
+    logins = _logins(apex.credentials)
+    for login, designation, role, approver_roles, locations in (
+        ("planthead", "Plant Head", "plant_head", ["plant_head"], ["PLT-CKN"]),
+        ("purchasemanager", "Purchase Manager", "purchase_manager", ["purchase_manager"], []),
+        ("director", "Director", "director", ["director"], []),
+        ("buyer", "Buyer", "buyer", ["buyer"], []),
+    ):
+        email = f"{login}@apexpumps.example"
+        signed_in = client.post("/api/auth/login", json={"email": email, "password": logins[email][0]})
+        assert signed_in.status_code == 200, login
+
+        response = client.get("/api/auth/me", headers={"Authorization": f"Bearer {signed_in.json()['access_token']}"})
+
+        assert response.status_code == 200, login
+        me = response.json()
+        assert (me["designation"], me["primary_role_key"], me["approver_roles"], me["locations"]) == (
+            designation,
+            role,
+            approver_roles,
+            locations,
+        ), login
+
+
 def test_every_login_has_the_same_throwaway_development_password_and_it_passes_the_platform_rules(apex: Apex) -> None:
     logins = _logins(apex.credentials)
 

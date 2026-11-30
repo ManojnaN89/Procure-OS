@@ -14,6 +14,7 @@ Labels are deliberately absent: a kind is `plant`/`office`/`store` here, and the
 `platform/labels.py` where it is shown (`docs/data-dictionary.md`, B1).
 """
 
+from dataclasses import dataclass
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -32,6 +33,33 @@ SettingsAdmin = Annotated[routing.TenantContext, Depends(require("admin.settings
 
 DOCUMENTS = ("request", "rfq", "po", "invoice", "payment")
 UNIT_KINDS = ("company", "division", "plant", "office", "store", "location", "department", "cost_centre", "team")
+
+
+@dataclass(frozen=True)
+class OrgPerson:
+    code: str
+    designation: str | None
+    location: str | None
+
+
+def person_by_email(db: Session, email: str | None) -> OrgPerson | None:
+    """Read the active organisation record linked to a login."""
+    if not email:
+        return None
+    row = db.execute(
+        text("select code, designation, location_code from org_user where lower(email) = :e and active order by code"),
+        {"e": email.lower()},
+    ).first()
+    return OrgPerson(*row) if row else None
+
+
+def locations_headed_by(db: Session, person: str) -> list[str]:
+    return [
+        str(code)
+        for code in db.execute(
+            text("select code from location where head_user = :p order by code"), {"p": person}
+        ).scalars()
+    ]
 
 
 def legal_entity(db: Session) -> dict[str, Any] | None:

@@ -6,7 +6,7 @@ const ProcurementOverviewView = (() => {
   const buckets = { "0-2": "0–2 days", "3-7": "3–7 days", "8-14": "8–14 days", "15+": "15+ days" };
   function roleFor(me) {
     if (typeof WorkViews !== "undefined") return WorkViews.active();
-    return String(me?.designation || me?.role || "").toLowerCase().replaceAll(" ", "_");
+    return me?.primary_role_key;
   }
 
   function href(params = {}) {
@@ -24,13 +24,6 @@ const ProcurementOverviewView = (() => {
   function failure(what, error) {
     return error?.status === 403 ? UI.noAccess({ what, error })
       : UI.errorState({ title: `Unable to load ${what}`, text: "Reload the page to try again." });
-  }
-
-  async function ownPlant(api, me, assignedPlant) {
-    const location = assignedPlant || me?.plant_code || me?.scope_location || me?.location_code;
-    if (typeof location === "string" && location) return location;
-    const form = await api.getJSON("/api/requisition-form");
-    return form.location || "";
   }
 
   async function plantExceptions(api, stages, path, kind) {
@@ -91,7 +84,7 @@ const ProcurementOverviewView = (() => {
       ? `<a class="doc-no" href="${esc(link)}">${esc(label)}</a>` : esc(label);
   }
 
-  function renderPipeline(tower, location, director, active) {
+  function renderPipeline(tower, location, locations, director, active) {
     const stages = [...tower.stages].sort((a, b) => b.oldest_days - a.oldest_days || b.count - a.count);
     const drill = (stage, value, filter = {}) => `<a href="${esc(href({ plant: location, stage, ...filter }))}">${esc(value)}</a>`;
     const rows = stages.map((stage) => [
@@ -104,9 +97,11 @@ const ProcurementOverviewView = (() => {
         ? `Unassigned ${drill(stage.stage, value.count, { unassigned: "1" })}`
         : `${esc(plant)} ${drill(stage.stage, value.count, { plant })}`).join(" · ") || "—"] : []),
     ]);
-    const select = director ? `<form class="filter-bar" data-overview-filter>
-      <label class="field">Plant <select name="plant"><option value="">All plants</option>
-      ${tower.locations.map((place) => `<option${place === location ? " selected" : ""} value="${esc(place)}">${esc(place)}</option>`).join("")}</select></label>
+    const allPlants = director && !locations.length;
+    const choices = allPlants ? tower.locations : locations;
+    const select = allPlants || choices.length > 1 ? `<form class="filter-bar" data-overview-filter>
+      <label class="field">Plant <select name="plant">${allPlants ? '<option value="">All plants</option>' : ""}
+      ${choices.map((place) => `<option${place === location ? " selected" : ""} value="${esc(place)}">${esc(place)}</option>`).join("")}</select></label>
       <button class="btn btn-sm" type="submit">Apply</button></form>` : "";
     return UI.card({ title: "Cross-Plant Pipeline", sub: `${esc(location || "All plants")} · ${esc(formatDate(tower.as_of))} · Age in working days`,
       body: select + table(["Stage", "Open cases", "Stage value", ...Object.values(buckets), "Oldest wait",
@@ -151,12 +146,13 @@ const ProcurementOverviewView = (() => {
     const api = params.api || API;
     const me = params.me || Auth.me;
     const director = (params.role || roleFor(me)) === "director";
+    const locations = params.locations || me?.locations || [];
+    const requested = String(query.plant || "");
+    const location = locations.length ? (locations.includes(requested) ? requested : locations[0]) : director ? requested : "";
     container.innerHTML = `<div class="page-header"><h1>Procurement Overview</h1></div>
       <div data-procurement-overview>${UI.loadingState(4, "Loading the procurement pipeline…")}</div>`;
     const body = container.querySelector("[data-procurement-overview]");
     try {
-      const location = director ? String(query.plant || "") : await ownPlant(api, me, params.location);
-      if (!body.isConnected) return;
       if (!director && !location) {
         body.innerHTML = UI.emptyState({ title: "Plant scope is not available yet", text: "Ask your administrator to check your plant assignment." });
         return;
@@ -170,7 +166,7 @@ const ProcurementOverviewView = (() => {
       const filters = { plant: location, stage, bucket: Object.hasOwn(buckets, query.bucket) ? query.bucket : "",
         unassigned: director && !location ? query.unassigned : "" };
       const kpi = kpis.value?.spend_under_management;
-      body.innerHTML = (tower.status === "fulfilled" ? renderPipeline(tower.value, location, director, stage) : failure("the procurement pipeline", tower.reason)) +
+      body.innerHTML = (tower.status === "fulfilled" ? renderPipeline(tower.value, location, locations, director, stage) : failure("the procurement pipeline", tower.reason)) +
         (coverage.status === "fulfilled" ? renderCoverage(coverage.value, director) : failure("approval coverage", coverage.reason)) +
         (kpi?.pct != null ? UI.card({ title: "Company-wide purchasing measures", cls: "u-mt-4", body: UI.kpi({ label: "Spend under management",
           value: `${kpi.pct}%`, sub: "Purchase order value on contracts or awarded quotations · All recorded dates", href: "#/control-tower" }) }) : "");

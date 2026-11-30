@@ -4,7 +4,7 @@ fails too often is refused for a while (ratelimit.py)."""
 import hashlib
 import secrets
 from datetime import UTC, datetime, timedelta
-from typing import Annotated
+from typing import Annotated, Literal
 
 from argon2.exceptions import InvalidHashError, VerificationError
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -12,7 +12,9 @@ from pydantic import BaseModel
 from sqlalchemy import select, text, update
 from sqlalchemy.orm import Session
 
-from p2p.platform import company_state, permissions, ratelimit, routing, tenants
+from p2p.approvals import rules
+from p2p.masters import org
+from p2p.platform import company_state, permissions, ratelimit, routing, tenants, users
 from p2p.platform.control_models import AppUser, RefreshToken, Tenant
 from p2p.platform.tokens import create_access_token
 from p2p.platform.users import hasher
@@ -40,6 +42,33 @@ class TokensOut(BaseModel):
     token_type: str = "bearer"  # noqa: S105
 
 
+WorkRoleKey = Literal[
+    "requester", "planner", "storekeeper", "quality", "buyer", "plant_head", "purchase_manager",
+    "director", "ap", "finance", "admin",
+]  # fmt: skip
+
+_WORK_ROLES: dict[str, WorkRoleKey] = {
+    "Requester": "requester",
+    "Planner": "planner",
+    "Store": "storekeeper",
+    "Quality": "quality",
+    "Buyer": "buyer",
+    "AP": "ap",
+    "Finance": "finance",
+    "Admin": "admin",
+}
+_APPROVER_TIERS: dict[str, WorkRoleKey] = {
+    "plant_head": "plant_head",
+    "head_of_plant": "plant_head",
+    "location_head": "plant_head",
+    "purchase_manager": "purchase_manager",
+    "purchasing_manager": "purchase_manager",
+    "purchase_head": "purchase_manager",
+    "director": "director",
+}
+_APPROVER_ORDER: tuple[WorkRoleKey, ...] = ("plant_head", "purchase_manager", "director")
+
+
 class MeOut(BaseModel):
     user_id: int
     tenant: str
@@ -48,6 +77,34 @@ class MeOut(BaseModel):
     display_name: str
     permissions: list[str]
     company_state: str
+    designation: str | None
+    approver_roles: list[str]
+    locations: list[str]
+    primary_role_key: WorkRoleKey | None
+
+
+def _dashboard_key(role: str, designation: str | None, approver_roles: list[str]) -> WorkRoleKey | None:
+    if role != "Approver":
+        return _WORK_ROLES.get(role)
+    title = "_".join((designation or "").lower().replace("-", " ").split())
+    designated = _APPROVER_TIERS.get(title)
+    configured = {_APPROVER_TIERS[name] for name in approver_roles if name in _APPROVER_TIERS}
+    if not configured or designated in configured:
+        return designated
+    return next(key for key in _APPROVER_ORDER if key in configured)
+
+
+def _work_locations(
+    db: Session, scopes: set[str | None], role: WorkRoleKey | None, person: org.OrgPerson | None
+) -> list[str]:
+    if scopes and None not in scopes:
+        return sorted(scope for scope in scopes if scope is not None)
+    if role == "plant_head" and person:
+        headed = org.locations_headed_by(db, person.code)
+        if person.location and (not headed or person.location in headed):
+            return [person.location]
+        return headed
+    return []
 
 
 def _hash(token: str) -> str:
@@ -161,19 +218,38 @@ def me(
     ctx: Annotated[routing.TenantContext, Depends(routing.tenant_context)],
     db: Annotated[Session, Depends(routing.tenant_session)],
 ) -> MeOut:
-    name = db.execute(text("select display_name from user_profile where user_id = :i"), {"i": ctx.user_id}).scalar()
-    if name is None:
+    profile = db.execute(
+        text("select display_name, role from user_profile where user_id = :i"), {"i": ctx.user_id}
+    ).first()
+    if profile is None:
         raise HTTPException(404, "No profile")
-    actions = permissions.granted(db, ctx.user_id)
     with tenants.control_session() as s:
-        found = s.execute(select(Tenant.name, Tenant.state).where(Tenant.slug == ctx.slug)).first()
-    tenant_name, state = (str(found[0]), str(found[1])) if found else (ctx.slug, "live")
+        found = s.execute(
+            select(Tenant.name, Tenant.state, AppUser.email)
+            .outerjoin(AppUser, (AppUser.tenant_id == Tenant.id) & (AppUser.id == ctx.user_id))
+            .where(Tenant.slug == ctx.slug)
+        ).first()
+    tenant_name, state, email = found if found else (ctx.slug, "live", None)
+    person = org.person_by_email(db, email)
+    designation = person.designation if person else None
+    approver_roles = rules.roles_for_person(db, person.code) if person else []
+    scopes = users.role_locations(db, ctx.user_id)
+    role = profile.role
+    if role not in scopes:
+        role = next((held for held in users.ROLES if held != "Requester" and held in scopes), "")
+        if not role and "Requester" in scopes:
+            role = "Requester"
+    primary = _dashboard_key(role, designation, approver_roles)
     return MeOut(
         user_id=ctx.user_id,
         tenant=ctx.slug,
         tenant_name=tenant_name,
         role=ctx.role,
-        display_name=str(name),
-        permissions=list(actions),
+        display_name=profile.display_name,
+        permissions=permissions.granted(db, ctx.user_id),
         company_state=state,
+        designation=designation,
+        approver_roles=approver_roles,
+        locations=_work_locations(db, scopes.get(role, set()), primary, person),
+        primary_role_key=primary,
     )

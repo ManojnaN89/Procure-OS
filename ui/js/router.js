@@ -212,12 +212,7 @@ const Router = {
         const roles = WorkViews.keys();
         const active = WorkViews.active();
         const role = ["plant_head", "director"].includes(active) ? active : roles.find((key) => ["plant_head", "director"].includes(key));
-        const location = role === "plant_head" ? WorkViews.plant() : null;
-        if (!role || role === "plant_head" && !location && !Auth.can("request.create")) {
-          this.unavailable(container, "Procurement Overview", "Your assigned plant is unavailable. Ask your administrator to check your plant assignment.");
-          return;
-        }
-        Object.assign(params, { role, scope: role === "plant_head" ? "plant" : "company", location });
+        Object.assign(params, { role, locations: WorkViews.locations() });
       }
 
       const view = this.currentView = this.viewFor(context);

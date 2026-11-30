@@ -23,8 +23,8 @@ const TopBar = {
   async load() {
     try {
       if (!Auth.can("master.view")) return;
-      const scope = WorkViews.plant();
-      const places = (await API.getJSON("/api/masters/locations")).filter((row) => !scope || row.code === scope);
+      const scope = WorkViews.locations();
+      const places = (await API.getJSON("/api/masters/locations")).filter((row) => !scope.length || scope.includes(row.code));
       this.places(places || []);
       // The count is useful immediately in English; replace only its noun when this company's words arrive.
       if (typeof Labels !== "undefined") Labels.load().then(() => this.places(places || []));

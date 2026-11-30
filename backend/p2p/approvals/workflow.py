@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 from p2p.approvals import budget, rules
 from p2p.formulas.calendar import business_today
 from p2p.formulas.money import format_inr
+from p2p.masters import org
 from p2p.platform import audit, notifications, permissions, tasks, worker, workflows
 from p2p.platform.sod import Actor
 from p2p.requests import structure, versions
@@ -40,11 +41,8 @@ class Submitted:
 
 def org_code_of(db: Session, user_id: int) -> str | None:
     """The person in the organisation behind a login, found by email."""
-    email = notifications.email_of(user_id)
-    if not email:
-        return None
-    row = db.execute(text("select code from org_user where lower(email) = :e and active"), {"e": email.lower()}).first()
-    return str(row[0]) if row else None
+    person = org.person_by_email(db, notifications.email_of(user_id))
+    return person.code if person else None
 
 
 def approval_actors(db: Session, request_nos: list[str]) -> dict[str, str | None]:

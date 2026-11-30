@@ -60,7 +60,7 @@
   function day(value) { return esc(value ? formatDate(value) : "—"); }
   function age(value) { return esc(value == null ? "—" : plural(value, "working day")); }
   function money(value) { return esc(formatMoney(value)); }
-  function scope(me) { return me?.scope_location || me?.plant_code || me?.location_code || ""; }
+  function scope(me) { return WorkViews.locations(me)[0] || ""; }
   function detail(api, route, id) { return api.getJSON(`/api/${route}/${encodeURIComponent(id)}`); }
 
   async function batches(rows, read) {

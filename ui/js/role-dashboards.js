@@ -21,10 +21,14 @@ const WorkViews = {
   },
 
   approvalKeys(me) {
-    const assigned = me.approval_roles || me.approval_role || [];
-    return [...new Set([me.designation || me.person?.designation, ...[assigned].flat(), me.role]
+    const assigned = me.approver_roles ?? me.approval_roles ?? me.approval_role ?? [];
+    const tiers = ["plant_head", "purchase_manager", "director"];
+    const configured = [...new Set([me.primary_role_key, ...[assigned].flat()]
       .map((value) => this.normalize(value?.role || value))
-      .filter((key) => ["plant_head", "purchase_manager", "director"].includes(key)))];
+      .filter((key) => tiers.includes(key)))];
+    if (configured.length) return configured;
+    const designated = this.normalize(me.designation || me.person?.designation || me.role);
+    return tiers.includes(designated) ? [designated] : [];
   },
 
   keys() {
@@ -38,6 +42,7 @@ const WorkViews = {
 
   primary(keys = this.keys()) {
     const me = Auth.me || {};
+    if (keys.includes(me.primary_role_key)) return me.primary_role_key;
     const profileRole = this.normalize(String(me.role || "").split(",")[0]);
     const preferred = profileRole === "approver" ? this.approvalKeys(me)[0] || profileRole : profileRole;
     return keys.includes(preferred) ? preferred : keys.find((key) => key !== "requester") || keys[0];
@@ -70,9 +75,10 @@ const WorkViews = {
     return Object.hasOwn(this.labels, key) ? this.labels[key] : String(key || "").replace(/_/g, " ");
   },
 
-  plant() {
-    const me = Auth.me || {};
-    return me.plant_code || me.location_code || me.scope_location || me.person?.location_code || null;
+  locations(me = Auth.me || {}) {
+    if (Array.isArray(me.locations)) return me.locations;
+    const place = me.plant_code || me.location_code || me.scope_location || me.person?.location_code;
+    return place ? [place] : [];
   },
 };
 

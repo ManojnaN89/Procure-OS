@@ -205,6 +205,30 @@ def role_configured(db: Session, role: str) -> bool:
     return db.execute(text("select 1 from approver_role where role = :r"), {"r": role}).first() is not None
 
 
+def roles_for_person(db: Session, person: str) -> list[str]:
+    """The configured chain roles this person can stand behind across requests and locations."""
+    rows = db.execute(
+        text("""
+            select r.role
+            from approver_role r cross join org_user p
+            where p.code = :person and p.active and (
+                (r.source = 'designation' and r.value = p.designation) or
+                (r.source = 'location_head' and exists (select 1 from location l where l.head_user = p.code)) or
+                (r.source in ('department_head', 'department_head_of', 'requester_manager') and exists (
+                    select 1 from department d where d.head_user = p.code
+                    and (r.source <> 'department_head_of' or r.value = d.code)
+                )) or
+                (r.source = 'requester_manager' and exists (
+                    select 1 from org_user reports where reports.manager_code = p.code and reports.active
+                ))
+            )
+            order by r.role
+            """),
+        {"person": person},
+    ).scalars()
+    return [str(role) for role in rows]
+
+
 def resolve_role(
     db: Session,
     role: str,
