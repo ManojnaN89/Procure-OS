@@ -177,6 +177,28 @@ def _material_requests(source_ref: str | None, prefix: str | None) -> set[str]:
     return refs if all(r.startswith(f"{prefix}-") for r in refs) else set()
 
 
+def demand_candidates(
+    db: Session, item: str, location: str, today: date, window: int, excluded: list[str]
+) -> list[dict[str, Any]]:
+    """Open known-item matches by creation date, with both endpoints included."""
+    return [
+        dict(row)
+        for row in db.execute(
+            text("""
+        select o.no as request_no, ol.line_no, o.status, ol.qty, ol.uom,
+            (o.created_at at time zone 'Asia/Kolkata')::date as created_on, o.approval_round
+        from request o join request_line ol on ol.request_no = o.no
+        where o.status = any(:live) and ol.status in ('open', 'sourcing')
+          and ol.item_code = :item and coalesce(ol.delivery_location, o.ship_to_location) = :loc
+          and (o.created_at at time zone 'Asia/Kolkata')::date between :d - :w and :d
+          and not (o.no = any(:excluded))
+        order by o.no, ol.line_no
+    """),
+            {"item": item, "loc": location, "d": today, "w": window, "excluded": excluded, "live": list(LIVE_REQUEST)},
+        ).mappings()
+    ]
+
+
 def find_duplicates(db: Session, request_no: str) -> list[Duplicate]:
     """The other requests this one looks like a repeat of, most alike first (it does not write anything).
 

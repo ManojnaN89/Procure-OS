@@ -11,13 +11,14 @@ run holds a database lock so two runs at the same moment cannot both create requ
 import json
 import uuid
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from p2p.formulas.calendar import IST
 from p2p.formulas.money import format_qty, round_money
 from p2p.formulas.replenishment import purchase_quantity, shortfall
 from p2p.formulas.stock import BELOW_SAFETY, COVERED, NEGATIVE, REORDER, STOCKOUT
@@ -25,7 +26,7 @@ from p2p.formulas.words import count
 from p2p.platform import audit, reference
 from p2p.platform.sod import Actor
 from p2p.receiving.stock import StockLine, stock_levels
-from p2p.requests import combining, demand_sources, drafts, estimates
+from p2p.requests import combining, demand_list, demand_sources, drafts, estimates
 from p2p.requests.drafts import DraftLine, DraftRequest
 
 NEEDS_ORDER = {STOCKOUT, BELOW_SAFETY, REORDER}
@@ -185,7 +186,15 @@ def plan(db: Session, as_of: date, *, location: str | None = None) -> tuple[list
     return requests, skipped
 
 
-def _combine(db: Session, actor: Actor, req: DraftRequest, window: int, as_of: date, combined: dict[str, str]) -> None:
+def _combine(
+    db: Session,
+    actor: Actor,
+    req: DraftRequest,
+    window: int,
+    as_of: date,
+    combined: dict[str, str],
+    demand_ids: dict[tuple[str, str], int],
+) -> None:
     """Restock lines that an open draft planning line can take (a shortfall of the same item and place needed within the
     window) join it as its stock part; the rest stay on the request."""
     kept = []
@@ -197,6 +206,11 @@ def _combine(db: Session, actor: Actor, req: DraftRequest, window: int, as_of: d
         note = f"restock {format_qty(line.stock_qty)}"
         combining.join(db, actor, target, need_by=line.need_by, note=note, stock_qty=line.stock_qty)
         combined[f"{line.item_code}@{req.location_code}"] = target["request_no"]
+        demand_id = demand_ids.get((line.item_code, req.location_code))
+        if demand_id is not None:
+            demand_list.link(
+                db, actor, demand_id, "request", target["request_no"], str(target["line_no"]), "request", line.stock_qty
+            )
     if len(kept) != len(req.lines):
         req.lines = kept
         if kept:
@@ -212,6 +226,7 @@ def run(
     location: str | None = None,
     tenant: str | None = None,
     submit: bool = False,
+    now: datetime | None = None,
 ) -> RunResult:
     """Create the draft requests (or, for a dry run, only report what would be created).
 
@@ -228,9 +243,13 @@ def run(
     if dry_run:
         return result
 
-    window = combining.window_days(db)
+    now = now or datetime.combine(as_of, datetime.now(UTC).astimezone(IST).timetz())
+    demand_ids: dict[tuple[str, str], int] = {}
+    if tenant and demand_list.available(db):
+        _project_episodes(db, tenant, actor, requests, result, demand_ids, now, location)
+    window = combining.window_days(db, as_of)
     for req in requests:
-        _combine(db, actor, req, window, as_of, result.combined)
+        _combine(db, actor, req, window, as_of, result.combined, demand_ids)
     result.requests = requests = [r for r in requests if r.lines]
     for req in requests:
         drafts.write(
@@ -244,7 +263,7 @@ def run(
         )
         # the restock is demand too: its requirement is recorded where every other source's is (kind `replenishment`,
         # already met by this request, so the store never covers it and no other run buys the same shortfall twice)
-        demand_sources.replenishment(
+        origin_ids = demand_sources.replenishment(
             db,
             actor,
             run_id=result.run_id,
@@ -261,6 +280,11 @@ def run(
                 for line in req.lines
             ],
         )
+        for index, (ln, origin) in enumerate(zip(req.lines, origin_ids, strict=True), start=1):
+            demand_id = demand_ids.get((ln.item_code, req.location_code))
+            if demand_id is not None:
+                demand_list.link(db, actor, demand_id, "requirement", str(origin), "1", "origin", ln.stock_qty)
+                demand_list.link(db, actor, demand_id, "request", str(req.no), str(index), "request", ln.stock_qty)
     audit.record(
         db,
         actor,
@@ -282,9 +306,60 @@ def run(
         ),
     )
     db.commit()
-    if submit and tenant:
+    if tenant and demand_ids:
+        demand_list.finish_replenishment(db, tenant, list(demand_ids.values()), now=now, submit=submit)
+    elif submit and tenant:
         drafts.submit(db, tenant, requests, actor, as_of)
     return result
+
+
+def _project_episodes(
+    db: Session,
+    tenant: str,
+    actor: Actor,
+    requests: list[DraftRequest],
+    result: RunResult,
+    demand_ids: dict[tuple[str, str], int],
+    now: datetime,
+    location: str | None,
+) -> None:
+    open_work = _open_requests(db)
+    levels = {(ln.item_code, ln.location_code): ln for ln in stock_levels(db, location=location)}
+    existing = demand_list.reorder_episodes(db, location=location)
+    for key, open_episode in existing.items():
+        stock = levels.get(key)
+        if (
+            key not in open_work
+            and stock
+            and shortfall(stock.policy, stock.free, max_qty=stock.max_qty, order_qty=stock.order_qty) <= 0
+        ):
+            demand_list.close_reorder(db, actor, open_episode, now=now)
+    for req in requests:
+        admitted = []
+        for line in req.lines:
+            key = (line.item_code, req.location_code)
+            episode = existing.get(key)
+            demand_id = demand_list.record(
+                db,
+                actor,
+                kind="reorder_point",
+                system="platform",
+                ref=f"{key[0]}@{key[1]}",
+                line=episode["source_line"] if episode and episode["status"] != "closed" else result.run_id or "",
+                case_key=f"reorder:{key[0]}:{result.as_of}",
+                item=line.item_code,
+                uom=levels[key].uom,
+                qty=line.stock_qty,
+                need_by=line.need_by,
+                location=req.location_code,
+                department=req.department,
+            )
+            if demand_list.admit_replenishment(db, tenant, demand_id, now=now):
+                demand_ids[key] = demand_id
+                admitted.append(line)
+            else:
+                result.skipped.append(Skipped(*key, "Waiting for the demand policy"))
+        req.lines = admitted
 
 
 def summary(result: RunResult) -> dict[str, Any]:

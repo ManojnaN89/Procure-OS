@@ -1,0 +1,1033 @@
+"""Tenant demand identities, evidence and transitions over the existing domain services."""
+
+import json
+from dataclasses import dataclass
+from datetime import date, datetime
+from decimal import Decimal
+from typing import Any
+
+from sqlalchemy import text
+from sqlalchemy.orm import Session
+
+from p2p.agents import autopilot, recommendations
+from p2p.ai_steps import need_check_note
+from p2p.ai_steps.gateway import Gateway
+from p2p.approvals import chasing, deputies, workflow
+from p2p.erp import freshness
+from p2p.formulas.calendar import IST
+from p2p.formulas.money import round_money
+from p2p.platform import audit, notifications, permissions, tasks, workflows
+from p2p.platform.sod import Actor, user
+from p2p.requests import drafts, estimates, lifecycle, need_check
+from p2p.requests.need_check import NeedError as NeedError
+
+PERSONAL = ("manual", "plain_words")
+READ_ACTIONS = ("request.create", "request.approve", "material.manage", "mrp.run", "rfq.create", "grn.create")
+
+
+@dataclass(frozen=True)
+class DemandDecision:
+    demand_id: int
+    status: str
+    disposition: str | None
+    task_id: int | None
+
+
+def record(
+    db: Session,
+    actor: Actor,
+    *,
+    kind: str,
+    system: str,
+    ref: str,
+    line: str,
+    item: str | None,
+    uom: str | None,
+    qty: Decimal,
+    need_by: date,
+    location: str,
+    requester: str | None = None,
+    department: str | None = None,
+    group: str | None = None,
+    price: Decimal | None = None,
+    case_key: str | None = None,
+    status: str = "pending",
+    disposition: str | None = None,
+) -> int:
+    params = {
+        "kind": kind,
+        "system": system,
+        "ref": ref,
+        "line": line,
+        "item": item,
+        "uom": uom,
+        "qty": qty,
+        "need": need_by,
+        "loc": location,
+        "requester": requester,
+        "dep": department,
+        "group": group,
+        "price": price,
+        "key": case_key or f"{'manual' if kind == 'plain_words' else kind}:{ref}:{line}",
+        "status": status,
+        "disposition": disposition,
+    }
+    changed = db.execute(
+        text("""
+        insert into autopilot_demand_line as d
+            (source_kind, source_system, source_ref, source_line, intake_group_id, item_code, uom, qty, need_by,
+             location_code, requester, department_code, intended_unit_price, case_key, status, disposition)
+        values (:kind, :system, :ref, :line, :group, :item, :uom, :qty, :need, :loc, :requester,
+                :dep, :price, :key, :status, :disposition)
+        on conflict (source_kind, source_system, source_ref, source_line) do update
+        set item_code = excluded.item_code, uom = excluded.uom, qty = excluded.qty, need_by = excluded.need_by,
+            location_code = excluded.location_code, requester = excluded.requester, department_code = excluded.department_code,
+            intended_unit_price = excluded.intended_unit_price, source_revision = d.source_revision + 1,
+            updated_at = now(), status = excluded.status, disposition = excluded.disposition
+        where (d.item_code, d.uom, d.qty, d.need_by, d.location_code, d.requester, d.department_code, d.intended_unit_price)
+            is distinct from
+              (excluded.item_code, excluded.uom, excluded.qty, excluded.need_by, excluded.location_code,
+               excluded.requester, excluded.department_code, excluded.intended_unit_price)
+           or (excluded.status = 'cancelled' and d.status <> 'cancelled')
+           or (excluded.status <> 'cancelled' and d.status = 'cancelled')
+        returning id, source_revision
+    """),
+        params,
+    ).first()
+    if changed:
+        audit.record(
+            db,
+            actor,
+            "demand.record",
+            "autopilot_demand_line",
+            changed.id,
+            after={"case_key": params["key"], "revision": changed.source_revision, "qty": str(qty)},
+        )
+        return int(changed.id)
+    return int(
+        db.execute(
+            text("""
+        select id from autopilot_demand_line
+        where (source_kind, source_system, source_ref, source_line) = (:kind, :system, :ref, :line)
+    """),
+            params,
+        ).scalar_one()
+    )
+
+
+def link(
+    db: Session,
+    actor: Actor,
+    demand_id: int,
+    document_type: str,
+    ref: str,
+    line: str,
+    role: str,
+    qty: Decimal,
+) -> None:
+    changed = db.execute(
+        text("""
+        insert into autopilot_demand_link as l
+            (demand_id, document_type, document_ref, document_line, role, qty, source_revision)
+        select id, :type, :ref, :line, :role, :qty, source_revision from autopilot_demand_line where id = :id
+        on conflict (demand_id, document_type, document_ref, document_line, role)
+        do update set qty = excluded.qty, source_revision = excluded.source_revision
+        where (l.qty, l.source_revision) is distinct from (excluded.qty, excluded.source_revision)
+        returning source_revision
+    """),
+        {"id": demand_id, "type": document_type, "ref": ref, "line": line, "role": role, "qty": qty},
+    ).scalar()
+    if changed is not None:
+        audit.record(
+            db,
+            actor,
+            "demand.link",
+            "autopilot_demand_line",
+            demand_id,
+            after={"type": document_type, "ref": ref, "line": line, "qty": str(qty), "role": role, "revision": changed},
+        )
+
+
+def links_of(db: Session, ids: list[int]) -> list[dict[str, Any]]:
+    return [
+        dict(r)
+        for r in db.execute(
+            text("""
+        select * from autopilot_demand_link where demand_id = any(:ids)
+        order by document_type, document_ref, document_line, role
+    """),
+            {"ids": ids},
+        ).mappings()
+    ]
+
+
+def group_for_request(db: Session, no: str) -> int | None:
+    found = db.execute(
+        text("""
+        select min(l.demand_id) from autopilot_demand_link l join autopilot_demand_line d on d.id = l.demand_id
+        where l.document_type = 'request' and l.document_ref = :no and d.intake_group_id is not null
+    """),
+        {"no": no},
+    ).scalar_one()
+    return int(found) if found is not None else None
+
+
+def _get(db: Session, demand_id: int) -> dict[str, Any]:
+    row = db.execute(text("select * from autopilot_demand_line where id = :id"), {"id": demand_id}).mappings().first()
+    if row is None:
+        raise NeedError("Demand line not found.", 404)
+    return dict(row)
+
+
+def visible(db: Session, row: dict[str, Any], user_id: int) -> bool:
+    loc, dep = row["location_code"], row["department_code"]
+    if row["requester"] == workflow.org_code_of(db, user_id) and row["requester"]:
+        return permissions.can(db, user_id, "request.create", location=loc, department=dep) or (
+            row["source_kind"] == "unordered_receipt" and permissions.can(db, user_id, "grn.create", location=loc)
+        )
+    return any(permissions.can(db, user_id, action, location=loc, department=dep) for action in READ_ACTIONS[1:])
+
+
+def visible_line(db: Session, demand_id: int, user_id: int) -> dict[str, Any]:
+    row = _get(db, demand_id)
+    if not visible(db, row, user_id):
+        raise NeedError("Demand line not found.", 404)
+    return row
+
+
+def _assignee(db: Session, task_id: int | None) -> int | None:
+    if not task_id:
+        return None
+    return db.execute(text("select assignee from task where id = :id"), {"id": task_id}).scalar()
+
+
+def checked(db: Session, row: dict[str, Any]) -> dict[str, Any]:
+    rec_id = row["recommendation_id"]
+    rec = recommendations.get(db, rec_id) if rec_id else None
+    if rec is None or rec["engine_figures"]["revision"] != row["source_revision"]:
+        raise NeedError("This revision has not been checked.")
+    figures = rec["engine_figures"]
+    return {
+        **figures,
+        "recommendation": {**figures["recommendation"], "note": rec["ai_note"] or rec["summary"]},
+        "assignee_id": _assignee(db, row["task_id"]),
+        "next_action": figures["recommendation"]["next_action"],
+    }
+
+
+def listing(
+    db: Session, user_id: int, *, source_kind: str | None, status: str | None, after_id: int, limit: int
+) -> dict[str, Any]:
+    rows = db.execute(
+        text("""
+        select d.*, ur.status as receipt_status from autopilot_demand_line d
+        left join unordered_receipt ur on d.source_kind = 'unordered_receipt' and ur.no = d.source_ref
+        where d.id > :after and (cast(:kind as text) is null or d.source_kind = :kind)
+          and (cast(:status as text) is null or coalesce(ur.status, d.status) = :status)
+        order by d.id
+    """),
+        {"after": after_id, "kind": source_kind, "status": status},
+    ).mappings()
+    entries: list[dict[str, Any]] = []
+    for raw in rows:
+        row = dict(raw)
+        receipt_status = row.pop("receipt_status")
+        if receipt_status:
+            row["status"] = receipt_status
+        if not visible(db, row, user_id):
+            continue
+        if len(entries) == limit:
+            return {"entries": entries, "next_after_id": entries[-1]["id"]}
+        rec = recommendations.get(db, row["recommendation_id"]) if row["recommendation_id"] else None
+        entries.append(
+            {
+                **row,
+                "qty": str(row["qty"]),
+                "revision": row["source_revision"],
+                "reasons": rec["engine_figures"]["flags"] if rec else [],
+                "links": [{**ln, "qty": str(ln["qty"])} for ln in links_of(db, [row["id"]])],
+                "assignee_id": _assignee(db, row["task_id"]),
+            }
+        )
+    return {"entries": entries, "next_after_id": None}
+
+
+def _locked_group(db: Session, demand_id: int) -> list[dict[str, Any]]:
+    row = _get(db, demand_id)
+    return [
+        dict(r)
+        for r in db.execute(
+            text("""
+        select * from autopilot_demand_line where id = :id or intake_group_id = :grp order by id for update
+    """),
+            {"id": demand_id, "grp": row["intake_group_id"]},
+        ).mappings()
+    ]
+
+
+def _set(
+    db: Session,
+    row: dict[str, Any],
+    status: str,
+    disposition: str | None,
+    *,
+    now: datetime,
+    rec_id: int | None = None,
+    task_id: int | None = None,
+    actor: Actor = audit.SYSTEM,
+) -> DemandDecision:
+    db.execute(
+        text("""
+        update autopilot_demand_line set status = :status, disposition = :disposition, updated_at = :now,
+            recommendation_id = coalesce(:rec, recommendation_id), task_id = :task where id = :id
+    """),
+        {"id": row["id"], "status": status, "disposition": disposition, "now": now, "rec": rec_id, "task": task_id},
+    )
+    audit.record(
+        db,
+        actor,
+        "demand.advance",
+        "autopilot_demand_line",
+        row["id"],
+        before={"status": row["status"]},
+        after={"status": status, "disposition": disposition, "recommendation_id": rec_id, "task_id": task_id},
+    )
+    return DemandDecision(row["id"], status, disposition, task_id)
+
+
+def _basis(check: need_check.NeedCheck, row: dict[str, Any]) -> dict[str, Any]:
+    data = check.lines[row["id"]]
+    return dict(
+        json.loads(
+            json.dumps(
+                {
+                    **data,
+                    "revision": row["source_revision"],
+                    "policy_revision": check.policy_revision,
+                    "autopilot_revision": check.autopilot_revision,
+                },
+                default=str,
+            )
+        )
+    )
+
+
+def _record_check(db: Session, tenant: str, row: dict[str, Any], basis: dict[str, Any]) -> int:
+    prior = recommendations.get(db, row["recommendation_id"]) if row["recommendation_id"] else None
+    if prior and prior["status"] == "proposed" and prior["engine_figures"]["basis_hash"] == workflows.hash_of(basis):
+        return int(prior["id"])
+    gateway = Gateway()
+    if "need_check_note" in gateway.routes:
+        with Session(db.connection(), join_transaction_mode="create_savepoint") as note_db:
+            note = need_check_note.explain(basis["flags"], basis["figures"], db=note_db, gateway=gateway)
+    else:
+        note = need_check_note.explain(basis["flags"], basis["figures"])
+    return recommendations.record(
+        db,
+        capability="autopilot",
+        kind="demand.need_check",
+        business_key=str(row["id"]),
+        summary=note["note"],
+        evidence=[{"source": row["case_key"], "revision": row["source_revision"]}],
+        engine_figures={**basis, "basis_hash": workflows.hash_of(basis), "recommendation": note},
+        rule_versions={
+            "need_check": basis["policy_revision"],
+            "combining": basis["policy_revision"],
+            "receiving_buffer": basis["policy_revision"],
+            "autopilot": basis["autopilot_revision"],
+        },
+        actor=audit.SYSTEM,
+        directed_by=notifications.login_of(db, tenant, row["requester"]),
+    )
+
+
+def _manager(db: Session, tenant: str, row: dict[str, Any]) -> int | None:
+    code = db.execute(
+        text("select manager_code from org_user where code = :code and active"), {"code": row["requester"]}
+    ).scalar()
+    login = notifications.login_of(db, tenant, code)
+    if login and permissions.can(
+        db, login, "request.approve", location=row["location_code"], department=row["department_code"]
+    ):
+        return login
+    return None
+
+
+def _hold(
+    db: Session,
+    tenant: str,
+    rows: list[dict[str, Any]],
+    bases: dict[int, dict[str, Any]],
+    recs: dict[int, int],
+    now: datetime,
+    *,
+    task_id: int | None = None,
+) -> list[DemandDecision]:
+    head = rows[0]
+    assignee = _manager(db, tenant, head) if head["source_kind"] in PERSONAL else None
+    if task_id is None and assignee:
+        note = " ".join(need_check_note.template(bases[r["id"]]["flags"]) for r in rows if bases[r["id"]]["flags"])
+        task_id = tasks.create_task(
+            db,
+            tenant,
+            kind="demand_need_check",
+            title="Review the request need",
+            assignee=assignee,
+            sla_hours=chasing.escalation_days(db) * chasing.calendar(db).hours_per_day,
+            now=now,
+            email_note=note,
+            payload={"demand_ids": list(recs)},
+            case_key=f"demand.need:{head['intake_group_id'] or head['id']}",
+        )
+    decisions = [_set(db, row, "held", "to_person", now=now, rec_id=recs[row["id"]], task_id=task_id) for row in rows]
+    requester = notifications.login_of(db, tenant, head["requester"])
+    if requester and (head["status"] != "held" or head["task_id"] != task_id):
+        notifications.notify(
+            db,
+            tenant,
+            requester,
+            kind="demand_need_check",
+            title="Your request needs review",
+            body=" ".join(need_check_note.template(bases[r["id"]]["flags"]) for r in rows),
+        )
+    return decisions
+
+
+def _source_facts(row: dict[str, Any]) -> dict[str, Any]:
+    kind = row["source_kind"]
+    facts: dict[str, Any] = {
+        "source_kind": {
+            "joiner_plan": "planning",
+            "reorder_point": "replenishment",
+        }.get(kind, kind),
+        "department": row["department_code"],
+    }
+    if kind == "erp_pr":
+        facts["erp_entities"] = ["erp_purchase_requests"]
+    elif kind == "erp_mrp":
+        if row["source_system"] == "platform":
+            facts["source_kind"] = "local_mrp"
+        else:
+            facts["erp_entities"] = [
+                "production_plan" if row["case_key"].startswith("production_order:") else "mrp_results"
+            ]
+    return facts
+
+
+def _gate(
+    db: Session,
+    tenant: str,
+    row: dict[str, Any],
+    basis: dict[str, Any],
+    now: datetime,
+    attempt_key: str,
+    *,
+    reviewed: bool,
+    rec_id: int,
+    action: str = "request.create",
+) -> Any:
+    source_facts = _source_facts(row)
+    if entities := source_facts.get("erp_entities"):
+        source_facts["freshness"] = [
+            {
+                "entity": item.entity,
+                "required": True,
+                "last_synced_at": item.last_synced_at,
+                "stale": item.stale or item.last_synced_at is None,
+                "threshold_hours": item.threshold_hours,
+            }
+            for item in freshness.states(db, entities, now)
+        ]
+    candidates = [
+        {
+            "ref": match["request_no"],
+            "version": match["approval_round"],
+            "decision": "allow" if reviewed else None,
+            "decision_candidate_version": match["approval_round"] if reviewed else None,
+            "decision_ref": rec_id if reviewed else None,
+        }
+        for match in basis["figures"].get("duplicates", [])
+    ]
+    requester = notifications.login_of(db, tenant, row["requester"])
+    owner = _manager(db, tenant, row) if row["source_kind"] in PERSONAL and requester else None
+    return autopilot.may_do(
+        db,
+        tenant,
+        action,
+        row["case_key"],
+        subject={
+            "type": "autopilot_demand_line",
+            "ref": str(row["id"]),
+            "version": row["source_revision"],
+            "location": row["location_code"],
+        },
+        facts={
+            **source_facts,
+            "requires_erp": bool(source_facts.get("erp_entities")),
+            "duplicates": candidates,
+            "owners": {"duplicate": owner, "request.create": owner},
+            "excluded_user_ids": [requester] if requester else [],
+            "recommendation_id": rec_id,
+            "rules": [{"resolved": True, "version": basis["policy_revision"], "ref": "need_check"}],
+        },
+        now=now,
+        attempt_key=f"{attempt_key}:{row['source_revision']}:{workflows.hash_of((basis, source_facts))}",
+    )
+
+
+def _documents(db: Session, ids: list[int]) -> tuple[list[str], list[str]]:
+    links = links_of(db, ids)
+    purchases = sorted({ln["document_ref"] for ln in links if ln["document_type"] == "request"})
+    material = sorted({ln["document_ref"] for ln in links if ln["document_type"] == "material_request"})
+    return purchases, material
+
+
+def _progress(
+    db: Session,
+    tenant: str,
+    rows: list[dict[str, Any]],
+    bases: dict[int, dict[str, Any]],
+    recs: dict[int, int],
+    now: datetime,
+    attempt_key: str,
+    *,
+    reviewed: bool,
+) -> list[DemandDecision]:
+    if not _admit_group(db, tenant, rows, bases, recs, now, attempt_key, reviewed=reviewed):
+        current = [_get(db, r["id"]) for r in rows]
+        return [DemandDecision(r["id"], r["status"], r["disposition"], r["task_id"]) for r in current]
+    from p2p.requests import material  # noqa: PLC0415 - material projects its decisions here
+
+    _, mr_nos = _documents(db, list(recs))
+    if mr_nos:
+        material._reserve_and_buy(  # noqa: SLF001 - same allocation path as a confirmed stock check
+            db,
+            tenant=tenant,
+            demand_mrs=set(mr_nos),
+            today=now.astimezone(IST).date(),
+            submit=False,
+        )
+    return _finish_group(db, tenant, rows, bases, recs, now, attempt_key)
+
+
+def _admit_group(
+    db: Session,
+    tenant: str,
+    rows: list[dict[str, Any]],
+    bases: dict[int, dict[str, Any]],
+    recs: dict[int, int],
+    now: datetime,
+    attempt_key: str,
+    *,
+    reviewed: bool,
+) -> bool:
+    for row in rows:
+        decision = _gate(db, tenant, row, bases[row["id"]], now, attempt_key, reviewed=reviewed, rec_id=recs[row["id"]])
+        if not decision.allowed:
+            if decision.outcome == "external" and row["source_kind"] not in PERSONAL:
+                _set(db, row, "observed", "to_person", now=now, rec_id=recs[row["id"]])
+            else:
+                _hold(db, tenant, rows, bases, recs, now, task_id=decision.task_id)
+            return False
+    if not reviewed and any(b["flags"] for b in bases.values()) and rows[0]["source_kind"] in PERSONAL:
+        _hold(db, tenant, rows, bases, recs, now)
+        return False
+    allocated = {ln["demand_id"] for ln in links_of(db, list(recs)) if ln["document_type"] == "material_request"}
+    for row in rows:
+        if row["id"] in allocated:
+            decision = _gate(
+                db,
+                tenant,
+                row,
+                bases[row["id"]],
+                now,
+                attempt_key,
+                reviewed=reviewed,
+                rec_id=recs[row["id"]],
+                action="stock_check.confirm",
+            )
+            if not decision.allowed:
+                _hold(db, tenant, rows, bases, recs, now, task_id=decision.task_id)
+                return False
+    for row in rows:
+        _set(db, row, "advancing", None, now=now, rec_id=recs[row["id"]], task_id=row["task_id"])
+    return True
+
+
+def _finish_group(
+    db: Session,
+    tenant: str,
+    rows: list[dict[str, Any]],
+    bases: dict[int, dict[str, Any]],
+    recs: dict[int, int],
+    now: datetime,
+    attempt_key: str,
+) -> list[DemandDecision]:
+    ids = list(recs)
+    for row in rows:
+        if row["source_kind"] in ("erp_pr", "erp_mrp", "joiner_plan"):
+            _make_direct_request(db, row, now.astimezone(IST).date())
+    pr_nos, _ = _documents(db, ids)
+    for no in pr_nos:
+        stopped = workflow.submit_autopilot(
+            db,
+            tenant,
+            no,
+            now=now,
+            attempt_key=attempt_key,
+            source_facts={**_source_facts(rows[0]), "duplicates": [], "recommendation_id": recs[rows[0]["id"]]},
+        )
+        if stopped is not None:
+            return _hold(db, tenant, rows, bases, recs, now, task_id=stopped.task_id)
+    task_ids = {r["task_id"] for r in rows if r["task_id"]}
+    for task_id in task_ids:
+        tasks.complete_task(db, task_id, None, now=now)
+    buying = {ln["demand_id"] for ln in links_of(db, ids) if ln["document_type"] == "request" and ln["qty"] > 0}
+    return [
+        _set(
+            db,
+            row,
+            "submitted",
+            "automatic_request" if row["id"] in buying else "reserve_stock",
+            now=now,
+            rec_id=recs[row["id"]],
+        )
+        for row in rows
+    ]
+
+
+def advance(
+    db: Session, tenant: str, demand_ids: list[int], *, now: datetime, attempt_key: str
+) -> list[DemandDecision]:
+    need_check.require_tenant(db, tenant)
+    results: list[DemandDecision] = []
+    visited: set[int] = set()
+    ids_by_need = (
+        db.execute(
+            text("select id from autopilot_demand_line where id = any(:ids) order by need_by, id"), {"ids": demand_ids}
+        )
+        .scalars()
+        .all()
+    )
+    if set(ids_by_need) != set(demand_ids):
+        raise NeedError("Demand line not found.", 404)
+    for demand_id in ids_by_need:
+        if demand_id in visited:
+            continue
+        rows = _locked_group(db, demand_id)
+        ids = [r["id"] for r in rows]
+        visited.update(ids)
+        if all(r["status"] in ("submitted", "declined", "cancelled", "observed", "withdrawn") for r in rows):
+            results.extend(DemandDecision(r["id"], r["status"], r["disposition"], r["task_id"]) for r in rows)
+            continue
+        check = need_check.evaluate(db, tenant, ids, now=now)
+        bases = {r["id"]: _basis(check, r) for r in rows}
+        recs = {r["id"]: _record_check(db, tenant, r, bases[r["id"]]) for r in rows}
+        results.extend(_progress(db, tenant, rows, bases, recs, now, attempt_key, reviewed=False))
+    return results
+
+
+def _response(db: Session, results: list[DemandDecision]) -> dict[str, Any]:
+    ids = [r.demand_id for r in results]
+    pr_nos, mr_nos = _documents(db, ids)
+    return {
+        "status": results[0].status,
+        "demand_ids": ids,
+        "request_nos": pr_nos,
+        "material_request_nos": mr_nos,
+        "task_id": results[0].task_id,
+    }
+
+
+def submit_group(
+    db: Session, tenant: str, demand_id: int, user_id: int, revision: int | None, *, now: datetime
+) -> dict[str, Any]:
+    need_check.require_tenant(db, tenant)
+    rows = _locked_group(db, demand_id)
+    for row in rows:
+        if (
+            row["source_kind"] not in PERSONAL
+            or not row["requester"]
+            or row["requester"] != workflow.org_code_of(db, user_id)
+            or not permissions.can(
+                db, user_id, "request.submit", location=row["location_code"], department=row["department_code"]
+            )
+        ):
+            raise NeedError("Only the scoped requester can submit this group.", 403)
+        if row["id"] == demand_id and revision is not None and revision != row["source_revision"]:
+            raise NeedError("The demand revision has changed.")
+    results = advance(db, tenant, [demand_id], now=now, attempt_key="submit")
+    response = _response(db, results)
+    db.commit()
+    return response
+
+
+def decide(
+    db: Session, tenant: str, demand_id: int, user_id: int, *, revision: int, accepted: bool, reason: str, now: datetime
+) -> dict[str, Any]:
+    need_check.require_tenant(db, tenant)
+    why = reason.strip()
+    if not why:
+        raise NeedError("A reason is required.", 422)
+    rows = _locked_group(db, demand_id)
+    chosen = next(r for r in rows if r["id"] == demand_id)
+    head = rows[0]
+    assignee = _assignee(db, head["task_id"])
+    if head["source_kind"] in PERSONAL:
+        owner = _manager(db, tenant, head)
+        is_deputy = False
+        if owner:
+            manager = workflow.org_code_of(db, owner)
+            if manager:
+                is_deputy = deputies.acting_for(
+                    db, tenant, user_id, manager, deputies.APPROVALS, on=now.astimezone(IST).date()
+                )
+        eligible = (user_id == owner and user_id == assignee) or is_deputy
+    else:
+        eligible = (
+            head["source_kind"] == "erp_pr"
+            and user_id == assignee
+            and permissions.can(
+                db, user_id, "po.create", location=head["location_code"], department=head["department_code"]
+            )
+        )
+    if not eligible or workflow.org_code_of(db, user_id) == head["requester"] and head["requester"]:
+        raise NeedError("This demand decision belongs to the assigned reviewer.", 403)
+    if chosen["source_revision"] != revision or chosen["status"] != "held":
+        raise NeedError("The demand revision or state has changed.")
+    ids = [r["id"] for r in rows]
+    check = need_check.evaluate(db, tenant, ids, now=now)
+    bases = {r["id"]: _basis(check, r) for r in rows}
+    recs = {r["id"]: _record_check(db, tenant, r, bases[r["id"]]) for r in rows}
+    if any(recs[r["id"]] != r["recommendation_id"] for r in rows):
+        _hold(db, tenant, rows, bases, recs, now, task_id=head["task_id"])
+        db.commit()
+        raise NeedError("The figures have changed. Review the latest need check.")
+    if accepted and any("clarification" in bases[r["id"]]["flags"] for r in rows):
+        raise NeedError("Resolve the unidentified item before confirming.")
+    for rec in recs.values():
+        recommendations.decide(db, rec, user_id, accepted=accepted, note=why)
+    if accepted:
+        results = _progress(db, tenant, rows, bases, recs, now, f"review:{recs[demand_id]}", reviewed=True)
+    else:
+        if head["task_id"]:
+            tasks.complete_task(db, head["task_id"], user_id, now=now)
+        results = [_set(db, r, "declined", "to_person", now=now, actor=user(user_id)) for r in rows]
+    response = _response(db, results)
+    db.commit()
+    return {
+        "status": response["status"],
+        "disposition": results[0].disposition,
+        "request_nos": response["request_nos"],
+        "task_id": response["task_id"],
+    }
+
+
+def _make_direct_request(db: Session, row: dict[str, Any], today: date) -> None:
+    if _documents(db, [row["id"]]) != ([], []):
+        return
+    item = drafts.item_info(db, [row["item_code"]])[row["item_code"]]
+    quote = estimates.for_item(
+        db, item["code"], row["uom"], row["qty"], today, item["standard_price"], row["location_code"]
+    )
+    if quote is None or quote.price <= 0:
+        raise NeedError("The item needs a usable estimate.")
+    qty = Decimal(row["qty"])
+    base = need_check.base_quantity(db, item, row["uom"], qty)
+    dept = row["department_code"] or drafts.planning_department(db)
+    line = drafts.DraftLine(
+        item["code"],
+        item["name"],
+        qty,
+        row["uom"],
+        base,
+        quote.price,
+        round_money(qty * quote.price),
+        row["need_by"],
+        item["gl"],
+        "Imported demand",
+        category_code=item["category_code"],
+        est_source=quote.source,
+        cost_centre_code=drafts.cost_centre(db, dept, row["location_code"]),
+    )
+    request = drafts.DraftRequest(
+        row["location_code"],
+        item["category_code"],
+        "normal",
+        [line],
+        department=dept,
+        owner_code=drafts.department_head(db, dept),
+    )
+    no = drafts.write(
+        db, audit.SYSTEM, request, as_of=today, source_ref=row["case_key"], justification="Imported demand"
+    )
+    link(db, audit.SYSTEM, row["id"], "request", no, "1", "request", base)
+
+
+def project_requirements(db: Session, actor: Actor) -> None:
+    """Project connector and planning domain rows, including requirements with no material request."""
+    rows = (
+        db.execute(
+            text("""
+        select q.*, m.mr_no, m.line_no, m.reserved_qty,
+               nullif(split_part(i.source, 'ERP:', 2), '') as import_system,
+               to_jsonb(q)->>'source_system' as external_system, to_jsonb(q)->>'origin_ref' as origin_ref,
+               to_jsonb(q)->>'origin_line' as origin_line
+        from material_requirement q join demand_import i on i.id = q.import_id
+        left join material_request_line m on m.requirement_id = q.id
+        where q.source_kind in ('production_order', 'mrp', 'joiner', 'erp_pr')
+          and (q.status in ('open', 'raised') or exists (
+              select 1 from autopilot_demand_link l
+              where l.document_type = 'requirement' and l.document_ref = cast(q.id as text)
+          ))
+        order by q.id
+    """)
+        )
+        .mappings()
+        .all()
+    )
+    latest: dict[tuple[str, str, str, str], Any] = {}
+    for row in rows:
+        source = row["source_kind"]
+        kind = {"erp_pr": "erp_pr", "joiner": "joiner_plan"}.get(source, "erp_mrp")
+        system = row["external_system"] or row["import_system"] or ("platform" if row["mrp_run_id"] else "erp")
+        ref = row["origin_ref"] or (f"local:{row['location_code']}" if row["mrp_run_id"] else row["source_doc_no"])
+        line = row["origin_line"] or row["line_key"]
+        latest[(kind, system, ref, line)] = row
+    for (kind, system, ref, line), row in latest.items():
+        origin_kind = {"production_order": "production_order", "mrp": "mrp_result"}.get(row["source_kind"], kind)
+        demand_id = record(
+            db,
+            actor,
+            kind=kind,
+            system=system,
+            ref=ref,
+            line=line,
+            item=row["item_code"],
+            uom=row["unit"],
+            qty=row["qty"],
+            need_by=row["need_by"],
+            location=row["location_code"],
+            department=row["department_code"],
+            status="cancelled" if row["status"] == "cancelled" else "pending",
+            case_key=f"{origin_kind}:{ref}:{line}",
+        )
+        link(db, actor, demand_id, "requirement", str(row["id"]), "1", "origin", row["base_qty"])
+        if row["mr_no"]:
+            link(db, actor, demand_id, "material_request", row["mr_no"], str(row["line_no"]), "origin", row["base_qty"])
+            if row["reserved_qty"]:
+                link(
+                    db,
+                    actor,
+                    demand_id,
+                    "material_request",
+                    row["mr_no"],
+                    str(row["line_no"]),
+                    "reservation",
+                    row["reserved_qty"],
+                )
+
+
+def record_material_cover(db: Session, actor: Actor, mr_line_id: int) -> None:
+    row = db.execute(
+        text("""
+        select m.mr_no, m.line_no, m.reserved_qty, d.demand_id from material_request_line m
+        join autopilot_demand_link d on d.document_type = 'material_request' and d.document_ref = m.mr_no
+          and d.document_line = cast(m.line_no as text) and d.role = 'origin' where m.id = :id
+    """),
+        {"id": mr_line_id},
+    ).first()
+    if row is None:
+        return
+    link(db, actor, row.demand_id, "material_request", row.mr_no, str(row.line_no), "reservation", row.reserved_qty)
+    purchases = db.execute(
+        text("""
+        select b.request_no, b.request_line_no, b.qty from material_request_buy b where b.mr_line_id = :id
+    """),
+        {"id": mr_line_id},
+    ).all()
+    for no, line_no, qty in purchases:
+        link(db, actor, row.demand_id, "request", no, str(line_no), "request", qty)
+
+
+def process_planning(
+    db: Session, tenant: str, *, now: datetime, places: list[tuple[str, str]] | None, location: str | None
+) -> None:
+    if not available(db):
+        return
+    from p2p.requests import material  # noqa: PLC0415 - the store check invokes this planner
+
+    material.make_requests(db, today=now.astimezone(IST).date())
+    rows = db.execute(
+        text("""
+        select d.id, d.item_code, d.location_code from autopilot_demand_line d
+        where d.source_kind in ('erp_mrp', 'erp_pr', 'joiner_plan')
+          and (d.status in ('pending', 'advancing') or (d.status = 'held' and (
+             select l.reason_code from autopilot_log l where l.subject_type = 'autopilot_demand_line'
+               and l.subject_ref = cast(d.id as text) and l.phase = 'decision' order by l.id desc limit 1
+          ) = 'stale_data'))
+        order by d.need_by, d.id
+    """)
+    ).all()
+    ids = [
+        r.id
+        for r in rows
+        if (places is None or (r.item_code, r.location_code) in places)
+        and (location is None or location == r.location_code)
+    ]
+    if not ids:
+        db.commit()
+        return
+    check = need_check.evaluate(db, tenant, ids, now=now)
+    admitted: list[tuple[dict[str, Any], dict[str, Any], int]] = []
+    for demand_id in ids:
+        row = _locked_group(db, demand_id)[0]
+        if row["status"] not in ("pending", "advancing", "held"):
+            continue
+        basis = _basis(check, row)
+        rec_id = _record_check(db, tenant, row, basis)
+        if _admit_group(db, tenant, [row], {demand_id: basis}, {demand_id: rec_id}, now, "planning", reviewed=False):
+            admitted.append((row, basis, rec_id))
+    _, material_nos = _documents(db, [r["id"] for r, _, _ in admitted])
+    if material_nos:
+        material._reserve_and_buy(  # noqa: SLF001 - one pass preserves allocation order and combines draft lines
+            db,
+            tenant=tenant,
+            today=now.astimezone(IST).date(),
+            demand_mrs=set(material_nos),
+            submit=False,
+        )
+    for row, basis, rec_id in admitted:
+        _finish_group(db, tenant, [row], {row["id"]: basis}, {row["id"]: rec_id}, now, "planning")
+    db.commit()
+
+
+def available(db: Session) -> bool:
+    """The gate is installed alongside its policy migration."""
+    return (
+        db.execute(
+            text(
+                "select to_regclass('autopilot_policy_version') is not null "
+                "and to_regclass('autopilot_log') is not null"
+            )
+        ).scalar_one()
+        is True
+    )
+
+
+def reorder_episodes(db: Session, *, location: str | None) -> dict[tuple[str, str], dict[str, Any]]:
+    rows = db.execute(
+        text("""
+        select distinct on (item_code, location_code) * from autopilot_demand_line
+        where source_kind = 'reorder_point' and (cast(:loc as text) is null or location_code = :loc)
+        order by item_code, location_code, id desc
+    """),
+        {"loc": location},
+    ).mappings()
+    return {(r["item_code"], r["location_code"]): dict(r) for r in rows}
+
+
+def close_reorder(db: Session, actor: Actor, row: dict[str, Any], *, now: datetime) -> None:
+    if row["status"] != "closed":
+        _set(db, row, "closed", row["disposition"], now=now, actor=actor)
+        row["status"] = "closed"
+
+
+def admit_replenishment(db: Session, tenant: str, demand_id: int, *, now: datetime) -> bool:
+    row = _locked_group(db, demand_id)[0]
+    if row["status"] == "submitted" and _documents(db, [demand_id])[0]:
+        return False
+    check = need_check.evaluate(db, tenant, [demand_id], now=now)
+    basis = _basis(check, row)
+    rec_id = _record_check(db, tenant, row, basis)
+    decision = _gate(db, tenant, row, basis, now, "reorder", reviewed=False, rec_id=rec_id)
+    if not decision.allowed:
+        _hold(db, tenant, [row], {demand_id: basis}, {demand_id: rec_id}, now, task_id=decision.task_id)
+        return False
+    _set(db, row, "advancing", None, now=now, rec_id=rec_id)
+    return True
+
+
+def finish_replenishment(db: Session, tenant: str, ids: list[int], *, now: datetime, submit: bool) -> None:
+    blocked: dict[str, int | None] = {}
+    if submit:
+        for no in _documents(db, ids)[0]:
+            decision = workflow.submit_autopilot(
+                db,
+                tenant,
+                no,
+                now=now,
+                attempt_key="reorder",
+                source_facts={"source_kind": "replenishment"},
+            )
+            if decision is not None:
+                blocked[no] = decision.task_id
+    for demand_id in ids:
+        row = _get(db, demand_id)
+        stops = [blocked[no] for no in _documents(db, [demand_id])[0] if no in blocked]
+        _set(
+            db,
+            row,
+            "held" if stops else "submitted",
+            "to_person" if stops else "automatic_request",
+            now=now,
+            task_id=stops[0] if stops else None,
+        )
+    db.commit()
+
+
+def pending_plain_words(db: Session, user_id: int) -> int | None:
+    row = db.execute(
+        text("""
+        select id from autopilot_demand_line where requester = :person and source_kind = 'plain_words'
+          and status = 'pending' order by id desc limit 1
+    """),
+        {"person": workflow.org_code_of(db, user_id)},
+    ).scalar()
+    return int(row) if row is not None else None
+
+
+def intake_documents(db: Session, requester: str, intake_ref: str) -> tuple[list[str], list[str]] | None:
+    ids = list(
+        db.execute(
+            text("""
+        select id from autopilot_demand_line
+        where source_kind = 'plain_words' and source_system = 'platform' and source_ref = :ref
+          and requester = :requester
+    """),
+            {"ref": intake_ref, "requester": requester},
+        ).scalars()
+    )
+    return _documents(db, ids) if ids else None
+
+
+def withdraw_held(db: Session, tenant: str, demand_id: int, user_id: int, *, now: datetime) -> bool:
+    need_check.require_tenant(db, tenant)
+    rows = _locked_group(db, demand_id)
+    if any(row["status"] != "held" for row in rows):
+        return False
+    requester = workflow.org_code_of(db, user_id)
+    if not requester or any(
+        row["requester"] != requester
+        or not permissions.can(
+            db, user_id, "request.submit", location=row["location_code"], department=row["department_code"]
+        )
+        for row in rows
+    ):
+        raise NeedError("Only the scoped requester can withdraw this group.", 403)
+    from p2p.requests import material  # noqa: PLC0415 - cancel through the domain workflow
+
+    requests, material_requests = _documents(db, [r["id"] for r in rows])
+    why = "Withdrawn by the requester while waiting for the need decision."
+    for no in requests:
+        lifecycle.cancel(db, tenant, no, user_id, why)
+    for no in material_requests:
+        material.cancel(db, user_id, no, why, tenant=tenant)
+    for task_id in {row["task_id"] for row in rows if row["task_id"]}:
+        tasks.cancel_task(db, task_id, user_id, reason=why)
+    for row in rows:
+        if row["recommendation_id"]:
+            recommendations.withdraw(db, row["recommendation_id"], why)
+        _set(db, row, "withdrawn", "to_person", now=now, actor=user(user_id))
+    db.commit()
+    return True

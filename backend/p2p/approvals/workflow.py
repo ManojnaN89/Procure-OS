@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 from p2p.approvals import budget, rules
 from p2p.formulas.calendar import business_today
 from p2p.formulas.money import format_inr
-from p2p.platform import audit, notifications, permissions, tasks, worker
+from p2p.platform import audit, notifications, permissions, tasks, worker, workflows
 from p2p.platform.sod import Actor
 from p2p.requests import structure, versions
 
@@ -122,7 +122,18 @@ def _requires_budget(db: Session) -> bool:
 # ---- submit -----------------------------------------------------------------------------------
 
 
-def submit(db: Session, tenant: str, no: str, actor: Actor, *, today: date | None = None) -> Submitted:
+def submit(
+    db: Session,
+    tenant: str,
+    no: str,
+    actor: Actor,
+    *,
+    today: date | None = None,
+    policy_revision: int | None = None,
+    taxable: Decimal | None = None,
+    require_human: bool = False,
+    now: datetime | None = None,
+) -> Submitted:
     """Send a draft (or a returned request) for approval, or approve it on the spot when the rule says so."""
     today = today or business_today()
     req = _locked(db, no)
@@ -151,23 +162,28 @@ def submit(db: Session, tenant: str, no: str, actor: Actor, *, today: date | Non
         raise ApprovalError(f"request {no} cannot be submitted: {budget.summary(checks)} The budget policy blocks it.")
     budget_note = budget.summary(checks)
     noted = over or any(c.check.status == "warn" for c in checks)
-    if over and rule.is_automatic and _requires_budget(db):
+    if require_human or over and rule.is_automatic and _requires_budget(db):
         # a request that is over budget never approves itself: it goes to the first rule above the automatic band
         while rule.is_automatic:
             rule = rules.find_rule(db, "request", rule.max_value + Decimal("0.01"), today, **where)
-        budget_note += " It cannot approve itself, so it goes to a person."
+        if over:
+            budget_note += " It cannot approve itself, so it goes to a person."
     db.execute(
         text("update request set budget_check = cast(:b as jsonb) where no = :n"),
         {"b": json.dumps([c.as_json() for c in checks]), "n": no},
     )
-    steps = rules.resolve_chain(
-        db,
-        rule.roles,
-        requester=req["requester"],
-        department=req["department_code"],
-        on_date=today,
-        location=req["ship_to_location"],
-        sources=rule.sources,
+    steps = (
+        []
+        if policy_revision is not None
+        else rules.resolve_chain(
+            db,
+            rule.roles,
+            requester=req["requester"],
+            department=req["department_code"],
+            on_date=today,
+            location=req["ship_to_location"],
+            sources=rule.sources,
+        )
     )
     round_no = int(req["approval_round"]) + 1
     audit.record(
@@ -186,17 +202,19 @@ def submit(db: Session, tenant: str, no: str, actor: Actor, *, today: date | Non
         },
         rule_version=f"{rule.code}:v{rule.version}",
     )
-    common = {"n": no, "rc": rule.code, "rv": rule.version, "round": round_no, "now": datetime.now(UTC)}
+    common = {"n": no, "rc": rule.code, "rv": rule.version, "round": round_no, "now": now or datetime.now(UTC)}
     # what the approvers are given, as it is now: an approval is of these lines, not of a number (G8)
     version = versions.record(
         db, no, actor, reason="submitted", round_no=round_no, rule_code=rule.code, rule_version=rule.version
     )
 
-    if rule.is_automatic:
+    if rule.is_automatic or policy_revision is not None:
         reason = (
             f"Auto-approved under rule {rule.code} v{rule.version}: {format_inr(value)} is within the automatic limit "
             f"of {format_inr(rule.max_value)}. {budget_note}"
         )
+        if policy_revision is not None:
+            reason = f"Autopilot policy v{policy_revision} approved {format_inr(taxable or Decimal(0))}. {budget_note}"
         db.execute(
             text(
                 "update request set status = 'approved', rule_code = :rc, rule_version = :rv, decision_reason = :why, "
@@ -206,14 +224,23 @@ def submit(db: Session, tenant: str, no: str, actor: Actor, *, today: date | Non
         )
         audit.record(
             db,
-            Actor("rule", rule.code),
-            "request.auto_approve",
+            Actor("rule", "autopilot.request") if policy_revision is not None else Actor("rule", rule.code),
+            "request.approved" if policy_revision is not None else "request.auto_approve",
             "request",
             no,
             before={"status": req["status"]},
-            after={"status": "approved"},
+            after={
+                "status": "approved",
+                "version": version,
+                "taxable": str(taxable),
+                "policy_revision": policy_revision,
+            }
+            if policy_revision is not None
+            else {"status": "approved"},
             reason=reason,
-            rule_version=f"{rule.code}:v{rule.version}",
+            rule_version=f"autopilot:v{policy_revision}"
+            if policy_revision is not None
+            else f"{rule.code}:v{rule.version}",
         )
         versions.close(db, no, version, "approved", by=f"rule {rule.code}", reason=reason)
         db.commit()
@@ -267,6 +294,101 @@ def submit(db: Session, tenant: str, no: str, actor: Actor, *, today: date | Non
     return Submitted(
         no, "submitted", rule.code, rule.version, f"Needs approval by {names}", [s.approver for s in steps]
     )
+
+
+def submit_autopilot(
+    db: Session,
+    tenant: str,
+    no: str,
+    *,
+    now: datetime,
+    attempt_key: str,
+    source_facts: dict[str, Any],
+) -> Any:
+    """Apply the Autopilot decision to the same workflow used for regular requests."""
+    from p2p.agents import autopilot  # noqa: PLC0415 - the policy gate uses approval facts
+    from p2p.approvals import budget_periods  # noqa: PLC0415 - the budget ledger uses this workflow
+    from p2p.formulas.calendar import IST  # noqa: PLC0415
+
+    db.execute(text("select pg_advisory_xact_lock(hashtext('autopilot_request_budget'))"))
+    req = _locked(db, no)
+    if req["status"] not in ("draft", "returned"):
+        return None
+    on = now.astimezone(IST).date()
+    taxable_row = db.execute(
+        text("""
+        select coalesce(sum(round(qty * est_price, 2)), 0) as taxable,
+               bool_and(coalesce(est_price, 0) > 0 and gl_code is not null) as priced
+        from request_line where request_no = :no and status <> 'cancelled'
+    """),
+        {"no": no},
+    ).one()
+    taxable = Decimal(taxable_row.taxable)
+    locked = budget_periods.is_locked(db, on.strftime("%Y-%m"))
+    checks = budget.check_request(db, no, on)
+    # Each budget group compares its own exposure. One passing group cannot cover another group's deficit.
+    covered = (
+        taxable_row.priced is True
+        and bool(checks)
+        and not locked
+        and all(c.check.status in ("ok", "warn") for c in checks)
+    )
+    policy = autopilot.policy_in_force(db, on)
+    spend = "capex" if req["type"] == "capex" else "opex"
+    category_rows = db.execute(
+        text("select distinct category_code from request_line where request_no = :no and status <> 'cancelled'"),
+        {"no": no},
+    ).all()
+    route_facts: list[dict[str, Any]]
+    try:
+        rule = rules.find_rule(
+            db,
+            "request",
+            Decimal(req["total_value"]),
+            on,
+            spend_type=spend,
+            category=category_rows[0][0] if len(category_rows) == 1 else None,
+            department=req["department_code"],
+            location=req["ship_to_location"],
+        )
+        route_facts = [{"resolved": True, "version": rule.version, "ref": rule.code}]
+    except rules.ApprovalRuleError:
+        route_facts = [{"resolved": False, "ref": "request_approval"}]
+    budget_facts = [
+        {"ref": c.holder, "available": c.check.available, "taxable": c.check.requested, "locked": locked}
+        for c in checks
+    ]
+    facts = {
+        **source_facts,
+        "request_taxable": taxable,
+        "rules": route_facts,
+        "budget": budget_facts if covered else {"available": None, "taxable": taxable, "locked": locked},
+    }
+    decision = autopilot.may_do(
+        db,
+        tenant,
+        "request.approve",
+        f"request:{no}",
+        subject={
+            "type": "request",
+            "ref": no,
+            "version": int(req["approval_round"]) + 1,
+            "location": req["ship_to_location"],
+        },
+        facts=facts,
+        now=now,
+        attempt_key=f"{attempt_key}:{req['approval_round']}:{policy.revision}:{workflows.hash_of(facts)}",
+    )
+    policy_actor = Actor("rule", "autopilot.request")
+    if taxable > policy.autopilot_limit and decision.reason_code == "over_limit_request":
+        submit(db, tenant, no, policy_actor, today=on, require_human=True, now=now)
+        return None
+    if decision.allowed and covered:
+        submit(
+            db, tenant, no, policy_actor, today=on, policy_revision=decision.policy_revision, taxable=taxable, now=now
+        )
+        return None
+    return decision
 
 
 def queue_forward_buy(db: Session, tenant: str | None, no: str) -> None:

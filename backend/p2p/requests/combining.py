@@ -20,9 +20,10 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from p2p.formulas.calendar import business_today
 from p2p.formulas.combining import combined_quantity, within_window
 from p2p.formulas.money import format_qty
-from p2p.platform import audit, settings
+from p2p.platform import audit
 from p2p.platform.sod import Actor
 from p2p.requests import drafts
 
@@ -38,8 +39,10 @@ _LINKED = """
 """
 
 
-def window_days(db: Session) -> int:
-    return int(settings.number(db, "combine_window_days", DEFAULT_WINDOW_DAYS))
+def window_days(db: Session, on: date | None = None) -> int:
+    from p2p.requests import need_check  # noqa: PLC0415 - need-check evidence uses the domain supply services
+
+    return int(need_check.policy_in_force(db, on or business_today())["combine_window_days"])
 
 
 def open_line(
