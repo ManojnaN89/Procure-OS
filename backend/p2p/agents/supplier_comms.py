@@ -1,34 +1,11 @@
-"""The supplier communication agent (AG02): reads what suppliers write about orders, acts on what is small, hands over the rest.
+"""Read supplier mail, authenticate its sender and route trusted facts to the order services.
 
-An email linked to a purchase order (or an RFQ) from a registered contact of the supplier (D53: the address the order
-went to identifies nobody by itself) is read by an AI step that only classifies it and copies the dates, quantities and
-prices it states (ai_steps/supplier_message.py). A mail whose sender authentication failed is not read: the buyer gets
-a task. Code does the rest:
-
-- an acknowledgement answers the version of the order mail it replies to (OP-12); it is recorded for that version only
-  when the sender was authenticated and the gate allows it (OP-4 interim, `EMAIL_ACK`); otherwise a buyer records it
-  with one click. A reply to an older version is answered with the current version's document. An acknowledgement
-  that gives another delivery date is judged as a date change first, whatever the model called it (`date_to_judge`);
-- a change of delivery date or a delay is judged against the due date of the one line it is about (DF-27): within
-  'supplier_date_days', with the gate's leave and no stock effect (it would not come after a material request's need,
-  rule Q17), only that line's promised date moves. A date naming no line on an order of several lines is never applied;
-  each line is proposed to the buyer. A quantity within 'supplier_change_pct' is noted as a commitment: the order
-  itself, and so its value, is never changed here;
-- a price change, a substitution, a rejection, a question, a larger change, a request to change bank details: a task
-  for the right person with a drafted reply, and nothing applied. A bank change is never applied by anything;
-- a date, quantity or price change and a refusal that are not applied also become proposed changes, old value to new,
-  that the buyer accepts or rejects on the order page (orders/confirmation.py): only an accepted one changes the order;
-- a dispatch (all of it, or part) is stored as a dispatch note for the store (orders/dispatch_notes.py), checked against
-  what is still to ship.
-
-Applying a small change and sending a reminder go through the autonomy gate ('supplier.change', 'supplier.remind'); when
-the gate says no, the same thing becomes a task for a buyer. Mail from anyone but a registered contact of the supplier
-is not shown to a model. A daily job chases suppliers that have not acknowledged the current version of an order (on the
-working days of the place it delivers to, with a fresh link each time, at most 'supplier_chase_max' per version, then a
-task for the buyer) and the balance of part deliveries.
+The reading step classifies and transcribes the message. The order services decide what its facts can change.
+The acknowledgement job uses the receiving location's calendar. Delivery reminders also chase balances for Autopilot.
 """
 
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
@@ -49,8 +26,8 @@ from p2p.formulas.money import format_inr, format_qty
 from p2p.formulas.words import count
 from p2p.invoices import tolerances
 from p2p.masters import suppliers as supplier_records
-from p2p.orders import confirmation, dispatch, dispatch_notes, supplier_links, versions
-from p2p.platform import audit, emails, reference, routing, settings, tasks, users, worker
+from p2p.orders import autopilot_followup, confirmation, dispatch, dispatch_notes, supplier_links, versions
+from p2p.platform import audit, emails, reference, routing, tasks, users, worker
 from p2p.platform.sod import Actor
 
 AGENT = Actor("agent", "supplier_comms")
@@ -98,11 +75,6 @@ def _tolerance(db: Session) -> tuple[int, Decimal]:
     """The supplier change limits on the day the change is read, from the tolerance version in force then."""
     tol = tolerances.in_force(db, business_today())
     return int(tol.decimal("supplier_date_days", "3")), tol.decimal("supplier_change_pct", "5")
-
-
-def _setting(db: Session, key: str, default: str) -> str:
-    value = db.execute(text("select value from org_setting where key = :k"), {"k": key}).scalar()
-    return str(value) if value not in (None, "") else default
 
 
 def _task(
@@ -521,7 +493,7 @@ def _on_order(
     kind = reading.type
     if kind == "bank_change":
         return _bank_change(db, tenant, po_no, supplier, mail)
-    if kind in ("price_change", "substitution", "reject", "question", "other"):
+    if kind in ("substitution", "question", "other"):
         return _for_a_person(db, tenant, order, contact_name, reading, mail)
     if kind in ("payment_followup", "invoice_cover"):
         what = "asks about payment" if kind == "payment_followup" else "sent an invoice by email"
@@ -548,20 +520,94 @@ def _on_order(
         return Handled(
             "task", kind, "the email sets a condition, so a buyer decides; nothing on the order was changed", task
         )
+    legacy = not autopilot_followup.managed(db, as_of)
+    if not legacy and kind in (
+        "ack",
+        "date_change",
+        "delay",
+        "partial_dispatch",
+        "qty_change",
+        "price_change",
+        "reject",
+    ):
+        version = reply_version(db, mail, order)
+        verdict = (mail["auth"] or {}).get("verdict")
+        if version is not None and version < order["version"]:
+            return _old_version(db, tenant, order, supplier, version)
+        if version == order["version"] and verdict == sender_auth.PASS:
+            handled = _record_mail_answer(db, tenant, order, supplier, mail, reading, as_of)
+            if handled is not None:
+                return handled
     if kind == "ack" and date_to_judge(order, reading):
-        return _dated_ack(db, tenant, order, supplier, contact_name, reading, mail, as_of)
+        if legacy:
+            return _dated_ack(db, tenant, order, supplier, contact_name, reading, mail, as_of)
+        return _date(db, tenant, order, supplier, contact_name, reading, mail, automate=False)
     if kind == "ack":
         return _ack(db, tenant, order, supplier, reading, mail, as_of)
     if kind == "dispatch":
         return _dispatched(db, tenant, order, supplier, reading, mail, as_of)
     if kind in ("date_change", "delay", "partial_dispatch"):
-        handled = _date(db, tenant, order, supplier, contact_name, reading, mail)
+        handled = _date(db, tenant, order, supplier, contact_name, reading, mail, automate=legacy)
         if kind == "partial_dispatch" and reading.qty is not None and _line_for(order, reading.item) is not None:
             handled.notes.append(_note_dispatch(db, tenant, order, reading, mail, as_of, whole=False)[1])
         return handled
     if kind == "qty_change":
-        return _quantity(db, tenant, order, supplier, contact_name, reading, mail)
-    return Handled("noted", kind, "nothing to do")
+        return _quantity(db, tenant, order, supplier, contact_name, reading, mail, automate=legacy)
+    return _for_a_person(db, tenant, order, contact_name, reading, mail)
+
+
+def _record_mail_answer(
+    db: Session,
+    tenant: str,
+    order: dict[str, Any],
+    supplier: str,
+    mail: Any,
+    reading: step.SupplierMessage,
+    as_of: date,
+) -> Handled | None:
+    kind = reading.type
+    line = _line_for(order, reading.item)
+    ref = str(mail["id"])
+    answer: dict[str, Any] = {"kind": "accept" if kind == "ack" else "change", "changes": []}
+    if kind == "reject":
+        answer.update(kind="decline", reason=reading.reason or "The supplier declined by email.")
+    elif kind in ("ack", "date_change", "delay", "partial_dispatch"):
+        if line is None and (kind != "ack" or date_to_judge(order, reading)):
+            return None
+        if line is not None:
+            day = rules.requested_date(_due(line), reading.new_date, reading.delay_days)
+            if day is not None:
+                answer["changes"] = [{"line_no": int(line["line_no"]), "kind": "date", "value": str(day)}]
+        if kind != "ack" and not answer["changes"]:
+            return None
+    elif kind == "qty_change" and line is not None and reading.qty is not None:
+        answer["changes"] = [{"line_no": int(line["line_no"]), "kind": "qty", "value": str(reading.qty)}]
+    elif kind == "price_change" and line is not None and reading.new_price is not None:
+        answer["changes"] = [{"line_no": int(line["line_no"]), "kind": "price", "value": str(reading.new_price)}]
+    else:
+        return None
+    try:
+        result = confirmation._supplier_answer(
+            db,
+            tenant,
+            order["no"],
+            int(order["version"]),
+            principal={"supplier_code": supplier, "channel": "mail", "auth_ref": ref},
+            source="mail",
+            source_ref=ref,
+            answer=answer,
+            now=datetime.combine(as_of, datetime.now(IST).timetz()),
+            detail=dispatch.AckDetail(
+                email_id=int(ref), address=parseaddr(mail["from_addr"] or "")[1], sender_auth=dict(mail["auth"] or {})
+            ),
+        )
+    except confirmation.ConfirmationError:
+        db.rollback()
+        return None
+    status = "task" if result["status"] in ("declined", "to_buyer") else "applied"
+    if kind == "partial_dispatch" and reading.qty is not None:
+        _note_dispatch(db, tenant, order, reading, mail, as_of, whole=False)
+    return Handled(status, kind, "Supplier answer recorded.", result["task_id"])
 
 
 def _for_a_person(
@@ -649,9 +695,11 @@ def _ack(
         why = f"the email does not say which version it answers (the order is version {now})"
     elif why is None and EMAIL_ACK.get(verdict) != "record":
         why = "the sender was not authenticated by our mail server"
-    elif why is None:
+    elif not autopilot_followup.managed(db, as_of):
         allowed = _gate(db, DECISION_CHANGE, order, reading)
         why = None if allowed.allowed else f"not recorded automatically: {allowed.reason}"
+    else:
+        why = "the authenticated answer needs review"
     if why is None:
         try:
             warnings = dispatch.acknowledge(
@@ -740,6 +788,8 @@ def _date(
     contact: str | None,
     reading: step.SupplierMessage,
     mail: Any,
+    *,
+    automate: bool = True,
 ) -> Handled:
     """A new delivery date, judged against the due date of the one line it is about (DF-27)."""
     po_no = order["no"]
@@ -758,7 +808,11 @@ def _date(
     why = verdict.detail
     if verdict.ok and line is not None and requested is not None:
         late = _stock_effect(db, order, line, requested)
-        allowed = _gate(db, DECISION_CHANGE, order, reading)
+        allowed = (
+            _gate(db, DECISION_CHANGE, order, reading)
+            if automate
+            else autonomy.GateDecision(False, "the supplier change requires buyer review")
+        )
         if late is None and allowed.allowed:
             return _apply_date(db, order, supplier, contact, line, requested, current, verdict.detail, mail)
         why = (
@@ -856,6 +910,8 @@ def _quantity(
     contact: str | None,
     reading: step.SupplierMessage,
     mail: Any,
+    *,
+    automate: bool = True,
 ) -> Handled:
     po_no = order["no"]
     _, pct = _tolerance(db)
@@ -866,7 +922,11 @@ def _quantity(
     else:
         verdict = rules.judge_quantity(Decimal(line["qty"]), reading.qty, pct)
     if verdict.ok and line is not None:
-        allowed = _gate(db, DECISION_CHANGE, order, reading)
+        allowed = (
+            _gate(db, DECISION_CHANGE, order, reading)
+            if automate
+            else autonomy.GateDecision(False, "the supplier change requires buyer review")
+        )
         if allowed.allowed:
             db.execute(
                 text(
@@ -927,11 +987,17 @@ def _note_dispatch(
         quantities = {n: ln["left"] for n, ln in dispatch_notes.to_ship(db, po_no).items() if ln["left"] > 0}
     else:
         return False, "the email gives no quantity shipped"
+    version = reply_version(db, mail, order)
+    legacy = not autopilot_followup.managed(db, as_of)
+    if not legacy and (mail["auth"] or {}).get("verdict") != sender_auth.PASS:
+        return False, "the sender was not authenticated by our mail server"
+    if (version is None and not legacy) or (version is not None and version != order["version"]):
+        return False, "the dispatch does not refer to the current order version"
     shipped = reading.shipped_on or as_of
     expected = reading.new_date if reading.new_date and reading.new_date >= shipped else None
     try:
         recorded = dispatch_notes.record(
-            db, tenant, po_no, quantities, shipped_on=shipped, actor=AGENT, source="email", expected_on=expected,
+            db, tenant, po_no, quantities, shipped_on=shipped, actor=AGENT, source="email" if legacy else "mail", expected_on=expected, version=version or int(order["version"]), supplier_code=str(order["supplier_code"]), on=as_of,
             vehicle=reading.vehicle, lr_no=reading.lr_no, invoice_no=reading.invoice_no, email_id=int(mail["id"]),
         )  # fmt: skip
     except dispatch_notes.DispatchNoteError as exc:
@@ -985,16 +1051,17 @@ class ChaseResult:
     overdue: list[str] = field(default_factory=list)  # orders handed to the buyer after the last chaser
 
 
-def _chasers(db: Session, po_no: str, kind: str, version: int | None) -> list[date]:
-    """The days the chasers of this kind went (of this version, for an acknowledgement), oldest first."""
+def _chasers(db: Session, po_no: str, version: int) -> tuple[list[date], bool]:
     rows = db.execute(
-        text(
-            "select sent_at from supplier_chase where po_no = :p and kind = :k "
-            "and (cast(:v as integer) is null or po_version = :v) order by sent_at"
-        ),
-        {"p": po_no, "k": kind, "v": version},
-    ).scalars()
-    return [r.astimezone(IST).date() for r in rows]
+        text("""
+        select c.sent_at, e.status from supplier_chase c
+        left join email_message e on e.message_id = c.message_id
+        where c.po_no = :po and c.po_version = :v and c.kind = 'ack'
+        order by c.sent_at, c.id
+    """),
+        {"po": po_no, "v": version},
+    ).all()
+    return [sent_at.astimezone(IST).date() for sent_at, _ in rows], any(status == "queued" for _, status in rows)
 
 
 def _balance_lines(db: Session, po_no: str) -> list[tuple[str, Decimal, Decimal]]:
@@ -1024,102 +1091,237 @@ def _balance_late(db: Session, po_no: str, as_of: date) -> bool:
 
 
 def chase_run(db: Session, tenant: str, *, as_of: date, now: datetime | None = None) -> ChaseResult:
-    """Chase suppliers that have not acknowledged the current version of an order, and for the balance of part
-    deliveries that are late, on the working days of the place each order delivers to.
-
-    The first chaser goes once the acknowledgement is overdue, then one every 'supplier_chase_days' working days, at most
-    'supplier_chase_max' per version (a new version starts again). On the day the next would be due after the last, the
-    order's buyer gets one task (`po_ack_overdue`); nothing else happens by itself. Each chase is an email through the
-    autonomy gate ('supplier.remind'); when the gate says no, a buyer gets a task to send it.
-    """
-    now = datetime.combine(as_of, (now or datetime.now(UTC)).astimezone(IST).timetz())  # on the business date
+    """Chase acknowledgements and preserve the original balance job until Autopilot owns delivery."""
+    now = datetime.combine(as_of, (now or datetime.now(UTC)).astimezone(IST).timetz())
     result = ChaseResult()
-    every = int(settings.number(db, "supplier_chase_days", "3"))
-    most = int(settings.number(db, "supplier_chase_max", "3"))
-    for row in db.execute(
-        text(
-            "select no, supplier_code, status, version, acknowledged_version, ship_to_location, total, buyer from po "
-            "where status in ('sent', 'part_received') order by no"
+    policy = autopilot_followup.policy_in_force(db, as_of)
+    legacy = not autopilot_followup.managed(db, as_of)
+    orders = (
+        db.execute(
+            text(
+                "select no from po where (status = 'sent' and acknowledged_version is distinct from version) "
+                "or (:legacy and status = 'part_received') order by no"
+            ),
+            {"legacy": legacy},
         )
-    ).mappings():
-        po = dict(row)
-        po_no = str(po["no"])
+        .scalars()
+        .all()
+    )
+    for po_no in orders:
+        po = dict(db.execute(text("select * from po where no = :p for update"), {"p": po_no}).mappings().one())
+        if legacy and po["status"] == "part_received":
+            _chase_legacy_balance(db, tenant, po, policy, as_of, now, result)
+            continue
+        if not dispatch.waiting_ack(po):
+            continue
+        version = int(po["version"])
+        autopilot_followup.close_delivery_tasks(db, str(po_no), version)
         calendar = reference.calendar_for_location(db, po["ship_to_location"])
-        if not calendar.is_working_day(as_of):
+        sent_at = db.execute(
+            text("select sent_at from po_version where po_no = :p and version = :v"),
+            {"p": po_no, "v": version},
+        ).scalar()
+        if sent_at is None or not calendar.is_working_day(as_of):
             continue
-        if po["status"] == "sent":
-            kind, version = "ack", int(po["version"])
-            due_on = dispatch.ack_due_on(db, po)
-            if not dispatch.waiting_ack(po) or due_on is None or as_of <= due_on:
-                continue
-        else:
-            kind, version = "balance", int(po["version"])
-            if not _balance_late(db, po_no, as_of):
-                continue
-        sent = _chasers(db, po_no, kind, version if kind == "ack" else None)
-        if sent and as_of < calendar.add_working_days(sent[-1], every):
-            result.skipped.append(f"{po_no}:{kind}")
+        due = calendar.add_working_days(sent_at.astimezone(IST).date(), policy["supplier_ack_due_days"])
+        sent, pending = _chasers(db, str(po_no), version)
+        if pending:
             continue
-        if len(sent) >= most:
-            if kind == "ack" and _overdue_task(db, tenant, po, len(sent)):
-                result.overdue.append(po_no)
+        next_slot = (
+            calendar.add_working_days(sent[-1], policy["supplier_chase_days"])
+            if sent
+            else (calendar.add_working_days(due, 1))
+        )
+        if as_of < next_slot:
+            if sent:
+                result.skipped.append(f"{po_no}:ack")
+            continue
+        if len(sent) >= policy["supplier_chase_max"]:
+            if _overdue_task(db, tenant, po, len(sent)):
+                result.overdue.append(str(po_no))
             else:
-                result.skipped.append(f"{po_no}:{kind}")
+                result.skipped.append(f"{po_no}:ack")
             continue
-        _chase(db, tenant, po, kind, version, len(sent) + 1, now, result)
-    emails.commit_and_send(db)
+        number = len(sent) + 1
+        decision = None if legacy else _ack_gate(db, tenant, po, policy, as_of, now, number)
+        po["delivery_policy_revision"] = policy["revision"]
+        if decision is None or decision["allowed"]:
+            _chase(db, tenant, po, version, number, now, result, decision)
+        else:
+            result.tasks.append((str(po_no), str(decision["reason_code"])))
+        emails.commit_and_send(db)
+    db.commit()
     return result
 
 
-def _chase(
-    db: Session, tenant: str, po: dict[str, Any], kind: str, version: int, number: int, now: datetime,
+def _ack_gate(
+    db: Session,
+    tenant: str,
+    po: dict[str, Any],
+    policy: dict[str, Any],
+    day: date,
+    now: datetime,
+    number: int,
+) -> Mapping[str, Any]:
+    return autopilot_followup.gate(
+        db,
+        tenant,
+        DECISION_REMIND,
+        po,
+        now=now,
+        attempt_key=f"ack:{po['no']}:{po['version']}:{number}:{day}",
+        facts={"authenticated": True, "policy_revision": policy["revision"]},
+    )
+
+
+def _chase_legacy_balance(
+    db: Session,
+    tenant: str,
+    po: dict[str, Any],
+    policy: dict[str, Any],
+    day: date,
+    now: datetime,
     result: ChaseResult,
-) -> None:  # fmt: skip
-    """One chaser: an email with a fresh link and the version's document, or a task when the gate says no."""
+) -> None:
+    po_no = str(po["no"])
+    calendar = reference.calendar_for_location(db, po["ship_to_location"])
+    if not calendar.is_working_day(day) or not _balance_late(db, po_no, day):
+        return
+    prior = (
+        db.execute(
+            text("select sent_at from supplier_chase where po_no = :p and kind = 'balance' order by sent_at"),
+            {"p": po_no},
+        )
+        .scalars()
+        .all()
+    )
+    if len(prior) >= policy["supplier_chase_max"] or (
+        prior and day < calendar.add_working_days(prior[-1].astimezone(IST).date(), policy["supplier_chase_days"])
+    ):
+        result.skipped.append(f"{po_no}:balance")
+        return
+    po["delivery_policy_revision"] = policy["revision"]
+    _chase(db, tenant, po, int(po["version"]), len(prior) + 1, now, result, None, kind="balance")
+    emails.commit_and_send(db)
+
+
+def _chase(
+    db: Session,
+    tenant: str,
+    po: dict[str, Any],
+    version: int,
+    number: int,
+    now: datetime,
+    result: ChaseResult,
+    decision: Mapping[str, Any] | None,
+    *,
+    kind: str = "ack",
+) -> None:
     po_no, supplier = str(po["no"]), str(po["supplier_code"])
     contact = _contact(db, supplier)
-    allowed = autonomy.gate(db, DECISION_REMIND, value=Decimal(po["total"]), confidence=1.0)
-    link = None
-    if allowed.allowed and contact is not None and kind == "ack":
-        link = supplier_links.url(supplier_links.issue(db, tenant, po_no, "respond", sent_to=contact[0]))
-    body = _chaser_text(db, po_no, kind, contact[1] if contact else None, version, link)
+    legacy_gate = (
+        autonomy.gate(db, DECISION_REMIND, value=Decimal(po["total"]), confidence=1.0) if decision is None else None
+    )
+    allowed = contact is not None and (legacy_gate is None or legacy_gate.allowed)
+    link = (
+        supplier_links.url(supplier_links.issue(db, tenant, po_no, "respond", sent_to=contact[0]))
+        if (kind == "ack" and allowed and contact is not None)
+        else None
+    )
+    body = _chaser_text(db, po_no, contact[1] if contact else None, version, link, kind=kind)
+    if not allowed or contact is None:
+        why = (
+            legacy_gate.reason
+            if legacy_gate is not None and not legacy_gate.allowed
+            else "no supplier email is on file"
+        )
+        with Session(db.connection(), join_transaction_mode="create_savepoint") as task_db:
+            task_id = _task(
+                task_db,
+                tenant,
+                "supplier_chase",
+                f"Chase {supplier} about {po_no}",
+                ("Buyer",),
+                24,
+                {"po_no": po_no, "kind": kind, "version": version, "draft": body, "why_not_automatic": why},
+            )
+        db.execute(
+            text(
+                "insert into supplier_chase (po_no, kind, how, sent_at, task_id, po_version, ordinal, policy_revision) "
+                "values (:p, :kind, 'task', :n, :task, :v, :o, :r)"
+            ),
+            {
+                "p": po_no,
+                "kind": kind,
+                "n": now,
+                "task": task_id,
+                "v": version,
+                "o": number,
+                "r": po["delivery_policy_revision"],
+            },
+        )
+        audit.record(
+            db,
+            AGENT,
+            "supplier.chase",
+            "po",
+            po_no,
+            after={"kind": kind, "how": "task", "task": task_id, "number": number, "version": version},
+            reason=why,
+        )
+        result.tasks.append((po_no, kind))
+        return
     subject = (
         f"Reminder: please accept purchase order {po_no}" + (f" (version {version})" if version > 1 else "")
         if kind == "ack"
-        else f"Balance of purchase order {po_no}"
+        else (f"Balance of purchase order {po_no}")
     )
-    if allowed.allowed and contact is not None:
-        stored = versions.issue_document(db, tenant, po_no) if kind == "ack" else None
-        _send(db, supplier, po_no, subject, body, document_ids=[stored.document_id] if stored else None,
-              po_version=version)  # fmt: skip
-        db.execute(
-            text("insert into supplier_chase (po_no, kind, how, sent_at, po_version) values (:p, :k, 'email', :n, :v)"),
-            {"p": po_no, "k": kind, "n": now, "v": version},
-        )
-        audit.record(
-            db, AGENT, "supplier.chase", "po", po_no,
-            after={"kind": kind, "how": "email", "number": number, "version": version, "to": contact[0]},
-        )  # fmt: skip
+    stored = versions.issue_document(db, tenant, po_no) if kind == "ack" else None
+    message_id = emails.send_linked_email(
+        db,
+        contact[0],
+        subject,
+        body,
+        linked_type="po",
+        linked_ref=po_no,
+        document_ids=[stored.document_id] if stored else None,
+    )
+    versions.mail_carries(db, message_id, version)
+    if decision is not None:
+        autopilot_followup.queue_mail(db, tenant, po, decision, message_id, now=now)
+    else:
         autonomy.record_outcome(db, DECISION_REMIND, auto=True, ref=f"{po_no}:{kind}")
-        result.emailed.append((po_no, kind))
-        return
-    why = allowed.reason if not allowed.allowed else "the supplier has no email address on file"
-    task = _task(
-        db, tenant, "supplier_chase", f"Chase {supplier} about {po_no}: {'no acknowledgement yet' if kind == 'ack' else 'the balance is late'}",
-        ("Buyer",), 24, {"po_no": po_no, "kind": kind, "version": version, "draft": body, "why_not_automatic": why},
-    )  # fmt: skip
     db.execute(
-        text(
-            "insert into supplier_chase (po_no, kind, how, sent_at, task_id, po_version) "
-            "values (:p, :k, 'task', :n, :t, :v)"
-        ),
-        {"p": po_no, "k": kind, "n": now, "t": task, "v": version},
+        text("""
+        insert into supplier_chase (po_no, kind, how, sent_at, po_version, ordinal, policy_revision, message_id)
+        values (:p, :kind, 'email', :n, :v, :o, :r, :message)
+    """),
+        {
+            "p": po_no,
+            "kind": kind,
+            "n": now,
+            "v": version,
+            "o": number,
+            "r": po["delivery_policy_revision"],
+            "message": message_id,
+        },
     )
     audit.record(
-        db, AGENT, "supplier.chase", "po", po_no,
-        after={"kind": kind, "how": "task", "task": task, "number": number, "version": version}, reason=why,
-    )  # fmt: skip
-    result.tasks.append((po_no, kind))
+        db,
+        AGENT,
+        "supplier.chase",
+        "po",
+        po_no,
+        after={
+            "kind": kind,
+            "how": "email",
+            "number": number,
+            "version": version,
+            "to": contact[0],
+            "message": message_id,
+        },
+    )
+    result.emailed.append((po_no, kind))
 
 
 def _overdue_task(db: Session, tenant: str, po: dict[str, Any], chasers: int) -> bool:
@@ -1154,7 +1356,7 @@ def _overdue_task(db: Session, tenant: str, po: dict[str, Any], chasers: int) ->
         calendar=reference.calendar_for_location(db, po["ship_to_location"]),
         payload={
             "po_no": po_no, "version": version, "sent_on": sent.astimezone(IST).date() if sent else None,
-            "chasers": chasers, "link": f"#/purchase-orders/{po_no}",
+            "chasers": chasers, "reason_code": "no_confirmation", "link": f"#/purchase-orders/{po_no}",
             "next": "Call the supplier, record its acknowledgement with a note, send the order again, or cancel it",
         },
         actor=AGENT,
@@ -1162,7 +1364,7 @@ def _overdue_task(db: Session, tenant: str, po: dict[str, Any], chasers: int) ->
     return True
 
 
-def _chaser_text(db: Session, po_no: str, kind: str, contact: str | None, version: int, link: str | None) -> str:
+def _chaser_text(db: Session, po_no: str, contact: str | None, version: int, link: str | None, *, kind: str) -> str:
     if kind == "ack":
         sent = db.execute(
             text("select sent_at from po_version where po_no = :p and version = :v"), {"p": po_no, "v": version}

@@ -284,6 +284,10 @@ def uncount(
     )
     shares = po_sources.take_back(db, po["no"], int(line["line_no"]), qty)
     budget_ledger.post_reversal(db, gr_no, po["no"], int(line["line_no"]), qty, as_of, source, actor, shares=shares)
+    if source == "return" and gr_no is not None:
+        from p2p.receiving import autopilot_receipts
+
+        autopilot_receipts.queue(db, po["no"], gr_no, f"return:{line['line_no']}:{line['received_qty']}", on=as_of)
     return left
 
 
@@ -660,6 +664,9 @@ def post_receipt(
             **({"serials": serials} if serials else {}),
         },
     )
+    from p2p.receiving import autopilot_receipts
+
+    autopilot_receipts.queue(db, po_no, gr_no, "post", on=as_of)
     db.commit()
     rematched = _rematch_accepted(db, po_no, list(accepted_by_line), gr_no)
     return Posted(gr_no, po_no, status, pending, accepted_by_line, excess_by_line, return_no, rematched)
@@ -841,6 +848,9 @@ def inspect(
             "serials": inspected_serials or None,
         },
     )
+    from p2p.receiving import autopilot_receipts
+
+    autopilot_receipts.queue(db, po["no"], gr_no, "inspect", on=as_of)
     db.commit()
     rematched = _rematch_accepted(db, po["no"], list(accepted_by_line), gr_no)
     return Posted(gr_no, po["no"], status, [], accepted_by_line, excess_by_line, rematched=rematched)

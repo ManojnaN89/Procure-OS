@@ -1,13 +1,4 @@
-"""Reminders to suppliers about a delivery date: one before it, and after it while nothing has arrived.
-
-For each order with something still to come, the open lines are grouped by their due date (the date the supplier
-promised, else the date needed: formulas/deliveries.line_due); working days are those of the place the order delivers to. A group is reminded once 'delivery_reminder_before_days' working days before its date (not if the
-supplier has already said it shipped everything), and when the date has passed and nothing of the group has arrived,
-'delivery_overdue_after_days' working days after it and then every 'delivery_overdue_every_days' working days, at most
-'delivery_overdue_max' times. A part delivery is chased for its balance by the supplier agent instead. Each reminder is a
-row in delivery_reminder, written before the email goes, so it is sent and recorded at most once even if the job runs
-twice; a date that moves (a new version) starts again. The autonomy kill switch stops them like every automatic message.
-"""
+"""Reminders and buyer handoff for each version and delivery date group."""
 
 import logging
 from dataclasses import dataclass, field
@@ -22,9 +13,10 @@ from p2p.formulas import deliveries
 from p2p.formulas.calendar import IST
 from p2p.formulas.money import format_qty
 from p2p.masters import suppliers as supplier_records
-from p2p.orders import supplier_links
-from p2p.platform import audit, emails, reference, routing, worker
+from p2p.orders import autopilot_followup, dispatch_notes, supplier_links
+from p2p.platform import audit, emails, outbox, reference, routing, tasks, worker
 from p2p.platform.sod import Actor
+from p2p.receiving import kinds
 
 log = logging.getLogger(__name__)
 JOB = "delivery_reminders"
@@ -37,66 +29,82 @@ class ReminderResult:
     sent: list[tuple[str, str, int]] = field(default_factory=list)  # (po_no, kind, number)
     failed: list[tuple[str, str]] = field(default_factory=list)
     stopped: str | None = None
+    stops: list[tuple[str, str]] = field(default_factory=list)
 
 
-def _setting(db: Session, key: str, default: str) -> int:
-    value = db.execute(text("select value from org_setting where key = :k"), {"k": key}).scalar()
-    return int(str(value)) if value not in (None, "") else int(default)
-
-
-def _groups(db: Session) -> dict[tuple[str, date], list[dict[str, Any]]]:
+def open_lines(db: Session) -> list[dict[str, Any]]:
     rows = db.execute(
         text(
-            "select l.po_no, p.ship_to_location, l.line_no, l.description, l.uom, l.qty, l.received_qty, l.promised_date, "
-            "l.need_by, "
-            "coalesce((select sum(d.qty) from dispatch_note_line d join dispatch_note n on n.id = d.note_id "
-            "where n.po_no = l.po_no and d.po_line_no = l.line_no), 0) as shipped "
-            "from po_line l join po p on p.no = l.po_no where p.status in ('sent', 'acknowledged', 'part_received') "
-            "and l.status in ('open', 'part_received') and l.received_qty < l.qty "
-            "and coalesce(l.promised_date, l.need_by) is not null order by l.po_no, l.line_no"
+            f"""
+        select l.po_no, p.version, p.ship_to_location, p.supplier_code, l.line_no, l.item_code,
+               l.description, l.uom, l.qty, l.received_qty, l.promised_date, l.need_by,
+               greatest(l.qty - l.received_qty - coalesce(l.short_closed_qty, 0), 0) as remaining,
+               coalesce(shipping.qty, 0) as shipped, coalesce(shipping.covered, 0) as covered, shipping.eta,
+               coalesce(pending.qty, 0) as pending_inspection
+        from po_line l join po p on p.no = l.po_no
+        {kinds.SERVICE_JOINS}
+        {dispatch_notes.SHIPMENT_JOIN}
+        left join lateral (
+            select sum(g.qty_received) as qty from gr_line g join goods_receipt r on r.no = g.gr_no
+            where g.po_no = l.po_no and g.po_line_no = l.line_no and r.status <> 'reversed'
+              and g.qty_accepted is null and r.inspection_status = 'pending'
+        ) pending on true
+        where p.status in ('sent', 'acknowledged', 'part_received')
+          and l.status in ('open', 'part_received') and l.received_qty < l.qty
+          and coalesce(l.promised_date, l.need_by) is not null and ({kinds.IS_SERVICE}) is not true
+        order by l.po_no, l.line_no
+        """  # noqa: S608 - fixed service classification
         )
     ).mappings()
-    groups: dict[tuple[str, date], list[dict[str, Any]]] = {}
-    for r in rows:
-        due, _ = deliveries.line_due(r["promised_date"], r["need_by"])
-        if due is not None:
-            groups.setdefault((str(r["po_no"]), due), []).append(dict(r))
-    return groups
+    return [dict(row) for row in rows]
 
 
-def _sent(db: Session, po_no: str, kind: str, due: date) -> int:
-    return int(
-        db.execute(
-            text("select count(*) from delivery_reminder where po_no = :p and kind = :k and promised_date = :d"),
-            {"p": po_no, "k": kind, "d": due},
-        ).scalar_one()
-    )
+def _sent(db: Session, po_no: str, version: int, kind: str, due: date) -> tuple[list[datetime], bool]:
+    rows = db.execute(
+        text("""
+        select r.sent_at, e.status from delivery_reminder r
+        left join email_message e on e.message_id = r.message_id
+        where r.po_no = :p and r.po_version = :v and r.kind = :k and r.promised_date = :d
+        order by r.number
+    """),
+        {"p": po_no, "v": version, "k": kind, "d": due},
+    ).all()
+    return [when for when, _ in rows], any(status == "queued" for _, status in rows)
 
 
-def due_reminders(db: Session, as_of: date) -> list[tuple[str, date, str, int, list[dict[str, Any]]]]:
-    """What is due today: (order, date, kind, number, lines)."""
-    calendars: dict[str, Any] = {}
-    before = _setting(db, "delivery_reminder_before_days", "2")
-    after, every, most = (
-        _setting(db, "delivery_overdue_after_days", "1"),
-        _setting(db, "delivery_overdue_every_days", "3"),
-        _setting(db, "delivery_overdue_max", "3"),
-    )
+def due_reminders(
+    db: Session, as_of: date, *, legacy: bool = False
+) -> list[tuple[str, date, str, int, list[dict[str, Any]]]]:
+    policy = autopilot_followup.policy_in_force(db, as_of)
+    groups: dict[tuple[str, int, date], list[dict[str, Any]]] = {}
+    for line in open_lines(db):
+        when, _ = deliveries.line_due(line["promised_date"], line["need_by"])
+        if when is not None and line["remaining"] > line["pending_inspection"]:
+            groups.setdefault((line["po_no"], line["version"], when), []).append(line)
     due: list[tuple[str, date, str, int, list[dict[str, Any]]]] = []
-    for (po_no, when), lines in _groups(db).items():
-        place = str(lines[0]["ship_to_location"])
-        if place not in calendars:
-            calendars[place] = reference.calendar_for_location(db, place)
-        calendar = calendars[place]
-        all_shipped = all(Decimal(ln["shipped"]) + Decimal(ln["received_qty"]) >= Decimal(ln["qty"]) for ln in lines)
-        if not all_shipped and deliveries.before_reminder_due(when, before, as_of, calendar):
-            if _sent(db, po_no, "before", when) == 0:
-                due.append((po_no, when, "before", 1, lines))
-        nothing_arrived = all(Decimal(ln["received_qty"]) == 0 for ln in lines)
-        if as_of > when and nothing_arrived:
-            sent = _sent(db, po_no, "overdue", when)
-            if deliveries.overdue_reminder_due(when, sent, after, every, most, as_of, calendar):
-                due.append((po_no, when, "overdue", sent + 1, lines))
+    for (po_no, version, when), lines in groups.items():
+        calendar = reference.calendar_for_location(db, lines[0]["ship_to_location"])
+        if not calendar.is_working_day(as_of):
+            continue
+        unshipped = [ln for ln in lines if ln["covered"] < ln["received_qty"] + ln["remaining"]]
+        if unshipped and deliveries.before_reminder_due(when, policy["delivery_reminder_before_days"], as_of, calendar):
+            if not _sent(db, po_no, version, "before", when)[0]:
+                due.append((po_no, when, "before", 1, unshipped))
+        if legacy and any(ln["received_qty"] for ln in lines):
+            continue
+        sent, pending = _sent(db, po_no, version, "overdue", when)
+        if pending:
+            continue
+        every = policy["delivery_overdue_every_days"]
+        slot = deliveries.overdue_reminder_on(
+            when, len(sent) + 1, max(1, policy["delivery_overdue_after_days"]), every, calendar
+        )
+        if sent:
+            slot = max(slot, calendar.add_working_days(sent[-1].astimezone(IST).date(), every))
+        if as_of >= slot:
+            kind = "stop" if len(sent) >= policy["delivery_overdue_max"] else "overdue"
+            if not legacy or kind != "stop":
+                due.append((po_no, when, kind, len(sent) + 1, lines))
     return due
 
 
@@ -105,7 +113,7 @@ def _body(
     link: str | None,
 ) -> str:  # fmt: skip
     rows = "\n".join(
-        f"  {ln['line_no']}. {ln['description']}: {format_qty(Decimal(ln['qty']) - Decimal(ln['received_qty']))} {ln['uom'] or ''}".rstrip()
+        f"  {ln['line_no']}. {ln['description']}: {format_qty(Decimal(ln['remaining']) - Decimal(ln['pending_inspection']))} {ln['uom'] or ''}".rstrip()
         for ln in lines
     )
     if kind == "before":
@@ -130,22 +138,70 @@ def run(
     if db.execute(text("select kill_switch from autonomy_global where id = 1")).scalar_one():
         result.stopped = "the kill switch is on"
         return result
+    tenant = tenant or outbox.tenant_of(db)
+    if not dry_run:
+        autopilot_followup.close_superseded_tasks(db)
+    now = datetime.combine(as_of, (now or datetime.now(UTC)).astimezone(IST).timetz())
+    policy = autopilot_followup.policy_in_force(db, as_of)
     company = db.execute(text("select coalesce(short_name, legal_name) from company limit 1")).scalar() or "Our company"
-    for po_no, when, kind, number, lines in due_reminders(db, as_of):
+    legacy = not autopilot_followup.managed(db, as_of)
+    for po_no, when, kind, number, lines in due_reminders(db, as_of, legacy=legacy):
         if dry_run:
             result.sent.append((po_no, kind, number))
             continue
-        supplier = db.execute(text("select supplier_code from po where no = :p"), {"p": po_no}).scalar_one()
+        version = int(lines[0]["version"])
+        po = dict(db.execute(text("select * from po where no = :p for update"), {"p": po_no}).mappings().one())
+        if int(po["version"]) != version:
+            continue
+        current = next(
+            (group for group in due_reminders(db, as_of, legacy=legacy) if group[:4] == (po_no, when, kind, number)),
+            None,
+        )
+        if current is None:
+            continue
+        lines = current[4]
+        autopilot_followup.close_delivery_tasks(db, po_no, version)
+        if kind == "stop":
+            if tenant and _handoff(db, tenant, po, when, now):
+                result.stops.append((po_no, "late_delivery"))
+            continue
+        obligation = f"{po_no}:{when}:{kind}"
+        decision = None
+        if not legacy:
+            decision = autopilot_followup.gate(
+                db,
+                tenant,
+                "delivery.remind",
+                po,
+                now=now,
+                obligation=obligation,
+                attempt_key=f"delivery:{po_no}:{version}:{when}:{kind}:{number}:{as_of}",
+                facts={"authenticated": True, "policy_revision": policy["revision"], "due_on": when},
+            )
+            if not decision["allowed"]:
+                result.stops.append((po_no, str(decision["reason_code"])))
+                db.commit()
+                continue
+        supplier = po["supplier_code"]
         contact = supplier_records.order_contact(db, str(supplier))
         if contact is None:
             result.failed.append((po_no, kind))
             continue
         inserted = db.execute(
             text(
-                "insert into delivery_reminder (po_no, kind, promised_date, number, sent_to, sent_at) "
-                "values (:p, :k, :d, :n, :t, :at) on conflict do nothing returning id"
+                "insert into delivery_reminder (po_no, kind, promised_date, number, sent_to, sent_at, po_version, policy_revision) "
+                "values (:p, :k, :d, :n, :t, :at, :v, :r) on conflict do nothing returning id"
             ),
-            {"p": po_no, "k": kind, "d": when, "n": number, "t": contact[0], "at": now or datetime.now(UTC)},
+            {
+                "p": po_no,
+                "k": kind,
+                "d": when,
+                "n": number,
+                "t": contact[0],
+                "at": now,
+                "v": version,
+                "r": policy["revision"],
+            },
         ).first()
         if inserted is None:  # another run sent it first
             db.rollback()
@@ -160,13 +216,40 @@ def run(
             db, ACTOR, "po.delivery_reminder", "po", po_no,
             after={"kind": kind, "number": number, "date": when, "to": contact[0]},
         )  # fmt: skip
-        emails.send_linked_email(
+        message_id = emails.send_linked_email(
             db, contact[0], subject, _body(po_no, when, kind, number, lines, contact[1], str(company), link),
             linked_type="po", linked_ref=po_no,
         )  # fmt: skip
+        db.execute(
+            text("update delivery_reminder set message_id = :m where id = :i"), {"m": message_id, "i": inserted[0]}
+        )
+        if decision is not None:
+            autopilot_followup.queue_mail(db, tenant, po, decision, message_id, now=now, obligation=obligation)
         emails.commit_and_send(db)  # the reminder row and its mail together; a refused mail is retried by the job
         result.sent.append((po_no, kind, number))
+    db.commit()
     return result
+
+
+def _handoff(db: Session, tenant: str, po: dict[str, Any], due: date, now: datetime) -> bool:
+    from p2p.orders import confirmation
+
+    key = f"late_delivery:{po['no']}:{po['version']}:{due}"
+    if db.execute(text("select 1 from task where case_key = :key"), {"key": key}).first():
+        return False
+    tasks.create_task(
+        db,
+        tenant,
+        kind="late_delivery",
+        title=f"Follow up on the overdue delivery for {po['no']}",
+        assignee=confirmation._buyer_login(db, tenant, po),
+        sla_hours=reference.calendar_for_location(db, po["ship_to_location"]).hours_per_day,
+        payload={"po_no": po["no"], "version": po["version"], "due_on": due},
+        actor=ACTOR,
+        now=now,
+        case_key=key,
+    )
+    return True
 
 
 def next_run(now: datetime) -> datetime:

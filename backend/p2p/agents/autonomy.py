@@ -111,6 +111,8 @@ def gate(
     if db.execute(text("select kill_switch from autonomy_global where id = 1")).scalar_one():
         return GateDecision(False, "the kill switch is on")
     if requires_autopilot:
+        if decision_type == "rfq.send":
+            return GateDecision(False, f"“{name}” is always decided by a person")
         return GateDecision(False, f"{name} requires a live Autopilot decision")
     row = db.execute(
         text("select level, value_cap, min_confidence, max_wrong_rate from autonomy_setting where decision_type = :d"),

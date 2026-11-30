@@ -301,6 +301,9 @@ def _reverse(
                "serial": "reversed"},
         reason=reason,
     )  # fmt: skip
+    from p2p.receiving import autopilot_receipts
+
+    autopilot_receipts.queue(db, po["no"], gr["no"], "reverse", on=as_of)
 
 
 def reverse_receipt(

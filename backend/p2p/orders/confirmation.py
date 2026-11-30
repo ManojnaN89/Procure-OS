@@ -1,44 +1,34 @@
-"""The supplier's answer to an order (plan step 8): accept, decline or ask for a change, and the buyer's decision.
+"""Record authenticated supplier answers and route changes requiring a decision to the buyer.
 
-A supplier answers from the link in the order email (orders/supplier_links.py) or by replying to it; a reply is read by the
-supplier-mail agent (agents/supplier_comms.py), where a model only classifies and copies. Accepting is the acknowledgement
-(orders/dispatch.py). Every other answer becomes a proposed change, old value to new, that a buyer accepts or rejects;
-nothing on the order moves before that:
-
-* an accepted date, quantity or price makes a new version of the order (orders/changes.py) and tells the requester;
-* a price rise above 'supplier_price_pct' of the first approved price (the rises add up, DF-08) is not the buyer's to
-  accept: accepting it makes a proposal for the person the price variance rule names (the purchase manager), on the
-  whole rise from that price, and only that person's approval changes the order;
-* an accepted decline cancels the order and gives its lines back to the buyer to source again.
-
-The supplier is told the outcome; a rejected change comes with a fresh link to answer the order as it stands.
-
-From the link every answer needs the one-time code emailed to the address the link went to (D53); without the right
-code nothing is written. Accepting gives a date per open line. A change is asked on one version: when the order has since
-changed in another way, the buyer cannot decide it and it becomes stale (OP-11). An answer made only of changes, all
-accepted, whose last version carried its approval, is the supplier's acknowledgement of that version (OP-10); not before.
+Eligible delivery or price amendments share one successor version. A quantity commitment records the supplier's
+promise while keeping the ordered quantity. Buyer and purchase-manager decisions continue through the PO workflow.
 """
 
+import json
 import logging
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from p2p.agents import autopilot
 from p2p.approvals import rules as approval_rules
 from p2p.approvals.workflow import name_of, org_code_of
-from p2p.formulas import po_versions
+from p2p.formulas import deliveries, po_versions
+from p2p.formulas import material as material_rules
 from p2p.formulas import supplier_changes as judge
-from p2p.formulas.calendar import business_today
-from p2p.formulas.money import format_inr, format_qty
+from p2p.formulas.calendar import IST, business_now, business_today
+from p2p.formulas.money import format_inr, format_qty, round_money
 from p2p.invoices import tolerances
-from p2p.orders import approved_versions, changes, dispatch, supplier_links
+from p2p.orders import approved_versions, autopilot_followup, changes, dispatch, supplier_links
 from p2p.orders import workflow as po_workflow
-from p2p.platform import audit, notifications, permissions, proposals, tasks
+from p2p.platform import audit, notifications, permissions, proposals, reference, tasks
 from p2p.platform.sod import Actor, user
+from p2p.requests import supply_dates
+from p2p.sourcing import price_history
 
 log = logging.getLogger(__name__)
 KINDS = ("date", "qty", "price", "decline")
@@ -47,7 +37,9 @@ PRICE_ACTION = "po.supplier_price"
 
 
 class ConfirmationError(Exception):
-    pass
+    def __init__(self, message: str, status: int = 422) -> None:
+        super().__init__(message)
+        self.status = status
 
 
 @dataclass(frozen=True)
@@ -91,7 +83,7 @@ def _order(db: Session, po_no: str, *, lock: bool = False) -> dict[str, Any]:
         .first()
     )
     if row is None:
-        raise ConfirmationError(f"{po_no} does not exist")
+        raise ConfirmationError(f"{po_no} does not exist", 404)
     return dict(row)
 
 
@@ -120,7 +112,7 @@ def _parse(kind: str, value: str | None, line_no: int | None) -> str:
         raise ConfirmationError(f"{where}the {kind} must be a number") from None
     if not number.is_finite() or number <= 0:
         raise ConfirmationError(f"{where}the {'quantity' if kind == 'qty' else 'price'} must be more than zero")
-    return str(number.normalize())
+    return str(number)
 
 
 def propose(
@@ -134,6 +126,8 @@ def propose(
     actor: Actor,
     email_id: int | None = None,
     task_id: int | None = None,
+    on: date | None = None,
+    commit: bool = True,
 ) -> list[int]:
     """Record what the supplier asks for, for the buyer. Nothing on the order changes. Returns the change ids.
 
@@ -154,7 +148,7 @@ def propose(
         ).mappings()
     }
     rows: list[dict[str, Any]] = []
-    tolerance = price_tolerance(db)
+    rule = tolerances.in_force(db, on or business_today())
     for item in asked:
         if item.kind not in KINDS:
             db.rollback()
@@ -172,27 +166,35 @@ def propose(
             db.rollback()
             raise
         old = _old_value(item.kind, line)
-        if new == old:
+        if new == old or (item.kind != "date" and Decimal(new) == Decimal(old)):
             db.rollback()
             raise ConfirmationError(f"line {item.line_no}: the {item.kind} asked for is the one on the order")
         within, base = None, None
         if item.kind == "price":  # judged from the first approved price, so small rises add up (DF-08)
             first = approved_versions.base_price(db, po_no, int(line["line_no"]))
             base = f"{(first if first is not None else Decimal(old)).normalize():f}"
-            within = judge.judge_price(Decimal(base), Decimal(new), tolerance).ok
+            category = db.execute(
+                text("select category_code from item where code = :item"), {"item": line["item_code"]}
+            ).scalar()
+            within = judge.judge_price(
+                Decimal(base), Decimal(new), rule.decimal("supplier_price_pct", "2", category)
+            ).ok
         rows.append({"kind": item.kind, "line": item.line_no, "old": old, "new": new, "within": within, "base": base})
     if task_id is None:
         what = "cannot supply" if any(r["kind"] == "decline" for r in rows) else "asks for a change to"
-        task_id = tasks.create_task(
-            db,
-            tenant,
-            kind="supplier_change",
-            title=f"{_supplier_name(db, po['supplier_code'])} {what} {po_no}: accept or reject"[:200],
-            assignee=_buyer_login(db, tenant, po),
-            sla_hours=24,
-            payload={"po_no": po_no, "source": source},
-            actor=actor,
-        )
+        assignee = _buyer_login(db, tenant, po)
+        title = f"{_supplier_name(db, po['supplier_code'])} {what} {po_no}: accept or reject"[:200]
+        with Session(db.connection(), join_transaction_mode="create_savepoint") as task_db:
+            task_id = tasks.create_task(
+                task_db,
+                tenant,
+                kind="supplier_declined" if any(r["kind"] == "decline" for r in rows) else "supplier_change",
+                title=title,
+                assignee=assignee,
+                sla_hours=24,
+                payload={"po_no": po_no, "source": source},
+                actor=actor,
+            )
     ids: list[int] = []
     for r in rows:
         ids.append(
@@ -219,7 +221,8 @@ def propose(
         },
         reason=reason,
     )  # fmt: skip
-    db.commit()
+    if commit:
+        db.commit()
     return ids
 
 
@@ -230,7 +233,436 @@ def _supplier_name(db: Session, code: str) -> str:
     )
 
 
+def _pegged_need(db: Session, line: dict[str, Any], *, requested: date | None, qty: Decimal | None) -> str | None:
+    rows = db.execute(
+        text("""
+        select m.mr_no, m.need_by, m.location_code
+        from po_line_source s join material_request_buy b
+          on b.request_no = s.request_no and b.request_line_no = s.request_line_no
+        join material_request_line m on m.id = b.mr_line_id
+        where s.po_no = :p and s.po_line_no = :l and m.status = 'open' order by m.need_by
+    """),
+        {"p": line["po_no"], "l": line["line_no"]},
+    ).all()
+    for mr, need_by, location in rows:
+        if qty is not None and qty < line["qty"]:
+            return f"The offered quantity may leave {mr} short."
+        if requested is not None:
+            latest = material_rules.latest_arrival(
+                need_by,
+                supply_dates.buffer_days(db),
+                reference.calendar_for_location(db, location),
+            )
+            if requested > latest:
+                return f"The offered date is after {mr} needs the goods."
+    return None
+
+
+def _answer_changes(
+    db: Session,
+    po: dict[str, Any],
+    answer: dict[str, Any],
+    on: date,
+) -> tuple[list[Proposed], list[str], dict[int, date], dict[int, Decimal], list[dict[str, Any]], int]:
+    kind = answer.get("kind")
+    if kind not in ("accept", "decline", "change"):
+        raise ConfirmationError("Choose accept, decline, or change.")
+    reason = answer.get("reason")
+    if reason is not None and (not isinstance(reason, str) or len(reason) > 500):
+        raise ConfirmationError("Enter a reason of at most 500 characters.")
+    changes_in, dates_in = answer.get("changes", []), answer.get("promised_dates", [])
+    if (
+        not isinstance(changes_in, list)
+        or not isinstance(dates_in, list)
+        or any(not isinstance(r, dict) for r in [*changes_in, *dates_in])
+    ):
+        raise ConfirmationError("Enter a list of changes and promised dates.")
+    if kind == "decline" and (changes_in or dates_in):
+        raise ConfirmationError("A decline cannot include line changes.")
+    if kind == "decline":
+        if not str(answer.get("reason") or "").strip():
+            raise ConfirmationError("Please say why the order cannot be supplied.")
+        return [Proposed("decline")], [], {}, {}, [], 0
+    lines = {
+        int(r["line_no"]): dict(r)
+        for r in db.execute(
+            text(
+                "select l.*, i.category_code from po_line l left join item i on i.code = l.item_code "
+                "where l.po_no = :p and l.status in ('open', 'part_received')"
+            ),
+            {"p": po["no"]},
+        ).mappings()
+    }
+    asks = [
+        *changes_in,
+        *[{"line_no": r.get("line_no"), "kind": "date", "value": r.get("date")} for r in dates_in],
+    ]
+    if kind == "change" and not asks:
+        raise ConfirmationError("Enter a change for at least one line.")
+    rule = tolerances.in_force(db, on)
+    calendar, place = dispatch.ship_to_calendar(db, po["no"])
+    baseline = approved_versions.baseline(db, po["no"])
+    planned = {line.line_no: line.need_by for line in baseline.lines} if baseline else {}
+    pending: list[Proposed] = []
+    reasons: list[str] = []
+    dates: dict[int, date] = {}
+    quantities: dict[int, Decimal] = {}
+    prices: list[dict[str, Any]] = []
+    seen: set[tuple[int, str]] = set()
+    for ask in asks:
+        line_no, change_kind = ask.get("line_no"), ask.get("kind")
+        if type(line_no) is not int or line_no not in lines or change_kind not in ("date", "qty", "price"):
+            raise ConfirmationError("Select an open order line and a date, quantity, or price change.")
+        if (line_no, change_kind) in seen:
+            raise ConfirmationError(f"Line {line_no} has the same change twice.")
+        seen.add((line_no, change_kind))
+        raw = ask.get("value")
+        if change_kind != "date" and not isinstance(raw, str):
+            raise ConfirmationError("Enter quantities and unit prices as decimal strings.")
+        value = _parse(change_kind, str(raw) if raw is not None else None, line_no)
+        line = lines[line_no]
+        current = _old_value(change_kind, line)
+        if current == value or (change_kind != "date" and Decimal(current) == Decimal(value)):
+            continue
+        item = Proposed(change_kind, line_no, value)
+        category = line["category_code"]
+        why = None
+        if change_kind == "date":
+            day = date.fromisoformat(value)
+            validity = deliveries.check_promised(line_no, None, day, 0, on, calendar, place)
+            if validity:
+                raise ConfirmationError(validity)
+            cap = int(rule.decimal("supplier_date_days", "3", category))
+            original = (planned.get(line_no) or line["need_by"]) if line["need_by"] else None
+            approved_check = judge.judge_date(original, day, cap)
+            current_check = judge.judge_date(line["promised_date"] or line["need_by"], day, cap)
+            if not approved_check.ok:
+                why = approved_check.detail
+            elif not current_check.ok:
+                why = current_check.detail
+            else:
+                why = _pegged_need(db, line, requested=day, qty=None)
+            if not why:
+                dates[line_no] = day
+        elif change_kind == "qty":
+            qty = Decimal(value)
+            if qty > Decimal("99999999999999.9999") or qty != qty.quantize(Decimal("0.0001")):
+                raise ConfirmationError(f"Line {line_no} exceeds the supported quantity precision.")
+            qty_check = judge.judge_quantity(
+                Decimal(line["qty"]), qty, rule.decimal("supplier_change_pct", "5", category)
+            )
+            why = _pegged_need(db, line, requested=None, qty=qty) if qty_check.ok else qty_check.detail
+            if not why:
+                quantities[line_no] = qty
+        else:
+            price = Decimal(value)
+            if price > Decimal("99999999999999.9999") or price != price.quantize(Decimal("0.0001")):
+                raise ConfirmationError(f"Line {line_no} exceeds the supported unit price precision.")
+            first = approved_versions.base_price(db, po["no"], line_no) or Decimal(current)
+            price_check = judge.judge_price(first, price, rule.decimal("supplier_price_pct", "2", category))
+            if price_check.ok and line["item_code"] and not line["price_record_id"]:
+                # The amended order itself is not evidence of a price paid before it was issued.
+                prior_day = min(on, po["created_at"].astimezone(IST).date() - timedelta(days=1))
+                last = price_history.last_paid_at(db, line["item_code"], po["ship_to_location"], line["uom"], prior_day)
+                if last is not None:
+                    prices.append(
+                        {
+                            "line_no": line_no,
+                            "baseline_unit_price": last.price,
+                            "proposed_unit_price": price,
+                            "baseline_source": last.po_no,
+                            "current_taxable": Decimal(line["taxable"]),
+                            "qty": line["qty"],
+                        }
+                    )
+                else:
+                    why = "A prior paid price is required to accept a price amendment automatically."
+            else:
+                why = price_check.detail if not price_check.ok else "The commercial amendment requires approval."
+        if why:
+            pending.append(item)
+            reasons.append(why)
+    return pending, reasons, dates, quantities, prices, rule.version
+
+
+def supplier_answer(
+    db: Session,
+    tenant: str,
+    po_no: str,
+    version: int,
+    *,
+    principal: dict[str, str],
+    source: str,
+    source_ref: str,
+    answer: dict[str, Any],
+    now: datetime,
+) -> dict[str, Any]:
+    return _supplier_answer(
+        db, tenant, po_no, version, principal=principal, source=source, source_ref=source_ref, answer=answer, now=now
+    )
+
+
+def _supplier_answer(
+    db: Session,
+    tenant: str,
+    po_no: str,
+    version: int,
+    *,
+    principal: dict[str, str],
+    source: str,
+    source_ref: str,
+    answer: dict[str, Any],
+    now: datetime,
+    detail: dispatch.AckDetail | None = None,
+) -> dict[str, Any]:
+    if (
+        source not in {"link", "mail", "portal", "replay"}
+        or principal.get("channel") != source
+        or not (principal.get("auth_ref") and source_ref)
+    ):
+        raise ConfirmationError("A verified supplier identity is required.", 403)
+    po = _order(db, po_no, lock=True)
+    if principal.get("supplier_code") != po["supplier_code"]:
+        raise ConfirmationError("The order was not found.", 404)
+    identity = {"po": po_no, "version": version, "source": source, "ref": source_ref}
+    prior = db.execute(
+        text("""
+        select result from autopilot_supplier_answer
+        where po_no = :po and po_version = :version and source = :source and source_ref = :ref
+    """),
+        identity,
+    ).scalar()
+    if prior is not None:
+        return dict(prior)
+    if version != po["version"]:
+        raise ConfirmationError("The order has changed. Use the current version.", 409)
+    if po["status"] not in ANSWERABLE:
+        raise ConfirmationError("The order is no longer waiting for a supplier answer.", 409)
+
+    on = now.astimezone(IST).date()
+    pending, reasons, dates, quantities, prices, rule_version = _answer_changes(db, po, answer, on)
+    actor = supplier_actor(po["supplier_code"])
+    batch = [
+        *[Proposed("date", n, str(d)) for n, d in dates.items()],
+        *[Proposed("qty", n, str(q)) for n, q in quantities.items()],
+        *[Proposed("price", p["line_no"], str(p["proposed_unit_price"])) for p in prices],
+    ]
+    decision = None
+    if batch and not pending:
+        taxable = Decimal(po["taxable"])
+        for price in prices:
+            taxable += round_money(price["qty"] * price["proposed_unit_price"]) - price["current_taxable"]
+        decision = autopilot_followup.gate(
+            db,
+            tenant,
+            "supplier.change",
+            po,
+            now=now,
+            attempt_key=f"answer:{po_no}:{version}:{source}:{source_ref}",
+            facts={"authenticated": True, "tolerance_version": rule_version, "po_taxable": taxable, "price": prices},
+        )
+        if not decision["allowed"]:
+            reasons.append(str(decision["reason"]))
+        elif prices:
+            policy = autopilot.policy_in_force(db, on)
+            if taxable > policy.autopilot_limit:
+                reasons.append("The amended order exceeds the Autopilot limit.")
+            elif any(
+                not judge.judge_price(p["baseline_unit_price"], p["proposed_unit_price"], policy.price_check_pct).ok
+                for p in prices
+            ):
+                reasons.append("The proposed price exceeds the allowed rise over the last paid price.")
+        if reasons:
+            pending.extend(batch)
+    elif pending:
+        pending.extend(batch)
+
+    successor = version
+    change_ids: list[int] = []
+    task_id = None
+    acknowledge = False
+    if pending:
+        change_ids = propose(
+            db,
+            tenant,
+            po_no,
+            pending,
+            source="email" if source == "mail" else "link",
+            reason=answer.get("reason"),
+            actor=actor,
+            on=on,
+            commit=False,
+        )
+        task_id = db.execute(text("select task_id from po_change where id = :id"), {"id": change_ids[0]}).scalar()
+        status = "declined" if answer["kind"] == "decline" else "to_buyer"
+    else:
+        if dates or prices:
+            successor = _amend(db, po, dates, prices, actor)
+        for n, qty in quantities.items():
+            db.execute(
+                text("""
+                insert into po_commitment (po_no, po_line_no, promised_qty, note, po_version, source)
+                values (:po, :line, :qty, :reason, :version, 'agent_qty')
+            """),
+                {"po": po_no, "line": n, "qty": qty, "reason": answer.get("reason"), "version": successor},
+            )
+        acknowledge = (answer["kind"] == "accept" or successor != version) and (
+            po["status"] == "sent" or (successor != version and po["status"] == "acknowledged")
+        )
+        status = "commitment_recorded" if quantities else "accepted"
+    result = {
+        "po_no": po_no,
+        "version": successor,
+        "status": status,
+        "acknowledged_version": (
+            successor if acknowledge else po["acknowledged_version"] if successor == version else None
+        ),
+        "change_ids": change_ids,
+        "task_id": task_id,
+        "reasons": reasons,
+    }
+    db.execute(
+        text("""
+        insert into autopilot_supplier_answer (po_no, po_version, source, source_ref, result)
+        values (:po, :version, :source, :ref, cast(:result as jsonb))
+    """),
+        {**identity, "result": json.dumps(result)},
+    )
+    audit.record(
+        db,
+        actor,
+        "po.supplier_answer",
+        "po",
+        po_no,
+        after={
+            **result,
+            "source": source,
+            "source_ref": source_ref,
+            "tolerance_version": rule_version,
+            "autopilot_log_id": decision.get("log_id") if decision else None,
+            "quantities": {str(n): str(q) for n, q in quantities.items()} if not pending else {},
+        },
+        reason=answer.get("reason"),
+    )
+    if acknowledge:
+        autopilot_followup.cancel_ack_mail(db, po_no, successor)
+        try:
+            dispatch.acknowledge(
+                db,
+                po_no,
+                actor,
+                version=successor,
+                via="email" if source == "mail" else "link",
+                promised=dates,
+                today=on,
+                note=answer.get("reason"),
+                tenant=tenant,
+                detail=detail,
+            )
+        except dispatch.DispatchError as exc:
+            db.rollback()
+            raise ConfirmationError(str(exc), exc.status) from None
+    db.commit()
+    if successor != version:
+        changes.mail_version(
+            db,
+            tenant,
+            po,
+            successor,
+            "Supplier commitments accepted under Autopilot policy",
+            supplier_asked=acknowledge or po["status"] == "part_received",
+        )
+        changes.tell_people(
+            db,
+            tenant,
+            po_no,
+            f"Supplier commitments updated for {po_no}",
+            f"The supplier's commitments are recorded in version {successor}.",
+            buyer=po["buyer"],
+        )
+    return result
+
+
+def _amend(
+    db: Session,
+    po: dict[str, Any],
+    dates: dict[int, date],
+    prices: list[dict[str, Any]],
+    actor: Actor,
+) -> int:
+    po_no, old = po["no"], int(po["version"])
+    why = "Supplier commitments accepted under Autopilot policy"
+    price_by_line = {p["line_no"]: p["proposed_unit_price"] for p in prices}
+    need_by: dict[int, date | None] = dict(
+        db.execute(
+            text("select line_no, need_by from po_line where po_no = :p and line_no = any(:lines)"),
+            {"p": po_no, "lines": sorted(dates)},
+        )
+        .tuples()
+        .all()
+    )
+    edits = [
+        changes.LineChange(n, need_by=need_by.get(n), promised_date=dates.get(n), unit_price=price_by_line.get(n))
+        for n in sorted(set(dates) | set(price_by_line))
+    ]
+    made = changes._revise(db, {**po, "touchless": False}, 0, why, edits, None, True, None)
+    successor = int(made["version"])
+    db.execute(
+        text("""
+        update po_revision set changed_by = :actor where po_no = :p and version = :version
+    """),
+        {"actor": actor.identity, "p": po_no, "version": successor},
+    )
+    db.execute(
+        text("""
+        update po set status = 'sent' where no = :p and status = 'acknowledged'
+    """),
+        {"p": po_no},
+    )
+    autopilot_followup.close_delivery_tasks(db, po_no, successor)
+    audit.record(
+        db,
+        actor,
+        "po.supplier_amendment",
+        "po",
+        po_no,
+        before={"version": old},
+        after={"version": successor, "dates": {str(n): d for n, d in dates.items()}, "prices": prices},
+    )
+    return successor
+
+
 # ---- the supplier's answer from the link -------------------------------------------------------------
+
+
+def answer_authenticated_link(
+    db: Session,
+    tenant: str,
+    link: supplier_links.Link,
+    answer: dict[str, Any],
+    code: str | None,
+) -> tuple[dict[str, Any], bool]:
+    _order(db, link.po_no, lock=True)
+    row = supplier_links.verify_answer(db, link, code)
+    replayed = row["used_at"] is not None
+    if not replayed:
+        supplier_links.use(db, link, answer["kind"])
+    now = business_now()
+    result = _supplier_answer(
+        db,
+        tenant,
+        link.po_no,
+        int(row["po_version"]),
+        source="link",
+        source_ref=str(link.id),
+        principal={"supplier_code": link.supplier_code, "channel": "link", "auth_ref": str(row["code_id"])},
+        answer=answer,
+        now=now,
+        detail=dispatch.AckDetail(address=row["address"], link_id=link.id, code_id=row["code_id"]),
+    )
+    if not replayed and result["status"] == "accepted":
+        _tell_buyer(db, tenant, link.po_no, f"{link.po_no} was accepted by the supplier", "")
+    return result, replayed
 
 
 def accept_by_link(
