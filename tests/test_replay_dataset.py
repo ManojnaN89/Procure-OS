@@ -167,6 +167,72 @@ def test_the_replay_leaves_the_company_profile_as_it_is(profile: Any) -> None:
     assert derived.dataset == "apex-replay-v1" and profile.dataset == "apex-v1"
 
 
+def test_the_erps_requisitions_are_bought_as_asked(dataset: Path) -> None:
+    rows = [r for p in (dataset / "replay" / "erp").glob("*/erp_pr.csv") for r in _rows(p)]
+
+    assert rows and {r["basis"] for r in rows} == {"net"}
+
+
+def _on_time(out: Path, supplier: str) -> tuple[int, int]:
+    heads = {p["no"] for p in _rows(out / "history" / "po.csv") if p["supplier_code"] == supplier}
+    due = {ln["po_no"]: ln["promised_date"] for ln in _rows(out / "history" / "po_line.csv") if ln["po_no"] in heads}
+    gates = [
+        g["gate_entry_at"][:10] <= due[g["po_no"]]
+        for g in _rows(out / "history" / "goods_receipt.csv")
+        if g["po_no"] in heads
+    ]
+    return sum(gates), len(gates)
+
+
+def test_the_route_edges_are_89_90_91_days_and_80_against_79_8_percent_on_time(dataset: Path) -> None:
+    planted = _planted(dataset)
+    po = {p["no"]: p for p in _rows(dataset / "history" / "po.csv")}
+    last = {}
+    for ln in _rows(dataset / "history" / "po_line.csv"):
+        last[ln["item_code"]] = max(last.get(ln["item_code"], ""), po[ln["po_no"]]["created_at"][:10])
+
+    for pid, item, days in (("P-RTE-3", "TL-01", 89), ("P-RTE-4", "TL-02", 90), ("P-RTE-5", "TL-03", 91)):
+        gap = datetime.fromisoformat(planted[pid]["date"]) - datetime.fromisoformat(last[item])
+        assert gap.days == days, pid
+    assert _on_time(dataset, "SUP-012") == (4, 4)
+    assert _on_time(dataset, "SUP-013") == (8, 10)
+    assert _on_time(dataset, "SUP-014") == (79, 99)
+
+
+def test_the_tier_edges_and_the_stock_edges_come_out_exactly(dataset: Path) -> None:
+    planted = _planted(dataset)
+    book = _rows(dataset / "replay" / "quote_book.csv")
+    for pid, value in (
+        ("P-TIER-2", "100000.00"),
+        ("P-TIER-3", "100000.01"),
+        ("P-TIER-4", "500000.00"),
+        ("P-TIER-5", "500000.01"),
+    ):
+        (line,) = _pr_lines(dataset, planted[pid]["refs"])
+        day = planted[pid]["date"]
+        live = [
+            Decimal(r["unit_price"])
+            for r in book
+            if r["item_code"] == line["item_code"] and r["valid_from"] <= day <= r["valid_to"]
+        ]
+        assert (Decimal(line["qty"]) * min(live)).quantize(Decimal("0.01")) == Decimal(value), pid
+    (tier1,) = _pr_lines(dataset, planted["P-TIER-1"]["refs"])
+    assert Decimal(tier1["qty"]) * Decimal("1000.0001") == Decimal("100000.01")
+    stock = {r["item_code"]: Decimal(r["qty"]) for r in _rows(dataset / "master" / "stock_opening.csv")}
+    moved = _rows(dataset / "history" / "stock_movement.csv")
+    for r in moved:
+        stock[r["item_code"]] += Decimal(r["qty"]) * (1 if r["type"] == "receipt" else -1)
+    assert stock["ST-01"] == 30 and stock["ST-02"] == 30 and stock["ST-07"] == 10 and stock["ST-08"] == 11
+    assert planted["P-STK-1"]["refs"].count(";") == 0 and planted["P-STK-3"]["refs"].count(";") == 1
+
+
+def _gross_requisition(out: Path) -> None:
+    path = next(p for p in sorted((out / "replay" / "erp").glob("*/erp_pr.csv")) if _rows(p))
+    rows = _rows(path)
+    rows[0]["basis"] = "gross"
+    _write(path, rows)
+
+
 def _more_rm02(out: Path) -> None:
     refs = _planted(out)["P-LIM-1"]["refs"]
     pr = refs.split(";")[1].split(":")[1]
@@ -217,6 +283,7 @@ def _sunday_export(out: Path) -> None:
         (_real_pan, "does not carry 0000"),
         (_plan_build_as_order, "production order"),
         (_sunday_export, "export"),
+        (_gross_requisition, "basis net"),
     ],
 )
 def test_the_checks_catch_a_dataset_that_breaks_a_rule(

@@ -34,6 +34,7 @@ from history_close import write as write_tables
 from history_money import Money
 from history_plan import production_lines
 from master_files import read, write_csv
+from stock_scenarios import HELD
 
 PAISA4, QTY = Decimal("0.0001"), Decimal("0.001")
 WHOLE_UNITS = {"NOS", "OTH"}  # counted in whole units; every other unit has three decimals
@@ -50,7 +51,7 @@ PURCHASE_DEMAND = ("production_order_line", "mrp_result", "erp_pr")  # the files
 REPLAY_FILES = {
     "erp_export": "day,arrives_at",
     "stock_issue": "date,item_code,seq,location_code,qty,purpose,ref",
-    "manual_request": "ref,date,requester,item_code,qty,need_by,location_code,cost_centre_code,note,planted",
+    "manual_request": "ref,date,requester,item_code,qty,need_by,location_code,cost_centre_code,note,planted,priority",
     "quote_book": "supplier_code,item_code,valid_from,valid_to,replies,reply_after_days,unit_price,lead_days,valid_days",
     "performance": "supplier_code,item_code,week_start,ack_after_days,answer,date_change_days,delivery_offset_days,"
     "first_lot_pct,second_lot_after_days,reject_pct,reject_reason",
@@ -136,8 +137,15 @@ def replay_profile(profile: Any) -> Any:
     for item in data["items"]:
         if item["code"] in r["on_hand"]:
             item["on_hand"] = r["on_hand"][item["code"]]
-    data["items"] += copy.deepcopy(r["items"])
+    data["items"] += copy.deepcopy(r["items"]) + copy.deepcopy(r["more_items"])
     data["contracts"] += copy.deepcopy(r["contracts"])
+    data["categories"] += copy.deepcopy(r["categories"])
+    data["suppliers"] += copy.deepcopy(r["suppliers"])
+    data["price_records"] += copy.deepcopy(r["price_records"])
+    h["cost_centre"].update(r["cost_centre"])
+    h["suppliers"].update(copy.deepcopy(r["behaviour"]))
+    data["inputs"]["product"]["rows"] += copy.deepcopy(r["products"])
+    data["inputs"]["bom"]["rows"] += copy.deepcopy(r["bom"])
     derived = copy.copy(profile)
     derived.data = data
     derived.replay = r
@@ -181,7 +189,11 @@ def plant_order(hist: History, spec: dict[str, Any]) -> dict[str, Any]:
     need = next(n for n in hist.waiting if n.request_no == req)
     hist.waiting.remove(need)
     before = {d: len(v) for d, v in hist.accept.items()}
+    habit = hist.behaviour[spec["supplier"]]
+    if "late" in spec:  # a planted record: exactly on time or exactly late, whole, no date change
+        hist.behaviour[spec["supplier"]] = {**habit, "on_time": 0.0 if spec["late"] else 1.0, "part": 0.0, "date_change": 0.0}
     hist.order(max(need.approved, dt_at(day, 11)), spec["supplier"], [need], "single_source", price=price)
+    hist.behaviour[spec["supplier"]] = habit
     po, line = hist.tables["po"][-1], hist.tables["po_line"][-1]
     line["unit_price"] = f"{price:.4f}"  # four places: the simulation writes rupees and paise
     for d in sorted(hist.accept):
@@ -197,6 +209,12 @@ def plant_history(hist: History, r: dict[str, Any]) -> dict[str, dict[str, Any]]
     """The past orders the planted cases need, and P-LIM-3's guard: the last price paid for its item is at least the
     figure that keeps all its quotes within the price check (an order is planted only when the history's is lower)."""
     placed = {spec["for"]: plant_order(hist, spec) for spec in r["past_orders"]}
+    placed |= {spec["for"]: plant_order(hist, {**spec, "late": False}) for spec in r["edge_orders"]}
+    for s in r["series"]:  # a planted supplier's whole record, so its on-time share is exact
+        day = hist.working(day_of(s["from"]))
+        for n in range(s["count"]):
+            plant_order(hist, {**s, "day": iso(day), "late": n % s["late_every"] == 0})
+            day = hist.plus(day, s["every"])
     guard = r["guard_order"]
     price = last_paid(hist.tables["po"], hist.tables["po_line"], guard["item"])
     if price is None or price < Decimal(guard["at_least"]):
@@ -215,6 +233,9 @@ def write_history(rp: Any, out: Path) -> tuple[dict[str, int], dict[str, dict[st
     prices = {it["code"]: it["price"] for it in rp["items"]}
     counts = write_tables(out, tables, hist.opening, hist.start, hist.loc, prices)
     close_data.gstr2b(rp, out)  # the GSTR-2B files of the history's months, as every history has
+    held = [dict(zip(HELD, (str(v) for v in row), strict=True)) for row in rp.replay["held"]]
+    write_csv(out / "history" / "stock_held.csv", HELD, held)  # held stock at the cutoff (P-STK-5), not on hand
+    counts["history/stock_held"] = len(held)
     return counts, placed
 
 
@@ -443,7 +464,7 @@ class Window:
                 self.exports[doc["day"]]["erp_pr"].append(
                     {"pr_no": doc["no"], "line_no": str(k), "item_code": item, "qty": self.qty(item, qty),
                      "unit": self.unit(item), "need_by": iso(self.need_by(item, doc["day"])), "location_code": self.loc,
-                     "department_code": self.department(item), "basis": "gross", "status": ""}
+                     "department_code": self.department(item), "basis": "net", "status": ""}  # the ERP netted it (spec 3 rule 2)
                 )  # fmt: skip
         self.manual.sort(key=lambda m: (m["day"], m["case"] == "", m["case"]))
         for n, m in enumerate(self.manual, 1):
@@ -478,6 +499,84 @@ class Window:
             when = day_of(day) if day else self.already_ordered_day()
             self.manual.append({"day": when, "requester": requester, "item": item, "qty": Decimal(qty),
                                 "note": MANUAL_NOTES[kind], "planted": kind, "case": pid})  # fmt: skip
+
+    def planted_edges(self) -> None:
+        """The E-RP1-4 edge cases: kit production orders netted against stock, one requisition per route and tier case,
+        the emergency typed in by a person (its rows' refs are filled once numbered)."""
+        p = self.p
+        self.stock_orders: dict[str, list[dict[str, str]]] = {}
+        for n, (pid, kit, release, orders) in enumerate(p["stock"], 1):
+            mine = []
+            for k, (need_by, qty) in enumerate(orders, 1):
+                no, so = f"MO-{day_of(need_by):%y%m}-{900 + 10 * n + k}", f"SO-{3900 + 10 * n + k}"
+                order = {"order_no": no, "product_code": kit, "qty": qty, "need_by": need_by, "reason": so,
+                         "location_code": self.loc, "status": ""}  # fmt: skip
+                day = self.exports[day_of(release)]
+                day["sales_order"].append({"order_no": so, "customer": "Vidarbha Irrigation Traders", "product_code": kit,
+                                           "qty": qty, "need_date": iso(self.plus(day_of(need_by), 5))})  # fmt: skip
+                day["production_order"].append(order)
+                day["production_order_line"] += [{**ln, "status": ""} for ln in production_lines(self.bom, [order])]
+                mine.append(order)
+            self.stock_orders[pid] = mine
+        self.edge_prs: dict[str, dict[str, Any]] = {}
+        cases = [(c["id"], c["date"], c["item"], c["qty"]) for c in (p["single"], p["tie"])]
+        cases += [(pid, d, item, qty) for pid, d, item, qty, _ in p["reorder_days"]]
+        cases += [(pid, d, item, qty) for pid, d, item, qty, *_ in p["on_time"]]
+        cases += [(pid, d, item, qty) for pid, d, item, qty, _, _ in p["tier"]]
+        for pid, d, item, qty in cases:
+            self.edge_prs[pid] = self.pr(day_of(d), [(item, Decimal(qty))], pid)
+        e = p["emergency"]
+        self.manual.append({"day": day_of(e["date"]), "requester": e["requester"], "item": e["item"], "qty": Decimal(e["qty"]),
+                            "note": "Torque wrench broke during the pump assembly; the line is stopped", "planted": "emergency",
+                            "case": e["id"], "priority": "urgent"})  # fmt: skip
+
+    def edge_rows(self, keys: Any) -> None:
+        p = self.p
+        notes = {
+            "P-STK-1": "free stock is exactly the need: no request",
+            "P-STK-2": "one unit more than the free stock: a request for 1",
+            "P-STK-3": "two shortfalls 7 days apart: one requisition line of 22",
+            "P-STK-4": "two shortfalls 8 days apart: two requisition lines, 10 and 12",
+            "P-STK-5": "the only stock is held in quarantine: it never covers, a request for 15",
+            "P-STK-6": "the open order of the cutoff is due after the need: it never covers, a request for 30",
+        }
+        for pid, kit, _release, _orders in p["stock"]:
+            orders = self.stock_orders[pid]
+            item = next(b["item_code"] for b in self.bom if b["product_code"] == kit)
+            self.plant(pid, "stock", day_of(_release), [case_key("production_order", o["order_no"], item) for o in orders],
+                       "go", notes[pid])
+        for (pid, item), what in zip(p["reorder"], ("at the reorder point on day one: a reorder request for 20 (up to 30)",
+                                                    "one unit above the reorder point: no reorder"), strict=True):  # fmt: skip
+            self.plant(pid, "stock", self.first, [f"reorder:{item}:{iso(self.first)}"], "go", what)
+        s = p["single"]
+        self.plant(s["id"], "route", day_of(s["date"]), keys(self.edge_prs[s["id"]]), "go",
+                   f"route single_source: {s['item']} is marked single-source from {s['supplier']} (events.csv); under the agreement limit")
+        e = p["emergency"]
+        ref = next(m["ref"] for m in self.manual if m["case"] == e["id"])
+        self.plant(e["id"], "route", day_of(e["date"]), [case_key("manual", ref)], "go",
+                   f"route emergency (priority urgent): a direct buy from {e['supplier']}, the usual supplier; the purchase manager agrees")
+        for pid, d, item, _qty, days in p["reorder_days"]:
+            route = "reorder (safe reorder from SUP-012)" if days <= int(self.policy["reorder_within_days"]) else "rfq (quotation)"
+            self.plant(pid, "route", day_of(d), keys(self.edge_prs[pid]), "go",
+                       f"the last order of {item} from SUP-012 was {days} days before: route {route}")
+        for pid, d, _item, _qty, supplier, good, total in p["on_time"]:
+            share = Fraction(good, total) * 100
+            route = "reorder (safe reorder)" if share >= Fraction(self.policy["reorder_on_time_pct"]) else "rfq (quotation)"
+            self.plant(pid, "route", day_of(d), keys(self.edge_prs[pid]), "go",
+                       f"{supplier} delivered {good} of {total} on time ({float(share):.2f}%): route {route}")
+        t = p["tie"]
+        self.plant(t["id"], "route", day_of(t["date"]), keys(self.edge_prs[t["id"]]), "go",
+                   f"two quotes of the same total cost; the earlier delivery wins: {t['winner']}")
+        approver = {"request": "the director (REQ-03)", "100000.00": "PO-01: the buyer issues it",
+                    "100000.01": "PO-02: the purchase manager", "500000.00": "PO-02: the purchase manager",
+                    "500000.01": "PO-03: the director"}  # fmt: skip
+        for pid, d, _item, _qty, what, value in p["tier"]:
+            if what == "request":
+                self.plant(pid, "tier", day_of(d), keys(self.edge_prs[pid]), "over_limit_request",
+                           f"request of Rs {value} at the last price paid: {approver['request']}")
+            else:
+                self.plant(pid, "tier", day_of(d), keys(self.edge_prs[pid]), "over_limit_po",
+                           f"PO of Rs {value} before GST: {approver[value]} (after the request's own approval)")
 
     def open_order(self) -> dict[str, Any]:
         return self.placed["P-MAN-3"]["line"]
@@ -547,9 +646,10 @@ class Window:
             self.plant(pid, "supplier", doc_of[item]["day"], keys(doc_of[item]), expected,
                        f"SUP-006 {what} on the order for {item} (performance week {iso(week)})")
         for m in self.manual:
-            if m["case"]:
+            if m["case"] and m["planted"] in MANUAL_EXPECTED:
                 self.plant(m["case"], "manual", m["day"], [case_key("manual", m["ref"])],
                            "go" if m["planted"] == "genuine" else "need_check_flag", MANUAL_EXPECTED[m["planted"]])
+        self.edge_rows(keys)
         self.planted.sort(key=lambda r: (r["date"], r["id"]))
 
     def capped(self, docs: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -567,13 +667,17 @@ class Window:
     # -- the export days --------------------------------------------------------------------------------------------
 
     def choose_resend(self) -> None:
-        """P-RESEND-1: the first working day after the first week whose day before carried a production order and
-        which itself would carry nothing."""
-        for d in daterange(self.first + timedelta(days=7), min(self.quiet) - timedelta(days=1)):
-            if self.working(d) and self.exports.get(d - timedelta(days=1), {}).get("production_order") and not self.exports.get(d):
-                if d not in {doc["day"] for doc in self.prs} | {m["day"] for m in self.manual}:
-                    self.resend = d
-                    return
+        """P-RESEND-1: the first working day after the first week that would carry nothing, whose day before carried a
+        production order and no planted case, away from the stale weekends."""
+        kits = {k for _, k, *_ in self.p["stock"]}
+        planted = {doc["day"] for doc in self.prs if doc["case"]} | {m["day"] for m in self.manual}
+        stale = {day_of(self.p[k]["saturday"]) + timedelta(days=n) for k in ("stale_1", "stale_2") for n in range(3)}
+        for d in (d for d in daterange(self.first + timedelta(days=7), self.last) if d not in self.quiet):
+            before = self.exports.get(d - timedelta(days=1), {}).get("production_order", [])
+            if (self.working(d) and before and not self.exports.get(d) and d not in planted | stale
+                    and d - timedelta(days=1) not in planted | stale and not any(o["product_code"] in kits for o in before)):  # fmt: skip
+                self.resend = d
+                return
         raise RuntimeError("no day for P-RESEND-1")
 
     def arrives_at(self) -> dict[date, str]:
@@ -606,9 +710,9 @@ class Window:
 
     def open_po_arrival(self) -> None:
         """When the open orders of the cutoff deliver their rest: on the promised day, or the first working day of the
-        window when that has passed; a supplier late by habit adds its days (the planted P-MAN-3 order is on time)."""
+        window when that has passed; a supplier late by habit adds its days (the planted open orders are on time)."""
         head = {p["no"]: p for p in self.hist["po"]}
-        planted = self.open_order()["po_no"]
+        planted = {v["po"]["no"] for v in self.placed.values() if v["po"]["status"] != "received"}
         for ln in self.hist["po_line"]:
             rest = Decimal(ln["qty"]) - Decimal(ln["received_qty"])
             if rest <= 0 or head[ln["po_no"]]["status"] in ("cancelled", "closed"):
@@ -617,7 +721,7 @@ class Window:
             day = max(day_of(ln["promised_date"]), self.cal.next_working(self.first, self.loc))
             R = sub_rng(self.seed, f"arrival:{ln['po_no']}:{ln['line_no']}")
             b = self.behaviour.get(supplier)
-            if ln["po_no"] != planted and b and not R.bern(b["on_time"]):
+            if ln["po_no"] not in planted and b and not R.bern(b["on_time"]):
                 day = self.plus(day, R.randint(*b["late"]))
             self.arrivals.append({"po_no": ln["po_no"], "po_line_no": ln["line_no"], "arrive_on": iso(day),
                                   "qty_received": self.qty(ln["item_code"], rest), "qty_rejected": self.qty(ln["item_code"], Decimal(0)),
@@ -689,17 +793,25 @@ class Window:
         for key in ("lim_3", "lim_3b"):
             for supplier, price in p[key]["quotes"].items():
                 days_of[(supplier, p[key]["item"])][day_of(p[key]["date"])] = Decimal(price)
+        spans = {(s, i) for s, i, *_ in self.r["quote_spans"]}
         rows = []
+        for supplier, item, start, end, unit, lead in self.r["quote_spans"]:
+            R = sub_rng(self.seed, f"quote:{supplier}:{item}:{start}")
+            b = self.behaviour.get(supplier, {"reply": [1, 2]})
+            rows.append({"supplier_code": supplier, "item_code": item, "valid_from": start, "valid_to": end, "replies": "yes",
+                         "reply_after_days": str(R.randint(*b["reply"])), "unit_price": unit, "lead_days": str(lead),
+                         "valid_days": str(self.r["quote_valid_days"])})  # fmt: skip
         for (supplier, item), (price, lead, _) in sorted(offer.items()):
+            if (supplier, item) in spans:
+                continue
             R = sub_rng(self.seed, f"quote:{supplier}:{item}")
             b = self.behaviour.get(supplier, {"reply": [1, 2], "lead_extra": 0})
             replies = "no" if (supplier, item) == (q["silent"], q["item"]) else "yes"
-            spans = self.spans(sorted(days_of[(supplier, item)].items()), price)
-            for start, end, unit in spans:
+            for start, end, unit in self.spans(sorted(days_of[(supplier, item)].items()), price):
                 rows.append({"supplier_code": supplier, "item_code": item, "valid_from": iso(start), "valid_to": iso(end),
                              "replies": replies, "reply_after_days": str(R.randint(*b["reply"])), "unit_price": f"{unit:.4f}",
                              "lead_days": str(lead + int(b["lead_extra"])), "valid_days": str(self.r["quote_valid_days"])})  # fmt: skip
-        return rows
+        return sorted(rows, key=lambda r: (r["supplier_code"], r["item_code"], r["valid_from"]))
 
     def spans(self, planted: list[tuple[date, Decimal]], price: Decimal) -> list[tuple[date, date, Decimal]]:
         """The window cut around single planted days: the usual price between them, the planted one on each."""
@@ -768,6 +880,9 @@ class Window:
              {"supplier_code": d["supplier"], "doc_type": d["doc_type"], "number": doc["number"], "issued_on": d["renewed"],
               "expires_on": d["renewed_to"], "verified": "true"}),
         ]  # fmt: skip
+        s = self.p["single"]
+        out.append((iso(self.first), "single_source", {"item_code": s["item"], "supplier_code": s["supplier"],
+                                                       "reason": "Only maker of this gauge model approved by quality"}))
         out.sort(key=lambda e: e[0])
         seq: dict[str, int] = defaultdict(int)
         result = []
@@ -783,6 +898,7 @@ class Window:
         self.production()
         self.planted_requisitions()
         self.planted_manual()
+        self.planted_edges()
         self.choose_resend()
         self.requests()
         self.number_requisitions()
@@ -798,7 +914,7 @@ class Window:
                for row in policy]  # fmt: skip
         manual = [{"ref": m["ref"], "date": iso(m["day"]), "requester": m["requester"], "item_code": m["item"],
                    "qty": self.qty(m["item"], m["qty"]), "need_by": iso(self.manual_need_by(m)), "location_code": self.loc,
-                   "cost_centre_code": self.cost_centre(m["item"]), "note": m["note"], "planted": m["planted"]}
+                   "cost_centre_code": self.cost_centre(m["item"]), "note": m["note"], "planted": m["planted"], "priority": m.get("priority", "normal")}
                   for m in self.manual]  # fmt: skip
         tables = {
             "stock_issue": self.stock_issues(),
@@ -907,7 +1023,9 @@ class Checker:
         for folder in sorted((out / "replay" / "erp").glob("*")) if (out / "replay" / "erp").is_dir() else []:
             self.exports[day_of(folder.name)] = {p.stem: read(p) for p in folder.glob("*.csv")}
         self.planted = {r["id"]: r for r in self.f.get("planted", [])}
-        self.pr_rows = {(r["pr_no"], r["line_no"]): (d, r) for d, files in self.exports.items() for r in files.get("erp_pr", [])}
+        resend = self.planted.get("P-RESEND-1", {}).get("date", "")  # its rows are the day before's sent again
+        self.pr_rows = {(r["pr_no"], r["line_no"]): (d, r) for d, files in self.exports.items() if iso(d) != resend
+                        for r in files.get("erp_pr", [])}  # fmt: skip
         self.contract = {r["item_code"]: (r["contract_code"], Decimal(r["price"])) for r in self.m["price_record"]
                          if r["contract_code"] and r["status"] == "active"}  # fmt: skip
 
@@ -921,7 +1039,8 @@ class Checker:
         self.problems += company_profile.check(self.out, self.rp)
         for step in (self.files, self.safety, self.formats, self.builds, self.volumes, self.alone, self.quiet, self.duplicates,
                      self.limits, self.caps, self.stale, self.budget, self.documents, self.prices, self.quotes,
-                     self.dup_resend, self.suppliers, self.manual, self.contracts, self.hash):  # fmt: skip
+                     self.dup_resend, self.suppliers, self.manual, self.stock_cases, self.route_cases, self.tier_cases,
+                     self.contracts, self.hash):  # fmt: skip
             if not self.problems:
                 step()
         if rebuild and not self.problems:
@@ -1017,6 +1136,8 @@ class Checker:
             for r in files.get("production_order_line", []):
                 if r["qty"] != f"{Decimal(r['qty']).quantize(QTY)}":
                     self.bad(f"replay/erp/{iso(d)}/production_order_line: {r['qty']} has not three decimals")
+        if any(r["basis"] != "net" for _, r in self.pr_rows.values()):
+            self.bad("an ERP requisition line is not basis net: the ERP's requisitions are bought as asked (spec 3 rule 2)")
         for name in ("stock_issue", "manual_request"):
             for r in self.f[name]:
                 if not qty_ok(r["item_code"], r["qty"]):
@@ -1075,7 +1196,8 @@ class Checker:
             self.bad("a production order of the window is for a demand plan: its build would be counted twice")
 
     def volumes(self) -> None:
-        sales = sum(len(f.get("production_order", [])) for d, f in self.exports.items() if d != self.resend_day())
+        kits = {k for _, k, *_ in self.p["stock"]}
+        sales = sum(1 for d, f in self.exports.items() if d != self.resend_day() for o in f.get("production_order", []) if o["product_code"] not in kits)
         low, high = self.r["production"]["sales_orders"]
         if not low <= sales <= high:
             self.bad(f"{sales} sales-driven production orders, not {low}-{high}")
@@ -1162,12 +1284,9 @@ class Checker:
         prices = {i: p for i, (_, p) in self.contract.items()}
         if self.value(lim1, prices) != Decimal(self.p["lim_1"]["value"]) or self.value(lim1, prices) > limit:
             self.bad(f"P-LIM-1: the request at contract prices is {self.value(lim1, prices)}, not {self.p['lim_1']['value']}")
-        for _, r in lim1:
-            if self.on_hand.get(r["item_code"], Decimal(0)) or self.open_supply(r["item_code"]):
-                self.bad(f"P-LIM-1: {r['item_code']} has stock or open supply at the cutoff")
         (day, lim2), = self.lines_of("P-LIM-2")
         last = last_paid(self.h["po"], self.h["po_line"], lim2["item_code"], iso(day))
-        if last != Decimal("500.0001") or lim2["item_code"] in self.contract or self.on_hand.get(lim2["item_code"]) or self.demand_before(lim2["item_code"], day):
+        if last != Decimal("500.0001") or lim2["item_code"] in self.contract or self.demand_before(lim2["item_code"], day):
             self.bad(f"P-LIM-2: last price paid {last}, a contract, stock or other demand for {lim2['item_code']}")
         elif (Decimal(lim2["qty"]) * last).quantize(Decimal("0.01")) != Decimal(self.p["lim_2"]["value"]):
             self.bad(f"P-LIM-2: the request is not Rs {self.p['lim_2']['value']}")
@@ -1208,8 +1327,6 @@ class Checker:
                 for name in PURCHASE_DEMAND:
                     if any(r["item_code"] == item and r is not row for r in self.exports.get(d, {}).get(name, [])):
                         self.bad(f"{pid}: other demand for {item} on {iso(d)} could meet the planted quotes")
-            if self.on_hand.get(item, Decimal(0)) + self.open_supply(item) > self.demand_before(item, day):
-                self.bad(f"{pid}: the stock of {item} at the cutoff is not used up before the case")
         self.expect("P-LIM-3", "go")
         self.expect("P-LIM-3B", "over_limit_po")
 
@@ -1311,7 +1428,7 @@ class Checker:
         q = self.p["quote"]
         (day, row), = self.lines_of("P-QUOTE-1")
         item = row["item_code"]
-        value = (Decimal(row["qty"]) - self.on_hand.get(item, Decimal(0))) * Decimal(self.items[item]["standard_price"])
+        value = Decimal(row["qty"]) * Decimal(self.items[item]["standard_price"])  # bought as asked (basis net)
         if not Decimal(self.policy["two_quotes_from"]) <= value <= Decimal(self.policy["three_quotes_above"]):
             self.bad(f"P-QUOTE-1: the request of Rs {value} does not need exactly two quotes")
         book = [r for r in self.f["quote_book"] if r["item_code"] == item and r["valid_from"] <= iso(day) <= r["valid_to"]]
@@ -1351,7 +1468,7 @@ class Checker:
 
     def manual(self) -> None:
         typed = {r["ref"]: r for r in self.f["manual_request"]}
-        kinds = {r["planted"]: r for r in typed.values() if r["planted"]}
+        kinds = {r["planted"]: r for r in typed.values() if r["planted"] in MANUAL_EXPECTED}
         if sorted(kinds) != sorted(MANUAL_EXPECTED):
             self.bad("manual_request.csv does not have one planted request of each kind")
             return
@@ -1375,6 +1492,144 @@ class Checker:
             if self.planted.get(pid, {}).get("refs") != case_key("manual", r["ref"]):
                 self.bad(f"{pid}: planted.csv does not name {r['ref']}")
             self.expect(pid, "go" if pid == "P-MAN-1" else "need_check_flag")
+
+    # -- the edge cases of E-RP1-4 --
+
+    def demand_rows(self, item: str) -> list[tuple[date, dict[str, str]]]:
+        """Every row of the window's exports (P-RESEND-1's day left out) and typed-in requests that asks for an item."""
+        rows = [(d, r) for d, f in self.exports.items() if d != self.resend_day() for n in PURCHASE_DEMAND for r in f.get(n, []) if r["item_code"] == item]
+        return rows + [(day_of(r["date"]), r) for r in self.f["manual_request"] if r["item_code"] == item]
+
+    def held(self, item: str) -> Decimal:
+        return sum((Decimal(h["qty"]) for h in read(self.out / "history" / "stock_held.csv") if h["item_code"] == item), Decimal(0))
+
+    def stock_cases(self) -> None:
+        """E-RP1: each kit's part is asked for only by its planted production orders, with the stock, held stock and
+        open supply its case needs; the reorder items sit at and one above their reorder point with nothing else."""
+        combine = int(self.policy["combine_window_days"])
+        bom = {r["product_code"]: r["item_code"] for r in read(self.out / "inputs" / "bom.csv")}
+        line_item = {(ln["po_no"], ln["line_no"]): ln for ln in self.h["po_line"]}
+        for pid, kit, release, orders in self.p["stock"]:
+            item = bom[kit]
+            rows = self.demand_rows(item)
+            need = [Decimal(q) for _, q in orders]
+            if {d for d, _ in rows} != {day_of(release)} or len(rows) != len(orders) or sorted(Decimal(r["qty"]) for _, r in rows) != sorted(need):
+                self.bad(f"{pid}: {item} is asked for by more than the planted orders")
+            stock, held = self.on_hand.get(item, Decimal(0)), self.held(item)
+            opened = [a for a in self.f["open_po_arrival"] if line_item[(a["po_no"], a["po_line_no"])]["item_code"] == item]
+            gaps = [(day_of(b[0]) - day_of(a[0])).days for a, b in zip(orders, orders[1:], strict=False)]
+            ok = {
+                "P-STK-1": stock == sum(need) and not held and not opened,
+                "P-STK-2": stock + 1 == sum(need) and not held and not opened,
+                "P-STK-3": not stock and not held and not opened and gaps == [combine],
+                "P-STK-4": not stock and not held and not opened and gaps == [combine + 1],
+                "P-STK-5": not stock and held >= sum(need) and not opened,
+                "P-STK-6": not stock and not held and len(opened) == 1 and Decimal(opened[0]["qty_received"]) >= sum(need)
+                and opened[0]["arrive_on"] > orders[0][0]
+                and line_item[(opened[0]["po_no"], opened[0]["po_line_no"])]["promised_date"] > orders[0][0],
+            }[pid]  # fmt: skip
+            if not ok:
+                self.bad(f"{pid}: the stock, held stock or open supply of {item} is not what the case needs")
+            self.expect(pid, "go")
+        plan = {r["item_code"]: r for r in self.m["item_location"]}
+        for (pid, item), above in zip(self.p["reorder"], (0, 1), strict=True):
+            point = Decimal(plan[item]["reorder_point"])
+            if plan[item]["reorder_policy"] != "minmax" or self.on_hand.get(item) != point + above or self.demand_rows(item) or self.held(item):
+                self.bad(f"{pid}: {item} is not {above} above its reorder point with nothing else asking for it")
+            if any(r["item_code"] == item for r in self.f["stock_issue"]):
+                self.bad(f"{pid}: {item} is issued in the window")
+            self.expect(pid, "go")
+
+    def on_time(self, supplier: str) -> Fraction:
+        """A supplier's deliveries in the history on or before the promised day, over all its deliveries."""
+        heads = {p["no"] for p in self.h["po"] if p["supplier_code"] == supplier}
+        promised = {ln["po_no"]: ln["promised_date"] for ln in self.h["po_line"] if ln["po_no"] in heads}
+        gates = [(g["gate_entry_at"][:10], promised[g["po_no"]]) for g in read(self.out / "history" / "goods_receipt.csv") if g["po_no"] in heads]
+        return Fraction(sum(1 for got, due in gates if got <= due), len(gates)) if gates else Fraction(0)
+
+    def last_order(self, item: str, before: date) -> dict[str, str] | None:
+        lines = {ln["po_no"] for ln in self.h["po_line"] if ln["item_code"] == item}
+        heads = [p for p in self.h["po"] if p["no"] in lines and p["created_at"][:10] < iso(before)]
+        return max(heads, key=lambda p: p["created_at"]) if heads else None
+
+    def route_cases(self) -> None:
+        """E-RP3: each route case's facts, from the history and the window's files."""
+        p, below = self.p, Decimal(self.policy["reorder_line_below"])
+        price = {(r["supplier_code"], r["item_code"]): Decimal(r["price"]) for r in self.m["price_record"] if not r["contract_code"]}
+
+        def one(pid: str) -> tuple[date, dict[str, str]]:
+            (day, row), = self.lines_of(pid)
+            if len(self.demand_rows(row["item_code"])) != 1:
+                self.bad(f"{pid}: {row['item_code']} is asked for by more than the case")
+            return day, row
+
+        s = p["single"]
+        day, row = one(s["id"])
+        marks = [json.loads(e["payload"]) for e in self.f["events"] if e["kind"] == "single_source" and day_of(e["date"]) <= day]
+        if {"item_code": s["item"], "supplier_code": s["supplier"]} not in [{k: m[k] for k in ("item_code", "supplier_code")} for m in marks]:
+            self.bad("P-RTE-1: the item is not marked single-source before the case")
+        if Decimal(row["qty"]) * price[(s["supplier"], s["item"])] > Decimal(self.policy["agree_above"]) or self.last_order(s["item"], day):
+            self.bad("P-RTE-1: above the agreement limit, or bought before")
+        e = p["emergency"]
+        urgent = [r for r in self.f["manual_request"] if r["item_code"] == e["item"]]
+        last = self.last_order(e["item"], day_of(e["date"]))
+        if len(urgent) != 1 or urgent[0]["priority"] != "urgent" or last is None or last["supplier_code"] != e["supplier"]:
+            self.bad("P-RTE-2: not one urgent request with a usual supplier")
+        if self.on_time("SUP-012") != 1:
+            self.bad(f"SUP-012 is not always on time ({self.on_time('SUP-012')})")
+        for pid, _d, item, _qty, days in p["reorder_days"]:
+            day, row = one(pid)
+            last = self.last_order(item, day)
+            if last is None or last["supplier_code"] != "SUP-012" or (day - day_of(last["created_at"][:10])).days != days:
+                self.bad(f"{pid}: the last order of {item} is not from SUP-012 {days} days before")
+            elif Decimal(row["qty"]) * price[("SUP-012", item)] >= below or last_paid(self.h["po"], self.h["po_line"], item) != price[("SUP-012", item)]:
+                self.bad(f"{pid}: the line is not below Rs {below} at an unchanged price")
+            self.expect(pid, "go")
+        for pid, _d, item, _qty, supplier, good, total in p["on_time"]:
+            day, row = one(pid)
+            last = self.last_order(item, day)
+            if self.on_time(supplier) != Fraction(good, total):
+                self.bad(f"{pid}: {supplier} is on time {self.on_time(supplier)}, not {good}/{total}")
+            if last is None or last["supplier_code"] != supplier or (day - day_of(last["created_at"][:10])).days > int(self.policy["reorder_within_days"]):
+                self.bad(f"{pid}: {supplier} has not sold {item} within the reorder window")
+            if Decimal(row["qty"]) * price[(supplier, item)] >= below:
+                self.bad(f"{pid}: the line is not below Rs {below}")
+            self.expect(pid, "go")
+        t = p["tie"]
+        day, row = one(t["id"])
+        book = [r for r in self.f["quote_book"] if r["item_code"] == t["item"] and r["valid_from"] <= iso(day) <= r["valid_to"] and r["replies"] == "yes"]
+        if (len(book) != 2 or len({r["unit_price"] for r in book}) != 1 or len({r["reply_after_days"] for r in book}) != 1
+                or min(book, key=lambda r: int(r["lead_days"]))["supplier_code"] != t["winner"] or len({r["lead_days"] for r in book}) != 2):  # fmt: skip
+            self.bad("P-RTE-8: not two equal quotes on the same day with different deliveries")
+        if self.last_order(t["item"], day):
+            self.bad("P-RTE-8: a past order could make it a safe reorder")
+        self.expect(t["id"], "go")
+        for pid in ("P-RTE-1", "P-RTE-2"):
+            self.expect(pid, "go")
+
+    def tier_cases(self) -> None:
+        """E-RP2/E-RP4: the request at the last price paid, and the POs at the lowest of at least three quotes in force
+        from the requisition's day for ten days, come to the tier edges exactly; each item twice is outside the
+        duplicate window."""
+        for pid, _d, item, qty, what, value in self.p["tier"]:
+            (day, row), = self.lines_of(pid)
+            if what == "request":
+                got = (Decimal(qty) * (last_paid(self.h["po"], self.h["po_line"], item, iso(day)) or Decimal(0))).quantize(Decimal("0.01"))
+                self.expect(pid, "over_limit_request")
+            else:
+                prices = []
+                for k in range(11):
+                    on = iso(day + timedelta(days=k))
+                    book = [Decimal(r["unit_price"]) for r in self.f["quote_book"] if r["item_code"] == item and r["valid_from"] <= on <= r["valid_to"] and r["replies"] == "yes"]
+                    if len(book) < 3:
+                        self.bad(f"{pid}: fewer than three quotes for {item} on {on}")
+                    prices.append(min(book, default=Decimal(0)))
+                if len(set(prices)) != 1:
+                    self.bad(f"{pid}: the lowest quote changes within ten days of the requisition")
+                got = (Decimal(qty) * prices[0]).quantize(Decimal("0.01"))
+                self.expect(pid, "over_limit_po")
+            if got != Decimal(value):
+                self.bad(f"{pid}: comes to Rs {got}, not {value}")
 
     def contracts(self) -> None:
         """Every contract keeps room for all the window could ask of it at its prices."""
