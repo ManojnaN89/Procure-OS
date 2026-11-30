@@ -14,6 +14,7 @@ older version can ask for the current version to be emailed to the supplier's co
 The dispatch link needs no code (OP-3).
 """
 
+import hmac
 import time
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -100,7 +101,13 @@ def read(token: str, *, now: float | None = None) -> Link:
     return Link(str(tenant), int(link_id), str(po_no), str(supplier), str(purpose), int(expires))
 
 
-def check(db: Session, link: Link, *, lock: bool = False) -> dict[str, Any]:
+def check(
+    db: Session,
+    link: Link,
+    *,
+    lock: bool = False,
+    allow_recorded: bool = False,
+) -> dict[str, Any]:
     """The order, if the link may still be used for it. With `lock` the link row is held until the caller commits."""
     row = (
         db.execute(
@@ -118,9 +125,11 @@ def check(db: Session, link: Link, *, lock: bool = False) -> dict[str, Any]:
         raise LinkError("this link is not valid")
     if row["po_supplier"] != link.supplier_code:
         raise LinkError(f"order {link.po_no} is not placed with you")
+    if allow_recorded and row["used_at"] is not None:
+        return dict(row)
     # the version first: after a revision an older version's link always says the order changed (R23), never the state
     # the order is in for us now; a link of that version already used says so too
-    if link.purpose == "respond" and row["po_version"] != row["version"]:
+    if row["po_version"] != row["version"]:
         used = " (this link has also been used already: it works once)" if row["used_at"] is not None else ""
         raise StaleLink(
             f"order {link.po_no} has changed since this link was sent{used}: please use the latest email",
@@ -195,6 +204,38 @@ def verify(db: Session, link: Link, code: str | None) -> dict[str, Any]:
     ).scalar()
     row["address"] = address
     return row
+
+
+def verify_answer(db: Session, link: Link, code: str | None) -> dict[str, Any]:
+    """Authenticate a new answer or a read of the already recorded result of this link."""
+    row = check(db, link, lock=True, allow_recorded=True)
+    if row["used_at"] is None:
+        return verify(db, link, code)
+    address = code_address(db, link, row)
+    limit_key = f"supplier-answer-retry:{link.tenant}:{link.id}"
+    window = CODES.ttl.total_seconds()
+    if ratelimit.count(limit_key, window) >= CODES.max_attempts:
+        raise LinkError("this link has already been used: it works once")
+    used = db.execute(
+        text("""
+        select id, code_hash from one_time_code
+        where purpose = :p and ref = :r and lower(address) = :a and status = 'used'
+        order by id desc limit 1
+    """),
+        {"p": CODES.purpose, "r": code_ref(link), "a": address.lower()},
+    ).first()
+    if (
+        used is None
+        or not code
+        or not hmac.compare_digest(
+            used.code_hash,
+            CODES._hash(code_ref(link), address.lower(), code),
+        )
+    ):
+        if code:
+            ratelimit.add(limit_key)
+        raise LinkError("this link has already been used: it works once")
+    return {**row, "address": address, "code_id": used.id}
 
 
 # ---- a link of an older version (OP-9) --------------------------------------------------------------------------------
