@@ -46,6 +46,7 @@ from p2p.requests import (
 
 log = logging.getLogger(__name__)
 QTY = Decimal("0.0001")
+BuyLink = tuple[int, Decimal]
 
 
 class MaterialError(Exception):
@@ -228,7 +229,7 @@ def _for(ln: dict[str, Any]) -> str:
 
 def _shortfall_request(
     db: Session, checked: Checked, short: list[tuple[dict[str, Any], Decimal]], as_of: date, department: str | None
-) -> list[tuple[int, Decimal]]:
+) -> list[list[BuyLink]]:
     """The draft purchase request for what a material request lacks (in memory), and per line the material request
     line it buys for and how much of it. Items with no price at all are left out and listed."""
     info = drafts.item_info(db, [ln["item_code"] for ln, _ in short])
@@ -240,9 +241,17 @@ def _shortfall_request(
             {"n": sorted({ln["mr_no"] for ln, _ in short})},
         )
     }
-    lines: list[drafts.DraftLine] = []
-    links: list[tuple[int, Decimal]] = []
+    # A planned item can have several demand pegs. Size the purchase once per project and keep every source link.
+    groups: dict[tuple[Any, ...], list[tuple[dict[str, Any], Decimal]]] = {}
     for ln, qty_short in short:
+        key = ("mrp", ln["mrp_line_no"], ln["project_code"]) if ln["mrp_line_no"] is not None else ("line", ln["id"])
+        groups.setdefault(key, []).append((ln, qty_short))
+    lines: list[drafts.DraftLine] = []
+    links: list[list[BuyLink]] = []
+    for group in groups.values():
+        ln = group[0][0]
+        qty_short = sum((qty for _, qty in group), Decimal(0))
+        need = sum((source["need_qty"] for source, _ in group), Decimal(0))
         item = info[ln["item_code"]]
         mr_cost_centre, mr_gl = accounts.get(ln["mr_no"], (None, None))
         unit, factor = drafts.purchase_unit(item)
@@ -266,8 +275,8 @@ def _shortfall_request(
                 need_by=ln["need_by"],
                 gl_code=mr_gl or (str(item["gl"]) if item["gl"] is not None else None),
                 reason=(
-                    f"Short for {_for(ln)}: needs {format_qty(ln['need_qty'])} {ln['uom']}, "
-                    f"{format_qty(ln['need_qty'] - qty_short)} covered"
+                    f"Short for {_for(ln)}: needs {format_qty(need)} {ln['uom']}, "
+                    f"{format_qty(need - qty_short)} covered"
                 ),
                 category_code=item["category_code"],
                 project_code=ln.get("project_code"),
@@ -276,7 +285,7 @@ def _shortfall_request(
                 or drafts.cost_centre(db, department or ln["department_code"], ln["location_code"]),
             )
         )
-        links.append((ln["id"], qty_short))
+        links.append([(source["id"], qty) for source, qty in group])
     if lines:
         categories = {line.category_code for line in lines}
         checked.request = drafts.DraftRequest(
@@ -292,25 +301,26 @@ def _shortfall_request(
 
 
 def _combine(
-    db: Session, actor: Actor, checked: Checked, links: list[tuple[int, Decimal]], window: int, as_of: date
-) -> list[tuple[int, Decimal]]:
+    db: Session, actor: Actor, checked: Checked, links: list[list[BuyLink]], window: int, as_of: date
+) -> list[list[BuyLink]]:
     """Lines of the new request that an open draft line can take (same item and place, needed within the window) join
     it; the rest stay on the new request, which goes when nothing is left on it. Returns the links of the lines kept."""
     req = checked.request
     if req is None:
         return links
-    kept: list[tuple[drafts.DraftLine, tuple[int, Decimal]]] = []
-    for line, link in zip(req.lines, links, strict=True):
+    kept: list[tuple[drafts.DraftLine, list[BuyLink]]] = []
+    for line, sources in zip(req.lines, links, strict=True):
         target = combining.open_line(
             db, line.item_code, req.location_code, line.need_by, window, req.department, project_code=line.project_code
         )
         if target is None:
-            kept.append((line, link))
+            kept.append((line, sources))
             continue
-        note = f"{checked.order_no} ({checked.mr_no}) short {format_qty(link[1])}"
-        combining.join(db, actor, target, need_by=line.need_by, note=note, link=link)
+        for link in sources:
+            note = f"{checked.order_no} ({checked.mr_no}) short {format_qty(link[1])}"
+            combining.join(db, actor, target, need_by=line.need_by, note=note, link=link)
         checked.combined[line.item_code] = target["request_no"]
-        checked.joined[link[0]] = link[1]
+        checked.joined.update(sources)
     if len(kept) != len(req.lines):
         req.lines = [line for line, _ in kept]
         if req.lines:
@@ -319,7 +329,7 @@ def _combine(
             drafts.route(db, req, as_of)
         else:
             checked.request = None
-    return [link for _, link in kept]
+    return [sources for _, sources in kept]
 
 
 def _reserve_and_buy(
@@ -409,16 +419,19 @@ def _reserve_and_buy(
                 ),
                 audit_extra={"material_request": mr_no},
             )
-            for n, (line_id, qty) in enumerate(links, start=1):
-                db.execute(
-                    text(
-                        "insert into material_request_buy (mr_line_id, request_no, request_line_no, qty) "
-                        "values (:l, :r, :n, :q)"
-                    ),
-                    {"l": line_id, "r": no, "n": n, "q": qty},
-                )
+            db.execute(
+                text(
+                    "insert into material_request_buy (mr_line_id, request_no, request_line_no, qty) "
+                    "values (:l, :r, :n, :q)"
+                ),
+                [
+                    {"l": line_id, "r": no, "n": n, "q": qty}
+                    for n, sources in enumerate(links, start=1)
+                    for line_id, qty in sources
+                ],
+            )
             written[no] = checked.request
-        added = dict(links) | checked.joined
+        added = {line_id: qty for sources in links for line_id, qty in sources} | checked.joined
         for line in checked.lines:
             line.requested += added.get(line.id, Decimal(0))
             if line.reserved_now or line.id in added:

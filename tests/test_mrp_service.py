@@ -229,14 +229,18 @@ def world(company: World) -> World:
     db.commit()
     _stock(company)
     _orders(db)
-    _mode(db, "local")
+    # These cases exercise the manual store-check flow.
+    _mode(db, "local", enabled=False)
     db.execute(text("insert into role_permission (role, action) values ('Planner', 'mrp.firm') on conflict do nothing"))
     db.commit()
     return company
 
 
-def _mode(db: Session, mode: str) -> None:
-    db.execute(text("update autopilot_policy_version set mrp_mode = :mode, enabled = true"), {"mode": mode})
+def _mode(db: Session, mode: str, *, enabled: bool) -> None:
+    db.execute(
+        text("update autopilot_policy_version set mrp_mode = :mode, enabled = :enabled"),
+        {"mode": mode, "enabled": enabled},
+    )
     db.commit()
 
 
@@ -464,7 +468,7 @@ def test_the_api_takes_an_empty_body_and_shows_what_the_release_made(world: Worl
 @pytest.mark.parametrize("mode", ["erp", "off"])
 def test_a_planner_can_run_and_release_in_external_and_off_modes(world: World, mode: str) -> None:
     # Given a planner and a tenant in ERP or off mode
-    _mode(world.db, mode)
+    _mode(world.db, mode, enabled=True)
     planner = {"Authorization": f"Bearer {create_access_token(world.uid('planner'), world.slug, 'Planner')}"}
     client = TestClient(app)
 

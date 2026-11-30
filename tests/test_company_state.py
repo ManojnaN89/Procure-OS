@@ -1,5 +1,4 @@
-"""Company states (task 7.1, D-04): setup, cutover, live, suspended; who may sign in; what runs; go-live by two
-administrators. The demo company is made in setup and walked through every state."""
+"""Company states (D-04, D60): setup, cutover, live, suspended; who may sign in; what runs; and go-live readiness."""
 
 import uuid
 from collections.abc import Iterator
@@ -11,9 +10,10 @@ from fastapi.testclient import TestClient
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from p2p import cli
 from p2p.approvals import email_links
 from p2p.main import app
-from p2p.platform import company_state, cutover, demo, ratelimit, routing, tenants, users, worker
+from p2p.platform import company_state, cutover, cutover_import, demo, ratelimit, routing, tenants, users, worker
 from p2p.platform.company_state import StateError, operator
 from p2p.platform.tokens import create_access_token
 
@@ -42,13 +42,30 @@ class Apex:
 
 
 @pytest.fixture(scope="module")
-def apex(control_db: str, tmp_path_factory: pytest.TempPathFactory) -> Iterator[Apex]:
+def apex_dataset(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    return tmp_path_factory.mktemp("apex") / "dataset"
+
+
+@pytest.fixture
+def apex(control_db: str, apex_dataset: Path) -> Iterator[Apex]:
     slug = "st" + uuid.uuid4().hex[:8]
-    dataset = tmp_path_factory.mktemp("apex") / "dataset"
-    demo.reset_company(demo.company("apex"), dataset, credentials=None, slug=slug, state="setup")
-    yield Apex(slug, dataset)
+    demo.reset_company(demo.company("apex"), apex_dataset, credentials=None, slug=slug, state="setup")
+    yield Apex(slug, apex_dataset)
     routing.clear_engine_cache()
     tenants.drop_tenant(slug)
+
+
+@pytest.fixture
+def cutover_apex(apex: Apex) -> Apex:
+    assert cli.main(["company", "cutover", apex.slug, "--reason", "rehearsal", "--operator", "Test Operator"]) == 0
+    assert company_state.state_of(apex.slug) == "cutover"
+    return apex
+
+
+def _load_cutover(apex: Apex) -> None:
+    with Session(routing.engine_for(apex.slug)) as db:
+        report = cutover_import.import_cutover(db, apex.dataset / "cutover", user_id=apex.uid("finance"), dry_run=False)
+    assert not report.rejected and report.control_ok
 
 
 def _moves(slug: str) -> list[tuple[str, str]]:
@@ -143,22 +160,21 @@ def test_setup_lets_everyone_in_and_cutover_only_those_who_load_or_administer(ap
         assert s.execute(text("select status from job where id = :i"), {"i": job}).scalar() == "queued"
 
 
-def test_go_live_by_one_administrator_needs_readiness(apex: Apex) -> None:
+def test_go_live_by_one_administrator_needs_readiness(cutover_apex: Apex) -> None:
+    apex = cutover_apex
+    admin = apex.auth("admin")
+    refused = client.post("/api/company/go-live", json={"reason": "before loading documents"}, headers=admin)
+    assert refused.status_code == 422
     assert company_state.state_of(apex.slug) == "cutover"
-    folder = apex.dataset / "cutover"
-    from p2p.platform import cutover_import
+    _load_cutover(apex)
 
-    with Session(routing.engine_for(apex.slug)) as db:
-        report = cutover_import.import_cutover(db, folder, user_id=apex.uid("finance"), dry_run=False)
-    assert not report.rejected and report.control_ok
-
-    assert client.post("/api/company/go-live", json={"reason": ""}, headers=apex.auth("admin")).status_code == 422
-    asked = client.post("/api/company/go-live", json={"reason": "ready"}, headers=apex.auth("admin"))
+    assert client.post("/api/company/go-live", json={"reason": ""}, headers=admin).status_code == 422
+    asked = client.post("/api/company/go-live", json={"reason": "ready"}, headers=admin)
     assert asked.status_code == 200, asked.text  # one administrator, at once (D60)
     body = asked.json()
     assert (body["status"], body["old"], body["new"], body["state"]) == ("applied", "cutover", "live", "live")
     assert company_state.state_of(apex.slug) == "live"
-    again = client.post("/api/company/go-live", json={"reason": "me too"}, headers=apex.auth("admin"))
+    again = client.post("/api/company/go-live", json={"reason": "me too"}, headers=admin)
     assert again.status_code == 409
     with tenants.control_session() as s:
         row = s.execute(
@@ -174,12 +190,14 @@ def test_go_live_by_one_administrator_needs_readiness(apex: Apex) -> None:
         assert [tuple(h) for h in history] == [("company", "state", None)]
         assert db.execute(text("select count(*) from audit_event where action = 'company.readiness'")).scalar() == 1
     assert apex.sign_in("store")[0] == 200
-    worker.run_once(tenant=apex.slug)  # the job left from cutover runs now
 
 
-def test_a_suspended_company_signs_nobody_in_and_its_links_and_jobs_wait(apex: Apex) -> None:
-    assert company_state.state_of(apex.slug) == "live"
+def test_a_suspended_company_signs_nobody_in_and_its_links_and_jobs_wait(cutover_apex: Apex) -> None:
+    apex = cutover_apex
+    _load_cutover(apex)
     token = apex.auth("admin")
+    live = client.post("/api/company/go-live", json={"reason": "ready"}, headers=token)
+    assert live.status_code == 200 and company_state.state_of(apex.slug) == "live"
     other = "so" + uuid.uuid4().hex[:8]
     assert tenants.create_tenant(other, load_reference=False).ok
     try:

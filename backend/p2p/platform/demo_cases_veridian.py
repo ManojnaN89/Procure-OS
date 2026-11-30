@@ -44,6 +44,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 import p2p.platform.demo as demo
+from p2p.erp.base import LEGACY_ENTITIES
 from p2p.formulas.calendar import business_today, pin_today, today_is_pinned
 from p2p.formulas.orders import current_gst_rate
 from p2p.invoices import bank_statement, settlement
@@ -595,9 +596,14 @@ def _sugar(run: _Run) -> str:
 def _plan(run: _Run) -> dict[str, str]:
     """The ERP's plan reaches orders: MRP over the recipes, the store's check, one requisition the CFO approves, and
     the rule issues and sends the three commodity orders on their rate contracts. Returns item -> order."""
-    synced = run.q("select count(*) from erp_sync_run where status = 'done'")[0][0]
-    if not synced:
-        raise demo.DemoError("the company has not been synced from the ERP; reset it with `demo reset veridian --mrp`")
+    synced = run.q("select entities from erp_sync_run where finished_at is not null order by id desc limit 1")
+    feeds = synced[0][0] if synced else {}
+    for entity in LEGACY_ENTITIES:
+        feed = feeds.get(entity, {})
+        # The synthetic export includes rejected stock rows for the ERP's conflict report.
+        if not feed.get("accepted"):
+            detail = feed.get("reason") or feed.get("counts") or "no rows accepted"
+            raise demo.DemoError(f"the demo ERP sync did not load {entity}: {detail}")
     mrp, no = run.plan_request()
     run.approve_request(no)
     run.work()

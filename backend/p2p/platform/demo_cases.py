@@ -36,13 +36,13 @@ from sqlalchemy.orm import Session
 import p2p.platform.demo as demo
 from p2p.agents import autonomy
 from p2p.formulas import material as material_rules
-from p2p.formulas.calendar import business_today, pin_today, today_is_pinned
+from p2p.formulas.calendar import business_now, business_today, pin_today, today_is_pinned
 from p2p.invoices import bank_statement, settlement
 from p2p.main import app
 from p2p.platform import audit, routing, tenants, users, worker
 from p2p.receiving import stock as stock_service
 from p2p.requests import replenishment
-from p2p.sourcing import closing
+from p2p.sourcing import autopilot_buying, closing
 
 REQUESTER, STORE, BUYER = "Production Manager", "Storekeeper", "Buyer"
 AP, FINANCE = "AP Executive", "Finance Manager"
@@ -664,7 +664,9 @@ def _quotes(run: _Run) -> None:
     try:
         short = run.stocked_request([("RM-08", 100)], "Winding wire for the export order", gap=3)
         run.approve_request(short)
-        run.work()
+        # Source on the simulated approval day. The worker's clock is already past the RFQ's intended close.
+        with Session(routing.engine_for(run.slug)) as db:
+            autopilot_buying.advance_buying(db, run.slug, short, now=business_now(), attempt_key="demo:closed-rfq")
         rfq, proposal = run.rfq_of(short)
         run.send_rfq(rfq, proposal)
         run.quote(rfq, run.invited(rfq)[0], {1: "915"}, 18)

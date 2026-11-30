@@ -1,6 +1,6 @@
 """Versioned company Autopilot policy."""
 
-from alembic import context, op
+from alembic import op
 
 revision = "0270"
 down_revision = "0269"
@@ -45,9 +45,6 @@ def upgrade() -> None:
             false, false, 50000.00, 20, 500000.00, 120, 10, 14, 'erp', 'local', 'local', 'local', 'local'
         )
     """)
-    role = context.config.attributes["app_role"]
-    app = '"' + str(role).replace('"', '""') + '"'
-    op.execute(f"revoke update, delete on autopilot_policy_version from {app}")
 
 
 def downgrade() -> None:

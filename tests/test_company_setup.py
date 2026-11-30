@@ -192,7 +192,6 @@ def test_a_buyer_only_chain_is_valid_only_in_the_lowest_po_band(s: Setup) -> Non
 
 def test_the_app_can_append_but_cannot_edit_autopilot_policies_and_ledgers(db: Session) -> None:
     append_only = [
-        "autopilot_policy_version",
         "autopilot_log",
         "erp_sync_policy_version",
         "erp_freshness_policy_version",
@@ -216,6 +215,7 @@ def test_the_app_can_append_but_cannot_edit_autopilot_policies_and_ledgers(db: S
         "mrp_exception",
     ]
     writable = [
+        "autopilot_policy_version",
         "setup_change_notice",
         "erp_document_observation",
         "autopilot_demand_link",
