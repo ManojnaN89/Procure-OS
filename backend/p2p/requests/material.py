@@ -54,7 +54,14 @@ class MaterialError(Exception):
 # ---- making material requests from the imported production orders --------------------------------
 
 
-def make_requests(db: Session, actor: Actor = audit.SYSTEM, *, today: date | None = None) -> list[str]:
+def make_requests(
+    db: Session,
+    actor: Actor = audit.SYSTEM,
+    *,
+    today: date | None = None,
+    only_mrp_run: int | None = None,
+    commit: bool = True,
+) -> list[str]:
     """A material request for every open production order (joiner plan of a department, MRP plan at a location) whose
     lines have none yet; lines loaded later are added to its open material request, or make a new one when it is issued
     or cancelled. An MRP plan's request is numbered `<plan>/<location>` and has no product. Only a `stock` requirement asks
@@ -64,7 +71,7 @@ def make_requests(db: Session, actor: Actor = audit.SYSTEM, *, today: date | Non
     rows = db.execute(
         text(
             "select r.id, r.item_code, r.unit, r.base_qty, r.need_by, r.location_code, r.source_kind, r.basis, "
-            "r.department_code, p.id as order_id, "
+            "r.department_code, r.project_code, p.id as order_id, "
             "case when r.source_kind = 'mrp' then r.source_doc_no || '/' || r.location_code else r.source_doc_no end "
             "as order_no, "
             "case when r.source_kind = 'mrp' then null when r.source_kind = 'joiner' "
@@ -73,9 +80,11 @@ def make_requests(db: Session, actor: Actor = audit.SYSTEM, *, today: date | Non
             "from material_requirement r left join production_order p on p.id = r.production_order_id "
             "join item i on i.code = r.item_code "
             "where r.status = 'open' and coalesce(p.status, 'open') = 'open' and r.requirement_kind = 'stock' "
+            "and (cast(:run as bigint) is null or r.mrp_run_id = :run) "
             "and not exists (select 1 from material_request_line l where l.requirement_id = r.id) "
             "order by coalesce(p.need_by, r.need_by), order_no, r.id"
-        )
+        ),
+        {"run": only_mrp_run},
     ).mappings()
     by_order: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for r in rows:
@@ -121,7 +130,7 @@ def make_requests(db: Session, actor: Actor = audit.SYSTEM, *, today: date | Non
             db.execute(
                 text(
                     "insert into material_request_line (mr_no, line_no, requirement_id, item_code, location_code, uom, "
-                    "need_qty, need_by) values (:no, :n, :req, :item, :loc, :uom, :qty, :need)"
+                    "need_qty, need_by, project_code) values (:no, :n, :req, :item, :loc, :uom, :qty, :need, :project)"
                 ),
                 {
                     "no": no,
@@ -132,6 +141,7 @@ def make_requests(db: Session, actor: Actor = audit.SYSTEM, *, today: date | Non
                     "uom": ln["base_uom"],
                     "qty": ln["base_qty"],
                     "need": ln["need_by"],
+                    "project": ln["project_code"],
                 },
             )
         audit.record(
@@ -154,7 +164,8 @@ def make_requests(db: Session, actor: Actor = audit.SYSTEM, *, today: date | Non
             },
         )
         touched.append(no)
-    db.commit()
+    if commit:
+        db.commit()
     return touched
 
 
@@ -257,6 +268,7 @@ def _shortfall_request(
                     f"{format_qty(ln['need_qty'] - qty_short)} covered"
                 ),
                 category_code=item["category_code"],
+                project_code=ln.get("project_code"),
                 est_source=estimate.source,
                 cost_centre_code=mr_cost_centre
                 or drafts.cost_centre(db, department or ln["department_code"], ln["location_code"]),
@@ -287,7 +299,9 @@ def _combine(
         return links
     kept: list[tuple[drafts.DraftLine, tuple[int, Decimal]]] = []
     for line, link in zip(req.lines, links, strict=True):
-        target = combining.open_line(db, line.item_code, req.location_code, line.need_by, window, req.department)
+        target = combining.open_line(
+            db, line.item_code, req.location_code, line.need_by, window, req.department, project_code=line.project_code
+        )
         if target is None:
             kept.append((line, link))
             continue

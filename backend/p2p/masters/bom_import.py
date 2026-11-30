@@ -12,7 +12,7 @@ at something the store cannot hold would make MRP plan a purchase nobody can pla
 """
 
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
@@ -86,6 +86,8 @@ class _Header:
     bom_type: str = "assembly"
     batch_qty: Decimal | None = None
     yield_pct: Decimal = Decimal("100")
+    effective_to: date | None = None
+    keep_end: bool = False
     lines: list[_Line] = field(default_factory=list)
 
 
@@ -149,6 +151,7 @@ def import_bom(db: Session, actor: Actor, rows: list[dict[str, Any]]) -> BomCoun
     A bill that would come round to itself is refused with the loop in the reason: every bill the ERP sends comes
     through here, and a loop would make every MRP run that stands on it fail.
     """
+    db.execute(text("select pg_advisory_xact_lock(hashtext('mrp_run'))"))
     counts = BomCounts()
     headers: dict[tuple[str, int], _Header] = {}
     items = {str(r[0]): str(r[1]) for r in db.execute(text("select code, coalesce(make_or_buy, 'buy') from item"))}
@@ -156,6 +159,9 @@ def import_bom(db: Session, actor: Actor, rows: list[dict[str, Any]]) -> BomCoun
         try:
             parent, version, starts, status, bom_type, batch_qty, yield_pct = _header(row)
             line = _line(row, index)
+            ends = date.fromisoformat(value) if (value := _text(row, "effective_to")) else None
+            if ends is not None and ends < starts:
+                raise ValueError("effective_to must be on or after effective_from")
             if parent not in items:
                 raise ValueError(f"parent {parent} is not an item")
             if line.component not in items:
@@ -164,26 +170,32 @@ def import_bom(db: Session, actor: Actor, rows: list[dict[str, Any]]) -> BomCoun
             counts.rows.append((_text(row, "parent_item_code") or f"row {index}", "rejected", str(exc)))
             continue
         header = headers.setdefault(
-            (parent, version), _Header(parent, version, starts, status, bom_type, batch_qty, yield_pct)
+            (parent, version),
+            _Header(parent, version, starts, status, bom_type, batch_qty, yield_pct, ends, "effective_to" not in row),
         )
-        if (header.bom_type, header.batch_qty, header.yield_pct) != (bom_type, batch_qty, yield_pct):
+        if (
+            header.bom_type,
+            header.batch_qty,
+            header.yield_pct,
+            header.effective_from,
+            header.effective_to,
+            header.status,
+        ) != (bom_type, batch_qty, yield_pct, starts, ends, status):
             counts.rows.append(
-                (line.key, "rejected", f"the lines of {parent} v{version} disagree on the bill's batch and yield")
+                (line.key, "rejected", f"the lines of {parent} v{version} disagree on the bill's header")
             )
             continue
         header.lines.append(line)
 
-    graph = _graph(db, headers, items)
-    for key in sorted(headers):
-        circle = mrp.loop(graph, start=key[0])  # only a made item's bill is exploded, so only its can loop
-        if circle is None:
-            continue
-        reason = f"the bill of materials loops: {' -> '.join(circle)}"
-        for line in headers[key].lines:
-            counts.rows.append((line.key, "rejected", reason))
-        del headers[key]
+    existing = _versions(db)
+    while rejected := _cycles(existing, headers, items):
+        for key, circle in rejected.items():
+            for line in headers.pop(key).lines:
+                counts.rows.append((line.key, "rejected", f"the bill of materials loops: {' -> '.join(circle)}"))
 
     for (parent, version), header in sorted(headers.items()):
+        if header.keep_end and (parent, version) in existing:
+            header.effective_to = existing[parent, version]["effective_to"]
         bom_id = _upsert_header(db, header)
         for line in header.lines:
             outcome = "loaded" if _upsert_line(db, bom_id, line) else "updated"
@@ -204,23 +216,64 @@ def import_bom(db: Session, actor: Actor, rows: list[dict[str, Any]]) -> BomCoun
     return counts
 
 
-def _graph(db: Session, headers: dict[tuple[str, int], _Header], items: dict[str, str]) -> dict[str, list[str]]:
-    """Parent -> components as the import would leave it: the bills already here, with the rows being sent in place of
-    the parent they re-send. Only made items are kept, because only a made item is ever exploded."""
-    incoming = {parent for parent, _version in headers}
-    edges: dict[str, list[str]] = {}
-    for parent, component in db.execute(
-        text(
-            "select b.parent_item_code, l.component_item_code from bom b join bom_line l on l.bom_id = b.id "
-            "where b.status = 'active' and b.version = (select max(b2.version) from bom b2 "
-            "where b2.parent_item_code = b.parent_item_code and b2.status = 'active')"
+def _versions(db: Session) -> dict[tuple[str, int], dict[str, Any]]:
+    versions: dict[tuple[str, int], dict[str, Any]] = {}
+    for row in db.execute(
+        text("""
+        select b.parent_item_code as parent, b.version, b.status, b.effective_from, b.effective_to,
+               l.line_no, l.component_item_code as component
+        from bom b left join bom_line l on l.bom_id = b.id
+        order by b.parent_item_code, b.version, l.line_no
+        """)
+    ).mappings():
+        found = versions.setdefault(
+            (row["parent"], row["version"]),
+            {
+                **{key: row[key] for key in ("parent", "version", "status", "effective_from", "effective_to")},
+                "parts": {},
+            },
         )
-    ):
-        if str(parent) not in incoming:
-            edges.setdefault(str(parent), []).append(str(component))
-    for (parent, _version), header in headers.items():
-        edges[parent] = [line.component for line in header.lines]
-    return {parent: components for parent, components in edges.items() if items.get(parent) == "make"}
+        if row["line_no"] is not None:
+            found["parts"][row["line_no"]] = row["component"]
+    return versions
+
+
+def _cycles(
+    existing: dict[tuple[str, int], dict[str, Any]],
+    headers: dict[tuple[str, int], _Header],
+    items: dict[str, str],
+) -> dict[tuple[str, int], list[str]]:
+    candidate = existing.copy()
+    for key, header in headers.items():
+        previous = existing.get(key, {})
+        candidate[key] = {
+            "parent": header.parent,
+            "version": header.version,
+            "status": header.status,
+            "effective_from": header.effective_from,
+            "effective_to": previous.get("effective_to") if header.keep_end else header.effective_to,
+            "parts": {**previous.get("parts", {}), **{line.line_no: line.component for line in header.lines}},
+        }
+    boundaries = set()
+    for row in [*existing.values(), *candidate.values()]:
+        boundaries.add(row["effective_from"])
+        if row["effective_to"] is not None and row["effective_to"] < date.max:
+            boundaries.add(row["effective_to"] + timedelta(days=1))
+    rejected = {}
+    for day in sorted(boundaries):
+        before = mrp.effective_boms(list(existing.values()), day)
+        after = mrp.effective_boms(list(candidate.values()), day)
+        graph = {parent: list(row["parts"].values()) for parent, row in after.items() if items.get(parent) == "make"}
+        changed = {parent for parent in before.keys() | after.keys() if before.get(parent) != after.get(parent)}
+        for parent in sorted(changed):
+            circle = mrp.loop(graph, start=parent)
+            if circle is None or parent not in circle:
+                continue
+            for code in changed.intersection(circle):
+                for version in (before.get(code), after.get(code)):
+                    if version and (key := (code, version["version"])) in headers:
+                        rejected[key] = circle
+    return rejected
 
 
 def _upsert_header(db: Session, header: _Header) -> int:
@@ -233,13 +286,14 @@ def _upsert_header(db: Session, header: _Header) -> int:
         return int(
             db.execute(
                 text(
-                    "insert into bom (parent_item_code, version, effective_from, status, source, bom_type, batch_qty, "
-                    "yield_pct) values (:p, :v, :f, :s, :src, :t, :b, :y) returning id"
+                    "insert into bom (parent_item_code, version, effective_from, effective_to, status, source, bom_type, batch_qty, "
+                    "yield_pct) values (:p, :v, :f, :end, :s, :src, :t, :b, :y) returning id"
                 ),
                 {
                     "p": header.parent,
                     "v": header.version,
                     "f": header.effective_from,
+                    "end": header.effective_to,
                     "s": header.status,
                     "src": SOURCE,
                     "t": header.bom_type,
@@ -250,11 +304,12 @@ def _upsert_header(db: Session, header: _Header) -> int:
         )
     db.execute(
         text(
-            "update bom set effective_from = :f, status = :s, source = :src, bom_type = :t, batch_qty = :b, "
+            "update bom set effective_from = :f, effective_to = :end, status = :s, source = :src, bom_type = :t, batch_qty = :b, "
             "yield_pct = :y, updated_at = now() where id = :id"
         ),
         {
             "f": header.effective_from,
+            "end": header.effective_to,
             "s": header.status,
             "src": SOURCE,
             "t": header.bom_type,

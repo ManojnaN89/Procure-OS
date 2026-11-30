@@ -745,24 +745,29 @@ def create_requisition(
     if not isinstance(raw, list):
         raise HTTPException(422, "lines must be a list of items and quantities")
     lines: list[tuple[str, Decimal]] = []
-    allocations_by_item: dict[str, list[request_structure.Split]] = {}
+    projects: list[str | None] = []
+    allocations_by_line: dict[int, list[request_structure.Split]] = {}
     try:
-        for entry in raw:
+        for n, entry in enumerate(raw):
             if not isinstance(entry, dict):
                 raise ValueError("Each line must be an object.")
             code = entry.get("item_code")
             if not isinstance(code, str) or not code.strip():
                 raise ValueError("Each line needs an item_code.")
             lines.append((code, _request_decimal(entry.get("qty"))))
+            project = entry.get("project_code")
+            if project is not None and not isinstance(project, str):
+                raise ValueError("project_code must be text.")
+            projects.append(project)
             if parts := _form_allocations(entry.get("allocations", [])):
-                allocations_by_item[code] = parts
+                allocations_by_line[n] = parts
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from None
     try:
         need_by = date.fromisoformat(str(payload.get("need_by")))
     except ValueError:
         raise HTTPException(422, "need_by must be a date like 2026-11-20") from None
-    if allocations_by_item and not can_anywhere(db, ctx.user_id, "request.allocate"):
+    if allocations_by_line and not can_anywhere(db, ctx.user_id, "request.allocate"):
         raise HTTPException(403, "Your role may not split request lines between cost centres.")
     documents = payload.get("attachment_ids") or []
     if not isinstance(documents, list):
@@ -779,7 +784,8 @@ def create_requisition(
             cost_centre=payload.get("cost_centre") or None,
             gl_code=payload.get("gl_code") or None,
             attachment_ids=[int(i) for i in documents],
-            allocations_by_item=allocations_by_item,
+            project_codes=projects,
+            allocations_by_line=allocations_by_line,
         )
     except (intake.FormError, ValueError, request_structure.StructureError) as exc:
         db.rollback()
@@ -857,7 +863,7 @@ def get_requisition(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
     lines = _rows(
         db,
         "select rl.line_no, rl.item_code, coalesce(i.name, rl.free_text) as name, rl.qty, rl.uom, rl.est_price, rl.need_by, "
-        "rl.est_source, rl.reason, rl.status, rl.delivery_location, rl.cost_centre_code, "
+        "rl.est_source, rl.reason, rl.status, rl.delivery_location, rl.cost_centre_code, rl.project_code, "
         "d.method as source_method, d.reason as source_reason, "
         "d.rfq_no as source_rfq, d.contract_code as source_contract, d.route, d.route_rule, d.checks as route_checks, "
         "d.min_quotes, d.window_value, (select status from proposal where id = d.proposal_id) as agreement, "
@@ -925,6 +931,7 @@ def get_requisition(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
                 "est_price": str(line["est_price"]) if line["est_price"] is not None else None,
                 "est_source": line["est_source"],
                 "cost_centre_code": line["cost_centre_code"],
+                "project_code": line["project_code"],
                 "allocations": allocations_by_line.get(int(line["line_no"]), []),
                 "value": str(round_money(line["qty"] * line["est_price"])) if line["est_price"] is not None else None,
                 "need_by": line["need_by"].isoformat() if line["need_by"] else None,
