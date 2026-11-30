@@ -81,7 +81,7 @@ def upgrade() -> None:
             (source_kind, source_system, source_ref, source_line, item_code, uom, qty, need_by,
              location_code, requester, status, case_key, disposition)
         select 'unordered_receipt', 'platform', no, '1', item_code, uom, qty, received_on,
-               location_code, received_by, status, 'unordered_receipt:' || no || ':1', 'to_person'
+               location_code, received_by, status, 'unordered_receipt:' || no || ':' || '1', 'to_person'
         from unordered_receipt where status in ('pending', 'approved', 'rejected', 'ordered')
     """)
     op.execute("""
