@@ -13,29 +13,33 @@ from decimal import Decimal
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from p2p.formulas.calendar import business_today
 from p2p.formulas.money import format_inr
 from p2p.platform import audit
 from p2p.platform.sod import Actor
 
 WINDOW = timedelta(days=30)
 
-# Decisions that a person always makes (rule 5). No setting, by anyone, lets them happen without one. Sending an RFQ is
-# one (D42): a buyer confirms every new RFQ before it goes to suppliers; the reminders on a confirmed one run by themselves.
-LOCKED = frozenset(
+# These transitions require an audited, subject-specific decision from agents.autopilot.
+AUTOPILOT_ONLY = frozenset({"rfq.send", "stock_check.confirm"})
+
+# Decisions that a person always makes (rule 5).
+HUMAN_ONLY = frozenset(
     {
         "payment_run.approve",
+        "payment.approve",
         "payment.record",
         "payment.fail",
         "advance.approve",
         "tds.confirm",
         "supplier.set_status",
+        "supplier.activate",
+        "supplier.verify_bank",
         "invoice.release_block",
-        "rfq.send",
         "invoice.read",
-        # G12: a storekeeper confirms a stock check; Phase 2 may decide otherwise, Phase 1 never does
-        "stock_check.confirm",
     }
 )
+LOCKED = HUMAN_ONLY | AUTOPILOT_ONLY
 
 # What each decision is called on the Automation screen, so a reason names it the way a person sees it.
 LABELS = {
@@ -72,6 +76,21 @@ class GateDecision:
     reason: str
 
 
+def _requires_autopilot(db: Session, decision_type: str, now: datetime | None = None) -> bool:
+    if decision_type in AUTOPILOT_ONLY:
+        return True
+    if decision_type != "rfq.award":
+        return False
+
+    from p2p.agents import autopilot_policy
+
+    on = autopilot_policy.business_date(now) if now is not None else business_today()
+    autopilot_policy.lock_switch(db)
+    policy = autopilot_policy.policy_in_force(db, on)
+    # Keep the legacy award controls until the company publishes its own policy. A later stop must still hold awards.
+    return policy.enabled or policy.created_by != "service:migration"
+
+
 def gate(
     db: Session,
     decision_type: str,
@@ -80,17 +99,19 @@ def gate(
     confidence: float | None,
     now: datetime | None = None,
 ) -> GateDecision:
-    now = now or datetime.now(UTC)
     name = label(decision_type)
-    if decision_type in LOCKED:
+    if decision_type in HUMAN_ONLY:
         return GateDecision(False, f"“{name}” is always decided by a person")
     from p2p.agents import capabilities  # noqa: PLC0415 - the switch's module reads the automation settings
 
     cap = capabilities.of_decision(decision_type)
     if cap is not None and not capabilities.is_on(db, cap.code):
         return GateDecision(False, f"the {cap.label} capability is switched off")
+    requires_autopilot = _requires_autopilot(db, decision_type, now)
     if db.execute(text("select kill_switch from autonomy_global where id = 1")).scalar_one():
         return GateDecision(False, "the kill switch is on")
+    if requires_autopilot:
+        return GateDecision(False, f"{name} requires a live Autopilot decision")
     row = db.execute(
         text("select level, value_cap, min_confidence, max_wrong_rate from autonomy_setting where decision_type = :d"),
         {"d": decision_type},
@@ -111,7 +132,7 @@ def gate(
             "select count(*), count(*) filter (where wrong) from autonomy_outcome "
             "where decision_type = :d and auto and at >= :since"
         ),
-        {"d": decision_type, "since": now - WINDOW},
+        {"d": decision_type, "since": (now or datetime.now(UTC)) - WINDOW},
     ).one()
     if n and Decimal(wrong) / Decimal(n) > max_wrong:
         allowed = f"{(Decimal(max_wrong) * 100).normalize():f}%"
@@ -158,6 +179,8 @@ def configure(
     min_confidence: Decimal = Decimal("0.9"),
     max_wrong_rate: Decimal = Decimal("0.02"),
 ) -> None:
+    if level == "auto" and _requires_autopilot(db, decision_type):
+        raise ValueError(f"'{decision_type}' requires a live Autopilot decision")
     if decision_type in LOCKED and level != "propose":
         raise ValueError(f"'{decision_type}' is always decided by a person and cannot be set to '{level}'")
     db.execute(
@@ -186,5 +209,14 @@ def configure(
 
 def set_kill_switch(db: Session, actor: Actor, on: bool, reason: str) -> None:
     db.execute(text("update autonomy_global set kill_switch = :o where id = 1"), {"o": on})
+    if on:
+        from p2p.agents import autopilot
+        from p2p.formulas.calendar import business_now
+        from p2p.platform import tenants
+
+        tenant = tenants.slug_of(str(db.get_bind().engine.url.database or ""))
+        if tenant is None:
+            raise ValueError("The kill switch requires a company session")
+        autopilot.handover(db, tenant, reason=reason, now=business_now())
     audit.record(db, actor, "autonomy.kill_switch", "autonomy_global", 1, after={"on": on}, reason=reason)
     db.commit()
