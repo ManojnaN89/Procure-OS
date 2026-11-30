@@ -562,7 +562,7 @@ def test_the_mrp_read_of_incoming_sees_the_order_that_arrives_in_time(shop: Shop
     _write(shop.folder, pos=[in_time, too_late])
     assert shop.sync(entities=["open_po"])["entities"]["open_po"]["counts"]["loaded"] == 2
     # the reader MRP itself uses: an acknowledged line, promised, at the place
-    incoming = mrp_service._supply(shop.db, "PLT", date(2026, 12, 1))  # noqa: SLF001 - the netting's own read
+    incoming = mrp_service._supply(shop.db, "PLT")  # noqa: SLF001 - the netting's own read
     found = sorted((i.item, i.promised, str(i.qty)) for i in incoming)
     assert found == [("RM-06", date(2026, 12, 1), "100.0000"), ("RM-07", date(2026, 12, 20), "30.0000")]
     # an item needed on 10 December counts the 100 bearings and not the seals promised after it

@@ -488,7 +488,10 @@ def associate(
     db.execute(
         text("""
         insert into autopilot_buying_intent (channel, intent_ref, case_keys, po_no, version, log_id)
-        values (:c, :r, :keys, :n, :v, :log) on conflict do nothing
+        values (:c, :r, :keys, :n, :v, :log)
+        on conflict (channel, intent_ref) do update set po_no = excluded.po_no, version = excluded.version
+        where autopilot_buying_intent.po_no is null and autopilot_buying_intent.claimed_at is null
+          and excluded.po_no is not null
     """),
         {"c": channel, "r": ref, "keys": keys, "n": po_no, "v": version, "log": log_id},
     )

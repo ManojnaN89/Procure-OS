@@ -21,7 +21,7 @@ from p2p.platform import audit
 from p2p.platform.sod import Actor
 from p2p.receiving import erp_receipts
 from p2p.requests import demand
-from p2p.requests.demand_files import KINDS
+from p2p.requests.demand_files import KINDS, check_status
 
 MASTER_ENTITIES = {
     "plants": "location",
@@ -204,10 +204,65 @@ def _typed_rows(
         ]:
             errors[index] = f"{', '.join(missing)} is required"
             continue
+        linked = None
+        external = None
         if entity in {"goods_receipts", "invoices"} and row.get("po_no"):
             external = row["po_no"]
             linked = external_ref.resolve(db, "po", ctx.system, external)
+            if (
+                entity == "goods_receipts"
+                and ctx.system.startswith("erp:odoo:")
+                and ctx.modes["receipt"] == "erp"
+                and linked is None
+            ):
+                errors[index] = "import the Odoo purchase order before receiving against its source line"
+                continue
             row["po_no"] = linked or external
+        if entity == "open_po" and ctx.system.startswith("erp:odoo:"):
+            row["ordered_qty"] = rows[index - 1].get("ordered_qty")
+        if entity == "planned_orders" and ctx.system.startswith("erp:odoo:"):
+            for key in ("proposal_no", "proposal_line", "orderpoint_ref"):
+                row[key] = rows[index - 1].get(key)
+        if entity == "goods_receipts" and ctx.system.startswith("sap:"):
+            row["receipt_uom"] = rows[index - 1].get("receipt_uom")
+            row["reverses_line"] = rows[index - 1].get("reverses_line")
+            if ctx.modes["receipt"] == "erp":
+                if linked is None or external is None or row.get("po_line_no") is None:
+                    errors[index] = "Link the SAP purchase order before importing its receipt."
+                    continue
+                try:
+                    row["po_line_no"] = external_ref.resolve_po_line(
+                        db, ctx.system, external, row["po_line_no"], linked
+                    )
+                except external_ref.ExternalRefError as exc:
+                    errors[index] = str(exc)
+                    continue
+                order_line = db.execute(
+                    text("select item_code, uom from po_line where po_no = :po_no and line_no = :po_line_no"), row
+                ).first()
+                if (
+                    not order_line
+                    or order_line.item_code != rows[index - 1].get("receipt_item")
+                    or not row["receipt_uom"]
+                    or not order_line.uom
+                    or row["qty_received"] is None
+                ):
+                    errors[index] = "Map the SAP receipt and its purchase order item to known units."
+                    continue
+                try:
+                    row["qty_received"] = uom.convert(
+                        db, order_line.item_code, row["qty_received"], row["receipt_uom"], order_line.uom
+                    )
+                except ValueError as exc:
+                    errors[index] = str(exc)
+                    continue
+        if entity in {"mrp_results", "planned_orders", "erp_purchase_requests", "invoices"} and ctx.system.startswith(
+            "sap:"
+        ):
+            raw = rows[index - 1]
+            for column in ("planning_provenance", "planned_order", "owning_pr", "owning_pr_line", "supplier_reference"):
+                if column in raw:
+                    row[column] = raw[column]
         if entity in MASTERS:
             row = {c: v for c, v in row.items() if c in projected[index - 1]}
         for column in ("price", "max_value", "amount", "taxable", "gst", "total"):
@@ -222,20 +277,44 @@ def apply(db: Session, actor: Actor, entity: str, rows: list[dict[str, Any]], ct
     outcomes: dict[int, str] = {}
     notes: dict[int, str] = {}
     if entity in DEMAND and _domain_demand(entity, ctx):
-        outcomes, problems = demand.import_rows(
-            db,
-            actor,
-            DEMAND[entity],
-            typed,
-            source=f"ERP:{ctx.system}",
-            tenant=ctx.tenant,
+        if entity == "mrp_results" and ctx.system.startswith("sap:"):
+            typed, observations = _sap_mrp(db, actor, typed, ctx)
+            outcomes.update(observations)
+        changed, problems = demand.import_rows(
+            db, actor, DEMAND[entity], typed, source=f"ERP:{ctx.system}", tenant=ctx.tenant
         )
+        outcomes.update(changed)
         errors.update((p.line, p.reason) for p in problems)
+        if entity == "erp_purchase_requests" and ctx.system.startswith("sap:"):
+            for index, row in typed:
+                if changed.get(index) in {"loaded", "updated", "unchanged"} and index not in errors:
+                    observe(db, actor, entity, key_for(entity, row), row, ctx)
     elif entity == "goods_receipts" and ctx.modes["receipt"] == "erp":
-        report = erp_receipts.ReceiptReport(dry_run=False)
-        erp_receipts.apply_rows(db, ctx.tenant, typed, report, actor=actor, source=f"ERP:{ctx.system}")
-        outcomes = report.outcomes
-        errors.update((p.line, p.reason) for p in report.rejected)
+        batches: list[list[tuple[int, dict[str, Any]]]] = [typed]
+        if ctx.system.startswith("erp:odoo:"):
+            groups: dict[str, list[tuple[int, dict[str, Any]]]] = {}
+            bad_groups = {str(rows[index - 1].get("erp_receipt_no")) for index in errors}
+            for index, row in sorted(typed, key=lambda entry: str(rows[entry[0] - 1].get("source_at") or "")):
+                receipt_no = str(row["erp_receipt_no"])
+                if receipt_no in bad_groups:
+                    errors[index] = "another row in this Odoo receipt was refused"
+                else:
+                    groups.setdefault(receipt_no, []).append((index, row))
+            batches = list(groups.values())
+        elif ctx.system.startswith("sap:"):
+            # A snapshot can include a receipt and its later reversal together.
+            batches = [
+                [entry for entry in typed if bool(entry[1].get("reverses")) == reversals] for reversals in (False, True)
+            ]
+        for batch in batches:
+            if ctx.system.startswith("sap:"):
+                batch = _sap_reversal_batch(db, batch, errors)
+            if not batch:
+                continue
+            report = erp_receipts.ReceiptReport(dry_run=False)
+            erp_receipts.apply_rows(db, ctx.tenant, batch, report, actor=actor, source=f"ERP:{ctx.system}")
+            outcomes.update(report.outcomes)
+            errors.update((p.line, p.reason) for p in report.rejected)
     else:
         seen: set[str] = set()
         for index, row in typed:
@@ -280,7 +359,62 @@ def apply(db: Session, actor: Actor, entity: str, rows: list[dict[str, Any]], ct
     ]
 
 
+def _sap_reversal_batch(
+    db: Session, batch: list[tuple[int, dict[str, Any]]], errors: dict[int, str]
+) -> list[tuple[int, dict[str, Any]]]:
+    accepted = []
+    for index, row in batch:
+        if row.get("reverses"):
+            original = erp_receipts._existing(db, row["reverses"], row["reverses_line"])
+            if original is None or any(original[key] != row[key] for key in ("po_no", "po_line_no", "qty_received")):
+                errors[index] = "The SAP reversal must match the original receipt item and its full accepted quantity."
+                continue
+        accepted.append((index, row))
+    return accepted
+
+
+def _sap_mrp(
+    db: Session, actor: Actor, typed: list[tuple[int, dict[str, Any]]], ctx: ImportContext
+) -> tuple[list[tuple[int, dict[str, Any]]], dict[int, str]]:
+    actionable = []
+    observed = {}
+    for index, row in typed:
+        if ctx.modes["request"] == "erp" and row.get("owning_pr"):
+            pr_key = key_for("erp_purchase_requests", {"pr_no": row["owning_pr"], "line_no": row["owning_pr_line"]})
+            accepted = db.execute(
+                text(
+                    "select payload from erp_document_observation where external_system = :system "
+                    "and entity = 'erp_purchase_requests' and external_key = :key and active"
+                ),
+                {"system": ctx.system, "key": pr_key},
+            ).scalar()
+            same_need = ("item_code", "qty", "unit", "need_by", "location_code", "basis")
+            if not accepted or any(
+                Decimal(accepted[key]) != row[key] if key == "qty" else str(accepted[key]) != str(row[key])
+                for key in same_need
+            ):
+                raise ValueError("Sync the matching SAP purchase requisition before accepting its MRP precursor.")
+            status = observe(db, actor, "mrp_results", key_for("mrp_results", row), row, ctx)
+            observed[index] = status
+            # The same requirement may previously have been actionable before the PR took ownership.
+            if db.execute(
+                text(
+                    "select 1 from material_requirement where source_kind = 'mrp' "
+                    "and source_doc_no = :plan_no and line_key = :line_no"
+                ),
+                row,
+            ).scalar():
+                actionable.append((index, {**row, "status": "cancelled"}))
+        else:
+            observe(db, actor, "mrp_results", key_for("mrp_results", row), row, ctx)
+            actionable.append((index, row))
+    return actionable, observed
+
+
 def _domain_demand(entity: str, ctx: ImportContext) -> bool:
+    if entity == "production_order_line" and ctx.system.startswith("erp:odoo:"):
+        # Native component moves document the MO; local MRP explodes its BOM and ERP MRP supplies its net results.
+        return False
     if entity == "mrp_results":
         return ctx.modes["mrp"] == "erp"
     if entity == "erp_purchase_requests":
@@ -462,7 +596,11 @@ def _check_observation(db: Session, entity: str, row: dict[str, Any], system: st
         from p2p.requests.demand_files import check_qty
 
         ref = demand.reference_for_import(db)
-        reason = check_qty(row["qty"]) or KINDS[kind].check(row, ref)
+        reason = check_qty(row["qty"])
+        if not reason and entity == "production_order_line" and system.startswith("erp:odoo:"):
+            reason = check_status(row) or ref.check_material(row)
+        elif not reason:
+            reason = KINDS[kind].check(row, ref)
         if reason:
             raise ValueError(reason)
         if entity == "planned_orders":
@@ -476,7 +614,10 @@ def _check_observation(db: Session, entity: str, row: dict[str, Any], system: st
     if entity == "open_po":
         from p2p.erp import open_orders
 
-        open_orders._check(db, row)
+        if system.startswith("erp:odoo:"):
+            open_orders._check(db, {**row, "qty": row["ordered_qty"], "status": "acknowledged"})
+        else:
+            open_orders._check(db, row)
     if entity == "goods_receipts" and not row.get("reverses"):
         if not all(row.get(c) is not None for c in ("po_no", "po_line_no", "received_on", "qty_received")):
             raise ValueError("po_no, po_line_no, received_on and qty_received are required")

@@ -29,5 +29,10 @@ ignore_missing_imports = true
 [tool.pytest.ini_options]
 testpaths = ["../tests"]
 pythonpath = ["."]
-markers = ["scenario: a written scenario of SAP or Dynamics 365 behaviour we copy"]
+markers = [
+    "scenario: a written scenario of SAP or Dynamics 365 behaviour we copy",
+    "odoo_live: the pinned local Odoo Community test service with owner credentials",
+    "sap_sandbox: opted-in live SAP Business Accelerator Hub reads",
+    "sap_test_system: opted-in SAP non-production purchase order proof",
+]
 filterwarnings = ["ignore:Using `httpx` with `starlette.testclient`"]

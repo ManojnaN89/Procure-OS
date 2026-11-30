@@ -3,20 +3,26 @@
 import json
 from collections import defaultdict, deque
 from collections.abc import Mapping
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from sqlalchemy import Engine, text
 from sqlalchemy.orm import Session
 
 from p2p.agents import autopilot
+from p2p.config import get_settings
 from p2p.erp import entity_import, external_ref, freshness, master_sync, open_orders, uom
 from p2p.erp.base import ENTITIES, LEGACY_ENTITIES, ErpConnector, PullResult, checked_at, export_timestamp
 from p2p.erp.entity_import import ImportContext, Outcome
 from p2p.erp.folder import FolderErp
+from p2p.erp.odoo import OdooErp, source_config
 from p2p.erp.rest import RestErp
+from p2p.erp.sap import DRIVER as SAP_DRIVER
+from p2p.erp.sap import SYSTEM as SAP_SYSTEM
+from p2p.erp.sap import SapErp, source_identity
 from p2p.erp.simulated import SimulatedErp, enabled_entities
 from p2p.formulas.calendar import business_now, business_today
 from p2p.formulas.money import round_money, to_decimal
@@ -44,7 +50,13 @@ def default_system(kind: str) -> str:
 
 def external_system(connection: dict[str, Any]) -> str:
     """The name a key from this connection is kept under: its own when its config gives one, else its connector."""
-    named = str((connection.get("config") or {}).get("external_system") or "").strip()
+    config = connection.get("config") or {}
+    if connection["kind"] == "api" and config.get("driver") == SAP_DRIVER:
+        try:
+            return source_identity(config)
+        except ValueError as exc:
+            raise ErpError(str(exc)) from None
+    named = str(config.get("external_system") or "").strip()
     return named or f"erp:{connection['kind']}"
 
 
@@ -150,12 +162,27 @@ def set_connection(
     the platform team's act, so the kinds are checked here rather than left to the table's constraint alone."""
     if kind not in ("simulated", "sftp", "api"):
         raise ErpError(f"there is no connector for a {kind} ERP; it is simulated, sftp or api")
-    values = config if config is not None else {}
+    values = dict(config or {})
+    bootstrap_from = values.pop("bootstrap_from", None)
+    if kind == "api" and values.get("driver") == "odoo":
+        try:
+            values = source_config({key: value for key, value in values.items() if key != "checkpoint_generation"})
+        except ValueError as exc:
+            raise ErpError(str(exc)) from None
+        system = OdooErp.system
+    elif kind == "api" and values.get("driver") == SAP_DRIVER:
+        try:
+            source_identity(values)
+        except ValueError as exc:
+            raise ErpError(str(exc)) from None
+        system = SAP_SYSTEM
     if kind == "sftp" and not str(values.get("folder") or "").strip():
         raise ErpError('a folder connection needs the folder the ERP\'s export is dropped in (config: {"folder": ...})')
     row = db.execute(text("select id from erp_connection order by id limit 1")).scalar()
     shown = {"kind": kind, "name": name or DEFAULT_NAME, "system": system or default_system(kind), "config": values}
     if row is None:
+        if values.get("driver") == "odoo":
+            values["checkpoint_generation"] = uuid4().hex
         row = db.execute(
             text(
                 "insert into erp_connection (name, system, kind, schedule, status, config) "
@@ -165,11 +192,24 @@ def set_connection(
         ).scalar_one()
         action, before = "erp.connection", None
     else:
+        db.execute(text("select pg_advisory_xact_lock(hashtext(:key))"), {"key": f"erp-connection:{row}"})
         before = (
             db.execute(text("select name, system, kind, config from erp_connection where id = :i"), {"i": row})
             .mappings()
             .one()
         )
+        previous_config = before["config"] or {}
+        if previous_config.get("driver") == "odoo" or values.get("driver") == "odoo":
+            changed_scope = external_system(dict(before)) != external_system(shown) or previous_config.get(
+                "baseline", ""
+            ) != values.get("baseline", "")
+            if changed_scope:
+                db.execute(text("delete from erp_sync_observation where connection_id = :i"), {"i": row})
+            if values.get("driver") == "odoo":
+                generation = None if changed_scope else previous_config.get("checkpoint_generation")
+                values["checkpoint_generation"] = generation or uuid4().hex
+        if previous_config.get("driver") == SAP_DRIVER or values.get("driver") == SAP_DRIVER:
+            _bootstrap_sap_source(db, actor, int(row), dict(before), shown, bootstrap_from)
         db.execute(
             text(
                 "update erp_connection set name = :n, system = :s, kind = :k, config = cast(:c as jsonb) where id = :i"
@@ -186,6 +226,29 @@ def set_connection(
     db.commit()
     _schedule(db, tenant, int(row))
     return int(row)
+
+
+def _bootstrap_sap_source(
+    db: Session, actor: Actor, connection_id: int, before: dict[str, Any], after: dict[str, Any], confirm: Any
+) -> None:
+    previous, current = external_system(before), external_system(after)
+    if previous == current:
+        return
+    if not db.execute(
+        text("select pg_try_advisory_xact_lock(hashtext(:key))"), {"key": f"erp-connection:{connection_id}"}
+    ).scalar():
+        raise ErpError("An ERP sync is running. Retry the source change after it finishes.")
+    params = {"id": connection_id}
+    used = db.execute(text("select 1 from erp_sync_run where connection_id = :id limit 1"), params).scalar()
+    if used and confirm != previous:
+        raise ErpError(f"Confirm a fresh ERP bootstrap by setting bootstrap_from to {previous}.")
+    if db.execute(
+        text("select 1 from erp_posting where connection_id = :id and status = 'pending' limit 1"), params
+    ).scalar():
+        raise ErpError("Resolve pending ERP postings before changing the SAP source.")
+    db.execute(text("delete from erp_sync_observation where connection_id = :id"), params)
+    db.execute(text("update erp_connection set last_sync_at = null where id = :id"), params)
+    audit.record(db, actor, "erp.source_bootstrap", "erp_connection", connection_id, before=previous, after=current)
 
 
 def _connection(db: Session, connection_id: int | None) -> dict[str, Any]:
@@ -228,6 +291,19 @@ def _connector(db: Session, connection: dict[str, Any]) -> ErpConnector:
             raise ErpError("this folder connection has no folder yet; set one when the connection is made")
         return FolderErp(Path(str(drop)), name=name, system=system)
     if kind == "api":
+        driver = (connection["config"] or {}).get("driver")
+        if driver in ("odoo", SAP_DRIVER):
+            bind = db.get_bind()
+            engine = bind if isinstance(bind, Engine) else bind.engine
+            tenant = tenants.slug_of(str(engine.url.database or ""))
+            if driver == "odoo":
+                return OdooErp(dict(connection["config"]), tenant=tenant, name=name)
+            try:
+                return SapErp(connection["config"], settings=get_settings(), tenant=tenant, name=name)
+            except ValueError as exc:
+                raise ErpError(str(exc)) from None
+        if driver not in (None, "", "rest"):
+            raise ErpError("this ERP API driver is not installed")
         return RestErp(dict(connection["config"] or {}), token=_token(db, connection), name=name, system=system)
     raise ErpError(f"no connector is written for a {kind} ERP yet")
 
@@ -240,7 +316,7 @@ def test_connection(db: Session, connection_id: int | None = None) -> dict[str, 
         return {"ok": False, "message": str(exc), "checked_at": checked_at(), "system": ""}
     try:
         result = _connector(db, connection).test()
-    except ErpError as exc:
+    except (ErpError, ValueError) as exc:
         result = {"ok": False, "message": str(exc), "checked_at": checked_at()}
     return {**result, "system": connection["system"], "display_system": _display(connection)}
 
@@ -291,6 +367,8 @@ def _wanted(connection: dict[str, Any], entities: list[str] | tuple[str, ...] | 
         enabled = config.get("enabled_entities")
         if enabled is not None:
             entities = list(enabled)
+        elif connection["kind"] == "api" and config.get("driver") == SAP_DRIVER:
+            entities = ENTITIES
         elif connection["kind"] == "api":
             entities = list(config.get("entities") or LEGACY_ENTITIES)
         elif connection["kind"] == "simulated":
@@ -299,7 +377,32 @@ def _wanted(connection: dict[str, Any], entities: list[str] | tuple[str, ...] | 
             entities = enabled_entities(Path(str(config.get("folder") or "")))
     if not entities or any(e not in ENTITIES for e in entities):
         raise InvalidSync(f"choose one or more ERP entities from {', '.join(ENTITIES)}")
-    return [e for e in ENTITIES if e in entities]
+    ordered = [e for e in ENTITIES if e in entities]
+    if (connection.get("config") or {}).get("driver") == SAP_DRIVER and {"mrp_results", "erp_purchase_requests"} <= set(
+        ordered
+    ):
+        ordered.remove("erp_purchase_requests")
+        ordered.insert(ordered.index("mrp_results"), "erp_purchase_requests")
+    return ordered
+
+
+def _source_checkpoint(connection: dict[str, Any]) -> str:
+    config = connection.get("config") or {}
+    return json.dumps([external_system(connection), config.get("checkpoint_generation", "")], separators=(",", ":"))
+
+
+def _accepted_cursor(db: Session, connection_id: int, source: str, entity: str) -> str | None:
+    result = db.execute(
+        text(
+            "select entities -> cast(:entity as text) ->> 'cursor' from erp_sync_run "
+            "where connection_id = :connection and status in ('complete', 'partial') "
+            "and entities -> cast(:entity as text) ->> 'checkpoint_source' = :source "
+            "and entities -> cast(:entity as text) ->> 'cursor_accepted' = 'true' "
+            "order by id desc limit 1"
+        ),
+        {"entity": entity, "connection": connection_id, "source": source},
+    ).scalar_one_or_none()
+    return str(result) if result is not None else None
 
 
 def sync(
@@ -334,6 +437,9 @@ def sync(
         for key in (f"erp-connection:{connection_id}", f"erp-source:{system}"):
             if not lock.execute(text("select pg_try_advisory_xact_lock(hashtext(:key))"), {"key": key}).scalar():
                 raise ErpError("an overlapping ERP sync is already running")
+        current = _connection(db, connection_id)
+        if current["kind"] != connection["kind"] or current["config"] != connection["config"]:
+            raise ErpError("the ERP connection changed before the sync started; sync again")
         plan = jobs.policy(db, connection_id)
         inputs = jobs.mrp_inputs(connection)
         modes = {
@@ -364,6 +470,7 @@ def sync(
                 else _start_run(db, actor, connection_id, trigger, now, plan.revision, scheduled_for)
             )
             statuses: dict[str, Any] = previous["entities"] if previous else {}
+            source = _source_checkpoint(connection)
             snapshot = next((value["cursor"] for value in statuses.values() if value.get("cursor")), None)
             for entity in wanted:
                 if entity in statuses:
@@ -371,12 +478,27 @@ def sync(
                 pulled = PullResult(entity, note=reader_error or "", status="failed")
                 try:
                     if connector is not None:
-                        pulled = connector.pull(entity)
+                        if connector.incremental:
+                            pulled = connector.pull_since(entity, _accepted_cursor(db, connection_id, source, entity))
+                        else:
+                            pulled = connector.pull(entity)
                     if pulled.cursor is not None and isinstance(connector, (FolderErp, SimulatedErp)):
                         if snapshot is not None and pulled.cursor != snapshot:
                             raise ValueError("the ERP snapshot changed during the run")
                         snapshot = pulled.cursor
-                    report = _apply_feed(db, actor, entity, pulled, connection_id, run_id, system, tenant, modes, now)
+                    observed = (
+                        datetime.now(UTC)
+                        if clock is None
+                        and (system.startswith("sap:") or (connector is not None and connector.incremental))
+                        else now
+                    )
+                    report = _apply_feed(
+                        db, actor, entity, pulled, connection_id, run_id, system, tenant, modes, observed
+                    )
+                    if connector is not None and connector.incremental:
+                        report["checkpoint_source"] = source
+                        if report["status"] == "complete" and report["cursor"] and not report["cursor_accepted"]:
+                            report.update(status="partial", reason="older ERP snapshot")
                 except Exception as exc:  # noqa: BLE001 - another feed can still be accepted
                     db.rollback()
                     report = {
@@ -385,6 +507,10 @@ def sync(
                         "counts": {outcome: int(outcome == "rejected") for outcome in OUTCOMES},
                     }
                     _save_outcomes(db, run_id, [Outcome(entity, "", "rejected", report["reason"])], pulled.exported_at)
+                if system.startswith("sap:"):
+                    report["source_system"] = system
+                    if report["status"] != "complete":
+                        report["stale"] = True
                 statuses[entity] = report
                 db.execute(
                     text("update erp_sync_run set entities = cast(:e as jsonb) where id = :id"),
@@ -434,6 +560,14 @@ def sync(
             and modes["mrp"] == "local"
             and result["status"] == "complete"
             and all(result["entities"].get(entity, {}).get("status") == "complete" for entity in inputs)
+            and (
+                not system.startswith("sap:")
+                or all(
+                    result["entities"][entity].get("source_system") == system
+                    and not result["entities"][entity].get("stale")
+                    for entity in inputs
+                )
+            )
         ):
             jobs.enqueue_mrp(tenant, result["id"], connection_id, now=now)
         by_entity = result["counts"]
@@ -489,6 +623,7 @@ def _apply_feed(
     source_at = pulled.exported_at
     status: str = pulled.status
     reason = None
+    skipped = False
     if status != "complete":
         reason = pulled.note.removeprefix("missing: ")
         records = [Outcome(entity, "", "rejected", reason)]
@@ -501,6 +636,7 @@ def _apply_feed(
             {"c": connection_id, "e": entity},
         ).scalar()
         if source_at is not None and previous is not None and source_at < previous:
+            skipped = True
             records = [
                 Outcome(entity, entity_import.key_for(entity, row), "ignored", "older ERP snapshot", index)
                 for index, row in enumerate(pulled.rows, 1)
@@ -512,7 +648,7 @@ def _apply_feed(
                 writer.commit()
         if any(record.outcome == "rejected" or record.refusals for record in records):
             status = "partial" if any(record.outcome != "rejected" for record in records) else "failed"
-        else:
+        elif not skipped:
             freshness.record(db, entity, connection_id=connection_id, run_id=run_id, at=source_at or now)
     _save_outcomes(db, run_id, records, source_at)
     state = freshness.state(db, entity, now, connection_id=connection_id, required=True)
@@ -522,6 +658,7 @@ def _apply_feed(
         "reason": reason,
         "source_at": source_at.isoformat() if source_at else None,
         "cursor": pulled.cursor,
+        "cursor_accepted": pulled.cursor is not None and status == "complete" and not skipped,
         "last_synced_at": state.last_synced_at.isoformat() if state.last_synced_at else None,
         "stale": state.stale,
         "threshold_hours": state.threshold_hours,
@@ -581,18 +718,104 @@ def _apply(db: Session, actor: Actor, entity: str, rows: list[dict[str, Any]], c
             Outcome(entity, entity_import.key_for(entity, row), out.outcome, out.reason, index)
             for index, (row, out) in enumerate(zip(rows, _stock(db, actor, rows), strict=True), 1)
         ]
+    if entity == "open_po" and ctx.system.startswith("sap:"):
+        return _sap_orders(db, actor, rows, ctx)
     if entity == "open_po" and ctx.modes["po"] != "off":
         return _orders(db, actor, rows, ctx)
     return entity_import.apply(db, actor, entity, rows, ctx)
+
+
+def _sap_orders(db: Session, actor: Actor, rows: list[dict[str, Any]], ctx: ImportContext) -> list[Outcome]:
+    groups: dict[str, list[tuple[int, dict[str, Any]]]] = defaultdict(list)
+    for index, row in enumerate(rows, 1):
+        groups[row["po_no"]].append((index, row))
+    outcomes: list[Outcome] = []
+    for number, group in groups.items():
+        local = external_ref.resolve(db, "po", ctx.system, number)
+        try:
+            actions = _sap_order_group(db, actor, group, ctx, local)
+        except ValueError as exc:
+            actions = [("rejected", str(exc))] * len(group)
+        outcomes.extend(
+            Outcome("open_po", entity_import.key_for("open_po", row), status, reason, index)
+            for (index, row), (status, reason) in zip(group, actions, strict=True)
+        )
+    return sorted(outcomes, key=lambda r: r.row_no or 0)
+
+
+def _sap_order_group(
+    db: Session, actor: Actor, group: list[tuple[int, dict[str, Any]]], ctx: ImportContext, local: str | None
+) -> list[tuple[str, str | None]]:
+    rows = [row for _, row in group]
+    active = [row for row in rows if row["status"] in open_orders.ACKNOWLEDGED]
+    if ctx.modes["po"] != "off":
+        if local:
+            for row in rows:
+                _check_sap_order_balance(db, ctx.system, local, row)
+        elif active:
+            if len(active) != len(rows):
+                raise ValueError("Reconcile mixed open and closed SAP order items before importing the order.")
+            if open_orders._exists(db, rows[0]["po_no"]):
+                raise ValueError("Link this SAP order to the existing platform number before importing it.")
+            to_write = [{**row, "qty": row["ordered_qty"]} if ctx.modes["receipt"] == "erp" else row for row in rows]
+            for row in to_write:
+                open_orders._check(db, row)
+            written = open_orders.record(db, actor, to_write, system=ctx.system)
+            if written.rejected:
+                raise ValueError(written.rejected[0][1])
+    return [
+        (entity_import.observe(db, actor, "open_po", external_ref.sap_po_line_key(row), row, ctx), None) for row in rows
+    ]
+
+
+def _check_sap_order_balance(db: Session, system: str, local: str, row: dict[str, Any]) -> None:
+    native = external_ref.sap_po_line_number(row.get("po_line_no"))
+    line = external_ref.resolve_po_line(db, system, row["po_no"], native, local)
+    stored = (
+        db.execute(
+            text(
+                "select p.supplier_code, p.ship_to_location, l.item_code, l.qty, l.received_qty, l.uom, l.unit_price, "
+                "coalesce(l.promised_date, l.need_by) as due, l.status "
+                "from po p join po_line l on l.po_no = p.no where p.no = :no and l.line_no = :line"
+            ),
+            {"no": local, "line": line},
+        )
+        .mappings()
+        .first()
+    )
+    if stored is None:
+        raise ValueError("The SAP purchase order item does not match a linked platform order line.")
+    expected = (row["supplier_code"], row["location_code"], row["item_code"], row["uom"], row["price"])
+    actual = tuple(stored[key] for key in ("supplier_code", "ship_to_location", "item_code", "uom", "unit_price"))
+    if expected != actual or row["promised_date"] != (stored["due"].isoformat() if stored["due"] else None):
+        raise ValueError("The linked SAP purchase order differs from the platform order. Reconcile the order.")
+    outstanding = (
+        Decimal(0)
+        if stored["status"] in {"closed", "cancelled", "short_closed"}
+        else max(Decimal(0), stored["qty"] - stored["received_qty"])
+    )
+    if row["qty"] != outstanding:
+        raise ValueError("SAP reports a different outstanding order quantity. Reconcile receipts or short closure.")
 
 
 def _orders(db: Session, actor: Actor, rows: list[dict[str, Any]], ctx: ImportContext) -> list[Outcome]:
     by_order: dict[str, list[tuple[int, dict[str, Any]]]] = defaultdict(list)
     for index, row in enumerate(rows, 1):
         by_order[_text(row, "po_no")].append((index, row))
-    results = []
+    results: list[Outcome] = []
     observations: list[tuple[int, dict[str, Any], str | None]] = []
     for group in by_order.values():
+        if ctx.system.startswith("erp:odoo:"):
+            try:
+                with db.begin_nested():
+                    outcomes = open_orders.record_odoo(db, actor, [row for _, row in group], system=ctx.system)
+            except ValueError as exc:
+                outcomes = [("rejected", str(exc)) for _ in group]
+            results.extend(
+                Outcome("open_po", entity_import.key_for("open_po", row), status, reason, index)
+                for (index, row), (status, reason) in zip(group, outcomes, strict=True)
+            )
+            continue
         valid = []
         for index, row in group:
             try:
@@ -700,7 +923,8 @@ def _bom(db: Session, actor: Actor, rows: list[dict[str, Any]]) -> list[Outcome]
 
 
 def _text(row: dict[str, Any], name: str) -> str:
-    return str(row.get(name) or "").strip()
+    value = row.get(name)
+    return "" if value is None else str(value).strip()
 
 
 def _quantity(value: str, name: str) -> Decimal:

@@ -25,7 +25,7 @@ from p2p.erp.base import Document, PostingUnsupported
 from p2p.erp.rest import RestErp
 from p2p.formulas.calendar import business_now
 from p2p.main import app
-from p2p.orders import versions
+from p2p.orders import autopilot_release, versions
 from p2p.platform import routing, users
 from p2p.platform.sod import user
 
@@ -354,6 +354,50 @@ def test_a_document_is_posted_once_and_only_with_the_erps_number(shop: Shop) -> 
     shop.db.commit()
     with pytest.raises(outbound.PostingError, match="only an approved order is posted"):
         outbound.submit(shop.db, user(shop.admin), "PO-DRAFT", tenant=shop.slug)
+
+
+def test_replayed_posting_attaches_to_the_release_and_claims_only_when_sent(shop: Shop) -> None:
+    shop.taxed()
+    _files(shop.folder, pos=OPEN_POS)
+    shop.sync(entities=["open_po"])
+    now = business_now()
+    shop.db.execute(
+        text("""
+            insert into autopilot_po_release
+                (po_no, version, case_keys, basis, policy_revision, drafted_at, available_at, state)
+            values ('PO-9001', 1, '{}', '{}', 1, :now, :now, 'held')
+        """),
+        {"now": now},
+    )
+    posting_id = shop.db.execute(
+        text("""
+            insert into erp_posting (connection_id, entity, document_no, version, idempotency_key, status, system)
+            select id, 'po', 'PO-9001', 1, :key, 'pending', :system from erp_connection returning id
+        """),
+        {"key": outbound.key_of("PO-9001", 1), "system": outbound.external_system(outbound._connection(shop.db))},
+    ).scalar_one()
+    autopilot_release.associate(shop.db, "erp", str(posting_id), ["request:legacy"])
+    shop.db.commit()
+
+    with pytest.raises(outbound.PostingError, match="release does not permit"):
+        outbound.submit(shop.db, user(shop.admin), "PO-9001", tenant=shop.slug, now=now)
+    shop.db.execute(text("update autopilot_po_release set state = 'sent' where po_no = 'PO-9001'"))
+    shop.db.commit()
+
+    pending = outbound.submit(shop.db, user(shop.admin), "PO-9001", tenant=shop.slug, now=now)
+    assert pending["id"] == posting_id and pending["attempts"] == 0
+    linked = autopilot_release.intent(shop.db, "erp", str(posting_id))
+    assert linked and (linked["po_no"], linked["version"], linked["claimed_at"]) == ("PO-9001", 1, None)
+    assert _posted_in_the_erp(shop) == []
+
+    posted = outbound.attempt(shop.db, user(shop.admin), posting_id, tenant=shop.slug, now=now)
+    assert posted["status"] == "posted"
+    assert outbound.submit(shop.db, user(shop.admin), "PO-9001", tenant=shop.slug, now=now) == posted
+    assert len(_posted_in_the_erp(shop)) == 1
+    assert (
+        shop.db.execute(text("select count(*) from audit_event where action = 'autopilot.outbound_claim'")).scalar()
+        == 1
+    )
 
 
 def test_a_posting_that_cannot_go_waits_longer_then_leaves_a_case(shop: Shop) -> None:

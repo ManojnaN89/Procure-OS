@@ -12,6 +12,7 @@ Nothing here posts by itself: an order is submitted by a person (`POST /api/erp/
 posting which is due.
 """
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -19,15 +20,20 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from p2p.agents.autopilot_policy import business_date, policy_in_force
 from p2p.erp import external_ref
 from p2p.erp.base import Document, ErpConnector, PostingUnsupported
-from p2p.orders import versions
+from p2p.erp.sap import SapErp
+from p2p.erp.sap_posting import PostingReview, VerifiedOrder
+from p2p.orders import autopilot_release, versions
 from p2p.platform import audit
+from p2p.platform.outbox import tenant_of
 from p2p.platform.sod import Actor
 
 ENTITY = "po"
 MAX_ATTEMPTS = 5
 POSTABLE = ("approved", "sent", "acknowledged", "part_received", "received", "closed")
+SAP_CREATE_INTENT = "SAP order creation started. Check the SAP reference before another attempt."
 
 
 class PostingError(Exception):
@@ -89,8 +95,9 @@ def _connection(db: Session) -> dict[str, Any]:
 
 def external_system(connection: dict[str, Any]) -> str:
     """The name a key from this system is kept under: the connection's own when it gives one, else its connector."""
-    named = str((connection.get("config") or {}).get("external_system") or "").strip()
-    return named or f"erp:{connection['kind']}"
+    from p2p.erp.sync import external_system as source
+
+    return source(connection)
 
 
 def _current_version(db: Session, po_no: str) -> int:
@@ -98,6 +105,55 @@ def _current_version(db: Session, po_no: str) -> int:
     if found is None:
         raise PostingError(f"{po_no} has no version to post")
     return int(found)
+
+
+def _local_stage(db: Session, now: datetime) -> None:
+    if policy_in_force(db, business_date(now)).po_mode != "local":
+        raise PostingError("The purchase order stage is not owned locally")
+
+
+def _locked_head(db: Session, po_no: str) -> dict[str, Any] | None:
+    head = (
+        db.execute(text("select status, version, approved_version from po where no = :n for update"), {"n": po_no})
+        .mappings()
+        .first()
+    )
+    return dict(head) if head else None
+
+
+def _postable(db: Session, po_no: str, head: dict[str, Any] | None, version: int | None) -> tuple[int, bool]:
+    if head is None:
+        raise PostingError(f"there is no order {po_no}")
+    if head["status"] not in POSTABLE:
+        raise PostingError(f"{po_no} is {head['status']}: only an approved order is posted to the ERP")
+    current = _current_version(db, po_no)
+    number = version if version is not None else current
+    if number != current or number != head["version"]:
+        raise PostingError("Only the current PO version can be posted")
+    release = autopilot_release.find(db, po_no, number)
+    if release and release["state"] not in {"awaiting_approval", "releasing", "sent"}:
+        raise PostingError("The Autopilot release does not permit posting")
+    return number, release is not None
+
+
+def _odoo_approval(head: dict[str, Any] | None, number: int) -> None:
+    if head is None or head["approved_version"] != number:
+        raise PostingError("Only the current approved platform order version can be mirrored to Odoo.")
+
+
+def _associate(
+    db: Session, posting_id: int, cases: list[str], po_no: str, number: int, has_release: bool
+) -> dict[str, Any] | None:
+    ref = str(posting_id)
+    entry = autopilot_release.intent(db, "erp", ref)
+    needs_link = entry is None and (cases or has_release)
+    needs_release = has_release and entry is not None and entry["po_no"] is None and entry["claimed_at"] is None
+    if needs_link or needs_release:
+        autopilot_release.associate(
+            db, "erp", ref, cases, po_no=po_no if has_release else None, version=number if has_release else None
+        )
+        entry = autopilot_release.intent(db, "erp", ref)
+    return entry
 
 
 def submit(
@@ -111,62 +167,52 @@ def submit(
 ) -> dict[str, Any]:
     """Post one version of one order, or hand back the posting that already is it. Commits."""
     now = now or datetime.now(UTC)
-    from p2p.agents.autopilot_policy import business_date, policy_in_force
-    from p2p.orders import autopilot_release
-
     cases = autopilot_release.po_cases(db, po_no)
     autopilot_release.lock_cases(db, cases)
-    if policy_in_force(db, business_date(now)).po_mode != "local":
-        raise PostingError("The purchase order stage is not owned locally")
-    head = db.execute(text("select status from po where no = :n for update"), {"n": po_no}).mappings().first()
-    if head is None:
-        raise PostingError(f"there is no order {po_no}")
-    if str(head["status"]) not in POSTABLE:
-        raise PostingError(f"{po_no} is {head['status']}: only an approved order is posted to the ERP")
+    _local_stage(db, now)
+    head = _locked_head(db, po_no)
+    number, has_release = _postable(db, po_no, head, version)
     connection = _connection(db)
-    number = version or _current_version(db, po_no)
-    current = _current_version(db, po_no)
-    if number != current:
-        raise PostingError("Only the current PO version can be posted")
-    release = autopilot_release.find(db, po_no, number)
-    if release and release["state"] not in {"awaiting_approval", "releasing", "sent"}:
-        raise PostingError("The Autopilot release does not permit posting")
-    versions.snapshot_of(db, po_no, number)  # refuses a version the order does not have
-    existing = (
-        db.execute(
-            text(
-                "select * from erp_posting where connection_id = :c and entity = :e "
-                "and document_no = :d and version = :v"
-            ),
-            {"c": connection["id"], "e": ENTITY, "d": po_no, "v": number},
+    if connection["config"].get("driver") == "odoo":
+        _odoo_approval(head, number)
+    versions.snapshot_of(db, po_no, number)
+    params = {"c": connection["id"], "e": ENTITY, "d": po_no, "v": number, "k": key_of(po_no, number)}
+
+    def existing_posting() -> Posting | None:
+        existing = (
+            db.execute(
+                text(
+                    "select * from erp_posting where idempotency_key = :k or "
+                    "(connection_id = :c and entity = :e and document_no = :d and version = :v) "
+                    "order by (idempotency_key = :k) desc limit 1"
+                ),
+                params,
+            )
+            .mappings()
+            .one_or_none()
         )
-        .mappings()
-        .first()
-    )
-    if existing is not None:
-        return _shown(_as_posting(dict(existing)))
-    made = db.execute(
-        text(
-            "insert into erp_posting (connection_id, entity, document_no, version, idempotency_key, status, system) "
-            "values (:c, :e, :d, :v, :k, 'pending', :s) returning id"
-        ),
-        {
-            "c": connection["id"],
-            "e": ENTITY,
-            "d": po_no,
-            "v": number,
-            "k": key_of(po_no, number),
-            "s": external_system(connection),
-        },
-    ).scalar_one()
-    autopilot_release.associate(
-        db,
-        "erp",
-        str(made),
-        cases,
-        po_no=po_no if release else None,
-        version=number if release else None,
-    )
+        return _as_posting(dict(existing)) if existing is not None else None
+
+    posting = existing_posting()
+    if posting is None:
+        made = db.execute(
+            text(
+                "insert into erp_posting (connection_id, entity, document_no, version, idempotency_key, status, system) "
+                "values (:c, :e, :d, :v, :k, 'pending', :s) on conflict do nothing returning id"
+            ),
+            {**params, "s": external_system(connection)},
+        ).scalar_one_or_none()
+        if made is None:
+            posting = existing_posting()
+    else:
+        made = None
+    if posting is not None:
+        _associate(db, posting.id, cases, po_no, number, has_release)
+        db.commit()
+        return _shown(posting)
+    if made is None:
+        raise PostingError("The posting conflicted with a row that could not be found")
+    _associate(db, int(made), cases, po_no, number, has_release)
     audit.record(
         db, actor, "erp.posting", ENTITY, po_no,
         after={"version": number, "connection": connection["id"], "key": key_of(po_no, number)},
@@ -180,21 +226,32 @@ def attempt(
     db: Session, actor: Actor, posting_id: int, *, tenant: str | None = None, now: datetime | None = None
 ) -> dict[str, Any]:
     """Make one attempt: the ERP's own number on success, else a counted failure and a later try. Commits."""
-    now = now or datetime.now(UTC)
-    from p2p.agents.autopilot_policy import business_date, policy_in_force
-    from p2p.orders import autopilot_release
-    from p2p.platform.outbox import tenant_of
-
-    entry = autopilot_release.intent(db, "erp", str(posting_id))
-    if entry:
-        autopilot_release.lock_cases(db, entry["case_keys"])
-        entry = autopilot_release.intent(db, "erp", str(posting_id))
-    if policy_in_force(db, business_date(now)).po_mode != "local":
-        raise PostingError("The purchase order stage is not owned locally")
-    row = db.execute(text("select * from erp_posting where id = :i for update"), {"i": posting_id}).mappings().first()
-    if row is None:
+    source = db.execute(
+        text("select system, connection_id, document_no from erp_posting where id = :id"), {"id": posting_id}
+    ).first()
+    if source is None:
         raise PostingError("there is no such posting")
-    posting = _as_posting(dict(row))
+    if not source.system.startswith("sap:"):
+        return _attempt(db, actor, posting_id, source.document_no, tenant=tenant, now=now)
+    # A dedicated lock survives the commit that journals the create intent, and serializes different PO versions.
+    with db.get_bind().engine.begin() as lock:
+        lock.execute(
+            text("select pg_advisory_xact_lock(hashtext(:key))"), {"key": f"erp-connection:{source.connection_id}"}
+        )
+        return _attempt(db, actor, posting_id, source.document_no, tenant=tenant, now=now)
+
+
+def _attempt(
+    db: Session, actor: Actor, posting_id: int, po_no: str, *, tenant: str | None, now: datetime | None
+) -> dict[str, Any]:
+    now = now or datetime.now(UTC)
+    cases = autopilot_release.po_cases(db, po_no)
+    intent = autopilot_release.intent(db, "erp", str(posting_id))
+    lock_keys = sorted(set(cases) | set(intent["case_keys"])) if intent else cases
+    autopilot_release.lock_cases(db, lock_keys)
+    _local_stage(db, now)
+    head = _locked_head(db, po_no)
+    posting = _again(db, posting_id, lock=True)
     if posting.status == "posted":
         return _shown(posting)  # the number it already has is the answer; the ERP is not asked twice
     if posting.status == "failed":
@@ -206,24 +263,140 @@ def attempt(
             f"posting {posting.document_no} v{posting.version} waits until "
             f"{posting.next_attempt_at.isoformat(timespec='minutes')} after {posting.attempts} failed attempts"
         )
-    connector = _connector(db, posting.connection_id)
-    try:
-        document = Document(
-            ENTITY, posting.document_no, posting.version, _payload(db, posting.document_no, posting.version)
-        )
-        if entry and entry["po_no"] and entry["claimed_at"] is None:
-            if not autopilot_release.claim(db, tenant or tenant_of(db), entry, now):
-                db.commit()
-                raise PostingError("Autopilot refused this ERP handoff")
+    number, has_release = _postable(db, po_no, head, posting.version)
+    if posting.system.startswith("erp:odoo:"):
+        _odoo_approval(head, number)
+    entry = _associate(db, posting.id, cases, po_no, number, has_release)
+
+    def claim_handoff() -> bool:
+        if entry is None or entry["po_no"] is None or entry["claimed_at"] is not None:
+            return False
+        if not autopilot_release.claim(db, tenant or tenant_of(db), entry, now):
             db.commit()
-        erp_number = connector.post(document)
-        _posted(db, actor, posting, erp_number, tenant=tenant)
+            raise autopilot_release.ReleaseError("Autopilot refused this ERP handoff")
+        return True
+
+    try:
+        from p2p.erp.sync import ErpError
+
+        try:
+            connector = _connector(db, posting.connection_id, posting.system)
+        except PostingError:
+            if posting.system.startswith("sap:"):
+                raise PostingReview(
+                    "The SAP source changed. Reconcile the posting with the source that accepted it."
+                ) from None
+            raise
+        except ErpError as exc:
+            if posting.system.startswith("sap:"):
+                raise PostingReview(str(exc)) from None
+            raise
+        if isinstance(connector, SapErp):
+            verified = _post_sap(db, actor, posting, connector, claim_handoff=claim_handoff)
+            try:
+                with db.begin_nested():
+                    _posted(db, actor, posting, verified.number, tenant=tenant)
+                    for native, local in verified.lines.items():
+                        external_ref.remember(
+                            db,
+                            actor,
+                            entity="po_line",
+                            system=posting.system,
+                            external_key=external_ref.po_line_key(verified.number, int(native)),
+                            internal_id=external_ref.po_line_key(posting.document_no, int(local)),
+                        )
+            except external_ref.ExternalRefError:
+                raise PostingReview(
+                    "The native SAP order is already linked to another order. Review the link."
+                ) from None
+        elif posting.system.startswith("sap:"):
+            raise PostingReview("The SAP source changed. Reconcile the posting with the source that accepted it.")
+        else:
+            document = Document(
+                ENTITY,
+                posting.document_no,
+                posting.version,
+                _payload(db, posting.document_no, posting.version, odoo=posting.system.startswith("erp:odoo:")),
+            )
+            if claim_handoff():
+                db.commit()
+                # Keep the claim durable, then recheck the order and serialize the transport on its posting row.
+                autopilot_release.lock_cases(db, lock_keys)
+                current_head = _locked_head(db, po_no)
+                if (latest := _again(db, posting.id, lock=True)) != posting:
+                    db.commit()
+                    return _shown(latest)
+                _local_stage(db, now)
+                _postable(db, po_no, current_head, number)
+                if posting.system.startswith("erp:odoo:"):
+                    _odoo_approval(current_head, number)
+            erp_number = connector.post(document)
+            _posted(db, actor, posting, erp_number, tenant=tenant)
         db.commit()
         return _shown(_again(db, posting.id))
-    except (PostingUnsupported, ValueError) as exc:
-        _failed(db, actor, posting, str(exc), tenant=tenant, now=now)
+    except autopilot_release.ReleaseError as exc:
+        raise PostingError(str(exc)) from exc
+    except PostingReview as exc:
+        _failed(db, actor, posting, str(exc), tenant=tenant, now=now, review=True)
         db.commit()
         return _shown(_again(db, posting.id))
+    except (PostingError, PostingUnsupported, ValueError) as exc:
+        _failed(
+            db,
+            actor,
+            posting,
+            str(exc),
+            tenant=tenant,
+            now=now,
+            review=posting.last_error == SAP_CREATE_INTENT,
+        )
+        db.commit()
+        return _shown(_again(db, posting.id))
+
+
+def _post_sap(
+    db: Session, actor: Actor, posting: Posting, connector: SapErp, *, claim_handoff: Callable[[], bool]
+) -> VerifiedOrder:
+    if connector.posting_problem:
+        raise PostingUnsupported(connector.posting_problem)
+    if posting.system != connector.source:
+        raise PostingReview("The SAP source changed. Reconcile the posting with the source that accepted it.")
+    params = {"no": posting.document_no, "version": posting.version, "source": posting.system}
+    approval = db.execute(
+        text("select snapshot from po_approved_version where po_no = :no and version = :version"), params
+    ).scalar()
+    if not approval:
+        raise PostingReview("Post an immutable purchase order version that was explicitly approved.")
+    if db.execute(
+        text(
+            "select 1 from erp_posting where document_no = :no and system = :source and version <> :version "
+            "and (status = 'posted' or last_error = :intent or exists ("
+            "select 1 from audit_event a where a.entity = 'erp_posting' and a.entity_id = erp_posting.id::text "
+            "and a.action in ('erp.sap_create_intent', 'erp.sap_posting_review'))) limit 1"
+        ),
+        {**params, "intent": SAP_CREATE_INTENT},
+    ).scalar():
+        raise PostingReview("A different PO version was sent to SAP. Agree the amendment before posting.")
+
+    def before_create() -> None:
+        claim_handoff()
+        db.execute(
+            text("update erp_posting set last_error = :e where id = :id"), {"e": SAP_CREATE_INTENT, "id": posting.id}
+        )
+        audit.record(
+            db,
+            actor,
+            "erp.sap_create_intent",
+            "erp_posting",
+            posting.id,
+            after={"document_no": posting.document_no, "version": posting.version},
+        )
+        db.commit()
+
+    approved = Document(ENTITY, posting.document_no, posting.version, {"document": approval})
+    return connector.verify_posting(
+        approved, reconcile_only=posting.last_error == SAP_CREATE_INTENT, before_create=before_create
+    )
 
 
 def run_due(
@@ -250,17 +423,28 @@ def run_due(
     return out
 
 
-def _connector(db: Session, connection_id: int) -> ErpConnector:
+def _connector(db: Session, connection_id: int, expected_system: str) -> ErpConnector:
     from p2p.erp import sync as syncing  # noqa: PLC0415 - the sync owns how a connection becomes a reader
 
     connection = syncing._connection(db, connection_id)  # noqa: SLF001 - the one reader of a connection row
+    if external_system(connection) != expected_system:
+        raise PostingError("the ERP source changed after this purchase order was queued; review the posting")
     return syncing._connector(db, connection)  # noqa: SLF001
 
 
-def _payload(db: Session, po_no: str, version: int) -> dict[str, Any]:
+def _payload(db: Session, po_no: str, version: int, *, odoo: bool = False) -> dict[str, Any]:
     """What the ERP is given: the order as that version says it, from the version's own snapshot."""
     snapshot = versions.snapshot_of(db, po_no, version)
-    return {"document": snapshot.as_json()}
+    document = snapshot.as_json()
+    if odoo:
+        ordered = db.execute(
+            text(
+                "select (made_at at time zone 'Asia/Kolkata')::date from po_version where po_no = :p and version = :v"
+            ),
+            {"p": po_no, "v": version},
+        ).scalar_one()
+        document.update(currency="INR", ordered_on=ordered.isoformat())
+    return {"document": document}
 
 
 def _posted(db: Session, actor: Actor, posting: Posting, erp_number: str, *, tenant: str | None) -> None:
@@ -292,10 +476,17 @@ def _posted(db: Session, actor: Actor, posting: Posting, erp_number: str, *, ten
 
 
 def _failed(
-    db: Session, actor: Actor, posting: Posting, error: str, *, tenant: str | None, now: datetime | None
+    db: Session,
+    actor: Actor,
+    posting: Posting,
+    error: str,
+    *,
+    tenant: str | None,
+    now: datetime | None,
+    review: bool = False,
 ) -> None:
     attempts = posting.attempts + 1
-    gave_up = attempts >= MAX_ATTEMPTS
+    gave_up = review or attempts >= MAX_ATTEMPTS
     when = None if gave_up else (now or datetime.now(UTC)) + backoff(attempts)
     db.execute(
         text("update erp_posting set status = :s, attempts = :a, next_attempt_at = :w, last_error = :e where id = :i"),
@@ -306,6 +497,8 @@ def _failed(
         after={"version": posting.version, "attempt": attempts, "gave_up": gave_up, "next_attempt_at": str(when)},
         reason=error,
     )  # fmt: skip
+    if review and posting.system.startswith("sap:"):
+        audit.record(db, actor, "erp.sap_posting_review", "erp_posting", posting.id, reason=error)
     if gave_up and tenant:
         _case(db, posting, error, tenant)
     elif when is not None and tenant:
@@ -340,8 +533,9 @@ def _case(db: Session, posting: Posting, error: str, tenant: str) -> None:
     )  # fmt: skip
 
 
-def _again(db: Session, posting_id: int) -> Posting:
-    row = db.execute(text("select * from erp_posting where id = :i"), {"i": posting_id}).mappings().one()
+def _again(db: Session, posting_id: int, *, lock: bool = False) -> Posting:
+    sql = "select * from erp_posting where id = :i for update" if lock else "select * from erp_posting where id = :i"
+    row = db.execute(text(sql), {"i": posting_id}).mappings().one()
     return _as_posting(dict(row))
 
 
