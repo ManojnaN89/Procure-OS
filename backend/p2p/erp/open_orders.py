@@ -119,7 +119,7 @@ def record(
             )
             continue
         try:
-            _write(db, actor, ours, lines)
+            _write(db, actor, ours, lines, system)
             external_ref.remember(
                 db, actor, entity="po", system=system, external_key=po_no, internal_id=ours, label=po_no
             )
@@ -249,6 +249,8 @@ def _check(db: Session, row: dict[str, Any]) -> None:
             f"status '{status}' must be acknowledged: only an order the supplier has confirmed is incoming supply"
         )
     _line(db, row)
+    if row.get("po_line_no") is not None:
+        _line_number(row, 0)
 
 
 # ---- writing one order ------------------------------------------------------------------------------------------
@@ -258,7 +260,16 @@ def _exists(db: Session, po_no: str) -> bool:
     return db.execute(text("select 1 from po where no = :n"), {"n": po_no}).first() is not None
 
 
-def _write(db: Session, actor: Actor, po_no: str, rows: list[dict[str, Any]]) -> None:
+def _line_number(row: dict[str, Any], ordinal: int) -> int:
+    value = row.get("po_line_no")
+    if value is None:
+        return ordinal
+    if not str(value).isascii() or not str(value).isdigit() or not 0 < int(value) <= 99999:
+        raise ValueError("The ERP purchase order item number must be a positive five-digit number.")
+    return int(value)
+
+
+def _write(db: Session, actor: Actor, po_no: str, rows: list[dict[str, Any]], system: str) -> None:
     """One acknowledged order: the ERP's number, its supplier and delivery place, its lines and their tax."""
     supplier = _supplier(db, _text(rows[0], "supplier_code"))
     location = _text(rows[0], "location_code")
@@ -284,6 +295,10 @@ def _write(db: Session, actor: Actor, po_no: str, rows: list[dict[str, Any]]) ->
 
     today = business_today()
     lines = [_line(db, row) for row in rows]
+    line_numbers = [_line_number(row, index) for index, row in enumerate(rows, 1)]
+    if len(set(line_numbers)) != len(line_numbers):
+        raise ValueError("The ERP order repeats a purchase order item number.")
+    source = system if system.startswith("sap:") else SOURCE_REF
     amounts: list[LineAmounts] = []
     rates: list[Decimal] = []
     for line in lines:
@@ -320,7 +335,7 @@ def _write(db: Session, actor: Actor, po_no: str, rows: list[dict[str, Any]]) ->
             "note": NOTE,
         },
     )
-    for line_no, (line, rate, amount) in enumerate(zip(lines, rates, amounts, strict=True), start=1):
+    for line_no, line, rate, amount in zip(line_numbers, lines, rates, amounts, strict=True):
         db.execute(
             text(
                 "insert into po_line (po_no, line_no, request_no, request_line_no, item_code, description, qty, uom, "
@@ -345,7 +360,7 @@ def _write(db: Session, actor: Actor, po_no: str, rows: list[dict[str, Any]]) ->
                 "sg": amount.sgst,
                 "ig": amount.igst,
                 "promised": line.promised,
-                "ref": SOURCE_REF,
+                "ref": source,
             },
         )
         # the line's one source, under the ERP's order number where a request number would be (as the line itself)
@@ -354,7 +369,7 @@ def _write(db: Session, actor: Actor, po_no: str, rows: list[dict[str, Any]]) ->
                 "insert into po_line_source (po_no, po_line_no, request_no, request_line_no, qty, need_by, source_ref) "
                 "values (:po, :n, :po, :n, :q, :need, :ref)"
             ),
-            {"po": po_no, "n": line_no, "q": line.qty, "need": line.promised, "ref": SOURCE_REF},
+            {"po": po_no, "n": line_no, "q": line.qty, "need": line.promised, "ref": source},
         )
     # the order's version, so its document and history read like any other order's
     versions.record(db, po_no, made_by=MADE_BY, reason=NOTE)
@@ -372,7 +387,7 @@ def _write(db: Session, actor: Actor, po_no: str, rows: list[dict[str, Any]]) ->
             "tax": str(totals.cgst + totals.sgst + totals.igst),
             "total": str(totals.total),
             "status": "acknowledged",
-            "source": SOURCE_REF,
+            "source": source,
         },
         reason=NOTE,
     )  # fmt: skip

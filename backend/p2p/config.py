@@ -30,6 +30,13 @@ class Settings(BaseSettings):
     anthropic_api_key: str = ""
     openrouter_api_key: str = ""
     nvidia_api_key: str = ""
+    sap_sandbox_api_key: str = ""
+    sap_sandbox_source: str = ""
+    sap_test_source: str = ""
+    sap_test_user: str = ""
+    sap_test_password: str = ""
+    sap_test_bearer_token: str = ""
+    sap_test_posting_source: str = ""
     model_limits: str = (
         ""  # JSON: {"provider/model": {"rpm": 30, "tpm": 8000, "rpd": 1000}}; empty means the defaults in the gateway
     )

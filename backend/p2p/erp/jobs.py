@@ -239,8 +239,12 @@ def _run_mrp(ctx: worker.JobContext) -> None:
         day = business_today()
         if run is None or run["mrp_completed"] or autopilot.stage_mode(db, "mrp", day) != "local":
             return
-        inputs = mrp_inputs(syncing._connection(db, connection_id))
+        connection = syncing._connection(db, connection_id)
+        inputs = mrp_inputs(connection)
         if run["status"] != "complete" or any(run["entities"].get(e, {}).get("status") != "complete" for e in inputs):
+            return
+        source = syncing.external_system(connection)
+        if source.startswith("sap:") and any(run["entities"][e].get("source_system") != source for e in inputs):
             return
         facts = [
             {

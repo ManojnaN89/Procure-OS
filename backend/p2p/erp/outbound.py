@@ -21,6 +21,8 @@ from sqlalchemy.orm import Session
 
 from p2p.erp import external_ref
 from p2p.erp.base import Document, ErpConnector, PostingUnsupported
+from p2p.erp.sap import SapErp
+from p2p.erp.sap_posting import PostingReview, VerifiedOrder
 from p2p.orders import versions
 from p2p.platform import audit
 from p2p.platform.sod import Actor
@@ -28,6 +30,7 @@ from p2p.platform.sod import Actor
 ENTITY = "po"
 MAX_ATTEMPTS = 5
 POSTABLE = ("approved", "sent", "acknowledged", "part_received", "received", "closed")
+SAP_CREATE_INTENT = "SAP order creation started. Check the SAP reference before another attempt."
 
 
 class PostingError(Exception):
@@ -89,8 +92,9 @@ def _connection(db: Session) -> dict[str, Any]:
 
 def external_system(connection: dict[str, Any]) -> str:
     """The name a key from this system is kept under: the connection's own when it gives one, else its connector."""
-    named = str((connection.get("config") or {}).get("external_system") or "").strip()
-    return named or f"erp:{connection['kind']}"
+    from p2p.erp.sync import external_system as source
+
+    return source(connection)
 
 
 def _current_version(db: Session, po_no: str) -> int:
@@ -135,7 +139,7 @@ def submit(
     made = db.execute(
         text(
             "insert into erp_posting (connection_id, entity, document_no, version, idempotency_key, status, system) "
-            "values (:c, :e, :d, :v, :k, 'pending', :s) returning id"
+            "values (:c, :e, :d, :v, :k, 'pending', :s) on conflict do nothing returning id"
         ),
         {
             "c": connection["id"],
@@ -145,7 +149,14 @@ def submit(
             "k": key_of(po_no, number),
             "s": external_system(connection),
         },
-    ).scalar_one()
+    ).scalar_one_or_none()
+    if made is None:
+        existing = (
+            db.execute(text("select * from erp_posting where idempotency_key = :key"), {"key": key_of(po_no, number)})
+            .mappings()
+            .one()
+        )
+        return _shown(_as_posting(dict(existing)))
     audit.record(
         db, actor, "erp.posting", ENTITY, po_no,
         after={"version": number, "connection": connection["id"], "key": key_of(po_no, number)},
@@ -159,6 +170,20 @@ def attempt(
     db: Session, actor: Actor, posting_id: int, *, tenant: str | None = None, now: datetime | None = None
 ) -> dict[str, Any]:
     """Make one attempt: the ERP's own number on success, else a counted failure and a later try. Commits."""
+    source = db.execute(
+        text("select system, connection_id from erp_posting where id = :id"), {"id": posting_id}
+    ).first()
+    if source is None or not source.system.startswith("sap:"):
+        return _attempt(db, actor, posting_id, tenant=tenant, now=now)
+    # A dedicated lock survives the commit that journals the create intent, and serializes different PO versions.
+    with db.get_bind().engine.begin() as lock:
+        lock.execute(
+            text("select pg_advisory_xact_lock(hashtext(:key))"), {"key": f"erp-connection:{source.connection_id}"}
+        )
+        return _attempt(db, actor, posting_id, tenant=tenant, now=now)
+
+
+def _attempt(db: Session, actor: Actor, posting_id: int, *, tenant: str | None, now: datetime | None) -> dict[str, Any]:
     now = now or datetime.now(UTC)
     row = db.execute(text("select * from erp_posting where id = :i for update"), {"i": posting_id}).mappings().first()
     if row is None:
@@ -175,19 +200,101 @@ def attempt(
             f"posting {posting.document_no} v{posting.version} waits until "
             f"{posting.next_attempt_at.isoformat(timespec='minutes')} after {posting.attempts} failed attempts"
         )
-    connector = _connector(db, posting.connection_id)
     try:
-        document = Document(
-            ENTITY, posting.document_no, posting.version, _payload(db, posting.document_no, posting.version)
-        )
-        erp_number = connector.post(document)
-        _posted(db, actor, posting, erp_number, tenant=tenant)
+        from p2p.erp.sync import ErpError
+
+        try:
+            connector = _connector(db, posting.connection_id)
+        except ErpError as exc:
+            if posting.system.startswith("sap:"):
+                raise PostingReview(str(exc)) from None
+            raise
+        if isinstance(connector, SapErp):
+            verified = _post_sap(db, actor, posting, connector)
+            try:
+                with db.begin_nested():
+                    _posted(db, actor, posting, verified.number, tenant=tenant)
+                    for native, local in verified.lines.items():
+                        external_ref.remember(
+                            db,
+                            actor,
+                            entity="po_line",
+                            system=posting.system,
+                            external_key=external_ref.po_line_key(verified.number, int(native)),
+                            internal_id=external_ref.po_line_key(posting.document_no, int(local)),
+                        )
+            except external_ref.ExternalRefError:
+                raise PostingReview(
+                    "The native SAP order is already linked to another order. Review the link."
+                ) from None
+        elif posting.system.startswith("sap:"):
+            raise PostingReview("The SAP source changed. Reconcile the posting with the source that accepted it.")
+        else:
+            document = Document(
+                ENTITY, posting.document_no, posting.version, _payload(db, posting.document_no, posting.version)
+            )
+            erp_number = connector.post(document)
+            _posted(db, actor, posting, erp_number, tenant=tenant)
+        db.commit()
+        return _shown(_again(db, posting.id))
+    except PostingReview as exc:
+        _failed(db, actor, posting, str(exc), tenant=tenant, now=now, review=True)
         db.commit()
         return _shown(_again(db, posting.id))
     except (PostingUnsupported, ValueError) as exc:
-        _failed(db, actor, posting, str(exc), tenant=tenant, now=now)
+        _failed(
+            db,
+            actor,
+            posting,
+            str(exc),
+            tenant=tenant,
+            now=now,
+            review=posting.last_error == SAP_CREATE_INTENT,
+        )
         db.commit()
         return _shown(_again(db, posting.id))
+
+
+def _post_sap(db: Session, actor: Actor, posting: Posting, connector: SapErp) -> VerifiedOrder:
+    if connector.posting_problem:
+        raise PostingUnsupported(connector.posting_problem)
+    if posting.system != connector.source:
+        raise PostingReview("The SAP source changed. Reconcile the posting with the source that accepted it.")
+    params = {"no": posting.document_no, "version": posting.version, "source": posting.system}
+    approval = db.execute(
+        text("select snapshot from po_approved_version where po_no = :no and version = :version"), params
+    ).scalar()
+    if not approval:
+        raise PostingReview("Post an immutable purchase order version that was explicitly approved.")
+    if db.execute(
+        text(
+            "select 1 from erp_posting where document_no = :no and system = :source and version <> :version "
+            "and (status = 'posted' or last_error = :intent or exists ("
+            "select 1 from audit_event a where a.entity = 'erp_posting' and a.entity_id = erp_posting.id::text "
+            "and a.action in ('erp.sap_create_intent', 'erp.sap_posting_review'))) limit 1"
+        ),
+        {**params, "intent": SAP_CREATE_INTENT},
+    ).scalar():
+        raise PostingReview("A different PO version was sent to SAP. Agree the amendment before posting.")
+
+    def before_create() -> None:
+        db.execute(
+            text("update erp_posting set last_error = :e where id = :id"), {"e": SAP_CREATE_INTENT, "id": posting.id}
+        )
+        audit.record(
+            db,
+            actor,
+            "erp.sap_create_intent",
+            "erp_posting",
+            posting.id,
+            after={"document_no": posting.document_no, "version": posting.version},
+        )
+        db.commit()
+
+    approved = Document(ENTITY, posting.document_no, posting.version, {"document": approval})
+    return connector.verify_posting(
+        approved, reconcile_only=posting.last_error == SAP_CREATE_INTENT, before_create=before_create
+    )
 
 
 def run_due(
@@ -256,10 +363,17 @@ def _posted(db: Session, actor: Actor, posting: Posting, erp_number: str, *, ten
 
 
 def _failed(
-    db: Session, actor: Actor, posting: Posting, error: str, *, tenant: str | None, now: datetime | None
+    db: Session,
+    actor: Actor,
+    posting: Posting,
+    error: str,
+    *,
+    tenant: str | None,
+    now: datetime | None,
+    review: bool = False,
 ) -> None:
     attempts = posting.attempts + 1
-    gave_up = attempts >= MAX_ATTEMPTS
+    gave_up = review or attempts >= MAX_ATTEMPTS
     when = None if gave_up else (now or datetime.now(UTC)) + backoff(attempts)
     db.execute(
         text("update erp_posting set status = :s, attempts = :a, next_attempt_at = :w, last_error = :e where id = :i"),
@@ -270,6 +384,8 @@ def _failed(
         after={"version": posting.version, "attempt": attempts, "gave_up": gave_up, "next_attempt_at": str(when)},
         reason=error,
     )  # fmt: skip
+    if review and posting.system.startswith("sap:"):
+        audit.record(db, actor, "erp.sap_posting_review", "erp_posting", posting.id, reason=error)
     if gave_up and tenant:
         _case(db, posting, error, tenant)
     elif when is not None and tenant:

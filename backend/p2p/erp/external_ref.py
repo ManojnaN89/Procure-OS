@@ -43,6 +43,21 @@ def resolve(db: Session, entity: str, system: str, external_key: str) -> str | N
     ).scalar()
 
 
+def po_line_key(number: str, line: int) -> str:
+    """A native line number is only unique within its purchase order."""
+    return f"{number}/{line}"
+
+
+def resolve_po_line(db: Session, system: str, native_number: str, native_line: int, local_number: str) -> int:
+    linked = resolve(db, "po_line", system, po_line_key(native_number, native_line))
+    if linked is None:
+        return native_line
+    local, _, line = linked.rpartition("/")
+    if local != local_number or not line.isascii() or not line.isdigit():
+        raise ExternalRefError("The SAP purchase order item has a conflicting platform reference.")
+    return int(line)
+
+
 def remember(
     db: Session,
     actor: Actor,
