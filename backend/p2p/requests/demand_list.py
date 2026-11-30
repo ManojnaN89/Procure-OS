@@ -9,7 +9,7 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from p2p.agents import autopilot, recommendations
+from p2p.agents import autopilot, autopilot_policy, recommendations
 from p2p.ai_steps import need_check_note
 from p2p.ai_steps.gateway import Gateway
 from p2p.approvals import chasing, deputies, workflow
@@ -832,9 +832,19 @@ def project_requirements(db: Session, actor: Actor) -> None:
 def record_material_cover(db: Session, actor: Actor, mr_line_id: int) -> None:
     row = db.execute(
         text("""
-        select m.mr_no, m.line_no, m.reserved_qty, d.demand_id from material_request_line m
-        join autopilot_demand_link d on d.document_type = 'material_request' and d.document_ref = m.mr_no
-          and d.document_line = cast(m.line_no as text) and d.role = 'origin' where m.id = :id
+        select m.mr_no, m.line_no, m.reserved_qty, l.demand_id from material_request_line m
+        join material_request h on h.no = m.mr_no
+        join autopilot_demand_link l on l.document_type = 'material_request' and l.document_ref = m.mr_no
+          and l.document_line = cast(m.line_no as text) and l.role = 'origin'
+        join autopilot_demand_line d on d.id = l.demand_id
+        where m.id = :id and (
+            exists (
+                select 1 from autopilot_demand_link origin where origin.demand_id = d.id
+                  and origin.document_type = 'requirement' and origin.role = 'origin'
+                  and origin.document_ref = cast(m.requirement_id as text)
+            )
+            or (d.source_kind in ('manual', 'plain_words') and d.first_seen_at >= h.created_at)
+        )
     """),
         {"id": mr_line_id},
     ).first()
@@ -854,7 +864,7 @@ def record_material_cover(db: Session, actor: Actor, mr_line_id: int) -> None:
 def process_planning(
     db: Session, tenant: str, *, now: datetime, places: list[tuple[str, str]] | None, location: str | None
 ) -> None:
-    if not available(db):
+    if not is_enabled(db, now.astimezone(IST).date()):
         return
     from p2p.requests import material  # noqa: PLC0415 - the store check invokes this planner
 
@@ -903,14 +913,21 @@ def process_planning(
     db.commit()
 
 
-def available(db: Session) -> bool:
-    """The gate is installed alongside its policy migration."""
+def is_enabled(db: Session, on: date) -> bool:
+    """The effective policy opts the company into automatic demand processing."""
+    return autopilot_policy.policy_in_force(db, on).enabled
+
+
+def manages_intake(db: Session, demand_id: int, on: date) -> bool:
+    """Keep in-progress need decisions under review when the company switches Autopilot off."""
+    if is_enabled(db, on):
+        return True
     return (
         db.execute(
-            text(
-                "select to_regclass('autopilot_policy_version') is not null "
-                "and to_regclass('autopilot_log') is not null"
-            )
+            text("""
+            select recommendation_id is not null from autopilot_demand_line where id = :id
+        """),
+            {"id": demand_id},
         ).scalar_one()
         is True
     )

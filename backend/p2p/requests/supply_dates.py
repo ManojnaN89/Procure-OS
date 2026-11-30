@@ -98,7 +98,7 @@ class LineCover:
 def buffer_days(db: Session, on: date | None = None) -> int:
     from p2p.requests import need_check  # noqa: PLC0415 - need-check evidence uses the domain supply services
 
-    return int(need_check.policy_in_force(db, on or business_today())["receiving_buffer_days"])
+    return need_check.planning_days(db, on or business_today(), "receiving_buffer_days")
 
 
 def _rl_parts(

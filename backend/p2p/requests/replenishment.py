@@ -245,8 +245,8 @@ def run(
 
     now = now or datetime.combine(as_of, datetime.now(UTC).astimezone(IST).timetz())
     demand_ids: dict[tuple[str, str], int] = {}
-    if tenant and demand_list.available(db):
-        _project_episodes(db, tenant, actor, requests, result, demand_ids, now, location)
+    managed = tenant is not None and demand_list.is_enabled(db, as_of)
+    _project_episodes(db, tenant if managed else None, actor, requests, result, demand_ids, now, location)
     window = combining.window_days(db, as_of)
     for req in requests:
         _combine(db, actor, req, window, as_of, result.combined, demand_ids)
@@ -306,7 +306,7 @@ def run(
         ),
     )
     db.commit()
-    if tenant and demand_ids:
+    if tenant and managed and demand_ids:
         demand_list.finish_replenishment(db, tenant, list(demand_ids.values()), now=now, submit=submit)
     elif submit and tenant:
         drafts.submit(db, tenant, requests, actor, as_of)
@@ -315,7 +315,7 @@ def run(
 
 def _project_episodes(
     db: Session,
-    tenant: str,
+    tenant: str | None,
     actor: Actor,
     requests: list[DraftRequest],
     result: RunResult,
@@ -353,8 +353,10 @@ def _project_episodes(
                 need_by=line.need_by,
                 location=req.location_code,
                 department=req.department,
+                status="pending" if tenant else "submitted",
+                disposition=None if tenant else "automatic_request",
             )
-            if demand_list.admit_replenishment(db, tenant, demand_id, now=now):
+            if tenant is None or demand_list.admit_replenishment(db, tenant, demand_id, now=now):
                 demand_ids[key] = demand_id
                 admitted.append(line)
             else:

@@ -9,12 +9,12 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from p2p.agents import autopilot
+from p2p.agents import autopilot, autopilot_policy
 from p2p.erp import uom
 from p2p.formulas import material as cover
 from p2p.formulas import need_check as rules
 from p2p.formulas.calendar import IST
-from p2p.platform import reference, setting_changes, tenants
+from p2p.platform import reference, setting_changes, settings, tenants
 from p2p.platform.sod import Actor
 from p2p.requests import drafts, duplicates, estimates, reservation
 from p2p.sourcing.price_history import last_paid_at
@@ -51,6 +51,15 @@ def policy_in_force(db: Session, on: date) -> dict[str, Any]:
         .one()
     )
     return dict(row)
+
+
+def planning_days(db: Session, on: date, key: str) -> int:
+    """Carry forward legacy settings until a company opts in or publishes a need-check version."""
+    policy = policy_in_force(db, on)
+    days = int(policy[key])
+    if policy["revision"] == 1 and not autopilot_policy.policy_in_force(db, on).enabled:
+        return int(settings.number(db, key, str(days)))
+    return days
 
 
 def save_policy(

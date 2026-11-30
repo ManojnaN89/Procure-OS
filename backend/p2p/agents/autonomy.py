@@ -180,6 +180,8 @@ def configure(
     max_wrong_rate: Decimal = Decimal("0.02"),
 ) -> None:
     if level == "auto" and _requires_autopilot(db, decision_type):
+        if decision_type in AUTOPILOT_ONLY:
+            raise ValueError(f"Without a live Autopilot decision, '{decision_type}' is always decided by a person")
         raise ValueError(f"'{decision_type}' requires a live Autopilot decision")
     if decision_type in LOCKED and level != "propose":
         raise ValueError(f"'{decision_type}' is always decided by a person and cannot be set to '{level}'")

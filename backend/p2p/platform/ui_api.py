@@ -1032,7 +1032,7 @@ def submit_requisition(
     from p2p.requests import demand_list  # noqa: PLC0415 - the demand API also uses this workflow
 
     demand_id = demand_list.group_for_request(db, no)
-    if demand_id is not None:
+    if demand_id is not None and demand_list.manages_intake(db, demand_id, business_today()):
         try:
             return demand_list.submit_group(db, ctx.slug, demand_id, ctx.user_id, None, now=business_now())
         except demand_list.NeedError as exc:
@@ -1102,7 +1102,8 @@ def override_duplicate(
 ) -> dict[str, Any]:
     from p2p.requests import demand_list  # noqa: PLC0415 - the demand API also uses this workflow
 
-    if demand_list.group_for_request(db, no) is not None:
+    demand_id = demand_list.group_for_request(db, no)
+    if demand_id is not None and demand_list.manages_intake(db, demand_id, business_today()):
         raise HTTPException(403, "The assigned reviewer decides whether this demand can proceed.")
     try:
         done = duplicates.override(db, no, str(payload.get("reason") or ""), ctx.user_id)

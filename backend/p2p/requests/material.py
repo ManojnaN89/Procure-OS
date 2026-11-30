@@ -330,7 +330,9 @@ def _reserve_and_buy(
     wanted = set(places) if places is not None else None
     rows = [
         r
-        for r in reservation.open_lines(db, location=location, items=sorted({i for i, _ in wanted}) if wanted else None)
+        for r in reservation.open_lines(
+            db, location=location, items=sorted({i for i, _ in wanted}) if wanted else None, today=as_of
+        )
         if (wanted is None or (r["item_code"], r["location_code"]) in wanted)
         and (only_mr is None or r["mr_no"] == only_mr)
         and (demand_mrs is None or r["mr_no"] in demand_mrs)

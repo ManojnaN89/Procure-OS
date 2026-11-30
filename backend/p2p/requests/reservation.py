@@ -56,7 +56,15 @@ _OPEN_LINES = """
           where dl.document_type = 'material_request' and dl.document_ref = l.mr_no
             and dl.document_line = cast(l.line_no as text) and dl.role = 'origin'
             and d.status in ('pending', 'held', 'declined', 'cancelled', 'observed', 'withdrawn')
-            and (d.intake_group_id is not null or to_regclass('autopilot_policy_version') is not null)
+            and (:managed or d.recommendation_id is not null)
+            and (
+                exists (
+                    select 1 from autopilot_demand_link origin where origin.demand_id = d.id
+                      and origin.document_type = 'requirement' and origin.role = 'origin'
+                      and origin.document_ref = cast(ml.requirement_id as text)
+                )
+                or (d.source_kind in ('manual', 'plain_words') and d.first_seen_at >= m.created_at)
+            )
       )
     order by l.need_by, m.created_at, m.no, l.line_no
 """
@@ -92,10 +100,14 @@ class Cut:
     qty_after: Decimal
 
 
-def open_lines(db: Session, *, location: str | None = None, items: list[str] | None = None) -> list[dict[str, Any]]:
-    """The open lines of open material requests, earliest need-by first, with what live requests still bring for them."""
+def open_lines(
+    db: Session, *, location: str | None = None, items: list[str] | None = None, today: date | None = None
+) -> list[dict[str, Any]]:
+    """The open lines the store may work, earliest need-by first, with their outstanding purchase cover."""
+    from p2p.requests import demand_list  # noqa: PLC0415 - demand decisions use the reservation service
+
     clauses: list[str] = []
-    params: dict[str, Any] = {}
+    params: dict[str, Any] = {"managed": demand_list.is_enabled(db, today or business_today())}
     if location:
         clauses.append("and l.location_code = :loc")
         params["loc"] = location

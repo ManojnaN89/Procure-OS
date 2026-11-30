@@ -1017,6 +1017,11 @@ def _create(
             warnings += refused
     db.commit()
 
+    if material_request is not None and not demand_list.is_enabled(db, today):
+        from p2p.requests import material  # noqa: PLC0415 - record the normal store check for the draft
+
+        material.store_check(db, audit.SYSTEM, tenant=tenant, only_mr=material_request, today=today)
+
     shown = "; ".join(f"{format_qty(li.qty)} {li.uom or ''} {li.name}".replace("  ", " ") for li in infos)
     if material_request is not None and nos:
         reply = (
