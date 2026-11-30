@@ -5,8 +5,7 @@ const ProcurementOverviewView = (() => {
   const approvalStages = ["request_approval", "po_approval"];
   const buckets = { "0-2": "0–2 days", "3-7": "3–7 days", "8-14": "8–14 days", "15+": "15+ days" };
   function roleFor(me) {
-    if (typeof WorkViews !== "undefined") return WorkViews.active();
-    return me?.primary_role_key;
+    return (typeof WorkViews !== "undefined" && WorkViews.active()) || me?.primary_role_key;
   }
 
   function href(params = {}) {
@@ -69,8 +68,41 @@ const ProcurementOverviewView = (() => {
         (data(result)?.rows || []).filter((item) => byId.has(item.ref)).map((item) => ({ ...item, status, plant: byId.get(item.ref).location })));
       partial ||= [delays, gaps].some((result) => result.status === "rejected");
     }
-    rows.sort((a, b) => b.age_days - a.age_days || a.since.localeCompare(b.since));
+    rows.sort((a, b) => Number(b.kind === "order") - Number(a.kind === "order") ||
+      b.age_days - a.age_days || a.ref.localeCompare(b.ref));
     return { rows, personal, partial };
+  }
+
+  async function towerFor(api, locations) {
+    const views = await Promise.all(locations.map((plant) => api.getJSON(source("", plant))));
+    if (views.length === 1) return views[0];
+    const stages = new Map();
+    views.flatMap((view) => view.stages).forEach((stage) => {
+      const total = stages.get(stage.stage) || { ...stage, count: 0, valuePaise: 0n, buckets: {}, by_location: {}, oldest_days: 0 };
+      total.count += stage.count;
+      const value = AutomatedReportView.paise(stage.value);
+      total.valuePaise = value == null || total.valuePaise == null ? null : total.valuePaise + value;
+      total.oldest_days = Math.max(total.oldest_days, stage.oldest_days);
+      for (const bucket of Object.keys(buckets)) total.buckets[bucket] = (total.buckets[bucket] || 0) + (stage.buckets[bucket] || 0);
+      Object.assign(total.by_location, stage.by_location);
+      stages.set(stage.stage, total);
+    });
+    return { as_of: views[0].as_of, locations, stages: [...stages.values()] };
+  }
+
+  async function coverageFor(api, locations) {
+    const results = await Promise.all(locations.map((plant) => approvalCoverage(api, plant)));
+    return {
+      rows: results.flatMap((result) => result.rows).sort((a, b) => Number(b.kind === "order") - Number(a.kind === "order") ||
+        b.age_days - a.age_days || a.ref.localeCompare(b.ref)),
+      personal: results.every((result) => result.personal != null) ? results.flatMap((result) => result.personal) : undefined,
+      partial: results.some((result) => result.partial),
+    };
+  }
+
+  async function stageFor(api, stage, locations, bucket) {
+    const results = await Promise.all(locations.map((plant) => api.getJSON(source("/" + stage, plant, bucket))));
+    return { ...results[0], rows: results.flatMap((result) => result.rows).sort((a, b) => b.age_days - a.age_days || a.id.localeCompare(b.id)) };
   }
 
   function table(columns, rows, empty) {
@@ -90,22 +122,22 @@ const ProcurementOverviewView = (() => {
     const rows = stages.map((stage) => [
       drill(stage.stage, stage.title),
       drill(stage.stage, stage.count),
-      drill(stage.stage, formatMoney(stage.value)),
+      drill(stage.stage, Object.hasOwn(stage, "valuePaise") ? AutomatedReportView.money(stage.valuePaise) : formatMoney(stage.value)),
       ...Object.keys(buckets).map((bucket) => drill(stage.stage, stage.buckets[bucket], { bucket })),
       stage.count ? drill(stage.stage, plural(stage.oldest_days, "working day")) : "—",
-      ...(!location && director ? [Object.entries(stage.by_location).map(([plant, value]) => plant === "-"
+      ...(!location && (director || locations.length > 1) ? [Object.entries(stage.by_location).map(([plant, value]) => plant === "-"
         ? `Unassigned ${drill(stage.stage, value.count, { unassigned: "1" })}`
         : `${esc(plant)} ${drill(stage.stage, value.count, { plant })}`).join(" · ") || "—"] : []),
     ]);
     const allPlants = director && !locations.length;
     const choices = allPlants ? tower.locations : locations;
     const select = allPlants || choices.length > 1 ? `<form class="filter-bar" data-overview-filter>
-      <label class="field">Plant <select name="plant">${allPlants ? '<option value="">All plants</option>' : ""}
+      <label class="field">Plant <select name="plant"><option value="">${allPlants ? "All plants" : "All assigned plants"}</option>
       ${choices.map((place) => `<option${place === location ? " selected" : ""} value="${esc(place)}">${esc(place)}</option>`).join("")}</select></label>
       <button class="btn btn-sm" type="submit">Apply</button></form>` : "";
-    return UI.card({ title: "Cross-Plant Pipeline", sub: `${esc(location || "All plants")} · ${esc(formatDate(tower.as_of))} · Age in working days`,
+    return UI.card({ title: "Cross-Plant Pipeline", sub: `${esc(location || (allPlants ? "All plants" : "All assigned plants"))} · ${esc(formatDate(tower.as_of))} · Age in working days`,
       body: select + table(["Stage", "Open cases", "Stage value", ...Object.values(buckets), "Oldest wait",
-        ...(!location && director ? ["By plant"] : [])], rows, "No purchasing stages to show") +
+        ...(!location && (director || locations.length > 1) ? ["By plant"] : [])], rows, "No purchasing stages to show") +
         (active ? `<div class="u-mt-4" data-overview-drill>${UI.loadingState(3, "Loading stage records…")}</div>` : "") });
   }
 
@@ -122,7 +154,7 @@ const ProcurementOverviewView = (() => {
 
   function renderDrill(data, filters) {
     const rows = filters.unassigned === "1" ? data.rows.filter((row) => !row.location) : data.rows;
-    const location = filters.unassigned === "1" ? "Unassigned plant" : filters.plant || "All plants";
+    const location = filters.unassigned === "1" ? "Unassigned plant" : filters.plant || filters.scopeLabel;
     return UI.card({ title: esc(data.title), sub: esc([location, buckets[filters.bucket], plural(rows.length, "case")].filter(Boolean).join(" · ")),
       actions: `<a class="btn btn-sm" href="${esc(href({ plant: filters.plant }))}">Close list</a>`,
       body: table(["Record", "Plant", "Since", "Waiting", "Value"], rows.map((row) => [
@@ -146,25 +178,27 @@ const ProcurementOverviewView = (() => {
     const api = params.api || API;
     const me = params.me || Auth.me;
     const director = (params.role || roleFor(me)) === "director";
-    const locations = params.locations || me?.locations || [];
+    const locations = [...new Set((params.locations || me?.locations || []).filter(Boolean))];
     const requested = String(query.plant || "");
-    const location = locations.length ? (locations.includes(requested) ? requested : locations[0]) : director ? requested : "";
+    const location = locations.length ? (locations.includes(requested) ? requested : locations.length === 1 ? locations[0] : "") : director ? requested : "";
+    const scopes = location ? [location] : locations.length ? locations : [""];
     container.innerHTML = `<div class="page-header"><h1>Procurement Overview</h1></div>
       <div data-procurement-overview>${UI.loadingState(4, "Loading the procurement pipeline…")}</div>`;
     const body = container.querySelector("[data-procurement-overview]");
     try {
-      if (!director && !location) {
+      if (!director && !locations.length) {
         body.innerHTML = UI.emptyState({ title: "Plant scope is not available yet", text: "Ask your administrator to check your plant assignment." });
         return;
       }
       const [tower, coverage, kpis] = await Promise.allSettled([
-        api.getJSON(source("", location)), approvalCoverage(api, location),
-        director && !location ? api.getJSON("/api/kpis") : null,
+        towerFor(api, scopes), coverageFor(api, scopes),
+        director && !location && !locations.length ? api.getJSON("/api/kpis") : null,
       ]);
       if (!body.isConnected) return;
       const stage = tower.value?.stages.some((row) => row.stage === query.stage) ? query.stage : "";
-      const filters = { plant: location, stage, bucket: Object.hasOwn(buckets, query.bucket) ? query.bucket : "",
-        unassigned: director && !location ? query.unassigned : "" };
+      const filters = { plant: location, stage, scopeLabel: locations.length ? "All assigned plants" : "All plants",
+        bucket: Object.hasOwn(buckets, query.bucket) ? query.bucket : "",
+        unassigned: director && !location && !locations.length ? query.unassigned : "" };
       const kpi = kpis.value?.spend_under_management;
       body.innerHTML = (tower.status === "fulfilled" ? renderPipeline(tower.value, location, locations, director, stage) : failure("the procurement pipeline", tower.reason)) +
         (coverage.status === "fulfilled" ? renderCoverage(coverage.value, director) : failure("approval coverage", coverage.reason)) +
@@ -184,7 +218,7 @@ const ProcurementOverviewView = (() => {
       if (!stage) return;
       const drill = body.querySelector("[data-overview-drill]");
       try {
-        const data = await api.getJSON(source(`/${stage}`, location, filters.bucket));
+        const data = await stageFor(api, stage, scopes, filters.bucket);
         if (!drill.isConnected) return;
         drill.innerHTML = renderDrill(data, filters);
         UI.enhanceTables(drill);

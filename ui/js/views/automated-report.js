@@ -156,7 +156,7 @@ const AutomatedReportView = (() => {
     ]), trial ? "No trial stops in this period" : "No purchasing stops in this period");
   }
 
-  function report(entries, filters, me, kpi) {
+  function report(entries, filters, me, kpi, locations) {
     const trial = filters.mode === "trial";
     const inWindow = (row) => row.business_date >= filters.from && row.business_date <= filters.to;
     const inScope = (row) => inWindow(row) && (!filters.plant || row.location_code === filters.plant) &&
@@ -213,7 +213,7 @@ const AutomatedReportView = (() => {
     return `<form class="filter-bar" data-report-filters>
       <label class="field">From <input type="date" name="from" value="${esc(filters.from)}" required></label>
       <label class="field">To <input type="date" name="to" value="${esc(filters.to)}" max="${esc(businessToday())}" required></label>
-      ${select("plant", "Plant", modeEntries.map((row) => row.location_code))}
+      ${select("plant", "Plant", locations.length ? locations : modeEntries.map((row) => row.location_code))}
       ${select("supplier", "Supplier", modeEntries.flatMap(suppliers))}
       ${select("buyingRoute", "Buying route", modeEntries.flatMap(routes), words)}
       ${select("policy", "Policy version", modeEntries.map((row) => row.policy_revision))}
@@ -252,12 +252,14 @@ const AutomatedReportView = (() => {
       return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
     };
     const to = date(query.to) ? query.to : today;
-    const filters = { mode, tab: tabs.some(([key]) => key === query.tab) ? query.tab : "purchases",
-      from: date(query.from) && query.from <= to ? query.from : [businessDate(-29), to].sort()[0], to,
-      plant: query.plant || "", mine: query.mine === "1" ? "1" : "", reason: query.reason || "", supplier: query.supplier || "",
-      buyingRoute: query.buyingRoute || "", policy: query.policy || "" };
     const api = params.api || API;
     const me = params.me || Auth.me;
+    const locations = [...new Set((me?.locations || []).filter(Boolean))];
+    const plant = !locations.length || locations.includes(query.plant) ? query.plant || "" : "";
+    const filters = { mode, tab: tabs.some(([key]) => key === query.tab) ? query.tab : "purchases",
+      from: date(query.from) && query.from <= to ? query.from : [businessDate(-29), to].sort()[0], to,
+      plant, mine: query.mine === "1" ? "1" : "", reason: query.reason || "", supplier: query.supplier || "",
+      buyingRoute: query.buyingRoute || "", policy: query.policy || "" };
     container.innerHTML = `<div class="page-header"><h1>Automated Purchasing Report</h1></div>
       <div class="btn-row u-mb-3" role="group" aria-label="Report mode">${modes.map((name) => {
         const key = name.toLowerCase();
@@ -277,10 +279,13 @@ const AutomatedReportView = (() => {
       return;
     }
     try {
-      const companyWide = mode === "live" && typeof ProcurementOverviewView !== "undefined" && ProcurementOverviewView.roleFor(me) === "director";
-      const [entries, kpi] = await Promise.all([readLog(api), companyWide ? api.getJSON("/api/kpis").catch(() => null) : null]);
+      const companyWide = mode === "live" && !plant && !locations.length && typeof ProcurementOverviewView !== "undefined" &&
+        ProcurementOverviewView.roleFor(me) === "director";
+      const [log, kpi] = await Promise.all([readLog(api), companyWide ? api.getJSON("/api/kpis").catch(() => null) : null]);
       if (!body.isConnected) return;
-      body.innerHTML = (mode === "trial" ? UI.callout("info", "Trial results", "These are hypothetical policy checks.") : "") + report(entries, filters, me, kpi);
+      const entries = locations.length ? log.filter((row) => locations.includes(row.location_code)) : log;
+      body.innerHTML = (mode === "trial" ? UI.callout("info", "Trial results", "These are hypothetical policy checks.") : "") +
+        report(entries, filters, me, kpi, locations);
       body.querySelector("[data-report-filters]").addEventListener("submit", (event) => {
         event.preventDefault();
         const next = Object.fromEntries(new FormData(event.currentTarget));
