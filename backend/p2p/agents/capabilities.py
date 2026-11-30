@@ -393,3 +393,18 @@ def handed_over_words(h: Handover) -> str:
     return ", ".join(
         count(n, noun) for n, noun in ((h.tasks, "task"), (h.jobs, "job"), (h.runs, "run"), (h.workflows, "workflow"))
     )
+
+
+def active_people(tenant: str) -> list[int]:
+    """Active provisioned logins for the tenant, in stable order for work handoff."""
+    with tenants.control_engine().connect() as control:
+        return [
+            int(uid)
+            for uid in control.execute(
+                text(
+                    "select u.id from app_user u join tenant t on t.id = u.tenant_id "
+                    "where t.slug = :tenant and u.active and u.provisioned_at is not null order by u.id"
+                ),
+                {"tenant": tenant},
+            ).scalars()
+        ]
