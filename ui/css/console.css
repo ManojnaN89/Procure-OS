@@ -200,20 +200,19 @@ details.cx-collapse > .cx-collapse-body { padding: 0 var(--space-4) var(--space-
   .cx-detail .decision-bar .field { min-width: 0; width: 100%; }
 }
 
-/* ---------- Top bar: the assistant is a button, not a floating bubble over the content ---------- */
+/* ---------- Ask ProcureOS ---------- */
 .cx-ask {
   border-color: color-mix(in srgb, var(--color-primary) 35%, var(--color-border));
   color: var(--color-primary-text); background: var(--color-primary-soft); font-weight: var(--weight-semibold);
 }
 .cx-ask:hover { background: var(--color-primary-soft); border-color: var(--color-primary); color: var(--color-primary-text); }
-#assistantFab { display: none; }
+.cx-ask kbd { font: inherit; font-size: var(--text-xs); color: var(--color-text-muted); }
 .topbar { min-height: 56px; }
 
 /* ---------- Quiet shell: menu items are rounded rows, no coloured stripes on cards ---------- */
 .nav-item { margin: 0 var(--space-2); padding: 0 10px; border-radius: 6px; }
 .nav-item.active { color: var(--sidebar-accent); }
 .nav-item.active::before { display: none; }
-.nav-more .nav-section-title { padding-left: 18px; }
 .cx-step { border-left: 1px solid var(--color-border); }
 .cx-kpi, .cx-kpi.is-attention, .cx-kpi.is-risk, .cx-kpi.is-good { border-top: 1px solid var(--color-border); }
 .cx-kpi.is-attention .cx-kpi-value { color: var(--color-warning-text); }

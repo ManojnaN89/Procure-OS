@@ -44,7 +44,7 @@
 
 <div class="login-overlay" id="loginOverlay">
   <div class="login-card">
-    <div class="login-brand"><div class="mark">P</div><span class="name">ProcureOS</span></div>
+    <div class="brand login-brand"><span class="brandmark" aria-hidden="true"><i></i><i></i><i></i></span><span class="wordmark">Procure<span>OS</span></span></div>
     <h1>Sign in</h1>
     <p>Use the account for your company.</p>
     <form id="loginForm">
@@ -64,67 +64,43 @@
   <div class="nav-backdrop" id="navBackdrop" aria-hidden="true"></div>
 
   <nav class="sidebar" id="sidebar" aria-label="Main menu">
-    <div class="sidebar-brand">
-      <div class="mark" aria-hidden="true">P</div>
-      <span class="brand-text"><span class="name">ProcureOS</span><span class="brand-sub">Purchase to pay</span></span>
-    </div>
-    <!-- The menu: Home Â· Plan Â· Stores Â· Buy Â· Approvals Â· Pay Â· Masters Â· Admin. js/nav.js builds the groups each role
-         uses from the catalog below, in this order, and moves every item (it is never copied): an item whose data-needs
-         this role does not hold is not shown, and a group with nothing in it is not shown. Each screen sits in exactly
-         one group. -->
+    <a class="brand sidebar-brand" href="#/dashboard" aria-label="ProcureOS dashboard"><span class="brandmark" aria-hidden="true"><i></i><i></i><i></i></span><span class="wordmark">Procure<span>OS</span></span></a>
     <div class="nav-list" id="navList">
-      <div id="navGroups"></div>
-
-      <div id="navCatalog">
-        <a class="nav-item" data-section="Home" data-route="my-work" href="#/my-work"><i class="ti ti-inbox"></i>My work</a>
-        <a class="nav-item" data-section="Home" data-route="dashboard" href="#/dashboard"><i class="ti ti-layout-dashboard"></i>Dashboard</a>
-        <a class="nav-item" data-section="Home" data-route="assistant" href="#/assistant"><i class="ti ti-message-circle"></i>Assistant</a>
-        <a class="nav-item" data-section="Home" data-route="trail" data-needs="audit.view request.approve po.approve invoice.approve payment.approve" href="#/trail"><i class="ti ti-history"></i>Agent trail</a>
-        <a class="nav-item" data-section="Home" data-route="notification-history" href="#/notification-history"><i class="ti ti-bell"></i>Notifications</a>
-        <a class="nav-item" data-section="Home" data-route="help" href="#/help"><i class="ti ti-help"></i>Help</a>
-
-        <a class="nav-item" data-section="Plan" data-route="plan-tracker" data-needs="mrp.run mrp.release demand.import material.manage rfq.create po.create request.approve po.approve" href="#/plan-tracker"><i class="ti ti-route"></i>Plan to RFQ</a>
-        <a class="nav-item" data-section="Plan" data-route="mrp" data-needs="mrp.run" href="#/mrp"><i class="ti ti-sitemap"></i>MRP</a>
-        <a class="nav-item" data-section="Plan" data-route="demand" data-needs="demand.import" href="#/demand"><i class="ti ti-database-import"></i>Demand from ERP</a>
-
-        <a class="nav-item" data-section="Stores" data-route="store-check" data-needs="material.manage" href="#/store-check"><i class="ti ti-clipboard-list"></i>Store check</a>
-        <a class="nav-item" data-section="Stores" data-route="shortages" data-needs="stock.view" href="#/shortages"><i class="ti ti-alert-circle"></i>Shortages</a>
-        <a class="nav-item" data-section="Stores" data-route="material-requests" data-needs="material.manage" href="#/material-requests"><i class="ti ti-building-factory-2"></i>Material requests</a>
-        <a class="nav-item" data-section="Stores" data-route="inventory" data-needs="stock.view replenishment.run" href="#/inventory"><i class="ti ti-packages"></i>Stock</a>
-        <a class="nav-item" data-section="Stores" data-route="receiving" data-needs="grn.create po.create grn.inspect" href="#/receiving"><i class="ti ti-truck-delivery"></i>Goods receipt</a>
-        <a class="nav-item" data-section="Stores" data-route="returns" data-needs="grn.create stock.quality grn.inspect" href="#/returns"><i class="ti ti-arrow-back-up"></i>Quality hold and returns</a>
-        <a class="nav-item" data-section="Stores" data-route="receive-without-order" data-needs="grn.create grn.unordered_approve po.create" href="#/receive-without-order"><i class="ti ti-alert-triangle"></i>Receive without order</a>
-        <a class="nav-item" data-section="Stores" data-route="services" data-needs="request.create request.view_own grn.create" href="#/services"><i class="ti ti-checklist"></i>Confirm services</a>
-
-        <a class="nav-item" data-section="Buy" data-route="requisitions" data-needs="request.view request.view_own request.create" href="#/requisitions"><i class="ti ti-clipboard-check"></i>Requests</a>
-        <a class="nav-item" data-section="Buy" data-route="rfqs" data-needs="rfq.create rfq.send po.approve" href="#/rfqs"><i class="ti ti-file-text"></i>Quotations</a>
-        <a class="nav-item" data-section="Buy" data-route="purchase-orders" data-needs="po.create po.approve po.send grn.create invoice.view" href="#/purchase-orders"><i class="ti ti-receipt"></i>Purchase orders</a>
-        <a class="nav-item" data-section="Buy" data-route="contracts" data-needs="contract.manage contract.activate" href="#/contracts"><i class="ti ti-file-certificate"></i>Rate contracts</a>
-
-        <a class="nav-item" data-section="Approvals" data-route="decisions" href="#/decisions"><i class="ti ti-checks"></i>Decisions</a>
-        <a class="nav-item" data-section="Approvals" data-route="exceptions" data-needs="po.create grn.create grn.unordered_approve invoice.match invoice.approve payment.approve request.approve audit.view" href="#/exceptions"><i class="ti ti-alert-octagon"></i>Exceptions</a>
-        <a class="nav-item" data-section="Approvals" data-route="control-tower" data-needs="po.approve payment.approve request.approve po.create payment.propose audit.view" href="#/control-tower"><i class="ti ti-radar-2"></i>Control tower</a>
-
-        <a class="nav-item" data-section="Pay" data-route="invoices" data-needs="invoice.view invoice.book invoice.match invoice.approve" href="#/invoices"><i class="ti ti-file-invoice"></i>Invoices</a>
-        <a class="nav-item" data-section="Pay" data-route="payments" data-needs="payment.view payment.propose payment.approve" href="#/payments"><i class="ti ti-credit-card"></i>Payments</a>
-        <a class="nav-item" data-section="Pay" data-route="reconciliation" data-needs="invoice.view payment.view" href="#/reconciliation"><i class="ti ti-scale"></i>Reconciliation</a>
-        <a class="nav-item" data-section="Pay" data-route="close" data-needs="budget.manage payment.view price.view gst.reconcile" href="#/close"><i class="ti ti-lock-square"></i>Close</a>
-
-        <a class="nav-item" data-section="Masters" data-route="items" data-needs="master.view" href="#/items"><i class="ti ti-box"></i>Items</a>
-        <a class="nav-item" data-section="Masters" data-route="boms" data-needs="master.view" href="#/boms"><i class="ti ti-sitemap"></i>Bills of material</a>
-        <a class="nav-item" data-section="Masters" data-route="vendors" data-needs="supplier.view supplier.propose supplier.documents supplier.activate supplier.verify_bank" href="#/vendors"><i class="ti ti-building-store"></i>Suppliers</a>
-        <a class="nav-item" data-section="Masters" data-route="locations" data-label="location" data-needs="master.view" href="#/locations"><i class="ti ti-map-pin"></i>Locations</a>
-
-        <a class="nav-item" data-section="Admin" data-route="erp" data-needs="admin.erp" href="#/erp"><i class="ti ti-database"></i>Data</a>
-        <a class="nav-item" data-section="Admin" data-route="settings" data-needs="admin.settings" href="#/settings"><i class="ti ti-settings"></i>Settings</a>
-        <a class="nav-item" data-section="Admin" data-route="setup" data-needs="admin.users admin.rules admin.settings audit.view" href="#/setup"><i class="ti ti-list-check"></i>Setup</a>
-      </div>
-
-      <!-- The admin area and the development Emails link sit at the foot of the menu: they are not steps of this app's
-           flow. A role that may not use one does not see it (auth.js). -->
+      <div class="nav-group" id="navGroups"></div>
+      <!-- Permission grants for the existing screens used by the work-area tabs. -->
+      <template id="navCatalog">
+        <span data-route="trail" data-needs="audit.view request.approve po.approve invoice.approve payment.approve"></span>
+        <span data-route="plan-tracker" data-needs="mrp.run mrp.release demand.import material.manage rfq.create po.create request.approve po.approve"></span>
+        <span data-route="mrp" data-needs="mrp.run"></span>
+        <span data-route="demand" data-needs="demand.import"></span>
+        <span data-route="store-check" data-needs="material.manage"></span>
+        <span data-route="shortages" data-needs="stock.view"></span>
+        <span data-route="material-requests" data-needs="material.manage"></span>
+        <span data-route="inventory" data-needs="stock.view replenishment.run"></span>
+        <span data-route="receiving" data-needs="grn.create po.create grn.inspect"></span>
+        <span data-route="returns" data-needs="grn.create stock.quality grn.inspect"></span>
+        <span data-route="receive-without-order" data-needs="grn.create grn.unordered_approve po.create"></span>
+        <span data-route="requisitions" data-needs="request.view request.view_own request.create"></span>
+        <span data-route="rfqs" data-needs="rfq.create rfq.send po.approve"></span>
+        <span data-route="purchase-orders" data-needs="po.create po.approve po.send grn.create invoice.view"></span>
+        <span data-route="contracts" data-needs="contract.manage contract.activate"></span>
+        <span data-route="exceptions" data-needs="po.create grn.create grn.unordered_approve invoice.match invoice.approve payment.approve request.approve audit.view"></span>
+        <span data-route="control-tower" data-needs="po.approve payment.approve request.approve po.create payment.propose audit.view"></span>
+        <span data-route="invoices" data-needs="invoice.view invoice.book invoice.match invoice.approve"></span>
+        <span data-route="payments" data-needs="payment.view payment.propose payment.approve"></span>
+        <span data-route="reconciliation" data-needs="invoice.view payment.view"></span>
+        <span data-route="close" data-needs="budget.manage payment.view price.view gst.reconcile"></span>
+        <span data-route="items" data-needs="master.view"></span>
+        <span data-route="boms" data-needs="master.view"></span>
+        <span data-route="vendors" data-needs="supplier.view supplier.propose supplier.documents supplier.activate supplier.verify_bank"></span>
+        <span data-route="locations" data-needs="master.view"></span>
+        <span data-route="erp" data-needs="admin.erp"></span>
+        <span data-route="settings" data-needs="admin.settings"></span>
+        <span data-route="setup" data-needs="admin.users admin.rules admin.settings audit.view"></span>
+        <span data-route="procurement-overview" data-needs="request.approve po.approve"></span>
+      </template>
       <div class="nav-foot" id="navFoot">
-        <a class="nav-item" data-route="emails" id="devEmailsLink" href="#/emails" style="display:none;"><i class="ti ti-mail"></i>Emails</a>
-        <a class="nav-item admin-link" data-route="admin" id="adminLink" href="/admin/" style="display:none;"><i class="ti ti-shield-lock"></i>Admin</a>
+        <a class="nav-item" data-route="emails" id="devEmailsLink" href="#/emails" style="display:none;"><i class="ti ti-mail" aria-hidden="true"></i>Emails</a>
       </div>
     </div>
   </nav>
@@ -148,17 +124,16 @@
       </div>
 
       <div class="topbar-actions">
-        <button type="button" class="btn btn-sm cx-ask" id="askBtn" aria-label="Ask ProcureOS" title="Ask ProcureOS about anything on screen"><i class="ti ti-sparkles" aria-hidden="true"></i><span class="cx-ask-label">Ask ProcureOS</span></button>
+        <button type="button" class="btn btn-sm cx-ask" id="askBtn" aria-label="Ask ProcureOS" title="Ask ProcureOS (Ctrl+K)" aria-expanded="false" aria-controls="floatingPanel" aria-keyshortcuts="Control+K Meta+K"><i class="ti ti-sparkles" aria-hidden="true"></i><span class="cx-ask-label">Ask ProcureOS</span><kbd>Ctrl+K</kbd></button>
         <button type="button" class="icon-btn topbar-quiet" id="focusModeToggle" title="Focus mode" aria-label="Focus mode"><i class="ti ti-focus-2" aria-hidden="true"></i></button>
         <button type="button" class="icon-btn topbar-quiet" id="trailBellBtn" title="Agent trail" aria-label="Agent trail">
           <i class="ti ti-history" aria-hidden="true"></i>
           <span class="dot" id="trailDot" style="display:none;"></span>
         </button>
-        <button type="button" class="icon-btn" id="themeBtn" title="Switch to dark theme" aria-label="Switch to dark theme"><i class="ti ti-moon" aria-hidden="true"></i></button>
         <div class="notif-anchor">
-          <button type="button" class="icon-btn" id="notificationBellBtn" title="Notifications" aria-label="Notifications">
+          <button type="button" class="icon-btn" id="notificationBellBtn" title="Notifications" aria-label="Notifications" aria-expanded="false" aria-controls="notifDropdown">
             <i class="ti ti-bell" aria-hidden="true"></i>
-            <span class="dot" id="notificationDot" style="display:none;"></span>
+            <span class="notification-count" id="notificationDot" aria-hidden="true" hidden></span>
           </button>
           <div class="notif-dropdown" id="notifDropdown"></div>
         </div>
@@ -170,9 +145,11 @@
           </button>
           <div class="user-menu-pop" id="userMenuPop" role="menu" aria-label="Your account">
             <div class="user-menu-head"><span class="menu-name" id="userMenuName">&nbsp;</span><span class="sub" id="userMenuRole">&nbsp;</span></div>
-            <a class="user-menu-item" role="menuitem" href="#/my-work"><i class="ti ti-inbox" aria-hidden="true"></i>My work</a>
-            <a class="user-menu-item" role="menuitem" href="#/settings" id="settingsBtn"><i class="ti ti-settings" aria-hidden="true"></i>Settings</a>
+            <div class="work-view-options" id="workViewOptions" role="group" aria-label="Work view" hidden></div>
+            <a class="user-menu-item" role="menuitem" href="#/settings" id="settingsBtn"><i class="ti ti-settings" aria-hidden="true"></i>My settings</a>
             <a class="user-menu-item" role="menuitem" href="#/help"><i class="ti ti-help" aria-hidden="true"></i>Help</a>
+            <button type="button" class="user-menu-item" role="menuitem" id="themeBtn"></button>
+            <a class="user-menu-item" role="menuitem" id="adminLink" href="/admin/" style="display:none;"><i class="ti ti-shield-lock" aria-hidden="true"></i>Admin</a>
             <div class="user-menu-sep"></div>
             <button type="button" class="user-menu-item" role="menuitem" id="signOutBtn"><i class="ti ti-logout" aria-hidden="true"></i>Sign out</button>
           </div>
@@ -180,7 +157,10 @@
       </div>
     </header>
 
-    <main id="appContent" class="page" tabindex="-1"></main>
+    <div class="page">
+      <nav id="workTabs" class="tabs work-tabs" hidden></nav>
+      <main id="appContent" tabindex="-1"></main>
+    </div>
   </div>
 
 </div>
@@ -228,17 +208,14 @@
   </div>
 </div>
 
-<!-- Floating Assistant: present on every page, shares the same conversation as the Assistant page -->
-<div class="floating-assistant">
-  <div class="ticker-pill" id="tickerPill" style="display:none;"><span id="tickerText"></span></div>
-  <button type="button" class="fab" id="assistantFab" title="Assistant" aria-label="Open the assistant"><i class="ti ti-message-circle" aria-hidden="true"></i></button>
-</div>
-<div class="floating-panel" id="floatingPanel" role="dialog" aria-label="Assistant">
+<!-- The panel and the legacy Assistant page share the same conversation. -->
+<div class="floating-panel" id="floatingPanel" role="dialog" aria-labelledby="floatingTitle">
   <div class="floating-panel-header">
     <div class="floating-panel-title">
-      <div class="mark">P</div>
-      <span class="name">Assistant</span>
+      <i class="ti ti-sparkles" aria-hidden="true"></i>
+      <span class="name" id="floatingTitle">Ask ProcureOS</span>
     </div>
+    <span class="floating-context muted" id="floatingContext" hidden></span>
     <button type="button" class="drawer-close" id="floatingPanelClose" aria-label="Close the assistant"><i class="ti ti-x" aria-hidden="true"></i></button>
   </div>
   <div class="floating-panel-body" id="floatingPanelBody"></div>
@@ -267,6 +244,7 @@
 <script src="js/focus-mode.js"></script>
 <script src="js/notifications.js"></script>
 <script src="js/search.js"></script>
+<script src="js/role-dashboards.js"></script>
 <script src="js/views/dashboard.js"></script>
 <script src="js/views/workspace.js"></script>
 <script src="js/views/decisions.js"></script>
@@ -305,6 +283,12 @@
 <script src="js/views/notification-history.js"></script>
 <script src="js/views/emails.js"></script><!-- development only, with dev-switch.js -->
 <script src="js/router.js"></script>
+<!-- These bundles register their views when present. The shell and workspace can run on their own. -->
+<script src="js/views/dash-ops.js"></script>
+<script src="js/views/dash-buy.js"></script>
+<script src="js/views/dash-money.js"></script>
+<script src="js/views/procurement-overview.js"></script>
+<script src="js/views/automated-report.js"></script>
 <script src="js/a11y.js"></script>
 <script src="js/app.js"></script>
 </body>

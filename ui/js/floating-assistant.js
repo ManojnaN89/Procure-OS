@@ -1,90 +1,72 @@
-/**
- * The floating Assistant: present on every page. Reads/writes the same
- * Conversation state as the full Assistant page (assistant.js renders
- * both), and shows a live one-line ticker from the Trail feed while
- * collapsed, so there's ambient awareness of agent activity even when
- * the panel is closed.
- */
+/** Opens the shared conversation from the top bar and keeps the current record in view. */
 const FloatingAssistant = {
   init() {
-    this.fab = document.getElementById("assistantFab");
+    this.ask = document.getElementById("askBtn");
     this.panel = document.getElementById("floatingPanel");
     this.body = document.getElementById("floatingPanelBody");
     this.input = document.getElementById("floatingInput");
     this.sendBtn = document.getElementById("floatingSendBtn");
-    this.closeBtn = document.getElementById("floatingPanelClose");
-    this.tickerPill = document.getElementById("tickerPill");
-    this.tickerText = document.getElementById("tickerText");
-    this.fab.addEventListener("click", () => this.toggle());
-    const ask = document.getElementById("askBtn"); // the top bar's entry to the same assistant
-    if (ask) ask.addEventListener("click", () => this.toggle());
-    this.closeBtn.addEventListener("click", () => this.close());
-    document.addEventListener("keydown", (e) => { if (e.key === "Escape" && this.panel.classList.contains("open")) this.close(); });
+    this.context = document.getElementById("floatingContext");
+    this.ask.addEventListener("click", () => this.toggle());
+    document.getElementById("floatingPanelClose").addEventListener("click", () => this.close());
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") this.close();
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === "k" && !event.repeat) {
+        event.preventDefault();
+        if (FocusMode.active) FocusMode.exit();
+        this.open();
+      }
+    });
     this.sendBtn.addEventListener("click", () => this.submit());
-    this.input.addEventListener("keydown", (e) => { if (e.key === "Enter") this.submit(); });
+    this.input.addEventListener("keydown", (event) => { if (event.key === "Enter" && !event.isComposing) this.submit(); });
 
     Conversation.subscribe((messages) => {
       if (this.panel.classList.contains("open")) {
         Assistant.renderThread(this.body, messages, { compact: true });
+        this.sendBtn.disabled = !!messages.at(-1)?.pending;
       }
-      this.sendBtn.disabled = false;
     });
-
-    Trail.subscribe((evt) => {
-      this.fab.classList.add("active");
-      this.showTicker(`${escapeHtml(evt.agent)} \u2192 ${escapeHtml(evt.skill)}`, "trail");
-      clearTimeout(this._pulseTimer);
-      this._pulseTimer = setTimeout(() => this.fab.classList.remove("active"), 3000);
-    });
-
-    // Notifications are a second, independent event source — reused here
-    // so the ticker gives ambient awareness of BOTH "what I asked for"
-    // and "what the system noticed on its own." Amber-tinted and prefixed
-    // so the two are never mistaken for each other.
-    Notifications.subscribe((evt) => {
-      this.fab.classList.add("active");
-      this.showTicker(`${Notifications.labelFor(evt.type)} \u2014 ${escapeHtml(evt.message)}`, "notification");
-      clearTimeout(this._pulseTimer);
-      this._pulseTimer = setTimeout(() => this.fab.classList.remove("active"), 3000);
-    });
-  },
-
-  showTicker(text, kind = "trail") {
-    this.tickerText.textContent = text;
-    this.tickerPill.classList.toggle("ticker-notification", kind === "notification");
-    this.tickerPill.style.display = "block";
-    this.tickerText.style.animation = "none";
-    // restart the CSS animation
-    void this.tickerText.offsetWidth;
-    this.tickerText.style.animation = "tickerFade 4s ease-in-out";
-    clearTimeout(this._tickerTimer);
-    this._tickerTimer = setTimeout(() => { this.tickerPill.style.display = "none"; }, 4200);
   },
 
   toggle() {
     this.panel.classList.contains("open") ? this.close() : this.open();
   },
 
+  updateContext() {
+    const record = Assistant.currentRecord();
+    this.context.hidden = !record;
+    this.context.textContent = record || "";
+  },
+
   open() {
-    // mutual exclusion with the trail drawer — avoid two floating overlays at once
-    if (typeof TrailDrawer !== "undefined") TrailDrawer.close();
-    this._opener = document.activeElement;
+    TrailDrawer.close();
+    Notifications.closeDropdown();
+    if (!this.panel.classList.contains("open")) this.opener = document.activeElement;
     this.panel.classList.add("open");
+    this.ask.setAttribute("aria-expanded", "true");
+    this.updateContext();
+    const draft = Prefill.consume();
+    if (draft) this.input.value = draft;
     Assistant.renderThread(this.body, Conversation.messages, { compact: true });
+    this.sendBtn.disabled = !!Conversation.messages.at(-1)?.pending;
     this.input.focus();
   },
 
   close() {
     if (!this.panel.classList.contains("open")) return;
     this.panel.classList.remove("open");
-    if (this._opener && this._opener.focus && document.contains(this._opener)) this._opener.focus({ preventScroll: true });
+    this.ask.setAttribute("aria-expanded", "false");
+    if (this.panel.contains(document.activeElement)) {
+      const opener = this.opener?.isConnected && this.opener !== document.body ? this.opener : this.ask;
+      opener.focus({ preventScroll: true });
+    }
   },
 
   submit() {
     const text = this.input.value.trim();
-    if (!text) return;
+    if (!text || this.sendBtn.disabled) return;
     this.input.value = "";
-    this.sendBtn.disabled = true;
-    Conversation.send(text);
+    const record = Assistant.currentRecord();
+    Conversation.send(record ? `${text}\n\n(Current record: ${record})` : text);
   },
 };

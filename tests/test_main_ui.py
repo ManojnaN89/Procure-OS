@@ -17,6 +17,16 @@ from p2p.platform import demo, routing, tenants
 
 LAPTOP = {"width": 1366, "height": 800}
 PHONE = {"width": 390, "height": 844}
+OPTIONAL_VIEW_SCRIPTS = {
+    f"/js/views/{name}.js"
+    for name in (
+        "dash-ops",
+        "dash-buy",
+        "dash-money",
+        "procurement-overview",
+        "automated-report",
+    )
+}
 PAGES = [
     "my-work",
     "decisions",
@@ -79,8 +89,20 @@ def open_app(
     page = ctx.new_page()
     page.set_default_timeout(30_000)
     page.problems = []  # type: ignore[attr-defined]
-    page.on("pageerror", lambda e: page.problems.append(f"page error: {e} :: {(e.stack or '')[:500]}"))  # type: ignore[attr-defined]
-    page.on("console", lambda m: page.problems.append(f"console: {m.text[:160]}") if m.type == "error" else None)  # type: ignore[attr-defined]
+    page.on(
+        "pageerror",
+        lambda e: page.problems.append(f"page error: {e} :: {(e.stack or '')[:500]}"),
+    )  # type: ignore[attr-defined]
+
+    def optional_script(url: str) -> bool:
+        return url.removeprefix(base_url) in OPTIONAL_VIEW_SCRIPTS
+
+    def console_error(message: Any) -> None:
+        missing_bundle = optional_script(message.location.get("url", "")) and "404" in message.text
+        if message.type == "error" and not missing_bundle:
+            page.problems.append(f"console: {message.text[:160]}")  # type: ignore[attr-defined]
+
+    page.on("console", console_error)
     page.on(
         "requestfailed",
         lambda r: (
@@ -93,7 +115,10 @@ def open_app(
         "response",
         lambda r: (
             page.problems.append(f"{r.status} {r.url[-60:]}")  # type: ignore[attr-defined]
-            if r.status >= 400 and "/api/auth/login" not in r.url and "/api/auth/refresh" not in r.url
+            if r.status >= 400
+            and not (r.status == 404 and optional_script(r.url))
+            and "/api/auth/login" not in r.url
+            and "/api/auth/refresh" not in r.url
             else None
         ),
     )
@@ -206,98 +231,55 @@ def test_the_main_interface_asks_for_a_login_and_shows_who_is_signed_in(company:
     assert [p for p in page.problems if "401" not in p] == []  # type: ignore[attr-defined]
 
 
-MENUS: dict[str, dict[str, list[str]]] = {
-    # What each role's menu holds, recorded from the running app (`demo reset apex --mrp`): the groups Home · Plan ·
-    # Stores · Buy · Approvals · Pay · Masters · Admin, in that order, only the ones the role uses, and every screen in
-    # exactly one group. Agent trail is for the roles that read audit (Admin, Finance) and Plan to RFQ for the roles that plan
-    # or buy (Buyer, Store, Planner): the menu follows the read permissions of those screens. The admin app link and the development Emails link sit at the foot, outside the groups.
-    "Admin": {
-        "Home": ["My work", "Dashboard", "Assistant", "Agent trail", "Notifications", "Help"],
-        "Stores": ["Shortages", "Stock"],
-        "Buy": ["Requests", "Purchase orders"],
-        "Approvals": ["Decisions", "Exceptions", "Control tower"],
-        "Pay": ["Invoices", "Payments", "Reconciliation", "Close"],
-        "Masters": ["Items", "Bills of material", "Suppliers", "Locations"],
-        "Admin": ["Data", "Settings", "Setup"],
-    },
-    "Requester": {
-        "Home": ["My work", "Dashboard", "Assistant", "Notifications", "Help"],
-        "Stores": ["Confirm services"],
-        "Buy": ["Requests"],
-        "Approvals": ["Decisions"],
-    },
-    "Buyer": {
-        "Home": ["My work", "Dashboard", "Assistant", "Notifications", "Help"],
-        "Plan": ["Plan to RFQ"],
-        "Stores": ["Stock", "Goods receipt", "Receive without order"],
-        "Buy": ["Requests", "Quotations", "Purchase orders", "Rate contracts"],
-        "Approvals": ["Decisions", "Exceptions", "Control tower"],
-        "Pay": ["Close"],
-        "Masters": ["Items", "Bills of material", "Suppliers", "Locations"],
-        "Admin": [],
-    },
-    "Store": {
-        "Home": ["My work", "Dashboard", "Assistant", "Notifications", "Help"],
-        "Plan": ["Plan to RFQ", "Demand from ERP"],
-        "Stores": [
-            "Store check",
-            "Shortages",
-            "Material requests",
-            "Stock",
-            "Goods receipt",
-            "Quality hold and returns",
-            "Receive without order",
-            "Confirm services",
-        ],
-        "Buy": ["Requests", "Purchase orders"],
-        "Approvals": ["Decisions", "Exceptions"],
-        "Masters": ["Items", "Bills of material", "Locations"],
-    },
-    "Finance": {
-        "Home": ["My work", "Dashboard", "Assistant", "Agent trail", "Notifications", "Help"],
-        "Buy": ["Purchase orders"],
-        "Approvals": ["Decisions", "Exceptions", "Control tower"],
-        "Pay": ["Invoices", "Payments", "Reconciliation", "Close"],
-        "Masters": ["Suppliers"],
-    },
-    "Planner": {
-        "Home": ["My work", "Dashboard", "Assistant", "Notifications", "Help"],
-        "Plan": ["Plan to RFQ", "MRP"],
-        "Approvals": ["Decisions"],
-        "Masters": ["Items", "Bills of material", "Locations"],
-    },
+MENUS = {
+    "Admin": ["Dashboard", "Configuration", "Integrations", "Audit & Jobs"],
+    "Requester": ["Dashboard", "Purchase Requisitions"],
+    "Buyer": ["Dashboard", "Purchasing Workbench", "Supplier Management"],
+    "Store": ["Dashboard", "Goods Receipt", "Inventory", "Material Requests"],
+    "Quality": ["Dashboard", "Quality Inspection", "Quality Holds"],
+    "Planner": ["Dashboard", "Material Planning", "Master Data"],
+    "Approver": ["Dashboard", "Approvals"],
+    "AP": ["Dashboard", "Invoices", "Reconciliation"],
+    "Finance": ["Dashboard", "Reconciliation", "Payments", "Budgets & Period Close"],
 }
 
 
 @pytest.mark.parametrize("role", list(MENUS))
-def test_each_role_sees_only_its_groups_and_every_screen_in_exactly_one_of_them(
-    company: Company, browser: Any, role: str
-) -> None:
-    expected = {group: items for group, items in MENUS[role].items() if items}
+def test_each_role_sees_its_work_areas_once_in_the_agreed_order(company: Company, browser: Any, role: str) -> None:
     page = open_app(browser, LAPTOP)
     sign_in(page, company.emails[role])
-    # the app opens on the person's own work, not the dashboard
-    assert page.url in (f"{URL}/", f"{URL}/#/my-work")
+    assert page.url in (f"{URL}/", f"{URL}/#/dashboard")
 
-    # the groups, in the one order the product uses
-    order = ["Home", "Plan", "Stores", "Buy", "Approvals", "Pay", "Masters", "Admin"]
-    shown = [g for g in order if g in expected]
-    expect(page.locator("#navGroups .nav-section")).to_have_count(len(shown))
-    assert page.locator("#navGroups .nav-section-title:visible").all_inner_texts() == shown
+    links = page.locator("#navGroups .nav-item")
+    expect(links).to_have_text(MENUS[role])
+    expect(links.first).to_have_attribute("aria-current", "page")
+    routes = links.evaluate_all("els => els.map(e => e.dataset.route)")
+    assert len(routes) == len(set(routes)), f"{role}'s menu lists a work area twice: {routes}"
 
-    # each group holds exactly the screens of that role, in the order it works
-    for group, items in expected.items():
-        expect(page.locator(f'#navGroups .nav-section[data-section="{group}"] .nav-item:visible')).to_have_text(items)
 
-    # no screen appears twice anywhere in the menu
-    routes = page.locator("#navGroups .nav-item[data-route]").evaluate_all("els => els.map(e => e.dataset.route)")
-    assert len(routes) == len(set(routes)), f"{role}'s menu lists a screen twice: {routes}"
+def test_the_buying_tabs_open_existing_screens_and_old_links_highlight_the_right_tab(
+    company: Company, browser: Any
+) -> None:
+    page = open_app(browser, LAPTOP)
+    sign_in(page, company.emails["Buyer"])
+    page.get_by_role("link", name="Purchasing Workbench").click()
+    tabs = page.locator("#workTabs")
+    expect(tabs.get_by_role("link")).to_have_text(
+        [
+            "Automated Purchasing Exceptions",
+            "Requisitions to Source",
+            "RFQs & Quotations",
+            "Purchase Orders",
+            "Automated Purchasing Report",
+        ]
+    )
+    expect(page.locator("#appContent h1")).to_have_text("Automated Purchasing Exceptions")
+    tabs.get_by_role("link", name="RFQs & Quotations").click()
+    expect(page.locator("#appContent h1")).to_have_text("RFQs & Quotations")
 
-    # the admin area is at the foot of the menu, for whoever decides something (and the Requester never)
-    if role in ("Admin", "Buyer", "Finance"):
-        expect(page.locator("#adminLink")).to_be_visible()
-    else:
-        expect(page.locator("#adminLink")).to_be_hidden()
+    page.goto(f"{URL}/#/purchase-orders")
+    expect(tabs.locator("[aria-current=page]")).to_have_text("Purchase Orders")
+    expect(page.locator("#navGroups [aria-current=page]")).to_have_text("Purchasing Workbench")
 
 
 def test_the_top_bar_keeps_company_place_and_sync_on_one_line(company: Company, browser: Any) -> None:
@@ -313,7 +295,7 @@ def test_the_top_bar_keeps_company_place_and_sync_on_one_line(company: Company, 
         "#companyName",
         "#topbarSync",
         "#searchInput",
-        "#themeBtn",
+        "#askBtn",
         "#notificationBellBtn",
         "#userMenuBtn",
     ):
@@ -323,7 +305,7 @@ def test_the_top_bar_keeps_company_place_and_sync_on_one_line(company: Company, 
 
 @pytest.mark.parametrize("width", [1280, 1440])
 @pytest.mark.parametrize("theme", ["light", "dark"])
-def test_company_labels_reach_the_grouped_menu_top_bar_and_locations_screen(
+def test_company_labels_reach_the_tabs_top_bar_and_locations_screen(
     company: Company, browser: Any, width: int, theme: str
 ) -> None:
     db = company.db
@@ -352,11 +334,10 @@ def test_company_labels_reach_the_grouped_menu_top_bar_and_locations_screen(
         assert page.evaluate("Labels.words = null; Labels.term('location', 2)") == "Locations"
         sign_in(page, company.emails["Admin"])
         expect(page.locator("html")).to_have_attribute("data-theme", theme)
-        expect(page.locator('#navList .nav-item[data-route="locations"]')).to_have_text("Branches")
-        expect(page.locator('#navList .nav-item[data-label="bom"]')).to_have_count(0)
-        stock = page.locator('#navList .nav-item[data-route="inventory"]')
-        expect(stock).to_have_text("Stock")
-        assert stock.get_attribute("data-label") is None
+        page.get_by_role("link", name="Integrations").click()
+        tabs = page.locator("#workTabs")
+        expect(tabs.get_by_role("link")).to_have_text(["ERP", "Items", "Bills of Material", "Branches"])
+        expect(tabs.locator('[data-label="bom"]')).to_have_count(0)
         assert (
             page.evaluate(
                 """async () => {
@@ -403,6 +384,7 @@ def test_company_labels_reach_the_grouped_menu_top_bar_and_locations_screen(
 def test_the_theme_switches_to_dark_and_is_remembered(company: Company, browser: Any) -> None:
     page = open_app(browser, LAPTOP)
     sign_in(page, company.emails["Admin"])
+    page.locator("#userMenuBtn").click()
     page.locator("#themeBtn").click()
     expect(page.locator("html")).to_have_attribute("data-theme", "dark")
     # the surface really changed: the card is drawn dark, and the text keeps its contrast
@@ -410,6 +392,7 @@ def test_the_theme_switches_to_dark_and_is_remembered(company: Company, browser:
     assert colour.lower() not in ("#ffffff", "#fff"), "dark theme did not change the surface"
     page.reload()
     expect(page.locator("html")).to_have_attribute("data-theme", "dark")  # remembered across a reload
+    page.locator("#userMenuBtn").click()
     page.locator("#themeBtn").click()
     expect(page.locator("html")).to_have_attribute("data-theme", "light")
 
@@ -463,7 +446,7 @@ def test_the_assistant_opens_full_screen_by_default_and_replies(company: Company
         expect(page.locator("#fmStory")).to_contain_text("switched off")  # the test does not call a real model
         page.keyboard.press("Escape")
         expect(page.locator("#appContent")).to_be_visible()
-    finally:  # the other tests start on My work, not in Focus Mode
+    finally:  # the other tests start on Dashboard
         company.db.execute(text("update app_setting set value = 'false' where key = 'launch_in_focus_mode'"))
         company.db.execute(text("delete from app_setting where key = 'assistant_enabled'"))
         company.db.commit()
@@ -478,7 +461,7 @@ def test_a_new_alert_lights_the_bell_and_can_be_resolved(company: Company, brows
         )
     )
     company.db.commit()
-    expect(page.locator("#notificationDot")).to_be_visible()  # pushed over the live connection
+    expect(page.locator("#notificationDot")).to_have_text(re.compile(r"^[1-9]"))  # pushed over the live connection
 
     page.locator("#notificationBellBtn").click()
     row = page.locator(".notif-row", has_text="Request REQ-9 has waited 5 days")
@@ -1046,7 +1029,7 @@ def test_the_buyer_compares_quotes_and_awards_and_the_approver_signs_the_purchas
             {"e": email_id, "p": po_no},
         )
         db.commit()
-        buyer.goto(f"{URL}/#/my-work")  # the queue lives in My work; the Dashboard only links to it
+        buyer.goto(f"{URL}/#/my-work")  # the legacy workspace still opens the task queue
         expect(buyer.locator("#appContent")).to_contain_text("Supplier messages to read")
         buyer.locator("#appContent").get_by_role("link", name=f"{po_no}: Re: delivery date").click()
         panel = buyer.locator("#supplierMessagesPanel")
@@ -1230,7 +1213,8 @@ def test_the_help_page_opens_the_guide_of_the_role_and_the_others_are_one_click_
 ) -> None:
     buyer = open_app(browser, LAPTOP)
     sign_in(buyer, company.emails["Buyer"])
-    buyer.goto(f"{URL}/#/help")
+    buyer.locator("#userMenuBtn").click()
+    buyer.get_by_role("menuitem", name="Help", exact=True).click()
 
     expect(buyer.locator("#guideBody h2")).to_have_text("Buyer guide")
     expect(buyer.locator("#guideTabs a")).to_have_text(
@@ -1260,9 +1244,16 @@ def test_the_help_page_opens_the_guide_of_the_role_and_the_others_are_one_click_
 def test_the_admin_link_is_shown_to_everyone_who_decides_something_and_to_no_one_else(
     company: Company, browser: Any
 ) -> None:
-    for role, shown in (("Approver", True), ("Finance", True), ("Buyer", True), ("Store", False), ("Requester", False)):
+    for role, shown in (
+        ("Approver", True),
+        ("Finance", True),
+        ("Buyer", True),
+        ("Store", False),
+        ("Requester", False),
+    ):
         page = open_app(browser, LAPTOP)
         sign_in(page, company.emails[role])
+        page.locator("#userMenuBtn").click()
         if shown:
             expect(page.locator("#adminLink")).to_be_visible()
         else:

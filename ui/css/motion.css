@@ -1,14 +1,5 @@
 /* Motion: short and purposeful. Nothing loops unless it shows live state. */
 
-@keyframes fabBreathe {
-  0%, 100% { transform: scale(1); }
-  50% { transform: scale(1.05); }
-}
-@keyframes tickerFade {
-  0%, 15% { opacity: 0; transform: translateX(6px); }
-  25%, 85% { opacity: 1; transform: translateX(0); }
-  100% { opacity: 0; transform: translateX(-6px); }
-}
 @keyframes panelIn {
   0% { opacity: 0; transform: translateY(8px) scale(0.98); }
   100% { opacity: 1; transform: translateY(0) scale(1); }
@@ -30,7 +21,7 @@
 .trail-entry.new { animation: trailSlideIn 0.3s ease; }
 
 @media (prefers-reduced-motion: reduce) {
-  .fab.active, .ticker-pill span, .floating-panel.open, .typing-dots span, .trail-entry.new, .toast {
+  .floating-panel.open, .typing-dots span, .trail-entry.new, .toast {
     animation: none !important;
   }
 }

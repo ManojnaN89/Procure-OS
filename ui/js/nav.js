@@ -1,106 +1,224 @@
-/**
- * The menu: Home, Plan, Stores, Buy, Approvals, Pay, Masters, Admin - every screen in exactly one group and the groups
- * in that order for every role. A role sees only the screens it may open (auth.js has already hidden the rest), so two
- * people never see a different order, only a shorter menu. A group with nothing left in it is not shown.
- *
- * The items live in one catalog in index.html (so a screen's name is written once, where the screen is declared); this
- * arranges the ones the person's role allows. Nothing is copied, so signing in again or switching user simply
- * re-arranges the same items.
- */
+/** The sidebar follows one order. A menu opens the first tab the person can use. */
+const MASTER_TABS = [
+  ["items", "Items"], ["boms", "Bills of Material"], ["locations", "Locations", "locations", { term: "location" }],
+];
+
 const Nav = {
-  SECTIONS: ["Home", "Plan", "Stores", "Buy", "Approvals", "Pay", "Masters", "Admin"],
-  SECTION_TITLES: {
-    Home: "Home", Plan: "Plan", Stores: "Stores", Buy: "Buy",
-    Approvals: "Approvals", Pay: "Pay", Masters: "Masters", Admin: "Admin",
-  },
+  menus: [
+    { key: "dashboard", label: "Dashboard", icon: "layout-dashboard", tabs: [["dashboard", "Dashboard"]] },
+    { key: "purchase-requisitions", label: "Purchase Requisitions", icon: "clipboard-check", roles: ["requester"], tabs: [
+      ["requisitions", "Purchase Requisitions"],
+    ] },
+    { key: "service-confirmations", label: "Service Confirmations", icon: "checklist", tabs: [
+      ["services", "Service Confirmations"],
+    ] },
+    { key: "material-planning", label: "Material Planning", icon: "sitemap", roles: ["planner"], tabs: [
+      ["runs", "MRP Runs", "mrp"],
+      ["requirements", "Net Requirements", "mrp", { control: '[data-tabs="mrpTabs"][data-tab="all"]' }],
+      ["exceptions", "Planning Exceptions", "exceptions", { kinds: ["demand", "late_supply", "po_late", "plan_changed", "need_at_risk"] }],
+      ["forecast", "Demand Forecast", "demand-forecast", { needs: "mrp.run" }],
+      ["shortages", "Material Shortages"],
+      ["plan-tracker", "Plan to RFQ"],
+      ["demand", "Demand Imports"],
+    ] },
+    { key: "master-data", label: "Master Data", icon: "database", roles: ["planner"], tabs: MASTER_TABS },
+    { key: "goods-receipt", label: "Goods Receipt", icon: "truck-delivery", roles: ["storekeeper"], tabs: [
+      ["inbound", "Inbound Deliveries", "receiving"],
+      ["receipts", "Goods Receipts", "receiving"],
+      ["unordered", "Unordered Receipts", "receive-without-order"],
+      ["returns", "Supplier Returns", "returns", { control: '[data-tabs="returnTabs"][data-tab="returns"]' }],
+    ] },
+    { key: "inventory", label: "Inventory", icon: "packages", roles: ["storekeeper"], tabs: [
+      ["inventory", "Inventory"],
+    ] },
+    { key: "material-requests", label: "Material Requests", icon: "building-factory-2", roles: ["storekeeper"], tabs: [
+      ["material-requests", "Requests"], ["store-check", "Stock Checks"], ["shortages", "Material Shortages"], ["demand", "Demand Imports"],
+    ] },
+    { key: "quality-inspection", label: "Quality Inspection", icon: "clipboard-check", roles: ["quality"], tabs: [
+      ["pending", "Pending Inspections", "receiving", { needs: "grn.inspect" }],
+      ["history", "Inspection History", "receiving", { needs: "grn.inspect" }],
+    ] },
+    { key: "quality-holds", label: "Quality Holds", icon: "shield-check", roles: ["quality"], tabs: [
+      ["holds", "Quality Holds", "returns", { needs: "stock.view", control: '[data-tabs="returnTabs"][data-tab="holds"]' }],
+    ] },
+    { key: "purchasing-workbench", label: "Purchasing Workbench", icon: "briefcase", roles: ["buyer"], tabs: [
+      ["exceptions", "Automated Purchasing Exceptions", "exceptions", { needs: "rfq.create po.create po.send", kinds: [
+        "supplier", "order", "consolidated_source", "late_supply", "demand", "rfq_no_response",
+        "quote_sender_check", "quote_expired", "path_case", "po_ack_overdue", "supplier_ack_confirm",
+        "supplier_sender_check", "receipt_excess", "po_late",
+      ] }],
+      ["requisitions", "Requisitions to Source", "requisitions", { control: '#reqTabs [data-tab="approved"]' }],
+      ["rfqs", "RFQs & Quotations"],
+      ["purchase-orders", "Purchase Orders"],
+      ["automated-report", "Automated Purchasing Report", "automated-report", { needs: "rfq.create po.create po.send" }],
+    ] },
+    { key: "supplier-management", label: "Supplier Management", icon: "building-store", roles: ["buyer"], tabs: [
+      ["vendors", "Suppliers"],
+      ["onboarding", "Onboarding", "vendors", { needs: "supplier.propose", control: "#newSupplierBtn" }],
+      ["contracts", "Contracts"],
+      ["forward-buys", "Forward Buys", "forward-buys", { needs: "po.create price.view sourcing.route_approve" }],
+    ] },
+    { key: "approvals", label: "Approvals", icon: "checks", roles: ["approver", "plant_head", "purchase_manager", "director"], tabs: [
+      ["decisions", "Approval Inbox"],
+      ["exceptions", "Exceptions"],
+      ["automated-report", "Automated Purchasing Report", "automated-report", { roles: ["purchase_manager"], needs: "po.approve" }],
+    ] },
+    { key: "procurement-overview", label: "Procurement Overview", icon: "radar-2", roles: ["plant_head", "director"], tabs: [
+      ["procurement-overview", "Procurement Overview"],
+    ] },
+    { key: "invoices", label: "Invoices", icon: "file-invoice", roles: ["ap"], tabs: [
+      ["invoices", "Invoices"],
+    ] },
+    { key: "reconciliation", label: "Reconciliation", icon: "scale", roles: ["ap", "finance"], tabs: [
+      ["grni", "GRNI Reconciliation", "reconciliation", { roles: ["ap"], needs: "invoice.view", control: "#recTab-grni" }],
+      ["bank", "Bank Lines", "reconciliation", { roles: ["finance"], needs: "payment.view payment.propose", control: "#recTab-bank" }],
+      ["supplier-statements", "Supplier Statements", "reconciliation", { control: "#recTab-statements" }],
+      ["gstr2b", "GSTR-2B Reconciliation", "close", { roles: ["ap"], needs: "gst.reconcile", control: "#closeTab-gst" }],
+    ] },
+    { key: "payments", label: "Payments", icon: "credit-card", roles: ["finance"], tabs: [
+      ["due", "Due", "payments", { needs: "payment.propose" }],
+      ["runs", "Runs", "payments"],
+      ["advances", "Advances", "payments", { control: '#paymentTabs [data-tab="advances"]' }],
+      ["history", "History", "payments"],
+      ["bank-verification", "Bank Verification", "vendors", { needs: "supplier.verify_bank" }],
+    ] },
+    { key: "budgets-period-close", label: "Budgets & Period Close", icon: "lock-square", roles: ["finance"], tabs: [
+      ["budgets", "Budgets", "control-tower", { needs: "budget.view budget.manage", control: '[data-tabs="ctTabs"][data-tab="budgets"]' }],
+      ["period-close", "Period Close", "close", { needs: "budget.manage payment.view", control: "#closeTab-month" }],
+      ["order-closure", "Order Closure", "close", { control: "#closeTab-orders" }],
+    ] },
+    { key: "configuration", label: "Configuration", icon: "settings", roles: ["admin"], tabs: [
+      ["settings", "Company Settings", "settings", { control: '[data-tabs="settingsTabs"][data-tab="company"]' }],
+      ["setup", "Setup & Readiness"],
+      ["roles-permissions", "Roles & Permissions", "roles-permissions", { needs: "admin.users" }],
+      ["automation", "Automation", "settings", { control: '[data-tabs="settingsTabs"][data-tab="automation"]' }],
+      ["help", "Help Centre"],
+    ] },
+    { key: "integrations", label: "Integrations", icon: "plug", roles: ["admin"], tabs: [
+      ["erp", "ERP"], ...MASTER_TABS,
+    ] },
+    { key: "audit-jobs", label: "Audit & Jobs", icon: "history", roles: ["admin"], tabs: [
+      ["audit", "Audit", "audit", { needs: "audit.view" }],
+      ["failed-jobs", "Failed Jobs", "exceptions", { needs: "audit.view", kinds: ["job_failed"] }],
+      ["trail", "AI Activity", "trail", { needs: "audit.view" }],
+    ] },
+  ],
 
-  /** The roles this person holds, in the order the server lists them. */
   roles() {
-    const me = (typeof Auth !== "undefined" && Auth.me) || {};
-    if (Array.isArray(me.roles) && me.roles.length) return me.roles;
-    return me.role ? String(me.role).split(",").map((r) => r.trim()).filter(Boolean) : [];
+    const me = Auth.me || {};
+    const roles = this.workspaceRoles || me.roles;
+    return Array.isArray(roles) && roles.length ? roles : String(me.role || "").split(",").map((r) => r.trim()).filter(Boolean);
   },
 
-  /** An item is shown when this person holds one of the permissions it needs (auth.js has already hidden the rest). */
-  allowed(el) {
-    return el.style.display !== "none" && !el.hidden;
+  async refreshServices() {
+    const me = Auth.me;
+    try {
+      const data = await API.getJSON("/api/services/to-confirm");
+      if (Auth.me === me) this.setServices(data.lines);
+    } catch {
+      if (Auth.me === me) this.setServices([]);
+    }
   },
 
-  /**
-   * The company's own word for a hooked menu item. The catalog's English stands until the label API answers; a hook is
-   * changed only for a canonical term the API returned, so an unknown key can never reach the screen.
-   */
-  async applyLabels() {
-    if (typeof Labels === "undefined") return;
-    await Labels.load();
-    const words = Labels.words || {};
-    document.querySelectorAll("#navList .nav-item[data-label]").forEach((el) => {
-      const term = el.dataset.label;
-      if (!Object.prototype.hasOwnProperty.call(words, term)) return;
-      const word = Labels.term(term, 2);
-      const text = [...el.childNodes].reverse().find((n) => n.nodeType === Node.TEXT_NODE);
-      if (word && text) text.textContent = word;
+  setServices(lines) {
+    const open = !!lines?.length;
+    if (open === this.openServices) return;
+    this.openServices = open;
+    this.build();
+  },
+
+  permits(needs) {
+    return !needs || Auth.can(...needs.split(" "));
+  },
+
+  visibleMenus() {
+    const roles = WorkViews.keys();
+    const customRole = roles.some((key) => !Object.hasOwn(WorkViews.labels, key));
+    const holdsRole = (required) => !required || required.some((key) => roles.includes(key));
+    const menuGrant = {
+      "purchase-requisitions": "request.create request.view_own", "material-planning": "mrp.run mrp.release",
+      "goods-receipt": "grn.create", "purchasing-workbench": "rfq.create po.create po.send",
+      "supplier-management": "supplier.propose contract.manage", approvals: "request.approve po.approve invoice.approve payment.approve",
+      reconciliation: "invoice.view payment.view",
+      configuration: "admin.settings admin.users admin.rules",
+    };
+    return this.menus.flatMap((menu) => {
+      if (menu.key === "service-confirmations" && !this.openServices) return [];
+      if (!holdsRole(menu.roles) && !(customRole && menu.key !== "procurement-overview" && this.permits(menuGrant[menu.key]))) return [];
+      const tabs = this.tabs(menu).filter((tab) => (
+        (holdsRole(tab.roles) || (customRole && this.permits(tab.needs))) &&
+        this.permits(tab.needs) && (tab.route !== "help" || this.permits(menuGrant.configuration))
+      ));
+      if (menu.key === "approvals" && !this.permits(menuGrant.approvals)) return [];
+      if (menu.key === "material-planning" && !this.permits(menuGrant["material-planning"])) return [];
+      return tabs.length ? [{ ...menu, tabs }] : [];
     });
   },
 
-  /**
-   * Arrange the visible items into the eight groups, in the one order. Called again after a sign-in and after the
-   * development switcher, so it reads every item wherever it currently sits and puts it back.
-   */
+  tabs(menu) {
+    const catalog = document.getElementById("navCatalog").content;
+    return menu.tabs.map(([key, label, route = key, options = {}]) => ({
+      key, label, route, needs: catalog.querySelector(`[data-route="${route}"]`)?.dataset.needs, ...options,
+    }));
+  },
+
+  href(menu, tab, id = "") {
+    const path = menu === tab.key && menu === tab.route ? menu : `${menu}/${tab.key}`;
+    return `#/${path}${id ? `/${id}` : ""}`;
+  },
+
   build() {
     const host = document.getElementById("navGroups");
-    if (!host) return;
-    // every item wherever it currently sits (the first build moves some out of the catalog), but never the two links
-    // that belong at the foot of the menu: the admin app and the development Emails page
-    const catalog = [...document.querySelectorAll("#navList .nav-item[data-route]")]
-      .filter((el) => !el.closest("#navFoot"));
-    const allowed = catalog.filter((el) => this.allowed(el));
+    if (!host || !Auth.me) return;
+    this.visible = this.visibleMenus();
+    host.replaceChildren(...this.visible.map((menu) => {
+      const link = document.createElement("a");
+      link.className = "nav-item";
+      link.dataset.route = menu.key;
+      link.href = this.href(menu.key, menu.tabs[0]);
+      link.innerHTML = `<i class="ti ti-${menu.icon}" aria-hidden="true"></i>${escapeHtml(menu.label)}`;
+      return link;
+    }));
+    this.reveal(Router.context?.menu?.key || (window.location.hash ? "" : "dashboard"));
+  },
 
-    const bySection = new Map(this.SECTIONS.map((s) => [s, []]));
-    allowed.forEach((el) => {
-      const section = this.SECTIONS.includes(el.dataset.section) ? el.dataset.section : "Home";
-      bySection.get(section).push(el);
+  reveal(key) {
+    document.querySelectorAll("#navList .nav-item[data-route]").forEach((item) => {
+      const active = item.dataset.route === key;
+      item.classList.toggle("active", active);
+      if (active) {
+        item.setAttribute("aria-current", "page");
+        if (typeof item.scrollIntoView === "function") item.scrollIntoView({ block: "nearest" });
+      } else item.removeAttribute("aria-current");
     });
-    host.replaceChildren(
-      ...this.SECTIONS.filter((s) => bySection.get(s).length)
-        .map((s) => this.section(s, this.SECTION_TITLES[s] || s, bySection.get(s))),
-    );
+  },
+
+  renderTabs(menu, active) {
+    const host = document.getElementById("workTabs");
+    host.hidden = !menu || menu.tabs.length < 2;
+    host.replaceChildren();
+    if (host.hidden) return;
+    host.setAttribute("aria-label", menu.label);
+    menu.tabs.forEach((tab) => {
+      const link = document.createElement("a");
+      link.className = "tab";
+      if (tab.key === active?.key) {
+        link.classList.add("active");
+        link.setAttribute("aria-current", "page");
+      }
+      if (tab.term) link.dataset.label = tab.term;
+      link.href = this.href(menu.key, tab);
+      link.textContent = tab.label;
+      host.append(link);
+    });
     this.applyLabels();
-    this.reveal(this.activeRoute());
   },
 
-  /** One titled group of menu items. */
-  section(key, titleText, items) {
-    const group = document.createElement("div");
-    group.className = "nav-section";
-    group.dataset.section = key;
-    const title = document.createElement("div");
-    title.className = "nav-section-title";
-    title.id = `nav-${key.toLowerCase()}-title`;
-    title.textContent = titleText;
-    const list = document.createElement("div");
-    list.className = "nav-group";
-    list.dataset.group = key;
-    list.setAttribute("role", "group");
-    list.setAttribute("aria-labelledby", title.id);
-    list.append(...items);
-    group.append(title, list);
-    return group;
-  },
-
-  activeRoute() {
-    return (window.location.hash.replace(/^#\//, "") || "my-work").split("/")[0];
-  },
-
-  /** Mark the group the page on screen belongs to and bring its item into view, so the person can see where they are. */
-  reveal(route) {
-    const host = document.getElementById("navGroups");
-    if (!host || !route) return;
-    host.querySelectorAll(".nav-section").forEach((section) => section.classList.remove("is-active"));
-    const item = [...host.querySelectorAll(".nav-item[data-route]")].find((el) => el.dataset.route === route);
-    if (!item) return;
-    const section = item.closest(".nav-section");
-    if (section) section.classList.add("is-active");
-    if (typeof item.scrollIntoView === "function") item.scrollIntoView({ block: "nearest" });
+  async applyLabels() {
+    await Labels.load();
+    document.querySelectorAll("#navList [data-label], #workTabs [data-label]").forEach((el) => {
+      const term = el.dataset.label;
+      if (Object.hasOwn(Labels.words || {}, term)) el.textContent = Labels.term(term, 2);
+    });
   },
 };

@@ -91,7 +91,17 @@ class Company:
         self.db = Session(routing.engine_for(self.slug))
         self.emails: dict[str, str] = {}
         self.ids: dict[str, int] = {}
-        for role in ("Admin", "Finance", "Requester", "Buyer", "Approver", "Store", "Planner"):
+        for role in (
+            "Admin",
+            "Finance",
+            "Requester",
+            "Buyer",
+            "Approver",
+            "Store",
+            "Planner",
+            "AP",
+            "Quality",
+        ):
             self.emails[role] = f"{role.lower()}{uuid.uuid4().hex[:5]}@example.com"
             uid = users.create_user(self.slug, self.emails[role], PASSWORD, f"{role} Person", role)
             self.ids[role] = uid
@@ -214,6 +224,41 @@ def test_the_menu_follows_the_role(company: Company, browser: Any) -> None:
         ]
     )
     shot(admin, "laptop_home_admin")
+
+
+def test_the_main_shell_keeps_the_role_union_when_the_work_view_changes(company: Company, browser: Any) -> None:
+    email = f"multirole{uuid.uuid4().hex[:5]}@example.com"
+    uid = users.create_user(company.slug, email, PASSWORD, "Multi-role Person", "Buyer")
+    users.grant_role(company.slug, uid, "Requester")
+    page = open_page(browser, LAPTOP)
+
+    page.goto(URL)
+    page.get_by_label("Email").fill(email)
+    page.get_by_label("Password").fill(PASSWORD)
+    page.get_by_role("button", name="Sign in").click()
+
+    menu = page.locator("#navGroups").get_by_role("link")
+    names = [
+        "Dashboard",
+        "Purchase Requisitions",
+        "Purchasing Workbench",
+        "Supplier Management",
+    ]
+    expect(menu).to_have_text(names)
+    page.locator("#userMenuBtn").click()
+    buyer = page.get_by_role("menuitemradio", name="Buyer")
+    requester = page.get_by_role("menuitemradio", name="Requester")
+    expect(buyer).to_have_attribute("aria-checked", "true")
+    requester.click()
+
+    expect(menu).to_have_text(names)
+    page.locator("#userMenuBtn").click()
+    expect(requester).to_have_attribute("aria-checked", "true")
+    page.keyboard.press("Escape")
+    page.keyboard.press("Control+k")
+    expect(page.get_by_role("dialog", name="Ask ProcureOS")).to_be_visible()
+    expect(page.locator("#floatingInput")).to_be_focused()
+    assert page.errors == []  # type: ignore[attr-defined]
 
 
 def test_a_finance_user_sees_the_amount_in_lakh_and_can_approve(company: Company, browser: Any) -> None:

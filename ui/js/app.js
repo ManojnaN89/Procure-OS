@@ -22,31 +22,27 @@ function topbarWhen(iso) {
 const TopBar = {
   async load() {
     try {
-      this.account();
-      if (typeof Auth === "undefined" || !Auth.can("master.view")) {
-        await this.businessDate();
-        return;
-      }
-      const places = await API.getJSON("/api/masters/locations");
+      if (!Auth.can("master.view")) return;
+      const scope = WorkViews.plant();
+      const places = (await API.getJSON("/api/masters/locations")).filter((row) => !scope || row.code === scope);
       this.places(places || []);
       // The count is useful immediately in English; replace only its noun when this company's words arrive.
       if (typeof Labels !== "undefined") Labels.load().then(() => this.places(places || []));
-    } catch {
-      await this.businessDate(); // no permission after all, or the API is resting: the company is still true
-    }
+    } catch { /* the business date is already on the bar */ }
   },
 
-  async businessDate() {
+  async businessDate(workspace) {
     const chip = document.getElementById("topbarSync");
     if (!chip) return;
     try {
-      const work = await API.getJSON("/api/workspace");
+      const work = workspace || await API.getJSON("/api/workspace");
       AppConfig.asOf = work.as_of || null;
+      if (this.lastSync) return;
       chip.hidden = false;
       chip.classList.add("is-off");
       chip.innerHTML = `<span class="dot" aria-hidden="true"></span>${escapeHtml(`Data as of ${topbarWhen(work.as_of).split(",")[0] || ""}`)}`;
       chip.title = "The business date this screen's figures are counted to";
-    } catch { chip.hidden = true; }
+    } catch { if (!this.lastSync) chip.hidden = true; }
   },
 
   places(rows) {
@@ -68,13 +64,13 @@ const TopBar = {
     if (!sync) return;
     const stamps = rows.map((r) => r.synced_at).filter(Boolean).sort();
     const synced = stamps.length ? stamps[stamps.length - 1] : "";
-    const source = (rows.find((r) => r.source) || {}).source;
+    if (!synced) return;
+    this.lastSync = synced;
+    const source = (rows.find((r) => r.synced_at === synced) || {}).source;
     sync.hidden = false;
-    sync.classList.toggle("is-off", !synced);
-    sync.innerHTML = `<span class="dot" aria-hidden="true"></span>${escapeHtml(synced ? `Synced ${topbarWhen(synced)}` : "Not synced yet")}`;
-    sync.title = synced
-      ? `Master data last brought in from ${source || "the ERP"} on ${topbarWhen(synced)}`
-      : "No ERP sync has brought master data into this company yet";
+    sync.classList.remove("is-off");
+    sync.innerHTML = `<span class="dot" aria-hidden="true"></span>${escapeHtml(`Data last updated ${topbarWhen(synced)}`)}`;
+    sync.title = `Master data last brought in from ${source || "the ERP"} on ${topbarWhen(synced)}`;
   },
 
   /** The person's own menu: their name and role, and the pages they reach from here. */
@@ -92,21 +88,73 @@ const TopBar = {
     button.addEventListener("click", (e) => {
       e.stopPropagation();
       const open = pop.classList.toggle("open");
+      if (open && Notifications.dropdown) Notifications.closeDropdown();
       button.setAttribute("aria-expanded", open ? "true" : "false");
     });
     document.addEventListener("click", (e) => { if (!pop.contains(e.target) && e.target !== button) close(); });
-    pop.addEventListener("click", (e) => { if (e.target.closest("a,button")) close(); });
-    document.addEventListener("keydown", (e) => { if (e.key === "Escape") close(); });
+    pop.addEventListener("click", (e) => {
+      const item = e.target.closest("a,button");
+      if (!item) return;
+      close();
+      if (item.tagName === "BUTTON") button.focus();
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && pop.classList.contains("open")) { close(); button.focus(); }
+    });
+    this.workViews();
+  },
+
+  workViews() {
+    const host = document.getElementById("workViewOptions");
+    const keys = WorkViews.keys();
+    host.hidden = keys.length < 2;
+    host.replaceChildren();
+    if (host.hidden) return;
+    const heading = document.createElement("div");
+    heading.className = "work-view-label";
+    heading.textContent = "Work view";
+    host.append(heading);
+    const active = WorkViews.active();
+    keys.forEach((key) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "user-menu-item";
+      button.setAttribute("role", "menuitemradio");
+      button.setAttribute("aria-checked", String(key === active));
+      button.textContent = WorkViews.label(key);
+      button.addEventListener("click", () => {
+        WorkViews.select(key);
+        this.workViews();
+        Router.go("dashboard");
+        const opener = document.getElementById("userMenuBtn");
+        const pop = document.getElementById("userMenuPop");
+        pop.classList.remove("open");
+        opener.setAttribute("aria-expanded", "false");
+        opener.focus();
+      });
+      host.append(button);
+    });
   },
 };
 
 (async function () {
+  document.addEventListener("themechange", () => {
+    const button = document.getElementById("themeBtn");
+    button.append(document.createTextNode(button.getAttribute("aria-label")));
+  });
   Theme.init(); // light or dark before anything is drawn
   await Auth.ensure(); // nobody gets past here without a valid login
   DevSwitch.mount(); // development only: the super admin's company and user switcher
-  if (typeof Nav !== "undefined") Nav.build(); // the switcher may have shown one more item (Emails)
   document.getElementById("signOutBtn").addEventListener("click", () => Auth.signOut());
-  await AppConfig.load(); // currency symbol + launch preference must be known before the first render
+  TopBar.account();
+  const [, work] = await Promise.all([
+    AppConfig.load(),
+    API.getJSON("/api/workspace").catch(() => null),
+    Nav.refreshServices(),
+  ]);
+  Nav.workspaceRoles = work?.roles;
+  Nav.build();
+  TopBar.workViews();
 
   // reconcile the optimistic boot-time guess (localStorage) with the real setting
   try { localStorage.setItem("procureos_launch_focus_mode", String(AppConfig.launchInFocusMode)); } catch {}
@@ -117,7 +165,7 @@ const TopBar = {
   Search.init();
   FocusMode.init();
   Notifications.init();
-  Router.init();
+  Router.init(work);
   TopBar.load().catch(() => {}); // the company, its places and the data's freshness, in the top bar's one line
 
   const rawHash = window.location.hash.replace(/^#\//, "");

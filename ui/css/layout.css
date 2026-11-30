@@ -1,4 +1,4 @@
-/* The app shell: the grouped side menu, the top bar (company, place and sync in one line, search, actions), the page
+/* The app shell: the side menu, the top bar (company, place and sync in one line, search, actions), the page
    and its header. Phone rules are in responsive.css. */
 #app { display: flex; min-height: 100vh; }
 .main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
@@ -18,12 +18,20 @@
   z-index: 30;
 }
 .sidebar-brand {
-  display: flex; align-items: center; gap: 10px;
   min-height: 64px;
   padding: var(--space-3) var(--space-4);
   border-bottom: 1px solid var(--sidebar-border);
   flex-shrink: 0;
+  color: var(--sidebar-fg-strong);
+  --brand-accent: var(--sidebar-accent);
 }
+.brand { display: flex; align-items: center; gap: var(--space-2); font-size: var(--text-2xl); font-weight: 700; letter-spacing: -0.05em; }
+.brand:hover { text-decoration: none; }
+.wordmark > span { font-weight: 430; }
+.brandmark { position: relative; width: 33px; height: 34px; flex: none; }
+.brandmark i { position: absolute; left: 2px; top: 4px; width: 25px; height: 9px; background: var(--brand-accent, var(--color-primary)); transform: skewY(-20deg); border-radius: 2px; }
+.brandmark i:nth-child(2) { top: 14px; width: 21px; }
+.brandmark i:nth-child(3) { top: 24px; width: 12px; }
 /* the mark is a drawn glyph, not the product name set as text */
 .mark {
   width: 28px; height: 28px; border-radius: var(--radius-md);
@@ -33,14 +41,6 @@
   font-weight: 700; font-size: 14px; letter-spacing: -0.02em;
   flex-shrink: 0;
 }
-.sidebar-brand .brand-text { display: flex; flex-direction: column; line-height: 1.2; min-width: 0; }
-.sidebar-brand .name { font-weight: 700; font-size: 17px; color: var(--sidebar-fg-strong); letter-spacing: -0.01em; }
-.sidebar-brand .brand-sub {
-  font-size: var(--text-sm); color: var(--sidebar-fg-muted);
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-}
-
-/* The menu: every screen in its group, the groups always in the same order for every role */
 .nav-list {
   flex: 1; min-height: 0; overflow-y: auto;
   display: flex; flex-direction: column;
@@ -49,15 +49,6 @@
   scrollbar-color: var(--sidebar-border) transparent;
 }
 .nav-group { display: flex; flex-direction: column; gap: 1px; }
-#navCatalog { display: none; } /* the catalog every item is declared in (index.html): js/nav.js moves each allowed item */
-.nav-section { display: flex; flex-direction: column; gap: 1px; padding-bottom: var(--space-2); }
-.nav-section-title {
-  padding: var(--space-2) var(--space-5) var(--space-1);
-  font-size: 12px; line-height: 14px;
-  font-weight: var(--weight-semibold);
-  color: var(--sidebar-fg-muted);
-}
-.nav-section:empty { display: none; }
 .sidebar-label {
   color: var(--sidebar-fg-muted);
   font-size: var(--type-label);
@@ -91,12 +82,10 @@
   margin-left: auto; min-width: 20px; padding: 0 6px; border-radius: var(--radius-pill);
   background: var(--color-surface-sunken); color: var(--sidebar-fg-strong); font-size: 12px; line-height: 18px; text-align: center;
 }
-.nav-item.admin-link { margin-top: var(--space-1); }
 .nav-divider { height: 1px; background: var(--sidebar-border); margin: var(--space-2) var(--space-3); }
-/* the admin area and the development Emails link: the foot of the menu */
+/* The development Emails link is shown only during a switched session. */
 .nav-foot {
-  margin-top: auto; padding: var(--space-2) 0 0; display: flex; flex-direction: column; gap: 1px;
-  border-top: 1px solid var(--sidebar-border);
+  margin-top: auto; display: flex; flex-direction: column; gap: 1px;
 }
 .sidebar :focus-visible { outline: 2px solid var(--sidebar-accent); outline-offset: -2px; }
 
@@ -212,6 +201,11 @@ a.topbar-place:hover { background: var(--color-hover); color: var(--color-text);
 .topbar-quiet { display: none !important; } /* focus mode, settings and the trail are reached from the menu instead */
 .topbar-actions { display: flex; align-items: center; gap: var(--space-1); flex-shrink: 0; }
 
+.notification-count {
+  position: absolute; top: -2px; right: -4px; min-width: 17px; padding: 0 3px;
+  border-radius: var(--radius-pill); background: var(--color-primary); color: var(--color-on-primary);
+  font-size: var(--text-xs); font-weight: var(--weight-semibold); line-height: 17px;
+}
 .notif-anchor { position: relative; }
 .notif-dropdown {
   position: absolute; top: 42px; right: -8px;
@@ -233,6 +227,7 @@ a.topbar-place:hover { background: var(--color-hover); color: var(--color-text);
 .notif-dropdown-header span:first-child { font-size: var(--text-base); font-weight: var(--weight-semibold); color: var(--color-text); }
 .notif-dropdown-header span:last-child { font-size: var(--text-xs); color: var(--color-text-muted); }
 .notif-row {
+  display: block; width: 100%; border: 0; text-align: left; background: var(--color-surface); font: inherit;
   padding: 10px var(--space-4); border-bottom: 1px solid var(--color-border);
   border-left: 3px solid var(--color-primary);
   cursor: pointer;
@@ -241,9 +236,8 @@ a.topbar-place:hover { background: var(--color-hover); color: var(--color-text);
 .notif-row-top { display: flex; justify-content: space-between; margin-bottom: 2px; }
 .notif-row-type { font-size: 12px; font-weight: var(--weight-semibold); }
 .notif-row-time { font-size: 12px; color: var(--color-text-muted); }
-.notif-row-msg { font-size: var(--text-base); color: var(--color-text); }
-.notif-dropdown-footer { padding: 10px var(--space-4); background: var(--color-surface-muted); text-align: center; cursor: pointer; position: sticky; bottom: 0; border-top: 1px solid var(--color-border); }
-.notif-dropdown-footer span { font-size: var(--text-base); color: var(--color-link); font-weight: var(--weight-medium); }
+.notif-row-msg { display: block; font-size: var(--text-base); color: var(--color-text); }
+.notif-dropdown-footer { display: block; color: var(--color-link); padding: 10px var(--space-4); background: var(--color-surface-muted); text-align: center; cursor: pointer; position: sticky; bottom: 0; border-top: 1px solid var(--color-border); }
 .notif-dropdown-footer:hover { background: var(--color-hover); }
 
 /* Who is signed in: their name and role, a menu of their own pages, and sign out */
@@ -287,6 +281,9 @@ a.topbar-place:hover { background: var(--color-hover); color: var(--color-text);
 }
 .user-menu-item:hover { background: var(--color-hover); color: var(--color-text); }
 .user-menu-item i { font-size: 16px; color: var(--color-text-muted); }
+.work-view-options { border-bottom: 1px solid var(--color-border); padding-bottom: var(--space-1); margin-bottom: var(--space-1); }
+.work-view-label { padding: var(--space-2) var(--space-3); color: var(--color-text-secondary); font-weight: var(--weight-semibold); }
+.work-view-options [aria-checked="true"] { background: var(--color-primary-soft); color: var(--color-primary-text); }
 .user-menu-sep { height: 1px; background: var(--color-border); margin: var(--space-1); }
 
 /* ---------- The page ---------- */
@@ -294,9 +291,17 @@ a.topbar-place:hover { background: var(--color-hover); color: var(--color-text);
   width: 100%;
   max-width: var(--content-max);
   margin: 0 auto;
-  padding: var(--space-5) var(--space-6) 96px; /* the bottom leaves room for the assistant button */
+  padding: var(--space-5) var(--space-6) var(--space-8);
 }
-.page:focus { outline: none; }
+#appContent:focus { outline: none; }
+.work-tabs { margin-bottom: var(--space-4); }
+.work-tabs .tab { text-decoration: none; }
+.work-tabs .tab:focus-visible { outline-offset: -2px; }
+#appContent[data-work-tab="goods-receipt-inbound"] #receiptsWrap,
+#appContent[data-work-tab="goods-receipt-inbound"] .card:has(> #receiptsWrap),
+#appContent[data-work-tab="goods-receipt-receipts"]:has(#receiptsWrap) #waitingWrap,
+#appContent[data-work-tab^="quality-inspection-"]:has(#receiptsWrap) #waitingWrap,
+#appContent[data-work-tab="payments-due"] :is(#paymentTabs, #paymentBody) { display: none; }
 
 /* Page header: title, one line of description, and the page's actions on the right */
 .page-header { margin-bottom: var(--space-4); }

@@ -55,6 +55,21 @@ function renderMarkdownSafe(text) {
 }
 
 const Assistant = {
+  currentRecord() {
+    const { route, id } = Router.context || {};
+    const names = {
+      requisitions: "Purchase requisition", rfqs: "RFQ", "purchase-orders": "Purchase order",
+      receiving: "Receipt or inbound order", returns: "Supplier return", invoices: "Invoice",
+      payments: "Payment run", vendors: "Supplier", contracts: "Contract", mrp: "MRP run",
+      "material-requests": "Material request", "store-check": "Stock check",
+    };
+    if (!id || id === "new" || !Object.hasOwn(names, route)) return "";
+    try {
+      const code = decodeURIComponent(id);
+      return /^[A-Za-z0-9._-]{1,100}$/.test(code) ? `${names[route]} ${code}` : "";
+    } catch { return ""; }
+  },
+
   renderThread(container, messages, { compact = false } = {}) {
     container.innerHTML = "";
     if (messages.length === 0) {

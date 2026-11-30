@@ -1,11 +1,4 @@
-/**
- * Proactive signals — the one truly new event source in the app (everything
- * else is a renderer of something the user asked for; this is the opposite).
- * One global WebSocket (not session-scoped, since signals are company-wide,
- * not personal), fanning out to: the bell dropdown, the Dashboard's "Needs
- * attention" panel, the floating assistant's ticker, and Focus Mode's
- * Pulse Rail — all reading from this one module, never recomputing separately.
- */
+/** The bell, notification history and Focus Mode share the signed-in person's notifications. */
 const SEVERITY_COLORS = {
   high: "var(--color-danger)",
   medium: "var(--color-warning)",
@@ -28,20 +21,33 @@ const Notifications = {
   unreadCount: 0,
 
   init() {
-    this.connect();
-    this.refreshUnreadCount();
-
     this.bellBtn = document.getElementById("notificationBellBtn");
     this.dropdown = document.getElementById("notifDropdown");
-    this.dot = document.getElementById("notificationDot");
-
-    this.bellBtn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      this.toggleDropdown();
+    this.badge = document.getElementById("notificationDot");
+    this.dropdown.innerHTML = `
+      <div class="notif-dropdown-header">
+        <div class="btn-row" role="group" aria-label="Show notifications">
+          <button type="button" class="chip" data-notif-filter="unread">Unread</button>
+          <button type="button" class="chip" data-notif-filter="all">All</button>
+        </div>
+      </div>
+      <div id="notifRows"></div>
+      <a class="notif-dropdown-footer" href="#/notification-history" id="notifViewAllFooter">Notification history</a>`;
+    this.bellBtn.addEventListener("click", () => this.toggleDropdown());
+    this.dropdown.querySelectorAll("[data-notif-filter]").forEach((button) => {
+      button.addEventListener("click", () => this.renderDropdown(button.dataset.notifFilter));
     });
-    document.addEventListener("click", (e) => {
-      if (!document.querySelector(".notif-anchor").contains(e.target)) this.closeDropdown();
+    document.addEventListener("click", (event) => {
+      if (!this.dropdown.parentElement.contains(event.target)) this.closeDropdown();
     });
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && this.dropdown.classList.contains("open")) {
+        this.closeDropdown();
+        this.bellBtn.focus();
+      }
+    });
+    this.connect();
+    this.refreshUnreadCount();
   },
 
   subscribe(fn) {
@@ -68,87 +74,82 @@ const Notifications = {
         const evt = JSON.parse(msg.data);
         this.recent.unshift(evt);
         if (this.recent.length > this.maxBuffer) this.recent.pop();
-        this.unreadCount += 1;
-        this.updateBadge();
+        this.refreshUnreadCount();
         this.notify(evt);
       } catch { /* ignore malformed frames */ }
     });
   },
 
-  colorFor(severity) { return SEVERITY_COLORS[severity] || "var(--color-text-muted)"; },
-  labelFor(type) { return TYPE_LABELS[type] || type.replace(/_/g, " ").toUpperCase(); },
+  colorFor(severity) { return Object.hasOwn(SEVERITY_COLORS, severity) ? SEVERITY_COLORS[severity] : "var(--color-text-muted)"; },
+  labelFor(type) { return Object.hasOwn(TYPE_LABELS, type) ? TYPE_LABELS[type] : String(type || "Notification").replace(/_/g, " ").toUpperCase(); },
 
   async refreshUnreadCount() {
+    const seq = this.badgeRequest = (this.badgeRequest || 0) + 1;
     try {
-      const r = await API.getUnreadNotificationCount();
-      this.unreadCount = r.count || 0;
+      const result = await API.getUnreadNotificationCount();
+      if (seq !== this.badgeRequest) return;
+      this.unreadCount = result.count || 0;
       this.updateBadge();
-    } catch { /* backend may not be up yet on first load */ }
+    } catch { /* keep the last count */ }
   },
 
   updateBadge() {
-    if (this.dot) this.dot.style.display = this.unreadCount > 0 ? "block" : "none";
+    this.badge.hidden = this.unreadCount === 0;
+    this.badge.textContent = this.unreadCount > 99 ? "99+" : this.unreadCount;
+    this.bellBtn.setAttribute("aria-label", this.unreadCount ? `Notifications, ${this.unreadCount} unread` : "Notifications");
   },
 
-  async toggleDropdown() {
+  toggleDropdown() {
     if (this.dropdown.classList.contains("open")) { this.closeDropdown(); return; }
+    FloatingAssistant.close();
     this.dropdown.classList.add("open");
-    await this.renderDropdown();
+    this.bellBtn.setAttribute("aria-expanded", "true");
+    this.renderDropdown("unread");
   },
 
   closeDropdown() {
+    this.dropdownRequest = (this.dropdownRequest || 0) + 1;
     this.dropdown.classList.remove("open");
+    this.bellBtn.setAttribute("aria-expanded", "false");
   },
 
-  async renderDropdown() {
-    this.dropdown.innerHTML = `<div style="padding:16px;text-align:center;color:var(--text-muted);font-size:11.5px;">Loading\u2026</div>`;
+  async renderDropdown(filter) {
+    const request = this.dropdownRequest = (this.dropdownRequest || 0) + 1;
+    const unread = filter === "unread";
+    const list = this.dropdown.querySelector("#notifRows");
+    this.dropdown.querySelectorAll("[data-notif-filter]").forEach((button) => {
+      const selected = button.dataset.notifFilter === filter;
+      button.classList.toggle("is-on", selected);
+      button.setAttribute("aria-pressed", String(selected));
+    });
+    list.innerHTML = UI.loadingState(2, "Loading notifications?");
     let rows;
     try {
-      rows = await API.listNotifications({ unresolved_only: true, limit: 20 });
+      rows = await API.listNotifications({ unread_only: unread, unresolved_only: unread, limit: 20 });
     } catch {
-      this.dropdown.innerHTML = `<div style="padding:16px;text-align:center;color:var(--text-muted);font-size:11.5px;">Couldn't load notifications.</div>`;
+      if (request === this.dropdownRequest) list.innerHTML = UI.errorState({ title: "Notifications could not load" });
       return;
     }
+    if (request !== this.dropdownRequest) return;
+    list.innerHTML = rows.length ? rows.map((n) => `
+      <button type="button" class="notif-row" data-id="${escapeHtml(n.id)}" style="border-left-color:${this.colorFor(n.severity)}">
+        <span class="notif-row-top">
+          <span class="notif-row-type" style="color:${this.colorFor(n.severity)}">${escapeHtml(this.labelFor(n.type))}</span>
+          <span class="notif-row-time">${escapeHtml(topbarWhen(n.created_at))}</span>
+        </span>
+        <span class="notif-row-msg">${escapeHtml(n.message)}</span>
+        ${n.related_id ? `<span class="cell-muted">${escapeHtml(n.related_id)}</span>` : ""}
+      </button>`).join("") : UI.emptyState({ title: unread ? "No unread notifications" : "No notifications yet", compact: true });
 
-    const header = `
-      <div class="notif-dropdown-header">
-        <span>Needs attention</span>
-        <span>${rows.length} active</span>
-      </div>
-    `;
-    const body = rows.length
-      ? rows.map((n) => `
-          <div class="notif-row" data-id="${escapeHtml(n.id)}" style="border-left-color:${this.colorFor(n.severity)}">
-            <div class="notif-row-top">
-              <span class="notif-row-type" style="color:${this.colorFor(n.severity)}">${this.labelFor(n.type)}</span>
-              <span class="notif-row-time">${this.timeAgo(n.created_at)}</span>
-            </div>
-            <div class="notif-row-msg">${escapeHtml(n.message)}</div>
-          </div>
-        `).join("")
-      : `<div style="padding:20px 16px;text-align:center;color:var(--text-muted);font-size:11.5px;">Nothing needs attention right now.</div>`;
-
-    this.dropdown.innerHTML = header + body + `
-      <div class="notif-dropdown-footer" id="notifViewAllFooter">
-        <span>View all</span>
-      </div>
-    `;
-    this.dropdown.querySelectorAll(".notif-row").forEach((row) => {
-      row.addEventListener("click", () => {
-        const n = rows.find((r) => String(r.id) === row.dataset.id);
-        if (n) this.handleClick(n);
-      });
-    });
-    document.getElementById("notifViewAllFooter").addEventListener("click", () => {
-      this.closeDropdown();
-      window.location.hash = "#/notification-history";
+    list.querySelectorAll(".notif-row").forEach((row, index) => {
+      row.addEventListener("click", () => this.handleClick(rows[index]));
     });
 
-    // opening the dropdown marks everything currently shown as read
-    if (rows.length) {
-      rows.forEach((n) => API.markNotificationRead(n.id));
-      this.unreadCount = 0;
-      this.updateBadge();
+    // Reading a page of notifications leaves any unread notifications outside that page in the count.
+    const unseen = rows.filter((n) => !n.read && !n.resolved);
+    if (unseen.length) {
+      await Promise.allSettled(unseen.map((n) => API.markNotificationRead(n.id)));
+      this.refreshUnreadCount();
     }
   },
 
@@ -199,7 +200,7 @@ const Notifications = {
         break;
       case "budget_overrun":
         Prefill.set(`Why is spend over budget in this category, and what should I do about it? `);
-        InteractiveElements.navigateTo("#/assistant");
+        FloatingAssistant.open();
         break;
       default:
         InteractiveElements.navigateTo("#/dashboard");
@@ -250,16 +251,5 @@ const Notifications = {
       default:
         return { agent: null, text: `Tell me more about this: ${n.message}` };
     }
-  },
-
-  timeAgo(iso) {
-    if (!iso) return "";
-    const diffMs = Date.now() - new Date(iso).getTime();
-    const mins = Math.floor(diffMs / 60000);
-    if (mins < 1) return "just now";
-    if (mins < 60) return `${mins}m ago`;
-    const hrs = Math.floor(mins / 60);
-    if (hrs < 24) return `${hrs}h ago`;
-    return `${Math.floor(hrs / 24)}d ago`;
   },
 };

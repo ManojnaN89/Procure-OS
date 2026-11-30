@@ -60,7 +60,6 @@
   .todo-row .go { margin-left: auto; }
   .toast-host { left: var(--space-3); right: var(--space-3); bottom: 84px; }
   .toast { max-width: none; }
-  .floating-panel { left: 8px; right: 8px; width: auto; bottom: 84px; }
 }
 
 /* ---------- Lists on a phone: each row becomes a card, the first cell its title, the rest "LABEL  value" ---------- */
@@ -123,7 +122,7 @@
 
 /* ---------- Phone: the top bar keeps its icons, the page keeps its width ---------- */
 @media (max-width: 600px) {
-  .cx-ask-label { display: none; }
+  .cx-ask kbd { display: none; }
   #askBtn { padding: 0 10px; }
   .cx-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2); }
   .cx-kpi { padding: var(--space-3); }
