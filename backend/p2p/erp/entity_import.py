@@ -46,7 +46,7 @@ KEYS = {
     "item_master": ("code",),
     "bom": ("parent_item_code", "version", "line_no"),
     "stock": ("item_code", "location_code"),
-    "open_po": ("po_no", "item_code"),
+    "open_po": ("po_no",),
     "production_plan": ("order_no",),
     "production_order_line": ("order_no", "item_code"),
     "mrp_results": ("plan_no", "line_no"),
@@ -102,7 +102,7 @@ def required(entity: str) -> tuple[str, ...]:
         "item_master": ("code", "name", "category_code"),
         "bom": (*KEYS["bom"], "effective_from", "component_item_code", "qty_per"),
         "stock": (*KEYS["stock"], "qty"),
-        "open_po": (*KEYS["open_po"], "supplier_code", "location_code", "qty", "price"),
+        "open_po": (*KEYS["open_po"], "supplier_code", "location_code", "item_code", "qty", "price"),
         "plants": ("code", "name"),
         "store_locations": ("code", "name"),
         "supplier_master": ("code", "legal_name"),
@@ -154,6 +154,12 @@ def key_for(entity: str, row: dict[str, Any]) -> str:
         str(row.get(name) or "").strip().replace("%", "%25").replace(separator, f"%{ord(separator):02X}")
         for name in KEYS[entity]
     )
+
+
+def open_po_line_key(row: dict[str, Any]) -> str:
+    """Keep separate lines of one order in the observation store."""
+    item = str(row["item_code"]).strip().replace("%", "%25").replace("/", "%2F")
+    return f"{key_for('open_po', row)}/{item}"
 
 
 @dataclass(frozen=True)
@@ -234,6 +240,8 @@ def apply(db: Session, actor: Actor, entity: str, rows: list[dict[str, Any]], ct
         seen: set[str] = set()
         for index, row in typed:
             key = key_for(entity, rows[index - 1])
+            if entity == "open_po":
+                key = open_po_line_key(row)
             if key in seen:
                 errors[index] = "duplicate natural key in the export"
                 continue
@@ -455,8 +463,6 @@ def _check_observation(db: Session, entity: str, row: dict[str, Any], system: st
 
         ref = demand.reference_for_import(db)
         reason = check_qty(row["qty"]) or KINDS[kind].check(row, ref)
-        if entity == "production_plan" and row["product_code"] not in ref.items:
-            reason = f"{row['product_code']} is not an item"
         if reason:
             raise ValueError(reason)
         if entity == "planned_orders":

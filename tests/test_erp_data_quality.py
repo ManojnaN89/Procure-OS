@@ -222,6 +222,10 @@ def test_no_company_name_sits_in_the_products_own_defaults(shop: Shop) -> None:
 
 
 def test_stale_erp_data_pauses_the_automatic_steps(shop: Shop) -> None:
+    connection_id = shop.connection
+    freshness.set_threshold(
+        shop.db, user(shop.admin), "stock", 24, reason="stock is due daily", connection_id=connection_id
+    )
     shop.sync()
     stock = freshness.state(shop.db, "stock")
     assert stock.last_synced_at is not None and not stock.stale
@@ -229,7 +233,11 @@ def test_stale_erp_data_pauses_the_automatic_steps(shop: Shop) -> None:
     assert freshness.state(shop.db, "open_po").last_synced_at is not None  # an empty file is still "as of now"
 
     shop.db.execute(
-        text("update erp_freshness set last_synced_at = now() - interval '40 hours' where entity = 'stock'")
+        text(
+            "update erp_sync_observation set last_synced_at = now() - interval '40 hours' "
+            "where connection_id = :connection and entity = 'stock'"
+        ),
+        {"connection": connection_id},
     )
     shop.db.commit()
     late = freshness.state(shop.db, "stock")
@@ -239,16 +247,26 @@ def test_stale_erp_data_pauses_the_automatic_steps(shop: Shop) -> None:
     assert "past the 24 hours this company allows" in message
 
     # the threshold is the company's own, and a value that is not a positive number of hours is refused
-    freshness.set_threshold(shop.db, user(shop.admin), "stock", 48, reason="the shelf is counted weekly")
+    freshness.set_threshold(
+        shop.db,
+        user(shop.admin),
+        "stock",
+        48,
+        reason="allow two days between stock exports",
+        connection_id=connection_id,
+    )
     assert freshness.paused(shop.db, ("stock",)) is None
     with pytest.raises(freshness.FreshnessError, match="above zero"):
         freshness.set_threshold(shop.db, user(shop.admin), "stock", 0, reason="no")
     with pytest.raises(freshness.FreshnessError, match="there is no nonsense"):
         freshness.set_threshold(shop.db, user(shop.admin), "nonsense", 4, reason="no")
-    assert shop.db.execute(text("select count(*) from audit_event where action = 'erp.freshness'")).scalar() == 1
+    assert shop.db.execute(text("select count(*) from audit_event where action = 'erp.freshness'")).scalar() == 2
 
     # an entity that never came from the ERP is not tracked, so it never pauses anything
-    shop.db.execute(text("delete from erp_freshness where entity = 'open_po'"))
+    shop.db.execute(
+        text("delete from erp_sync_observation where connection_id = :connection and entity = 'open_po'"),
+        {"connection": connection_id},
+    )
     shop.db.commit()
     assert freshness.state(shop.db, "open_po").stale is False
     assert freshness.paused(shop.db, ("open_po",)) is None

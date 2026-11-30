@@ -809,6 +809,7 @@ python -m p2p.cli erp connect &lt;company&gt; --kind simulated --dataset DIR</pr
 
   runPill(status) {
     const key = String(status || "").toLowerCase();
+    if (key === "partial") return UI.pill("Partially synced", "waiting");
     const tone = key === "done" ? "done" : key === "failed" ? "blocked" : key === "running" ? "waiting" : "draft";
     return UI.pill(this.word(key || "unknown"), tone);
   },

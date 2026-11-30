@@ -247,7 +247,7 @@ def _erp(args: argparse.Namespace) -> int:
             return 1
     counts = ", ".join(
         f"{entity} {c['loaded']} loaded, {c['updated']} updated, {c['rejected']} rejected"
-        for entity, c in got["counts"].items()
+        for entity, c in got["counts_by_entity"].items()
     )
     print(f"run {got['run_id']} {got['status']}: {counts}")
     return 0

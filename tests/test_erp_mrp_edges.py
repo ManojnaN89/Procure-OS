@@ -266,11 +266,11 @@ def test_a_sync_that_fails_halfway_is_failed_and_retry_loads_only_what_it_lost(
     monkeypatch.setattr(sync.open_orders, "record", breaks_after_writing)
     result = shop.sync()
 
-    # then the run is failed with a note naming what could not be loaded
-    assert result["status"] == "failed"
+    # then the run is partial with a note naming what could not be loaded
+    assert result["status"] == "partial"
     assert result["counts"]["open_po"] == {"loaded": 0, "updated": 0, "rejected": 1}
     run = sync.run_detail(shop.db, result["run_id"])
-    assert (run["status"], sync.list_runs(shop.db)[0]["status"]) == ("failed", "failed")
+    assert (run["status"], sync.list_runs(shop.db)[0]["status"]) == ("partial", "partial")
     assert run["note"] == "the open orders could not be loaded: the ERP dropped the line"
 
     # what was loaded before it is there, the entities after it still ran, and nothing of the broken one was kept
@@ -284,7 +284,7 @@ def test_a_sync_that_fails_halfway_is_failed_and_retry_loads_only_what_it_lost(
     monkeypatch.undo()
     items_before = shop.db.execute(text("select count(*) from item")).scalar_one()
     retried = sync.retry(shop.db, user(shop.admin), result["run_id"])
-    assert retried["status"] == "done"
+    assert retried["status"] == "complete"
     assert set(retried["counts"]) == {"open_po"}
     assert retried["counts"]["open_po"] == {"loaded": 1, "updated": 0, "rejected": 0}
     assert shop.db.execute(text("select count(*) from po")).scalar_one() == 1

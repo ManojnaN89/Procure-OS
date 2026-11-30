@@ -42,12 +42,17 @@ QTY = Decimal("0.0001")
 NOTE = "the ERP sent this acknowledged order"
 
 
+class MissingTaxRate(ValueError):
+    """The platform needs an item GST rate before it can book this order."""
+
+
 @dataclass
 class OrderCounts:
     """Every row the ERP sent, in order: loaded (a new order), updated (an order with that number is already here) or
     rejected with the reason."""
 
     rows: list[tuple[str, str, str | None]] = field(default_factory=list)
+    missing_tax: set[str] = field(default_factory=set)
 
     @property
     def loaded(self) -> int:
@@ -126,6 +131,8 @@ def record(
             db.commit()
         except (ValueError, SQLAlchemyError) as exc:
             db.rollback()
+            if isinstance(exc, MissingTaxRate):
+                counts.missing_tax.add(po_no)
             reason = str(exc) if isinstance(exc, ValueError) else f"the database refused the order: {exc}"
             counts.rows.extend((po_no, "rejected", reason) for _ in lines)
             continue
@@ -290,7 +297,7 @@ def _write(db: Session, actor: Actor, po_no: str, rows: list[dict[str, Any]]) ->
         on = line.promised or today
         rate = current_gst_rate(line.item.rate_before, line.item.rate_after, line.item.rate_change, on)
         if rate is None:
-            raise ValueError(
+            raise MissingTaxRate(
                 f"{line.item.code} has no GST rate on {on.isoformat()}, so the order cannot be taxed; "
                 "set the item's rate on the master first"
             )

@@ -83,12 +83,20 @@ def write_schedule(connection_id: int, payload: ScheduleRequest, db: Db, ctx: Ma
         raise HTTPException(422, str(exc)) from None
 
 
+def _api_run(run: dict[str, Any]) -> dict[str, Any]:
+    run = dict(run)
+    run["counts"] = run.pop("counts_by_entity")
+    return run
+
+
 @router.post("/sync")
 def sync(db: Db, ctx: Manager, payload: SyncRequest | None = None) -> dict[str, Any]:
     body = payload or SyncRequest()
     try:
-        return syncing.sync(
-            db, user(ctx.user_id), connection_id=body.connection_id, entities=body.entities, tenant=ctx.slug
+        return _api_run(
+            syncing.sync(
+                db, user(ctx.user_id), connection_id=body.connection_id, entities=body.entities, tenant=ctx.slug
+            )
         )
     except syncing.ErpError as exc:
         raise _translate(exc) from None
@@ -111,7 +119,7 @@ def run_detail(run_id: int, db: Db, ctx: Manager) -> dict[str, Any]:
 def retry(run_id: int, db: Db, ctx: Manager) -> dict[str, Any]:
     """Pull each entity with a refused row again in full, not just the row, as a new run."""
     try:
-        return syncing.retry(db, user(ctx.user_id), run_id, tenant=ctx.slug)
+        return _api_run(syncing.retry(db, user(ctx.user_id), run_id, tenant=ctx.slug))
     except syncing.ErpError as exc:
         raise _translate(exc) from None
 

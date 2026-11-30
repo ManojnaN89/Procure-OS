@@ -177,9 +177,6 @@ def _check_rows(
             if missing
             else check_qty(row[f.qty_column], f.qty_column) or f.check(row, ref)
         )
-        if not reason and f.kind in {"production_order", "sales_order", "demand_plan"}:
-            if row["product_code"] not in ref.items:
-                reason = f"{row['product_code']} is not an item"
         if not missing and f.kind == "production_order_line":
             out.docs.add(row["order_no"])
         new: list[dict[str, Any]] = []

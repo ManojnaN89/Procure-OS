@@ -18,6 +18,12 @@ class NoSuchSeries(Exception):
 
 # Series a company's master data may not have yet (it came later than its number_series file); a row in the table wins.
 DEFAULT_SERIES: dict[str, dict[str, str]] = {
+    "goods_receipt": {
+        "prefix": "GRN",
+        "scope": "location",
+        "format": "{prefix}-{loc}-{fy4}-{seq:05d}",
+        "reset": "fy",
+    },
     "material_request": {
         "prefix": "MR",
         "scope": "location",

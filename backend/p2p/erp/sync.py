@@ -271,6 +271,17 @@ def connections(db: Session) -> list[dict[str, Any]]:
 OUTCOMES = ("loaded", "updated", "unchanged", "rejected", "ignored")
 
 
+class _CountView(dict[str, Any]):
+    """A Python summary with indexed access to the other count shape."""
+
+    def __init__(self, primary: dict[str, Any], aliases: dict[str, Any]) -> None:
+        super().__init__(primary)
+        self._aliases = aliases
+
+    def __missing__(self, key: str) -> Any:
+        return self._aliases[key]
+
+
 def _wanted(connection: dict[str, Any], entities: list[str] | tuple[str, ...] | None) -> list[str]:
     if entities is None:
         config = connection["config"]
@@ -299,7 +310,7 @@ def sync(
     now: datetime | None = None,
     scheduled_for: datetime | None = None,
 ) -> dict[str, Any]:
-    """Serialise a run across the existing domain services' transaction boundaries."""
+    """Serialise the run and return outcome totals and the legacy per-entity counts."""
     from p2p.erp import jobs
 
     if entities is not None and (not entities or any(entity not in ENTITIES for entity in entities)):
@@ -385,12 +396,21 @@ def sync(
                 if clean or any(value["accepted"] for value in statuses.values() if "accepted" in value)
                 else "failed"
             )
+            note = next(
+                (
+                    f"{LABELS.get(entity, entity)} could not be loaded: {report['reason']}"
+                    for entity, report in statuses.items()
+                    if report.get("reason")
+                ),
+                None,
+            )
             finished = clock or datetime.now(UTC)
             db.execute(
                 text(
-                    "update erp_sync_run set status = :s, finished_at = :at, entities = cast(:e as jsonb) where id = :id"
+                    "update erp_sync_run set status = :s, finished_at = :at, entities = cast(:e as jsonb), "
+                    "note = :note where id = :id"
                 ),
-                {"id": run_id, "s": status, "at": finished, "e": json.dumps(statuses, default=str)},
+                {"id": run_id, "s": status, "at": finished, "e": json.dumps(statuses, default=str), "note": note},
             )
             db.execute(
                 text("update erp_connection set last_sync_at = :at where id = :c"), {"at": finished, "c": connection_id}
@@ -413,10 +433,12 @@ def sync(
             and all(result["entities"].get(entity, {}).get("status") == "complete" for entity in inputs)
         ):
             jobs.enqueue_mrp(tenant, result["id"], connection_id, now=now)
-        if trigger == "cli":
-            # The existing console command expects per-entity counts.
-            result = {**result, "counts": {entity: details["counts"] for entity, details in result["entities"].items()}}
-        return result
+        by_entity = result["counts"]
+        return {
+            **result,
+            "counts": _CountView(result["outcome_counts"], by_entity),
+            "counts_by_entity": by_entity,
+        }
 
 
 def _start_run(
@@ -557,15 +579,16 @@ def _apply(db: Session, actor: Actor, entity: str, rows: list[dict[str, Any]], c
             for index, (row, out) in enumerate(zip(rows, _stock(db, actor, rows), strict=True), 1)
         ]
     if entity == "open_po" and ctx.modes["po"] != "off":
-        return _orders(db, actor, rows, ctx.system)
+        return _orders(db, actor, rows, ctx)
     return entity_import.apply(db, actor, entity, rows, ctx)
 
 
-def _orders(db: Session, actor: Actor, rows: list[dict[str, Any]], system: str) -> list[Outcome]:
+def _orders(db: Session, actor: Actor, rows: list[dict[str, Any]], ctx: ImportContext) -> list[Outcome]:
     by_order: dict[str, list[tuple[int, dict[str, Any]]]] = defaultdict(list)
     for index, row in enumerate(rows, 1):
         by_order[_text(row, "po_no")].append((index, row))
     results = []
+    observations: list[tuple[int, dict[str, Any], str | None]] = []
     for group in by_order.values():
         valid = []
         for index, row in group:
@@ -575,12 +598,31 @@ def _orders(db: Session, actor: Actor, rows: list[dict[str, Any]], system: str) 
                 results.append(Outcome("open_po", entity_import.key_for("open_po", row), "rejected", str(exc), index))
             else:
                 valid.append((index, {**row, "price": str(round_money(_text(row, "price")))}))
-        ordered = open_orders.record(db, actor, [row for _, row in valid], system=system)
-        for (index, row), (_, status, reason) in zip(valid, ordered.rows, strict=True):
+        ordered = open_orders.record(db, actor, [row for _, row in valid], system=ctx.system)
+        for (index, row), (number, status, reason) in zip(valid, ordered.rows, strict=True):
+            if number in ordered.missing_tax and ctx.modes["po"] == "erp" and ctx.modes["mrp"] != "local":
+                observations.append((index, row, reason))
+                continue
             if status == "updated":
-                reason = _order_conflict(db, row, system)
-                status = "rejected" if reason else "unchanged"
+                conflict = _order_conflict(db, row, ctx.system)
+                if conflict:
+                    status, reason = "rejected", conflict
+                else:
+                    status = "unchanged"
             results.append(Outcome("open_po", entity_import.key_for("open_po", row), status, reason, index))
+    # The order writer can roll back a failed group. Save the observations after it has finished.
+    for index, row, reason in observations:
+        key = entity_import.open_po_line_key(row)
+        status = entity_import.observe(db, actor, "open_po", key, row, ctx)
+        results.append(
+            Outcome(
+                "open_po",
+                entity_import.key_for("open_po", row),
+                status,
+                f"Recorded as an ERP observation. {reason}",
+                index,
+            )
+        )
     return sorted(results, key=lambda r: r.row_no or 0)
 
 
@@ -605,15 +647,19 @@ def _bom(db: Session, actor: Actor, rows: list[dict[str, Any]]) -> list[Outcome]
     results = []
     changed: list[dict[str, Any]] = []
     indexes: dict[str, deque[int]] = defaultdict(deque)
+    items = {code: base for code, base in db.execute(text("select code, base_uom from item"))}
     for index, row in enumerate(rows, 1):
         key = entity_import.key_for("bom", row)
         try:
             parent, version, start, status, kind, batch, yield_pct = bom_import._header(row)
             line = bom_import._line(row, index)
-            if line.uom:
-                base = db.execute(text("select base_uom from item where code = :c"), {"c": line.component}).scalar()
-                if base and uom.factor(db, line.component, line.uom, base) is None:
-                    raise ValueError(uom.conflict(line.component, line.uom, base))
+            if parent not in items:
+                raise ValueError(f"parent {parent} is not an item")
+            if line.component not in items:
+                raise ValueError(f"component {line.component} is not an item")
+            base = items[line.component]
+            if line.uom and base and uom.factor(db, line.component, line.uom, base) is None:
+                raise ValueError(uom.conflict(line.component, line.uom, base))
         except ValueError as exc:
             results.append(Outcome("bom", key, "rejected", str(exc), index))
             continue
@@ -640,13 +686,9 @@ def _bom(db: Session, actor: Actor, rows: list[dict[str, Any]]) -> list[Outcome]
         else:
             changed.append(row)
             indexes[line.key].append(index)
-            indexes[parent].append(index)
     if changed:
         for label, status, reason in bom_import.import_bom(db, actor, changed).rows:
-            pending = indexes[label]
-            while pending and any(record.row_no == pending[0] for record in results):
-                pending.popleft()
-            index = pending.popleft()
+            index = indexes[label].popleft()
             results.append(Outcome("bom", entity_import.key_for("bom", rows[index - 1]), status, reason, index))
     return sorted(results, key=lambda r: r.row_no or 0)
 
@@ -838,9 +880,15 @@ def run_detail(db: Session, run_id: int) -> dict[str, Any]:
             {"i": run_id},
         ).mappings()
     ]
-    counts = dict.fromkeys(OUTCOMES, 0)
+    counts = {entity: dict.fromkeys(("loaded", "updated", "rejected"), 0) for entity in found["entities"]}
+    outcome_counts = dict.fromkeys(OUTCOMES, 0)
     for row in records:
-        counts[row["outcome"]] += 1
+        outcome = row["outcome"]
+        outcome_counts[outcome] += 1
+        entity_counts = counts.setdefault(row["entity"], dict.fromkeys(("loaded", "updated", "rejected"), 0))
+        # The legacy summary counted already loaded rows as updated.
+        if outcome != "ignored":
+            entity_counts["updated" if outcome == "unchanged" else outcome] += 1
     return {
         "id": found["id"],
         "run_id": found["id"],
@@ -853,6 +901,7 @@ def run_detail(db: Session, run_id: int) -> dict[str, Any]:
         "policy_revision": found["policy_revision"],
         "entities": found["entities"],
         "counts": counts,
+        "outcome_counts": outcome_counts,
         "display_system": _display(found),
         "records": records,
         "note": found["note"],
@@ -866,4 +915,5 @@ def retry(db: Session, actor: Actor, run_id: int, *, tenant: str | None = None) 
         entities = sorted({r["entity"] for r in previous["records"] if r["outcome"] == "rejected"})
     if not entities:
         raise ErpError("that run has nothing to retry")
-    return sync(db, actor, connection_id=previous["connection_id"], entities=entities, trigger="retry", tenant=tenant)
+    result = sync(db, actor, connection_id=previous["connection_id"], entities=entities, trigger="retry", tenant=tenant)
+    return {**result, "counts": _CountView(result["counts_by_entity"], result["outcome_counts"])}

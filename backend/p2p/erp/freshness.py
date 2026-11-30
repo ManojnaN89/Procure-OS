@@ -17,7 +17,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from p2p.erp import ownership
-from p2p.erp.base import ENTITIES
+from p2p.erp.base import ENTITIES, LEGACY_ENTITIES
 from p2p.formulas.calendar import business_today
 from p2p.platform import audit
 from p2p.platform.sod import Actor
@@ -98,15 +98,8 @@ def _policy(db: Session, entity: str, connection_id: int | None) -> Any:
     )
 
 
-def state(
-    db: Session,
-    entity: str,
-    now: datetime | None = None,
-    *,
-    connection_id: int | None = None,
-    required: bool = False,
-) -> State:
-    now = now or datetime.now(UTC)
+def _row(db: Session, entity: str, *, connection_id: int | None = None) -> dict[str, Any]:
+    """Read the observation and its threshold before calculating the age."""
     observation = (
         db.execute(
             text(
@@ -124,9 +117,28 @@ def state(
     elif connection_id is None:
         connection_id = db.execute(text("select min(id) from erp_connection")).scalar()
     policy = _policy(db, entity, connection_id)
-    threshold = Decimal(policy["threshold_hours"]) if policy else Decimal(DEFAULT_HOURS)
-    revision = policy["revision"] if policy else None
-    last = observation["last_synced_at"] if observation else None
+    return {
+        "connection_id": connection_id,
+        "last_synced_at": observation["last_synced_at"] if observation else None,
+        "threshold_hours": policy["threshold_hours"] if policy else DEFAULT_HOURS,
+        "revision": policy["revision"] if policy else None,
+    }
+
+
+def state(
+    db: Session,
+    entity: str,
+    now: datetime | None = None,
+    *,
+    connection_id: int | None = None,
+    required: bool = False,
+) -> State:
+    now = now or datetime.now(UTC)
+    row = _row(db, entity) if connection_id is None else _row(db, entity, connection_id=connection_id)
+    threshold = Decimal(row["threshold_hours"])
+    revision = row.get("revision")
+    connection_id = row.get("connection_id", connection_id)
+    last = row["last_synced_at"]
     if last is None:
         return State(entity, None, threshold, None, required, revision, connection_id)
     elapsed = now - last
@@ -182,7 +194,7 @@ def set_threshold(
     tenant: str | None = None,
 ) -> None:
     if entity not in ENTITIES:
-        raise FreshnessError(f"unknown ERP entity {entity}")
+        raise FreshnessError(f"there is no {entity} to time")
     try:
         value = Decimal(str(hours))
     except ArithmeticError:
@@ -234,6 +246,19 @@ def set_threshold(
 
 def listing(db: Session, now: datetime | None = None, *, connection_id: int | None = None) -> list[dict[str, Any]]:
     """What the ERP screen shows: each entity, when it last came, how old it is and the threshold it is judged by."""
+    if connection_id is None:
+        configured = set(
+            db.execute(
+                text(
+                    "select entity from erp_sync_observation union "
+                    "select entity from erp_freshness_policy_version "
+                    "where revision > 1 or reason = 'Existing explicit threshold'"
+                )
+            ).scalars()
+        )
+        entities = (*LEGACY_ENTITIES, *(e for e in ENTITIES if e in configured and e not in LEGACY_ENTITIES))
+    else:
+        entities = (*LEGACY_ENTITIES, *(e for e in ENTITIES if e not in LEGACY_ENTITIES))
     return [
         {
             "entity": s.entity,
@@ -247,5 +272,5 @@ def listing(db: Session, now: datetime | None = None, *, connection_id: int | No
             "tracked": s.last_synced_at is not None,
             "reason": None if s.last_synced_at is None else s.reason,
         }
-        for s in (state(db, entity, now, connection_id=connection_id) for entity in ENTITIES)
+        for s in (state(db, entity, now, connection_id=connection_id) for entity in entities)
     ]

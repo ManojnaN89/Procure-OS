@@ -108,7 +108,7 @@ def test_local_receipts_and_finance_feeds_remain_read_only(shop: Shop, monkeypat
     second = shop.sync(entities=entities)
 
     # Then both runs are clean and the history contains only external evidence
-    assert first["counts"]["loaded"] == 3 and second["counts"]["unchanged"] == 3
+    assert first["outcome_counts"]["loaded"] == 3 and second["outcome_counts"]["unchanged"] == 3
     assert shop.db.execute(text("select count(*) from goods_receipt")).scalar() == 0
     assert shop.db.execute(text("select count(*) from invoice")).scalar() == 0
     assert shop.db.execute(text("select count(*) from payment")).scalar() == 0
@@ -156,7 +156,7 @@ def test_erp_receipt_changes_are_refused_and_explicit_reversal_is_idempotent(sho
     # Given an ERP-owned receiving stage and an existing ERP order
     _write(shop.folder, pos=OPEN_POS)
     shop.taxed()
-    assert shop.sync(entities=["open_po"])["counts"]["loaded"] == 1
+    assert shop.sync(entities=["open_po"])["outcome_counts"]["loaded"] == 1
     feed = shop.folder / "erp" / "goods_receipt.csv"
     header = "erp_receipt_no,erp_line,po_no,po_line_no,received_on,qty_received,reverses\n"
     feed.write_text(header + "ERP-GR-7,1,PO-9001,1,2026-11-06,4,\n", encoding="utf-8")
@@ -170,9 +170,9 @@ def test_erp_receipt_changes_are_refused_and_explicit_reversal_is_idempotent(sho
     again = shop.sync(entities=["goods_receipts"])
 
     # Then the change refused, with exactly one posted and reversed receipt
-    assert initial["counts"]["loaded"] == 1
-    assert edited["counts"]["rejected"] == 1 and "qty_received" in edited["records"][0]["reason"]
-    assert reversal["counts"]["loaded"] == again["counts"]["unchanged"] == 1
+    assert initial["outcome_counts"]["loaded"] == 1
+    assert edited["outcome_counts"]["rejected"] == 1 and "qty_received" in edited["records"][0]["reason"]
+    assert reversal["outcome_counts"]["loaded"] == again["outcome_counts"]["unchanged"] == 1
     assert shop.db.execute(text("select count(*) from goods_receipt where status = 'reversed'")).scalar() == 1
 
 
