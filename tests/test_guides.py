@@ -38,7 +38,7 @@ def test_there_is_a_short_guide_for_every_role_and_one_overview() -> None:
     stems = {p.stem for p in GUIDE_FILES}
 
     assert set(guides_api.ROLE_GUIDE) == set(users.ROLES)
-    assert set(guides_api.ROLE_GUIDE.values()) | {"overview"} == stems
+    assert set(guides_api.ROLE_GUIDE.values()) | set(guides_api.FIRST) == stems
     for path in GUIDE_FILES:
         text = path.read_text(encoding="utf-8")
         assert text.startswith("# "), path.name
@@ -74,7 +74,7 @@ def test_a_person_is_shown_their_own_guide_first_and_can_read_the_others(db: Ses
     listed = client.get("/api/guides", headers=_headers(slug, buyer, "Buyer")).json()
 
     assert listed["start"] == "buyer"
-    assert [g["slug"] for g in listed["guides"]] == ["overview", *guides_api.ROLE_GUIDE.values()]
+    assert [g["slug"] for g in listed["guides"]] == [*guides_api.FIRST, *guides_api.ROLE_GUIDE.values()]
     assert [g["slug"] for g in listed["guides"] if g["mine"]] == ["buyer"]
     other = client.get("/api/guides/finance", headers=_headers(slug, requester, "Requester"))
     assert other.status_code == 200 and other.json()["markdown"].startswith("# Finance guide")

@@ -3,6 +3,7 @@
 One short page per role, in plain words. The app shows the right one on its **Help** page.
 
 - [How a purchase flows](overview.md)
+- [Who does what](roles.md)
 - [Requester](requester.md)
 - [Approver](approver.md)
 - [Planner](planner.md)

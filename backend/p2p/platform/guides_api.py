@@ -32,7 +32,7 @@ ROLE_GUIDE = {
     "Admin": "admin",
     "Planner": "planner",
 }
-FIRST = ("overview",)  # shown to everyone, before the role guides
+FIRST = ("overview", "roles")  # shown to everyone, before the role guides
 
 
 def _title(markdown: str, slug: str) -> str:
