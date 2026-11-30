@@ -46,19 +46,19 @@ def _run(ctx: worker.JobContext) -> None:
     with Session(routing.engine_for(ctx.tenant)) as db:
         on = db.execute(text("select value from app_setting where key = 'auto_replenishment'")).scalar()
         if on == "true":
-            replenishment.run(db, as_of=ctx.now.astimezone(IST).date(), tenant=ctx.tenant, submit=True)
+            replenishment.run(db, as_of=ctx.now.astimezone(IST).date(), tenant=ctx.tenant, submit=True, now=ctx.now)
     worker.enqueue_unique(ctx.tenant, JOB, {}, next_run(ctx.now), exclude_id=ctx.id)
 
 
-def run_check(db: Session, tenant: str) -> material.CheckResult | None:
+def run_check(db: Session, tenant: str, *, now: datetime | None = None) -> material.CheckResult | None:
     """The store check of the whole company by the system, when `auto_store_check` is on: stock set aside, shortfall
     requests made (sent into approval only when `store_check_submit` is on), late-supply cases worked out. Audited once
     per run with its counts. Returns None when the setting is off."""
     if settings.value(db, "auto_store_check", "true") != "true":
         return None
-    today = business_today()
+    today = now.astimezone(IST).date() if now else business_today()
     result = material.store_check(
-        db, audit.SYSTEM, tenant=tenant, today=today, submit=material.submit_setting(db), automatic=True
+        db, audit.SYSTEM, tenant=tenant, today=today, submit=material.submit_setting(db), automatic=True, now=now
     )
     audit.record(
         db, audit.SYSTEM, "store_check.run", "store_check", today.isoformat(),
@@ -76,7 +76,7 @@ def run_check(db: Session, tenant: str) -> material.CheckResult | None:
 @worker.register(CHECK_JOB)
 def _check(ctx: worker.JobContext) -> None:
     with Session(routing.engine_for(ctx.tenant)) as db:
-        run_check(db, ctx.tenant)
+        run_check(db, ctx.tenant, now=ctx.now)
     # the next run is the morning after this one: one queued earlier for another morning is replaced, not kept beside it
     with tenants.control_engine().begin() as c:
         c.execute(

@@ -139,6 +139,26 @@ def record(db: Session, data: UnorderedIn, user_id: int, *, as_of: date) -> str:
         value=value,
     )
     db.execute(text("update unordered_receipt set proposal_id = :p where no = :n"), {"p": pid, "n": no})
+    from p2p.requests import demand_list  # noqa: PLC0415 - the projection depends on domain workflows
+
+    demand_id = demand_list.record(
+        db,
+        user(user_id),
+        kind="unordered_receipt",
+        system="platform",
+        ref=no,
+        line="1",
+        item=data.item_code,
+        uom=item["uom"],
+        qty=data.qty,
+        need_by=as_of,
+        location=data.location_code,
+        requester=me,
+        status="pending",
+        disposition="to_person",
+    )
+    demand_list.link(db, user(user_id), demand_id, "unordered_receipt", no, "1", "origin", data.qty)
+    demand_list.link(db, user(user_id), demand_id, "proposal", str(pid), "1", "exception", data.qty)
     db.commit()
     return no
 

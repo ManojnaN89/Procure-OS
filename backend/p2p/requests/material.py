@@ -17,7 +17,7 @@ a time per company, so two people pressing at once cannot set aside the same sto
 
 import logging
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any
 
@@ -35,6 +35,7 @@ from p2p.receiving import stock
 from p2p.requests import (
     combining,
     demand_changes,
+    demand_list,
     drafts,
     estimates,
     reservation,
@@ -154,6 +155,7 @@ def make_requests(db: Session, actor: Actor = audit.SYSTEM, *, today: date | Non
             },
         )
         touched.append(no)
+    demand_list.project_requirements(db, actor)
     db.commit()
     return touched
 
@@ -318,6 +320,7 @@ def _reserve_and_buy(
     automatic: bool = False,
     only_mr: str | None = None,
     caps: dict[int, Decimal] | None = None,
+    demand_mrs: set[str] | None = None,
 ) -> CheckResult:
     """Set free stock aside for every open material request line, earliest need-by first, and ask to buy what is still
     short. Used by a confirmed stock check (requests/stock_check.py), and by nothing else: a check is a proposal until a
@@ -330,6 +333,7 @@ def _reserve_and_buy(
         for r in reservation.open_lines(db, location=location, items=sorted({i for i, _ in wanted}) if wanted else None)
         if (wanted is None or (r["item_code"], r["location_code"]) in wanted)
         and (only_mr is None or r["mr_no"] == only_mr)
+        and (demand_mrs is None or r["mr_no"] in demand_mrs)
     ]
     result = CheckResult(as_of)
     if not rows:
@@ -366,7 +370,7 @@ def _reserve_and_buy(
         if lacking and not (automatic and r["id"] in rejected):
             short.setdefault(r["mr_no"], []).append((r, lacking))
     department = drafts.planning_department(db)
-    window = combining.window_days(db)
+    window = combining.window_days(db, as_of)
     safety = reservation.safety_stock(db, sorted({(r["item_code"], r["location_code"]) for r in rows}))
     written: dict[str, drafts.DraftRequest] = {}
     grown: set[str] = set()  # requests written in this check that later lines were combined into
@@ -401,6 +405,8 @@ def _reserve_and_buy(
         added = dict(links) | checked.joined
         for line in checked.lines:
             line.requested += added.get(line.id, Decimal(0))
+            if line.reserved_now or line.id in added:
+                demand_list.record_material_cover(db, actor, line.id)
         changed = checked.request or checked.combined or any(ln.reserved_now for ln in checked.lines)
         if automatic and not changed:  # a run of the job that found nothing new writes nothing for this request
             result.requests.append(checked)
@@ -451,6 +457,7 @@ def store_check(
     automatic: bool = False,
     trigger: str | None = None,
     only_mr: str | None = None,
+    now: datetime | None = None,
 ) -> CheckResult:
     """Propose a stock check for the open lines: what the stock can cover, what is held in quarantine or blocked, what
     comes in time and what comes late, what would be set aside and what would still be short. **Nothing is reserved and
@@ -460,6 +467,8 @@ def store_check(
     from p2p.requests import stock_check  # noqa: PLC0415 - it calls back into this module when a check is confirmed
 
     as_of = today or business_today()
+    if tenant and automatic:
+        demand_list.process_planning(db, tenant, now=now or datetime.now(UTC), places=places, location=location)
     result = stock_check.propose(
         db,
         actor,
@@ -601,6 +610,7 @@ def _issue_line(db: Session, actor: Actor, mr_no: str, ln: dict[str, Any], qty: 
     )
     if done:
         db.execute(text("update material_requirement set status = 'issued' where id = :r"), {"r": ln["requirement_id"]})
+    demand_list.record_material_cover(db, actor, ln["id"])
     stock.issue_movement(
         db, actor, ln["item_code"], ln["location_code"], qty, reference=mr_no, today=today, keep_safety=False
     )

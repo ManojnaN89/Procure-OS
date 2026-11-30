@@ -25,7 +25,7 @@ from p2p.ai_steps.gateway import Gateway
 from p2p.approvals import budget, deputies
 from p2p.approvals import rules as approval_rules
 from p2p.approvals import workflow as approvals
-from p2p.formulas.calendar import business_today
+from p2p.formulas.calendar import business_now, business_today
 from p2p.formulas.contracts import ContractUse
 from p2p.formulas.deliveries import line_due
 from p2p.formulas.money import format_qty, round_money
@@ -1027,8 +1027,16 @@ def submit_requisition(
     db: Db,
     ctx: Annotated[routing.TenantContext, Depends(require("request.submit"))],
     payload: dict[str, Any] | None = None,
-) -> dict[str, str]:
-    """Submit for approval. A request that looks like a repeat of another needs a reason to go ahead (override_reason)."""
+) -> dict[str, Any]:
+    """Submit a person's demand group or use the original workflow for an independent request."""
+    from p2p.requests import demand_list  # noqa: PLC0415 - the demand API also uses this workflow
+
+    demand_id = demand_list.group_for_request(db, no)
+    if demand_id is not None:
+        try:
+            return demand_list.submit_group(db, ctx.slug, demand_id, ctx.user_id, None, now=business_now())
+        except demand_list.NeedError as exc:
+            raise HTTPException(exc.status, str(exc)) from None
     try:
         duplicates.gate(db, no, (payload or {}).get("override_reason"), ctx.user_id)
     except duplicates.DuplicateError as exc:
@@ -1052,6 +1060,17 @@ def _lifecycle_action(call: Any) -> dict[str, Any]:
 @router.post("/requisitions/{no}/withdraw")
 def withdraw_requisition(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
     """The requester takes a request back from approval; it is a draft again."""
+    from p2p.requests import demand_list, material  # noqa: PLC0415 - a need-check hold covers the whole intake
+
+    demand_id = demand_list.group_for_request(db, no)
+    if demand_id is not None:
+        try:
+            if demand_list.withdraw_held(db, ctx.slug, demand_id, ctx.user_id, now=business_now()):
+                return {"status": "withdrawn"}
+        except demand_list.NeedError as exc:
+            raise HTTPException(exc.status, str(exc)) from None
+        except (lifecycle.LifecycleError, material.MaterialError) as exc:
+            raise HTTPException(409, str(exc)) from None
     return _lifecycle_action(lambda: {"status": lifecycle.withdraw(db, ctx.slug, no, ctx.user_id)})
 
 
@@ -1081,6 +1100,10 @@ def override_duplicate(
     db: Db,
     ctx: Annotated[routing.TenantContext, Depends(require("request.submit"))],
 ) -> dict[str, Any]:
+    from p2p.requests import demand_list  # noqa: PLC0415 - the demand API also uses this workflow
+
+    if demand_list.group_for_request(db, no) is not None:
+        raise HTTPException(403, "The assigned reviewer decides whether this demand can proceed.")
     try:
         done = duplicates.override(db, no, str(payload.get("reason") or ""), ctx.user_id)
     except duplicates.DuplicateError as exc:

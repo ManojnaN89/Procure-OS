@@ -17,9 +17,8 @@ lines, no catalogue match, a category only when the words name one), warns about
 message is a follow-up ("any update on my request?") it links it to the requester's own open request and answers from
 the data instead of creating a new draft.
 
-What it never does: submit, approve, order, confirm a stock check, or change anything but its own new draft. The message
-is untrusted text: an instruction written in it has nowhere to go, because the model returns a schema and the code does
-the rest.
+A subsequent explicit confirmation goes through the same audited need check as the request form. The model reads
+untrusted text into a schema and has no authority to submit or approve demand.
 """
 
 import hashlib
@@ -37,7 +36,7 @@ from p2p.ai_steps import item_matching
 from p2p.ai_steps.evidence import dates_in
 from p2p.ai_steps.runner import AiStep, run_step
 from p2p.approvals import workflow as approvals
-from p2p.formulas.calendar import business_today
+from p2p.formulas.calendar import business_now, business_today
 from p2p.formulas.money import format_inr, format_qty, round_money
 from p2p.formulas.words import count
 from p2p.platform import audit, numbering, permissions, routing, sod, tenants, worker
@@ -332,12 +331,13 @@ def handle(
     now: datetime | None = None,
     attachment_text: str = "",
     attachment_ids: list[int] | None = None,
+    _intake_ref: str | None = None,
 ) -> IntakeResult:
     """One message from a requester. Creates a draft, or asks one question, or says why it did neither.
 
     `attachment_text` is what could be read from the files attached to the message; the reading and the evidence check
     see it as part of the message. `attachment_ids` are those files' document ids, kept on the request that is made."""
-    now = now or datetime.now(UTC)
+    now = now or business_now()
     message = message.strip()[:4000]
     if not permissions.can_anywhere(db, user_id, "request.create"):
         return IntakeResult("refused", "Your role may not raise purchase requests.")
@@ -347,7 +347,28 @@ def handle(
             "refused",
             "Your login is not linked to a person in the organisation yet, so I cannot raise a request for you.",
         )
+    if _intake_ref:
+        from p2p.requests import demand_list as demand  # noqa: PLC0415 - stable identity for email retries
+
+        prior = demand.intake_documents(db, str(person["code"]), _intake_ref)
+        if prior is not None:
+            return IntakeResult("drafted", "This demand was already recorded.", prior[0], material_request_nos=prior[1])
     pending = _pending(db, user_id, now)
+    if pending is None and message.casefold() == "confirm":
+        from p2p.requests import demand_list  # noqa: PLC0415 - uses the same submission as the API
+
+        demand_id = demand_list.pending_plain_words(db, user_id)
+        if demand_id is not None:
+            try:
+                submitted = demand_list.submit_group(db, tenant, demand_id, user_id, None, now=now)
+            except demand_list.NeedError as exc:
+                return IntakeResult("refused", str(exc))
+            return IntakeResult(
+                submitted["status"],
+                "Your request needs review." if submitted["status"] == "held" else "Your request was submitted.",
+                submitted["request_nos"],
+                material_request_nos=submitted["material_request_nos"],
+            )
     if pending and _CANCEL.search(message):
         db.execute(
             text("update intake_pending set status = 'dropped', updated_at = now() where id = :i"), {"i": pending["id"]}
@@ -499,6 +520,7 @@ def handle(
         rtype,
         cost_centre=cost_centre,
         attachment_ids=attachment_ids or [],
+        intake_ref=_intake_ref,
     )
     _close(db, previous)
     return result
@@ -509,6 +531,11 @@ def wants(db: Session, user_id: int, message: str) -> bool:
     or when the message reads like a request for goods and the person may raise requests."""
     if _setting(db, "intake_enabled", "true") != "true" or not permissions.can_anywhere(db, user_id, "request.create"):
         return False
+    if message.strip().casefold() == "confirm":
+        from p2p.requests import demand_list  # noqa: PLC0415 - uses the demand group's stable draft
+
+        if demand_list.pending_plain_words(db, user_id) is not None:
+            return True
     return _pending(db, user_id, datetime.now(UTC)) is not None or looks_like_request(message)
 
 
@@ -712,6 +739,7 @@ def _create(
     gl_code: str | None = None,
     attachment_ids: list[int] | None = None,
     allocations_by_item: dict[str, list[request_structure.Split]] | None = None,
+    intake_ref: str | None = None,
 ) -> IntakeResult:
     """The demand entry a reading makes: what the store can supply becomes one material request (so the store checks it),
     what it cannot (a service, a capital item, a thing the company does not stock) becomes one draft purchase request.
@@ -737,6 +765,7 @@ def _create(
     split_notes: list[str] = []
     warnings: list[str] = []
     infos: list[LineInfo] = []
+    origins: list[tuple[LineInfo, str, str, int, date, Decimal]] = []
     groups: dict[str, list[tuple[IntakeLine, item_matching.Candidate | None, LineInfo]]] = {}
     stock: list[tuple[IntakeLine, item_matching.Candidate, LineInfo]] = []
     for line, cand, _match in resolved:
@@ -850,6 +879,7 @@ def _create(
             },
         )  # fmt: skip
         for n, r in enumerate(rows, start=1):
+            origins.append((entries[n - 1][2], "request", no, n, r["need"], r["base"]))
             db.execute(
                 text(
                     "insert into request_line (request_no, line_no, item_code, free_text, qty, uom, base_qty, est_price, need_by, "
@@ -943,6 +973,34 @@ def _create(
             reason=((reading.reason or message) + "".join(f" [{n}]" for n in split_notes))[:300],
         )
         material_request = made.no
+        for n, ((_, _, li), prepared) in enumerate(zip(stock, manual, strict=True), start=1):
+            origins.append((li, "material_request", made.no, n, need, prepared.base_qty))
+
+    from p2p.requests import demand_list  # noqa: PLC0415 - shares the draft submission workflow
+
+    group = nos[0] if nos else material_request
+    if group is not None:
+        original_lines = {id(li): i for i, li in enumerate(infos, start=1)}
+        for li, kind, ref, domain_line, due, base in origins:
+            demand_id = demand_list.record(
+                db,
+                sod.user(user_id),
+                kind="manual" if channel == "form" else "plain_words",
+                system="platform",
+                ref=intake_ref or group,
+                line=str(original_lines[id(li)]),
+                group=group,
+                item=li.item_code,
+                uom=li.uom,
+                qty=li.qty,
+                need_by=due,
+                location=location,
+                requester=person["code"],
+                department=person["department_code"],
+            )
+            demand_list.link(db, sod.user(user_id), demand_id, kind, ref, str(domain_line), "origin", base)
+            if kind == "request":
+                demand_list.link(db, sod.user(user_id), demand_id, kind, ref, str(domain_line), "request", base)
 
     linked: list[int] = []
     if split_notes:  # one flag for the entry, on the request it raised (else on the material request the store holds)
@@ -958,12 +1016,6 @@ def _create(
             linked, refused = _attach(db, target, kind, attachment_ids)
             warnings += refused
     db.commit()
-
-    if material_request is not None:
-        from p2p.requests import material  # noqa: PLC0415 - the store check reads this module's results
-
-        # the store is asked by itself (D-3); nothing is set aside and nothing is bought until it confirms (D-4)
-        material.store_check(db, audit.SYSTEM, tenant=tenant, only_mr=material_request, today=today)
 
     shown = "; ".join(f"{format_qty(li.qty)} {li.uom or ''} {li.name}".replace("  ", " ") for li in infos)
     if material_request is not None and nos:
@@ -982,6 +1034,8 @@ def _create(
             f"I created draft request {', '.join(nos)} for {shown}. It is a draft: open it under Requests and submit it "
             "when it is right."
         )
+    if channel != "form":
+        reply += '\nReply "confirm" to submit this demand for a need check.'
     if warnings:
         reply += "\nPlease note:\n- " + "\n- ".join(warnings)
     return IntakeResult(
@@ -1312,6 +1366,7 @@ def handle_email(db: Session, tenant: str, email_id: int, gateway: Any) -> Intak
         body,
         gateway,
         channel="email",
+        _intake_ref=f"email:{email_id}",
         attachment_text=_attachment_text(db, tenant, mail["attachment_ids"] or []),
     )
     emails.send_linked_email(

@@ -51,6 +51,13 @@ _OPEN_LINES = """
     from material_request_cover l join material_request m on m.no = l.mr_no
     join material_request_line ml on ml.id = l.id join material_requirement q on q.id = ml.requirement_id
     where l.status = 'open' and m.status = 'open' {where}
+      and not exists (
+          select 1 from autopilot_demand_link dl join autopilot_demand_line d on d.id = dl.demand_id
+          where dl.document_type = 'material_request' and dl.document_ref = l.mr_no
+            and dl.document_line = cast(l.line_no as text) and dl.role = 'origin'
+            and d.status in ('pending', 'held', 'declined', 'cancelled', 'observed', 'withdrawn')
+            and (d.intake_group_id is not null or to_regclass('autopilot_policy_version') is not null)
+      )
     order by l.need_by, m.created_at, m.no, l.line_no
 """
 
@@ -328,6 +335,11 @@ def reserve(
             if over:
                 cuts += _cut_cover(db, actor, r, over)
                 r["requested_qty"] -= over
+    from p2p.requests import demand_list  # noqa: PLC0415 - the projection reads domain allocation
+
+    for line_id, qty in taken.items():
+        if qty:
+            demand_list.record_material_cover(db, actor, line_id)
     if taken:  # an ERP-owned company is told what is set aside for every line this check looked at
         post_advice(db, actor, [r["id"] for r in rows])
     return taken, cuts

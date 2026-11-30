@@ -16,6 +16,7 @@ from p2p.platform.ai_api import router as ai_router
 from p2p.platform.approval_link_api import router as approval_link_router
 from p2p.platform.auth import router as auth_router
 from p2p.platform.autopilot_api import router as autopilot_router
+from p2p.platform.autopilot_demand_api import router as autopilot_demand_router
 from p2p.platform.budget_api import router as budget_router
 from p2p.platform.buying_rules_api import router as buying_rules_router
 from p2p.platform.close_api import router as close_router
@@ -120,6 +121,7 @@ app.include_router(trace_router)
 app.include_router(setup_router)
 app.include_router(buying_rules_router)
 app.include_router(autopilot_router)
+app.include_router(autopilot_demand_router)
 app.include_router(budget_router)
 app.include_router(forward_buy_router)
 app.include_router(close_router)
