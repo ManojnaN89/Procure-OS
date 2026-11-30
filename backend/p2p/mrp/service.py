@@ -1007,7 +1007,7 @@ def revise_firm(
     current = (
         db.execute(
             text("""
-        select * from mrp_firm_order where id = :id order by revision desc limit 1 for update
+        select * from mrp_firm_order where id = :id order by revision desc limit 1
         """),
             {"id": firm_id},
         )

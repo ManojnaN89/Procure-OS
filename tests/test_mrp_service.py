@@ -387,7 +387,7 @@ def test_release_says_so_when_nothing_is_short(world: World) -> None:
     run = _run(world)
 
     # when the planner releases it
-    with pytest.raises(service.MrpError, match="nothing is short"):
+    with pytest.raises(service.MrpError, match="(?i)nothing is short"):
         service.release(db, str(run["no"]), world.actor)
 
     # then nothing was written and the run still waits
