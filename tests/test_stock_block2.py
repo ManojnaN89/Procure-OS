@@ -190,25 +190,21 @@ def test_issue_below_safety_needs_the_managers_override(world: Any) -> None:
     assert audit["from_safety"] == "1.0000" or D(audit["from_safety"]) == D(1)
 
 
-def test_safety_change_waits_for_the_second_administrator(world: Any) -> None:
+def test_a_safety_change_applies_at_once_and_a_bad_one_is_refused(world: Any) -> None:
     r = world("A0", upto="reset")
     made = setting_changes.submit(
         r.s, user(r.uid("U06")), "item_planning", {"item_code": "RM-03", "location": "PLT-CKN", "safety_stock": "20"},
-        "rework", tenant=None,
+        "rework", tenant=r.slug,
     )  # fmt: skip
+    assert made["status"] == "applied"  # D60: no second administrator
     r.s.rollback()
-    assert r.s.execute(text("select safety_stock from item_location where item_code = 'RM-03'")).scalar() is None
-    with pytest.raises(permissions.PermissionDenied):
-        proposals.approve(r.s, made["proposal_id"], r.uid("U06"))  # the maker never approves
+    assert D(r.s.execute(text("select safety_stock from item_location where item_code = 'RM-03'")).scalar()) == D(20)
     res = client.post(
         "/api/setup/item-planning",
         json={"item_code": "RM-03", "location": "PLT-CKN", "max_qty": "5", "reorder_point": "10", "reason": "x"},
-        headers=_headers(r, "U10"),
+        headers=_headers(r, "U06"),
     )
     assert res.status_code == 422
-    proposals.approve(r.s, made["proposal_id"], r.uid("U10"))
-    r.s.rollback()
-    assert D(r.s.execute(text("select safety_stock from item_location where item_code = 'RM-03'")).scalar()) == D(20)
 
 
 # ---- 6.1 late supply --------------------------------------------------------------------------------------------

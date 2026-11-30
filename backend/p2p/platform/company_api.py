@@ -1,7 +1,7 @@
 """The company's state, its readiness, going live, and the cutover import (block 0d) for the admin app.
 
-Going live is a control change (D-22): one administrator proposes it, another approves it, and readiness is checked both
-times. Loading the open documents of the old system is for the people with `company.cutover`, only in cutover.
+Going live is a control change applied at once (D60): one administrator with `admin.settings` makes it when readiness
+passes; the setup history, the audit log and the director's email record it. Loading the open documents of the old system is for the people with `company.cutover`, only in cutover.
 """
 
 import tempfile
@@ -60,9 +60,9 @@ def _not_ready(result: readiness.Readiness) -> JSONResponse:
     return JSONResponse({"detail": "not ready", "blockers": result.blockers}, status_code=422)
 
 
-@router.post("/go-live", status_code=202, response_model=None)
+@router.post("/go-live", response_model=None)
 def go_live(body: GoLive, db: Db, ctx: SettingsAdmin) -> dict[str, Any] | JSONResponse:
-    """Propose going live: another administrator approves it, and readiness is checked again then."""
+    """Go live at once when the company is ready: 200 with the applied change, or 422 with the blockers."""
     if not body.reason.strip():
         raise HTTPException(422, "a reason is needed")
     current = company_state.state_of(ctx.slug)
@@ -91,8 +91,11 @@ def _go_live(db: Session, actor: Actor, args: dict[str, Any], reason: str, apply
     from p2p.platform.setup_api import record_history  # noqa: PLC0415 - the setup screens build on this module
 
     audit.record(db, actor, "company.readiness", "company", slug, after=result.view(), reason=reason)
-    company_state.move(slug, "live", actor=actor, approved_by=setting_changes.APPROVED_BY.get(), reason=reason, db=db)
+    # the history row and the director's email first, in this transaction: the state move commits in the control
+    # database, and this transaction commits right after it (a refused move leaves neither)
     record_history(db, actor, "company", "state", "cutover", "live", reason)
+    company_state.move(slug, "live", actor=actor, reason=reason, db=db)
+    db.commit()
     return change
 
 

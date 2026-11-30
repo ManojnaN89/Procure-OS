@@ -72,6 +72,9 @@ def test_a_row_changed_behind_the_app_is_found_by_its_id(db: Session, slug: str,
     # then the check names that row
     broken = audit.verify_chain(db)
     assert broken is not None and (broken.id, broken.reason) == (ids[2], "the row was changed after it was written")
+    # and says where, for a diagnosis without the row's contents: its neighbours and the two hashes
+    assert (broken.previous_id, broken.next_id) == (ids[1], ids[3])
+    assert broken.stored_hash and broken.expected_hash and broken.stored_hash != broken.expected_hash
 
 
 def test_a_row_taken_out_is_found_at_the_row_after_it(db: Session, slug: str, owner_session: Owner) -> None:
@@ -181,3 +184,23 @@ def test_rows_written_before_the_migration_are_linked_by_it(slug: str) -> None:
         assert audit.verify_chain(db) is None
         assert audit.verify_chain(db, "setup_change") is None
         assert db.scalar(text("select count(*) from audit_event where row_hash is null")) == 0
+
+
+@pytest.mark.parametrize("company", ["apex", "veridian"])
+def test_a_freshly_reset_demo_company_has_whole_chains(
+    control_db: str, company: str, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    """Autopilot step 3, section 5: the reported unverifiable entries were looked for on fresh companies (not
+    reproduced); a reset company's audit log and setup history verify from the first row to the last."""
+    from p2p.platform import demo
+
+    name = company[:3] + uuid.uuid4().hex[:8]
+    demo.reset_company(demo.company(company), tmp_path_factory.mktemp(company) / "d", credentials=None, slug=name)
+    try:
+        with Session(routing.engine_for(name)) as session:
+            assert session.scalar(text("select count(*) from audit_event")) > 0
+            assert audit.verify_chain(session) is None
+            assert audit.verify_chain(session, "setup_change") is None
+    finally:
+        routing.clear_engine_cache()
+        tenants.drop_tenant(name)

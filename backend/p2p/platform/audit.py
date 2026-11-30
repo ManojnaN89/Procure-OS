@@ -66,23 +66,34 @@ CHAINED = ("audit_event", "setup_change")
 
 @dataclass(frozen=True)
 class ChainBreak:
+    """Where a chain breaks, for diagnosis without the rows' contents: the first failing id, its neighbours, and the
+    hash the row should have against the one stored."""
+
     table: str
     id: int
     reason: str
+    previous_id: int | None = None
+    next_id: int | None = None
+    expected_hash: str | None = None
+    stored_hash: str | None = None
 
 
 def verify_chain(db: Session, table: str = "audit_event") -> ChainBreak | None:
     """Walk a hash-chained table (migration 0059) in id order; the first row that does not link, or None when whole.
 
     A row whose content was changed no longer matches its own hash; a row taken out leaves the next one pointing at a
-    hash that is not before it. Rows taken off the end leave no trace here: that needs the last hash kept elsewhere.
+    hash that is not before it. Rows taken off the end leave no trace here: that needs the last hash kept elsewhere
+    (a company's archive keeps it, `tenant_archive`).
     """
     if table not in CHAINED:
         raise ValueError(f"{table} has no hash chain")
     found = db.execute(
         text(
-            "select id, altered from (select id, row_hash is distinct from chain_row_hash(prev_hash, t) as altered, "  # noqa: S608
-            "prev_hash is distinct from coalesce(lag(row_hash) over (order by id), repeat('0', 64)) as unlinked "
+            "select id, altered, prev_id, next_id, expected, stored from (select id, "  # noqa: S608
+            "row_hash is distinct from chain_row_hash(prev_hash, t) as altered, "
+            "prev_hash is distinct from coalesce(lag(row_hash) over (order by id), repeat('0', 64)) as unlinked, "
+            "lag(id) over (order by id) as prev_id, lead(id) over (order by id) as next_id, "
+            "chain_row_hash(prev_hash, t) as expected, row_hash as stored "
             f"from {table} t) x where altered or unlinked order by id limit 1"  # the table is one of CHAINED
         )
     ).first()
@@ -91,4 +102,4 @@ def verify_chain(db: Session, table: str = "audit_event") -> ChainBreak | None:
     reason = (
         "the row was changed after it was written" if found.altered else "the row before it is missing or was changed"
     )
-    return ChainBreak(table, found.id, reason)
+    return ChainBreak(table, found.id, reason, found.prev_id, found.next_id, found.expected, found.stored)

@@ -1,6 +1,6 @@
 """Tolerance versions (task 3.2, D-17): the tolerance set is versioned as a whole, an invoice is judged under the version
 in force on the day it was received, a match and a receipt keep the version they used, and a re-match gives the same
-result after a later version exists. A change is a new version from a date, approved by a second administrator."""
+result after a later version exists. A change is a new version from a date, applied at once (D60)."""
 
 from datetime import date
 from decimal import Decimal
@@ -125,7 +125,7 @@ def test_a_goods_receipt_keeps_the_version_of_its_day(ledger: Session, outbox: O
     assert ledger.execute(text("select tolerance_version from goods_receipt")).scalar_one() == 1
 
 
-def test_a_tolerance_change_waits_for_a_second_administrator_and_shows_the_versions(ledger: Session) -> None:  # noqa: F811
+def test_a_tolerance_change_applies_at_once_and_shows_the_versions(ledger: Session) -> None:  # noqa: F811
     slug, sfx = ledger.info["slug"], ledger.info["sfx"]
     maker = users.create_user(slug, f"ta{sfx}@x.example", PASSWORD, "Admin One", "Admin")
     checker = users.create_user(slug, f"tb{sfx}@x.example", PASSWORD, "Admin Two", "Admin")
@@ -144,12 +144,7 @@ def test_a_tolerance_change_waits_for_a_second_administrator_and_shows_the_versi
     )
 
     assert past.status_code == 422 and "today or later" in past.text
-    assert asked.status_code == 202, asked.text
-    assert tolerances.in_force(ledger, business_today()).version == 1  # nothing changed yet
-    own = client.post(f"/api/admin/proposals/{asked.json()['proposal_id']}/approve", json={}, headers=hm)
-    assert own.status_code == 403
-    done = client.post(f"/api/admin/proposals/{asked.json()['proposal_id']}/approve", json={}, headers=hc)
-    assert done.status_code == 200 and done.json()["execution"] == "ok", done.text
+    assert asked.status_code == 200 and asked.json()["status"] == "applied", asked.text  # at once (D60)
     listed = client.get("/api/setup/tolerances", headers=hc).json()
     assert listed["in_force"] == 2
     assert [v["version"] for v in listed["versions"]] == [2, 1]

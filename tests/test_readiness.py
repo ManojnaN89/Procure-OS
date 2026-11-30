@@ -110,7 +110,7 @@ def test_nobody_to_check_a_control_and_a_control_not_in_use(apex: str) -> None:
     assert not any("SEP-10" in p for p in sep)  # nobody enters benchmarks: not in use
 
 
-def test_one_administrator_is_not_enough_even_with_the_role_twice(control_db: str) -> None:
+def test_one_administrator_is_enough_but_a_director_is_needed(control_db: str) -> None:
     slug = "ra" + uuid.uuid4().hex[:8]
     assert tenants.create_tenant(slug, load_reference=False).ok
     try:
@@ -121,7 +121,9 @@ def test_one_administrator_is_not_enough_even_with_the_role_twice(control_db: st
             )
             found = readiness.check(db, slug, group="setup")
         assert {"admins", "masters", "company_bank", "duties"} <= _failed(found)
-        assert any("only Solo; two administrators are needed" in p for p in _problems(found, "admins"))
+        assert _problems(found, "admins") == [
+            "no active director with an email: every setting change is emailed to the director (D60)"
+        ]  # one administrator may make every change (D60)
     finally:
         tenants.drop_tenant(slug)
 

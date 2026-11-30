@@ -216,18 +216,16 @@ class Run:
             proposals.approve(self.s, int(asked["proposal_id"]), self.uid(approved_by))
         self._confirm("U02")  # the buyer closes the balance; the storekeeper answers the check it proposes
 
-    def _propose_change(self, who: str, kind: str, args: dict[str, Any], reason: str) -> int:
-        made = setting_changes.submit(self.s, user(self.uid(who)), kind, args, reason, tenant=None)
-        return int(made["proposal_id"])
+    def _change(self, who: str, kind: str, args: dict[str, Any], reason: str) -> None:
+        made = setting_changes.submit(self.s, user(self.uid(who)), kind, args, reason, tenant=self.slug)
+        assert made["status"] in ("applied", "unchanged"), made
 
     def _set_setting(self, who: str, args: dict[str, Any]) -> None:
-        pid = self._propose_change(who, "policy", {"key": args["key"], "value": args["value"]}, "scenario")
-        proposals.approve(self.s, pid, self.uid(args["approved_by"]))
+        self._change(who, "policy", {"key": args["key"], "value": args["value"]}, "scenario")
 
     def _set_item_planning(self, who: str, args: dict[str, Any]) -> None:
-        keep = {k: v for k, v in args.items() if k not in ("reason", "approved_by")}
-        pid = self._propose_change(who, "item_planning", keep, args["reason"])
-        proposals.approve(self.s, pid, self.uid(args["approved_by"]))
+        keep = {k: v for k, v in args.items() if k != "reason"}
+        self._change(who, "item_planning", keep, args["reason"])
 
     def _issue(self, who: str, args: dict[str, Any]) -> None:
         try:

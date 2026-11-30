@@ -4,8 +4,8 @@ items bought from one supplier only.
 Each rule is versioned rows. A change is a new version from a date (today or later), made by the rule's own service,
 which closes the version in force and writes the audit row; the setup history gets a row too. An old version is never
 edited, so every decision keeps pointing at the version it used. For the Admin (permission `admin.rules`), like the
-approval chains; every change needs a reason, and it applies only when a second administrator approves it (D-22,
-`setting_changes`): the endpoint checks it and answers 202 with the proposal.
+approval chains; every change needs a reason and applies at once through `setting_changes` (D60), which logs it and
+emails the director.
 """
 
 from datetime import date, timedelta
@@ -124,7 +124,7 @@ class RouteVersion(BaseModel):
     reason: str | None = None
 
 
-@router.post("/buying-route", status_code=202)
+@router.post("/buying-route")
 def new_buying_route(body: RouteVersion, db: Db, ctx: RulesAdmin) -> dict[str, Any]:
     reason = need_reason(body.reason)
     return _submit(db, ctx, "buying_route", body.model_dump(mode="json", exclude={"reason"}), reason)
@@ -193,7 +193,7 @@ class SelectionVersion(BaseModel):
     reason: str | None = None
 
 
-@router.post("/supplier-selection", status_code=202)
+@router.post("/supplier-selection")
 def new_supplier_selection(body: SelectionVersion, db: Db, ctx: RulesAdmin) -> dict[str, Any]:
     reason = need_reason(body.reason)
     return _submit(db, ctx, "supplier_selection", body.model_dump(mode="json", exclude={"reason"}), reason)
@@ -265,7 +265,7 @@ class TouchlessVersion(BaseModel):
     reason: str | None = None
 
 
-@router.post("/touchless", status_code=202)
+@router.post("/touchless")
 def new_touchless(body: TouchlessVersion, db: Db, ctx: RulesAdmin) -> dict[str, Any]:
     reason = need_reason(body.reason)
     return _submit(db, ctx, "touchless", body.model_dump(mode="json", exclude={"reason"}), reason)
@@ -346,7 +346,7 @@ class ForwardVersion(BaseModel):
     reason: str | None = None
 
 
-@router.post("/forward-buy", status_code=202)
+@router.post("/forward-buy")
 def new_forward_buy(body: ForwardVersion, db: Db, ctx: RulesAdmin) -> dict[str, Any]:
     reason = need_reason(body.reason)
     return _submit(db, ctx, "forward_buy", body.model_dump(mode="json", exclude={"reason"}), reason)
@@ -422,7 +422,7 @@ class ThresholdVersion(BaseModel):
     reason: str | None = None
 
 
-@router.put("/price-thresholds", status_code=202)
+@router.put("/price-thresholds")
 def new_price_thresholds(body: ThresholdVersion, db: Db, ctx: RulesAdmin) -> dict[str, Any]:
     reason = need_reason(body.reason)
     return _submit(db, ctx, "price_threshold", body.model_dump(mode="json", exclude={"reason"}), reason)
@@ -486,7 +486,7 @@ class NonPoVersion(BaseModel):
     reason: str | None = None
 
 
-@router.post("/non-po-rules", status_code=202)
+@router.post("/non-po-rules")
 def new_non_po_rule(body: NonPoVersion, db: Db, ctx: RulesAdmin) -> dict[str, Any]:
     reason = need_reason(body.reason)
     return _submit(db, ctx, "non_po_rule", body.model_dump(mode="json", exclude={"reason"}), reason)
@@ -581,13 +581,13 @@ class SingleSource(BaseModel):
     reason: str | None = None
 
 
-@router.put("/single-source/{item_code}", status_code=202)
+@router.put("/single-source/{item_code}")
 def put_single_source(item_code: str, body: SingleSource, db: Db, ctx: RulesAdmin) -> dict[str, Any]:
     reason = need_reason(body.reason)
     return _submit(db, ctx, "single_source", {"item_code": item_code, "supplier_code": body.supplier_code}, reason)
 
 
-@router.delete("/single-source/{item_code}", status_code=202)
+@router.delete("/single-source/{item_code}")
 def drop_single_source(item_code: str, db: Db, ctx: RulesAdmin, reason: str = "") -> dict[str, Any]:
     reason = need_reason(reason)
     return _submit(db, ctx, "single_source", {"item_code": item_code, "supplier_code": None}, reason)

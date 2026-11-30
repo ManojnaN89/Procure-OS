@@ -13,7 +13,6 @@ from p2p.formulas.gstin import gstin_check_char
 from p2p.main import app
 from p2p.masters import suppliers
 from p2p.platform import proposals, tenants, users
-from p2p.platform.permissions import PermissionDenied
 from p2p.platform.sod import user
 
 client = TestClient(app)
@@ -236,10 +235,11 @@ def test_names_terms_and_contact_can_change_but_pan_and_gst_only_while_it_is_a_d
     assert world.execute(text("select count(*) from audit_event where action = 'supplier.update'")).scalar_one() == 2
 
 
-def test_the_bank_account_of_a_draft_is_set_but_of_a_supplier_in_use_it_is_a_proposal_a_person_approves(
+def test_the_bank_account_of_a_draft_is_set_but_of_a_supplier_in_use_it_is_a_candidate_finance_makes_live(
     world: Session,
 ) -> None:
     buyer, boss, _ = _people(world)
+    finance = _finance(world)
     code = suppliers.create_supplier(world, GOOD, buyer)
     world.execute(
         text(
@@ -250,7 +250,7 @@ def test_the_bank_account_of_a_draft_is_set_but_of_a_supplier_in_use_it_is_a_pro
     world.commit()
 
     direct = suppliers.change_bank(world, code, {"account_no": "999888777666", "ifsc": "ICIC0004321"}, user(buyer), "")
-    assert direct == {"changed": True, "proposal": None}
+    assert direct == {"changed": True, "proposal": None, "candidate": None}
 
     world.execute(text("update supplier set status = 'active' where code = :c"), {"c": code})
     world.commit()
@@ -259,7 +259,7 @@ def test_the_bank_account_of_a_draft_is_set_but_of_a_supplier_in_use_it_is_a_pro
     waiting = suppliers.change_bank(
         world, code, {"account_no": "111222333444", "ifsc": "ICIC0004321"}, user(buyer), "Moved bank"
     )
-    assert waiting["changed"] is False and waiting["proposal"]
+    assert waiting["changed"] is False and waiting["status"] == "pending" and waiting["candidate"]
     assert (
         world.execute(
             text("select account_no from supplier_bank_account where supplier_code = :c"), {"c": code}
@@ -267,24 +267,20 @@ def test_the_bank_account_of_a_draft_is_set_but_of_a_supplier_in_use_it_is_a_pro
         == "999888777666"
     )
 
-    with pytest.raises(PermissionDenied):  # a buyer may ask but not approve
-        proposals.approve(world, waiting["proposal"], buyer)
-    proposals.approve(world, waiting["proposal"], boss)
+    with pytest.raises(suppliers.SupplierError, match="only Finance"):  # the buyer, or an approver, never verifies
+        suppliers.verify_candidate(world, world.info["slug"], code, waiting["candidate"], boss, "bank_letter")
+    suppliers.verify_candidate(
+        world, world.info["slug"], code, waiting["candidate"], finance, "bank_letter", evidence=_proof(world)
+    )
 
     assert world.execute(
         text("select account_no, verified from supplier_bank_account where supplier_code = :c"), {"c": code}
-    ).one() == ("111222333444", False)
-    assert (
-        world.execute(
-            text("select verified from supplier_document where supplier_code = :c and doc_type = 'cancelled_cheque'"),
-            {"c": code},
-        ).scalar_one()
-        is False
-    )
+    ).one() == ("111222333444", True)
     entry = world.execute(
-        text("select before, after from audit_event where action = 'supplier.bank_change' order by id desc limit 1")
+        text("select before, after from audit_event where action = 'supplier.bank_live' order by id desc limit 1")
     ).one()
     assert "111222333444" not in str(entry) and "****3444" in str(entry)  # the audit never holds the whole number
+    assert proposals.RETIRED.get("supplier.set_bank")
 
 
 # ---- the screens' API -------------------------------------------------------------------------
@@ -314,7 +310,9 @@ def test_the_api_lets_a_buyer_onboard_and_edit_and_nobody_without_the_permission
     } == {"account": "****6789", "ifsc": "HDFC0001234", "verified": False, "method": None}
     assert "account_no" not in profile["bank"] and profile["can_verify_bank"] is False  # a buyer never verifies
     assert profile["frozen_fields"] == [] and profile["can_edit"] is True
-    assert client.get(f"/api/vendors/{code}/profile", headers=h_other).status_code == 403  # a requester may not open a supplier
+    assert (
+        client.get(f"/api/vendors/{code}/profile", headers=h_other).status_code == 403
+    )  # a requester may not open a supplier
     assert client.get("/api/vendors/NOPE/profile", headers=h_buyer).status_code == 404
 
     assert client.put(f"/api/vendors/{code}", json={"trade_name": "Kaveri"}, headers=h_other).status_code == 403
@@ -393,7 +391,7 @@ def _account(db_: Session, code: str) -> tuple[int, str | None, bool]:
     return int(row[0]), row[1], bool(row[2])
 
 
-def test_whoever_entered_a_bank_account_cannot_verify_it_and_a_second_person_verifies_it_against_a_proof(
+def test_only_finance_verifies_a_bank_account_against_a_proof(
     world: Session,
 ) -> None:
     buyer, boss, _ = _people(world)
@@ -402,7 +400,7 @@ def test_whoever_entered_a_bank_account_cannot_verify_it_and_a_second_person_ver
     account, entered_by, verified = _account(world, code)
     assert (entered_by, verified) == (str(buyer), False)
 
-    with pytest.raises(suppliers.SupplierError, match="segregation of duties"):
+    with pytest.raises(suppliers.SupplierError, match="only Finance"):
         suppliers.verify_bank(world, code, account, "cancelled_cheque", _proof(world), buyer)
     with pytest.raises(suppliers.SupplierError, match="must be one of cancelled_cheque, bank_letter, penny_drop"):
         suppliers.verify_bank(world, code, account, "phone_call", _proof(world), finance)
@@ -431,6 +429,8 @@ def test_whoever_entered_a_bank_account_cannot_verify_it_and_a_second_person_ver
     ).one()
     assert entry[0] == str(finance) and entry[1]["account"] == "****6789" and "000123456789" not in str(entry)
     with pytest.raises(suppliers.SupplierError, match="already verified"):
+        suppliers.verify_bank(world, code, account, "penny_drop", _proof(world), finance)
+    with pytest.raises(suppliers.SupplierError, match="only Finance"):
         suppliers.verify_bank(world, code, account, "penny_drop", _proof(world), boss)
 
 
@@ -450,8 +450,10 @@ def test_the_ways_to_verify_are_a_setting(world: Session) -> None:
     assert suppliers.verify_bank(world, code, account, "video_call", _proof(world), finance)["verified"] is True
 
 
-def test_an_approved_bank_change_is_unverified_and_the_person_who_asked_for_it_cannot_verify_it(world: Session) -> None:
-    buyer, boss, _ = _people(world)
+def test_a_bank_candidate_keeps_the_verified_account_and_whoever_entered_it_cannot_make_it_live(
+    world: Session,
+) -> None:
+    buyer, _, _ = _people(world)
     finance = _finance(world)
     code = suppliers.create_supplier(world, GOOD, buyer)
     suppliers.verify_bank(world, code, _account(world, code)[0], "cancelled_cheque", _proof(world), finance)
@@ -460,14 +462,19 @@ def test_an_approved_bank_change_is_unverified_and_the_person_who_asked_for_it_c
 
     new = {"account_no": "111222333444", "ifsc": "ICIC0004321"}
     asked = suppliers.change_bank(world, code, new, user(buyer), "Moved bank")
-    assert _account(world, code)[2] is True  # the old, verified account stays until the change is approved
-    proposals.approve(world, asked["proposal"], boss)
+    assert _account(world, code)[2] is True  # the old, verified account stays until Finance makes the new one live
+    users.grant_role(world.info["slug"], buyer, "Finance")  # even a buyer who is also Finance
+
+    with pytest.raises(suppliers.SupplierError, match="segregation of duties"):
+        suppliers.verify_candidate(
+            world, world.info["slug"], code, asked["candidate"], buyer, "bank_letter", evidence=_proof(world)
+        )
+    done = suppliers.verify_candidate(
+        world, world.info["slug"], code, asked["candidate"], finance, "bank_letter", evidence=_proof(world)
+    )
 
     account, asked_by, verified = _account(world, code)
-    assert (asked_by, verified) == (str(buyer), False)  # the one who asked, not the one who approved
-    with pytest.raises(suppliers.SupplierError, match="segregation of duties"):
-        suppliers.verify_bank(world, code, account, "bank_letter", _proof(world), buyer)
-    assert suppliers.verify_bank(world, code, account, "bank_letter", _proof(world), finance)["verified"] is True
+    assert (account, asked_by, verified) == (done["account_id"], str(buyer), True)  # the one who entered it
 
 
 def test_only_finance_verifies_over_the_api_others_see_four_digits_and_another_company_cannot_reach_it(

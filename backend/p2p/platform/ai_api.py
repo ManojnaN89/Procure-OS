@@ -1,6 +1,6 @@
 """The AI foundation's screens (WP-11a): the capability switches, the month's AI spend, the recommendation records.
 
-Switching a capability on waits for a second administrator (D-22, D54 check 1); switching it off is immediate and hands
+Switching a capability on applies at once after its checks (D60, D54 check 1); switching it off is immediate and hands
 its open work to people. Reading needs `admin.settings` or `audit.view`.
 """
 
@@ -8,7 +8,6 @@ from datetime import UTC, datetime
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException
-from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -45,7 +44,7 @@ class CapabilityBody(BaseModel):
 
 @router.put("/api/setup/capabilities/{code}")
 def put_capability(code: str, body: CapabilityBody, db: Db, ctx: SettingsAdmin) -> Any:
-    """On: 202, waits for another administrator. Off: 200, at once, with what was handed to people."""
+    """On or off, at once (D60). Off answers with what was handed to people."""
     reason = (body.reason or "").strip()
     if code not in capabilities.CAPABILITIES:
         raise HTTPException(404, f"there is no capability '{code}'")
@@ -55,7 +54,7 @@ def put_capability(code: str, body: CapabilityBody, db: Db, ctx: SettingsAdmin) 
         got = setting_changes.submit(
             db, user_actor(ctx.user_id), "capability_on", {"code": code, "checks": body.checks}, reason, tenant=ctx.slug
         )
-        return JSONResponse(got, status_code=202)
+        return got
     done = capabilities.switch_off(db, ctx.slug, user_actor(ctx.user_id), code, reason)
     return {"enabled": False, "handed_over": done.__dict__}
 

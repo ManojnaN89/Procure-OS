@@ -2,7 +2,7 @@
 
 Every route needs a login and a permission. Read-only views need audit.view; rules need admin.rules; users need
 admin.users. Proposals are decided by anyone who has the permission the proposal asks for. A new login is never an
-Admin, and a role or a limit waits for another administrator (D-22), as on the setup screen.
+Admin, and a role or a limit applies at once and is logged (D60), as on the setup screen.
 """
 
 from datetime import datetime
@@ -330,19 +330,19 @@ def create_user(
     return {"user_id": uid}
 
 
-@router.post("/users/{user_id}/roles", status_code=202)
+@router.post("/users/{user_id}/roles")
 def grant_role(
     user_id: int, body: NewRole, db: Db, ctx: Annotated[routing.TenantContext, Depends(require("admin.users"))]
 ) -> dict[str, Any]:
-    """Saved for another administrator to approve, as on the setup screen."""
+    """Applied at once and logged, as on the setup screen (D60)."""
     grant = setup_api.RoleGrant(**{**body.model_dump(), "reason": body.reason or REASON})
     return setup_api.give_role(user_id, grant, db, ctx)
 
 
-@router.post("/users/{user_id}/limits", status_code=202)
+@router.post("/users/{user_id}/limits")
 def set_limit(
     user_id: int, body: NewLimit, db: Db, ctx: Annotated[routing.TenantContext, Depends(require("admin.users"))]
 ) -> dict[str, Any]:
-    """Saved for another administrator to approve, as on the setup screen."""
+    """Applied at once and logged, as on the setup screen (D60)."""
     limit = setup_api.LimitBody(**{**body.model_dump(), "reason": body.reason or REASON})
     return setup_api.put_limit(user_id, limit, db, ctx)

@@ -488,12 +488,19 @@ def propose_vendor_status(
     db: Db,
     ctx: Annotated[routing.TenantContext, Depends(require("supplier.propose"))],
 ) -> dict[str, Any]:
-    """Ask for a supplier to be activated, blocked or put under review. A person with the right permission approves."""
+    """Activate a new supplier (the purchase manager, at once, D61), or ask for one to be blocked, unblocked or put under
+    review (a person with the right permission approves)."""
+    to = str(payload.get("to") or "")
     try:
+        if supplier_status.is_activation(db, vendor_id, to):
+            return supplier_status.activate(
+                db, ctx.slug, vendor_id, sod.user(ctx.user_id), str(payload.get("reason") or ""),
+                today=business_today(),
+            )  # fmt: skip
         pid = supplier_status.request_change(
             db,
             vendor_id,
-            str(payload.get("to") or ""),
+            to,
             sod.user(ctx.user_id),
             str(payload.get("reason") or ""),
             today=business_today(),
@@ -501,7 +508,7 @@ def propose_vendor_status(
         )
     except supplier_status.SupplierStatusError as exc:
         db.rollback()
-        raise HTTPException(409 if "does not exist" not in str(exc) else 404, str(exc)) from None
+        raise HTTPException(exc.status, str(exc)) from None
     return {"proposal_id": pid, "status": "waiting for approval"}
 
 

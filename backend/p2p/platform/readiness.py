@@ -77,11 +77,8 @@ class Separation:
 
 
 SEPARATION = (
-    Separation("SEP-01", "a change to people and roles", "admin.users", "admin.users", ("platform/setting_changes.py", "platform/proposals.py")),
-    Separation("SEP-02", "a change to approval rules", "admin.rules", "admin.rules", ("platform/setting_changes.py", "platform/proposals.py")),
-    Separation("SEP-03", "a change to policies and automation", "admin.settings", "admin.settings", ("platform/setting_changes.py", "platform/proposals.py")),
     Separation("SEP-04", "a purchase order approved", "po.create", "chain:po", ("orders/workflow.py",)),
-    Separation("SEP-05", "a supplier's status changed", "supplier.propose", "supplier.activate", ("masters/supplier_status.py", "platform/proposals.py")),
+    Separation("SEP-05", "a supplier blocked or unblocked", "supplier.propose", "supplier.activate", ("masters/supplier_status.py", "platform/proposals.py")),
     Separation("SEP-06", "a supplier's bank account verified", "supplier.propose", "supplier.verify_bank", ("masters/suppliers.py",)),
     Separation("SEP-07", "a supplier's documents verified", "supplier.documents", "supplier.verify_docs", ("masters/documents_and_contracts.py",)),
     Separation("SEP-08", "a prospect's identity checked", "supplier.propose", "supplier.verify_docs", ("masters/prospects.py",)),
@@ -287,13 +284,12 @@ def _masters(db: Session, *, keeps_stock: bool) -> list[str]:
     return problems
 
 
-def _admins(people: People) -> list[str]:
-    problems = []
-    for action in ADMIN:
-        holders = people.holding(action)
-        if len(holders) < 2:
-            who = people.names_of(holders) or "nobody"
-            problems.append(f"{action}: only {who}; two administrators are needed (one proposes, the other approves)")
+def _admins(db: Session, people: People) -> list[str]:
+    """Someone may make each kind of control change (one administrator is enough since D60), and a director receives
+    the email about every change."""
+    problems = [f"{action}: nobody may make these changes" for action in ADMIN if not people.holding(action)]
+    if setting_changes.director(db) is None:
+        problems.append("no active director with an email: every setting change is emailed to the director (D60)")
     return problems
 
 
@@ -556,8 +552,8 @@ class Planned:
 PLAN: tuple[Planned, ...] = (
     Planned("masters", "setup", "Master data loaded", "blocker", "/admin/setup",
             lambda db, people, profile, on: _masters(db, keeps_stock=profiles.keeps_stock(profile))),
-    Planned("admins", "setup", "Two administrators", "blocker", "/admin/setup?tab=people",
-            lambda db, people, profile, on: _admins(people)),
+    Planned("admins", "setup", "An administrator, and a director told of every change", "blocker",
+            "/admin/setup?tab=people", lambda db, people, profile, on: _admins(db, people)),
     Planned("approval_bands", "setup", "Approval bands cover every value", "blocker", "/admin/setup?tab=approvals",
             lambda db, people, profile, on: _bands(db, on)),
     Planned("approvers", "setup", "Every approval role names someone who may approve", "blocker",

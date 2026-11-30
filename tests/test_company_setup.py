@@ -169,7 +169,7 @@ def test_a_deactivated_person_cannot_log_in_and_nobody_can_deactivate_themselves
 
     off = s.post(f"/api/setup/people/{s.buyer}/active", json={"active": False, "reason": "Left the company"})
 
-    assert off.status_code == 201  # applied once the second administrator approved it
+    assert off.status_code == 201  # applied at once (D60)
     assert client.post("/api/auth/login", json={"email": email, "password": PASSWORD}).status_code in (401, 403)
     assert s.post(f"/api/setup/people/{s.admin}/active", json={"active": False, "reason": "x"}).status_code == 409
     assert s.post(f"/api/setup/people/{s.buyer}/active", json={"active": True, "reason": "Returned"}).status_code == 201
@@ -265,8 +265,11 @@ def test_a_permission_a_newer_migration_grants_can_be_set_on_the_roles_page(s: S
         "/api/setup/roles/Buyer", json={"permissions": [*current, action], "reason": "a permission the page knows"}
     )
 
-    assert r.status_code == 200, r.text
-    assert set(r.json()["added"]) <= {action}
+    if action in current:  # already held: the same permissions again change nothing (D60: "unchanged")
+        assert r.status_code == 409, r.text
+    else:
+        assert r.status_code == 200, r.text
+        assert set(r.json()["added"]) <= {action}
 
 
 def test_the_permissions_of_a_role_are_changed_and_the_platform_follows(s: Setup) -> None:
@@ -514,10 +517,10 @@ def test_a_policy_change_is_stored_logged_and_read_back_by_the_code_that_uses_it
     assert changes[0]["by_name"] == "An Admin" and changes[0]["reason"] == "Tighter control"
 
 
-def test_the_order_terms_change_only_when_a_second_administrator_agrees_and_a_broken_template_is_refused(
+def test_the_order_terms_change_at_once_and_a_broken_template_is_refused(
     s: Setup,
 ) -> None:
-    # given the order terms, a setting two administrators agree to change (D-22); the standard text until then
+    # given the order terms, a setting an administrator changes (D60); the standard text until then
     listed = {p["key"]: p for p in client.get("/api/setup/policies", headers=s.a).json()["settings"]}
     assert listed["po_terms_template"]["kind"] == "text" and listed["po_terms_template"]["set"] is False
     path = "/api/setup/policies/po_terms_template"
@@ -528,15 +531,9 @@ def test_the_order_terms_change_only_when_a_second_administrator_agrees_and_a_br
         assert r.status_code == 422 and "the template does not work" in r.json()["detail"], r.text
     assert s.changes("policy", "po_terms_template") == []
 
-    # one administrator's change waits for the other; nothing is stored until then
-    waiting = client.put(
-        path, json={"value": "Pay {{ payment_terms }} for {{ po_no }}.", "reason": "Legal"}, headers=s.a
-    )
-    assert waiting.status_code == 202 and waiting.json()["status"] == "waiting"
-    s.db.expire_all()
-    assert s.db.execute(text("select value from org_setting where key = 'po_terms_template'")).first() is None
-    done = client.post(f"/api/admin/proposals/{waiting.json()['proposal_id']}/approve", json={}, headers=s.a2)
-    assert done.status_code == 200 and done.json()["execution"] == "ok"
+    # one administrator's change applies at once (D60)
+    done = client.put(path, json={"value": "Pay {{ payment_terms }} for {{ po_no }}.", "reason": "Legal"}, headers=s.a)
+    assert done.status_code == 200 and done.json()["status"] == "applied"
 
     # then the order document uses it, and the history says who and why
     s.db.expire_all()

@@ -3,8 +3,10 @@
 Services and agents never run these actions themselves. They create a proposal. A person with the right permission
 approves it (optionally after editing the payload) or rejects it. Approving runs the registered executor, which goes
 through the normal service, after the same permission, limit and segregation-of-duties checks as any other approval.
-Always a person: payment runs, vendor activation, releasing a payment block, accepting a price variance, approvals
-above a limit. Whether other actions may skip this step is decided by the autonomy gate, not here.
+Always a person: payment runs, releasing a payment block, accepting a price variance, approvals above a limit. Whether
+other actions may skip this step is decided by the autonomy gate, not here. Some actions are no longer proposals
+(`retire`): control changes apply at once (D60), the purchase manager activates a supplier and Finance makes a bank
+account live, each alone and logged (D61); their old proposals stay readable and are never run.
 """
 
 import json
@@ -28,6 +30,18 @@ class ProposalError(Exception):
 
 class StaleError(ProposalError):
     """What a proposal was made for changed before it was decided; the proposal must be asked for again."""
+
+
+class RetiredError(ProposalError):
+    """The proposal's action no longer waits for a person (D60, D61): an old row is read, never executed."""
+
+
+RETIRED: dict[str, str] = {}  # action -> why it is no longer decided here
+
+
+def retire(action: str, why: str) -> None:
+    """An action that applies at once now: its old proposals stay readable and are never approved or run."""
+    RETIRED[action] = why
 
 
 @dataclass(frozen=True)
@@ -127,6 +141,8 @@ def propose(
     expires_at: datetime | None = None,
 ) -> int:
     """Record the proposal. Nothing is executed."""
+    if action in RETIRED:
+        raise RetiredError(f"'{action}' is no longer proposed: {RETIRED[action]}")
     pid = int(
         db.execute(
             text(
@@ -186,6 +202,9 @@ def approve(
     commits part of its work, or fails half way, can never be run a second time by another approver (DF-28)."""
     now = now or datetime.now(UTC)
     p = _load(db, proposal_id)
+    if p.action in RETIRED:
+        db.rollback()
+        raise RetiredError(f"proposal {proposal_id} is retired: {RETIRED[p.action]}")
     if p.status != "pending":
         db.rollback()
         raise ProposalError(f"proposal {proposal_id} is already {p.status}")

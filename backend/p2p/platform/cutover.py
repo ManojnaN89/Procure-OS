@@ -148,6 +148,8 @@ NOT_CARRIED = (
     "budget_year_end", "forward_buy", "po_approved_version", "event", "recommendation", "workflow",
     # block 5: period RFQs, award decisions and their letters, contract links
     "period_demand_line", "award_decision", "award_letter", "contract_link",
+    # Autopilot step 3: the setup history's emails and bank candidates stay with the history and the setup data
+    "setup_change_notice", "supplier_bank_candidate",
     # block 7: the versions of an order
     "po_version",
     # block 9: goods above an order, returns and recovery claims (platform transactions)

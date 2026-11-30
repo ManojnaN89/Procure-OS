@@ -129,7 +129,7 @@ def test_setup_lets_everyone_in_and_cutover_only_those_who_load_or_administer(ap
     done = cutover.archive_and_rebuild(apex.slug, reason="rehearsal", operator="Test Operator")
     assert done.archive and company_state.state_of(apex.slug) == "cutover"
 
-    for login, status in (("store", 403), ("production", 403), ("admin", 200), ("admin2", 200), ("finance", 200)):
+    for login, status in (("store", 403), ("production", 403), ("admin", 200), ("admin2", 403), ("finance", 200)):
         code, body = apex.sign_in(login)
         assert code == status, (login, body)
         if code == 403:
@@ -143,7 +143,7 @@ def test_setup_lets_everyone_in_and_cutover_only_those_who_load_or_administer(ap
         assert s.execute(text("select status from job where id = :i"), {"i": job}).scalar() == "queued"
 
 
-def test_go_live_needs_a_second_administrator_and_readiness(apex: Apex) -> None:
+def test_go_live_by_one_administrator_needs_readiness(apex: Apex) -> None:
     assert company_state.state_of(apex.slug) == "cutover"
     folder = apex.dataset / "cutover"
     from p2p.platform import cutover_import
@@ -154,17 +154,12 @@ def test_go_live_needs_a_second_administrator_and_readiness(apex: Apex) -> None:
 
     assert client.post("/api/company/go-live", json={"reason": ""}, headers=apex.auth("admin")).status_code == 422
     asked = client.post("/api/company/go-live", json={"reason": "ready"}, headers=apex.auth("admin"))
-    assert asked.status_code == 202, asked.text
+    assert asked.status_code == 200, asked.text  # one administrator, at once (D60)
     body = asked.json()
-    assert (body["status"], body["old"], body["new"]) == ("waiting", "cutover", "live")
-    again = client.post("/api/company/go-live", json={"reason": "me too"}, headers=apex.auth("admin2"))
-    assert again.status_code == 409
-    pid = body["proposal_id"]
-    assert client.post(f"/api/admin/proposals/{pid}/approve", json={}, headers=apex.auth("admin")).status_code == 403
-    assert company_state.state_of(apex.slug) == "cutover"
-    done = client.post(f"/api/admin/proposals/{pid}/approve", json={}, headers=apex.auth("admin2"))
-    assert done.status_code == 200 and done.json()["execution"] == "ok", done.text
+    assert (body["status"], body["old"], body["new"], body["state"]) == ("applied", "cutover", "live", "live")
     assert company_state.state_of(apex.slug) == "live"
+    again = client.post("/api/company/go-live", json={"reason": "me too"}, headers=apex.auth("admin"))
+    assert again.status_code == 409
     with tenants.control_session() as s:
         row = s.execute(
             text(
@@ -173,10 +168,10 @@ def test_go_live_needs_a_second_administrator_and_readiness(apex: Apex) -> None:
             ),
             {"s": apex.slug},
         ).one()
-    assert tuple(row) == ("user", str(apex.uid("admin")), str(apex.uid("admin2")))
+    assert tuple(row) == ("user", str(apex.uid("admin")), None)
     with Session(routing.engine_for(apex.slug)) as db:
         history = db.execute(text("select area, key, approved_by from setup_change where area = 'company'")).all()
-        assert [tuple(h) for h in history] == [("company", "state", str(apex.uid("admin2")))]
+        assert [tuple(h) for h in history] == [("company", "state", None)]
         assert db.execute(text("select count(*) from audit_event where action = 'company.readiness'")).scalar() == 1
     assert apex.sign_in("store")[0] == 200
     worker.run_once(tenant=apex.slug)  # the job left from cutover runs now

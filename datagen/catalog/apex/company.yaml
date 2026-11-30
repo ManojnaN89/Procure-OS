@@ -81,7 +81,7 @@ people:
   - {code: U07, name: Vikram Joshi, designation: Plant Head, department: MGT, manager: U09, limit: "100000.00", login: planthead, roles: [requester, approver]}
   - {code: U08, name: Sanjay Rao, designation: Purchase Manager, department: PUR, manager: U07, limit: "500000.00", login: purchasemanager, roles: [requester, approver]}
   - {code: U09, name: Meera Iyer, designation: Director, department: MGT, manager: "", limit: "99999999.00", login: director, roles: [requester, approver]}
-  - {code: U10, name: Kavita Bhosale, designation: ERP Administrator, department: FIN, manager: U05, limit: "0.00", login: admin2, roles: [requester, admin]}  # the second administrator who approves control changes (D-22)
+  - {code: U10, name: Kavita Bhosale, designation: Accounts Assistant, department: FIN, manager: U05, limit: "0.00", login: admin2, roles: [requester]}  # a plain requester: control changes need no second administrator (D60)
   - {code: U11, name: Prasad Kale, designation: Planner, department: PRD, manager: U07, limit: "0.00", login: planner, roles: [requester, planner]}  # runs MRP (mrp.run, mrp.release) and reads the master data
   - {code: U12, name: Swati Patil, designation: Quality Inspector, department: PRD, manager: U07, limit: "0.00", login: quality, roles: [requester, quality]}
 
@@ -91,6 +91,7 @@ approver_roles:
   - [purchase_manager, designation, Purchase Manager]
   - [director, designation, Director]
   - [finance_manager, designation, Finance Manager]
+  - [buyer, designation, Buyer]  # the lowest purchase order band is the buyer's (Autopilot step 3)
 
 # code, name, department, owner
 cost_centres:
@@ -717,7 +718,7 @@ stock_scenarios:
     title: One working day to receive and check
     base: T1b-on-time
     steps:
-      - {do: set_setting, who: U06, on: "2026-11-23", args: {key: receiving_buffer_days, value: "1", approved_by: U10}, label: after_buffer}
+      - {do: set_setting, who: U06, on: "2026-11-23", args: {key: receiving_buffer_days, value: "1"}, label: after_buffer}
   - name: T4-overdue
     title: Promised 3 Dec, nothing by Monday
     base: A0
@@ -739,7 +740,7 @@ stock_scenarios:
     title: Plant keeps 20 impellers as safety stock
     base: reset
     steps:
-      - {do: set_item_planning, who: U06, on: "2026-11-23", args: {item_code: RM-03, location: PLT-CKN, safety_stock: "20", reason: "Twenty impellers kept for rework and field returns", approved_by: U10}, label: after_safety}
+      - {do: set_item_planning, who: U06, on: "2026-11-23", args: {item_code: RM-03, location: PLT-CKN, safety_stock: "20", reason: "Twenty impellers kept for rework and field returns"}, label: after_safety}
       - {do: store_check, who: U02, on: "2026-11-23", args: {submit: true, button: true}, label: after_check}
       - {do: safety_override, who: U02, on: "2026-11-23", args: {kind: material, mr_order_no: MO-1, item_code: RM-03, qty: "10", reason: "MO-1 starts before the impellers come; use the safety stock"}, label: override_asked}
       - {do: approve_proposal, who: U07, on: "2026-11-23", label: after_override}
@@ -747,7 +748,7 @@ stock_scenarios:
     title: Motor bodies also planned min-max
     base: T1-late
     steps:
-      - {do: set_item_planning, who: U06, on: "2026-11-23", args: {item_code: RM-01, location: PLT-CKN, reorder_policy: minmax, reorder_point: "20", max_qty: "60", reason: "Keep motor bodies for urgent orders", approved_by: U10}, label: after_planning}
+      - {do: set_item_planning, who: U06, on: "2026-11-23", args: {item_code: RM-01, location: PLT-CKN, reorder_policy: minmax, reorder_point: "20", max_qty: "60", reason: "Keep motor bodies for urgent orders"}, label: after_planning}
       - {do: replenish, who: SYSTEM, on: "2026-11-23", label: after_replenish}
       - {do: replenish, who: SYSTEM, on: "2026-11-23", label: after_second_run}
   - name: E1-short-close

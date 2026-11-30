@@ -90,7 +90,6 @@ def test_each_of_the_twelve_people_signs_in_with_the_role_the_script_names(apex:
     assert roles == [
         "AP",
         "Admin",
-        "Admin",
         "Approver",
         "Approver",
         "Approver",
@@ -99,6 +98,7 @@ def test_each_of_the_twelve_people_signs_in_with_the_role_the_script_names(apex:
         "Planner",
         "Quality",
         "Requester",
+        "Requester",  # Kavita (admin2@): one administrator is enough since D60
         "Store",
     ]
     for email, (password, role) in logins.items():
@@ -153,10 +153,13 @@ def test_nothing_is_open_yet_and_the_settings_are_in_place(apex: Apex) -> None:
         "purchase_manager",
         "director",
         "finance_manager",
+        "buyer",  # the lowest order band's approver role (Autopilot step 3)
     }
     # only touchless orders act alone (the profile's `autonomy`), and the planning signals that only tell a person
     # (migration 0262); everything else waits for a person
-    auto = db.execute(text("select decision_type from autonomy_setting where level = 'auto' order by 1")).scalars().all()
+    auto = (
+        db.execute(text("select decision_type from autonomy_setting where level = 'auto' order by 1")).scalars().all()
+    )
     assert auto == ["planning.trigger", "po.issue"]
 
 
