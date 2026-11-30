@@ -36,7 +36,7 @@ keeps them; stock and safety are the store's after `demo reset`, so the ERP and 
 
 from collections import defaultdict
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from decimal import ROUND_CEILING, Decimal
 from pathlib import Path
 from typing import Any
@@ -111,6 +111,13 @@ def write(profile: Any, out: Path) -> dict[str, int]:
     for name, rows in written.items():
         write_csv(folder / f"{name}.csv", FILES[name], rows)
     return {name: len(rows) for name, rows in written.items()}
+
+
+def write_full(profile: Any, out: Path, *, exported_at: datetime) -> dict[str, int]:
+    """Opt in to the full connector export without changing the legacy file contract."""
+    import erp_full_export
+
+    return erp_full_export.write(profile, out, exported_at=exported_at)
 
 
 # ---- the ERP's five files --------------------------------------------------------------------

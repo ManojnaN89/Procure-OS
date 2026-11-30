@@ -12,9 +12,48 @@ post says so (`posting_problem`) rather than pretending — a folder drop only c
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 
-ENTITIES = ("item_master", "bom", "stock", "open_po", "production_plan")
+FILES = {
+    "plants": "plant.csv",
+    "store_locations": "store_location.csv",
+    "cost_centres": "cost_centre.csv",
+    "gl_accounts": "gl_account.csv",
+    "supplier_master": "supplier.csv",
+    "item_master": "items.csv",
+    "unit_conversions": "item_uom_conversion.csv",
+    "contracts": "contract.csv",
+    "prices": "price_record.csv",
+    "item_supplier_sources": "item_supplier_source.csv",
+    "budgets": "budget.csv",
+    "bom": "bom.csv",
+    "stock": "stock_on_hand.csv",
+    "open_po": "open_pos.csv",
+    "production_plan": "production_plan.csv",
+    "production_order_line": "production_order_line.csv",
+    "mrp_results": "mrp_result.csv",
+    "planned_orders": "planned_order.csv",
+    "erp_purchase_requests": "erp_pr.csv",
+    "sales_orders": "sales_order.csv",
+    "demand_plan": "demand_plan.csv",
+    "goods_receipts": "goods_receipt.csv",
+    "invoices": "invoice.csv",
+    "payment_status": "payment_status.csv",
+}
+LEGACY_ENTITIES = ("item_master", "bom", "stock", "open_po", "production_plan")
+ENTITIES = tuple(FILES)
+ALIASES = {"production_plan": ("production_order.csv",)}
+
+
+def filenames(entity: str) -> tuple[str, ...]:
+    return (FILES[entity], *ALIASES.get(entity, ()))
+
+
+def export_timestamp(value: str) -> datetime:
+    stamp = datetime.fromisoformat(value)
+    if stamp.utcoffset() is None:
+        raise ValueError("exported_at must include a time-zone offset")
+    return stamp
 
 
 @dataclass
@@ -22,6 +61,9 @@ class PullResult:
     entity: str
     rows: list[dict[str, Any]] = field(default_factory=list)
     note: str = ""
+    status: Literal["complete", "missing", "failed"] = "complete"
+    exported_at: datetime | None = None
+    cursor: str | None = None
 
 
 @dataclass(frozen=True)
@@ -56,7 +98,7 @@ class ErpConnector(ABC):
 
     @abstractmethod
     def pull(self, entity: str) -> PullResult:
-        """The rows of one entity, as sent; a missing source is an empty pull with a note."""
+        """The rows of one entity, as sent; with a status that distinguishes absent and empty exports."""
 
     def post(self, document: Document) -> str:
         """Hand one document over; returns the ERP's own document number. Raises `PostingUnsupported` or a ValueError."""

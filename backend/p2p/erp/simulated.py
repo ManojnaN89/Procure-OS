@@ -1,6 +1,6 @@
 """The simulated ERP: the synthetic dataset's `erp/` folder read as if it were SAP.
 
-The demo has no client system to talk to, so the connector reads five CSV files the generator writes (see
+The demo has no client system to talk to, so the connector reads CSV files the generator writes (see
 `planning/handoff/erp-mrp-contracts.md` §2). It reads them as sent: a row with a missing column or a bad number is
 returned like any other, and the sync refuses it with a reason a person can read.
 
@@ -12,44 +12,121 @@ Nothing here names a company: the demo's own name for its ERP comes from its pro
 """
 
 import csv
+import hashlib
+import io
 import json
+import os
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from p2p.erp.base import ENTITIES, Document, ErpConnector, PullResult, checked_at
+from p2p.erp.base import (
+    ENTITIES,
+    LEGACY_ENTITIES,
+    Document,
+    ErpConnector,
+    PullResult,
+    checked_at,
+    export_timestamp,
+    filenames,
+)
+from p2p.erp.base import FILES as FILES
 
 SYSTEM = "ERP (simulated)"
 NAME = "ERP"  # a company that names no ERP gets its system's own word, never a demo company's
-FILES = {
-    "item_master": "items.csv",
-    "bom": "bom.csv",
-    "stock": "stock_on_hand.csv",
-    "open_po": "open_pos.csv",
-    "production_plan": "production_plan.csv",
-}
 POSTED = "posted.json"
+MANIFEST = "manifest.json"
+
+
+def _read(data: bytes, *, entity: str | None = None) -> list[dict[str, Any]]:
+    reader = csv.DictReader(io.StringIO(data.decode("utf-8-sig"), newline=""), strict=True)
+    headers = reader.fieldnames
+    if not headers or any(not header.strip() for header in headers) or len(set(headers)) != len(headers):
+        raise ValueError("CSV must have a header with unique column names")
+    if entity is not None:
+        from p2p.erp.entity_import import required
+
+        missing = [name for name in required(entity) if name not in headers]
+        if missing:
+            raise ValueError(f"CSV header is missing {', '.join(missing)}")
+    rows = list(reader)
+    if any(None in row or any(value is None for value in row.values()) for row in rows):
+        raise ValueError("CSV data row does not match the header")
+    return rows
 
 
 def read_rows(path: Path) -> list[dict[str, Any]]:
-    """One export file as rows, every value left the text it arrived as (the sync decides what it means)."""
-    with path.open(encoding="utf-8-sig", newline="") as f:
-        return [dict(r) for r in csv.DictReader(f)]
+    return _read(path.read_bytes())
 
 
 def files_held(folder: Path) -> list[str]:
-    """Of the five files the ERP export has, the ones this folder holds."""
-    return [FILES[e] for e in ENTITIES if (folder / FILES[e]).is_file()]
+    return [name for entity in ENTITIES for name in filenames(entity) if (folder / name).is_file()]
+
+
+def enabled_entities(folder: Path) -> list[str]:
+    if (folder / MANIFEST).exists():
+        return list(ENTITIES)
+    offered = set(files_held(folder))
+    return [e for e in ENTITIES if e in LEGACY_ENTITIES or offered.intersection(filenames(e))]
+
+
+def pull_file(folder: Path, entity: str, *, pinned_at: datetime | None = None) -> PullResult:
+    if entity not in ENTITIES:
+        raise ValueError(f"there is no entity {entity}; the ERP sends {', '.join(ENTITIES)}")
+    manifest_path = folder / MANIFEST
+    try:
+        try:
+            manifest_raw = manifest_path.read_bytes()
+        except FileNotFoundError:
+            manifest_raw = None
+        if manifest_raw is not None:
+            manifest = json.loads(manifest_raw)
+            exported_at = export_timestamp(manifest["exported_at"])
+            cursor = manifest["snapshot_id"]
+            if not isinstance(cursor, str) or not cursor:
+                raise ValueError("manifest snapshot_id is required")
+            entries = {row["name"]: row["sha256"] for row in manifest["files"]}
+            if len(entries) != len(manifest["files"]):
+                raise ValueError("duplicate export in manifest")
+            name = next((name for name in filenames(entity) if name in entries), None)
+            if name is None:
+                return PullResult(entity, note=f"missing: {FILES[entity]} is not in the manifest", status="missing")
+            data = (folder / name).read_bytes()
+            if hashlib.sha256(data).hexdigest() != entries[name] or manifest_path.read_bytes() != manifest_raw:
+                raise ValueError("export changed or does not match the manifest hash")
+        else:
+            name = next((name for name in filenames(entity) if (folder / name).exists()), None)
+            if name is None:
+                return PullResult(entity, note=f"missing: {FILES[entity]} is not in {folder.name}", status="missing")
+            path = folder / name
+            with path.open("rb") as stream:
+                before = os.fstat(stream.fileno())
+                data = stream.read()
+                after = path.stat()
+            if (before.st_mtime_ns, before.st_size, before.st_ino) != (
+                after.st_mtime_ns,
+                after.st_size,
+                after.st_ino,
+            ) or manifest_path.exists():
+                raise ValueError("the export changed while it was being read")
+            exported_at = pinned_at or datetime.fromtimestamp(before.st_mtime, UTC)
+            cursor = None
+        rows = _read(data, entity=entity)
+        return PullResult(entity, rows, f"{len(rows)} rows from {name}", exported_at=exported_at, cursor=cursor)
+    except (OSError, ValueError, TypeError, KeyError, csv.Error) as exc:
+        return PullResult(entity, note=str(exc), status="failed")
 
 
 class SimulatedErp(ErpConnector):
-    """The five files of one dataset's `erp/` folder, and the documents it has taken."""
+    """The files of one dataset's `erp/` folder, and the documents it has taken."""
 
     system = SYSTEM
     posting_problem = None
 
-    def __init__(self, folder: Path, name: str = NAME) -> None:
+    def __init__(self, folder: Path, name: str = NAME, *, pinned_at: datetime | None = None) -> None:
         self.folder = Path(folder)
         self.name = name
+        self.pinned_at = pinned_at
 
     def _readable(self) -> list[str]:
         return files_held(self.folder)
@@ -65,7 +142,7 @@ class SimulatedErp(ErpConnector):
         if not files:
             return {
                 "ok": False,
-                "message": f"{self.folder} holds none of the five files the ERP sends",
+                "message": f"{self.folder} holds none of the files the ERP sends",
                 "checked_at": checked_at(),
             }
         return {
@@ -75,13 +152,7 @@ class SimulatedErp(ErpConnector):
         }
 
     def pull(self, entity: str) -> PullResult:
-        if entity not in ENTITIES:
-            raise ValueError(f"there is no entity {entity}; the ERP sends {', '.join(ENTITIES)}")
-        path = self.folder / FILES[entity]
-        if not path.is_file():
-            return PullResult(entity, [], f"missing: {FILES[entity]} is not in {self.folder.name}")
-        rows = read_rows(path)
-        return PullResult(entity, rows, f"{len(rows)} rows from {FILES[entity]}")
+        return pull_file(self.folder, entity, pinned_at=self.pinned_at)
 
     # ---- taking a document back ------------------------------------------------------------------------------------
 

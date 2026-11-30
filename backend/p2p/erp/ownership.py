@@ -14,6 +14,9 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from p2p.masters.import_rules import key_columns, policy
+from p2p.masters.schema import Table
+
 # the fields the ERP wrote before this matrix existed, kept as the fallback for an item so a sync behaves the same
 ERP_DEFAULT = {
     "item": (
@@ -61,7 +64,7 @@ def owner_of(db: Session, entity: str, field: str) -> str:
     ).scalar()
     if found is not None:
         return str(found)
-    return "erp" if field in ERP_DEFAULT.get(entity, ()) else "platform"
+    return "erp" if field in (ERP_DEFAULT["item"] if entity == "item" else carried(entity)) else "platform"
 
 
 def erp_owned(db: Session, entity: str, fields: tuple[str, ...] | list[str] | None = None) -> set[str]:
@@ -95,7 +98,41 @@ def carried(entity: str) -> set[str]:
         from p2p.erp.master_sync import OWNED  # noqa: PLC0415 - the item reader's own list
 
         return set(OWNED)
-    return set(ERP_DEFAULT.get(entity, ()))
+    from p2p.erp.entity_import import MASTERS
+
+    return next((_connector_defaults(spec) for spec in MASTERS.values() if spec.name == entity), set())
+
+
+def _connector_defaults(spec: Table) -> set[str]:
+    held = set(policy(spec.name).protected)
+    if spec.name == "supplier":
+        held.update(("pan_status", "registered_by"))
+    if spec.name == "contract":
+        held.update(("status", "supplier_code"))
+    return (
+        {field for field, _ in spec.columns} - held
+        | set(key_columns(spec))
+        | ({"supplier_code"} if spec.name == "contract" else set())
+    )
+
+
+def connector_fields(db: Session, spec: Table) -> set[str]:
+    defaults = _connector_defaults(spec)
+    explicit = {row.field: row.owner for row in matrix(db, spec.name)}
+    return {field for field in defaults if explicit.get(field) != "platform"} | set(key_columns(spec))
+
+
+def record_settings(
+    db: Session, actor: Any, *, tenant: str | None, area: str, key: str, old: Any, new: Any, reason: str
+) -> None:
+    """Join the settings transaction and let Step 3 send the director's notification when available."""
+    from p2p.platform import audit, setting_changes
+
+    hook = getattr(setting_changes, "record_applied", None)
+    if hook is not None and tenant is not None:
+        hook(db, actor, tenant=tenant, area=area, key=key, old=old, new=new, reason=reason)
+    else:
+        audit.record(db, actor, f"erp.{area}", area, key, before=old, after=new, reason=reason)
 
 
 def refuse_edit(db: Session, entity: str, changes: dict[str, Any], *, who: str = "the ERP") -> None:
@@ -108,10 +145,10 @@ def refuse_edit(db: Session, entity: str, changes: dict[str, Any], *, who: str =
         )
 
 
-def set_owner(db: Session, actor: Any, entity: str, field: str, owner: str, *, reason: str) -> None:
+def set_owner(
+    db: Session, actor: Any, entity: str, field: str, owner: str, *, reason: str, tenant: str | None = None
+) -> None:
     """Move one field between the two, audited, so the matrix says who writes it and since when."""
-    from p2p.platform import audit  # noqa: PLC0415 - only a change needs the log
-
     if owner not in OWNERS:
         raise OwnershipError(f"a field is owned by the erp or the platform, not by '{owner}'")
     if owner == "erp" and field not in carried(entity):
@@ -129,7 +166,14 @@ def set_owner(db: Session, actor: Any, entity: str, field: str, owner: str, *, r
         ),
         {"e": entity, "f": field, "o": owner, "by": int(actor.id) if actor.id.isdigit() else None},
     )
-    audit.record(
-        db, actor, "erp.field_owner", f"{entity}.{field}", field,
-        before={"owner": before} if before is not None else None, after={"owner": owner}, reason=reason,
-    )  # fmt: skip
+    record_settings(
+        db,
+        actor,
+        tenant=tenant,
+        area="field_owner",
+        key=f"{entity}.{field}",
+        old={"owner": before} if before is not None else None,
+        new={"owner": owner},
+        reason=reason,
+    )
+    db.commit()

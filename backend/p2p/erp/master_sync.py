@@ -22,7 +22,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from p2p.erp import external_ref, ownership
-from p2p.formulas.money import to_decimal
+from p2p.formulas.money import round_money, to_decimal
 from p2p.platform import audit
 from p2p.platform.sod import Actor
 
@@ -90,6 +90,8 @@ def _quantity(value: str, name: str) -> Decimal | None:
         number = to_decimal(value).quantize(QTY)
     except (InvalidOperation, ValueError):
         raise ValueError(f"{name} '{value}' is not a number") from None
+    if not number.is_finite():
+        raise ValueError(f"{name} '{value}' is not a number")
     if number < 0:
         raise ValueError(f"{name} must not be negative")
     return number
@@ -113,6 +115,7 @@ def _values(row: dict[str, Any], categories: set[str]) -> dict[str, Any]:
     make_or_buy = _text(row, "make_or_buy") or "buy"
     if make_or_buy not in MAKE_OR_BUY:
         raise ValueError(f"make_or_buy '{make_or_buy}' must be make or buy")
+    standard_price = _quantity(_text(row, "standard_price"), "standard_price")
     return {
         "code": code,
         "name": name,
@@ -122,7 +125,7 @@ def _values(row: dict[str, Any], categories: set[str]) -> dict[str, Any]:
         "base_uom": _text(row, "base_uom") or None,
         "purchase_uom": _text(row, "purchase_uom") or None,
         "moq": _whole(_text(row, "moq"), "moq"),
-        "standard_price": _quantity(_text(row, "standard_price"), "standard_price"),
+        "standard_price": round_money(standard_price) if standard_price is not None else None,
         "default_lead_days": _whole(_text(row, "default_lead_days"), "default_lead_days"),
         "make_or_buy": make_or_buy,
         "lot_size_min": _quantity(_text(row, "lot_size_min"), "lot_size_min"),
@@ -147,12 +150,14 @@ def sync_items(
             counts.rows.append((key or "an item without a code", "rejected", str(exc)))
             continue
         try:
-            made, kept = _upsert(db, actor, item, owned, held)
+            outcome, kept = _upsert(db, actor, item, owned, held)
         except ValueError as exc:  # one item's identity is one row: a clash of codes is the row's refusal
             counts.rows.append((item["code"], "rejected", str(exc)))
             continue
         notes = [n for n in (note, *(f"kept the platform's own {c}" for c in kept)) if n]
-        counts.rows.append((item["code"], "loaded" if made else "updated", "; ".join(notes) or None))
+        counts.rows.append((item["code"], outcome, "; ".join(notes) or None))
+        if external_ref.resolve(db, "item", system, key) is not None:
+            continue
         external_ref.remember(
             db, actor, entity="item", system=system, external_key=key, internal_id=item["code"], label=item["name"]
         )
@@ -184,8 +189,8 @@ def _identity(db: Session, item: dict[str, Any], key: str, system: str) -> tuple
 
 def _upsert(
     db: Session, actor: Actor, item: dict[str, Any], owned: list[str], held: list[str]
-) -> tuple[bool, list[str]]:
-    """Write one item; True when it was made now. Only the fields that differ are audited."""
+) -> tuple[str, list[str]]:
+    """Write one item and audit the values that change."""
     columns = ["code", *owned, *held]
     have = (
         db.execute(
@@ -206,7 +211,7 @@ def _upsert(
             db, actor, "erp.item", "item", item["code"],
             after={c: str(item[c]) for c in (*owned, *held) if item[c] is not None}, reason="the ERP sent this item",
         )  # fmt: skip
-        return True, []
+        return "loaded", []
     changed = {c: str(item[c]) for c in owned if _shown(have[c]) != _shown(item[c])}
     kept = [c for c in held if _shown(have[c]) != _shown(item[c])]
     if changed:
@@ -216,7 +221,7 @@ def _upsert(
             db, actor, "erp.item", "item", item["code"],
             before={c: _shown(have[c]) for c in changed}, after=changed, reason="the ERP changed this item",
         )  # fmt: skip
-    return False, kept
+    return ("updated" if changed else "unchanged"), kept
 
 
 def _shown(value: Any) -> str:

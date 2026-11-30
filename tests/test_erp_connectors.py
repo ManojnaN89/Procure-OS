@@ -8,9 +8,11 @@ folder-drop or API connection gets one morning job; the simulated ERP never does
 """
 
 import csv
+import hashlib
+import json
 import uuid
 from collections.abc import Iterator
-from datetime import datetime
+from datetime import UTC, date, datetime, time
 from pathlib import Path
 from typing import Any
 
@@ -18,8 +20,9 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from p2p.agents import autopilot
 from p2p.erp import jobs, sync
-from p2p.erp.base import ENTITIES
+from p2p.erp.base import ENTITIES, LEGACY_ENTITIES
 from p2p.erp.folder import FolderErp
 from p2p.erp.rest import RestErp
 from p2p.erp.simulated import SimulatedErp, read_rows
@@ -83,7 +86,8 @@ class Shop:
 
 
 @pytest.fixture
-def shop(control_db: str) -> Iterator[Shop]:
+def shop(control_db: str, monkeypatch: pytest.MonkeyPatch) -> Iterator[Shop]:
+    monkeypatch.setattr(autopilot, "stage_mode", lambda db, stage, on: "erp")
     made = Shop()
     yield made
     made.db.close()
@@ -109,10 +113,10 @@ def test_a_folder_drop_fills_the_company_through_the_usual_sync(shop: Shop) -> N
     folder = apex_export()
     shop.connect("sftp", folder=str(folder))
     taken = shop.sync(entities=["item_master"])
-    assert taken["counts"]["item_master"]["rejected"] == 0
+    assert taken["counts"]["rejected"] == 0
     shop.rates()
     result = shop.sync(trigger="folder drop")
-    assert {e: c["rejected"] for e, c in result["counts"].items()} == dict.fromkeys(ENTITIES, 0)
+    assert result["counts"]["rejected"] == 0
     assert result["last_sync_at"] is not None
     # every row the export holds is in the company, as the simulated ERP would leave it
     assert shop.db.execute(text("select count(*) from item")).scalar() == len(read_rows(folder / "items.csv"))
@@ -126,7 +130,7 @@ def test_a_folder_drop_fills_the_company_through_the_usual_sync(shop: Shop) -> N
     sent_rows = sum(len(read_rows(folder / name)) for name in ("items.csv", "bom.csv", "stock_on_hand.csv"))
     sent_rows += len(sent_orders) + 2
     assert len(sync.run_detail(shop.db, result["run_id"])["records"]) == sent_rows
-    assert shop.db.execute(text("select source from demand_import order by id desc limit 1")).scalar() == "ERP (sftp)"
+    assert shop.db.execute(text("select source from demand_import order by id desc limit 1")).scalar() == "ERP:erp:sftp"
 
 
 def test_the_rest_skeleton_refuses_an_incomplete_config_in_one_sentence() -> None:
@@ -156,8 +160,8 @@ def test_the_rest_skeleton_refuses_an_incomplete_config_in_one_sentence() -> Non
         },
         token="tok",
     )
-    with pytest.raises(ValueError, match="no endpoint for bom"):
-        partial.pull("bom")
+    missing = partial.pull("bom")
+    assert missing.status == "missing" and "no REST endpoint for bom" in missing.note
 
 
 def test_the_rest_skeleton_builds_the_request_and_maps_the_fields(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -172,7 +176,7 @@ def test_the_rest_skeleton_builds_the_request_and_maps_the_fields(monkeypatch: p
 
     class Answer:
         def read(self) -> bytes:
-            return b'[{"ItemCode": "RM-06", "ItemName": "Bearing 6206", "Weight": 1.5}, "not a row"]'
+            return b'[{"ItemCode": "RM-06", "ItemName": "Bearing 6206", "Weight": "1.5"}]'
 
         def __enter__(self) -> "Answer":
             return self
@@ -189,14 +193,13 @@ def test_the_rest_skeleton_builds_the_request_and_maps_the_fields(monkeypatch: p
     answer = erp.test()
     assert answer["ok"] is True and "https://erp.client.example/api/v1/items" in answer["message"]
     pulled = erp.pull("item_master")
-    assert pulled.rows == [{"code": "RM-06", "name": "Bearing 6206", "Weight": 1.5}]
+    assert pulled.rows == [{"code": "RM-06", "name": "Bearing 6206", "Weight": "1.5"}]
     request = seen[-1]
     assert request.full_url == "https://erp.client.example/api/v1/items"
     assert {k.lower(): v for k, v in request.header_items()}["x-api-key"] == "tok123"
     # an answer that is not a list of rows is refused in words, not half-read
     monkeypatch.setattr("p2p.erp.rest.urlopen", lambda request, timeout=None: _Object())
-    with pytest.raises(ValueError, match="not a list of rows"):
-        erp.pull("item_master")
+    assert erp.pull("item_master").status == "failed"
 
 
 class _Object:
@@ -249,7 +252,7 @@ def test_a_folder_connection_gets_one_morning_run_and_the_simulated_one_none(sho
     assert [row["kind"] for row in sync.connections(shop.db)] == ["sftp"]
     assert [row["simulated"] for row in sync.connections(shop.db)] == [False]
     queued = _queued(shop.slug)
-    assert len(queued) == 1 and queued[0][0] == jobs.JOB and queued[0][1] == {"connection_id": dropped}
+    assert len(queued) == 1 and queued[0][0] == jobs.JOB and queued[0][1]["connection_id"] == dropped
     # queueing again while it waits changes nothing
     assert jobs.schedule(shop.db, shop.slug, dropped) is None
     assert len(_queued(shop.slug)) == 1
@@ -257,9 +260,9 @@ def test_a_folder_connection_gets_one_morning_run_and_the_simulated_one_none(sho
     due = queued[0][2]
     assert worker.run_once(now=due, tenant=shop.slug) == 1
     runs = shop.db.execute(text("select trigger, status from erp_sync_run")).all()
-    assert [tuple(r) for r in runs] == [("schedule", "done")]
+    assert [tuple(r) for r in runs] == [("schedule", "complete")]
     waiting = _queued(shop.slug)
-    assert len(waiting) == 1 and waiting[0][1] == {"connection_id": dropped}
+    assert len(waiting) == 1 and waiting[0][1]["connection_id"] == dropped
     assert waiting[0][2] == jobs.next_run(due)
     assert worker.run_once(now=due, tenant=shop.slug) == 0
 
@@ -270,7 +273,7 @@ def test_the_morning_run_leaves_an_api_with_a_broken_config_in_the_log(shop: Sho
     latest = sync.list_runs(shop.db)[0]
     assert latest["trigger"] == "schedule"
     records = sync.run_detail(shop.db, int(latest["id"]))["records"]
-    assert {r["entity"] for r in records} == set(ENTITIES)
+    assert {r["entity"] for r in records} == set(LEGACY_ENTITIES)
     assert all(r["outcome"] == "rejected" for r in records)
     assert all("no auth header" in str(r["reason"]) for r in records)
 
@@ -298,3 +301,77 @@ def _queued(slug: str) -> list[tuple[str, dict[str, Any], datetime]]:
             {"t": slug},
         ).all()
     return [(str(r[0]), dict(r[1]), r[2]) for r in rows]
+
+
+def test_manifest_distinguishes_an_empty_feed_from_missing_and_corrupt_feeds(tmp_path: Path) -> None:
+    # Given a header-only snapshot with a pinned source clock
+    feed = tmp_path / "stock_on_hand.csv"
+    exported = b"item_code,location_code,qty,uom\n"
+    feed.write_bytes(exported)
+    (tmp_path / "manifest.json").write_text(
+        json.dumps(
+            {
+                "snapshot_id": "apex-0500",
+                "exported_at": "2026-11-07T05:00:00+05:30",
+                "files": [{"name": feed.name, "sha256": hashlib.sha256(exported).hexdigest()}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    connector = FolderErp(tmp_path)
+
+    # When the empty feed, an absent feed and a changed file are read
+    clean = connector.pull("stock")
+    missing = connector.pull("bom")
+    feed.write_bytes(exported + b"RM-06,PLT,1,NOS\n")
+    corrupt = connector.pull("stock")
+
+    # Then only the clean feed has a snapshot timestamp and can advance freshness
+    assert clean.status == "complete" and clean.rows == [] and clean.cursor == "apex-0500"
+    assert clean.exported_at == datetime(2026, 11, 6, 23, 30, tzinfo=UTC)
+    assert missing.status == "missing" and missing.exported_at is None
+    assert corrupt.status == "failed" and "hash" in corrupt.note
+
+
+def test_folder_prefers_the_canonical_plan_filename_and_keeps_legacy_alias(tmp_path: Path) -> None:
+    # Given the existing demand upload name with a malformed export
+    alias = tmp_path / "production_order.csv"
+    alias.write_bytes(b'order_no,product_code,qty,need_by\n"unclosed')
+    connector = FolderErp(tmp_path)
+    assert connector.pull("production_plan").status == "failed"
+
+    # When a valid canonical file is published beside it
+    (tmp_path / "production_plan.csv").write_bytes(b"order_no,product_code,qty,need_by\n")
+    chosen = connector.pull("production_plan")
+
+    # Then the canonical empty export is complete and re-reading keeps its timestamp
+    assert chosen.status == "complete"
+    assert chosen.exported_at == connector.pull("production_plan").exported_at
+
+
+@pytest.mark.parametrize(
+    ("cadence", "configured", "local_clock", "next_clock"),
+    [
+        ("daily", time(5), "04:59", "05:00"),
+        ("daily", time(5), "05:00", "05:00"),
+        ("hourly", time(0, 15), "04:00", "04:15"),
+        ("hourly", time(0, 15), "04:16", "05:15"),
+        ("hourly", time(0, 15), "05:30", "06:15"),
+    ],
+)
+def test_erp_schedule_uses_local_calendar_slots(
+    cadence: str,
+    configured: time,
+    local_clock: str,
+    next_clock: str,
+) -> None:
+    # Given a version effective on a Saturday
+    day = date(2026, 11, 7)
+    schedule = jobs.Schedule(1, cadence, configured, "Asia/Kolkata", 1, day)
+    now = datetime.fromisoformat(f"{day}T{local_clock}+05:30")
+
+    # When the next slot is selected
+    actual = jobs._slot(now, schedule, inclusive=True)
+
+    # Then weekends and an exact minute boundary are included
+    assert actual == datetime.fromisoformat(f"{day}T{next_clock}+05:30")
