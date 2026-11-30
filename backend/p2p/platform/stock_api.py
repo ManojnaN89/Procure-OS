@@ -103,7 +103,7 @@ def decide(hold_id: int, payload: dict[str, Any], db: Db, ctx: Quality) -> dict[
         "hold_id": done.hold_id,
         "left_qty": format_qty(done.left_qty),
         "blocked_hold_id": done.blocked_hold_id,
-        "reserved_now": {mr: {i: format_qty(q) for i, q in v.items()} for mr, v in done.reserved_now.items()},
+        "reserved_now": {mr: {i: format_qty(q) for i, q in v.items()} for mr, v in done.reservations.items()},
     }
 
 

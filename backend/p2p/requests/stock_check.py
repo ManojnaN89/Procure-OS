@@ -284,6 +284,7 @@ def propose(
     trigger: str = "check",
     only_mr: str | None = None,
     submit: bool | None = None,
+    commit: bool = True,
 ) -> material.CheckResult:
     """Propose a check for every open material request line (or only those places, or one material request). Nothing is
     reserved and nothing is bought. Commits. Returns the proposals in the shape the screens already read."""
@@ -292,7 +293,8 @@ def propose(
     rows = _open_rows(db, places=places, location=location, only_mr=only_mr)
     result = material.CheckResult(as_of)
     if not rows:
-        db.commit()
+        if commit:
+            db.commit()
         return result
     rows += _unanswered_lines(db, rows, location=location)
     planned = _snapshot(db, actor, rows, as_of)
@@ -333,7 +335,8 @@ def propose(
                 "from_stock": {p.row["item_code"]: str(p.from_stock) for p in lines if p.from_stock},
             },
         )
-    db.commit()
+    if commit:
+        db.commit()
     return result
 
 

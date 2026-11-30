@@ -37,6 +37,7 @@ class DraftLine:
     stock_qty: Decimal = Decimal(0)  # stock unit: what the line buys for stock (the rest buys for material requests)
     est_source: str | None = None  # where the estimate came from (formulas/estimate.py Estimate.source)
     cost_centre_code: str | None = None  # where the money is charged (the requirement's department at its location)
+    project_code: str | None = None
 
 
 @dataclass
@@ -175,8 +176,8 @@ def write(
         db.execute(
             text(
                 "insert into request_line (request_no, line_no, item_code, qty, uom, base_qty, est_price, need_by, "
-                "delivery_location, gl_code, category_code, reason, status, stock_qty, est_source, cost_centre_code) "
-                "values (:no, :n, :item, :qty, :uom, :base, :price, :need, :loc, :gl, :cat, :why, 'open', :stock, :src, :cc)"
+                "delivery_location, gl_code, category_code, reason, status, stock_qty, est_source, cost_centre_code, project_code) "
+                "values (:no, :n, :item, :qty, :uom, :base, :price, :need, :loc, :gl, :cat, :why, 'open', :stock, :src, :cc, :project)"
             ),
             {
                 "no": req.no,
@@ -194,6 +195,7 @@ def write(
                 "stock": line.stock_qty,
                 "src": line.est_source,
                 "cc": line.cost_centre_code,
+                "project": line.project_code,
             },
         )
     audit.record(

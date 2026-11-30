@@ -1,48 +1,32 @@
-"""MRP runs: the plan exploded down the bills of materials, netted, stored, and released to the store check.
+"""Read the company's planning facts and persist the engine's replayable run.
 
-The arithmetic is `formulas/mrp.py` (pure). This module reads the tables, writes the run with the figures and the
-versions it used, and on release hands the buy lines to the services that already exist: `requests.material` makes the
-material request and `requests.stock_check` proposes the check a storekeeper confirms.
-
-What is read, and how:
-
-* the plan: `production_order` where status is open (one order when the caller names it);
-* the bills of materials: status active, in force on the run's day, the highest version per parent;
-* stock: usable on hand at the run's place only (`stock_level`, which counts quality `usable` alone: quarantine and
-  blocked never cover a need), **less what is already set aside for open material request lines**: MRP nets free stock,
-  not reserved stock (G4), read exactly as the store check reads it;
-* safety stock: `item_location.safety_stock` at the place, through `reservation.safety_stock`, the one reader;
-* incoming: the same D-5 pool the store check counts (`supply_dates.cover_by_date`) — an acknowledged order line for the
-  place, promised, usable by the item's need date under the receiving and inspection buffer — and an order line or a
-  requirement that is already pegged is not counted again (G2). Requirements an earlier released run is still buying
-  count as supply too, dated their need date: releasing run 2 after run 1 buys only the delta (G3, Q12).
-
-One rule, one function: `formulas/material.in_time` and `allocate_supply` decide what is in time for a need and share
-each part out once. The store check asks the same functions.
+The service revalidates the inputs at release and uses the existing net-demand
+and store-check services in the release transaction.
 """
 
 import json
 from collections.abc import Sequence
-from dataclasses import dataclass, replace
-from datetime import date
+from dataclasses import asdict, dataclass
+from datetime import date, datetime, time
 from decimal import Decimal
 from itertools import groupby
 from typing import Any
+from uuid import uuid4
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from p2p.formulas import material as rules
+from p2p.agents import autopilot, autopilot_policy
 from p2p.formulas import mrp
-from p2p.formulas.calendar import BusinessCalendar, business_today
-from p2p.formulas.money import format_qty
+from p2p.formulas.calendar import IST, BusinessCalendar, business_now, business_today
 from p2p.formulas.words import count
-from p2p.platform import audit, numbering, reference
+from p2p.mrp import exceptions, policy
+from p2p.platform import audit, numbering, permissions, reference, tenants
 from p2p.platform.sod import Actor
-from p2p.requests import material, reservation, stock_check, supply_dates
+from p2p.requests import demand_sources, material, reservation, stock_check
 
 ZERO = Decimal(0)
-RULE_VERSION = "mrp v2 (D-5)"
+RULE_VERSION = "mrp v3 (D65)"
 ACKNOWLEDGED = ("acknowledged", "part_received")  # the supplier has said yes: the goods are expected and dated
 
 # an order source whose request line is already pegged to an open material request line, or the line it is on when a
@@ -65,6 +49,7 @@ _SUPPLY = (  # noqa: S608 - the only fragment is _PEGGED_SOURCE, written here
     "from po_line_source s join po_line pl on pl.po_no = s.po_no and pl.line_no = s.po_line_no "
     "join po p on p.no = s.po_no "
     "where p.status = any(:ack) and p.ship_to_location = :loc and s.status in ('open', 'part_received') "
+    "and pl.status not in ('cancelled', 'received', 'closed', 'short_closed') "
     "and pl.promised_date is not null and pl.item_code is not null and s.qty > 0 and not (" + _PEGGED_SOURCE + ") "
     "order by s.po_no, s.po_line_no, coalesce(s.need_by, pl.need_by), s.request_no, s.request_line_no"
 )
@@ -72,6 +57,12 @@ _SUPPLY = (  # noqa: S608 - the only fragment is _PEGGED_SOURCE, written here
 
 class MrpError(Exception):
     """The run cannot be made or released as asked."""
+
+
+class Conflict(MrpError):
+    def __init__(self, detail: str, code: str):
+        super().__init__(detail)
+        self.code = code
 
 
 class NoSuchRun(MrpError):
@@ -86,39 +77,36 @@ class Incoming:
     item: str
     qty: Decimal
     promised: date
-    ref: str = ""
-
-
-@dataclass(frozen=True)
-class Plan:
-    """Everything a run reads before the pure explosion: the plan rows, the place, the bills, the stock and the supply."""
-
-    orders: list[dict[str, Any]]
-    location: str
-    today: date
-    parts: list[mrp.BomPart]
-    items: dict[str, mrp.ItemFacts]
-    names: dict[str, str]
-    on_hand: dict[str, Decimal]
-    safety: dict[tuple[str, str], Decimal]
-    incoming: list[Incoming]
-    boms: dict[str, int]
-    calendar: BusinessCalendar
-    buffer: int  # the receiving and inspection buffer of D-5, in working days
+    ref: str
+    source_type: str
 
 
 # ---- reading -------------------------------------------------------------------------------------
 
 
-def _orders(db: Session, plan: str | None) -> list[dict[str, Any]]:
+def _orders(
+    db: Session, plan: str | None, *, location: str | None = None, actor: Actor | None = None
+) -> list[dict[str, Any]]:
     rows = db.execute(
         text(
-            "select order_no, product_code, qty, need_by, location_code from production_order "
-            "where status = 'open' and (cast(:p as text) is null or order_no = :p) order by need_by, order_no"
+            "select p.order_no, p.product_code, p.qty, p.need_by, p.location_code, exists ("
+            "select 1 from material_requirement r where r.production_order_id = p.id "
+            "and r.status in ('open', 'raised', 'fulfilled')) as components_accounted from production_order p "
+            "where status = 'open' and (cast(:p as text) is null or order_no = :p) "
+            "and (cast(:loc as text) is null or location_code = :loc) order by need_by, order_no"
         ),
-        {"p": plan},
+        {"p": plan, "loc": location},
     ).mappings()
     orders = [dict(r) for r in rows]
+    if actor is not None and actor.kind == "user":
+        if not permissions.can_anywhere(db, int(actor.id), "mrp.run"):
+            raise permissions.refusal("mrp.run", None, None)
+        permitted = [
+            row for row in orders if permissions.can(db, int(actor.id), "mrp.run", location=row["location_code"])
+        ]
+        if orders and not permitted:
+            raise NoSuchRun("There is no open production order in your scope")
+        orders = permitted
     if not orders:
         if plan:
             raise MrpError(f"there is no open production order {plan}: nothing to plan")
@@ -132,39 +120,34 @@ def _orders(db: Session, plan: str | None) -> list[dict[str, Any]]:
     return orders
 
 
-def _parts(db: Session, today: date) -> tuple[list[mrp.BomPart], dict[str, int], dict[str, tuple[Decimal, Decimal]]]:
-    """The components of every active bill of materials in force today, the highest version per parent, and the batch
-    facts of a formula bill (what one batch holds, the yield of the process) — an assembly bill has none."""
+def _parts(db: Session, today: date) -> list[dict[str, Any]]:
+    """Read only the selected versions and their complete component rows."""
     rows = db.execute(
-        text(
-            "select b.parent_item_code, b.version, b.bom_type, b.batch_qty, b.yield_pct, "
-            "l.component_item_code, l.qty_per, l.scrap_pct, l.uom "
-            "from bom b join bom_line l on l.bom_id = b.id "
-            "where b.status = 'active' and b.effective_from <= :d and (b.effective_to is null or b.effective_to >= :d) "
-            "and b.version = (select max(b2.version) from bom b2 where b2.parent_item_code = b.parent_item_code "
-            "and b2.status = 'active' and b2.effective_from <= :d "
-            "and (b2.effective_to is null or b2.effective_to >= :d)) "
-            "order by b.parent_item_code, l.line_no"
-        ),
-        {"d": today},
+        text("""
+        select b.parent_item_code as parent, b.version, b.status, b.effective_from, b.effective_to,
+               case when b.bom_type = 'formula' then b.batch_qty end as batch_qty, b.yield_pct,
+               l.component_item_code as component, l.qty_per, l.scrap_pct, l.uom
+        from bom b left join bom_line l on l.bom_id = b.id
+        where b.status = 'active' and b.effective_from <= :day
+          and (b.effective_to is null or b.effective_to >= :day)
+        order by b.parent_item_code, b.version, l.line_no
+        """),
+        {"day": today},
     ).mappings()
-    parts: list[mrp.BomPart] = []
-    versions: dict[str, int] = {}
-    formula: dict[str, tuple[Decimal, Decimal]] = {}
-    for r in rows:
-        versions[str(r["parent_item_code"])] = int(r["version"])
-        if str(r["bom_type"]) == "formula" and r["batch_qty"] is not None:
-            formula[str(r["parent_item_code"])] = (Decimal(r["batch_qty"]), Decimal(r["yield_pct"] or 100))
-        parts.append(
-            mrp.BomPart(
-                parent=str(r["parent_item_code"]),
-                component=str(r["component_item_code"]),
-                qty_per=Decimal(r["qty_per"]),
-                scrap_pct=Decimal(r["scrap_pct"] or 0),
-                uom=str(r["uom"]) if r["uom"] else None,
-            )
-        )
-    return parts, versions, formula
+    grouped = []
+    for _, records in groupby(rows, key=lambda row: (row["parent"], row["version"])):
+        group = list(records)
+        found = {
+            key: group[0][key]
+            for key in ("parent", "version", "status", "effective_from", "effective_to", "batch_qty", "yield_pct")
+        }
+        found["parts"] = [
+            {key: row[key] for key in ("component", "qty_per", "scrap_pct", "uom")}
+            for row in group
+            if row["component"] is not None
+        ]
+        grouped.append(found)
+    return list(mrp.effective_boms(grouped, today).values())
 
 
 def _items(db: Session, location: str) -> tuple[dict[str, mrp.ItemFacts], dict[str, str]]:
@@ -215,7 +198,7 @@ def _on_hand(db: Session, location: str) -> dict[str, Decimal]:
     return {str(r[0]): max(Decimal(r[1]) - held.get(str(r[0]), ZERO), ZERO) for r in rows}
 
 
-def _supply(db: Session, location: str, today: date) -> list[Incoming]:
+def _supply(db: Session, location: str) -> list[Incoming]:
     """Acknowledged order sources at the place that nothing has pegged yet, plus the requirements an earlier released
     run is still buying: the incoming MRP may count, dated as it is promised.
 
@@ -231,127 +214,193 @@ def _supply(db: Session, location: str, today: date) -> list[Incoming]:
         per = Decimal(line["line_base"]) / line_qty if line_qty else Decimal(1)
         # a short close is the line's, and a peg names the line: both come off earliest need first
         taken = Decimal(line["short_closed"]) * per + Decimal(line["pegged"])
+        remaining = ZERO
         for r in sources:
             left = max(Decimal(r["qty"]) - Decimal(r["received_qty"]), ZERO) * per
             off = min(left, taken)
             taken -= off
             left -= off
-            if left > 0:
-                found.append(
-                    Incoming(
-                        str(r["item_code"]),
-                        mrp.quantity(left),
-                        rules.supply_date(r["promised_date"], r["promised_date"], today),
-                        f"order {r['item_code']}",
-                    )
+            remaining += left
+        if remaining > 0:
+            found.append(
+                Incoming(
+                    str(line["item_code"]),
+                    mrp.quantity(remaining),
+                    line["promised_date"],
+                    f"{line['po_no']}/{line['po_line_no']}",
+                    "purchase_order",
                 )
+            )
     for req in db.execute(
         text(
-            "select l.item_code, l.need_by, l.need_qty, l.issued_qty, l.reserved_qty, m.no "
+            "select l.item_code, l.need_by, l.need_qty, l.issued_qty, l.reserved_qty, m.no, l.line_no "
             "from material_request_line l join material_request m on m.no = l.mr_no "
             "join material_requirement q on q.id = l.requirement_id "
-            "where l.status = 'open' and m.status = 'open' and q.source_kind = 'mrp' and l.location_code = :loc"
+            "where l.status = 'open' and m.status = 'open' and q.source_kind = 'mrp' and l.location_code = :loc "
+            "order by m.no, l.line_no"
         ),
         {"loc": location},
     ).mappings():
         left = max(Decimal(req["need_qty"]) - Decimal(req["issued_qty"]) - Decimal(req["reserved_qty"]), ZERO)
         if left > 0:  # what an earlier release is still buying for this place
             found.append(
-                Incoming(str(req["item_code"]), mrp.quantity(left), req["need_by"], f"requirement {req['no']}")
+                Incoming(
+                    str(req["item_code"]),
+                    mrp.quantity(left),
+                    req["need_by"],
+                    f"{req['no']}/{req['line_no']}",
+                    "released_requirement",
+                )
             )
     return found
 
 
-def _read(db: Session, plan: str | None, today: date) -> Plan:
-    orders = _orders(db, plan)
+def _current_firm(db: Session, location: str) -> list[dict[str, Any]]:
+    rows = db.execute(
+        text("""
+        select * from (
+            select distinct on (id) * from mrp_firm_order
+            where location = :loc order by id, revision desc
+        ) current_orders where status = 'firm' order by id
+        """),
+        {"loc": location},
+    ).mappings()
+    return [dict(row) for row in rows]
+
+
+def _scope(db: Session, actor: Actor, action: str, location: str | None, *, hide: bool = False) -> None:
+    if actor.kind == "user" and not permissions.can(db, int(actor.id), action, location=location):
+        if hide and permissions.can_anywhere(db, int(actor.id), action):
+            raise NoSuchRun("No MRP object at a location in your scope")
+        raise permissions.refusal(action, location, None)
+
+
+def _snapshot(db: Session, orders: list[dict[str, Any]], today: date) -> tuple[dict[str, Any], dict[str, str]]:
     location = str(orders[0]["location_code"])
-    parts, versions, formula = _parts(db, today)
     items, names = _items(db, location)
-    for code, (batch_qty, yield_pct) in formula.items():  # a formula bill is planned in whole batches
-        facts = items.get(code)
-        if facts is not None:
-            items[code] = replace(facts, batch_size=batch_qty, yield_pct=yield_pct)
-    places = [(code, location) for code in items]
-    return Plan(
-        orders=orders,
-        location=location,
-        today=today,
-        parts=parts,
-        items=items,
-        names=names,
-        on_hand=_on_hand(db, location),
-        safety=reservation.safety_stock(db, places),
-        incoming=_supply(db, location, today),
-        boms=versions,
-        calendar=reference.calendar_for_location(db, location),
-        buffer=supply_dates.buffer_days(db),
-    )
-
-
-# ---- the explosion -------------------------------------------------------------------------------
-
-
-def _in_time(
-    incoming: Sequence[Incoming], needs: dict[str, date], buffer: int, calendar: BusinessCalendar
-) -> dict[str, Decimal]:
-    """Per item, the incoming that is usable by its need date under D-5, each part given to one need only: the same
-    allocation the store check makes (`formulas/material.allocate_supply`)."""
-    by_item: dict[str, list[rules.Part]] = {}
-    for part in incoming:
-        if part.item in needs:
-            by_item.setdefault(part.item, []).append(rules.Part(part.qty, part.promised, part.ref))
-    out: dict[str, Decimal] = {}
-    for item, parts in by_item.items():
-        need = needs[item]
-        got = rules.allocate_supply(parts, [(item, need, sum((p.qty for p in parts), ZERO))], buffer, calendar)
-        out[item] = sum((p.qty for p in got.get(item, [])), ZERO)
-    return out
-
-
-def _explode(read: Plan) -> list[mrp.Planned]:
-    """The plan through the bills of materials. Incoming depends on each item's need date, so the explosion runs first
-    with no incoming (which yields the need dates: they come from the plan, the bills and the lead times, not from the
-    buckets), then again with the quantity each item has promised by its own need date.
-
-    A plan line for an item that is made but has no bill of materials in force is refused, naming it: there is nothing
-    to explode, and buying a product the plant makes would order what the ERP cannot build."""
-    for order in read.orders:
-        code = str(order["product_code"])
-        facts = read.items.get(code)
-        if facts is not None and facts.make_or_buy == "make" and code not in read.boms:
-            raise MrpError(
-                f"{order['order_no']} asks for {code} ({read.names.get(code, code)}), which is made but has no bill of "
-                f"materials in force on {read.today.isoformat()}: add its bill of materials in the ERP, or mark {code} "
-                "as bought"
-            )
-    demands = [
-        mrp.Demand(
-            item=str(o["product_code"]),
-            qty=Decimal(o["qty"]),
-            need_date=o["need_by"],
-            order_no=str(o["order_no"]),
+    boms = _parts(db, today)
+    firms = _current_firm(db, location)
+    relevant = {row["product_code"] for row in orders}
+    relevant.update(row["item_code"] for row in firms if row["source_type"] == "local_plan")
+    by_parent = {row["parent"]: row for row in boms}
+    pending = list(relevant)
+    while pending:
+        code = pending.pop()
+        if code in items and items[code].make_or_buy == "make" and code in by_parent:
+            children = {part["component"] for part in by_parent[code]["parts"]} - relevant
+            relevant.update(children)
+            pending.extend(children)
+    items = {code: facts for code, facts in items.items() if code in relevant}
+    calendar = reference.calendar_for_location(db, location)
+    on_hand = _on_hand(db, location)
+    safety = reservation.safety_stock(db, [(code, location) for code in items])
+    policies = policy.resolved(db, location, today)
+    linked = {(row["source_type"], row["source_ref"]): row for row in firms if row["source_type"] != "local_plan"}
+    supplies = []
+    for incoming in _supply(db, location):
+        if incoming.item not in relevant:
+            continue
+        pinned = linked.get((incoming.source_type, incoming.ref))
+        supplies.append(
+            {
+                "ref": incoming.ref,
+                "item": incoming.item,
+                "qty": incoming.qty,
+                "due_on": incoming.promised,
+                "source_type": incoming.source_type,
+                "firm": pinned is not None,
+                "firm_revision": pinned["revision"] if pinned else None,
+            }
         )
-        for o in read.orders
-    ]
-
-    def buckets(with_incoming: dict[str, Decimal]) -> dict[str, mrp.Bucket]:
-        return {
-            code: mrp.Bucket(
-                on_hand=read.on_hand.get(code, ZERO),
-                incoming=with_incoming.get(code, ZERO),
-                safety=read.safety.get((code, read.location), ZERO),
+    for row in firms:
+        if row["source_type"] == "local_plan":
+            supplies.append(
+                {
+                    "ref": row["source_ref"],
+                    "item": row["item_code"],
+                    "qty": row["qty"],
+                    "due_on": row["due_on"],
+                    "source_type": row["source_type"],
+                    "firm": True,
+                    "firm_revision": row["revision"],
+                    "pegs": row["pegs"],
+                }
             )
-            for code in {*read.items, *(p.component for p in read.parts)}
-        }
+    production_firms = {ref: row for (kind, ref), row in linked.items() if kind == "production_order"}
+    if production_firms:
+        for row in _orders(db, None, location=location):
+            pinned = production_firms.get(row["order_no"])
+            if pinned is not None and row["product_code"] in relevant and pinned["item_code"] == row["product_code"]:
+                supplies.append(
+                    {
+                        "ref": row["order_no"],
+                        "item": row["product_code"],
+                        "qty": row["qty"],
+                        "due_on": row["need_by"],
+                        "source_type": "production_order",
+                        "firm": True,
+                        "firm_revision": pinned["revision"],
+                        "components_accounted": row["components_accounted"],
+                    }
+                )
+    return {
+        "business_date": today,
+        "location": location,
+        "calendar": {
+            "working_weekdays": sorted(set(range(7)) - calendar.weekly_off),
+            "holidays": sorted(calendar.holidays),
+        },
+        "items": [asdict(items[code]) for code in sorted(items)],
+        "demands": [
+            {
+                "ref": row["order_no"],
+                "item": row["product_code"],
+                "qty": row["qty"],
+                "need_on": row["need_by"],
+                "project_code": row.get("project_code"),
+                "components_accounted": row["components_accounted"],
+            }
+            for row in orders
+        ],
+        "boms": [row for row in boms if row["parent"] in relevant],
+        "stock": [
+            {"item": code, "usable": on_hand.get(code, ZERO), "safety": safety.get((code, location), ZERO)}
+            for code in sorted(items)
+        ],
+        "supply": sorted(supplies, key=lambda row: (row["item"], row["due_on"], row["ref"], row["source_type"])),
+        "policy": [
+            {"item": code, **{key: row[key] for key in (*policy.FIELDS, "revision")}}
+            for code in sorted(items)
+            for row in [policies.get(code, policies[None])]
+        ],
+    }, names
 
-    try:
-        dry = mrp.explode(demands, read.parts, read.items, buckets({}), read.calendar)
-        needs = {line.item: line.need_date for line in dry}
-        buffer = read.buffer
-        timed = _in_time(read.incoming, needs, buffer, read.calendar)
-        return mrp.explode(demands, read.parts, read.items, buckets(timed), read.calendar)
-    except ValueError as exc:  # a bill of materials that loops through itself
-        raise MrpError(str(exc)) from None
+
+def _gate(db: Session, ref: str, snapshot: dict[str, Any], day: date, operation: str) -> None:
+    tenant = tenants.slug_of(str(db.get_bind().engine.url.database or ""))
+    if tenant is None:
+        raise MrpError("An MRP run requires a company database")
+    versions = sorted({row["revision"] for row in snapshot["policy"]})
+    now = business_now()
+    if now.date() != day:
+        now = datetime.combine(day, time(9), tzinfo=IST)
+    decided = autopilot.may_do(
+        db,
+        tenant,
+        "mrp.run",
+        f"{operation}:{ref}",
+        subject={"type": "mrp_run", "ref": ref, "version": 1},
+        facts={
+            "location": snapshot["location"],
+            "requires_erp": False,
+            "rules": [{"ref": "mrp_policy", "version": version, "resolved": True} for version in versions],
+        },
+        now=now,
+        attempt_key=str(uuid4()),
+    )
+    if decided.outcome != "allow":
+        db.commit()  # Preserve the gate decision and any assigned task.
+        raise Conflict(decided.reason, decided.reason_code)
 
 
 # ---- the run ------------------------------------------------------------------------------------
@@ -363,7 +412,21 @@ def _q(value: Any) -> str:
 
 def _line(row: dict[str, Any]) -> dict[str, Any]:
     """One stored line as the screens read it: quantities as strings, dates as ISO days."""
+    old_result = {
+        "need_on": row["need_date"].isoformat(),
+        "reschedule_qty": _q(0),
+        "release_qty": _q(0),
+        "batches": _q(0),
+        "disposition": "ready" if row["planned_qty"] else "no_new_supply",
+        "policy_revision": None,
+        "bom_version": None,
+        "firm_refs": [],
+        "supply_refs": [],
+        "pegs": [],
+    }
     return {
+        **(row.get("planning_result") or old_result),
+        "line_no": int(row["line_no"]),
         "item_code": str(row["item_code"]),
         "item_name": str(row["item_name"] or row["item_code"]),
         "level": int(row["level"]),
@@ -389,13 +452,13 @@ def lines(db: Session, run_id: int) -> list[dict[str, Any]]:
     """The run's lines, each with the request and the stock check its requirement became (null until it is released)."""
     rows = db.execute(
         text(
-            "select l.*, m.no as request_no, c.no as check_no from mrp_line l "
-            "left join material_requirement q on q.mrp_run_id = l.run_id and q.item_code = l.item_code "
-            "left join material_request_line ml on ml.requirement_id = q.id "
-            "left join material_request m on m.no = ml.mr_no "
-            "left join lateral (select cc.no from stock_check cc where cc.mr_no = ml.mr_no "
-            "order by cc.id desc limit 1) c on true "
-            "where l.run_id = :r order by l.level, l.item_code"
+            "select l.*, link.request_no, link.check_no from mrp_line l "
+            "left join lateral (select m.no as request_no, "
+            "(select c.no from stock_check c where c.mr_no = m.no order by c.id desc limit 1) as check_no "
+            "from material_requirement q join material_request_line ml on ml.requirement_id = q.id "
+            "join material_request m on m.no = ml.mr_no where q.mrp_run_id = l.run_id "
+            "and (q.mrp_line_no = l.line_no or (q.mrp_line_no is null and q.item_code = l.item_code)) "
+            "order by q.id limit 1) link on true where l.run_id = :r order by l.line_no"
         ),
         {"r": run_id},
     ).mappings()
@@ -404,14 +467,17 @@ def lines(db: Session, run_id: int) -> list[dict[str, Any]]:
 
 def tree(rows: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
     """The lines nested under what pegged them, so the screen draws the explosion: the plan's products are the roots."""
-    nodes: dict[str, dict[str, Any]] = {r["item_code"]: {**r, "children": []} for r in rows}
+    nodes = {r["line_no"]: {**r, "children": []} for r in rows}
+    parents: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        parents.setdefault(row["item_code"], nodes[row["line_no"]])
     roots: list[dict[str, Any]] = []
     for row in rows:
         parent = row["pegged_parent"]
-        if parent and parent in nodes:
-            nodes[parent]["children"].append(nodes[row["item_code"]])
+        if parent and parent in parents:
+            parents[parent]["children"].append(nodes[row["line_no"]])
         else:
-            roots.append(nodes[row["item_code"]])
+            roots.append(nodes[row["line_no"]])
     return roots
 
 
@@ -431,42 +497,57 @@ def run(db: Session, actor: Actor, *, plan: str | None = None, today: date | Non
     """Run the plan through the bills of materials and store the result: supersedes the run before it, writes one
     `mrp_line` per item and audits `mrp.run`. Commits."""
     day = today or business_today()
-    read = _read(db, plan, day)
-    planned = _explode(read)
+    policy.lock(db)
+    orders = _orders(db, plan, actor=actor)
+    location = str(orders[0]["location_code"])
+    _scope(db, actor, "mrp.run", location)
+    snapshot, names = _snapshot(db, orders, day)
     no = _next_no(db, day)
-    orders = [
-        {
-            "order_no": str(o["order_no"]),
-            "product_code": str(o["product_code"]),
-            "qty": _q(o["qty"]),
-            "uom": read.items[str(o["product_code"])].uom if str(o["product_code"]) in read.items else "",
-            "need_by": o["need_by"].isoformat(),
-        }
-        for o in read.orders
-    ]
+    _gate(db, no, snapshot, day, "run")
+    try:
+        result = mrp.plan_with_details(snapshot)
+    except (ValueError, OverflowError) as exc:
+        raise MrpError(str(exc)) from None
+    versions = {row["parent"]: row["version"] for row in snapshot["boms"]}
     parameters = {
         "plan": plan,
         "today": day.isoformat(),
-        "location": read.location,
-        "orders": orders,
-        "bom_version": max(read.boms.values()) if read.boms else None,
-        "boms": read.boms,
-        "working_days_off": sorted(read.calendar.weekly_off),
-        "receiving_buffer_days": read.buffer,
+        "location": location,
+        "orders": [
+            {
+                "order_no": row["ref"],
+                "product_code": row["item"],
+                "qty": _q(row["qty"]),
+                "uom": next(item["uom"] for item in snapshot["items"] if item["code"] == row["item"]),
+                "need_by": row["need_on"].isoformat(),
+            }
+            for row in snapshot["demands"]
+        ],
+        "bom_version": max(versions.values(), default=None),
+        "boms": versions,
+        "working_days_off": sorted(set(range(7)) - set(snapshot["calendar"]["working_weekdays"])),
+        "receiving_buffer_days": next(iter(snapshot["policy"]))["receiving_buffer_workdays"],
         "rule": RULE_VERSION,
     }
-    db.execute(text("update mrp_run set status = 'superseded' where status = 'done'"))
+    db.execute(
+        text("""
+        update mrp_run set status = 'superseded' where status = 'done' and parameters->>'location' = :loc
+        and (plan_no is null or cast(:plan as text) is null or plan_no = :plan)
+        """),
+        {"loc": location, "plan": plan},
+    )
     head = (
         db.execute(
             text(
-                "insert into mrp_run (no, plan_no, run_by, parameters, status, bom_version) "
-                "values (:no, :plan, :by, cast(:p as jsonb), 'done', :v) returning id, run_at"
+                "insert into mrp_run (no, plan_no, run_by, parameters, status, bom_version, input_snapshot) "
+                "values (:no, :plan, :by, cast(:p as jsonb), 'done', :v, cast(:snapshot as jsonb)) returning id, run_at"
             ),
             {
                 "no": no,
                 "plan": plan,
                 "by": int(actor.id) if actor.kind == "user" and actor.id.isdigit() else None,
                 "p": _json(parameters),
+                "snapshot": _json(snapshot),
                 "v": parameters["bom_version"],
             },
         )
@@ -474,35 +555,24 @@ def run(db: Session, actor: Actor, *, plan: str | None = None, today: date | Non
         .one()
     )
     run_id = int(head["id"])
-    for n, line in enumerate(planned, start=1):
+    for line in result.lines:
         db.execute(
-            text(
-                "insert into mrp_line (run_id, line_no, item_code, item_name, level, make_or_buy, pegged_parent, "
-                "pegged_order_no, need_date, gross, on_hand, incoming, safety, net, planned_qty, uom, order_by, "
-                "lead_days) values (:r, :n, :item, :name, :level, :kind, :parent, :order_no, :need, :gross, :on_hand, "
-                ":incoming, :safety, :net, :qty, :uom, :order_by, :lead)"
-            ),
+            text("""
+            insert into mrp_line (run_id, line_no, item_code, item_name, level, make_or_buy, pegged_parent,
+                pegged_order_no, need_date, gross, on_hand, incoming, safety, net, planned_qty, uom, order_by,
+                lead_days, planning_result)
+            values (:run_id, :line_no, :item_code, :name, :level, :make_or_buy, :pegged_parent, :pegged_order_no,
+                :need_on, :gross, :on_hand, :incoming, :safety, :net, :planned_qty, :uom, :order_by, :lead_days,
+                cast(:planning_result as jsonb))
+            """),
             {
-                "r": run_id,
-                "n": n,
-                "item": line.item,
-                "name": read.names.get(line.item),
-                "level": line.level,
-                "kind": line.make_or_buy,
-                "parent": line.pegged_parent,
-                "order_no": line.pegged_order_no,
-                "need": line.need_date,
-                "gross": line.gross,
-                "on_hand": line.on_hand,
-                "incoming": line.incoming,
-                "safety": line.safety,
-                "net": line.net,
-                "qty": line.planned_qty,
-                "uom": line.uom,
-                "order_by": line.order_by,
-                "lead": line.lead_days,
+                **line,
+                "run_id": run_id,
+                "name": names.get(line["item_code"]),
+                "planning_result": _json(_line_result(line)),
             },
         )
+    exceptions.store(db, run_id, location, result.exceptions)
     audit.record(
         db,
         actor,
@@ -512,16 +582,33 @@ def run(db: Session, actor: Actor, *, plan: str | None = None, today: date | Non
         after={
             "plan": plan,
             "orders": [o["order_no"] for o in orders],
-            "location": read.location,
-            "lines": len(planned),
-            "short": sum(1 for ln in planned if ln.net > 0),
-            "make": sum(1 for ln in planned if ln.make_or_buy == "make"),
-            "boms": read.boms,
+            "location": location,
+            "lines": len(result.lines),
+            "short": sum(1 for ln in result.lines if ln["net"] > 0),
+            "make": sum(1 for ln in result.lines if ln["make_or_buy"] == "make"),
+            "boms": versions,
             "rule": RULE_VERSION,
         },
     )
     db.commit()
-    return {"no": no, "run_at": head["run_at"].isoformat(), "lines": lines(db, run_id)}
+    return {
+        "no": no,
+        "run_at": head["run_at"].isoformat(),
+        "lines": lines(db, run_id),
+        "exception_count": len(result.exceptions),
+    }
+
+
+def _line_result(line: dict[str, Any]) -> dict[str, Any]:
+    quantities = ("reschedule_qty", "planned_qty", "release_qty", "batches")
+    return {
+        **{key: _q(line[key]) for key in quantities},
+        **{
+            key: line[key]
+            for key in ("need_on", "disposition", "policy_revision", "bom_version", "firm_refs", "supply_refs")
+        },
+        "pegs": [{**peg, "qty": _q(peg["qty"])} for peg in line["pegs"]],
+    }
 
 
 def _json(value: Any) -> str:
@@ -531,11 +618,11 @@ def _json(value: Any) -> str:
 # ---- reading a run back for the screen -----------------------------------------------------------
 
 
-def runs(db: Session) -> list[dict[str, Any]]:
+def runs(db: Session, actor: Actor | None = None) -> list[dict[str, Any]]:
     """The runs newest first: what each covered, how many lines, how many of them short, and whether it was released."""
     rows = db.execute(
         text(
-            "select r.no, r.run_at, r.status, r.released_at, coalesce(p.display_name, 'the system') as by, "
+            "select r.no, r.run_at, r.status, r.released_at, r.parameters, coalesce(p.display_name, 'the system') as by, "
             "(select count(*) from mrp_line l where l.run_id = r.id) as lines, "
             "(select count(*) from mrp_line l where l.run_id = r.id and l.net > 0) as short, "
             "(select count(*) from mrp_line l where l.run_id = r.id and l.make_or_buy = 'make') as make "
@@ -554,6 +641,9 @@ def runs(db: Session) -> list[dict[str, Any]]:
             "released_at": r["released_at"].isoformat() if r["released_at"] else None,
         }
         for r in rows
+        if actor is None
+        or actor.kind != "user"
+        or permissions.can(db, int(actor.id), "mrp.run", location=r["parameters"].get("location"))
     ]
 
 
@@ -581,12 +671,12 @@ def _release_links(db: Session, run_id: int) -> tuple[list[str], list[str]]:
     return requests, checks
 
 
-def run_detail(db: Session, run_no: str) -> dict[str, Any]:
+def run_detail(db: Session, run_no: str, actor: Actor | None = None) -> dict[str, Any]:
     """One run with the figures it used, its lines and the explosion tree; what its release made, once it was released."""
     head = (
         db.execute(
             text(
-                "select r.id, r.no, r.run_at, r.status, r.parameters, r.released_at, coalesce(p.display_name, 'the system') "
+                "select r.id, r.no, r.run_at, r.status, r.parameters, r.input_snapshot, r.released_at, coalesce(p.display_name, 'the system') "
                 "as by from mrp_run r left join user_profile p on p.user_id = r.run_by where r.no = :n"
             ),
             {"n": run_no},
@@ -596,6 +686,10 @@ def run_detail(db: Session, run_no: str) -> dict[str, Any]:
     )
     if head is None:
         raise NoSuchRun(f"there is no MRP run {run_no}")
+    parameters = head["parameters"] or {}
+    if actor is not None:
+        _scope(db, actor, "mrp.run", parameters.get("location"), hide=True)
+    snapshot = head["input_snapshot"] or {}
     stored = lines(db, int(head["id"]))
     requests, checks = _release_links(db, int(head["id"]))
     return {
@@ -609,6 +703,10 @@ def run_detail(db: Session, run_no: str) -> dict[str, Any]:
         "checks": checks,
         "lines": stored,
         "tree": tree(stored),
+        "business_date": snapshot.get("business_date") or parameters.get("today"),
+        "policy_revisions": {row["item"]: row["revision"] for row in snapshot.get("policy", [])},
+        "bom_versions": parameters.get("boms", {}),
+        "exception_count": exceptions.count_for(db, int(head["id"])),
     }
 
 
@@ -635,7 +733,7 @@ def _make_rows(db: Session, run_id: int) -> list[dict[str, Any]]:
     rows = db.execute(
         text(
             "select item_code, item_name, level, planned_qty, need_date, order_by, uom, lead_days from mrp_line "
-            "where run_id = :r and make_or_buy = 'make' and planned_qty > 0 order by level, item_code"
+            "where run_id = :r and make_or_buy = 'make' and planned_qty > 0 order by line_no"
         ),
         {"r": run_id},
     ).mappings()
@@ -654,117 +752,327 @@ def _make_rows(db: Session, run_id: int) -> list[dict[str, Any]]:
     ]
 
 
+def run_header(db: Session, run_no: str, actor: Actor, action: str, *, lock: bool = False) -> dict[str, Any]:
+    query = (
+        text("select * from mrp_run where no = :n for update") if lock else text("select * from mrp_run where no = :n")
+    )
+    head = db.execute(query, {"n": run_no}).mappings().first()
+    if head is None:
+        raise NoSuchRun(f"There is no MRP run {run_no}")
+    _scope(db, actor, action, head["parameters"].get("location"), hide=True)
+    return dict(head)
+
+
+def _revalidate(db: Session, head: dict[str, Any], day: date) -> dict[str, Any]:
+    snapshot: dict[str, Any] | None = head["input_snapshot"]
+    if head["status"] == "superseded":
+        raise Conflict("This run was superseded by a later run", "stale_run")
+    if head["status"] != "done" or not snapshot or snapshot["business_date"] != day.isoformat():
+        raise Conflict("Run MRP again before using this plan", "stale_run")
+    try:
+        live, _ = _snapshot(db, _orders(db, head["plan_no"], location=snapshot["location"]), day)
+    except MrpError as exc:
+        raise Conflict("Demand changed since this run", "stale_run") from exc
+    if snapshot != json.loads(_json(live)):
+        raise Conflict("Planning inputs changed since this run. Run MRP again", "stale_run")
+    return snapshot
+
+
+def _requirements(db: Session, actor: Actor, head: dict[str, Any], rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    if not rows:
+        return []
+    import_id = demand_sources.opening(db, actor, f"MRP {head['no']}", sum(len(row["pegs"]) for row in rows))
+    released = []
+    for line in rows:
+        refs = []
+        for number, peg in enumerate(line["pegs"], 1):
+            ref = f"{line['line_no']}/{number}"
+            qty = Decimal(peg["qty"])
+            demand_sources.record(
+                db,
+                import_id=import_id,
+                source_kind="mrp",
+                source_doc_no=head["no"],
+                line_key=ref,
+                requirement_kind="stock",
+                item_code=line["item_code"],
+                qty=qty,
+                unit=line["uom"],
+                base_qty=qty,
+                need_by=date.fromisoformat(line["need_on"]),
+                location_code=head["parameters"]["location"],
+                basis="net",
+                project_code=peg["project_code"],
+                mrp_run_id=head["id"],
+                mrp_line_no=line["line_no"],
+                mrp_demand_ref=peg["demand_ref"],
+            )
+            refs.append(demand_sources.key("mrp", head["no"], ref))
+        released.append({"line_no": line["line_no"], "demand_refs": refs})
+    return released
+
+
 def release(db: Session, run_no: str, actor: Actor, *, today: date | None = None) -> dict[str, Any]:
-    """Turn the buy lines into open material requirements at the run's place, with `basis='net'` (the plan has already
-    counted stock, so the store check sets nothing aside in place of buying), then ask for the material request and
-    propose the store check a storekeeper confirms. Make lines stay planned. A run is released once. Commits."""
+    """Release the frozen BUY pegs through the net-demand and store-check services."""
     day = today or business_today()
-    head = (
+    policy.lock(db)
+    head = run_header(db, run_no, actor, "mrp.release", lock=True)
+    if head["status"] == "released":
+        if head["release_result"] is not None:
+            return dict(head["release_result"])
+        requests, checks = _release_links(db, head["id"])
+        return {
+            "material_requests": requests,
+            "checks": checks,
+            "make": _make_rows(db, head["id"]),
+            "carried": {},
+            "released": [],
+            "held": [],
+        }
+    snapshot = _revalidate(db, head, day)
+    _gate(db, run_no, snapshot, day, "release")
+    stored = lines(db, head["id"])
+    held = [
+        {"line_no": line["line_no"], "code": "fence" if line["disposition"] == "held_by_fence" else "advice_only"}
+        for line in stored
+        if line["disposition"] == "held_by_fence" or Decimal(line["reschedule_qty"]) > 0
+    ]
+    buys = [line for line in stored if Decimal(line["release_qty"]) > 0]
+    makes = _make_rows(db, head["id"])
+    if not buys and not held and not makes and not any(line["firm_refs"] for line in stored):
+        raise MrpError("Nothing is short in this run: there is nothing to release")
+    carried = _open_requirements(db, snapshot["location"])
+    released = _requirements(db, actor, head, buys)
+    made = material.make_requests(db, actor, today=day, only_mrp_run=head["id"], commit=False) if released else []
+    checks = [
+        str(check["no"])
+        for no in made
+        for check in stock_check.propose(db, actor, only_mr=no, today=day, trigger="event", commit=False).checks
+    ]
+    result = {
+        "material_requests": made,
+        "checks": checks,
+        "make": makes,
+        "carried": {item: str(qty) for item, qty in sorted(carried.items())},
+        "released": released,
+        "held": held,
+    }
+    db.execute(
+        text("""
+        update mrp_run set status = 'released', released_at = now(), release_result = cast(:result as jsonb)
+        where id = :id
+        """),
+        {"id": head["id"], "result": _json(result)},
+    )
+    audit.record(db, actor, "mrp.release", "mrp_run", run_no, after={**result, "location": snapshot["location"]})
+    db.commit()
+    return result
+
+
+_FIRM_FIELDS = (
+    "id",
+    "revision",
+    "item_code",
+    "location",
+    "qty",
+    "uom",
+    "due_on",
+    "source_type",
+    "source_ref",
+    "status",
+)
+
+
+def _firm_result(row: Any) -> dict[str, Any]:
+    return {**{key: row[key] for key in _FIRM_FIELDS}, "qty": _q(row["qty"]), "due_on": row["due_on"].isoformat()}
+
+
+def firm(
+    db: Session,
+    actor: Actor,
+    run_no: str,
+    line_no: int,
+    *,
+    reason: str,
+    key: str,
+    today: date,
+) -> dict[str, Any]:
+    policy.lock(db)
+    head = run_header(db, run_no, actor, "mrp.firm", lock=True)
+    key = key.strip()
+    if not reason.strip() or not key:
+        raise MrpError("Give a reason and an Idempotency-Key")
+    previous = (
         db.execute(
-            text("select id, no, status, parameters, released_at from mrp_run where no = :n for update"), {"n": run_no}
+            text("""
+        select * from mrp_firm_order where run_no = :run and line_no = :line and revision = 1
+        """),
+            {"run": run_no, "line": line_no},
         )
         .mappings()
         .first()
     )
-    if head is None:
-        raise NoSuchRun(f"there is no MRP run {run_no}")
-    if head["status"] == "released":
-        when = head["released_at"].strftime("%d %b %Y") if head["released_at"] else "before"
-        raise MrpError(f"{head['no']} was released on {when}: its requirements are already with the store")
-    if head["status"] != "done":
-        raise MrpError(f"{head['no']} was superseded by a later run: run MRP again and release that one")
-    run_id = int(head["id"])
-    parameters = head["parameters"] or {}
-    location = parameters.get("location")
-    if not location:
-        raise MrpError(f"{head['no']} did not record its place: run MRP again")
-    buys = db.execute(
-        text(
-            "select item_code, uom, planned_qty, net, need_date from mrp_line "
-            "where run_id = :r and make_or_buy = 'buy' and planned_qty > 0 and net > 0 order by level, item_code"
-        ),
-        {"r": run_id},
-    ).mappings()
-    buy_lines = [dict(r) for r in buys]
-    carried = _open_requirements(db, str(location))
-    if not buy_lines:
-        if not carried:
-            raise MrpError(
-                f"nothing is short in {head['no']}: every buy line is covered by stock, safety stock and the orders "
-                "already coming, so there is nothing to release"
-            )
-        raise MrpError(
-            f"nothing new is short in {head['no']}: every buy line is covered by stock, safety stock and the orders "
-            f"already coming, and {count(len(carried), 'item')} from an earlier release still wait with the store "
-            f"({', '.join(f'{i} {format_qty(q)}' for i, q in sorted(carried.items()))})."
-        )
-    import_id = db.execute(
-        text(
-            "insert into demand_import (source, files, loaded, already_loaded, rejected, imported_by) "
-            "values (:s, '{}', :n, 0, 0, :by) returning id"
-        ),
-        {"s": f"MRP {head['no']}", "n": len(buy_lines), "by": actor.identity},
-    ).scalar_one()
-    for line in buy_lines:
+    if previous:
+        if previous["request_key"] == key and previous["reason"] == reason:
+            return _firm_result(previous)
+        raise Conflict("This line already has a firm order", "firm_conflict")
+    if autopilot_policy.stage_mode(db, "mrp", today) != "local":
+        raise Conflict("Firming requires local MRP", "stage_conflict")
+    snapshot = _revalidate(db, head, today)
+    line = next((row for row in lines(db, head["id"]) if row["line_no"] == line_no), None)
+    if line is None:
+        raise NoSuchRun("There is no such MRP line")
+    qty = Decimal(line["planned_qty"])
+    source_type, source_ref = "local_plan", f"{run_no}/{line_no}"
+    due = _receipt_date(snapshot, line)
+    if not qty:
+        # A covered line can pin one identified purchase order, without adding supply.
+        sources = [
+            row
+            for row in snapshot["supply"]
+            if row["ref"] in line["supply_refs"] and row["source_type"] == "purchase_order" and not row["firm"]
+        ]
+        if len(sources) != 1 or len(line["supply_refs"]) != 1 or not Decimal(line["incoming"]):
+            raise Conflict("This line has no new supply to firm or single acknowledged order to pin", "firm_conflict")
+        chosen = sources[0]
+        source_type, source_ref = chosen["source_type"], chosen["ref"]
+        qty, due = Decimal(chosen["qty"]), date.fromisoformat(chosen["due_on"])
+        prior = db.execute(
+            text("""
+            select id from mrp_firm_order where source_type = :kind and source_ref = :ref
+            order by revision desc limit 1
+            """),
+            {"kind": source_type, "ref": source_ref},
+        ).first()
+        if prior is not None:
+            raise Conflict("This order already has a firm order record", "firm_conflict")
+    row = (
         db.execute(
-            text(
-                "insert into material_requirement (source_kind, source_doc_no, line_key, item_code, qty, unit, "
-                "base_qty, need_by, location_code, status, import_id, basis, mrp_run_id) "
-                "values ('mrp', :doc, :key, :item, :qty, :unit, :qty, :need, :loc, 'open', :import, 'net', :run)"
-            ),
+            text("""
+        insert into mrp_firm_order (revision, item_code, location, qty, uom, due_on, source_type,
+            source_ref, status, reason, actor, run_no, line_no, request_key, pegs)
+        values (1, :item_code, :location, :qty, :uom, :due, :source_type, :ref, 'firm',
+            :reason, :actor, :run, :line_no, :key, cast(:pegs as jsonb))
+        returning *
+        """),
             {
-                "doc": head["no"],
-                "key": line["item_code"],
-                "item": line["item_code"],
-                "qty": line["planned_qty"],
-                "unit": line["uom"] or "NOS",
-                "need": line["need_date"],
-                "loc": location,
-                "import": import_id,
-                "run": run_id,
+                **line,
+                "location": snapshot["location"],
+                "qty": qty,
+                "source_type": source_type,
+                "due": due,
+                "ref": source_ref,
+                "reason": reason,
+                "actor": actor.identity,
+                "run": run_no,
+                "key": key,
+                "pegs": _json(line["pegs"]),
             },
         )
-    db.execute(text("update mrp_run set status = 'released', released_at = now() where id = :i"), {"i": run_id})
-    makes = _make_rows(db, run_id)
+        .mappings()
+        .one()
+    )
+    result = _firm_result(row)
+    audit.record(db, actor, "mrp.firm", "mrp_firm_order", row["id"], after=result, reason=reason)
+    db.commit()
+    return result
+
+
+def _receipt_date(snapshot: dict[str, Any], line: dict[str, Any]) -> date:
+    calendar = snapshot["calendar"]
+    days = next(row["receiving_buffer_workdays"] for row in snapshot["policy"] if row["item"] == line["item_code"])
+    return mrp.offset(
+        date.fromisoformat(line["need_on"]),
+        days,
+        BusinessCalendar(
+            frozenset(date.fromisoformat(day) for day in calendar["holidays"]),
+            frozenset(set(range(7)) - set(calendar["working_weekdays"])),
+        ),
+    )
+
+
+def revise_firm(
+    db: Session,
+    actor: Actor,
+    firm_id: int,
+    *,
+    revision: int,
+    qty: Decimal,
+    due_on: date,
+    status: str,
+    reason: str,
+    today: date,
+) -> dict[str, Any]:
+    policy.lock(db)
+    current = (
+        db.execute(
+            text("""
+        select * from mrp_firm_order where id = :id order by revision desc limit 1 for update
+        """),
+            {"id": firm_id},
+        )
+        .mappings()
+        .first()
+    )
+    if current is None:
+        raise NoSuchRun("There is no such firm order")
+    _scope(db, actor, "mrp.firm", current["location"], hide=True)
+    if current["revision"] != revision:
+        raise Conflict("Reload the current firm revision before editing", "stale_revision")
+    if autopilot_policy.stage_mode(db, "mrp", today) != "local":
+        raise Conflict("Firm orders require local MRP", "stage_conflict")
+    if current["source_type"] != "local_plan" and (qty != current["qty"] or due_on != current["due_on"]):
+        raise Conflict("Change the date or quantity through the source order", "source_conflict")
+    reason = reason.strip()
+    if not reason or status not in {"firm", "unfirmed"}:
+        raise MrpError("Give a reason and a valid firm status")
+    qty = policy.decimal(qty, positive=True)
+    if status == "firm" and current["source_type"] == "local_plan":
+        items, _ = _items(db, current["location"])
+        item = items[current["item_code"]]
+        if item.uom != current["uom"]:
+            raise Conflict("The planning unit has changed. Create a new plan", "source_conflict")
+        bom = next((row for row in _parts(db, today) if row["parent"] == item.code), None)
+        if item.make_or_buy == "make" and bom and bom["batch_qty"] is not None:
+            good = mrp.quantity(Decimal(bom["batch_qty"]) * Decimal(bom["yield_pct"]) / 100)
+            if not good or qty % good:
+                raise MrpError("Firm quantity must be a whole number of good batches")
+    row = (
+        db.execute(
+            text("""
+        insert into mrp_firm_order (id, revision, item_code, location, qty, uom, due_on, source_type,
+            source_ref, status, reason, actor, run_no, line_no, pegs)
+        values (:id, :revision, :item_code, :location, :qty, :uom, :due_on, :source_type, :source_ref,
+            :status, :reason, :actor, :run_no, :line_no, cast(:pegs as jsonb))
+        returning *
+        """),
+            {
+                **current,
+                "revision": revision + 1,
+                "qty": qty,
+                "due_on": due_on,
+                "status": status,
+                "reason": reason,
+                "actor": actor.identity,
+                "pegs": _json(current["pegs"]),
+            },
+        )
+        .mappings()
+        .one()
+    )
+    result = _firm_result(row)
     audit.record(
         db,
         actor,
-        "mrp.release",
-        "mrp_run",
-        head["no"],
-        after={
-            "requirements": [ln["item_code"] for ln in buy_lines],
-            "carried_from_earlier_releases": {i: str(q) for i, q in sorted(carried.items())},
-            "location": location,
-            "make": [ln["item_code"] for ln in makes],
-            "demand_import": import_id,
-        },
+        "mrp.firm.revise",
+        "mrp_firm_order",
+        firm_id,
+        before=_firm_result(current),
+        after=result,
+        reason=reason,
     )
     db.commit()
-    material.make_requests(db, actor, today=day)
-    expected = f"{head['no']}/{location}"  # how make_requests names an MRP plan's request
-    made = [
-        str(r[0])
-        for r in db.execute(
-            text("select no from material_request where source_kind = 'mrp' and order_no = :o and status = 'open'"),
-            {"o": expected},
-        )
-    ]
-    checks: list[str] = []
-    for no in made:
-        try:
-            proposed = stock_check.propose(db, actor, only_mr=no, today=day, trigger="event")
-        except stock_check.StockCheckError as exc:  # the requirement is written: the store can check by hand
-            raise MrpError(
-                f"the requirements are with the store, but {no}'s check could not be proposed: {exc}"
-            ) from None
-        checks += [str(c["no"]) for c in proposed.checks]
-    return {
-        "material_requests": made,
-        "checks": checks,
-        "make": makes,
-        "carried": {i: str(q) for i, q in sorted(carried.items())},
-    }
+    return result
 
 
 # ---- master data the screens draw ----------------------------------------------------------------
@@ -795,11 +1103,13 @@ def item_view(db: Session, code: str) -> dict[str, Any] | None:
         "lead_days": int(head["lead_days"]),
         "lot_size_min": _q(head["lot_size_min"]),
         "low_level": int(head["low_level"]),
-        "bom": _bom_tree(db, code),
+        "bom": _bom_tree(db, code, business_today()),
     }
 
 
-def _bom_tree(db: Session, code: str, seen: frozenset[str] = frozenset(), depth: int = 0) -> dict[str, Any] | None:
+def _bom_tree(
+    db: Session, code: str, today: date, seen: frozenset[str] = frozenset(), depth: int = 0
+) -> dict[str, Any] | None:
     """The active bill of materials of an item, nested: each component with its quantity per parent, its scrap and its
     own bill. A bill that comes round again stops rather than looping. A formula bill also says what one batch holds and
     the share of it the process turns into good output."""
@@ -810,12 +1120,14 @@ def _bom_tree(db: Session, code: str, seen: frozenset[str] = frozenset(), depth:
             "as component_name, l.qty_per, l.scrap_pct, l.uom, coalesce(i.make_or_buy, 'buy') as make_or_buy "
             "from bom b join bom_line l on l.bom_id = b.id "
             "left join item i on i.code = l.component_item_code "
-            "where b.parent_item_code = :c and b.status = 'active' "
+            "where b.parent_item_code = :c and b.status = 'active' and b.effective_from <= :day "
+            "and (b.effective_to is null or b.effective_to >= :day) "
             "and b.version = (select max(b2.version) from bom b2 where b2.parent_item_code = b.parent_item_code "
-            "and b2.status = 'active') "
+            "and b2.status = 'active' and b2.effective_from <= :day "
+            "and (b2.effective_to is null or b2.effective_to >= :day)) "
             "order by l.line_no"
         ),
-        {"c": code},
+        {"c": code, "day": today},
     ).mappings()
     found = [dict(r) for r in rows]
     if not found:
@@ -838,7 +1150,7 @@ def _bom_tree(db: Session, code: str, seen: frozenset[str] = frozenset(), depth:
                 "uom": str(r["uom"] or ""),
                 "scrap_pct": _q(r["scrap_pct"]),
                 "make_or_buy": str(r["make_or_buy"]),
-                "bom": _bom_tree(db, str(r["component_item_code"]), seen, depth + 1)
+                "bom": _bom_tree(db, str(r["component_item_code"]), today, seen, depth + 1)
                 if str(r["component_item_code"]) not in seen
                 else None,
             }
