@@ -47,7 +47,7 @@ ZERO = Decimal(0)
 CENT = Decimal("0.01")
 LIVE = ("draft", "submitted", "approved", "returned")
 CASE_DAYS = 2
-HELD = ["id", "item_code", "location_code", "date", "quality", "qty", "reason", "reference"]
+HELD = ["id", "item_code", "location_code", "date", "quality", "qty", "reason", "reference", "lot_id"]
 LOTS = ["id", "item_code", "location_code", "batch_no", "mfg_date", "expiry_date", "qty", "state"]
 CHECK = [
     "scenario", "step", "mr_order_no", "item_code", "location_code", "need", "issued", "reserved", "timely", "late",
@@ -71,8 +71,11 @@ def _money(value: Decimal) -> str:
 def write_stock(profile_data: dict[str, Any], out: Path) -> dict[str, int]:
     """history/stock_held.csv and history/stock_lots.csv, then the scenarios and their truth. Reads the dataset
     already written."""
-    held = [dict(zip(HELD, [str(v) for v in row], strict=True)) for row in profile_data.get("held") or []]
-    write_csv(out / "history" / "stock_held.csv", HELD, list(held))
+    held = [
+        dict(zip(HELD[:-1] if len(row) == len(HELD) - 1 else HELD, map(str, row), strict=True))
+        for row in profile_data.get("held") or []
+    ]
+    write_csv(out / "history" / "stock_held.csv", HELD, held)
     lots = [dict(zip(LOTS, [str(v) for v in row], strict=True)) for row in profile_data.get("lots") or []]
     write_csv(out / "history" / "stock_lots.csv", LOTS, lots)
     scenarios = profile_data.get("stock_scenarios") or []

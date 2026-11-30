@@ -609,7 +609,7 @@ def check(
         if group not in ("all", planned.group):
             continue
         if no_cutover and planned.code == "cutover_import":
-            continue  # a company that began on the platform has no old system to load (set by its demo profile only)
+            continue  # a company that began on the platform has no old system to load
         applicability = profiles.applies(profile, planned.code)
         if applicability == profiles.HIDDEN:
             continue

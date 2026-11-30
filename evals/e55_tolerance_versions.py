@@ -21,6 +21,7 @@ own versions. Two broken rules (the latest version instead of the dated one; the
 
 import hashlib
 from collections import defaultdict
+from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from decimal import ROUND_HALF_UP, Decimal
@@ -266,14 +267,16 @@ def enter(
 
 
 def run(ctx: lib.Ctx) -> Outcome:
+    from p2p.platform import mail
+
     env.forget_tenants("e55")
-    try:
-        return _run(ctx)
-    finally:
-        env.forget_tenants("e55")
+    with ExitStack() as cleanup:
+        cleanup.callback(env.forget_tenants, "e55")
+        cleanup.callback(setattr, mail, "send_email", mail.send_email)
+        return _run(ctx, cleanup)
 
 
-def _run(ctx: lib.Ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
+def _run(ctx: lib.Ctx, cleanup: ExitStack) -> Outcome:  # noqa: C901 - one scenario, step by step
     from fastapi.testclient import TestClient
     from replay import replay
 
@@ -285,6 +288,7 @@ def _run(ctx: lib.Ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
     check = Checker(out)
     lib.capture_mail()
     client = TestClient(app)
+    cleanup.callback(client.close)
     ds = lambda folder, name: lib.rows(folder, name)  # noqa: E731 - the main demo dataset, as the world loads it
 
     if (
@@ -308,6 +312,7 @@ def _run(ctx: lib.Ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
     # ---- 1. the whole history replayed, received_on as the day -------------------------------------------------------
     world = lib.build_world("e55", with_stock=False)
     db = world.db
+    cleanup.callback(db.close)
     got = replay(world)
     lines_of = history_lines(ds)
     truth = got.truth
@@ -747,6 +752,7 @@ def _run(ctx: lib.Ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
 
     # ---- 5. Brightwave: version 2 waits for 1 Jan 2027; each company sees only its own versions ----------------------
     bw = Company("brightwave", "e55", client)
+    cleanup.callback(bw.db.close)
     bw_tol = Tolerances(
         bw.rows("master", "tolerance"), bw.rows("master", "tolerance_version")
     )

@@ -8,7 +8,6 @@ description: One biscuit plant at Bengaluru with two lines and a co-packer, thir
 tenant: veridian
 hold_out_suppliers: [SUP-011]  # kept back from tuning the document readers (splits.json)
 operating_profile: manufacturing_erp  # the ERP plans production
-no_cutover: true  # a demo company starts on the platform: there is no old system whose open documents are loaded
 erp:
   name: Veridian Foods ERP
   system: SAP S/4HANA (simulated)
@@ -671,9 +670,9 @@ lots:
   - [L-VRD-08, RM-GLUCOSE, PLT-BLR, GLU-2610-A, "2026-10-20", "2027-04-19", "300", released]
 
 # the held stock at the cutoff, loaded by `import stock` after the movements: the QA states the store starts with.
-# [id, item, location, date held, quality, qty, reason, reference]
+# [id, item, location, date held, quality, qty, reason, reference, lot_id (optional)]
 held:
-  - [H-VRD-01, RM-COCOA, PLT-BLR, "2026-10-28", quarantine, "30", "COC-2609-A waiting for the supplier's COA", DC/SRC/2627/0412]
+  - [H-VRD-01, RM-COCOA, PLT-BLR, "2026-10-28", quarantine, "30", "COC-2609-A waiting for the supplier's COA", DC/SRC/2627/0412, L-VRD-07]
   - [H-VRD-02, RM-BUTTER, PLT-BLR, "2026-10-27", blocked, "20", "Cold-store door left open; kept for the supplier's inspection", Count 27 Oct]
 
 # the QA decision after the history: the cocoa lot is released once its COA arrives, the butter stays blocked. Worked

@@ -79,6 +79,7 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "risk_score_high_cutoff": "55",
     "currency_preset": "INR",
     "launch_in_focus_mode": "false",
+    "cutover_not_applicable": "false",
     "auto_replenishment": "false",
     "replenishment_department": "",
     "rfq_supplier_count": "3",
@@ -89,7 +90,7 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "score_weight_quality": "20",
     "duplicate_window_days": "14",
 }
-BOOLEAN_SETTINGS = {"launch_in_focus_mode", "auto_replenishment", "assistant_enabled"}
+BOOLEAN_SETTINGS = {"launch_in_focus_mode", "auto_replenishment", "assistant_enabled", "cutover_not_applicable"}
 TEXT_SETTINGS = {"replenishment_department", "sourcing_mode"}
 CURRENCIES = {"INR", "USD", "EUR", "GBP"}
 

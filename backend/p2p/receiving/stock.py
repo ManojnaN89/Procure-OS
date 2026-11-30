@@ -248,15 +248,20 @@ def import_movements(db: Session, dataset: Path, *, actor: Actor = audit.SYSTEM,
                 text(f"insert into stock_movement ({', '.join(cols)}) values ({', '.join(':' + c for c in cols)})"),  # noqa: S608
                 rows,
             )
-        held = _import_held(db, dataset, items, locations, report, kept)
-        lots = _import_lots(db, dataset, items, locations, report, kept)
+        linked_holds = _import_held(db, dataset, items, locations, report, kept)
+        lots = _import_lots(db, dataset, items, locations, report, kept, linked_holds)
         audit.record(
             db,
             actor,
             "stock.import",
             "dataset",
             dataset.name,
-            after={"rows_loaded": len(rows), "held_lots": held, "batches": lots, "rejected": len(report.rejected)},
+            after={
+                "rows_loaded": len(rows),
+                "held_lots": report.loaded.get("stock_held", 0),
+                "batches": lots,
+                "rejected": len(report.rejected),
+            },
         )
         db.commit()
     report.seconds = round(time.monotonic() - started, 2)
@@ -305,6 +310,7 @@ HELD = Table(
         ("qty", "numeric(18,4)"),
         ("reason", "text"),
         ("reference", "text"),
+        ("lot_id", "text"),
     ),
     ("id",),
     (("item_code", "item", "code"), ("location_code", "location", "code")),
@@ -328,14 +334,24 @@ LOTS = Table(
 )
 
 
+def _insert_import_hold(db: Session, row: dict[str, Any]) -> None:
+    db.execute(
+        text(
+            "insert into stock_hold (item_code, location_code, quality, qty, left_qty, reason, reference, "
+            "source, import_id, held_by, held_at) values (:item_code, :location_code, :quality, :qty, :qty, "
+            ":reason, :reference, 'import', :id, 'import', cast(:date as date))"
+        ),
+        row,
+    )
+
+
 def _import_held(
     db: Session, dataset: Path, items: set[str], locations: set[str], report: ImportReport, kept_movements: set[str]
-) -> int:
-    """history/stock_held.csv: lots in the store held in quarantine or blocked at the cutoff. Each is a receipt of that
-    quality and a hold. A hold already decided and its original receipt are kept as they were."""
+) -> dict[str, tuple[int, dict[str, Any]]]:
+    """Import standalone holds and pass the holds that describe an existing lot to the lot importer."""
     path = dataset / "history" / "stock_held.csv"
     if not path.exists():
-        return 0
+        return {}
     db.execute(
         text(
             "delete from stock_hold h where h.source = 'import' and h.closed_at is null and h.left_qty = h.qty "
@@ -347,7 +363,8 @@ def _import_held(
     )
     kept = {r[0] for r in db.execute(text("select import_id from stock_hold where source = 'import'"))}
     loaded = 0
-    for line, row in read_table(path, HELD, report):
+    linked: dict[str, tuple[int, dict[str, Any]]] = {}
+    for line, row in read_table(path, HELD, report, optional=frozenset({"lot_id"})):
         reason = None
         if not row["id"] or row["quality"] not in ("quarantine", "blocked"):
             reason = "id is needed and quality must be quarantine or blocked"
@@ -355,10 +372,15 @@ def _import_held(
             reason = "qty must be more than zero and a reason is needed"
         elif row["item_code"] not in items or row["location_code"] not in locations:
             reason = f"{row['item_code']} at {row['location_code']} is not a known item and place"
+        elif row.get("lot_id") in linked:
+            reason = f"{row['lot_id']} already has a held row"
         if reason:
             report.rejected.append(Problem("stock_held", line, reason))
             continue
         if _kept_history("stock_held", line, row["id"], kept_movements, report):
+            continue
+        if lot_id := row.get("lot_id"):
+            linked[lot_id] = (line, row)
             continue
         db.execute(
             text(
@@ -369,29 +391,25 @@ def _import_held(
              "r": row["reference"], "k": row["quality"]},
         )  # fmt: skip
         if row["id"] not in kept:
-            db.execute(
-                text(
-                    "insert into stock_hold (item_code, location_code, quality, qty, left_qty, reason, reference, "
-                    "source, import_id, held_by, held_at) values (:i, :l, :k, :q, :q, :why, :r, 'import', :id, "
-                    "'import', cast(:d as date))"
-                ),
-                {"i": row["item_code"], "l": row["location_code"], "k": row["quality"], "q": row["qty"],
-                 "why": row["reason"], "r": row["reference"], "id": row["id"], "d": row["date"]},
-            )  # fmt: skip
+            _insert_import_hold(db, row)
         loaded += 1
     report.loaded["stock_held"] = loaded
-    return loaded
+    return linked
 
 
 LOT_STATE = {"released": "usable", "quarantine": "quarantine", "blocked": "blocked"}
 
 
 def _import_lots(
-    db: Session, dataset: Path, items: set[str], locations: set[str], report: ImportReport, kept_movements: set[str]
+    db: Session,
+    dataset: Path,
+    items: set[str],
+    locations: set[str],
+    report: ImportReport,
+    kept_movements: set[str],
+    linked_holds: dict[str, tuple[int, dict[str, Any]]],
 ) -> int:
-    """history/stock_lots.csv: the batches the store holds at the cutoff, with their manufacturing and expiry dates. Each
-    is one `stock_lot` (no receipt: it is the opening balance this dataset brings), a receipt movement into that batch
-    of the quality its state names, and, for a batch waiting for a quality decision, the hold that decision closes.
+    """Import one receipt movement per batch. A linked held row supplies the details of the batch's quality hold.
     A batch the platform has already used is left alone: only the import's own batches are loaded again."""
     db.execute(
         text(
@@ -402,11 +420,10 @@ def _import_lots(
         )
     )
     path = dataset / "history" / "stock_lots.csv"
-    if not path.exists():
-        return 0
+    rows = read_table(path, LOTS, report) if path.exists() else []
     kept = {r[0] for r in db.execute(text("select import_id from stock_hold where source = 'import'"))}
     loaded = 0
-    for line, row in read_table(path, LOTS, report):
+    for line, row in rows:
         reason = None
         if not row["id"] or not row["batch_no"]:
             reason = "id and batch_no are needed"
@@ -421,7 +438,24 @@ def _import_lots(
         if reason:
             report.rejected.append(Problem("stock_lots", line, reason))
             continue
-        if _kept_history("stock_lots", line, f"{row['id']}-R", kept_movements, report):
+        linked = linked_holds.pop(row["id"], None)
+        hold = None
+        if linked:
+            held_line, hold = linked
+            if (
+                any(hold[key] != row[key] for key in ("item_code", "location_code", "qty"))
+                or hold["quality"] != LOT_STATE[row["state"]]
+            ):
+                report.rejected.append(
+                    Problem("stock_held", held_line, f"{row['id']}: item, place, quantity or quality differs")
+                )
+                hold = None
+        hold_id = hold["id"] if hold else row["id"]
+        # Re-imports use the hold's import ID to keep the original movement after a quality decision.
+        movement_id = f"{hold_id}-R"
+        if _kept_history("stock_lots", line, movement_id, kept_movements, report) or (
+            hold and _kept_history("stock_lots", line, f"{row['id']}-R", kept_movements, report)
+        ):
             continue
         lot_id = db.execute(
             text(
@@ -444,36 +478,35 @@ def _import_lots(
                 "lot_id) values (:id, :i, :l, cast(:d as date), 'receipt', :q, :r, 'import', :k, :lot)"
             ),
             {
-                "id": f"{row['id']}-R",
+                "id": movement_id,
                 "i": row["item_code"],
                 "l": row["location_code"],
-                "d": row["expiry_date"] or row["mfg_date"] or "2026-10-31",
+                "d": hold["date"] if hold else row["expiry_date"] or row["mfg_date"] or "2026-10-31",
                 "q": row["qty"],
                 "r": row["batch_no"],
                 "k": LOT_STATE[row["state"]],
                 "lot": lot_id,
             },
         )
-        if row["state"] != "released" and row["id"] not in kept:
-            db.execute(
-                text(
-                    "insert into stock_hold (item_code, location_code, quality, qty, left_qty, reason, reference, "
-                    "source, import_id, held_by, held_at) values (:i, :l, :k, :q, :q, :why, :r, 'import', :id, "
-                    "'import', cast(:d as date))"
-                ),
-                {
-                    "i": row["item_code"],
-                    "l": row["location_code"],
-                    "k": LOT_STATE[row["state"]],
-                    "q": row["qty"],
-                    "why": f"Batch {row['batch_no']} waiting for the quality decision",
-                    "r": row["batch_no"],
-                    "id": row["id"],
-                    "d": row["mfg_date"] or "2026-10-31",
+        if row["state"] != "released" and hold_id not in kept:
+            _insert_import_hold(
+                db,
+                hold
+                or {
+                    **row,
+                    "quality": LOT_STATE[row["state"]],
+                    "reason": f"Batch {row['batch_no']} waiting for the quality decision",
+                    "reference": row["batch_no"],
+                    "date": row["mfg_date"] or "2026-10-31",
                 },
             )
+        if hold:
+            report.loaded["stock_held"] += 1
         loaded += 1
-    report.loaded["stock_lots"] = loaded
+    for lot, (line, _) in linked_holds.items():
+        report.rejected.append(Problem("stock_held", line, f"{lot}: no valid lot in stock_lots"))
+    if path.exists():
+        report.loaded["stock_lots"] = loaded
     return loaded
 
 

@@ -17,10 +17,12 @@ acceptor a maker: the purchase manager accepts and then approves. Three rules ar
 notice each.
 """
 
+from contextlib import ExitStack
 from datetime import timedelta
 from decimal import Decimal
 from typing import Any
 
+import env
 import lib
 from lib import D, Outcome, rows
 from sqlalchemy import text
@@ -82,13 +84,14 @@ def price_rise_person() -> str:
 class Shop:
     """The demo company with logins for the people the eval acts as, and a way to make orders at a chosen value."""
 
-    def __init__(self) -> None:
+    def __init__(self, cleanup: ExitStack) -> None:
         from p2p.agents import autonomy
         from p2p.platform import sod, users
 
         self.box = lib.capture_mail()
         self.world = lib.build_world("e53", with_stock=False)
         self.db, self.slug = self.world.db, self.world.slug
+        cleanup.callback(self.db.close)
         self.pm, self.director = person_for("purchase_manager"), person_for("director")
         self.buyer = next(r["buyer_user"] for r in rows("master", "category") if r["code"] == CATEGORY)
         own = f"buyer.{self.slug}@eval.example"  # the category's buyer, as a person with a buyer's login
@@ -256,12 +259,22 @@ class Shop:
         return dict(self.db.execute(text("select * from po_change where id = :i"), {"i": cid}).mappings().one())
 
 
-def run(ctx: lib.Ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
+def run(ctx: lib.Ctx) -> Outcome:
+    from p2p.platform import mail
+
+    env.forget_tenants("e53")
+    with ExitStack() as cleanup:
+        cleanup.callback(env.forget_tenants, "e53")
+        cleanup.callback(setattr, mail, "send_email", mail.send_email)
+        return _run(ctx, cleanup)
+
+
+def _run(ctx: lib.Ctx, cleanup: ExitStack) -> Outcome:  # noqa: C901 - one scenario, step by step
     from p2p.orders import confirmation, workflow
     from p2p.platform import proposals
 
     out = Outcome(True)
-    shop = Shop()
+    shop = Shop(cleanup)
     db, pm, director, buyer = shop.db, shop.pm, shop.director, shop.buyer
 
     def with_code(no: str, who: str) -> str:

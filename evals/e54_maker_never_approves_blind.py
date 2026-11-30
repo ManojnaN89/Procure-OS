@@ -19,6 +19,7 @@ the maker rule and not a missing permission).
 
 import re
 import tempfile
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
@@ -157,14 +158,16 @@ class Case:
 
 
 def run(ctx: Any) -> Outcome:
+    from p2p.platform import mail
+
     env.forget_tenants("e54")
-    try:
-        return _run(ctx)
-    finally:
-        env.forget_tenants("e54")
+    with ExitStack() as cleanup:
+        cleanup.callback(env.forget_tenants, "e54")
+        cleanup.callback(setattr, mail, "send_email", mail.send_email)
+        return _run(ctx, cleanup)
 
 
-def _run(ctx: Any) -> Outcome:
+def _run(ctx: Any, cleanup: ExitStack) -> Outcome:
     from fastapi.testclient import TestClient
     from p2p.main import app
     from p2p.platform import demo, routing, users, worker
@@ -173,6 +176,7 @@ def _run(ctx: Any) -> Outcome:
     out = Outcome(True)
     box = lib.capture_mail()
     client = TestClient(app)
+    cleanup.callback(client.close)
     folder = Path(tempfile.mkdtemp(prefix="e54_"))
     dataset, credentials = folder / "dataset", folder / "credentials"
     slug = env.slug("e54")
@@ -180,6 +184,7 @@ def _run(ctx: Any) -> Outcome:
         demo.company("apex"), dataset, credentials=credentials, slug=slug
     )
     db = Session(routing.engine_for(slug))
+    cleanup.callback(db.close)
     profile = yaml.safe_load(
         (lib.ROOT / "datagen" / "catalog" / "apex" / "company.yaml").read_text(
             encoding="utf-8"
@@ -239,7 +244,7 @@ def _run(ctx: Any) -> Outcome:
     def work() -> None:
         db.commit()
         for _ in range(60):
-            if not worker.run_once():
+            if not worker.run_once(tenant=slug):
                 break
         db.rollback()
 
@@ -1338,5 +1343,4 @@ def _run(ctx: Any) -> Outcome:
     out.passed = out.passed and not any(
         f.severity in ("high", "medium") for f in out.findings
     )
-    db.close()
     return out

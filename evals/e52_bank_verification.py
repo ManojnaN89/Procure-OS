@@ -16,6 +16,7 @@ each.
 
 import csv
 import io
+from contextlib import ExitStack
 from datetime import UTC, datetime, time, timedelta
 from decimal import Decimal
 from typing import Any
@@ -54,7 +55,17 @@ def masked(number: str) -> str:
     return "****" + number[-4:]
 
 
-def run(ctx: lib.Ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
+def run(ctx: lib.Ctx) -> Outcome:
+    from p2p.platform import mail
+
+    env.forget_tenants("e52")
+    with ExitStack() as cleanup:
+        cleanup.callback(env.forget_tenants, "e52")
+        cleanup.callback(setattr, mail, "send_email", mail.send_email)
+        return _run(ctx, cleanup)
+
+
+def _run(ctx: lib.Ctx, cleanup: ExitStack) -> Outcome:  # noqa: C901 - one scenario, step by step
     from p2p.invoices import runs  # block 12 moved the run service here (its spec 7.3: E52 keeps passing)
     from p2p.main import app
     from p2p.masters import suppliers
@@ -64,6 +75,8 @@ def run(ctx: lib.Ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
     lib.capture_mail()
     world = lib.build_world("e52", with_stock=False)
     db, slug, client = world.db, world.slug, TestClient(app)
+    cleanup.callback(db.close)
+    cleanup.callback(client.close)
     buyer, finance, approver = world.logins["Buyer"], world.logins["Finance"], world.logins["Approver"]
     finance2 = users.create_user(slug, f"finance2.{slug}@eval.example", lib.PASSWORD, "Second Finance", "Finance")
     hdr = {r: world.headers(r) for r in ("Buyer", "Finance", "Approver")}
@@ -266,7 +279,6 @@ def run(ctx: lib.Ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
             out.find("high", f"verifying by {name}: answered {got}, expected {want}")
     if any(account_of(c)["verified"] for c in unverified):
         out.find("high", "a refused verification left an account verified")
-    tenants.drop_tenant(other)
 
     done = {}
     for code, method in ((by_buyer, methods[0]), (by_finance2, methods[-1])):

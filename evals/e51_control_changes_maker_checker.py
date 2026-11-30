@@ -17,6 +17,7 @@ own access, roles, limits, login or manager. Four rules are broken on purpose an
 
 import tempfile
 from collections.abc import Callable
+from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import date, timedelta
 from pathlib import Path
@@ -51,14 +52,16 @@ class Case:
 
 
 def run(ctx: lib.Ctx) -> Outcome:
-    env.forget_tenants("e51")  # left by an earlier run that stopped half way (the demo logins are unique)
-    try:
-        return _run(ctx)
-    finally:
-        env.forget_tenants("e51")
+    from p2p.platform import mail
+
+    env.forget_tenants("e51")
+    with ExitStack() as cleanup:
+        cleanup.callback(env.forget_tenants, "e51")
+        cleanup.callback(setattr, mail, "send_email", mail.send_email)
+        return _run(ctx, cleanup)
 
 
-def _run(ctx: lib.Ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
+def _run(ctx: lib.Ctx, cleanup: ExitStack) -> Outcome:  # noqa: C901 - one scenario, step by step
     from fastapi.testclient import TestClient
     from sqlalchemy.orm import Session
 
@@ -73,7 +76,9 @@ def _run(ctx: lib.Ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
     folder = Path(tempfile.mkdtemp(prefix="e51_"))
     demo.reset_company(demo.company("apex"), folder / "dataset", credentials=None, slug=slug)
     db = Session(routing.engine_for(slug))
+    cleanup.callback(db.close)
     client = TestClient(app)
+    cleanup.callback(client.close)
     who = {"admin": "Admin", "admin2": "Admin", "director": "Approver", "buyer": "Buyer", "planthead": "Approver",
            "store": "Store", "ap": "AP"}  # fmt: skip
     uid = {k: int(users.user_id_by_email(slug, f"{k}@{DOMAIN}") or 0) for k in who}

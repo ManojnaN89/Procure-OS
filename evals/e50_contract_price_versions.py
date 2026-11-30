@@ -17,6 +17,7 @@ none of it. Two rules are broken on purpose and the eval must notice each.
 
 import csv
 import tempfile
+from contextlib import ExitStack
 from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -84,14 +85,16 @@ def in_force(prices: list[dict[str, Any]], item: str, day: date, activated: bool
 
 
 def run(ctx: lib.Ctx) -> Outcome:
-    env.forget_tenants("e50")  # left by an earlier run that stopped half way (the demo logins are unique)
-    try:
-        return _run(ctx)
-    finally:
-        env.forget_tenants("e50")
+    from p2p.platform import mail
+
+    env.forget_tenants("e50")
+    with ExitStack() as cleanup:
+        cleanup.callback(env.forget_tenants, "e50")
+        cleanup.callback(setattr, mail, "send_email", mail.send_email)
+        return _run(ctx, cleanup)
 
 
-def _run(ctx: lib.Ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
+def _run(ctx: lib.Ctx, cleanup: ExitStack) -> Outcome:  # noqa: C901 - one scenario, step by step
     from fastapi.testclient import TestClient
     from p2p.agents import intake
     from p2p.approvals import workflow as approvals
@@ -109,7 +112,9 @@ def _run(ctx: lib.Ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
     folder = Path(tempfile.mkdtemp(prefix="e50_"))
     demo.reset_company(demo.company("apex"), folder / "dataset", credentials=None, slug=slug)
     db = Session(routing.engine_for(slug))
+    cleanup.callback(db.close)
     client = TestClient(app)
+    cleanup.callback(client.close)
     who = ("production", "buyer", "store", "planthead", "purchasemanager", "director")
     uid = {k: int(users.user_id_by_email(slug, f"{k}@{DOMAIN}") or 0) for k in who}
     role = {"production": "Requester", "buyer": "Buyer", "store": "Store"}
