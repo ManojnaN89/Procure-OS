@@ -920,7 +920,8 @@ def _bom(db: Session, actor: Actor, rows: list[dict[str, Any]]) -> list[Outcome]
 
 
 def _text(row: dict[str, Any], name: str) -> str:
-    return str(row.get(name) or "").strip()
+    value = row.get(name)
+    return "" if value is None else str(value).strip()
 
 
 def _quantity(value: str, name: str) -> Decimal:

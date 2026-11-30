@@ -59,6 +59,7 @@ def test_a_broken_sap_snapshot_cannot_advance_stock_freshness_and_retry_replays_
     rejected = shop.sync(entities=["stock"], now=OBSERVED + timedelta(minutes=1))
     state = freshness.state(shop.db, "stock", OBSERVED, connection_id=connection_id, required=True)
     assert state.last_synced_at == OBSERVED
+    assert rejected["entities"]["stock"]["pull_status"] == "failed"
     assert rejected["entities"]["stock"]["stale"]
     sql = text("select on_hand from stock_level where item_code = :c and location_code = 'PLT'")
     assert shop.db.execute(sql, {"c": MATERIAL}).scalar_one() == Decimal(4)
@@ -164,7 +165,6 @@ def test_sap_local_mrp_nets_four_on_hand_against_ten_once(shop: Shop, monkeypatc
     sample["MaterialBOMItem"]["d"]["results"][0]["BillOfMaterialItemQuantity"] = "1"
     sample["A_MatlStkInAcctMod"]["d"]["results"][0]["Material"] = component
     sample["A_PurchaseOrder"]["d"]["results"] = []
-    monkeypatch.setenv("P2P_PINNED_BUSINESS_DATE", OBSERVED.date().isoformat())
     monkeypatch.setattr(autopilot, "stage_mode", lambda db, stage, on: "local" if stage == "mrp" else "off")
     monkeypatch.setattr(autopilot, "may_do", lambda *args, **kwargs: {"allowed": True})
 

@@ -436,7 +436,7 @@
               "BillOfMaterial": "00000021",
               "BillOfMaterialVariant": "01",
               "BillOfMaterialItemNodeNumber": "00000010",
-              "ValidityStartDate": "2026-11-30",
+              "ValidityStartDate": "2026-11-06",
               "BillOfMaterialComponent": "000000000000000124",
               "BillOfMaterialItemQuantity": "2",
               "BillOfMaterialItemUnit": "EA"
