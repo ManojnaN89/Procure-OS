@@ -1,15 +1,18 @@
 """ERP stage routing and sync delivery use the existing tenant and synthetic shop fixtures."""
 
 import json
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
+from unittest.mock import Mock
 
 import pytest
 from sqlalchemy import text
+from sqlalchemy.orm import Session
 from test_erp_sync import OPEN_POS, Shop, _write
 from test_erp_sync import shop as shop
 
 from p2p.agents import autopilot
 from p2p.erp import freshness, jobs, sync
+from p2p.formulas.calendar import business_now, business_today, pin_today, today_is_pinned
 from p2p.platform import audit, worker
 from p2p.platform.sod import user
 
@@ -62,7 +65,7 @@ def test_only_complete_local_syncs_run_mrp_and_duplicate_jobs_do_not_recompute(
     modes = {"mrp": "local", "po": "erp"}
     monkeypatch.setattr(autopilot, "stage_mode", lambda db, stage, on: modes.get(stage, "off"))
     monkeypatch.setattr(autopilot, "may_do", lambda *args, **kwargs: {"allowed": True})
-    now = datetime.now(UTC)
+    now = business_now()
 
     # When a complete run, a duplicate delivery, an ERP-owned run and an off run arrive
     first = shop.sync(now=now)
@@ -192,3 +195,46 @@ def test_a_second_tenant_cannot_read_the_first_tenants_sync_or_threshold(shop: S
         assert other_policy.last_synced_at is None and other_policy.threshold_hours == 48
     finally:
         other.db.close()
+
+
+def test_pinned_day_controls_freshness_age_and_the_next_schedule_slot(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Given a stock snapshot and a versioned daily schedule
+    fresh_db = Mock(spec=Session)
+    observation = Mock()
+    observation.mappings.return_value.first.return_value = {
+        "connection_id": 1,
+        "last_synced_at": datetime(2031, 1, 2, 3, 30, tzinfo=UTC),
+    }
+    threshold = Mock()
+    threshold.mappings.return_value.first.return_value = {"threshold_hours": 24, "revision": 1}
+    fresh_db.execute.side_effect = [observation, threshold, observation, threshold]
+
+    schedule_db = Mock(spec=Session)
+    schedule_db.execute.return_value.mappings.return_value.first.return_value = {
+        "connection_id": 1,
+        "cadence": "daily",
+        "local_time": time(5),
+        "time_zone": "Asia/Kolkata",
+        "revision": 1,
+        "effective_from": date(2031, 1, 1),
+    }
+    monkeypatch.setattr(sync, "_connection", lambda db, connection_id: {"kind": "sftp", "config": {}})
+    enqueue = Mock()
+    monkeypatch.setattr(jobs.worker, "enqueue", enqueue)
+
+    # When the same snapshot and schedule are read on two different pinned days
+    original_day = business_today() if today_is_pinned() else None
+    try:
+        for day, age, stale in ((3, 24, False), (4, 48, True)):
+            pinned = date(2031, 1, day)
+            pin_today(pinned)
+            state = freshness.state(fresh_db, "stock", connection_id=1, required=True)
+            jobs.schedule(schedule_db, "apex", 1)
+
+            # Then freshness uses 09:00 IST and the next 05:00 slot is on the following local day.
+            assert (state.hours_old, state.stale) == (age, stale)
+            assert enqueue.call_args.args[3] == datetime(2031, 1, day, 23, 30, tzinfo=UTC)
+            assert fresh_db.execute.call_args.args[1]["day"] == pinned
+            assert schedule_db.execute.call_args.args[1]["day"] == pinned
+    finally:
+        pin_today(original_day)

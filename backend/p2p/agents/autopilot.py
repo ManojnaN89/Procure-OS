@@ -12,7 +12,7 @@ from fastapi import HTTPException
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from p2p.agents import capabilities
+from p2p.agents import autopilot_owners, capabilities
 from p2p.agents.autopilot_policy import (
     Policy,
     Stage,
@@ -74,6 +74,7 @@ CHECK_OWNERS = {
     "stale_data": "mrp.run",
     "no_budget": "budget.manage",
     "unclear_rule": "admin.rules",
+    **dict.fromkeys(autopilot_owners.BUYER_STOPS, "po.create"),
     "over_limit_request": "request.approve",
     "over_limit_po": "po.approve",
 }
@@ -438,47 +439,9 @@ def _owner_permission(action: str, code: str, facts: Facts) -> str:
         return "request.approve"
     if code == "duplicate":
         return "po.create"
+    if code in autopilot_owners.BUYER_STOPS and action == "rfq.send":
+        return "rfq.send"
     return CHECK_OWNERS.get(code, ACTION_OWNERS.get(action, "po.create"))
-
-
-def _owner(
-    db: Session,
-    tenant: str,
-    action: str,
-    code: str,
-    subject: Facts,
-    facts: Facts,
-    on: date,
-) -> tuple[int | None, str]:
-    from p2p.approvals import rules
-    from p2p.platform import notifications
-
-    permission = _owner_permission(action, code, facts)
-    active = capabilities.active_people(tenant)
-    excluded = {str(person).removeprefix("user:") for person in facts.get("excluded_user_ids", [])}
-    nominated = (facts.get("owners") or {}).get(code, (facts.get("owners") or {}).get(action))
-    needs_named = code in {"over_limit_request", "over_limit_po"} or (
-        code == "duplicate" and permission == "request.approve"
-    )
-    candidates = [uid for uid in active if nominated is None and not needs_named or str(uid) == str(nominated)]
-    for uid in candidates:
-        if str(uid) not in excluded and permissions.can(
-            db, uid, permission, location=subject.get("location"), department=facts.get("department")
-        ):
-            return uid, permission
-    try:
-        chain = rules.resolve_chain(
-            db,
-            ("director",),
-            requester=None,
-            department=facts.get("department"),
-            location=subject.get("location"),
-            on_date=on,
-        )
-        director = notifications.login_of(db, tenant, chain[0].delegate or chain[0].approver)
-    except rules.ApprovalRuleError:
-        director = None
-    return (director if director in active and str(director) not in excluded else None), "admin.settings"
 
 
 def _stop_task(
@@ -492,12 +455,20 @@ def _stop_task(
     reason: str,
     now: datetime,
 ) -> tuple[int | None, int | None, dict[str, str] | None, dict[str, Any]]:
-    who, permission = _owner(db, tenant, action, code, subject, facts, business_date(now))
-    setup = permission == "admin.settings"
+    permission = _owner_permission(action, code, facts)
+    owner = autopilot_owners.resolve(db, tenant, action, code, subject, facts, permission, business_date(now))
+    who, setup = owner.user_id, owner.missing is not None
+    if owner.missing is not None:
+        reason = f"No eligible {owner.missing.replace('_', ' ')} is configured for this case. {reason}"
+        permission = "admin.settings"
     assignment = {
         "permission": permission,
         "department": facts.get("department"),
         "setup_exception": setup,
+        "owner_role": owner.role,
+        "missing_owner_role": owner.missing,
+        "delegate_for": owner.delegate_for,
+        "owner_rule": asdict(owner.rule) if owner.rule else None,
         "excluded_user_ids": _field(facts.get("excluded_user_ids", [])),
     }
     if who is None:
@@ -514,7 +485,18 @@ def _stop_task(
 
     next_action = (facts.get("next_actions") or {}).get(code, facts.get("next_action"))
     if setup:
-        next_action = {"method": "GET", "path": "/api/setup/checklist", "label": "Resolve the missing company role"}
+        next_action = {
+            "method": "GET",
+            "path": f"/api/autopilot/log?case_key={quote(case_key, safe='')}",
+            "label": "Review the missing company role",
+        }
+    elif next_action is None and code in {"over_limit_request", "over_limit_po"}:
+        path = "requisitions" if code == "over_limit_request" else "purchase-orders"
+        next_action = {
+            "method": "POST",
+            "path": f"/api/{path}/{quote(str(subject['ref']), safe='')}/approve",
+            "label": "Review for approval",
+        }
     if (
         not isinstance(next_action, dict)
         or not all(isinstance(next_action.get(key), str) for key in ("method", "path", "label"))
@@ -532,6 +514,7 @@ def _stop_task(
         "subject": _field(subject, "type", "ref", "version", "location"),
         "action": action,
         "next_action": next_action,
+        "reason": reason,
         **assignment,
     }
     title = f"{'Company setup: ' if setup else ''}{action} for {subject['ref']}: {reason}"[:200]
@@ -782,7 +765,9 @@ def may_do(
         outcome, code, reason = prerequisite
     elif policy.trial_mode:
         outcome, code, reason = "trial", "trial_mode", f"Trial: {reason}"
-    elif attempt_key.startswith("retry:") and not _queued_retry_is_current(db, tenant, stop, subject, attempt_key):
+    elif attempt_key.startswith("retry:") and not _queued_retry_is_current(
+        db, tenant, stop, subject, attempt_key, today
+    ):
         outcome, code, reason = "disabled", "retry_superseded", "The authorised retry is no longer current"
     elif stop and stop["reason_code"] in {"autopilot_off", "work_held"} and not attempt_key.startswith("retry:"):
         outcome, code, reason = "stop", "work_held", "This case is held until its owner retries it"
@@ -1084,19 +1069,22 @@ def log_page(
     return {"entries": entries[:limit], "next_after_id": entries[limit - 1]["id"] if len(entries) > limit else None}
 
 
-def _can_retry(db: Session, tenant: str, user_id: int, row: Facts) -> bool:
+def _can_retry(db: Session, tenant: str, user_id: int, row: Facts, on: date) -> bool:
     evidence = row["evidence"]
+    permission = evidence.get("permission", _owner_permission(row["action"], row["reason_code"], evidence))
     return (
         row["assignee_id"] == user_id
         and user_id in capabilities.active_people(tenant)
         and not evidence.get("setup_exception", False)
         and str(user_id) not in {str(uid).removeprefix("user:") for uid in evidence.get("excluded_user_ids", [])}
-        and permissions.can(
+        and autopilot_owners.can_act(
             db,
+            tenant,
             user_id,
-            evidence.get("permission", _owner_permission(row["action"], row["reason_code"], evidence)),
-            location=row["location_code"],
-            department=evidence.get("department"),
+            permission,
+            evidence,
+            row["location_code"],
+            on,
         )
     )
 
@@ -1107,6 +1095,7 @@ def _queued_retry_is_current(
     stop: Facts | None,
     subject: Facts,
     attempt_key: str,
+    on: date,
 ) -> bool:
     if not stop or attempt_key != f"retry:{stop['id']}" or not _same_version(_subject(stop), subject):
         return False
@@ -1122,6 +1111,7 @@ def _queued_retry_is_current(
             tenant,
             assignee,
             {**stop, "assignee_id": assignee},
+            on,
         )
     )
 
@@ -1155,7 +1145,9 @@ def queue_retry(
     current_assignee = db.execute(
         text("select assignee from task where id = :task for update"), {"task": task_id}
     ).scalar()
-    if current_assignee != user_id or not _can_retry(db, tenant, user_id, {**row, "assignee_id": current_assignee}):
+    if current_assignee != user_id or not _can_retry(
+        db, tenant, user_id, {**row, "assignee_id": current_assignee}, business_date(now)
+    ):
         raise HTTPException(404, "Autopilot stop not found")
     policy = policy_in_force(db, business_date(now))
     current = _latest_stop(db, action, subject)
@@ -1201,9 +1193,9 @@ def _run_retry(db: Session, tenant: str, event: events.EventRow) -> None:
     if not current or current["id"] != log_id:
         return
     current_assignee = db.execute(text("select assignee from task where id = :id"), {"id": row["task_id"]}).scalar()
-    if current_assignee != user_id or not _can_retry(db, tenant, user_id, row):
-        return
     now = business_now()
+    if current_assignee != user_id or not _can_retry(db, tenant, user_id, row, business_date(now)):
+        return
     if db.execute(text("select kill_switch from autonomy_global where id = 1")).scalar_one():
         return
     policy = policy_in_force(db, business_date(now))

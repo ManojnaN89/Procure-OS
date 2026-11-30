@@ -9,7 +9,7 @@ The clock decides here, not the business date: freshness is a measurement of age
 """
 
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 
@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 
 from p2p.erp import ownership
 from p2p.erp.base import ENTITIES, LEGACY_ENTITIES
-from p2p.formulas.calendar import business_today
+from p2p.formulas.calendar import business_now, business_today
 from p2p.platform import audit
 from p2p.platform.sod import Actor
 
@@ -133,7 +133,7 @@ def state(
     connection_id: int | None = None,
     required: bool = False,
 ) -> State:
-    now = now or datetime.now(UTC)
+    now = now or business_now()
     row = _row(db, entity) if connection_id is None else _row(db, entity, connection_id=connection_id)
     threshold = Decimal(row["threshold_hours"])
     revision = row.get("revision")

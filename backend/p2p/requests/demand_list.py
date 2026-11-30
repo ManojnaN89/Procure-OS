@@ -401,6 +401,7 @@ def _source_facts(row: dict[str, Any]) -> dict[str, Any]:
             "reorder_point": "replenishment",
         }.get(kind, kind),
         "department": row["department_code"],
+        "requester": row["requester"],
     }
     if kind == "erp_pr":
         facts["erp_entities"] = ["erp_purchase_requests"]

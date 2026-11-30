@@ -3,7 +3,7 @@
 import json
 from collections import defaultdict, deque
 from collections.abc import Mapping
-from datetime import UTC, date, datetime
+from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
@@ -18,7 +18,7 @@ from p2p.erp.entity_import import ImportContext, Outcome
 from p2p.erp.folder import FolderErp
 from p2p.erp.rest import RestErp
 from p2p.erp.simulated import SimulatedErp, enabled_entities
-from p2p.formulas.calendar import business_today
+from p2p.formulas.calendar import business_now, business_today
 from p2p.formulas.money import round_money, to_decimal
 from p2p.masters import bom_import
 from p2p.platform import audit, settings, tenants
@@ -79,27 +79,30 @@ def ensure_connection(
     dataset: Path | None = None,
     name: str | None = None,
     system: str | None = None,
+    exported_at: datetime | None = None,
 ) -> int:
     """The company's ERP connection, made once. Nothing passed: this tenant's own demo dataset, when it has one.
     `name` and `system` label the connection; without them it is called after its connector, never after a demo company."""
     found = db.execute(text("select id, kind, config from erp_connection order by id limit 1")).mappings().first()
     folder = Path(dataset) if dataset is not None else _default_dataset(slug)
+    config = {"dataset": str(folder)} if folder is not None else {}
+    if folder is not None and exported_at is not None:
+        config["exported_at"] = exported_at.isoformat()
     if found is not None:
         # the dataset is the simulated ERP's folder; a real connection's own config is never overwritten by it
         if folder is not None and found["kind"] == "simulated" and not (found["config"] or {}).get("dataset"):
             db.execute(
                 text("update erp_connection set config = cast(:c as jsonb) where id = :i"),
-                {"c": json.dumps({"dataset": str(folder)}), "i": found["id"]},
+                {"c": json.dumps(config), "i": found["id"]},
             )
             audit.record(
                 db, actor, "erp.connection", "erp_connection", found["id"],
-                after={"dataset": str(folder)}, reason="the folder the simulated ERP reads",
+                after=config, reason="the folder the simulated ERP reads",
             )  # fmt: skip
             db.commit()
         _schedule(db, slug, int(found["id"]))
         return int(found["id"])
     shown_name, shown_system = name or DEFAULT_NAME, system or default_system("simulated")
-    config = {"dataset": str(folder)} if folder is not None else {}
     made = db.execute(
         text(
             "insert into erp_connection (name, system, kind, schedule, status, config) "
@@ -319,7 +322,7 @@ def sync(
     connection_id = int(connection["id"])
     system = external_system(connection)
     clock = now
-    now = now or datetime.now(UTC)
+    now = now or business_now()
     if now.utcoffset() is None:
         raise InvalidSync("the observation clock must include a time-zone offset")
     bind = db.get_bind()
@@ -404,7 +407,7 @@ def sync(
                 ),
                 None,
             )
-            finished = clock or datetime.now(UTC)
+            finished = clock or business_now()
             db.execute(
                 text(
                     "update erp_sync_run set status = :s, finished_at = :at, entities = cast(:e as jsonb), "

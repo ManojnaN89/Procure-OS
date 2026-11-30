@@ -37,7 +37,7 @@ from sqlalchemy.orm import Session
 from p2p.agents import autonomy, intake
 from p2p.approvals import workflow as approvals
 from p2p.config import REPO_ROOT
-from p2p.formulas.calendar import business_today
+from p2p.formulas.calendar import business_now, business_today, today_is_pinned
 from p2p.formulas.orders import current_gst_rate
 from p2p.formulas.words import count
 from p2p.masters.importer import ImportReport, import_masters
@@ -406,7 +406,14 @@ def sync_from_erp(
     from p2p.erp import sync as erp_sync  # noqa: PLC0415 - the connector package is loaded only when the demo uses it
 
     actor = user(_person(db, slug, "admin"))
-    connection = erp_sync.ensure_connection(db, actor, dataset=folder, name=erp_name, system=erp_system)
+    connection = erp_sync.ensure_connection(
+        db,
+        actor,
+        dataset=folder,
+        name=erp_name,
+        system=erp_system,
+        exported_at=business_now() if today_is_pinned() else None,
+    )
     return erp_sync.sync(db, actor, connection_id=connection, trigger="demo reset")
 
 

@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from p2p.agents import autopilot
 from p2p.erp import freshness, ownership
 from p2p.erp import sync as syncing
-from p2p.formulas.calendar import business_today
+from p2p.formulas.calendar import business_now, business_today
 from p2p.mrp import service as mrp
 from p2p.platform import audit, routing, worker
 from p2p.platform.sod import Actor
@@ -181,7 +181,7 @@ def schedule(db: Session, tenant: str, connection_id: int, now: datetime | None 
     if not _enabled(connection):
         return None
     active = policy(db, connection_id)
-    return _queue(tenant, active, _slot(now or datetime.now(UTC), active, inclusive=True))
+    return _queue(tenant, active, _slot(now or business_now(), active, inclusive=True))
 
 
 @worker.register(JOB)

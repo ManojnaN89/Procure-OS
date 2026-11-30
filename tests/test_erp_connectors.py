@@ -10,6 +10,8 @@ folder-drop or API connection gets one morning job; the simulated ERP never does
 import csv
 import hashlib
 import json
+import os
+import shutil
 import uuid
 from collections.abc import Iterator
 from datetime import UTC, date, datetime, time
@@ -26,6 +28,7 @@ from p2p.erp.base import ENTITIES, LEGACY_ENTITIES
 from p2p.erp.folder import FolderErp
 from p2p.erp.rest import RestErp
 from p2p.erp.simulated import SimulatedErp, read_rows
+from p2p.formulas.calendar import business_now
 from p2p.platform import routing, tenants, users, worker
 from p2p.platform.sod import user
 
@@ -86,7 +89,14 @@ class Shop:
 
 
 @pytest.fixture
-def shop(control_db: str, monkeypatch: pytest.MonkeyPatch) -> Iterator[Shop]:
+def shop(control_db: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[Shop]:
+    if APEX.is_dir():
+        # A legacy snapshot uses file modification times as its export timestamps.
+        snapshot = shutil.copytree(APEX, tmp_path / "apex-erp")
+        stamp = business_now().timestamp()
+        for export in snapshot.glob("*.csv"):
+            os.utime(export, (stamp, stamp))
+        monkeypatch.setitem(globals(), "APEX", snapshot)
     monkeypatch.setattr(autopilot, "stage_mode", lambda db, stage, on: "erp")
     made = Shop()
     yield made

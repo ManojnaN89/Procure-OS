@@ -164,8 +164,8 @@ def submit(
     noted = over or any(c.check.status == "warn" for c in checks)
     if require_human or over and rule.is_automatic and _requires_budget(db):
         # a request that is over budget never approves itself: it goes to the first rule above the automatic band
-        while rule.is_automatic:
-            rule = rules.find_rule(db, "request", rule.max_value + Decimal("0.01"), today, **where)
+        if rule.is_automatic:
+            rule = rules.human_rule(db, "request", rule.max_value + Decimal("0.01"), today, **where)
         if over:
             budget_note += " It cannot approve itself, so it goes to a person."
     db.execute(
@@ -355,14 +355,30 @@ def submit_autopilot(
     except rules.ApprovalRuleError:
         route_facts = [{"resolved": False, "ref": "request_approval"}]
     budget_facts = [
-        {"ref": c.holder, "available": c.check.available, "taxable": c.check.requested, "locked": locked}
+        {
+            "ref": c.holder,
+            "level": c.level,
+            "cost_centres": list(c.cost_centres),
+            "location": c.location,
+            "department": c.department,
+            "available": c.check.available,
+            "taxable": c.check.requested,
+            "locked": locked,
+        }
         for c in checks
     ]
     facts = {
         **source_facts,
         "request_taxable": taxable,
+        "requester": req["requester"],
+        "department": req["department_code"],
+        "category": category_rows[0][0] if len(category_rows) == 1 else None,
+        "spend_type": spend,
+        "approval_value": Decimal(req["total_value"]),
         "rules": route_facts,
-        "budget": budget_facts if covered else {"available": None, "taxable": taxable, "locked": locked},
+        "budget": budget_facts
+        if budget_facts and taxable_row.priced
+        else {"available": None, "taxable": taxable, "locked": locked},
     }
     decision = autopilot.may_do(
         db,

@@ -23,6 +23,7 @@ from test_erp_sync import BOM, ITEMS, OPEN_POS, PLAN, STOCK, Shop
 from p2p.erp import external_ref, freshness, outbound, ownership, sync, uom
 from p2p.erp.base import Document, PostingUnsupported
 from p2p.erp.rest import RestErp
+from p2p.formulas.calendar import business_now
 from p2p.main import app
 from p2p.orders import versions
 from p2p.platform import routing, users
@@ -234,10 +235,10 @@ def test_stale_erp_data_pauses_the_automatic_steps(shop: Shop) -> None:
 
     shop.db.execute(
         text(
-            "update erp_sync_observation set last_synced_at = now() - interval '40 hours' "
+            "update erp_sync_observation set last_synced_at = :exported_at "
             "where connection_id = :connection and entity = 'stock'"
         ),
-        {"connection": connection_id},
+        {"connection": connection_id, "exported_at": business_now() - timedelta(hours=40)},
     )
     shop.db.commit()
     late = freshness.state(shop.db, "stock")

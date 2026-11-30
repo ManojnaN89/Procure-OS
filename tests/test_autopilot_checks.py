@@ -356,3 +356,165 @@ def test_payment_invoice_block_and_autopilot_only_actions_cannot_be_unlocked_by_
         assert not autonomy.gate(company.db, action, value=D("1"), confidence=1.0).allowed
     for action in ("payment.record", "invoice.release_block", "supplier.verify_bank"):
         assert decide(company, action).reason_code == "action_locked"
+
+
+def _named_person(company, code, designation, role, *, manager=None, location=None, department=None):
+    email = f"{code.lower()}-{company.slug}@test.example"
+    login = users.create_user(company.slug, email, "synthetic password", designation, role)
+    company.db.execute(
+        text(
+            "insert into org_user (code, name, designation, manager_code, email, active) "
+            "values (:code, :name, :name, :manager, :email, true)"
+        ),
+        {"code": code, "name": designation, "manager": manager, "email": email},
+    )
+    if location or department:
+        company.db.execute(
+            text("update user_role set scope_location = :location, scope_department = :department where user_id = :id"),
+            {"id": login, "location": location, "department": department},
+        )
+    company.db.commit()
+    return login
+
+
+def _owner_role(company, code, designation):
+    company.db.execute(
+        text(
+            "insert into approver_role (role, source, value) values (:code, 'designation', :value) "
+            "on conflict (role) do update set source = excluded.source, value = excluded.value"
+        ),
+        {"code": code, "value": designation},
+    )
+    company.db.commit()
+
+
+@pytest.mark.parametrize(
+    "code,role,grant,mutations,action",
+    [
+        ("stale_data", "planner", "Planner", {"requires_erp": True, "freshness": []}, "po.issue"),
+        (
+            "duplicate",
+            "buyer",
+            "Buyer",
+            {"requires_erp": True, "freshness": FRESH, "source_kind": "erp_pr", "duplicates": ["PR-existing"]},
+            "request.create",
+        ),
+        ("no_budget", "budget_owner", "Finance", {"budget": {**BUDGET, "locked": True}}, "po.issue"),
+        ("supplier_ineligible", "buyer", "Buyer", {"supplier": []}, "rfq.send"),
+        ("contract_no_room", "buyer", "Buyer", {"contract": {**CONTRACT, "draw_qty": D("10.001")}}, "po.issue"),
+        ("price_jump", "buyer", "Buyer", {"price": [{**PRICE[0], "proposed_unit_price": D("111")}]}, "po.issue"),
+        (
+            "too_few_quotes",
+            "buyer",
+            "Buyer",
+            {"buying_route": "quotation", "quotes": [{**QUOTES[0], "qualifying_count": 1}]},
+            "po.issue",
+        ),
+        ("daily_cap", "buyer", "Buyer", {}, "po.issue"),
+        ("unclear_rule", "rules_admin", "Admin", {"rules": [{"resolved": False, "ref": "missing"}]}, "po.issue"),
+    ],
+)
+def test_stop_names_the_person_for_its_check_and_case_scope(company, code, role, grant, mutations, action):
+    # Given an earlier named person outside the case and the designated person in scope
+    _named_person(company, "A-OTHER", "Named owner", grant, location="OTHER", department="PUR")
+    assigned = _named_person(company, "Z-SCOPE", "Named owner", grant, location="CASE", department="PUR")
+    _owner_role(company, role, "Named owner")
+    activate(company, daily_cap_count=0 if code == "daily_cap" else 20)
+    # When this check stops its transition, then the person in scope gets the one task and button.
+    stopped = decide(company, action, {**PO, **mutations, "department": "PUR"}, subject={**SUBJECT, "location": "CASE"})
+    assert (stopped.reason_code, stopped.assignee_id) == (code, assigned)
+    task = company.db.execute(text("select payload from task where id = :id"), {"id": stopped.task_id}).scalar_one()
+    assert task["owner_role"] == role and not task["setup_exception"]
+    assert task["next_action"] == stopped.next_action
+    assert set(task["next_action"]) == {"method", "path", "label"}
+
+
+def test_manual_duplicate_goes_to_the_requesters_named_managers_current_deputy(company):
+    # Given a requester, their manager, and an approval deputy covering the business date
+    _named_person(company, "MGR", "Requester's manager", "Approver", location="CASE")
+    requester = _named_person(company, "ASK", "Requester", "Requester", manager="MGR")
+    deputy = _named_person(company, "DEP", "Current deputy", "Approver", location="HOME")
+    company.db.execute(
+        text(
+            "insert into delegation (from_user, to_user, start_date, end_date, covers) "
+            "values ('MGR', 'DEP', :day, :day, array['approvals'])"
+        ),
+        {"day": TODAY},
+    )
+    company.db.commit()
+    activate(company)
+    # When manual demand duplicates an open request, then the deputy takes the manager's scoped task.
+    stopped = decide(
+        company,
+        "request.create",
+        {"source_kind": "manual", "requester": "ASK", "duplicates": ["PR-existing"], "excluded_user_ids": [requester]},
+        subject={"type": "pr", "ref": "PR-dup", "location": "CASE", "version": 1},
+    )
+    assert (stopped.reason_code, stopped.assignee_id) == ("duplicate", deputy)
+    headers = company.h(deputy, "Approver")
+    path = f"/api/autopilot/stops/{stopped.task_id}/retry"
+    reply = client.post(path, headers=headers, json={"log_id": stopped.log_id, "reason": "Reviewed duplicate"})
+    assert reply.status_code == 202
+    company.db.execute(text("delete from delegation where from_user = 'MGR'"))
+    company.db.commit()
+    assert client.post(path, headers=headers, json={"log_id": stopped.log_id, "reason": "Retry"}).status_code == 404
+
+
+@pytest.mark.parametrize("document,action", [("request", "request.approve"), ("po", "po.issue")])
+def test_over_limit_case_routes_to_the_scoped_human_approval_band(company, document, action):
+    # Given an automatic band and a higher human band with a named in-scope approver
+    assigned = _named_person(company, "TIER", "Tier approver", "Approver", department="PUR")
+    _owner_role(company, "tier", "Tier approver")
+    company.db.execute(
+        text("""
+            insert into approval_rule (rule_code, document, min_value, max_value, department_code, category_code,
+                                       spend_type, approver_chain, version, effective_from)
+            values ('AP-AUTO', :doc, 0, 60000.00, 'PUR', 'ANY', 'ANY', 'auto', 1, :day),
+                   ('AP-HUMAN', :doc, 60000.01, 90000.00, 'PUR', 'ANY', 'ANY', 'tier', 2, :day)
+        """),
+        {"doc": document, "day": TODAY},
+    )
+    company.db.commit()
+    activate(company)
+    # When the case exceeds the Autopilot limit without a named owner, then the approval band supplies its person.
+    stopped = decide(
+        company,
+        action,
+        {**PO, f"{document}_taxable": D("50000.01"), "department": "PUR", "source_kind": "mrp"},
+        subject={"type": document, "ref": f"{document}-tier", "version": 1},
+    )
+    assert (stopped.reason_code, stopped.assignee_id) == (f"over_limit_{document}", assigned)
+    payload = company.db.execute(text("select payload from task where id = :id"), {"id": stopped.task_id}).scalar_one()
+    assert payload["owner_rule"]["code"] == "AP-HUMAN" and payload["owner_rule"]["version"] == 2
+    assert not payload["setup_exception"]
+
+
+def test_director_fallback_task_explains_the_unstaffed_role(company):
+    # Given a buyer role configured to a designation with no active login
+    _owner_role(company, "buyer", "Vacant buyer")
+    activate(company)
+    # When an invite stops, then the director receives the setup task and the missing role is named.
+    stopped = decide(company, "rfq.send", {"supplier": []}, subject={"type": "rfq", "ref": "RFQ-setup"})
+    assert stopped.assignee_id == company.director
+    task = company.db.execute(text("select title, payload from task where id = :id"), {"id": stopped.task_id}).one()
+    assert "No eligible buyer" in task.title
+    assert task.payload["setup_exception"] and task.payload["missing_owner_role"] == "buyer"
+    assert stopped.next_action["path"] == "/api/autopilot/log?case_key=case"
+
+
+def test_budget_stop_uses_the_cost_centre_owner(company):
+    # Given two finance users and a budget charged to a cost centre owned by the second one
+    _named_person(company, "FIN-EARLY", "Finance reviewer", "Finance")
+    owner = _named_person(company, "CC-OWNER", "Cost centre owner", "Finance", department="PUR")
+    company.db.execute(
+        text(
+            "insert into cost_centre (code, name, department_code, owner_user, active) "
+            "values ('CC', 'Purchasing', 'PUR', 'CC-OWNER', true)"
+        )
+    )
+    company.db.commit()
+    activate(company)
+    # When the cost centre lacks one paisa, then its owner receives the budget stop.
+    budget = {**BUDGET, "available": D("4999.99"), "level": "cost_centre", "cost_centres": ["CC"]}
+    stopped = decide(company, facts={**PO, "department": "PUR", "budget": [budget]})
+    assert (stopped.reason_code, stopped.assignee_id) == ("no_budget", owner)

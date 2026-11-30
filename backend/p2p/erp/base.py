@@ -14,6 +14,8 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Literal
 
+from p2p.formulas.calendar import business_now
+
 FILES = {
     "plants": "plant.csv",
     "store_locations": "store_location.csv",
@@ -82,7 +84,7 @@ class PostingUnsupported(Exception):
 
 def checked_at() -> str:
     """The moment a connection was tested, as the screen shows it."""
-    return datetime.now(UTC).isoformat(timespec="seconds")
+    return business_now().astimezone(UTC).isoformat(timespec="seconds")
 
 
 class ErpConnector(ABC):

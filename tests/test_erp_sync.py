@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session
 from p2p.agents import autopilot
 from p2p.erp import sync
 from p2p.erp.simulated import SimulatedErp
+from p2p.formulas.calendar import business_now
 from p2p.main import app
 from p2p.mrp import service as mrp_service
 from p2p.platform import routing, tenants, users
@@ -185,7 +186,9 @@ class Shop:
             self.slug, f"admin{uuid.uuid4().hex[:6]}@example.com", PASSWORD, "Admin Person", "Admin"
         )
         self.folder = _write(folder)
-        self.connection = sync.ensure_connection(self.db, user(self.admin), dataset=self.folder)
+        self.connection = sync.ensure_connection(
+            self.db, user(self.admin), dataset=self.folder, exported_at=business_now()
+        )
 
     def sync(self, **kwargs: Any) -> dict[str, Any]:
         return sync.sync(self.db, user(self.admin), **kwargs)

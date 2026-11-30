@@ -15,6 +15,7 @@ How rows combine (D36):
    first). Added to an automatic band, the chain becomes just the added roles.
 """
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
@@ -175,13 +176,32 @@ def _one(db: Session, sql: str, **params: Any) -> str | None:
     return str(row[0]) if row and row[0] is not None else None
 
 
-def _person_for_role(
-    db: Session, role: str, requester: str | None, department: str | None, location: str | None
+def human_rule(db: Session, document: str, value: Decimal, on_date: date, **scope: Any) -> ApprovalRule:
+    """Find the applicable human band, moving above an automatic band if necessary."""
+    rule = find_rule(db, document, value, on_date, **scope)
+    while rule.is_automatic:
+        rule = find_rule(db, document, rule.max_value + Decimal("0.01"), on_date, **scope)
+    return rule
+
+
+def role_configured(db: Session, role: str) -> bool:
+    return db.execute(text("select 1 from approver_role where role = :r"), {"r": role}).first() is not None
+
+
+def resolve_role(
+    db: Session,
+    role: str,
+    *,
+    requester: str | None = None,
+    department: str | None = None,
+    location: str | None = None,
+    eligible: Callable[[str], bool] | None = None,
+    default_source: str | None = None,
 ) -> str:
     row = db.execute(text("select source, value from approver_role where role = :r"), {"r": role}).first()
-    if row is None:
+    if row is None and default_source is None:
         raise ApprovalRuleError(f"the role '{role}' used by the approval rule is not defined in approver_role")
-    source, value = row
+    source, value = row if row is not None else (default_source, None)
     person: str | None = None
     if source == "requester_manager":
         if requester:
@@ -195,20 +215,25 @@ def _person_for_role(
     elif source == "location_head":
         person = _one(db, "select head_user from location where code = :c", c=location) if location else None
     elif source == "designation":
-        person = _one(db, "select code from org_user where designation = :d and active order by code limit 1", d=value)
-    if person is None:
+        people = db.execute(
+            text("select code from org_user where designation = :d and active order by code"), {"d": value}
+        ).scalars()
+        person = next((str(code) for code in people if eligible is None or eligible(str(code))), None)
+    if person is None or (eligible is not None and not eligible(person)):
         raise ApprovalRuleError(f"cannot find who '{role}' is for this request ({source}); check the organisation data")
     return person
 
 
-def deputy_on(db: Session, person: str, on_date: date) -> str | None:
+def deputy_on(db: Session, person: str, on_date: date, *, cover: str | None = None) -> str | None:
     """Who stands in for a person on a date (a delegation in force), if anyone."""
     return _one(
         db,
         "select to_user from delegation where from_user = :p and start_date <= :d "
-        "and (end_date is null or end_date >= :d) order by start_date desc, id desc limit 1",
+        "and (end_date is null or end_date >= :d) and (cast(:cover as text) is null or :cover = any(covers)) "
+        "order by start_date desc, id desc limit 1",
         p=person,
         d=on_date,
+        cover=cover,
     )
 
 
@@ -222,6 +247,7 @@ def resolve_chain(
     location: str | None = None,
     sources: tuple[Source, ...] = (),
     exclude: frozenset[str] = frozenset(),
+    eligible: Callable[[str], bool] | None = None,
 ) -> list[Step]:
     """Turn the roles of a chain into people, in order.
 
@@ -232,7 +258,14 @@ def resolve_chain(
     never = exclude | ({requester} if requester else set())
     steps: list[Step] = []
     for n, role in enumerate(roles):
-        person = _person_for_role(db, role, requester, department, location)
+        person = resolve_role(
+            db,
+            role,
+            requester=requester,
+            department=department,
+            location=location,
+            eligible=eligible,
+        )
         if person in never or (steps and steps[-1].approver == person):
             continue
         delegate = deputy_on(db, person, on_date)
