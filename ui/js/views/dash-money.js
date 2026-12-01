@@ -118,13 +118,19 @@
     return params ? actionLink(chart.extraLink.label, href(chart.route, params)) : "";
   }
 
-  function chartBody(chart, choice, href) {
+  function chartDescription(chart, choice) {
+    return typeof chart.description === "function" ? chart.description(choice) : chart.description;
+  }
+
+  function chartPlot(chart, choice, href) {
     const axis = chart.series?.find((series) => series.key === choice)?.axis || chart.axis;
-    const description = typeof chart.description === "function" ? chart.description(choice) : chart.description;
     const points = (chart.points?.(choice) || []).map(({ params, ...point }) => ({
       ...point, href: href(chart.route, { ...chart.params, ...params }),
     }));
-    return DashKit.chart({ ...chart, axis, description, points, error: chart.error, empty: chart.none || "No records to chart" });
+    const markup = DashKit.chart({ ...chart, axis, description: "", points, empty: chart.none || "No records to chart" });
+    // The chart helper wraps its plot in a section. Use that plot in the section with header controls.
+    const headerEnd = "</header>";
+    return markup.slice(markup.indexOf(headerEnd) + headerEnd.length, markup.lastIndexOf("</section>"));
   }
 
   function chartCard(key, chart, href, selections) {
@@ -132,10 +138,11 @@
     const choice = series.some((item) => item.key === selections[key]) ? selections[key] : series[0]?.key;
     const choices = series.length > 1 ? `<label>Show <select aria-label="${esc(chart.title)} breakdown" data-money-chart="${key}">
       ${options(series.map((item) => [item.key, item.label]), choice)}</select></label>` : "";
-    return `<div class="money-plot" data-money-plot="${key}">${chartBody(chart, choice, href)}</div>
-      ${choices || chart.route ? `<div class="dash-header-form money-chart-controls">${choices}
+    const controls = choices || chart.route ? `<div class="dash-header-form money-chart-controls">${choices}
         <span data-money-chart-link="${key}">${chartExtraLink(chart, choice, href)}</span>
-        ${chart.route ? actionLink("Open list", href(chart.route, chart.params)) : ""}</div>` : ""}`;
+        ${chart.route ? actionLink("Open list", href(chart.route, chart.params)) : ""}</div>` : "";
+    return DashKit.section({ title: chart.title, description: chartDescription(chart, choice), controls,
+      body: `<div class="money-plot" data-money-plot="${key}">${chartPlot(chart, choice, href)}</div>` });
   }
 
   function header(role, today, locations, state, allowed, workViews) {
@@ -166,7 +173,9 @@
       .money-dashboard .dash-tile-value { font-size:clamp(1.25rem, 3cqi, 2.125rem); overflow-wrap:anywhere; }
       .money-dashboard .money-tile-comparison { display:grid; grid-template-rows:1fr auto; height:100%; }
       .money-dashboard .money-tile-comparison > a + a { padding-inline:4px; text-align:center; }
-      .money-dashboard .money-chart-controls { padding:8px 0 0; }
+      .money-dashboard .dash-section-head:has(> .money-chart-controls) > div:first-child { flex:1 1 9rem; }
+      .money-dashboard .money-chart-controls select { max-inline-size:min(100%, 13rem); }
+      .money-dashboard .money-chart-controls > span:empty { display:none; }
       .money-dashboard .money-work-links { padding-inline:20px; }
       .money-dashboard .money-plot { --dash-chart-2:var(--dash-chart-4); --dash-chart-3:var(--dash-chart-5); }
     `;
@@ -277,7 +286,7 @@
       };
       paintScope();
       const tools = {
-        ...selected, today, locations: loc, plantParams, allowed, get,
+        ...selected, today, locations: loc, plantParams, allowed, get, me: ctx.me,
         setConnections(rows) {
           if (serial !== generation || !connections) return;
           connections.hidden = rows.length < 2;
@@ -347,7 +356,10 @@
       if (chart && model?.[chart]) {
         selections[chart] = value;
         const spec = model[chart];
-        host.querySelector(`[data-money-plot="${chart}"]`).innerHTML = chartBody(spec, value, href);
+        host.querySelector(`[data-money-plot="${chart}"]`).innerHTML = chartPlot(spec, value, href);
+        if (typeof spec.description === "function") {
+          slots.get(chart).querySelector(".dash-section-head p").textContent = chartDescription(spec, value);
+        }
         host.querySelector(`[data-money-chart-link="${chart}"]`).innerHTML = chartExtraLink(spec, value, href);
         return;
       }
@@ -701,7 +713,7 @@
   }
 
   function financeBlocks(tools) {
-    const { get, today, locations, plantParams, allowed, runDate, dimension, month } = tools;
+    const { get, today, locations, plantParams, allowed, runDate, dimension, month, me } = tools;
     const through = shift(runDate, 6);
     const due = { on: runDate, window: CASH_WINDOW, sort: "pay_by", eligibility: "eligible" };
     const dueRoute = allowed("payment.propose") ? "payments/due" : "payments";
@@ -799,20 +811,32 @@
         const priority = { open: 0, future: 1, locked: 2, closed: 3 };
         const rows = data.periods.filter((row) => row.period <= month).sort((a, b) =>
           priority[a.status] - priority[b.status] || byID(b.period, a.period));
+        const ownCode = `user:${me?.user_id}`;
+        const directory = rows.some((row) => row.locked_by && row.locked_by !== ownCode && !row.locked_by_name) &&
+          allowed("request.approve", "material.manage", "request.create")
+          ? await get("/api/me/deputies").catch(() => null) : null;
+        const names = new Map((directory?.people || []).map(({ code, name }) => [code, name]));
+        const states = { future: "Month in progress", open: "Open", locked: "Budget locked", closed: "Closed" };
         return {
           title: "Period close status", description: `Company-wide · FY ${data.fy} · through ${month}`,
           route: "budgets-period-close/period-close", params: { tab: "month", fy: data.fy, through: month },
           none: "No periods ready to close", emptyPreview: "No periods in this fiscal year",
-          rows: rows.map((row) => ({
-            record: row.label, item: row.grni_total == null ? "Open balance not frozen" : `GRNI ${money(row.grni_total)}`,
-            badge: row.status === "future" ? "Month in progress" : row.status === "locked" ? "Budget locked" : words(row.status),
-            tone: row.status === "open" ? "warning" : row.status === "closed" ? "success" : "info",
-            work: row.period === data.can_lock,
-            reason: row.status === "future" ? "Wait for month end" : row.period === data.can_lock ? "Finance can close"
-              : row.locked_at ? describe(row.locked_by && `Locked by ${row.locked_by}`, stamp(row.locked_at)) : "Review period close",
-            owner: "Finance", time: row.locked_at ? dateText(dayOf(row.locked_at), true) : "",
-            params: { period: row.period }, action: "Open period close",
-          })),
+          rows: rows.map((row) => {
+            const locker = row.locked_by_name || names.get(row.locked_by) ||
+              (row.locked_by === ownCode ? me.display_name : "") || row.locked_by;
+            const ready = row.status === "open" && row.period === data.can_lock;
+            const lockNote = describe(locker && `Locked by ${locker}`, row.locked_at && stamp(row.locked_at));
+            return {
+              record: row.label,
+              item: row.status === "closed" && row.grni_total != null ? `GRNI at close ${money(row.grni_total)}` : "",
+              badge: states[row.status], tone: row.status === "open" ? "warning" : row.status === "closed" ? "success" : "info",
+              work: ready,
+              reason: row.status === "future" ? "Wait for month end" : row.status === "open" ? (ready ? "Finance can close" : "Review period close")
+                : lockNote || row.reason,
+              owner: "Finance", time: row.locked_at ? dateText(dayOf(row.locked_at), true) : "",
+              params: { period: row.period }, action: "Open period close",
+            };
+          }),
         };
       }),
     };

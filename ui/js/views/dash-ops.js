@@ -138,6 +138,24 @@
     return `<div class="dash-slot" data-dash-span="${span}" data-ops-block="${key}" style="--dash-span:${span}${colours}">${markup}</div>`;
   }
 
+  function mountRowStyles() {
+    if (document.getElementById("ops-dashboard-rows")) return;
+    const style = document.createElement("style");
+    style.id = "ops-dashboard-rows";
+    style.textContent = `
+      .ops-dashboard .dash-row-heading { flex-wrap: wrap; row-gap: 4px; }
+      .ops-dashboard .dash-row-heading :is(.dash-row-record, .dash-row-item, .dash-row-badge) {
+        flex: 0 1 auto;
+        max-width: 100%;
+        overflow: visible;
+        text-overflow: clip;
+        white-space: normal;
+        overflow-wrap: anywhere;
+      }
+    `;
+    document.head.append(style);
+  }
+
   async function renderRole(host, ctx, title, build) {
     // The application loads the kit after the dashboard modules.
     if (typeof DashKit === "undefined" && document.readyState === "loading") {
@@ -167,8 +185,9 @@
       period: period === (ctx.role === "quality" ? 14 : 3) ? period : 7,
       can: (...permissions) => !Array.isArray(ctx.me?.permissions) || permissions.some((key) => ctx.me.permissions.includes(key)),
     };
+    mountRowStyles();
     const root = document.createElement("div");
-    root.className = "dash-kit";
+    root.className = "dash-kit ops-dashboard";
     root.innerHTML = UI.loadingState(4);
     host.replaceChildren(root);
     let filter = params.opsFilter || restore?.filter || "all";
@@ -220,7 +239,7 @@
           body: `<div data-ops-work aria-live="polite">${workPreview(queues[filter], href)}</div>` }));
         content += view.charts.map((chart) => slot(chart.key, 6,
           DashKit.chart({ ...chart, points: chart.points.map((entry) => ({ ...entry, href: href(entry.target) })) }), true)).join("");
-        content += view.lists.map((list) => slot(list.key, view.lists.length === 1 ? 12 : 6, DashKit.section({
+        content += view.lists.map((list) => slot(list.key, 12, DashKit.section({
           title: list.label, description: list.description,
           controls: list.alternate ? `<a class="dash-text-link" href="${esc(href(list.alternate))}">Open MRP runs</a>` : "",
           body: DashKit.workList({ ...list, rows: rows(list.rows.map((row) => datedRow(env, row))),
