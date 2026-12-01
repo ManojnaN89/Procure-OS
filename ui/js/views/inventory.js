@@ -82,6 +82,23 @@ const InventoryView = {
     const reviewAction = this.canRestock ? '<button type="button" class="btn btn-primary" id="invReview"><i class="ti ti-list-check" aria-hidden="true"></i>Check what to reorder</button>' : "";
     const related = (this.mayRead ? '<a class="btn btn-sm" href="#/shortages">Shortages</a>' : "") +
       (mayCheck ? '<a class="btn btn-sm" href="#/store-check">Stock checks</a>' : "");
+    const tabs = UI.tabParts("invTabs", [
+      { key: "stock", label: "Stock", html: this.stockTabHtml() },
+      { key: "reorder", label: "To reorder", html: `
+        <form class="filter-bar" aria-label="Reorder filters" data-reorder-filters>
+          ${UI.filterSelect({ label: UI.label("location", "Place"), name: "location", options: [["", "All places"]] })}
+        </form>
+        <label class="table-search"><span class="sr-only">Search items to reorder</span>
+          <input id="invReorderSearch" type="search" placeholder="Search items to reorder" autocomplete="off">
+        </label>
+        <div id="invReorder">${UI.loadingState(3, "Loading what is at its reorder point…")}</div>
+        <div id="invReorderPreview"></div>` },
+      ...(this.mayRead ? [
+        { key: "held", label: "Held", html: `<div id="invHolds">${UI.loadingState(3, "Loading the held stock…")}</div>` },
+        { key: "batches", label: "Batches", html: `<div id="invBatches">${UI.loadingState(3, "Loading the batches…")}</div>
+          <div id="invBatchPreview"></div>` },
+      ] : []),
+    ], section);
     container.innerHTML = `
       <div class="page-header page-header-row">
         <div>
@@ -90,24 +107,9 @@ const InventoryView = {
         ${UI.pageActions(reviewAction, related)}
       </div>
       <div id="invRestockResult"></div>
-      <div id="invStats"></div>
-      ${UI.tabs("invTabs", [
-        { key: "stock", label: "Stock", html: this.stockTabHtml() },
-        { key: "reorder", label: "To reorder", html: `
-          <form class="filter-bar" aria-label="Reorder filters" data-reorder-filters>
-            ${UI.filterSelect({ label: UI.label("location", "Place"), name: "location", options: [["", "All places"]] })}
-          </form>
-          <label class="table-search"><span class="sr-only">Search items to reorder</span>
-            <input id="invReorderSearch" type="search" placeholder="Search items to reorder" autocomplete="off">
-          </label>
-          <div id="invReorder">${UI.loadingState(3, "Loading what is at its reorder point…")}</div>
-          <div id="invReorderPreview"></div>` },
-        ...(this.mayRead ? [
-          { key: "held", label: "Held", html: `<div id="invHolds">${UI.loadingState(3, "Loading the held stock…")}</div>` },
-          { key: "batches", label: "Batches", html: `<div id="invBatches">${UI.loadingState(3, "Loading the batches…")}</div>
-            <div id="invBatchPreview"></div>` },
-        ] : []),
-      ], section)}`;
+      <div class="page-header-row" style="align-items:center;flex-wrap:wrap">
+        ${tabs.controls}<div id="invStats" class="cell-muted u-text-sm" role="status"></div>
+      </div>${tabs.panels}`;
 
     const filters = container.querySelector("[data-stock-filters]");
     UI.bindFilters(filters, {
@@ -232,7 +234,7 @@ const InventoryView = {
       if (by.below_safety) parts.push(`${by.below_safety} below safety stock`);
       if (by.reorder) parts.push(`${by.reorder} at the reorder point`);
       stats.textContent = attention ? parts.join(" · ") : "";
-      stats.classList.toggle("suite-list-foot", !!attention);
+      stats.hidden = !attention;
     }
     const loc = document.getElementById("invLocation");
     (data.locations || []).forEach((l) => { this.places[l.code] = l.name; });
@@ -314,13 +316,20 @@ const InventoryView = {
       wrap.innerHTML = UI.emptyState({ title: "No stock matches this filter", text: "Choose another place or status.", icon: "ti-filter" });
       return;
     }
+    const availability = this.allLines.some((line) => line.days_of_cover != null && Number.isFinite(Number(line.days_of_cover)));
+    const planning = this.allLines.some((line) => line.reorder_point != null && line.reorder_point !== "");
+    const planningNote = [
+      !availability && "Set up usage history for days of cover",
+      !planning && "set item–place reorder points for reorder levels",
+    ].filter(Boolean).join(" and ");
     wrap.innerHTML = UI.dataTable({
       label: "Stock by place", open: true, empty: "No matching stock",
       columns: [
         { key: "item", label: "Item" }, { key: "place", label: "Place" },
         { key: "on_hand", label: "On hand", numeric: true }, { key: "reserved", label: "Set aside", numeric: true },
-        { key: "on_order", label: "On order", numeric: true }, { key: "days_of_cover", label: "Days of cover", numeric: true },
-        { key: "reorder_point", label: "Reorder point", numeric: true },
+        { key: "on_order", label: "On order", numeric: true },
+        ...(availability ? [{ key: "days_of_cover", label: "Days of cover", numeric: true }] : []),
+        ...(planning ? [{ key: "reorder_point", label: "Reorder point", numeric: true }] : []),
         { key: "status", label: "Status" }, { key: "actions", label: "", sort: false },
       ],
       rows: lines.map((line, index) => ({
@@ -336,7 +345,8 @@ const InventoryView = {
           actions: this.stockMenu(line, index),
         },
       })),
-    }) + ((this.allLines || []).length === 500 ? '<div class="suite-list-foot">First 500 records</div>' : "");
+    }) + (planningNote ? `<div class="suite-list-foot">${planningNote[0].toUpperCase() + planningNote.slice(1)}.</div>` : "") +
+      ((this.allLines || []).length === 500 ? '<div class="suite-list-foot">First 500 records</div>' : "");
     const table = UI.bindTable(wrap, { onOpen: (key, opener) => {
       const line = lines[Number(key)];
       if (opener?.dataset.stockAction) {
@@ -841,53 +851,94 @@ const InventoryView = {
   },
 
   /** Hold usable stock as quarantine or blocked, with a reason. */
-  openHold(line) {
-    const box = document.getElementById("stockAction");
-    if (!box || !line) return;
+  openHold(line, { box = document.getElementById("stockAction"), choices = [], onSaved, href = "#/inventory?tab=held" } = {}) {
+    if (!box || (!line && !choices.length)) return;
+    const title = line ? `Hold stock: ${line.item_name} at ${line.location_name || line.location_code}` : "Place hold";
     box.innerHTML = `
       <section class="card u-mb-4">
         <div class="card-head">
           <div>
-            <h2 class="card-title">Hold stock: ${this.esc(line.item_name)} at ${this.esc(line.location_name || line.location_code)}</h2>
+            <h2 class="card-title">${this.esc(title)}</h2>
           </div>
           <div class="card-actions"><button type="button" class="btn btn-sm" id="holdCancel">Close</button></div>
         </div>
         <div class="card-body">
           <form class="form-grid" id="holdForm">
-            <label>Quantity<input id="holdQty" type="number" min="0" step="any" placeholder="How much"></label>
+            ${choices.length ? `<label>Item and place<select id="holdPosition" required><option value="">Choose stock</option>
+              ${choices.map((row, index) => `<option value="${index}">${this.esc(row.item_name || row.item_code)} · ${this.esc(row.location_name || row.location_code)}</option>`).join("")}
+            </select></label>` : ""}
+            <label>Quantity<input id="holdQty" type="number" min="0" step="any" placeholder="How much" required></label>
             <label>Quality<select id="holdQuality"><option value="quarantine">Quarantine</option><option value="blocked">Blocked</option></select></label>
-            <label>Reason<input id="holdWhy" placeholder="Damage, expiry, a suspect batch"></label>
+            <label>Reason<input id="holdWhy" placeholder="Damage, expiry, a suspect batch" required></label>
           </form>
           ${UI.formActions({ primary: '<button type="submit" form="holdForm" class="btn btn-primary btn-sm" id="holdSave">Hold</button>' })}
           <div id="holdNote" class="note-line" role="status"></div>
         </div>
       </section>`;
-    document.getElementById("holdQty").focus();
-    document.getElementById("holdCancel").addEventListener("click", () => { box.innerHTML = ""; });
-    document.getElementById("holdForm").addEventListener("submit", async (e) => {
+    const field = (id) => box.querySelector("#" + id);
+    (field("holdPosition") || field("holdQty")).focus();
+    field("holdCancel").addEventListener("click", () => { box.innerHTML = ""; });
+    field("holdForm").addEventListener("submit", async (e) => {
       e.preventDefault();
-      const button = document.getElementById("holdSave");
-      button.disabled = true;
+      const chosen = line || choices[field("holdPosition").value];
+      if (!chosen) return;
+      const button = field("holdSave");
+      const cancel = field("holdCancel");
+      button.disabled = cancel.disabled = true;
       let res;
       try {
         res = await API.postJSON("/api/inventory/holds", {
-          item_code: line.item_code, location: line.location_code, qty: document.getElementById("holdQty").value,
-          quality: document.getElementById("holdQuality").value, reason: document.getElementById("holdWhy").value,
+          item_code: chosen.item_code, location: chosen.location_code, qty: field("holdQty").value,
+          quality: field("holdQuality").value, reason: field("holdWhy").value.trim(),
         });
       } catch {
         res = { ok: false, data: { detail: "The screen could not reach the server just now. Try again." } };
       } finally {
-        button.disabled = false;
+        button.disabled = cancel.disabled = false;
       }
       if (!res.ok) {
-        document.getElementById("holdNote").textContent = res.data.detail || "The stock was not held.";
+        if (button.isConnected) field("holdNote").textContent = res.data.detail || "The stock was not held.";
         return;
       }
-      UI.actionToast({ outcome: "Stock held", detail: line.item_name,
-        next: { message: "Quality team to review" }, href: "#/inventory?tab=held" });
-      box.innerHTML = UI.callout("success", "Stock held.", `<p>${this.esc(line.item_name)} at ${this.esc(line.location_name || line.location_code)} is now held for quality.</p>`);
-      await this.refresh();
+      UI.actionToast({ outcome: "Stock held", detail: chosen.item_name,
+        next: { message: "Quality team to review" }, href });
+      if (!button.isConnected) return;
+      if (onSaved) await onSaved();
+      else {
+        box.innerHTML = UI.callout("success", "Stock held.", `<p>${this.esc(chosen.item_name)} at ${this.esc(chosen.location_name || chosen.location_code)} is now held for quality.</p>`);
+        await this.refresh();
+      }
     });
+  },
+
+  mountQualityHolds(container, reload) {
+    const heading = container.querySelector(".page-header");
+    if (!heading) return;
+    const actions = heading.querySelector(".page-actions") || heading.appendChild(document.createElement("div"));
+    actions.classList.add("page-actions");
+    actions.insertAdjacentHTML("beforeend", '<button type="button" class="btn btn-primary" data-place-quality-hold>Place hold</button>');
+    heading.insertAdjacentHTML("afterend", '<div data-place-hold-form></div>');
+    const button = actions.querySelector("[data-place-quality-hold]");
+    const box = container.querySelector("[data-place-hold-form]");
+    button.onclick = async () => {
+      if (box.querySelector("form")) { box.querySelector("select").focus(); return; }
+      button.disabled = true;
+      try {
+        const data = await API.getJSON("/api/inventory");
+        if (!box.isConnected) return;
+        const choices = (data.lines || []).filter((row) => UI.compareValues(row.on_hand ?? "0", "0", true) > 0)
+          .sort((a, b) => (a.item_name || a.item_code).localeCompare(b.item_name || b.item_code));
+        if (data.can_hold && choices.length) this.openHold(null, {
+          box, choices, onSaved: reload, href: "#/quality-holds/holds",
+        });
+        else box.innerHTML = UI.recordEmpty(data.can_hold ? "No usable stock to hold." : "Your role cannot place a hold.");
+      } catch (error) {
+        if (box.isConnected) box.innerHTML = error.status === 403 ? UI.noAccess({ what: "stock", error }) :
+          UI.errorState({ title: "Stock could not load", compact: true });
+      } finally {
+        button.disabled = false;
+      }
+    };
   },
 
   // ---------------------------------------------------------------- batches (A10)
@@ -1310,3 +1361,17 @@ const InventoryView = {
     });
   },
 };
+
+document.addEventListener("DOMContentLoaded", () => {
+  const view = Router.routes.returns;
+  Router.register("returns", {
+    async render(container, params) {
+      const turn = Router.turn;
+      await view.render(container, params);
+      if (Router.turn === turn && Router.context?.menu?.key === "quality-holds" &&
+          !params.id && !params.hold && Auth.can("stock.quality")) {
+        InventoryView.mountQualityHolds(container, () => this.render(container, params));
+      }
+    },
+  });
+}, { once: true });

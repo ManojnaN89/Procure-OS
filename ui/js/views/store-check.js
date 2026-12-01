@@ -25,9 +25,10 @@ const StoreCheckView = {
 
   coverage(check) {
     const fromStock = check.lines.filter((line) => Number(line.counted_qty ?? line.from_stock) > 0).length;
+    const inStock = check.lines.filter((line) => Number(line.usable) > 0).length;
     const onOrder = check.lines.filter((line) => Number(line.from_incoming) > 0).length;
     const toBuy = check.short_lines;
-    return { fromStock, onOrder, toBuy };
+    return { fromStock, inStock, onOrder, toBuy };
   },
 
   needBy(check) {
@@ -161,7 +162,7 @@ const StoreCheckView = {
     }
     const coverage = this.coverage(check);
     const stats = UI.kpiRow([
-      { label: "From stock", value: plural(coverage.fromStock, "item"), tone: "teal" },
+      { label: "In stock", value: plural(coverage.inStock, "item"), tone: "teal" },
       { label: "To buy", value: plural(coverage.toBuy, "item"), tone: "amber" },
       { label: "On order", value: plural(coverage.onOrder, "item"), tone: "blue" },
     ], "Stock check coverage");
@@ -172,7 +173,6 @@ const StoreCheckView = {
         { key: "usable", label: "In stock", numeric: true },
         { key: "setAside", label: "Set aside", width: 77, numeric: true },
         { key: "short", label: "Short", width: 64, numeric: true },
-        { key: "actions", label: "", width: 82, sort: false },
       ],
       rows: check.lines.map((line) => ({
         key: line.mr_line_id,
@@ -181,8 +181,6 @@ const StoreCheckView = {
           item: UI.recordButton(Master.name(line.item_name, line.item_code, "Item"), line.item_code),
           need: Master.qty(line.need_qty, line.uom), usable: Master.qty(line.usable), setAside: Master.qty(line.counted_qty ?? line.from_stock),
           short: Master.qty(line.uncovered),
-          actions: line.counted_qty == null ? `<button type="button" class="btn btn-sm" data-row-open data-correct>Correct</button>` :
-            UI.tableText("Counted", "cell-muted"),
         },
       })),
     }) + '</div>';
@@ -195,7 +193,7 @@ const StoreCheckView = {
           owner: "Store team", nextStep: "Confirm stock",
           facets: [["As of", UI.date(check.as_of)],
             ["Material request", UI.documentNumber(check.mr_no)], ["Location", this.esc(check.location_name || "—")]],
-          actions: this.confirmActions(false),
+          actions: this.confirmActions(false, check.lines.some((line) => line.counted_qty == null)),
         })}
         ${preview ? "" : '<div class="doc-layout"><div class="doc-main">' +
           UI.card({ title: "Items", body: `<div data-stock-check-lines>${lines}</div>` }) }
@@ -210,14 +208,18 @@ const StoreCheckView = {
     const root = panel || body;
     root.querySelector("#scConfirm").onclick = () => this.confirm(check.no, body);
     const change = root.querySelector("[data-check-change]");
-    if (change) {
-      const first = root.querySelector("[data-correct]");
-      change.hidden = !first;
-      change.onclick = () => first?.focus();
-    }
+    const eligible = check.lines.filter((line) => line.counted_qty == null);
+    if (change) change.hidden = !eligible.length;
+    let selectedLine;
+    if (change) change.onclick = () => {
+      const initial = eligible.includes(selectedLine) ? selectedLine : eligible[0];
+      if (initial) this.correctForm(check.no, initial.mr_line_id, body, preview, eligible);
+    };
     if (!preview) FlowStrip.planFor("check", check.no, "scPlan");
-    UI.bindTable(root.querySelector("[data-stock-check-lines]"), { onOpen: (key, opener) => {
+    UI.bindTable(root.querySelector("[data-stock-check-lines]"), { onOpen: (key) => {
       const line = check.lines.find((entry) => String(entry.mr_line_id) === key);
+      if (!line) return;
+      selectedLine = line;
       const review = body.querySelector("#scLineReview");
       review.innerHTML = UI.formSection(Master.name(line.item_name, line.item_code, "Item"), UI.facts([
         ["Asked", Master.qty(line.need_qty, line.uom)], ["From stock", Master.qty(line.counted_qty ?? line.from_stock, line.uom)],
@@ -228,28 +230,31 @@ const StoreCheckView = {
         ["Correction reason", this.esc(line.correction_reason || "")],
       ]));
       body.querySelector("#scCorrection").innerHTML = "";
-      if (opener?.hasAttribute("data-correct")) this.correctForm(check.no, key, body, preview);
-      else review.scrollIntoView({ block: "nearest" });
+      review.scrollIntoView({ block: "nearest" });
     } });
   },
 
   confirmActions(preview, canCorrect = false) {
     const primary = '<button type="button" class="btn btn-primary" id="scConfirm">Confirm and set aside</button>';
-    if (preview) return UI.pageActions(primary,
-      canCorrect ? '<button type="button" class="btn" data-check-change>Change quantities</button>' : "");
+    const correct = canCorrect ? '<button type="button" class="btn" data-check-change data-correct>Correct</button>' : "";
+    if (preview) return UI.pageActions(primary, correct);
     return UI.decisionBar({
       label: "Confirm the store check",
-      actions: `<button type="button" class="btn" id="scBack">Back</button>${primary}`,
+      actions: `<button type="button" class="btn" id="scBack">Back</button>${correct}${primary}`,
     });
   },
 
-  correctForm(no, lineId, body, preview) {
+  correctForm(no, lineId, body, preview, eligible) {
     const box = body.querySelector("#scCorrection");
     box.innerHTML = `
       <div class="panel">
         <div class="panel-title">Correct this line downwards</div>
         <p class="cell-muted">Only lower than the system figure, with a reason. More stock is a stock count, not this screen.</p>
         <div class="form-grid">
+            <label class="field">Item<select id="scCorrectLine">
+              ${eligible.map((line) => `<option value="${this.esc(line.mr_line_id)}"${line.mr_line_id === lineId ? " selected" : ""}>
+                ${this.esc(Master.name(line.item_name, line.item_code, "Item"))}</option>`).join("")}
+            </select></label>
           <label class="field">Counted quantity
             <input id="scCounted" type="number" min="0" step="0.0001" autocomplete="off" required>
           </label>
@@ -261,22 +266,29 @@ const StoreCheckView = {
           secondary: '<button type="button" class="btn btn-sm" id="scCorrectionCancel">Cancel</button>' })}
         <div id="scCorrectionErr" class="field-error" role="alert"></div>
       </div>`;
-    document.getElementById("scCounted").focus();
-    document.getElementById("scCorrectionCancel").addEventListener("click", () => { box.innerHTML = ""; });
-    document.getElementById("scCorrectionGo").addEventListener("click", async () => {
-      const counted = document.getElementById("scCounted").value;
-      const reason = document.getElementById("scWhy").value;
-      const save = document.getElementById("scCorrectionGo");
-      const err = document.getElementById("scCorrectionErr");
+    const field = (id) => box.querySelector("#" + id);
+    field("scCorrectLine").focus();
+    const cancel = field("scCorrectionCancel");
+    cancel.addEventListener("click", () => { box.innerHTML = ""; });
+    field("scCorrectionGo").addEventListener("click", async () => {
+      const counted = field("scCounted").value;
+      const reason = field("scWhy").value;
+      const selected = field("scCorrectLine").value;
+      const save = field("scCorrectionGo");
+      const err = field("scCorrectionErr");
       err.textContent = "";
-      save.disabled = true;
+      if (counted === "" || !reason.trim()) {
+        err.textContent = "Enter the counted quantity and a reason.";
+        return;
+      }
+      save.disabled = cancel.disabled = true;
       let res;
       try {
-        res = await API.postJSON(`/api/store-checks/${encodeURIComponent(no)}/lines/${lineId}/correct`, { counted, reason });
+        res = await API.postJSON(`/api/store-checks/${encodeURIComponent(no)}/lines/${encodeURIComponent(selected)}/correct`, { counted, reason });
       } catch {
         res = { ok: false, data: { detail: "The screen could not reach the server just now. Try again." } };
       } finally {
-        save.disabled = false;
+        save.disabled = cancel.disabled = false;
       }
       if (!res.ok) {
         err.textContent = res.data.detail || "The correction was refused.";

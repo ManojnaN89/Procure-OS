@@ -208,11 +208,11 @@ const RequisitionsView = {
       label: "Purchase requisitions", open: true, select: Boolean(pick), minWidth: 740,
       columns: [
         { key: "request", label: "Request and items" },
-        { key: "amount", label: "Estimate", numeric: true, width: 110 },
         { key: "status", label: "Status", width: 145 },
         ...(this.sourcing ? [{ key: "due", label: "Need by", width: 120 }, { key: "requester", label: "Asked by", width: 135 }]
           : [{ key: "stage", label: "Where it is now", width: 132 }]),
-        { key: "next", label: "Next step", width: 160 }, { key: "actions", label: "", sort: false, width: 74 },
+        { key: "next", label: "Next step", width: 160 },
+        { key: "amount", label: "Estimate", numeric: true, width: 125 },
       ],
       rows: rows.map((r) => ({
         key: r.id,
@@ -225,7 +225,6 @@ const RequisitionsView = {
           due: UI.date(r.need_by), requester: UI.tableText(r.requested_by || "—"),
           stage: UI.tableText(this.STAGES[this.stageOf(r)]),
           next: UI.tableText(r.priority === "urgent" ? `Urgent · ${this.nextStep(r)}` : this.nextStep(r)),
-          actions: Auth.can("track.view") ? TrackView.link(r.id) : "",
         },
       })),
       empty: view.emptyTitle || "No requests yet",
@@ -235,7 +234,10 @@ const RequisitionsView = {
     this.listTable = UI.bindTable(wrap.firstElementChild, {
       onOpen: (key, opener) => this.previewRequest(key, opener),
       onSelection: (keys) => {
-        if (button) button.disabled = !keys.length;
+        if (button) {
+          button.disabled = !keys.length;
+          button.classList.toggle("btn-primary", Boolean(keys.length));
+        }
       },
     });
     this.listTable.search(document.getElementById("listSearch")?.value || "");
@@ -263,7 +265,7 @@ const RequisitionsView = {
   nextStep(r) {
     if (r.next) return r.next;
     return ({
-      request: r.status === "returned" ? "Revise request" : "Submit request",
+      request: r.status === "returned" ? "Review and resubmit" : "Submit request",
       approval: r.waiting_for ? `Waiting for ${r.waiting_for}` : "Approver to decide",
       sourcing: "Buyer to find suppliers", quotation: "Buyer to follow up on quotes",
       order: "Follow the purchase order", ended: "View activity",
@@ -1412,7 +1414,8 @@ const RequisitionsView = {
   },
 
   mainAction(r) {
-    if (r.approval?.can_submit) return '<button type="button" class="btn btn-primary" id="submitBtn">Submit for approval</button>';
+    if (r.approval?.can_submit) return `<button type="button" class="btn btn-primary" id="submitBtn">
+      ${r.status === "returned" ? "Resubmit for approval" : "Submit for approval"}</button>`;
     if (r.approval?.can_source) return '<button type="button" class="btn btn-primary" id="sourceBtn">Find suppliers</button>';
     return "";
   },

@@ -17,13 +17,18 @@ const AIModelsView = {
   draw(root, data) {
     const label = (provider) => data.providers.find((row) => row.id === provider)?.label || provider;
     const modelName = (entry) => entry ? `${ConfigUI.modelName(entry.model)} · ${label(entry.provider)}` : "No model set";
+    const keyOf = ({ provider, model }) => `${provider}:${model}`;
+    const routes = data.tasks.flatMap((task) => [task.route, ...task.step_routes.map((step) => step.route)]);
     const providers = data.providers.map((provider) => {
       const configured = provider.key_set || provider.development_key;
       const key = escapeHtml(provider.id);
       const hint = provider.key_set ? `Key set · ends in …${provider.key_suffix}`
         : provider.development_key ? "Development key" : "";
+      const role = routes.some((route) => route[0]?.provider === provider.id) ? "Main" :
+        routes.some((route) => route.slice(1).some((entry) => entry.provider === provider.id)) ? "Fallback" : "";
       return `<section class="control-provider"><div class="page-header-row">
-        <h3>${escapeHtml(provider.label)}</h3><span data-provider-status="${key}">${UI.statusChip(configured ? "Configured" : "No key", configured ? "info" : "draft")}</span>
+        <h3>${escapeHtml(provider.label)} ${role ? UI.statusChip(role, role === "Main" ? "done" : "draft") : ""}</h3>
+        <span data-provider-status="${key}">${UI.statusChip(configured ? "Configured" : "No key", configured ? "info" : "draft")}</span>
         </div>${hint ? `<p class="cell-muted">${escapeHtml(hint)}</p>` : ""}
         <div class="btn-row"><button class="btn btn-sm" type="button" data-provider-edit="${key}">
           ${provider.key_set ? "Manage key" : "Set key"}</button>
@@ -31,13 +36,20 @@ const AIModelsView = {
             ${configured ? "" : "disabled"}>Test connection</button></div>
           <span role="status" data-provider-result="${key}"></span></section>`;
     }).join("");
+    const known = new Map([
+      ...data.providers.map((provider) => ({ provider: provider.id, model: provider.test_model })),
+      ...data.tasks.flatMap((task) => [...task.route, ...task.default, ...task.step_routes.flatMap((step) => step.route)]),
+    ].filter((entry) => entry.model).map((entry) => [keyOf(entry), entry]));
     const taskRows = data.tasks.map((task) => ({
       key: task.id,
       cells: {
         task: escapeHtml(task.label) + (task.step_routes.length ? `<details><summary>Step routes</summary>
           ${task.step_routes.map((step) => `<p><strong>${escapeHtml(step.label)}</strong><br>
             ${step.route.map((entry) => escapeHtml(modelName(entry))).join("<br>")}</p>`).join("")}</details>` : ""),
-        primary: escapeHtml(modelName(task.route[0])),
+        primary: `<select data-task-model="${escapeHtml(task.id)}" aria-label="Main model for ${escapeHtml(task.label)}">
+          ${task.route.length ? "" : '<option value="" selected disabled>Choose a model</option>'}
+          ${[...known].map(([key, entry]) => `<option value="${escapeHtml(key)}"${task.route[0] && keyOf(task.route[0]) === key ? " selected" : ""}>
+            ${escapeHtml(modelName(entry))}</option>`).join("")}</select>`,
         fallbacks: task.route.slice(1).map((entry) => escapeHtml(modelName(entry))).join("<br>") || "—",
         actions: `<button class="btn btn-sm" type="button" popovertarget="model-actions-${escapeHtml(task.id)}"
           aria-label="Actions for ${escapeHtml(task.label)}">Actions</button>
@@ -47,15 +59,15 @@ const AIModelsView = {
             Reset to default</button></div>`,
       },
     }));
-    root.innerHTML = `${this.heading}<div class="u-stack">
+    root.innerHTML = `${this.heading}<div class="control-columns"><div class="u-stack">
       ${UI.card({ title: "Providers", body: `<div class="control-provider-grid">${providers}</div>` })}
       ${UI.card({ title: "Model for each task", cls: "control-wrap-table", body: UI.dataTable({
-        label: "Model routes", minWidth: 655, columns: [
-          { key: "task", label: "Task" }, { key: "primary", label: "First model" },
+        label: "Model routes", minWidth: 570, columns: [
+          { key: "task", label: "Task" }, { key: "primary", label: "Main model" },
           { key: "fallbacks", label: "Fallback models" }, { key: "actions", label: "Actions", width: 86, sort: false },
         ], rows: taskRows,
       }) })}
-      <div data-ai-usage></div>
+      </div><aside class="u-stack" data-ai-usage></aside>
     </div>`;
     root.querySelectorAll(".suite-table-scroll").forEach((table) => UI.bindTable(table));
     this.drawUsage(root, data.usage, label);
@@ -66,6 +78,30 @@ const AIModelsView = {
       test.onclick = () => this.testKey(root, test, provider, label);
     }
     for (const task of data.tasks) {
+      const select = root.querySelector(`[data-task-model="${task.id}"]`);
+      select.onchange = async () => {
+        const chosen = known.get(select.value);
+        if (!chosen) return;
+        const controls = [...root.querySelectorAll("[data-task-model]")];
+        controls.forEach((control) => { control.disabled = true; });
+        const [previous, ...fallbacks] = task.route;
+        const route = [chosen, ...fallbacks.map((entry) => keyOf(entry) === select.value ? previous : entry)];
+        try {
+          const { ok, data: next } = await API.putJSON(`${this.base}/tasks/${encodeURIComponent(task.id)}`, { route });
+          if (!ok) throw new Error(typeof next.detail === "string" ? next.detail : "The model route could not be saved.");
+          if (!select.isConnected) return;
+          this.draw(root, next);
+          root.querySelector(`[data-task-model="${task.id}"]`)?.focus();
+          UI.toast("Main model saved", "success");
+        } catch (error) {
+          if (select.isConnected) {
+            select.value = previous ? keyOf(previous) : "";
+            UI.toast(error.message || "The model route could not be saved.", "error");
+          }
+        } finally {
+          controls.forEach((control) => { control.disabled = false; });
+        }
+      };
       const edit = root.querySelector(`[data-task-edit="${task.id}"]`);
       edit.onclick = () => {
         const menu = edit.closest("[popover]");
@@ -80,26 +116,27 @@ const AIModelsView = {
   drawUsage(root, usage, label) {
     const dollars = (value) => new Intl.NumberFormat("en", { style: "currency", currency: "USD",
       minimumFractionDigits: 2, maximumFractionDigits: 6 }).format(value);
-    const month = new Date(`${usage.month}T00:00:00`).toLocaleDateString("en-IN", { month: "long", year: "numeric" });
+    const month = UI.month(usage.month);
     const warning = usage.stopped ? "AI is paused for this month. Work continues without AI."
       : usage.warning ? `AI has used at least ${usage.warning_at}% of this month's budget.` : "";
-    root.querySelector("[data-ai-usage]").innerHTML = UI.card({ title: `Usage and budget · ${month}`,
+    const budget = usage.budget_usd === null ? "No limit" : dollars(usage.budget_usd);
+    root.querySelector("[data-ai-usage]").innerHTML = UI.card({ title: "Usage this month", sub: month,
       body: `<div class="u-stack">
-        ${UI.statStrip([{ label: "Spent", value: dollars(usage.spent_usd) },
-          { label: "Monthly budget", value: usage.budget_usd === null ? "No limit" : dollars(usage.budget_usd) }])}
-        ${warning ? `<p role="status">${escapeHtml(warning)}</p>` : ""}
-        <div><button class="btn btn-sm" type="button" data-budget-edit>Edit budget</button></div>
-        ${UI.dataTable({ label: "Usage by provider and task", empty: "No model calls this month", minWidth: 490,
+        ${UI.statStrip([{ label: "Spent", value: dollars(usage.spent_usd) }])}
+        ${UI.dataTable({ label: "Usage by provider and task", empty: "No model calls this month", minWidth: 0,
           columns: [
-            { key: "provider", label: "Provider" }, { key: "task", label: "Task" },
+            { key: "provider", label: "Provider and task" },
             { key: "calls", label: "Calls", numeric: true }, { key: "spend", label: "Cost (USD)", numeric: true },
           ],
           rows: usage.items.map((row, i) => ({
-            key: i, cells: { provider: escapeHtml(label(row.provider)), task: escapeHtml(row.task),
+            key: i, cells: { provider: escapeHtml(label(row.provider)) + `<div class="cell-muted">${escapeHtml(row.task)}</div>`,
               calls: String(row.calls), spend: dollars(row.cost_usd) },
           })),
         })}
       </div>`,
+    }) + UI.card({ title: "Monthly budget", actions: '<button class="btn btn-sm" type="button" data-budget-edit>Edit budget</button>',
+      body: `<div class="u-stack-sm"><strong class="num">${budget}</strong>
+        ${warning ? `<p class="u-m-0" role="status">${escapeHtml(warning)}</p>` : ""}</div>`,
     });
     UI.bindTable(root.querySelector("[data-ai-usage]"));
     const edit = root.querySelector("[data-budget-edit]");

@@ -291,4 +291,35 @@ const ReportsView = {
       },
     });
   },
+
+  async placeNames() {
+    const [master, organisation, orders] = await Promise.all([
+      Master.placeNames().catch(() => new Map()),
+      Auth.can("admin.users", "admin.rules", "admin.settings", "audit.view")
+        ? API.getJSON("/api/setup/company-organisation").catch(() => null) : null,
+      Auth.can("payment.view", "invoice.view", "invoice.approve", "budget.manage", "po.view")
+        ? API.listPurchaseOrders().catch(() => []) : [],
+    ]);
+    return new Map([
+      ...orders.filter((row) => row.ship_to && row.ship_to_name).map((row) => [row.ship_to, row.ship_to_name]),
+      ...(organisation?.locations || []).map((row) => [row.code, row.name]),
+      ...master,
+    ]);
+  },
 };
+
+document.addEventListener("DOMContentLoaded", () => {
+  const view = Router.routes["control-tower"];
+  Router.register("control-tower", {
+    async render(container, params) {
+      const turn = Router.turn;
+      if (Router.context?.menu?.key !== "reports" || params.workSection !== "stages") return view.render(container, params);
+      const [, names] = await Promise.all([view.render(container, params), ReportsView.placeNames()]);
+      if (Router.turn !== turn) return;
+      for (const option of container.querySelectorAll("#ctLocation [data-place-code]")) {
+        const place = names.get(option.value) || UI.placeName(option.value);
+        option.textContent = place && place !== option.value ? place : "Place name unavailable";
+      }
+    },
+  });
+}, { once: true });

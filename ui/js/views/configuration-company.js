@@ -9,12 +9,13 @@ const CompanyConfiguration = {
 
   async load(root, content, focusKey) {
     const mayChangeHeads = Auth.can("admin.rules");
-    const [entity, profile, organisation, approvers, history] = await Promise.allSettled([
+    const [entity, profile, organisation, approvers, history, checklist] = await Promise.allSettled([
       Auth.can("master.view") ? API.getJSON("/api/org/entity") : null,
       API.getJSON("/api/setup/profiles"),
       API.getJSON("/api/setup/company-organisation"),
       mayChangeHeads ? API.getJSON("/api/setup/approvers") : null,
       Auth.can("audit.view") ? this.readHistory() : null,
+      API.getJSON("/api/setup/checklist?group=setup"),
       Labels.load(),
     ]);
     if (!content.isConnected) return;
@@ -22,18 +23,48 @@ const CompanyConfiguration = {
     const changes = new Map();
     const subjects = new Map();
     const people = (approvers.value?.people || []).slice().sort((a, b) => a.name.localeCompare(b.name));
+    const organisationCards = organisation.status === "fulfilled"
+        ? this.organisationCards(organisation.value, people, mayChangeHeads, approvers, changes, subjects)
+        : UI.card({ title: "Organisation", body: this.readError("the organisation", organisation.reason) });
     content.innerHTML = `<div class="u-stack">
       ${this.entityCard(entity)}
+      ${this.moneyCard(entity.value)}
       ${this.labelsCard(changes)}
-      </div><aside class="u-stack">${this.moneyCard(entity.value)}
-      ${this.profileCard(profile, changes)}</aside>
-      <div class="control-full u-stack">
-      ${organisation.status === "fulfilled"
-        ? this.organisationCards(organisation.value, people, mayChangeHeads, approvers, changes, subjects)
-        : UI.card({ title: "Organisation", body: this.readError("the organisation", organisation.reason) })}
-      ${this.historyCard(history, subjects)}</div>`;
+      ${this.profileCard(profile, changes)}</div>
+      <aside class="u-stack">${this.calendarCard(checklist)}
+        ${this.readinessInsight(checklist)}
+        ${this.historyCard(history, subjects)}</aside>
+      <div class="control-full u-stack">${organisationCards}</div>`;
 
     content.querySelectorAll(".suite-table-scroll").forEach((table) => UI.bindTable(table));
+    for (const form of content.querySelectorAll("[data-company-form]")) {
+      const key = form.dataset.companyForm;
+      const edit = changes.get(key);
+      form.onsubmit = async (event) => {
+        event.preventDefault();
+        const values = Object.fromEntries(new FormData(form));
+        values.reason = values.reason.trim();
+        if (!values.reason) {
+          UI.fieldError(form.elements.reason, "Enter a reason.");
+          return form.elements.reason.focus();
+        }
+        const submit = form.querySelector('[type="submit"]');
+        const error = form.querySelector("[data-config-error]");
+        submit.disabled = true;
+        error.textContent = "";
+        try {
+          const { ok, data } = await API.putJSON(edit.route, values);
+          if (!form.isConnected) return;
+          if (!ok) return ConfigUI.showValidation(form, error, data);
+          edit.afterSave?.(data);
+          UI.toast(edit.success, "success");
+          await this.load(root, content, key);
+        } catch {
+          error.textContent = "The change could not be saved. Try again.";
+        } finally { submit.disabled = false; }
+      };
+      if (focusKey === key) form.querySelector("input, select")?.focus({ preventScroll: true });
+    }
     content.querySelectorAll("[data-config-change]").forEach((opener) => {
       const key = opener.dataset.configChange;
       const edit = changes.get(key);
@@ -54,17 +85,24 @@ const CompanyConfiguration = {
 
   entityCard(result) {
     const entity = result.value;
+    const company = Auth.me?.tenant_name || entity?.legal_name;
     const facts = [
       ["Legal name", entity?.legal_name],
-      ["Company name", Auth.me?.tenant_name],
-      ["Registered address", entity?.registered_address],
+      ["Company name", company],
+      ["GSTIN", entity?.gstin],
       ["PAN", entity?.pan],
+      ["Registered address", entity?.registered_address],
       ["CIN", entity?.cin],
     ];
     return UI.card({
       title: "Profile",
-      body: entity ? UI.facts(facts.map(([label, value]) => [label, escapeHtml(value || "—")]))
-        : this.readError("the company profile", result.reason),
+      body: entity ? `<div class="u-stack">
+        <div class="u-row">
+          <span class="kpi is-teal" style="padding:12px 16px" aria-hidden="true">${escapeHtml(company?.[0] || "")}</span>
+          <div><strong>Logo</strong><div class="cell-muted">Company initial shown here. Logo upload is unavailable.</div></div>
+        </div>
+        ${this.readOnlyFields(facts)}
+        <small class="cell-muted">Profile fields are read only.</small></div>` : this.readError("the company profile", result.reason),
     });
   },
 
@@ -79,8 +117,8 @@ const CompanyConfiguration = {
     const endYear = startYear + Number(first > 1);
     return UI.card({
       title: "Money and dates",
-      body: UI.facts([
-        ["Currency", escapeHtml(entity.currency === "INR" ? "Indian rupee (₹)" : entity.currency || "—")],
+      body: this.readOnlyFields([
+        ["Currency", entity.currency === "INR" ? "Indian rupee (₹)" : entity.currency || "—"],
         ["Financial year", validStart ? monthName(first - 1) + " to " + monthName((first + 10) % 12) : "—"],
         ["Current year", validStart ? (first === 1 ? String(startYear) : `${startYear}–${String(endYear).slice(-2)}`) : "—"],
         ["Number format", "Indian digit grouping"],
@@ -89,9 +127,40 @@ const CompanyConfiguration = {
     });
   },
 
+  readOnlyFields(facts) {
+    return `<div class="form-grid">${facts.map(([label, value]) => `<label class="field">${escapeHtml(label)}
+      <input readonly value="${escapeHtml(value || "—")}"></label>`).join("")}</div>`;
+  },
+
+  calendarCard(checklist) {
+    const area = checklist.value?.areas?.find((entry) => entry.code === "holidays");
+    const problems = (area?.checks || []).flatMap((check) => check.problems || []);
+    return UI.card({ title: "Business calendar", body: `<div class="u-stack-sm">
+      <p class="u-m-0 cell-muted">Due dates and reminders count working days.</p>
+      ${problems.length ? `<p class="u-m-0">${escapeHtml(problems.join(". "))}</p>` :
+        area?.ok ? '<p class="u-m-0">Holidays are loaded for the financial year.</p>' : ""}
+      <small class="cell-muted">Holiday dates and working weeks are read only here.</small></div>` });
+  },
+
+  readinessInsight(checklist) {
+    const data = checklist.value;
+    if (!data) return "";
+    const next = data.areas?.find((entry) => entry.blocked) || data.areas?.find((entry) => !entry.ok);
+    const problem = next?.checks?.flatMap((check) => check.problems || [])[0];
+    return UI.insight({ summary: problem ? `${next.title} · ${problem}` :
+      plural(data.counts.done, "setup area") + " complete", details: '<a href="#/configuration/go-live">Open setup checklist</a>' });
+  },
+
+  inlineForm(key, title, fields) {
+    return `<form class="u-stack-sm" data-company-form="${escapeHtml(key)}" aria-label="${escapeHtml(title)}">
+      ${fields}<label class="field">Reason<input name="reason" required></label>
+      <div class="field-error" data-config-error role="alert"></div>
+      ${UI.formActions({ primary: '<button type="submit" class="btn btn-primary btn-sm">Save change</button>' })}</form>`;
+  },
+
   labelsCard(changes) {
     const terms = [["location", "Location"], ["department", "Department"], ["org_unit", "Organisation unit"]];
-    return UI.card({ title: "Labels", body: `<div class="u-stack">${terms.map(([key, label]) => {
+    return UI.card({ title: "Labels", sub: "Words used on screens and documents", body: `<div class="u-stack">${terms.map(([key, label]) => {
       const singular = Labels.term(key);
       const plural = Labels.term(key, 2);
       if (Auth.can("admin.settings")) changes.set(key, {
@@ -102,9 +171,9 @@ const CompanyConfiguration = {
         afterSave: (data) => { Labels.words[key] = { singular: data.singular, plural: data.plural }; },
         success: "Company label saved",
       });
-      return `<div class="page-header-row"><div><strong>${label}</strong>
-        <div class="cell-muted">${escapeHtml(singular)} · ${escapeHtml(plural)}</div></div>
-        ${changes.has(key) ? ConfigUI.button("Change", key) : ""}</div>`;
+      const edit = changes.get(key);
+      return UI.formSection(label, edit ? this.inlineForm(key, edit.title, `<div class="form-grid">${edit.fields}</div>`) :
+        this.readOnlyFields([["Singular", singular], ["Plural", plural]]));
     }).join("")}</div>` });
   },
 
@@ -122,8 +191,8 @@ const CompanyConfiguration = {
     });
     return UI.card({
       title: "Operating profile",
-      actions: mayChange ? ConfigUI.button("Change", "profile") : '<span class="cell-muted">Read only</span>',
-      body: UI.facts([["In force", escapeHtml(data.profile.name)]]),
+      body: mayChange ? this.inlineForm("profile", "Operating profile", changes.get("profile").fields) :
+        this.readOnlyFields([["In force", data.profile.name]]),
     });
   },
 
@@ -213,8 +282,12 @@ const CompanyConfiguration = {
       ...row, by: row.by_user, subject: subjects.get(`${row.area}:${row.key}`) || fallback[row.area],
     }));
     return UI.card({
-      title: "Change history",
-      body: rows ? ConfigUI.history(rows, { subjectLabel: "Setting" }) : this.readError("the change history", result.reason),
+      title: "Recent changes",
+      body: rows ? (rows.length ? UI.timeline(rows.slice(0, 4).map((row) => ({
+        title: row.subject || "Company settings", date: row.at,
+        detail: [row.by_name, row.reason].filter(Boolean).join(" · "),
+      }))) + `<details><summary>Change history</summary>${ConfigUI.history(rows, { subjectLabel: "Setting" })}</details>` :
+        UI.recordEmpty("No changes recorded.")) : this.readError("the change history", result.reason),
     });
   },
 

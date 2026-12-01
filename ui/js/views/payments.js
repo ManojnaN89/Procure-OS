@@ -80,15 +80,13 @@ const PaymentsView = {
         ? UI.pageActions('<button type="submit" form="runPlanForm" class="btn btn-primary" id="planRun" disabled>Propose run</button>') : "";
     container.innerHTML = `
       ${UI.pageHeader({ title, actions: headerActions })}
-      ${!workSection || workSection === "due" ? (mayPropose ? `<div class="page-filter-slot">
-        <details class="more u-mb-3">
-          <summary class="btn btn-sm">Payment window</summary>
-          <form id="runPlanForm" class="form-grid payment-run-plan u-mt-3" aria-label="Payment window">
+      ${!workSection || workSection === "due" ? (mayPropose ? `
+          <form id="runPlanForm" class="filter-bar suite-filter-fields payment-run-plan u-mb-3" aria-label="Payment window">
           ${FinanceDisplay.dateField({ label: "Run date", id: "runDate", name: "on", value: params.on || businessToday() })}
           ${UI.filterSelect({ label: "Window", name: "preset", value: "", options: [["", "Custom"], ["week", "This week"]] })}
           <label>Days ahead<input id="runWindow" name="window" type="number" min="0" value="${this.esc(params.window ?? 7)}" required></label>
           <label class="check-field" style="display:flex;flex-direction:row;gap:8px;align-items:center;align-self:end;padding-bottom:9px;"><input id="runAdvances" name="advances" type="checkbox" checked> Include approved advances</label>
-        </form></details></div>
+        </form>
         <div id="planNote" class="field-error text-sm" role="status"></div>
         <div id="duePreview"></div>` : UI.callout("info", "Read only", "<p>Only Finance or the purchase manager can make a payment run.</p>")
       ) : ""}
@@ -181,9 +179,9 @@ const PaymentsView = {
     return parts.join(" · ");
   },
 
-  selectedBand(rows) {
+  selectedBand(rows, actions = "") {
     return UI.card({
-      title: "Due for payment", sub: this.previewCounts(rows),
+      title: "Due for payment", sub: this.previewCounts(rows), actions,
       body: `<div data-due-list>${UI.dataTable({
         label: "Due for payment", open: true, empty: "Nothing due in this window",
         columns: [{ key: "supplier", label: `${this.supplierWord()} and invoice` },
@@ -255,9 +253,9 @@ const PaymentsView = {
   },
 
   /** Approved items the server holds back, with its reason for each (a block, tax to confirm, an unverified account). */
-  heldBand(rows) {
+  heldBand(rows, actions = "") {
     return UI.card({
-      title: "On hold",
+      title: "On hold", actions,
       body: `<div data-held-payments>${UI.dataTable({
         label: "Invoices on hold", open: true, minWidth: 620, empty: "Nothing is on hold",
         columns: [{ key: "supplier", label: `${this.supplierWord()} and invoice` }, { key: "date", label: "Due date" },
@@ -346,13 +344,13 @@ const PaymentsView = {
         { label: "Discounts available", value: this.dueMoney(discounts, "discount"), sub: this.previewCounts(discounts), tone: "teal" },
         { label: "On hold", value: this.dueMoney(held, "amount"), sub: plural(held.length, "invoice"), tone: "blue" },
       ], "Payment position") + `<div class="doc-layout u-mt-3">
-        <div class="doc-main"><div class="u-mb-3">${UI.filterChips({ label: "Filter payments", items: groups })}</div>
-        <div data-due-results></div>${leftOut.length ? this.notSelectedBand(leftOut) : ""}</div>
+        <div class="doc-main"><div data-due-results></div>${leftOut.length ? this.notSelectedBand(leftOut) : ""}</div>
         <aside class="doc-side">${this.selectedSummary(selected)}</aside></div><div data-due-record></div>`;
       const results = box.querySelector("[data-due-results]");
       const draw = (key) => {
         const shown = selected.filter((row) => key === "due" || key === "msme" && row.msme || key === "discount" && Number(row.discount));
-        results.innerHTML = key === "held" ? this.heldBand(held) : this.selectedBand(shown);
+        const chips = UI.filterChips({ label: "Filter payments", items: groups.map((item) => ({ ...item, active: item.key === key })) });
+        results.innerHTML = key === "held" ? this.heldBand(held, chips) : this.selectedBand(shown, chips);
         const table = results.querySelector("[data-due-list]");
         const record = box.querySelector("[data-due-record]");
         if (table) UI.bindTable(table, { onOpen: (index, opener) => this.dueDetails(record, shown[Number(index)], opener) });
@@ -361,7 +359,10 @@ const PaymentsView = {
         UI.enhanceTables(results);
       };
       draw("due");
-      UI.bindFilterChips(box, draw);
+      UI.bindFilterChips(results, (key) => {
+        draw(key);
+        results.querySelector(`[data-filter-key="${key}"]`)?.focus();
+      });
       this.dueBasis = basis;
       this.stepSend(true);
       const button = document.getElementById("planRun");

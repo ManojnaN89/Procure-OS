@@ -7,14 +7,13 @@ const ConfigurationAutomationView = {
     ["receipt_mode", "Goods receipt"], ["invoice_mode", "Invoices"],
   ],
   limits: [
-    ["autopilot_limit", "Largest order before GST (₹)", { step: ".01" }, (v) => UI.money(v, true)],
-    ["daily_cap_count", "Actions per day", { step: "1", max: "2147483647" }, (v) => UI.wholeRupees.format(v)],
-    ["daily_cap_value", "Value per day (₹)", { step: ".01" }, (v) => UI.money(v, true)],
-    ["undo_minutes", "Undo window (minutes)", { step: "1", max: "2147483647" }, (v) => plural(UI.wholeRupees.format(v), "minute")],
-    ["price_check_pct", "Price check tolerance (%)", { max: "100" }, (v) => ConfigurationAutomationView.percent.format(v) + "%"],
-    ["duplicate_window_days", "Duplicate window (days)", { step: "1", max: "2147483647" }, (v) => plural(UI.wholeRupees.format(v), "day")],
+    ["autopilot_limit", "Largest order before GST (₹)", { step: ".01", help: "Orders above this amount go to a person." }],
+    ["daily_cap_count", "Actions per day", { step: "1", max: "2147483647", help: "Automatic actions stop at this daily count." }],
+    ["daily_cap_value", "Value per day (₹)", { step: ".01", help: "Maximum total value of orders issued by Autopilot each day." }],
+    ["undo_minutes", "Undo window (minutes)", { step: "1", max: "2147483647", help: "A buyer can undo an automatic order before this window ends." }],
+    ["price_check_pct", "Price check tolerance (%)", { max: "100", help: "Hold an order when its price exceeds the allowed variance." }],
+    ["duplicate_window_days", "Duplicate window (days)", { step: "1", max: "2147483647", help: "Look back this far when checking for duplicate purchases." }],
   ],
-  percent: new Intl.NumberFormat("en-IN", { maximumFractionDigits: 6 }),
   fraction: new Intl.NumberFormat("en-IN", { style: "percent", maximumFractionDigits: 4 }),
   checks: [
     ["permission_tests", "Permission tests"], ["eval", "Evaluation"], ["eval_threshold", "Pass mark"],
@@ -37,17 +36,19 @@ const ConfigurationAutomationView = {
     const content = host.firstElementChild;
     const refresh = async (focusKey) => {
       const read = (path, allowed = true) => allowed ? API.getJSON(this.base + path) : null;
-      const [policy, automation, capabilities, cost, handover] = await Promise.allSettled([
+      const [policy, automation, capabilities, cost, handover, freshness] = await Promise.allSettled([
         read("/autopilot", canEdit), read("/automation", canEdit), read("/capabilities"), read("/ai-cost"),
         SettingsView.mayAny(["po.create", "grn.create", "grn.unordered_approve", "invoice.match",
           "invoice.approve", "payment.approve", "request.approve", "audit.view"]) ? API.getJSON("/api/exceptions?kind=ai_handover") : null,
+        canEdit && Auth.can("admin.erp") ? API.getJSON("/api/erp/freshness") : null,
       ]);
       if (!content.isConnected) return;
       const editors = new Map();
-      const addAction = (key, edit, history, label = "Change", css = "", name = edit?.title) => {
+      const addAction = (key, edit, history, label = "Change", css = "", name = edit?.title, state) => {
         editors.set(key, { edit, history });
         const esc = escapeHtml;
-        return [edit ? `<button type="button" class="btn btn-sm ${css}" data-automation-change="${esc(key)}" aria-label="${esc(edit.title)}">${esc(label)}</button>` : "",
+        return [edit ? `<button type="button" class="btn btn-sm ${css}" data-automation-change="${esc(key)}"
+          aria-label="${esc(state == null ? edit.title : name)}"${state == null ? "" : ` role="switch" aria-checked="${state}"`}>${esc(label)}</button>` : "",
           history ? `<button type="button" class="btn btn-sm" data-automation-history="${esc(key)}" aria-label="History · ${esc(name || key)}">History</button>` : ""].filter(Boolean).join(" ");
       };
       const capabilityRows = capabilities.value?.capabilities || [];
@@ -57,14 +58,15 @@ const ConfigurationAutomationView = {
         aria-checked="${current.enabled}" aria-label="Autopilot" data-automation-change="policy-enabled">
         Autopilot <i class="ti ti-toggle-${current.enabled ? "right" : "left"}" aria-hidden="true"></i>
         ${current.enabled ? "On" : "Off"}</button>` : "";
-      if (toggle) editors.set("policy-enabled", { edit: this.policyEditor(current, latest, !current.enabled) });
       if (heading) {
         heading.querySelector("[data-automation-toggle]")?.remove();
         heading.insertAdjacentHTML("beforeend", `<div class="page-actions" data-automation-toggle>${toggle}</div>`);
       }
       content.innerHTML = (canEdit
         ? `<div class="control-columns"><div class="u-stack">
-          ${heading ? "" : toggle}${this.policyCard(policy, automation.value?.kill_switch, addAction, canAudit)}</div>
+          ${heading ? "" : toggle}${this.policyCard(policy, automation.value?.kill_switch, addAction, canAudit)}
+          ${this.freshnessCard(freshness, addAction)}
+          ${this.behaviourCard(automation.value, addAction)}</div>
           <aside class="u-stack">${this.stopCard(automation, addAction, canAudit)}
           ${this.policySummary(policy.value, automation.value, addAction, canAudit)}</aside></div>`
           + this.decisionsCard(automation, addAction, canAudit)
@@ -76,16 +78,35 @@ const ConfigurationAutomationView = {
       const controls = [...content.querySelectorAll("[data-automation-change], [data-automation-history]"),
         ...(heading?.querySelectorAll("[data-automation-change]") || [])];
       controls.forEach((button) => {
+        if (button.dataset.automationChange === "policy-enabled") return;
         button.addEventListener("click", () => {
           const { edit, history } = editors.get(button.dataset.automationChange || button.dataset.automationHistory);
           if (button.dataset.automationChange) this.openEditor(host, button, edit, refresh);
           else this.openHistory(host, button, history);
         });
       });
+      const inline = content.querySelector("[data-autopilot-policy]");
+      const switchButton = (heading || content).querySelector('[data-automation-change="policy-enabled"]');
+      if (inline && switchButton) this.wirePolicy(inline, switchButton, this.policyEditor(current, latest), refresh);
       if (focusKey) controls.find((button) => button.dataset.automationChange === focusKey)?.focus({ preventScroll: true });
     };
     content.innerHTML = UI.skeletonRows(8, "Loading automation");
     await refresh();
+  },
+
+  freshnessCard(result, action) {
+    if (!result.value) return result.status === "rejected" ? SettingsView.failedCard("Demand freshness", result) : "";
+    const demand = new Set(["production_plan", "production_order_line", "mrp_results",
+      "erp_purchase_requests", "sales_orders", "demand_plan"]);
+    const rows = result.value.filter((row) => demand.has(row.entity)).map((row) =>
+      [escapeHtml(row.label), action(`freshness-${row.entity}`, {
+        title: `Change freshness for ${row.label}`,
+        path: `/api/erp/freshness/${encodeURIComponent(row.entity)}`,
+        body: this.numberField("Hours", "hours", row.threshold_hours, { step: "1", help: "Allow this many hours since the last ERP update." }),
+        payload: ({ hours }) => ({ hours, expected_revision: row.revision }),
+        success: "Demand freshness saved",
+      }, null, plural(row.threshold_hours, "hour"))]);
+    return rows.length ? UI.card({ title: "Demand freshness", body: this.policyRows(rows) }) : "";
   },
 
   stopCard(result, action, canAudit) {
@@ -121,28 +142,85 @@ const ConfigurationAutomationView = {
     const history = canAudit ? { area: "autopilot", key: "policy", merge: versionRows } : { fallback: versionRows() };
     const latest = versions[0]?.revision ?? revision;
     const editor = this.policyEditor(policy, latest);
-    const control = (key, label, value) => [label, action(`policy-${key}`,
-      { ...editor, title: `Change ${label.toLowerCase()}`, focusField: key }, null, value)];
-    const limits = this.limits.map(([key, label, , format]) =>
-      control(key, label.replace(/ \((?:₹|%|minutes|days)\)$/, ""), format(policy[key])));
-    const stages = this.stages.map(([key, label]) =>
-      control(key, label, this.modes.find(([mode]) => mode === policy[key])?.[1] || "—"));
     return UI.card({
       title: "Autopilot policy",
-      actions: action("policy", editor, history, "Change", "btn-primary", "Autopilot policy"),
+      actions: action("policy", null, history, "", "", "Autopilot policy"),
       sub: `Version ${escapeHtml(revision)} · In force from ${UI.date(policy.effective_from)}`,
       body: `<div class="u-stack">
         <div>${UI.statusChip(...status)}</div>
-        ${UI.formSection("Limits", this.policyRows(limits))}
-        ${UI.formSection("Who runs each step", this.policyRows(stages))}
+        <form class="u-stack" data-automation-edit data-autopilot-policy="${escapeHtml(latest)}">
+          ${editor.body}
+          <label class="field">Reason<textarea name="reason" rows="2" required></textarea></label>
+          <div class="field-error" role="alert" data-write-error></div>
+          ${UI.formActions({ primary: '<button type="submit" class="btn btn-primary">Publish version</button>' })}
+        </form>
         </div>`,
     });
+  },
+
+  wirePolicy(form, toggle, edit, refresh) {
+    const enabled = form.elements.enabled;
+    const reason = form.elements.reason;
+    const note = form.querySelector("[data-write-error]");
+    const submit = form.querySelector('[type="submit"]');
+    const update = () => {
+      const on = enabled.value === "true";
+      toggle.setAttribute("aria-checked", String(on));
+      toggle.innerHTML = `Autopilot <i class="ti ti-toggle-${on ? "right" : "left"}" aria-hidden="true"></i> ${on ? "On" : "Off"}`;
+    };
+    toggle.onclick = () => {
+      enabled.value = enabled.value === "true" ? "false" : "true";
+      update();
+      reason.focus();
+      note.textContent = "Publish a policy version to apply this change.";
+    };
+    enabled.onchange = update;
+    form.onsubmit = async (event) => {
+      event.preventDefault();
+      if (submit.disabled) return;
+      note.textContent = "";
+      const values = Object.fromEntries(new FormData(form));
+      const payload = edit.payload(values, form);
+      if (!payload) return form.elements.effective_from.focus();
+      if (!values.reason.trim()) {
+        UI.fieldError(reason, "Enter a reason.");
+        return reason.focus();
+      }
+      UI.fieldError(reason);
+      submit.disabled = toggle.disabled = true;
+      try {
+        const { ok, data } = await API.putJSON(this.base + edit.path, { ...payload, reason: values.reason.trim() });
+        if (!ok) return this.writeError(form, note, data.detail);
+        UI.toast(data.status === "unchanged" ? "No change needed" : edit.success, "success");
+        if (form.isConnected) await refresh();
+      } catch {
+        note.textContent = "The policy could not be published. Try again.";
+      } finally { submit.disabled = toggle.disabled = false; }
+    };
+  },
+
+  behaviourCard(automation, action) {
+    if (!automation) return "";
+    const entries = [
+      ["rfq.send", "Send RFQs to suppliers", "A buyer confirms each RFQ before it goes out."],
+      ["po.issue", "Issue purchase orders", "Qualifying orders stay within the policy limits."],
+      ["supplier.remind", "Remind suppliers", "Reminders cover confirmations and deliveries."],
+      ["rfq.negotiate", "Negotiate with suppliers", "A buyer decides every counter-offer."],
+    ];
+    return UI.card({ title: "What Autopilot may do", body: this.policyRows(entries.map(([key, label, help]) => {
+      const row = automation.decisions.find((decision) => decision.decision_type === key);
+      const on = row?.level === "auto";
+      const edit = row && !row.locked ? this.decisionEditor({ ...row, level: on ? "propose" : "auto" }) : null;
+      return [`<strong>${escapeHtml(label)}</strong><div class="cell-muted">${escapeHtml(help)}</div>`,
+        edit ? action(`toggle-${key}`, edit, null, on ? "On" : "Off", "", label, on) :
+          UI.statusChip("Person only", "draft")];
+    })) });
   },
 
   policyRows(rows) {
     return `<dl class="u-stack-sm">${rows.map(([label, value]) => `<div
       style="display:grid;grid-template-columns:minmax(0,1fr) minmax(8rem,28%);align-items:center;gap:var(--space-2);padding-block:var(--space-2);border-bottom:1px solid var(--color-border)">
-      <dt>${escapeHtml(label)}</dt><dd class="num" style="margin:0;text-align:end">${value}</dd></div>`).join("")}</dl>`;
+      <dt>${label}</dt><dd class="num" style="margin:0;text-align:end">${value}</dd></div>`).join("")}</dl>`;
   },
 
   policySummary(result, automation, action, canAudit) {
@@ -170,7 +248,7 @@ const ConfigurationAutomationView = {
         ${choose("Mode", "trial_mode", [["true", "Trial"], ["false", "Live"]])}</div>
         ${UI.formSection("Limits", `<div class="u-stack-sm">${this.limits.map(([key, label, options]) =>
           this.numberField(label, key, policy[key], options)).join("")}</div>`)}
-        ${UI.formSection("Stages", `<div class="form-grid">${this.stages.map(([key, label]) =>
+        ${UI.formSection("Who runs each step", `<div class="form-grid">${this.stages.map(([key, label]) =>
           choose(label, key, this.modes)).join("")}</div>`)}
         ${FinanceDisplay.dateField({ label: "New version from", name: "effective_from", value: businessToday(), min: businessToday() })}`,
       payload: (values, form) => {
@@ -191,10 +269,11 @@ const ConfigurationAutomationView = {
     };
   },
 
-  numberField(label, name, value, { max, step = "any", optional = false } = {}) {
+  numberField(label, name, value, { max, step = "any", optional = false, help } = {}) {
     const esc = escapeHtml;
     return `<label style="display:grid;grid-template-columns:minmax(0,1fr) minmax(7rem,38%);align-items:center;gap:var(--space-2)">
-      ${esc(label)}<input type="number" name="${esc(name)}" value="${esc(value)}" min="0" style="text-align:end"
+      <span>${esc(label)}${help ? `<small class="cell-muted" style="display:block">${esc(help)}</small>` : ""}</span>
+      <input type="number" name="${esc(name)}" value="${esc(value)}" min="0" style="text-align:end"
       ${max ? `max="${esc(max)}"` : ""} step="${esc(step)}"${optional ? "" : " required"}></label>`;
   },
 
@@ -375,7 +454,8 @@ const ConfigurationAutomationView = {
       fields.forEach((field) => { field.disabled = true; });
       submit.disabled = true;
       try {
-        const { ok, data } = await API.putJSON(this.base + edit.path, { ...payload, reason: values.reason.trim() });
+        const path = edit.path.startsWith("/api/") ? edit.path : this.base + edit.path;
+        const { ok, data } = await API.putJSON(path, { ...payload, reason: values.reason.trim() });
         if (!ok) {
           fields.forEach((field) => { field.disabled = false; });
           this.writeError(form, note, data.detail);

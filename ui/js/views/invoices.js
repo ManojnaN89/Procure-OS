@@ -370,11 +370,11 @@ const InvoicesView = {
           ? `<div class="card-foot cell-muted">First 500 records</div>`
           : "";
         wrap.innerHTML = UI.dataTable({
-          label: "Invoices", open: true, minWidth: 690, empty: rows.length ? view.empty : "No invoices yet",
+          label: "Invoices", open: true, minWidth: 855, empty: rows.length ? view.empty : "No invoices yet",
           columns: [
             { key: "supplier", label: `${this.supplierWord()} and invoice` },
             { key: "date", label: "Invoice date", width: 124 }, { key: "due", label: "Due date", width: 118 },
-            { key: "total", label: "Amount", numeric: true, width: 125 }, { key: "status", label: "Match", width: 245 },
+            { key: "status", label: "Match", width: 245 }, { key: "total", label: "Amount", numeric: true, width: 145 },
           ],
           rows: mine.map((r) => this.listRow(r)),
         }) + limitNote;
@@ -411,7 +411,7 @@ const InvoicesView = {
       cells: {
         supplier: UI.recordButton(r.supplier || "Supplier") +
           `<div class="cell-muted">${this.docNo(r.id)} · ${this.esc(r.number)}${kind && kind !== "Invoice" ? ` · ${this.esc(kind)}` : ""}</div>`,
-        date: UI.date(r.date), due: UI.date(r.due_date), total: UI.wholeMoney(r.total),
+        date: UI.date(r.date), due: UI.date(r.due_date), total: `<span class="u-nowrap">${UI.wholeMoney(r.total)}</span>`,
         status: status + (r.next_action ? `<div class="cell-muted why-summary">${UI.documentText([cause, r.next_action].filter(Boolean).join(" · "))}</div>` : ""),
       },
     };
@@ -439,16 +439,17 @@ const InvoicesView = {
           facets: this.invoiceFacts(record),
           itemsLabel: record.lines?.length ? "Three-way match" : "Items",
           items: this.matchTable(record, true) || UI.recordEmpty("No order items on this invoice."),
-          insight: this.recordInsight(record), activity: this.activity(record),
-          body: `${this.invoiceFigures(record, true)}<div id="invAdvice"></div>
-            <details class="card card-body"><summary>Supplier documents</summary>${this.documentTab(record)}</details>
+          activity: this.activity(record),
+          body: `${this.invoiceFigures(record, true)}<div id="invAdvice">${this.recordInsight(record)}</div>
+            ${record.documents?.length ? `<details class="card card-body"><summary>Supplier documents</summary>${this.documentTab(record)}</details>` : ""}
             ${actions ? this.detailActions(record, { fieldsOnly: true }) : ""}
             <div id="invNote" class="field-error" role="status"></div>`,
           footer: actions,
         });
         this.bindMatch(panel);
+        void this.fillMatchOrders(panel, record);
         FinanceDisplay.bindDownloads(panel, options.href);
-        if (record.status === "blocked") this.loadDiagnosis(panel, record.id);
+        if (record.status === "blocked") this.loadDiagnosis(panel, record.id, record);
         this.wireDetail(panel, record, refresh, (outcome, data, next) => {
           changed = true;
           UI.actionToast({ number: invoice.id, outcome, next: data.next || { message: next }, href: options.href });
@@ -1070,12 +1071,16 @@ const InvoicesView = {
         : match.some((row) => row.result === "matched") ? "The recorded match checks passed."
         : i.kind === "non_po" ? "This invoice was entered without a purchase order. It follows the non-order approval workflow."
           : "A match result has yet to be recorded.";
-    return UI.insight({ summary, details: UI.facts([
+    return UI.insight({ summary, details: this.insightFacts(i) });
+  },
+
+  insightFacts(i) {
+    return UI.facts([
       ["Reason", this.esc(i.reason || "")],
       ["Suggested next action", this.esc(i.block_why?.next_action || "")],
-      ["Price variance", i.release?.variance == null ? "" : UI.money(i.release.variance, true)],
+      ["Price variance", i.release?.variance == null ? "" : UI.wholeMoney(i.release.variance)],
       ["Release approver", this.esc(i.release?.approver_name || "")],
-    ]) });
+    ]);
   },
 
   activity(i) {
@@ -1167,7 +1172,8 @@ const InvoicesView = {
         ]) + `
             <div class="btn-row"><button type="button" class="btn btn-primary btn-sm" id="invWhyOk">Send the release for approval</button><button type="button" class="btn btn-sm" id="invWhyNo">Cancel</button></div>`)}</div>` : ""}
         ${this.noteForms(i, !notes)}`;
-    return UI.decisionBar({ label: "Invoice actions", actions: fieldsOnly ? "" : actionGroup, fields });
+    if (fieldsOnly) return fields;
+    return UI.decisionBar({ label: "Invoice actions", actions: actionGroup, fields });
   },
 
   /**
@@ -1251,7 +1257,7 @@ const InvoicesView = {
     this.loadInvoiceTds(id);
     this.loadInvoiceTrace(container, id);
     this.loadInvoiceAudit(container, id);
-    if (i.status === "blocked") this.loadDiagnosis(container, id);
+    if (i.status === "blocked") this.loadDiagnosis(container, id, i);
     UI.enhanceTables(container);
   },
 
@@ -1293,7 +1299,7 @@ const InvoicesView = {
     };
     const total = UI.money(i.total, true);
     on("invContact", (button) => this.busy(button, async () => {
-      if (!field("invoiceQueryForm")) await this.loadDiagnosis(container, id);
+      if (!field("invoiceQueryForm")) await this.loadDiagnosis(container, id, i);
       const form = field("invoiceQueryForm");
       if (!form) {
         fail("A supplier query is not available for this invoice.");
@@ -1307,7 +1313,7 @@ const InvoicesView = {
       try {
         const res = await API.postJSON(`/api/invoices/${encodeURIComponent(id)}/explain`, {});
         note.textContent = res.ok ? "" : (res.data.detail || "That did not work.");
-        if (res.ok) this.showInvoiceAdvice(res.data, id, container);
+        if (res.ok) this.showInvoiceAdvice(res.data, id, container, i);
       } catch { fail("The explanation did not arrive. Try again."); }
     }));
     on("invRematch", (button) => post(button, "rematch"));
@@ -1380,13 +1386,13 @@ const InvoicesView = {
     });
   },
 
-  async loadDiagnosis(container, id) {
+  async loadDiagnosis(container, id, invoice) {
     const advice = container.querySelector("#invAdvice");
     if (!advice) return;
     if (!Auth.can("invoice.match", "invoice.approve")) return;
     try {
       const result = await API.getJSON(`/api/invoices/${encodeURIComponent(id)}/diagnosis`);
-      if (advice.isConnected && result.diagnosis) this.showInvoiceAdvice(result.diagnosis, id, container);
+      if (advice.isConnected && result.diagnosis) this.showInvoiceAdvice(result.diagnosis, id, container, invoice);
     } catch {
       if (advice.isConnected && !advice.childElementCount) advice.innerHTML = UI.recordEmpty("Detailed analysis is unavailable.");
     }
@@ -1456,14 +1462,45 @@ const InvoicesView = {
 
   matchTable(i, compact = false) {
     if (!i.lines?.length) return "";
-    const columns = [{ key: "item", label: "Item" }, { key: "qty", label: compact ? "Invoiced" : "Quantity", numeric: true },
+    const threeWay = compact && i.lines.some((line) => line.po_no);
+    const columns = threeWay ? [
+      { key: "item", label: "Item" }, { key: "ordered", label: "Ordered", numeric: true, sort: false },
+      { key: "received", label: "Received", numeric: true, sort: false }, { key: "billed", label: "Invoiced", numeric: true },
+      { key: "status", label: "Result" },
+    ] : [{ key: "item", label: "Item" }, { key: "qty", label: "Quantity", numeric: true },
       { key: "price", label: "Unit price", numeric: true }, { key: "taxable", label: "Taxable", numeric: true },
       { key: "status", label: compact ? "Result" : "Match" }];
-    if (compact) columns.splice(1, 0, { key: "order", label: "Order" });
     return `<div data-invoice-match>${UI.dataTable({
-      label: compact ? "Three-way match" : "Invoice items", minWidth: compact ? 0 : 470, columns,
+      label: threeWay ? "Three-way match" : "Invoice items", minWidth: threeWay ? 505 : 470, columns,
       rows: i.lines.map((line) => this.matchLine(i, line)),
     })}</div>`;
+  },
+
+  async fillMatchOrders(container, invoice) {
+    const target = container.querySelector("[data-invoice-match]");
+    const numbers = [...new Set((invoice.lines || []).map((line) => line.po_no).filter(Boolean))];
+    if (!target || !numbers.length) return;
+    const orders = new Map(await Promise.all(numbers.map(async (no) =>
+      [no, await API.getPurchaseOrder(no).catch(() => null)])));
+    if (!target.isConnected) return;
+    const amount = (price) => price == null ? "" : `<div class="cell-muted u-nowrap">${UI.wholeMoney(price)} / unit</div>`;
+    for (const line of invoice.lines) {
+      const ordered = orders.get(line.po_no)?.lines?.find((row) => String(row.line_no) === String(line.po_line_no));
+      if (!ordered) continue;
+      const row = target.querySelector(`[data-row-key="${CSS.escape(String(line.line_no))}"]`);
+      const quantity = (value) => value == null ? "—" : this.esc(formatQty(value));
+      const orderFigure = row?.querySelector("[data-ordered-figure]");
+      const receiptFigure = row?.querySelector("[data-received-figure]");
+      if (orderFigure) {
+        orderFigure.innerHTML = quantity(ordered.qty) + amount(ordered.unit_price);
+        orderFigure.title = "Current order quantity and unit price";
+      }
+      const received = ordered.received ?? ordered.received_qty;
+      if (receiptFigure) {
+        receiptFigure.innerHTML = quantity(received) + (received == null ? "" : amount(ordered.unit_price));
+        receiptFigure.title = "Quantity received to date, at the order unit price";
+      }
+    }
   },
 
   bindMatch(container) {
@@ -1496,10 +1533,11 @@ const InvoicesView = {
       details: evidence,
     }) : "";
     return {
-      key: line.line_no, values: { qty: line.qty, price: line.unit_price, taxable: line.taxable },
+      key: line.line_no, values: { qty: line.qty, billed: line.qty, price: line.unit_price, taxable: line.taxable },
       cells: {
         item: `<details><summary>${this.esc(line.name || "Item")}</summary>${basis}${insight}</details>`,
-        order: line.po_no ? UI.documentNumber(line.po_no, { showType: false }) : "—",
+        ordered: '<span data-ordered-figure>—</span>', received: '<span data-received-figure>—</span>',
+        billed: `${this.esc(formatQty(line.qty))}<div class="cell-muted u-nowrap">${UI.wholeMoney(line.unit_price)} / unit</div>`,
         qty: `${this.esc(formatQty(line.qty))} <span class="cell-muted">${this.esc(UI.unit(line.uom))}</span>`,
         price: UI.money(line.unit_price, true), taxable: UI.money(line.taxable, true),
         status: match.result ? UI.pill(Terms.plain(match.result), match.result === "blocked" ? "blocked" : "done") : "?",
@@ -1543,7 +1581,7 @@ const InvoicesView = {
   },
 
   /** History: where this invoice sits in the order's chain, and who did what to it. */
-  showInvoiceAdvice(diagnosis, id, container) {
+  showInvoiceAdvice(diagnosis, id, container, invoice) {
     const field = (name) => container.querySelector("#" + name);
     const box = field("invAdvice");
     if (!box || !diagnosis) return;
@@ -1554,7 +1592,7 @@ const InvoicesView = {
         ${UI.formActions({ primary: `<button type="submit" class="btn btn-sm" id="invQSend">Send query to supplier</button>` })}
         <div id="invQNote" class="text-sm" role="status"></div>
       </form></details>` : `<p class="help">Only AP or an invoice approver sends a supplier query; your role can read the diagnosis.</p>`}`;
-    box.innerHTML = UI.insight({ summary: diagnosis.explanation, details: body, recommendation: true });
+    box.innerHTML = UI.insight({ summary: diagnosis.explanation, details: (invoice ? this.insightFacts(invoice) : "") + body, recommendation: true });
     const form = field("invoiceQueryForm");
     if (form) form.addEventListener("submit", (event) => {
       event.preventDefault();

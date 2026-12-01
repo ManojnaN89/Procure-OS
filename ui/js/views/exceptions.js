@@ -106,7 +106,6 @@ const ExceptionsView = {
     this.all = data.rows || [];
     this.asOf = data.as_of;
     this.kinds = data.kinds || [];
-    this.tiles();
     this.apply();
   },
 
@@ -114,6 +113,7 @@ const ExceptionsView = {
     const box = document.getElementById("excList");
     if (!box) return;
     const scoped = this.mine ? this.all.filter((row) => row.mine) : this.all;
+    this.tiles(scoped);
     this.kindChips(scoped);
     this.rows = scoped.filter((row) => !this.kind || row.kind === this.kind)
       .sort((a, b) => this.order(a, b));
@@ -170,24 +170,24 @@ const ExceptionsView = {
     return date ? UI.tableText(UI.date(date)) : "&mdash;";
   },
 
-  tiles() {
+  tiles(rows) {
     const summary = document.querySelector("[data-exception-summary]");
     if (this.failedJobs) {
-      const failed = this.all.filter((row) => !row.case?.job || row.case.job.status === "failed").length;
-      const queued = this.all.filter((row) => row.case?.job?.status === "queued").length;
+      const failed = rows.filter((row) => !row.case?.job || row.case.job.status === "failed").length;
+      const queued = rows.filter((row) => row.case?.job?.status === "queued").length;
       summary.innerHTML = UI.kpiRow([
         { label: "Failed", value: failed },
         { label: "Queued for retry", value: queued },
       ], "Job counts");
     } else {
       summary.innerHTML = UI.kpiRow([
-        { label: "Blocking work", value: this.all.filter((row) => this.severity(row) === "blocking").length, tone: "red",
+        { label: "Blocking work", value: rows.filter((row) => this.severity(row) === "blocking").length, tone: "red",
           sub: "Blocked or overdue" },
-        { label: "Waiting on a decision", value: this.all.filter((row) => this.severity(row) === "decision").length, tone: "amber",
+        { label: "Waiting on a decision", value: rows.filter((row) => this.severity(row) === "decision").length, tone: "amber",
           sub: "Needs someone to act" },
-        { label: "Watch", value: this.all.filter((row) => this.severity(row) === "watch").length, tone: "blue",
+        { label: "Watch", value: rows.filter((row) => this.severity(row) === "watch").length, tone: "blue",
           sub: "Open cases to monitor" },
-        { label: "Assigned to you", value: this.all.filter((row) => row.mine).length, tone: "teal" },
+        { label: "Assigned to you", value: rows.filter((row) => row.mine).length, tone: "teal" },
       ], "Exception counts");
     }
   },
@@ -229,6 +229,11 @@ const ExceptionsView = {
     return DashKit.person(row.case?.assignee_name) || DashKit.person(row.owner) || "Unassigned";
   },
 
+  reason(row) {
+    return row.kind === "held_stock" ? String(row.reason || "").replace(/\b(\d+\.\d+)\s+of\b/g,
+      (_, quantity) => `${formatQty(quantity)} of`) : row.reason;
+  },
+
   recordLink(row) {
     const path = /^#\/([^/?]+)/.exec(row.link || "")?.[1];
     if (!path || path === "exceptions" || Router.resolve?.(row.link)?.restricted) return "";
@@ -250,7 +255,7 @@ const ExceptionsView = {
       key: index,
       values: { case: row.reason || row.kind_title, age: row.age_days },
       cells: {
-        case: UI.recordButton(row.case?.job?.title || row.reason || row.kind_title, row.ref)
+        case: UI.recordButton(row.case?.job?.title || this.reason(row) || row.kind_title, row.ref)
           + `<div class="case-row-status">${this.status(row)}</div>`,
         next: UI.tableText(UI.displayText(row.next_step) || "—"),
         owner: UI.tableText(this.owner(row)),
@@ -303,12 +308,29 @@ const ExceptionsView = {
         ["Status", this.esc(result?.status === "Queued" ? result.status : Terms.plain(job?.status || "failed"))],
         ["Attempts", this.esc(job?.attempts ?? "")],
       ]) + UI.recordEmpty(result?.status === "Queued" ? result.message : row.reason))
-        : UI.formSection("Case details", UI.documentText(row.reason))) + '<div data-exc-form></div>',
+        : UI.formSection("Case details", UI.documentText(this.reason(row)))) + '<div data-exc-form></div>',
       footer: actions ? UI.decisionBar({ actions, note: '<span class="u-danger exc-row-error" role="status"></span>' }) : "",
     };
   },
 
-  preview(host, row, opener, onUpdate) {
+  async preview(host, row, opener, onUpdate) {
+    if (row.kind === "held_stock") {
+      const match = /^HOLD-(\d+)$/.exec(row.ref);
+      if (match) {
+        const turn = Router.turn;
+        try {
+          const data = await API.getJSON("/api/inventory/holds");
+          if (!host.isConnected || Router.turn !== turn) return;
+          const hold = data.holds.find(({ id }) => String(id) === match[1]);
+          if (hold) {
+            ReturnsView.previewHold(host, hold, opener, () => onUpdate ? onUpdate() : this.load());
+            return;
+          }
+        } catch {
+          if (!host.isConnected || Router.turn !== turn) return;
+        }
+      }
+    }
     const options = this.previewOptions(row);
     const panel = UI.openPreview(host, options, { opener });
     panel.onCaseUpdate = onUpdate;
@@ -331,7 +353,7 @@ const ExceptionsView = {
       } : { status: "Resolved", message: "The case was removed from Open cases." });
     });
     const no = row.ref?.match(UI.documentPattern())?.[0];
-    if (row.kind !== "job_failed" && no && !no.startsWith("SC-") && Auth.can("track.view")) {
+    if (!["job_failed", "held_stock"].includes(row.kind) && no && !no.startsWith("SC-") && Auth.can("track.view")) {
       void TrackView.previewData(no).then((data) => {
         if (!panel.isConnected || panel.querySelector("[data-exc-form]").children.length || panel.dataset.caseResult ||
             panel.querySelector(".suite-side button:disabled")) return;

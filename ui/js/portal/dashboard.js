@@ -32,11 +32,13 @@ const PortalDashboard = {
         ], "Supplier work queues")}
         <div class="portal-columns portal-home-columns"><div class="portal-stack">
           ${UI.card({ title: "Needs your attention", body: this.needs(data.needs) })}
-          ${UI.card({ title: "Orders", actions: '<a href="#/orders">All orders</a>', body: this.queues([tile("changes")]) })}
+          ${UI.card({ title: "Orders", actions: '<a class="btn btn-sm" href="#/orders">All orders</a>',
+            body: this.queues([tile("changes"), ...data.orders.map((row) => this.orderRow(row, data.names))]) })}
         </div><div class="portal-stack">
-          ${UI.card({ title: "Payments", actions: '<a href="#/payments">All payments</a>', body: this.queues([tile("paid")]) })}
-          ${UI.card({ title: "Documents and bank details", actions: '<a href="#/details">View profile</a>',
-            body: this.queues([tile("documents"), tile("bank")]) })}
+          ${UI.card({ title: "Payments", actions: '<a class="btn btn-sm" href="#/payments">All payments</a>',
+            body: this.queues(data.payments.length ? data.payments : [tile("paid")]) })}
+          ${UI.card({ title: "Documents and bank details", actions: '<a class="btn btn-sm" href="#/details">View profile</a>',
+            body: this.queues([...(data.documents.length ? data.documents : [tile("documents")]), tile("bank")]) })}
         </div></div></div>`;
       body.querySelectorAll("[data-dash-row]").forEach((element, index) => {
         const opener = element.querySelector("[data-row-open]");
@@ -48,6 +50,14 @@ const PortalDashboard = {
 
   async read() {
     const data = await PortalAPI.json("/dashboard");
+    const page = (path) => PortalAPI.json(path).then((result) => result.items || []).catch(() => []);
+    const queues = Promise.all([
+      page("/orders?limit=3"),
+      data.counts.due ? page("/dashboard/due?limit=2") : [],
+      data.counts.paid ? page("/dashboard/paid?limit=2") : [],
+      data.counts.documents ? page("/dashboard/documents?limit=3") : [],
+      data.counts.deliveries ? page("/dashboard/deliveries?limit=10") : [],
+    ]);
     const needs = await Promise.all(data.needs.map(async (row) => {
       const route = this.sections[row.section]?.route;
       if (row.lines?.length || !row.no || !["orders", "rfqs"].includes(route)) return row;
@@ -56,7 +66,48 @@ const PortalDashboard = {
         return { ...row, lines: record.lines };
       } catch { return row; }
     }));
-    return { ...data, needs };
+    const [orders, due, paid, docs, deliveries] = await queues;
+    const payment = (section, row) => ({ label: this.name(row), sub: this.date(section, row),
+      value: PortalUI.money(row.amount, "INR", true), href: this.link(section, row) });
+    const documents = docs.map((row) => ({ label: this.name(row), sub: this.date("documents", row),
+      value: this.statusWords("documents", row)[0], href: this.link("documents", row) }));
+    const names = new Map();
+    const withNames = [...needs, ...orders];
+    for (const row of withNames) {
+      const delivery = deliveries.find((record) => record.no === row.no);
+      for (const line of row.lines || []) {
+        const label = line.item_name || line.description ||
+          delivery?.lines?.find((entry) => entry.line_no === line.line_no)?.item || line.item;
+        if (line.item_code && label && label !== line.item_code) names.set(line.item_code, label);
+      }
+    }
+    const remaining = new Set(withNames.flatMap((row) => (row.lines || [])
+      .filter((line) => line.item_code && !this.itemName(line, names)).map((line) => line.item_code)));
+    if (remaining.size) {
+      const rfqs = await page("/rfqs?limit=25");
+      for (const line of rfqs.flatMap((rfq) => rfq.lines)) {
+        if (remaining.has(line.item_code) && line.description && line.description !== line.item_code) {
+          names.set(line.item_code, line.description);
+          remaining.delete(line.item_code);
+        }
+      }
+    }
+    return { ...data, orders, documents, names, payments: [...due.map((row) => payment("due", row)), ...paid.map((row) => payment("paid", row))],
+      needs: needs.map((row) => ({ ...row, lines: row.lines?.map((line) =>
+        ({ ...line, item_name: this.itemName(line, names) })) })) };
+  },
+
+  itemName(line, names) {
+    if (!line) return "";
+    const label = line.item_name || line.description || line.name || line.item;
+    return (label !== line.item_code ? label : "") || names.get(line.item_code) || "";
+  },
+
+  orderRow(row, names) {
+    const line = row.lines?.[0];
+    const sub = this.itemName(line, names);
+    return { label: row.no, sub, href: this.link("confirmations", row),
+      value: PortalUI.labels[row.answer_status]?.[0] || PortalUI.labels[row.status]?.[0] || "" };
   },
 
   greet(host) {
@@ -96,7 +147,7 @@ const PortalDashboard = {
       const { action } = this.sections[row.section];
       const [badge, tone] = this.statusWords(row.section, row);
       const line = row.lines?.[0];
-      const summary = PortalUI.itemName(line) || this.name(row);
+      const summary = line?.item_name || (line?.item && !line.item_code ? line.item : "") || this.name(row);
       return DashKit.workRow({ record: row.no || "", item: summary, badge,
         reason: line?.qty == null ? "" : PortalUI.quantity(line.qty, line.uom),
         tone: ({ waiting: "warning", info: "info", done: "success", blocked: "danger" })[tone],

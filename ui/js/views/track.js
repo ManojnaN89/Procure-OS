@@ -12,7 +12,10 @@ const TrackView = {
     const recordRoutes = ["requisitions", "material-requests", "rfqs", "purchase-orders", "receiving", "invoices", "payments", "services"];
     const heading = container.querySelector(".page-header");
     if (id && id !== "new" && heading && Auth.can("track.view") && recordRoutes.includes(route)) {
-      ExportList.actionsOf(heading).insertAdjacentHTML("beforeend", this.link(decodeURIComponent(id)));
+      const bar = ExportList.actionsOf(heading);
+      const primary = bar.querySelector(":scope > .btn-primary");
+      if (primary) primary.insertAdjacentHTML("beforebegin", this.link(decodeURIComponent(id)));
+      else bar.insertAdjacentHTML("beforeend", this.link(decodeURIComponent(id)));
     }
   },
 
@@ -57,6 +60,29 @@ const TrackView = {
     if (Router.turn !== turn) return;
     this.recent(result.no || result.document || no);
     container.innerHTML = documentOnly ? this.document(result, trail) : this.chain(result);
+    const strip = container.querySelector("[data-track-progress] .stage-strip");
+    if (strip) {
+      strip.tabIndex = 0;
+      strip.setAttribute("role", "region");
+      strip.setAttribute("aria-label", "Document progress");
+      for (const stage of strip.querySelectorAll(".stage")) {
+        Object.assign(stage.style, { minWidth: "74px", flexDirection: "column", gap: "4px", paddingInline: "8px" });
+        stage.querySelector(".stage-name").style.whiteSpace = "normal";
+      }
+      const fade = () => {
+        strip.style.maskImage = strip.scrollLeft + strip.clientWidth < strip.scrollWidth - 1
+          ? "linear-gradient(to right, black calc(100% - 20px), transparent)" : "";
+      };
+      strip.addEventListener("scroll", fade, { passive: true });
+      if (typeof ResizeObserver === "function") {
+        const observer = new ResizeObserver(() => {
+          if (!strip.isConnected) observer.disconnect();
+          else fade();
+        });
+        observer.observe(strip);
+      }
+      fade();
+    }
     this.bindItems(container);
     const list = container.querySelector("[data-track-table]");
     if (!list) return;
@@ -125,7 +151,7 @@ const TrackView = {
   chain(data) {
     const columns = [
       { key: "step", label: "Step" }, { key: "document", label: "Document" },
-      { key: "date", label: "Date" }, { key: "status", label: "Status" },
+      { key: "date", label: "Date", width: 115 }, { key: "status", label: "Status", width: 216 },
     ];
     let key = 0;
     const rows = data.stages.flatMap((stage) => [
@@ -144,15 +170,24 @@ const TrackView = {
     const releases = (data.releases || []).map((release) => UI.callout("info", "Scheduled dispatch",
         `${UI.documentNumber(release.no, { href: this.href(release.no, true) })} · ${escapeHtml(release.supplier)} · ${UI.dateTime(release.available_at)}`)).join("");
     const records = UI.card({ title: "Linked records", body: `<div data-track-table>${UI.dataTable({
-        label: "Linked records", columns, rows, open: true, empty: "No linked records",
+        label: "Linked records", columns, rows, open: true, minWidth: 580, empty: "No linked records",
       })}</div>` });
     return header + this.progress(data) + this.layout(records + this.lineGroups(data.line_groups || []),
       releases + this.insight(data, data.document) + this.activityCard(data));
   },
 
   progress(data) {
-    const stages = data.stages;
-    if (!stages.length) return "";
+    if (!data.stages.length) return "";
+    const byStage = new Map(data.stages.map((stage) => [stage.stage, stage]));
+    const stages = [
+      ["ERP upload", "production_order"], ["Stock check", "material_request"], ["Request", "request"],
+      ["Approval", "request_approval"], ["Order", "rfq", "po", "po_approval"],
+      ["Supplier confirms", "acknowledgement"], ["Receipt", "goods_receipt", "service_entry"],
+      ["Invoice", "invoice", "invoice_approval"], ["Payment", "payment_run", "payment"],
+    ].map(([title, ...keys]) => {
+      const entries = keys.map((key) => byStage.get(key)).filter(Boolean);
+      return { title, items: entries.flatMap((entry) => entry.items), restricted: entries.some((entry) => entry.restricted) };
+    });
     const blocked = new Set(["held", "rejected", "blocked", "failed", "change_asked", "change_requested"]);
     const waiting = new Set(["pending", "waiting", "draft", "awaiting_approval", "pending_approval", "awaiting_acknowledgement"]);
     const attention = stages.findIndex(({ items }) => items.some(({ status }) => blocked.has(status) || waiting.has(status)));
@@ -162,25 +197,18 @@ const TrackView = {
       const item = items.find(({ status }) => blocked.has(status) || waiting.has(status)) || items.at(-1);
       const when = item?.date ? UI.date(item.date) : "";
       return {
-        name: this.stageName(title),
+        name: title,
         meta: !item && restricted ? "Restricted" : when,
         state: !item ? "todo" : index === active && blocked.has(item.status) ? "blocked" : index === active ? "current" :
           index < active ? "done" : "waiting",
         current: index === active,
-        href: item?.href || "",
+        href: item?.href || items.findLast((entry) => entry.href)?.href || "",
       };
     });
     const current = active >= 0 ? stages[active] : null;
     const currentItem = current?.items.find(({ status }) => blocked.has(status) || waiting.has(status)) || current?.items.at(-1);
     const note = currentItem ? `${escapeHtml(current.title)} · ${UI.documentNumber(currentItem.no)} ${this.status(currentItem.status)}` : "";
-    return `<div style="overflow-x:auto">${UI.stageStrip({ stages: steps, label: "Document stages", note })}</div>`;
-  },
-
-  stageName(title) {
-    return { "Production orders": "ERP upload", "Material requests": "Stock check", "Purchase requests": "Request",
-      "Requisition Approval": "Approval", "Quotation requests": "Quotes", "Purchase orders": "Order",
-      "Acknowledgement": "Supplier confirms", "Goods receipts": "Receipt", "Invoices": "Invoice",
-      "Payments": "Payment" }[title] || title;
+    return `<div data-track-progress>${UI.stageStrip({ stages: steps, label: "Document stages", note })}</div>`;
   },
 
   lineGroups(groups) {
@@ -245,7 +273,7 @@ const TrackView = {
   activityLines(events) {
     return `<ol class="suite-timeline">${events.map(({ title, detail, date }) => {
       const when = date && (/^\d{4}-\d{2}-\d{2}$/.test(date) ? UI.date(date) : UI.dateTime(date));
-      return `<li><div><strong>${UI.documentText(title)}</strong>
+      return `<li><div style="display:flex;align-items:baseline;column-gap:4px;flex-wrap:wrap"><strong>${UI.documentText(title)}</strong>
         ${detail ? `<span class="cell-muted"> · ${escapeHtml(detail)}</span>` : ""}
         ${when ? `<time class="cell-muted"> · ${escapeHtml(when)}</time>` : ""}</div></li>`;
     }).join("")}</ol>`;

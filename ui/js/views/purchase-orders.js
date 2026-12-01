@@ -1,3 +1,37 @@
+/** Load item names as register rows come into view. The register endpoints only return headers. */
+function showRegisterItemNames(root, read, paint) {
+  const pending = [];
+  let active = 0;
+  const load = () => {
+    while (active < 4 && pending.length) {
+      const row = pending.shift();
+      if (!row.isConnected) continue;
+      active += 1;
+      Promise.resolve().then(() => read(row.dataset.rowKey)).then((record) => {
+        if (record && row.isConnected) paint(row, record);
+      }).catch(() => {}).finally(() => {
+        active -= 1;
+        load();
+      });
+    }
+  };
+  const observer = new IntersectionObserver((entries) => {
+    for (const entry of entries) {
+      if (!entry.target.isConnected) observer.unobserve(entry.target);
+      else if (entry.isIntersecting) {
+        observer.unobserve(entry.target);
+        pending.push(entry.target);
+      }
+    }
+    load();
+  }, { rootMargin: "120px" });
+  root.querySelectorAll("tbody tr[data-row-key]").forEach((row) => observer.observe(row));
+  return () => {
+    observer.disconnect();
+    pending.length = 0;
+  };
+}
+
 /** Purchase order worklist, preview and record. Figures and available actions come from the server. */
 const PurchaseOrdersView = {
   esc(value) {
@@ -11,6 +45,10 @@ const PurchaseOrdersView = {
   async render(container, params) {
     if (params && params.id) return this.renderDetail(container, params.id);
     return this.renderList(container, params);
+  },
+
+  unmount() {
+    this.stopItemReads?.();
   },
 
   // ------------------------------------------------------------------ the register
@@ -58,6 +96,8 @@ const PurchaseOrdersView = {
   },
 
   async renderList(container, params = {}) {
+    this.stopItemReads?.();
+    this.itemDetails = new Map();
     const context = Router.context;
     if (context?.tab?.key === "purchase-orders") context.tab = { ...context.tab, label: "Purchase orders" };
     this.view = params.tab || this.savedView() || "open";
@@ -65,7 +105,6 @@ const PurchaseOrdersView = {
     this.rows = null;
     container.innerHTML = `
       <div class="page-header page-header-row"><h1>Purchase orders</h1></div>
-      <div id="poSummary" class="u-mb-3" role="status"></div>
       <div class="buying-list-tools"><div id="poViews"></div>
         <div class="table-toolbar"><label class="u-row"><input type="checkbox" id="mineOrders"${this.mine ? " checked" : ""}> Mine</label>
           <label class="table-search"><span class="sr-only">Search orders</span>
@@ -107,6 +146,7 @@ const PurchaseOrdersView = {
           deliveryLate: delivery?.lines.some((line) => line.late) || false,
           deliveryDue: dates[0],
           dispatchReported: Boolean(delivery?.dispatches?.length),
+          inboundLines: delivery?.lines,
         };
       });
       this.drawRows();
@@ -123,7 +163,7 @@ const PurchaseOrdersView = {
     const rows = this.mine ? this.rows.filter((row) => row.mine) : this.rows;
     const views = this.VIEWS.filter((view) => view.key !== "late" || this.lateAvailable);
     const view = views.find((item) => item.key === this.view) || views.find((item) => item.key === "open");
-    this.summary(rows);
+    this.stopItemReads?.();
     tabs.innerHTML = UI.filterChips({
       label: "Order views",
       items: views.map(({ key, label, test }) => ({ key, label, count: rows.filter(test).length, active: key === view.key })),
@@ -147,13 +187,14 @@ const PurchaseOrdersView = {
         { key: "date", label: "Placed", width: 108 },
         { key: "place", label: "Deliver to", width: 150 },
         ...(this.lateAvailable ? [{ key: "due", label: "Next due", width: 115 }] : []),
-        { key: "amount", label: "Total incl. GST", numeric: true, width: 136 }, { key: "status", label: "Status", width: 150 },
+        { key: "status", label: "Status", width: 150 },
+        { key: "amount", label: "Total incl. GST", numeric: true, width: 145 },
       ],
       rows: shown.map((r) => ({
         key: r.id, selectable: canSend(r),
         values: { amount: r.amount, order: r.supplier, status: r.status, date: r.created_at, due: r.deliveryDue },
         cells: {
-          order: UI.recordButton(r.supplier || r.id, r.supplier ? r.id : "", r.ship_to_name), date: UI.date(r.created_at),
+          order: UI.recordButton(this.listTitle(r, this.itemDetails?.get(r.id)), r.id), date: UI.date(r.created_at),
           place: UI.tableText(r.ship_to_name || "—"),
           due: UI.date(r.deliveryDue),
           amount: UI.wholeMoney(r.amount),
@@ -167,7 +208,17 @@ const PurchaseOrdersView = {
       emptyActions: !rows.length && Auth.can("rfq.create", "rfq.send", "po.approve", "contract.manage", "contract.activate", "audit.view")
         ? '<a class="btn btn-sm" href="#/rfqs">Open quotations</a>' : "",
     });
-    wrap.innerHTML = `<div class="card">${bulk}${list}</div>${shown.length === 500 ? '<div class="card-foot cell-muted">First 500 records</div>' : ""}`;
+    wrap.innerHTML = `<div>${bulk}${list}</div>${shown.length === 500 ? '<div class="card-foot cell-muted">First 500 records</div>' : ""}`;
+    const byNumber = new Map(shown.map((order) => [order.id, order]));
+    this.stopItemReads = showRegisterItemNames(wrap, (no) => {
+      const listed = byNumber.get(no);
+      if (listed?.inboundLines?.[0]?.name || this.itemDetails?.has(no)) return null;
+      return API.getPurchaseOrder(encodeURIComponent(no));
+    }, (row, record) => {
+      this.itemDetails?.set(record.id, record);
+      const name = row.querySelector(".suite-record-name");
+      if (name) name.textContent = name.title = this.listTitle(byNumber.get(row.dataset.rowKey), record);
+    });
     const button = wrap.querySelector("#poSendSelected");
     this.listTable = UI.bindTable(wrap.firstElementChild, {
       onOpen: (key, opener) => this.previewOrder(key, opener),
@@ -293,17 +344,10 @@ const PurchaseOrdersView = {
     note.textContent = [`${sent.length} sent`, ...refused].join(" · ");
   },
 
-  /** One quiet line over the register: how many are waiting for approval, with a supplier, or on hold. */
-  summary(rows) {
-    const box = document.getElementById("poSummary");
-    if (!box) return;
-    const waiting = rows.filter((r) => ["pending", "submitted"].includes(String(r.status))).length;
-    const withSupplier = rows.filter((r) => ["sent", "acknowledged", "part_received"].includes(String(r.status))).length;
-    const onHold = rows.filter((r) => r.held).length;
-    box.innerHTML = UI.statStrip([
-      { label: "Orders", value: rows.length }, { label: "Waiting for approval", value: waiting },
-      { label: "With supplier", value: withSupplier }, { label: "On hold", value: onHold },
-    ], "Purchase orders");
+  listTitle(order, record) {
+    const lines = (record?.lines || order.inboundLines || []).filter((line) => line.status !== "cancelled");
+    const item = lines[0]?.name;
+    return [order.supplier || "Purchase order", item && item + (lines.length > 1 ? ` + ${lines.length - 1} more` : "")].filter(Boolean).join(" · ");
   },
 
   TIER_LABEL: { buyer: "Buyer", purchase_manager: "Purchase manager", purchase_head: "Purchase head", director: "Director", cfo: "CFO" },
@@ -509,15 +553,19 @@ const PurchaseOrdersView = {
 
   pageHeader(po, controls, actions) {
     const title = `Purchase order ${po.id}${po.supplier ? ` · ${po.supplier}` : ""}`;
-    return `<section class="suite-object card"><div class="page-header page-header-row">
-      <div><div class="cell-muted">Version ${this.esc(po.version)}</div><h1><span>${this.esc(title)}</span></h1>
+    return `<section class="suite-object card">
+      <div class="cell-muted">Version ${this.esc(po.version)}</div>
+      <div class="page-header page-header-row" style="align-items:baseline">
+        <h1>${this.esc(title)}</h1><div class="page-actions">${actions}</div>
+      </div>
+      <div class="page-header-row" style="align-items:baseline;flex-wrap:wrap">
         <div class="u-row">${this.orderStatusChip(po)}
-          <span class="cell-muted" id="poNextStep">${this.esc(this.listNextStep(po))}</span></div></div>
-      <div style="text-align:end"><div class="page-actions">${actions}</div>
-        <strong class="num" style="font-size:var(--text-2xl)">${UI.money(po.total, true)}</strong>
-        <span class="cell-muted">incl. GST</span></div></div>
+          <span class="cell-muted" id="poNextStep">${this.esc(this.listNextStep(po))}</span></div>
+        <div><strong class="num" style="font-size:var(--text-2xl)">${UI.wholeMoney(po.total)}</strong>
+          <span class="cell-muted">incl. GST</span></div>
+      </div>
       ${UI.facets([
-        ["Owner", this.esc(this.owner(po))],
+        ["Supplier", this.esc(po.supplier)],
         ...this.orderFacets(po, controls).slice(0, 2),
         ["Issued by", po.touchless ? "Autopilot" : ""],
       ])}</section>`;
@@ -830,8 +878,10 @@ const PurchaseOrdersView = {
   orderInsight(po, decision) {
     const checks = po.touchless_checks || [];
     const rule = po.touchless_rule && UI.ruleWords(po.touchless_rule);
-    const summary = po.hold_reason || po.cancel_reason || decision?.reason || po.touchless_note || (checks.length || po.touchless
-      ? `${po.touchless ? "Autopilot issued" : "Buyer reviews"} an order for ${UI.money(po.total, true)}` : "");
+    const item = po.lines?.find((line) => line.status !== "cancelled")?.name;
+    const facts = [item, po.supplier, po.total == null ? "" : UI.wholeMoney(po.total)].filter(Boolean).join(" · ");
+    const reason = po.hold_reason || po.cancel_reason || decision?.reason || po.touchless_note || this.nowNote(po);
+    const summary = [facts, reason].filter(Boolean).join(". ");
     const triggered = [po.touchless ? "Autopilot" : po.buyer_name, po.created_at && UI.date(po.created_at)].filter(Boolean).join(" · ");
     const policyChecks = (decision?.checks || []).map(({ code, status }) =>
       [Terms.plain(code), this.esc({ pass: "Passed", fail: "Not met", skip: "Skipped" }[status] || Terms.plain(status))]);
