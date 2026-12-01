@@ -682,13 +682,28 @@ def test_rejected_bank_submission_keeps_the_live_account_and_missing_proof_is_re
     )
     assert pending.status_code == 201, pending.text
     detail = pending.json()
+    bank = client.get(f"{PATH}/details", headers=headers).json()["bank"]
+    assert bank["live_masked_account"] == "****1111"
+    assert bank["pending"] == detail
+
     rejection = client.post(
         f"/api/vendors/A/bank-submissions/{detail['id']}/decide",
         headers=co.headers("Finance", "reject"),
         json={"revision": detail["revision"], "decision": "reject", "reason": "The synthetic proof did not match"},
     )
 
-    # Then it is recorded as rejected and the verified account remains payable
-    assert rejection.json()["status"] == "rejected"
+    # The portal retains the decision history, and the verified account remains payable.
+    assert rejection.status_code == 200, rejection.text
+    latest = {
+        "id": detail["id"],
+        "kind": "bank",
+        "revision": detail["revision"],
+        "status": "rejected",
+        "submitted_at": detail["submitted_at"],
+    }
+    assert rejection.json() == latest
     bank = client.get(f"{PATH}/details", headers=headers).json()["bank"]
-    assert bank == {"live_masked_account": "****1111", "pending": None}
+    assert bank == {"live_masked_account": "****1111", "pending": None, "latest": latest}
+    assert co.db.execute(
+        text("select account_no, verified from supplier_bank_account where supplier_code = 'A'")
+    ).one() == ("111122221111", True)

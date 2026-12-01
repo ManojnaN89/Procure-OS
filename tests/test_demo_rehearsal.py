@@ -142,7 +142,7 @@ def test_confirmed_shortfall_is_submitted_or_waits_in_the_owners_worklist(
 @pytest.fixture
 def sourcing_apex(control_db: str, tmp_path: Path) -> Iterator[Apex]:
     # An RFQ keeps foreign keys to its request after sending. Isolate the full journey from the shared demand reset.
-    with apex_company(tmp_path) as seeded:
+    with apex_company(tmp_path, separate_logins=True) as seeded:
         clear_apex_demand(seeded)
         yield seeded
 

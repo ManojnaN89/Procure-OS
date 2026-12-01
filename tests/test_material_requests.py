@@ -4,10 +4,11 @@ into approval; issue at production start takes the reservation with it; cancelli
 repeat check know about all of it. Worked on the main demo company, Apex Pumps."""
 
 import csv
+import shutil
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import Decimal
 from pathlib import Path
 
@@ -43,9 +44,10 @@ class Apex:
     slug: str
     db: Session
     folder: Path
+    login_domain: str = field(default="apexpumps.example", kw_only=True)
 
     def uid(self, login: str) -> int:
-        found = users.user_id_by_email(self.slug, f"{login}@apexpumps.example")
+        found = users.user_id_by_email(self.slug, f"{login}@{self.login_domain}")
         assert found is not None
         return found
 
@@ -54,12 +56,23 @@ class Apex:
 
 
 @contextmanager
-def apex_company(folder: Path) -> Iterator[Apex]:
+def apex_company(folder: Path, *, separate_logins: bool = False) -> Iterator[Apex]:
     slug = "mr" + uuid.uuid4().hex[:8]
-    demo.reset_company(demo.company("apex"), APEX, credentials=None, slug=slug)
+    profile = demo.company("apex")
+    dataset = APEX
+    domain = "apexpumps.example"
+    if separate_logins:
+        # The control database identifies staff by email across tenants.
+        dataset = folder / "apex-dataset"
+        shutil.copytree(demo.ensure_dataset(APEX, profile), dataset)
+        people = dataset / "master" / "user.csv"
+        copied = people.read_text(encoding="utf-8-sig")
+        domain = f"{slug}.apexpumps.example"
+        people.write_text(copied.replace("@apexpumps.example", f"@{domain}"), encoding="utf-8")
     try:
+        demo.reset_company(profile, dataset, credentials=None, slug=slug)
         with Session(routing.engine_for(slug)) as session:
-            yield Apex(slug, session, folder)
+            yield Apex(slug, session, folder, login_domain=domain)
     finally:
         routing.clear_engine_cache()
         tenants.drop_tenant(slug)
