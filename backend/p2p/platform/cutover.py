@@ -125,6 +125,7 @@ CARRIED: dict[str, str | None] = {
             "ai_capability_policy_version",
             "mrp_policy_version",
             "mrp_supplier_share_version",
+            "ai_model_config",  # the company's AI providers, keys (encrypted) and routes
         )
     },  # fmt: skip
     "stock_movement": "source = 'import'",  # the loaded history; what the platform posted in setup is test data
@@ -170,6 +171,8 @@ NOT_CARRIED = (
     "supplier_portal_session", "supplier_portal_rate_hit", "supplier_portal_quote_draft", "supplier_portal_submission",
     "supplier_portal_write", "ai_feed_entry", "ai_mutation_receipt", "ai_forecast_snapshot", "ai_digest_delivery",
     "mrp_firm_order", "mrp_exception",
+    # in-app email state and negotiation rounds of the setup period
+    "email_inbox_read", "email_inbox_recipient", "rfq_counter_offer",
     # block 7: the versions of an order
     "po_version",
     # block 9: goods above an order, returns and recovery claims (platform transactions)
