@@ -104,12 +104,15 @@ def _contact_name(db: Session, supplier: str, from_addr: str) -> str | None:
     return str(name) if name else None
 
 
-def _attachment_text(db: Session, tenant: str, ids: list[int], notes: list[str]) -> str:
+def _attachment_text(db: Session, tenant: str, ids: list[int], notes: list[str]) -> dict[int, str]:
     """The text of the attachments that can be read (a quotation is often a PDF or a spreadsheet)."""
     from p2p.platform import parsing, storage
 
-    parts: list[str] = []
+    parts: dict[int, str] = {}
+    remaining = MAX_ATTACHMENT_CHARS
     for doc_id in ids:
+        if remaining <= 0:
+            break
         row = db.execute(text("select filename, storage_key from document where id = :i"), {"i": doc_id}).first()
         if row is None:
             continue
@@ -119,8 +122,9 @@ def _attachment_text(db: Session, tenant: str, ids: list[int], notes: list[str])
             notes.append(f"attachment {row[0]} could not be read: {type(exc).__name__}")
             continue
         table_text = "\n".join(" | ".join(cells) for t in parsed.tables for cells in t.rows)
-        parts.append(f"--- attachment {row[0]} ---\n{parsed.text}\n{table_text}")
-    return "\n".join(parts)[:MAX_ATTACHMENT_CHARS]
+        parts[doc_id] = f"--- attachment {row[0]} ---\n{parsed.text}\n{table_text}"[:remaining]
+        remaining -= len(parts[doc_id]) + 1
+    return parts
 
 
 def _rfq_lines(db: Session, rfq_no: str, as_of: date) -> list[RfqLine]:
@@ -217,6 +221,7 @@ def _store(
     proposal: Proposal | None = None,
     problems: list[str] | None = None,
     model: str | None = None,
+    attachment_text: dict[int, str] | None = None,
 ) -> int:
     return int(
         db.execute(
@@ -231,7 +236,9 @@ def _store(
                 "e": email_id,
                 "i": intent,
                 "st": status,
-                "rd": _json(reading.model_dump(mode="json")) if reading else None,
+                "rd": _json({**reading.model_dump(mode="json"), "attachment_text": attachment_text or {}})
+                if reading
+                else None,
                 "pr": _json(asdict(proposal)) if proposal else None,
                 "pb": _json([*(problems or []), *(proposal.problems if proposal else [])]),
                 "a": _json(proposal.assumptions if proposal else []),
@@ -289,8 +296,9 @@ def read_reply(db: Session, tenant: str, email_id: int, gateway: Gateway, *, as_
     notes: list[str] = []
     attachment_ids = [int(x) for x in (mail["attachment_ids"] or [])]
     source = f"Subject: {mail['subject']}\n\n{mail['body_text'] or ''}"
-    if attachment_ids:
-        source += "\n\n" + _attachment_text(db, tenant, attachment_ids, notes)
+    attachment_text = _attachment_text(db, tenant, attachment_ids, notes)
+    if attachment_text:
+        source += "\n\n" + "\n".join(attachment_text.values())
     lines = _rfq_lines(db, rfq_no, as_of)
     items = "\n".join(
         f"{ln.line_no}. {ln.name}" + (f" ({ln.item_code})" if ln.item_code else "") + f" - {format_qty(ln.qty)}"
@@ -326,7 +334,16 @@ def read_reply(db: Session, tenant: str, email_id: int, gateway: Gateway, *, as_
         proposal.assumptions.append(UNAUTHENTICATED)
     status = "pending" if not proposal.problems else "needs_person"
     draft = _store(
-        db, rfq_no, email_id, supplier, status, intent=reading.intent, reading=reading, proposal=proposal, model=model
+        db,
+        rfq_no,
+        email_id,
+        supplier,
+        status,
+        intent=reading.intent,
+        reading=reading,
+        proposal=proposal,
+        model=model,
+        attachment_text=attachment_text,
     )
     audit.record(
         db,

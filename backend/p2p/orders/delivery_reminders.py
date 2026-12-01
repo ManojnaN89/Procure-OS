@@ -219,7 +219,7 @@ def run(
         )  # fmt: skip
         message_id = emails.send_linked_email(
             db, contact[0], subject, _body(po_no, when, kind, number, lines, contact[1], str(company), link),
-            linked_type="po", linked_ref=po_no,
+            linked_type="po", linked_ref=po_no, supplier_code=po["supplier_code"],
         )  # fmt: skip
         db.execute(
             text("update delivery_reminder set message_id = :m where id = :i"), {"m": message_id, "i": inserted[0]}

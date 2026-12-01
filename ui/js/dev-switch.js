@@ -59,8 +59,6 @@ const DevSwitch = {
   /** The switcher in the top bar, for a session the super admin switched into. Picking a user switches at once. */
   async mount() {
     if (!this.isSwitched()) return;
-    const link = document.getElementById("devEmailsLink");
-    if (link) link.style.display = "";
     const anchor = document.getElementById("companyName");
     if (!anchor) return;
     const box = document.createElement("span");

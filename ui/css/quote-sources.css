@@ -1,0 +1,123 @@
+.quote-source-layout,
+.quote-source-main,
+.quote-source-column {
+  min-width: 0;
+}
+
+.quote-source-panel {
+  margin: 12px 0;
+  min-width: 0;
+  scroll-margin-top: 20px;
+}
+
+.quote-source-panel[hidden] {
+  display: none;
+}
+
+.quote-source-header,
+.quote-sheet-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.quote-source-header h2,
+.quote-source-column h3 {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.quote-source-header h2 { font-size: 16px; }
+.quote-source-column h3 { font-size: 14px; }
+.quote-sheet-tabs { justify-content: flex-start; margin-bottom: 8px; }
+
+.quote-source-grid,
+.quote-source-choices {
+  display: grid;
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.quote-source-choices label,
+.quote-source-column label {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+}
+
+.quote-source-panel select {
+  width: 100%;
+  min-width: 0;
+  padding: 5px 8px;
+}
+
+.quote-source-column {
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  padding: 12px;
+}
+
+.quote-source-column [data-source-picker] { margin: 8px 0; }
+.quote-source-column p { margin: 0 0 8px; }
+
+.quote-source-body {
+  min-height: 72px;
+  max-height: 68vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+
+.quote-source-body iframe {
+  display: block;
+  width: 100%;
+  height: clamp(320px, 50vh, 640px);
+  border: 1px solid var(--color-border);
+}
+
+.quote-source-body pre {
+  white-space: pre-wrap;
+  font: inherit;
+}
+
+.quote-source-body img { max-width: 100%; }
+.quote-source-body dl { margin: 0 0 10px; }
+.quote-source-body dd { margin: 0 0 4px; white-space: pre-wrap; }
+.quote-source-body dt { font-weight: 600; }
+.quote-source-body table { border-collapse: collapse; min-width: 100%; }
+.quote-source-body th,
+.quote-source-body td {
+  border: 1px solid var(--color-border);
+  padding: 4px 8px;
+  text-align: start;
+  white-space: pre-wrap;
+}
+
+.quote-source-body th { background: var(--color-surface-muted); }
+.quote-source-body td.num { text-align: end; font-variant-numeric: tabular-nums; }
+.quote-source-body mark { background: var(--color-warning-soft); color: var(--color-warning-text); }
+.quote-source-download { margin-top: 8px; }
+.quote-sheet-content { overflow: auto; }
+.quote-sheet-tabs [aria-pressed="true"] { outline: 1px solid var(--color-primary); }
+
+@media (min-width: 700px) {
+  .quote-source-grid[data-count="2"] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .quote-source-grid[data-count="3"],
+  .quote-source-choices { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+
+@media (min-width: 1080px) {
+  .quote-source-layout:has(> .quote-source-panel:not([hidden], [data-comparing])) {
+    display: grid;
+    grid-template-columns: minmax(0, 3fr) minmax(300px, 2fr);
+    gap: 16px;
+    align-items: start;
+  }
+
+  .quote-source-panel:not([data-comparing]) {
+    position: sticky;
+    top: 12px;
+    margin-top: 0;
+  }
+}

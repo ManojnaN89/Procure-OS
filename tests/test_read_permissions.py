@@ -47,6 +47,7 @@ PUBLIC = {  # answered without signing in
     "/admin/{path:path}": "the admin app's page files",
     "/api/supplier-portal/rfqs": "the supplier portal: the supplier's own session is the credential (authenticate)",
     "/api/supplier-portal/rfqs/{no}": "the supplier portal session",
+    "/api/supplier-portal/rfqs/{no}/quotes/{quote_no}/source": "the supplier portal session and submitted quote owner",
     "/api/supplier-portal/quotes/{draft_id}": "the supplier portal session",
     "/api/supplier-portal/orders": "the supplier portal session",
     "/api/supplier-portal/orders/{no}": "the supplier portal session",
@@ -55,6 +56,9 @@ PUBLIC = {  # answered without signing in
     "/api/supplier-portal/details": "the supplier portal session",
     "/api/supplier-portal/dashboard": "the supplier portal session",
     "/api/supplier-portal/dashboard/{section}": "the supplier portal session",
+    "/api/supplier-portal/messages": "messages for the signed-in supplier, with codes restricted to their recipient",
+    "/api/supplier-portal/messages/{email_id}": "the supplier session and message recipient",
+    "/api/supplier-portal/messages/{email_id}/attachments/{file_id}": "the supplier session and message recipient",
 }
 
 SIGNED_IN = {  # any signed-in person: their own things, labels and reference data every screen needs to draw
@@ -62,6 +66,9 @@ SIGNED_IN = {  # any signed-in person: their own things, labels and reference da
     "/api/settings": "display preferences (currency, focus mode, assistant on or off); no business data",
     "/api/notifications": "the person's own notifications",
     "/api/notifications/unread-count": "the person's own count",
+    "/api/emails": "emails addressed to the signed-in user",
+    "/api/emails/{email_id}": "an email addressed to the signed-in user",
+    "/api/emails/{email_id}/attachments/{file_id}": "an attachment on the signed-in user's email",
     "/api/briefing": "the person's own signals; the company spend is added only for those who work the flow",
     "/api/dashboard": "request counts for everyone; orders, spend and invoices only for those who work the flow",
     "/api/me/deputies": "the person's own deputies (its own guard: only those who approve may name one)",

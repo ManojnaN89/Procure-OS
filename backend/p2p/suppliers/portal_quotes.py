@@ -2,15 +2,12 @@
 
 import io
 import re
-import struct
-from collections.abc import Iterator
 from datetime import date, datetime
-from decimal import Decimal, localcontext
+from decimal import Decimal
 from pathlib import Path
 from typing import Any, Literal
 from zipfile import ZipFile
 
-import olefile  # type: ignore[import-untyped]
 import openpyxl
 from openpyxl.utils import get_column_letter
 from pydantic import BaseModel, Field
@@ -24,6 +21,7 @@ from p2p.platform import audit, events, files, parsing, worker
 from p2p.platform.sod import Actor
 from p2p.platform.supplier_portal_auth import PortalContext, PortalError
 from p2p.sourcing import autopilot_buying, replies
+from p2p.sourcing.legacy_workbook import workbook_rows
 from p2p.suppliers import portal
 
 
@@ -175,101 +173,8 @@ def _workbook_tokens(data: bytes, *, inflated_limit: int = files.MAX_BYTES) -> l
         workbook.close()
 
 
-def _biff_records(stream: bytes, offset: int = 0) -> Iterator[tuple[int, bytes]]:
-    """Yield records in a BIFF8 workbook or sheet substream."""
-    while offset + 4 <= len(stream):
-        kind, size = struct.unpack_from("<HH", stream, offset)
-        offset += 4
-        if kind == 0x000A:
-            return
-        if offset + size > len(stream):
-            raise ValueError("Incomplete workbook record")
-        yield kind, stream[offset : offset + size]
-        offset += size
-
-
-def _biff_string(data: bytes, offset: int) -> tuple[str, int]:
-    length, flags = struct.unpack_from("<HB", data, offset)
-    offset += 3
-    runs = struct.unpack_from("<H", data, offset)[0] if flags & 8 else 0
-    offset += 2 if flags & 8 else 0
-    extension = struct.unpack_from("<I", data, offset)[0] if flags & 4 else 0
-    offset += 4 if flags & 4 else 0
-    wide = bool(flags & 1)
-    end = offset + length * (2 if wide else 1)
-    next_offset = end + 4 * runs + extension
-    if next_offset > len(data):
-        raise ValueError("Workbook shared string continues beyond the supported template")
-    return data[offset:end].decode("utf-16-le" if wide else "latin-1"), next_offset
-
-
-def _biff_decimal(bits: int) -> Decimal:
-    """Decode BIFF's IEEE double using decimal arithmetic and Excel's 15 significant digits."""
-    exponent = (bits >> 52) & 0x7FF
-    if exponent == 0x7FF:
-        raise ValueError("Invalid workbook number")
-    significand = (bits & ((1 << 52) - 1)) | ((1 << 52) if exponent else 0)
-    with localcontext() as context:
-        context.prec = 80
-        value = Decimal(significand) * Decimal(2) ** (max(exponent, 1) - 1023 - 52)
-        context.prec = 15
-        value = +value
-        return -value if bits >> 63 else value
-
-
-def _rk_decimal(bits: int) -> Decimal:
-    if bits & 2:
-        integer = (bits >> 2) - ((1 << 30) if bits & (1 << 31) else 0)
-        value = Decimal(integer)
-    else:
-        value = _biff_decimal((bits & ~3) << 32)
-    return value.scaleb(-2) if bits & 1 else value
-
-
-def _biff_sheet(stream: bytes, offset: int, strings: list[str]) -> list[list[str]]:
-    cells: dict[int, dict[int, str]] = {}
-    for kind, data in _biff_records(stream, offset):
-        if kind not in (0x00FD, 0x0203, 0x027E, 0x00BD, 0x0205):
-            continue
-        row, column = struct.unpack_from("<HH", data)
-        values = cells.setdefault(row, {})
-        if kind == 0x00FD:  # LABELSST
-            values[column] = strings[struct.unpack_from("<I", data, 6)[0]]
-        elif kind == 0x0203:  # NUMBER
-            values[column] = format(_biff_decimal(struct.unpack_from("<Q", data, 6)[0]).normalize(), "f")
-        elif kind in (0x027E, 0x00BD):  # RK or MULRK
-            end = len(data) if kind == 0x027E else len(data) - 2
-            for index, field in enumerate(range(4, end, 6), start=column):
-                values[index] = format(_rk_decimal(struct.unpack_from("<I", data, field + 2)[0]).normalize(), "f")
-        elif data[7] == 0:  # BOOLERR
-            values[column] = "true" if data[6] else "false"
-    return [
-        [cells.get(row, {}).get(column, "") for column in range(max(cells.get(row, {}), default=-1) + 1)]
-        for row in range(max(cells, default=-1) + 1)
-    ]
-
-
 def _legacy_workbook_tokens(data: bytes) -> list[dict[str, Any]]:
-    with olefile.OleFileIO(io.BytesIO(data)) as file:
-        with file.openstream("Workbook") as workbook:
-            stream = workbook.read()
-    sheets: list[tuple[int, str]] = []
-    strings: list[str] = []
-    for kind, payload in _biff_records(stream):
-        if kind == 0x0085 and payload[5] == 0:  # BOUNDSHEET worksheet
-            offset = struct.unpack_from("<I", payload)[0]
-            name = payload[8:].decode("utf-16-le" if payload[7] & 1 else "latin-1")
-            sheets.append((offset, name))
-        elif kind == 0x00FC:  # SST
-            index = 8
-            while index < len(payload):
-                value, index = _biff_string(payload, index)
-                strings.append(value)
-    return [
-        token
-        for offset, sheet in sheets
-        for token in _table_tokens(_biff_sheet(stream, offset, strings), sheet=sheet, page=None)
-    ]
+    return [token for sheet, rows in workbook_rows(data) for token in _table_tokens(rows, sheet=sheet, page=None)]
 
 
 def extract(
@@ -463,7 +368,7 @@ def save_quote(
                 ctx.db,
                 ctx.tenant,
                 file[1],
-                filename=f"quote{suffix}",
+                filename=file[0],
                 content_type=mime,
                 doc_type="portal_quote",
                 uploaded_by=None,

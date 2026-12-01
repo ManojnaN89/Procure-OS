@@ -4,23 +4,91 @@ request screens show of them. Services in sourcing/closing.py, sourcing/service.
 sourcing/notes.py."""
 
 from datetime import date
-from typing import Annotated, Any
+from pathlib import Path
+from typing import Annotated, Any, Literal
+from urllib.parse import quote as urlquote
 
 from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi.responses import JSONResponse
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from p2p.agents import recommendations
 from p2p.formulas.calendar import business_today
-from p2p.platform import routing
-from p2p.platform.permissions import PermissionDenied, require
-from p2p.sourcing import closing, notes, rfq_document
+from p2p.platform import routing, storage
+from p2p.platform.permissions import PermissionDenied, reads, require
+from p2p.sourcing import closing, notes, quote_preview, quote_sources, rfq_document
 from p2p.sourcing import service as sourcing
 
 router = APIRouter(prefix="/api", tags=["quotes"])
 Db = Annotated[Session, Depends(routing.tenant_session)]
 Sender = Annotated[routing.TenantContext, Depends(require("rfq.send"))]
 Buyer = Annotated[routing.TenantContext, Depends(require("rfq.create"))]
+Ctx = Annotated[routing.TenantContext, Depends(routing.tenant_context)]
+SourceFormat = Literal["preview", "inline", "download"]
+
+
+def source_response(
+    sources: list[quote_sources.QuoteSource], tenant: str, document: str | None, mode: SourceFormat
+) -> Response:
+    if document is None and mode == "preview":
+        return JSONResponse(
+            {
+                "documents": [
+                    {"id": source.id, "name": source.name, "has_evidence": bool(source.excerpt)} for source in sources
+                ],
+            }
+        )
+    source = next((item for item in sources if item.id == document), None)
+    if source is None:
+        raise HTTPException(404, "Quote source not found")
+    if mode == "preview" and source.preview is not None:
+        return JSONResponse({**source.preview, "download": source.stored is not None})
+    if source.stored is None:
+        raise HTTPException(404, "Quote source file not found")
+    try:
+        content = storage.get_storage().get(tenant, source.stored.key)
+    except (storage.StorageError, OSError):
+        raise HTTPException(404, "Quote source file not found") from None
+    if mode == "preview":
+        preview = quote_preview.file_preview(content, source.stored.name, source.marks or quote_preview.ReadingMarks())
+        excerpt = source.excerpt
+        if preview["type"] == "pdf" and not excerpt and source.marks is not None:
+            excerpt = quote_preview.pdf_excerpt(content, source.marks)
+        return JSONResponse({**preview, "excerpt": excerpt, "download": True})
+    if mode == "inline" and not (Path(source.stored.name).suffix.lower() == ".pdf" and content.startswith(b"%PDF-")):
+        raise HTTPException(415, "Inline file preview is available for PDF only")
+    return Response(
+        content,
+        media_type="application/pdf" if mode == "inline" else "application/octet-stream",
+        headers={
+            "Content-Disposition": f"{'inline' if mode == 'inline' else 'attachment'}; "
+            f"filename*=UTF-8''{urlquote(source.stored.name, safe='')}",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@router.get("/rfqs/{no}/quotes/{quote_no}/source", dependencies=[reads("quotations")])
+def quote_source(
+    no: str, quote_no: str, db: Db, ctx: Ctx, document: str | None = None, mode: SourceFormat = "preview"
+) -> Response:
+    try:
+        sources = quote_sources.for_quote(db, no, quote_no)
+    except quote_sources.SourceMissing:
+        raise HTTPException(404, "Quote source not found") from None
+    return source_response(sources, ctx.slug, document, mode)
+
+
+@router.get("/rfqs/{no}/quote-drafts/{draft_id}/source", dependencies=[reads("quotations")])
+def draft_source(
+    no: str, draft_id: int, db: Db, ctx: Ctx, document: str | None = None, mode: SourceFormat = "preview"
+) -> Response:
+    try:
+        sources = quote_sources.for_draft(db, no, draft_id)
+    except quote_sources.SourceMissing:
+        raise HTTPException(404, "Quote source not found") from None
+    return source_response(sources, ctx.slug, document, mode)
 
 
 # ---- the request as the supplier gets it, and the mail before it goes (D42) ----------------------------------------

@@ -29,6 +29,7 @@ from p2p.platform.contract_link_api import router as contract_link_router
 from p2p.platform.demand_api import router as demand_router
 from p2p.platform.dev_switch import MarkSwitchedRequests
 from p2p.platform.dev_switch import router as dev_switch_router
+from p2p.platform.email_inbox_api import router as email_inbox_router
 from p2p.platform.erp_api import router as erp_router
 from p2p.platform.export_api import router as export_router
 from p2p.platform.files import router as files_router
@@ -118,6 +119,7 @@ app.include_router(company_router)
 app.include_router(admin_router)
 app.include_router(ai_router)
 app.include_router(files_router)
+app.include_router(email_inbox_router)
 app.include_router(export_router)
 app.include_router(demand_router)
 app.include_router(erp_router)

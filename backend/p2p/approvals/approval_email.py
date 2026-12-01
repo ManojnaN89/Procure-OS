@@ -162,6 +162,7 @@ def send(db: Session, tenant: str, no: str, round_no: int, step: int, user_id: i
     outbox.queue_email(
         db, to=address, subject=m.subject, body=m.text,
         record=f"Request {no} waits for a decision at step {step} (the links are only in the email).", html=m.html,
+        user_id=user_id, linked_type="request", linked_ref=no,
     )  # fmt: skip
     audit.record(
         db, audit.SYSTEM, "request.approval_email", "request", no,

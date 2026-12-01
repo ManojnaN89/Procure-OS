@@ -125,6 +125,7 @@ def dispatch(ctx: worker.JobContext) -> None:
                 body=body,
                 linked_type="ai_digest",
                 linked_ref=f"{uid}:{day}",
+                user_id=uid,
             )
             db.execute(
                 text("""

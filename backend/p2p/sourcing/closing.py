@@ -100,20 +100,22 @@ def _tell_suppliers(db: Session, rfq_no: str, new_date: date) -> int:
     company = service.company_name(db)
     rows = db.execute(
         text(
-            "select rs.email, (select c.name from supplier_contact c where c.supplier_code = rs.supplier_code "
+            "select rs.supplier_code, rs.email, (select c.name from supplier_contact c where c.supplier_code = rs.supplier_code "
             "and lower(c.email) = lower(rs.email) limit 1) from rfq_supplier rs where rs.rfq_no = :n "
             "and rs.invited_at is not null and not rs.declined and rs.email is not null order by rs.supplier_code"
         ),
         {"n": rfq_no},
     ).all()
     subject = f"Closing date extended: request for quotation {rfq_no}"
-    for address, contact in rows:
+    for supplier_code, address, contact in rows:
         body = templates.render(
             templates.EXTENSION,
             {"contact": contact or "Sir or Madam", "reference": rfq_no, "due_date": f"{new_date:%d %b %Y}",
              "company": company},
         )  # fmt: skip
-        message = emails.send_linked_email(db, str(address), subject, body, linked_type="rfq", linked_ref=rfq_no)
+        message = emails.send_linked_email(
+            db, str(address), subject, body, linked_type="rfq", linked_ref=rfq_no, supplier_code=supplier_code
+        )
         autopilot_release.associate(db, "mail", message, cases)
     return len(rows)
 

@@ -8,8 +8,8 @@ sent. A linked message that matches a case adds a case event.
 import email
 import json
 import re
-from datetime import timedelta
-from email.utils import parseaddr
+from datetime import datetime, timedelta
+from email.utils import getaddresses, parseaddr
 from typing import Any
 
 from sqlalchemy import text
@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 from p2p.config import get_settings
 from p2p.formulas import sender_auth
 from p2p.formulas.calendar import business_today
-from p2p.platform import audit, cases, email_layout, events, files, outbox, worker
+from p2p.platform import audit, cases, crypto, email_layout, events, files, mail, outbox, users, worker
 from p2p.platform.mailbox import ImapMailbox, IncomingMail, Mailbox, MailpitMailbox
 from p2p.platform.sod import Actor
 
@@ -54,6 +54,7 @@ def send_linked_email(
     linked_type: str,
     linked_ref: str,
     case_id: int | None = None,
+    supplier_code: str | None = None,
     attachments: list[tuple[str, str, bytes]] | None = None,
     document_ids: list[int] | None = None,
     button_label: str = "Open",
@@ -71,6 +72,7 @@ def send_linked_email(
         linked_type=linked_type,
         linked_ref=linked_ref,
         case_id=case_id,
+        supplier_code=supplier_code,
         attachments=attachments,
         reply_to=plus_address(linked_type, linked_ref),
         document_ids=document_ids,
@@ -91,6 +93,105 @@ def commit_and_send(db: Session) -> list[str]:
     """Commit the caller's work with the mail it queued, then send that mail."""
     db.commit()
     return send_queued(db)
+
+
+def seal_body(body: str, html: str | None) -> str:
+    return crypto.encrypt(json.dumps({"body": body, "html": html}))
+
+
+def _recipients(
+    db: Session, tenant: str, address: str, user_id: int | None, supplier_code: str | None, is_code: bool
+) -> list[dict[str, Any]]:
+    login = None
+    if supplier_code is None and (not is_code or user_id is not None):
+        login = users.user_id_by_email(tenant, address)
+    if login is not None and (user_id is None or user_id == login):
+        return [{"address": address, "user_id": login, "supplier": None, "contact": None}]
+    if user_id is not None:
+        return []
+    contacts = db.execute(
+        text(
+            "select id, supplier_code from supplier_contact where lower(trim(email)) = :address "
+            "and (cast(:supplier as text) is null or supplier_code = :supplier)"
+        ),
+        {"address": address, "supplier": supplier_code},
+    ).all()
+    # With no supplier specified, an address shared across suppliers doesn't establish which one the mail is for.
+    if len({contact.supplier_code for contact in contacts}) > 1:
+        return []
+    return [
+        {"address": address, "user_id": None, "supplier": contact.supplier_code, "contact": contact.id}
+        for contact in contacts
+    ]
+
+
+def keep_copy(
+    db: Session,
+    email_id: int,
+    tenant: str,
+    to: str,
+    sealed: str,
+    *,
+    user_id: int | None = None,
+    supplier_code: str | None = None,
+    is_code: bool = False,
+) -> None:
+    """Keep the encrypted mail and snapshot who it was addressed to, in the audited send/queue transaction."""
+    db.execute(
+        text("update email_message set inbox_body = :body, inbox_is_code = :code where id = :id"),
+        {"body": sealed, "code": is_code, "id": email_id},
+    )
+    addresses = sorted({address.strip().lower() for _, address in getaddresses([to]) if "@" in address})
+    recipients = [
+        {"id": email_id, **recipient}
+        for address in addresses
+        for recipient in _recipients(db, tenant, address, user_id, supplier_code, is_code)
+    ]
+    if recipients:
+        db.execute(
+            text(
+                "insert into email_inbox_recipient (email_id, address, user_id, supplier_code, contact_id) "
+                "values (:id, :address, :user_id, :supplier, :contact)"
+            ),
+            recipients,
+        )
+
+
+def send_immediately(
+    db: Session,
+    to: str,
+    subject: str,
+    body: str,
+    *,
+    now: datetime,
+    message_id: str | None = None,
+    html: str | None = None,
+    linked_type: str | None = None,
+    linked_ref: str | None = None,
+    user_id: int | None = None,
+    supplier_code: str | None = None,
+    is_code: bool = False,
+) -> None:
+    """Send mail needed immediately, with its copy in the caller's transaction. The caller commits on success."""
+    message_id = message_id or mail.new_message_id()
+    sender = mail.sender_address()
+    html = html or email_layout.text_email(subject, body)
+    email_id = db.execute(
+        text(
+            "insert into email_message (message_id, direction, from_addr, to_addr, subject, linked_type, linked_id, "
+            "status, queued_at, sent_at, attempts) values (:m, 'out', :f, :t, :s, :kind, :ref, 'sent', :at, :at, 1) "
+            "on conflict (message_id) do nothing returning id"
+        ),
+        {"m": message_id, "f": sender, "t": to, "s": subject, "kind": linked_type, "ref": linked_ref, "at": now},
+    ).scalar_one_or_none()
+    if email_id is None:
+        return
+    keep_copy(
+        db, email_id, outbox.tenant_of(db), to, seal_body(body, html),
+        user_id=user_id, supplier_code=supplier_code, is_code=is_code,
+    )  # fmt: skip
+    audit.record(db, audit.SYSTEM, "email.send", "email", message_id, after={"to": to, "subject": subject})
+    mail.send_email(to, subject, body, sender=sender, message_id=message_id, html=html)
 
 
 def sender_check(db: Session, incoming: IncomingMail) -> dict[str, Any]:

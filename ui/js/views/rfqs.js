@@ -465,12 +465,19 @@ const RfqsView = {
     const c = r.comparison || {};
     const toCheck = (r.drafts || []).filter((d) => d.status === "pending" || d.status === "needs_person").length;
     const tabs = [
-      { key: "quotes", label: "Quotes", count: toCheck || c.quotes_received || "", hot: !!toCheck, html: `${this.noResponseCard(r)}${this.draftsPanel(r)}<div data-autopilot-award></div>${r.award_decision?.status === "waiting" ? this.awardPanel(r) : ""}${this.comparisonCard(r)}${r.award_decision?.status === "waiting" ? "" : this.awardPanel(r)}${this.briefsPanel(r)}${this.quoteForm(r)}` },
+      { key: "quotes", label: "Quotes", count: toCheck || c.quotes_received || "", hot: !!toCheck, html: `
+        <div class="quote-source-layout"><div class="quote-source-main">
+          ${this.noResponseCard(r)}${this.draftsPanel(r)}<div data-autopilot-award></div>
+          ${r.award_decision?.status === "waiting" ? this.awardPanel(r) : ""}${this.comparisonCard(r)}
+          ${r.award_decision?.status === "waiting" ? "" : this.awardPanel(r)}${this.briefsPanel(r)}${this.quoteForm(r)}
+        </div>${QuoteSources.panel}</div>` },
       { key: "suppliers", label: "Suppliers and letter", count: (r.suppliers || []).length, html: `${this.letterCard(r)}${this.suppliersCard(r)}${this.whySuppliersCard(r)}${this.extendCard(r)}` },
       { key: "lines", label: "Lines asked for", count: (r.lines || []).length, html: this.linesCard(r) },
       // every role gets the tab; the panel inside it says in words who may read the mail
       { key: "messages", label: "Messages", html: '<div id="supplierMessagesBox"></div>' },
-      { key: "history", label: "History", html: `<div data-autopilot-activity></div>${this.quotesCame(r)}${this.sideCards(r)}` },
+      { key: "history", label: "History", html: `<div class="quote-source-layout"><div class="quote-source-main">
+        <div data-autopilot-activity></div>${this.quotesCame(r)}${this.sideCards(r)}
+        </div>${QuoteSources.panel}</div>` },
     ];
     const remembered = this.tabOf && this.tabOf.id === r.id ? this.tabOf.key : null;
     return `
@@ -725,7 +732,7 @@ const RfqsView = {
     return UI.card({
       title: "Quotes Received",
       sub,
-      actions,
+      actions: `${(c.suppliers || []).length > 1 ? '<button type="button" class="btn btn-sm" id="compareQuotes">Compare</button>' : ""}${actions}`,
       body: `${this.invitePanel(r)}${waiting}${c.rule ? `<div style="margin:0 0 10px;">${this.rankWhy(c)}</div>` : ""}${lines}`,
     }) + this.awardBar(r);
   },
@@ -748,7 +755,7 @@ const RfqsView = {
     const nameOf = (code) => (c.suppliers.find((s) => s.code === code) || {}).name || code;
     const quoteOf = (code) => c.suppliers.find((s) => s.code === code) || {};
     const open = c.can_award && !l.awarded;
-    const cols = 10;
+    const cols = 11;
     const facts = new Map((l.explanation?.offers || []).map((offer) => [offer.quote, offer]));
     const offers = l.offers.map((o) => this.offerRow(l, o, open, quoteOf(o.supplier_code), facts.get(o.quote_no))).join("");
     const split = l.split ? this.splitRow(l, open, cols, nameOf) : "";
@@ -767,7 +774,7 @@ const RfqsView = {
       <div class="table-wrap"><table class="table">
         <thead><tr>
           <th><span class="sr-only">Select</span></th>
-          ${this.th("supplier", "Supplier")}${this.th("rank", "Rank")}${this.th("quoted_price", "Quoted price")}${this.th("charges", "Freight & packing")}${this.th("gst", "GST")}${this.th("total_cost", "Total cost")}${this.th("delivery", "Delivery")}<th>Vendor score and history</th>${this.th("checks", "Checks and risks")}
+          ${this.th("supplier", "Supplier")}<th>Source</th>${this.th("rank", "Rank")}${this.th("quoted_price", "Quoted price")}${this.th("charges", "Freight & packing")}${this.th("gst", "GST")}${this.th("total_cost", "Total cost")}${this.th("delivery", "Delivery")}<th>Vendor score and history</th>${this.th("checks", "Checks and risks")}
         </tr></thead>
         <tbody>${offers}${split}</tbody>
       </table></div>
@@ -791,6 +798,7 @@ const RfqsView = {
         ${o.counts === false ? UI.pill(o.why_not || "Does not count", "waiting", { dot: false }) : ""}
         ${o.supplier_status && o.supplier_status !== "active" ? UI.pill(o.supplier_status, "draft", { dot: false }) : ""}
       </td>
+      <td>${this.sourceButton(o.quote_no, name)}</td>
       <td class="cell-muted num" style="white-space:nowrap;">${this.esc(rank)}</td>
       <td class="num" style="white-space:nowrap;">${UI.money(o.net_price)}${Number(o.discount_pct) > 0 ? `<div class="cell-muted" style="font-size:11.5px;">${UI.money(o.unit_price)} less ${this.esc(o.discount_pct)}%</div>` : ""}</td>
       <td class="cell-muted num" style="white-space:nowrap;">${Number(o.charges) > 0 ? UI.money(o.charges) : "—"}</td>
@@ -893,18 +901,20 @@ const RfqsView = {
     return UI.card({
       title: "Where Each Quote Came from",
       body: `<div class="table-wrap"><table class="table">
-        <thead><tr>${this.th("quote", "Quote")}${this.th("supplier", "Supplier")}${this.th("received", "Received")}${this.th("came", "How it came")}</tr></thead>
+          <thead><tr>${this.th("quote", "Quote")}${this.th("supplier", "Supplier")}${this.th("received", "Received")}${this.th("came", "How it came")}<th>Source</th></tr></thead>
         <tbody>${quotes.map((q) => `<tr>
           <td>${this.docNo(q.quote_no)}${q.revision > 1 ? ` <span class="cell-muted">rev ${this.esc(q.revision)}</span>` : ""}</td>
           <td class="cell-muted">${this.docNo(q.supplier_code)}</td>
           <td class="cell-muted">${UI.date(q.received_on)}</td>
           <td class="cell-muted" style="font-size:12px;">${this.cameBy(q)}</td>
+            <td>${this.sourceButton(q.quote_no, q.quote_no)}</td>
         </tr>`).join("")}</tbody>
       </table></div>`,
     });
   },
 
   cameBy(q) {
+    if (q.channel === "portal") return "Submitted through the supplier portal";
     if (q.channel === "email") {
       const checked = q.sender_auth && q.sender_auth.verdict === "pass";
       return `Email from ${this.esc(q.sender_address || "")}, sender ${checked ? "checked" : "not checked"}`;
@@ -977,10 +987,11 @@ const RfqsView = {
         ${body}
         ${problems ? `<ul style="margin:6px 0;padding-left:18px;font-size:11.5px;color:var(--color-danger-text);">${problems}</ul>` : ""}
         ${notes ? `<ul style="margin:6px 0;padding-left:18px;font-size:11.5px;color:var(--color-warning-text);">${notes}</ul>` : ""}
-        ${can ? `<div class="btn-row" style="margin-top:8px;">
-          ${confirmable ? `<button type="button" class="btn btn-primary btn-sm draftConfirm" data-id="${d.id}">${d.intent === "decline" ? "Confirm the refusal" : "Confirm this quote"}</button>` : ""}
-          <button type="button" class="btn btn-sm draftDismiss" data-id="${d.id}">Dismiss</button>
-        </div>` : ""}
+        <div class="btn-row" style="margin-top:8px;">
+          <button type="button" class="btn btn-sm" data-preview-draft="${d.id}"><i class="ti ti-file-search" aria-hidden="true"></i> Preview source</button>
+          ${can && confirmable ? `<button type="button" class="btn btn-primary btn-sm draftConfirm" data-id="${d.id}">${d.intent === "decline" ? "Confirm the refusal" : "Confirm this quote"}</button>` : ""}
+          ${can ? `<button type="button" class="btn btn-sm draftDismiss" data-id="${d.id}">Dismiss</button>` : ""}
+        </div>
         <p class="note-line draftNote" data-id="${d.id}" role="status"></p>
       </div>`;
     }).join("");
@@ -1146,6 +1157,48 @@ const RfqsView = {
       })}
     </div>`;
   },
+  sourceButton(quote, label) {
+    return `<button type="button" class="btn btn-sm" data-preview-quote="${this.esc(quote)}"
+      aria-label="Preview quotation · ${this.esc(label)}" title="Preview quotation">
+      <i class="ti ti-file-search" aria-hidden="true"></i></button>`;
+  },
+
+  wireSources(r) {
+    const host = document.getElementById("appContent");
+    const base = `/api/rfqs/${encodeURIComponent(r.id)}`;
+    const choices = (r.comparison?.suppliers || []).map((quote) => ({
+      id: quote.quote_no,
+      title: quote.name || quote.code,
+      path: `${base}/quotes/${encodeURIComponent(quote.quote_no)}/source`,
+    }));
+    const request = async (path) => {
+      const response = await Auth.fetch(path);
+      if (!response.ok) throw await API.failure(path, response);
+      return response;
+    };
+    const preview = (event) => {
+      const button = event.target.closest("#compareQuotes, [data-preview-quote], [data-preview-draft]");
+      const panel = button?.closest(".quote-source-layout")?.querySelector("[data-quote-source-panel]");
+      if (!panel) return;
+      if (button.id === "compareQuotes") {
+        QuoteSources.open(panel, [], request, button, choices);
+      } else if (button.dataset.previewQuote) {
+        const id = button.dataset.previewQuote;
+        const quote = choices.find((choice) => choice.id === id) ||
+          { title: id, path: `${base}/quotes/${encodeURIComponent(id)}/source` };
+        QuoteSources.open(panel, [quote], request, button);
+      } else if (button.dataset.previewDraft) {
+        const draft = r.drafts.find((item) => String(item.id) === button.dataset.previewDraft);
+        if (draft) QuoteSources.open(panel, [{
+          title: draft.supplier_name || draft.from || "Supplier reply",
+          path: `${base}/quote-drafts/${draft.id}/source`,
+          draft: true,
+        }], request, button);
+      }
+    };
+    host.querySelectorAll(".quote-source-layout").forEach((layout) => layout.addEventListener("click", preview));
+  },
+
   wire(r) {
     const on = (id, fn) => { const el = document.getElementById(id); if (el) el.addEventListener("click", fn); };
     const rerender = () => this.renderDetail(document.getElementById("appContent"), r.id);
@@ -1153,6 +1206,7 @@ const RfqsView = {
     // the tab the person was on survives a redraw of this same request
     const tabs = document.getElementById("rfqTabs");
     if (tabs) tabs.addEventListener("click", (e) => { const b = e.target.closest("button[data-tab]"); if (b) this.tabOf = { id: r.id, key: b.dataset.tab }; });
+    this.wireSources(r);
 
     on("extendBtn", async () => {
       const res = await API.postJSON(`/api/rfqs/${encodeURIComponent(r.id)}/extend`, {

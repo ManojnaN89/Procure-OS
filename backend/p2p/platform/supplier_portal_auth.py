@@ -215,6 +215,7 @@ def issue_code(tenant: str | None, supplier_code: str | None, email: str, *, ip:
                     subject="Supplier portal sign-in",
                     now=now,
                     rule_version=str(version.revision),
+                    supplier_code=supplier_code,
                 )
             except otp.CodeError:
                 pass  # Unknown memberships and resends have the same public response.

@@ -1,6 +1,7 @@
-"""Sending email through SMTP (Mailpit in development, a real server later)."""
+"""Sending email through SMTP (Mailpit or an authenticated production server)."""
 
 import smtplib
+import ssl
 from email.message import EmailMessage
 from email.utils import make_msgid
 
@@ -11,6 +12,11 @@ DEFAULT_SENDER = "p2p@cbcpl.example"
 
 def new_message_id() -> str:
     return make_msgid(domain=get_settings().mail_domain)
+
+
+def sender_address(sender: str = DEFAULT_SENDER) -> str:
+    settings = get_settings()
+    return (settings.smtp_sender or settings.smtp_user or DEFAULT_SENDER) if sender == DEFAULT_SENDER else sender
 
 
 def send_email(
@@ -27,7 +33,7 @@ def send_email(
     """Send a plain-text email, optionally with an HTML version and attachments (filename, content type, bytes). Returns
     the Message-ID."""
     msg = EmailMessage()
-    msg["From"] = sender
+    msg["From"] = sender_address(sender)
     msg["To"] = to
     msg["Subject"] = subject
     msg["Message-ID"] = message_id or new_message_id()
@@ -41,5 +47,9 @@ def send_email(
         msg.add_attachment(data, maintype=maintype or "application", subtype=subtype or "octet-stream", filename=name)
     s = get_settings()
     with smtplib.SMTP(s.smtp_host, s.smtp_port, timeout=10) as smtp:
+        if s.smtp_starttls or s.smtp_user:
+            smtp.starttls(context=ssl.create_default_context())
+        if s.smtp_user:
+            smtp.login(s.smtp_user, s.smtp_password)
         smtp.send_message(msg)
     return str(msg["Message-ID"])

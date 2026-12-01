@@ -19,6 +19,8 @@ const PortalApp = {
   },
 
   show(message = "") {
+    this.disposeInbox?.();
+    this.disposeInbox = null;
     const signedIn = Boolean(PortalAPI.session);
     this.nav.hidden = !signedIn;
     this.logout.hidden = !signedIn;
@@ -30,7 +32,7 @@ const PortalApp = {
       PortalSignIn.render(page, message);
     } else {
       let [route, id] = (location.hash.slice(2) || "dashboard").split("/");
-      if (!["dashboard", "rfqs", "orders", "payments", "details"].includes(route)) route = "dashboard";
+      if (!["dashboard", "rfqs", "orders", "payments", "messages", "details"].includes(route)) route = "dashboard";
       try { id = id ? decodeURIComponent(id) : ""; } catch { id = ""; }
       this.nav.querySelectorAll("a").forEach((link) => {
         if (link.hash === `#/${route}`) {
@@ -42,6 +44,12 @@ const PortalApp = {
       if (route === "rfqs") PortalRFQs.render(page, id);
       if (route === "orders") PortalOrders.render(page, id);
       if (route === "payments") PortalAccount.payments(page);
+      if (route === "messages") this.disposeInbox = Inbox.mount(page, {
+        title: "Messages",
+        path: "/messages",
+        firstId: id,
+        request: (path, options) => PortalAPI.response(path, options),
+      });
       if (route === "details") PortalAccount.profile(page);
     }
     if (document.activeElement !== this.logout) this.host.focus({ preventScroll: true });
@@ -49,6 +57,8 @@ const PortalApp = {
   },
 
   async signOut() {
+    this.disposeInbox?.();
+    this.disposeInbox = null;
     this.signingOut = true;
     this.logout.disabled = true;
     this.nav.hidden = true;

@@ -31,7 +31,7 @@ Reading a line: `name*` is part of the primary key, `name?` may be empty, then t
 
 ## Tenant database (one per company)
 
-248 tables.
+250 tables.
 
 **accounting_export** · id* bigint, period text, format text, vouchers int, debit num, credit num, content text, file_hash text, made_by text, made_at timestamptz
 
@@ -179,7 +179,11 @@ Reading a line: `name*` is part of the primary key, `name?` may be empty, then t
 
 **document** · id* int, doc_type text, filename text, content_type text, size bigint, sha256 text, storage_key text, linked_type? text, linked_id? text, uploaded_by? int, created_at timestamptz
 
-**email_message** · id* int, message_id text, in_reply_to? text, direction text, from_addr? text, to_addr? text, subject? text, body_text? text, sent_at? timestamptz, plus_tag? text, linked_type? text, linked_id? text, case_id? int, raw_document_id? int, attachment_ids jsonb, created_at timestamptz, status? text, queued_at? timestamptz, attempts int, last_error? text, sealed? text, reply_to? text, sender? text, job_kind? text, received_on? date, auth? jsonb, po_version? int
+**email_inbox_read** · email_id* int, principal_kind* text, principal_id* bigint, read_at timestamptz
+
+**email_inbox_recipient** · id* bigint, email_id int, address text, user_id? bigint, supplier_code? text, contact_id? bigint
+
+**email_message** · id* int, message_id text, in_reply_to? text, direction text, from_addr? text, to_addr? text, subject? text, body_text? text, sent_at? timestamptz, plus_tag? text, linked_type? text, linked_id? text, case_id? int, raw_document_id? int, attachment_ids jsonb, created_at timestamptz, status? text, queued_at? timestamptz, attempts int, last_error? text, sealed? text, reply_to? text, sender? text, job_kind? text, received_on? date, auth? jsonb, po_version? int, inbox_body? text, inbox_is_code bool
 
 **erp_column_map** · kind* text, version* int, columns jsonb, created_by? text, created_at timestamptz
 
@@ -293,7 +297,7 @@ Reading a line: `name*` is part of the primary key, `name?` may be empty, then t
 
 **mrp_supplier_share_version** · revision* bigint, item_code text, location? text, effective_from date, shares jsonb, created_by text, created_at timestamptz, reason text
 
-**need_check_policy_version** · revision* int, effective_from date, usage_lookback_days int, unusual_qty_multiplier num, unusual_price_pct num, combine_window_days int, receiving_buffer_days int, actor text, reason text, created_at timestamptz
+**need_check_policy_version** · revision* int, effective_from date, usage_lookback_days int, unusual_qty_multiplier num, unusual_price_pct num, combine_window_days int, actor text, reason text, created_at timestamptz
 
 **non_po_rule** · id* bigint, category_code text, version int, effective_from date, effective_to? date, enabled bool, max_value num, supporting_doc? text, note? text, created_by? text, created_at timestamptz
 
@@ -365,7 +369,7 @@ Reading a line: `name*` is part of the primary key, `name?` may be empty, then t
 
 **product_demand** · id* bigint, kind text, doc_no text, product_code text, customer? text, qty num, need_by? date, period? text, status? text, import_id? bigint, created_at timestamptz, source? text, location_code? text, forecast_revision? int, forecast_recommendation_id? bigint
 
-**production_order** · id* bigint, order_no text, product_code text, qty num, need_by date, reason? text, location_code text, status text, import_id bigint, created_at timestamptz
+**production_order** · id* bigint, order_no text, product_code text, qty num, need_by date, reason? text, location_code text, status text, import_id bigint, created_at timestamptz, project_code? text
 
 **project** · code* text, name? text, type? text, cost_centre_code? text, budget_amount? num, start_date? date, end_date? date, status? text
 
@@ -373,7 +377,7 @@ Reading a line: `name*` is part of the primary key, `name?` may be empty, then t
 
 **purchase_case** · id* int, ref text, state text, title? text, data jsonb, created_at timestamptz, updated_at timestamptz
 
-**quote** · no* text, rfq_no text, supplier_code text, revision int, received_at timestamptz, valid_until? date, payment_terms_code? text, delivery_terms? text, packing_forwarding num, freight num, warranty_months? int, deviations? text, document_ref? text, entered_by? text, channel text, email_id? int, sender_address? text, contact_id? bigint, sender_auth? jsonb, received_on date
+**quote** · no* text, rfq_no text, supplier_code text, revision int, received_at timestamptz, valid_until? date, payment_terms_code? text, delivery_terms? text, packing_forwarding num, freight num, warranty_months? int, deviations? text, document_ref? text, entered_by? text, channel text, email_id? int, sender_address? text, contact_id? bigint, sender_auth? jsonb, received_on date, remarks? text
 
 **quote_draft** · id* bigint, rfq_no text, supplier_code? text, email_id bigint, intent? text, status text, reading? jsonb, proposal? jsonb, problems jsonb, assumptions jsonb, confidence? num, model? text, prompt_version? text, quote_no? text, created_at timestamptz, decided_by? text, decided_at? timestamptz, decision_note? text
 
@@ -479,7 +483,7 @@ Reading a line: `name*` is part of the primary key, `name?` may be empty, then t
 
 **supplier_portal_policy_version** · revision* int, effective_from date, policy jsonb, finance_review_sla_hours int, created_by? bigint, created_at timestamptz, reason text
 
-**supplier_portal_quote_draft** · id* bigint, supplier_code text, rfq_no text, rfq_revision int, author bigint, revision* int, state text, file_id? bigint, lines jsonb, issues jsonb, evidence jsonb, quote_id? text, policy_revision int
+**supplier_portal_quote_draft** · id* bigint, supplier_code text, rfq_no text, rfq_revision int, author bigint, revision* int, state text, file_id? bigint, lines jsonb, issues jsonb, evidence jsonb, quote_id? text, policy_revision int, valid_until? date, remarks? text
 
 **supplier_portal_rate_hit** · bucket text, hit_at timestamptz
 
