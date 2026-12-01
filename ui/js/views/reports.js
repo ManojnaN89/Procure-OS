@@ -4,7 +4,7 @@ const ReportsView = {
   specs: {
     spend: { title: "Spend" },
     savings: {
-      title: "Savings", columns: [["Month", "month"], ["Compared With", "basis"], ["Savings", "amount", "money"], ["Lines", "lines"]],
+      title: "Savings", columns: [["Month", "month", "month"], ["Compared with", "basis"], ["Savings", "amount", "money"], ["Items", "lines"]],
       charts: [["Savings", "basis", "amount", "money", "₹", "Each comparison stands on its own. The values should not be added."]],
     },
     "supplier-performance": {
@@ -27,7 +27,9 @@ const ReportsView = {
   format(value, kind) {
     if (value == null) return "—";
     if (kind === "money") return UI.wholeMoney(value);
-    if (kind === "percent") return `${value}%`;
+    if (kind === "month") return /^\d{4}-\d{2}$/.test(value) ? UI.month(value) : String(value);
+    if (kind === "percent") return `${this.count(value)}%`;
+    if (typeof value === "number") return this.count(value);
     return String(value);
   },
 
@@ -43,7 +45,7 @@ const ReportsView = {
     const charts = spec.charts.map(([title, label, measure, kind, axis, info]) => DashKit.chart({
       title, axis, info,
       points: data.rows.filter((row) => row[measure] != null).map((row) => ({
-        label: name === "savings" ? `${UI.month(row.month)} · ${row[label]}` : row[label],
+        label: name === "savings" ? `${this.format(row.month, "month")} · ${row[label]}` : row[label],
         size: Math.abs(Number(row[measure])),
         text: this.format(row[measure], kind),
         tone: Number(row[measure]) < 0 ? "danger" : undefined,
@@ -55,14 +57,8 @@ const ReportsView = {
       </form>`;
     const results =
       (data.rows.length ? `<div class="dash-kit u-mb-3">${charts.join("")}</div>` : "") +
-      UI.card({ body: `<div data-report-table>${UI.dataTable({
-        label: spec.title, empty: "No records in this date range",
-        columns: columns.map(([label, key, kind]) => ({ label, key,
-          numeric: kind === "money" || kind === "percent" || ["lines", "completed", "median_days", "p90_days"].includes(key) })),
-        rows: data.rows.map((row, key) => ({ key, values: row, cells: Object.fromEntries(columns.map(([, field, kind]) =>
-          [field, UI.tableText(field === "month" ? UI.month(row[field]) : this.format(row[field], kind))])) })),
-      })}</div>` });
-    this.paint(container, name, spec.title, data, filters, results, refresh);
+      UI.card({ body: this.table(spec.title, columns, data.rows) });
+    this.paint(container, name, spec.title, data, filters, results, refresh, [{ title: spec.title, columns, rows: data.rows }]);
   },
 
   header(title, data) {
@@ -107,28 +103,32 @@ const ReportsView = {
       title: `Spend by ${groupLabel.toLowerCase()}`, axis: "₹", stacked: true, empty: "No spend in this date range",
       points: data.rows.map((row) => ({ label: this.groupName(row.label, data.group), size: Math.abs(Number(row.amount)), text: UI.wholeMoney(row.amount) })),
     });
-    const grouped = this.spendTable(`${groupLabel} totals`, groupLabel, data.rows);
-    const bySupplier = data.group !== "supplier" ? this.spendTable("Spend by supplier", "Supplier", suppliers?.rows) : "";
+    const spend = (title, label, rows) => ({ title, group: label.toLowerCase(),
+      rows: rows?.map((row) => ({ ...row, label: this.groupName(row.label, label.toLowerCase()) })),
+      columns: [[label, "label"], ["Spend before GST", "amount", "money"], ["Orders", "orders"]] });
+    const grouped = spend(`${groupLabel} totals`, groupLabel, data.rows);
+    const bySupplier = data.group === "supplier" ? null : spend("Spend by supplier", "Supplier", suppliers?.rows);
+    const section = ({ title, columns, rows }) => rows ? UI.card({ title, body: this.table(title, columns, rows) }) :
+      UI.card({ title, body: UI.recordEmpty("Supplier spend could not load.") });
     const results = `<div class="suite-report">${kpis}
-      <div class="suite-report-grid"><div class="dash-kit suite-spend-chart">${chart}</div>${grouped}</div>${bySupplier}</div>`;
-    this.paint(container, "spend", this.specs.spend.title, data, filters, results, refresh);
+      <div class="suite-report-grid"><div class="dash-kit suite-spend-chart">${chart}</div>${section(grouped)}</div>${bySupplier ? section(bySupplier) : ""}</div>`;
+    this.paint(container, "spend", this.specs.spend.title, data, filters, results, refresh, [grouped, bySupplier].filter((table) => table?.rows));
   },
 
-  spendTable(title, groupLabel, rows) {
-    const table = rows ? UI.dataTable({
-      label: title, empty: "No spend in this date range",
-      columns: [
-        { key: "label", label: groupLabel }, { key: "amount", label: "Spend", numeric: true, width: 152 },
-        { key: "orders", label: "Orders", numeric: true, width: 84 },
-      ],
-      minWidth: 340,
+  table(title, columns, rows) {
+    return `<div data-report-table>${UI.dataTable({
+      label: title, empty: "No records in this date range", open: true,
+      columns: columns.map(([label, key, kind], index) => ({ label, key,
+        numeric: kind === "money" || kind === "percent" || (index > 0 && rows.some((row) => typeof row[key] === "number")) })),
+      minWidth: columns.length > 3 ? 490 : 340,
       rows: rows.map((row, index) => ({
         key: index, values: row,
-        cells: { label: UI.tableText(this.groupName(row.label, groupLabel.toLowerCase())), amount: escapeHtml(UI.money(row.amount, true)), orders: escapeHtml(this.count(row.orders)) },
+        cells: Object.fromEntries(columns.map(([, key, kind], column) => {
+          const label = this.format(row[key], kind);
+          return [key, column === 0 ? UI.recordButton(label) : UI.tableText(label)];
+        })),
       })),
-    }) : UI.emptyState({ title: "Supplier spend unavailable", compact: true });
-    return `<section class="card suite-spend-table"${rows ? " data-spend-table" : ""}>
-      <div class="card-head"><h2 class="card-title">${escapeHtml(title)}</h2></div>${table}</section>`;
+    })}</div>`;
   },
 
   count(value) {
@@ -164,11 +164,27 @@ const ReportsView = {
     return { start: iso(first - (last - first + day)), end: iso(first - day) };
   },
 
-  paint(container, name, title, data, filters, results, refresh) {
+  paint(container, name, title, data, filters, results, refresh, tables) {
     if (!refresh) container.innerHTML = this.header(title, data) + filters + '<div data-report-results></div>';
     const panel = container.querySelector("[data-report-results]");
     panel.innerHTML = results;
-    panel.querySelectorAll("[data-report-table], [data-spend-table]").forEach((table) => UI.bindTable(table));
+    panel.querySelectorAll("[data-report-table]").forEach((table, index) => {
+      const { title, columns, rows, group = data.group } = tables[index];
+      UI.bindTable(table, { onOpen: (key, opener) => {
+        const row = rows[Number(key)];
+        if (!row) return;
+        const query = new URLSearchParams({ start: data.start, end: data.end, group });
+        const preview = UI.openPreview(container, {
+          id: "reportDetail", title, amount: row.amount == null ? "" : UI.money(row.amount, true),
+          facets: [["From", UI.date(data.start)], ["To", UI.date(data.end)]],
+          body: UI.facets(columns.filter(([, , kind]) => kind !== "money").map(([label, field, kind]) =>
+            [label, UI.documentText(this.format(row[field], kind))])),
+          footer: '<div class="suite-side-open"><button type="button" class="btn btn-sm" data-report-export><i class="ti ti-download" aria-hidden="true"></i>Export</button></div>',
+        }, { opener });
+        const button = preview.querySelector("[data-report-export]");
+        button.onclick = () => ExportList.download("report-" + name, button, query.toString());
+      } });
+    });
     container.querySelector(".page-header").dataset.exportQuery = new URLSearchParams({
       start: data.start, end: data.end, group: data.group,
     }).toString();

@@ -47,6 +47,7 @@ PUBLIC = {  # answered without signing in
     "/admin/{path:path}": "the admin app's page files",
     "/api/supplier-portal/rfqs": "the supplier portal: the supplier's own session is the credential (authenticate)",
     "/api/supplier-portal/rfqs/{no}": "the supplier portal session",
+    "/api/supplier-portal/counter-offer/{token}": "a signed redirect to the supplier portal, which still requires sign-in",
     "/api/supplier-portal/rfqs/{no}/quotes/{quote_no}/source": "the supplier portal session and submitted quote owner",
     "/api/supplier-portal/quotes/{draft_id}": "the supplier portal session",
     "/api/supplier-portal/orders": "the supplier portal session",
@@ -275,6 +276,12 @@ def test_a_requester_gets_no_money_from_the_dashboard_or_the_briefing(
     brief = client.get("/api/briefing", headers=company.headers["Requester"]).json()
     assert brief["total_spend"] is None
     assert client.get("/api/search?q=a", headers=company.headers["Requester"]).json() == []
+
+
+def test_a_requester_with_no_decisions_gets_an_empty_history(company: Company) -> None:
+    history = client.get("/api/decisions/mine", headers=company.headers["Requester"])
+    assert history.status_code == 200
+    assert history.json() == {"items": [], "next_offset": None}
 
 
 def test_a_buyer_sees_supplier_names_and_a_picker_role_sees_only_names_and_status(

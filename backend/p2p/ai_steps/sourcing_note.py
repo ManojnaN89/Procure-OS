@@ -34,12 +34,17 @@ SYSTEM = (
     "what you are given, written the same way; never work out a new number, never change a supplier, a price, a "
     'target or a recommendation. Reply with JSON only: {"note": str}.'
 )
+SUPPLIER_SYSTEM = (
+    "Reword this purchasing system's counter-offer message for a supplier in two plain sentences. "
+    "Keep the named item and the exact price per unit before GST. Use only the supplied figures and express a request, "
+    'never a commitment or a claim about other suppliers. Reply with JSON only: {"note": str}.'
+)
 
 
 def explain(db: Session, rec_id: int, gateway: Any) -> str:
     """Try the model; keep the template unless the answer passes. Returns 'ai' or 'template'."""
     row = db.execute(
-        text("select status, summary, engine_figures, ai_note from recommendation where id = :i"), {"i": rec_id}
+        text("select status, summary, engine_figures, ai_note, kind from recommendation where id = :i"), {"i": rec_id}
     ).first()
     if row is None or row[0] != "proposed":
         return "template"
@@ -48,7 +53,9 @@ def explain(db: Session, rec_id: int, gateway: Any) -> str:
     if not capabilities.is_on(db, "sourcing"):
         return "template"  # a switched-off capability makes no model call
     source = grounded_note.source_text(str(row[1]), dict(row[2] or {}))
-    messages = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": f"<<<\n{source}\n>>>"}]
+    supplier_message = row[4] == "negotiation_message"
+    system = SUPPLIER_SYSTEM if supplier_message else SYSTEM
+    messages = [{"role": "system", "content": system}, {"role": "user", "content": f"<<<\n{source}\n>>>"}]
     try:
         with trace.span(capability="sourcing", entity=ENTITY, entity_id=str(rec_id)):
             got = gateway.extract(NAME, messages, Note, db=db, prompt_version=PROMPT_VERSION)
@@ -61,6 +68,10 @@ def explain(db: Session, rec_id: int, gateway: Any) -> str:
     assert isinstance(note, Note)
     model = f"{got.completion.provider}/{got.completion.model}"
     bad = grounded_note.invented([note.note], source)
+    if supplier_message:
+        figures = row[2]
+        if str(figures["target"]) not in note.note.replace(",", "") or str(figures["item_name"]) not in note.note:
+            bad.append("missing the price or item from the counter-offer")
     if bad or not note.note.strip():
         why = "not in the evidence: " + ", ".join(bad) if bad else "an empty note"
         grounded_note.rejected(db, ACTOR, ENTITY, rec_id, why, PROMPT_VERSION, answer=note.model_dump(mode="json"),

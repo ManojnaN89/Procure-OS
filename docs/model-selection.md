@@ -1,4 +1,4 @@
-# Model selection (Groq and NVIDIA free tiers)
+# Model selection
 
 Checked on 6 Nov 2026 with the project's own keys, using synthetic data only. Re-run `python scripts/model_eval.py` whenever models, limits or test sets change.
 
@@ -40,29 +40,32 @@ Score is the share of checked fields that are exactly right. Time is per call wi
 
 ## What we use for each job
 
-| Job | First | Then | Second opinion (when a check fails) |
-|---|---|---|---|
-| S01 quote reading, S05 certificates | Groq gpt-oss-20b | gpt-oss-120b, NVIDIA laguna | gpt-oss-120b (medium thinking), then nemotron-3-ultra |
-| S02 invoice reading | Groq gpt-oss-120b | gpt-oss-20b, NVIDIA laguna | same |
-| S03 reply classification, S04 item mapping | Groq gpt-oss-20b | NVIDIA laguna, gpt-oss-120b | same |
-| AG01, AG02, AG04 agent turns | Groq gpt-oss-120b | NVIDIA laguna, gpt-oss-20b | not used per turn |
-| AG03 invoice exceptions | Groq gpt-oss-120b (medium thinking) | NVIDIA nemotron-3-ultra, laguna | not used |
+| Task | First with an Anthropic key | Fallback order |
+|---|---|---|
+| Quote and invoice extraction, supplier messages, item matching, request and demand intake | Claude Haiku 5.5 (`claude-haiku-5-5`), low effort | Groq GPT OSS, Gemini 2.5 Flash, NVIDIA |
+| Assistant, recommendations, negotiation, need check, planning, award and sourcing notes | Claude Sonnet 5.5 (`claude-sonnet-5-5`), medium effort | Groq GPT OSS, Gemini 2.5 Flash, NVIDIA |
 
-These are the default routes in `backend/p2p/ai_steps/gateway.py`. Override any of them with `MODEL_ROUTES` in `.env`, and the limits with `MODEL_LIMITS`.
+Set company credentials, routes and the monthly budget under **Configuration → AI Models**.
+Company routes and keys take precedence over `MODEL_ROUTES` and provider keys in the development environment.
+`MODEL_ROUTES` overrides the built-in routes. `MODEL_LIMITS` overrides provider limits.
+
+Claude uses [JSON schemas for structured steps](https://platform.claude.com/docs/en/build-with-claude/structured-outputs)
+and can cache long system instructions. Sonnet uses Anthropic's
+[server-side fallback](https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback) when the SDK
+supports it. The gateway also has its own provider fallback list.
 
 ## Prices and the monthly budget (task 11a.6)
 
 Prices are in `data/reference/model_prices.csv`: one row per provider, model and the date the price took effect, in US
-dollars per million input and output tokens, with the plan, where the price was read and when. The free tiers above are
-rows at 0. A paid row is added only with the provider's price page and the date it was read (no price is guessed);
-`MODEL_PRICES` in `.env` adds rows. Each call's cost is worked out in Decimal (`ai_steps/costs.py`) and kept on
-`model_call.cost_usd`.
+dollars per million input and output tokens, with the plan, where the price was read and when. The development rates specified for Claude are **$0.10 input / $0.50 output** for Haiku 5.5 and
+**$2 input / $10 output** for Sonnet 5.5, per million tokens. The existing free-tier rows are zero.
+`MODEL_PRICES` in `.env` adds rows. Each call's cost is calculated in Decimal and saved on `model_call.cost_usd`.
+The usage includes any provider fallback attempts reported by Anthropic. Cache reads and writes use
+[Anthropic's documented rates](https://platform.claude.com/docs/en/about-claude/pricing).
 
-A company can set a monthly AI budget in US dollars (policy `ai_monthly_cost_cap_usd`, two administrators). Before each
-model call the gateway checks that the month's spend plus the call's worst case (its token estimate at the output price)
-stays within it; a model with no known price is not used while a budget is set; the next model of the route is tried
-(a free one passes), else the caller's usual fallback applies. The administrators are told once a month when the spend
-reaches `ai_cost_warn_pct` (80 % by default). The Automation page shows the month's spend.
+An administrator can set a monthly AI budget in US dollars. The gateway checks the estimated cost before each call.
+At 80% of the budget, administrators receive a warning. At 100%, AI stops for the company and each step uses its usual
+coded handling. The AI Models page shows calls and cost by provider and task for the current business month.
 
 ## What is stored about a model call (task 11a.4)
 
@@ -78,6 +81,5 @@ reaches `ai_cost_warn_pct` (80 % by default). The Automation page shows the mont
 - Choose the paid plan or provider for the pilot, and check its data terms with the client.
 - Build the 30-item test sets in Phase 1 and re-run the evaluation. Today's sets cannot rank models that are all near 100%.
 - Re-check qwen3.8-27b and mistral-large-4 when they are stable.
-- A Gemini key was not provided; it can be added as another fallback provider without code changes.
 
 Sources: Groq [rate limits](https://console.groq.com/docs/rate-limits) and [models](https://console.groq.com/docs/models); NVIDIA [NIM FAQ](https://forums.developer.nvidia.com/t/nvidia-nim-faq/300317), [General FAQ](https://docs.api.nvidia.com/nim/docs/product) and forum posts on the [40 requests a minute limit](https://forums.developer.nvidia.com/t/request-for-nvidia-nim-api-rate-limit-increase-40-200-rpm/375340). Limits on our own key were read from the live response headers.

@@ -12,11 +12,12 @@ from datetime import date, timedelta
 from decimal import Decimal
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from p2p.formulas import buying_route as buying
 from p2p.formulas import selection as sel
 from p2p.formulas.calendar import business_today
 from p2p.formulas.money import round_money
@@ -120,6 +121,41 @@ def get_buying_route(db: Db, ctx: RulesAdmin) -> dict[str, Any]:
         "versions": versions,
         "categories": _rows(db, "select code, name from item_category order by code"),
     }
+
+
+@router.get("/buying-route/preview")
+def preview_buying_route(
+    db: Db,
+    ctx: RulesAdmin,
+    value: Annotated[Decimal, Query(ge=0, decimal_places=2)],
+    category: str | None = None,
+    contract: bool = False,
+    single_source: bool = False,
+    emergency: bool = False,
+    days_since_last: Annotated[int | None, Query(ge=0)] = None,
+    on_time: Annotated[Decimal | None, Query(ge=0, le=100)] = None,
+    price_change: Annotated[Decimal | None, Query(ge=0)] = None,
+) -> dict[str, Any]:
+    """Run the real route rule on example facts without making a request or an order."""
+    if category and db.execute(text("select 1 from item_category where code = :c"), {"c": category}).first() is None:
+        raise _422("choose a category from this company")
+    try:
+        rule = route.rule_for(db, category, business_today())
+    except route.RouteError as exc:
+        raise _422(str(exc)) from None
+    facts = buying.Facts(
+        contract="Covered by a contract" if contract else None,
+        contract_note="No eligible contract",
+        single_source="the designated supplier" if single_source else None,
+        emergency=emergency,
+        window_value=value,
+        last_supplier="the previous supplier" if days_since_last is not None else None,
+        days_since_last=days_since_last,
+        on_time=on_time,
+        price_change=price_change,
+    )
+    choice = buying.choose(facts, rule)
+    return {"route": choice.route, "min_quotes": choice.min_quotes, "needs_agreement": choice.needs_agreement}
 
 
 class RouteVersion(BaseModel):
@@ -332,6 +368,9 @@ def get_forward_buy(db: Db, ctx: RulesAdmin) -> dict[str, Any]:
     return {
         "fields": [{"key": k, "label": label, "kind": kind} for k, (label, kind) in FORWARD_FIELDS.items()],
         "versions": versions,
+        "categories": _rows(db, "select code, name from item_category order by name, code"),
+        "items": _rows(db, "select code, name from item order by name, code"),
+        "locations": _rows(db, "select code, name from location order by name, code"),
     }
 
 

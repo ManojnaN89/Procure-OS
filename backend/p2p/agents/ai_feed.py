@@ -150,6 +150,8 @@ def publish(db: Session, source: Mapping[str, Any], *, now: datetime) -> FeedEnt
         raise ValueError("Unknown feed source")
     subject = source["subject"]
     scope, undo_ref, deadline = _source_scope(db, source)
+    if source.get("recipient") is not None:
+        scope = {**scope, "recipient": source["recipient"]}
     facts = [fact(str(f["id"]), str(f["label"]), f["value"], f["source"], f.get("unit")) for f in source["facts"]]
     key = str(source["key"])
     if not key.startswith(f"{kind}:"):
@@ -346,6 +348,8 @@ def page(
     limit: int,
     now: datetime,
 ) -> dict[str, Any]:
+    from p2p.agents import advice_cards, recommendations  # noqa: PLC0415
+
     items: list[FeedEntry] = []
     cursor = after_id
     while len(items) <= limit:
@@ -363,7 +367,13 @@ def page(
             size=limit + 1,
         )
         for row in batch:
-            if can_read(db, ctx.user_id, _subject(row)):
+            recipient = row["scope_refs"].get("recipient")
+            if recipient is None:
+                visible = can_read(db, ctx.user_id, _subject(row))
+            else:
+                rec = recommendations.get(db, row["recommendation_id"]) if recipient == ctx.user_id else None
+                visible = bool(rec and advice_cards.can_read(db, ctx, rec, now))
+            if visible:
                 items.append(
                     render(
                         row,

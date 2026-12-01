@@ -34,7 +34,11 @@ const Router = {
     trail: TrailPageView,
     help: GuideMeView,
     settings: SettingsView,
-    setup: SetupView,
+    "configuration-company": { render: (...args) => renderConfigurationCompany(...args) },
+    "configuration-people": { render: (...args) => renderConfigurationPeople(...args) },
+    "configuration-ai-models": AIModelsView,
+    "configuration-policies": { render: (...args) => renderConfigurationPolicies(...args) },
+    "configuration-go-live": { render: (...args) => SetupView.render(...args) },
     "notification-history": NotificationHistoryView,
     emails: EmailsView,
   },
@@ -83,6 +87,19 @@ const Router = {
     const [key, part, record] = path.split("/");
     const params = Object.fromEntries(new URLSearchParams(query));
     const menu = Nav.visible?.find((area) => area.key === key);
+    const oldConfiguration = {
+      setup: "go-live", "roles-permissions": "people-roles", "configuration/setup": "go-live",
+      "configuration/roles-permissions": "people-roles",
+    }[part ? `${key}/${part}` : key];
+    const oldSettings = key === "settings" || key === "configuration" && part === "settings";
+    const configTab = oldConfiguration || (oldSettings && (params.tab === "automation" ? "automation"
+      : params.tab === "company" || part && !params.tab ? "company" : null));
+    if (configTab) {
+      const area = Nav.visible?.find((entry) => entry.key === "configuration");
+      const tab = area?.tabs.find((entry) => entry.key === configTab);
+      return tab ? this.areaContext(area, tab, record, params) : { restricted: true, params };
+    }
+    if (oldSettings) return { route: "settings", section: params.tab === "deputy" ? "deputy" : "mine", params };
     const moved = {
       "reconciliation/supplier-statements": { trace: ["reconciliation", "trace"], grni: ["reconciliation", "grni"], msme: ["reconciliation", "msme"] },
       payments: { history: ["payments", "runs"] },
@@ -107,6 +124,7 @@ const Router = {
       const tab = named || menu.tabs[0];
       return this.areaContext(menu, tab, record, params);
     }
+    if (/^(?:configuration|audit)-/.test(key) && !menu) return { restricted: true, params };
 
     // Old links continue to address the underlying view, with its new menu and tab highlighted.
     const areas = Nav.visible || [];
@@ -115,7 +133,7 @@ const Router = {
       const sectionLinks = areas.flatMap((area) => area.tabs
         .filter((tab) => tab.route === route && tab.section)
         .map((tab) => ({ area, tab })));
-      const defaults = { reconciliation: "grni", payments: "runs", close: "orders", "control-tower": "stages", settings: "mine" };
+      const defaults = { reconciliation: "grni", payments: "runs", close: "orders", "control-tower": "stages" };
       const section = params.tab || defaults[key];
       const link = sectionLinks.find(({ tab }) => tab.section === section)
         || sectionLinks.find(({ area, tab }) => Nav.sectionsFor(area, tab).some(([name]) => name === section))
@@ -170,11 +188,10 @@ const Router = {
       const listMode = ["inbound", "receipts", "pending", "history"].includes(tab.key) ? tab.key : null;
       if (listMode) return Object.assign(Object.create(ReceivingView), { listMode });
     }
-    if (tab?.key === "bank-verification" && !context.id) {
+    if (tab?.key === "bank-verification") {
       return { render: PaymentsView.bankVerification.bind(PaymentsView) };
     }
     if (route === "audit") return { render: TrailPageView.audit.bind(TrailPageView) };
-    if (route === "roles-permissions") return { render: SettingsView.roles.bind(SettingsView) };
     if (Object.hasOwn(this.routes, route)) return this.routes[route];
     return this.optionalView(route);
   },
@@ -262,7 +279,7 @@ const Router = {
       if (view) {
         await view.render(container, { ...params, ...(id ? { id } : {}), workSection: context.section });
       } else if (route === "forward-buys") {
-        await this.renderForwardBuys(container, params);
+        await RequisitionsView.renderForwardBuys(container, { ...params, id });
       } else if (["automated-report", "procurement-overview", "demand-forecast"].includes(route)) {
         const titles = {
           "automated-report": "Automated Purchasing Report", "procurement-overview": "Procurement Overview",
@@ -277,6 +294,7 @@ const Router = {
       this.selectTab(container, context);
       if (id) Nav.renderTabs(menu, tab, container.querySelector("h1")?.textContent);
       Nav.renderSections(container, context);
+      WorkRecommendations.attachPage(container, route, id, params);
       if (typeof TrackView !== "undefined") TrackView.attach(container, route, id);
       ExportList.attach(route, id);
       ListSearch.attach(route, id);
@@ -315,68 +333,6 @@ const Router = {
   unavailable(container, title, text) {
     container.innerHTML = `<div class="page-header"><h1>${escapeHtml(title)}</h1></div>${UI.emptyState({ title: text })}`;
     this.title();
-  },
-
-  async renderForwardBuys(container, params) {
-    const title = "Forward Buys";
-    if (!Nav.permits("po.create price.view sourcing.route_approve")) {
-      container.innerHTML = UI.noAccess({ what: title });
-      return;
-    }
-    container.innerHTML = `<div class="page-header page-header-row"><h1>${title}</h1></div>
-      <div id="forwardBuysList">${UI.skeletonRows(4, "Loading forward buys")}</div>
-      <div id="forwardBuyPreview"></div>`;
-    const host = container.querySelector("#forwardBuysList");
-    const { forward_buys: rows } = await API.getJSON("/api/forward-buys");
-    if (!host.isConnected) return;
-    if (!rows.length) {
-      const canReadRequests = Auth.can("request.view", "request.view_own", "request.create", "rfq.create");
-      host.innerHTML = UI.emptyState({ title: "No forward buys", compact: true, actions: canReadRequests
-        ? '<a class="btn btn-primary" href="#/requisitions">Review requisitions</a>' : "" });
-      return;
-    }
-    const esc = escapeHtml;
-    const columns = [
-      { key: "request", label: "Requisition", width: 198 }, { key: "item", label: "Item" },
-      { key: "location", label: "Location", width: 164 }, { key: "quantity", label: "Quantity", numeric: true, width: 110 },
-      { key: "value", label: "Value", numeric: true, width: 125 }, { key: "status", label: "Status", width: 122 },
-    ];
-    host.innerHTML = `
-      <div class="table-toolbar"><label class="table-search"><span class="sr-only">Search forward buys</span>
-        <input id="listSearch" type="search" value="${esc(params.search)}" placeholder="Search forward buys"></label></div>
-      ${UI.dataTable({
-        label: title, columns, open: true,
-        rows: rows.map((r) => ({
-          key: r.id, values: { quantity: r.qty, value: r.value },
-          cells: {
-            request: UI.recordButton(r.request_no),
-            item: r.item_name ? UI.tableText(r.item_name) : UI.tableText(r.item_code, "doc-no cell-muted"),
-            location: UI.placeText(r.location_code, r.location_name),
-            quantity: `${esc(formatQty(r.qty))} ${esc(UI.unit(r.uom))}`, value: UI.wholeMoney(r.value), status: statusBadge(r.status),
-          },
-        })),
-      })}`;
-    const table = UI.bindTable(host, { onOpen: (key, opener) => {
-      const row = rows.find((r) => String(r.id) === key);
-      table.select(key);
-      const panel = UI.openPreview(container.querySelector("#forwardBuyPreview"), {
-        id: "forwardBuyPanel", title: row.item_name || "Forward buy", number: `FB-${key}`, status: statusBadge(row.status),
-        href: `#/requisitions/${encodeURIComponent(row.request_no)}`,
-        facets: [
-          ["Requisition", esc(row.request_no)], ["Item", `<span data-forward-item>${esc(row.item_name || row.item_code)}</span>`],
-          ["Location", UI.placeText(row.location_code, row.location_name)], ["Quantity", `${esc(formatQty(row.qty))} ${esc(UI.unit(row.uom))}`],
-          ["Value", UI.money(row.value, true)], ["Net saving", UI.money(row.net_saving, true)], ["Created", UI.date(row.created_at)],
-        ],
-      }, { opener, onClose: () => table.select(null) });
-      if (!row.item_name) API.getJSON(`/api/forward-buys/${encodeURIComponent(key)}`).then((record) => {
-        if (!panel.isConnected || !record?.item_name) return;
-        panel.querySelector("[data-forward-item]").textContent = record.item_name;
-        panel.querySelector("h2").textContent = record.item_name;
-      }).catch(() => {});
-    } });
-    const search = host.querySelector("#listSearch");
-    UI.bindSearch(search, (value) => { this.rememberFilters({ search: value || null }); table.search(value); });
-    table.search(search.value);
   },
 
   title() {

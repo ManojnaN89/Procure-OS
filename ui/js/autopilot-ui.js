@@ -218,7 +218,7 @@ const AutopilotUI = (() => {
   }
 
   function activityItem(row) {
-    return `<li><strong>${row.no ? `${esc(row.no)} · ` : ""}${esc(eventNames[row.action] || words(row.action))}</strong> <span class="ap-muted">${esc(row.actor)} ·
+    return `<li><strong>${row.no ? `${UI.documentNumber(row.no)} · ` : ""}${esc(eventNames[row.action] || words(row.action))}</strong> <span class="ap-muted">${esc(row.actor)} ·
       <time datetime="${esc(row.at)}">${esc(DashKit.dateTime(row.at))}</time></span>
       ${row.reason ? `<div>${esc(DashKit.text(row.reason))}</div>` : ""}
       ${row.changes.length ? `<ul class="ap-changes">${row.changes.map(({ field, before, after }) =>
@@ -230,14 +230,14 @@ const AutopilotUI = (() => {
     return `<details class="ap-record ap-why"><summary>${summary}</summary>${decisions.map(why).join("")}</details>`;
   }
 
-  /** Mount Activity in [data-autopilot-activity] and Why beside the record heading. */
-  function mountRecord(container, kind, ref) {
+  /** Mount the record's Autopilot activity, with heading evidence where the page has no insight section. */
+  function mountRecord(container, kind, ref, { headingEvidence = true } = {}) {
     const outlet = container.querySelector("[data-autopilot-activity]");
     const timeline = document.createElement("section");
     timeline.className = "ap-record ap-activity";
-    timeline.setAttribute("aria-label", "Activity");
+    timeline.setAttribute("aria-label", headingEvidence ? "Activity" : "Autopilot activity");
     (outlet || container).append(timeline);
-    timeline.innerHTML = `<h2>Activity</h2><ol></ol><p class="ap-muted" role="status"></p><button type="button" class="btn btn-sm" hidden>Load more</button>`;
+    timeline.innerHTML = `${headingEvidence ? "<h2>Activity</h2>" : "<h3>Autopilot activity</h3>"}<ol></ol><p class="ap-muted" role="status"></p><button type="button" class="btn btn-sm" hidden>Load more</button>`;
     const list = timeline.querySelector("ol");
     const status = timeline.querySelector("[role=status]");
     const more = timeline.querySelector("button");
@@ -250,7 +250,7 @@ const AutopilotUI = (() => {
       try {
         const page = await API.getJSON(path + (cursor ? "?after_id=" + cursor : ""));
         if (!timeline.isConnected) return;
-        if (!cursor && page.decisions?.length && header?.isConnected) {
+        if (headingEvidence && !cursor && page.decisions?.length && header?.isConnected) {
           header.querySelector("h1")?.insertAdjacentHTML("beforeend", " " + badge);
           header.insertAdjacentHTML("afterend", whyPanel("Why Autopilot?", page.decisions));
           const award = container.querySelector("[data-autopilot-award]");
@@ -292,7 +292,7 @@ const AutopilotUI = (() => {
       const decision = row.decision;
       const result = decision.decision === "stop" ? "Held" : decision.decision === "allow" ? "Passed" : words(decision.decision);
       const action = actions[decision.action] || words(decision.action);
-      const label = [row.no, row.item, action, result, row.actor, DashKit.dateTime(row.at)].filter(Boolean).map(esc).join(" · ");
+      const label = [row.no, row.item, action, result, row.actor, DashKit.dateTime(row.at)].filter(Boolean).map((value) => UI.documentText(value)).join(" · ");
       return `<li><details><summary>${label}</summary>${why(decision)}</details></li>`;
     }).join("")}</ol></section>`;
   }

@@ -24,10 +24,12 @@ const StoreCheckView = {
   },
 
   async render(container, params) {
+    if (this.resultOwner !== Auth.me) {
+      this.lastConfirmation = null;
+      this.resultOwner = Auth.me;
+    }
     container.innerHTML = `
       ${params?.id ? "" : '<div class="page-header"><h1>Stock Checks</h1></div>'}
-      <div id="scNote"></div>
-      <div id="scNext"></div>
       <div id="scPlan"></div>
       <div id="scBody"></div>
       <div data-check-preview></div>
@@ -55,11 +57,6 @@ const StoreCheckView = {
     else this.list();
   },
 
-  note(html) {
-    const box = document.getElementById("scNote");
-    if (box) box.innerHTML = html ? `<div class="panel" role="status">${html}</div>` : "";
-  },
-
   list() {
     const box = document.getElementById("scBody");
     const checks = [...this.checks].sort((a, b) => Number(b.short_lines > 0) - Number(a.short_lines > 0));
@@ -68,12 +65,13 @@ const StoreCheckView = {
       columns: [
         { key: "check", label: "Check" }, { key: "order", label: "Order" },
         { key: "short", label: "Short lines", numeric: true }, { key: "asOf", label: "As of" },
-        { key: "reason", label: "Why" }, { key: "actions", label: "", sort: false },
+        { key: "reason", label: "Triggered by" }, { key: "actions", label: "", sort: false },
       ],
       rows: checks.map((check) => ({
         key: check.no, values: { check: check.no, order: check.order_no, short: check.short_lines, asOf: check.as_of },
         cells: {
-          check: UI.recordButton(check.no), order: UI.tableText(check.order_no === check.mr_no ? "" : check.order_no, "doc-no"),
+          check: `<button type="button" class="suite-record" data-row-open>${UI.documentNumber(check.no)}</button>`,
+          order: check.order_no === check.mr_no ? "—" : UI.documentNumber(check.order_no),
           short: check.short_lines ? UI.statusChip(String(check.short_lines), "waiting") : UI.statusChip("Covered", "done"),
           asOf: UI.date(check.as_of), reason: UI.tableText(this.triggerWords(check.trigger)),
           actions: '<button type="button" class="btn btn-sm" data-row-open>Confirm</button>',
@@ -81,20 +79,48 @@ const StoreCheckView = {
       })),
     });
     UI.bindTable(box, { onOpen: (key, opener) => {
-      const check = this.checks.find((row) => row.no === key);
-      const host = document.querySelector("[data-check-preview]");
-      const panel = UI.openPreview(host, {
-        id: "check-preview", title: "Stock check", number: check.no,
-        status: UI.statusChip("Waiting for confirmation", "waiting"), href: "#/store-check/" + encodeURIComponent(check.no),
-        facets: [["Order", check.order_no !== check.mr_no ? this.esc(check.order_no) : "—"],
-          ["As of", UI.date(check.as_of)], ["Why", this.esc(this.triggerWords(check.trigger))]],
-        body: '<div data-check-body></div>',
-      }, { opener });
-      this.detail(key, panel.querySelector("[data-check-body]"), true);
+      void this.openPreview(document.querySelector("[data-check-preview]"), key, opener, null, this.checks.find((row) => row.no === key));
     } });
   },
 
+  async openPreview(host, key, opener, onDecision, check) {
+    const options = (check) => ({
+        id: "check-preview", title: "Stock check", number: check.no,
+        status: UI.statusChip("Waiting for confirmation", "waiting"), href: "#/store-check/" + encodeURIComponent(check.no),
+        owner: "Store team", nextStep: "Confirm stock",
+        facets: [["Order", check.order_no !== check.mr_no ? UI.documentNumber(check.order_no) : "—"],
+          ["As of", UI.date(check.as_of)], ["Material request", UI.documentNumber(check.mr_no)]],
+        items: '<div data-check-items></div>',
+        insight: UI.stockInsight(check),
+        activity: [{ title: this.triggerWords(check.trigger), date: check.as_of }],
+        body: '<div data-check-body></div>',
+        footer: this.confirmActions(true),
+    });
+    const panel = UI.openPreview(host, check ? options(check) : {
+      id: "check-preview", title: "Stock check", number: key, body: UI.skeletonRows(3, "Loading stock check"),
+    }, { opener });
+    if (!check) {
+      try {
+        this.checks = await API.getJSON("/api/store-checks");
+        if (!panel.isConnected) return;
+        check = this.checks.find((row) => row.no === key);
+        if (!check) throw new Error("This stock check is no longer waiting for confirmation.");
+        UI.refreshPanel(panel, options(check));
+      } catch (error) {
+        if (panel.isConnected) panel.querySelector(".suite-side-body").innerHTML =
+          UI.errorState({ title: "Stock check unavailable", text: error.status ? "Open Stock Checks to try again." : error.message });
+        return;
+      }
+    }
+    panel.onStockConfirmed = onDecision;
+    this.detail(key, panel.querySelector("[data-check-body]"), true);
+  },
+
   detail(no, body = document.getElementById("scBody"), preview = false) {
+    if (!preview && this.lastConfirmation?.data.check === no) {
+      this.showConfirmation(this.lastConfirmation.data, this.lastConfirmation.check, body);
+      return;
+    }
     const check = this.checks.find((c) => c.no === no);
     if (!check) {
       const box = document.getElementById("scBody");
@@ -126,36 +152,36 @@ const StoreCheckView = {
         },
       })),
     });
+    const panel = preview ? body.closest("dialog") : null;
+    if (panel) panel.querySelector("[data-check-items]").innerHTML = `<div data-stock-check-lines>${lines}</div>`;
     body.innerHTML = `
       <section>
         ${preview ? "" : Master.recordBack("#/store-check", "Stock checks") + UI.objectHeader({
           title: "Stock check", number: check.no, status: UI.statusChip("Waiting for confirmation", "waiting"),
-          facets: [["Owner", "Store team"], ["Next step", "Confirm stock"], ["As of", UI.date(check.as_of)],
-            ["Material request", this.esc(check.mr_no)], ["Location", this.esc(check.location_name || "—")]],
+          owner: "Store team", nextStep: "Confirm stock",
+          facets: [["As of", UI.date(check.as_of)],
+            ["Material request", UI.documentNumber(check.mr_no)], ["Location", this.esc(check.location_name || "—")]],
+          actions: this.confirmActions(false),
         })}
-        ${UI.whyDrawer(UI.why({ title: "Stock check", rule: UI.ruleWords(check.rule_version || ""),
-          rows: [["Free", "Usable − set aside − safety stock"],
-            ["Coming in time", "Usable by the need-by after the receiving buffer"],
-            ["From stock", "Available to set aside"]], }))}
-        <div data-stock-check-lines>${lines}</div>
+        ${preview ? "" : '<div class="doc-layout"><div class="doc-main">' +
+          UI.card({ title: "Items", body: `<div data-stock-check-lines>${lines}</div>` }) }
         <div id="scLineReview"></div>
         <div id="scCorrection"></div>
-        ${UI.decisionBar({
-          label: "Confirm the store check",
-          actions: `${preview ? "" : '<button type="button" class="btn" id="scBack">Back</button>'}
-                    <button type="button" class="btn btn-primary" id="scConfirm">Confirm: set this aside</button>`,
-        })}
         <div id="scConfirmErr" class="field-error" role="alert"></div>
+        ${preview ? "" : '</div><aside class="doc-side">' + UI.stockInsight(check) +
+          UI.card({ title: "Activity", body: UI.timeline([{ title: this.triggerWords(check.trigger), date: check.as_of }]) }) +
+          '</aside></div>'}
       </section>`;
     body.querySelector("#scBack")?.addEventListener("click", () => Router.go("store-check"));
-    UI.bindWhy(body);
-    body.querySelector("#scConfirm").addEventListener("click", () => this.confirm(check.no, body));
+    const root = panel || body;
+    root.querySelector("#scConfirm").onclick = () => this.confirm(check.no, body);
     if (!preview) FlowStrip.planFor("check", check.no, "scPlan");
-    UI.bindTable(body.querySelector("[data-stock-check-lines]"), { onOpen: (key, opener) => {
+    UI.bindTable(root.querySelector("[data-stock-check-lines]"), { onOpen: (key, opener) => {
       const line = check.lines.find((entry) => String(entry.mr_line_id) === key);
       const review = body.querySelector("#scLineReview");
       review.innerHTML = UI.formSection(Master.name(line.item_name, line.item_code, "Item"), UI.facts([
-        ["Needed by", UI.date(line.need_by)], ["Usable", Master.qty(line.usable, line.uom)],
+        ["Asked", Master.qty(line.need_qty, line.uom)], ["From stock", Master.qty(line.counted_qty ?? line.from_stock, line.uom)],
+        ["Extra needed", Master.qty(line.uncovered, line.uom)], ["Needed by", UI.date(line.need_by)], ["Usable", Master.qty(line.usable, line.uom)],
         ["Quarantine", Master.qty(line.quarantine)], ["Blocked", Master.qty(line.blocked)],
         ["Safety stock", Master.qty(line.safety)], ["Free", Master.qty(line.free)],
         ["On time", Master.qty(line.timely)], ["Late", Master.qty(line.late)],
@@ -165,6 +191,14 @@ const StoreCheckView = {
       if (opener?.hasAttribute("data-correct")) this.correctForm(check.no, key, body, preview);
       else review.scrollIntoView({ block: "nearest" });
     } });
+  },
+
+  confirmActions(preview) {
+    return UI.decisionBar({
+      label: "Confirm the store check",
+      actions: `${preview ? "" : '<button type="button" class="btn" id="scBack">Back</button>'}
+        <button type="button" class="btn btn-primary" id="scConfirm">Confirm: set this aside</button>`,
+    });
   },
 
   correctForm(no, lineId, body, preview) {
@@ -177,14 +211,12 @@ const StoreCheckView = {
           <label class="field">Counted quantity
             <input id="scCounted" type="number" min="0" step="0.0001" autocomplete="off" required>
           </label>
-          <label class="field">Why (required)
+          <label class="field">Correction reason
             <input id="scWhy" autocomplete="off" required>
           </label>
         </div>
-        <div class="form-actions">
-          <button type="button" class="btn btn-sm" id="scCorrectionGo">Save the correction</button>
-          <button type="button" class="btn btn-sm btn-ghost" id="scCorrectionCancel">Cancel</button>
-        </div>
+        ${UI.formActions({ primary: '<button type="button" class="btn btn-primary btn-sm" id="scCorrectionGo">Save correction</button>',
+          secondary: '<button type="button" class="btn btn-sm" id="scCorrectionCancel">Cancel</button>' })}
         <div id="scCorrectionErr" class="field-error" role="alert"></div>
       </div>`;
     document.getElementById("scCounted").focus();
@@ -208,16 +240,31 @@ const StoreCheckView = {
         err.textContent = res.data.detail || "The correction was refused.";
         return;
       }
-      await this.reload(preview ? undefined : no);
-      if (preview && body.isConnected) this.detail(no, body, true);
+      UI.actionToast({ number: no, outcome: "correction saved", next: { message: "Stores to confirm the check" },
+        href: "#/store-check/" + encodeURIComponent(no) });
+      if (!preview) await this.reload(no);
+      else {
+        try { this.checks = await API.getJSON("/api/store-checks"); }
+        catch { UI.toast("Correction saved. Reopen the check to see the updated quantities.", "info"); return; }
+      }
+      if (preview && body.isConnected) {
+        const check = this.checks.find((row) => row.no === no);
+        const insight = body.closest("dialog").querySelector(".suite-insight");
+        if (check && insight) insight.outerHTML = UI.stockInsight(check);
+        this.detail(no, body, true);
+      }
     });
   },
 
   async confirm(no, body) {
     const check = this.checks.find((c) => c.no === no);
-    const setAside = (check?.lines || []).map((l) => `${formatQty(l.counted_qty ?? l.from_stock)} ${l.item_code}`).filter((s) => !s.startsWith("0 ")).join(", ");
-    if (!window.confirm(`Confirm ${no}? This sets ${setAside || "the stock"} aside and raises a draft request for anything still short.`)) return;
-    const button = body.querySelector("#scConfirm");
+    if (!check) return;
+    const actor = Auth.me;
+    const setAside = check.lines.filter((line) => Number(line.counted_qty ?? line.from_stock) > 0)
+      .map((line) => `${formatQty(line.counted_qty ?? line.from_stock)} ${UI.unit(line.uom)} of ${Master.name(line.item_name, line.item_code, "item")}`).join(", ");
+    if (!window.confirm(`Confirm Stock check ${no}? ${setAside ? `Set aside ${setAside}. ` : ""}Any shortage goes onto a request.`)) return;
+    const panel = body.closest("dialog");
+    const button = (panel || body).querySelector("#scConfirm");
     const err = body.querySelector("#scConfirmErr");
     if (err) err.textContent = "";
     if (button) button.disabled = true;
@@ -229,28 +276,78 @@ const StoreCheckView = {
     } finally {
       if (button) button.disabled = false;
     }
+    if (Auth.me !== actor) return;
     if (!res.ok) {
       if (err) err.textContent = res.data.detail || "The check was not confirmed.";
+      UI.toast(res.data.detail || "The check was not confirmed.", "error");
       return;
     }
     const data = res.data;
-    const plan = document.getElementById("scPlan");
-    if (plan) plan.innerHTML = "";
-    const link = (n) => `<a href="#/requisitions/${encodeURIComponent(n)}">${this.esc(n)}</a>`;
-    const drafts = (data.requests || []).filter((n) => !data.submitted_requests?.[n]);
-    const submitted = Object.entries(data.submitted_requests || {}).map(([n, status]) =>
-      `${link(n)} ${status === "approved" ? "approved" : "sent for approval"}`);
-    const errors = Object.entries(data.submission_errors || {}).map(([n, error]) => `${link(n)} · ${this.esc(error)}`);
-    this.note(
-      `Confirmed ${this.esc(no)}. Stock set aside: ${Object.entries(data.set_aside || {}).map(([k, v]) => `${this.esc(formatQty(v))} ${this.esc(k)}`).join(", ") || "nothing"}.` +
-        (drafts.length ? ` Draft request: ${drafts.map(link).join(", ")}.` : "") +
-        (submitted.length ? ` ${submitted.join(". ")}.` : "") +
-        (errors.length ? `<ul>${errors.map((error) => `<li>${error}</li>`).join("")}</ul>` : ""),
-    );
-    // what happens next, in the server's words, with the button to that screen
-    UIFlow.next("check", no, document.getElementById("scNext"));
-    const panel = body.closest("dialog");
-    if (panel?.open) panel.querySelector("[data-close-panel]")?.click();
-    await this.reload();
+    this.lastConfirmation = { data, check };
+    if (body.isConnected) {
+      const plan = document.getElementById("scPlan");
+      if (plan) plan.innerHTML = "";
+      this.showConfirmation(data, check, body);
+    }
+    const count = Object.keys(data.set_aside || {}).length;
+    const purchased = new Set((data.purchases || []).map((line) => line.item_code)).size;
+    const outcome = [
+      count ? `${plural(count, "item")} set aside` : "No stock set aside",
+      purchased ? `${plural(purchased, "item")} requested for purchase` : "",
+    ].filter(Boolean).join(", ");
+    const moved = (data.next?.documents || []).filter((doc) => data.requests?.includes(doc.no));
+    const destination = moved.find((doc) => doc.status === "submitted") || moved[0];
+    const next = destination ? { ...destination, documents: moved } : data.next;
+    UI.actionToast({
+      number: no, outcome: "confirmed", next,
+      detail: outcome,
+      href: Auth.can("track.view") && next?.href ? next.href : `#/material-requests/${encodeURIComponent(check.mr_no)}`,
+    });
+    panel?.onStockConfirmed?.({ kind: "store_check", record: no, identity: `store_check:${no}` });
+    panel?.dispatchEvent(new Event("decisionchanged", { bubbles: true }));
+    if (panel?.isConnected && document.getElementById("scBody")) await this.reload();
+  },
+
+  showConfirmation(data, check, body) {
+    const next = data.next;
+    const destinations = new Map((next?.documents || []).map((doc) => [doc.no, doc]));
+    const stock = Object.entries(data.set_aside || {}).map(([code, qty]) => {
+      const line = check.lines.find((item) => item.item_code === code);
+      return `<li>${Master.qty(qty, line?.uom)} · ${this.esc(line?.item_name || code)}</li>`;
+    });
+    const requests = (data.requests || []).map((no) => {
+      const doc = destinations.get(no);
+      const status = data.submission_errors?.[no] || doc?.message ||
+        ({ approved: "Ready for sourcing", submitted: "Waiting for approval" })[data.submitted_requests?.[no]] || "Draft request";
+      const href = Auth.can("track.view") && doc?.href ? doc.href :
+        Auth.can("request.view") ? `#/requisitions/${encodeURIComponent(no)}` : "";
+      const ordered = (data.purchases || []).filter((line) => line.request_no === no).map((line) => {
+        const item = check.lines.find((entry) => entry.item_code === line.item_code);
+        return `${Master.qty(line.qty, line.uom)} · ${this.esc(item?.item_name || line.item_code)}`;
+      });
+      return `<li>${UI.documentNumber(no, { href })} · ${this.esc(status)}
+        ${doc?.next_owner ? ` · ${this.esc(doc.next_owner)}` : ""}
+        ${ordered.length ? `<ul class="u-list">${ordered.map((line) => `<li>${line}</li>`).join("")}</ul>` : ""}</li>`;
+    });
+    const items = stock.length ? `<ul class="u-list">${stock.join("")}</ul>` : UI.recordEmpty("No stock was set aside.");
+    const purchases = UI.formSection("Requested for purchase", requests.length ? `<ul class="u-list">${requests.join("")}</ul>` :
+      UI.recordEmpty("No purchase request was needed."));
+    const facts = [["Material request", UI.documentNumber(check.mr_no, { href: `#/material-requests/${encodeURIComponent(check.mr_no)}` })],
+      ["As of", UI.date(check.as_of)]];
+    const dialog = body.closest("dialog");
+    const options = {
+      id: "check-preview", title: "Stock check", number: data.check, status: UI.statusChip("Confirmed", "done"),
+      owner: next?.next_owner || "Stores", nextStep: next?.message || "Review the material request",
+      facets: facts, href: `#/store-check/${encodeURIComponent(data.check)}`, body: `<div id="scNote">${purchases}</div>`,
+      items: UI.formSection("Stock set aside", items),
+      insight: UI.stockInsight(check), activity: [{ title: "Stock check confirmed" }],
+    };
+    if (dialog) UI.refreshPanel(dialog, options);
+    else {
+      body.innerHTML = Master.recordBack("#/store-check", "Stock checks") + UI.objectHeader(options) +
+        `<div id="scNote" class="doc-layout" role="status"><div class="doc-main">
+          ${UI.card({ title: "Stock set aside", body: items })}${purchases}
+        </div><aside class="doc-side">${options.insight}${UI.card({ title: "Activity", body: UI.timeline(options.activity) })}</aside></div>`;
+    }
   },
 };

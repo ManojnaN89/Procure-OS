@@ -5,16 +5,19 @@ from decimal import Decimal, InvalidOperation
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from p2p.approvals.workflow import name_of, org_code_of
+from p2p.formulas.calendar import business_now, business_today
 from p2p.formulas.money import format_qty
-from p2p.platform import routing
-from p2p.platform.permissions import SCREENS, WORDS, need_any, require, require_any
+from p2p.platform import decision_followup, routing
+from p2p.platform.permissions import SCREENS, WORDS, can, need_any, require, require_any
 from p2p.platform.sod import user
 from p2p.receiving import batches, quality, safety, transfers
 from p2p.receiving.stock import StockError
-from p2p.requests import material, shortages, stock_check, supply_cases
+from p2p.requests import drafts, material, replenishment, shortages, stock_check, supply_cases
 
 router = APIRouter(tags=["stock"])
 Db = Annotated[Session, Depends(routing.tenant_session)]
@@ -24,6 +27,92 @@ StockScreen = Annotated[
 ]  # the Stock menu item's reach
 Quality = Annotated[routing.TenantContext, Depends(require("stock.quality"))]
 Ctx = Annotated[routing.TenantContext, Depends(routing.tenant_context)]
+Restocker = Annotated[routing.TenantContext, Depends(require_any("material.manage", "replenishment.run"))]
+
+
+class RestockItem(BaseModel):
+    item_code: str = Field(min_length=1)
+    location: str = Field(min_length=1)
+    qty: Decimal | None = Field(default=None, gt=0, max_digits=14, decimal_places=3)
+
+
+class RestockRun(BaseModel):
+    location: str | None = None
+    items: list[RestockItem] | None = Field(default=None, min_length=1)
+
+
+def _restock_locations(db: Session, user_id: int, location: str | None) -> set[str]:
+    department = drafts.planning_department(db)
+    return {
+        code
+        for code in db.execute(text("select code from location where is_stock_location")).scalars()
+        if (location is None or location == code)
+        and (
+            can(db, user_id, "replenishment.run", location=code, department=department)
+            or can(db, user_id, "material.manage", location=code, department=department)
+        )
+    }
+
+
+@router.get("/api/inventory/restock")
+def preview_restock(db: Db, ctx: Restocker, location: str | None = None) -> dict[str, Any]:
+    as_of = business_today()
+    choices = replenishment.Restock(_restock_locations(db, ctx.user_id, location))
+    plans, skipped = replenishment.plan(db, as_of, location=location, restock=choices)
+    suggested = {
+        (line.item_code, req.location_code): {"qty": format_qty(line.qty), "uom": line.uom, "value": str(line.value)}
+        for req in plans
+        for line in req.lines
+    }
+    refused = {(row.item_code, row.location_code): row.reason for row in skipped}
+    return {
+        "as_of": as_of.isoformat(),
+        "items": [
+            {
+                "item_code": item,
+                "location": place,
+                **choices.evidence.get((item, place), {}),
+                **suggested.get((item, place), {}),
+                "blocked": refused.get((item, place)),
+            }
+            for item, place in sorted(suggested.keys() | refused.keys())
+        ],
+    }
+
+
+@router.post("/api/inventory/restock")
+def create_restock(payload: RestockRun, db: Db, ctx: Restocker) -> dict[str, Any]:
+    locations = _restock_locations(db, ctx.user_id, payload.location)
+    selected = {(item.item_code, item.location): item.qty for item in payload.items} if payload.items else None
+    if not locations or (selected is not None and any(place not in locations for _, place in selected)):
+        raise HTTPException(403, "You can create restock requests only for the stock locations you manage.")
+    if payload.items is not None and selected is not None and len(payload.items) != len(selected):
+        raise HTTPException(422, "Select an item only once at each location.")
+    requester = org_code_of(db, ctx.user_id)
+    if requester is None:
+        raise HTTPException(403, "Link your login to a person in the company before creating a request.")
+    now = business_now()
+    result = replenishment.run(
+        db,
+        as_of=now.date(),
+        actor=user(ctx.user_id),
+        location=payload.location,
+        tenant=ctx.slug,
+        submit=True,
+        now=now,
+        restock=replenishment.Restock(locations, selected, requester=requester),
+    )
+    return {
+        **replenishment.summary(result),
+        "destinations": [
+            decision_followup.request_for_user(db, request.no, ctx.user_id)
+            for request in result.requests
+            if request.no is not None
+        ],
+        "skipped_items": [
+            {"item_code": row.item_code, "location": row.location_code, "reason": row.reason} for row in result.skipped
+        ],
+    }
 
 
 def _decimal(payload: dict[str, Any], key: str, default: str | None = None) -> Decimal:

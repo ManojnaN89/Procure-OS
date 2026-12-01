@@ -443,8 +443,10 @@ class _Chain:
         out = [self._erp_stage(order)]
 
         # MRP run
-        if mr is not None and mr["source_kind"] == "production_order" and (
-            run is None or run["status"] not in {"released", "superseded"}
+        if (
+            mr is not None
+            and mr["source_kind"] == "production_order"
+            and (run is None or run["status"] not in {"released", "superseded"})
         ):
             out.append(_stage("mrp", "done", detail="component demand supplied by the ERP"))
         elif run is None:
@@ -495,15 +497,9 @@ class _Chain:
                     "waiting" if ready else "todo",
                     who=(store or {}).get("name"),
                     detail=(
-                        "the stock check needs to be proposed"
-                        if ready
-                        else "proposed after the MRP run is released"
+                        "the stock check needs to be proposed" if ready else "proposed after the MRP run is released"
                     ),
-                    action=(
-                        f"{(store or {}).get('name') or 'the storekeeper'} runs the store check"
-                        if ready
-                        else ""
-                    ),
+                    action=(f"{(store or {}).get('name') or 'the storekeeper'} runs the store check" if ready else ""),
                     href="#/store-check",
                 )
             )
@@ -536,8 +532,12 @@ class _Chain:
         if request is not None and not confirmed and mr is not None:
             out.append(
                 _stage(
-                    "shortage", "done", no=str(mr["mr_no"]), at=request["created_at"],
-                    detail=f"shortfall raised on {request['no']}", href="#/shortages",
+                    "shortage",
+                    "done",
+                    no=str(mr["mr_no"]),
+                    at=request["created_at"],
+                    detail=f"shortfall raised on {request['no']}",
+                    href="#/shortages",
                     label=f"Shortage on {mr['mr_no']}",
                 )  # fmt: skip
             )
@@ -670,7 +670,8 @@ class _Chain:
                 _stage(
                     "rfq",
                     "done" if confirmed and not short and request is None else "todo",
-                    detail="stock covers the demand" if confirmed and not short and request is None
+                    detail="stock covers the demand"
+                    if confirmed and not short and request is None
                     else "the buyer sources the approved request",
                     href="#/rfqs",
                 )
@@ -758,7 +759,119 @@ class _Chain:
             label="ERP sync",
         )
 
-    def rows(self) -> list[dict[str, Any]]:
+    def components(self, order: dict[str, Any]) -> list[dict[str, Any]]:
+        """Follow each component's own store check and purchase line."""
+        no = str(order["order_no"])
+        run = self._run_for(no)
+        params = {"id": order["id"], "no": no, "run": run["run_id"] if run else None}
+        rows = (
+            self.db.execute(
+                text("""
+            select q.item_code, coalesce(i.name, q.item_code) as item_name, q.qty, q.unit as uom, q.need_by,
+                   m.mr_no, m.status as material_status, m.issued_qty, m.reserved_qty, m.need_qty,
+                   c.no as check_no, c.status as check_status, c.uncovered, r.no as request_no,
+                   r.status as request_status, f.no as rfq_no, f.status as rfq_status,
+                   order_line.no as po_no, order_line.status as po_status, held.status as autopilot_status
+            from material_requirement q
+            left join item i on i.code = q.item_code
+            left join material_request_line m on m.requirement_id = q.id and m.status <> 'cancelled'
+            left join lateral (
+                select sc.no, sc.status, sl.uncovered from stock_check_line sl
+                join stock_check sc on sc.id = sl.check_id
+                where sl.mr_line_id = m.id and sc.status <> 'superseded'
+                order by sc.id desc limit 1
+            ) c on true
+            left join material_request_buy b on b.mr_line_id = m.id and b.qty > 0
+            left join request r on r.no = b.request_no
+            left join lateral (
+                select rfq.no, rfq.status from rfq_line l join rfq on rfq.no = l.rfq_no
+                where l.request_no = b.request_no and l.request_line_no = b.request_line_no
+                  and rfq.status <> 'cancelled'
+                order by rfq.created_at desc, rfq.no desc limit 1
+            ) f on true
+            left join lateral (
+                select p.no, p.status from po p join (
+                    select s.po_no from po_line_source s
+                    where s.request_no = b.request_no and s.request_line_no = b.request_line_no
+                      and s.status <> 'cancelled'
+                    union
+                    select l.po_no from po_line l
+                    where l.request_no = b.request_no and l.request_line_no = b.request_line_no
+                      and l.status <> 'cancelled'
+                ) refs on refs.po_no = p.no
+                where p.status not in ('cancelled', 'rejected')
+                order by p.no desc limit 1
+            ) order_line on true
+            left join lateral (
+                select d.status from autopilot_demand_link origin
+                join autopilot_demand_line d on d.id = origin.demand_id and d.status = 'held'
+                where origin.document_type = 'requirement' and origin.role = 'origin'
+                  and origin.document_ref = cast(q.id as text)
+                limit 1
+            ) held on true
+            where (q.production_order_id = :id
+                or (q.mrp_run_id = :run and q.mrp_demand_ref = :no)) and q.status <> 'cancelled'
+            order by q.need_by, q.item_code, q.id, b.id
+            """),
+                params,
+            )
+            .mappings()
+            .all()
+        )
+        components = [
+            {
+                "item": row["item_name"],
+                "item_code": row["item_code"],
+                "qty": format_qty(row["qty"]),
+                "uom": row["uom"],
+                "need_by": row["need_by"].isoformat(),
+                **_component_stage(dict(row)),
+            }  # fmt: skip
+            for row in rows
+        ]
+        if not run:
+            return components
+        # Released buy lines above carry their own downstream state. Keep showing the run's other components.
+        planned = self.db.execute(
+            text("""
+            select l.item_code, coalesce(l.item_name, l.item_code) as item_name,
+                   coalesce(peg.qty, l.gross) as qty, l.uom, l.need_date, l.net, l.make_or_buy
+            from mrp_line l
+            left join lateral (
+                select sum(cast(p.entry->>'qty' as numeric)) as qty
+                from jsonb_array_elements(l.planning_result->'pegs') p(entry)
+                where p.entry->>'demand_ref' = :no
+            ) peg on true
+            where l.run_id = :run and l.level > 0 and (peg.qty is not null or l.pegged_order_no = :no)
+            order by l.level, l.item_code
+            """),
+            params,
+        ).mappings()
+        released_items = {row["item_code"] for row in rows}
+        components.extend(
+            {
+                "item": row["item_name"],
+                "item_code": row["item_code"],
+                "qty": format_qty(row["qty"]),
+                "uom": row["uom"],
+                "need_by": row["need_date"].isoformat(),
+                "no": run["no"],
+                "href": f"#/mrp/{run['no']}",
+                "stage": (
+                    "Covered by stock or supply"
+                    if row["net"] == 0
+                    else "Planned to make"
+                    if row["make_or_buy"] == "make"
+                    else "Planned to buy"
+                ),
+                "state": "done" if row["net"] == 0 else "waiting",
+            }  # fmt: skip
+            for row in planned
+            if row["item_code"] not in released_items
+        )
+        return components
+
+    def rows(self, *, include_components: bool = False) -> list[dict[str, Any]]:
         out = []
         for order in self.orders:
             stages = self.stages(order)
@@ -790,6 +903,7 @@ class _Chain:
                     "stage_name": current["name"] if current else "Done",
                     "waiting_on": (current or {}).get("who"),
                     "stages": stages,
+                    **({"components": self.components(order)} if include_components else {}),
                 }
             )
         return out
@@ -797,7 +911,57 @@ class _Chain:
 
 def lines(db: Session, *, plan_no: str | None = None) -> list[dict[str, Any]]:
     """One row per open plan line with its seven stages; `plan_no` narrows it to one line."""
-    return _Chain(db, plan_no).rows()
+    return _Chain(db, plan_no).rows(include_components=plan_no is not None)
+
+
+def _component_stage(row: dict[str, Any]) -> dict[str, Any]:
+    if row["material_status"] == "issued":
+        return {"stage": "Issued", "state": "done", "no": row["mr_no"], "href": f"#/material-requests/{row['mr_no']}"}
+    if row["po_no"]:
+        stage, state = {
+            "draft": ("Draft order", "waiting"),
+            "submitted": ("Order awaiting approval", "waiting"),
+            "approved": ("Order ready to send", "waiting"),
+            "received": ("Received", "done"),
+            "closed": ("Received", "done"),
+        }.get(row["po_status"], ("On order", "done"))
+        return {"stage": stage, "state": state, "no": row["po_no"], "href": f"#/purchase-orders/{row['po_no']}"}
+    if row["rfq_no"]:
+        draft = row["rfq_status"] == "draft"
+        return {
+            "stage": "RFQ ready to send" if draft else "RFQ in progress", "state": "waiting" if draft else "done",
+            "no": row["rfq_no"], "href": f"#/rfqs/{row['rfq_no']}",
+        }  # fmt: skip
+    if row["request_no"]:
+        stage, state = {
+            "submitted": ("Waiting for approval", "waiting"),
+            "approved": ("Ready for sourcing", "waiting"),
+            "returned": ("Sent back", "blocked"),
+            "rejected": ("Request rejected", "blocked"),
+            "cancelled": ("Request cancelled", "blocked"),
+        }.get(row["request_status"], ("Draft request", "waiting"))
+        return {"stage": stage, "state": state, "no": row["request_no"], "href": f"#/requisitions/{row['request_no']}"}
+    if row["autopilot_status"] == "held":
+        return {
+            "stage": "Held by Autopilot",
+            "state": "blocked",
+            "no": row["mr_no"],
+            "href": f"#/material-requests/{row['mr_no']}" if row["mr_no"] else "",
+        }
+    if row["check_status"] == "proposed":
+        return {
+            "stage": "Confirm stock check", "state": "waiting", "no": row["check_no"],
+            "href": f"#/store-check/{row['check_no']}",
+        }  # fmt: skip
+    if row["mr_no"]:
+        if row["reserved_qty"] and row["reserved_qty"] + row["issued_qty"] >= row["need_qty"]:
+            stage, state = "Ready to issue", "done"
+        elif row["check_status"] in {"confirmed", "corrected"}:
+            stage, state = ("Shortage", "blocked") if row["uncovered"] > 0 else ("Awaiting supply", "waiting")
+        else:
+            stage, state = "Awaiting stock check", "waiting"
+        return {"stage": stage, "state": state, "no": row["mr_no"], "href": f"#/material-requests/{row['mr_no']}"}
+    return {"stage": "Waiting for Stores", "state": "waiting"}
 
 
 def _plan_of(db: Session, kind: str, no: str) -> str | None:
@@ -1041,7 +1205,7 @@ def _sentence(line: dict[str, Any], stage: dict[str, Any]) -> str:
                 f"{stage['label']} is waiting: {who or 'the storekeeper'} confirms it, then the shortages and the "
                 "purchase request follow."
             )
-        return f"{action.rstrip('.').capitalize()}."
+        return f"{str(action or 'Stores run the stock check').rstrip('.').capitalize()}."
     if stage["key"] == "shortage":
         return f"{stage['label']} confirmed: {stage['detail']}." + (f" Next: {action}." if action else "")
     if stage["key"] == "request":

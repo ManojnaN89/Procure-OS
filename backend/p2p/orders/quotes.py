@@ -140,7 +140,20 @@ def enter_portal_quote(db: Session, rfq_no: str, data: QuoteInput, actor: Actor,
     return _enter_quote(db, rfq_no, data, portal_actor, now=now)
 
 
-def _enter_quote(db: Session, rfq_no: str, data: QuoteInput, actor: Actor, *, now: datetime | None) -> str:
+def enter_counter_quote(db: Session, rfq_no: str, data: QuoteInput, actor: Actor, *, now: datetime) -> str:
+    """Enter the validated response in the same transaction as its counter-offer."""
+    return _enter_quote(db, rfq_no, data, actor, now=now, counter_offer=True)
+
+
+def _enter_quote(
+    db: Session,
+    rfq_no: str,
+    data: QuoteInput,
+    actor: Actor,
+    *,
+    now: datetime | None,
+    counter_offer: bool = False,
+) -> str:
     today = now.astimezone(IST).date() if now is not None else business_today()
     now = now or datetime.now(UTC)
     rfq = db.execute(text("select status, due_date from rfq where no = :n for update"), {"n": rfq_no}).first()
@@ -151,6 +164,17 @@ def _enter_quote(db: Session, rfq_no: str, data: QuoteInput, actor: Actor, *, no
     received_on = data.received_on if data.channel in ("email", "portal") and data.received_on else today
     if is_late(received_on, rfq[1]) and not quoted_on_time(db, rfq_no, data.supplier_code, rfq[1]):
         raise QuoteError(late_words(rfq_no, rfq[1]))
+    if (
+        not counter_offer
+        and db.execute(
+            text(
+                "select 1 from rfq_counter_offer where rfq_no = :r and supplier_code = :s "
+                "and (reply_by >= :d or :d > :due or final_round) limit 1"
+            ),
+            {"r": rfq_no, "s": data.supplier_code, "d": today, "due": rfq[1]},
+        ).first()
+    ):
+        raise QuoteError("This supplier is in negotiation. Submit this revision as a response to the counter-offer")
     invited = db.execute(
         text("select 1 from rfq_supplier where rfq_no = :r and supplier_code = :s"),
         {"r": rfq_no, "s": data.supplier_code},
@@ -1016,6 +1040,12 @@ def award(
         raise QuoteError(f"the award of {rfq_no} waits for its approver; it can be withdrawn first")
     if rfq[0] != "sent":
         raise QuoteError(f"{rfq_no} is {rfq[0]}; a supplier can only be selected while the RFQ is out")
+    from p2p.sourcing import negotiations  # noqa: PLC0415
+
+    if negotiations.pending(db, rfq_no, as_of):
+        raise QuoteError("Wait for the counter-offer replies or their deadline before selecting suppliers")
+    if (cutoff is not None or actor.kind == "service") and negotiations.started(db, rfq_no):
+        raise QuoteError("The buyer selects the award after a negotiation round")
     wanted: dict[int, Parts] = {**{k: [(v, Decimal(0))] for k, v in choices.items()}, **(splits or {})}
     if not wanted:
         raise QuoteError("choose a supplier for at least one line")
@@ -1096,11 +1126,14 @@ def award(
     award_ids: dict[str, list[int]] = defaultdict(list)
     for line_no, picked in chosen.items():
         for offer, qty in picked:
+            first, saving = negotiations.award_saving(
+                db, offer.quote_no, offer.supplier_code, rfq_no, line_no, offer.net_price, qty
+            )
             award_id = db.execute(
                 text(
                     "insert into award (rfq_no, rfq_line_no, supplier_code, quote_no, qty, price, reason, overridden, "
-                    "by_user, split, selection_rule, conditional, awarded_on) "
-                    "values (:r, :l, :s, :q, :qty, :p, :why, :o, :by, :split, :rule, :cond, :on) returning id"
+                    "by_user, split, selection_rule, conditional, awarded_on, first_quote_price, negotiation_saving) "
+                    "values (:r, :l, :s, :q, :qty, :p, :why, :o, :by, :split, :rule, :cond, :on, :first, :saving) returning id"
                 ),
                 {
                     "r": rfq_no,
@@ -1116,6 +1149,8 @@ def award(
                     "rule": comp.rule,
                     "cond": offer.supplier_status == "prospect",
                     "on": as_of,
+                    "first": first,
+                    "saving": saving,
                 },
             ).scalar_one()
             award_ids[str(line_no)].append(award_id)
@@ -1268,8 +1303,10 @@ def auto_award(db: Session, tenant: str, rfq_no: str, *, as_of: date) -> AwardRe
     Only when every invited supplier has replied or declined, and every line has enough qualifying quotes and a single
     recommended offer that is also the cheapest and raises no price question. Otherwise the buyer decides.
     """
+    from p2p.sourcing import negotiations  # noqa: PLC0415
+
     header = db.execute(text("select kind, autopilot_policy_revision from rfq where no = :n"), {"n": rfq_no}).one()
-    if header[0] == "period" or header[1] is not None:
+    if header[0] == "period" or header[1] is not None or negotiations.started(db, rfq_no):
         return None  # a period award is always proposed by a buyer and decided by the band's approver
     comp = comparison(db, rfq_no, as_of)
     if comp.waiting_for or comp.quotes_received < comp.min_quotes:

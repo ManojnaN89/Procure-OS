@@ -766,36 +766,48 @@ def cancel(db: Session, user_id: int, mr_no: str, reason: str, *, tenant: str | 
 # ---- for the screen -------------------------------------------------------------------------------
 
 
-def listing(db: Session, *, status: str | None = None) -> list[dict[str, Any]]:
+def listing(db: Session, *, status: str | None = None, no: str | None = None) -> list[dict[str, Any]]:
     """Material requests, earliest need-by first, each with its lines and the purchase requests buying for them."""
     heads = [
         dict(h)
         for h in db.execute(
             text(
-                "select no, order_no, product_code, location_code, need_by, status, created_at, cancel_reason, "
-                "source_kind from material_request where (cast(:s as text) is null or status = :s) order by need_by, no"
+                "select m.no, m.order_no, m.product_code, m.location_code, m.need_by, m.status, m.created_at, "
+                "m.cancel_reason, m.source_kind, sc.status as store_check_status, "
+                "coalesce(sc.confirmed_at, sc.created_at) as store_check_at from material_request m "
+                "left join lateral (select status, confirmed_at, created_at from stock_check "
+                "where mr_no = m.no order by id desc limit 1) sc on true "
+                "where (cast(:s as text) is null or m.status = :s) "
+                "and (cast(:no as text) is null or m.no = :no) order by m.need_by, m.no"
             ),
-            {"s": status},
+            {"s": status, "no": no},
         ).mappings()
     ]
     if not heads:
         return heads
     nos = [h["no"] for h in heads]
-    buys: dict[int, list[str]] = {}
-    for line_id, request_no in db.execute(
+    buys: dict[int, list[tuple[str, str | None, Decimal]]] = {}
+    for line_id, request_no, est_source, raised_qty in db.execute(
         text(
-            "select b.mr_line_id, b.request_no from material_request_buy b "
-            "join material_request_line l on l.id = b.mr_line_id where l.mr_no = any(:n) order by b.id"
+            "select b.mr_line_id, b.request_no, p.est_source, "
+            "case when p.status <> 'cancelled' and r.status not in ('cancelled', 'rejected') then b.qty else 0 end "
+            "from material_request_buy b "
+            "join material_request_line l on l.id = b.mr_line_id "
+            "join request_line p on p.request_no = b.request_no and p.line_no = b.request_line_no "
+            "join request r on r.no = b.request_no "
+            "where l.mr_no = any(:n) order by b.id"
         ),
         {"n": nos},
     ):
-        buys.setdefault(line_id, []).append(request_no)
+        buys.setdefault(line_id, []).append((request_no, est_source, raised_qty))
     by_no: dict[str, list[dict[str, Any]]] = {}
     figured = shortfall.figures(db, nos)
     for ln in db.execute(
         text(
-            "select c.id, c.mr_no, c.line_no, c.item_code, i.name as item_name, c.uom, c.need_qty, c.reserved_qty, "
-            "c.issued_qty, c.requested_qty, c.need_by, c.status, q.basis from material_request_cover c "
+            "select c.id, c.mr_no, c.line_no, c.item_code, c.location_code, i.name as item_name, c.uom, "
+            "c.need_qty, c.reserved_qty, "
+            "c.issued_qty, c.requested_qty, c.need_by, c.status, q.basis, q.qty as entered_qty, "
+            "q.unit as entered_uom from material_request_cover c "
             "join item i on i.code = c.item_code join material_request_line l on l.id = c.id "
             "join material_requirement q on q.id = l.requirement_id where c.mr_no = any(:n) order by c.mr_no, c.line_no"
         ),
@@ -813,7 +825,10 @@ def listing(db: Session, *, status: str | None = None) -> list[dict[str, Any]]:
             causes=found["causes"] if found else [], supply=found["supply"] if found else [],
             last_rejected=found["last_rejected"] if found else None,
         )  # fmt: skip
-        row["requests"] = sorted(set(buys.get(row.pop("id"), [])))
+        linked = buys.get(row.pop("id"), [])
+        row["requests"] = sorted({request for request, _, _ in linked})
+        row["price_bases"] = sorted({basis for _, basis, qty in linked if basis and qty > 0})
+        row["buy_qty"] = sum((qty for _, _, qty in linked), Decimal(0))
         by_no.setdefault(row.pop("mr_no"), []).append(row)
     changes: dict[str, list[dict[str, Any]]] = {}
     for c in db.execute(
@@ -825,8 +840,30 @@ def listing(db: Session, *, status: str | None = None) -> list[dict[str, Any]]:
              "after": c["after"]}
         )  # fmt: skip
     notes = planning_notes(db, nos)
+    levels = {
+        (s.item_code, s.location_code): s
+        for s in stock.stock_levels(db, location=heads[0]["location_code"] if no else None)
+    }
     for h in heads:
         h["lines"] = by_no.get(h["no"], [])
+        held: dict[tuple[str, str], Decimal] = {}
+        for line in h["lines"]:
+            key = line["item_code"], line["location_code"]
+            if line["status"] == "open":
+                held[key] = held.get(key, Decimal(0)) + line["reserved_qty"]
+        for line in h["lines"]:
+            key = line["item_code"], line["location_code"]
+            level = levels.get(key)
+            line["stock"] = (
+                None
+                if level is None
+                else {
+                    "on_hand": format_qty(level.on_hand),
+                    "available": format_qty(level.available),
+                    "reserved_elsewhere": format_qty(max(level.reserved - held.get(key, Decimal(0)), Decimal(0))),
+                    "uom": level.uom,
+                }
+            )
         h["changes"] = changes.get(h["no"], [])
         h["at_risk"] = any(ln["at_risk_qty"] > 0 for ln in h["lines"])
         h["explanation"] = notes.get(h["no"])

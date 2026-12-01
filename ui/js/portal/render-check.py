@@ -206,6 +206,17 @@ class SyntheticPortal:
                 self.answer(route, order, number, body)
         elif path == "/payments":
             json_reply(route, page_of() if self.empty else page_of(PAYMENT))
+        elif path == "/messages":
+            json_reply(route, {"items": [{
+                "id": 1, "subject": "Order PO-101", "from_addr": "buyer@company.example",
+                "sent_at": "2026-12-01T09:00:00+05:30", "unread": False, "attachment_count": 0,
+            }], "next_before_id": None})
+        elif path == "/messages/1":
+            json_reply(route, {
+                "id": 1, "subject": "Order PO-101", "from_addr": "buyer@company.example",
+                "sent_at": "2026-12-01T09:00:00+05:30", "unread": False, "recipients": [EMAIL],
+                "body_text": "Delivery instructions are on your order.", "attachments": [],
+            })
         elif path == "/details":
             json_reply(route, PROFILE)
         elif path == "/details/bank":
@@ -287,7 +298,7 @@ def exercise_dashboard(page: Page) -> None:
     expect(page.get_by_role("link", name="Review changes PO-102")).to_have_attribute("href", "#/orders/PO-102")
     expect(page.get_by_text("₹1,25,500", exact=False)).to_be_visible()
     for section, reference in zip(DASHBOARD_LISTS, (
-        "RFQ-101", "PO-101", "PO-102", "Valve body", "INV-033", "INV-034", "ISO certificate", "Bank details",
+        "RFQ-101", "PO-101", "PO-102", "PO-101", "INV-033", "INV-034", "ISO certificate", "Bank details",
     ), strict=True):
         page.locator(f'.portal-dashboard-figures a[href="#/dashboard/{section}"]').click()
         expect(page.get_by_text(reference, exact=section != "deliveries")).to_be_visible()
@@ -308,13 +319,16 @@ def exercise_rfqs(page: Page, upload: dict) -> None:
     expect(page.get_by_role("button", name="RFQ-90")).to_be_visible()
     page.get_by_role("button", name="Open", exact=True).click()
     page.get_by_role("button", name="RFQ-101").click()
-    page.get_by_role("link", name="Open in full page").click()
+    panel = page.get_by_role("dialog")
+    expect(panel.get_by_text("Valve body", exact=False).first).to_be_visible()
+    expect(panel.get_by_role("button", name="Prepare quote")).to_be_visible()
+    panel.get_by_role("link", name="Open full page").click()
     expect(page.get_by_text("Quote cutoff", exact=False)).to_be_visible()
     expect(page.get_by_text("Valve body", exact=False).first).to_be_visible()
     for term in ("Net 30", "To Gate 2", "12 Dec 2026"):
         expect(page.get_by_text(term, exact=True)).to_be_visible()
     expect(page.get_by_text("Sample Plant", exact=False)).to_be_visible()
-    page.get_by_label("Unit price (INR)", exact=True).fill("81.50")
+    page.get_by_label("Unit price (₹)", exact=True).fill("81.50")
     page.get_by_label("GST rate (%)", exact=True).fill("18")
     page.get_by_label("Price includes GST").select_option("no")
     page.get_by_label("Delivery date", exact=True).fill("2026-12-10")
@@ -326,7 +340,7 @@ def exercise_rfqs(page: Page, upload: dict) -> None:
     expect(page.get_by_text("Draft saved.", exact=True)).to_be_visible()
     page.reload()
     expect(page.get_by_label("Remarks")).to_have_value("Packed in crates.")
-    page.get_by_label("Unit price (INR)", exact=True).fill("79.25")
+    page.get_by_label("Unit price (₹)", exact=True).fill("79.25")
     page.get_by_label("Valid until").fill("2027-01-05")
     page.get_by_label("Remarks").fill("Crates included.")
     page.get_by_role("button", name="Save draft").click()
@@ -344,7 +358,7 @@ def exercise_rfqs(page: Page, upload: dict) -> None:
     page.get_by_label("Remarks").fill("File quote.")
     page.get_by_role("button", name="Read file into a draft").click()
     expect(page.get_by_text("Draft ready. Check the values from the file.")).to_be_visible()
-    expect(page.get_by_label("Unit price (INR)", exact=True)).to_have_value("81.50")
+    expect(page.get_by_label("Unit price (₹)", exact=True)).to_have_value("81.50")
     page.get_by_text("Values read from the file").click()
     expect(page.get_by_text("page 1", exact=True)).to_be_visible()
 
@@ -354,7 +368,7 @@ def exercise_orders(page: Page) -> None:
     expect(page.get_by_role("heading", name="Purchase Orders")).to_be_visible()
     for number, answer, status in ((101, "change", "Change under review"), (102, "accept", "Accepted"), (103, "decline", "Declined")):
         page.get_by_role("button", name=f"PO-{number}").click()
-        page.get_by_role("link", name="Open in full page").click()
+        page.get_by_role("link", name="Open full page").click()
         expect(page.get_by_role("heading", name="Delivery Schedule")).to_be_visible()
         if number == 101:
             with page.expect_download() as downloaded:
@@ -369,7 +383,7 @@ def exercise_orders(page: Page) -> None:
         elif answer == "decline":
             page.get_by_label("Reason").fill("Out of stock")
         page.get_by_role("button", name="Send answer").click()
-        expect(page.get_by_role("heading", name="Answer Sent")).to_be_visible()
+        expect(page.locator("#toastHost")).to_contain_text("response sent")
         expect(page.get_by_text(status, exact=True).first).to_be_visible()
         no_sideways_scroll(page)
         page.get_by_role("navigation").get_by_role("link", name="Purchase Orders").click()
@@ -383,7 +397,7 @@ def exercise_account(page: Page, upload: dict) -> None:
     page.get_by_role("button", name="INV-033").click()
     expect(page.get_by_role("dialog").get_by_text("₹1,200.00", exact=True)).to_be_visible()
     expect(page.get_by_role("dialog").get_by_text("SYNTHETIC-UTR", exact=True)).to_be_visible()
-    page.get_by_role("link", name="Open in full page").click()
+    page.get_by_role("link", name="Open full page").click()
     expect(page.get_by_text("SYNTHETIC-UTR", exact=True)).to_be_visible()
     no_sideways_scroll(page)
     page.get_by_role("link", name="Supplier Profile").click()
@@ -395,7 +409,7 @@ def exercise_account(page: Page, upload: dict) -> None:
     page.get_by_label("IFSC", exact=True).fill("test0000123")
     page.get_by_label("Proof type").select_option("bank_letter")
     page.get_by_label("Proof file", exact=False).set_input_files(upload)
-    page.get_by_role("button", name="Send bank details for review").click()
+    page.get_by_role("button", name="Send for verification").click()
     expect(page.get_by_text("Bank details sent for review.")).to_be_visible()
     expect(page.get_by_text("••••1234", exact=True)).to_be_visible()
     expect(page.get_by_label("New account number")).to_have_value("")
@@ -403,10 +417,23 @@ def exercise_account(page: Page, upload: dict) -> None:
     page.get_by_label("Document type").select_option("iso")
     page.get_by_label("Expiry date", exact=False).fill("2027-03-31")
     page.get_by_label("Document file", exact=False).set_input_files(upload)
-    page.get_by_role("button", name="Send document for review").click()
+    page.get_by_role("button", name="Send for review").click()
     expect(page.get_by_text("Document sent for review.")).to_be_visible()
     expect(page.get_by_text("ISO certificate", exact=True).first).to_be_visible()
     expect(page.get_by_text("31 Mar 2027", exact=True)).to_be_visible()
+    no_sideways_scroll(page)
+
+
+def exercise_messages(page: Page) -> None:
+    page.get_by_role("navigation").get_by_role("link", name="Messages").click()
+    page.get_by_role("button", name="Order PO-101").click()
+    panel = page.get_by_role("dialog")
+    expect(panel.get_by_text("Delivery instructions are on your order.")).to_be_visible()
+    panel.get_by_role("link", name="Open full page").click()
+    expect(page).to_have_url(ORIGIN + "/portal.html#/messages/1")
+    expect(page.get_by_role("link", name="Back to messages")).to_be_visible()
+    page.get_by_role("link", name="Back to messages").click()
+    expect(page.get_by_role("heading", name="Messages")).to_be_visible()
     no_sideways_scroll(page)
 
 
@@ -435,6 +462,7 @@ def exercise(browser, width: int, theme: str) -> None:
     exercise_rfqs(page, upload)
     exercise_orders(page)
     exercise_account(page, upload)
+    exercise_messages(page)
 
     api.empty = True
     for menu, text in (("RFQs", "No open RFQs"), ("Purchase Orders", "No purchase orders yet"),

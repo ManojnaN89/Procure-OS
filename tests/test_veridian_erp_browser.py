@@ -157,8 +157,10 @@ def test_veridian_erp_plan_reaches_purchase_order(browser: Browser, veridian: Se
     writes: list[tuple[str, str]] = []
 
     admin = sign_in(browser, "admin", writes)
-    admin.get_by_role("navigation", name="Main menu").locator('a[href="#/erp"]').click()
-    admin.get_by_role("tab", name="Integrations").click()
+    menu = admin.get_by_role("navigation", name="Main menu")
+    menu.get_by_role("link", name="Integrations", exact=True).click()
+    expect(menu.locator('#nav-integrations [data-nav-tab="erp"]')).to_have_attribute("aria-current", "page")
+    admin.get_by_role("link", name="Connection and sync", exact=True).click()
     admin.get_by_role("button", name="SAP S/4HANA (simulated): Working", exact=True).click()
     check = click_post(admin, "Test connection", "/api/erp/connections/1/test")
     assert check["ok"] and check["system"] == "SAP S/4HANA (simulated)"
@@ -196,12 +198,15 @@ def test_veridian_erp_plan_reaches_purchase_order(browser: Browser, veridian: Se
 
     store = sign_in(browser, "store", writes)
     store.goto(f"{URL}/#/store-check/{store_check}")
-    expect(store.get_by_role("heading", name=f"{store_check} · {no}/PLT-BLR ({mr})")).to_be_visible()
+    expect(store.get_by_role("heading", name="Stock check", exact=True)).to_be_visible()
+    expect(store.locator("#scBody")).to_contain_text(mr)
     store.once("dialog", lambda dialog: dialog.accept())
     confirmed = click_post(store, "Confirm: set this aside", f"/api/store-checks/{store_check}/confirm")
     (pr,) = confirmed["requests"]
     assert confirmed["status"] == "confirmed" and not confirmed["set_aside"] and not confirmed["incoming_pegged"]
-    expect(store.locator("#scNote").get_by_role("link", name=pr, exact=True)).to_be_visible()
+    request = store.locator("#scNote").get_by_role("link", name=f"Request {pr}", exact=True)
+    expect(request).to_be_visible()
+    expect(request).to_have_attribute("href", f"#/track/{pr}")
 
     planner.goto(f"{URL}/#/requisitions/{pr}")
     submitted = click_post(planner, "Submit for approval", f"/api/requisitions/{pr}/submit")
@@ -222,7 +227,10 @@ def test_veridian_erp_plan_reaches_purchase_order(browser: Browser, veridian: Se
     po = assert_maida_order(db, no, mr, store_check, pr)
     buyer = sign_in(browser, "rmbuyer", writes)
     buyer.goto(f"{URL}/#/purchase-orders/{po}")
-    expect(buyer.locator(".page-header").get_by_text("Touchless", exact=True)).to_be_visible()
+    order_header = buyer.locator(".suite-object").filter(has_text=po)
+    expect(order_header.get_by_text(po, exact=True)).to_be_visible()
+    issued_by = order_header.locator("dl > div").filter(has=buyer.get_by_text("Issued by", exact=True))
+    expect(issued_by.get_by_text("Autopilot", exact=True)).to_be_visible()
     assert [path for path, _ in writes] == [
         "/api/erp/connections/1/test",
         "/api/erp/sync",

@@ -1,9 +1,11 @@
 """Demand from the ERP: our templates to download, a file to upload (checked, or loaded, with the changes it applied),
 the column mapping per kind of file, the imports and changes so far, and closing a case a change left for a person."""
 
+import csv
 import tempfile
 from pathlib import Path
 from typing import Annotated, Any
+from zipfile import BadZipFile
 
 from fastapi import APIRouter, Depends, HTTPException, UploadFile
 from fastapi.responses import Response
@@ -13,7 +15,7 @@ from sqlalchemy.orm import Session
 from p2p.platform import files, ratelimit, routing
 from p2p.platform.permissions import need_any, require
 from p2p.platform.sod import user
-from p2p.requests import demand, demand_cases
+from p2p.requests import demand, demand_cases, demand_results
 from p2p.requests.demand_files import KINDS, TEMPLATES
 
 router = APIRouter(prefix="/api/demand", tags=["demand"])
@@ -97,9 +99,20 @@ async def import_file(kind: str, file: UploadFile, db: Db, ctx: Importer, dry_ru
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder) / f"{kind}{suffix}"
         path.write_bytes(data)
-        report = demand.import_demand(
-            db, path, actor=user(ctx.user_id), dry_run=dry_run, kind=kind, tenant=ctx.slug, source_name=uploaded
-        )
+        try:
+            if kind != "erp_pr" and suffix == ".csv":
+                with path.open(encoding="utf-8-sig", newline="") as handle:
+                    columns = set(next(csv.reader(handle), []))
+                if {"pr_no", "line_no", "item_code"} <= columns:
+                    raise HTTPException(422, "Choose ERP purchase requisitions as the file kind and check this file again.")
+            report = demand.import_demand(
+                db, path, actor=user(ctx.user_id), dry_run=dry_run, kind=kind, tenant=ctx.slug, source_name=uploaded
+            )
+        except (BadZipFile, UnicodeError, csv.Error) as exc:
+            raise HTTPException(422, "The file could not be read. Export it as UTF-8 CSV or a valid Excel workbook.") from exc
+    if dry_run and not (report.rows_loaded or report.rows_changed or report.already_loaded):
+        if problem := next((p for p in report.rejected if p.line <= 1), None):
+            raise HTTPException(422, f"The file does not match {KINDS[kind].title}. {problem.reason}")
     return {
         "summary": demand.summary(report),
         "dry_run": report.dry_run,
@@ -108,11 +121,15 @@ async def import_file(kind: str, file: UploadFile, db: Db, ctx: Importer, dry_ru
         "loaded": report.rows_loaded,
         "changed": report.rows_changed,
         "already_loaded": report.already_loaded,
+        "skipped_rows": report.skipped_rows,
         "mapping_version": report.mappings.get(kind, 0),
         "material_requests": report.material_requests,
         "changes": [c.view() for c in report.changes],
         "warnings": [p.reason for p in report.warnings],
         "rejected": [{"line": p.line, "reason": p.reason} for p in report.rejected],
+        "documents": demand_results.documents(db, report.import_id, ctx.user_id)
+        if report.import_id is not None
+        else None,
     }
 
 
@@ -140,13 +157,15 @@ def close_case(task_id: int, payload: dict[str, Any], db: Db, ctx: Ctx) -> dict[
 
 
 @router.get("/imports")
-def imports(db: Db, ctx: Importer) -> list[dict[str, Any]]:
+def imports(db: Db, ctx: Importer, before_id: int | None = None, import_id: int | None = None) -> list[dict[str, Any]]:
     """Every import so far, newest first: where it came from, the file, when, what it loaded, and the orders it made."""
     rows = db.execute(
         text(
             "select id, source, files, loaded, changed, already_loaded, rejected, imported_by, imported_at "
-            "from demand_import order by id desc limit 50"
-        )
+            "from demand_import where (cast(:before as bigint) is null or id < :before) "
+            "and (cast(:id as bigint) is null or id = :id) order by id desc limit 50"
+        ),
+        {"before": before_id, "id": import_id},
     ).mappings()
     out = [{**r, "imported_at": r["imported_at"].isoformat(), "orders": []} for r in rows]
     if out:
@@ -173,3 +192,11 @@ def imports(db: Db, ctx: Importer) -> list[dict[str, Any]]:
         for r in out:
             r["orders"] = by_import.get(r["id"], [])
     return out
+
+
+@router.get("/imports/{import_id}")
+def import_result(import_id: int, db: Db, ctx: Importer) -> dict[str, Any]:
+    exists = db.execute(text("select id from demand_import where id = :id"), {"id": import_id}).scalar()
+    if exists is None:
+        raise HTTPException(404, "That import could not be found.")
+    return demand_results.documents(db, import_id, ctx.user_id)

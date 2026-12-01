@@ -2,15 +2,15 @@
 const QuoteSources = {
   panel: '<aside class="panel quote-source-panel" data-quote-source-panel aria-label="Quote sources" hidden></aside>',
 
-  open(panel, entries, request, trigger, choices = []) {
+  open(panel, entries, request, trigger, choices = [], { embedded = false } = {}) {
     panel.quoteSourcesClose?.(false);
     const comparing = choices.length > 0;
     panel.hidden = false;
     panel.toggleAttribute("data-comparing", comparing);
-    panel.innerHTML = `<div class="quote-source-header">
+    panel.innerHTML = `${embedded ? "" : `<div class="quote-source-header">
       <h2>${comparing ? "Compare quotations" : "Quote source"}</h2>
       <button type="button" class="btn btn-sm" data-close-source>Close</button>
-    </div>
+    </div>`}
     ${choices.length > 2 ? `<div class="quote-source-choices">${[0, 1, 2].map((i) =>
       `<label>Quote ${i + 1}<select data-compare-choice="${i}">
         ${i === 2 ? '<option value="">None</option>' : ""}
@@ -48,7 +48,7 @@ const QuoteSources = {
     const observer = new MutationObserver(() => {
       if (!panel.isConnected) panel.quoteSourcesClose?.(false);
     });
-    observer.observe(document.getElementById("appContent"), { childList: true, subtree: true });
+    observer.observe(document.body, { childList: true, subtree: true });
     panel.quoteSourcesClose = (restoreFocus = true) => {
       observer.disconnect();
       dispose();
@@ -57,11 +57,13 @@ const QuoteSources = {
       panel.quoteSourcesClose = null;
       if (restoreFocus && trigger?.isConnected) trigger.focus();
     };
-    close.addEventListener("click", () => panel.quoteSourcesClose());
-    panel.onkeydown = (event) => {
-      if (event.key === "Escape") panel.quoteSourcesClose?.();
-    };
-    close.focus({ preventScroll: true });
+    if (close) {
+      close.addEventListener("click", () => panel.quoteSourcesClose());
+      panel.onkeydown = (event) => {
+        if (event.key === "Escape") panel.quoteSourcesClose?.();
+      };
+      close.focus({ preventScroll: true });
+    }
     const bounds = panel.getBoundingClientRect();
     if (bounds.top < 0 || bounds.top > window.innerHeight - 80) panel.scrollIntoView({ block: "start" });
   },

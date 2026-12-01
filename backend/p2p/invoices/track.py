@@ -14,6 +14,7 @@ from p2p.invoices import trace
 from p2p.platform import permissions
 from p2p.platform.rows import rows
 from p2p.receiving.kinds import IS_SERVICE, SERVICE_JOINS
+from p2p.requests.combining import PERSONAL_SHORTFALL
 
 _READS = {
     "production_order": ("mrp.run", "mrp.release", "demand.import", "material.manage"),
@@ -146,13 +147,26 @@ class Reader:
         )
 
     def _request(self, no: str) -> bool:
+        if self._stores_request(no):
+            return True
+        if self.has("request", no, "material.manage", "replenishment.run") and self.db.execute(
+            text("""
+                select 1 from recommendation where kind = 'reorder_point' and status = 'accepted'
+                  and decision_note = :no and engine_figures->>'owner_id' = :uid limit 1
+            """),
+            {"no": no, "uid": str(self.user_id)},
+        ).scalar():
+            return True
         if not self.person:
             return False
         if (
             self.has("request", no, "request.view_own")
             and self.db.execute(
-                text("select 1 from request where no = :n and coalesce(requester, owner_code) = :p"),
-                {"n": no, "p": self.person},
+                text(
+                    "select 1 from request r where r.no = :n and "  # noqa: S608 - fixed ownership predicate
+                    f"(coalesce(r.requester, r.owner_code) = :me or ({PERSONAL_SHORTFALL}))"
+                ),
+                {"n": no, "me": self.person},
             ).scalar()
         ):
             return True
@@ -169,6 +183,38 @@ class Reader:
                     {"n": no, "p": self.person},
                 ).scalar()
             )
+        )
+
+    def _stores_request(self, no: str) -> bool:
+        """Link Stores and ERP importers to the requests produced by their own workflows."""
+        if (
+            self.has("request", no, "material.manage", "replenishment.run")
+            and self.db.execute(
+                text("""
+                select 1 from request r where r.no = :no and (
+                    (r.requester = :person and r.channel = 'planning' and r.source_ref like 'replenishment:%')
+                    or exists (select 1 from material_request_buy b where b.request_no = r.no)
+                )
+                """),
+                {"no": no, "person": self.person},
+            ).scalar()
+        ):
+            return True
+        return bool(
+            self.has("request", no, "demand.import")
+            and self.db.execute(
+                text("""
+                select 1 from autopilot_demand_link purchase
+                join autopilot_demand_link origin on origin.demand_id = purchase.demand_id
+                  and origin.document_type = 'requirement' and origin.role = 'origin'
+                join material_requirement q on q.id::text = origin.document_ref
+                join demand_import i on i.id = q.import_id
+                where purchase.document_type = 'request' and purchase.document_ref = :no
+                  and q.source_kind in ('erp_pr', 'production_order', 'mrp', 'joiner')
+                limit 1
+                """),
+                {"no": no},
+            ).scalar()
         )
 
     def _order_decision(self, no: str) -> bool:
@@ -231,6 +277,24 @@ class Reader:
             return True
         if kind == "request":
             return self._request(no)
+        if kind == "rfq" and self.has(kind, no, "decision_records.view"):
+            if self.has(kind, no, "po.approve") and self.db.execute(
+                text("""
+                    select 1 from award_decision where rfq_no = :no and decided_by = :uid
+                      and status in ('approved', 'rejected') limit 1
+                """),
+                {"no": no, "uid": str(self.user_id)},
+            ).scalar():
+                return True
+            requests = self.db.execute(
+                text("""
+                    select request_no from rfq where no = :no and request_no is not null
+                    union select request_no from rfq_line where rfq_no = :no and request_no is not null
+                """),
+                {"no": no},
+            ).scalars().all()
+            if requests and all(self._request(request) for request in requests):
+                return True
         if kind == "material_request" and self.person and self.has(kind, no, "request.view_own"):
             return bool(self.db.execute(
                 text("select 1 from material_request where no = :no and requested_by = :person"),
@@ -409,6 +473,11 @@ class Reader:
                             for line in lines:
                                 line.pop("unit_price", None)
                                 line.pop("amount", None)
+                        if kind == "material_request" and lines:
+                            source = lines[0]["source"]
+                            if source and not self.can_read("production_order", source):
+                                for line in lines:
+                                    line.pop("source", None)
                         facts = rows(self.db, _DETAIL_FACTS[kind], no=no) if kind in _DETAIL_FACTS else []
                         return {
                             **item,
@@ -426,7 +495,25 @@ OPEN_ORDER = f"""{OPEN_ORDER_STATUS}
     and exists (select 1 from po_line l where l.po_no = p.no and {OPEN_LINE})"""  # noqa: S608 - fixed SQL fragments
 
 _DETAIL_LINES = {
-    "request": """select coalesce(i.name, l.free_text) as description, l.qty, l.uom, l.need_by as due
+    "production_order": """select coalesce(i.name, 'Finished product') as description, p.qty, i.base_uom as uom
+                           from production_order p left join item i on i.code = p.product_code
+                           where p.order_no = :no""",
+    "material_request": """select coalesce(i.name, 'Material') as description, l.need_qty as qty, l.uom,
+                                   l.need_by as due, l.reserved_qty, l.issued_qty, m.order_no as source,
+                                   m.source_kind, checked.from_stock, checked.uncovered as short_qty
+                           from material_request_line l join material_request m on m.no = l.mr_no
+                           left join item i on i.code = l.item_code
+                           left join lateral (
+                               select coalesce(s.counted_qty, s.from_stock) as from_stock, s.uncovered
+                               from stock_check_line s join stock_check c on c.id = s.check_id
+                               where s.mr_line_id = l.id and c.status = 'confirmed' order by c.id desc limit 1
+                           ) checked on true
+                           where l.mr_no = :no order by l.line_no""",
+    "request": """select coalesce(i.name, l.free_text, 'Requested item') as description, l.qty, l.uom,
+                        l.need_by as due, l.est_price as unit_price,
+                        case when l.est_source like 'contract %' then 'Contract price'
+                             when l.est_source like 'last price paid%' then 'Last price paid'
+                             when l.est_source like 'standard price%' then 'Standard price' end as price_basis
                   from request_line l left join item i on i.code = l.item_code
                   where l.request_no = :no order by l.line_no""",
     "rfq": """select description, qty, uom, need_by as due from rfq_line where rfq_no = :no order by line_no""",
@@ -436,6 +523,8 @@ _DETAIL_LINES = {
                               g.qty_rejected as rejected
                        from gr_line g join po_line l on l.po_no = g.po_no and l.line_no = g.po_line_no
                        where g.gr_no = :no order by g.po_line_no""",
+    "service_entry": """select l.description, e.qty_accepted as qty, l.uom from service_entry e
+                        join po_line l on l.po_no = e.po_no and l.line_no = e.po_line_no where e.no = :no""",
     "invoice": """select description, qty, uom, unit_price, taxable as amount
                   from invoice_line where invoice_no = :no order by line_no""",
 }

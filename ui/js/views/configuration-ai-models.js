@@ -1,0 +1,208 @@
+const AIModelsView = {
+  base: "/api/setup/ai-models",
+  heading: '<header class="page-header"><h1>AI Models</h1></header>',
+
+  async render(root) {
+    root.innerHTML = this.heading + UI.loadingState(5, "Loading model settings…");
+    try {
+      const data = await API.getJSON(this.base);
+      if (root.isConnected) this.draw(root, data);
+    } catch (error) {
+      if (root.isConnected) root.innerHTML = this.heading + (error.status === 403
+        ? UI.noAccess({ what: "AI model settings", error })
+        : UI.errorState({ title: "AI models could not load", text: "Reload the page to try again." }));
+    }
+  },
+
+  draw(root, data) {
+    const label = (provider) => data.providers.find((row) => row.id === provider)?.label || provider;
+    const modelName = (entry) => `${label(entry.provider)} · ${entry.model}`;
+    const providerRows = data.providers.map((provider) => ({
+      key: provider.id,
+      cells: {
+        provider: escapeHtml(provider.label),
+        key: escapeHtml(provider.key_set ? `Key set · ends in …${provider.key_suffix}`
+          : provider.development_key ? "Development key" : "Key absent"),
+        actions: `<button class="btn btn-sm" type="button" data-provider-edit="${provider.id}">
+          ${provider.key_set ? "Manage key" : "Set key"}</button>
+          <button class="btn btn-sm" type="button" data-provider-test="${provider.id}"
+            ${provider.key_set || provider.development_key ? "" : "disabled"}>Test connection</button>
+          <span role="status" data-provider-result="${provider.id}"></span>`,
+      },
+    }));
+    const taskRows = data.tasks.map((task) => ({
+      key: task.id,
+      cells: {
+        task: escapeHtml(task.label) + (task.step_routes.length ? `<details><summary>Step routes</summary>
+          ${task.step_routes.map((step) => `<p><strong>${escapeHtml(step.label)}</strong><br>
+            ${step.route.map((entry) => escapeHtml(modelName(entry))).join("<br>")}</p>`).join("")}</details>` : ""),
+        primary: escapeHtml(modelName(task.route[0])),
+        fallbacks: task.route.slice(1).map((entry) => escapeHtml(modelName(entry))).join("<br>") || "—",
+        actions: `<button class="btn btn-sm" type="button" data-task-edit="${task.id}">Change route</button>
+          <button class="btn btn-sm" type="button" data-task-reset="${task.id}" ${task.custom ? "" : "disabled"}>
+            Reset to default</button>`,
+      },
+    }));
+    root.innerHTML = `${this.heading}<div class="u-stack">
+      ${UI.card({ title: "Providers", body: UI.dataTable({
+        label: "AI providers", minWidth: 570, columns: [
+          { key: "provider", label: "Provider" }, { key: "key", label: "API key" }, { key: "actions", label: "Actions", width: 260 },
+        ], rows: providerRows,
+      }) })}
+      ${UI.card({ title: "Models per task", body: UI.dataTable({
+        label: "Model routes", minWidth: 830, columns: [
+          { key: "task", label: "Task" }, { key: "primary", label: "First model" },
+          { key: "fallbacks", label: "Fallback models" }, { key: "actions", label: "Actions", width: 245 },
+        ], rows: taskRows,
+      }) })}
+      <div data-ai-usage></div>
+    </div>`;
+    this.drawUsage(root, data.usage, label);
+    for (const provider of data.providers) {
+      const edit = root.querySelector(`[data-provider-edit="${provider.id}"]`);
+      edit.onclick = () => this.editKey(root, edit, provider);
+      const test = root.querySelector(`[data-provider-test="${provider.id}"]`);
+      test.onclick = () => this.testKey(root, test, provider, label);
+    }
+    for (const task of data.tasks) {
+      const edit = root.querySelector(`[data-task-edit="${task.id}"]`);
+      edit.onclick = () => this.editRoute(root, edit, task, data.providers);
+      const reset = root.querySelector(`[data-task-reset="${task.id}"]`);
+      reset.onclick = () => this.resetRoute(root, reset, task);
+    }
+  },
+
+  drawUsage(root, usage, label) {
+    const dollars = (value) => new Intl.NumberFormat("en", { style: "currency", currency: "USD",
+      minimumFractionDigits: 2, maximumFractionDigits: 6 }).format(value);
+    const month = new Date(`${usage.month}T00:00:00`).toLocaleDateString("en-IN", { month: "long", year: "numeric" });
+    const warning = usage.stopped ? "AI is paused for this month. Work continues without AI."
+      : usage.warning ? `AI has used at least ${usage.warning_at}% of this month's budget.` : "";
+    root.querySelector("[data-ai-usage]").innerHTML = UI.card({ title: `Usage and budget · ${month}`,
+      body: `<div class="u-stack">
+        ${UI.facts([["Spent", dollars(usage.spent_usd)],
+          ["Monthly budget", usage.budget_usd === null ? "No limit" : dollars(usage.budget_usd)]])}
+        ${warning ? `<p role="status">${escapeHtml(warning)}</p>` : ""}
+        <div><button class="btn btn-sm" type="button" data-budget-edit>Edit budget</button></div>
+        ${UI.dataTable({ label: "Usage by provider and task", empty: "No model calls this month", minWidth: 490,
+          columns: [
+            { key: "provider", label: "Provider" }, { key: "task", label: "Task" },
+            { key: "calls", label: "Calls", align: "right" }, { key: "spend", label: "Cost", align: "right" },
+          ],
+          rows: usage.items.map((row, i) => ({
+            key: i, cells: { provider: escapeHtml(label(row.provider)), task: escapeHtml(row.task),
+              calls: String(row.calls), spend: dollars(row.cost_usd) },
+          })),
+        })}
+      </div>`,
+    });
+    const edit = root.querySelector("[data-budget-edit]");
+    edit.onclick = () => ConfigUI.open(root, {
+      title: "Monthly AI budget", opener: edit, requireReason: false, success: "Monthly AI budget saved",
+      fields: `<label class="field">Budget in USD
+        <input name="amount" type="number" min="0" step="0.000001" value="${escapeHtml(usage.budget_usd ?? "")}">
+        <span class="hint">Leave blank for no limit. Set to zero to pause AI.</span></label>`,
+      submit: ({ amount }) => API.putJSON(`${this.base}/budget`, { amount: amount || null }),
+      onSaved: (next) => this.drawUsage(root, next, label),
+    });
+  },
+
+  editKey(root, opener, provider) {
+    const path = `${this.base}/providers/${provider.id}`;
+    const panel = ConfigUI.open(root, {
+      title: `${provider.label} API key`, opener, requireReason: false,
+      fields: `<label class="field">New API key
+        <input name="key" type="password" required minlength="8" maxlength="1024" autocomplete="new-password"
+          spellcheck="false" autocapitalize="off">
+      </label>
+      ${provider.key_set ? '<div><button class="btn btn-sm" type="button" data-remove-key>Remove key</button></div>' : ""}`,
+      submit: ({ key }) => API.putJSON(path, { key }),
+      success: `${provider.label} API key saved`,
+      onSaved: () => this.render(root),
+    });
+    const remove = panel?.querySelector("[data-remove-key]");
+    if (remove) remove.onclick = async () => {
+      if (!window.confirm(`Remove the saved ${provider.label} API key?`)) return;
+      remove.disabled = true;
+      try {
+        const response = await Auth.fetch(path, { method: "DELETE" });
+        if (!response.ok) throw await API.failure(path, response);
+        UI.toast(`${provider.label} API key removed`, "success");
+        if (panel.isConnected) await this.render(root);
+      } catch (error) {
+        panel.querySelector("[data-config-error]").textContent = error.detail || "The key could not be removed. Try again.";
+      } finally {
+        remove.disabled = false;
+      }
+    };
+  },
+
+  editRoute(root, opener, task, providers) {
+    const options = (selected, first) => `${first ? "" : '<option value="">None</option>'}${providers.map((provider) =>
+      `<option value="${provider.id}" ${selected === provider.id ? "selected" : ""}>${escapeHtml(provider.label)}</option>`,
+    ).join("")}`;
+    const fields = Array.from({ length: 4 }, (_, i) => {
+      const entry = task.route[i] || {};
+      return `<fieldset class="u-stack"><legend>${i === 0 ? "First model" : `Fallback ${i}`}</legend>
+        <label class="field">Provider<select name="provider${i}">${options(entry.provider, i === 0)}</select></label>
+        <label class="field">Model<input name="model${i}" maxlength="120" spellcheck="false"
+          ${i === 0 ? "required" : ""} value="${escapeHtml(entry.model || "")}"></label>
+      </fieldset>`;
+    }).join("");
+    const panel = ConfigUI.open(root, {
+      title: task.label, opener, fields, requireReason: false, success: "Model route saved",
+      submit: (values) => API.putJSON(`${this.base}/tasks/${task.id}`, {
+        route: Array.from({ length: 4 }, (_, i) => ({ provider: values[`provider${i}`], model: String(values[`model${i}`] ?? "").trim() }))
+          .filter((entry) => entry.provider),
+      }),
+      onSaved: (data) => this.draw(root, data),
+    });
+    for (let i = 0; i < 4; i += 1) {
+      if (!panel) break;
+      const select = panel.querySelector(`[name="provider${i}"]`);
+      const input = panel.querySelector(`[name="model${i}"]`);
+      input.required = Boolean(select.value);
+      input.disabled = !select.value;
+      select.onchange = () => {
+        const provider = providers.find((row) => row.id === select.value);
+        input.value = provider ? task.default.find((entry) => entry.provider === provider.id)?.model || provider.test_model : "";
+        input.required = Boolean(provider);
+        input.disabled = !provider;
+      };
+    }
+  },
+
+  async resetRoute(root, button, task) {
+    const path = `${this.base}/tasks/${task.id}`;
+    button.disabled = true;
+    try {
+      const response = await Auth.fetch(path, { method: "DELETE" });
+      if (!response.ok) throw await API.failure(path, response);
+      const data = await response.json();
+      UI.toast("Default model route restored", "success");
+      if (button.isConnected) this.draw(root, data);
+    } catch (error) {
+      UI.toast(error.detail || "The route could not be reset. Try again.", "error");
+    } finally {
+      button.disabled = false;
+    }
+  },
+
+  async testKey(root, button, provider, label) {
+    const result = root.querySelector(`[data-provider-result="${provider.id}"]`);
+    button.disabled = true;
+    result.textContent = "Connecting…";
+    try {
+      const answer = await API.postJSON(`${this.base}/providers/${provider.id}/test`);
+      result.textContent = answer.data.message || answer.data.detail || "The connection could not be tested.";
+      if (answer.data.ok && result.isConnected) {
+        const data = await API.getJSON(this.base);
+        if (result.isConnected) this.drawUsage(root, data.usage, label);
+      }
+    } catch {
+      result.textContent = "The connection could not be tested. Try again.";
+    } finally {
+      button.disabled = false;
+    }
+  },
+};

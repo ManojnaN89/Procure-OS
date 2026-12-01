@@ -88,40 +88,168 @@ const DashKit = (() => {
     const badge = text(row.badge);
     const reason = text(row.reason);
     const owner = person(row.owner);
-    const summary = [text(row.reason, { wholeMoney: true }), owner].filter(Boolean).join(" · ");
-    const time = text(row.time);
-    const amount = text(row.amount, { wholeMoney: true });
+    const due = row.due || row.actionDue;
+    const time = text(row.time) || (due ? date(due) : "");
     const exactAmount = text(row.amount);
     const timeLabel = time ? `<span class="dash-row-time" data-tone="${tone(row.timeTone)}" title="${esc(text(row.timeTitle || time))}">${esc(time)}</span>` : "";
     const status = badge ? UI.statusChip(badge, { danger: "blocked", warning: "waiting", info: "info", success: "done" }[tone(row.tone)]) : "";
     const title = item || row.record;
-    const number = item ? row.record : "";
+    const number = row.record || "";
     const linked = hash(row.href);
     return `<li class="dash-row" data-dash-row
-      data-title="${esc(title)}" data-number="${esc(number)}" data-reason="${esc(reason)}" data-owner="${esc(owner)}" data-amount="${esc(exactAmount)}">
-      <div class="dash-row-content">${linked ? UI.recordButton(title, number) :
-        UI.tableText(title) + (number ? UI.tableText(number, "doc-no cell-muted") : "")}</div>
-      <div class="dash-row-status">${status}
-        ${UI.tableText(row.evidenceOnly ? owner : summary, "dash-row-sub")}</div>
-      <div class="dash-row-meta">${amount ? `<span class="dash-row-amount" title="${esc(text(row.amountTitle || exactAmount))}">${esc(amount)}</span>` : ""}${timeLabel}</div>
-      ${linked ? `<a class="dash-text-link dash-row-action" href="${esc(row.href)}"
-        aria-label="${esc((row.action || "Open") + " " + row.record)}">${esc(row.action || "Open")}</a>` : ""}
+      data-title="${esc(title)}" data-number="${esc(number)}" data-reason="${esc(reason)}" data-owner="${esc(owner)}"
+      data-amount="${esc(exactAmount)}" data-due="${esc(due)}" data-age="${esc(row.time)}" data-decision-id="${esc(row.decisionId || "")}"
+      data-href="${esc(row.href)}" data-action="${esc(row.action || "Open document")}" data-next-step="${esc(text(row.nextStep))}">
+      <div class="dash-row-content">${!row.linkOnly ? UI.recordButton(title, title === number ? "" : number) :
+        UI.documentText(number) + (title === number ? "" : UI.tableText(title))}</div>
+      <div class="dash-row-status">${status}</div>
+      <div class="dash-row-meta">${timeLabel}</div>
+      ${row.actionHtml || (linked ? `<a class="dash-text-link dash-row-action" href="${esc(row.href)}"
+        aria-label="${esc((row.action || "Open") + " " + row.record)}">${esc(row.action || "Open")}</a>` : "")}
     </li>`;
   }
 
-  function preview(event, root) {
+  function preview(event, root, { decisions, onDecision, onReceipt } = {}) {
     const row = event.target.closest("[data-dash-row]");
     const opener = row?.querySelector("[data-row-open]");
-    if (!opener || event.target.closest("a, input, select, summary, [data-record-preview]") ||
+    const direct = event.target.closest("a");
+    if (!opener || direct && (!direct.matches(".dash-row-action") || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) ||
+        event.target.closest("input, select, summary, [data-record-preview]") ||
         (event.target.closest("button") && !event.target.closest("[data-row-open]"))) return false;
-    const { title, number, owner, reason, amount } = row.dataset;
-    const action = row.querySelector(".dash-row-action");
-    UI.openPreview(root, { id: "dashRecord", title, number, href: action.getAttribute("href"),
-      status: row.querySelector(".pill")?.outerHTML,
-      facets: [["Owner", esc(owner)], ["Amount", esc(amount)],
-        ["Due / age", esc(row.querySelector(".dash-row-time")?.textContent)], ["Next step", esc(action.textContent)]],
-      body: reason ? UI.whyDrawer(esc(reason)) : "" }, { opener });
+    if (direct) event.preventDefault();
+    const { title, number, owner, reason, amount, age, decisionId, href, action, due, nextStep } = row.dataset;
+    const complete = (item) => {
+      if (onDecision) onDecision(item);
+      else row.remove();
+    };
+    const update = (record) => {
+      if (!record.status) return;
+      row.querySelector(".dash-row-status").innerHTML = statusBadge(record.status);
+      if (record.status !== "draft" && record.status !== "returned") row.querySelector(".draft-submit")?.remove();
+    };
+    openRow(root, { title, number, owner, reason, amount, href,
+      status: row.querySelector(".pill")?.outerHTML, nextStep: nextStep || action,
+      facets: [["Due", due ? esc(date(due)) : ""], ["Timing", esc(age)]] },
+    opener, { decision: decisions?.find((item) => item.identity === decisionId),
+      lookupDecision: !decisions ? decisionId : "", onDecision: complete, onUpdate: update, onReceipt });
     return true;
+  }
+
+  function openRow(root, options, opener, { decision, lookupDecision = "", onDecision, onUpdate, onReceipt } = {}) {
+    if (decision && decision.kind !== "store_check") {
+      DecisionsView.open(root, decision, opener, onDecision);
+      return;
+    }
+    const match = String(options.number || "").match(UI.documentPattern());
+    const no = match?.[0] || "";
+    const [path, query] = String(options.href || "").split("?");
+    const params = new URLSearchParams(query);
+    if (path === "#/services" && params.get("po") === no && params.has("line")) {
+      DecisionsView.open(root, { kind: "service_confirmation", kind_label: "Service confirmation",
+        record: `${no} line ${params.get("line")}`, link: options.href, detail: options.reason, owner: options.owner },
+      opener, onDecision);
+      return;
+    }
+    if (no.startsWith("SC-") && Auth.can("material.manage") && StoreCheckView.openPreview) {
+      void StoreCheckView.openPreview(root, no, opener, onDecision);
+      return;
+    }
+    if (no.startsWith("PO-") && options.href?.startsWith("#/goods-receipt/inbound") && Auth.can("grn.create")) {
+      let host = root.querySelector("[data-dashboard-receive]");
+      if (!host) {
+        host = document.createElement("div");
+        host.dataset.dashboardReceive = "";
+        root.append(host);
+      }
+      void ReceivingView.openOrder(no, opener, host, onReceipt);
+      return;
+    }
+    if (!lookupDecision && onUpdate) {
+      const record = { id: no, title: options.title, supplier: options.title };
+      const isRecord = (route) => path === `#/${route}/${encodeURIComponent(no)}`;
+      const openRecord = no && (isRecord("purchase-orders") && ((settings) => PurchaseOrdersView.previewOrder(no, opener, settings)) ||
+        isRecord("rfqs") && ((settings) => RfqsView.previewRfq(no, opener, settings)) ||
+        isRecord("requisitions") && ((settings) => RequisitionsView.previewRequest(no, opener, settings)) ||
+        isRecord("invoices") && ((settings) => InvoicesView.previewInvoice(settings.host, record, opener, null, onUpdate)) ||
+        isRecord("quality-inspection/pending") && Auth.can("grn.inspect") && ((settings) =>
+          ReceivingView.previewReceipt(settings.host, record, opener, "pending", (receipt) => {
+            if (receipt.inspection !== "pending") onDecision?.();
+            else onUpdate(receipt);
+          })));
+      if (openRecord) {
+        let host = root.querySelector(":scope > [data-dashboard-preview]");
+        if (!host) {
+          host = document.createElement("div");
+          host.dataset.dashboardPreview = "";
+          root.append(host);
+        }
+        void openRecord({ host, row: record, onUpdate });
+        return;
+      }
+    }
+    const insight = options.insight || UI.insight({ summary: options.reason || "No insight recorded." });
+    const base = { id: "dashRecord", items: "", activity: [], ...options, number: no || options.number, insight };
+    const panel = UI.openPreview(root, base, { opener });
+    TrackView.bindItems(panel);
+    const showError = (message) => {
+      if (!panel.isConnected) return;
+      panel.querySelector(".suite-side-body").insertAdjacentHTML("afterbegin", UI.recordEmpty(message));
+    };
+    const load = async () => {
+      if (path === "#/audit-jobs/failed-jobs" && params.has("taskId")) {
+        const cases = await API.getJSON("/api/exceptions?kind=job_failed");
+        if (!panel.isConnected) return;
+        const job = cases.rows.find((row) => String(row.task_id) === params.get("taskId"));
+        if (!job) { showError("This job is no longer waiting for review."); return; }
+        ExceptionsView.preview(root, job, opener, (result) => {
+          if (result.status === "Reassigned") onUpdate?.(result);
+          else onDecision?.();
+        });
+        return;
+      }
+      if (path === "#/quality-holds/holds" && params.has("hold")) {
+        const getHold = async () => (await API.getJSON("/api/inventory/holds")).holds
+          .find((hold) => String(hold.id) === params.get("hold"));
+        const hold = await getHold();
+        if (!panel.isConnected) return;
+        if (!hold) { showError("This stock hold is closed."); return; }
+        const openHold = (row) => ReturnsView.previewHold(root, row, opener, async () => {
+          try {
+            const latest = await getHold();
+            const active = root.querySelector("#hold-preview");
+            if (!active) return;
+            if (latest && Number(latest.left_qty) > 0) openHold(latest);
+            else {
+              UI.refreshPanel(active, { id: "hold-preview", ...ReturnsView.holdRecord(row),
+                status: UI.statusChip("Closed", "done"), nextStep: "View inventory" });
+              onDecision?.();
+            }
+          } catch { UI.toast("Stock updated. Reload to refresh the hold.", "info"); }
+        });
+        openHold(hold);
+        return;
+      }
+      if (lookupDecision) {
+        const queue = await approvals(API);
+        if (!panel.isConnected) return;
+        const match = queue.items.find((item) => item.identity === lookupDecision) ||
+          queue.items.find((item) => item.record === (no || options.number) && item.link === options.href);
+        if (match) {
+          DecisionsView.open(root, match, opener, onDecision);
+          return;
+        }
+        showError(queue.error ? "Available decisions could not load." : "This decision is no longer waiting for you.");
+      }
+      if (!/^(?:MO|MR|REQ|RFQ|PO|GRN|SRN|PI|INV|PR|PAY)-/.test(no) || !Auth.can("track.view")) return;
+      const data = await TrackView.previewData(no);
+      if (!panel.isConnected) return;
+      UI.refreshPanel(panel, { ...base, ...data, items: data.items || base.items, activity: data.activity.length ? data.activity : base.activity,
+        owner: base.owner || data.owner, amount: base.amount || data.amount, facets: [...new Map([...(base.facets || []), ...(data.facets || [])])],
+        insight: data.insight || insight, nextStep: base.nextStep || data.nextStep });
+      TrackView.bindItems(panel);
+    };
+    void load().catch((error) => showError(error?.status === 403 ? "Additional document details are restricted." :
+      "Additional document details could not load."));
   }
 
   function notice(error, empty, partial = false) {
@@ -203,7 +331,7 @@ const DashKit = (() => {
   // All personal approval surfaces use these rows. Record reads enrich the list and
   // check named decisions. A proposal's permission alone does not assign a named step.
   const decisionRoutes = { request_approval: "requisitions", order_approval: "purchase-orders", award: "rfqs",
-    invoice_authorise: "invoices", invoice_approve: "invoices" };
+    invoice_authorise: "invoices", invoice_approve: "invoices", "payment_run.approve": "payment-runs" };
   const proposalRecords = {
     "rfq.award_approve": ["rfqs", "rfq_no"], "rfq.award_short": ["rfqs", "rfq_no", "rfq"],
     "rfq.send": ["rfqs", "rfq_no", "rfq"], "invoice.release_block": ["invoices", "invoice"],
@@ -281,20 +409,20 @@ const DashKit = (() => {
       if (row.status && row.status !== "proposed") continue;
       candidates.push({ kind: "payment_run.approve", kind_label: "Payment run", record: String(row.id), what: row.id,
         detail: "Scheduled bank run", link: recordLink("payments", row.id), value: row.total, owner: row.owner,
-        due: row.run_date, age_days: 0, verifyRun: Boolean(row.status) });
+        due: row.run_date, age_days: 0 });
     }
 
     const docs = new Map();
     const checked = await Promise.all(candidates.map(async (item) => {
-      const route = decisionRoutes[item.kind] || (item.verifyRun ? "payment-runs" : "");
+      const route = decisionRoutes[item.kind];
       if (!route) return { item };
       const url = "/api/" + route + "/" + encodeURIComponent(item.record);
       if (!docs.has(url)) docs.set(url, read(url));
       const { data: doc, error } = await docs.get(url);
       const can = item.kind === "award" ? doc?.award_decision?.can_decide :
-        item.kind === "invoice_authorise" ? doc?.can_authorise : item.kind === "invoice_approve" || item.verifyRun ? doc?.can_approve :
+        item.kind === "invoice_authorise" ? doc?.can_authorise : ["invoice_approve", "payment_run.approve"].includes(item.kind) ? doc?.can_approve :
           doc?.approval?.can_act;
-      if (can === false || (item.fromAwardProposal || item.verifyRun) && can !== true) return { error, kind: item.kind };
+      if (can === false || item.fromAwardProposal && can !== true) return { error, kind: item.kind };
       return { item: { ...item, doc, value: item.value ?? doc?.total, due: item.due || doc?.run_date }, error, kind: item.kind };
     }));
     const unique = new Map();
@@ -310,5 +438,5 @@ const DashKit = (() => {
     return { items, as_of: queue.data?.as_of || workspace.data?.as_of, error: readError || detailErrors.values().next().value, detailErrors };
   }
 
-  return { tile, section, related, filters, workList, preview, chart, date, dateTime, inr, paise, person, text, approvals };
+  return { tile, section, related, filters, workList, preview, openRow, chart, date, dateTime, inr, paise, person, text, approvals };
 })();

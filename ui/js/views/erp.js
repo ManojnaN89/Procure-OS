@@ -202,7 +202,7 @@ const ErpView = {
     const status = document.getElementById("erpHeaderStatus");
     if (status) status.innerHTML = UI.pill("Unavailable", "blocked");
     if (!box) return;
-    if (error && error.status === 403) { box.innerHTML = UI.noAccess({ what: "the ERP data", error }); return; }
+    if (error && error.status === 403) { box.innerHTML = UI.noAccess({ what: "ERP data" }); return; }
     const text = this.mayManage()
       ? "Reload the page to try again. If it still fails, the platform logs say why."
       : "Only the ERP administrator may open this screen.";
@@ -558,9 +558,9 @@ const ErpView = {
     const manage = this.mayManage();
     const headers = ["Entity", "Last came", "Hours old", "Hours allowed", "State"];
     if (manage) headers.push("Change");
-    const rows = this.freshness.map((r) => {
+    const rows = this.freshness.map((r, index) => {
       const cells = [
-        `<td>${this.esc(this.entityLabel(r.entity))}</td>`,
+        `<td>${UI.recordButton(this.entityLabel(r.entity))}</td>`,
         `<td class="nowrap">${r.last_synced_at
           ? `${this.esc(this.exact(r.last_synced_at))}<div class="help">${this.esc(this.relative(r.last_synced_at))}</div>`
           : `<span class="cell-muted">never</span>`}</td>`,
@@ -578,7 +578,7 @@ const ErpView = {
           <div class="help" id="frNote-${this.esc(r.entity)}" role="status" style="margin-top:var(--space-1);"></div>
         </td>`);
       }
-      return `<tr>${cells.join("")}</tr>`;
+      return `<tr data-erp-record="freshness" data-index="${index}">${cells.join("")}</tr>`;
     });
     return UI.card({
       id: "erpFreshnessCard",
@@ -618,8 +618,8 @@ const ErpView = {
   },
 
   conversionsCard() {
-    const rows = this.conversions.map((r) => `<tr>
-      <td><span class="doc-no">${this.esc(r.item_code)}</span></td>
+    const rows = this.conversions.map((r, index) => `<tr data-erp-record="conversions" data-index="${index}">
+      <td>${UI.recordButton(r.item_name || "Item", r.item_code)}</td>
       <td>${this.esc(r.from_uom)}</td>
       <td>${this.esc(r.to_uom)}</td>
       <td class="num">${this.esc(r.factor)}</td>
@@ -630,7 +630,6 @@ const ErpView = {
       : this.table(["Item", "The ERP sends", "We keep", "Factor", "Note"], rows,
         UI.emptyState({
           title: "No unit conversion on record",
-          text: "A conversion is added with POST /api/erp/uom, one row per item and direction; this screen does not add one.",
           icon: "ti-ruler-measure",
           compact: true,
         }));
@@ -640,13 +639,11 @@ const ErpView = {
           <label>Item code<input id="uomItem" required autocomplete="off" placeholder="The item's code"></label>
           <label>The ERP sends<input id="uomFrom" required autocomplete="off" placeholder="e.g. BOX"></label>
           <label>We keep<input id="uomTo" required autocomplete="off" placeholder="e.g. NOS"></label>
-          <label>How many we keep one of the ERP's is<input id="uomFactor" type="number" min="0.000001" step="any" required placeholder="e.g. 20"></label>
-          <label>Note<input id="uomNote" autocomplete="off" placeholder="Why the conversion is needed"></label>
+          <label>Conversion factor<input id="uomFactor" type="number" min="0.000001" step="any" required placeholder="e.g. 20"></label>
+          <label>Note<input id="uomNote" autocomplete="off" placeholder="Conversion reason"></label>
         </div>
-        <div style="display:flex;align-items:center;gap:var(--space-3);flex-wrap:wrap;margin-top:var(--space-3);">
-          <button type="submit" class="btn btn-sm" id="uomAdd">Add a conversion</button>
-          <div class="help" id="uomWriteNote" role="status"></div>
-        </div>
+        ${UI.formActions({ primary: '<button type="submit" class="btn btn-primary" id="uomAdd">Add conversion</button>' })}
+        <div class="help" id="uomWriteNote" role="status"></div>
       </form>` : "";
     return UI.card({
       id: "erpConversionsCard",
@@ -656,9 +653,9 @@ const ErpView = {
   },
 
   refsCard() {
-    const rows = this.refs.map((r) => `<tr>
-      <td>${this.esc(this.word(r.entity))}</td>
-      <td><span class="doc-no">${this.esc(r.internal_id)}</span></td>
+    const rows = this.refs.map((r, index) => `<tr data-erp-record="refs" data-index="${index}">
+      <td>${UI.recordButton(r.label || this.entityLabel(r.entity))}</td>
+      <td>${UI.documentNumber(r.internal_id)}</td>
       <td><span class="mono">${this.esc(r.external_key)}</span></td>
       <td>${r.label ? this.esc(r.label) : `<span class="cell-muted">—</span>`}</td>
       <td>${this.esc(r.system)}</td>
@@ -679,8 +676,8 @@ const ErpView = {
   },
 
   postingsCard() {
-    const rows = this.postings.map((r) => `<tr>
-      <td><span class="doc-no">${this.esc(r.document_no)}</span></td>
+    const rows = this.postings.map((r, index) => `<tr data-erp-record="postings" data-index="${index}">
+      <td>${UI.recordButton(r.document_no)}</td>
       <td class="num">v${this.esc(r.version)}</td>
       <td>${this.postingPill(r.status)}</td>
       <td class="num">${this.esc(r.attempts)}</td>
@@ -694,7 +691,6 @@ const ErpView = {
         : this.table(["Order", "Version", "State", "Attempts", "The ERP's number", "Last error"], rows,
           UI.emptyState({
             title: "Nothing has been posted to the ERP",
-            text: "A posting is made with POST /api/erp/postings, one per order and version; no screen posts one yet.",
             icon: "ti-cloud-up",
             compact: true,
           })),
@@ -815,75 +811,51 @@ const ErpView = {
     const run = this.run;
     const status = document.getElementById("erpHeaderStatus");
     if (status) status.innerHTML = this.runPill(run.status);
-    const records = Array.isArray(run.records) ? run.records : [];
-    const rejected = records.filter((r) => String(r.outcome).toLowerCase() === "rejected").length;
-    const ordered = records
-      .map((record, index) => ({ record, index }))
-      .sort((a, b) => (String(a.record.outcome).toLowerCase() === "rejected" ? 0 : 1) - (String(b.record.outcome).toLowerCase() === "rejected" ? 0 : 1) || a.index - b.index)
-      .map(({ record }) => record);
-    const counts = this.entityColumns()
-      .map(([key, label]) => {
-        const c = run.counts ? run.counts[key] : null;
-        const value = c && typeof c === "object"
-          ? `${this.esc(this.text(c.loaded))} / ${this.esc(this.text(c.updated))} / ${this.esc(this.text(c.rejected))}`
-          : `<span class="cell-muted">—</span>`;
-        return `<tr><td>${this.esc(label)}</td><td class="num">${value}</td></tr>`;
-      })
-      .join("");
-    box.innerHTML = `
-      ${this.runCard(run, rejected)}
-      <div id="erpRunNote"></div>
-      ${UI.card({
-        title: "Rows This Run Touched",
-        sub: `${plural(records.length, "row")}${rejected ? `, ${plural(rejected, "row")} left out; the ones left out come first` : ", none left out"}`,
-        body: ordered.length
-          ? `<div class="table-wrap">
-              <table class="data-table">
-                <thead><tr><th>Entity</th><th>Key</th><th>Outcome</th><th>Reason</th></tr></thead>
-                <tbody>${ordered.map((record) => this.recordRow(record)).join("")}</tbody>
-              </table>
-            </div>`
-          : UI.emptyState({ title: "This run touched no rows", text: "The ERP sent nothing for the entities it pulled.", compact: true, icon: "ti-inbox" }),
-      })}
-      ${UI.card({
-        title: "Counts by Entity",
-        body: `<div class="table-wrap" style="max-width:420px;">
-          <table class="data-table">
-            <thead><tr><th>Entity</th><th class="num">Loaded / updated / left out</th></tr></thead>
-            <tbody>${counts}</tbody>
-          </table>
-        </div>`,
-      })}
-      ${UI.decisionBar({
-        label: "Sync run actions",
-        note: rejected
-          ? `${plural(rejected, "row")} ${rejected === 1 ? "was" : "were"} left out. A retry pulls again only the entities they belong to, as a new run.`
-          : "Every row this run pulled was taken in; there is nothing to retry.",
-        actions: `${rejected && this.mayManage() ? `<button type="button" class="btn btn-primary" id="erpRetry">Retry what was left out</button>` : ""}
-                  <a class="btn" href="#/erp">Back to the sync log</a>`,
-      })}`;
-    const retry = document.getElementById("erpRetry");
-    if (retry) retry.addEventListener("click", () => this.retry(run.id));
+    const options = this.runOptions(run);
+    box.innerHTML = `<div class="doc-layout">
+      <div class="doc-main">${UI.card({ title: "Synced records", body: options.items })}</div>
+      <div class="doc-side">${UI.card({ title: "Activity",
+        body: options.activity.length ? UI.timeline(options.activity) : UI.recordEmpty("No activity recorded.") })}
+        <details class="card card-body"><summary>Counts by entity</summary>${this.runCounts(run)}</details>
+      </div>
+    </div><div id="erpRunNote" role="status"></div>`;
+    const actions = document.getElementById("erpActions");
+    actions.innerHTML = options.footer;
+    actions.querySelector("#erpRetry")?.addEventListener("click", () => this.retry(run.id));
   },
 
-  runCard(run, rejected) {
-    return UI.card({
-      title: `Run ${this.esc(run.id)} ${this.runPill(run.status)}`,
-      sub: this.esc(this.runSentence(run)),
-      body: `<dl class="facts">
-          <div><dt>Trigger</dt><dd>${this.esc(this.word(run.trigger))}</dd></div>
-          <div><dt>Started</dt><dd>${this.esc(this.exact(run.started_at))}</dd></div>
-          <div><dt>Finished</dt><dd>${run.finished_at ? this.esc(this.exact(run.finished_at)) : `<span class="cell-muted">still running</span>`}</dd></div>
-          <div><dt>Left out</dt><dd>${rejected ? plural(rejected, "row") : "Nothing"}</dd></div>
-        </dl>`,
-    });
+  runOptions(run) {
+    const records = run.records || [];
+    const rejected = records.filter((record) => String(record.outcome).toLowerCase() === "rejected");
+    const accepted = records.filter((record) => String(record.outcome).toLowerCase() !== "rejected");
+    return {
+      id: "erp-run-preview", title: `Sync run ${run.id}`, status: this.runPill(run.status),
+      href: `#/erp/${encodeURIComponent(run.id)}`, owner: "ERP administrator",
+      nextStep: rejected.length ? "Review records left out" : "Review sync results",
+      facets: [["Started", UI.dateTime(run.started_at)], ["Finished", UI.dateTime(run.finished_at)],
+        ["Trigger", this.esc(this.word(run.trigger))], ["Outcome", this.esc(this.runSentence(run))]],
+      activity: [{ title: "Sync started", date: run.started_at }, ...(run.finished_at ? [{ title: "Sync finished", date: run.finished_at }] : [])],
+      items: records.length ? `<div class="table-wrap"><table class="data-table">
+        <thead><tr><th>Entity</th><th>Record</th><th>Outcome</th><th>Reason</th></tr></thead>
+        <tbody>${[...rejected, ...accepted].map((record) => this.recordRow(record)).join("")}</tbody>
+      </table></div>` : UI.recordEmpty("No rows in this sync."),
+      footer: rejected.length && this.mayManage() ? '<button type="button" class="btn btn-primary" id="erpRetry">Retry rejected rows</button>' : "",
+    };
+  },
+
+  runCounts(run) {
+    return this.table(["Entity", "Loaded", "Updated", "Rejected"], this.entityColumns().map(([key, label]) => {
+      const count = run.counts?.[key] || {};
+      return `<tr><td>${this.esc(label)}</td><td class="num">${this.esc(count.loaded ?? "—")}</td>
+        <td class="num">${this.esc(count.updated ?? "—")}</td><td class="num">${this.esc(count.rejected ?? "—")}</td></tr>`;
+    }), UI.recordEmpty("No counts recorded."));
   },
 
   recordRow(record) {
     const key = record.key === null || record.key === undefined || record.key === "" ? null : String(record.key);
     return `<tr>
       <td>${this.esc(this.entityLabel(record.entity))}</td>
-      <td>${key ? `<span class="doc-no">${this.esc(key)}</span>` : `<span class="cell-muted">—</span>`}</td>
+      <td>${key ? UI.documentText(key) : '<span class="cell-muted">—</span>'}</td>
       <td>${this.outcomePill(record.outcome)}</td>
       <td>${record.reason ? this.esc(record.reason) : `<span class="cell-muted">—</span>`}</td>
     </tr>`;
@@ -919,6 +891,8 @@ const ErpView = {
     }
     // redraw so the answer sits above the tabs; the button comes back in its resting state
     this.drawList();
+    UI.actionToast({ outcome: this.testResult.ok ? "ERP connection verified" : "ERP connection test failed",
+      next: { message: this.testResult.message }, href: "#/integrations/erp?tab=integrations", kind: this.testResult.ok ? "success" : "warning" });
   },
 
   async syncNow() {
@@ -940,15 +914,17 @@ const ErpView = {
     this.syncNote = this.actionNote(res.ok, res.data || {}, "Sync finished", "The sync did not run");
     if (res.ok) {
       const failed = String((res.data || {}).status || "").toLowerCase() === "failed";
-      UI.toast(failed ? "The sync ran, and one entity could not be loaded." : "The ERP sync finished.", failed ? "warning" : "success");
+      const href = res.data?.run_id == null ? "#/integrations/erp" : `#/erp/${encodeURIComponent(res.data.run_id)}`;
+      UI.actionToast({ outcome: failed ? "ERP sync needs attention" : "ERP sync finished",
+        next: { message: this.countsSentence(res.data?.counts) || "Review the sync results" }, href, kind: failed ? "warning" : "success" });
     }
     await this.loadAll();
   },
 
-  async retry(id) {
+  async retry(id, surface = document) {
     if (this.retrying) return;
     this.retrying = true;
-    const btn = document.getElementById("erpRetry");
+    const btn = surface.querySelector("#erpRetry");
     if (btn) {
       btn.disabled = true;
       btn.setAttribute("aria-busy", "true");
@@ -965,7 +941,7 @@ const ErpView = {
     if (!res.ok) {
       this.testResult = null;
       this.runCardNote = UI.callout("danger", "The retry did not run", this.esc((res.data || {}).detail || "The ERP connection refused it."));
-      const note = document.getElementById("erpRunNote");
+      const note = surface.querySelector("#erpRunNote");
       if (note) note.innerHTML = this.runCardNote;
       return;
     }
@@ -975,8 +951,12 @@ const ErpView = {
       Router.go("erp");
       return;
     }
-    UI.toast(`Retry finished as run ${made}.`, "success");
-    Router.go(`erp/${encodeURIComponent(made)}`);
+    const href = `#/erp/${encodeURIComponent(made)}`;
+    UI.actionToast({ outcome: "ERP retry finished", next: { message: `Review sync run ${made}` }, href });
+    if (surface.tagName === "DIALOG") {
+      surface.querySelector("[data-close-panel]").click();
+      await this.loadAll();
+    } else Router.go(`erp/${encodeURIComponent(made)}`);
   },
 
   /** One sentence above the tabs for a sync: what it loaded, or the server's reason it did not. */
@@ -1014,7 +994,10 @@ const ErpView = {
       this.eventResult = `<div style="margin-top:var(--space-3);">${UI.callout("danger", "The ERP event was not applied", this.esc(data.detail || "The ERP refused the change."))}</div>`;
     } else {
       const message = data.message || "The ERP changed the plan.";
-      this.eventResult = `<div style="margin-top:var(--space-3);">${UI.callout("success", "Plan changed", `${this.esc(message)} <a href="#/mrp">Open MRP</a>`)}</div>`;
+      const href = Auth.can("mrp.view", "mrp.run") ? "#/mrp" : "#/integrations/erp";
+      const link = href === "#/mrp" ? ' <a href="#/mrp">Open MRP</a>' : "";
+      this.eventResult = `<div class="u-mt-3">${UI.callout("success", "Plan changed", this.esc(message) + link)}</div>`;
+      UI.actionToast({ outcome: "ERP plan updated", next: { message }, href });
     }
     if (btn) {
       btn.disabled = false;
@@ -1027,6 +1010,14 @@ const ErpView = {
 
   /** Only the ERP administrator's controls are wired, so a read-only page has no write path at all. */
   bindErpTables(root) {
+    root.querySelectorAll("[data-erp-record]:not([data-bound])").forEach((row) => {
+      row.dataset.bound = "";
+      const open = (event) => {
+        if (event.target.closest("input, select, label, a") || event.target.closest("button:not([data-row-open])")) return;
+        this.masterPreview(root, row.dataset.erpRecord, this[row.dataset.erpRecord][Number(row.dataset.index)], row.querySelector("[data-row-open]"));
+      };
+      row.addEventListener("click", open);
+    });
     const matrix = root.querySelector("#erpOwnershipCard .suite-table-scroll");
     if (matrix && !matrix.dataset.bound) {
       matrix.dataset.bound = "true";
@@ -1035,15 +1026,63 @@ const ErpView = {
     const log = root.querySelector("[data-erp-sync-log]");
     if (!log || log.dataset.bound) return;
     log.dataset.bound = "true";
-    UI.bindTable(log, { onOpen: (key, opener) => {
-      const run = this.runs.find((row) => String(row.id) === key);
-      UI.openPreview(root, {
-        id: "erp-run-preview", title: "Sync run", number: run.id, status: this.runPill(run.status),
-        href: `#/erp/${encodeURIComponent(run.id)}`,
-        facets: [["Started", UI.dateTime(run.started_at)], ["Trigger", this.esc(this.word(run.trigger))]],
-        body: UI.facts([["Outcome", this.esc(this.runSentence(run))]]),
-      }, { opener });
-    } });
+    UI.bindTable(log, { onOpen: (key, opener) => this.previewRun(root, key, opener) });
+  },
+
+  masterPreview(root, kind, row, opener) {
+    if (!row) return;
+    const facts = (items) => UI.facts(items.map(([label, value]) => [label, this.esc(value)]));
+    const data = {
+      freshness: () => ({
+        title: this.entityLabel(row.entity), owner: "ERP administrator",
+        status: row.stale ? UI.pill("Stale", "blocked") : row.tracked ? UI.pill("Current", "done") : UI.pill("Awaiting sync", "waiting"),
+        nextStep: row.stale ? "Check the ERP connection" : "",
+        items: facts([["Hours old", this.hours(row.hours_old)], ["Hours allowed", this.hours(row.threshold_hours)]]),
+        activity: row.last_synced_at ? [{ title: "Last synced", date: row.last_synced_at }] : [],
+        edit: `frHours-${row.entity}`,
+      }),
+      conversions: () => ({
+        title: row.item_name || "Unit conversion",
+        items: facts([["ERP unit", row.from_uom], ["Platform unit", row.to_uom], ["Factor", row.factor], ["Reason", row.note]]),
+        activity: [],
+      }),
+      refs: () => ({
+        title: row.label || this.entityLabel(row.entity), number: row.internal_id,
+        items: facts([["ERP reference", row.external_key], ["System", row.system]]),
+        activity: row.last_seen_at ? [{ title: "Last seen", date: row.last_seen_at }] : [],
+      }),
+      postings: () => ({
+        title: "ERP posting", number: row.document_no, status: this.postingPill(row.status),
+        href: TrailPageView.recordLink(row.document_no),
+        items: facts([["Version", row.version], ["Attempts", row.attempts], ["ERP document", row.erp_document_no]]),
+        insight: row.last_error ? UI.insight({ summary: row.last_error }) : "",
+        activity: row.posted_at ? [{ title: "Posted to the ERP", date: row.posted_at }] : [],
+      }),
+    }[kind]();
+    const control = data.edit && this.mayManage() ? document.getElementById(data.edit) : null;
+    const panel = UI.openPreview(root, { id: "erp-master-preview", ...data,
+      footer: control ? '<button type="button" class="btn" data-edit-erp-setting>Edit threshold</button>' : "",
+    }, { opener });
+    panel.querySelector("[data-edit-erp-setting]")?.addEventListener("click", () => {
+      panel.querySelector("[data-close-panel]").click();
+      control.focus();
+    });
+  },
+
+  async previewRun(root, key, opener) {
+    const panel = UI.openPreview(root, {
+      id: "erp-run-preview", title: `Sync run ${key}`, body: UI.skeletonRows(4, "Loading sync results"),
+    }, { opener });
+    try {
+      const run = await API.getJSON(`/api/erp/runs/${encodeURIComponent(key)}`);
+      if (!panel.open) return;
+      const options = this.runOptions(run);
+      UI.refreshPanel(panel, { ...options, body: '<div id="erpRunNote" role="status"></div>' });
+      panel.querySelector("#erpRetry")?.addEventListener("click", () => this.retry(run.id, panel));
+      UI.enhanceTables(panel);
+    } catch {
+      if (panel.open) panel.querySelector(".suite-side-body").innerHTML = UI.errorState({ title: "Sync results could not load", compact: true });
+    }
   },
 
   wireMasterData() {
@@ -1066,7 +1105,14 @@ const ErpView = {
       whenEdited(document.getElementById(`ownOwner-${r.entity}-${r.field}`), btn, (select) => !select.options[select.selectedIndex].defaultSelected);
     });
     const form = document.getElementById("uomForm");
-    if (form) form.onsubmit = (event) => { event.preventDefault(); this.addConversion(); };
+    if (form) {
+      form.onsubmit = (event) => { event.preventDefault(); this.addConversion(); };
+      const item = form.querySelector("#uomItem");
+      if (!Object.hasOwn(item.dataset, "erpPicker")) {
+        item.dataset.erpPicker = "";
+        void FinanceDisplay.itemPicker(item);
+      }
+    }
   },
 
   /** A line under the control: the server's answer when it saved, its reason when it did not. */
@@ -1136,6 +1182,7 @@ const ErpView = {
     if (answered) this.freshness = res.data;
     const refreshed = answered ? true : await this.reread("freshness");
     this.replaceCard("erpFreshnessCard", this.freshnessCard());
+    UI.actionToast({ outcome: "Freshness threshold saved", next: { message: this.entityLabel(entity) }, href: "#/integrations/erp?tab=master-data" });
     this.writeNote(noteId, true, `Saved ${hours} hours for ${this.entityLabel(entity).toLowerCase()}.${refreshed ? "" : " The card could not be refreshed now."}`);
   },
 
@@ -1167,6 +1214,7 @@ const ErpView = {
     const refreshed = await this.reread("ownership");
     this.replaceCard("erpOwnershipCard", this.ownershipCard());
     const keptBy = owner === "erp" ? "the ERP" : "the platform";
+    UI.actionToast({ outcome: "Field ownership changed", next: { message: `Managed by ${keptBy}` }, href: "#/integrations/erp?tab=master-data" });
     this.writeNote(noteId, true, `${this.word(entity)} ${field} is now kept by ${keptBy}.${refreshed ? "" : " The card could not be refreshed now."}`);
   },
 
@@ -1178,7 +1226,7 @@ const ErpView = {
       const el = document.getElementById(id);
       return el ? el.value.trim() : "";
     };
-    const item = value("uomItem");
+    const item = document.getElementById("uomItem").dataset.itemCode || value("uomItem");
     const from = value("uomFrom");
     const to = value("uomTo");
     const factor = value("uomFactor");
@@ -1208,6 +1256,7 @@ const ErpView = {
     }
     const refreshed = await this.reread("uom");
     this.replaceCard("erpConversionsCard", this.conversionsCard());
+    UI.actionToast({ outcome: "Unit conversion saved", next: { message: "Available for ERP imports" }, href: "#/integrations/erp?tab=master-data" });
     this.writeNote("uomWriteNote", true, `Saved: 1 ${from} is ${factor} ${to} for ${item}.${refreshed ? "" : " The card could not be refreshed now."}`);
   },
 

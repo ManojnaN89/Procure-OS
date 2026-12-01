@@ -12,10 +12,14 @@ const PortalOrders = {
       const table = list.querySelector(".suite-table-scroll");
       table.dataset.portalBound = "";
       UI.bindTable(table, { onOpen: (no, opener) => {
-        const order = items.find((item) => item.no === no);
-        PortalUI.preview(host, opener, {
-          title: "Purchase order", number: no, status: PortalUI.status(order.status), href: `#/orders/${encodeURIComponent(no)}`,
-          facets: [["Version", PortalUI.text(order.version)], ["Your answer", PortalUI.status(order.answer_status)]],
+        this.open(host, no, opener, (updated) => {
+          const order = items.find((item) => item.no === no);
+          Object.assign(order, updated);
+          const row = opener.closest("tr");
+          if (row?.cells.length >= 4) {
+            row.cells[2].innerHTML = PortalUI.status(order.status);
+            row.cells[3].innerHTML = PortalUI.status(order.answer_status);
+          }
         });
       } });
     });
@@ -28,22 +32,82 @@ const PortalOrders = {
       () => PortalAPI.json(`/orders/${encodeURIComponent(no)}`), (order) => this.paintDetail(detail, order));
   },
 
-  paintDetail(host, order) {
-    const pdfPath = order.pdf_url?.startsWith(PortalAPI.base + "/orders/")
-      ? order.pdf_url.slice(PortalAPI.base.length) : null;
-    host.innerHTML = UI.objectHeader({
-      title: order.no, status: PortalUI.status(order.status),
+  options(order) {
+    return {
+      title: "Purchase order", number: order.no, status: PortalUI.status(order.status),
+      owner: order.answer_status === "unanswered" && order.status === "sent" ? "Supplier" : "",
+      nextStep: order.status === "sent" && order.answer_status === "unanswered" ? "Send your answer"
+        : order.answer_status === "change_pending" ? "Buyer reviews your changes" : "",
       facets: [["Version", PortalUI.text(order.version)], ["Your answer", PortalUI.status(order.answer_status)]],
-      actions: pdfPath ? '<button type="button" class="btn" data-order-pdf>Download order PDF</button>' : "",
-    }) + (pdfPath ? PortalUI.notice() : "") +
-      UI.card({ title: "Delivery Schedule", body: order.lines.length ? PortalUI.table(
-        ["Line", "Item", "Quantity", "Unit price", "Delivery date"], order.lines.map((line) => [
-          PortalUI.text(line.line_no), PortalUI.item(line),
-          `${escapeHtml(PortalUI.quantity(line.qty, line.uom))}`,
-          escapeHtml(PortalUI.money(line.unit_price, line.currency)), PortalUI.date(line.delivery_on),
-        ])) : UI.emptyState({ title: "No lines on this order", compact: true }) }) +
-      '<div data-order-answer></div>';
+    };
+  },
 
+  items(order) {
+    return order.lines.length ? PortalUI.table(
+      ["Item", "Quantity", "Unit price", "Delivery date"], order.lines.map((line) => [
+        `<details><summary>${PortalUI.item(line)}</summary>${UI.facts([
+          ["Order line", PortalUI.text(line.line_no)], ["Price basis", "Issued purchase order"],
+        ])}</details>`,
+        escapeHtml(PortalUI.quantity(line.qty, line.uom)),
+        escapeHtml(PortalUI.money(line.unit_price, line.currency)), PortalUI.date(line.delivery_on),
+      ])) : UI.recordEmpty("No items on this order.");
+  },
+
+  activity(order) {
+    return order.answer_status && order.answer_status !== "unanswered"
+      ? [{ title: "Supplier response", detail: PortalUI.labels[order.answer_status]?.[0], date: order.answered_at }] : [];
+  },
+
+  canAnswer(order) {
+    return order.status === "sent" && ["unanswered", "accepted"].includes(order.answer_status);
+  },
+
+  pdfPath(order) {
+    return order.pdf_url?.startsWith(PortalAPI.base + "/orders/") ? order.pdf_url.slice(PortalAPI.base.length) : "";
+  },
+
+  pdfButton(order) {
+    return this.pdfPath(order) ? '<button type="button" class="btn" data-order-pdf>Download order PDF</button>' : "";
+  },
+
+  answerButton(order) {
+    return this.canAnswer(order) ? `<button type="button" class="btn btn-primary" data-open-answer>
+      ${order.answer_status === "unanswered" ? "Answer order" : "Request a change"}</button>` : "";
+  },
+
+  open(host, no, opener, onUpdate) {
+    const href = `#/orders/${encodeURIComponent(no)}`;
+    return PortalUI.recordPreview(host, opener, { title: "Purchase order", number: no, href },
+      `/orders/${encodeURIComponent(no)}`, (panel, order, refresh) => {
+        onUpdate?.(order);
+        UI.refreshPanel(panel, {
+          id: "portal-preview", ...this.options(order), href, items: this.items(order), activity: this.activity(order),
+          body: '<div data-order-answer></div>' + PortalUI.notice(),
+          footer: this.answerButton(order) + this.pdfButton(order),
+        });
+        this.wireRecord(panel, order, refresh);
+        PortalUI.bindTables(panel);
+      });
+  },
+
+  paintDetail(host, order) {
+    host.innerHTML = UI.objectHeader({ ...this.options(order), actions: this.answerButton(order) + this.pdfButton(order) }) +
+      `<div class="doc-layout"><div class="doc-main">
+        ${UI.card({ title: "Delivery schedule", body: this.items(order) })}
+        <div data-order-answer></div>${PortalUI.notice()}
+      </div><div class="doc-side">${UI.card({ title: "Activity",
+        body: this.activity(order).length ? UI.timeline(this.activity(order)) : UI.recordEmpty("No supplier response recorded.") })}</div></div>`;
+    this.wireRecord(host, order, async () => {
+      const refreshed = await PortalAPI.json(`/orders/${encodeURIComponent(order.no)}`);
+      if (host.isConnected) {
+        this.paintDetail(host, refreshed);
+        PortalUI.bindTables(host);
+      }
+    });
+  },
+
+  wireRecord(host, order, refresh) {
+    const pdfPath = this.pdfPath(order);
     if (pdfPath) {
       const button = host.querySelector("[data-order-pdf]");
       const notice = host.querySelector("[data-message]");
@@ -60,18 +124,20 @@ const PortalOrders = {
           link.download = `${String(order.no).replace(/[^a-z0-9_-]/gi, "_")}-v${order.version}.pdf`;
           link.click();
           setTimeout(() => URL.revokeObjectURL(url), 1000);
+          UI.actionToast({ number: order.no, outcome: "downloaded", next: { message: "Check your downloads" }, href: `#/orders/${encodeURIComponent(order.no)}` });
         } catch (error) {
           if (host.isConnected) PortalUI.message(notice, PortalUI.error(error), true);
         } finally { button.disabled = false; }
       });
     }
-    // An accepted order can still be the subject of a later change request.
-    if (order.status === "sent" && ["unanswered", "accepted"].includes(order.answer_status)) {
-      this.answer(host.querySelector("[data-order-answer]"), order);
+    if (this.canAnswer(order)) {
+      const answer = host.querySelector("[data-order-answer]");
+      this.answer(answer, order, refresh);
+      host.querySelector("[data-open-answer]").onclick = () => answer.querySelector("select")?.focus();
     }
   },
 
-  answer(host, order) {
+  answer(host, order, refresh) {
     const canAnswer = order.answer_status === "unanswered";
     const changeLines = order.lines.map((line) => {
       const no = escapeHtml(line.line_no);
@@ -94,7 +160,7 @@ const PortalOrders = {
           ${changeLines}
         </div>
         <label data-order-reason>Reason<textarea name="reason" rows="3" maxlength="500"></textarea></label>
-        <div class="btn-row"><button type="submit" class="btn btn-primary">Send answer</button></div>
+        ${UI.formActions({ primary: '<button type="submit" class="btn btn-primary">Send answer</button>' })}
         ${PortalUI.notice()}
       </form>` });
     const form = host.querySelector("form");
@@ -126,16 +192,13 @@ const PortalOrders = {
         po_version: order.version, answer, changes: proposals, reason: explanation,
       });
       if (!host.isConnected) return;
-      const note = {
-        accepted: "The buyer can now see your acceptance.",
-        declined: "Your reason was sent to the buyer.",
-        change_pending: "The buying company will review your request.",
-        change_applied: "Reload the order to see the updated schedule.",
-      };
-      host.innerHTML = UI.card({ title: "Answer Sent", actions: PortalUI.status(result.status), body: `
-        <p role="status">${escapeHtml(Object.hasOwn(note, result.status) ? note[result.status] : "The buyer can now see your answer.")}</p>
-        <button class="btn" type="button" data-reload-order>Reload order</button>` });
-      host.querySelector("[data-reload-order]").addEventListener("click", () => PortalApp.show());
+      const next = {
+        accepted: "Acceptance sent to the buyer", declined: "Decline reason sent to the buyer",
+        change_pending: "Buyer reviews your changes", change_applied: "Delivery schedule updated",
+      }[result.status] || "Buyer can see your response";
+      UI.actionToast({ number: order.no, outcome: "response sent", next: { message: next },
+        href: `#/orders/${encodeURIComponent(order.no)}` });
+      await refresh();
     });
   },
 };

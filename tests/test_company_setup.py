@@ -5,6 +5,7 @@ changed really changes what the platform does."""
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
+from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
@@ -14,10 +15,11 @@ from sqlalchemy.orm import Session
 from test_approvals import PASSWORD, db  # noqa: F401 - the fixture
 
 from p2p.agents import autonomy
+from p2p.approvals import deputies
 from p2p.approvals import rules as approval_rules
 from p2p.erp import ownership
 from p2p.main import app
-from p2p.platform import permissions, sod, users
+from p2p.platform import permissions, routing, sod, tenants, users
 from p2p.platform.setup_api import ADMIN_REQUIRED, PERMISSIONS, policy_value_on
 from p2p.platform.tokens import create_access_token
 from p2p.receiving import goods
@@ -123,6 +125,88 @@ def test_no_change_is_possible_without_the_admin_role_or_without_a_reason(s: Set
         r = getattr(client, verb)(path, json=no_reason, headers=s.a)
         assert r.status_code == 422, (path, r.text)
     assert s.changes() == []
+
+
+def test_an_administrator_sets_and_ends_deputy_cover_with_audit_and_director_notice(
+    s: Setup, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Given two approvers in the organisation, and a buyer with no setup permission
+    monkeypatch.setattr(deputies, "business_today", lambda: TODAY)
+    users.create_user(s.slug, f"stores{s.db.info['sfx']}@x.example", PASSWORD, "Stores Prakash", "Approver")
+    buyer = s.h(s.buyer, "Buyer")
+    path = f"/api/setup/people/{s.director}/deputies"
+    body = {"deputy": "U3", "start": TODAY.isoformat(), "end": (TODAY + timedelta(days=2)).isoformat()}
+
+    # When cover is named and removed, both actions require administrator access and a reason
+    assert client.post(path, json={**body, "reason": "Leave cover"}, headers=buyer).status_code == 403
+    assert client.post(path, json=body, headers=s.a).status_code == 422
+    response = client.post(path, json={**body, "reason": "Leave cover"}, headers=s.a)
+    assert response.status_code == 201, response.text
+    delegation = response.json()["id"]
+    repeated = client.post(path, json={**body, "reason": "Leave cover"}, headers=s.a)
+    assert repeated.status_code == 201 and repeated.json()["id"] == delegation
+    remove_path = f"{path}/{delegation}"
+    assert client.delete(remove_path, params={"reason": "Leave cancelled"}, headers=buyer).status_code == 403
+    assert client.delete(remove_path, headers=s.a).status_code == 422
+
+    def covers() -> list[dict[str, Any]]:
+        people = client.get("/api/setup/people", headers=s.a).json()["people"]
+        return next(person["deputies"] for person in people if person["user_id"] == s.director)
+
+    # Then the date range is in force, then removed, and both changes are attributed to the administrator
+    assert [(row["to_name"], row["start_date"], row["end_date"]) for row in covers()] == [
+        ("Stores Prakash", body["start"], body["end"])
+    ]
+    assert client.delete(remove_path, params={"reason": "Leave cancelled"}, headers=s.a).status_code == 200
+    assert covers() == []
+    assert [(row["by_user"], row["reason"]) for row in s.changes("deputy", str(s.director))] == [
+        (str(s.admin), "Leave cover"),
+        (str(s.admin), "Leave cancelled"),
+    ]
+    events = s.db.execute(
+        text("select action, actor_id from audit_event where entity = 'delegation' and entity_id = :i order by id"),
+        {"i": str(delegation)},
+    )
+    assert [tuple(row) for row in events] == [
+        ("delegation.create", str(s.admin)),
+        ("delegation.remove", str(s.admin)),
+    ]
+    notices = (
+        s.db.execute(
+            text(
+                "select e.to_addr from setup_change c join setup_change_notice n on n.change_id = c.id "
+                "join email_message e on e.message_id = n.message_id where c.area = 'deputy' and c.key = :person"
+            ),
+            {"person": str(s.director)},
+        )
+        .scalars()
+        .all()
+    )
+    assert notices == [f"dir{s.db.info['sfx']}@x.example"] * 2
+
+
+def test_an_administrator_cannot_change_deputy_cover_for_another_company(s: Setup) -> None:
+    # Given a person in one company and a second company's administrator
+    other = f"deputy{uuid4().hex[:8]}"
+    assert tenants.create_tenant(other, load_reference=False).ok
+    try:
+        admin = users.create_user(other, f"admin@{other}.example", PASSWORD, "Other Administrator", "Admin")
+        headers = {"Authorization": f"Bearer {create_access_token(admin, other, 'Admin')}"}
+        path = f"/api/setup/people/{s.director}/deputies"
+        reason = "Planned leave"
+
+        # When they try to change that person's cover, the routes treat the person as absent from their tenant
+        response = client.post(
+            path,
+            json={"deputy": "U3", "start": TODAY.isoformat(), "end": TODAY.isoformat(), "reason": reason},
+            headers=headers,
+        )
+        assert response.status_code == 404, response.text
+        assert client.delete(f"{path}/1", params={"reason": reason}, headers=headers).status_code == 404
+        assert s.changes("deputy") == []
+    finally:
+        routing.clear_engine_cache()
+        tenants.drop_tenant(other)
 
 
 def test_repeating_an_automation_setting_with_a_different_decimal_scale_is_unchanged(s: Setup) -> None:
@@ -586,6 +670,8 @@ def test_a_new_rule_gets_the_next_code_and_the_screen_reports_problems_in_the_ta
         ("price_band_pct", "100.01"),
         ("default_rfq_response_days", "0"),
         ("rfq_max_reminders", "11"),
+        ("public_mail_domains", "https://mail.example"),
+        ("public_mail_domains", "mail_example"),
     ],
 )
 def test_a_policy_value_that_makes_no_sense_is_refused(s: Setup, key: str, value: str) -> None:
@@ -605,6 +691,7 @@ def test_a_policy_change_is_stored_logged_and_read_back_by_the_code_that_uses_it
     assert put("budget_policy", "block").status_code == 200
     assert put("payment_run_window_days", "14").status_code == 200
     assert put("rfq_max_reminders", "3").status_code == 200  # held in the other settings table
+    assert put("public_mail_domains", "mail-one.example, MAIL-TWO.EXAMPLE, mail-one.example").status_code == 200
     assert put("budget_policy", "block").status_code == 409  # nothing changes
     assert put("nonsense", "1").status_code == 404
 
@@ -614,6 +701,10 @@ def test_a_policy_change_is_stored_logged_and_read_back_by_the_code_that_uses_it
 
     assert budget._policy_setting(s.db) == "block"  # the budget check reads the stored value
     assert s.db.execute(text("select value from app_setting where key = 'rfq_max_reminders'")).scalar_one() == "3"
+    assert (
+        s.db.execute(text("select value from org_setting where key = 'public_mail_domains'")).scalar_one()
+        == "mail-one.example,mail-two.example"
+    )
     (change,) = s.changes("policy", "budget_policy")
     assert (change["old_value"], change["new_value"], change["reason"], change["by_user"]) == (
         {"value": "warn"},
@@ -724,7 +815,9 @@ def test_a_tolerance_is_set_for_a_category_and_the_goods_receipt_uses_it(s: Setu
         {"value": "10"},
         {"value": "12"},
     )
-    shown = {t["key"]: t for t in client.get("/api/setup/policies", headers=s.a).json()["tolerances"]}
+    policies = client.get("/api/setup/policies", headers=s.a).json()
+    assert policies["category_names"]["PKG"] == "Packaging"
+    shown = {t["key"]: t for t in policies["tolerances"]}
     assert {v["category"]: v["value"] for v in shown["receipt_over_pct"]["values"]} == {"PKG": "12", "ANY": "5"}
 
 

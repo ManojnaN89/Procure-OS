@@ -11,7 +11,7 @@ compact tables. Use the tokens and components below. Geist is served from `ui/ve
 | `base.css` | reset, type, links, focus ring, helpers (`.num`, `.muted`, `.mono`, `.sr-only`) |
 | `layout.css` | the shell (side menu, top bar), `.page`, `.page-header`, `.doc-layout` |
 | `components.css` | buttons, badges, cards, tables, forms, tabs, flow strip, callouts, My work, timeline, toasts, dialogs |
-| `kit.css` | the design system from `design/stitch/.../DESIGN.md`: cards, status pills, the data table, the stage strip, the side trace panel, the "Why?" panel, the AI suggestion card, the decision bar, empty/loading/error states |
+| `kit.css` | cards, status pills, tables, stage strips, record panels, inline insights, decision bars and empty, loading and error states |
 | `assistant.css` | the assistant, floating panel, agent trail |
 | `focus-mode.css`, `auth.css`, `motion.css` | focus mode, sign-in, animations |
 | `responsive.css` | tablet and phone (menu drawer below 900 px, list cards and the receive screen below 600 px) |
@@ -56,7 +56,7 @@ The reusable Enterprise suite API is documented at the top of [ui-kit.js](../ui/
 
 | Need | Use |
 |---|---|
-| Page title, one-line description, actions on the right | `<div class="page-header page-header-row"><div><h1>…</h1><p>…</p></div><div class="page-actions">…</div></div>` |
+| Page title and actions on the right | Put `UI.pageActions(primary, secondary)` inside `.page-header.page-header-row`. The primary button stays visible. Secondary actions sit under More. |
 | Buttons | `.btn` (secondary), `.btn-primary` (one per screen), `.btn-danger`, `.btn-ghost`, `.btn-sm`, `.btn-lg`; group in `.btn-row` |
 | Status | `statusBadge(status)` (badges.js) picks the tone; by hand: `<span class="badge badge-held">Blocked</span>` |
 | A list | `.table-wrap` > `table.data-table` with `id="tableWrap"` on list pages: sticky header, search box, Export, phone cards |
@@ -67,20 +67,21 @@ The reusable Enterprise suite API is documented at the top of [ui-kit.js](../ui/
 | A document page | `UI.backLink(href, label)`, `<h1>`, a facts line, `FlowStrip.forX(doc)` (its "Now:" band is the next step), then `.doc-layout` > `.doc-main` (actions first, lines, `UI.totals`) and `.doc-side` (`UI.facts`, `UI.approvalSteps`, history) |
 | A hold, an error, a tip | `UI.callout("warning" \| "danger" \| "info" \| "success", title, html)`: say what happened and what to do |
 | Empty list | `.empty-next` with `<strong>No … yet.</strong><br>Next: …` |
-| Short confirmation | `UI.toast(text, "success")` |
+| Action confirmation | `UI.actionToast({outcome, number, next, href, detail})` names the outcome and uses the API’s next step, owner and created documents. `UI.toast(text, kind, href)` supports a link and announces the message without moving focus. |
+| Document number | `UI.documentNumber(number, {href, location})` adds the type, icon and series tooltip. Use `UI.documentText(text)` for document numbers in plain-text sentences. |
 | Home screen work | `.start-here`, `.todo-group` > `.todo-head` + `a.todo-row` (`.sub`, `.go`) |
 | A status in the new vocabulary | `UI.pill(text, "draft" \| "waiting" \| "done" \| "blocked" \| "info" \| "ai")` |
 | A key figure, a card | `UI.kpi({label, value, sub, href})`, `UI.card({title, sub, body, actions, foot})` |
 | A row of linked figures | `UI.kpiStrip(items, label)` with one item per work queue |
 | Instant filters | `UI.filterSelect({label, name, options, value})`, `UI.periodSelect(options, value)` or `UI.filterDateField({label, name, value, max})` inside a form, then `UI.bindFilters(form, {panel, onChange})` |
 | A worklist or report | `UI.dataTable(options)` followed by `UI.bindTable(root, callbacks)`. Pass raw values for sorting and use server permission flags for selectable rows and actions. |
-| A record preview and an object page | `UI.openPreview(host, options, {opener})` for a modal preview, `UI.sidePanel(options)` with `UI.bindPanel(panel, options)` for an embedded panel, and `UI.objectHeader(options)` |
-| Evidence and activity | `UI.whyDrawer(html)` with `UI.bindWhy(root)`, and `UI.timeline(items)` |
+| A record preview and an object page | `UI.openPreview(host, options, {opener})` opens the shared dialog. Pass `owner`, `amount`, `nextStep`, `facets`, `items`, `insight`, `activity`, `footer` and `href`. `UI.refreshPanel(panel, options)` updates it in place. Use `UI.objectHeader(options)` on the full record. |
+| Evidence and activity | `UI.insight({summary, details, recommendation})` puts the reason in view, with More for supporting detail. `UI.stockInsight(record)` uses the engine’s stock and demand figures. Use `UI.timeline(items)` for activity. Panels show the last three entries. |
 | Form sections and validation | `UI.formSection(title, body)`, `UI.formActions(options)`, and `UI.fieldError(input, message)` |
 | Where a case is | `UI.stageStrip({stages: [{name, meta, state, href}], note})` |
 | The rule behind a calculated figure | `UI.why({title, rule, rows, note})` — the rule and its version, never a confidence percentage |
 | One AI suggestion (never applied by itself) | `UI.aiCard({title, text, evidence, acceptId, dismissId})`, then wire the two buttons |
-| The one action bar of a screen | `UI.decisionBar({note, actions})`; never also at the top, never a fixed footer |
+| Record actions | `UI.decisionBar({note, actions})` groups actions and inputs. In a record panel it sits in the sticky footer beside Open full page. |
 | The side panel of a record | `UI.tracePanel({title, rows})` |
 | A page with several jobs | `UI.tabs(id, [{key, label, count, hot, html}], active)`: the first tab is the job the person came for; an empty tab is left out; every panel stays in the page, so ids and wiring do not change. `UI.showTabOf(el)` opens the tab an element sits in |
 | Nothing / loading / broken | `UI.emptyState({title, text, actions})`, `UI.loadingState()`, `UI.errorState({title, text})` |

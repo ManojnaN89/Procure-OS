@@ -148,6 +148,7 @@ a.btn, a.btn:hover { text-decoration: none; }
 .progress-bar { display: flex; height: 8px; border-radius: var(--radius-pill); overflow: hidden; margin-bottom: var(--space-3); background: var(--color-surface-sunken); }
 .progress-legend { display: flex; flex-direction: column; gap: 6px; font-size: var(--text-sm); }
 .progress-legend .row { display: flex; justify-content: space-between; color: var(--color-text-secondary); font-variant-numeric: tabular-nums; }
+.plan-progress { display: block; inline-size: 100%; block-size: var(--space-2); accent-color: var(--color-primary); }
 
 /* ======================================================================
    Tables: sticky header, right-aligned figures, quiet rows
@@ -536,6 +537,8 @@ details > summary { cursor: pointer; }
 .toast-error { background: var(--color-toast-danger); }
 button.toast { border: 0; cursor: pointer; text-align: start; font-family: inherit; }
 button.toast:hover { text-decoration: underline; text-underline-offset: var(--space-1); }
+a.toast, a.toast:hover { color: var(--color-on-toast); text-decoration: underline; text-underline-offset: var(--space-1); }
+.toast .document-number > i { color: inherit; }
 .upload-status { display: block; overflow-wrap: anywhere; color: var(--color-text-secondary); font-size: var(--text-sm); }
 
 .track-line-group + .track-line-group { border-top: 1px solid var(--color-border); }

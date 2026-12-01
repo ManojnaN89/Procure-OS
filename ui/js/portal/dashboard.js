@@ -4,8 +4,8 @@ const PortalDashboard = {
     confirmations: { label: "POs to Confirm", date: "Confirm by", action: "Review order", route: "orders" },
     changes: { label: "Order Changes", date: "Confirm by", action: "Review changes", route: "orders" },
     deliveries: { label: "Deliveries This Week", date: "Delivery date", action: "View order", route: "orders" },
-    due: { label: "Open Invoices", date: "Due date", amount: "Invoice value" },
-    paid: { label: "Paid Invoices", date: "Paid date", amount: "Net paid" },
+    due: { label: "Open Invoices", date: "Due date", amount: "Invoice value", route: "payments" },
+    paid: { label: "Paid Invoices", date: "Paid date", amount: "Net paid", route: "payments" },
     documents: { label: "Expiring Documents", date: "Expiry date", action: "View documents", route: "details" },
     bank: { label: "Bank Change", date: "Submitted", action: "View bank details", route: "details" },
   },
@@ -26,6 +26,7 @@ const PortalDashboard = {
       body.innerHTML = `
         <div class="portal-dashboard-figures">${UI.kpiStrip(cards, "Supplier work queues")}</div>
         ${UI.card({ title: "Needs You Now", body: this.needs(data.needs) })}`;
+      this.bindQueue(body, host, data.needs, (row) => row.section);
     });
   },
 
@@ -39,7 +40,8 @@ const PortalDashboard = {
 
   link(section, row) {
     const route = this.sections[section].route;
-    if (route === "details") return "#/details";
+    if (route === "details") return section === "bank" ? "#/details/bank" : "#/details/document";
+    if (route === "payments") return `#/payments/${encodeURIComponent(row.id)}`;
     if (route) return `#/${route}/${encodeURIComponent(row.no)}`;
     return "";
   },
@@ -50,13 +52,43 @@ const PortalDashboard = {
 
   needs(items) {
     if (!items.length) return UI.emptyState({ title: "No action needed", compact: true });
-    return PortalUI.table(["Reference", "Queue", "Due", "Action"], items.map((row) => {
+    return `<div class="portal-worklist">${PortalUI.table(["Reference", "Queue", "Status", "Due", "Action"], items.map((row) => {
       const { label, action } = this.sections[row.section];
       const name = this.name(row);
-      return [`<span class="doc-no">${escapeHtml(name)}</span>`, escapeHtml(label), this.date(row.section, row),
+      return [UI.recordButton(name), escapeHtml(label), this.status(row.section, row), this.date(row.section, row),
         `<a class="btn btn-sm" href="${escapeHtml(this.link(row.section, row))}"
           aria-label="${escapeHtml(action + " " + name)}">${escapeHtml(action)}</a>`];
-    }), { label: "Needs you now", values: items.map((row) => ({ 2: row.due_at || row.submitted_at })) });
+    }), { label: "Needs you now", open: true, values: items.map((row) => ({ 3: row.due_at || row.submitted_at })) })}</div>`;
+  },
+
+  status(section, row) {
+    if (row.status) return PortalUI.status(row.status);
+    return section === "deliveries" ? UI.pill("Due this week", "waiting") : UI.pill("Open", "waiting");
+  },
+
+  bindQueue(body, host, items, sectionOf) {
+    const table = body.querySelector(".suite-table-scroll");
+    if (!table) return;
+    table.dataset.portalBound = "";
+    UI.bindTable(table, { onOpen: (key, opener) => {
+      const row = items[Number(key)];
+      if (!row) return;
+      const section = sectionOf(row);
+      const route = this.sections[section].route;
+      if (route === "rfqs") return PortalRFQs.open(host, row.no, opener);
+      if (route === "orders") return PortalOrders.open(host, row.no, opener);
+      if (route === "payments") return PortalAccount.openPayment(host, row.id, opener);
+      const href = this.link(section, row);
+      PortalUI.preview(host, opener, {
+        title: this.name(row), status: this.status(section, row), href,
+        owner: section === "bank" && row.status === "pending" ? "Finance" : "",
+        nextStep: section === "documents" ? "Update the document in your profile" : "",
+        facets: [[this.sections[section].date, this.date(section, row)]],
+        items: UI.recordEmpty(section === "bank" ? "Account information is in your profile." : "The document is listed in your profile."),
+        activity: row.submitted_at ? [{ title: "Bank change submitted", date: row.submitted_at }] : [],
+        footer: `<a class="btn btn-primary" href="${href}">${escapeHtml(this.sections[section].action)}</a>`,
+      });
+    } });
   },
 
   list(host, section) {
@@ -69,27 +101,18 @@ const PortalDashboard = {
         body.innerHTML = UI.emptyState({ title: "No records", compact: true });
         return;
       }
-      const hasStatus = ["confirmations", "changes", "due", "paid", "documents", "bank"].includes(section);
-      const isDelivery = section === "deliveries";
-      const hasPaid = section === "due";
       const headings = [section === "documents" ? "Document" : section === "bank" ? "Change" : "Reference", spec.date,
-        ...(isDelivery ? ["Items due"] : []), ...(hasStatus ? ["Status"] : []),
-        ...(spec.amount ? [spec.amount, ...(hasPaid ? ["Net paid"] : [])] : [])];
+        "Status", ...(spec.amount ? [spec.amount] : [])];
       const rows = items.map((row) => {
-        const href = this.link(section, row);
-        const name = escapeHtml(this.name(row));
-        const lines = (row.lines || []).map((line) => {
-          const quantity = PortalUI.quantity(line.qty, line.uom);
-          return `<div>${escapeHtml(line.item || "Line " + line.line_no)} · ${escapeHtml(quantity)} · ${PortalUI.date(line.due_at)}</div>`;
-        }).join("");
+        const name = this.name(row);
         return [
-          href ? `<a class="doc-no" href="${escapeHtml(href)}">${name}</a>` : `<span class="doc-no">${name}</span>`,
-          this.date(section, row), ...(isDelivery ? [`<div>${lines}</div>`] : []),
-          ...(hasStatus ? [PortalUI.status(row.status)] : []),
-          ...(spec.amount ? [PortalUI.money(row.amount, "INR", true), ...(hasPaid ? [PortalUI.money(row.paid_amount, "INR", true)] : [])] : []),
+          spec.route === "payments" ? UI.recordButton("Invoice", name) : UI.recordButton(name),
+          this.date(section, row), this.status(section, row),
+          ...(spec.amount ? [PortalUI.money(row.amount, "INR", true)] : []),
         ];
       });
-      body.innerHTML = UI.card({ body: PortalUI.table(headings, rows) });
+      body.innerHTML = UI.card({ body: PortalUI.table(headings, rows, { open: true }) });
+      this.bindQueue(body, host, items, () => section);
     });
   },
 };

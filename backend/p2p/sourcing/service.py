@@ -1198,6 +1198,61 @@ def _take_off_rfq(db: Session, rfq_no: str, request_no: str, line_no: int, actor
 # ---- sending ----------------------------------------------------------------------------------
 
 
+def invitation_options(db: Session, rfq: dict[str, Any], today: date) -> list[Invitee]:
+    if rfq["status"] != "draft" or not rfq["category_code"]:
+        return []
+    items = [line["item_code"] for line in rfq_lines(db, rfq["no"]) if line["item_code"]]
+    eligible, _ = eligible_suppliers(db, rfq["category_code"], items, today, rfq["delivery_location"])
+    return eligible
+
+
+def edit_invitees(db: Session, no: str, codes: list[str], user_id: int, today: date) -> int:
+    # Match proposal approval's lock order if a send is already waiting.
+    previous = db.execute(
+        text(
+            "select p.id, p.status from proposal p join rfq r on r.proposal_id = p.id where r.no = :n for update of p"
+        ),
+        {"n": no},
+    ).first()
+    found = db.execute(text("select * from rfq where no = :n for update"), {"n": no}).mappings().first()
+    if found is None or found["status"] != "draft" or found["confirmed_at"] is not None:
+        raise SourcingError("Only an unsent RFQ's invitations can be edited")
+    permissions.need(db, user_id, "rfq.send", location=found["delivery_location"])
+    if found["proposal_id"] != (previous.id if previous else None):
+        raise SourcingError("The invitation changed. Reload the RFQ and try again")
+    current = set(db.execute(text("select supplier_code from rfq_supplier where rfq_no = :n"), {"n": no}).scalars())
+    wanted = set(codes)
+    eligible = {row.code: row for row in invitation_options(db, dict(found), today)}
+    if not wanted or wanted - current - eligible.keys():
+        raise SourcingError("Choose at least one supplier from the eligible suppliers")
+    if current == wanted and previous and previous.status == "pending":
+        return len(wanted)
+    for code in current - wanted:
+        db.execute(
+            text("delete from rfq_supplier where rfq_no = :n and supplier_code = :s and invited_at is null"),
+            {"n": no, "s": code},
+        )
+    for code in wanted - current:
+        db.execute(
+            text("insert into rfq_supplier (rfq_no, supplier_code, email) values (:n, :s, :e)"),
+            {"n": no, "s": code, "e": eligible[code].email},
+        )
+    actor = Actor("user", str(user_id))
+    if previous and previous.status == "pending":
+        proposals.withdraw(db, previous.id, user_id, "The buyer changed the suppliers to invite")
+    audit.record(
+        db,
+        actor,
+        "rfq.invitees.edit",
+        "rfq",
+        no,
+        before={"suppliers": sorted(current)},
+        after={"suppliers": sorted(wanted)},
+    )
+    confirm_send(db, no, actor)
+    return len(wanted)
+
+
 def confirm_send(db: Session, rfq_no: str, actor: Actor) -> None:
     """Ask a buyer to confirm sending an RFQ that went out to nobody yet, once someone is invited to it."""
     row = db.execute(

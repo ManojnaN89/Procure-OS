@@ -26,7 +26,8 @@ const GuideMeView = {
   // inline: **bold**, `code` and [text](slug.md); the input is escaped first, so nothing else can become markup
   inline(raw) {
     let out = this.esc(raw);
-    out = out.replace(/\[([^\]]+)\]\(([a-z0-9-]+)\.md\)/g, '<a href="#/help/$2">$1</a>');
+    out = out.replace(/\[([^\]]+)\]\(([a-z0-9-]+)\.md\)/g, (_, label, slug) =>
+      this.slugs.has(slug) ? `<a href="#/help/${slug}">${label}</a>` : label);
     out = out.replace(/`([^`]+)`/g, "<code>$1</code>");
     out = out.replace(/\*\*([^*]+)\*\*/g, (all, text) => {
       const label = text.trim();
@@ -52,6 +53,11 @@ const GuideMeView = {
         i++;
         continue;
       }
+      if (/^#{3,6} /.test(line)) {
+        html.push(`<h4 class="u-mt-3 u-mb-2">${this.inline(line.replace(/^#+ /, ""))}</h4>`);
+        i++;
+        continue;
+      }
       if (/^\|/.test(line)) {
         const rows = [];
         while (i < lines.length && /^\|/.test(lines[i])) { rows.push(lines[i]); i++; }
@@ -71,7 +77,8 @@ const GuideMeView = {
       }
       if (line.trim() === "") { i++; continue; }
       const para = [];
-      while (i < lines.length && lines[i].trim() !== "" && !/^(#|\||- |\d+\. )/.test(lines[i])) { para.push(lines[i]); i++; }
+      do { para.push(lines[i]); i++; }
+      while (i < lines.length && lines[i].trim() !== "" && !/^(#|\||- |\d+\. )/.test(lines[i]));
       html.push(`<p class="u-muted">${this.inline(para.join(" "))}</p>`);
     }
     return html.join("");
@@ -106,7 +113,8 @@ const GuideMeView = {
       return;
     }
     if (turn !== Router.turn) return;
-    const wanted = params && params.id && list.guides.some((g) => g.slug === params.id) ? params.id : list.start;
+    this.slugs = new Set(list.guides.map((guide) => guide.slug));
+    const wanted = this.slugs.has(params?.id) ? params.id : list.start;
     const tabs = document.getElementById("guideTabs");
     if (!tabs) return; // the person has gone to another page
     tabs.innerHTML = list.guides.map((g) => `<a class="suite-guide-link" href="#/help/${this.esc(g.slug)}" data-guide="${this.esc(g.slug)}"${g.slug === wanted ? ' aria-current="page"' : ""}>${this.esc(g.title)}${g.mine ? " (yours)" : ""}</a>`).join("");
@@ -124,6 +132,7 @@ const GuideMeView = {
     try {
       g = await API.getJSON(`/api/guides/${encodeURIComponent(slug)}`);
     } catch {
+      if (turn !== Router.turn || !body.isConnected) return;
       body.innerHTML = UI.errorState({ title: "This guide could not load", text: "Open another guide, or reload the page." });
       return;
     }

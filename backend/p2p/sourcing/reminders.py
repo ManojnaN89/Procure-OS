@@ -57,10 +57,18 @@ def _body(rfq: dict[str, Any], lines: list[dict[str, Any]], contact: str | None,
     )
 
 
-def run(db: Session, *, as_of: date, now: datetime | None = None, dry_run: bool = False) -> ReminderResult:
+def run(
+    db: Session,
+    *,
+    as_of: date,
+    now: datetime | None = None,
+    dry_run: bool = False,
+    rfq_no: str | None = None,
+    actor: Actor = ACTOR,
+) -> ReminderResult:
     """Remind every supplier that is due a reminder as of the date. Returns who was reminded."""
     result = ReminderResult()
-    if autonomy.switch_is_on(db):
+    if rfq_no is None and autonomy.switch_is_on(db):
         result.stopped = "the kill switch is on"
         return result
     after_days = int(_org_setting(db, "rfq_reminder_after_days", "2"))
@@ -75,6 +83,7 @@ def run(db: Session, *, as_of: date, now: datetime | None = None, dry_run: bool 
                 "limit 1) as contact "
                 "from rfq_supplier rs join rfq r on r.no = rs.rfq_no "
                 "where r.status = 'sent' and (r.confirmed_at is not null or r.autopilot_policy_revision is not null) and rs.invited_at is not null "
+                "and (cast(:only as text) is null or r.no = :only) "
                 "and rs.responded_at is null and not rs.declined "
                 "and rs.email is not null "
                 "and not exists (select 1 from quote_draft d where d.rfq_no = rs.rfq_no "
@@ -82,7 +91,8 @@ def run(db: Session, *, as_of: date, now: datetime | None = None, dry_run: bool 
                 "and not exists (select 1 from email_message m where m.direction = 'in' and m.linked_type = 'rfq' "
                 "and m.linked_id = rs.rfq_no and strpos(lower(m.from_addr), lower(rs.email)) > 0) "
                 "order by rs.rfq_no, rs.supplier_code"
-            )
+            ),
+            {"only": rfq_no},
         )
         .mappings()
         .all()
@@ -93,15 +103,21 @@ def run(db: Session, *, as_of: date, now: datetime | None = None, dry_run: bool 
     for row in rows:
         rev = row["autopilot_policy_revision"]
         pinned = rfq_policy(db, as_of, rev) if rev is not None else {}
-        if not reminder_due(
-            last_contact=row["last_contact"],
-            reminders_sent=row["reminders_sent"],
-            max_reminders=pinned.get("rfq_max_reminders", max_reminders),
-            after_days=pinned.get("rfq_reminder_after_days", after_days),
-            today=as_of,
-            due_date=row["due_date"],
-            calendar=reference.calendar_for_location(db, row["delivery_location"]),
-        ):
+        maximum = pinned.get("rfq_max_reminders", max_reminders)
+        due = (
+            reminder_due(
+                last_contact=row["last_contact"],
+                reminders_sent=row["reminders_sent"],
+                max_reminders=maximum,
+                after_days=pinned.get("rfq_reminder_after_days", after_days),
+                today=as_of,
+                due_date=row["due_date"],
+                calendar=reference.calendar_for_location(db, row["delivery_location"]),
+            )
+            if rfq_no is None
+            else (as_of <= row["due_date"] and row["last_contact"] <= as_of and row["reminders_sent"] < maximum)
+        )
+        if not due:
             continue
         key = (row["rfq_no"], row["supplier_code"])
         if dry_run:
@@ -121,6 +137,16 @@ def run(db: Session, *, as_of: date, now: datetime | None = None, dry_run: bool 
         nth = row["reminders_sent"] + 1
         cases = autopilot_release.rfq_cases(db, row["rfq_no"])
         autopilot_release.lock_cases(db, cases)
+        current = db.execute(
+            text(
+                "select s.reminders_sent from rfq_supplier s join rfq r on r.no = s.rfq_no where s.rfq_no = :n "
+                "and s.supplier_code = :s and r.status = 'sent' and s.responded_at is null and not s.declined "
+                "for update of s"
+            ),
+            {"n": row["rfq_no"], "s": row["supplier_code"]},
+        ).scalar()
+        if current != row["reminders_sent"]:
+            continue
         message_id = emails.send_linked_email(
             db,
             row["email"],
@@ -139,7 +165,7 @@ def run(db: Session, *, as_of: date, now: datetime | None = None, dry_run: bool 
             {"n": now or datetime.now(UTC), "r": row["rfq_no"], "s": row["supplier_code"]},
         )
         audit.record(
-            db, ACTOR, "rfq.remind", "rfq", row["rfq_no"], after={"supplier": row["supplier_code"], "number": nth}
+            db, actor, "rfq.remind", "rfq", row["rfq_no"], after={"supplier": row["supplier_code"], "number": nth}
         )
         emails.commit_and_send(db)  # the reminder count and its mail together; a refused mail is retried by the job
         result.sent.append(key)

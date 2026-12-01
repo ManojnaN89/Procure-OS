@@ -47,6 +47,19 @@ const ShortagesView = {
       return;
     }
     if (!document.getElementById("shBody")) return; // the person has already gone to another page
+    const record = Router.context?.params?.record;
+    if (record) {
+      const row = this.rows.find((entry) => this.recordKey(entry) === record);
+      const box = document.getElementById("shBody");
+      box.innerHTML = UI.backLink("#/shortages", "Material shortages") + (row ? (() => {
+        const detail = this.record(row);
+        return UI.objectHeader({ ...detail, actions: detail.footer }) + `<div class="doc-layout">
+          <div class="doc-main">${UI.card({ title: "Items", body: detail.items })}</div>
+          <aside class="doc-side">${detail.insight}${UI.card({ title: "Activity", body: detail.activity.length ?
+            UI.timeline(detail.activity) : UI.recordEmpty("No activity recorded.") })}</aside></div>`;
+      })() : UI.emptyState({ title: "Shortage unavailable", compact: true }));
+      return;
+    }
     this.kpis();
     this.skeleton();
   },
@@ -64,7 +77,7 @@ const ShortagesView = {
     box.innerHTML = UI.kpiStrip([
       { label: "Short lines", value: this.rows.length },
       { label: "Items", value: items },
-      { label: "Requests raised", value: raised, href: "#/requisitions" },
+      { label: "Requests raised", value: raised, href: Auth.can("request.view") ? "#/requisitions" : "" },
       { label: "Earliest need", value: UI.date(first) },
     ], "Shortage summary");
   },
@@ -89,7 +102,7 @@ const ShortagesView = {
           ${UI.filterChips({ label: "Shortage status", items: [
             { key: "all", label: "All", count: this.rows.length, active: true },
             { key: "raised", label: "Request raised", count: this.rows.filter((row) => row.request_no).length },
-            { key: "waiting", label: "Still to raise", count: this.rows.filter((row) => !row.request_no).length },
+            { key: "waiting", label: "Open", count: this.rows.filter((row) => !row.request_no).length },
           ] })}
         </div>
         <div id="shTable"></div>`,
@@ -100,6 +113,31 @@ const ShortagesView = {
       this.table();
     });
     this.table();
+  },
+
+  recordKey(row) {
+    return [row.mr_no, row.item_code, row.department_code, row.request_no, row.request_line_no, row.need_by, row.need_qty].join("|");
+  },
+
+  requestHref(row) {
+    return row.request_no && Auth.can("request.view") ? "#/requisitions/" + encodeURIComponent(row.request_no) : "";
+  },
+
+  record(row) {
+    const href = this.requestHref(row);
+    const materialHref = row.mr_no && this.mayManage() ? "#/material-requests/" + encodeURIComponent(row.mr_no) : "";
+    return {
+      title: row.item_name || "Material shortage", number: row.mr_no,
+      status: row.request_status ? statusBadge(row.request_status) : UI.statusChip(row.request_no ? "Request raised" : "Open", "waiting"),
+      owner: row.request_no ? "" : "Store team", nextStep: row.request_no ? "Follow purchase request" : "Review shortage",
+      facets: [["Source order", UI.documentNumber(row.order_no)], ["Need by", UI.date(row.need_by)]],
+      items: UI.facts([["Asked", Master.qty(row.need_qty, row.uom)], ["From stock", Master.qty(row.from_stock, row.uom)],
+        ["Extra needed", Master.qty(row.short_qty, row.uom)], ["Requested quantity", Master.qty(row.request_qty, row.uom)]]),
+      insight: UI.stockInsight({ lines: [row], triggerLabel: "Confirmed stock check" }),
+      activity: row.request_no ? [{ title: "Request raised", detail: row.request_no }] : [],
+      footer: href ? `<a class="btn" href="${href}">Open request</a>` :
+        materialHref ? `<a class="btn" href="${materialHref}">Open material request</a>` : "",
+    };
   },
 
   matching() {
@@ -134,29 +172,20 @@ const ShortagesView = {
         key: index, values: { item: row.item_name, order: row.order_no, needed: row.need_qty,
           short: row.short_qty, date: row.need_by, centre: row.cost_centre_name || this.centres?.get(row.cost_centre_code), request: row.request_no },
         cells: {
-          item: UI.recordButton(row.item_name, row.item_code), order: UI.tableText(row.order_no, "doc-no"),
+          item: UI.recordButton(row.item_name, row.item_code), order: UI.documentNumber(row.order_no),
           needed: Master.qty(row.need_qty, row.uom), short: Master.qty(row.short_qty),
           date: UI.date(row.need_by), centre: UI.tableText(row.cost_centre_name || this.centres?.get(row.cost_centre_code) || "—"),
-          request: row.request_no ? '<a class="doc-no" href="#/requisitions/' + encodeURIComponent(row.request_no) + '">' +
-            this.esc(row.request_no) + '</a> ' + (row.request_status ? statusBadge(row.request_status) : "") : UI.tableText("Not raised", "cell-muted"),
+          request: row.request_no ? UI.documentNumber(row.request_no, { href: this.requestHref(row) }) +
+            (row.request_status ? " " + statusBadge(row.request_status) : "") : UI.statusChip("Open", "waiting"),
         },
       })),
     }) + '<div data-shortage-panel></div>';
     UI.bindTable(box, { onOpen: (key, opener) => {
       const row = rows[Number(key)];
       const host = box.querySelector("[data-shortage-panel]");
-      const trace = typeof Trace !== "undefined" ? Trace.link("plan", row.order_no, "Trace") : "";
-      UI.openPreview(host, {
-        id: "shortage-preview", title: row.item_name, number: row.item_code,
-        href: "#/shortages?item=" + encodeURIComponent(row.item_code),
-        facets: [["Source order", this.esc(row.order_no)], ["Need by", UI.date(row.need_by)]],
-        body: UI.facts([
-          ["Material request", this.esc(row.mr_no)], ["From stock", Master.qty(row.from_stock, row.uom)],
-          ["Purchase request line", this.esc(row.request_line_no ?? "—")],
-          ["Requested quantity", row.request_qty == null ? "—" : Master.qty(row.request_qty, row.uom)],
-        ]) + trace,
+      UI.openPreview(host, { id: "shortage-preview", ...this.record(row),
+        href: "#/shortages?record=" + encodeURIComponent(this.recordKey(row)),
       }, { opener });
-      if (trace) Trace.wire(host);
     } });
   },
 };

@@ -11,8 +11,9 @@ from sqlalchemy.orm import Session
 from p2p.agents import planning
 from p2p.approvals.workflow import org_code_of
 from p2p.formulas.money import format_inr, format_qty
-from p2p.platform import ratelimit, routing
-from p2p.platform.permissions import can_anywhere, require, require_any
+from p2p.invoices.track import Reader
+from p2p.platform import decision_followup, ratelimit, routing
+from p2p.platform.permissions import can, can_anywhere, require, require_any
 from p2p.platform.sod import user
 from p2p.receiving.stock import StockError
 from p2p.requests import demand_list, material
@@ -24,9 +25,11 @@ Requester = Annotated[routing.TenantContext, Depends(require("request.view_own")
 Store = Annotated[routing.TenantContext, Depends(require("material.manage"))]
 QTY_FIELDS = (
     "need_qty",
+    "entered_qty",
     "reserved_qty",
     "issued_qty",
     "requested_qty",
+    "buy_qty",
     "short",
     "lacking_qty",
     "timely_qty",
@@ -73,15 +76,18 @@ def list_requests(db: Db, ctx: Viewer, status: str | None = None) -> dict[str, A
 
 
 @router.get("/mine")
-def my_material_requests(db: Db, ctx: Requester) -> dict[str, Any]:
-    """Read only the material needs raised by this requester, without store or buying figures."""
+def my_material_requests(db: Db, ctx: Requester, worklist: bool = False) -> dict[str, Any]:
+    """Read the requester's material needs in the quantities and units originally entered."""
     me = org_code_of(db, ctx.user_id)
     if me is None:
         return {"requests": []}
 
     rows = db.execute(
         text(
-            "select m.no, m.status, sc.status as store_check_status, l.line_no, l.item_code, "
+            "select m.no, m.status, m.location_code, m.department_code, m.need_by, m.created_at, "
+            "exists (select 1 from material_request_line l where l.mr_no = m.no and l.reserved_qty > 0 "
+            "and l.status = 'open') as ready_to_issue, "
+            "sc.status as store_check_status, l.line_no, l.item_code, "
             "coalesce(i.name, l.item_code) as item_name, r.qty, r.unit as uom "
             "from material_request m "
             "left join lateral (select status from stock_check where mr_no = m.no order by id desc limit 1) sc on true "
@@ -94,7 +100,13 @@ def my_material_requests(db: Db, ctx: Requester) -> dict[str, Any]:
         {"me": me},
     ).mappings()
     requests: dict[str, dict[str, Any]] = {}
+    scope: dict[tuple[str, str | None], bool] = {}
     for row in rows:
+        key = row["location_code"], row["department_code"]
+        if key not in scope:
+            scope[key] = can(db, ctx.user_id, "request.view_own", location=key[0], department=key[1])
+        if not scope[key]:
+            continue
         head = requests.get(row["no"])
         if head is None:
             head = {
@@ -103,6 +115,12 @@ def my_material_requests(db: Db, ctx: Requester) -> dict[str, Any]:
                 "store_check_status": row["store_check_status"],
                 "lines": [],
             }
+            if worklist:
+                head.update(
+                    need_by=row["need_by"].isoformat(),
+                    created_at=row["created_at"].isoformat(),
+                    ready_to_issue=row["ready_to_issue"],
+                )
             requests[row["no"]] = head
         if row["line_no"] is not None:
             head["lines"].append(
@@ -114,7 +132,82 @@ def my_material_requests(db: Db, ctx: Requester) -> dict[str, Any]:
                     "uom": row["uom"],
                 }
             )
+    if worklist:
+        purchases = _related_purchases(db, ctx.user_id, list(requests))
+        for no, entry in requests.items():
+            entry["purchases"] = purchases.get(no, [])
     return {"requests": list(requests.values())}
+
+
+def _related_purchases(db: Session, user_id: int, numbers: list[str]) -> dict[str, list[dict[str, Any]]]:
+    """The live stage of purchasing for these material lines, including shared purchases."""
+    if not numbers:
+        return {}
+    reader = Reader(db, user_id)
+    result: dict[str, list[dict[str, Any]]] = {}
+    readable: dict[str, bool] = {}
+    for row in db.execute(
+        text("""
+            select m.mr_no, r.no, r.status, r.created_at,
+                   bool_or(p.status = 'ordered') as ordered, bool_or(q.status <> 'cancelled') as quoted,
+                   (select u.name from approval_step s join org_user u on u.code = coalesce(s.delegate, s.approver)
+                    where s.request_no = r.no and s.round = r.approval_round and s.status = 'pending'
+                    order by s.step limit 1) as waiting_for
+            from material_request_buy b join material_request_line m on m.id = b.mr_line_id
+            join request r on r.no = b.request_no
+            join request_line p on p.request_no = b.request_no and p.line_no = b.request_line_no
+            left join sourcing_decision d on d.request_no = p.request_no and d.line_no = p.line_no
+            left join rfq q on q.no = d.rfq_no
+            where m.mr_no = any(:numbers)
+            group by m.mr_no, r.no order by r.created_at desc, r.no desc
+        """),
+        {"numbers": numbers},
+    ).mappings():
+        no = row["no"]
+        if no not in readable:
+            readable[no] = reader.can_read("request", no)
+        stage = "order" if row["ordered"] else "quotation" if row["quoted"] else None
+        result.setdefault(row["mr_no"], []).append(
+            {
+                "id": no,
+                "status": row["status"],
+                "stage": stage,
+                "waiting_for": row["waiting_for"],
+                "created_at": row["created_at"].isoformat(),
+                "can_open": readable[no],
+            }
+        )
+    return result
+
+
+@router.get("/mine/{no}")
+def my_material_request(no: str, db: Db, ctx: Requester) -> dict[str, Any]:
+    me = org_code_of(db, ctx.user_id)
+    mine = (
+        db.execute(
+            text("""
+            select m.location_code, m.department_code, m.reason, u.name as requester_name, l.name as location_name
+            from material_request m join org_user u on u.code = m.requested_by
+            left join location l on l.code = m.location_code
+            where m.no = :no and m.requested_by = :me and m.source_kind = 'manual'
+            """),
+            {"no": no, "me": me},
+        )
+        .mappings()
+        .first()
+    )
+    if mine is None or not can(
+        db, ctx.user_id, "request.view_own", location=mine["location_code"], department=mine["department_code"]
+    ):
+        raise HTTPException(404, "Material request not found")
+    found = material.listing(db, no=no)
+    if not found:
+        raise HTTPException(404, "Material request not found")
+    shown = _shown(found[0])
+    for line in shown["lines"]:
+        for part in line["supply"]:
+            part.pop("supplier", None)
+    return {**shown, **dict(mine), "purchases": _related_purchases(db, ctx.user_id, [no]).get(no, [])}
 
 
 @router.post("/make")
@@ -259,7 +352,11 @@ def confirm_check(no: str, db: Db, ctx: Store) -> dict[str, Any]:
     from p2p.requests import stock_check  # noqa: PLC0415
 
     try:
-        return stock_check.confirm(db, user(ctx.user_id), _check_id(db, no), tenant=ctx.slug)
+        result = stock_check.confirm(db, user(ctx.user_id), _check_id(db, no), tenant=ctx.slug)
+        mr_no = db.execute(text("select mr_no from stock_check where no = :no"), {"no": no}).scalar_one()
+        return {**result, "next": decision_followup.stock_next(
+            db, mr_no, Reader(db, ctx.user_id), request_nos=result["requests"]
+        )}
     except stock_check.Stale as exc:
         db.rollback()
         raise HTTPException(409, str(exc)) from None

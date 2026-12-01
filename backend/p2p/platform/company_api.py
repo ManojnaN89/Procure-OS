@@ -44,8 +44,13 @@ def state(db: Db, ctx: Ctx) -> dict[str, Any]:
             "slug": row.slug, "name": row.name, "state": row.state, "since": row.state_changed_at.isoformat(),
             "before_suspension": row.state_before_suspension, "banner": company_state.banner(row.state),
         }  # fmt: skip
-    may = any(can_anywhere(db, ctx.user_id, a) for a in READERS)
-    return {**found, "history": company_state.history(ctx.slug) if may else []}
+    history = company_state.history(ctx.slug) if any(can_anywhere(db, ctx.user_id, a) for a in READERS) else []
+    people = (
+        {f"user:{r['user_id']}": r["display_name"] for r in _rows(db, "select user_id, display_name from user_profile")}
+        if history
+        else {}
+    )
+    return {**found, "history": [{**row, "by_name": people.get(str(row["by"]))} for row in history]}
 
 
 @router.get("/readiness")
@@ -104,9 +109,15 @@ def _go_live(db: Session, actor: Actor, args: dict[str, Any], reason: str, apply
 
 @router.post("/cutover/import", dependencies=[ratelimit.limited("upload")])
 async def cutover_files(
-    db: Db, ctx: Loader, files: Annotated[list[UploadFile], File()], dry_run: Annotated[bool, Form()] = True
+    db: Db,
+    ctx: Loader,
+    files: Annotated[list[UploadFile], File()],
+    dry_run: Annotated[bool, Form()] = True,
+    reason: Annotated[str | None, Form()] = None,
 ) -> dict[str, Any]:
     """Check (dry run, the default) or load the open documents: the files of the cutover templates, CSV or Excel."""
+    if not dry_run and reason is not None and not reason.strip():
+        raise HTTPException(422, "a reason is needed")
     with tempfile.TemporaryDirectory() as folder:
         for upload in files:
             name = Path(upload.filename or "").name.lower()
@@ -117,14 +128,22 @@ async def cutover_files(
             if len(data) > MAX_BYTES:
                 raise HTTPException(413, "File is too large")
             (Path(folder) / f"{stem}{suffix}").write_bytes(data)
-        report = cutover_import.import_cutover(db, Path(folder), user_id=ctx.user_id, dry_run=dry_run)
+        report = cutover_import.import_cutover(db, Path(folder), user_id=ctx.user_id, dry_run=dry_run, reason=reason)
     return report.view()
 
 
 @router.get("/cutover/imports")
 def imports(db: Db, ctx: Loader) -> list[dict[str, Any]]:
     return [
-        {**r, "at": r["at"].isoformat()} for r in _rows(db, "select * from cutover_import order by id desc limit 50")
+        {**r, "at": r["at"].isoformat()}
+        for r in _rows(
+            db,
+            "select i.*, p.display_name as imported_by_name, a.reason from cutover_import i "
+            "left join user_profile p on p.user_id = i.imported_by "
+            "left join lateral (select reason from audit_event where entity = 'cutover_import' "
+            "and action = 'cutover.import' and entity_id = i.id::text order by id desc limit 1) a on true "
+            "order by i.id desc limit 50",
+        )
     ]
 
 

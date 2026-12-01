@@ -1,12 +1,5 @@
 /**
- * Plan to RFQ: every open plan line the ERP sent, through the seven stages — ERP sync, MRP run, store check,
- * shortages, purchase request, approval, RFQ. The Stitch layout's weekly matrix becomes one row per plan line (the
- * API gives no week number on a line, so none is invented); each stage cell shows its own state, record and person.
- *
- * A13a kit: .page-header/.page-actions, .kpi, .card, .filter-bar/.chip, .table-wrap > table.data-table, .pill,
- * .doc-no, .stage-strip, UI.kpi/UI.pill/UI.stageStrip/UI.card/UI.emptyState/UI.loadingState/UI.errorState.
- * Read only: everything comes from /api/trace/plan, /api/shortages and /api/rfqs (the tracker endpoint is
- * /api/trace/plan; there is no /api/plan-tracker route).
+ * Plan to RFQ: a worklist and a record of one production order's progress and components.
  */
 const PlanTrackerView = {
   lines: [],
@@ -26,12 +19,14 @@ const PlanTrackerView = {
   stageLink(stage) {
     const route = /^#\/([\w-]+)(?:\/|\?|$)/.exec(stage.href || "")?.[1];
     const permissions = {
-      erp: ["admin.erp"], mrp: ["mrp.run"], "store-check": ["stock.view", "material.manage"],
+      erp: ["admin.erp"], mrp: ["mrp.run"], "store-check": ["material.manage"],
       shortages: ["stock.view"],
+      "material-requests": ["material.manage"], "purchase-orders": ["po.create", "po.send", "po.approve"],
       requisitions: ["request.view", "request.view_own", "request.create", "audit.view"],
       rfqs: ["rfq.create", "rfq.send", "po.approve", "contract.manage", "contract.activate", "audit.view"],
     }[route];
-    return permissions && Auth.can(...permissions) ? stage.href : "";
+    if (permissions && Auth.can(...permissions)) return stage.href;
+    return route === "material-requests" && stage.no && Auth.can("track.view") ? TrackView.href(stage.no) : "";
   },
 
   product(line) {
@@ -52,26 +47,27 @@ const PlanTrackerView = {
     this.record = params.plan || "";
     const links = this.links(false);
     container.innerHTML = `
-      <div class="page-header page-header-row">
+      ${this.record ? "" : `<div class="page-header page-header-row">
         <div>
           <h1>Plan to RFQ</h1>
         </div>
         ${links ? `<div class="page-actions">${links}</div>` : ""}
-      </div>
+      </div>`}
       <div id="ptKpis"></div>
       <div id="ptBody">${UI.loadingState(5, "Loading the plan lines…")}</div>`;
 
+    const host = container.querySelector("#ptBody");
     const canReadStock = typeof Auth !== "undefined" && Auth.can("stock.view");
     const canReadRfqs = typeof Auth !== "undefined" && ["rfq.create", "rfq.send", "po.approve"].some((code) => Auth.can(code));
     const [plan, shortages, rfqs] = await Promise.allSettled([
-      API.getJSON("/api/trace/plan"),
-      canReadStock ? API.getJSON("/api/shortages") : Promise.resolve(null),
-      canReadRfqs ? API.getJSON("/api/rfqs") : Promise.resolve(null),
+      API.getJSON(this.planUrl(this.record)),
+      !this.record && canReadStock ? API.getJSON("/api/shortages") : Promise.resolve(null),
+      !this.record && canReadRfqs ? API.getJSON("/api/rfqs") : Promise.resolve(null),
     ]);
-    if (!document.getElementById("ptBody")) return; // the person has already gone to another page
+    if (!host.isConnected) return;
     if (plan.status !== "fulfilled") {
       const error = plan.reason;
-      document.getElementById("ptBody").innerHTML = error && error.status === 403
+      host.innerHTML = error && error.status === 403
         ? UI.noAccess({ what: "the plan" })
         : UI.errorState({
           title: "The plan could not load",
@@ -80,7 +76,6 @@ const PlanTrackerView = {
       return;
     }
     this.lines = plan.value.lines || [];
-    const host = document.getElementById("ptBody");
     const [items, places] = await Promise.all([
       Master.itemNames(this.lines.filter((line) => !line.item_name || line.item_name === line.item_code).map((line) => line.item_code)),
       Master.placeNames(),
@@ -88,6 +83,10 @@ const PlanTrackerView = {
     if (!host.isConnected) return;
     this.items = items;
     this.places = places;
+    if (this.record) {
+      this.fullPage(host, this.lines[0]);
+      return;
+    }
     this.asOf = plan.value.as_of || "";
     const shortageRows = shortages.status === "fulfilled" && Array.isArray(shortages.value) ? shortages.value : null;
     this.shortages = shortageRows ? shortageRows.length : 0;
@@ -196,7 +195,7 @@ const PlanTrackerView = {
         return {
           key: index, values: { item: line.item_name, quantity: line.qty, due: line.need_by, stage: line.stage_name, owner: line.waiting_on, blocker },
           cells: {
-            item: UI.recordButton(this.product(line), line.plan_no),
+            item: UI.recordButton(this.product(line)) + UI.documentNumber(line.plan_no),
             quantity: Master.qty(line.qty, line.uom), due: UI.date(line.need_by),
             stage: UI.statusChip(line.stage_name || "—", tone),
             owner: UI.tableText(line.waiting_on || stage.who || "—"), blocker: UI.tableText(blocker),
@@ -206,57 +205,134 @@ const PlanTrackerView = {
       }),
     });
     UI.bindTable(box, { onOpen: (key, opener) => this.preview(box, lines[Number(key)], opener) });
-    if (this.record && lines.length === 1) box.insertAdjacentHTML("beforeend", this.trail(lines[0]));
-    this.wireTrace(box);
   },
 
   activeStage(line) {
     return (line.stages || []).find((stage) => stage.key === line.stage) || {};
   },
 
-  trail(line) {
-    return UI.timeline((line.stages || []).map((stage) => ({
+  planUrl(no) {
+    return "/api/trace/plan" + (no ? `?plan_no=${encodeURIComponent(no)}` : "");
+  },
+
+  activity(line) {
+    return (line.stages || []).filter((stage) => stage.at).map((stage) => ({
       title: stage.name || planStageName(stage.key), date: stage.at,
-      detail: [PLAN_STATE_WORDS[stage.state] || stage.state, stage.who, stage.no, UI.displayText(stage.detail)].filter(Boolean).join(" · "),
-    }))) + this.stageActions(line.stages) + `<button type="button" class="btn btn-sm" data-plan-trace="${this.esc(line.plan_no)}">Trace</button>`;
+      detail: [stage.who, stage.no, UI.displayText(stage.detail)].filter(Boolean).join(" · "),
+    }));
   },
 
-  stageActions(stages) {
-    return '<div class="btn-row">' + (stages || []).map((stage) => {
-      const href = this.stageLink(stage);
-      return href ? `<a class="btn btn-sm doc-no" href="${this.esc(href)}">${this.esc(stage.no || stage.action || stage.name || stage.label)}</a>` : "";
-    }).join("") + "</div>";
+  progress(line) {
+    const stages = line.stages || [];
+    const index = stages.findIndex((stage) => stage.key === line.stage);
+    const position = line.state === "done" ? stages.length : Math.max(index + 1, 0);
+    const stage = this.activeStage(line);
+    const label = line.stage_name || "Current stage";
+    return `<div class="u-stack-sm u-mb-3">
+      <strong>${this.esc(label)}</strong>
+      <span class="cell-muted">${this.esc([line.waiting_on || stage.who, line.state === "blocked" && UI.displayText(stage.detail)].filter(Boolean).join(" · "))}</span>
+      ${stages.length ? `<progress class="plan-progress" max="${stages.length}" value="${position}" aria-label="${this.esc(label)}"></progress>` : ""}
+    </div>`;
   },
 
-  wireTrace(root) {
-    root.querySelectorAll("[data-plan-trace]").forEach((button) => button.onclick = async () => {
-      const panel = UI.openPreview(root, {
-        id: "plan-full-trace", title: "Trace", number: button.dataset.planTrace,
-        body: '<div data-plan-trace-view>' + UI.skeletonRows(4, "Plan trace") + '</div>',
-      }, { opener: button });
-      const content = panel.querySelector("[data-plan-trace-view]");
-      try {
-        const chain = await API.getJSON("/api/trace/chain/plan/" + encodeURIComponent(button.dataset.planTrace));
-        if (!panel.isConnected) return;
-        content.innerHTML = UI.timeline((chain.rows || []).map((row) => ({
-          title: row.label, date: row.at, detail: [row.who, PLAN_STATE_WORDS[row.status]].filter(Boolean).join(" · "),
-        }))) + this.stageActions(chain.rows) + '<a class="btn btn-sm" href="#/plan-tracker">Open Plan to RFQ</a>';
-      } catch {
-        if (panel.isConnected) content.innerHTML = UI.emptyState({ title: "Trace unavailable", compact: true });
-      }
+  components(line) {
+    const rows = line.components || [];
+    if (!rows.length) return UI.recordEmpty("No components recorded for this plan line yet.");
+    return UI.dataTable({
+      label: "Components", open: true,
+      columns: [
+        { key: "item", label: "Component" }, { key: "qty", label: "Quantity", numeric: true },
+        { key: "due", label: "Need by" }, { key: "stage", label: "Stage" }, { key: "record", label: "Document" },
+      ],
+      rows: rows.map((row, key) => ({
+        key, values: { ...row, due: row.need_by, record: row.no },
+        cells: {
+          item: UI.recordButton(row.item || "Component", row.item_code), qty: Master.qty(row.qty, row.uom), due: UI.date(row.need_by),
+          stage: UI.statusChip(row.stage, planTone(row.state)),
+          record: row.no ? UI.documentNumber(row.no, { href: this.stageLink(row) }) : "—",
+        },
+      })),
     });
   },
 
-  preview(host, line, opener) {
-    const panel = UI.openPreview(host, {
+  bindComponents(root, line) {
+    UI.bindTable(root.querySelector("[data-plan-components]"), { onOpen: (key) => {
+      const item = line.components[Number(key)];
+      root.querySelector("[data-plan-component]").innerHTML = UI.formSection(item.item || "Component", UI.facts([
+        ["Quantity", Master.qty(item.qty, item.uom)], ["Need by", UI.date(item.need_by)],
+        ["Stage", this.esc(item.stage)], ["Document", item.no ? UI.documentNumber(item.no, { href: this.stageLink(item) }) : "—"],
+      ]));
+    } });
+  },
+
+  recordOptions(line) {
+    const stage = this.activeStage(line);
+    const completed = (line.stages || []).at(-1) || {};
+    const blocked = (line.components || []).filter((row) => row.state === "blocked").length;
+    const next = stage.action || (line.state === "done"
+      ? completed.action || (completed.no ? "Follow the quotation" : "Stores issue the material when needed")
+      : stage.detail || "Follow the current stage");
+    const href = this.stageLink(line.state === "done" ? completed : stage);
+    return {
       id: "plan-preview", title: this.product(line), number: line.plan_no,
       href: "#/plan-tracker?plan=" + encodeURIComponent(line.plan_no),
-      status: UI.statusChip(line.stage_name || "—", line.state === "blocked" ? "blocked" : line.state === "done" ? "done" : "waiting"),
-      facets: [["Owner", this.esc(line.waiting_on || "—")], ["Due", UI.date(line.need_by)],
+      status: UI.statusChip(({ done: "Complete", blocked: "Blocked", waiting: "Waiting", todo: "In progress" })[line.state] || "—", planTone(line.state)),
+      owner: line.waiting_on || stage.who || completed.who || "—", nextStep: UI.displayText(next),
+      facets: [["Due", UI.date(line.need_by)],
         ["Quantity", Master.qty(line.qty, line.uom)],
-        [Labels.term("location"), this.esc(line.location_name || this.places.get(line.location_code) || "—")]],
-      body: this.trail(line),
+        [Labels.term("location"), this.esc(line.location_name || this.places.get(line.location_code) || "—")],
+        ["Blocker", line.state === "blocked" ? this.esc(UI.displayText(stage.detail || "Review required"))
+          : blocked ? this.esc(`${plural(blocked, "component")} to review`) : "—"]],
+      insight: UI.insight({
+        summary: [`Asked ${formatQty(line.qty)} ${UI.unit(line.uom)}`, UI.displayText(stage.detail || completed.detail),
+          UI.date(line.stages?.[0]?.at)].filter(Boolean).join(" · "),
+      }),
+      activity: this.activity(line),
+      footer: href ? `<a class="btn btn-primary" href="${this.esc(href)}">${this.esc({
+        erp: "Open ERP", mrp: "Open MRP", check: "Open stock check", shortage: "Review shortages",
+        request: "Open request", approval: "Open request", rfq: "Open RFQ",
+      }[stage.key || completed.key] || "Open next step")}</a>` : "",
+    };
+  },
+
+  fullPage(host, line) {
+    if (!line) {
+      host.innerHTML = UI.emptyState({ title: "Plan line unavailable", actions: UI.backLink("#/plan-tracker", "Plan to RFQ") });
+      return;
+    }
+    const options = this.recordOptions(line);
+    host.innerHTML = UI.backLink("#/plan-tracker", "Plan to RFQ") + UI.objectHeader({
+      ...options, facets: [["Owner", this.esc(options.owner)], ["Next step", this.esc(options.nextStep)], ...options.facets],
+      actions: options.footer,
+    }) + this.progress(line) + `<div class="suite-record-layout">
+      <div>${UI.formSection("Components", `<div data-plan-components>${this.components(line)}</div><div data-plan-component></div>`)}</div>
+      <div>${options.insight}${UI.formSection("Activity", options.activity.length ? UI.timeline(options.activity) :
+        UI.recordEmpty("No activity recorded."))}</div>
+    </div>`;
+    if (line.components?.length) this.bindComponents(host, line);
+  },
+
+  async preview(host, line, opener) {
+    const panel = UI.openPreview(host, {
+      ...this.recordOptions(line),
+      items: this.progress(line) + '<div data-plan-components>' + UI.skeletonRows(3, "Loading components") + '</div>',
     }, { opener });
-    this.wireTrace(panel);
+    const items = panel.querySelector("[data-plan-components]");
+    try {
+      const data = await API.getJSON(this.planUrl(line.plan_no));
+      if (!items.isConnected) return;
+      const detail = data.lines?.[0];
+      if (!detail) {
+        items.innerHTML = UI.recordEmpty("This plan line is no longer open.");
+        return;
+      }
+      UI.refreshPanel(panel, {
+        ...this.recordOptions(detail),
+        items: this.progress(detail) + `<div data-plan-components>${this.components(detail)}</div><div data-plan-component></div>`,
+      });
+      if (detail.components?.length) this.bindComponents(panel, detail);
+    } catch (error) {
+      if (items.isConnected) items.innerHTML = UI.errorState({ title: "Components unavailable", text: error.detail || "Open the full page to try again." });
+    }
   },
 };

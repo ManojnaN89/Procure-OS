@@ -17,19 +17,21 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from p2p.agents import autonomy, planning
+from p2p.approvals import deputies
+from p2p.approvals import rules as approval_rules
 from p2p.approvals.rules import BUYER_BAND_ERROR, buyer_band, chain_roles
 from p2p.formulas.calendar import business_today
 from p2p.invoices import tolerances as tolerance_versions
 from p2p.masters import supplier_status, suppliers
 from p2p.orders import document
-from p2p.platform import audit, checklist, profiles, readiness, routing, setting_changes, tenants, users
-from p2p.platform.permissions import need_any, require
+from p2p.platform import audit, checklist, company_state, profiles, readiness, routing, setting_changes, tenants, users
+from p2p.platform.permissions import can_anywhere, need_any, require, require_any
 from p2p.platform.rows import rows as _rows
 from p2p.platform.setting_changes import Change
 from p2p.platform.sod import Actor
@@ -237,6 +239,16 @@ POLICIES: dict[str, tuple[str, str, str, str, str, float | None, float | None, t
         "5",
         1,
         60,
+        (),
+    ),
+    "rfq_negotiation_rounds": (
+        "org",
+        "int",
+        "Maximum RFQ negotiation rounds",
+        "Counter-offer rounds a buyer can send per RFQ",
+        "2",
+        0,
+        10,
         (),
     ),
     "rfq_reminder_after_days": (
@@ -581,6 +593,11 @@ POLICIES: dict[str, tuple[str, str, str, str, str, float | None, float | None, t
         None,
         (),
     ),
+    "replenishment_owner": (
+        "app", "email", "Restock recommendation owner",
+        "Work email of the person responsible for restocking. Leave empty to use the storekeeper.",
+        "", None, None, (),
+    ),
     "receiving_buffer_days": (
         "app",
         "int",
@@ -763,9 +780,13 @@ def list_people(db: Db, ctx: PeopleAdmin) -> dict[str, Any]:
         r["email"].lower(): r
         for r in _rows(
             db,
-            "select code, name, designation, department_code, manager_code, email from org_user where email is not null",
+            "select o.code, o.name, o.designation, o.department_code, o.manager_code, m.name as manager_name, o.email "
+            "from org_user o left join org_user m on m.code = o.manager_code where o.email is not null",
         )
     }
+    cover_by_person: dict[str, Rows] = {}
+    for cover in deputies.current(db):
+        cover_by_person.setdefault(cover["from_user"], []).append(cover)
     people = []
     for p in profiles:
         acc = accounts.get(p["user_id"], {"email": None, "active": False})
@@ -797,9 +818,13 @@ def list_people(db: Db, ctx: PeopleAdmin) -> dict[str, Any]:
                     for x in limits
                     if x["user_id"] == p["user_id"]
                 ],
-                "person": {k: person[k] for k in ("code", "name", "designation", "department_code", "manager_code")}
+                "person": {
+                    k: person[k]
+                    for k in ("code", "name", "designation", "department_code", "manager_code", "manager_name")
+                }
                 if person
                 else None,
+                "deputies": cover_by_person.get(person["code"], []) if person else [],
             }
         )
     return {
@@ -810,6 +835,8 @@ def list_people(db: Db, ctx: PeopleAdmin) -> dict[str, Any]:
             "select code, name, designation, department_code from org_user where coalesce(active, true) order by code",
         ),
         "departments": _rows(db, "select code, name, head_user from department order by code"),
+        "locations": _rows(db, "select code, name from location order by name"),
+        "categories": _rows(db, "select code, name from item_category order by name"),
         "documents": ["request", "po", "invoice", "payment_run"],
     }
 
@@ -836,16 +863,18 @@ def add_person(body: NewPerson, db: Db, ctx: PeopleAdmin) -> dict[str, int]:
         )
     except ValueError as exc:
         raise _422(str(exc)) from None
-    _log(
+    change_id = setting_changes.record_applied(
         db,
         user_actor(ctx.user_id),
-        "person",
-        str(uid),
-        None,
-        {"email": body.email.strip().lower(), "role": body.role},
-        reason,
+        tenant=ctx.slug,
+        area="person",
+        key=str(uid),
+        old=None,
+        new={"email": body.email.strip().lower(), "role": body.role},
+        reason=reason,
     )
     db.commit()
+    setting_changes.outbox_send(db, ctx.slug, [change_id])
     return {"user_id": uid}
 
 
@@ -1065,6 +1094,54 @@ def _manager(db: Session, actor: Actor, args: dict[str, Any], reason: str, apply
     return change
 
 
+class DeputyBody(BaseModel):
+    deputy: str
+    start: date
+    end: date
+    covers: list[str] | None = None
+    reason: str | None = None
+
+
+def _deputy_subject(db: Session, user_id: int) -> None:
+    if db.execute(text("select 1 from user_profile where user_id = :i"), {"i": user_id}).first() is None:
+        raise HTTPException(404, "no such person")
+
+
+@router.post("/people/{user_id}/deputies", status_code=201)
+def add_person_deputy(user_id: int, body: DeputyBody, db: Db, ctx: PeopleAdmin) -> dict[str, int]:
+    reason = need_reason(body.reason)
+    _deputy_subject(db, user_id)
+    _not_yourself(user_id, ctx, "set your own deputy here")
+    try:
+        new_id = deputies.name_deputy(
+            db,
+            ctx.slug,
+            user_id,
+            body.deputy,
+            body.start,
+            body.end,
+            reason,
+            covers=body.covers,
+            actor=user_actor(ctx.user_id),
+        )
+    except deputies.DeputyError as exc:
+        raise HTTPException(409, str(exc)) from None
+    return {"id": new_id}
+
+
+@router.delete("/people/{user_id}/deputies/{delegation_id}")
+def remove_person_deputy(
+    user_id: int, delegation_id: int, db: Db, ctx: PeopleAdmin, reason: str = ""
+) -> dict[str, str]:
+    reason = need_reason(reason)
+    _deputy_subject(db, user_id)
+    try:
+        deputies.remove(db, user_id, delegation_id, actor=user_actor(ctx.user_id), tenant=ctx.slug, reason=reason)
+    except deputies.DeputyError as exc:
+        raise HTTPException(404, str(exc)) from None
+    return {"status": "removed"}
+
+
 # ---- what each role may do --------------------------------------------------------------------
 
 
@@ -1258,12 +1335,46 @@ def put_head(code: str, body: HeadBody, db: Db, ctx: RulesAdmin) -> dict[str, An
     return _submit(db, ctx, "department_head", {"code": code, **_args(body)}, reason)
 
 
+@router.put("/locations/{code}/head")
+def put_location_head(code: str, body: HeadBody, db: Db, ctx: RulesAdmin) -> dict[str, Any]:
+    reason = need_reason(reason=body.reason)
+    return _submit(db, ctx, "location_head", {"code": code, **_args(body)}, reason)
+
+
+@router.put("/cost-centres/{code}/owner")
+def put_cost_centre_owner(code: str, body: HeadBody, db: Db, ctx: RulesAdmin) -> dict[str, Any]:
+    reason = need_reason(reason=body.reason)
+    return _submit(db, ctx, "cost_centre_owner", {"code": code, **_args(body)}, reason)
+
+
 @setting_changes.handler("department_head", "admin.rules")
 def _department_head(db: Session, actor: Actor, args: dict[str, Any], reason: str, apply: bool) -> Change:
+    return _change_head(db, actor, args, reason, apply, "department_head")
+
+
+@setting_changes.handler("location_head", "admin.rules")
+def _location_head(db: Session, actor: Actor, args: dict[str, Any], reason: str, apply: bool) -> Change:
+    return _change_head(db, actor, args, reason, apply, "location_head")
+
+
+@setting_changes.handler("cost_centre_owner", "admin.rules")
+def _cost_centre_owner(db: Session, actor: Actor, args: dict[str, Any], reason: str, apply: bool) -> Change:
+    return _change_head(db, actor, args, reason, apply, "cost_centre_owner")
+
+
+HEAD_FIELDS = {
+    "department_head": ("department", "head_user", "head"),
+    "location_head": ("location", "head_user", "head"),
+    "cost_centre_owner": ("cost_centre", "owner_user", "owner"),
+}
+
+
+def _change_head(db: Session, actor: Actor, args: dict[str, Any], reason: str, apply: bool, area: str) -> Change:
     body, code = HeadBody.model_validate(args), str(args["code"])
-    old = db.execute(text("select head_user from department where code = :c"), {"c": code}).first()
+    table, column, role = HEAD_FIELDS[area]
+    old = db.execute(text(f"select {column} from {table} where code = :c"), {"c": code}).first()  # noqa: S608
     if old is None:
-        raise HTTPException(404, "no such department")
+        raise HTTPException(404, f"no such {table.replace('_', ' ')}")
     if (
         db.execute(
             text("select 1 from org_user where code = :c and coalesce(active, true)"), {"c": body.person_code}
@@ -1271,11 +1382,14 @@ def _department_head(db: Session, actor: Actor, args: dict[str, Any], reason: st
         is None
     ):
         raise _422(f"there is no active person {body.person_code}")
-    before, after = {"head_user": old[0]}, {"head_user": body.person_code}
-    change = Change("department_head", code, before, after, {"department": code, "head": body.person_code})
+    before, after = {column: old[0]}, {column: body.person_code}
+    change = Change(area, code, before, after, {table: code, role: body.person_code})
     if apply:
-        db.execute(text("update department set head_user = :p where code = :c"), {"p": body.person_code, "c": code})
-        _log(db, actor, "department_head", code, before, after, reason)
+        db.execute(
+            text(f"update {table} set {column} = :p where code = :c"),  # noqa: S608
+            {"p": body.person_code, "c": code},
+        )
+        _log(db, actor, area, code, before, after, reason)
         db.commit()
     return change
 
@@ -1357,12 +1471,94 @@ def list_approval_rules(db: Db, ctx: RulesAdmin) -> dict[str, Any]:
     today = business_today()
     rules = _rows(db, "select * from approval_rule order by document, rule_code, version")
     documents = sorted({r["document"] for r in rules})
+    try:
+        priority = approval_rules.precedence(db)
+        precedence_problem = []
+    except approval_rules.ApprovalRuleError as exc:
+        priority = ()
+        precedence_problem = [str(exc)]
     return {
         "rules": [_rule_json(r, today) for r in rules],
-        "problems": [p for d in documents for p in coverage_problems(db, d, today)],
+        "problems": [*precedence_problem, *(p for d in documents for p in coverage_problems(db, d, today))],
         "roles": [r[0] for r in db.execute(text("select role from approver_role order by role"))],
         "documents": documents,
+        "precedence": priority,
+        "categories": _rows(db, "select code, name from item_category order by name, code"),
+        "locations": _rows(db, "select code, name from location order by name, code"),
     }
+
+
+@router.get("/approval-rules/preview")
+def preview_approval_rule(
+    db: Db,
+    ctx: RulesAdmin,
+    document: str,
+    value: Annotated[Decimal, Query(ge=0, decimal_places=2)],
+    category: str | None = None,
+    department: str | None = None,
+    location: str | None = None,
+    requester: str | None = None,
+    spend_type: str = "ANY",
+) -> dict[str, Any]:
+    """Resolve a hypothetical document against this company's current approval matrix."""
+    today = business_today()
+    for code, statement, noun in (
+        (category, "select 1 from item_category where code = :code", "category"),
+        (department, "select 1 from department where code = :code", "department"),
+        (location, "select 1 from location where code = :code", "location"),
+    ):
+        if code and code != "ANY" and db.execute(text(statement), {"code": code}).first() is None:
+            raise _422(f"choose a {noun} from this company")
+    people: dict[str, str] = dict(
+        db.execute(text("select code, name from org_user where coalesce(active, true)")).tuples().all()
+    )
+    if requester and requester not in people:
+        raise _422("choose a requester from this company")
+    try:
+        rule = approval_rules.find_rule(
+            db,
+            document,
+            value,
+            today,
+            category=category,
+            department=department,
+            location=location,
+            spend_type=spend_type,
+        )
+        steps = approval_rules.resolve_chain(
+            db, rule.roles, requester=requester, department=department, on_date=today, location=location,
+            sources=rule.sources, eligible=people.__contains__,
+        )  # fmt: skip
+    except approval_rules.ApprovalRuleError as exc:
+        raise _422(str(exc)) from None
+    return {
+        "version": rule.version,
+        "automatic": rule.is_automatic,
+        "steps": [
+            {"role": step.role, "approver": people.get(step.approver), "deputy": people.get(step.delegate or "")}
+            for step in steps
+        ],
+    }
+
+
+class PrecedenceBody(BaseModel):
+    order: list[str]
+    reason: str | None = None
+
+
+@router.put("/approval-rules/precedence")
+def put_approval_precedence(body: PrecedenceBody, db: Db, ctx: RulesAdmin) -> dict[str, Any]:
+    return _submit(db, ctx, "approval_precedence", _args(body), need_reason(body.reason))
+
+
+@setting_changes.handler("approval_precedence", "admin.rules")
+def _approval_precedence(db: Session, actor: Actor, args: dict[str, Any], reason: str, apply: bool) -> Change:
+    body = PrecedenceBody.model_validate(args)
+    if sorted(body.order) != sorted(approval_rules.DIMENSIONS):
+        raise _422("Choose category, department, location and spend type once each.")
+    key = "approval_precedence"
+    old = _stored(db, "org", key) or _stored(db, "app", key) or approval_rules.DEFAULT_PRECEDENCE
+    return _write_policy(db, actor, key, "org", ">".join(body.order), old, reason, apply)
 
 
 class RuleVersion(BaseModel):
@@ -1383,6 +1579,7 @@ class RuleVersion(BaseModel):
 def new_rule_version(body: RuleVersion, db: Db, ctx: RulesAdmin) -> dict[str, Any]:
     """A change to who approves is a new version from a date. Past decisions keep the version they used."""
     reason = need_reason(body.reason)
+    db.execute(text("select pg_advisory_xact_lock(hashtext(:k))"), {"k": f"approval_rules:{body.document}"})
     return _submit(db, ctx, "approval_rule", _args(body), reason)
 
 
@@ -1401,14 +1598,24 @@ def _approval_rule(db: Session, actor: Actor, args: dict[str, Any], reason: str,
     code = body.rule_code
     old: dict[str, Any] | None = None
     if code:
-        latest = db.execute(text("select max(version) from approval_rule where rule_code = :c"), {"c": code}).scalar()
+        latest = db.execute(
+            text(
+                "select version, document, effective_from from approval_rule where rule_code = :c order by version desc limit 1"
+            ),
+            {"c": code},
+        ).first()
         if latest is None:
             raise HTTPException(404, f"there is no rule {code}")
-        version = int(latest) + 1
+        if body.document != latest.document:
+            raise _422("a new version keeps the original document type")
+        if body.effective_from < latest.effective_from:
+            raise _422(f"a new version cannot start before {latest.effective_from:%d %b %Y}")
+        version = int(latest.version) + 1
         old_row = (
             db.execute(
                 text(
-                    "select * from approval_rule where rule_code = :c and effective_from < :f and (effective_to is null or effective_to >= :f)"
+                    "select * from approval_rule where rule_code = :c and effective_from <= :f "
+                    "and (effective_to is null or effective_to >= :f) order by version desc limit 1"
                 ),
                 {"c": code, "f": body.effective_from},
             )
@@ -1489,9 +1696,12 @@ def _validate(
         value = value.replace("\r\n", "\n").strip("\n") + "\n" if value.strip() else ""
         if value and (bad := text_check(value)):
             raise _422(f"{label}: " + "; ".join(bad))
-    elif kind == "list":
+    elif kind in ("list", "domain_list"):
         words = [w.strip().lower() for w in value.split(",") if w.strip()]
-        if not words or not all(LIST_WORD.fullmatch(w) for w in words):
+        if kind == "domain_list":
+            if not words or not all("." in w and len(w) <= 253 and HOST.fullmatch(w) for w in words):
+                raise _422(f"{label}: enter comma-separated domains such as mail.example")
+        elif not words or not all(LIST_WORD.fullmatch(w) for w in words):
             raise _422(f"{label}: a comma-separated list of words like cancelled_cheque, bank_letter")
         value = ",".join(dict.fromkeys(words))
     elif kind == "host":
@@ -1578,12 +1788,14 @@ def list_policies(db: Db, ctx: SettingsAdmin) -> dict[str, Any]:
         }
         for key, (label, _, low, high) in TOLERANCES.items()
     ]  # fmt: skip
+    category_names = dict(db.execute(text("select code, name from item_category order by code")).tuples().all())
     return {
         "settings": settings,
         "tolerances": tolerances,
         "in_force": current.version,
         "versions": [_tolerance_version(v, today, names) for v in tolerance_versions.versions(db)],
-        "categories": ["ANY", *[r[0] for r in db.execute(text("select code from item_category order by code"))]],
+        "categories": ["ANY", *category_names],
+        "category_names": category_names,
     }
 
 
@@ -1591,7 +1803,7 @@ def list_policies(db: Db, ctx: SettingsAdmin) -> dict[str, Any]:
 def list_tolerances(db: Db, ctx: SettingsAdmin) -> dict[str, Any]:
     """The tolerance versions: the one in force, the history and the values of each (task 3.2)."""
     full = list_policies(db, ctx)
-    return {k: full[k] for k in ("tolerances", "in_force", "versions", "categories")}
+    return {k: full[k] for k in ("tolerances", "in_force", "versions", "categories", "category_names")}
 
 
 class PolicyBody(BaseModel):
@@ -1616,7 +1828,18 @@ def _policy(db: Session, actor: Actor, args: dict[str, Any], reason: str, apply:
         choices = _activation_roles(db)
     optional = default == "" and not str(body.value).strip()  # a setting whose default is empty can be emptied again
     check = TEXT_CHECKS.get(key, templates.problems)
-    value = "" if optional else _validate(kind, body.value, low, high, choices, label, check)
+    validation_kind = "domain_list" if key == "public_mail_domains" else kind
+    value = "" if optional else _validate(validation_kind, body.value, low, high, choices, label, check)
+    if key == "replenishment_owner" and value:
+        from p2p.agents.capabilities import active_people  # noqa: PLC0415
+        from p2p.requests.reorder_cards import ACTIONS  # noqa: PLC0415
+
+        tenant = company_state.slug_of_session(db)
+        owner = users.user_id_by_email(tenant, value)
+        if owner is None or owner not in active_people(tenant) or not any(
+            can_anywhere(db, owner, action) for action in ACTIONS
+        ):
+            raise _422(f"{label}: choose an active company user who can manage stock or run replenishment")
     if key in MAILBOXES and value:
         other = next(k for k in MAILBOXES if k != key)
         if _stored(db, "org", other) == value:
@@ -1634,6 +1857,8 @@ def _after_policy(db: Session, key: str, value: str) -> None:
         return
     if key == "auto_store_check" and value == "true":
         request_jobs.schedule_check(tenant)
+    elif key in ("auto_replenishment", "replenishment_owner"):
+        request_jobs.schedule(tenant)
     elif key == "receiving_buffer_days":
         material.check_after(db, tenant, material.all_places(db), why="the receiving buffer changed")
 
@@ -2016,6 +2241,9 @@ def _item_planning(db: Session, actor: Actor, args: dict[str, Any], reason: str,
 
 SetupReader = Annotated[routing.TenantContext, Depends(routing.tenant_context)]
 SETUP_READERS = ("admin.users", "admin.rules", "admin.settings", "audit.view")
+OrganisationReader = Annotated[
+    routing.TenantContext, Depends(require_any(*SETUP_READERS, what="read the company organisation"))
+]
 
 
 def _setup_reader(db: Session, ctx: routing.TenantContext) -> None:
@@ -2025,6 +2253,30 @@ def _setup_reader(db: Session, ctx: routing.TenantContext) -> None:
 
 def _profile_here(db: Session) -> str:
     return str(db.execute(text("select operating_profile from company limit 1")).scalar() or profiles.DEFAULT)
+
+
+@router.get("/company-organisation")
+def get_company_organisation(db: Db, ctx: OrganisationReader) -> dict[str, Rows]:
+    return {
+        "locations": _rows(
+            db,
+            "select l.code, l.name, l.type, l.city, l.head_user, p.name as head_name "
+            "from location l left join org_user p on p.code = l.head_user order by l.name, l.code",
+        ),
+        "departments": _rows(
+            db,
+            "select d.code, d.name, d.head_user, p.name as head_name "
+            "from department d left join org_user p on p.code = d.head_user order by d.name, d.code",
+        ),
+        "cost_centres": _rows(
+            db,
+            "select c.code, c.name, d.name as department_name, l.name as location_name, "
+            "c.active, c.owner_user, p.name as owner_name "
+            "from cost_centre c left join department d on d.code = c.department_code "
+            "left join location l on l.code = c.location_code left join org_user p on p.code = c.owner_user "
+            "order by c.name, c.code",
+        ),
+    }
 
 
 @router.get("/checklist")
@@ -2061,7 +2313,10 @@ def _operating_profile(db: Session, actor: Actor, args: dict[str, Any], reason: 
     known = {p.code for p in profiles.PROFILES}
     if wanted not in known:
         raise _422(f"the profile must be one of {', '.join(sorted(known))}")
-    old = _profile_here(db)
+    company = db.execute(text("select operating_profile from company limit 1")).first()
+    if company is None:
+        raise HTTPException(409, "Load the company master data before changing the operating profile.")
+    old = str(company[0] or profiles.DEFAULT)
     if old == wanted:
         raise HTTPException(409, f"the company is already {profiles.of(wanted).name.lower()}")
     change = Change(

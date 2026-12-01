@@ -24,7 +24,7 @@ const WorkspaceView = {
     AP: { text: "enter a supplier invoice", label: "Open invoices", link: "#/invoices" },
     Finance: { text: "plan the next payment run", label: "Open payments", link: "#/payments" },
     Approver: { text: "look at where the purchases in progress stand", label: "Open the control tower", link: "#/control-tower" },
-    Admin: { text: "review the people, approval chains and policies", label: "Open Admin", link: "/admin/" },
+    Admin: { text: "review the people, approval chains and policies", label: "Open Configuration", link: "#/configuration" },
   },
 
   href(link) {
@@ -134,6 +134,63 @@ const WorkspaceView = {
         ${rows}
         ${waiting.length > 5 ? `<div class="todo-more">and ${plural(waiting.length - 5, "line")} more</div>` : ""}
       </div>`;
+  },
+
+  async restockCards(host) {
+    try {
+      const { items } = await API.getJSON("/api/ai/cards/reorder");
+      if (!host.isConnected || !items.length) return;
+      host.innerHTML = UI.card({ title: "Restock recommendations", body: `<div class="u-stack">${items.map((card) => {
+        const evidence = card.facts.map((fact) => [fact.label, fact.value === null ? "Unavailable" :
+          this.esc(`${fact.value}${fact.unit ? ` ${fact.unit}` : ""}`)]);
+        const track = card.href ? `<p>${UI.documentNumber(card.order_no || card.request_no, { href: card.href })}</p>` : "";
+        return `<div data-restock-card="${this.esc(card.id)}">${UI.aiCard({
+          title: `${card.item} · ${card.location}`,
+          text: this.esc(card.order_no ? "Autopilot ordered this" : card.request_no ? "Restock request ready" : card.advice) + track,
+          evidence: UI.facts(evidence),
+          acceptId: card.can_accept ? `restock-create-${card.id}` : "",
+          acceptLabel: "Create request",
+          dismissId: card.can_accept ? `restock-dismiss-${card.id}` : "",
+        })}</div>`;
+      }).join("")}</div>` });
+      items.filter((card) => card.can_accept).forEach((card) => {
+        const wrap = host.querySelector(`[data-restock-card="${card.id}"]`);
+        const accept = wrap.querySelector(`#restock-create-${card.id}`);
+        const dismiss = wrap.querySelector(`#restock-dismiss-${card.id}`);
+        accept.onclick = () => this.decideRestock(host, wrap, card, "accept");
+        dismiss.onclick = () => this.decideRestock(host, wrap, card, "dismiss");
+      });
+    } catch (error) {
+      if (host.isConnected && error.status !== 403) host.innerHTML = UI.errorState({
+        title: "Restock recommendations could not load", text: "Reload the dashboard to try again.",
+      });
+    }
+  },
+
+  async decideRestock(host, wrap, card, action) {
+    const buttons = [...wrap.querySelectorAll("button")];
+    const retryKey = `restock-${action}-${card.id}-${card.revision}`;
+    buttons.forEach((button) => { button.disabled = true; });
+    wrap.setAttribute("aria-busy", "true");
+    try {
+      const path = `/api/ai/cards/${card.id}/decide`;
+      const response = await Auth.fetch(path, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Idempotency-Key": retryKey },
+        body: JSON.stringify({ revision: card.revision, action }),
+      });
+      if (!response.ok) throw await API.failure(path, response);
+      const result = await response.json();
+      UI.actionToast({ outcome: result.result_ref ? "created as a draft" : "Restock recommendation dismissed",
+        number: result.result_ref, href: result.href });
+      wrap.remove();
+      if (!host.querySelector("[data-restock-card]")) host.remove();
+    } catch (error) {
+      UI.toast(error.detail || "The recommendation could not be updated. Try again.", "error");
+    } finally {
+      wrap.removeAttribute("aria-busy");
+      buttons.forEach((button) => { button.disabled = false; });
+    }
   },
 
   async mount(container, { heading = true, dashboard = false } = {}) {
@@ -250,40 +307,34 @@ const WorkspaceView = {
         : "";
       const title = heading ? `<h2 class="section-title">${viewing ? "Everything in the flow" : "My work"}</h2>` : "";
       if (dashboard) {
-        const columns = [
-          { key: "document", label: "Item" }, { key: "status", label: "Status", width: 175 },
-          { key: "amount", label: "Value", width: 125, numeric: true }, { key: "age", label: "Waiting", width: 126 },
-          { key: "actions", label: "", width: 105, sort: false },
-        ];
-        const table = UI.dataTable({ label: "Needs you now", columns, minWidth: 705, open: true,
-          empty: "No work waiting", emptyActions: next ? `<a class="btn" href="${this.href(next.link)}">${this.esc(next.label)}</a>` : "",
-          rows: rows.map(({ s, r }, key) => {
+        const work = DashKit.workList({ empty: "No work waiting", rows: rows.map(({ s, r }) => {
             const { value, note } = this.rowFacts(r.sub);
             const age = this.ageOf(s, r, ages);
-            const label = this.rowLabel(s, r);
-            return { key, values: { document: label, age }, cells: {
-              document: UI.recordButton(label, r.id && label !== r.id ? r.id : ""),
-              status: (stageChip(this.stageOf(s), "waiting") || UI.statusChip(s.title, "waiting")) + (note ? UI.tableText(note, "cell-muted") : ""),
-              amount: UI.tableText(value || "—", "num"), age: age == null ? "—" : UI.tableText(this.waitingText(age)),
-              actions: rowAction(s, r),
-            } };
-          }),
-        });
+            const href = this.href(r.link);
+            const decision = (decisions?.items || []).find((item) => item.record === r.id || item.link === href);
+            return { record: r.id, item: this.rowLabel(s, r), badge: s.title, reason: note, amount: value, href,
+              due: r.due || r.need_by || r.due_date, time: age == null ? "" : this.waitingText(age), tone: "warning", action: verbFor(s),
+              decisionId: decision?.identity || (decision ? r.id : ""),
+              actionHtml: !viewing && this.isRequestDraft(s, r) ? `<div class="dash-row-action">${rowAction(s, r)}</div>` : "",
+            };
+          }) });
         const figures = open.slice(0, 4).map((s) => ({ label: s.title, value: s.count, href: this.href(s.link) }));
         container.innerHTML = `${figures.length ? UI.kpiStrip(figures) : ""}${UI.card({
           title: "Needs you now", sub: this.esc(plural(total, "item")), cls: "u-mt-3",
           actions: decisions && Number(decisions.total) > 0 ? '<a class="btn btn-sm" href="#/decisions">All decisions</a>' : "",
-          body: `<div data-workspace-table>${table}</div>`,
-        })}${strip}${plan}${notices}`;
-        UI.bindTable(container.querySelector("[data-workspace-table]"), { onOpen: (key, opener) => {
-          const { s, r } = rows[Number(key)];
-          const { value, note } = this.rowFacts(r.sub);
-          UI.openPreview(container, { id: "workspaceRecord", title: this.rowLabel(s, r), number: r.id,
-            status: UI.statusChip(s.title, "waiting"), href: this.href(r.link),
-            facets: [["Value", this.esc(value)], ["Next step", this.esc(verbFor(s))]],
-            body: note ? UI.whyDrawer(this.esc(note)) : "",
-          }, { opener });
-        } });
+          body: `<div class="dash-kit" data-workspace-table>${work}</div>`,
+        })}${DecisionsView.canReadHistory() ? '<div class="dash-kit u-mt-3" data-workspace-history></div>' : ""}${strip}${plan}${notices}`;
+        container.onclick = (event) => DashKit.preview(event, container);
+        const history = container.querySelector("[data-workspace-history]");
+        if (history) {
+          history.innerHTML = DashKit.section({ title: "Decided by me", body: "<div data-decided-dashboard></div>" });
+          const update = () => void DecisionsView.mountHistory(history.querySelector("[data-decided-dashboard]"), { compact: true });
+          const events = new AbortController();
+          container.historyEvents?.abort();
+          container.historyEvents = events;
+          container.addEventListener("decisionchanged", update, { signal: events.signal });
+          update();
+        }
       } else {
         container.innerHTML = `${strip}${title}${step}${empty}${kpis}${tasks}${plan}${notices}`;
       }
@@ -304,11 +355,13 @@ const WorkspaceView = {
           if (note) note.textContent = (res.data && typeof res.data.detail === "string" && res.data.detail) || "The request was not submitted. Try again.";
           return;
         }
-        UI.toast(`${no} is sent for approval.`, "success");
+        UI.actionToast({ number: no, outcome: "submitted", next: res.data.next,
+          detail: res.data.next ? "" : "Open the request to see its current stage",
+          href: Auth.can("track.view") ? TrackView.href(no) : `#/requisitions/${encodeURIComponent(no)}` });
         await this.mount(container, { heading, dashboard });
       }));
     } catch (error) {
-      if (document.body.contains(container)) container.innerHTML = `${heading ? `<h2 class="section-title">My Work</h2>` : ""}${error && error.status === 403 ? UI.noAccess({ what: "your work", error }) : UI.errorState({ title: "Your work could not load", text: "Reload the page; if it still fails, tell your administrator." })}`;
+      if (document.body.contains(container)) container.innerHTML = `${heading ? `<h2 class="section-title">My Work</h2>` : ""}${error && error.status === 403 ? UI.noAccess({ what: "your work" }) : UI.errorState({ title: "Your work could not load", text: "Reload the page; if it still fails, tell your administrator." })}`;
     }
   },
 };

@@ -25,7 +25,7 @@ from p2p.ai_steps.gateway import Gateway
 from p2p.ai_steps.quote_reading import Proposal, QuoteReading, RfqLine
 from p2p.ai_steps.runner import run_step
 from p2p.formulas import sender_auth
-from p2p.formulas.calendar import business_today
+from p2p.formulas.calendar import business_now, business_today
 from p2p.formulas.money import format_qty
 from p2p.formulas.orders import current_gst_rate
 from p2p.formulas.sourcing import is_late
@@ -33,7 +33,7 @@ from p2p.masters.suppliers import registered_sender
 from p2p.orders import quotes
 from p2p.platform import audit, parsing, tasks
 from p2p.platform.sod import Actor
-from p2p.sourcing import closing, service
+from p2p.sourcing import closing, negotiations, service
 
 SERVICE = Actor("service", "quote_reading")
 DECISION_TYPE = "quote.read"
@@ -250,7 +250,7 @@ def _store(
     )
 
 
-def read_reply(db: Session, tenant: str, email_id: int, gateway: Gateway, *, as_of: date) -> int | None:
+def read_reply(db: Session, tenant: str, email_id: int, gateway: Gateway | None, *, as_of: date) -> int | None:
     """Read one incoming email about an RFQ into a draft. Returns the draft's id, or None if there is nothing to do."""
     mail = (
         db.execute(
@@ -282,6 +282,11 @@ def read_reply(db: Session, tenant: str, email_id: int, gateway: Gateway, *, as_
     if problem is not None:  # D53: an unknown or failed sender is a case for the buyer, never read by a model
         return _not_read(db, tenant, rfq_no, email_id, sender.supplier, problem, sender_task=True)
     supplier = str(sender.supplier)
+    round_match = negotiations.ROUND_SUBJECT.search(mail["subject"] or "")
+    if round_match:
+        return _counter_offer_reply(db, tenant, rfq_no, mail, sender, auth, int(round_match[1]))
+    if gateway is None:
+        return None
     if rfq[0] != "sent":
         return _not_read(
             db, tenant, rfq_no, email_id, supplier, f"{rfq_no} is {rfq[0]}; it is no longer collecting quotes"
@@ -382,6 +387,64 @@ def read_reply(db: Session, tenant: str, email_id: int, gateway: Gateway, *, as_
         )
     _maybe_apply(db, tenant, draft, reading, proposal, as_of, str(auth.get("verdict")))
     return draft
+
+
+def is_counter_offer_reply(db: Session, email_id: int) -> bool:
+    subject = db.execute(
+        text("select subject from email_message where id = :i and direction = 'in' and linked_type = 'rfq'"),
+        {"i": email_id},
+    ).scalar()
+    return bool(subject and negotiations.ROUND_SUBJECT.search(subject))
+
+
+def _counter_offer_reply(
+    db: Session,
+    tenant: str,
+    no: str,
+    mail: Any,
+    sender: Sender,
+    auth: dict[str, Any],
+    number: int,
+) -> int | None:
+    email_id = int(mail["id"])
+    if auth.get("verdict") != sender_auth.PASS or sender.contact_id is None or sender.supplier is None:
+        return _not_read(
+            db,
+            tenant,
+            no,
+            email_id,
+            sender.supplier,
+            "The counter-offer reply needs an authenticated, registered sender",
+            sender_task=True,
+        )
+    offer_id = db.execute(
+        text("select id from rfq_counter_offer where rfq_no = :n and supplier_code = :s and round = :r"),
+        {"n": no, "s": sender.supplier, "r": number},
+    ).scalar()
+    if offer_id is None:
+        return _not_read(db, tenant, no, email_id, sender.supplier, "This supplier was not sent that counter-offer")
+    try:
+        quote_no = negotiations.respond(
+            db,
+            no,
+            sender.supplier,
+            offer_id,
+            negotiations.email_answer(mail["body_text"] or ""),
+            Actor("service", f"supplier-email:{sender.contact_id}"),
+            business_now(),
+            address=sender.address,
+            contact=sender.contact_id,
+            email_id=email_id,
+            auth=auth,
+            received_on=mail["received_on"],
+        )
+    except (negotiations.NegotiationError, quotes.QuoteError) as exc:
+        db.rollback()
+        return _not_read(db, tenant, no, email_id, sender.supplier, str(exc))
+    db.commit()
+    if quote_no:
+        quotes.after_portal_quote(db, no)
+    return None
 
 
 def _not_read(

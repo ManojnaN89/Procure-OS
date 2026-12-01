@@ -3,10 +3,11 @@
 from collections.abc import Callable, Coroutine
 from datetime import date
 from typing import Annotated, Any, Literal
+from urllib.parse import quote, urlencode
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, Field, PositiveInt, ValidationError
 from sqlalchemy.orm import Session
@@ -15,7 +16,8 @@ from starlette.datastructures import FormData, UploadFile
 
 from p2p.formulas.calendar import IST, business_now
 from p2p.masters import suppliers
-from p2p.platform import email_inbox, permissions, quote_api, routing
+from p2p.orders import quotes
+from p2p.platform import email_inbox, permissions, quote_api, routing, signing
 from p2p.platform.email_inbox_api import Before, Search
 from p2p.platform.sod import user
 from p2p.platform.supplier_portal_auth import (
@@ -31,7 +33,7 @@ from p2p.platform.supplier_portal_auth import (
     policy_for,
     verify_code,
 )
-from p2p.sourcing import quote_sources
+from p2p.sourcing import negotiations, quote_sources
 from p2p.suppliers import portal, portal_dashboard, portal_details, portal_quotes
 
 NO_STORE = {"Cache-Control": "no-store"}
@@ -153,8 +155,70 @@ def rfqs(ctx: Ctx, after_id: After = 0, limit: int | None = None) -> dict[str, A
 
 @external.get("/rfqs/{no}")
 def rfq(no: str, ctx: Ctx) -> dict[str, Any]:
-    detail = portal.rfq(ctx, no, business_now())
-    return {**detail, "quote": portal_quotes.for_rfq(ctx, no)}
+    now = business_now()
+    detail = portal.rfq(ctx, no, now)
+    offers = negotiations.history(ctx.db, no, now.date(), supplier=ctx.supplier)
+    return {**detail, "quote": portal_quotes.for_rfq(ctx, no), "counter_offers": offers}
+
+
+@external.get("/counter-offer/{token}", response_class=RedirectResponse)
+def open_counter_offer(token: str) -> RedirectResponse:
+    try:
+        company, supplier, no, _, expiry = negotiations.LINK.read(token)
+        if date.fromisoformat(expiry) < business_now().date():
+            raise HTTPException(410, "This counter-offer link has expired.")
+    except (signing.SignatureError, ValueError, TypeError):
+        raise HTTPException(404, "Counter-offer not found.") from None
+    hints = urlencode({"company": company, "supplier": supplier})
+    return RedirectResponse(f"/portal.html?{hints}#/rfqs/{quote(no, safe='')}", status_code=303)
+
+
+@external.post("/rfqs/{no}/viewed", status_code=204)
+def view_rfq(no: str, ctx: Ctx) -> Response:
+    portal.rfq_row(ctx, no)
+    negotiations.mark_viewed(ctx.db, no, ctx.supplier, ctx.actor, business_now())
+    ctx.db.commit()
+    return Response(status_code=204)
+
+
+@external.post("/rfqs/{no}/counter-offers/{offer_id}/respond")
+def respond_to_counter_offer(
+    no: str,
+    offer_id: int,
+    body: negotiations.Answer,
+    ctx: Ctx,
+    key: Key,
+) -> dict[str, Any]:
+    portal.rfq_row(ctx, no)
+
+    def respond() -> dict[str, Any]:
+        try:
+            quote_no = negotiations.respond(
+                ctx.db,
+                no,
+                ctx.supplier,
+                offer_id,
+                body,
+                ctx.actor,
+                business_now(),
+                address=ctx.email,
+                contact=ctx.contact_id,
+            )
+        except negotiations.NegotiationError as exc:
+            raise HTTPException(exc.status, str(exc)) from None
+        return {"quote_no": quote_no, "response": body.action}
+
+    result = portal.replay(
+        ctx.db,
+        ctx.actor,
+        f"counter-offer/{no}/{offer_id}",
+        key,
+        body.model_dump(mode="json"),
+        respond,
+    )
+    if result["quote_no"]:
+        quotes.after_portal_quote(ctx.db, no)
+    return result
 
 
 @external.get("/rfqs/{no}/quotes/{quote_no}/source")

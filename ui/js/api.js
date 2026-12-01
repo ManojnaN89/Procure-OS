@@ -104,7 +104,7 @@ const API = {
     const files = [...formData.values()].filter((value) => value instanceof File && value.name);
     return this.uploadFiles(files, () => this.postForm(path, formData), options);
   },
-  async uploadFiles(files, send, { inputs, buttons, success, problem } = {}) {
+  async uploadFiles(files, send, { inputs, buttons, success, problem, href } = {}) {
     const done = UI.uploadProgress(files, { inputs, buttons });
     let result;
     try { result = await send(); }
@@ -115,8 +115,8 @@ const API = {
     const detail = result.data?.detail;
     const error = result.ok ? problem?.(result.data) :
       (typeof detail === "string" ? detail : detail?.message || detail?.[0]?.msg) || "Upload failed.";
-    if (error) UI.toast(`${names}: ${error}`, "error");
-    else UI.toast(`${names} ${success?.(result.data) || "uploaded"}`, "success");
+    if (error) UI.toast(`${names}: ${error}`, "error", href);
+    else if (success !== false) UI.toast(`${names} ${success?.(result.data) || "uploaded"}`, "success", href);
     return result;
   },
   demandUpload(kind, form, options, dryRun = false) {

@@ -340,6 +340,82 @@ a.topbar-place:hover { background: var(--color-hover); color: var(--color-text);
 .doc-main > :empty, .doc-side > :empty { display: none; }
 @media (max-width: 1180px) { .doc-layout { grid-template-columns: minmax(0, 1fr); } }
 
+.req-object-layout { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); }
+.req-object-layout .doc-side > .suite-insight { margin: 0; }
+.req-approval-line { margin: 0 0 var(--space-2); }
+.req-detail-section, .req-budget {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+}
+.req-detail-section > summary, .req-budget > summary {
+  cursor: pointer;
+  min-height: 32px;
+  padding: var(--space-2) var(--space-3);
+}
+.req-detail-section > summary { color: var(--color-link); font-weight: var(--weight-semibold); }
+.req-budget > summary { display: flex; justify-content: space-between; align-items: baseline; gap: var(--space-3); }
+.req-budget summary::-webkit-details-marker { display: none; }
+.req-details-label { color: var(--color-link); font-weight: var(--weight-semibold); white-space: nowrap; }
+.req-detail-content { padding: 0 var(--space-3) var(--space-3); }
+.req-budget-account { padding-block-start: var(--space-2); border-top: 1px solid var(--color-border); }
+.req-budget-account + .req-budget-account { margin-block-start: var(--space-2); }
+.req-related { display: grid; gap: var(--space-2); margin: 0; padding: 0; list-style: none; }
+.req-related > li { display: flex; align-items: baseline; flex-wrap: wrap; gap: var(--space-1) var(--space-2); }
+.req-item-detail > td { cursor: auto; background: var(--color-surface-muted); }
+.req-item-sheet { padding: var(--space-2) var(--space-3); overflow-wrap: anywhere; }
+.req-item-sheet .facts-stack {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 135px), 1fr));
+  gap: var(--space-2) var(--space-3);
+}
+[data-mr-item] { cursor: pointer; }
+#requestEntry { overflow: visible; }
+.req-entry-fields { display: grid; grid-template-columns: minmax(0, 3fr) minmax(100px, 1fr) auto; gap: var(--space-2); align-items: start; }
+.req-entry-labels { padding-block-end: var(--space-2); }
+.req-picker { min-width: 0; position: relative; }
+.req-picker-options {
+  position: absolute;
+  z-index: 5;
+  inset-inline: 0;
+  top: 100%;
+  max-height: 240px;
+  overflow: auto;
+  margin: var(--space-1) 0 0;
+  padding: var(--space-1);
+  list-style: none;
+  background: var(--color-surface-raised);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-md);
+}
+.req-picker-options li { display: flex; justify-content: space-between; gap: var(--space-2); padding: var(--space-2); min-height: 32px; }
+.req-picker-options [role="option"] { cursor: pointer; }
+.req-picker-options [role="option"]:hover, .req-picker-options [aria-selected="true"] { background: var(--color-selected); }
+.req-picker-options small { color: var(--color-text-secondary); }
+.req-quantity { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--space-1); }
+.req-quantity .field-error { grid-column: 1 / -1; grid-row: 2; }
+.req-remove { min-height: 32px; min-width: 32px; }
+.req-remove:hover { color: var(--color-danger-text); }
+.req-row-controls { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); }
+.req-form-footer {
+  position: sticky;
+  bottom: 0;
+  z-index: 3;
+  padding: var(--space-2) var(--space-3);
+  background: var(--color-surface);
+  border-top: 1px solid var(--color-border);
+  border-radius: 0 0 var(--radius-md) var(--radius-md);
+}
+.req-form-footer .note-line:empty { display: none; }
+@media (max-width: 1030px) { .req-object-layout { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 600px) {
+  .req-picker-options li, .req-remove { min-height: 44px; }
+  .req-picker-options li { flex-wrap: wrap; }
+  .req-remove { min-width: 44px; }
+  .req-form-footer .btn { min-height: 44px; }
+}
+
 .two-col { display: grid; grid-template-columns: 1.3fr 1fr; gap: var(--space-4); }
 .section-title {
   font-size: var(--type-h3); font-weight: var(--weight-semibold); color: var(--color-text);

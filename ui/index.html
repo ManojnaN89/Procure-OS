@@ -1,4 +1,4 @@
-﻿<!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8" />
@@ -108,7 +108,7 @@
             <a class="user-menu-item" role="menuitem" href="#/settings" id="settingsBtn"><i class="ti ti-settings" aria-hidden="true"></i>My settings</a>
             <a class="user-menu-item" role="menuitem" href="#/help"><i class="ti ti-help" aria-hidden="true"></i>Help</a>
             <button type="button" class="user-menu-item" role="menuitem" id="themeBtn"></button>
-            <a class="user-menu-item" role="menuitem" id="adminLink" href="/admin/" style="display:none;"><i class="ti ti-shield-lock" aria-hidden="true"></i>Admin</a>
+            <a class="user-menu-item" role="menuitem" id="adminLink" href="#/configuration" style="display:none;"><i class="ti ti-settings" aria-hidden="true"></i>Configuration</a>
             <div class="user-menu-sep"></div>
             <button type="button" class="user-menu-item" role="menuitem" id="signOutBtn"><i class="ti ti-logout" aria-hidden="true"></i>Sign out</button>
           </div>
@@ -147,8 +147,17 @@
         <span data-route="vendors" data-needs="supplier.view supplier.propose supplier.documents supplier.activate supplier.verify_bank"></span>
         <span data-route="locations" data-needs="master.view"></span>
         <span data-route="erp" data-needs="admin.erp"></span>
-        <span data-route="settings" data-needs="admin.settings"></span>
-        <span data-route="setup" data-needs="admin.users admin.rules admin.settings audit.view"></span>
+        <span data-route="configuration-company" data-needs="admin.users admin.rules admin.settings audit.view"></span>
+        <span data-route="configuration-people" data-needs="admin.users"></span>
+        <span data-route="configuration-approvals" data-needs="admin.rules"></span>
+        <span data-route="configuration-buying" data-needs="admin.rules"></span>
+        <span data-route="configuration-ai-models" data-needs="admin.settings"></span>
+        <span data-route="configuration-policies" data-needs="admin.settings"></span>
+        <span data-route="configuration-automation" data-needs="admin.settings audit.view"></span>
+        <span data-route="configuration-go-live" data-needs="admin.users admin.rules admin.settings audit.view company.cutover"></span>
+        <span data-route="audit-rule-decisions" data-needs="audit.view"></span>
+        <span data-route="audit-model-calls" data-needs="audit.view"></span>
+        <span data-route="audit-agent-runs" data-needs="audit.view"></span>
         <span data-route="procurement-overview" data-needs="request.approve po.approve"></span>
         <span data-route="report-spend" data-needs="reports.view"></span>
         <span data-route="report-savings" data-needs="reports.view"></span>
@@ -286,6 +295,11 @@
 <script src="js/views/trail-page.js"></script>
 <script src="js/views/guide-me.js"></script>
 <script src="js/views/settings-page.js"></script>
+<script src="js/views/configuration-shared.js"></script>
+<script src="js/views/configuration-company.js"></script>
+<script src="js/views/configuration-people.js"></script>
+<script src="js/views/configuration-policies.js"></script>
+<script src="js/views/configuration-ai-models.js"></script>
 <script src="js/views/setup.js"></script>
 <script src="js/views/notification-history.js"></script>
 <script src="js/inbox.js"></script>
@@ -293,7 +307,16 @@
 <script src="js/views/track.js"></script>
 <script src="js/views/observation.js"></script>
 <script src="js/views/reports.js"></script>
+<script src="js/views/work-recommendations.js"></script>
 <script src="js/router.js"></script>
+<script src="js/views/config-rule-form.js"></script>
+<script src="js/views/config-approvals.js"></script>
+<script src="js/views/config-buying.js"></script>
+<script src="js/views/config-automation.js"></script>
+<script src="js/views/audit-list.js"></script>
+<script src="js/views/audit-rule-decisions.js"></script>
+<script src="js/views/audit-model-calls.js"></script>
+<script src="js/views/audit-agent-runs.js"></script>
 <!-- These bundles register their views when present. The shell and workspace can run on their own. -->
 <script src="js/views/dash-ops.js"></script>
 <script src="js/views/dash-buy.js"></script>

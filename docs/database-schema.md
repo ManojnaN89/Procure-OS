@@ -31,7 +31,7 @@ Reading a line: `name*` is part of the primary key, `name?` may be empty, then t
 
 ## Tenant database (one per company)
 
-250 tables.
+252 tables.
 
 **accounting_export** · id* bigint, period text, format text, vouchers int, debit num, credit num, content text, file_hash text, made_by text, made_at timestamptz
 
@@ -56,6 +56,8 @@ Reading a line: `name*` is part of the primary key, `name?` may be empty, then t
 **ai_feed_entry** · id* bigint, source_key text, source_kind text, capability text, case_key text, subject_type text, subject_ref text, subject_version? text, occurred_at timestamptz, outcome text, scope_refs jsonb, why text, fact_refs jsonb, recommendation_id? bigint, run_id? int, undo_ref? text, undo_deadline? timestamptz
 
 **ai_forecast_snapshot** · id* bigint, location_code text, item_code text, target_month date, source_series jsonb, facts jsonb, basis text, rule_revision int, recommendation_id bigint
+
+**ai_model_config** · kind* text, name* text, credential? text, key_suffix? text, route? jsonb
 
 **ai_mutation_receipt** · actor_id* int, path* text, request_key* text, body_hash text, response jsonb
 
@@ -105,7 +107,7 @@ Reading a line: `name*` is part of the primary key, `name?` may be empty, then t
 
 **autopilot_supplier_answer** · po_no* text, po_version* int, source* text, source_ref* text, result jsonb
 
-**award** · rfq_no text, rfq_line_no int, supplier_code text, quote_no text, qty num, price num, reason? text, overridden bool, by_user? text, at timestamptz, split bool, selection_rule? text, conditional bool, lapsed_at? timestamptz, lapse_reason? text, awarded_on? date, id* bigint, status text, decision_id? bigint
+**award** · rfq_no text, rfq_line_no int, supplier_code text, quote_no text, qty num, price num, reason? text, overridden bool, by_user? text, at timestamptz, split bool, selection_rule? text, conditional bool, lapsed_at? timestamptz, lapse_reason? text, awarded_on? date, id* bigint, status text, decision_id? bigint, first_quote_price? num, negotiation_saving? num
 
 **award_decision** · id* bigint, rfq_no text, round int, status text, proposed_by text, proposed_at timestamptz, reason? text, value_taxable num, cgst num, sgst num, igst num, value_total num, rule_code? text, rule_version? int, approver? text, delegate? text, proposal_id? bigint, recommendation_id? int, regret_notes bool, note? text, note_source? text, decided_by? text, decided_at? timestamptz, decision_note? text
 
@@ -283,7 +285,7 @@ Reading a line: `name*` is part of the primary key, `name?` may be empty, then t
 
 **model_cache** · request_hash* text, response jsonb, created_at timestamptz
 
-**model_call** · id* bigint, at timestamptz, step text, provider? text, model? text, prompt_version? text, tokens_in int, tokens_out int, cost_usd num, ms int, attempts int, outcome text, error? text, request_hash? text, masked? jsonb, run_id? int, capability? text, user_id? int, workflow_id? int, entity? text, entity_id? text
+**model_call** · id* bigint, at timestamptz, step text, provider? text, model? text, prompt_version? text, tokens_in int, tokens_out int, cost_usd num, ms int, attempts int, outcome text, error? text, request_hash? text, masked? jsonb, run_id? int, capability? text, user_id? int, workflow_id? int, entity? text, entity_id? text, provider_attempts? jsonb
 
 **mrp_exception** · id* bigint, run_id bigint, line_no int, item_code text, location text, source_ref text, kind text, qty num, uom text, current_due_on date, target_due_on? date, firm bool, inside_fence bool, policy_revision bigint
 
@@ -419,9 +421,11 @@ Reading a line: `name*` is part of the primary key, `name?` may be empty, then t
 
 **rfq** · no* text, buyer? text, request_no? text, category_code? text, created_at timestamptz, due_date date, type text, delivery_terms? text, payment_terms_proposed? text, status text, sent_at? timestamptz, proposal_id? bigint, note? text, min_quotes? int, min_quotes_rule? text, delivery_location? text, kind text, period_from? date, period_to? date, review_task_id? int, confirmed_by? int, confirmed_at? timestamptz, confirmed_via? text, legal_entity_code? text, autopilot_policy_revision? int, autopilot_cutoff? timestamptz, autopilot_closed_at? timestamptz, autopilot_recommendation_id? int, portal_id bigint
 
+**rfq_counter_offer** · id* bigint, rfq_no text, supplier_code text, round int, base_quote_no text, targets jsonb, sent_by text, sent_at timestamptz, reply_by date, final_round bool, note text, response? text, responded_at? timestamptz, response_quote_no? text, response_email_id? bigint
+
 **rfq_line** · rfq_no* text, line_no* int, request_no? text, request_line_no? int, item_code? text, description? text, qty num, uom? text, need_by? date, period_line_id? bigint
 
-**rfq_supplier** · rfq_no* text, supplier_code* text, email? text, invited_at? timestamptz, send_error? text, reminders_sent int, responded_at? timestamptz, declined bool, decline_reason? text, last_reminded_at? timestamptz, invited_by? text, message_id? text
+**rfq_supplier** · rfq_no* text, supplier_code* text, email? text, invited_at? timestamptz, send_error? text, reminders_sent int, responded_at? timestamptz, declined bool, decline_reason? text, last_reminded_at? timestamptz, invited_by? text, message_id? text, viewed_at? timestamptz
 
 **role_permission** · role* text, action* text
 

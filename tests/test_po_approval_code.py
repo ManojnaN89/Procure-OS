@@ -91,7 +91,8 @@ def test_an_order_above_the_limit_needs_the_approvers_code_and_it_works_once(
 
     done = _approve(tiers, po, logins["director"], version=1, code=code)
 
-    assert done.status_code == 200 and done.json() == {"status": "approved"}
+    assert done.status_code == 200 and done.json()["status"] == "approved"
+    assert done.json()["next"]["stage"] == "dispatch"
     tiers.rollback()
     after = tiers.execute(
         text("select after from audit_event where action = 'po.approve' and entity_id = :n"), {"n": po}
@@ -133,7 +134,7 @@ def test_rejecting_needs_no_code_and_an_order_at_the_limit_needs_none(
 
     rejected = client.post(f"/api/purchase-orders/{po}/reject", json={"reason": "Too many", "version": 1}, headers=head)
 
-    assert rejected.status_code == 200 and rejected.json() == {"status": "cancelled"}
+    assert rejected.status_code == 200 and rejected.json()["status"] == "cancelled"
     # an order of 1,28,148.00 in the procurement head's band: no code, and none can be asked for
     small = _order(tiers, "R-C3", "RM-01", "167", "650")  # 1,08,550.00 + 19,539.00 = 1,28,089.00
     tiers.rollback()
@@ -144,7 +145,7 @@ def test_rejecting_needs_no_code_and_an_order_at_the_limit_needs_none(
         f"{small} needs no code: it is not above ₹ 5,00,000.00"
     )
     assert codes == []
-    assert _approve(tiers, small, logins["procurement"]).json() == {"status": "approved"}
+    assert _approve(tiers, small, logins["procurement"]).json()["status"] == "approved"
 
 
 def test_only_the_person_whose_turn_it_is_gets_a_code_and_a_deputy_gets_their_own(

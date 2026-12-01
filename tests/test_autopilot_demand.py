@@ -10,13 +10,64 @@ from fastapi.testclient import TestClient
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 from test_consolidation_confirm import _jobs, _proposal, shop  # noqa: F401 - fixture
-from test_sourcing import db  # noqa: F401 - fixture
+from test_sourcing import _headers, _request, db  # noqa: F401 - fixture
 
-from p2p.agents import autopilot
+from p2p.agents import autopilot, recommendations
+from p2p.main import app as main_app
 from p2p.platform import audit, autopilot_demand_api, routing, ui_api, users
 from p2p.requests import demand_list
 
 D = Decimal
+
+
+def test_request_detail_returns_the_current_need_check_for_linked_demand(db: Session) -> None:
+    # Given a request with a checked source demand line.
+    no = _request(db, "REQ-QA-1", [("A", "10", None, "C1")])
+    demand = demand_list.record(
+        db,
+        audit.SYSTEM,
+        kind="reorder_point",
+        system="synthetic",
+        ref="QA-1",
+        line="1",
+        item="A",
+        uom="NOS",
+        qty=D(10),
+        need_by=date(2026, 11, 20),
+        location="WH-BLR",
+    )
+    demand_list.link(db, audit.SYSTEM, demand, "request", no, "1", "request", D(10))
+    recommendation_id = recommendations.record(
+        db,
+        capability="test",
+        kind="need_check",
+        business_key="QA-1",
+        summary="No need check flags",
+        evidence=[{"fact": "QA-1"}],
+        engine_figures={"revision": 1, "policy_revision": 2, "flags": []},
+        actor=audit.SYSTEM,
+    )
+    first_seen = db.execute(
+        text("update autopilot_demand_line set recommendation_id = :r where id = :d returning first_seen_at"),
+        {"r": recommendation_id, "d": demand},
+    ).scalar_one()
+    db.commit()
+    buyer = users.create_user(db.info["slug"], "qa-buyer@x.example", "synthetic test phrase", "Buyer", "Buyer")
+
+    # When the buyer opens the request.
+    response = TestClient(main_app).get(f"/api/requisitions/{no}", headers=_headers(db.info["slug"], buyer, "Buyer"))
+
+    # Then the current check keeps its existing API fields.
+    assert response.status_code == 200, response.text
+    assert response.json()["lines"][0]["need_why"] == [
+        {
+            "outcome": "Go",
+            "rule": "Need check v2",
+            "reasons": ["No need check flags"],
+            "source_kind": "reorder_point",
+            "created_at": first_seen.isoformat(),
+        }
+    ]
 
 
 @pytest.mark.parametrize(

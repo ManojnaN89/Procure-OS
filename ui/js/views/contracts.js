@@ -126,7 +126,44 @@ const ContractsView = {
       UI.fieldError(field);
       values[field.name] = date;
     }
+    const item = form.elements.item_code;
+    if (item?.dataset.selectedCode) values.item_code = item.dataset.selectedCode;
     return values;
+  },
+
+  itemPicker() {
+    return Auth.can("master.view") ? `<div class="req-picker"><label>Item<input name="item_code" autocomplete="off" required></label>
+      <ul class="req-picker-options" hidden></ul></div>` : '<label>Item code<input name="item_code" required></label>';
+  },
+
+  wireItemPicker(form) {
+    const list = form.querySelector(".req-picker-options");
+    if (!list) return;
+    const input = form.elements.item_code;
+    let matches = [];
+    const refresh = UI.bindTypeAhead(input, list, () => matches);
+    input.addEventListener("input", () => {
+      const picked = matches.find((option) => option.label === input.value);
+      if (picked) {
+        input.dataset.selectedCode = picked.code;
+        if (form.elements.uom && !form.elements.uom.value) form.elements.uom.value = picked.unit;
+      } else {
+        delete input.dataset.selectedCode;
+      }
+    });
+    UI.bindSearch(input, async (query, { isCurrent }) => {
+      if (!query || input.dataset.selectedCode) return;
+      try {
+        const data = await API.getJSON(`/api/masters/items?size=20&search=${encodeURIComponent(query)}`);
+        if (!input.isConnected || !isCurrent()) return;
+        matches = data.items.map((item) => ({ label: `${item.name} (${item.code})`, detail: UI.unit(item.purchase_uom || item.base_uom),
+          code: item.code, unit: item.purchase_uom || item.base_uom }));
+        UI.fieldError(input);
+        refresh();
+      } catch {
+        if (input.isConnected && isCurrent()) UI.fieldError(input, "Item search could not load. Enter the item code or try again.");
+      }
+    });
   },
 
   backLink() {
@@ -136,7 +173,7 @@ const ContractsView = {
   async render(container, params) {
     await Labels.load();
     if (params && params.id) return this.detail(container, masterCode(params.id));
-    if (Router.context?.tab?.key === "market-prices" || params?.tab === "market") return this.renderMarket(container);
+    if (Router.context?.tab?.key === "market-prices" || params?.tab === "market") return this.renderMarket(container, params?.benchmark);
     return this.list(container, params?.search);
   },
 
@@ -146,7 +183,7 @@ const ContractsView = {
       <div class="page-header page-header-row">
         <h1>Contracts</h1>
         <div class="page-actions">
-          ${Router.context?.menu?.key === "supplier-management" ? "" : '<a class="btn btn-sm" href="#/contracts?tab=market">Market prices</a>'}
+          ${Router.context?.menu?.key !== "supplier-management" && this.may("price.view") ? '<a class="btn btn-sm" href="#/contracts?tab=market">Market prices</a>' : ""}
           ${this.may("contract.manage") ? '<button type="button" class="btn btn-primary" id="newContractBtn">Store contract</button>' : ""}
         </div>
       </div>
@@ -165,9 +202,9 @@ const ContractsView = {
       container.querySelector("#contractSummary").textContent =
         `${plural(rows.length, "contract")} · ${plural(rows.filter((row) => row.status === "active").length, "active contract")}`;
       wrap.innerHTML = UI.dataTable({
-        label: "Contracts", open: true, minWidth: 960,
+        label: "Contracts", open: true, minWidth: 790,
         columns: [
-          { key: "contract", label: "Contract" }, { key: "ref", label: "Reference", width: 153 },
+          { key: "contract", label: "Contract" },
           { key: "supplier", label: "Supplier", width: 202 },
           { key: "status", label: "Status", width: 103 },
           { key: "ceiling", label: "Ceiling ex. GST", numeric: true, width: 145 },
@@ -179,7 +216,7 @@ const ContractsView = {
           key: contract.id,
           values: { ceiling: contract.value, used: contract.used, remaining: contract.remaining, end: contract.end_date },
           cells: {
-            contract: UI.recordButton(contract.title), ref: `<span class="doc-no">${this.esc(contract.id)}</span>`,
+            contract: UI.recordButton(UI.documentInfo(contract.id) ? contract.id : contract.title),
             supplier: UI.tableText(contract.vendor?.name || "—"), status: this.statusPill(contract.status),
             ceiling: UI.wholeMoney(contract.value), used: UI.wholeMoney(contract.used), remaining: UI.wholeMoney(contract.remaining),
             end: UI.date(contract.end_date),
@@ -198,27 +235,122 @@ const ContractsView = {
     }
   },
 
-  previewContract(contract, opener, table) {
+  async previewContract(contract, opener, table) {
     const host = document.getElementById("contractPreview");
-    if (!host || host.firstElementChild) return;
+    if (!contract || !host || host.firstElementChild) return;
+    const href = this.href(contract.id);
     table.select(contract.id);
-    UI.openPreview(host, {
-      id: "contractListPanel", title: contract.title, number: contract.id, status: this.statusPill(contract.status),
-      href: `#/contracts/${encodeURIComponent(contract.id)}`,
-      facets: [
-        ["Supplier", this.esc(contract.vendor?.name || "—")], ["Ends", UI.date(contract.end_date)],
-        ["Ceiling ex. GST", UI.money(contract.value, true)], ["Used", UI.money(contract.used, true)],
-        ["Available", UI.money(contract.remaining, true)],
-        ["Ceiling used", contract.pct_used == null ? "—" : `${this.esc(contract.pct_used)}%`],
-      ],
-    }, { opener, onClose: () => table.select(null) });
+    const base = { id: "contractListPanel", title: UI.documentInfo(contract.id) ? contract.vendor?.name || "Contract" : contract.title, number: UI.documentInfo(contract.id) ? contract.id : "",
+      status: this.statusPill(contract.status), href };
+    const panel = UI.openPreview(host, { ...base, body: UI.skeletonRows(3, "Loading contract") },
+      { opener, onClose: () => table.select(null) });
+    const draw = async () => {
+      try {
+        const key = encodeURIComponent(contract.id);
+        const [now, market] = await Promise.all([API.getContract(key), this.may("price.view")
+          ? API.getJSON(`/api/contracts/${key}/market`).catch(() => null) : null]);
+        if (!panel.isConnected) return;
+        UI.refreshPanel(panel, {
+          ...base, status: this.statusPill(now.status), amount: UI.money(now.value, true),
+          owner: this.owner(now), nextStep: this.nextStep(now), facets: this.contractFacets(now),
+          items: this.priceItems(now), insight: this.contractInsight(now, market), activity: this.activity(now),
+          body: '<div id="contractPreviewAction" hidden></div>',
+          footer: `<div id="contractDecision"></div>${now.can_manage
+            ? '<button type="button" class="btn btn-sm" id="openContractPrice">Add price</button>' : ""}
+            ${this.may("price.view") && this.may("rfq.create")
+              ? '<button type="button" class="btn btn-sm" id="openContractReview">Review market prices</button>' : ""}`,
+        });
+        const refresh = async () => {
+          if (!panel.isConnected) return;
+          const latest = await draw();
+          const row = opener?.closest("tr");
+          if (!latest || !row?.isConnected) return;
+          Object.assign(contract, latest);
+          row.querySelector('[data-column="status"]').innerHTML = this.statusPill(latest.status);
+        };
+        this.decision(panel.querySelector("#contractDecision"), now.id, now, refresh);
+        panel.querySelector("#openContractPrice")?.addEventListener("click", () => {
+          const target = panel.querySelector("#contractPreviewAction");
+          target.hidden = false;
+          this.priceList(target, now.id, now, refresh, true);
+          target.querySelector("input")?.focus();
+        });
+        panel.querySelector("#openContractReview")?.addEventListener("click", () => {
+          const target = panel.querySelector("#contractPreviewAction");
+          target.hidden = false;
+          this.marketPanel(target, now.id, market);
+        });
+        return now;
+      } catch (error) {
+        if (panel.isConnected) panel.querySelector(".suite-side-body").innerHTML = error.status === 403
+          ? UI.noAccess({ what: "this contract", error }) : UI.errorState({ title: "Contract could not load" });
+      }
+    };
+    await draw();
   },
 
-  async renderMarket(container) {
-    container.innerHTML = `<div class="page-header page-header-row"><h1>Market prices</h1>
-      ${Router.context?.menu?.key === "supplier-management" ? "" : '<div class="page-actions"><a class="btn btn-sm" href="#/contracts">Contracts</a></div>'}
-    </div><div id="marketWrap">${UI.skeletonRows(4, "Loading market prices")}</div>`;
-    await this.market(container.querySelector("#marketWrap"));
+  href(id) {
+    return `#/contracts/${encodeURIComponent(id)}`;
+  },
+
+  owner(contract) {
+    return contract.owner_name || (contract.version_waiting ? "Contract approver" : "Buyer");
+  },
+
+  nextStep(contract) {
+    if (contract.version_waiting) return `Review price version ${contract.draft_version}`;
+    if (contract.status === "draft") return contract.source_rfq && !contract.supplier_accepted_at
+      ? "Get supplier acceptance" : "Review for activation";
+    return contract.status === "active" ? "Use active prices" : "Review contract term";
+  },
+
+  contractFacets(contract) {
+    return [
+      ["Supplier", this.esc(contract.vendor?.name)], ["Starts", UI.date(contract.start_date)], ["Ends", UI.date(contract.end_date)],
+      ["Used", UI.money(contract.used, true)], ["Available", UI.money(contract.remaining, true)],
+    ];
+  },
+
+  activity(contract) {
+    return [
+      ...(contract.supplier_accepted_at ? [{ title: "Supplier accepted", detail: contract.supplier_accepted_by, date: contract.supplier_accepted_at }] : []),
+      ...(contract.supplier_declined_at ? [{ title: "Supplier declined", detail: contract.decline_reason, date: contract.supplier_declined_at }] : []),
+      ...(contract.version_waiting ? [{ title: `Price version ${contract.draft_version} submitted` }] : []),
+    ];
+  },
+
+  contractInsight(contract, market) {
+    const flagged = (market?.prices || []).filter((price) => price.above_thresholds);
+    return (contract.activation_refused ? UI.insight({ summary: UI.displayText(contract.activation_refused) }) : "")
+      + (flagged.length ? UI.insight({
+        recommendation: true,
+        summary: `${plural(flagged.length, "contract price")} above market. Review before buying.`,
+        details: flagged.map((price) => `<p>${this.esc(price.latest_benchmark?.item_name || "Item")} · ${UI.money(price.gap_inr, true)}
+          per unit above market · ${this.esc(UI.ruleWords(price.rule))} · ${this.esc(price.latest_benchmark?.source_name)}
+          ${price.latest_benchmark?.effective_date ? UI.date(price.latest_benchmark.effective_date) : ""}</p>`).join(""),
+      }) : "");
+  },
+
+  priceItems(contract) {
+    const prices = contract.prices || [];
+    return prices.length ? `<ul class="u-plain-list u-stack-sm">${prices.map((price) =>
+      `<li><details class="more"><summary>${this.esc(price.name || "Item")} · ${UI.money(price.price, true)} / ${this.esc(UI.unit(price.uom))}</summary>
+        ${UI.facts([
+          ["Price basis", `Contract price · Version ${this.esc(price.version)}`],
+          ["Minimum quantity", this.esc(formatQty(price.min_qty))],
+          ["Lead time", price.lead_days == null ? "" : this.esc(plural(price.lead_days, "day"))],
+          ["Applies at", this.esc(price.where)], ["Valid from", UI.date(price.valid_from)], ["Valid to", UI.date(price.valid_to)],
+        ])}</details></li>`).join("")}</ul>` : UI.recordEmpty("No prices recorded.");
+  },
+
+  marketHref(benchmark) {
+    return `#/contracts?tab=market${benchmark == null ? "" : `&benchmark=${encodeURIComponent(benchmark)}`}`;
+  },
+
+  async renderMarket(container, benchmark) {
+    container.innerHTML = `<div class="page-header page-header-row">${benchmark ? "" : "<h1>Market prices</h1>"}<div class="page-actions" id="marketActions"></div></div>
+      <div id="marketWrap">${UI.skeletonRows(4, "Loading market prices")}</div>`;
+    await this.market(container.querySelector("#marketWrap"), { benchmark });
   },
 
   async onboarding(box) {
@@ -233,17 +365,18 @@ const ContractsView = {
     box.innerHTML = UI.card({
       title: "Store a Contract",
       body: `<form id="contractCreateForm" class="form-grid">
-        <label>Supplier<select name="supplier_code" required>${active.map((supplier) => `<option value="${this.esc(supplier.id)}">${this.esc(supplier.name)}</option>`).join("")}</select></label>
+        <div class="req-picker"><label>Supplier<input id="contractSupplierPick" autocomplete="off" required></label>
+          <ul class="req-picker-options" hidden></ul></div>
         <label>Contract type<select name="type"><option value="rate_contract">Rate contract</option><option value="framework">Framework agreement</option><option value="service_contract">Service contract</option></select></label>
         ${UI.filterDateField({ label: "Valid from", name: "valid_from" })}
         ${UI.filterDateField({ label: "Valid to", name: "valid_to" })}
         <label>Ceiling before tax<input type="number" min="0" step="any" name="max_value" placeholder="Optional"></label>
-        <label>Payment terms<select name="payment_terms_code"><option value="">—</option>${paymentTerms.map((term) => `<option value="${this.esc(term.code)}">${this.esc(term.name)} (${this.esc(term.code)})</option>`).join("")}</select></label>
+        <label>Payment terms<select name="payment_terms_code"><option value="">—</option>${paymentTerms.map((term) => `<option value="${this.esc(term.code)}">${this.esc(term.name)}</option>`).join("")}</select></label>
         <label>Delivery terms<input name="delivery_terms"></label>
         <label>Freight terms<input name="freight_terms"></label>
         <label>Warranty (months)<input type="number" min="0" name="warranty_months"></label>
         <label>Service levels<textarea name="sla_text" rows="3"></textarea></label>
-        <div class="form-actions"><button type="submit" class="btn btn-primary" id="saveContract">Store contract</button><button type="button" class="btn" id="cancelContract">Cancel</button></div>
+        ${UI.formActions({ primary: '<button type="submit" class="btn btn-primary" id="saveContract">Store contract</button>', secondary: '<button type="button" class="btn" id="cancelContract">Cancel</button>' })}
         <span id="contractCreateNote" class="field-error" role="alert"></span>
       </form>`,
     });
@@ -251,21 +384,28 @@ const ContractsView = {
     box.querySelector("#cancelContract").addEventListener("click", () => { this.forming = false; box.innerHTML = ""; });
     const create = box.querySelector("#contractCreateForm");
     this.prepareDateFields(create, ["valid_to"]);
+    const input = create.querySelector("#contractSupplierPick");
+    const suppliersByLabel = new Map(active.map((supplier) => [`${supplier.name} (${supplier.id})`, supplier.id]));
+    UI.bindTypeAhead(input, create.querySelector(".req-picker-options"), () =>
+      [...suppliersByLabel.keys()].map((label) => ({ label })));
     create.addEventListener("submit", (event) => {
       event.preventDefault();
       const fields = this.readForm(create);
       if (!fields) return;
       this.run(box.querySelector("#saveContract"), box.querySelector("#contractCreateNote"), async () => {
-        const data = await this.post("/api/contracts", fields, "The contract was not stored.");
+        const supplier = suppliersByLabel.get(input.value);
+        UI.fieldError(input, supplier ? "" : "Choose a supplier from the list.");
+        if (!supplier) { input.focus(); return; }
+        const data = await this.post("/api/contracts", { ...fields, supplier_code: supplier }, "The contract was not stored.");
         this.forming = false;
-        UI.toast("Contract stored as a draft. Add its prices next.", "success");
-        window.location.hash = `#/contracts/${encodeURIComponent(data.id)}`;
+        UI.actionToast({ number: data.id, outcome: "saved as draft", next: { message: "Add item prices" }, href: this.href(data.id) });
+        window.location.hash = this.href(data.id);
       });
     });
   },
 
   /** Market prices: the benchmarks on file, and (for a person who enters them) a form and an upload, folded away. */
-  async market(wrap) {
+  async market(wrap, { benchmark, report } = {}) {
     if (!wrap) return;
     if (!this.may("price.view")) {
       wrap.innerHTML = UI.callout("info", "Read only", "Only a person with market price access can see these prices. Market evidence never changes a contract price.");
@@ -274,47 +414,61 @@ const ContractsView = {
     let data;
     try { data = await API.getJSON("/api/benchmarks"); }
     catch { if (document.body.contains(wrap)) wrap.innerHTML = UI.errorState({ title: "Market prices could not load", text: "Reload the page to try again." }); return; }
-    if (!document.body.contains(wrap)) return;
+    if (!wrap.isConnected) return;
+    const actions = wrap.parentElement.querySelector("#marketActions");
+    if (benchmark) {
+      actions.innerHTML = UI.backLink(this.marketHref(), "Market prices");
+      const record = data.benchmarks.find((row) => String(row.id) === String(benchmark));
+      if (record) this.marketRecord(wrap, record, data.can_verify);
+      else wrap.innerHTML = UI.errorState({ title: "Benchmark could not be found" });
+      return;
+    }
+    actions.innerHTML = data.can_enter ? '<button type="button" class="btn btn-primary" id="openBenchmarkEntry">Add benchmark</button><button type="button" class="btn" id="openBenchmarkUpload">Upload benchmarks</button>' : "";
     const e = this.esc;
-    const tones = { verified: "done", unverified: "waiting", rejected: "blocked" };
-    const kinds = [["index", "Index"], ["price_list", "Price list"], ["market_survey", "Market survey"], ["other", "Other"]];
-    const kindWords = Object.fromEntries(kinds);
+
     const columns = [
       { key: "item", label: "Item" }, { key: "price", label: "Price", numeric: true, width: 120 },
       { key: "date", label: "Effective date", width: 115 }, { key: "region", label: "Region", width: 145 },
       { key: "source", label: "Source", width: 145 }, { key: "status", label: "Status", width: 125 },
-      { key: "counts", label: "Counts", width: 88 },
     ];
     const rows = data.benchmarks.map((benchmark) => ({
       key: benchmark.id, values: { price: benchmark.price, date: benchmark.effective_date },
       cells: {
         item: UI.recordButton(benchmark.item_name || "Item"),
-        price: `${UI.wholeMoney(benchmark.price)} <span class="cell-muted">${e(UI.unit(benchmark.uom))}</span>`,
+        price: `${UI.money(benchmark.price, true)} <span class="cell-muted">${e(UI.unit(benchmark.uom))}</span>`,
         date: UI.date(benchmark.effective_date),
         region: UI.tableText(benchmark.region_name),
         source: UI.tableText(benchmark.source_name),
-        status: UI.statusChip(this.BENCHMARK_WORDS[benchmark.status] || benchmark.status, tones[benchmark.status]),
-        counts: benchmark.counts ? "Yes" : "No",
+        status: this.benchmarkStatus(benchmark),
       },
     }));
-    const entry = `<details class="more" id="benchmarkEntry"${data.benchmarks.length ? "" : " open"}><summary>Add or upload benchmarks</summary>
+    const entry = data.can_enter ? `<details class="more" id="benchmarkEntry"${data.benchmarks.length ? "" : " open"}><summary>Add or upload benchmarks</summary>
       ${UI.card({ title: "Add a Benchmark", body: data.can_enter ? `<form id="benchmarkAddForm" class="form-grid">
-        <label>Item code<input name="item_code" required></label><label>Price before GST<input name="price" type="number" min="0" step="any" required></label><label>Unit<input name="uom" required></label>
-        <label>Basis<select name="basis"><option value="delivered">Delivered</option><option value="ex_works">Ex works</option></select></label>${UI.filterDateField({ label: "Effective date", name: "effective_date" })}<label>Region code<input name="region_code" placeholder="Empty: national"></label>
-        <label>Source kind<select name="source_kind">${kinds.map(([value, label]) => `<option value="${value}">${label}</option>`).join("")}</select></label><label>Source name<input name="source_name" required></label><label>Source reference<input name="source_ref" placeholder="URL or document"></label><label>Note<input name="note"></label>
-        <div class="form-actions"><button type="submit" class="btn btn-primary" id="addBenchmark">Add benchmark</button></div><span id="benchmarkNote" class="field-error" role="alert"></span>
+        ${this.benchmarkFields()}
+        ${UI.formActions({ primary: '<button type="submit" class="btn btn-primary" id="addBenchmark">Add benchmark</button>' })}<span id="benchmarkNote" class="field-error" role="alert"></span>
       </form>` : `<p class="cell-muted">Read only.</p>` })}
       ${UI.card({ title: "Upload a Sheet", body: data.can_enter ? `<div class="btn-row"><button type="button" class="btn" id="benchmarkTemplate">Download template</button><label class="btn">Choose sheet<input type="file" id="benchmarkFile" accept=".csv,.xlsx" hidden></label><button type="button" class="btn" id="benchmarkUpload">Upload</button></div><div id="benchmarkUploadResult" class="u-mt-2" role="status"></div>` : `<p class="cell-muted">Read only.</p>` })}
-    </details>`;
+    </details>` : "";
     const query = wrap.querySelector("#marketSearch")?.value || Router.context?.params.search || "";
     wrap.innerHTML = `${entry}
+      ${report ? UI.card({ title: "Upload result", body: this.uploadReportHtml(report), actions: '<button type="button" class="btn btn-sm" id="dismissBenchmarkReport">Dismiss</button>' }) : ""}
       <div class="table-toolbar"><label class="table-search"><span class="sr-only">Search market prices</span>
         <input id="marketSearch" type="search" placeholder="Search market prices" value="${e(query)}"></label></div>
       <div id="benchmarkTable">${UI.dataTable({ label: "Market prices", columns, rows, open: true, empty: "No market prices" })}</div>
       <div id="benchmarkPreview"></div>`;
+    wrap.querySelector("#dismissBenchmarkReport")?.addEventListener("click", (event) => event.currentTarget.closest("section, .card")?.remove());
+    const revealEntry = (target) => {
+      const entry = wrap.querySelector("#benchmarkEntry");
+      entry.open = true;
+      wrap.querySelector(target)?.focus();
+    };
+    const addAction = actions.querySelector("#openBenchmarkEntry");
+    const uploadAction = actions.querySelector("#openBenchmarkUpload");
+    if (addAction) addAction.onclick = () => revealEntry("#benchmarkAddForm input");
+    if (uploadAction) uploadAction.onclick = () => revealEntry("#benchmarkTemplate");
     const table = UI.bindTable(wrap.querySelector("#benchmarkTable"), { onOpen: (key, opener) => {
       const benchmark = data.benchmarks.find((row) => String(row.id) === key);
-      this.previewBenchmark(wrap, benchmark, kindWords, data.can_verify, opener, table);
+      this.previewBenchmark(wrap, benchmark, data.can_verify, opener, table);
     } });
     UI.bindSearch(wrap.querySelector("#marketSearch"), (words) => {
       Router.rememberFilters({ search: words || null });
@@ -323,13 +477,14 @@ const ContractsView = {
     table.search(query);
     const add = wrap.querySelector("#benchmarkAddForm");
     this.prepareDateFields(add);
+    if (add) { this.wireItemPicker(add); this.benchmarkRegions(add); }
     if (add) add.addEventListener("submit", (event) => {
       event.preventDefault();
       const fields = this.readForm(add);
       if (!fields) return;
       this.run(wrap.querySelector("#addBenchmark"), wrap.querySelector("#benchmarkNote"), async () => {
-        await this.post("/api/benchmarks", fields, "The benchmark was not added.");
-        UI.toast("Benchmark added. A second person verifies it.", "success");
+        const result = await this.post("/api/benchmarks", fields, "The benchmark was not added.");
+        UI.actionToast({ outcome: "Benchmark added", next: { message: "Waiting for independent verification" }, href: this.marketHref(result.id) });
         await this.market(wrap);
       });
     });
@@ -350,69 +505,178 @@ const ContractsView = {
         out.textContent = "";
         const form = new FormData(); form.append("file", file.files[0]);
         const result = await API.upload("/api/benchmarks/upload", form, {
-          inputs: [file], buttons: [upload],
-          problem: (data) => !data.loaded && !data.changed && !data.skipped ? data.rejected?.[0]?.reason : "",
-          success: (data) => `loaded: ${plural(data.loaded, "benchmark")}`,
+          inputs: [file], buttons: [upload], href: this.marketHref(),
+          success: (data) => `loaded: ${plural(data.loaded, "benchmark")} · ${plural(data.rejected?.length || 0, "row")} refused · ${data.loaded ? "Waiting for independent verification" : "Review upload results"}`,
+          problem: (data) => !data.loaded && !data.skipped && !data.changed?.length ? data.rejected?.[0]?.reason : "",
         });
-        if (!result.ok) throw new Error(this.detailText(result.data, "The sheet was not loaded."));
-        await this.market(wrap);
-        const again = wrap.querySelector("#benchmarkUploadResult");
-        if (again) {
-          again.innerHTML = this.uploadReportHtml(result.data);
-          const details = wrap.querySelector("#benchmarkEntry");
-          if (details) details.open = true;
+        if (!result.ok) {
+          out.innerHTML = UI.callout("danger", "Upload failed", e(this.detailText(result.data, "The sheet was not loaded.")));
+          return;
         }
+        await this.market(wrap, { report: result.data });
       });
     });
   },
 
-  previewBenchmark(wrap, benchmark, kindWords, canVerify, opener, table) {
-    const host = wrap.querySelector("#benchmarkPreview");
-    if (host.firstElementChild) return;
+  benchmarkFields(benchmark = {}) {
     const e = this.esc;
-    const review = canVerify && benchmark.status === "unverified";
+    const option = (value, current, label) => `<option value="${e(value)}"${value === current ? " selected" : ""}>${e(label)}</option>`;
+    const kinds = [["index", "Index"], ["price_list", "Price list"], ["market_survey", "Market survey"], ["other", "Other"]];
+    return `${benchmark.id ? "" : this.itemPicker()}
+      <label>Price before GST<input name="price" type="number" min="0" step="any" required value="${e(benchmark.price)}"></label>
+      <label>Unit<input name="uom" required value="${e(benchmark.uom)}"></label>
+      <label>Basis<select name="basis">${Object.entries(this.BASIS_WORDS).map(([value, label]) => option(value, benchmark.basis, label)).join("")}</select></label>
+      ${UI.filterDateField({ label: "Effective date", name: "effective_date", value: benchmark.effective_date })}
+      <label>Region<select name="region_code"><option value="">National</option>${benchmark.region
+        ? option(benchmark.region, benchmark.region, benchmark.region_name) : ""}</select></label>
+      <label>Source type<select name="source_kind">${kinds.map(([value, label]) => option(value, benchmark.source_kind, label)).join("")}</select></label>
+      <label>Source name<input name="source_name" required value="${e(benchmark.source_name)}"></label>
+      <label>Source reference<input name="source_ref" value="${e(benchmark.source_ref)}"></label>
+      <label>Note<input name="note" value="${e(benchmark.note)}"></label>`;
+  },
+
+  async benchmarkRegions(form) {
+    const region = form.elements.region_code;
+    try {
+      const regions = await API.getJSON("/api/regions");
+      if (!region.isConnected) return;
+      const current = region.value;
+      const available = new Map([...region.options].map(({ value, textContent }) => [value, textContent]));
+      for (const entry of regions) available.set(entry.code, entry.name);
+      region.replaceChildren(...Array.from(available, ([value, name]) => new Option(name, value, false, value === current)));
+    } catch {
+      if (region.isConnected) UI.fieldError(region, "Regions could not load.");
+    }
+  },
+
+  benchmarkStatus(benchmark) {
     const tones = { verified: "approved", unverified: "waiting", rejected: "rejected" };
-    const status = UI.statusChip(this.BENCHMARK_WORDS[benchmark.status] || benchmark.status, tones[benchmark.status]);
-    table.select(String(benchmark.id));
-    const panel = UI.openPreview(host, {
-      id: "benchmarkPanel", title: benchmark.item_name || "Market price", number: benchmark.item_code, status,
+    return UI.statusChip(this.BENCHMARK_WORDS[benchmark.status] || "Recorded", tones[benchmark.status]);
+  },
+
+  benchmarkOptions(benchmark, canVerify) {
+    const pending = benchmark.status === "unverified";
+    const canReview = benchmark.can_verify ?? (canVerify && pending);
+    return {
+      title: benchmark.item_name || "Market benchmark", status: this.benchmarkStatus(benchmark),
+      amount: `${UI.money(benchmark.price, true)} / ${UI.unit(benchmark.uom)}`,
+      owner: pending ? "Benchmark verifier" : "Price review",
+      nextStep: pending ? "Independent verification" : benchmark.counts ? "Available for price comparisons" : "Review price evidence",
       facets: [
-        ["Price", `${UI.money(benchmark.price, true)} ${e(UI.unit(benchmark.uom))}`],
-        ["Effective date", UI.date(benchmark.effective_date)], ["Region", e(benchmark.region_name)],
-        ["Source", e(benchmark.source_name)],
+        ["Effective date", UI.date(benchmark.effective_date)], ["Region", this.esc(benchmark.region_name)],
+        ["Source", this.esc(benchmark.source_name)],
       ],
-      body: UI.facts([
-        ["Basis", e(this.BASIS_WORDS[benchmark.basis] || String(benchmark.basis || "").replace(/_/g, " "))],
-        ["Source type", e(kindWords[benchmark.source_kind] || String(benchmark.source_kind || "").replace(/_/g, " "))],
-        ["Reference", e(benchmark.source_ref)], ["Age", e(plural(benchmark.age_days, "day"))],
-        ["Verified by", benchmark.status === "verified" ? e(benchmark.verified_by) : ""],
-        ["Rejection reason", e(benchmark.rejected_reason)], ["Counts", benchmark.counts ? "Yes" : e(UI.displayText(benchmark.why))],
+      items: UI.facts([
+        ["Item", this.esc(benchmark.item_name || "Item")], ["Basis", this.esc(this.BASIS_WORDS[benchmark.basis])],
+        ["Reference", this.esc(benchmark.source_ref)], ["Age", this.esc(plural(benchmark.age_days, "day"))],
       ]),
-      footer: review ? `<div class="btn-row">
+      insight: UI.insight({ summary: benchmark.counts ? "This benchmark counts in price comparisons."
+        : UI.displayText(benchmark.why || benchmark.rejected_reason || "Waiting for price review."),
+        details: UI.facts([["Source", this.esc(benchmark.source_name)], ["Price", UI.money(benchmark.price, true)],
+          ["Effective date", UI.date(benchmark.effective_date)], ["Note", this.esc(benchmark.note)]]) }),
+      activity: [
+        { title: "Benchmark entered", date: benchmark.entered_at, detail: UI.person(benchmark.entered_by, null, "Price team") },
+        ...(pending ? [] : [{ title: this.BENCHMARK_WORDS[benchmark.status], date: benchmark.verified_at,
+          detail: benchmark.rejected_reason || UI.person(benchmark.verified_by, null, "Benchmark verifier") }]),
+      ],
+      footer: `${canReview ? `<div class="btn-row">
         <button type="button" class="btn btn-primary" id="verifyBenchmark">Verify benchmark</button>
-        <details class="more"><summary class="btn btn-sm">More actions</summary>
-          <label class="field">Rejection reason<input id="benchmarkReason"></label>
-          <button type="button" class="btn btn-danger" id="benchmarkRejectSend">Reject benchmark</button>
-        </details>
-        <span class="field-error" role="alert" id="benchmarkActionNote"></span>
-      </div>` : "",
-    }, { opener, onClose: () => table.select(null) });
-    if (!review) return;
-    const note = panel.querySelector("#benchmarkActionNote");
-    const verify = panel.querySelector("#verifyBenchmark");
-    const reject = panel.querySelector("#benchmarkRejectSend");
-    const reason = panel.querySelector("#benchmarkReason");
+        <button type="button" class="btn" id="benchmarkReject">Reject benchmark</button>
+      </div>` : ""}${benchmark.can_edit ? '<button type="button" class="btn" id="editBenchmark">Edit benchmark</button>' : ""}`,
+      body: `${canReview ? `<div id="benchmarkReasonArea" hidden>
+        <label class="field">Rejection reason<input id="benchmarkReason" required></label>
+        ${UI.formActions({ primary: '<button type="button" class="btn btn-danger" id="benchmarkRejectSend">Confirm rejection</button>' })}
+      </div><span class="field-error" role="alert" id="benchmarkActionNote"></span>` : ""}
+        ${benchmark.can_edit ? `<form id="benchmarkEditForm" hidden><div class="form-grid">${this.benchmarkFields(benchmark)}</div>
+          ${UI.formActions({ primary: '<button type="submit" class="btn btn-primary" id="saveBenchmark">Save benchmark</button>' })}
+          <span id="benchmarkEditNote" class="field-error" role="alert"></span></form>` : ""}`,
+    };
+  },
+
+  previewBenchmark(wrap, benchmark, canVerify, opener, table) {
+    const host = wrap.querySelector("#benchmarkPreview");
+    if (!benchmark || host.firstElementChild) return;
+    const key = String(benchmark.id);
+    const options = (record) => ({ ...this.benchmarkOptions(record, canVerify), id: "benchmarkPanel", href: this.marketHref(key) });
+    table.select(key);
+    const panel = UI.openPreview(host, options(benchmark), { opener, onClose: () => table.select(null) });
+    this.wireBenchmark(panel, benchmark, async () => {
+      const { benchmarks } = await API.getJSON("/api/benchmarks");
+      const fresh = benchmarks.find((row) => String(row.id) === key);
+      if (!panel.isConnected || !fresh) return;
+      Object.assign(benchmark, fresh);
+      UI.refreshPanel(panel, options(fresh));
+      const row = opener?.closest("tr");
+      if (!row) return;
+      const fields = {
+        status: this.benchmarkStatus(fresh),
+        price: `${UI.money(fresh.price, true)} <span class="cell-muted">${this.esc(UI.unit(fresh.uom))}</span>`,
+        date: UI.date(fresh.effective_date), source: UI.tableText(fresh.source_name), region: UI.tableText(fresh.region_name),
+      };
+      for (const [key, value] of Object.entries(fields)) row.querySelector(`[data-column="${key}"]`).innerHTML = value;
+      row.querySelector('[data-column="price"]').dataset.value = fresh.price;
+      row.querySelector('[data-column="date"]').dataset.value = fresh.effective_date;
+    });
+  },
+
+  marketRecord(wrap, benchmark, canVerify) {
+    const { items, insight, activity, footer, body, ...header } = this.benchmarkOptions(benchmark, canVerify);
+    wrap.innerHTML = `${UI.objectHeader({ ...header, actions: footer })}
+      <div class="doc-layout">
+        <div class="doc-main">${UI.card({ title: "Price evidence", body: items + body })}
+          <details class="more"><summary>Compare price sources</summary><div id="benchmarkPriceView"></div></details></div>
+        <aside class="doc-side">${insight}${UI.card({ title: "Activity", body: UI.timeline(activity) })}</aside>
+      </div>`;
+    this.wireBenchmark(wrap, benchmark, () => this.market(wrap, { benchmark: benchmark.id }));
+    const prices = wrap.querySelector("#benchmarkPriceView");
+    prices.closest("details").addEventListener("toggle", (event) => {
+      if (event.currentTarget.open && !prices.hasChildNodes()) PriceView.open(prices, benchmark.item_code);
+    });
+  },
+
+  wireBenchmark(root, benchmark, refresh) {
+    const verify = root.querySelector("#verifyBenchmark");
+    const reject = root.querySelector("#benchmarkReject");
+    const edit = root.querySelector("#editBenchmark");
+    const form = root.querySelector("#benchmarkEditForm");
+    if (edit && form) {
+      edit.onclick = () => {
+        form.hidden = false;
+        form.elements.price.focus();
+      };
+      this.benchmarkRegions(form);
+      form.onsubmit = (event) => {
+        event.preventDefault();
+        const fields = this.readForm(form);
+        if (!fields) return;
+        this.run(form.querySelector("#saveBenchmark"), form.querySelector("#benchmarkEditNote"), async () => {
+          const result = await API.putJSON(`/api/benchmarks/${encodeURIComponent(benchmark.id)}`, fields);
+          if (!result.ok) throw new Error(this.detailText(result.data, "Benchmark could not be saved."));
+          UI.actionToast({ outcome: "Benchmark updated", detail: benchmark.item_name,
+            next: { message: "Waiting for independent verification" }, href: this.marketHref(benchmark.id) });
+          await refresh();
+        });
+      };
+    }
+    if (!verify || !reject) return;
+    const reason = root.querySelector("#benchmarkReason");
+    const area = root.querySelector("#benchmarkReasonArea");
+    const confirm = root.querySelector("#benchmarkRejectSend");
+    const note = root.querySelector("#benchmarkActionNote");
     const action = (button, verb, body) => this.run(button, note, async () => {
       await this.post(`/api/benchmarks/${encodeURIComponent(benchmark.id)}/${verb}`, body, "Benchmark could not be updated.");
-      UI.toast(verb === "verify" ? "Benchmark verified." : "Benchmark rejected.", "success");
-      await this.market(wrap);
+      UI.actionToast({ outcome: verb === "verify" ? "Benchmark verified" : "Benchmark rejected", detail: benchmark.item_name,
+        next: { message: verb === "verify" ? "Available for eligible price comparisons" : "Decision saved to market prices" },
+        href: this.marketHref(benchmark.id) });
+      await refresh();
     });
     verify.onclick = () => action(verify, "verify", { note: "" });
-    reject.onclick = () => {
+    reject.onclick = () => { area.hidden = false; reason.focus(); };
+    confirm.onclick = () => {
       const value = reason.value.trim();
       UI.fieldError(reason, value ? "" : "Enter a reason.");
       if (!value) { reason.focus(); return; }
-      action(reject, "reject", { reason: value });
+      action(confirm, "reject", { reason: value });
     };
   },
 
@@ -420,48 +684,67 @@ const ContractsView = {
    * The contract page: the decision (when there is one) above four tabs: how much of the ceiling is used with its term
    * and agreed terms; the prices with the market evidence behind them; the price versions; the orders placed on it.
    */
-  async detail(container, id) {
+  async detail(container, id, refreshing = false) {
+    const navigation = Router.turn;
     const head = (title) => `<div class="page-header page-header-row"><div>${this.backLink()}<h1>${title}</h1></div></div>`;
-    container.innerHTML = `${head(`Contract ${this.esc(id)}`)}<div class="card"><div class="card-body">${UI.loadingState(5, "Loading this contract.")}</div></div>`;
+    if (!refreshing) container.innerHTML = `${head(UI.documentNumber(id))}<div class="card"><div class="card-body">${UI.loadingState(5, "Loading this contract.")}</div></div>`;
     let contract;
-    try { contract = await API.getContract(id); }
+    try { contract = await API.getContract(encodeURIComponent(id)); }
     catch (error) {
       if (document.body.contains(container) && error && error.status === 403) { container.innerHTML = `${head(`Contract ${this.esc(id)}`)}${UI.noAccess({ what: "this contract", error })}`; return; }
       if (document.body.contains(container)) container.innerHTML = `${head(`Contract ${this.esc(id)}`)}${UI.errorState({ title: "This contract could not load", text: "It may not be in the contract master, or the code in the address is not right.", action: '<a class="btn" href="#/contracts">Back to contracts</a>' })}`;
       return;
     }
-    if (!document.body.contains(container)) return;
+    if (!container.isConnected) return;
+    if (navigation !== Router.turn) return;
     if (contract.error) {
       container.innerHTML = `${head(`Contract ${this.esc(id)}`)}${UI.errorState({ title: "This contract could not load", text: contract.error, action: '<a class="btn" href="#/contracts">Back to contracts</a>' })}`;
       return;
     }
-    const tabs = [
-      { key: "usage", label: "Used against ceiling", html: `<div class="doc-layout"><div class="doc-main"><div id="contractUsage"></div></div><div class="doc-side"><div id="contractTerm"></div></div></div>` },
-      { key: "prices", label: "Prices", html: `<div class="u-stack"><div id="contractPrices"></div><div id="contractMarket">${UI.loadingState(3, "Loading market evidence.")}</div></div>` },
-      { key: "versions", label: "Versions", html: `<div id="contractVersions">${UI.loadingState(3, "Reading the price versions.")}</div>` },
-      { key: "orders", label: "Orders", html: `<div id="contractOrders"></div>` },
-    ];
-    const title = contract.title || "Contract";
-    const next = contract.version_waiting ? `Activate version ${contract.draft_version}`
-      : contract.status === "draft" ? "Review contract" : "—";
+    const activity = this.activity(contract);
+    const turn = Router.turn;
+    const refresh = () => {
+      if (container.isConnected && turn === Router.turn) return this.detail(container, id, true);
+    };
     container.innerHTML = `
       ${this.backLink()}
       ${UI.objectHeader({
-        title, number: title.includes(String(id)) ? "" : id, status: this.statusPill(contract.status),
-        facets: [
-          ["Supplier", this.esc(contract.vendor?.name || "—")], ["Owner", this.esc(contract.owner_name || "—")],
-          ["Next step", this.esc(next)], ["Ceiling ex. GST", UI.money(contract.value, true)], ["Ends", UI.date(contract.end_date)],
-        ],
+        title: UI.documentInfo(id) ? contract.vendor?.name || "Contract" : contract.title, number: UI.documentInfo(id) ? id : "", status: this.statusPill(contract.status),
+        owner: this.owner(contract), nextStep: this.nextStep(contract), amount: UI.money(contract.value, true),
+        facets: this.contractFacets(contract),
+        actions: '<div id="contractDecision"></div>' + (contract.can_manage ? '<button type="button" class="btn" id="openContractPrice">Add price</button>' : ""),
       })}
-      <div id="contractDecision"></div>
-      ${UI.tabs("contractTabsDetail", tabs, "usage")}`;
-    this.decision(document.getElementById("contractDecision"), id, contract);
-    this.usage(document.getElementById("contractUsage"), contract);
-    this.term(document.getElementById("contractTerm"), contract);
-    this.priceList(document.getElementById("contractPrices"), id, contract);
-    this.versions(document.getElementById("contractVersions"), contract);
-    this.orderHistory(document.getElementById("contractOrders"), contract);
-    this.marketPanel(document.getElementById("contractMarket"), id);
+      <div class="doc-layout">
+        <div class="doc-main">
+          <div id="contractPrices"></div>
+          <details class="more"><summary>Price versions</summary><div id="contractVersions"></div></details>
+          <details class="more"><summary>Market evidence</summary><div id="contractMarket">${UI.loadingState(3, "Loading market evidence.")}</div></details>
+        </div>
+        <aside class="doc-side">
+          <div id="contractInsight">${this.contractInsight(contract)}</div>
+          ${UI.card({ title: "Activity", body: activity.length ? UI.timeline(activity) : UI.recordEmpty("No activity recorded.") })}
+          <div id="contractUsage"></div>
+          <div id="contractOrders"></div>
+          <details class="more"><summary>Contract terms</summary><div id="contractTerm"></div></details>
+        </aside>
+      </div>`;
+    this.decision(container.querySelector("#contractDecision"), id, contract, refresh);
+    this.usage(container.querySelector("#contractUsage"), contract);
+    this.term(container.querySelector("#contractTerm"), contract);
+    this.priceList(container.querySelector("#contractPrices"), id, contract, refresh);
+    container.querySelector("#openContractPrice")?.addEventListener("click", () => {
+      const form = container.querySelector("#contractPriceForm");
+      if (!form) return;
+      form.closest("details").open = true;
+      form.querySelector("input")?.focus();
+    });
+    this.versions(container.querySelector("#contractVersions"), contract);
+    this.orderHistory(container.querySelector("#contractOrders"), contract);
+    if (refreshing) WorkRecommendations.attachPage(container, "contracts", id, {});
+    this.marketPanel(container.querySelector("#contractMarket"), id).then((market) => {
+      const insight = container.querySelector("#contractInsight");
+      if (insight && turn === Router.turn) insight.innerHTML = this.contractInsight(contract, market);
+    });
   },
 
   /**
@@ -503,10 +786,13 @@ const ContractsView = {
     });
   },
 
-  priceList(box, id, contract) {
+  priceList(box, id, contract, refresh, compact = false) {
     if (!box) return;
     const rows = (contract.prices || []).map((price) => `<tr>
-      <td><a href="#/items/${encodeURIComponent(price.item_code)}">${this.esc(price.name || price.item_code)}</a><div class="help doc-no">${this.esc(price.item_code)} · ${this.esc(price.where || "everywhere")}</div></td>
+      <td><details class="more"><summary>${this.esc(price.name || "Item")}</summary>
+        ${UI.facts([["Price basis", `Contract price · Version ${this.esc(price.version)}`],
+          ["Minimum quantity", this.esc(formatQty(price.min_qty))], ["Lead time", price.lead_days == null ? "" : this.esc(plural(price.lead_days, "day"))],
+          ["Applies at", this.esc(price.where || "Everywhere")]])}</details></td>
       <td>${UI.money(price.price, true)} <span class="cell-muted">${this.esc(UI.unit(price.uom))}</span><div class="help">From ${this.esc(formatQty(price.min_qty ?? "0"))}${price.lead_days !== null && price.lead_days !== undefined ? ` · ${plural(price.lead_days, "day")} lead time` : ""}</div></td>
       <td>${price.valid_from ? this.esc(UI.date(price.valid_from)) : "—"} → ${price.valid_to ? this.esc(UI.date(price.valid_to)) : "—"}<div class="help">Version ${this.esc(price.version)} ${price.status === "draft" ? UI.pill("Draft", "waiting") : price.status === "active" ? UI.pill("In force", "done") : this.esc(price.status)}</div></td>
       <td>${this.may("price.view") ? `<button type="button" class="btn btn-sm contract-price-view" data-item="${this.esc(price.item_code)}" data-location="${this.esc(price.location_code || "")}" aria-label="Price view of ${this.esc(price.name || price.item_code)}">Price view</button>` : `<span class="cell-muted">—</span>`}</td>
@@ -517,19 +803,20 @@ const ContractsView = {
     box.innerHTML = UI.card({
       title: "Price List",
       sub: contract.status === "active" ? "A new price is a draft of the next version and is used only after another person activates it." : "Prices on a draft contract become part of its first version.",
-      body: `${rows ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Item and where</th><th>Price from</th><th>Valid and version</th><th><span class="sr-only">Price view</span></th></tr></thead><tbody>${rows}</tbody></table></div>` : '<p class="cell-muted">No prices yet.</p>'}
-        ${contract.can_manage ? `<details class="more"${rows ? "" : " open"}><summary>Add a price</summary><form id="contractPriceForm" class="form-grid">
-          <label>Item code<input name="item_code" required></label><label>Unit<input name="uom"></label><label>Price before GST<input name="price" type="number" min="0" step="any" required></label>
+      body: `${compact ? "" : rows ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Item and where</th><th>Price from</th><th>Valid and version</th><th><span class="sr-only">Price view</span></th></tr></thead><tbody>${rows}</tbody></table></div>` : '<p class="cell-muted">No prices yet.</p>'}
+        ${contract.can_manage ? `<details class="more"${rows && !compact ? "" : " open"}><summary>Add a price</summary><form id="contractPriceForm" class="form-grid">
+          ${this.itemPicker()}<label>Unit<input name="uom"></label><label>Price before GST<input name="price" type="number" min="0" step="any" required></label>
           <label>From quantity<input name="min_qty" type="number" min="0" step="any"></label><label>Lead time (days)<input name="lead_days" type="number" min="0"></label>
           ${UI.filterDateField({ label: "Valid from", name: "valid_from" })}${UI.filterDateField({ label: "Valid to", name: "valid_to" })}
           <label>Where it applies<select name="where"><option value="">Everywhere</option>${places.map(([value, label]) => `<option value="${this.esc(value)}">${this.esc(label)}</option>`).join("")}</select></label>
-          <div class="form-actions"><button type="submit" class="btn" id="addContractPrice">${addLabel}</button></div><span id="contractPriceNote" class="field-error" role="alert"></span>
+          ${UI.formActions({ primary: `<button type="submit" class="btn btn-primary" id="addContractPrice">${addLabel}</button>` })}<span id="contractPriceNote" class="field-error" role="alert"></span>
         </form></details>` : ""}
         <div id="contractPriceView"></div>`,
     });
-    box.querySelectorAll(".contract-price-view").forEach((button) => button.addEventListener("click", () => PriceView.open(document.getElementById("contractPriceView"), button.dataset.item, button.dataset.location || null)));
+    box.querySelectorAll(".contract-price-view").forEach((button) => button.addEventListener("click", () => PriceView.open(box.querySelector("#contractPriceView"), button.dataset.item, button.dataset.location || null)));
     const form = box.querySelector("#contractPriceForm");
     this.prepareDateFields(form, ["valid_from", "valid_to"]);
+    if (form) this.wireItemPicker(form);
     if (form) form.addEventListener("submit", (event) => {
       event.preventDefault();
       const data = this.readForm(form);
@@ -539,14 +826,15 @@ const ContractsView = {
         data.location_code = where.startsWith("l:") ? where.slice(2) : null;
         data.region_code = where.startsWith("r:") ? where.slice(2) : null;
         await this.post(`/api/contracts/${encodeURIComponent(id)}/prices`, data, "The price was not added.");
-        UI.toast(contract.status === "active" ? "Draft price added. Submit the version for activation." : "Price added.", "success");
-        await this.detail(document.getElementById("appContent"), id);
+        UI.actionToast({ number: id, outcome: contract.status === "active" ? "draft price added" : "price added",
+          next: { message: contract.status === "active" ? "Submit the price version for activation" : "Review the draft contract" }, href: this.href(id) });
+        await refresh();
       });
     });
   },
 
   /** The one decision bar: activate the contract, or submit, activate, reject or withdraw its draft price version. */
-  decision(box, id, contract) {
+  decision(box, id, contract, refresh) {
     if (!box) return;
     const v = contract.draft_version;
     const versionActions = [];
@@ -556,27 +844,25 @@ const ContractsView = {
     // The contract's own activation comes first; if it is not available, the first version action is the primary one.
     const primary = contract.can_activate ? "activateContract"
       : versionActions.find(([action]) => action === "submit" || action === "activate")?.[0];
-    const activate = contract.can_activate ? `<button type="button" class="btn btn-primary" id="activateContract">Activate contract</button>` : "";
-    if (!activate && !versionActions.length) { box.innerHTML = contract.activation_refused ? UI.callout("warning", "Activation is not available", this.esc(contract.activation_refused)) : ""; return; }
+    const activate = contract.can_activate && !contract.activation_refused
+      ? '<button type="button" class="btn btn-primary" id="activateContract">Activate contract</button>' : "";
+    if (!activate && !versionActions.length) { box.innerHTML = ""; return; }
     const needsReason = (action) => action === "reject" || action === "withdraw";
     const withReason = versionActions.some(([action]) => needsReason(action));
     const versionButton = ([action, label]) => `<button type="button" class="btn${primary === action ? " btn-primary" : " btn-sm"}" data-contract-action="${action}">${this.esc(label)}</button>`;
-    const overflow = withReason ? `<details class="suite-overflow"><summary class="btn btn-sm">More actions</summary>
-      <div class="suite-overflow-body">${versionActions.filter(([action]) => needsReason(action)).map(versionButton).join("")}</div></details>` : "";
-    box.innerHTML = `${contract.activation_refused ? UI.callout("warning", "Why activation is refused", this.esc(contract.activation_refused)) : ""}
-      ${UI.decisionBar({
+    box.innerHTML = UI.decisionBar({
         label: "Contract decision",
         fields: withReason ? '<label class="field">Reason for rejecting or withdrawing<input id="contractDecisionReason"></label>' : "",
-        actions: `${activate}${versionActions.filter(([action]) => !needsReason(action)).map(versionButton).join("")}${overflow}
+        actions: `${activate}${versionActions.map(versionButton).join("")}
           <span id="contractDecisionNote" class="field-error" role="alert"></span>`,
-      })}`;
+      });
     const note = box.querySelector("#contractDecisionNote");
     const done = { submit: "Version sent for activation.", activate: "Version activated.", reject: "Version rejected.", withdraw: "Draft withdrawn." };
     const activateButton = box.querySelector("#activateContract");
     if (activateButton) activateButton.addEventListener("click", () => this.run(activateButton, note, async () => {
       await this.post(`/api/contracts/${encodeURIComponent(id)}/activate`, {}, "The contract was not activated.");
-      UI.toast("Contract activated.", "success");
-      await this.detail(document.getElementById("appContent"), id);
+      UI.actionToast({ number: id, outcome: "activated", next: { message: "Contract prices are in force" }, href: this.href(id) });
+      await refresh();
     }));
     box.querySelectorAll("[data-contract-action]").forEach((button) => button.addEventListener("click", () => this.run(button, note, async () => {
       const action = button.dataset.contractAction;
@@ -588,8 +874,8 @@ const ContractsView = {
         if (!window.confirm(`${what} Its draft prices are not used; the prices in force stay.`)) return;
       }
       await this.post(`/api/contracts/${encodeURIComponent(id)}/versions/${action}`, action === "submit" ? {} : { reason, note: reason }, "That did not work.");
-      UI.toast(done[action], "success");
-      await this.detail(document.getElementById("appContent"), id);
+      UI.actionToast({ number: id, outcome: done[action], next: { message: action === "submit" ? "Waiting for an independent approver" : "Review the contract prices" }, href: this.href(id) });
+      await refresh();
     })));
   },
 
@@ -598,7 +884,7 @@ const ContractsView = {
     const orders = contract.orders || [];
     box.innerHTML = UI.card({
       title: "Ordered Against This Contract",
-      body: orders.length ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Order</th><th>Status</th><th>Before tax</th></tr></thead><tbody>${orders.map((order) => `<tr><td><a class="doc-no" href="#/purchase-orders/${encodeURIComponent(order.id)}">${this.esc(order.id)}</a><div class="help">Placed ${order.created_at ? this.esc(UI.date(order.created_at)) : "—"}</div></td><td>${statusBadge(order.status)}</td><td>${UI.wholeMoney(order.amount)}</td></tr>`).join("")}</tbody></table></div>` : UI.emptyState({ title: "No orders yet", text: "An order on this contract's prices appears here, and counts against its ceiling.", icon: "ti-file-invoice", compact: true }),
+      body: orders.length ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Order</th><th>Status</th><th>Before tax</th></tr></thead><tbody>${orders.map((order) => `<tr><td>${UI.documentNumber(order.id, { href: `#/purchase-orders/${encodeURIComponent(order.id)}` })}<div class="help">Placed ${order.created_at ? this.esc(UI.date(order.created_at)) : "—"}</div></td><td>${statusBadge(order.status)}</td><td>${UI.wholeMoney(order.amount)}</td></tr>`).join("")}</tbody></table></div>` : UI.emptyState({ title: "No orders yet", text: "An order on this contract's prices appears here, and counts against its ceiling.", icon: "ti-file-invoice", compact: true }),
     });
   },
 
@@ -640,20 +926,19 @@ const ContractsView = {
         ["Valid from", contract.start_date ? this.esc(UI.date(contract.start_date)) : "—"],
         ["Valid to", contract.end_date ? this.esc(UI.date(contract.end_date)) : "—"],
         ["Supplier acceptance", acceptance],
-        ...(contract.source_rfq ? [["Source award", `<a href="#/rfqs/${encodeURIComponent(contract.source_rfq)}">${this.esc(contract.source_rfq)}</a>`]] : []),
+        ...(contract.source_rfq ? [["Source award", `${UI.documentNumber(contract.source_rfq, { href: Auth.can("rfq.create", "rfq.send", "po.approve", "contract.manage", "contract.activate", "audit.view") ? `#/rfqs/${encodeURIComponent(contract.source_rfq)}` : "" })}`]] : []),
         ["Agreed terms", terms.length ? `<ul class="u-plain-list">${terms.map((line) => `<li>${this.esc(line)}</li>`).join("")}</ul>` : "No terms recorded."],
       ])}<p class="help">Create a contract to renew.</p>`,
     });
   },
 
-  async marketPanel(box, id) {
+  async marketPanel(box, id, market) {
     if (!box) return;
     if (!this.may("price.view")) {
       box.innerHTML = UI.callout("info", "Read only", "Only a person with market price access can see this evidence. A benchmark never changes this contract's price.");
       return;
     }
-    let market;
-    try { market = await API.getJSON(`/api/contracts/${encodeURIComponent(id)}/market`); }
+    try { market ||= await API.getJSON(`/api/contracts/${encodeURIComponent(id)}/market`); }
     catch { if (document.body.contains(box)) box.innerHTML = UI.card({ title: "Market Evidence", body: UI.errorState({ title: "Market evidence could not load", text: "The contract remains valid. Reload to try this panel again." }) }); return; }
     if (!document.body.contains(box)) return;
     const e = this.esc;
@@ -670,7 +955,7 @@ const ContractsView = {
       body: `${rows ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Item</th><th>Contract and market</th><th>Gap and thresholds</th><th>Review</th></tr></thead><tbody>${rows}</tbody></table></div>` : '<p class="cell-muted">No price is in force today.</p>'}
         ${reviews.length ? `<div class="section-title">Open reviews</div><div class="u-stack-sm">${reviews.map((review) => `<div class="panel u-m-0"><strong>${e(review.title)}</strong>${review.note ? `<div class="help">${e(review.note.ai_note || review.note.summary)}${review.note.ai_note ? ` ${UI.pill("AI wording, checked against the figures", "ai", { dot: false })}` : ""}</div>` : ""}${canReview ? `<button type="button" class="btn btn-sm period-review-start u-mt-2" data-task="${e(review.task_id)}">Start a period RFQ</button>` : ""}</div>`).join("")}</div>` : ""}
         <div class="section-title">Ask for a review</div>
-        ${canReview ? `<form id="contractReviewForm" class="form-grid"><label>Why a review?<input name="reason" required></label><div class="form-actions"><button type="submit" class="btn" id="askContractReview">Ask for a review</button></div></form>` : UI.callout("info", "Read only", "Only a buyer can ask for a strategic review or start a period RFQ.")}
+        ${canReview ? `<form id="contractReviewForm" class="form-grid"><label>Reason for review<input name="reason" required></label>${UI.formActions({ primary: '<button type="submit" class="btn btn-primary" id="askContractReview">Request review</button>' })}</form>` : UI.callout("info", "Read only", "Only a buyer can ask for a strategic review or start a period RFQ.")}
         <span id="contractReviewNote" class="field-error" role="alert"></span>`,
     });
     const note = box.querySelector("#contractReviewNote");
@@ -679,7 +964,7 @@ const ContractsView = {
       event.preventDefault();
       this.run(box.querySelector("#askContractReview"), note, async () => {
         const data = await this.post("/api/reviews", { trigger: "buyer", contract_code: id, reason: form.elements.reason.value.trim() }, "No review was opened.");
-        UI.toast(data.joined ? `Added to open review ${data.task_id}.` : `Review opened as ${data.task_id}.`, "success");
+        UI.actionToast({ number: id, outcome: data.joined ? "added to an open review" : "review opened", next: { message: "Buyer to review market evidence" }, href: this.href(id) });
         await this.marketPanel(box, id);
       });
     });
@@ -692,9 +977,11 @@ const ContractsView = {
         location_code: pre.locations[0], period_from: pre.period_from, period_to: pre.period_to,
         lines: pre.lines.map((line) => ({ item_code: line.item_code, qty: line.suggested_qty })), review_task_id: Number(button.dataset.task),
       }, "No RFQ was made.");
-      UI.toast("Period RFQ drafted. Confirm sending on the RFQ page.", "success");
-      window.location.hash = `#/rfqs/${encodeURIComponent(data.rfq_no)}`;
+      const href = `#/rfqs/${encodeURIComponent(data.rfq_no)}`;
+      UI.actionToast({ number: data.rfq_no, outcome: "drafted", next: { message: "Buyer to confirm sending" }, href });
+      window.location.hash = href;
     })));
+    return market;
   },
 
   uploadReportHtml(report) {

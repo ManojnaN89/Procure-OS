@@ -17,6 +17,7 @@ from p2p.formulas.calendar import IST, BusinessCalendar
 from p2p.formulas.kpis import working_days_between
 from p2p.platform import permissions
 from p2p.platform.rows import rows
+from p2p.requests import drafts
 
 
 def _waited(since: datetime | None, today: date, calendar: BusinessCalendar) -> int:
@@ -55,9 +56,10 @@ def _request_approvals(db: Session, org: str, today: date, cal: BusinessCalendar
     out = []
     for r in rows(
         db,
-        "select r.no, r.total_value, r.department_code, r.submitted_at, s.step, "
+        f"select r.no, r.total_value, r.department_code, r.submitted_at, s.step, {drafts.REQUESTER_LABEL} as requester, "  # noqa: S608
         "(select count(*) from approval_step x where x.request_no = r.no and x.round = r.approval_round) as steps "
-        "from approval_step s join request r on r.no = s.request_no where s.status = 'pending' "
+        "from approval_step s join request r on r.no = s.request_no left join org_user u on u.code = r.requester "
+        "where s.status = 'pending' "
         "and s.round = r.approval_round and r.status = 'submitted' and (s.approver = :o or s.delegate = :o) "
         "order by r.submitted_at nulls last, r.no",
         o=org,
@@ -78,6 +80,7 @@ def _request_approvals(db: Session, org: str, today: date, cal: BusinessCalendar
                 today=today,
                 calendar=cal,
             )
+            | {"requester": r["requester"]}
         )
     return out
 
@@ -152,8 +155,8 @@ PROPOSALS = {
     "receipt.unordered": ("Goods without an order", "#/receive-without-order"),
     "stock.safety_override": ("Use safety stock", "#/inventory"),
     "forward_buy.approve": ("Forward buy", "#/requisitions"),
-    "budget.adjust": ("Budget change", "/admin/setup"),
-    "setup.change": ("Setup change", "/admin/setup"),
+    "budget.adjust": ("Budget change", "#/budgets-period-close/budgets"),
+    "setup.change": ("Setup change", "#/configuration"),
 }
 
 
@@ -176,7 +179,7 @@ def _proposals(db: Session, user_id: int, today: date, cal: BusinessCalendar) ->
         "order by p.created_at, p.id",
         u=user_id,
     ):
-        label, link = PROPOSALS.get(p["action"], ("Proposal", "/admin/approvals"))
+        label, link = PROPOSALS.get(p["action"], ("Proposal", "#/decisions"))
         asked_by = p["asked_by"]
         out.append(
             _item(

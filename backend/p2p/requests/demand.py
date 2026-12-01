@@ -49,6 +49,7 @@ class DemandReport(ImportReport):
     material_requests: list[str] = field(default_factory=list)  # made or added to for the production orders loaded
     changed: dict[str, int] = field(default_factory=dict)  # kind -> rows that changed what was loaded
     changes: list[Change] = field(default_factory=list)
+    skipped_rows: list[dict[str, Any]] = field(default_factory=list)
 
     @property
     def already_loaded(self) -> int:
@@ -200,6 +201,7 @@ def _check_rows(
             if change is None and reason is None and not new:
                 report.already[f.kind] += 1
                 out.outcomes[line] = "unchanged"
+                report.skipped_rows.append({"kind": f.kind, "line": line, "reason": "Already loaded and unchanged."})
                 continue
         if reason is not None:
             report.rejected.append(Problem(f.kind, line, reason))
@@ -270,7 +272,7 @@ def import_demand(
         ).scalar_one()
     ref = reference_for_import(db)
     applier = Applier(db, tenant, actor, import_id) if import_id is not None else None
-    per_file: dict[str, dict[str, int]] = {}
+    per_file: dict[str, dict[str, Any]] = {}
     line_orders: set[str] = set()
     for f, path in files:
         version, mapping = current_mapping(db, f.kind)
@@ -294,6 +296,10 @@ def import_demand(
             "already_loaded": report.already[f.kind],
             "rejected": len(report.rejected) - rejected_before,
             "mapping_version": version,
+            "rejected_rows": [{"line": p.line, "reason": p.reason} for p in report.rejected[rejected_before:]],
+            "skipped_rows": [
+                {"line": row["line"], "reason": row["reason"]} for row in report.skipped_rows if row["kind"] == f.kind
+            ],
         }
     for change in report.changes:  # the ERP explodes the bill of materials: a header's quantity alone moves no line
         if "header_qty" in change.what and change.doc_no not in line_orders:

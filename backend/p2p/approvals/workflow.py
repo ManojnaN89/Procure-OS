@@ -357,18 +357,31 @@ def submit_autopilot(
         text("select distinct category_code from request_line where request_no = :no and status <> 'cancelled'"),
         {"no": no},
     ).all()
+    category = category_rows[0][0] if len(category_rows) == 1 else None
+    value = Decimal(req["total_value"])
+    scope = {
+        "spend_type": spend,
+        "category": category,
+        "department": req["department_code"],
+        "location": req["ship_to_location"],
+    }
     route_facts: list[dict[str, Any]]
     try:
-        rule = rules.find_rule(
-            db,
-            "request",
-            Decimal(req["total_value"]),
-            on,
-            spend_type=spend,
-            category=category_rows[0][0] if len(category_rows) == 1 else None,
-            department=req["department_code"],
-            location=req["ship_to_location"],
-        )
+        rule = rules.find_rule(db, "request", value, on, **scope)
+        if source_facts.get("source_kind") == "erp_pr" and taxable > policy.autopilot_limit:
+            # A matrix row alone is not a usable human route. Hold the imported request if
+            # its configured chain cannot be resolved, so the ERP load can still complete.
+            if rule.is_automatic:
+                rule = rules.human_rule(db, "request", rule.max_value + Decimal("0.01"), on, **scope)
+            rules.resolve_chain(
+                db,
+                rule.roles,
+                requester=req["requester"],
+                department=req["department_code"],
+                location=req["ship_to_location"],
+                on_date=on,
+                sources=rule.sources,
+            )
         route_facts = [{"resolved": True, "version": rule.version, "ref": rule.code}]
     except rules.ApprovalRuleError:
         route_facts = [{"resolved": False, "ref": "request_approval"}]
@@ -390,9 +403,9 @@ def submit_autopilot(
         "request_taxable": taxable,
         "requester": req["requester"],
         "department": req["department_code"],
-        "category": category_rows[0][0] if len(category_rows) == 1 else None,
+        "category": category,
         "spend_type": spend,
-        "approval_value": Decimal(req["total_value"]),
+        "approval_value": value,
         "rules": route_facts,
         "budget": budget_facts
         if budget_facts and taxable_row.priced

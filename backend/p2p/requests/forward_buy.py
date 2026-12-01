@@ -1018,7 +1018,7 @@ def _s(v: Any, places: int) -> str | None:
     return None if v is None else str(D(v).quantize(D(1).scaleb(-places)))
 
 
-def as_json(db: Session, rec: dict[str, Any]) -> dict[str, Any]:
+def as_json(db: Session, rec: dict[str, Any], *, user_id: int) -> dict[str, Any]:
     bench = None
     if rec["benchmark_id"]:
         b = (
@@ -1033,13 +1033,29 @@ def as_json(db: Session, rec: dict[str, Any]) -> dict[str, Any]:
                 "verified_by": _verifier_name(db, b["verified_by"]),
             }  # fmt: skip
     item = _item(db, rec["item_code"]) or {}
+    location_name = db.execute(
+        text("select name from location where code = :code"), {"code": rec["location_code"]}
+    ).scalar()
+    payload: dict[str, Any] = {}
     approver = None
     if rec["proposal_id"]:
-        payload = db.execute(text("select payload from proposal where id = :i"), {"i": rec["proposal_id"]}).scalar()
-        approver = name_of(db, (payload or {}).get("approver"))
+        payload = (
+            db.execute(text("select payload from proposal where id = :i"), {"i": rec["proposal_id"]}).scalar() or {}
+        )
+        approver = name_of(db, payload.get("approver"))
+    me = org_code_of(db, user_id) if rec["status"] == "accepted" else None
+    can_approve = (
+        me is not None
+        and me != payload.get("buyer")
+        and me in (payload.get("approver"), payload.get("delegate"))
+        and permissions.can_anywhere(db, user_id, "sourcing.route_approve")
+    )
     points = db.execute(text("select input from rule_evaluation where id = :i"), {"i": rec["evaluation_id"]}).scalar()
     return {
         "id": rec["id"], "item_code": rec["item_code"], "item_name": item.get("name"), "location_code": rec["location_code"],
+        "location_name": location_name,
+        "can_decide": rec["status"] == "open" and permissions.can_anywhere(db, user_id, "po.create"),
+        "can_approve": can_approve,
         "request_no": rec["request_no"], "line_no": rec["line_no"], "status": rec["status"], "rule": rec["rule_label"],
         "evaluation_id": rec["evaluation_id"], "benchmark": bench,
         "price_now": _s(rec["price_now"], 4), "trend_now": _s(rec["trend_now"], 4), "slope": _s(rec["slope"], 4),

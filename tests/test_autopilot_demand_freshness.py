@@ -8,6 +8,12 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import text
+from sqlalchemy.orm import Session
+from test_demand_import import _write
+from test_demand_import import dataset as dataset
+from test_ui_api import _receive_json
+
 from p2p.agents import autopilot, autopilot_feedback
 from p2p.erp import freshness, sync
 from p2p.formulas.calendar import business_now
@@ -17,11 +23,6 @@ from p2p.platform import routing, tenants, users
 from p2p.platform.sod import user
 from p2p.platform.tokens import create_access_token
 from p2p.requests import demand, jobs
-from sqlalchemy import text
-from sqlalchemy.orm import Session
-from test_demand_import import _write
-from test_demand_import import dataset as dataset
-from test_ui_api import _receive_json
 
 client = TestClient(app)
 

@@ -50,9 +50,16 @@ def _compile(jdm: dict[str, Any]) -> Any:
         raise RuleError(f"not a valid decision table: {str(exc)[:200]}") from None
 
 
-def save_draft(db: Session, key: str, jdm: dict[str, Any], actor: Actor, note: str | None = None) -> int:
+def lock_table(db: Session, key: str) -> None:
+    db.execute(text("select pg_advisory_xact_lock(hashtext(:k))"), {"k": f"rule_table:{key}"})
+
+
+def save_draft(
+    db: Session, key: str, jdm: dict[str, Any], actor: Actor, note: str | None = None, *, commit: bool = True
+) -> int:
     """Create the draft of a table, or replace the existing draft. Returns the draft's version number."""
     _compile(jdm)
+    lock_table(db, key)
     draft = db.execute(
         text("select id, version, jdm from rule_table where key = :k and status = 'draft'"), {"k": key}
     ).first()
@@ -80,12 +87,14 @@ def save_draft(db: Session, key: str, jdm: dict[str, Any], actor: Actor, note: s
             {"k": key, "v": version, "j": payload, "n": note, "a": f"{actor.kind}:{actor.id}"},
         )
         audit.record(db, actor, "rule.draft_create", "rule_table", f"{key}@{version}", after=jdm, reason=note)
-    db.commit()
+    if commit:
+        db.commit()
     return version
 
 
-def publish(db: Session, key: str, actor: Actor, reason: str | None = None) -> int:
+def publish(db: Session, key: str, actor: Actor, reason: str | None = None, *, commit: bool = True) -> int:
     """Make the draft the live version. The previous live version is archived, not deleted."""
+    lock_table(db, key)
     draft = db.execute(
         text("select id, version, jdm from rule_table where key = :k and status = 'draft'"), {"k": key}
     ).first()
@@ -108,7 +117,8 @@ def publish(db: Session, key: str, actor: Actor, reason: str | None = None) -> i
         reason=reason,
         rule_version=f"{key}@{draft[1]}",
     )
-    db.commit()
+    if commit:
+        db.commit()
     return int(draft[1])
 
 

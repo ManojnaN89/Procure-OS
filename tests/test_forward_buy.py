@@ -105,6 +105,10 @@ def test_copper_dips_the_buyer_accepts_and_the_purchase_manager_approves_the_ext
     buyer, pm, director = _headers(r, "U03"), _headers(r, "U08"), _headers(r, "U09")
     rec = client.get(f"/api/forward-buys/{out.id}", headers=buyer).json()
     _same_as_truth(rec, _truth("apex", "FB1"))
+    assert rec["can_decide"] and not rec["can_approve"]
+    listed = client.get("/api/forward-buys", headers=buyer).json()["forward_buys"]
+    row = next(item for item in listed if item["id"] == out.id)
+    assert row["item_name"] == rec["item_name"] and row["location_name"] == rec["location_name"]
     assert rec["request_no"] == r.request_of("MRP-2027-01/PLT-CKN") and rec["status"] == "open"
     assert rec["explanation"] == SENTENCE and rec["explanation_source"] == "template"
     # the same figures again change nothing; a preview writes nothing
@@ -135,6 +139,9 @@ def test_copper_dips_the_buyer_accepts_and_the_purchase_manager_approves_the_ext
     )
     assert got.status_code == 200, got.text
     assert got.json()["approver"] == "Sanjay Rao" and got.json()["accepted_net_saving"] == "44982.36"
+    assert client.get(f"/api/forward-buys/{out.id}", headers=pm).json()["can_approve"]
+    maker = client.get(f"/api/forward-buys/{out.id}", headers=buyer).json()
+    assert not maker["can_decide"] and not maker["can_approve"]
     pid = got.json()["proposal_id"]
     prop = r.s.execute(text("select value, required_permission from proposal where id = :i"), {"i": pid}).one()
     assert (D(prop[0]), prop[1]) == (D("686320.00"), "sourcing.route_approve")

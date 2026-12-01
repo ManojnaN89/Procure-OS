@@ -58,6 +58,8 @@ def test_confirming_sets_the_stock_aside_and_raises_the_draft_request(apex: Apex
     assert done["status"] == "confirmed"
     assert D(done["set_aside"]["RM-03"]) == D(50) and D(done["set_aside"]["RM-06"]) == D(40)
     assert len(done["requests"]) == 1
+    bought = [line for line in done["purchases"] if line["request_no"] == done["requests"][0]]
+    assert bought and all(D(line["qty"]) > 0 for line in bought)
     total = apex.db.execute(text("select total_value from request where no = :n"), {"n": done["requests"][0]}).scalar()
     assert D(total) == D("72930.00")
     # nothing is submitted for the owner: the request waits for them

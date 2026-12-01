@@ -104,6 +104,8 @@ def test_people_only_get_their_own_sent_mail_and_codes(
         assert client.post(f"{PATH}/{shared_id}/read", headers=headers).status_code == 204
         assert client.get(PATH, headers=headers).json()["items"][1]["unread"] is False
         assert client.get(PATH, headers=colleague).json()["items"][0]["unread"] is True
+        assert client.get(f"{PATH}/{shared_id}", headers=headers).json()["unread"] is False
+        assert client.get(f"{PATH}/{shared_id}", headers=colleague).json()["unread"] is True
         with Session(routing.engine_for(slug)) as db:
             assert db.execute(text("select count(*) from audit_event where action = 'email.read'")).scalar_one() == 1
 

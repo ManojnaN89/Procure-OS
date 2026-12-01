@@ -22,7 +22,7 @@ const ProcurementOverviewView = (() => {
   }
 
   function failure(what, error) {
-    return error?.status === 403 ? UI.noAccess({ what, error })
+    return error?.status === 403 ? UI.noAccess({ what })
       : UI.errorState({ title: `Unable to load ${what}`, text: "Reload the page to try again." });
   }
 
@@ -91,14 +91,15 @@ const ProcurementOverviewView = (() => {
       ${UI.filterSelect({ label: "Plant", name: "plant", value: location, places: true, options:
         [["", allPlants ? "All plants" : "All assigned plants"], ...choices.map((place) => [place, place])] })}</form>`
       : location ? `<span class="dash-context">${UI.placeText(location)}</span>` : "";
-    return `<header class="dash-header"><div><h1>Procurement Overview</h1>
-      ${director ? link("#/automated-report", "Automated Purchasing Report") : ""}</div>${picker}</header>`;
+    const report = director && Auth.can("po.approve", "po.create", "po.send", "admin.settings")
+      ? link("#/automated-report", "Automated Purchasing Report", "btn") : "";
+    return `<header class="dash-header page-header"><h1>Procurement Overview</h1><div class="dash-header-form">${picker}${report}</div></header>`;
   }
 
   function coverageGroups(coverage) {
     const own = coverage.personal.map((item) => ({
       record: item.record, href: item.link?.startsWith("#/") ? item.link : "#/decisions", item: item.doc?.title,
-      badge: item.kind_label, reason: item.detail || item.what, owner: item.owner,
+      badge: item.kind_label, decisionId: item.identity, reason: item.detail || item.what, owner: item.owner,
       amount: item.value == null ? "" : DashKit.inr(DashKit.paise(item.value)),
       time: item.age_days ? plural(item.age_days, "working day") : "", action: "Review decision",
     }));
@@ -145,7 +146,7 @@ const ProcurementOverviewView = (() => {
     });
     return DashKit.section({ title: "Stages", controls: full ? link(href({ plant: filters.plant }), "Back to overview") : "",
       body: (error ? UI.callout("warning", stages.length ? "Partial results" : "Stages unavailable", "") : "") +
-        `<div data-overview-stages>${UI.dataTable({ label: "Stages", columns, rows, minWidth: 640 })}</div>` });
+        `<div data-overview-stages>${UI.dataTable({ label: "Stages", columns, rows, minWidth: 640, open: true })}</div>` });
   }
 
   function stageWork(data, filters) {
@@ -278,7 +279,9 @@ const ProcurementOverviewView = (() => {
         bindHead();
       }
       panel.innerHTML = `<div class="dash-grid">${content}</div>`;
-      UI.bindTable(panel.querySelector("[data-overview-stages]"));
+      UI.bindTable(panel.querySelector("[data-overview-stages]"), {
+        onOpen: (stage) => open(params, href({ plant: filters.plant, stage })),
+      });
       const figures = panel.querySelector("[data-overview-figures]");
       if (figures) {
         let coverage;

@@ -61,3 +61,43 @@ def rank_match(query: str, code: str, name: str) -> int | None:
     if all(token in label.split() or token in key.split() for token in term.split()):
         return 3
     return None
+
+
+# Dashboard recommendation thresholds. Financial quantities and rates stay exact until presentation.
+DUPLICATE_DAYS = 14
+RFQ_COUNT = 3
+DELIVERY_COUNT = 10
+MSME_NOTICE_DAYS = 3
+DOCUMENT_NOTICE_DAYS = 30
+
+
+def within_days(day: date, end: date, days: int) -> bool:
+    return 0 <= (end - day).days <= days
+
+
+def price_premium(value: Decimal, baseline: Decimal | None) -> Decimal | None:
+    return variance(value, baseline) if baseline is not None and value > baseline > ZERO else None
+
+
+def delivery_history(deliveries: Sequence[tuple[date, date]]) -> tuple[int, int]:
+    recent = deliveries[:DELIVERY_COUNT]
+    return sum(received > promised for received, promised in recent), len(recent)
+
+
+def budget_exceeded(used: Decimal | None, limit: Decimal) -> bool:
+    return used is not None and used > limit
+
+
+def stock_runs_out(
+    available: Decimal,
+    usage: Decimal,
+    usage_days: int,
+    today: date,
+    next_delivery: date,
+) -> bool:
+    wait = (next_delivery - today).days
+    return wait > 0 and usage > ZERO and max(available, ZERO) * usage_days < usage * wait
+
+
+def forecast_above_plan(forecast_qty: Decimal | None, planned: Decimal) -> bool:
+    return forecast_qty is not None and forecast_qty > planned

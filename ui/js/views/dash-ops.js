@@ -123,7 +123,7 @@
     const quality = env.ctx.role === "quality";
     const dates = select(quality ? "Age bands" : "Date range", "ops-period",
       quality ? [[7, "7-day bands"], [14, "14-day bands"]] : [[3, "Next 3 days"], [7, "Next 7 days"]], env.period);
-    const create = view.create ? `<a class="dash-button" href="${esc(href(action("requisitions", { id: "new" })))}">New purchase request</a>` : "";
+    const create = view.create ? `<a class="dash-button" href="${esc(href(action("requisitions", { id: "new" })))}">New request</a>` : "";
     return `<header class="dash-header"><h1>${esc(title)}</h1>
       <form class="dash-header-form">${locations}${roles}${runs}${dates}${create}</form></header>`;
   }
@@ -262,7 +262,11 @@
         root.querySelector("[data-ops-work]").innerHTML = workPreview(queues[filter], href);
       });
       root.onclick = (event) => {
-        if (!window.getSelection()?.toString() && DashKit.preview(event, root)) return;
+        if (!window.getSelection()?.toString() && DashKit.preview(event, root, { onReceipt: async () => {
+          readCache.clear();
+          try { await paint(); }
+          catch { UI.toast("Receipt posted. Reload to refresh your work.", "info"); }
+        } })) return;
         const anchor = event.target.closest('a[href^="#/"]');
         if (!anchor || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
         const target = links.get(anchor.getAttribute("href"));
@@ -299,7 +303,7 @@
     if (restore?.scroll && root.isConnected && !params.opsQueue) window.scrollTo(0, restore.scroll);
   }
 
-  const requisitions = (params) => action("requisitions", { tab: "mine", ...params });
+  const requisitions = (params) => action("requisitions", { tab: "all", mine: "1", ...params });
   const services = (params) => action("services", { tab: "todo", ...params });
 
   async function requesterDashboard(env) {
@@ -576,8 +580,8 @@
     const confirm = queue("Stock checks", checksTarget, checkRows, (row) => ({
       record: row.no, item: row.lines.length > 1 ? plural(row.lines.length, "item line") : row.lines[0]?.item_name,
       badge: "Check proposed", tone: "info", reason: row.location_name,
-      owner: "Stores", since: row.created_at,
-      target: materials("store-check", { id: row.no, ...scope }), action: "Open check",
+      owner: "Stores", since: row.created_at, decisionId: `store_check:${row.no}`,
+      target: materials("store-check", { id: row.no, ...scope }), action: "Review check",
     }));
     const unorderedWork = queue("Unordered receipts", unorderedTarget, unorderedRows, (row) => ({
       record: row.id, item: row.item, badge: words(row.status), tone: row.status === "rejected" ? "warning" : "info",

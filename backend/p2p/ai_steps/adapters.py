@@ -4,6 +4,7 @@ OpenAI-compatible adapter: Groq, Gemini, OpenRouter, local Ollama. Anthropic ada
 """
 
 from dataclasses import dataclass, field
+from inspect import signature
 from typing import Any, Protocol
 
 import anthropic
@@ -38,6 +39,20 @@ class InvalidOutput(ModelError):
 
 
 @dataclass(frozen=True)
+class ModelTokens:
+    model: str
+    tokens_in: int
+    tokens_out: int
+    cache_write: int = 0
+    cache_read: int = 0
+    billed: bool = True
+
+    @property
+    def total_input(self) -> int:
+        return self.tokens_in + self.cache_write + self.cache_read
+
+
+@dataclass(frozen=True)
 class RawResponse:
     text: str
     tokens_in: int
@@ -45,6 +60,10 @@ class RawResponse:
     finish_reason: str | None = None
     refusal: str | None = None
     headers: dict[str, str] = field(default_factory=dict)  # response headers, lower case (rate-limit numbers)
+    cache_write_tokens: int = 0
+    cache_read_tokens: int = 0
+    model: str | None = None
+    usage_parts: tuple[ModelTokens, ...] = ()
 
 
 Messages = list[dict[str, str]]
@@ -56,6 +75,16 @@ class Adapter(Protocol):
     ) -> RawResponse:
         """Providers that accept provider-specific settings also take an optional `extra` dict."""
         ...
+
+
+def _status_message(code: int) -> str:
+    return {
+        400: "The provider rejected the request. Check the model and its supported settings.",
+        401: "The provider rejected the API key.",
+        403: "The API key does not have access to this model.",
+        404: "The provider could not find this model.",
+        429: "The provider's rate limit was reached. Try again shortly.",
+    }.get(code, f"The provider returned an error (HTTP {code}).")
 
 
 def _retry_after(headers: Any) -> float | None:
@@ -72,6 +101,9 @@ class OpenAICompatAdapter:
         self.client = openai.OpenAI(
             base_url=base_url, api_key=api_key or "none", max_retries=0, http_client=http_client, timeout=timeout
         )
+
+    def close(self) -> None:
+        self.client.close()
 
     def chat(
         self,
@@ -97,14 +129,16 @@ class OpenAICompatAdapter:
                 **kwargs,
             )
         except openai.RateLimitError as exc:
-            raise RateLimited(str(exc)[:200], _retry_after(exc.response.headers)) from None
+            raise RateLimited(_status_message(exc.status_code), _retry_after(exc.response.headers)) from None
         except openai.APIStatusError as exc:
             if exc.status_code >= 500:
-                raise ServerError(f"{exc.status_code}: {str(exc)[:200]}") from None
-            raise BadRequest(f"{exc.status_code}: {str(exc)[:200]}") from None
-        except (openai.APIConnectionError, openai.APITimeoutError) as exc:
-            raise ServerError(f"connection problem: {str(exc)[:200]}") from None
+                raise ServerError(_status_message(exc.status_code)) from None
+            raise BadRequest(_status_message(exc.status_code)) from None
+        except (openai.APIConnectionError, openai.APITimeoutError):
+            raise ServerError("The provider could not be reached.") from None
         r = raw.parse()
+        if not r.choices:
+            raise BadRequest("The provider returned no answer.")
         choice = r.choices[0]
         usage = r.usage
         return RawResponse(
@@ -117,9 +151,30 @@ class OpenAICompatAdapter:
         )
 
 
+def _anthropic_tokens(model: str, usage: Any, declined: bool, category: str | None) -> ModelTokens:
+    billed = not declined or usage.output_tokens > 0 or category in {"bio", "frontier_llm", "reasoning_extraction"}
+    return ModelTokens(
+        model,
+        usage.input_tokens,
+        usage.output_tokens,
+        usage.cache_creation_input_tokens or 0,
+        usage.cache_read_input_tokens or 0,
+        billed,
+    )
+
+
 class AnthropicAdapter:
-    def __init__(self, api_key: str, http_client: httpx2.Client | None = None) -> None:
-        self.client = anthropic.Anthropic(api_key=api_key or "none", max_retries=0, http_client=http_client)
+    def __init__(self, api_key: str, http_client: httpx2.Client | None = None, timeout: float = 120.0) -> None:
+        self.client = anthropic.Anthropic(
+            api_key=api_key or "none", max_retries=0, http_client=http_client, timeout=timeout
+        )
+        self._has_fallbacks = "fallbacks" in signature(self.client.beta.messages.create).parameters
+
+    def close(self) -> None:
+        self.client.close()
+
+    def server_fallbacks(self, model: str) -> bool:
+        return model == "claude-sonnet-5-5" and self._has_fallbacks
 
     def chat(
         self,
@@ -130,32 +185,75 @@ class AnthropicAdapter:
         max_tokens: int,
         json_output: bool,
         extra: dict[str, Any] | None = None,
+        schema: dict[str, Any] | None = None,
+        effort: str = "medium",
     ) -> RawResponse:
-        system = "\n\n".join(m["content"] for m in messages if m["role"] == "system")
+        output: dict[str, Any] = {"effort": effort}
+        system: list[dict[str, Any]] = []
+        for message in messages:
+            if message["role"] != "system" or not message["content"]:
+                continue
+            block: dict[str, Any] = {"type": "text", "text": message["content"]}
+            if len(message["content"]) >= 4096:
+                # The stable instruction comes before per-call output guidance and user data.
+                for preceding in system:
+                    preceding.pop("cache_control", None)
+                block["cache_control"] = {"type": "ephemeral"}
+            system.append(block)
         if json_output:
-            system += "\n\nReply with a single JSON object and nothing else."
-        turns = [m for m in messages if m["role"] != "system"]
+            if schema is not None:
+                output["format"] = {"type": "json_schema", "schema": anthropic.transform_schema(schema)}
+            else:
+                system.append({"type": "text", "text": "Reply with a single JSON object and nothing else."})
+        kwargs: dict[str, Any] = {
+            "model": model,
+            "system": system or anthropic.omit,
+            "messages": [m for m in messages if m["role"] != "system"],
+            "max_tokens": max_tokens,
+            "output_config": output,
+        }
+        create: Any = self.client.messages.create
+        if self.server_fallbacks(model):
+            create = self.client.beta.messages.create
+            kwargs.update(betas=["server-side-fallback-2026-07-01"], fallbacks="default")
         try:
-            r = self.client.messages.create(
-                model=model,
-                system=system or anthropic.omit,
-                messages=turns,  # type: ignore[arg-type]
-                max_tokens=max_tokens,
-            )
+            r = create(**kwargs)
         except anthropic.RateLimitError as exc:
-            raise RateLimited(str(exc)[:200], _retry_after(exc.response.headers)) from None
+            raise RateLimited(_status_message(exc.status_code), _retry_after(exc.response.headers)) from None
         except anthropic.APIStatusError as exc:
             if exc.status_code >= 500 or exc.status_code == 529:
-                raise ServerError(f"{exc.status_code}: {str(exc)[:200]}") from None
-            raise BadRequest(f"{exc.status_code}: {str(exc)[:200]}") from None
-        except (anthropic.APIConnectionError, anthropic.APITimeoutError) as exc:
-            raise ServerError(f"connection problem: {str(exc)[:200]}") from None
-        text = "".join(b.text for b in r.content if b.type == "text")
+                raise ServerError(_status_message(exc.status_code)) from None
+            raise BadRequest(_status_message(exc.status_code)) from None
+        except (anthropic.APIConnectionError, anthropic.APITimeoutError):
+            raise ServerError("Anthropic could not be reached.") from None
+        reply = "".join(b.text for b in r.content if b.type == "text")
         refused = r.stop_reason == "refusal"
+        iterations = getattr(r.usage, "iterations", None) or []
+        served_by_fallback = any(part.type == "fallback_message" for part in iterations)
+        serving_model = r.model if served_by_fallback else model
+        category = getattr(getattr(r, "stop_details", None), "category", None)
+        categories = {b.from_.model: getattr(b.trigger, "category", None) for b in r.content if b.type == "fallback"}
+        tokens = (
+            tuple(
+                _anthropic_tokens(
+                    part.model,
+                    part,
+                    i < len(iterations) - 1 or refused,
+                    categories.get(part.model) if i < len(iterations) - 1 else category,
+                )
+                for i, part in enumerate(iterations)
+            )
+            if served_by_fallback
+            else (_anthropic_tokens(serving_model, r.usage, refused, category),)
+        )
         return RawResponse(
-            text=text,
+            text=reply,
             tokens_in=r.usage.input_tokens,
             tokens_out=r.usage.output_tokens,
             finish_reason=r.stop_reason,
             refusal="refused" if refused else None,
+            cache_write_tokens=r.usage.cache_creation_input_tokens or 0,
+            cache_read_tokens=r.usage.cache_read_input_tokens or 0,
+            model=serving_model,
+            usage_parts=tokens,
         )

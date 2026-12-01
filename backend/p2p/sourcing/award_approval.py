@@ -274,19 +274,25 @@ def propose(
         ).scalar_one()
     )
     rule_label = selection_rule.rule_for(db, as_of)
+    from p2p.sourcing import negotiations  # noqa: PLC0415
+
     for line_no, picked in chosen.items():
         for offer, qty in picked:
+            first, saving = negotiations.award_saving(
+                db, offer.quote_no, offer.supplier_code, rfq_no, line_no, offer.net_price, qty
+            )
             db.execute(
                 text(
                     "insert into award (rfq_no, rfq_line_no, supplier_code, quote_no, qty, price, reason, overridden, "
-                    "by_user, split, selection_rule, conditional, awarded_on, status, decision_id) values (:r, :l, :s, "
-                    ":q, :qty, :p, :why, :o, :by, :split, :rule, :cond, :on, 'proposed', :d)"
+                    "by_user, split, selection_rule, conditional, awarded_on, status, decision_id, first_quote_price, "
+                    "negotiation_saving) values (:r, :l, :s, :q, :qty, :p, :why, :o, :by, :split, :rule, :cond, "
+                    ":on, 'proposed', :d, :first, :saving)"
                 ),
                 {
                     "r": rfq_no, "l": line_no, "s": offer.supplier_code, "q": offer.quote_no, "qty": qty,
                     "p": offer.net_price, "why": reason, "o": line_no in overridden, "by": actor.id,
                     "split": len(picked) > 1, "rule": rule_label.label, "cond": offer.supplier_status == "prospect",
-                    "on": as_of, "d": decision_id,
+                    "on": as_of, "d": decision_id, "first": first, "saving": saving,
                 },
             )  # fmt: skip
     parts = _parts(db, rfq_no, decision_id)
@@ -610,6 +616,7 @@ def as_json(db: Session, rfq_no: str, user_id: int, *, supplier_why_allowed: boo
         "approver_name": person(db, d["approver"]), "delegate": d["delegate"],
         "delegate_name": person(db, d["delegate"]) if d["delegate"] else None, "note": d["note"],
         "note_source": d["note_source"], "reason": d["reason"], "proposed_by": user_name(db, d["proposed_by"]),
+        "proposed_at": d["proposed_at"].isoformat(), "decided_at": d["decided_at"].isoformat() if d["decided_at"] else None,
         "can_decide": can, "can_withdraw": d["status"] == "waiting" and str(d["proposed_by"]) == str(user_id),
         "decision_note": d["decision_note"], "regret_notes": d["regret_notes"], "letters": letters, "contracts": made,
         "supplier_recommendations": list(selections.values()),

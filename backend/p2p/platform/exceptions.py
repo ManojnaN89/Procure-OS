@@ -375,7 +375,7 @@ def _proposals(db: Session) -> Iterator[Stuck]:
             roles = [r[0] for r in db.execute(text("select role from role_permission where action = :a order by role"), {"a": need})]  # fmt: skip
             holders[need] = " or ".join(roles) or f"someone allowed {need}"
         yield Stuck(
-            "proposal", f"Proposal {p['id']}", "/admin/approvals", p["summary"], holders[need],
+            "proposal", f"Proposal {p['id']}", "#/decisions", p["summary"], holders[need],
             "Approve or reject it on Approvals", _day(p["created_at"]),
             amount=None if p["value"] is None else Decimal(p["value"]), act=need, see=(need,),
             not_by=frozenset({str(p["proposed_by_id"])}) if p["proposed_by_type"] == "user" else frozenset(),
@@ -551,6 +551,22 @@ def _held_stock(db: Session) -> Iterator[Stuck]:
         )  # fmt: skip
 
 
+def _job_failure_words(kind: str, error: str, attempts: int) -> tuple[str, str, str]:
+    if kind == "replenishment":
+        if error.startswith("TypeError: conversion from NoneType to Decimal"):
+            return (
+                "Daily restock",
+                "The daily restock run stopped because an item has a missing quantity.",
+                "Check item quantities in the reorder settings, then run again.",
+            )
+        return "Daily restock", "The daily restock run stopped.", "Check the restock settings, then run again."
+    return (
+        "Background job",
+        f"The background job stopped after {attempts} attempts.",
+        "Review the job and run it again once the cause is fixed.",
+    )
+
+
 def _job_failed(db: Session) -> Iterator[Stuck]:
     """A background job that failed its last attempt: a case for the first administrator (5.4)."""
     rows = _rows(
@@ -563,19 +579,23 @@ def _job_failed(db: Session) -> Iterator[Stuck]:
     for r in rows:
         p = r["payload"] or {}
         job_id = p.get("job_id")
+        status = None
         if job_id is not None:
             with tenants.control_engine().connect() as c:
                 status = c.execute(text("select status from job where id = :i"), {"i": int(job_id)}).scalar()
             if status == "done":
                 continue  # the sweep resolves the case now the job has run
         code = org_code_of(db, int(r["assignee"]))
+        attempts = int(p.get("attempts") or 0)
+        title, reason, next_step = _job_failure_words(str(p.get("kind")), str(p.get("last_error") or ""), attempts)
         yield Stuck(
-            "job_failed", f"JOB-{job_id or r['id']}", "#/exceptions",
-            f"{p.get('kind', 'a job')} failed after {p.get('attempts', 0)} attempts: {p.get('last_error', '')}",
+            "job_failed", f"JOB-{job_id or r['id']}", f"#/audit-jobs/failed-jobs?taskId={r['id']}",
+            reason,
             name_of(db, code) if code else "Administrator",
-            "Read the error, fix the cause, then Run again",
+            next_step,
             _day(r["created_at"]), act="admin.settings", see=("admin.settings",), task_id=r["id"],
             case_key=f"job:{job_id or r['id']}",
+            case={"job": {"title": title, "attempts": attempts, "status": status or "failed"}},
         )  # fmt: skip
 
 

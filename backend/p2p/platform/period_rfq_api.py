@@ -12,7 +12,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from p2p.formulas.calendar import business_today
-from p2p.platform import routing
+from p2p.platform import decision_followup, routing
 from p2p.platform.permissions import PermissionDenied, require
 from p2p.platform.sod import user
 from p2p.sourcing import award_approval, period, price_review, service
@@ -149,13 +149,14 @@ def _decide(call: Any) -> Any:
 
 @router.post("/rfqs/{no}/award/approve")
 def approve_award(no: str, payload: dict[str, Any], db: Db, ctx: Approver) -> dict[str, Any]:
-    return dict(_decide(lambda: award_approval.approve(db, ctx.slug, no, ctx.user_id, payload.get("note") or None)))
+    result = dict(_decide(lambda: award_approval.approve(db, ctx.slug, no, ctx.user_id, payload.get("note") or None)))
+    return {**result, "next": decision_followup.award_next(db, no, result.get("contracts"))}
 
 
 @router.post("/rfqs/{no}/award/reject")
-def reject_award(no: str, payload: dict[str, Any], db: Db, ctx: Approver) -> dict[str, str]:
+def reject_award(no: str, payload: dict[str, Any], db: Db, ctx: Approver) -> dict[str, Any]:
     _decide(lambda: award_approval.reject(db, ctx.slug, no, ctx.user_id, str(payload.get("reason") or "")))
-    return {"status": "rejected"}
+    return {"status": "rejected", "next": decision_followup.award_next(db, no)}
 
 
 @router.post("/rfqs/{no}/award/withdraw")

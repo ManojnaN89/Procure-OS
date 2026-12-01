@@ -8,8 +8,8 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from p2p.formulas.calendar import IST, business_today
-from p2p.platform import audit, routing, settings, tenants, worker
-from p2p.requests import material, replenishment
+from p2p.platform import audit, company_state, routing, settings, tenants, worker
+from p2p.requests import material, reorder_cards
 
 JOB = "replenishment"
 RUN_AT = time(6, 0)  # India time
@@ -44,9 +44,10 @@ def queue_daily_check(db: Session, tenant: str, now: datetime | None = None) -> 
 @worker.register(JOB)
 def _run(ctx: worker.JobContext) -> None:
     with Session(routing.engine_for(ctx.tenant)) as db:
-        on = db.execute(text("select value from app_setting where key = 'auto_replenishment'")).scalar()
-        if on == "true":
-            replenishment.run(db, as_of=ctx.now.astimezone(IST).date(), tenant=ctx.tenant, submit=True, now=ctx.now)
+        state = company_state.state_of(ctx.tenant)
+        automatic = settings.value(db, "auto_replenishment", "false") == "true"
+        if state == "live" or (state == "setup" and automatic):
+            reorder_cards.watch(db, ctx.tenant, ctx.now, automatic=automatic)
     worker.enqueue_unique(ctx.tenant, JOB, {}, next_run(ctx.now), exclude_id=ctx.id)
 
 

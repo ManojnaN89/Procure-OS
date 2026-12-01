@@ -46,7 +46,7 @@ const InteractiveElements = {
       if (part.startsWith("<")) return part;
       const inLink = parts.slice(0, i).reverse().find((t) => /^<\/?a[\s>]/i.test(t));
       if (inLink && !inLink.startsWith("</")) return part;
-      return part.replace(re, (no, prefix) => `<span class="entity-chip" role="link" tabindex="0" data-route="#/${ROUTE[prefix]}/${encodeURIComponent(no)}">${no}</span>`);
+      return part.replace(re, (no, prefix) => `<span class="entity-chip" role="link" tabindex="0" data-route="#/${ROUTE[prefix]}/${encodeURIComponent(no)}">${UI.documentNumber(no)}</span>`);
     }).join("");
   },
 

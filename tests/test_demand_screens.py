@@ -124,8 +124,7 @@ def test_the_store_issues_stock_and_corrects_it_after_a_count_and_nobody_else_is
         expect(row).to_contain_text("5")
 
         # issue 2: the books say 3
-        row.get_by_role("button", name="Actions").click()  # one quiet action per row opens its choices
-        store.locator("#tableWrap .row-actions-row").get_by_text("Issue", exact=True).click()
+        row.get_by_role("button", name="Issue", exact=True).click()
         store.locator("#stockSave").click()
         expect(store.locator("#stockNote")).to_contain_text("must be a number")  # nothing entered
         store.locator("#stockQty").fill("9")
@@ -138,8 +137,7 @@ def test_the_store_issues_stock_and_corrects_it_after_a_count_and_nobody_else_is
         expect(store.locator("#tableWrap tbody tr").first.locator("td").nth(2)).to_contain_text("3")
 
         # count the shelf: 7 on it, the books are made to say 7 and the reason is kept
-        store.locator("#tableWrap tbody tr").first.get_by_role("button", name="Actions").click()
-        store.locator("#tableWrap .row-actions-row").get_by_text("Count", exact=True).click()
+        store.locator("#tableWrap tbody tr").first.get_by_role("button", name="Count", exact=True).click()
         store.locator("#stockQty").fill("7")
         store.locator("#stockSave").click()
         expect(store.locator("#stockNote")).to_contain_text("say why")
@@ -186,28 +184,31 @@ def test_the_store_checks_a_production_order_buys_the_shortfall_and_issues_the_r
         # the store loads the ERP's files on the screen (step 1); a line for an order it does not know is left out
         store = open_app(browser, LAPTOP)
         sign_in(store, company.emails["Store"])
-        store.goto(f"{URL}/#/material-requests")
-        expect(store.locator("#mrList")).to_contain_text("Load from the ERP")
+
+        def check_file(kind: str, name: str) -> None:
+            store.goto(f"{URL}/#/material-requests")
+            store.locator("#mrPageActions summary").click()
+            store.locator("#mrLoad").click()
+            store.locator('#dmBody select[name="kind"]').select_option(kind)
+            store.locator("#dmContinue").click()
+            store.set_input_files("#dmFile", str(tmp_path / name))
+            store.locator("#dmCheck").click()
+
         for kind, name in (
             ("production_order", "production_order.csv"),
             ("production_order_line", "production_order_line.csv"),
         ):
-            store.locator("#mrLoad").click()
-            store.locator("#mrKind").select_option(kind)
-            store.set_input_files("#mrFile", str(tmp_path / name))
-            store.locator("#mrLoadGo").click()
-            expect(store.locator("#mrNote")).to_contain_text("Loaded 1 row;")
-        expect(store.locator("#mrNote")).to_contain_text("New material requests: MR-")
-        expect(store.locator("#mrList")).to_contain_text("MO-1")
-        store.locator("#mrLoad").click()
-        store.locator("#mrKind").select_option("production_order_line")
-        store.set_input_files("#mrFile", str(tmp_path / "bad_lines.csv"))
-        store.locator("#mrLoadGo").click()
-        expect(store.locator("#mrNote")).to_contain_text("Left out: line")
+            check_file(kind, name)
+            store.locator("#dmLoad").click()
+            expect(store.locator("#dmResult")).to_contain_text("File processed")
+        expect(store.locator("#dmResult")).to_contain_text("Material request MR-")
+        check_file("production_order_line", "bad_lines.csv")
+        expect(store.locator("#dmErr")).to_contain_text("Every row was refused")
         company.db.rollback()
         assert company.db.execute(text("select count(*) from production_order")).scalar_one() == 1
 
         # A8: the check is only a proposal. Nothing is reserved or bought until the storekeeper confirms it.
+        store.goto(f"{URL}/#/material-requests")
         store.locator("#mrCheck").click()
         expect(store.locator("#mrNote")).to_contain_text(
             "Nothing is set aside and nothing is bought until the storekeeper confirms it"
@@ -215,8 +216,8 @@ def test_the_store_checks_a_production_order_buys_the_shortfall_and_issues_the_r
         expect(store.locator("#mrNote")).to_contain_text("1 line short")
         check_link = store.locator("#mrNote a[href^='#/store-check/']")
         expect(check_link).to_have_count(1)
-        expect(check_link).to_have_text(re.compile(r"^SC-\d+$"))
-        check_no = check_link.inner_text()
+        expect(check_link).to_contain_text("Stock check")
+        check_no = check_link.locator(".doc-no").inner_text()
         company.db.rollback()
         assert company.db.execute(
             text("select status from stock_check where no = :n"), {"n": check_no}
@@ -229,9 +230,8 @@ def test_the_store_checks_a_production_order_buys_the_shortfall_and_issues_the_r
         )
         assert company.db.execute(text("select count(*) from request")).scalar_one() == 0
         row = store.locator("#mrList tbody tr").first
-        expect(row.locator("td").nth(2)).to_have_text("0")
-        expect(row.locator("td").nth(4)).to_have_text("8")
-        expect(row.locator("td").nth(5)).to_have_text("—")
+        expect(row.locator('[data-column="short"]')).to_have_text("1")
+        material_no = row.get_attribute("data-row-key")
 
         # A8 segregation of duties: the storekeeper who imported the demand cannot confirm its own check.
         confirmer = open_app(browser, LAPTOP)
@@ -242,12 +242,15 @@ def test_the_store_checks_a_production_order_buys_the_shortfall_and_issues_the_r
         expect(confirmer.locator("#scBody")).to_contain_text("Short")
         confirmer.once("dialog", lambda d: d.accept())
         confirmer.locator("#scConfirm").click()
-        expect(confirmer.locator("#scNote")).to_contain_text(f"Confirmed {check_no}")
-        expect(confirmer.locator("#scNote")).to_contain_text("Stock set aside: 5 A.")
-        expect(confirmer.locator("#scNote")).to_contain_text("Draft request: REQ-")
-        draft_link = confirmer.locator("#scNote a[href^='#/requisitions/']")
+        expect(confirmer.locator("#scNote")).to_contain_text("Confirmed")
+        expect(confirmer.locator("#scNote")).to_contain_text(check_no)
+        expect(confirmer.locator("#scNote")).to_contain_text("Stock set aside")
+        expect(confirmer.locator("#scNote")).to_contain_text("5 NOS")
+        expect(confirmer.locator("#scNote")).to_contain_text("3 NOS")
+        expect(confirmer.locator("#scNote")).to_contain_text("Ready to submit")
+        draft_link = confirmer.locator("#scNote a[href^='#/track/REQ-']")
         expect(draft_link).to_have_count(1)
-        request_no = draft_link.inner_text()
+        request_no = draft_link.locator(".doc-no").inner_text()
         company.db.rollback()
         assert company.db.execute(text("select status from request where no = :n"), {"n": request_no}).scalar_one() == (
             "draft"
@@ -256,15 +259,14 @@ def test_the_store_checks_a_production_order_buys_the_shortfall_and_issues_the_r
         # A buyer submits the planning draft; the Approver role has no request.submit. Rs 300 then approves itself.
         submitter = open_app(browser, LAPTOP)
         sign_in(submitter, company.emails["Buyer"])
-        submitter.goto(f"{URL}/{draft_link.get_attribute('href')}")
+        submitter.goto(f"{URL}/#/requisitions/{request_no}")
         expect(_status(submitter)).to_contain_text(re.compile("draft", re.I))
         submitter.locator("#submitBtn").click()
         expect(_status(submitter)).to_contain_text(re.compile("approved", re.I))
 
         # confirmation sets the 5 on the shelf aside and asks for the 3 missing
-        store.goto(f"{URL}/#/material-requests")
-        store.reload(wait_until="domcontentloaded")
-        row = store.locator("#mrList tbody tr").first
+        store.goto(f"{URL}/#/material-requests/{material_no}")
+        row = store.locator("[data-mr-item]").first
         expect(row.locator("td").nth(2)).to_have_text("5")
         # SHORT is what nothing covers (block 2); the request raised for the 3 covers them
         expect(row.locator("td").nth(4)).to_have_text("0")
@@ -275,17 +277,14 @@ def test_the_store_checks_a_production_order_buys_the_shortfall_and_issues_the_r
         store.once("dialog", lambda d: d.accept())
         store.locator("#mrSave").click()
         expect(store.locator("#mrNote")).to_contain_text("Issued: A 5")
-        expect(store.locator("#mrList tbody tr").first.locator("td").nth(3)).to_have_text("5")
+        expect(store.locator("[data-mr-item]").first.locator("td").nth(3)).to_have_text("5")
 
         # the ERP cuts MO-1 to 4 after 5 were issued: the request is cut, the store gets a case and closes it
         (tmp_path / "cut.csv").write_text("order_no,item_code,qty\nMO-1,A,4\n")
-        store.locator("#mrLoad").click()
-        store.locator("#mrKind").select_option("production_order_line")
-        store.set_input_files("#mrFile", str(tmp_path / "cut.csv"))
-        store.locator("#mrLoadGo").click()
-        expect(store.locator("#mrNote")).to_contain_text("Changed: 1")
-        expect(store.locator("#mrNote")).to_contain_text("MO-1 A: 8 -> 4")
-        expect(store.locator("#mrList")).to_contain_text("Changed on")
+        check_file("production_order_line", "cut.csv")
+        store.locator("#dmLoad").click()
+        expect(store.locator("#dmResult")).to_contain_text("1 changed")
+        expect(store.locator("#dmResult")).to_contain_text("Changes applied")
         store.goto(f"{URL}/#/exceptions")
         row = store.locator(".exc-row[data-kind='demand']")
         expect(row).to_contain_text("issued too many")

@@ -1,0 +1,3 @@
+[1202/001239.307:FATAL:mojo\public\cpp\platform\platform_channel.cc:112] Check failed: . : Access is denied. (0x5)
+[1202/001437.897:FATAL:mojo\public\cpp\platform\platform_channel.cc:112] Check failed: . : Access is denied. (0x5)
+[1202/001649.337:FATAL:mojo\public\cpp\platform\platform_channel.cc:112] Check failed: . : Access is denied. (0x5)

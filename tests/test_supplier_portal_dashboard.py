@@ -3,12 +3,13 @@
 import json
 from uuid import uuid4
 
-from p2p.platform import demo, ratelimit
 from sqlalchemy import text
 from test_supplier_portal import PATH, PROOF, START, _invite, _login, client
 from test_supplier_portal import (
     portal_world as portal_world,  # noqa: PLC0414 - expose pytest fixture
 )
+
+from p2p.platform import demo, ratelimit
 
 
 def _get(path, headers):

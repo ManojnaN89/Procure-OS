@@ -301,6 +301,10 @@ def close_rfq(db: Session, tenant: str, no: str, *, now: datetime) -> autopilot.
     rfq = found[0]
     if rfq["status"] != "sent" or rfq["autopilot_closed_at"] is not None or rfq["autopilot_policy_revision"] is None:
         return None
+    from p2p.sourcing import negotiations  # noqa: PLC0415
+
+    if negotiations.started(db, no):
+        return None  # the buyer now selects from the latest offers, including any revisions after the cutoff
     if now < cutoff_of(rfq):
         schedule_close(tenant, rfq)
         return None

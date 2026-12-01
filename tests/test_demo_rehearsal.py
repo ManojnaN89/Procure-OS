@@ -111,13 +111,20 @@ def test_confirmed_shortfall_is_submitted_or_waits_in_the_owners_worklist(
         confirmed = _confirm(apex, check_no)
         (req_no,) = confirmed["requests"]
         assert confirmed["submission_errors"] == {}
+        assert confirmed["next"]["href"] == f"#/track/{mr_no}"
+        (destination,) = confirmed["next"]["documents"]
+        assert destination["no"] == req_no
         owner = apex.headers("production", "Requester")
         request = client.get(f"/api/requisitions/{req_no}", headers=owner).json()
         assert request["owner_name"] == "Rahul Deshmukh"
         if submit:
             assert request["status"] in {"pending", "approved"}
             assert request["approval"]["can_submit"] is False
+            assert destination["stage"] in {"approval", "sourcing"}
+            if request["status"] == "pending":
+                assert destination["next_owner"] == "Vikram Joshi"
         else:
+            assert destination["next_owner"] == "Rahul Deshmukh"
             assert request["status"] == "draft"
             assert request["approval"]["can_submit"] is True
             workspace = client.get("/api/workspace", headers=owner).json()

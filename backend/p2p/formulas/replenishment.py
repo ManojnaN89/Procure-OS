@@ -1,11 +1,20 @@
 """How much to order when stock has fallen to its reorder point. Quantities only; prices are applied by the caller."""
 
-from decimal import Decimal
+from decimal import ROUND_FLOOR, Decimal
 
 from p2p.formulas.money import ceil_to_multiple
 from p2p.formulas.moq import moq_round
 
 QTY = Decimal("0.001")
+USAGE_DAYS = 90
+
+
+def lead_time_need(usage: Decimal, lead_days: int, position: Decimal, maximum: Decimal | None) -> Decimal:
+    """Top up to the stock expected to be used during lead time, capped at the configured maximum."""
+    target = usage * lead_days / USAGE_DAYS
+    if maximum is not None:
+        target = min(target, maximum)
+    return max(Decimal(0), target - position)
 
 
 def shortfall(policy: str | None, position: Decimal, *, max_qty: Decimal | None, order_qty: Decimal | None) -> Decimal:
@@ -36,3 +45,15 @@ def purchase_quantity(need_base: Decimal, *, base_per_purchase_unit: Decimal, mo
     step = QTY if base_per_purchase_unit == 1 else Decimal(1)
     units = ceil_to_multiple(need_base / base_per_purchase_unit, step)
     return moq_round(units, moq, step)
+
+
+def capped_purchase_quantity(
+    need_base: Decimal, *, base_per_purchase_unit: Decimal, moq: Decimal, room: Decimal | None
+) -> Decimal:
+    """Take the largest purchasable quantity within the maximum if a final pack would go over."""
+    wanted = purchase_quantity(need_base, base_per_purchase_unit=base_per_purchase_unit, moq=moq)
+    if room is None or wanted * base_per_purchase_unit <= room:
+        return wanted
+    step = QTY if base_per_purchase_unit == 1 else Decimal(1)
+    fitting = (room / base_per_purchase_unit / step).to_integral_value(rounding=ROUND_FLOOR) * step
+    return fitting if fitting > 0 and fitting >= moq else Decimal(0)

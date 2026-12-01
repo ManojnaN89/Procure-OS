@@ -33,7 +33,11 @@ const PaymentsView = {
   canRead() { return Auth.can("payment.view", "payment.approve"); },
   canPropose() { return Auth.can("payment.propose"); },
   canRecord() { return Auth.can("payment.record"); },
-  docNo(value) { return `<span class="doc-no">${this.esc(value)}</span>`; },
+  docNo(value) { return UI.documentNumber(value); },
+  runHref(id) { return `#/payments/${encodeURIComponent(id)}`; },
+  invoiceLink(id) {
+    return UI.documentNumber(id, { href: InvoicesView.canView() ? `#/invoices/${encodeURIComponent(id)}` : "" });
+  },
   status(value) {
     const raw = String(value || "").replace(/_/g, " ");
     const label = this.STATUS[value] || raw.charAt(0).toUpperCase() + raw.slice(1);
@@ -57,8 +61,8 @@ const PaymentsView = {
       container.innerHTML = UI.errorState({ title: "Payments are not available to your role", text: "Ask an administrator for payment access if you need to plan or approve a run." });
       return;
     }
-    if (id) return this.renderRun(container, id);
-    return this.renderList(container, workSection, { on, window, filter });
+    if (id && workSection !== "advances") return this.renderRun(container, id);
+    return this.renderList(container, workSection, { on, window, filter, id });
   },
 
   // ------------------------------------------------------------------ the list page
@@ -69,15 +73,15 @@ const PaymentsView = {
     container.innerHTML = `
       <div class="page-header page-header-row">
         <div><h1>${this.pluralLabel("payment", "Payments")}</h1></div>
+        ${mayPropose && (!workSection || workSection === "due") ? '<div class="page-actions"><button type="submit" form="runPlanForm" class="btn btn-primary" id="planRun" disabled>Create run</button></div>' : ""}
       </div>
       ${!workSection || workSection === "due" ? UI.card({
         title: "Plan a Payment Run",
-        body: mayPropose ? `<form id="runPlanForm" class="form-grid">
+        body: mayPropose ? `<form id="runPlanForm" class="form-grid payment-run-plan">
           ${FinanceDisplay.dateField({ label: "Run date", id: "runDate", name: "on", value: params.on || businessToday() })}
           ${UI.filterSelect({ label: "Window", name: "preset", value: "", options: [["", "Custom"], ["week", "This week"]] })}
           <label>Days ahead<input id="runWindow" name="window" type="number" min="0" value="${this.esc(params.window ?? 7)}" required></label>
           <label class="check-field" style="display:flex;flex-direction:row;gap:8px;align-items:center;align-self:end;padding-bottom:9px;"><input id="runAdvances" name="advances" type="checkbox" checked> Include approved advances</label>
-          <div class="form-actions"><button type="submit" class="btn btn-primary" id="planRun" disabled>Create run</button></div>
           <div id="planNote" class="field-error text-sm" role="status" style="grid-column:1/-1;"></div>
         </form>
         <div id="duePreview"></div>` : UI.callout("info", "Read only", "<p>Only Finance or the purchase manager can make a payment run.</p>"),
@@ -133,7 +137,11 @@ const PaymentsView = {
       button.textContent = "Planning…";
       try {
         const res = await API.postJSON("/api/payment-runs", selection);
-        if (res.ok) { UI.toast("Payment run planned. It now waits for the rule's approver.", "success"); window.location.hash = `#/payments/${encodeURIComponent(res.data.run)}`; return; }
+        if (res.ok) {
+          const href = this.runHref(res.data.run);
+          UI.actionToast({ number: res.data.run, outcome: "created", next: res.data.next || { message: "Waiting for payment approval" }, href });
+          window.location.hash = href; return;
+        }
         note.textContent = res.data.detail || "The run was not planned.";
       } catch { note.textContent = "The run could not be planned. Check your connection and try again."; }
       finally {
@@ -142,7 +150,7 @@ const PaymentsView = {
         if (button.isConnected) this.stepSend(this.dueBasis === JSON.stringify(this.planSelection(planForm)));
       }
     });
-    const draw = { runs: () => this.listRuns(params.filter), tds: () => this.tds(container), advances: () => this.advances(container), bank: () => this.bankLines(container) };
+    const draw = { runs: () => this.listRuns(params.filter), tds: () => this.tds(container), advances: () => this.advances(container, params.id), bank: () => this.bankLines(container) };
     document.querySelectorAll("#paymentTabs .tab").forEach((button) => button.addEventListener("click", () => {
       document.querySelectorAll("#paymentTabs .tab").forEach((tab) => {
         const active = tab === button;
@@ -168,34 +176,41 @@ const PaymentsView = {
   },
 
   selectedBand(rows) {
-    const columns = [
-      { key: "supplier", label: this.supplierWord() }, { key: "reference", label: "Reference" },
-      { key: "date", label: "Pay by" }, { key: "msme", label: "MSME" },
-      { key: "net", label: "To pay", numeric: true }, { key: "actions", label: "Details", sort: false },
-    ];
     return UI.card({
       title: "Due for payment", sub: this.previewCounts(rows),
-      body: UI.dataTable({
-        label: "Due for payment", columns, minWidth: 640, empty: "Nothing due in this window",
-        rows: rows.map((row) => ({
-          key: row.invoice || row.po_no, values: { date: row.pay_by, net: row.net },
+      body: `<div data-due-list>${UI.dataTable({
+        label: "Due for payment", minWidth: 590, open: true, empty: "Nothing due in this window",
+        columns: [{ key: "supplier", label: this.supplierWord() }, { key: "reference", label: "Reference" },
+          { key: "date", label: "Pay by" }, { key: "msme", label: "Small supplier" }, { key: "net", label: "To pay", numeric: true }],
+        rows: rows.map((row, index) => ({
+          key: index, values: { date: row.pay_by, net: row.net },
           cells: {
-            supplier: UI.tableText(row.supplier || "Supplier"),
-            reference: row.kind === "advance"
-              ? `<a class="doc-no" href="#/purchase-orders/${encodeURIComponent(row.po_no)}">${this.esc(row.po_no)}</a> <span class="cell-muted">Advance</span>`
-              : `<a class="doc-no" href="#/invoices/${encodeURIComponent(row.invoice)}">${this.esc(row.invoice)}</a>`,
+            supplier: UI.recordButton(row.supplier || "Supplier"),
+            reference: this.docNo(row.invoice || row.po_no),
             date: UI.date(row.pay_by), net: UI.wholeMoney(row.net),
-            msme: row.msme ? (row.msme_deadline ? `Yes · ${UI.date(row.msme_deadline)}` : "Yes") : "No",
-            actions: UI.whyDrawer(UI.facts([
-              ["Total", UI.money(row.total, true)],
-              ["TDS", UI.money(row.tds, true) + (row.tds_status === "proposed" ? " · To confirm" : "")],
-              ["Credit", UI.money(row.credit, true)], ["Advance", UI.money(row.advance, true)],
-              ["Discount", UI.money(row.discount, true)], ["Interest", UI.money(row.interest, true)], ["To pay", UI.money(row.net, true)],
-            ])),
+            msme: row.msme ? (row.msme_deadline ? UI.date(row.msme_deadline) : "Yes") : "—",
           },
         })),
-      }),
+      })}</div>`,
     });
+  },
+
+  dueDetails(host, row, opener) {
+    const amount = (key) => row[key] == null ? "" : UI.money(row[key], true);
+    const figures = UI.facts([
+      ["Gross amount", amount("total")], ["TDS", amount("tds")], ["Credit", amount("credit")], ["Advance", amount("advance")],
+      ["Discount", amount("discount")], ["Interest", amount("interest")],
+    ]);
+    const href = row.invoice && InvoicesView.canView() ? `#/invoices/${encodeURIComponent(row.invoice)}`
+      : row.po_no && Auth.can("track.view") ? TrackView.href(row.po_no, true) : "";
+    UI.openPreview(host, {
+      id: "due-payment-preview", title: row.supplier || "Due for payment", number: row.invoice || row.po_no,
+      status: UI.pill("Due", "waiting"), owner: "Finance", amount: UI.money(row.net, true),
+      nextStep: "Create a payment run", href,
+      facets: [["Pay by", UI.date(row.pay_by)], ["Small supplier deadline", UI.date(row.msme_deadline)]],
+      items: figures, insight: UI.insight({ summary: "Payment calculation", details: figures }),
+      activity: [],
+    }, { opener });
   },
 
   /** Approved advances this plan's own choice leaves out — the only rows the screen itself can hold back. */
@@ -204,7 +219,7 @@ const PaymentsView = {
       title: "Excluded advances",
       body: rows.length
         ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>For</th><th data-label="supplier">${this.supplierWord()}</th><th>Pay by</th><th>Total</th><th>TDS</th><th>To pay</th></tr></thead><tbody>
-            ${rows.map((row) => `<tr><td>Advance on <a href="#/purchase-orders/${encodeURIComponent(row.po_no)}">${this.docNo(row.po_no)}</a></td>
+            ${rows.map((row) => `<tr><td>Advance on ${InvoicesView.orderLink(row.po_no)}</td>
               <td>${this.esc(row.supplier)}</td><td>${row.pay_by ? UI.date(row.pay_by) : "—"}</td>
               <td>${UI.wholeMoney(row.total)}</td><td>${row.tds ? UI.wholeMoney(row.tds) : "—"}</td><td>${UI.wholeMoney(row.net)}</td></tr>`).join("")}
           </tbody></table></div>`
@@ -217,8 +232,8 @@ const PaymentsView = {
     return UI.card({
       title: "On Hold",
       body: rows.length
-        ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Invoice</th><th data-label="supplier">${this.supplierWord()}</th><th>Pay by</th><th>Amount</th><th>Why it is held</th></tr></thead><tbody>
-            ${rows.map((row) => `<tr><td><a href="#/invoices/${encodeURIComponent(row.item)}">${this.docNo(row.item)}</a></td>
+        ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Invoice</th><th data-label="supplier">${this.supplierWord()}</th><th>Pay by</th><th>Amount</th><th>Hold reason</th></tr></thead><tbody>
+            ${rows.map((row) => `<tr><td>${this.invoiceLink(row.item)}</td>
               <td>${this.esc(row.supplier || row.supplier_name || "Supplier")}</td><td>${row.due_date ? UI.date(row.due_date) : "—"}</td>
               <td>${UI.wholeMoney(row.amount)}</td><td class="cell-muted">${this.esc(row.reason || "")}</td></tr>`).join("")}
           </tbody></table></div>`
@@ -271,43 +286,53 @@ const PaymentsView = {
       const selected = due.filter((row) => includeAdvances || row.kind !== "advance");
       const leftOut = includeAdvances ? [] : due.filter((row) => row.kind === "advance");
       box.innerHTML = `${this.selectedBand(selected)}${leftOut.length ? this.notSelectedBand(leftOut) : ""}${(data.held || []).length ? this.heldBand(data.held) : ""}`;
-      UI.bindTable(box.querySelector(".suite-table-scroll"));
-      UI.bindWhy(box);
+      const table = box.querySelector("[data-due-list]");
+      UI.bindTable(table, { onOpen: (index, opener) => this.dueDetails(box, selected[Number(index)], opener) });
       UI.enhanceTables(box);
       this.dueBasis = basis;
       this.stepSend(true);
     } catch (error) {
       if (!current()) return;
       box.innerHTML = error && error.status === 403
-        ? UI.noAccess({ what: "what is due", error })
+        ? UI.noAccess({ what: "what is due" })
         : UI.errorState({ title: "What is due could not load", text: "Reload the page; if it still fails, tell your administrator." });
     }
   },
 
   // ------------------------------------------------------------------ tab: runs
 
-  runNext(status) {
-    return ({ proposed: "Approve run", approved: "Make bank file", file_generated: "Reconcile payments" })[status] || "—";
+  runNext(status, approver) {
+    if (status === "proposed") return approver ? `Waiting for ${approver} to approve` : "Waiting for approval";
+    return ({ approved: "Make bank file", file_generated: "Reconcile payments" })[status] || "—";
   },
 
   async listRuns(filter = "") {
     const body = document.getElementById("paymentBody");
     if (!body) return;
-    const initial = filter === "finished" ? filter : "";
+    const initial = ["open", "proposed", "approved", "finished"].includes(filter) ? filter : "";
     body.innerHTML = `<form class="suite-filterbar" data-run-filters>
-      ${UI.filterSelect({ label: "View", name: "status", options: [["", "All runs"], ["finished", "Finished"]], value: initial })}
-      <label class="field">Search<input type="search" name="search" id="listSearch" placeholder="Run number"></label>
+      ${UI.filterSelect({ label: "View", name: "status", options: [["", "All"], ["open", "Open"], ["proposed", "Waiting for approval"], ["approved", "Approved"], ["finished", "Finished"]], value: initial })}
+      <label class="check-field"><input type="checkbox" name="mine"> Mine</label><label class="field">Search<input type="search" name="search" id="listSearch" placeholder="Run number"></label>
       </form><div id="tableWrap">${UI.loadingState(4, "Loading payment runs")}</div><div data-run-preview></div>`;
     const wrap = body.querySelector("#tableWrap");
     try {
-      const [rows, mine] = await Promise.all([
+      let [rows, mine] = await Promise.all([
         API.getJSON("/api/payment-runs"),
         API.getJSON("/api/payment-runs?mine=true").catch(() => []),
       ]);
       if (!wrap.isConnected) return;
-      const owners = new Map(mine.map((row) => [row.id, row.owner]));
-      const render = ({ status, search }) => {
-        const shown = rows.filter((row) => status !== "finished" || ["paid", "cancelled", "file_generated"].includes(row.status));
+      const form = body.querySelector("[data-run-filters]");
+      form.elements.mine.checked = Router.context?.params?.mine === "true";
+      form.elements.search.value = Router.context?.params?.search || "";
+      const update = async () => {
+        [rows, mine] = await Promise.all([API.getJSON("/api/payment-runs"), API.getJSON("/api/payment-runs?mine=true")]);
+        if (wrap.isConnected) render(Object.fromEntries(new FormData(form)));
+      };
+      const render = ({ status, search, mine: onlyMine }) => {
+        const owners = new Map(mine.map((row) => [row.id, row.owner]));
+        const finished = (row) => ["paid", "cancelled", "file_generated"].includes(row.status);
+        const shown = rows.filter((row) => (!onlyMine || owners.has(row.id)) && (!status ||
+          (status === "finished" ? finished(row) : status === "open" ? !["paid", "cancelled"].includes(row.status) : row.status === status)));
         wrap.innerHTML = UI.dataTable({
           label: "Payment runs", open: true, empty: "No payment runs", minWidth: 665,
           columns: [{ key: "run", label: "Run", width: 177 }, { key: "date", label: "Date", width: 106 },
@@ -323,34 +348,26 @@ const PaymentsView = {
                 ? `<button type="button" class="btn btn-sm" data-file-run="${this.esc(row.id)}">Make bank file</button>` : "" },
           })),
         });
-        const open = (row, opener) => {
-          const host = body.querySelector("[data-run-preview]");
-          host.innerHTML = UI.sidePanel({
-            id: "payment-run-preview", title: "Payment run", number: row.id, status: this.status(row.status), modal: true,
-            href: `#/payments/${encodeURIComponent(row.id)}`,
-            facets: [["Amount", UI.money(row.total, true)], ["Run date", UI.date(row.run_date)]],
-            body: UI.facts([["Owner", this.esc(owners.get(row.id) || row.owner || "—")], ["Next step", this.esc(this.runNext(row.status))],
-              ["Reason", this.esc(row.cancel_reason || "")]]),
-          });
-          UI.bindPanel(host.querySelector("dialog"), { opener });
-        };
-        UI.bindTable(wrap, { onOpen: (id, opener) => open(shown.find((r) => r.id === id), opener) }).search(search);
+        UI.bindTable(wrap, { onOpen: (id, opener) => {
+          const row = shown.find((entry) => entry.id === id);
+          if (row) this.previewRun(body.querySelector("[data-run-preview]"), row, opener, update);
+        } }).search(search);
         wrap.querySelectorAll("[data-file-run]").forEach((button) => {
           button.onclick = () => UI.confirmInline(button, {
             question: `Make bank file for ${button.dataset.fileRun}?`, yesLabel: "Make bank file",
             onYes: async () => {
               const res = await API.postJSON(`/api/payment-runs/${encodeURIComponent(button.dataset.fileRun)}/file`, {});
               if (!res.ok) throw new Error(res.data.detail || "The file was not made.");
-              UI.toast("Bank file made", "success");
-              await this.listRuns(status);
+              UI.actionToast({ number: button.dataset.fileRun, outcome: "bank file ready",
+                next: { message: "Finance can download the file" }, href: this.runHref(button.dataset.fileRun) });
+              try { await update(); } catch { UI.toast("The list could not refresh. Reload to see the bank file status.", "warning"); }
             },
           });
         });
       };
-      const form = body.querySelector("[data-run-filters]");
       render(Object.fromEntries(new FormData(form)));
       UI.bindFilters(form, { onChange: (values) => {
-        Router.rememberFilters({ filter: values.status || null, search: values.search || null });
+        Router.rememberFilters({ filter: values.status || null, search: values.search || null, mine: values.mine ? "true" : null });
         render(values);
       } });
     } catch {
@@ -382,8 +399,8 @@ const PaymentsView = {
           const pending = (changes.value?.candidates || []).filter((candidate) => candidate.status === "pending")
             .map((candidate) => ({ ...candidate, supplier }));
           const bank = profile.value?.bank;
-          if (bank && !bank.verified) pending.push({ supplier, account_mask: bank.account });
-          return pending;
+          if (bank && !bank.verified) pending.push({ supplier, account_mask: bank.account, account_id: bank.id, ifsc: bank.ifsc });
+          return pending.map((row) => ({ ...row, methods: profile.value?.bank_methods || [] }));
         }));
         batch.forEach((result) => {
           if (result.status === "fulfilled") rows.push(...result.value);
@@ -404,24 +421,88 @@ const PaymentsView = {
       });
       const open = (key, opener) => {
         const row = rows.find((entry) => keyOf(entry) === key);
-        UI.openPreview(container.querySelector("[data-bank-record]"), {
-          id: "bank-verification-preview", title: row.supplier.name, number: row.supplier.id,
-          status: UI.statusChip("Pending verification", "waiting"),
-          href: `#/payments/bank-verification/${encodeURIComponent(row.supplier.id)}`,
-          facets: [["Account", this.esc(row.account_mask || "—")], ["Submitted", UI.date(row.submitted_at)]],
-          body: UI.facts([["Evidence", row.evidence_id ? "On file" : "—"]]),
-        }, { opener });
+        const href = `#/payments/bank-verification/${encodeURIComponent(key)}`;
+        const options = this.bankReview(row);
+        if (id) {
+          container.querySelector("[data-bank-queue]").hidden = true;
+          const record = container.querySelector("[data-bank-record]");
+          record.innerHTML = UI.backLink("#/payments/bank-verification", "Bank verification")
+            + UI.objectHeader(options) + `<div class="doc-layout"><div class="doc-main">${UI.card({ title: "Verification", body: options.items + options.footer })}</div>
+              <div class="doc-side">${UI.card({ title: "Activity", body: options.activity.length ? UI.timeline(options.activity) : UI.recordEmpty("No activity recorded.") })}</div></div>`;
+          this.wireBankReview(record, row, container);
+        } else {
+          const panel = UI.openPreview(container.querySelector("[data-bank-record]"), { ...options, href }, { opener });
+          this.wireBankReview(panel, row, container);
+        }
       };
       const table = UI.bindTable(host, { onOpen: open });
       UI.bindSearch(container.querySelector("#listSearch"), table.search);
       if (id) {
-        const row = rows.find((entry) => entry.supplier.id === id);
+        let selected = id;
+        try { selected = decodeURIComponent(id); } catch { /* An invalid link has no match. */ }
+        const row = rows.find((entry) => keyOf(entry) === selected) || rows.find((entry) => entry.supplier.id === selected);
         if (row) open(keyOf(row));
+        else host.innerHTML = UI.backLink("#/payments/bank-verification", "Bank verification")
+          + UI.emptyState({ title: "No bank change is waiting for this supplier", compact: true });
       }
     } catch (error) {
       if (host.isConnected) host.innerHTML = error.status === 403
-        ? UI.noAccess({ what: "bank verification", error }) : UI.errorState({ title: "Bank changes could not load" });
+        ? UI.noAccess({ what: "bank verification" }) : UI.errorState({ title: "Bank changes could not load" });
     }
+  },
+
+  bankReview(row) {
+    const form = row.methods.length ? `<form class="form-grid" data-verify-account>
+      <label>Verification method<select name="method" required><option value="">Choose a method</option>
+        ${row.methods.map((method) => `<option value="${this.esc(method)}">${this.esc(Terms.plain(method))}</option>`).join("")}</select></label>
+      <label>Proof of account<input type="file" name="proof" accept=".pdf,.png,.jpg,.jpeg"${row.evidence_id ? "" : " required"}></label>
+      ${UI.formActions({ primary: '<button type="submit" class="btn btn-primary">Verify bank account</button>' })}
+      <div data-bank-result role="status"></div>
+    </form>` : UI.recordEmpty("Verification options are unavailable.");
+    return {
+      id: "bank-verification-preview", title: row.supplier.name,
+      status: UI.statusChip("Pending verification", "waiting"), owner: "Finance",
+      nextStep: "Check the proof and verify the account",
+      facets: [["Account", this.esc(row.account_mask || "?")], ["IFSC", this.esc(row.ifsc || "")], ["Submitted", UI.date(row.submitted_at)]],
+      items: row.evidence_id
+        ? `<button type="button" class="btn" data-finance-file="${this.esc(row.evidence_id)}" data-filename="bank-proof">Download submitted proof</button>`
+        : UI.recordEmpty("No proof attached."),
+      activity: row.submitted_at ? [{ title: "Bank details submitted", date: row.submitted_at }] : [],
+      footer: form,
+    };
+  },
+
+  wireBankReview(host, row, container) {
+    FinanceDisplay.bindDownloads(host, "#/payments/bank-verification");
+    const form = host.querySelector("[data-verify-account]");
+    if (!form) return;
+    form.onsubmit = (event) => {
+      event.preventDefault();
+      const button = form.querySelector("button[type=submit]");
+      const note = form.querySelector("[data-bank-result]");
+      const proof = form.elements.proof;
+      const file = proof.files[0];
+      const data = new FormData();
+      data.append("method", form.elements.method.value);
+      if (file) data.append(row.candidate_id ? "evidence" : "file", file);
+      const code = encodeURIComponent(row.supplier.id);
+      const path = row.candidate_id ? `/api/suppliers/${code}/bank-candidates/${row.candidate_id}/verify`
+        : `/api/vendors/${code}/bank/${row.account_id}/verify`;
+      UI.confirmInline(button, {
+        question: `Verify the bank account for ${row.supplier.name}?`, yesLabel: "Verify account",
+        onYes: async () => {
+          const response = await API.upload(path, data, { inputs: [proof], success: false });
+          if (!response.ok) throw new Error(response.data.detail || "The account could not be verified.");
+          const href = "#/payments/bank-verification";
+          UI.actionToast({ outcome: "Bank account verified", detail: row.supplier.name,
+            next: { message: "The account is available for future payments" }, href });
+          UI.moveToasts(host);
+          if (host.tagName === "DIALOG") host.querySelector("[data-close-panel]").click();
+          await this.bankVerification(container);
+        },
+      });
+      note.textContent = "";
+    };
   },
 
   // ------------------------------------------------------------------ tab: TDS to confirm
@@ -441,31 +522,34 @@ const PaymentsView = {
       body.innerHTML = rows.length ? UI.card({
         title: "TDS to confirm",
         body: `<form id="tdsForm">${UI.dataTable({
-          label: "TDS to confirm", select: true, minWidth: 785,
+          label: "TDS to confirm", select: true, open: true, minWidth: 685,
           columns: [{ key: "supplier", label: this.supplierWord() }, { key: "invoice", label: "Invoice" },
             { key: "section", label: "Section" }, { key: "base", label: "Base", numeric: true },
-            { key: "rate", label: "Rate", numeric: true }, { key: "amount", label: "TDS", numeric: true },
-            { key: "actions", label: "Details", sort: false }],
+            { key: "rate", label: "Rate", numeric: true }, { key: "amount", label: "TDS", numeric: true }],
           rows: rows.map((row) => ({
             key: row.id, values: { base: row.base, rate: row.rate, amount: row.amount },
-            cells: { supplier: UI.tableText(row.supplier),
-              invoice: `<a class="doc-no" href="#/invoices/${encodeURIComponent(row.invoice)}">${this.esc(row.invoice)}</a>` +
+            cells: { supplier: UI.recordButton(row.supplier || "Supplier"),
+              invoice: this.invoiceLink(row.invoice) +
                 (row.invoice_no ? ` <span class="cell-muted">${this.esc(row.invoice_no)}</span>` : ""),
               section: UI.tableText(row.section) + ` <span class="cell-muted">${this.esc(row.section_code)}</span>`,
-              base: UI.wholeMoney(row.base), rate: `${this.esc(formatQty(row.rate))}%`, amount: UI.wholeMoney(row.amount),
-              actions: UI.whyDrawer(this.esc(row.words)) },
+              base: UI.wholeMoney(row.base), rate: `${this.esc(formatQty(row.rate))}%`, amount: UI.wholeMoney(row.amount) },
           })),
         })}
           ${UI.decisionBar({ label: "Confirm TDS",
             fields: '<label class="field">Change section<input id="tdsSection"></label><label class="field">Reason<input id="tdsReason"></label>',
             actions: '<button type="submit" class="btn btn-primary" disabled>Confirm selected</button>',
           })}
-          <div id="tdsNote" class="field-error text-sm" role="status"></div></form>`,
+          <div id="tdsNote" class="field-error text-sm" role="status"></div></form><div data-tds-preview></div>`,
       }) : UI.emptyState({ title: "No TDS to confirm", compact: true });
       const form = document.getElementById("tdsForm");
       const submit = form?.querySelector('button[type="submit"]');
-      const table = form && UI.bindTable(form, { onSelection: (ids) => { submit.disabled = !ids.length; } });
-      if (form) UI.bindWhy(form);
+      const table = form && UI.bindTable(form, {
+        onSelection: (ids) => { submit.disabled = !ids.length; },
+        onOpen: (key, opener) => {
+          const row = rows.find((entry) => String(entry.id) === key);
+          if (row) this.previewTax(body.querySelector("[data-tds-preview]"), row, opener, container);
+        },
+      });
       if (form) form.addEventListener("submit", async (event) => {
         event.preventDefault();
         const ids = table.selected().map(Number);
@@ -473,26 +557,71 @@ const PaymentsView = {
         if (!ids.length) { note.textContent = "Select at least one tax row."; return; }
         const section = document.getElementById("tdsSection").value.trim();
         const reason = document.getElementById("tdsReason").value.trim();
-        if (section && !reason) { note.textContent = "Give a reason for changing the section."; return; }
-        await this.guarded(form.querySelector('button[type="submit"]'), note, async () => {
-          const res = await API.postJSON("/api/tds/confirm", { ids, section_code: section || undefined, reason: reason || undefined });
-          if (res.ok) { UI.toast(`${plural(ids.length, "tax row")} confirmed.`, "success"); this.tds(container); return; }
-          note.textContent = res.data.detail || "The rows were not confirmed.";
-        });
+        await this.confirmTax(submit, note, ids, section, reason, () => this.tds(container));
       });
       UI.enhanceTables(body);
     } catch { if (document.body.contains(body)) body.innerHTML = UI.errorState({ title: "Tax rows could not load", text: "Reload the page; if it still fails, tell your administrator." }); }
   },
 
+  previewTax(host, row, opener, container) {
+    const panel = UI.openPreview(host, {
+      id: "tds-preview", title: row.supplier || "Tax at source", number: row.invoice,
+      status: UI.pill("Waiting for confirmation", "waiting"), owner: "Finance",
+      amount: UI.money(row.amount, true), nextStep: "Confirm the tax",
+      href: InvoicesView.canView() ? `#/invoices/${encodeURIComponent(row.invoice)}` : "",
+      facets: [["Section", this.esc(row.section)], ["Supplier invoice", this.esc(row.invoice_no)]],
+      items: UI.facts([["Taxable base", UI.money(row.base, true)], ["Rate", `${formatQty(row.rate)}%`]]),
+      insight: row.words ? UI.insight({ summary: row.words }) : "", activity: [],
+      footer: `<form class="form-grid"><label>Change section<input name="section"></label><label>Reason<input name="reason"></label>
+        ${UI.formActions({ primary: '<button type="submit" class="btn btn-primary">Confirm tax</button>' })}
+        <div class="field-error" role="status"></div></form>`,
+    }, { opener });
+    const form = panel.querySelector("form");
+    form.onsubmit = (event) => {
+      event.preventDefault();
+      const note = form.querySelector("[role=status]");
+      this.confirmTax(form.querySelector("button[type=submit]"), note, [Number(row.id)],
+        form.elements.section.value.trim(), form.elements.reason.value.trim(), () => {
+          panel.querySelector("[data-close-panel]").click();
+          return this.tds(container);
+        });
+    };
+  },
+
+  async confirmTax(button, note, ids, section, reason, refresh) {
+    if (section && !reason) { note.textContent = "Give a reason for changing the section."; return; }
+    await this.guarded(button, note, async () => {
+      const res = await API.postJSON("/api/tds/confirm", { ids, section_code: section || undefined, reason: reason || undefined });
+      if (!res.ok) { note.textContent = res.data.detail || "The rows could not be confirmed."; return; }
+      UI.actionToast({ outcome: `${plural(ids.length, "tax row")} confirmed`,
+        next: { message: "Tax confirmed for payment planning" }, href: "#/payments/due" });
+      await refresh();
+    });
+  },
+
   // ------------------------------------------------------------------ tab: advances
 
-  async advances(container) {
+  async advances(container, id) {
     const body = document.getElementById("paymentBody");
     if (!body) return;
     body.innerHTML = UI.loadingState(3, "Loading advances");
     try {
       const rows = await API.getJSON("/api/advances");
-      if (!document.body.contains(body)) return;
+      if (!body.isConnected) return;
+      if (id) {
+        const row = rows.find((entry) => String(entry.id) === String(id));
+        const back = UI.backLink("#/payments/advances", "Advances");
+        if (!row) {
+          body.innerHTML = back + UI.emptyState({ title: "This advance is unavailable", compact: true });
+          return;
+        }
+        const options = this.advanceOptions(row);
+        body.innerHTML = back + UI.objectHeader(options) + `<div class="doc-layout"><div class="doc-main">
+          ${UI.card({ title: "Advance details", body: options.items })}${options.footer}</div><div class="doc-side">${options.insight}
+          ${UI.card({ title: "Activity", body: options.activity.length ? UI.timeline(options.activity) : UI.recordEmpty("No activity recorded.") })}</div></div>`;
+        this.wireAdvanceActions(body, row, () => this.advances(container, id));
+        return;
+      }
       body.innerHTML = UI.card({
         title: "Advances",
         body: `<div data-advance-list>${UI.dataTable({
@@ -511,29 +640,59 @@ const PaymentsView = {
       });
       UI.bindTable(body.querySelector("[data-advance-list]"), { onOpen: (key, opener) => {
         const row = rows.find((entry) => String(entry.id) === key);
-        const canRecover = Auth.can("advance.request") && ["paid", "in_run", "recovering"].includes(row.status) && row.unused != null;
-        const canReject = Auth.can("advance.approve") && row.status === "requested";
-        const ref = this.esc(row.id);
-        const panel = UI.openPreview(body.querySelector("[data-advance-preview]"), {
-          id: "advance-preview", title: row.supplier || "Advance", number: row.po_no,
-          status: this.status(row.status), href: `#/purchase-orders/${encodeURIComponent(row.po_no)}`,
-          facets: [["Gross", UI.money(row.gross, true)], ["Unused", UI.money(row.unused, true)]],
-          body: (canRecover ? `<button type="button" class="btn btn-primary" data-recover="${ref}">Recover</button>` : "") +
-            (canReject ? `<details><summary class="btn">More actions</summary>
-              <button type="button" class="btn btn-danger" data-reject-advance="${ref}">Reject</button></details>` : "") +
-            (canRecover || canReject ? `<div class="u-stack-sm" data-advance-editor="${ref}" hidden>
-              <label>Reason<input data-adv-reason="${ref}" autocomplete="off"></label>
-              <button type="button" class="btn" data-adv-confirm="${ref}">Confirm</button></div>` : "") +
-            '<div id="advanceNote" class="field-error" role="status"></div>',
-        }, { opener });
-        this.wireAdvanceActions(panel, container);
+        if (!row) return;
+        const panel = UI.openPreview(body.querySelector("[data-advance-preview]"), this.advanceOptions(row), { opener });
+        this.wireAdvanceActions(panel, row, () => this.advances(container));
       } });
       UI.enhanceTables(body);
-    } catch { if (document.body.contains(body)) body.innerHTML = UI.errorState({ title: "Advances could not load", text: "Reload the page; if it still fails, tell your administrator." }); }
+    } catch { if (body.isConnected) body.innerHTML = UI.errorState({ title: "Advances could not load", text: "Reload the page to try again." }); }
+  },
+
+  advanceOptions(row) {
+    const canRecover = Auth.can("advance.request") && ["paid", "in_run", "recovering"].includes(row.status) && row.unused != null;
+    const canDecide = Auth.can("advance.approve") && row.status === "requested";
+    const ref = this.esc(row.id);
+    return {
+      id: "advance-preview", title: row.supplier || "Advance", number: row.po_no,
+      status: this.status(row.status), amount: UI.money(row.gross, true), href: `#/payments/advances/${encodeURIComponent(row.id)}`,
+      owner: UI.person(row.approver, row.approver_name, "Finance"),
+      nextStep: row.status === "requested" ? "Review advance request" : row.status === "approved" ? "Include in a payment run" : "",
+      facets: [["Unused", UI.money(row.unused, true)], ["Taxable", UI.money(row.taxable, true)]],
+      items: UI.facts([["Purchase order", InvoicesView.orderLink(row.po_no)], ["Advance", `${this.esc(formatQty(row.pct))}%`],
+        ["Request reason", this.esc(row.reason || "")], ["Outcome", this.esc(row.cancel_reason || "")]]),
+      insight: row.rule ? UI.insight({ summary: this.ruleText(row.rule) }) : "",
+      activity: [...(row.requested_at ? [{ title: "Advance requested", date: row.requested_at }] : []),
+        ...(row.approved_at ? [{ title: "Advance approved", date: row.approved_at }] : [])],
+      footer: (canDecide && row.proposal_id ? '<button type="button" class="btn btn-primary" data-approve-advance>Approve advance</button>' : "")
+        + (canRecover ? `<button type="button" class="btn btn-primary" data-recover="${ref}">Recover</button>` : "")
+        + (canDecide ? `<button type="button" class="btn btn-danger" data-reject-advance="${ref}">Reject</button>` : "")
+        + (canRecover || canDecide ? `<div class="u-stack-sm" data-advance-editor="${ref}" hidden>
+          <label>Reason<input data-adv-reason="${ref}" autocomplete="off"></label>
+          ${UI.formActions({ primary: `<button type="button" class="btn" data-adv-confirm="${ref}">Confirm</button>` })}</div>` : "")
+        + '<div id="advanceNote" class="field-error" role="status"></div>',
+    };
   },
 
   /** Recover or reject from a reason typed on the page (never a browser prompt box). */
-  wireAdvanceActions(body, container) {
+  wireAdvanceActions(body, row, refresh) {
+    const note = body.querySelector("#advanceNote");
+    const finish = async () => {
+      if (body.tagName === "DIALOG") body.querySelector("[data-close-panel]").click();
+      await refresh();
+    };
+    body.querySelector("[data-approve-advance]")?.addEventListener("click", (event) => {
+      const button = event.currentTarget;
+      UI.confirmInline(button, {
+        question: `Approve the advance of ${UI.money(row.gross, true)} for ${row.supplier}?`, yesLabel: "Approve advance",
+        onYes: async () => {
+          const res = await API.postJSON(`/api/admin/proposals/${encodeURIComponent(row.proposal_id)}/approve`, {});
+          if (!res.ok) throw new Error(res.data.detail || "The advance could not be approved.");
+          UI.actionToast({ outcome: "Advance approved", number: row.po_no, next: { message: "Ready for payment planning" },
+            href: `#/payments/advances/${encodeURIComponent(row.id)}` });
+          await finish();
+        },
+      });
+    });
     const open = (button, mode) => {
       const editor = body.querySelector(`[data-advance-editor="${CSS.escape(button.dataset[mode === "recover" ? "recover" : "rejectAdvance"])}"]`);
       if (!editor) return;
@@ -547,15 +706,16 @@ const PaymentsView = {
     body.querySelectorAll("[data-adv-confirm]").forEach((button) => button.addEventListener("click", async () => {
       const id = button.dataset.advConfirm;
       const editor = body.querySelector(`[data-advance-editor="${CSS.escape(id)}"]`);
-      const note = document.getElementById("advanceNote");
       const reason = (editor.querySelector("[data-adv-reason]") || {}).value || "";
       if (!reason.trim()) { note.textContent = editor.dataset.mode === "recover" ? "Give the reason the advance is recovered." : "Give the reason the advance is rejected."; return; }
       const recover = editor.dataset.mode === "recover";
       await this.guarded(button, note, async () => {
         const res = await API.postJSON(`/api/advances/${encodeURIComponent(id)}/${recover ? "recover" : "reject"}`, { reason });
         if (!res.ok) { note.textContent = res.data.detail || (recover ? "The advance was not recovered." : "The advance was not rejected."); return; }
-        UI.toast(recover ? `Debit note ${res.data.note} raised for recovery.` : "Advance rejected; it is not paid.", "success");
-        this.advances(container);
+        UI.actionToast({ outcome: recover ? "Debit note raised for recovery" : "Advance rejected",
+          number: recover ? res.data.note : "", next: { message: recover ? "Recovery recorded against the advance" : "Removed from advance approval" },
+          href: recover && InvoicesView.canView() && res.data.note ? `#/invoices/${encodeURIComponent(res.data.note)}` : "#/payments/advances" });
+        await finish();
       });
     }));
   },
@@ -563,138 +723,144 @@ const PaymentsView = {
   // ------------------------------------------------------------------ tab: bank lines (the one queue; Reconciliation links here)
 
   async bankLines(container) {
-    const body = document.getElementById("paymentBody");
-    if (!body) return;
-    if (!Auth.can("payment.view", "payment.propose")) {
-      body.innerHTML = UI.noAccess({ what: "bank lines", error: { detail: "Bank lines are worked by the people who plan and record payments.", permission: "payment.view" } });
-      return;
-    }
-    body.innerHTML = UI.loadingState(3, "Loading open bank lines");
-    try {
-      const rows = await API.getJSON("/api/reconciliation/bank-lines");
-      if (!document.body.contains(body)) return;
-      body.innerHTML = rows.length ? UI.card({
-        title: "Bank Lines to Reconcile",
-        actions: '<a class="btn btn-sm" href="#/reconciliation">Open reconciliation</a>',
-        body: `<div class="table-wrap"><table class="data-table"><thead><tr><th>Date</th><th>Direction</th><th>Narration</th><th>Amount</th><th>Why open</th><th>Payment</th><th>Reason</th><th>Action</th></tr></thead><tbody>
-          ${rows.map((row) => `<tr data-bank-row="${this.esc(row.id)}"><td>${row.value_date ? UI.date(row.value_date) : "—"}</td><td>${this.esc(row.direction === "credit" ? "Credit" : "Debit")}</td>
-            <td>${this.esc(row.narration || "")}${row.utr ? `<div class="cell-muted text-xs">${this.esc(row.utr)}</div>` : ""}</td><td>${UI.wholeMoney(row.amount)}</td><td class="cell-muted text-xs">${this.esc(row.why || "")}</td>
-            <td>${row.suggestions.length ? `<select data-payment="${this.esc(row.id)}" aria-label="Payment for bank line ${this.esc(row.id)}">${row.suggestions.map((payment) => `<option value="${this.esc(payment)}">${this.docNo(payment)}</option>`).join("")}</select>` : `<span class="cell-muted text-xs">No payment of this amount is waiting</span>`}</td>
-            <td><input data-reason="${this.esc(row.id)}" aria-label="Reason for bank line ${this.esc(row.id)}" placeholder="Reason for return or not ours"></td>
-            <td>${row.direction === "debit" && row.suggestions.length && this.canPropose() ? `<button type="button" class="btn btn-sm" data-confirm="${this.esc(row.id)}">Confirm settlement</button>` : ""}${row.direction === "credit" && row.suggestions.length && this.canRecord() ? `<button type="button" class="btn btn-sm" data-return="${this.esc(row.id)}">Record bank return</button>` : ""}${this.canPropose() ? `<button type="button" class="btn btn-sm" data-notours="${this.esc(row.id)}">Not ours</button>` : ""}<div class="field-error text-xs" data-note="${this.esc(row.id)}" role="status"></div></td></tr>`).join("")}
-        </tbody></table></div>
-        `,
-      }) : UI.emptyState({ title: "Every imported bank line is matched", text: "Import a bank statement on a payment run to bring in new lines.", icon: "ti-file-check", compact: true });
-      const fail = (button, message) => {
-        const key = button.dataset.confirm || button.dataset.return || button.dataset.notours;
-        const note = body.querySelector(`[data-note="${CSS.escape(key)}"]`);
-        if (note) note.textContent = message;
-      };
-      body.querySelectorAll("[data-confirm]").forEach((button) => button.addEventListener("click", async () => {
-        const payment = body.querySelector(`select[data-payment="${CSS.escape(button.dataset.confirm)}"]`).value;
-        const note = body.querySelector(`[data-note="${CSS.escape(button.dataset.confirm)}"]`);
-        await this.guarded(button, note, async () => {
-          const res = await API.postJSON(`/api/reconciliation/bank-lines/${button.dataset.confirm}/confirm`, { payment });
-          if (res.ok) { UI.toast(`Bank line confirmed against ${payment}.`, "success"); this.bankLines(container); return; }
-          fail(button, res.data.detail || "The bank line was not confirmed.");
-        });
-      }));
-      body.querySelectorAll("[data-return]").forEach((button) => button.addEventListener("click", async () => {
-        const id = button.dataset.return;
-        const payment = body.querySelector(`select[data-payment="${CSS.escape(id)}"]`).value;
-        const reason = body.querySelector(`[data-reason="${CSS.escape(id)}"]`).value.trim();
-        if (!reason) { fail(button, "Give the bank's reason for the return."); return; }
-        const row = rows.find((entry) => String(entry.id) === id);
-        const form = new FormData();
-        form.append("reason", reason);
-        form.append("value_date", (row || {}).value_date || businessToday());
-        form.append("bank_line_id", id);
-        const note = body.querySelector(`[data-note="${CSS.escape(id)}"]`);
-        await this.guarded(button, note, async () => {
-          const res = await API.postForm(`/api/payments/${encodeURIComponent(payment)}/failed`, form);
-          if (res.ok) { UI.toast(`${payment} recorded as returned by the bank.`, "success"); this.bankLines(container); return; }
-          fail(button, res.data.detail || "The return was not recorded.");
-        });
-      }));
-      body.querySelectorAll("[data-notours]").forEach((button) => button.addEventListener("click", async () => {
-        const id = button.dataset.notours;
-        const reason = body.querySelector(`[data-reason="${CSS.escape(id)}"]`).value.trim();
-        if (!reason) { fail(button, "Give a reason for marking this line as not ours."); return; }
-        const note = body.querySelector(`[data-note="${CSS.escape(id)}"]`);
-        await this.guarded(button, note, async () => {
-          const res = await API.postJSON(`/api/reconciliation/bank-lines/${id}/not-ours`, { reason });
-          if (res.ok) { UI.toast("Bank line marked as not ours.", "success"); this.bankLines(container); return; }
-          fail(button, res.data.detail || "The bank line was not updated.");
-        });
-      }));
-      UI.enhanceTables(body);
-    } catch (error) {
-      if (!document.body.contains(body)) return;
-      body.innerHTML = error && error.status === 403
-        ? UI.noAccess({ what: "bank lines", error })
-        : UI.errorState({ title: "Bank lines could not load", text: "Reload the page; if it still fails, tell your administrator." });
-    }
+    const body = container.querySelector("#paymentBody");
+    if (body) await ReconciliationView.bank(body);
   },
 
-  // ------------------------------------------------------------------ the run page
+  approvalControls(run) {
+    return {
+      code: run.needs_code ? '<button type="button" class="btn" id="sendCode"><i class="ti ti-mail" aria-hidden="true"></i>Email me a code</button>' : "",
+      approve: '<button type="button" class="btn btn-primary" id="approveRun">Approve run</button>',
+      fields: '<label class="field">Approval note (optional)<input id="approvalNote"></label>' + (run.needs_code ?
+        '<label class="field">One-time code from your email<input id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="Six digits"></label>' : ""),
+      reject: '<label class="field">Rejection reason<input id="rejectReason"></label><button type="button" class="btn btn-danger" id="rejectRun">Reject run</button>',
+    };
+  },
 
   async renderRun(container, id) {
-    container.innerHTML = `<div class="page-header">${UI.backLink("#/payments", this.pluralLabel("payment", "Payments"))}<h1><span class="doc-no">${this.esc(id)}</span></h1></div>${UI.loadingState(4, "Loading payment run")}`;
+    const turn = Router.turn;
+    container.innerHTML = `<div class="page-header">${UI.backLink("#/payments", this.pluralLabel("payment", "Payments"))}<h1>${this.docNo(id)}</h1></div>${UI.loadingState(4, "Loading payment run")}`;
     let run;
     try {
       run = await API.getJSON(`/api/payment-runs/${encodeURIComponent(id)}`);
     } catch (error) {
-      if (!document.body.contains(container)) return;
-      container.innerHTML = `<div class="page-header">${UI.backLink("#/payments", this.pluralLabel("payment", "Payments"))}<h1><span class="doc-no">${this.esc(id)}</span></h1></div>
+      if (!container.isConnected || turn !== Router.turn) return;
+      container.innerHTML = `<div class="page-header">${UI.backLink("#/payments", this.pluralLabel("payment", "Payments"))}<h1>${this.docNo(id)}</h1></div>
         ${error && error.status === 403
-          ? UI.noAccess({ what: "this payment run", error })
+          ? UI.noAccess({ what: "this payment run" })
           : UI.errorState({ title: "This payment run could not load", text: "It may not exist, or try again in a moment.", action: `<a class="btn" href="#/payments">Back to payments</a>` })}`;
       return;
     }
-    if (!document.body.contains(container)) return;
+    if (!container.isConnected || turn !== Router.turn) return;
     this.drawRun(container, run);
     AutopilotUI.mountRecord(container, "payment_run", run.id);
+  },
+
+  pendingApprover(run) {
+    const step = run.steps?.find((entry) => !entry.approved_at);
+    return step ? UI.person(step.delegate || step.approver, step.name, "") : "";
+  },
+
+  runOwner(run) {
+    return this.pendingApprover(run) || UI.person(run.proposed_by, "", "Finance");
+  },
+
+  runActivity(run) {
+    return [{ title: "Run planned", date: run.run_date }, ...(run.steps || []).filter((step) => step.approved_at)
+      .map((step) => ({ title: "Approved", date: step.approved_at, detail: step.name })),
+    ...(run.payments || []).filter((payment) => payment.settled_at).map((payment) => ({
+      title: "Payment settled", date: payment.settled_at, detail: payment.supplier,
+    }))].sort((a, b) => String(a.date).localeCompare(String(b.date)));
+  },
+
+  runInsight(run) {
+    return run.rule ? UI.insight({
+      summary: this.ruleText(run.rule),
+      details: UI.facts([["Approver", this.esc(this.runOwner(run))], ["Run amount", UI.money(run.total, true)]]),
+    }) : "";
+  },
+
+  runControls(run) {
+    const actions = [];
+    const fields = [];
+    if (run.can_approve) {
+      const approval = this.approvalControls(run);
+      actions.push(approval.approve, approval.code, '<button type="button" class="btn btn-danger" id="rejectRun">Reject run</button>');
+      fields.push(approval.fields, '<label class="field">Rejection reason<input id="rejectReason"></label>');
+    }
+    if (run.can_file && this.canPropose()) actions.unshift('<button type="button" class="btn btn-primary" id="makeFile">Make bank file</button>');
+    if (run.has_file && Auth.can("payment.view")) actions.push('<button type="button" class="btn" id="showFile">Show bank file</button>',
+      '<button type="button" class="btn" id="downloadFile">Download bank file</button>');
+    if (run.can_cancel && this.canPropose()) {
+      fields.push('<label class="field">Cancellation reason<input id="cancelReason"></label>');
+      actions.push('<button type="button" class="btn btn-danger" id="cancelRun">Cancel run</button>');
+    }
+    return { actions: actions.join(""), fields: fields.join("") };
+  },
+
+  runPayments(run, { includeActions = true } = {}) {
+    return (run.payments || []).map((payment) => this.paymentCard(payment, run, includeActions)).join("");
+  },
+
+  async previewRun(host, row, opener, reloadList) {
+    const base = { id: "payment-run-preview", title: "Payment run", number: row.id, href: this.runHref(row.id),
+      status: this.status(row.status), amount: UI.money(row.total, true), facets: [["Run date", UI.date(row.run_date)]] };
+    let changed = false;
+    const panel = UI.openPreview(host, { ...base, body: UI.skeletonRows(4, "Loading the run") }, { opener, onClose: () => {
+      if (changed) reloadList().catch(() => UI.toast("The payment runs could not refresh. Reload to see the latest statuses.", "warning"));
+    } });
+    const refresh = async () => {
+      try {
+        const run = await API.getJSON(`/api/payment-runs/${encodeURIComponent(row.id)}`);
+        if (!panel.open) return;
+        const controls = this.runControls(run);
+        UI.refreshPanel(panel, {
+          ...base, status: this.status(run.status), amount: UI.money(run.total, true),
+          owner: this.runOwner(run), nextStep: this.runNext(run.status, this.pendingApprover(run)),
+          items: this.runPayments(run, { includeActions: false }), insight: this.runInsight(run), activity: this.runActivity(run),
+          body: this.bankFilePanel(),
+          footer: UI.decisionBar({ label: "Payment run actions", ...controls })
+            + this.statementImport(run)
+            + (run.payments || []).map((payment) => this.paymentForms(payment, run)).join("")
+            + '<div id="runNote" class="field-error" role="status"></div>',
+        });
+        const update = async () => { changed = true; await refresh(); };
+        const note = panel.querySelector("#runNote");
+        this.wireRun(panel, run, note, update, (outcome, data, destination) => {
+          UI.actionToast({ outcome, number: run.id, next: data.next || { message: destination }, href: base.href });
+          void update();
+        });
+        this.wirePaymentActions(panel, run, note, update);
+      } catch (error) {
+        if (panel.open) panel.querySelector(".suite-side-body").innerHTML = error.status === 403
+          ? UI.noAccess({ what: "this payment run" }) : UI.errorState({ title: "The payment run could not load", compact: true });
+      }
+    };
+    await refresh();
+  },
+
+  bankFilePanel() {
+    return `<div id="runFilePanel" hidden>${UI.card({ title: "Bank file", body: '<pre id="fileText" class="bank-file"></pre>' })}</div>`;
+  },
+
+  statementImport(run) {
+    if (!run.can_import_statement || !this.canPropose()) return "";
+    return `<form id="statementForm" class="form-grid"><label>Bank statement CSV<input id="stmtFile" type="file" accept=".csv,text/csv" required></label>
+      ${UI.formActions({ primary: '<button type="submit" class="btn" id="importStmt">Import and reconcile</button>' })}
+      <div id="stmtResult" class="text-sm" role="status"></div></form>`;
   },
 
   drawRun(container, run) {
     const id = run.id;
     const steps = (run.steps || []).map((step) => ({ ...step, status: step.approved_at ? "approved" : "pending" }));
-    const canApprove = Boolean(run.can_approve);
-    const canFile = Boolean(run.can_file) && this.canPropose();
-    const canCancel = Boolean(run.can_cancel) && this.canPropose();
-    const canShowFile = Boolean(run.has_file) && Auth.can("payment.view");
-    const canImport = Boolean(run.can_import_statement) && this.canPropose();
-    const canOpenReconciliation = Auth.can("invoice.view", "payment.view"); // the same permissions the menu item needs
-    const note = () => document.getElementById("runNote");
+    const controls = this.runControls(run);
+    const decisionBar = controls.fields ? UI.decisionBar({ label: "Payment run actions", fields: controls.fields }) : "";
+    const canOpenReconciliation = Auth.can("invoice.view", "payment.view");
     const reload = () => this.renderRun(container, id);
-
-    // the one action bar: one primary action for the state, the rest quiet
-    const actions = [];
-    const fields = [];
-    const more = [];
-    let primary = "";
-    if (canApprove) {
-      if (run.needs_code) actions.push(`<button type="button" class="btn" id="sendCode"><i class="ti ti-mail" aria-hidden="true"></i>Email me a code</button>`);
-      primary = '<button type="button" class="btn btn-primary" id="approveRun">Approve run</button>';
-      fields.push(`<label class="field">Approval note (optional)<input id="approvalNote"></label>`);
-      if (run.needs_code) fields.push(`<label class="field">One-time code from your email<input id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="Six digits"></label>`);
-      more.push('<label class="field">Rejection reason<input id="rejectReason"></label><button type="button" class="btn btn-danger" id="rejectRun">Reject run</button>');
-    }
-    if (canFile) primary = '<button type="button" class="btn btn-primary" id="makeFile">Make bank file</button>';
-    if (canShowFile) actions.push(`<button type="button" class="btn" id="showFile">Show the bank file</button><button type="button" class="btn" id="downloadFile">Download the bank file</button>`);
-    if (canCancel) {
-      more.push('<label class="field">Cancellation reason<input id="cancelReason"></label><button type="button" class="btn btn-danger" id="cancelRun">Cancel run</button>');
-    }
-    const decisionBar = actions.length || fields.length || more.length ? UI.decisionBar({
-      label: "Payment run actions", fields: fields.join(""),
-      actions: actions.join("") + (more.length ? `<details><summary class="btn">More actions</summary>${more.join("")}</details>` : ""),
-    }) : "";
 
     // the statement card is on the run page for every role; only a person who may propose a run gets the form
     const settleable = (run.payments || []).some((payment) => ["in_file", "recorded", "settled"].includes(payment.status));
-    const importBody = canImport
-      ? `<form id="statementForm" class="form-grid"><label>Bank statement CSV<input id="stmtFile" type="file" accept=".csv,text/csv" required></label><div class="form-actions"><button type="submit" class="btn${!canApprove && !canFile ? " btn-primary" : ""}" id="importStmt">Import and reconcile</button></div><div id="stmtResult" class="text-sm" role="status" style="grid-column:1/-1;"></div></form>`
-      : UI.callout("info", "Read only", "<p>Only Finance imports the bank statement and settles the run.</p>");
+    const importBody = this.statementImport(run) || UI.recordEmpty("Finance imports bank statements.");
     const importCard = run.has_file || settleable ? UI.card({
       title: "Bank Statement",
       body: importBody,
@@ -703,81 +869,85 @@ const PaymentsView = {
     container.innerHTML = `
       ${UI.backLink("#/payments", this.pluralLabel("payment", "Payments"))}
       ${UI.objectHeader({
-        title: "Payment run", number: id, status: this.status(run.status), actions: primary,
-        facets: [["Amount", UI.money(run.total, true)], ["Run date", UI.date(run.run_date)],
-          ["Owner", this.esc((run.steps || []).find((step) => !step.approved_at)?.name || UI.person(run.proposed_by))],
-          ["Next step", this.esc(this.runNext(run.status))]],
+        title: "Payment run", number: id, status: this.status(run.status), actions: controls.actions,
+        amount: UI.money(run.total, true), owner: this.runOwner(run), nextStep: this.runNext(run.status, this.pendingApprover(run)),
+        facets: [["Run date", UI.date(run.run_date)]],
       })}
       ${decisionBar}
       <div id="runNote" class="field-error text-sm" role="status"></div>
       ${run.cancel_reason ? UI.callout("warning", "Run cancelled", `<p>${this.esc(run.cancel_reason)}</p>`) : ""}
       <div class="doc-layout" style="margin-top:var(--space-4);">
         <div class="doc-main">
-          ${steps.length ? UI.card({ title: "Approval Chain", sub: canApprove ? "You are the current approver." : "Each person decides in order; the server enforces segregation of duties.", body: UI.approvalSteps(steps, { pending: "Waiting", approved: "Approved", rejected: "Rejected" }) }) : ""}
+          ${steps.length ? UI.card({ title: "Approval", body: UI.approvalSteps(steps, { pending: "Waiting", approved: "Approved", rejected: "Rejected" }) }) : ""}
           ${(run.removed || []).length ? UI.card({ title: "Left Out", body: `<ul style="margin:0 0 0 18px;">${run.removed.map((item) => `<li>${this.docNo(item.item)}: ${this.esc(item.reason)}</li>`).join("")}</ul>` }) : ""}
-          ${(run.payments || []).length ? (run.payments || []).map((payment) => this.paymentCard(payment, run)).join("") : UI.emptyState({ title: "This run has no payments", text: "Everything it covered was left out, or it was planned on an empty window.", icon: "ti-wallet" })}
+          ${(run.payments || []).length ? this.runPayments(run) : UI.recordEmpty("No payments in this run.")}
           ${importCard}
-          <div id="runFilePanel" hidden>${UI.card({ title: "Bank File", info: "The bank file is a payment instruction. Settlement requires bank confirmation.", body: `<pre id="fileText" class="bank-file"></pre>` })}</div>
+          ${this.bankFilePanel()}
         </div>
         <div class="doc-side">
-          ${UI.card({ title: "Run Details", body: UI.facts([
-            ["Total to pay", UI.money(run.total, true)],
-            ["Run date", UI.date(run.run_date)],
-            ["Payments", plural((run.payments || []).length, "payment")],
-            ["Approval rule", run.rule ? this.esc(this.ruleText(run.rule)) : ""],
-          ]) })}
-          <div data-autopilot-activity></div>
-          <div id="runAudit"></div>
+          ${this.runInsight(run)}
+          ${UI.card({ title: "Activity", body: UI.timeline(this.runActivity(run)) + '<div data-autopilot-activity></div><div id="runAudit"></div>' })}
           ${canOpenReconciliation ? `<a class="btn btn-sm" href="#/reconciliation">Open reconciliation</a>` : ""}
         </div>
       </div>`;
-    this.wireRun(container, run, note(), reload);
-    this.wirePaymentActions(container, run, note(), reload);
+    const note = container.querySelector("#runNote");
+    this.wireRun(container, run, note, reload);
+    this.wirePaymentActions(container, run, note, reload);
     this.loadRunAudit(container, id);
     UI.enhanceTables(container);
   },
 
-  wireRun(container, run, note, reload) {
+  wireRun(container, run, note, reload, onDecision) {
     const id = run.id;
+    const field = (id) => container.querySelector("#" + id);
+    const done = (outcome, data, destination) => {
+      if (onDecision) onDecision(outcome, data, destination);
+      else {
+        UI.actionToast({ number: id, outcome: outcome.toLowerCase(), next: data.next || { message: destination },
+          href: `#/payments/${encodeURIComponent(id)}` });
+        reload();
+      }
+    };
     const on = (elementId, handler) => {
-      const element = document.getElementById(elementId);
+      const element = field(elementId);
       if (element) element.addEventListener("click", () => this.guarded(element, note, handler));
     };
     on("sendCode", async () => {
       const res = await API.postJSON(`/api/payment-runs/${encodeURIComponent(id)}/code`, {});
+      if (res.ok) UI.actionToast({ number: id, outcome: "approval code sent", next: { message: "Check your email" }, href: this.runHref(id) });
       note.textContent = res.ok ? `The code went to ${res.data.sent_to}.` : (res.data.detail || "The code was not sent.");
     });
     on("approveRun", async () => {
-      const code = (document.getElementById("code") || {}).value || null;
+      const code = field("code")?.value || null;
       if (run.needs_code && !code) { note.textContent = "Enter the one-time code from your email."; return; }
-      const res = await API.postJSON(`/api/payment-runs/${encodeURIComponent(id)}/approve`, { code, note: (document.getElementById("approvalNote") || {}).value || "" });
-      if (res.ok) { UI.toast(res.data.status === "approved" ? "Payment run approved." : "Approval step recorded. The next approver is now waiting.", "success"); reload(); return; }
+      const res = await API.postJSON(`/api/payment-runs/${encodeURIComponent(id)}/approve`, { code, note: field("approvalNote")?.value || "" });
+      if (res.ok) { done(res.data.status === "approved" ? "Approved" : "Approval recorded", res.data,
+        res.data.status === "approved" ? "Ready for Finance to prepare the bank file" : "Waiting for the next approver"); return; }
       note.textContent = res.data.detail || "The run was not approved.";
     });
     on("rejectRun", async () => {
-      const reason = (document.getElementById("rejectReason") || {}).value.trim();
+      const reason = field("rejectReason")?.value.trim();
       if (!reason) { note.textContent = "Give a reason to reject the run."; return; }
       const res = await API.postJSON(`/api/payment-runs/${encodeURIComponent(id)}/reject`, { reason });
-      if (res.ok) { UI.toast("Payment run rejected; its items are due again.", "success"); reload(); return; }
+      if (res.ok) { done("Rejected", res.data, "Its items are due again"); return; }
       note.textContent = res.data.detail || "The run was not rejected.";
     });
-    const cancel = document.getElementById("cancelRun");
+    const cancel = field("cancelRun");
     if (cancel) cancel.onclick = () => {
-      const reason = document.getElementById("cancelReason").value.trim();
+      const reason = field("cancelReason").value.trim();
       if (!reason) { note.textContent = "Enter a cancellation reason."; return; }
       UI.confirmInline(cancel, {
         question: `Cancel ${id} (${UI.money(run.total, true)})?`, yesLabel: "Cancel run", noLabel: "Keep run",
         onYes: async () => {
           const res = await API.postJSON(`/api/payment-runs/${encodeURIComponent(id)}/cancel`, { reason });
           if (!res.ok) throw new Error(res.data.detail || "The run was not cancelled.");
-          UI.toast("Payment run cancelled", "success");
-          reload();
+          done("Cancelled", res.data, "Invoices return to payments due");
         },
       });
     };
     on("makeFile", async () => {
       const res = await API.postJSON(`/api/payment-runs/${encodeURIComponent(id)}/file`, {});
-      if (res.ok) { UI.toast("Bank file made. Recording or the bank statement settles each payment.", "success"); reload(); return; }
+      if (res.ok) { done("Bank file ready", res.data, "Finance can download the file"); return; }
       note.textContent = res.data.detail || "The file was not made.";
     });
     const showFile = async (download = false) => {
@@ -792,26 +962,28 @@ const PaymentsView = {
           anchor.click();
           anchor.remove();
           setTimeout(() => URL.revokeObjectURL(url), 0);
+          UI.actionToast({ number: id, outcome: "bank file downloaded", next: { message: "Check your downloads" }, href: this.runHref(id) });
           return;
         }
-        document.getElementById("fileText").textContent = result.file;
-        document.getElementById("runFilePanel").hidden = false;
-        document.getElementById("runFilePanel").scrollIntoView({ behavior: "smooth", block: "start" });
+        field("fileText").textContent = result.file;
+        field("runFilePanel").hidden = false;
+        field("runFilePanel").scrollIntoView({ behavior: "smooth", block: "start" });
       } catch { note.textContent = "The bank file could not be loaded."; }
     };
     on("showFile", () => showFile(false));
     on("downloadFile", () => showFile(true));
-    const statementForm = document.getElementById("statementForm");
+    const statementForm = field("statementForm");
     if (statementForm) statementForm.addEventListener("submit", async (event) => {
       event.preventDefault();
-      const input = document.getElementById("stmtFile");
+      const input = field("stmtFile");
       const file = input.files[0];
-      const out = document.getElementById("stmtResult");
+      const out = field("stmtResult");
       if (!file) { out.textContent = "Choose the statement file first."; return; }
       out.textContent = "";
-      const importButton = document.getElementById("importStmt");
+      const importButton = field("importStmt");
       const res = await API.uploadFiles([file], async () => API.postJSON("/api/payment-runs/statement", { csv: await file.text() }), {
-        inputs: [input], buttons: [importButton], success: (data) => `imported: ${plural((data.settled || []).length, "payment")} settled`,
+        inputs: [input], buttons: [importButton], href: this.runHref(id),
+        success: (data) => `imported: ${plural((data.settled || []).length, "payment")} settled`,
       });
       if (!res.ok) { out.textContent = res.data.detail || "The statement was not read."; return; }
       const data = res.data;
@@ -822,34 +994,39 @@ const PaymentsView = {
       if ((data.settled || []).length) {
         const report = out.innerHTML;
         await reload();
-        const refreshed = document.getElementById("stmtResult");
+        const refreshed = field("stmtResult");
         if (refreshed) refreshed.innerHTML = report;
       }
     });
   },
 
   /** One payment (one supplier): what it settles, its figures, and the forms its status allows. */
-  paymentCard(payment, run) {
-    const state = this.paymentState(payment, run);
+  paymentForms(payment, run) {
     const canRecord = Boolean(run.can_record) && this.canRecord();
-    const action = canRecord && ["in_file", "recorded", "settled"].includes(payment.status)
-      ? `<details class="payment-actions"><summary>Record or correct this payment</summary>
+    return canRecord && ["in_file", "recorded", "settled"].includes(payment.status)
+      ? `<details class="payment-actions"><summary>Record or correct payment for ${this.esc(payment.supplier)}</summary>
           ${payment.status === "in_file" ? `<form data-payment-form="record" data-payment="${this.esc(payment.id)}" class="form-grid"><label>Bank reference (UTR)<input class="pay-utr" autocomplete="off"></label>${FinanceDisplay.dateField({ label: "Value date", name: "value_date", cls: "pay-date", value: payment.value_date || run.run_date })}<label>Proof of payment (PDF or image, if no reference)<input class="pay-proof" type="file" accept=".pdf,image/*"></label><div class="form-actions" style="grid-column:1/-1;"><button type="submit" class="btn btn-sm">Record payment</button></div><p class="help" style="grid-column:1/-1;">Settlement requires a confirmed bank line.</p></form>` : ""}
           ${["in_file", "recorded"].includes(payment.status) ? `<form data-payment-form="failed" data-payment="${this.esc(payment.id)}" class="form-grid"><label>What did the bank say?<textarea class="pay-reason" rows="2" required></textarea></label>${FinanceDisplay.dateField({ label: "Value date", name: "value_date", cls: "pay-date", value: payment.value_date || run.run_date })}<label>Proof of return (PDF or image)<input class="pay-proof" type="file" accept=".pdf,image/*"></label><label>Bank statement line ID (optional)<input class="pay-line" type="number" min="1"></label><div class="form-actions" style="grid-column:1/-1;"><button type="submit" class="btn btn-danger btn-sm">Record bank return</button></div></form>` : ""}
-          ${payment.status === "settled" ? `<form data-payment-form="reverse" data-payment="${this.esc(payment.id)}" class="form-grid"><label>Why is the settlement reversed?<textarea class="pay-reason" rows="2" required></textarea></label><label>Proof of reversal (PDF or image)<input class="pay-proof" type="file" accept=".pdf,image/*"></label><label>Bank statement line ID (optional)<input class="pay-line" type="number" min="1"></label><div class="form-actions" style="grid-column:1/-1;"><button type="submit" class="btn btn-danger btn-sm">Reverse settlement</button></div></form>` : ""}
+          ${payment.status === "settled" ? `<form data-payment-form="reverse" data-payment="${this.esc(payment.id)}" class="form-grid"><label>Reversal reason<textarea class="pay-reason" rows="2" required></textarea></label><label>Proof of reversal (PDF or image)<input class="pay-proof" type="file" accept=".pdf,image/*"></label><label>Bank statement line ID (optional)<input class="pay-line" type="number" min="1"></label><div class="form-actions" style="grid-column:1/-1;"><button type="submit" class="btn btn-danger btn-sm">Reverse settlement</button></div></form>` : ""}
         </details>`
       : "";
-    return UI.card({
+  },
+
+  paymentCard(payment, run, includeActions) {
+    const state = this.paymentState(payment, run);
+    return `<details class="card card-body"><summary>${this.docNo(payment.id)} · ${this.esc(payment.supplier)} ·
+      ${UI.money(payment.amount, true)} ${this.status(state)}</summary>${UI.card({
       title: this.esc(payment.supplier),
       sub: `${this.docNo(payment.id)} · ${this.esc((payment.mode || "").toUpperCase())} · ${this.status(state)}${payment.kind === "advance" ? ` · advance on ${this.docNo(payment.po_no)}` : ""}`,
       body: `<p class="help" style="margin:0 0 8px;">${this.esc(this.paymentNote(payment, run))}</p>
         <div class="table-wrap"><table class="data-table"><thead><tr><th>Invoice</th><th>Supplier's number</th><th>Allocated</th><th>Discount</th></tr></thead><tbody>
-          ${(payment.invoices || []).map((invoice) => `<tr><td><a href="#/invoices/${encodeURIComponent(invoice.id)}">${this.docNo(invoice.id)}</a>${invoice.type !== "invoice" ? ` ${UI.pill(String(invoice.type).replace(/_/g, " "), "info", { dot: false })}` : ""}</td><td>${this.esc(invoice.number)}</td><td>${UI.money(invoice.amount, true)}</td><td>${Number(invoice.discount) ? UI.money(invoice.discount, true) : "—"}</td></tr>`).join("")}
+          ${(payment.invoices || []).map((invoice) => `<tr><td>${this.invoiceLink(invoice.id)}${invoice.type !== "invoice" ? ` ${UI.pill(String(invoice.type).replace(/_/g, " "), "info", { dot: false })}` : ""}</td><td>${this.esc(invoice.number)}</td><td>${UI.money(invoice.amount, true)}</td><td>${Number(invoice.discount) ? UI.money(invoice.discount, true) : "—"}</td></tr>`).join("")}
         </tbody></table></div>
-        ${UI.facts([["Payment amount", UI.money(payment.amount, true)], ["TDS", Number(payment.tds) ? UI.money(payment.tds, true) : ""], ["MSME interest", Number(payment.interest) ? UI.money(payment.interest, true) : ""], ["Bank reference", payment.utr ? this.docNo(payment.utr) : ""], ["Value date", payment.value_date ? UI.date(payment.value_date) : ""], ["Settled", payment.settled_at ? UI.date(payment.settled_at) : ""], ["Evidence", payment.evidence ? `<a href="/api/files/${payment.evidence}" target="_blank" rel="noopener">Open proof</a>` : ""]])}
+        ${UI.facts([["Payment amount", UI.money(payment.amount, true)], ["TDS", Number(payment.tds) ? UI.money(payment.tds, true) : ""], ["MSME interest", Number(payment.interest) ? UI.money(payment.interest, true) : ""], ["Bank reference", payment.utr ? this.docNo(payment.utr) : ""], ["Value date", payment.value_date ? UI.date(payment.value_date) : ""], ["Settled", payment.settled_at ? UI.date(payment.settled_at) : ""], ["Evidence", payment.evidence ? `<button type="button" class="btn btn-sm" data-finance-file="${this.esc(payment.evidence)}"
+          data-filename="payment-proof">Download proof</button>` : ""]])}
         ${payment.fail_reason ? UI.callout("warning", "Bank return or reversal", `<p>${this.esc(payment.fail_reason)}</p>`) : ""}
-        ${action}`,
-    });
+        ${includeActions ? this.paymentForms(payment, run) : ""}`,
+    })}</details>`;
   },
 
   paymentState(payment, run) {
@@ -871,6 +1048,7 @@ const PaymentsView = {
   },
 
   wirePaymentActions(container, run, note, reload) {
+    FinanceDisplay.bindDownloads(container, this.runHref(run.id));
     container.querySelectorAll("form[data-payment-form]").forEach((form) => form.addEventListener("submit", async (event) => {
       event.preventDefault();
       const payment = form.dataset.payment;
@@ -896,9 +1074,13 @@ const PaymentsView = {
       await this.guarded(button, note, async () => {
         const title = verb === "record" ? "Payment recorded" : verb === "failed" ? "Bank return recorded" : "Settlement reversed";
         const res = await API.upload(`/api/payments/${encodeURIComponent(payment)}/${verb}`, body, {
-          inputs: [proof], buttons: [button], success: () => `uploaded: ${title}`,
+          inputs: [proof], buttons: [button], success: false,
         });
-        if (res.ok) { if (!proof?.files[0]) UI.toast(title, "success"); reload(); return; }
+        if (res.ok) {
+          const message = verb === "record" ? "Awaiting bank settlement" : verb === "failed" ? "Invoices return to payments due" : "Payment awaits settlement again";
+          UI.actionToast({ number: payment, outcome: title, next: { message }, href: this.runHref(run.id) });
+          reload(); return;
+        }
         note.textContent = res.data.detail || "The payment was not updated.";
       });
     }));
@@ -917,6 +1099,6 @@ const PaymentsView = {
           ${row.reason ? `<div class="trace-what">${this.esc(row.reason)}</div>` : ""}${row.rule_version ? `<div class="trace-role">Rule ${this.esc(row.rule_version)}</div>` : ""}
           ${row.before || row.after ? `<details><summary class="text-xs">Changed values</summary><pre class="trace-diff">${this.esc(JSON.stringify({ before: row.before, after: row.after }, null, 2))}</pre></details>` : ""}
         </div></li>`).join("")}</ol>` : `<div class="state is-compact"><p class="state-text">No audit entries yet.</p></div>`}</aside>`;
-    } catch { /* audit is an additional administrator-only view */ }
+    } catch { if (box.isConnected) box.innerHTML = UI.errorState({ title: "Audit entries could not load", compact: true }); }
   },
 };

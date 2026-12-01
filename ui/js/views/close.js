@@ -94,12 +94,13 @@ const CloseView = {
   async render(container, { workSection, id } = {}) {
     container.innerHTML = `
       <div class="page-header page-header-row">
-        <div><h1>Period Close</h1></div>
+        <div><h1>Period Close</h1></div><div class="page-actions" data-close-actions></div>
       </div>
       ${workSection ? "" : `<div class="tabs" id="closeTabs" role="tablist" aria-label="Close jobs">${this.TABS.map(([key, label], index) => `<button type="button" class="tab${index === 0 ? " active" : ""}" id="closeTab-${key}" data-tab="${key}" role="tab" aria-selected="${index === 0 ? "true" : "false"}" aria-controls="closeBody">${label}</button>`).join("")}</div>`}
       <div id="closeBody"${workSection ? "" : ' role="tabpanel" aria-labelledby="closeTab-orders"'}>${UI.loadingState(4, "Loading close…")}</div>`;
     const tabs = [...document.querySelectorAll("#closeTabs .tab")];
     const open = (button) => {
+      container.querySelector("[data-close-actions]").replaceChildren();
       tabs.forEach((tab) => {
         const active = tab === button;
         tab.classList.toggle("active", active);
@@ -126,7 +127,7 @@ const CloseView = {
   show(tab, id) {
     const body = document.getElementById("closeBody");
     if (!body) return;
-    return ({ orders: () => this.orders(body), month: () => this.month(body), gst: () => this.gst(body, id), prices: () => this.prices(body) }[tab])();
+    return ({ orders: () => this.orders(body), month: () => this.month(body, id), gst: () => this.gst(body, id), prices: () => this.prices(body) }[tab])();
   },
 
   note(id, text) {
@@ -156,7 +157,7 @@ const CloseView = {
     }
     const closable = rows.filter((row) => ["sent", "acknowledged", "part_received", "received", "closed"].includes(String(row.status)));
     if (!closable.length) {
-      body.innerHTML = UI.emptyState({ title: "No order is ready for closure review", text: "An order appears here once it is with the supplier and has a receipt.", icon: "ti-lock-square" });
+      body.innerHTML = UI.recordEmpty("No orders are ready for closure review.");
       return;
     }
     const count = (status) => closable.filter((row) => row.status === status).length;
@@ -179,7 +180,7 @@ const CloseView = {
           { key: "total", label: "Amount", numeric: true }, { key: "status", label: "Status" }],
         rows: shown.map((row) => ({
           key: row.id, values: { total: row.total ?? row.amount },
-          cells: { supplier: UI.recordButton(row.supplier || "Supplier"), order: UI.tableText(row.id, "doc-no"),
+          cells: { supplier: UI.recordButton(row.supplier || "Supplier"), order: UI.documentNumber(row.id),
             total: UI.wholeMoney(row.total ?? row.amount), status: statusBadge(row.status) },
         })),
       });
@@ -199,35 +200,47 @@ const CloseView = {
 
   async openClosure(row, host, opener) {
     const no = row.id;
+    const link = Auth.can("po.create", "po.approve", "po.send", "grn.create", "invoice.view")
+      ? `#/purchase-orders/${encodeURIComponent(no)}` : "";
+    const options = { id: "order-closure-preview", number: no, title: row.supplier || "Order closure",
+      status: statusBadge(row.status), href: link, amount: UI.money(row.total ?? row.amount, true),
+      body: UI.loadingState(4, "Loading order closure") };
+    const panel = host.querySelector("dialog[open]") || UI.openPreview(host, options, { opener });
     this.reopenClosure = () => this.openClosure(row, host, opener);
-    const panel = UI.openPreview(host, {
-      id: "order-closure-preview", number: no, title: row.supplier || "Order closure",
-      status: statusBadge(row.status), href: `#/purchase-orders/${encodeURIComponent(no)}`,
-      facets: [["Amount", UI.money(row.total ?? row.amount, true)]],
-      body: `<div id="closureDetail">${UI.loadingState(4, "Loading order closure")}</div><div id="closureAction"></div>`,
-    }, { opener });
-    const detail = panel.querySelector("#closureDetail");
     let order;
-    let controls;
+    const mayClose = Auth.can("po.create");
+    const orderPath = `/api/purchase-orders/${encodeURIComponent(no)}`;
+    const controlsRead = mayClose ? API.getJSON(orderPath + "/controls").catch(() => null) : null;
     try {
-      [order, controls] = await Promise.all([
-        API.getJSON(`/api/purchase-orders/${encodeURIComponent(no)}`),
-        API.getJSON(`/api/purchase-orders/${encodeURIComponent(no)}/controls`),
-      ]);
+      order = await API.getJSON(orderPath);
     } catch {
-      detail.innerHTML = UI.errorState({ title: "This order could not load" });
+      if (panel.open) panel.querySelector(".suite-side-body").innerHTML = UI.recordEmpty("This order could not load.");
       return;
     }
-    if (!panel.isConnected) return;
+    const controls = await controlsRead;
+    if (!panel.open) return;
     this.closureOrder = order;
     this.closureControls = controls;
-    detail.innerHTML = this.closureDocument(order);
+    const closure = order.closure || {};
+    const activity = (closure.short_closes || []).map((entry) => ({
+      title: "Balance closure · " + Terms.plain(entry.status), date: entry.asked_on || entry.at || entry.asked_at,
+      detail: UI.person(entry.approver, entry.approver_name),
+    }));
+    const canClose = controls?.can_close_balance;
+    UI.refreshPanel(panel, { ...options, body: mayClose && !controls
+      ? UI.recordEmpty("Closure actions could not load.") : "",
+      status: statusBadge(order.status), owner: canClose ? "Buyer" : "",
+      nextStep: closure.supply_done ? closure.settled ? "Supply and settlement complete" : "Await settlement" : "Review open supply",
+      items: `<div id="closureDetail">${this.closureDocument(order)}</div>`, activity,
+      insight: closure.blockers?.length ? UI.insight({ summary: closure.blockers.map((entry) => entry.words).filter(Boolean).join(" · ") }) : "",
+      footer: canClose ? '<div id="closureAction"></div>' : "",
+    });
+    const detail = panel.querySelector("#closureDetail");
     detail.querySelectorAll(".suite-table-scroll").forEach((table) => UI.bindTable(table));
     detail.querySelectorAll(".close-line").forEach((input) => {
       input.addEventListener("change", () => this.previewClosure(order));
     });
-    if (controls.can_close_balance && Auth.can("po.create")) this.previewClosure(order, null);
-    else this.closureAction(order, controls, null);
+    if (canClose) this.previewClosure(order, null);
   },
 
   closureDocument(order) {
@@ -237,29 +250,7 @@ const CloseView = {
       { name: "Money settled", meta: closure.settled ? "settled" : closure.blockers && closure.blockers.length ? `${plural(closure.blockers.length, "blocker")}` : "waiting", state: closure.settled ? "done" : "waiting", current: closure.supply_done && !closure.settled },
       { name: "Order closed", meta: order.status === "closed" ? UI.date(order.updated_at || order.sent_at) : "not closed", state: order.status === "closed" ? "done" : "todo" },
     ];
-    const blockers = closure.blockers && closure.blockers.length
-      ? `<section class="card" style="margin-top:var(--space-3);"><div class="card-head"><div><h2 class="card-title">What Keeps the Money Open</h2></div></div><div class="card-body"><ul>${closure.blockers.map((row) => `<li>${this.esc(row.words || row.code)}</li>`).join("")}</ul></div></section>`
-      : "";
-    const history = (closure.short_closes || []).length ? UI.card({
-      title: "Short-close history",
-      body: UI.dataTable({
-        label: "Short-close history", minWidth: 705,
-        columns: [{ key: "date", label: "Asked", width: 111 }, { key: "lines", label: "Lines", width: 62 },
-          { key: "value", label: "Value", width: 92, numeric: true }, { key: "risk", label: "Risk", width: 72 },
-          { key: "who", label: "Approver", width: 109 }, { key: "status", label: "Status", width: 98 },
-          { key: "reason", label: "Reason" }],
-        rows: closure.short_closes.map((row, index) => ({
-          key: index, values: { date: row.asked_on || row.at || row.asked_at, value: row.value },
-          cells: {
-            date: UI.tableText(UI.date(row.asked_on || row.at || row.asked_at)), lines: UI.tableText((row.lines || []).join(", ")),
-            value: UI.money(row.value, true),
-            risk: UI.statusChip(Terms.plain(row.risk), row.risk === "high" ? "waiting" : "draft"),
-            who: UI.tableText(UI.person(row.approver, row.approver_name)), status: statusBadge(row.status),
-            reason: UI.tableText(UI.displayText(row.reason)),
-          },
-        })),
-      }),
-    }) : "";
+    const canClose = this.closureControls?.can_close_balance;
     const lines = UI.card({
       title: "Order lines",
       body: UI.dataTable({
@@ -267,20 +258,21 @@ const CloseView = {
         columns: [{ key: "line", label: "Line", width: 45 }, { key: "item", label: "Item" },
           { key: "qty", label: "Ordered", numeric: true, width: 83 },
           { key: "received", label: "Received", numeric: true, width: 75 },
-          { key: "status", label: "Status", width: 108 }, { key: "close", label: "Close", width: 58, sort: false }],
+          { key: "status", label: "Status", width: 108 },
+          ...(canClose ? [{ key: "close", label: "Close", width: 58, sort: false }] : [])],
         rows: order.lines.map((line) => ({
           key: line.line_no, values: { qty: line.qty, received: line.received_qty },
           cells: {
             line: this.esc(line.line_no), item: UI.tableText(line.name || line.description || line.item_name || "Item"),
             qty: `${this.esc(formatQty(line.qty))} ${this.esc(String(line.uom || "").toUpperCase())}`,
             received: this.esc(formatQty(line.received_qty)), status: statusBadge(line.status),
-            close: this.closureControls?.can_close_balance && ["open", "part_received", "short_closed"].includes(line.status)
+            close: canClose && ["open", "part_received", "short_closed"].includes(line.status)
               ? `<input type="checkbox" class="close-line" value="${this.esc(line.line_no)}" aria-label="Close balance on line ${this.esc(line.line_no)}">` : "",
           },
         })),
       }),
     });
-    return UI.stageStrip({ stages }) + lines + blockers + history;
+    return UI.stageStrip({ stages }) + lines;
   },
 
   async previewClosure(order, selected) {
@@ -297,7 +289,9 @@ const CloseView = {
     try {
       preview = await API.getJSON(`/api/purchase-orders/${encodeURIComponent(order.id)}/close-balance/preview?lines=${lines.join(",")}`);
     } catch {
-      action.innerHTML = UI.errorState({ title: "The short-close preview could not load", text: "Choose at least one line with a balance still to come." });
+      if (action.isConnected && this.closureRequest === request) {
+        action.innerHTML = UI.recordEmpty("The short-close preview could not load. Choose lines with a balance still to come.");
+      }
       return;
     }
     if (!action.isConnected || this.closureRequest !== request) return;
@@ -308,12 +302,9 @@ const CloseView = {
   closureAction(order, controls, preview) {
     const box = document.getElementById("closureAction");
     if (!box) return;
-    if (!order || !controls || !controls.can_close_balance || !Auth.can("po.create")) {
-      box.innerHTML = UI.decisionBar({ note: order ? "Closure unavailable" : "Select an order", label: "Order closure action" });
-      return;
-    }
+    if (!controls?.can_close_balance) return;
     if (!preview) {
-      box.innerHTML = UI.decisionBar({ note: "Select lines to close", label: "Choose lines to close" });
+      box.innerHTML = UI.recordEmpty("Select lines to close.");
       return;
     }
     const flags = (preview.flags || []).map((flag) => UI.displayText(flag.words)).join(" · ");
@@ -323,7 +314,7 @@ const CloseView = {
       ["Value", UI.money(preview.value, true)],
       ["Approver", preview.approver ? this.esc(UI.person(preview.approver, preview.approver_name, "Approver")) : ""],
       ["Flags", this.esc(flags)],
-      ["Rule", `${this.esc(preview.rule.code)} · v${this.esc(preview.rule.version)}`],
+      ["Rule", this.esc(UI.ruleWords(preview.rule.code + " v" + preview.rule.version))],
     ]))}
       ${UI.decisionBar({
         fields: `<label class="field">Reason for closing the balance<input id="closeBalanceReason" autocomplete="off"></label>`,
@@ -338,18 +329,21 @@ const CloseView = {
       }
       const button = document.getElementById("closeBalanceGo");
       button.disabled = true;
-      const result = await API.postJSON(`/api/purchase-orders/${encodeURIComponent(order.id)}/close-balance`, { reason, lines });
-      button.disabled = false;
-      if (!result.ok) {
-        this.note("closeBalanceNote", result.data.detail || "The balance was not closed.");
-        return;
-      }
-      if (result.data.status === "waiting_approval") {
-        UI.toast(`Short-close proposed for ${this.esc(UI.person(result.data.approver, result.data.approver_name, "the approver"))}.`, "success");
-      } else {
-        UI.toast("Balance closed. The API will close the order when supply and money are both complete.", "success");
-      }
-      if (button.isConnected) this.reopenClosure();
+      try {
+        const result = await API.postJSON(`/api/purchase-orders/${encodeURIComponent(order.id)}/close-balance`, { reason, lines });
+        if (!result.ok) {
+          this.note("closeBalanceNote", result.data.detail || "The balance could not be closed.");
+          return;
+        }
+        const pending = result.data.status === "waiting_approval";
+        const owner = UI.person(result.data.approver, result.data.approver_name, "the approver");
+        UI.actionToast({ number: order.id, outcome: pending ? "balance closure requested" : "balance closed",
+          next: { message: pending ? `Waiting for ${owner}` : "Order closes when supply and settlement are complete" },
+          href: `#/purchase-orders/${encodeURIComponent(order.id)}` });
+        if (button.isConnected) await this.reopenClosure();
+      } catch {
+        this.note("closeBalanceNote", "The server could not be reached. Reload to check the order status.");
+      } finally { button.disabled = false; }
     });
   },
 
@@ -361,9 +355,14 @@ const CloseView = {
     return `${year}-${String((year + 1) % 100).padStart(2, "0")}`;
   },
 
-  async month(body) {
+  async month(body, id) {
     // The tab and its cards stay for every role; the periods themselves need payment.view.
     const mayRead = Auth.can("payment.view");
+    if (mayRead && id) {
+      body.innerHTML = UI.backLink("#/budgets-period-close/period-close", "Period Close") + '<div id="closePreview" data-full-month></div>';
+      await this.previewMonth(id);
+      return;
+    }
     body.innerHTML = `${mayRead ? `<form id="closeFilters" class="form-grid">
       <label>Financial year<input id="closeFy" name="fy" value="${this.currentFy()}" autocomplete="off" pattern="[0-9]{4}-[0-9]{2}" required></label>
       </form>` : this.withheld("Only Finance can view close periods.")}
@@ -387,7 +386,7 @@ const CloseView = {
       <div class="card-body">${this.withheld("Only finance and close roles read the lock history; a second finance person approves an adjustment.")}</div></section>`;
   },
 
-  async loadMonths(isCurrent = () => true) {
+  async loadMonths(isCurrent = () => true, selectedPeriod) {
     const box = document.getElementById("closeMonths");
     if (!box) return;
     const fy = document.getElementById("closeFy").value.trim();
@@ -413,24 +412,20 @@ const CloseView = {
       const draw = (filter) => {
         const shown = periods.filter((period) => filter === "all" || period.status === filter);
         host.innerHTML = UI.dataTable({
-          label: "Close periods", minWidth: 645, empty: "No close periods in this view",
+          label: "Close periods", minWidth: 645, open: true, empty: "No close periods in this view",
           columns: [{ key: "month", label: "Month", width: 112 }, { key: "state", label: "Status", width: 122 },
             { key: "grni", label: "Received not invoiced", numeric: true, width: 171 },
-            { key: "note", label: "Lock reason" }, { key: "actions", label: "", sort: false, width: 88 }],
+            { key: "note", label: "Lock reason" }],
           rows: shown.map((period) => ({
             key: period.period, values: { month: period.period, grni: period.grni_total },
             cells: {
-              month: UI.month(period.period), state: statusBadge(period.status),
+              month: UI.recordButton(UI.month(period.period)), state: statusBadge(period.status),
               grni: UI.wholeMoney(period.grni_total),
               note: UI.tableText(period.locked_by ? [period.locked_by_name, UI.displayText(period.reason)].filter(Boolean).join(" · ") : "—"),
-              actions: `<button type="button" class="btn btn-sm" data-preview="${this.esc(period.period)}">Preview</button>`,
             },
           })),
         });
-        UI.bindTable(host);
-        host.querySelectorAll("[data-preview]").forEach((button) => {
-          button.addEventListener("click", () => this.previewMonth(button.dataset.preview));
-        });
+        UI.bindTable(host, { onOpen: (period, opener) => this.previewMonth(period, opener) });
       };
       draw("all");
       box.querySelectorAll("[data-filter-tile]").forEach((button) => button.addEventListener("click", () => {
@@ -438,12 +433,11 @@ const CloseView = {
         draw(button.dataset.filterTile);
       }));
       this.renderBudgetPeriods(payload);
-      const open = periods.findLast((period) => period.status === "open");
-      if (open) await this.previewMonth(open.period);
+      if (selectedPeriod) await this.previewMonth(selectedPeriod);
     } catch (error) {
       if (!box.isConnected || !isCurrent()) return;
       box.innerHTML = error && error.status === 403
-        ? UI.noAccess({ what: "the close periods", error })
+        ? UI.noAccess({ what: "the close periods" })
         : UI.errorState({ title: "The close periods could not load", text: "Check the financial year and reload the page." });
       const budget = document.getElementById("closeBudget");
       if (budget) budget.innerHTML = "";
@@ -484,7 +478,7 @@ const CloseView = {
             <label>Transfer to cost centre<input id="budgetAdjToCc" placeholder="Cost centre"></label>
             <label>Reason<input id="budgetAdjReason" placeholder="Required"></label>
           </div>
-          <div class="form-actions"><button type="button" class="btn btn-sm" id="budgetAdjustSend">Send for approval</button></div>
+          ${UI.formActions({ primary: '<button type="button" class="btn btn-primary" id="budgetAdjustSend">Send for approval</button>' })}
           <div id="budgetAdjustNote" class="field-error" role="alert"></div>
         </div>` : ""}
       </div></section>`;
@@ -501,7 +495,8 @@ const CloseView = {
       try {
         const result = await API.postJSON(`/api/budgets/periods/${encodeURIComponent(payload.can_lock)}/lock`, { reason });
         if (!result.ok) { fail("budgetLockNote", result, "The month was not locked."); return; }
-        UI.toast(result.data.closed_at ? `${result.data.period} is locked and its accounts are closed.` : `The budget for ${result.data.period} is locked; its accounts are not closed.`, "success");
+        UI.actionToast({ outcome: `${UI.month(result.data.period)} budget locked`,
+          next: { message: result.data.closed_at ? "Accounts closed" : "Accounts still open" }, href: "#/budgets-period-close/period-close" });
         this.loadMonths();
       } catch {
         this.note("budgetLockNote", "The month was not locked. Reload the page to try again.");
@@ -515,7 +510,8 @@ const CloseView = {
       try {
         const result = await API.postJSON(`/api/budgets/years/${encodeURIComponent(payload.fy)}/close`, { note: "" });
         if (!result.ok) { fail("budgetLockNote", result, "The year was not closed."); return; }
-        UI.toast(`FY ${result.data.fy} closed; ${UI.money(result.data.carried_total, true)} carried into the new year.`, "success");
+        UI.actionToast({ outcome: `FY ${result.data.fy} closed`,
+          next: { message: `${UI.money(result.data.carried_total, true)} carried into the new year` }, href: "#/budgets-period-close/period-close" });
         this.loadMonths();
       } catch {
         this.note("budgetLockNote", "The year was not closed. Reload the page to try again.");
@@ -544,9 +540,10 @@ const CloseView = {
       button.disabled = true;
       try {
         const result = await API.postJSON("/api/budgets/adjustments", body);
-        this.note("budgetAdjustNote", result.ok
-          ? `Sent: proposal ${result.data.proposal_id} waits for another finance person.`
-          : (result.data.detail || "The adjustment was not sent."));
+        if (!result.ok) { fail("budgetAdjustNote", result, "The adjustment was not sent."); return; }
+        this.note("budgetAdjustNote", "Waiting for another Finance approver.");
+        UI.actionToast({ outcome: "Budget adjustment proposed", next: { message: "Waiting for another Finance approver" },
+          href: "#/budgets-period-close/period-close" });
       } catch {
         this.note("budgetAdjustNote", "The adjustment was not sent. Reload the page to try again.");
       } finally {
@@ -555,45 +552,71 @@ const CloseView = {
     });
   },
 
-  async previewMonth(period) {
-    const box = document.getElementById("closePreview");
-    if (!box) return;
+  async previewMonth(period, opener) {
+    const host = document.getElementById("closePreview");
+    if (!host) return;
     const request = this.monthPreviewRequest = {};
-    box.innerHTML = UI.loadingState(4, "Loading the month-end preview");
+    const href = `#/budgets-period-close/period-close/${encodeURIComponent(period)}`;
+    const base = { id: "close-period-preview", title: UI.month(period), href };
+    const panel = opener ? UI.openPreview(host, { ...base, body: UI.skeletonRows(4, "Loading close period") }, { opener })
+      : host.querySelector("dialog[open]");
+    const box = panel || host;
+    if (!panel) box.innerHTML = UI.loadingState(4, "Loading the month-end preview");
     let preview;
     try {
       preview = await API.getJSON(`/api/close/periods/${encodeURIComponent(period)}`);
     } catch {
       if (!box.isConnected || this.monthPreviewRequest !== request) return;
-      box.innerHTML = UI.errorState({ title: "The month could not be read", text: "Reload the page to try again." });
+      (panel?.querySelector(".suite-side-body") || box).innerHTML = UI.errorState({ title: "The month could not be read",
+        text: "Reload the page to try again." });
       return;
     }
     if (!box.isConnected || this.monthPreviewRequest !== request) return;
     this.monthPreview = preview;
-    const warnings = preview.warnings || [];
     const blocking = preview.blocking || [];
-    box.innerHTML = UI.card({
-      title: this.esc(preview.label),
-      actions: statusBadge(preview.status),
-      body: UI.facts([["Received not invoiced", UI.money(preview.grni_total, true)]]) +
-        UI.dataTable({
-          label: "Close checklist", empty: "No blockers or warnings",
-          columns: [{ key: "item", label: "Check" }, { key: "amount", label: "Amount", numeric: true },
-            { key: "state", label: "State" }, { key: "actions", label: "", sort: false }],
-          rows: [...blocking.map((words) => ({ words, blocked: true })), ...warnings].map((row, index) => ({
-            key: index, values: { amount: row.amount },
-            cells: { item: UI.tableText(UI.displayText(row.words)), amount: UI.money(row.amount, true),
-              state: UI.statusChip(row.blocked ? "Blocker" : "Warning", row.blocked ? "blocked" : "waiting"),
-              actions: row.link ? `<a class="btn btn-sm" href="${this.esc(row.link)}">Review</a>` : "" },
-          })),
-        }) + this.monthDecisionBar(preview) +
-        '<div id="monthGrni"></div><div id="monthNote" class="field-error" role="alert"></div>',
-    });
+    const options = { ...base, title: preview.label || base.title, status: statusBadge(preview.status), owner: "Finance",
+      nextStep: preview.status === "closed" ? "Final export available" : blocking.length ? "Resolve blockers" : "Review the close checklist",
+      facets: [["Received not invoiced", UI.money(preview.grni_total, true)]] };
+    const activity = preview.closed_at ? [{ title: "Month closed", date: preview.closed_at, detail: UI.person(preview.closed_by, preview.closed_by_name) }] : [];
+    const checklist = this.monthChecklist(preview);
+    const activityCard = UI.card({ title: "Activity", body: activity.length ? UI.timeline(activity) : UI.recordEmpty("No close activity recorded.") });
+    const footer = this.monthDecisionBar(preview) + '<div id="monthNote" class="field-error" role="alert"></div>';
+    const grni = '<div id="monthGrni"></div>';
+    if (panel) UI.refreshPanel(panel, { ...options, items: checklist, body: grni, activity, footer });
+    else box.innerHTML = UI.objectHeader(options) + `<div class="doc-layout"><div class="doc-main">
+      ${UI.card({ title: "Close checklist", body: checklist })}${grni}${footer}</div><div class="doc-side">${activityCard}</div></div>`;
     UI.bindTable(box.querySelector(".suite-table-scroll"));
-    document.getElementById("monthCloseGo")?.addEventListener("click", () => this.closeMonth(period));
-    document.getElementById("monthDraftExport")?.addEventListener("click", () => this.downloadExport(period, "draft"));
-    document.getElementById("monthFinalExport")?.addEventListener("click", () => this.downloadExport(period, "final"));
+    box.querySelector("#monthCloseGo")?.addEventListener("click", () => this.closeMonth(period));
+    box.querySelector("#monthDraftExport")?.addEventListener("click", () => this.downloadExport(period, "draft"));
+    box.querySelector("#monthFinalExport")?.addEventListener("click", () => this.downloadExport(period, "final"));
     if (preview.status === "closed") this.loadGrni(period);
+  },
+
+  monthChecklist(preview) {
+    const blocking = (preview.blocking || []).map((words) => ({ words, blocked: true }));
+    return UI.dataTable({
+      label: "Close checklist", empty: "No blockers or warnings",
+      columns: [{ key: "item", label: "Check" }, { key: "amount", label: "Amount", numeric: true }, { key: "state", label: "State" }, { key: "review", label: "", sort: false }],
+      rows: [...blocking, ...(preview.warnings || [])].map((row, index) => ({
+        key: index, values: { amount: row.amount },
+        cells: { item: UI.tableText(UI.displayText(row.words)), amount: UI.money(row.amount, true),
+          state: UI.statusChip(row.blocked ? "Blocker" : "Warning", row.blocked ? "blocked" : "waiting"),
+          review: this.closeWarningLink(row.link) },
+      })),
+    });
+  },
+
+  closeWarningLink(href) {
+    if (!href || !href.startsWith("#/")) return "";
+    const route = href.split(/[/?]/)[1];
+    const permissions = {
+      invoices: ["invoice.view", "invoice.match", "invoice.approve"],
+      reconciliation: ["payment.view", "invoice.view"],
+      payments: ["payment.view", "payment.approve", "payment.propose"],
+      "purchase-orders": ["po.create", "po.approve", "po.send", "grn.create", "invoice.view"],
+      exceptions: ["po.create", "grn.create", "invoice.match", "invoice.approve", "payment.approve", "request.approve", "audit.view"],
+    }[route];
+    return permissions && Auth.can(...permissions) ? `<a class="btn btn-sm" href="${this.esc(href)}">Review</a>` : "";
   },
 
   monthDecisionBar(preview) {
@@ -626,9 +649,13 @@ const CloseView = {
         this.note("monthNote", result.data.detail || "The month was not closed.");
         return;
       }
-      UI.toast("Month closed and the final export stored.", "success");
-      this.previewMonth(period);
-      this.loadMonths();
+      UI.actionToast({ outcome: `${UI.month(period)} closed`, next: { message: "Final export saved in Period Close" },
+        href: "#/budgets-period-close/period-close" });
+      if (document.getElementById("closeMonths")) {
+        const panel = button.closest("dialog");
+        if (panel) panel.querySelector("[data-close-panel]").click();
+        await this.loadMonths();
+      } else await this.previewMonth(period);
     } catch {
       this.note("monthNote", "The month was not closed. Reload the page to try again.");
     } finally {
@@ -641,7 +668,7 @@ const CloseView = {
     if (!box) return;
     try {
       const payload = await API.getJSON(`/api/close/periods/${encodeURIComponent(period)}/grni`);
-      box.innerHTML = `<div class="card-head"><div><h2 class="card-title">Frozen Received Not Invoiced</h2><p class="card-sub">${UI.money(payload.total, true)}</p></div></div><div class="table-wrap"><table class="data-table"><thead><tr><th>Order line</th><th>Item</th><th>Not invoiced</th><th>GL account</th></tr></thead><tbody>${payload.lines.map((line) => `<tr><td><a class="doc-no" href="#/purchase-orders/${encodeURIComponent(line.po_no)}">${this.esc(line.po_no)}</a> / ${this.esc(line.line_no)}</td><td>${UI.tableText(line.item_name || line.description || "Item")}${line.item_code ? ` <span class="doc-no cell-muted">${this.esc(line.item_code)}</span>` : ""}</td><td>${UI.money(line.value, true)}</td><td>${this.esc(line.gl_code)}</td></tr>`).join("")}</tbody></table></div>`;
+      box.innerHTML = `<div class="card-head"><div><h2 class="card-title">Frozen Received Not Invoiced</h2><p class="card-sub">${UI.money(payload.total, true)}</p></div></div><div class="table-wrap"><table class="data-table"><thead><tr><th>Order line</th><th>Item</th><th>Not invoiced</th><th>GL account</th></tr></thead><tbody>${payload.lines.map((line) => `<tr><td>${InvoicesView.orderLink(line.po_no)} / ${this.esc(line.line_no)}</td><td>${UI.tableText(line.item_name || line.description || "Item")}${line.item_code ? ` <span class="doc-no cell-muted">${this.esc(line.item_code)}</span>` : ""}</td><td>${UI.money(line.value, true)}</td><td>${this.esc(line.gl_code)}</td></tr>`).join("")}</tbody></table></div>`;
     } catch {
       box.innerHTML = UI.errorState({ title: "The frozen GRNI could not load", text: "Reload the page to try again." });
     }
@@ -662,6 +689,8 @@ const CloseView = {
       link.click();
       link.remove();
       URL.revokeObjectURL(url);
+      UI.actionToast({ outcome: `${UI.month(period)} ${kind} export downloaded`, next: { message: "Check your downloads" },
+        href: `#/budgets-period-close/period-close/${encodeURIComponent(period)}` });
     } catch {
       this.note("monthNote", "The accounting export could not be downloaded. Reload the page to try again.");
     }
@@ -683,17 +712,24 @@ const CloseView = {
         ? UI.decisionBar({
 
           fields: `<label class="field">GSTR-2B file<input id="gstFile" type="file" accept=".json,.csv"></label>`,
-          actions: `<button type="button" class="btn" id="gstTemplate">CSV template</button><button type="button" class="btn" id="gstGo">Upload and compare</button>`,
+          actions: UI.formActions({ primary: '<button type="button" class="btn btn-primary" id="gstGo">Upload and compare</button>',
+            secondary: '<button type="button" class="btn" id="gstTemplate">CSV template</button>' }),
           label: "GSTR-2B upload",
         })
         : `<p class="cell-muted">Read only.</p>`;
-    body.innerHTML = `<details class="card"><summary class="btn${mayRead && Auth.can("gst.reconcile") ? " btn-primary" : ""}">Import GSTR-2B</summary>
+    const actions = document.querySelector("[data-close-actions]");
+    if (actions && mayRead && Auth.can("gst.reconcile")) actions.innerHTML = '<button type="button" class="btn btn-primary" id="gstOpen">Import GSTR-2B</button>';
+    body.innerHTML = `<details class="card" data-gst-import><summary>GSTR-2B import</summary>
       <div class="card-body">${upload}</div><div id="gstNote" class="card-body field-error" role="alert"></div></details>
-      <div id="gstList"></div><div id="gstResult"></div>`;
+      <div id="gstImportResult" role="status"></div><div id="gstList"></div><div id="gstResult"></div>`;
     if (!mayRead) {
       document.getElementById("gstList").innerHTML = `<section class="card" style="margin-top:var(--space-3);"><div class="card-head"><div><h2 class="card-title">Comparisons Kept</h2></div></div><div class="card-body">${this.withheld("Only AP and finance roles read the comparisons kept.")}</div></section>`;
       return;
     }
+    document.getElementById("gstOpen")?.addEventListener("click", () => {
+      body.querySelector("[data-gst-import]").open = true;
+      body.querySelector("#gstFile")?.focus();
+    });
     document.getElementById("gstTemplate")?.addEventListener("click", () => this.downloadGstTemplate());
     document.getElementById("gstGo")?.addEventListener("click", () => this.uploadGst());
     await this.loadGst();
@@ -714,6 +750,7 @@ const CloseView = {
       link.click();
       link.remove();
       URL.revokeObjectURL(url);
+      UI.actionToast({ outcome: "GSTR-2B template downloaded", next: { message: "Fill it in and import it here" }, href: "#/reconciliation/gstr2b" });
     } catch {
       this.note("gstNote", "The GSTR-2B template could not be downloaded. Reload the page to try again.");
     }
@@ -730,14 +767,19 @@ const CloseView = {
     const form = new FormData();
     form.append("file", file, file.name);
     const { ok, data } = await API.upload("/api/gst/gstr2b", form, {
-      inputs: [input], buttons: [button], success: () => "checked: comparison ready",
+      inputs: [input], buttons: [button], success: false,
     });
     if (!button.isConnected) return;
     if (!ok) {
       this.note("gstNote", data.detail || "The file was not read.");
       return;
     }
-    this.note("gstNote", data.already_imported ? "This file was imported before; showing the stored result." : "Comparison stored.");
+    input.value = "";
+    const href = data.id == null ? "#/reconciliation/gstr2b" : `#/reconciliation/gstr2b/${encodeURIComponent(data.id)}`;
+    const message = data.already_imported ? "Stored comparison opened" : `${plural(data.results?.length || 0, "document")} compared`;
+    document.getElementById("gstImportResult").innerHTML = UI.callout("success", "GSTR-2B comparison ready",
+      `<p>${this.esc(message)}</p><a href="${href}">Open comparison</a>`);
+    UI.actionToast({ outcome: "GSTR-2B comparison ready", next: { message }, href });
     this.showGst(data, button);
     this.loadGst();
   },
@@ -796,25 +838,27 @@ const CloseView = {
       if (current()) this.showGst(data, opener);
     } catch (error) {
       if (current()) host.innerHTML = error.status === 403
-        ? UI.noAccess({ what: "GSTR-2B comparison", error }) : UI.errorState({ title: "Comparison could not load" });
+        ? UI.noAccess({ what: "GSTR-2B comparison" }) : UI.errorState({ title: "Comparison could not load" });
     }
   },
 
   showGst(data, opener) {
     const host = document.getElementById("gstResult");
     if (!host || !data.results) return;
+    const complete = data.results.every((row) => row.outcome === "matched");
+    const options = {
+      id: "gstr-preview", title: "GSTR-2B comparison", number: data.gstin,
+      href: data.id == null ? "" : `#/reconciliation/gstr2b/${encodeURIComponent(data.id)}`,
+      status: UI.pill(complete ? "Matched" : "Differences", complete ? "done" : "waiting"),
+      owner: complete ? "" : "Accounts payable", nextStep: complete ? "" : "Review differences",
+      facets: [["Period", UI.month(data.period)]], items: '<div data-gst-detail></div>',
+      activity: data.imported_at ? [{ title: "Comparison imported", date: data.imported_at }] : [],
+    };
     if (host.hasAttribute("data-full-gst")) {
-      host.innerHTML = UI.objectHeader({
-        title: "GSTR-2B comparison", number: data.gstin,
-        facets: [["Period", UI.month(data.period)]],
-      }) + '<div data-gst-detail></div>';
-    } else {
-      UI.openPreview(host, {
-        id: "gstr-preview", title: "GSTR-2B comparison", number: data.gstin,
-        href: data.id == null ? "" : `#/reconciliation/gstr2b/${encodeURIComponent(data.id)}`,
-        facets: [["Period", UI.month(data.period)]], body: '<div data-gst-detail></div>',
-      }, { opener });
-    }
+      host.innerHTML = UI.objectHeader(options) + `<div class="doc-layout"><div class="doc-main">${options.items}</div>
+        <div class="doc-side">${UI.card({ title: "Activity", body: options.activity.length ? UI.timeline(options.activity)
+          : UI.recordEmpty("No activity recorded.") })}</div></div>`;
+    } else UI.openPreview(host, options, { opener });
     const box = host.querySelector("[data-gst-detail]");
     const rows = data.results;
     const matched = rows.filter((row) => row.outcome === "matched").length;
@@ -826,7 +870,7 @@ const CloseView = {
     ], "Filter GSTR-2B documents");
     box.innerHTML = `<section class="card" style="margin-top:var(--space-3);"><div class="card-head"><div><h2 class="card-title">${UI.month(data.period)} · ${this.esc(data.gstin)}</h2></div></div>
       ${tiles}${this.filterStatus(rows.length, rows.length)}
-      ${rows.length ? `<div class="table-wrap" style="margin-top:var(--space-3);" data-filter-table><table class="data-table"><thead><tr><th>Outcome</th><th>Document</th><th>Supplier GSTIN</th><th>Ours</th><th>2B taxable</th><th>Differences</th></tr></thead><tbody>${rows.map((row) => `<tr data-filter-row data-filter-primary data-filter-value="${row.outcome === "matched" ? "matched" : "differences"}"><td>${statusBadge(row.outcome)}</td><td>${this.esc(row.doc_no)}<div class="cell-muted">${this.esc(row.doc_type)} · ${UI.date(row.doc_date)}</div></td><td class="doc-no">${this.esc(row.supplier_gstin)}</td><td>${this.esc(row.our_invoice_no || "—")}</td><td>${UI.money(row.taxable)}</td><td>${(row.differences || []).map((difference) => this.esc(difference)).join("; ")}${row.reason ? `<div class="cell-muted">${this.esc(row.reason)}</div>` : ""}</td></tr>`).join("")}</tbody></table></div><div data-filter-empty hidden>${UI.emptyState({ title: "No documents in this view", text: "Choose All documents to see the complete comparison.", compact: true })}</div>` : UI.emptyState({ title: "This comparison has no documents", icon: "ti-file-off" })}</section>`;
+      ${rows.length ? `<div class="table-wrap" style="margin-top:var(--space-3);" data-filter-table><table class="data-table"><thead><tr><th>Outcome</th><th>Document</th><th>Supplier GSTIN</th><th>Ours</th><th>2B taxable</th><th>Differences</th></tr></thead><tbody>${rows.map((row) => `<tr data-filter-row data-filter-primary data-filter-value="${row.outcome === "matched" ? "matched" : "differences"}"><td>${statusBadge(row.outcome)}</td><td>${this.esc(row.doc_no)}<div class="cell-muted">${this.esc(row.doc_type)} · ${UI.date(row.doc_date)}</div></td><td class="doc-no">${this.esc(row.supplier_gstin)}</td><td>${row.our_invoice_no ? PaymentsView.invoiceLink(row.our_invoice_no) : "—"}</td><td>${UI.money(row.taxable)}</td><td>${(row.differences || []).map((difference) => this.esc(difference)).join("; ")}${row.reason ? `<div class="cell-muted">${this.esc(row.reason)}</div>` : ""}</td></tr>`).join("")}</tbody></table></div><div data-filter-empty hidden>${UI.emptyState({ title: "No documents in this view", text: "Choose All documents to see the complete comparison.", compact: true })}</div>` : UI.emptyState({ title: "This comparison has no documents", icon: "ti-file-off" })}</section>`;
     this.wireFilters(box);
   },
 
@@ -870,7 +914,11 @@ const CloseView = {
       onChange: (_, { isCurrent }) => this.loadMeasures(isCurrent),
     });
     document.getElementById("stdGo")?.addEventListener("click", () => this.proposeStandard());
-    document.getElementById("stdItem")?.addEventListener("change", () => this.loadVersions(document.getElementById("stdItem").value.trim()));
+    const item = body.querySelector("#stdItem");
+    if (item) {
+      void FinanceDisplay.itemPicker(item);
+      item.addEventListener("change", () => this.loadVersions(item.dataset.itemCode || item.value.trim()));
+    }
     await this.loadMeasures();
   },
 
@@ -954,7 +1002,7 @@ const CloseView = {
       : row.source_type === "price_record" ? row.basis?.contract
       : row.source_ref;
     const doc = route && no
-      ? `<a class="doc-no" href="#/${route}/${encodeURIComponent(no)}">${this.esc(no)}</a>`
+      ? UI.documentNumber(no, { href: TrailPageView.recordLink(no) })
       : "";
     const label = typeof row.reference === "string" ? this.esc(row.reference) : "";
     return doc && label ? `${doc}<div class="cell-muted">${label}</div>` : doc || label || "—";
@@ -970,7 +1018,7 @@ const CloseView = {
     box.innerHTML = UI.card({
       title: this.esc(measure.label), actions: UI.money(measure.total, true),
       body: UI.dataTable({
-        label: measure.label, minWidth: 965, empty: "No lines match these filters",
+        label: measure.label, minWidth: 965, open: true, empty: "No lines match these filters",
         columns: [{ key: "date", label: "Date" }, { key: "item", label: "Item" }, { key: "supplier", label: "Supplier" },
           { key: "order", label: "Order" }, ...amount, { key: "reference", label: "Reference" }],
         rows: measure.rows.map((row, index) => {
@@ -979,20 +1027,33 @@ const CloseView = {
           return {
             key: index, values: { ...row, date: row.on_date },
             cells: { date: UI.date(row.on_date),
-              item: UI.tableText(item || "Item") + (!item && row.item_code ? ` <span class="doc-no cell-muted">${this.esc(row.item_code)}</span>` : ""),
+              item: UI.recordButton(item || "Item"),
               supplier: UI.tableText(supplier || (row.supplier_code ? "Supplier" : "—")),
-              order: row.po_no ? `<a class="doc-no" href="#/purchase-orders/${encodeURIComponent(row.po_no)}">${this.esc(row.po_no)}</a>` : "—",
+              order: row.po_no ? InvoicesView.orderLink(row.po_no) : "—",
               qty: this.esc(formatQty(row.qty)), unit_price: UI.wholeMoney(row.unit_price),
               reference_price: UI.wholeMoney(row.reference_price), reference: this.measureReference(row), amount: UI.wholeMoney(row.amount) },
           };
         }),
       }),
     });
-    UI.bindTable(box.querySelector(".suite-table-scroll"));
+    UI.bindTable(box.querySelector(".suite-table-scroll"), { onOpen: (index, opener) => {
+      const row = measure.rows[Number(index)];
+      const name = row.item_name || row.description || this.measureNames?.get(row.item_code) || "Item";
+      UI.openPreview(box, {
+        id: "price-variance-preview", title: name, number: row.po_no || "", amount: UI.money(row.amount, true),
+        href: row.po_no && Auth.can("track.view") ? TrackView.href(row.po_no, true) : "",
+        facets: [["Date", UI.date(row.on_date)], ["Supplier", this.esc(row.supplier_name || names.get(row.supplier_code) || "")]],
+        items: UI.facts([["Quantity", formatQty(row.qty)], ["Unit price", UI.money(row.unit_price, true)],
+          ["Reference price", UI.money(row.reference_price, true)], ["Price basis", this.measureReference(row)]]),
+        activity: row.on_date ? [{ title: measure.label, date: row.on_date }] : [],
+        insight: UI.insight({ summary: measure.label, details: this.measureReference(row) }),
+      }, { opener });
+    } });
   },
 
   async proposeStandard() {
-    const item = document.getElementById("stdItem").value.trim();
+    const itemField = document.getElementById("stdItem");
+    const item = itemField.dataset.itemCode || itemField.value.trim();
     const button = document.getElementById("stdGo");
     const field = document.getElementById("stdFrom");
     const date = FinanceDisplay.readDate(field);
@@ -1009,7 +1070,9 @@ const CloseView = {
         this.note("stdNote", result.data.detail || "The standard price was not proposed.");
         return;
       }
-      this.note("stdNote", `Proposed as ${result.data.proposal_id}; another authorised person decides it.`);
+      this.note("stdNote", "Waiting for approval.");
+      UI.actionToast({ outcome: "Standard price proposed", next: { message: "Waiting for a second approver" },
+        href: "#/budgets-period-close/prices" });
       this.loadVersions(item);
     } catch {
       this.note("stdNote", "The standard price was not proposed. Reload the page to try again.");

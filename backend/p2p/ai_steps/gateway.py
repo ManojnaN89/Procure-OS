@@ -13,8 +13,8 @@ import random
 import re
 import time
 from collections.abc import Callable
+from contextlib import ExitStack
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
@@ -23,7 +23,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from p2p.agents import trace
-from p2p.ai_steps import costs
+from p2p.ai_steps import costs, model_config, model_routes
 from p2p.ai_steps.adapters import (
     Adapter,
     AnthropicAdapter,
@@ -32,6 +32,7 @@ from p2p.ai_steps.adapters import (
     Messages,
     ModelError,
     ModelRefusal,
+    ModelTokens,
     OpenAICompatAdapter,
     RateLimited,
     RawResponse,
@@ -40,6 +41,7 @@ from p2p.ai_steps.adapters import (
 from p2p.ai_steps.limits import Limits, QuotaExhausted, RateLimiter, estimate_tokens
 from p2p.ai_steps.masking import mask_messages
 from p2p.config import get_settings
+from p2p.formulas.calendar import business_now
 
 OPENAI_COMPATIBLE = {
     "groq": ("https://api.groq.com/openai/v1", "groq_api_key"),
@@ -49,44 +51,7 @@ OPENAI_COMPATIBLE = {
     "ollama": ("http://localhost:11434/v1", ""),
 }
 
-# Model names change often. These are the defaults chosen from the evaluation in docs/model-selection.md (6 Nov 2026).
-# A step's own route is looked up by its name; "<name>.strong" is where a failed check is retried (see ai_steps/runner.py).
-# Override any of it with MODEL_ROUTES in .env. The optional third item holds provider settings.
-_LOW = {
-    "reasoning_effort": "low"
-}  # gpt-oss on Groq: short thinking keeps answers fast and inside the minute's token limit
-_MEDIUM = {"reasoning_effort": "medium"}
-_G120 = ("groq", "openai/gpt-oss-120b")
-_G20 = ("groq", "openai/gpt-oss-20b")
-_LAGUNA = ("nvidia", "poolside/laguna-xs-2.1")  # NVIDIA: development and testing only
-_ULTRA = ("nvidia", "nvidia/nemotron-3-ultra-550b-a55b")  # slowest and strongest: second opinion
-
-DEFAULT_ROUTES: dict[str, list[tuple[Any, ...]]] = {
-    # S01 to S05: reading and classifying. Small outputs, so the fast small model first.
-    "quote_reading": [(*_G20, _LOW), (*_G120, _LOW), _LAGUNA],
-    "quote_reading.strong": [(*_G120, _MEDIUM), _ULTRA],
-    "invoice_reading": [(*_G120, _LOW), (*_G20, _LOW), _LAGUNA],
-    "invoice_reading.strong": [(*_G120, _MEDIUM), _ULTRA],
-    "reply_classification": [(*_G20, _LOW), _LAGUNA, (*_G120, _LOW)],
-    "reply_classification.strong": [(*_G120, _MEDIUM), _ULTRA],
-    "item_mapping": [(*_G20, _LOW), _LAGUNA, (*_G120, _LOW)],
-    "request_reading": [(*_G20, _LOW), (*_G120, _LOW), _LAGUNA],
-    "request_reading.strong": [(*_G120, _MEDIUM), _ULTRA],
-    "item_mapping.strong": [(*_G120, _MEDIUM), _ULTRA],
-    "supplier_message": [(*_G20, _LOW), (*_G120, _LOW), _LAGUNA],
-    "supplier_message.strong": [(*_G120, _MEDIUM), _ULTRA],
-    "forward_buy_note": [(*_G20, _LOW), (*_G120, _LOW), _LAGUNA],
-    "award_note": [(*_G20, _LOW), (*_G120, _LOW), _LAGUNA],
-    "sourcing_note": [(*_G20, _LOW), (*_G120, _LOW), _LAGUNA],
-    "consolidation_note": [(*_G20, _LOW), (*_G120, _LOW), _LAGUNA],
-    "certificate_reading": [(*_G20, _LOW), (*_G120, _LOW), _LAGUNA],
-    "certificate_reading.strong": [(*_G120, _MEDIUM), _ULTRA],
-    # AG01, AG02, AG04: tool choice each turn.
-    "agent": [(*_G120, _LOW), _LAGUNA, (*_G20, _LOW)],
-    # AG03: the invoice-exception investigator gets the most thinking.
-    "agent_invoice_exceptions": [(*_G120, _MEDIUM), _ULTRA, _LAGUNA],
-    "default": [(*_G120, _LOW), _LAGUNA],
-}
+DEFAULT_ROUTES = model_routes.DEFAULT_ROUTES
 
 # What each free tier allows, measured on this key on 6 Nov 2026 (see docs/model-selection.md). Override with MODEL_LIMITS.
 DEFAULT_LIMITS: dict[str, Limits] = {
@@ -129,15 +94,18 @@ class Extraction[T: BaseModel]:
     completion: Completion
 
 
+def build_adapter(provider: str, key: str, *, timeout: float = 120.0) -> AnthropicAdapter | OpenAICompatAdapter:
+    if provider == "anthropic":
+        return AnthropicAdapter(key, timeout=timeout)
+    return OpenAICompatAdapter(OPENAI_COMPATIBLE[provider][0], key, timeout=timeout)
+
+
 def build_adapters() -> dict[str, Adapter]:
-    s = get_settings()
     adapters: dict[str, Adapter] = {}
-    for name, (url, key_attr) in OPENAI_COMPATIBLE.items():
-        key = getattr(s, key_attr) if key_attr else "ollama"
+    for provider in (*OPENAI_COMPATIBLE, "anthropic"):
+        key = model_routes.model_key(provider) if provider != "ollama" else "ollama"
         if key:
-            adapters[name] = OpenAICompatAdapter(url, key)
-    if s.anthropic_api_key:
-        adapters["anthropic"] = AnthropicAdapter(s.anthropic_api_key)
+            adapters[provider] = build_adapter(provider, key)
     return adapters
 
 
@@ -169,6 +137,8 @@ class Gateway:
         clock: Callable[[], float] = time.monotonic,
         max_wait: float = 45.0,
     ) -> None:
+        self._injected_adapters = adapters is not None
+        self._injected_routes = routes is not None
         self.adapters = adapters if adapters is not None else build_adapters()
         self.routes = routes if routes is not None else load_routes()
         self.sleep = sleep
@@ -190,6 +160,16 @@ class Gateway:
             )
         return self._limiters[key]
 
+    def _route(self, step: str, db: Session | None) -> list[tuple[Any, ...]]:
+        if self._injected_routes:
+            return self.routes.get(step) or self.routes["default"]
+        company = model_config.configured_route(db, model_routes.task_of(step)) if db is not None else None
+        if company:
+            if step.endswith(".strong") and len(company) > 1:
+                return [*company[1:], company[0]]
+            return company
+        return model_routes.environment_route(step, self.routes)
+
     # ---- public interface --------------------------------------------------------------------
 
     def complete(
@@ -203,12 +183,25 @@ class Gateway:
         max_tokens: int = 1024,
         json_output: bool = False,
         use_cache: bool = True,
+        schema: dict[str, Any] | None = None,
         max_wait: float | None = None,
     ) -> Completion:
         messages, masked = mask_messages(messages)  # the one place every prompt passes: nothing sensitive goes out
-        route = self.routes.get(step) or self.routes["default"]
+        route = self._route(step, db)
+        effort = model_routes.effort_of(step)
         started = time.monotonic()
-        cache_key = self._hash(route, messages, temperature, max_tokens, json_output)
+        cache_key = self._hash(route, messages, temperature, max_tokens, json_output, effort, schema)
+        if db is not None:
+            costs.lock_budget(db)
+            try:
+                costs.check_stopped(db)
+            except costs.CostCapReached as exc:
+                self._fail(db, step, prompt_version, None, None, 0, started, "error", str(exc), cache_key, masked)
+                raise
+        fallback_messages = messages
+        if schema is not None:
+            instruction = "Reply with a single JSON object matching this schema:\n" + json.dumps(schema)
+            fallback_messages = [{"role": "system", "content": instruction}, *messages]
         if db is not None and use_cache and temperature == 0:
             hit = db.execute(
                 text("select response from model_cache where request_hash = :h"), {"h": cache_key}
@@ -219,90 +212,128 @@ class Gateway:
                 return done
         last_error: ModelError | None = None
         attempts = 0
+        provider_attempts: dict[str, int] = {}
         capped: tuple[str | None, str | None] = (None, None)  # the model the budget refused, for the log row
-        for entry in route:
-            provider, model = entry[0], entry[1]
-            extra = entry[2] if len(entry) > 2 else None
-            adapter = self.adapters.get(provider)
-            if adapter is None:
-                last_error = BadRequest(f"provider '{provider}' is not configured (no API key)")
-                continue
-            limiter = self._limiter(provider, model)
-            estimate = estimate_tokens(" ".join(m["content"] for m in messages)) + max_tokens
-            if db is not None:
-                try:
-                    costs.check_cap(db, provider, model, estimate)  # before the call: the month's budget (DF-32)
-                except costs.CostCapReached as exc:
-                    last_error, capped = exc, (provider, model)
-                    continue  # the next model of the route may be free
-            for attempt in range(self.max_retries + 1):
-                attempts += 1
-                if limiter is not None:
+        with ExitStack() as clients:
+            for entry in route:
+                provider, model = entry[0], entry[1]
+                extra = entry[2] if len(entry) > 2 else None
+                adapter = self.adapters.get(provider)
+                if db is not None and not self._injected_adapters and provider in model_routes.PROVIDERS:
                     try:
-                        # waits for room under the provider's limits, or gives up on this model
-                        limiter.acquire(estimate, max_wait)
-                    except QuotaExhausted as exc:
+                        key = model_config.company_key(db, provider)
+                    except BadRequest as exc:
                         last_error = exc
-                        break
-                kwargs: dict[str, Any] = {"extra": extra} if extra else {}
-                try:
-                    raw = adapter.chat(
-                        model,
-                        messages,
-                        temperature=temperature,
-                        max_tokens=max_tokens,
-                        json_output=json_output,
-                        **kwargs,
-                    )
-                except RateLimited as exc:
-                    last_error = exc
-                    pause = exc.retry_after if exc.retry_after is not None else self._backoff(attempt)
+                        continue
+                    if key:
+                        client = build_adapter(provider, key)
+                        clients.callback(client.close)
+                        adapter = client
+                if adapter is None:
+                    last_error = BadRequest(f"provider '{provider}' is not configured (no API key)")
+                    continue
+                limiter = self._limiter(provider, model)
+                call_messages = messages if isinstance(adapter, AnthropicAdapter) else fallback_messages
+                estimate = estimate_tokens(" ".join(m["content"] for m in fallback_messages)) + max_tokens
+                if db is not None:
+                    try:
+                        reserved = (
+                            estimate * 2
+                            if isinstance(adapter, AnthropicAdapter) and adapter.server_fallbacks(model)
+                            else estimate
+                        )
+                        costs.check_cap(db, provider, model, reserved)
+                    except costs.CostCapReached as exc:
+                        last_error, capped = exc, (provider, model)
+                        continue  # the next model of the route may be free
+                for attempt in range(self.max_retries + 1):
                     if limiter is not None:
-                        limiter.penalise(pause)
-                    else:
-                        self.sleep(pause)
-                    continue
-                except ServerError as exc:
-                    last_error = exc
-                    self.sleep(self._backoff(attempt))
-                    continue
-                except BadRequest as exc:
-                    last_error = exc
-                    break  # try the next model; retrying this one will not help
-                if raw.refusal or raw.finish_reason == "content_filter":
-                    self._fail(
+                        try:
+                            # waits for room under the provider's limits, or gives up on this model
+                            limiter.acquire(estimate, max_wait)
+                        except QuotaExhausted as exc:
+                            last_error = exc
+                            break
+                    attempts += 1
+                    provider_attempts[provider] = provider_attempts.get(provider, 0) + 1
+                    kwargs: dict[str, Any] = {"extra": extra} if extra else {}
+                    if isinstance(adapter, AnthropicAdapter):
+                        kwargs.update(schema=schema, effort=effort)
+                    try:
+                        raw = adapter.chat(
+                            model,
+                            call_messages,
+                            temperature=temperature,
+                            max_tokens=max_tokens,
+                            json_output=json_output,
+                            **kwargs,
+                        )
+                    except RateLimited as exc:
+                        last_error = exc
+                        pause = exc.retry_after if exc.retry_after is not None else self._backoff(attempt)
+                        if limiter is not None:
+                            limiter.penalise(pause)
+                        elif attempt < self.max_retries:
+                            self.sleep(pause)
+                        continue
+                    except ServerError as exc:
+                        last_error = exc
+                        if attempt < self.max_retries:
+                            self.sleep(self._backoff(attempt))
+                        continue
+                    except BadRequest as exc:
+                        last_error = exc
+                        break  # try the next model; retrying this one will not help
+                    if raw.refusal or raw.finish_reason == "content_filter":
+                        if db is not None:
+                            refused = self._completion(provider, model, raw, attempts, started)
+                            self._log(
+                                db,
+                                step,
+                                prompt_version,
+                                refused,
+                                "refusal",
+                                "Model declined to answer.",
+                                cache_key,
+                                masked=masked,
+                                provider_attempts=provider_attempts,
+                            )
+                            if refused.cost_usd > 0:
+                                costs.warn_if_passed(db)
+                        raise ModelRefusal(f"{provider}/{model} declined to answer")
+                    if limiter is not None:
+                        limiter.observe(raw.headers)
+                        actual = raw.tokens_in + raw.tokens_out + raw.cache_read_tokens + raw.cache_write_tokens
+                        if actual:
+                            limiter.settle(estimate, actual)
+                    return self._success(
                         db,
                         step,
                         prompt_version,
                         provider,
                         model,
+                        raw,
                         attempts,
                         started,
-                        "refusal",
-                        "model refused",
                         cache_key,
+                        temperature,
+                        use_cache,
                         masked,
+                        provider_attempts,
                     )
-                    raise ModelRefusal(f"{provider}/{model} declined to answer")
-                if limiter is not None:
-                    limiter.observe(raw.headers)
-                    if raw.tokens_in + raw.tokens_out:
-                        limiter.settle(estimate, raw.tokens_in + raw.tokens_out)
-                return self._success(
-                    db,
-                    step,
-                    prompt_version,
-                    provider,
-                    model,
-                    raw,
-                    attempts,
-                    started,
-                    cache_key,
-                    temperature,
-                    use_cache,
-                    masked,
-                )
-        self._fail(db, step, prompt_version, *capped, attempts, started, "error", str(last_error), cache_key, masked)
+        self._fail(
+            db,
+            step,
+            prompt_version,
+            *capped,
+            attempts,
+            started,
+            "error",
+            str(last_error or "No model is configured for this task."),
+            cache_key,
+            masked,
+            provider_attempts,
+        )
         raise last_error or ModelError("no model configured for this step")
 
     def extract[T: BaseModel](
@@ -317,24 +348,22 @@ class Gateway:
         max_wait: float | None = None,
     ) -> Extraction[T]:
         """Ask for JSON matching a Pydantic model. One repair attempt if the answer is not valid."""
-        instruction = "Reply with a single JSON object that matches this JSON schema and nothing else:\n" + json.dumps(
-            schema.model_json_schema()
-        )
-        convo: Messages = [{"role": "system", "content": instruction}, *messages]
+        json_schema = schema.model_json_schema()
         completion = self.complete(
             step,
-            convo,
+            messages,
             db=db,
             prompt_version=prompt_version,
             max_tokens=max_tokens,
             json_output=True,
+            schema=json_schema,
             max_wait=max_wait,
         )
         try:
             return Extraction(self._parse(completion.text, schema), completion)
         except (ValueError, ValidationError) as first:
             repair = [
-                *convo,
+                *messages,
                 {"role": "assistant", "content": completion.text},
                 {
                     "role": "user",
@@ -348,15 +377,25 @@ class Gateway:
                 prompt_version=prompt_version,
                 max_tokens=max_tokens,
                 json_output=True,
+                schema=json_schema,
                 use_cache=False,
                 max_wait=max_wait,
             )
             try:
                 return Extraction(self._parse(second.text, schema), second)
-            except (ValueError, ValidationError) as exc:
+            except (ValueError, ValidationError):
                 if db is not None:
-                    self._log(db, step, prompt_version, second, "invalid", str(exc)[:300], None)
-                raise InvalidOutput(f"model answer does not match the schema: {str(exc)[:200]}") from None
+                    self._log(
+                        db,
+                        step,
+                        prompt_version,
+                        second,
+                        "invalid",
+                        "The answer did not match the schema.",
+                        None,
+                        cost=Decimal(0),
+                    )
+                raise InvalidOutput("The model answer did not match the requested format.") from None
 
     # ---- internals ---------------------------------------------------------------------------
 
@@ -372,9 +411,15 @@ class Gateway:
 
     @staticmethod
     def _hash(
-        route: list[tuple[Any, ...]], messages: Messages, temperature: float, max_tokens: int, json_output: bool
+        route: list[tuple[Any, ...]],
+        messages: Messages,
+        temperature: float,
+        max_tokens: int,
+        json_output: bool,
+        effort: str,
+        schema: dict[str, Any] | None,
     ) -> str:
-        blob = json.dumps([route, messages, temperature, max_tokens, json_output], sort_keys=True)
+        blob = json.dumps([route, messages, temperature, max_tokens, json_output, effort, schema], sort_keys=True)
         return hashlib.sha256(blob.encode()).hexdigest()
 
     def _success(
@@ -391,21 +436,22 @@ class Gateway:
         temperature: float,
         use_cache: bool,
         masked: dict[str, int],
+        provider_attempts: dict[str, int],
     ) -> Completion:
-        cost = costs.cost(costs.price(provider, model, datetime.now(UTC).date()), raw.tokens_in, raw.tokens_out)
-        done = Completion(
-            raw.text,
-            provider,
-            model,
-            raw.tokens_in,
-            raw.tokens_out,
-            cost,
-            int((time.monotonic() - started) * 1000),
-            attempts,
-        )
+        done = self._completion(provider, model, raw, attempts, started)
         if db is not None:
-            self._log(db, step, prompt_version, done, "ok", None, cache_key, masked=masked)
-            if cost > 0:
+            self._log(
+                db,
+                step,
+                prompt_version,
+                done,
+                "ok",
+                None,
+                cache_key,
+                masked=masked,
+                provider_attempts=provider_attempts,
+            )
+            if done.cost_usd > 0:
                 costs.warn_if_passed(db)
             if use_cache and temperature == 0:
                 payload = {**done.__dict__, "cost_usd": str(done.cost_usd)}
@@ -418,6 +464,39 @@ class Gateway:
                 )
                 db.commit()
         return done
+
+    @staticmethod
+    def _completion(provider: str, model: str, raw: RawResponse, attempts: int, started: float) -> Completion:
+        used_model = raw.model or model
+        day = business_now().date()
+        base_price = costs.price(provider, model, day)
+        usage = raw.usage_parts or (
+            ModelTokens(used_model, raw.tokens_in, raw.tokens_out, raw.cache_write_tokens, raw.cache_read_tokens),
+        )
+        cost = sum(
+            (
+                costs.cost(
+                    costs.price(provider, part.model, day) or base_price,
+                    part.tokens_in,
+                    part.tokens_out,
+                    part.cache_write,
+                    part.cache_read,
+                )
+                for part in usage
+                if part.billed
+            ),
+            Decimal("0.000000"),
+        )
+        return Completion(
+            raw.text,
+            provider,
+            used_model,
+            sum(part.total_input for part in usage),
+            sum(part.tokens_out for part in usage),
+            cost,
+            int((time.monotonic() - started) * 1000),
+            attempts,
+        )
 
     def _fail(
         self,
@@ -432,17 +511,19 @@ class Gateway:
         error: str,
         cache_key: str,
         masked: dict[str, int],
+        provider_attempts: dict[str, int] | None = None,
     ) -> None:
         if db is None:
             return
         db.execute(
             text(
-                "insert into model_call (step, provider, model, prompt_version, attempts, ms, outcome, error, request_hash, "
-                "masked, run_id, capability, user_id, workflow_id, entity, entity_id) values (:s, :p, :m, :pv, :a, :ms, :o, "
-                ":e, :h, cast(:mk as jsonb), :run, :cap, :uid, :wf, :ent, :eid)"
+                "insert into model_call (at, step, provider, model, prompt_version, attempts, ms, outcome, error, request_hash, "
+                "masked, run_id, capability, user_id, workflow_id, entity, entity_id, provider_attempts) values (:at, :s, :p, :m, :pv, :a, :ms, :o, "
+                ":e, :h, cast(:mk as jsonb), :run, :cap, :uid, :wf, :ent, :eid, cast(:pa as jsonb))"
             ),
             {
                 **_traced(),
+                "at": business_now(),
                 "s": step,
                 "p": provider,
                 "m": model,
@@ -453,6 +534,7 @@ class Gateway:
                 "e": error[:500],
                 "h": cache_key,
                 "mk": json.dumps(masked) if masked else None,
+                "pa": json.dumps(provider_attempts) if provider_attempts else None,
             },
         )
         db.commit()
@@ -469,15 +551,18 @@ class Gateway:
         *,
         cost: Decimal | None = None,
         masked: dict[str, int] | None = None,
+        provider_attempts: dict[str, int] | None = None,
     ) -> None:
         db.execute(
             text(
-                "insert into model_call (step, provider, model, prompt_version, tokens_in, tokens_out, cost_usd, ms, attempts, "
-                "outcome, error, request_hash, masked, run_id, capability, user_id, workflow_id, entity, entity_id) values "
-                "(:s, :p, :m, :pv, :ti, :to, :c, :ms, :a, :o, :e, :h, cast(:mk as jsonb), :run, :cap, :uid, :wf, :ent, :eid)"
+                "insert into model_call (at, step, provider, model, prompt_version, tokens_in, tokens_out, cost_usd, ms, attempts, "
+                "outcome, error, request_hash, masked, run_id, capability, user_id, workflow_id, entity, entity_id,"
+                " provider_attempts) values "
+                "(:at, :s, :p, :m, :pv, :ti, :to, :c, :ms, :a, :o, :e, :h, cast(:mk as jsonb), :run, :cap, :uid, :wf, :ent, :eid, cast(:pa as jsonb))"
             ),
             {
                 **_traced(),
+                "at": business_now(),
                 "s": step,
                 "p": done.provider,
                 "m": done.model,
@@ -491,6 +576,7 @@ class Gateway:
                 "e": error,
                 "h": cache_key,
                 "mk": json.dumps(masked) if masked else None,
+                "pa": json.dumps(provider_attempts) if provider_attempts else None,
             },
         )
         db.commit()

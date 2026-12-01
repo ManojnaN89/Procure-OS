@@ -560,8 +560,7 @@
         rows: (await pendingDrafts()).map((row) => ({
           record: row.number || row.filename || `Draft ${row.id}`, item: row.supplier || "Unknown supplier",
           badge: row.path === "model" ? "Document review" : row.path === "qr" ? "QR scan" : "Manual review", tone: "info",
-          reason: describe(words(row.source), row.problems?.[0] ||
-            (row.path === "model" && row.confidence != null ? `${Number(row.confidence).toLocaleString("en-IN", { style: "percent", maximumFractionDigits: 1 })} confidence` : "")),
+          reason: row.problems?.[0] || "Check the invoice details before booking",
           owner: "Accounts payable", since: row.received_on || row.created_at, params: { draftId: row.id }, action: "Review draft",
         })),
       })),
@@ -762,6 +761,7 @@
         route: runRoute, params: runParams, none: "No runs waiting for approval, bank file or settlement",
         rows: (await actionable()).map(({ run, step }) => ({
           record: run.id, amount: money(run.total), badge: step.state, tone: "info",
+          decisionId: run.can_approve ? `payment_run.approve:${run.id}` : "",
           reason: step.next, owner: step.owner, due: run.run_date, dueLabel: "Run",
           params: { id: run.id, step: step.next }, action: "Open run",
         })),

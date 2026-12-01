@@ -11,16 +11,22 @@ run holds a database lock so two runs at the same moment cannot both create requ
 import json
 import uuid
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from p2p.formulas.calendar import IST
+from p2p.formulas.calendar import IST, business_now
 from p2p.formulas.money import format_qty, round_money
-from p2p.formulas.replenishment import purchase_quantity, shortfall
+from p2p.formulas.replenishment import (
+    USAGE_DAYS,
+    capped_purchase_quantity,
+    lead_time_need,
+    purchase_quantity,
+    shortfall,
+)
 from p2p.formulas.stock import ALL_RESERVED, BELOW_SAFETY, COVERED, NEGATIVE, REORDER, STOCKOUT
 from p2p.formulas.words import count
 from p2p.platform import audit, reference
@@ -40,6 +46,17 @@ class Skipped:
     item_code: str
     location_code: str
     reason: str
+
+
+@dataclass
+class Restock:
+    locations: set[str]
+    selected: dict[tuple[str, str], Decimal | None] | None = None
+    requester: str | None = None
+    evidence: dict[tuple[str, str], dict[str, Any]] = field(default_factory=dict)
+
+    def includes(self, key: tuple[str, str]) -> bool:
+        return key[1] in self.locations and (self.selected is None or key in self.selected)
 
 
 @dataclass
@@ -96,37 +113,144 @@ def _open_requests(db: Session) -> dict[tuple[str, str], str]:
 
 
 def _reason(line: StockLine) -> str:
-    plan = (
-        f"up to the maximum {format_qty(line.max_qty)}"
-        if line.policy == "minmax"
-        else f"the standard lot {format_qty(line.order_qty)}"
-    )
+    if line.policy == "minmax":
+        plan = (
+            "maximum stock quantity is unknown"
+            if line.max_qty is None
+            else f"order up to the maximum {format_qty(line.max_qty)}"
+        )
+    else:
+        plan = (
+            "standard order quantity is unknown"
+            if line.order_qty is None
+            else f"order the standard lot {format_qty(line.order_qty)}"
+        )
     held = f" ({format_qty(line.reserved)} of {format_qty(line.on_hand)} set aside)" if line.reserved else ""
-    return (
-        f"On hand {format_qty(line.free)} {line.uom}{held} is at or below the reorder point "
-        f"{format_qty(line.reorder_point)}; order {plan}"
+    stock = f"On hand {format_qty(line.free)} {line.uom}{held}"
+    if line.reorder_point is None:
+        stock += "; reorder point is unknown"
+    elif line.free <= line.reorder_point:
+        stock += f" is at or below the reorder point {format_qty(line.reorder_point)}"
+    return f"{stock}; {plan}"
+
+
+def _missing_target(line: StockLine, *, measured: bool = False) -> str | None:
+    if line.policy == "minmax" and line.max_qty is None:
+        return "The maximum stock quantity is unknown. Set it before reordering."
+    if not measured and line.policy == "rop" and line.order_qty is None:
+        return "The standard order quantity is unknown. Set it before reordering."
+    if not measured and line.policy not in ("minmax", "rop"):
+        return "The reorder quantity is unknown. Set a reorder policy before reordering."
+    return None
+
+
+def recent_usage(db: Session, as_of: date, locations: set[str]) -> dict[tuple[str, str], Decimal]:
+    """Net issues before the business date, excluding transfers and returns of the same issue."""
+    rows = db.execute(
+        text("""
+        select i.item_code, i.location_code, sum(i.qty - coalesce(reversed.qty, 0))
+        from stock_movement i
+        left join lateral (
+            select least(i.qty, sum(a.qty)) as qty
+            from stock_movement a
+            where a.item_code = i.item_code and a.location_code = i.location_code
+              and a.ref_doc = i.id and a.type = 'adjust' and a.qty > 0 and a.date >= i.date and a.date < :day
+            having count(*) > 0
+        ) reversed on true
+        where i.type = 'issue' and i.qty > 0 and i.location_code = any(:places)
+          and i.date >= :start and i.date < :day
+        group by i.item_code, i.location_code
+        """),
+        {"start": as_of - timedelta(days=USAGE_DAYS), "day": as_of, "places": sorted(locations)},
     )
+    return {(r[0], r[1]): r[2] for r in rows}
 
 
-def plan(db: Session, as_of: date, *, location: str | None = None) -> tuple[list[DraftRequest], list[Skipped]]:
+def _restock_quantity(
+    line: StockLine,
+    restock: Restock,
+    usage: Decimal | None,
+    lead: int,
+    factor: Decimal,
+    moq: Decimal,
+) -> tuple[Decimal, str]:
+    key = (line.item_code, line.location_code)
+    position = line.free + line.free_on_order
+    measured = usage is not None and lead > 0
+    need = (
+        lead_time_need(usage, lead, position, line.max_qty)
+        if usage is not None and measured
+        else shortfall(line.policy, position, max_qty=line.max_qty, order_qty=line.order_qty)
+    )
+    room = line.max_qty - position if line.max_qty is not None else None
+    suggested = capped_purchase_quantity(need, base_per_purchase_unit=factor, moq=moq, room=room)
+    chosen = (restock.selected or {}).get(key)
+    qty = suggested if chosen is None else chosen
+    reason = (
+        f"{format_qty(usage)} {line.uom} used in {USAGE_DAYS} days. The reorder point triggered a top-up to "
+        "expected lead-time usage, capped at the maximum, after free stock and incoming supply."
+        if usage is not None and measured
+        else "Recent usage or lead time is unavailable. The configured reorder policy sets the target."
+    )
+    if chosen is not None and (
+        chosen <= 0 or chosen != purchase_quantity(chosen * factor, base_per_purchase_unit=factor, moq=moq)
+    ):
+        qty, reason = Decimal(0), "Use a positive quantity that meets the purchase unit and minimum order."
+    elif room is not None and qty > 0 and qty * factor > room:
+        qty, reason = Decimal(0), "This quantity would exceed the stock maximum."
+    elif qty == 0 and need > 0:
+        reason = "No valid pack or minimum order quantity fits below the stock maximum."
+    elif qty == 0:
+        reason = "Free stock and open supply cover the lead-time target." if measured else "No quantity to reorder."
+    restock.evidence[key]["reason"] = reason
+    return qty, reason
+
+
+def _restock_evidence(line: StockLine, usage: Decimal | None, lead: int) -> dict[str, Any]:
+    return {
+        "usage": format_qty(usage) if usage is not None else None,
+        "lead_days": lead or None,
+        "open_supply": format_qty(line.free_on_order),
+        "location_name": line.location_name,
+        "stock_uom": line.uom,
+        "on_hand": format_qty(line.on_hand),
+        "free": format_qty(line.free),
+        "reorder_point": format_qty(line.reorder_point) if line.reorder_point is not None else None,
+        "max_qty": format_qty(line.max_qty) if line.max_qty is not None else None,
+    }
+
+
+def plan(
+    db: Session, as_of: date, *, location: str | None = None, restock: Restock | None = None
+) -> tuple[list[DraftRequest], list[Skipped]]:
     """Work out the draft requests without writing anything."""
     calendar = reference.calendar_for(db)
     levels = stock_levels(db, location=location)
     open_requests = _open_requests(db)
     skipped: list[Skipped] = []
     candidates: list[StockLine] = []
+    measured_lines: list[StockLine] = []
     for line in levels:
         key = (line.item_code, line.location_code)
+        if restock is not None and not restock.includes(key):
+            continue
+        if restock is not None and line.status in NEEDS_ORDER | {NEGATIVE, COVERED}:
+            measured_lines.append(line)
         if line.status == NEGATIVE:
             skipped.append(Skipped(*key, "Books show negative stock: check the postings before ordering"))
         elif line.status == COVERED or (line.status in NEEDS_ORDER and key in open_requests):
             skipped.append(Skipped(*key, f"Already requested or on order ({open_requests.get(key, 'open request')})"))
         elif line.status in NEEDS_ORDER:
             candidates.append(line)
-    if not candidates:
+        elif restock is not None and restock.selected is not None:
+            skipped.append(Skipped(*key, "Stock is above its reorder point or has no reorder policy."))
+    if restock is not None and restock.selected is not None:
+        known = {(line.item_code, line.location_code) for line in levels}
+        skipped.extend(Skipped(*key, "This item is no longer stocked here.") for key in restock.selected.keys() - known)
+    if not candidates and not measured_lines:
         return [], skipped
 
-    info = drafts.item_info(db, [c.item_code for c in candidates])
+    info = drafts.item_info(db, [c.item_code for c in measured_lines or candidates])
     lead_override = {
         (r[0], r[1]): r[2]
         for r in db.execute(
@@ -135,6 +259,13 @@ def plan(db: Session, as_of: date, *, location: str | None = None) -> tuple[list
             )
         )
     }
+    usage = recent_usage(db, as_of, restock.locations) if restock is not None else {}
+    if restock is not None:
+        restock.evidence.clear()
+        for stock in measured_lines:
+            key = stock.item_code, stock.location_code
+            lead = lead_override.get(key, info[stock.item_code]["default_lead_days"]) or 0
+            restock.evidence[key] = _restock_evidence(stock, usage.get(key), int(lead))
     groups: dict[tuple[str, str, str], list[DraftLine]] = {}
     for line in candidates:
         key = (line.item_code, line.location_code)
@@ -143,11 +274,27 @@ def plan(db: Session, as_of: date, *, location: str | None = None) -> tuple[list
             skipped.append(Skipped(*key, "Item is inactive"))
             continue
         purchase_uom, factor = drafts.purchase_unit(item)
-        # stock set aside for material requests is not free, and what is on order for them is not on order for stock
-        need = shortfall(line.policy, line.free + line.free_on_order, max_qty=line.max_qty, order_qty=line.order_qty)
-        qty = purchase_quantity(need, base_per_purchase_unit=factor, moq=Decimal(item["moq"] or 0))
+        lead = lead_override.get(key)
+        if lead is None or (restock is None and lead == 0):
+            lead = item["default_lead_days"] or 0
+        moq = Decimal(item["moq"] or 0)
+        used = usage.get(key)
+        missing = _missing_target(line, measured=restock is not None and used is not None and lead > 0)
+        if missing:
+            skipped.append(Skipped(*key, missing))
+            continue
+        if restock is not None:
+            qty, reason = _restock_quantity(line, restock, used, int(lead), factor, moq)
+            need = qty * factor
+        else:
+            # Only free stock and supply earmarked for stock count towards this target.
+            need = shortfall(
+                line.policy, line.free + line.free_on_order, max_qty=line.max_qty, order_qty=line.order_qty
+            )
+            qty = purchase_quantity(need, base_per_purchase_unit=factor, moq=moq)
+            reason = _reason(line)
         if qty == 0:
-            skipped.append(Skipped(*key, "Nothing to order"))
+            skipped.append(Skipped(*key, reason if restock is not None else "Nothing to order"))
             continue
         estimate = estimates.for_item(
             db, line.item_code, purchase_uom, qty, as_of, item["standard_price"], line.location_code
@@ -157,7 +304,6 @@ def plan(db: Session, as_of: date, *, location: str | None = None) -> tuple[list
                 Skipped(*key, "No price to estimate the request with (no contract, no order, no standard price)")
             )
             continue
-        lead = lead_override.get(key) or item["default_lead_days"] or 0
         priority = "urgent" if line.status in URGENT else "normal"
         groups.setdefault((line.location_code, item["category_code"], priority), []).append(
             DraftLine(
@@ -170,7 +316,7 @@ def plan(db: Session, as_of: date, *, location: str | None = None) -> tuple[list
                 value=round_money(qty * estimate.price),
                 need_by=calendar.add_working_days(as_of, int(lead)),
                 gl_code=str(item["gl"]) if item["gl"] is not None else None,
-                reason=_reason(line),
+                reason=reason,
                 stock_status=line.status,
                 stock_qty=need,
                 est_source=estimate.source,
@@ -178,7 +324,14 @@ def plan(db: Session, as_of: date, *, location: str | None = None) -> tuple[list
         )
     department = drafts.planning_department(db)
     requests = [
-        DraftRequest(loc, cat, prio, sorted(lines, key=lambda x: x.item_code), department=department)
+        DraftRequest(
+            loc,
+            cat,
+            prio,
+            sorted(lines, key=lambda x: x.item_code),
+            department=department,
+            requester=restock.requester if restock is not None else None,
+        )
         for (loc, cat, prio), lines in sorted(groups.items())
     ]
     for req in requests:
@@ -227,6 +380,8 @@ def run(
     tenant: str | None = None,
     submit: bool = False,
     now: datetime | None = None,
+    restock: Restock | None = None,
+    use_autopilot: bool = True,
 ) -> RunResult:
     """Create the draft requests (or, for a dry run, only report what would be created).
 
@@ -237,20 +392,22 @@ def run(
         raise ValueError("the company is needed to submit requests")
     if not dry_run:
         # one run at a time per company; the lock is released when this transaction ends
-        db.execute(text("select pg_advisory_xact_lock(hashtext('replenishment'))"))
-    requests, skipped = plan(db, as_of, location=location)
+        lock(db)
+    requests, skipped = plan(db, as_of, location=location, restock=restock)
     result = RunResult(as_of=as_of, dry_run=dry_run, run_id=uuid.uuid4().hex[:8], requests=requests, skipped=skipped)
     if dry_run:
         return result
 
-    now = now or datetime.combine(as_of, datetime.now(UTC).astimezone(IST).timetz())
+    now = now or datetime.combine(as_of, business_now().astimezone(IST).timetz())
     demand_ids: dict[tuple[str, str], int] = {}
-    managed = tenant is not None and demand_list.is_enabled(db, as_of)
-    _project_episodes(db, tenant if managed else None, actor, requests, result, demand_ids, now, location)
-    window = combining.window_days(db, as_of)
-    for req in requests:
-        _combine(db, actor, req, window, as_of, result.combined, demand_ids)
+    managed = use_autopilot and tenant is not None and demand_list.is_enabled(db, as_of)
+    _project_episodes(db, tenant if managed else None, actor, requests, result, demand_ids, now, location, restock)
+    if use_autopilot and (restock is None or restock.requester is None):
+        window = combining.window_days(db, as_of)
+        for req in requests:
+            _combine(db, actor, req, window, as_of, result.combined, demand_ids)
     result.requests = requests = [r for r in requests if r.lines]
+    source = "Replenishment" if restock and restock.requester else "Automatic replenishment"
     for req in requests:
         drafts.write(
             db,
@@ -258,7 +415,7 @@ def run(
             req,
             as_of=as_of,
             source_ref=f"replenishment:{as_of}:{result.run_id}",
-            justification=f"Automatic replenishment: {count(len(req.lines), 'item')} at or below their reorder point",
+            justification=f"{source}: {count(len(req.lines), 'item')} at or below their reorder point",
             audit_extra={"run": result.run_id},
         )
         # the restock is demand too: its requirement is recorded where every other source's is (kind `replenishment`,
@@ -313,6 +470,10 @@ def run(
     return result
 
 
+def lock(db: Session) -> None:
+    db.execute(text("select pg_advisory_xact_lock(hashtext('replenishment'))"))
+
+
 def _project_episodes(
     db: Session,
     tenant: str | None,
@@ -322,6 +483,7 @@ def _project_episodes(
     demand_ids: dict[tuple[str, str], int],
     now: datetime,
     location: str | None,
+    restock: Restock | None = None,
 ) -> None:
     open_work = _open_requests(db)
     levels = {(ln.item_code, ln.location_code): ln for ln in stock_levels(db, location=location)}
@@ -329,8 +491,10 @@ def _project_episodes(
     for key, open_episode in existing.items():
         stock = levels.get(key)
         if (
-            key not in open_work
+            (restock is None or restock.includes(key))
+            and key not in open_work
             and stock
+            and (stock.policy not in ("minmax", "rop") or _missing_target(stock) is None)
             and shortfall(stock.policy, stock.free, max_qty=stock.max_qty, order_qty=stock.order_qty) <= 0
         ):
             demand_list.close_reorder(db, actor, open_episode, now=now)
@@ -352,9 +516,10 @@ def _project_episodes(
                 qty=line.stock_qty,
                 need_by=line.need_by,
                 location=req.location_code,
+                requester=req.requester,
                 department=req.department,
                 status="pending" if tenant else "submitted",
-                disposition=None if tenant else "automatic_request",
+                disposition=None if tenant else ("to_person" if actor.kind == "user" else "automatic_request"),
             )
             if tenant is None or demand_list.admit_replenishment(db, tenant, demand_id, now=now):
                 demand_ids[key] = demand_id

@@ -20,7 +20,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command
 from langgraph.types import interrupt as lg_interrupt
 from psycopg.rows import dict_row
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, ValidationError, field_validator
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
@@ -55,6 +55,12 @@ class Decision(BaseModel):
     args: dict[str, Any] = Field(default_factory=dict)
     confidence: float = 1.0
     reason: str = ""
+
+    @field_validator("args", mode="before", json_schema_input_type=str)
+    @classmethod
+    def parse_args(cls, value: Any) -> Any:
+        # Strict model schemas need known object properties. Tool arguments use their own schema after decoding.
+        return json.loads(value) if isinstance(value, str) else value
 
 
 Decider = Callable[[list[Message], list[dict[str, Any]]], Decision]

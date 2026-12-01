@@ -69,7 +69,8 @@ const Search = {
       const item = document.createElement("a");
       item.className = "search-result-item";
       item.href = `#/${routeFor[r.type]}/${encodeURIComponent(r.id)}`;
-      item.innerHTML = `<span>${escapeHtml(r.label)}</span><span class="type-badge">${r.type === "track" ? "Track" : "Supplier"}</span>`;
+      item.innerHTML = `<span>${r.type === "vendor" ? escapeHtml(r.label) : UI.documentText(r.label)}</span>
+        <span class="type-badge">${r.type === "track" ? "Track" : r.type === "vendor" ? "Supplier" : ""}</span>`;
       item.addEventListener("click", () => {
         this.close();
         this.input.value = "";

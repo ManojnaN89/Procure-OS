@@ -53,7 +53,11 @@ const BomsView = {
     if (!body) return;
     if (wanted) {
       const row = this.rows.find((entry) => this.codeOf(entry) === wanted);
-      body.innerHTML = row ? Master.recordBack("#/boms", "Bills of material") + UI.objectHeader(this.header(row)) + '<div data-bom-full></div>' :
+      body.innerHTML = row ? Master.recordBack("#/boms", "Bills of material") + UI.objectHeader({
+        ...this.header(row), actions: `<a class="btn" href="#/items/${encodeURIComponent(wanted)}">Open item</a>`,
+      }) + `<div class="doc-layout"><div class="doc-main">${UI.card({ title: "Components", body: '<div data-bom-full></div>' })}
+        </div><aside class="doc-side">${UI.card({ title: "Activity", body: this.activity(row).length ?
+          UI.timeline(this.activity(row)) : UI.recordEmpty("No activity recorded.") })}</aside></div>` :
         UI.emptyState({ title: "No bill of material for this item", compact: true,
           actions: `<a href="#/items/${encodeURIComponent(wanted)}">Open item</a>` });
       if (row) await this.show(row, body.querySelector("[data-bom-full]"));
@@ -80,12 +84,18 @@ const BomsView = {
       const row = this.rows.find((entry) => this.codeOf(entry) === key);
       const panel = UI.openPreview(body, {
         id: "bom-preview", ...this.header(row), href: "#/boms/" + encodeURIComponent(key),
-        body: '<div data-bom-preview-lines></div>',
+        items: '<div data-bom-preview-lines></div>', activity: this.activity(row),
+        footer: `<a class="btn" href="#/items/${encodeURIComponent(key)}">Open item</a>`,
       }, { opener });
       void this.show(row, panel.querySelector("[data-bom-preview-lines]"));
     } });
     const search = body.querySelector("#bomSearch");
     if (search) UI.bindSearch(search, table.search);
+  },
+
+  activity(row) {
+    const date = this.effectiveOf(row);
+    return date ? [{ title: "Effective date", date, detail: this.versionOf(row) == null ? "" : "Version " + this.versionOf(row) }] : [];
   },
 
   header(row) {

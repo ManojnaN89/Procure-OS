@@ -97,7 +97,7 @@ const Auth = {
       company.title = banner || "Company";
     }
     const admin = document.getElementById("adminLink");
-    if (admin) admin.style.display = this.can("admin.users", "admin.rules", "audit.view", "request.approve", "po.approve", "invoice.approve", "payment.approve", "rfq.send", "supplier.activate") ? "" : "none";
+    if (admin) admin.style.display = this.can("admin.users", "admin.rules", "admin.settings", "audit.view", "company.cutover") ? "" : "none";
     if (typeof Nav !== "undefined") Nav.build();
   },
 

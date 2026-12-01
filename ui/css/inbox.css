@@ -24,7 +24,7 @@
   gap: var(--space-3);
   width: 100%;
   min-height: var(--row-h);
-  padding: var(--space-1) var(--space-3);
+  padding: var(--space-3);
   border: 0;
   background: transparent;
   color: var(--color-text);
@@ -37,7 +37,8 @@
 .inbox-row[data-unread] { background: var(--color-selected); }
 .inbox-row[data-unread]:hover { background: var(--color-selected-hover); }
 .inbox-row[data-unread] .inbox-subject { font-weight: var(--weight-semibold); }
-.inbox-subject, .inbox-sender { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.inbox-subject { min-width: 0; overflow-wrap: anywhere; }
+.inbox-sender { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .inbox-sender, .inbox-row time, .inbox-row .ti { color: var(--color-text-muted); font-size: var(--text-sm); }
 .inbox-row time { grid-column: 4; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .inbox-unread {
@@ -109,7 +110,7 @@
 .inbox-preview img { display: block; max-width: 100%; }
 .inbox-preview pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .inbox-preview > .btn { margin-bottom: var(--space-2); }
-.inbox-reader-content p[role="status"]:empty { display: none; }
+.inbox-reader p[role="status"]:empty, [data-inbox-record] p[role="status"]:empty { display: none; }
 
 @media (max-width: 600px) {
   .inbox-row { min-height: 44px; grid-template-columns: minmax(0, 1fr) 1rem max-content; gap: var(--space-1) var(--space-2); }

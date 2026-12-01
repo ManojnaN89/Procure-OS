@@ -18,28 +18,57 @@ const TrackView = {
 
   async render(container, { id, view } = {}) {
     if (!id) {
-      container.innerHTML = `<div class="page-header"><h1>Track</h1></div>${UI.emptyState({ title: "Enter a document number in search", compact: true })}`;
+      container.innerHTML = `<div class="page-header page-header-row"><h1>Track</h1></div>
+        <form class="card" data-track-search>
+          <div class="card-body form-grid"><label>Document number<input name="number" required></label></div>
+          ${UI.formActions({ primary: '<button class="btn btn-primary" type="submit">Find document</button>' })}
+        </form>`;
+      const form = container.querySelector("[data-track-search]");
+      form.addEventListener("submit", (event) => {
+        event.preventDefault();
+        const number = form.elements.number.value.trim();
+        UI.fieldError(form.elements.number, number ? "" : "Enter a document number.");
+        if (number) window.location.hash = this.href(number);
+      });
       return;
     }
     const no = decodeURIComponent(id);
     const documentOnly = view === "document";
     const turn = Router.turn;
-    const result = await this.load(no, documentOnly);
+    let result;
+    let trail;
+    try {
+      [result, trail] = await Promise.all([this.load(no, documentOnly),
+        documentOnly ? this.load(no).catch(() => null) : null]);
+    } catch (error) {
+      if (Router.turn !== turn) return;
+      container.innerHTML = error.status === 403 ? UI.noAccess({ what: "this document" }) :
+        UI.errorState({ title: error.status === 404 ? "Document not found" : "The document could not load",
+          text: "Check the document number or try again.", action: '<a class="btn" href="#/track">Find document</a>' });
+      return;
+    }
     if (Router.turn !== turn) return;
-    container.innerHTML = documentOnly ? this.document(result) : this.chain(result);
-    container.querySelectorAll("[data-track-lines]").forEach((table) => UI.bindTable(table));
+    container.innerHTML = documentOnly ? this.document(result, trail) : this.chain(result);
+    this.bindItems(container);
     const list = container.querySelector("[data-track-table]");
     if (!list) return;
-    const records = documentOnly ? [] : result.stages.flatMap((stage) => stage.items);
+    const records = result.stages.flatMap((stage) => stage.items.map((item) => ({ ...item, stageTitle: stage.title })));
     UI.bindTable(list, { onOpen: (key, opener) => {
       const item = records[Number(key)];
-      if (!item?.href) return;
-      UI.openPreview(container, { id: "trackRecord", title: item.title || item.supplier || "Document", number: item.no,
-        href: item.href, status: this.status(item.status),
-        facets: [["Owner", escapeHtml(item.who)], ["Date", UI.date(item.date)],
-          ["Amount", item.amount_restricted ? "Restricted" : UI.money(item.amount, true)]],
-        body: this.quantities(item),
-      }, { opener });
+      if (!item) return;
+      if (!item.href) {
+        UI.openPreview(container, { id: "trackMilestone", title: item.stageTitle, number: item.no,
+          status: this.status(item.status), owner: item.who, href: this.href(item.no, true),
+          nextStep: item.date ? "View related document" : "Awaiting response",
+          items: "", activity: item.date ? [{ title: item.stageTitle, date: item.date, detail: item.who }] : [] }, { opener });
+        return;
+      }
+      DashKit.openRow(container, { title: item.stageTitle, number: item.no,
+        href: item.href, status: this.status(item.status), ...this.responsibility(result, item),
+        amount: item.amount_restricted ? "Restricted" : item.amount == null ? "" : UI.money(item.amount, true),
+        items: this.itemTable((item.quantities || []).map((line) => ({ ...line, description: line.item }))),
+        insight: this.insight(result, item.no), activity: this.activity(result, item.no),
+        facets: [["Date", UI.date(item.date)]] }, opener);
     } });
   },
 
@@ -49,8 +78,7 @@ const TrackView = {
   },
 
   number(item) {
-    const number = escapeHtml(item.no);
-    return item.href ? `<a class="doc-no" href="${escapeHtml(item.href)}">${number}</a>` : `<span class="doc-no">${number}</span>`;
+    return UI.documentNumber(item.no, { href: item.href });
   },
 
   status(value) {
@@ -84,20 +112,25 @@ const TrackView = {
     const rows = data.stages.flatMap((stage) => [
       ...stage.items.map((item) => ({
         key: key++, values: { date: item.date, status: item.status, qty: item.qty, amount: item.amount_restricted ? "" : item.amount },
-        cells: { step: UI.tableText(stage.title), document: item.href ? UI.recordButton(item.no) : UI.tableText(item.no, "doc-no"),
+        cells: { step: UI.tableText(stage.title), document: UI.recordButton(item.no),
           date: UI.tableText(UI.date(item.date)), status: this.status(item.status),
           qty: this.quantityCell(item), amount: UI.tableText(item.amount_restricted ? "Restricted" : UI.wholeMoney(item.amount), "num"),
           owner: UI.tableText(item.who || "—") },
       })),
       ...(stage.restricted ? [{ key: "restricted-" + stage.title, cells: { step: UI.tableText(stage.title), document: "Restricted" } }] : []),
     ]);
-    return UI.objectHeader({ title: "Document trail", number: data.document }) +
-      (data.releases || []).map((release) => UI.callout("info", "Scheduled dispatch",
-        `<span class="doc-no">${escapeHtml(release.no)}</span> · ${escapeHtml(release.supplier)} · ${UI.dateTime(release.available_at)} · <a href="${escapeHtml(release.href)}">Open PO</a>`)).join("") +
-      UI.card({ title: "Linked records", cls: "u-mt-3", body: `<div data-track-table>${UI.dataTable({
+    const anchor = data.stages.flatMap((stage) => stage.items).find((item) => item.no === data.document && item.href);
+    const header = UI.objectHeader({ title: "Document trail", number: data.document, status: this.status(anchor?.status),
+      ...(anchor ? this.responsibility(data, anchor) : {}),
+      amount: anchor?.amount_restricted ? "Restricted" : anchor?.amount == null ? "" : UI.money(anchor.amount, true),
+      actions: this.link(data.document, "View document", true) });
+    const releases = (data.releases || []).map((release) => UI.callout("info", "Scheduled dispatch",
+        `${UI.documentNumber(release.no, { href: this.href(release.no, true) })} · ${escapeHtml(release.supplier)} · ${UI.dateTime(release.available_at)}`)).join("");
+    const records = UI.card({ title: "Linked records", body: `<div data-track-table>${UI.dataTable({
         label: "Linked records", columns, rows, minWidth: 865, open: true, empty: "No linked records",
-      })}</div>` }) + this.lineGroups(data.line_groups || []) +
-      (data.activity?.length ? AutopilotUI.flowActivity(data.activity) : "");
+      })}</div>` });
+    return header + this.layout(records + this.lineGroups(data.line_groups || []),
+      releases + this.insight(data, data.document) + this.activityCard(data));
   },
 
   quantityCell(item) {
@@ -118,12 +151,13 @@ const TrackView = {
       const rows = lines.map((line, key) => ({
         key, values: { qty: line.qty, stock: line.stock },
         cells: {
-          item: UI.tableText(line.item), qty: UI.tableText([formatQty(line.qty), UI.unit(line.uom)].filter(Boolean).join(" ")),
+          item: this.itemDetail({ ...line, description: line.item, from_stock: line.stock, source: order_no }),
+          qty: UI.tableText([formatQty(line.qty), UI.unit(line.uom)].filter(Boolean).join(" ")),
           stock: UI.tableText(formatQty(line.stock)),
         },
       }));
       return `<details class="track-line-group"><summary><span class="track-line-summary">
-        <span class="doc-no">${escapeHtml(order_no)}</span>${UI.statusChip(state, tones[state])}
+        ${UI.documentNumber(order_no)}${UI.statusChip(state, tones[state])}
         <span class="cell-muted">${escapeHtml(plural(lines.length, "line"))}</span>
         ${reason ? UI.tableText(UI.displayText(reason), "cell-muted") : ""}
         </span></summary><div data-track-lines>${UI.dataTable({ label: `${order_no} · ${state}`, columns, rows, minWidth: 420 })}</div></details>`;
@@ -131,19 +165,48 @@ const TrackView = {
     return UI.card({ title: "Lines by status", cls: "u-mt-3", body });
   },
 
-  document(data) {
-    const facts = [
+  documentFacts(data) {
+    return [
       ["Date", UI.date(data.date)],
-      ["Owner", escapeHtml(data.who || "—")],
       ...(data.supplier ? [["Supplier", escapeHtml(data.supplier)]] : []),
       ...(data.plant ? [["Plant", escapeHtml(data.plant)]] : []),
       ...(data.supplier_reference ? [["Supplier Invoice", escapeHtml(data.supplier_reference)]] : []),
       ...(data.due_date ? [["Due Date", UI.date(data.due_date)]] : []),
-      ...(data.amount != null || data.amount_restricted ? [["Amount", data.amount_restricted ? "Restricted" : UI.money(data.amount, true)]] : []),
     ];
+  },
+
+  activity(chain, no) {
+    return (chain.activity || []).filter((row) => row.no === no).map((row) => ({
+      title: this.actionWords(row.decision?.action || row.action),
+      date: row.at, detail: row.actor_name || (row.actor?.includes(":") ? "System" : row.actor) || UI.actor(row),
+    }));
+  },
+
+  actionWords(value) {
+    const words = String(value || "Recorded").replace(/[._]/g, " ");
+    return words[0].toUpperCase() + words.slice(1);
+  },
+
+  async previewData(no) {
+    const [document, trail] = await Promise.allSettled([UI.readWithin(this.load(no, true)), UI.readWithin(this.load(no))]);
+    const data = document.status === "fulfilled" ? document.value : null;
+    const chain = trail.status === "fulfilled" ? trail.value : {};
+    if (!data && !chain.activity) throw document.reason || trail.reason;
+    const activity = this.activity(chain, no);
+    if (!activity.length && data?.date) activity.push({ title: "Document recorded", date: data.date, detail: data.who });
+    return {
+      ...(data ? { status: this.status(data.status), ...this.responsibility(chain, data),
+        amount: data.amount_restricted ? "Restricted" : data.amount == null ? "" : UI.money(data.amount, true),
+        facets: this.documentFacts(data), items: this.itemTable(data.lines) } : {}),
+      insight: this.insight(chain, no), activity,
+    };
+  },
+
+  itemTable(lines = []) {
     const labels = { description: "Item", qty: "Quantity", uom: "Unit", due: "Due Date", accepted: "Accepted",
       rejected: "Rejected", unit_price: "Unit Price", amount: "Amount" };
-    const keys = Object.keys(labels).filter((key) => data.lines.some((line) => Object.hasOwn(line, key)));
+    const keys = Object.keys(labels).filter((key) => lines.some((line) => Object.hasOwn(line, key)));
+    if (!keys.length) return "";
     const amounts = ["amount", "unit_price"];
     const measures = ["qty", "accepted", "rejected"];
     const columns = keys.map((key) => ({ key, label: labels[key], numeric: [...amounts, ...measures].includes(key) }));
@@ -154,13 +217,69 @@ const TrackView = {
       if (key === "uom") return UI.unit(line[key]);
       return line[key] ?? "—";
     };
-    const rows = data.lines.map((line, key) => ({ key, values: line,
-      cells: Object.fromEntries(keys.map((field) => [field, UI.tableText(value(line, field))])),
+    const rows = lines.map((line, key) => ({ key, values: line,
+      cells: Object.fromEntries(keys.map((field) => [field, field === "description" ? this.itemDetail(line) : UI.tableText(value(line, field))])),
     }));
-    return UI.objectHeader({ title: data.title, number: data.no, status: this.status(data.status), facets: facts, actions: this.link(data.no) }) +
-      (columns.length ? UI.card({ title: "Lines", cls: "u-mt-3", body: `<div data-track-table>${UI.dataTable({
-        label: "Lines", columns, rows, minWidth: 600,
-      })}</div>` }) : "");
+    return `<div data-track-lines>${UI.dataTable({ label: "Items", columns, rows, minWidth: keys.length > 4 ? 540 : 310 })}</div>`;
+  },
+
+  itemDetail(line) {
+    const unit = UI.unit(line.uom);
+    const quantity = (value) => value == null ? "" : escapeHtml([formatQty(value), unit].filter(Boolean).join(" "));
+    const source = UI.documentInfo(line.source) ? UI.documentText(line.source) :
+      escapeHtml({ manual: "Requested by a person", production: "Production order", production_order: "Production order",
+        mrp: "MRP", erp_mrp: "ERP MRP", local_mrp: "MRP", joiner: "Joiner plan", joiner_plan: "Joiner plan",
+        erp_pr: "ERP upload", reorder_point: "Reorder point" }[line.source_kind] || "");
+    const facts = [
+      ["Quantity", quantity(line.requested_qty ?? line.need_qty ?? line.qty)],
+      ["From stock", quantity(line.from_stock ?? line.stock_used ?? line.stock)],
+      ["Set aside", quantity(line.reserved_qty)], ["Issued", quantity(line.issued_qty)],
+      ["Extra needed at stock check", quantity(line.buy_qty ?? line.short_qty)], ["Source", source],
+      ["Price basis", escapeHtml(line.price_basis || "")],
+      ["Unit price", line.unit_price == null ? "" : UI.money(line.unit_price, true)],
+    ];
+    return `<details><summary>${escapeHtml(line.description || "Item details")}</summary>${UI.facets(facts)}</details>`;
+  },
+
+  bindItems(root) {
+    root.querySelectorAll("[data-track-lines]").forEach((table) => UI.bindTable(table));
+  },
+
+  responsibility(chain, record) {
+    const pending = chain?.stages?.filter((stage) => stage.stage?.endsWith("_approval"))
+      .flatMap((stage) => stage.items).find((item) => item.no === record.no && item.status === "pending");
+    if (pending) return { owner: pending.who || record.who, nextStep: "Waiting for approval" };
+    const latest = chain?.activity?.findLast((row) => row.no === record.no && row.decision)?.decision;
+    if (latest?.decision === "stop") return { owner: latest.owner || record.who, nextStep: "Review the purchasing stop" };
+    return { owner: record.who, nextStep: "View document trail" };
+  },
+
+  insight(chain, no) {
+    const latest = chain?.activity?.findLast((row) => row.no === no && row.decision?.reason);
+    return latest ? Why.render({
+      reasons: [latest.decision.reason, latest.actor_name || "Autopilot", UI.dateTime(latest.at)],
+      rule: latest.decision.policy_revision ? `Policy version ${latest.decision.policy_revision}` : "",
+    }) : "";
+  },
+
+  activityCard(chain, no) {
+    const activity = no ? this.activity(chain ?? {}, no) : chain?.activity;
+    if (!no && activity?.length) return AutopilotUI.flowActivity(activity);
+    const body = chain == null ? UI.recordEmpty("Activity could not load.") : !activity?.length
+      ? UI.recordEmpty("No activity recorded.") : UI.timeline(activity);
+    return UI.card({ title: "Activity", body });
+  },
+
+  layout(main, side) {
+    return `<div class="doc-layout u-mt-3"><div class="doc-main">${main}</div><aside class="doc-side">${side}</aside></div>`;
+  },
+
+  document(data, chain) {
+    return UI.objectHeader({ title: data.title, number: data.no, status: this.status(data.status), facets: this.documentFacts(data),
+      ...this.responsibility(chain, data), amount: data.amount_restricted ? "Restricted" : data.amount != null ? UI.money(data.amount, true) : "",
+      actions: this.link(data.no) }) +
+      this.layout(UI.card({ title: "Items", body: this.itemTable(data.lines) || UI.recordEmpty("No items recorded.") }),
+        this.insight(chain, data.no) + this.activityCard(chain, data.no));
   },
 
   table(headings, rows, empty = "No records") {

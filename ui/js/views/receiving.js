@@ -100,6 +100,24 @@ const ReceivingView = {
     }
   },
 
+  orderHref(no) {
+    return Auth.can("po.create", "po.approve", "po.send", "grn.create", "invoice.view")
+      ? "#/purchase-orders/" + encodeURIComponent(no) : "";
+  },
+
+  inboundItems(order) {
+    return UI.dataTable({
+      label: "Expected items", empty: "No items awaiting receipt", open: true,
+      columns: [{ key: "item", label: "Item" }, { key: "ordered", label: "Ordered", numeric: true },
+        { key: "received", label: "Received", numeric: true }, { key: "due", label: "Due" }],
+      rows: order.lines.map((line) => ({
+        key: line.line_no, values: { ...line, item: line.name },
+        cells: { item: UI.recordButton(line.name, line.item_code), ordered: Master.qty(line.ordered, line.uom),
+          received: Master.qty(line.received, line.uom), due: UI.date(line.due) },
+      })),
+    });
+  },
+
   paintInbound(container, wrap, orders) {
     const canReceive = Auth.can("grn.create");
     const lines = orders.flatMap((order) => order.lines.map((line) => ({ order, line })));
@@ -119,7 +137,7 @@ const ReceivingView = {
           return {
             key: index, values: { order: order.id, item: line.name, open, due: line.due || "" },
             cells: {
-              order: `<button type="button" class="suite-record doc-no" data-row-open>${this.esc(order.id)}</button>`,
+              order: UI.recordButton(order.id),
               supplier: UI.tableText(order.supplier),
               item: UI.tableText(Master.name(line.name, line.item_code, "Item")) + UI.tableText(line.item_code, "cell-muted doc-no"),
               open: Master.qty(open, line.uom), due: UI.date(line.due),
@@ -137,11 +155,26 @@ const ReceivingView = {
         title: "Dispatch", date: note.shipped_on,
         detail: [note.expected_on && "Expected " + UI.date(note.expected_on), note.vehicle, note.lr_no].filter(Boolean).join(" · "),
       }));
-      this.openPreview(container, opener, {
-        id: "inbound-preview", title: order.supplier, number: order.id, href: "#/purchase-orders/" + encodeURIComponent(order.id),
-        facets: [[Labels.term("location"), this.place(order.ship_to, order.ship_to_name)],
-          ["Item", this.esc(Master.name(line.name, line.item_code, "Item"))]],
-        body: dispatches.length ? UI.formSection("Dispatches", UI.timeline(dispatches)) : "",
+      const panel = this.openPreview(container, opener, {
+        id: "inbound-preview", title: order.supplier, number: order.id, href: this.orderHref(order.id),
+        status: UI.statusChip(line.late ? "Overdue" : "Awaiting receipt", line.late ? "waiting" : "info"),
+        owner: "Store team", nextStep: "Receive goods",
+        facets: [[Labels.term("location"), this.place(order.ship_to, order.ship_to_name)], ["Due", UI.date(line.due)]],
+        items: `<div data-inbound-items>${this.inboundItems(order)}</div><div data-inbound-item></div>`,
+        activity: dispatches,
+        footer: canReceive ? '<button class="btn btn-primary" type="button" data-inbound-receive>Receive goods</button>' : "",
+      });
+      UI.bindTable(panel.querySelector("[data-inbound-items]"), { onOpen: (no) => {
+        const item = order.lines.find((entry) => String(entry.line_no) === no);
+        panel.querySelector("[data-inbound-item]").innerHTML = UI.formSection(item.name, UI.facts([
+          ["Ordered", Master.qty(item.ordered, item.uom)], ["Previously received", Master.qty(item.received, item.uom)],
+          ["Due", UI.date(item.due)], ["Batch tracking", item.batch_controlled ? "Required" : "Optional"],
+          ["Serial numbers", item.serialised ? "Required" : "Optional"],
+        ]));
+      } });
+      panel.querySelector("[data-inbound-receive]")?.addEventListener("click", () => {
+        panel.querySelector("[data-close-panel]").click();
+        this.openOrder(order.id, opener);
       });
     } });
     wrap.querySelectorAll(".recv-open").forEach((button) => {
@@ -185,11 +218,11 @@ const ReceivingView = {
         rows: matched.map((row) => ({
           key: row.id, values: { receipt: row.id, order: row.po_no, received: row.received_at, lines: row.lines },
           cells: {
-            receipt: `<button type="button" class="suite-record doc-no" data-row-open>${this.esc(row.id)}</button>`,
-            order: '<a class="doc-no" href="#/purchase-orders/' + encodeURIComponent(row.po_no) + '">' + this.esc(row.po_no) + '</a>',
+            receipt: UI.recordButton(row.id),
+            order: UI.documentNumber(row.po_no, { href: this.orderHref(row.po_no) }),
             supplier: UI.tableText(row.supplier), received: UI.date(row.received_at), lines: this.esc(row.lines ?? "—"),
             quality: UI.tableText(this.INSPECTION[row.inspection] || "—"), status: statusBadge(row.status),
-            actions: Auth.can("grn.inspect") ? '<button type="button" class="btn btn-sm" data-row-open>Inspect</button>' : "",
+            actions: Auth.can("grn.inspect") ? '<button type="button" class="btn btn-sm" data-row-open>Review</button>' : "",
           },
         })),
       });
@@ -231,46 +264,54 @@ const ReceivingView = {
   },
 
   openPreview(container, opener, options) {
-    const host = container.querySelector("[data-receipt-panel]");
+    const host = container.querySelector("[data-receipt-panel]") || container;
     return UI.openPreview(host, options, { opener });
   },
 
-  async previewReceipt(container, row, opener, mode) {
-    const panel = this.openPreview(container, opener, {
+  async previewReceipt(container, row, opener, mode, onUpdate) {
+    if (!row) return;
+    const options = {
       id: "receipt-preview", title: row.supplier || "Goods receipt", number: row.id,
       status: statusBadge(row.status), href: this.recordHref(row.id, mode),
-      facets: [["Purchase order", this.esc(row.po_no)], ["Received", UI.date(row.received_at)],
-        ["Location", this.place(row.location, row.location_name)]],
-      body: '<div data-preview-lines>' + UI.skeletonRows(3, "Receipt lines") + '</div>',
-    });
-    const body = panel.querySelector("[data-preview-lines]");
-    try {
-      const receipt = await API.getJSON("/api/receipts/" + encodeURIComponent(row.id));
-      if (!panel.open) return;
-      body.innerHTML = UI.dataTable({
-        label: "Receipt lines", empty: "No receipt lines",
-        columns: [{ key: "item", label: "Item" }, { key: "received", label: "Received", numeric: true },
-          { key: "accepted", label: "Accepted", numeric: true }, { key: "rejected", label: "Rejected", numeric: true }],
-        rows: receipt.lines.map((line) => ({
-          key: line.line_no, values: line,
-          cells: {
-            item: UI.tableText(line.name) + UI.tableText(line.item_code, "cell-muted doc-no"),
-            received: Master.qty(line.received, line.uom),
-            accepted: line.accepted == null ? "—" : this.esc(formatQty(line.accepted)),
-            rejected: line.rejected == null ? "—" : this.esc(formatQty(line.rejected)),
-          },
-        })),
-      }) + (mode === "pending" && receipt.can_inspect ? '<div class="form-actions"><a class="btn btn-primary" href="' +
-        this.esc(this.recordHref(row.id, mode)) + '">Record inspection</a></div>' : "");
-      UI.bindTable(body);
-    } catch (error) {
-      if (panel.open) body.innerHTML = error.status === 403 ? UI.noAccess({ what: "receipt", error })
-        : UI.errorState({ title: "Receipt lines could not load", text: error.detail });
-    }
+      items: UI.skeletonRows(3, "Loading receipt"),
+    };
+    const panel = this.openPreview(container, opener, options);
+    const refresh = async (updated = false) => {
+      try {
+        const receipt = await API.getJSON("/api/receipts/" + encodeURIComponent(row.id));
+        if (!panel.isConnected) return;
+        const receivedBy = UI.person(receipt.received_by, receipt.received_by_name);
+        UI.refreshPanel(panel, { ...options, status: statusBadge(receipt.status),
+          owner: receipt.inspection === "pending" ? "Quality team" : this.heldLines(receipt) ? "Buyer" : receivedBy,
+          nextStep: this.nextStep(receipt),
+          facets: [["Purchase order", UI.documentNumber(receipt.po_no, { href: this.orderHref(receipt.po_no) })],
+            ["Received", UI.date(receipt.received_at)], ["Location", this.place(receipt.location, receipt.location_name)]],
+          items: `<div id="receivedLines">${this.detailLines(receipt)}</div><div data-receipt-item></div>`,
+          insight: this.receiptInsight(receipt), activity: this.receiptActivity(receipt),
+          body: this.reversalFields(receipt), footer: this.receiptActions(receipt),
+        });
+        this.wireReceiptItems(panel, receipt);
+        this.wireDetail(receipt, panel, () => refresh(true));
+        if (updated) {
+          if (onUpdate) {
+            onUpdate(receipt);
+            return;
+          }
+          const wrap = container.querySelector("#receiptsWrap");
+          const rows = await API.getJSON("/api/receipts").catch(() => null);
+          if (wrap?.isConnected && rows) this.paintReceipts(container, wrap, rows, mode);
+          if (wrap?.isConnected && !rows) UI.toast("Receipt updated. Reload to refresh the list.", "info");
+        }
+      } catch (error) {
+        if (panel.isConnected) panel.querySelector(".suite-side-body").innerHTML = error.status === 403 ? UI.noAccess({ what: "receipt", error })
+          : UI.errorState({ title: "Receipt details could not load", text: error.detail });
+      }
+    };
+    await refresh();
   },
 
-  async openOrder(poNo, opener = document.querySelector(`.recv-open[data-po="${CSS.escape(poNo)}"]`)) {
-    const editor = document.querySelector(`.recv-card[data-po="${CSS.escape(poNo)}"] .recv-editor`);
+  async openOrder(poNo, opener = document.querySelector(`.recv-open[data-po="${CSS.escape(poNo)}"]`),
+    editor = document.querySelector(`.recv-card[data-po="${CSS.escape(poNo)}"] .recv-editor`), onReceipt) {
     if (!editor || !Auth.can("grn.create")) return;
     const turn = this.receivingTurn = (this.receivingTurn || 0) + 1;
     const stillHere = () => editor.isConnected && turn === this.receivingTurn;
@@ -278,9 +319,10 @@ const ReceivingView = {
       editor.innerHTML = UI.sidePanel({
         id: `recv-${poNo}`, title: "Receive goods", number: poNo, modal: true, body, footer,
         status: order ? UI.statusChip("Awaiting receipt", "info") : "",
+        owner: order ? "Store team" : "", nextStep: order ? "Record what arrived" : "",
         facets: order ? [["Supplier", this.esc(order.supplier)], ["Ship to", this.place(order.ship_to, order.ship_to_name)],
           ["Lines", this.esc(order.lines.length)]] : [],
-        href: `#/purchase-orders/${encodeURIComponent(poNo)}`,
+        href: this.orderHref(poNo),
       });
       const panel = editor.firstElementChild;
       panel.classList.add("suite-receive");
@@ -365,14 +407,15 @@ const ReceivingView = {
       this.review(poNo);
     });
     panel.querySelector("[data-save-receipt]").onclick = () => {
-      if (this.saveDraft(panel, order)) UI.toast("Receipt draft saved", "success");
+      if (this.saveDraft(panel, order)) UI.actionToast({ number: poNo, outcome: "receipt draft saved",
+        next: { message: "Resume it under Inbound goods" }, href: "#/goods-receipt/inbound" });
       else panel.querySelector(".recv-note").textContent = "Draft storage is unavailable.";
     };
     panel.querySelector("#recvReviewBack").onclick = () => {
       this.setReview(panel, false);
       panel.querySelector(".recv-send").focus();
     };
-    panel.querySelector("#recvPost").onclick = () => this.send(poNo);
+    panel.querySelector("#recvPost").onclick = () => this.send(poNo, onReceipt);
   },
 
   validateLine(row, only) {
@@ -518,7 +561,7 @@ const ReceivingView = {
     // A rejected quantity needs its reason, as the inspection does.
     const unexplained = rows.find((row) => Number(row.querySelector(".recv-rej").value) > 0 && !row.querySelector(".recv-why").value.trim());
     if (unexplained) {
-      note.textContent = `Line ${unexplained.dataset.line} has a rejected quantity: say why it was rejected.`;
+      note.textContent = `Enter a rejection reason for item ${unexplained.dataset.line}.`;
       unexplained.querySelector(".recv-why").focus();
       return;
     }
@@ -549,7 +592,7 @@ const ReceivingView = {
     box.querySelector("#recvPost").focus();
   },
 
-  async send(poNo) {
+  async send(poNo, onReceipt) {
     const box = document.getElementById(`recv-${poNo}`);
     if (!box) return;
     const note = box.querySelector(".recv-note");
@@ -602,7 +645,17 @@ const ReceivingView = {
       return;
     }
     try { sessionStorage.removeItem(this.draftKey(poNo)); } catch { /* Receipt was already posted. */ }
-    if (box.isConnected) window.location.hash = `#/receiving/${encodeURIComponent(result.data.receipt)}`;
+    const href = `#/receiving/${encodeURIComponent(result.data.receipt)}`;
+    const message = result.data.pending_inspection ? "Waiting for quality inspection" : "Recorded against the purchase order";
+    const next = { message, documents: [{ no: poNo }, { no: result.data.return_no }] };
+    const panel = box.closest("dialog");
+    UI.actionToast({ number: result.data.receipt, outcome: "posted", next, href });
+    if (panel) UI.moveToasts(panel);
+    if (!box.isConnected) return;
+    if (onReceipt) {
+      panel.querySelector("[data-close-panel]").click();
+      await onReceipt(result.data);
+    } else window.location.hash = href;
   },
 
   async renderDetail(container, id) {
@@ -625,9 +678,9 @@ const ReceivingView = {
     }
     if (!document.body.contains(container)) return;
     container.innerHTML = this.document(receipt);
-    UI.bindTable(container.querySelector("#receivedLines"));
+    this.wireReceiptItems(container, receipt);
     this.wireDetail(receipt);
-    AutopilotUI.mountRecord(container, "receipt", receipt.id);
+    AutopilotUI.mountRecord(container, "receipt", receipt.id, { headingEvidence: false });
     if (Auth.can("stock.view")) this.mountHolds(container, receipt);
   },
 
@@ -650,9 +703,33 @@ const ReceivingView = {
     return "Complete";
   },
 
+  receiptInsight(receipt) {
+    if (receipt.status === "reversed") return "";
+    const pending = receipt.inspection === "pending";
+    const excess = receipt.lines.filter((line) => Number(line.excess) > 0 && line.excess_status === "waiting");
+    if (!pending && !excess.length) return "";
+    const entries = pending ? receipt.lines : excess;
+    return UI.insight({
+      summary: pending ? "Received goods are held for quality inspection." : "The buyer reviews quantities above the order.",
+      details: UI.facts([
+        ...entries.map((line) => [line.name, Master.qty(pending ? line.received : line.excess, line.uom)]),
+        ["Triggered by", this.esc(UI.person(receipt.received_by, receipt.received_by_name, "Goods receipt"))],
+        ["Received", UI.date(receipt.received_at)],
+      ]),
+    });
+  },
+
+  receiptActivity(receipt) {
+    return [
+      { title: "Goods received", detail: UI.person(receipt.received_by, receipt.received_by_name), date: receipt.received_at },
+      ...(receipt.inspected_at ? [{ title: "Inspection recorded", detail: receipt.inspected_by_name, date: receipt.inspected_at }] : []),
+      ...(receipt.reversed_on ? [{ title: "Receipt reversed", detail: receipt.reversal_reason, date: receipt.reversed_on }] : []),
+    ];
+  },
+
   document(receipt) {
     const facts = [
-      ["Purchase order", `<a class="doc-no" href="#/purchase-orders/${encodeURIComponent(receipt.po_no)}">${this.esc(receipt.po_no)}</a>`],
+      ["Purchase order", UI.documentNumber(receipt.po_no, { href: this.orderHref(receipt.po_no) })],
       ["Supplier", this.esc(receipt.supplier || "See the purchase order")],
       [Labels.term("location"), this.place(receipt.location, receipt.location_name)],
       ["Received by", this.esc(UI.person(receipt.received_by, receipt.received_by_name))],
@@ -669,23 +746,27 @@ const ReceivingView = {
       facets: [["Owner", this.esc(UI.person(receipt.received_by, receipt.received_by_name))],
         ["Next step", this.nextStep(receipt)], ["Received", UI.date(receipt.received_at)],
         ["Inspection", this.esc(this.INSPECTION[receipt.inspection] || "—")], facts[0]],
-      actions: receipt.can_inspect ? '<button type="button" class="btn btn-primary" id="inspectBtn">Record inspection</button>' : "",
+      actions: this.receiptActions(receipt),
     });
     return `<div>${Master.recordBack(this.receiptListHref(), "Goods receipts")}${header}</div>
     <div class="doc-layout">
       <div class="doc-main">
-        ${this.reversalMenu(receipt)}
+        ${this.reversalFields(receipt)}
         ${receipt.remarks ? UI.callout("info", "Receipt remarks", `<p>${this.esc(receipt.remarks)}</p>`) : ""}
         <section class="card" id="receivedLines">
-          <div class="card-head"><h2 class="card-title">Received lines</h2></div>
+          <div class="card-head"><h2 class="card-title">Items</h2></div>
           ${this.detailLines(receipt)}
+          <div data-receipt-item></div>
         </section>
-        <div data-autopilot-activity></div>
         <div id="receiptHolds"></div>
-        ${receipt.returns.length ? `<section class="card u-mt-3"><div class="card-head"><div><h2 class="card-title">Supplier Returns</h2></div></div>
-          <div class="card-body">${receipt.returns.map((row) => `<a class="doc-no" href="#/returns/${encodeURIComponent(row.no)}">${this.esc(row.no)}</a> ${statusBadge(row.status)}${row.dispatched_on ? ` · ${UI.date(row.dispatched_on)}` : ""}`).join("<br>")}</div></section>` : ""}
       </div>
-      <div class="doc-side"><section class="card"><div class="card-head"><div><h2 class="card-title">Receipt Facts</h2></div></div><div class="card-body">${UI.facts(facts)}</div></section></div>
+      <div class="doc-side">
+        ${this.receiptInsight(receipt)}
+        ${UI.card({ title: "Activity", body: UI.timeline(this.receiptActivity(receipt)) + '<div data-autopilot-activity></div>' })}
+        ${receipt.returns.length && Auth.can("grn.create", "stock.quality", "grn.inspect", "po.create") ? `<section class="card u-mt-3"><div class="card-head"><div><h2 class="card-title">Supplier Returns</h2></div></div>
+          <div class="card-body">${receipt.returns.map((row) => `${UI.documentNumber(row.no, { href: "#/returns/" + encodeURIComponent(row.no) })} ${statusBadge(row.status)}${row.dispatched_on ? ` · ${UI.date(row.dispatched_on)}` : ""}`).join("<br>")}</div></section>` : ""}
+        <details class="card"><summary class="card-head">Receipt details</summary><div class="card-body">${UI.facts(facts)}</div></details>
+      </div>
     </div>`;
   },
 
@@ -693,7 +774,7 @@ const ReceivingView = {
     const editing = receipt.inspection === "pending" && receipt.can_inspect;
     const hasExcess = receipt.lines.some((line) => Number(line.excess) > 0);
     return UI.dataTable({
-      label: "Received lines", empty: "No received lines",
+      label: "Received items", empty: "No received items", open: true,
       columns: [
         { key: "name", label: "Item" }, { key: "received", label: "Received", numeric: true },
         { key: "accepted", label: "Accepted", numeric: true, sort: !editing },
@@ -715,7 +796,7 @@ const ReceivingView = {
     const serialChoices = editing ? line.serials.filter((row) => row.status === "received").map((row) =>
       `<label class="field-label"><input type="checkbox" value="${this.esc(row.serial)}"> ${this.esc(row.serial)}</label>`).join("") : "";
     return {
-      name: UI.tableText(line.name) + UI.tableText(line.item_code, "cell-muted doc-no"),
+      name: UI.recordButton(line.name, line.item_code),
       received: Master.qty(line.received, line.uom),
       accepted: editing ? `<input class="insp-acc" type="number" min="0" step="any" value="${this.esc(formatQty(line.received))}" aria-label="Accepted: ${this.esc(line.name)}">` :
         line.accepted == null ? UI.tableText("Pending", "cell-muted") : this.esc(formatQty(line.accepted)),
@@ -729,24 +810,38 @@ const ReceivingView = {
     };
   },
 
-  reversalMenu(receipt) {
-    const menu = receipt.can_reverse ? `<details class="suite-overflow">
-      <summary class="btn btn-sm">More actions</summary><div class="suite-overflow-body">
-        <label class="field">Reason for reversal<input id="revReason" autocomplete="off"></label>
-        <span class="cell-muted">Correction window · ${UI.date(receipt.window_end)}</span>
-        <button type="button" class="btn btn-danger" id="reverseBtn">${receipt.reverse_by === "proposal" ? "Propose reversal" : "Reverse receipt"}</button>
-      </div></details>` : "";
-    const reversal = receipt.status === "reversed" ? UI.facts([
-      ["Reversed", UI.date(receipt.reversed_on)], ["Reason", this.esc(receipt.reversal_reason || "—")],
-    ]) : "";
-    return menu + reversal + '<div id="receiptNote" class="field-error" role="alert"></div>';
+  wireReceiptItems(root, receipt) {
+    UI.bindTable(root.querySelector("#receivedLines"), { onOpen: (key) => {
+      const line = receipt.lines.find((entry) => String(entry.line_no) === key);
+      root.querySelector("[data-receipt-item]").innerHTML = UI.formSection(line.name, UI.facts([
+        ["Purchase order line", this.esc(line.line_no)], ["Received", Master.qty(line.received, line.uom)],
+        ["Accepted", Master.qty(line.accepted, line.uom)], ["Rejected", Master.qty(line.rejected, line.uom)],
+        ["Batch", this.esc(line.batch_no || "—")], ["Expiry", UI.date(line.expiry_date)],
+        ["Rejection reason", this.esc(line.reason || "—")],
+      ]));
+    } });
   },
 
-  wireDetail(receipt) {
-    const inspect = document.getElementById("inspectBtn");
+  receiptActions(receipt) {
+    return (receipt.can_inspect ? '<button type="button" class="btn btn-primary" id="inspectBtn">Record inspection</button>' : "") +
+      (receipt.can_reverse ? `<button type="button" class="btn" id="reverseBtn">${receipt.reverse_by === "proposal" ? "Propose reversal" : "Reverse receipt"}</button>` : "");
+  },
+
+  reversalFields(receipt) {
+    return (receipt.can_reverse ? `<div id="reversalFields" hidden>
+      <label class="field">Reason for reversal<input id="revReason" autocomplete="off"></label>
+      <span class="cell-muted">Correction window ends ${UI.date(receipt.window_end)}</span>
+    </div>` : "") + '<div id="receiptNote" class="field-error" role="alert"></div>';
+  },
+
+  wireDetail(receipt, root = document, refresh = () => this.renderDetail(document.getElementById("appContent"), receipt.id)) {
+    const field = (id) => root.querySelector("#" + id);
+    const inspect = field("inspectBtn");
+    const note = field("receiptNote");
+    const href = this.recordHref(receipt.id, "");
     if (inspect) {
       inspect.addEventListener("click", async () => {
-        const lines = [...document.querySelectorAll("#receivedLines tr[data-row-key]")].map((row) => ({
+        const lines = [...root.querySelectorAll("#receivedLines tr[data-row-key]")].map((row) => ({
           line_no: Number(row.dataset.rowKey),
           qty_accepted: row.querySelector(".insp-acc").value,
           qty_rejected: row.querySelector(".insp-rej").value || "0",
@@ -755,7 +850,7 @@ const ReceivingView = {
         }));
         const rejecting = lines.filter((line) => Number(line.qty_rejected) > 0);
         if (rejecting.some((line) => !line.reason.trim())) {
-          document.getElementById("receiptNote").textContent = "Give the reason for every rejected quantity.";
+          note.textContent = "Give the reason for every rejected quantity.";
           return;
         }
         if (rejecting.length && !window.confirm(`Record the inspection with goods rejected on ${plural(rejecting.length, "line")}? Rejected goods go to blocked stock.`)) return;
@@ -769,19 +864,26 @@ const ReceivingView = {
           inspect.disabled = false;
         }
         if (!result.ok) {
-          document.getElementById("receiptNote").textContent = result.data.detail || "The inspection was not recorded.";
+          note.textContent = result.data.detail || "The inspection was not recorded.";
           return;
         }
-        this.renderDetail(document.getElementById("appContent"), receipt.id);
+        UI.actionToast({ number: receipt.id, outcome: "inspection recorded", next: { message: "See the receipt for accepted and rejected quantities" }, href });
+        await refresh();
       });
     }
-    const reverse = document.getElementById("reverseBtn");
+    const reverse = field("reverseBtn");
     if (reverse) {
       reverse.addEventListener("click", async () => {
-        const reason = document.getElementById("revReason").value.trim();
+        const fields = field("reversalFields");
+        if (fields.hidden) {
+          fields.hidden = false;
+          field("revReason").focus();
+          return;
+        }
+        const reason = field("revReason").value.trim();
         if (!reason) {
-          document.getElementById("receiptNote").textContent = "Say why the receipt is reversed.";
-          document.getElementById("revReason").focus();
+          note.textContent = "Enter a reason for the reversal.";
+          field("revReason").focus();
           return;
         }
         const ask = receipt.reverse_by === "proposal"
@@ -798,14 +900,20 @@ const ReceivingView = {
           reverse.disabled = false;
         }
         if (!result.ok) {
-          document.getElementById("receiptNote").textContent = result.data.detail || "The receipt was not reversed.";
+          note.textContent = result.data.detail || "The receipt was not reversed.";
           return;
         }
         if (result.data.proposal_id) {
-          UI.toast(`Reversal proposed for approval (proposal ${result.data.proposal_id}).`, "success");
+          UI.actionToast({ number: receipt.id, outcome: "reversal requested",
+            next: { message: "Waiting for purchase manager approval" }, href });
+          fields.hidden = true;
+          reverse.disabled = true;
+          note.textContent = "Reversal requested. Waiting for purchase manager approval.";
           return;
         }
-        this.renderDetail(document.getElementById("appContent"), receipt.id);
+        UI.actionToast({ number: receipt.id, outcome: "reversed", next: { message: "Recorded against the purchase order",
+          documents: [{ no: receipt.po_no }] }, href });
+        await refresh();
       });
     }
   },
@@ -818,11 +926,11 @@ const ReceivingView = {
       const holds = payload.holds.filter((hold) => hold.gr_no === receipt.id);
       if (!holds.length) return;
       box.innerHTML = `<section class="card u-mt-3"><div class="card-head"><div><h2 class="card-title">Quality Holds</h2></div>
-        <div class="card-actions"><a class="btn btn-sm" href="#/returns">Open Quality hold and returns</a></div></div>
+        ${Auth.can("grn.create", "grn.inspect", "stock.quality") ? '<div class="card-actions"><a class="btn btn-sm" href="#/returns?tab=holds">Open quality holds</a></div>' : ""}</div>
         <div class="table-wrap"><table class="data-table"><thead><tr><th>Item</th><th>Quality</th><th class="num">Held</th><th class="num">Left</th><th>Reason</th></tr></thead>
         <tbody>${holds.map((hold) => `<tr><td>${this.esc(hold.item_name)}<div class="cell-muted doc-no">${this.esc(hold.item_code)}</div></td><td class="u-nowrap">${this.qualityPill(hold.quality)}</td><td class="num">${this.esc(formatQty(hold.qty))}</td><td class="num">${this.esc(formatQty(hold.left_qty))}</td><td>${this.esc(hold.reason)}</td></tr>`).join("")}</tbody></table></div></section>`;
     } catch {
-      box.innerHTML = "";
+      if (box.isConnected) box.innerHTML = UI.recordEmpty("Quality holds could not load.");
     }
   },
 };

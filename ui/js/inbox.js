@@ -9,7 +9,7 @@ const Inbox = {
     const plain = String(text || "")
       .split(/(https?:\/\/[^\s<>"']*[^\s<>"'.,;:)])/gi)
       .map((part, i) => {
-        if (i % 2 === 0) return escapeHtml(part);
+        if (i % 2 === 0) return UI.documentText(part);
         urls.add(part);
         return this.link(part, part);
       }).join("");
@@ -22,11 +22,12 @@ const Inbox = {
       urls.add(href);
       extra.push(this.link(href, link.textContent.trim() || href));
     }
-    return `<div class="inbox-text">${plain}</div>` +
+    return `<div class="inbox-text">${plain || UI.recordEmpty("No message text.")}</div>` +
       (extra.length ? `<ul class="inbox-links">${extra.map((link) => `<li>${link}</li>`).join("")}</ul>` : "");
   },
 
-  mount(host, { title, path, request, firstId, instantSearch = false }) {
+  mount(host, { title, path, request, firstId, instantSearch = false, full = false, recordHref,
+    backHref = "#/emails", backLabel = "Back to emails" }) {
     host.innerHTML = `<div class="page-header"><h1>${escapeHtml(title)}</h1></div>
       <form class="inbox-search" role="search">
         <div class="field"><label for="inboxQuery">Search ${title.toLowerCase()}</label>
@@ -36,22 +37,18 @@ const Inbox = {
       <div data-inbox-list aria-live="polite"></div>
       <div class="inbox-more" data-inbox-more hidden>
         <button type="button" class="btn">Load more</button><span role="status"></span>
-      </div>
-      <dialog class="inbox-reader" aria-labelledby="inboxSubject">
-        <div class="inbox-reader-header">
-          <h2 id="inboxSubject">Email</h2>
-          <form method="dialog"><button type="submit" class="btn btn-sm" autofocus>Close</button></form>
-        </div>
-        <div class="inbox-reader-content"></div>
-      </dialog>`;
+      </div><div data-inbox-record>${recordHref ? "" : `<dialog class="inbox-reader" aria-labelledby="inboxSubject">
+        <div class="inbox-reader-header"><h2 id="inboxSubject">Email</h2>
+          <form method="dialog"><button class="btn btn-sm" type="submit">Close</button></form></div>
+        <div class="inbox-reader-content"></div></dialog>`}</div>`;
     const search = host.querySelector(".inbox-search");
     const list = host.querySelector("[data-inbox-list]");
     const more = host.querySelector("[data-inbox-more]");
     const moreButton = more.querySelector("button");
     const moreStatus = more.querySelector("[role=status]");
-    const panel = host.querySelector("dialog");
-    const subject = panel.querySelector("h2");
-    const content = panel.querySelector(".inbox-reader-content");
+    const record = host.querySelector("[data-inbox-record]");
+    const legacy = record.querySelector("dialog");
+    let panel = legacy;
     const readIds = new Set();
     let items = [];
     let next = null;
@@ -70,12 +67,8 @@ const Inbox = {
     const resetPanel = () => {
       opened += 1;
       revokePreview();
-      subject.textContent = "Email";
-      content.replaceChildren();
     };
-    panel.addEventListener("close", () => {
-      if (!panel.open) resetPanel();
-    });
+    legacy?.addEventListener("close", resetPanel);
 
     const paint = () => {
       if (!items.length) {
@@ -86,7 +79,7 @@ const Inbox = {
         const unread = msg.unread && !readIds.has(msg.id);
         return `<li><button type="button" class="inbox-row" data-email="${msg.id}"${unread ? " data-unread" : ""}>
           <span class="inbox-subject">${unread ? '<span class="inbox-unread"><span class="sr-only">Unread </span></span>' : ""}
-            ${escapeHtml(msg.subject || "(No subject)")}</span>
+            ${UI.documentText(msg.subject || "(No subject)")}</span>
           <span class="inbox-sender">${escapeHtml(msg.from_addr || "")}</span>
           ${msg.attachment_count ? '<i class="ti ti-paperclip" role="img" aria-label="Has attachments"></i>' : ""}
           <time datetime="${escapeHtml(msg.sent_at)}">${UI.dateTime(msg.sent_at)}</time>
@@ -128,10 +121,10 @@ const Inbox = {
       }
     };
 
-    const fetchAttachment = async (button, msg, file, turn) => {
+    const fetchAttachment = async (button, surface, msg, file, turn) => {
       const preview = button.dataset.action === "preview";
-      const notice = content.querySelector("[data-attachment-status]");
-      const target = content.querySelector("[data-attachment-preview]");
+      const notice = surface.querySelector("[data-attachment-status]");
+      const target = surface.querySelector("[data-attachment-preview]");
       if (preview) {
         target.replaceChildren();
         revokePreview();
@@ -139,7 +132,7 @@ const Inbox = {
       const fileRequest = previewRequest;
       button.disabled = true;
       notice.textContent = preview ? "Loading preview…" : "Preparing download…";
-      const current = () => !disposed && panel.open && turn === opened && (!preview || fileRequest === previewRequest);
+      const current = () => !disposed && surface.isConnected && turn === opened && (!preview || fileRequest === previewRequest);
       try {
         const url = `${path}/${msg.id}/attachments/${file.id}${preview ? "?preview=true" : ""}`;
         const blob = await (await request(url)).blob();
@@ -174,6 +167,7 @@ const Inbox = {
           download.download = file.filename;
           download.click();
           setTimeout(() => URL.revokeObjectURL(download.href), 1000);
+          if (recordHref) UI.actionToast({ outcome: "Attachment downloaded", detail: file.filename, href: recordHref(msg.id) });
         }
         notice.textContent = "";
       } catch {
@@ -183,39 +177,76 @@ const Inbox = {
       }
     };
 
-    const open = async (id) => {
-      if (!/^\d+$/.test(id)) return;
+    const open = async (id, opener) => {
+      if (!/^\d+$/.test(id)) {
+        UI.toast("Email could not open. Check the link.", "error");
+        return;
+      }
       resetPanel();
       const turn = opened;
-      content.innerHTML = UI.loadingState(2, "Opening email…");
-      if (!panel.open) panel.showModal();
+      const loading = UI.loadingState(2, "Opening email…");
+      if (full) {
+        host.querySelector(".page-header").hidden = true;
+        search.hidden = true;
+        list.hidden = true;
+        record.innerHTML = loading;
+      } else if (legacy) {
+        legacy.querySelector(".inbox-reader-content").innerHTML = loading;
+        if (!legacy.open) legacy.showModal();
+      } else {
+        panel = UI.openPreview(record, { id: "inboxReader", title: "Email", body: loading }, { opener, onClose: resetPanel });
+        panel.classList.add("inbox-reader");
+      }
+      const surface = full ? record : panel;
+      const current = () => !disposed && surface.isConnected && turn === opened && (!legacy || legacy.open);
       try {
         const msg = await (await request(`${path}/${id}`)).json();
-        if (disposed || !panel.open || turn !== opened) return;
-        subject.textContent = msg.subject || "(No subject)";
-        content.innerHTML = `
-          <dl class="inbox-meta">
-            <dt>From</dt><dd>${escapeHtml(msg.from_addr || "")}</dd>
-            <dt>To</dt><dd>${escapeHtml(msg.recipients.join(", "))}</dd>
-            <dt>Sent</dt><dd>${UI.dateTime(msg.sent_at)}</dd>
-          </dl>
-          ${this.body(msg.body_text, msg.body_html)}
-          ${msg.attachments.length ? `<section class="inbox-attachments">
-            <h3>Attachments</h3>
-            <ul>${msg.attachments.map((file) => `<li>
-              <span>${escapeHtml(file.filename)}</span>
-              ${file.previewable ? `<button type="button" class="btn btn-sm" data-file="${file.id}" data-action="preview">Preview</button>` : ""}
-              <button type="button" class="btn btn-sm" data-file="${file.id}" data-action="download">Download</button>
-            </li>`).join("")}</ul>
-            <div data-attachment-preview class="inbox-preview"></div>
-            <p data-attachment-status role="status"></p>
-          </section>` : ""}
-          <p data-read-status role="status"></p>`;
-        content.querySelectorAll("[data-file]").forEach((button) => {
-          const file = msg.attachments.find((item) => String(item.id) === button.dataset.file);
-          button.addEventListener("click", () => fetchAttachment(button, msg, file, turn));
-        });
-        if (!readIds.has(msg.id) && items.find((item) => item.id === msg.id)?.unread !== false) {
+        if (!current()) return;
+        const subject = msg.subject || "(No subject)";
+        const unread = !readIds.has(msg.id) && (msg.unread ?? items.find((item) => item.id === msg.id)?.unread ?? true);
+        const status = UI.statusChip(unread ? "Unread" : "Read", unread ? "waiting" : "info");
+        const facts = [["From", escapeHtml(msg.from_addr || "")], ["To", escapeHtml(msg.recipients.join(", "))],
+          ["Sent", UI.dateTime(msg.sent_at)]];
+        const attachments = msg.attachments || [];
+        const files = attachments.length ? UI.decisionBar({ label: "Attachment actions",
+          fields: `<label class="field">Attachment<select data-inbox-file>${attachments.map((file, index) =>
+            `<option value="${index}">${escapeHtml(file.filename)}</option>`).join("")}</select></label>`,
+          actions: '<button type="button" class="btn btn-sm" data-action="preview">Preview</button><button type="button" class="btn btn-sm" data-action="download">Download</button>',
+        }) : "";
+        const preview = '<div data-attachment-preview class="inbox-preview"></div><p data-attachment-status role="status"></p>';
+        const message = this.body(msg.body_text, msg.body_html) + '<p data-read-status role="status"></p>';
+        const activity = [{ title: "Email sent", date: msg.sent_at }];
+        if (full) {
+          surface.innerHTML = UI.objectHeader({ title: subject, status, facets: facts,
+            actions: `<a href="${escapeHtml(backHref)}" class="btn">${escapeHtml(backLabel)}</a>` }) +
+            `<div class="doc-layout u-mt-3"><div class="doc-main">${UI.card({ body: message + preview })}</div>
+              <aside class="doc-side">${UI.card({ title: "Attachments", body: files || UI.recordEmpty("No attachments.") })}
+              ${UI.card({ title: "Activity", body: UI.timeline(activity) })}</aside></div>`;
+        } else if (legacy) {
+          surface.querySelector(".inbox-reader-content").innerHTML = UI.facets(facts) + message + preview + files;
+        } else {
+          UI.refreshPanel(panel, { id: "inboxReader", title: subject, status, facets: facts,
+            href: recordHref?.(msg.id),
+            body: message + preview + UI.formSection("Activity", UI.timeline(activity)),
+            footer: files });
+        }
+        const heading = surface.querySelector(full ? "h1" : "h2");
+        heading.innerHTML = UI.documentText(subject);
+        const picker = surface.querySelector("[data-inbox-file]");
+        if (picker) {
+          const previewButton = surface.querySelector('[data-action="preview"]');
+          const sync = () => { previewButton.hidden = !attachments[Number(picker.value)]?.previewable; };
+          picker.addEventListener("change", () => {
+            revokePreview();
+            surface.querySelector("[data-attachment-preview]").replaceChildren();
+            surface.querySelector("[data-attachment-status]").textContent = "";
+            sync();
+          });
+          sync();
+          surface.querySelectorAll("[data-action]").forEach((button) => button.addEventListener("click", () =>
+            fetchAttachment(button, surface, msg, attachments[Number(picker.value)], turn)));
+        }
+        if (unread) {
           try {
             await request(`${path}/${id}/read`, { method: "POST" });
             if (disposed) return;
@@ -223,16 +254,19 @@ const Inbox = {
             const row = list.querySelector(`[data-email="${msg.id}"]`);
             row?.removeAttribute("data-unread");
             row?.querySelector(".inbox-unread")?.remove();
-          } catch {
-            if (!disposed && panel.open && turn === opened) {
-              content.querySelector("[data-read-status]").textContent = "This email could not be marked as read.";
+            if (current()) {
+              surface.querySelector(".suite-heading .pill")?.replaceWith(document.createRange().createContextualFragment(UI.statusChip("Read", "info")));
+              if (recordHref) UI.actionToast({ outcome: "Email marked as read", href: recordHref(msg.id) });
             }
+          } catch {
+            if (current()) surface.querySelector("[data-read-status]").textContent = "This email could not be marked as read.";
           }
         }
       } catch {
-        if (!disposed && panel.open && turn === opened) {
-          content.innerHTML = UI.errorState({ title: "Email could not open", text: "Close the email and try again." });
-        }
+        if (current()) (full ? surface : surface.querySelector(".inbox-reader-content, .suite-side-body")).innerHTML = UI.errorState({
+          title: "Email could not open", text: "Return to the email list and try again.",
+          action: full ? '<a href="#/emails" class="btn">Back to emails</a>' : "",
+        });
       }
     };
 
@@ -252,14 +286,17 @@ const Inbox = {
     list.addEventListener("click", (event) => {
       if (event.target.closest("[data-retry]")) return load();
       const button = event.target.closest("[data-email]");
-      if (button) open(button.dataset.email);
+      if (button) open(button.dataset.email, button);
     });
-    load();
+    if (!full) load();
     if (firstId) open(firstId);
     return () => {
       searchFilter?.cancel();
       disposed = true;
-      if (panel.open) panel.close();
+      if (panel?.open) {
+        UI.moveToasts(panel);
+        panel.close();
+      }
       resetPanel();
     };
   },

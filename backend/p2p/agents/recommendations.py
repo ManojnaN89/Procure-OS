@@ -127,6 +127,10 @@ def link_proposal(db: Session, rec_id: int, proposal_id: int) -> None:
     audit.record(db, audit.SYSTEM, "recommendation.link", "recommendation", rec_id, after={"proposal": proposal_id})
 
 
+def applied(db: Session, rec_id: int, result_ref: str) -> None:
+    _set(db, rec_id, "accepted", "recommendation.apply", audit.SYSTEM, decided_at=_now(db), decision_note=result_ref)
+
+
 def _set(db: Session, rec_id: int, status: str, action: str, actor: Actor, **cols: Any) -> None:
     sets = ", ".join(f"{k} = :{k}" for k in cols)
     db.execute(
@@ -302,11 +306,23 @@ def _card_why(rec: dict[str, Any], facts: list[dict[str, Any]]) -> dict[str, Any
 def card(
     db: Session, ctx: TenantContext, rec_id: int, *, lock: bool = False
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any] | None]:
-    from p2p.agents import ai_feed, capabilities  # noqa: PLC0415
+    from p2p.agents import advice_cards, ai_feed, capabilities  # noqa: PLC0415
+    from p2p.requests import reorder_cards  # noqa: PLC0415 - the producer builds on these records
 
     rec = get(db, rec_id, lock=lock)
+    if rec is not None and rec["kind"] == advice_cards.KIND:
+        from p2p.formulas.calendar import business_now  # noqa: PLC0415
+
+        if not advice_cards.can_read(db, ctx, rec, business_now()):
+            raise capabilities.AIError(404, "not_found", "Recommendation not found.")
+        return advice_cards.card(rec), rec, None
     subject = card_subject(db, rec) if rec else None
-    if rec is None or subject is None or not ai_feed.can_read(db, ctx.user_id, subject):
+    reorder = rec is not None and rec["kind"] == reorder_cards.KIND
+    if (
+        rec is None
+        or subject is None
+        or not (reorder_cards.can_read(db, ctx.user_id, rec) if reorder else ai_feed.can_read(db, ctx.user_id, subject))
+    ):
         raise capabilities.AIError(404, "not_found", "Recommendation not found")
     proposal = _card_proposal(db, rec)
     figures = rec["engine_figures"]
@@ -329,7 +345,7 @@ def card(
         ).scalar()
         if changed:
             status = "changed"
-    allowed = _may_decide(db, ctx, rec, subject, proposal)
+    allowed = status == "pending" if reorder else _may_decide(db, ctx, rec, subject, proposal)
     fields = {
         "ai_forecast": [{"name": "qty", "type": "decimal", "options": None}],
         "path_case": [{"name": "path", "type": "choice", "options": ["A", "B"]}],

@@ -22,17 +22,22 @@ const ExceptionsView = {
     this.approvalsPage = menu?.key === "approvals";
     this.kind = params.kind || "";
     this.mine = params.mine == null ? !this.failedJobs : params.mine === "true";
+    this.listHref = window.location.hash || "#/exceptions";
     this.all = [];
     this.rows = [];
+    this.tableBinding = null;
     container.innerHTML = `
       <div class="page-header page-header-row"><h1>${this.failedJobs ? "Failed jobs" : "Exceptions"}</h1>
-        <div class="page-actions"><a class="btn" href="#/decisions">Decisions</a></div></div>
+        ${this.approvalsPage ? UI.pageActions('<a class="btn" href="#/decisions">Approval Inbox</a>') : ""}</div>
       ${this.approvalsPage ? `<div class="dash-kit" data-approval-exceptions>${UI.skeletonRows(2, "Loading decisions")}</div>` : ""}
       <section class="card u-mt-3" id="excCard">
         <div class="card-head"><div><h2 class="card-title">Open cases</h2><p class="card-sub" id="excSummary"></p></div>
           <label class="field"><span class="sr-only">Search cases</span><input type="search" id="excSearch" placeholder="Search cases"></label>
         </div>
-        <div class="card-body" id="excFilters"><div id="excScope"></div><div id="excKinds" class="u-mt-2"></div></div>
+        <div class="card-body" id="excFilters">
+          <label class="u-row"><input type="checkbox" id="excMine"${this.mine ? " checked" : ""}> Mine</label>
+          <div id="excKinds" class="u-mt-2"></div>
+        </div>
         <div id="excList">${UI.skeletonRows(6, "Loading exceptions")}</div>
       </section>`;
     const card = container.querySelector("#excCard");
@@ -44,8 +49,8 @@ const ExceptionsView = {
       Router.rememberFilters({ excSearch: value || null });
       this.tableBinding?.search(value);
     });
-    UI.bindFilterChips(card.querySelector("#excScope"), (key) => {
-      this.mine = key === "mine";
+    card.querySelector("#excMine").addEventListener("change", (event) => {
+      this.mine = event.target.checked;
       Router.rememberFilters({ mine: String(this.mine) });
       this.apply();
     });
@@ -55,8 +60,13 @@ const ExceptionsView = {
       this.apply();
     });
     if (this.approvalsPage) container.querySelector("[data-approval-exceptions]").onclick = (event) =>
-      DashKit.preview(event, container);
+      DashKit.preview(event, container, { onDecision: () => void this.load() });
     await this.load();
+    if (this.failedJobs && params.taskId && card.isConnected) {
+      const job = this.all.find((row) => row.kind === "job_failed" && String(row.task_id) === String(params.taskId));
+      if (job) this.preview(card, job);
+      else card.insertAdjacentHTML("afterbegin", UI.recordEmpty("This job is no longer waiting for review."));
+    }
   },
 
   async load() {
@@ -70,7 +80,7 @@ const ExceptionsView = {
         context: queue.items.length || !queue.error ? plural(queue.items.length, "decision") : "",
         body: DashKit.workList({ rows: queue.items.map((item) => ({ record: item.record, item: item.doc?.title,
           badge: item.kind_label, reason: item.detail || item.what, owner: item.owner,
-          amount: item.value == null ? "" : DashKit.inr(DashKit.paise(item.value)),
+          decisionId: item.identity, amount: item.value == null ? "" : DashKit.inr(DashKit.paise(item.value)),
           href: item.link?.startsWith("#/") ? item.link : "#/decisions", action: "Review decision" })),
           error: queue.error, empty: "No decisions are waiting for you" }) });
     });
@@ -78,8 +88,8 @@ const ExceptionsView = {
     try {
       data = await API.getJSON("/api/exceptions");
     } catch (error) {
-      if (box) box.innerHTML = error && error.status === 403
-        ? UI.noAccess({ what: "the exceptions", error })
+      if (box.isConnected) box.innerHTML = error && error.status === 403
+        ? UI.noAccess({ what: "the exceptions" })
         : UI.errorState({ title: "The exceptions could not load", text: "Reload the page to try again." });
       return;
     }
@@ -89,11 +99,12 @@ const ExceptionsView = {
       if (!box.isConnected) return;
       const decisions = new Set(queue.items.map((item) => item.link));
       const decisionCases = new Set(["approval", "invoice_authorise", "invoice_approve", "proposal"]);
-      data = { ...data, rows: (data.rows || []).filter((row) => !decisionCases.has(row.kind) && !decisions.has(row.link)) };
+      data = { ...data, rows: (data.rows || []).filter((row) => !decisions.has(row.link) &&
+        (queue.error || !decisionCases.has(row.kind))) };
     }
     this.all = data.rows || [];
     this.asOf = data.as_of;
-    if (this.kind && !this.all.some((row) => row.kind === this.kind)) this.kind = "";
+    this.kinds = data.kinds || [];
     this.tiles();
     this.apply();
   },
@@ -101,7 +112,6 @@ const ExceptionsView = {
   apply() {
     const box = document.getElementById("excList");
     if (!box) return;
-    box.closest(".card").querySelector("[data-record-preview]")?.remove();
     this.rows = this.all.filter((row) => (!this.kind || row.kind === this.kind) && (!this.mine || row.mine))
       .sort((a, b) => this.order(a, b));
     document.getElementById("excSummary").textContent = plural(this.rows.length, "case");
@@ -152,10 +162,10 @@ const ExceptionsView = {
       entry.count += 1;
       counts.set(row.kind, entry);
     }
-    document.getElementById("excScope").innerHTML = UI.filterChips({ label: "Assignment", items: [
-      { key: "mine", label: "Mine", count: this.all.filter((row) => row.mine).length, active: this.mine },
-      { key: "all", label: "All", count: this.all.length, active: !this.mine },
-    ] });
+    if (this.kind && !counts.has(this.kind)) {
+      const selected = this.kinds.find((kind) => kind.key === this.kind);
+      if (selected) counts.set(selected.key, { label: selected.title, count: 0 });
+    }
     document.getElementById("excKinds").innerHTML = UI.filterChips({ label: "Case type", items: [
       { key: "", label: "All types", count: this.all.length, active: !this.kind },
       ...[...counts].map(([key, entry]) => ({ key, ...entry, active: this.kind === key })),
@@ -167,208 +177,235 @@ const ExceptionsView = {
       this.isToday(row) ? UI.statusChip("Due today", "waiting") : UI.statusChip("Open", "info");
   },
 
+  owner(row) {
+    return DashKit.person(row.case?.assignee_name) || DashKit.person(row.owner) || "Unassigned";
+  },
+
+  recordLink(row) {
+    const path = /^#\/([^/?]+)/.exec(row.link || "")?.[1];
+    if (!path || path === "exceptions" || Router.resolve?.(row.link)?.restricted) return "";
+    const catalog = document.getElementById("navCatalog")?.content;
+    const route = [...(catalog?.querySelectorAll("[data-route]") || [])].find((item) => item.dataset.route === path);
+    if (Nav.permits(route?.dataset.needs)) return row.link;
+    return "";
+  },
+
   table() {
     const columns = [
       { key: "case", label: "Case", width: 200 },
       { key: "status", label: "Status", width: 94 },
-      { key: "reason", label: "Reason" },
-      { key: "owner", label: "Owner", width: 125 },
+      { key: "owner", label: "Owner" },
       { key: "due", label: "Due", width: 102 },
-      { key: "age", label: "Age", numeric: true, width: 58 },
-      { key: "amount", label: "Amount", numeric: true, width: 112 },
-      { key: "actions", label: "", sort: false, width: 148 },
+      { key: "actions", label: "", sort: false, width: 118 },
     ];
     const rows = this.rows.map((row, index) => ({
       key: index,
-      values: { case: row.kind_title, due: this.dueDate(row), age: row.age_days, amount: row.amount },
+      values: { case: row.kind_title, due: this.dueDate(row) },
       cells: {
         case: UI.recordButton(row.kind_title, row.ref),
         status: this.status(row),
-        reason: UI.tableText(DashKit.text(row.reason, { wholeMoney: true })),
-        owner: UI.tableText(row.case?.assignee_name || row.owner),
+        owner: UI.tableText(this.owner(row)),
         due: this.dueCell(row),
-        age: row.age_days == null ? "&mdash;" : UI.tableText(row.age_days, "num"),
-        amount: UI.tableText(UI.wholeMoney(row.amount), "num"),
-        actions: (row.link ? `<a class="btn btn-sm btn-ghost" href="${this.esc(row.link)}">Open record</a>` : "") +
-          (row.mine && row.case?.task_id ? '<button type="button" class="icon-btn" data-row-open aria-label="More actions"><i class="ti ti-dots" aria-hidden="true"></i></button>' : ""),
+        actions: '<button type="button" class="btn btn-sm btn-ghost" data-row-open>Review case</button>',
       },
     }));
-    return UI.dataTable({ label: "Open cases", columns, rows, minWidth: 990, open: true, empty: "No matching cases" });
+    return UI.dataTable({ label: "Open cases", columns, rows, minWidth: 610, open: true, empty: "No matching cases" });
   },
 
-  preview(host, row, opener) {
+  previewOptions(row, result) {
     const c = row.case || {};
-    const canAct = row.mine && c.task_id;
-    const task = this.esc(c.task_id);
-    const primary = row.kind === "job_failed" ? `<button type="button" class="btn btn-primary" data-requeue="${task}">Run again</button>` :
-      `<button type="button" class="btn btn-primary" data-recheck="${task}">Check again</button>`;
-    const more = `<details class="suite-case-actions"><summary><i class="ti ti-dots" aria-hidden="true"></i> More actions</summary><div class="btn-row">
-      <button type="button" class="btn btn-sm" data-reassign="${task}">Reassign</button>
-      ${row.kind === "job_failed" ? `<button type="button" class="btn btn-sm" data-recheck="${task}">Check again</button>` : ""}
-      ${c.outcomes ? `<button type="button" class="btn btn-sm" data-close="${task}">Close case</button>` : ""}
-      ${row.kind === "email_failed" ? `<button type="button" class="btn btn-sm" data-close-email="${task}">Close email case</button>` : ""}
-    </div></details>`;
-    const panel = UI.openPreview(host, { id: "excRecord", title: row.kind_title, number: row.ref, status: this.status(row), href: row.link,
-      facets: [["Owner", this.esc(c.assignee_name || row.owner)], ["Role", c.assignee_name ? this.esc(row.owner) : ""],
-        ["Due", this.dueCell(row)], ["Age", row.age_days == null ? "" : this.esc(plural(row.age_days, "working day"))],
-        ["Amount", UI.money(row.amount, true)], ["Next step", this.esc(UI.displayText(row.next_step))]],
-      body: UI.whyDrawer(this.esc(DashKit.text(row.reason))) + '<div data-exc-form></div>',
-      footer: canAct ? `<div class="btn-row">${primary}${more}</div><div class="u-danger u-text-sm exc-row-error" role="status"></div>` : "",
-    }, { opener });
-    if (!canAct) return;
-    panel.querySelector("[data-close]")?.addEventListener("click", (event) => this.closeForm(event.currentTarget, row));
-    panel.querySelector("[data-recheck]")?.addEventListener("click", (event) => this.recheck(event.currentTarget));
-    panel.querySelector("[data-reassign]").addEventListener("click", (event) => this.reassignForm(event.currentTarget));
-    panel.querySelector("[data-requeue]")?.addEventListener("click", async (event) => {
-      const b = event.currentTarget;
-      const res = await this.send(b, `/api/cases/${encodeURIComponent(b.dataset.requeue)}/requeue`, {});
-      if (!res.ok) { this.say(b, res.detail || "The job was not run again."); return; }
-      UI.toast("The job was run again.", "success");
-      await this.load();
-    });
-    panel.querySelector("[data-close-email]")?.addEventListener("click", (event) => this.closeEmailForm(event.currentTarget));
+    const task = this.esc(c.task_id || row.task_id);
+    const job = c.job;
+    const isJob = row.kind === "job_failed";
+    const retry = isJob && (!job || job.status === "failed") && Auth.can("admin.settings");
+    const closeAction = c.outcomes ? "close" : row.kind === "email_failed" ? "email" : "";
+    const button = (key, label, primary = false) =>
+      `<button type="button" class="btn${primary ? " btn-primary" : ""}" data-case-action="${key}" data-task="${task}">${label}</button>`;
+    const canAct = row.mine && task && !result;
+    const actions = canAct ? [
+      retry && button("requeue", "Run again", true),
+      closeAction && button(closeAction, "Close case", !retry),
+      button("recheck", "Check again", !retry && !closeAction),
+      button("reassign", "Reassign"),
+    ].filter(Boolean).join("") : "";
+    return {
+      id: "excRecord", title: job?.title || row.kind_title, number: row.ref,
+      href: isJob ? "" : this.recordLink(row),
+      owner: result?.owner || this.owner(row), amount: row.amount == null ? "" : UI.money(row.amount, true),
+      nextStep: result?.message || UI.displayText(row.next_step),
+      status: result ? UI.statusChip(result.status, result.status === "Resolved" ? "done" : "info") : this.status(row),
+      facets: [["Due", result?.due ? UI.date(result.due) : this.dueCell(row)],
+        ["Open for", row.age_days == null ? "" : this.esc(plural(row.age_days, "working day"))]],
+      ...(!isJob ? {
+        items: "", insight: UI.insight({ summary: DashKit.text(row.reason) }),
+        activity: [{ title: "Case opened", date: row.since, detail: row.kind_title },
+          ...(result ? [{ title: result.status, detail: result.message }] : [])],
+      } : {}),
+      body: (isJob ? UI.formSection("Job details", UI.facts([
+        ["Status", this.esc(result?.status === "Queued" ? result.status : Terms.plain(job?.status || "failed"))],
+        ["Attempts", this.esc(job?.attempts ?? "")],
+      ]) + UI.recordEmpty(result?.status === "Queued" ? result.message : row.reason)) : "") + '<div data-exc-form></div>',
+      footer: actions ? UI.decisionBar({ actions, note: '<span class="u-danger exc-row-error" role="status"></span>' }) : "",
+    };
   },
 
-  /** One write: the button is disabled while it runs and comes back after, whatever the answer. */
+  preview(host, row, opener, onUpdate) {
+    const options = this.previewOptions(row);
+    const panel = UI.openPreview(host, options, { opener });
+    panel.onCaseUpdate = onUpdate;
+    panel.addEventListener("click", async (event) => {
+      const button = event.target.closest("[data-case-action]");
+      if (!button) return;
+      const action = button.dataset.caseAction;
+      if (["reassign", "close", "email"].includes(action)) {
+        await this.caseForm(button, row);
+        return;
+      }
+      const retry = action === "requeue";
+      const res = await this.send(button, `/api/cases/${encodeURIComponent(button.dataset.task)}/${action}`, {});
+      if (!res.ok) {
+        this.say(button, res.detail || (retry ? "The job could not be queued." : "The case is still open."));
+        return;
+      }
+      await this.finish(button, row, retry ? {
+        status: "Queued", message: "The job is in the processing queue.", href: "#/audit-jobs/failed-jobs",
+      } : { status: "Resolved", message: "The case was removed from Open cases." });
+    });
+    const no = row.ref?.match(UI.documentPattern())?.[0];
+    if (row.kind !== "job_failed" && no && !no.startsWith("SC-") && Auth.can("track.view")) {
+      void TrackView.previewData(no).then((data) => {
+        if (!panel.isConnected || panel.querySelector("[data-exc-form]").children.length || panel.dataset.caseResult ||
+            panel.querySelector(".suite-side button:disabled")) return;
+        panel.caseDetails = data;
+        UI.refreshPanel(panel, { ...options, items: data.items, activity: [...options.activity, ...data.activity],
+          facets: [...options.facets, ...(data.facets || [])], insight: data.insight || options.insight });
+        TrackView.bindItems(panel);
+      }).catch((error) => {
+        if (panel.isConnected && !panel.querySelector("[data-exc-form]").children.length && !panel.dataset.caseResult) {
+          panel.querySelector("[data-exc-form]").innerHTML = UI.recordEmpty(error?.status === 403
+            ? "Document details are restricted." : "Document details could not load.");
+        }
+      });
+    }
+  },
+
   async send(button, url, body) {
-    button.disabled = true;
+    const form = button.closest(".suite-side")?.querySelector("[data-exc-actions]");
+    const controls = form ? [...form.querySelectorAll("button")] :
+      [...button.closest(".suite-side").querySelectorAll("[data-case-action]")];
+    controls.forEach((control) => { control.disabled = true; });
     try {
       const res = await API.postJSON(url, body);
-      const detail = res.data && typeof res.data.detail === "string" ? res.data.detail : "";
-      return { ok: res.ok, detail };
+      return { ...res, detail: typeof res.data?.detail === "string" ? res.data.detail : "" };
     } catch {
-      return { ok: false, detail: "" };
+      return { ok: false };
     } finally {
-      button.disabled = false;
+      controls.forEach((control) => { control.disabled = false; });
     }
   },
 
   say(button, text) {
     const box = button.closest(".suite-side")?.querySelector(".exc-row-error");
     if (box) box.textContent = text;
-    else UI.toast(text, "warning");
+    else UI.toast(text, "error");
   },
 
-  formRow(button, html) {
+  async finish(button, row, result) {
+    const panel = button.closest(".suite-side");
+    const destination = result.href || this.recordLink(row) || window.location.hash || this.listHref;
+    UI.actionToast({ number: row.ref, outcome: result.status.toLowerCase(), detail: result.message, href: destination });
+    if (!panel?.isConnected) return;
+    panel.dataset.caseResult = "true";
+    const options = this.previewOptions(row, result);
+    const details = panel.caseDetails;
+    UI.refreshPanel(panel, details ? { ...options, items: details.items,
+      activity: [...details.activity, ...options.activity], insight: details.insight || options.insight,
+      facets: [...options.facets, ...(details.facets || [])],
+    } : options);
+    TrackView.bindItems(panel);
+    if (panel.onCaseUpdate) await panel.onCaseUpdate(result);
+    else await this.load();
+  },
+
+  async caseForm(button, row) {
+    const action = button.dataset.caseAction;
+    const task = encodeURIComponent(button.dataset.task);
+    const reassign = action === "reassign";
+    const email = action === "email";
+    let candidates = [];
+    if (reassign) {
+      button.disabled = true;
+      try {
+        candidates = await API.getJSON(`/api/cases/${task}/candidates`);
+      } catch {
+        this.say(button, "The people who may take this case could not load. Try again.");
+        return;
+      } finally {
+        button.disabled = false;
+      }
+      if (!button.isConnected) return;
+      if (!candidates.length) {
+        this.say(button, "Nobody else may take this case.");
+        return;
+      }
+    }
     const dialog = button.closest(".suite-side");
     const host = dialog.querySelector("[data-exc-form]");
-    host.innerHTML = UI.formSection("", html);
-    dialog.querySelector(".suite-side-foot").hidden = true;
-    const form = host.firstElementChild;
-    form.querySelector("select, input")?.focus();
-    form.querySelector("button[id$='Cancel']")?.addEventListener("click", () => {
-      dialog.querySelector(".suite-side-foot").hidden = false;
-      button.focus();
-    });
-    return form;
-  },
-
-  async recheck(button) {
-    const res = await this.send(button, `/api/cases/${encodeURIComponent(button.dataset.recheck)}/recheck`, {});
-    if (!res.ok) { this.say(button, res.detail || "The check was refused: the case is still stuck."); return; }
-    UI.toast("The case is resolved.", "success");
-    await this.load();
-  },
-
-  async reassignForm(button) {
-    let candidates;
-    button.disabled = true;
-    try {
-      candidates = await API.getJSON(`/api/cases/${encodeURIComponent(button.dataset.reassign)}/candidates`);
-    } catch {
-      this.say(button, "The people who may take this case could not load. Try again.");
-      return;
-    } finally {
-      button.disabled = false;
-    }
-    if (!button.isConnected) return;
-    if (!candidates.length) {
-      this.say(button, "Nobody else may take this case.");
-      return;
-    }
-    const panel = this.formRow(button, `
-      <div class="card-title">Move this case</div>
-      <div class="u-row u-mt-2">
-        <label class="field"><span class="sr-only">Person</span>
-          <select id="excTo">${candidates.map((p) => `<option value="${this.esc(p.user_id)}">${this.esc(p.name)}</option>`).join("")}</select>
-        </label>
-        <label class="field"><span class="sr-only">Why it is moving</span>
-          <input id="excWhy" class="u-w-input-lg" placeholder="Why is it moving? (required)">
-        </label>
-        <button type="button" class="btn btn-primary btn-sm" id="excReassign">Reassign</button>
-        <button type="button" class="btn btn-sm" id="excReassignCancel">Cancel</button>
-      </div>
-      <div id="excReErr" class="u-danger u-text-sm u-mt-2" role="status"></div>`);
-    panel.querySelector("#excReassignCancel")?.addEventListener("click", () => panel.remove());
-    panel.querySelector("#excReassign")?.addEventListener("click", async (e) => {
-      const reason = panel.querySelector("#excWhy").value.trim();
-      if (!reason) { panel.querySelector("#excReErr").textContent = "Say why the case is moving."; return; }
-      const done = await this.send(e.currentTarget, `/api/cases/${encodeURIComponent(button.dataset.reassign)}/reassign`, {
-        to: panel.querySelector("#excTo").value,
-        reason,
-      });
-      if (!done.ok) { panel.querySelector("#excReErr").textContent = done.detail || "The case was not moved."; return; }
-      UI.toast("The case was moved.", "success");
-      await this.load();
-    });
-  },
-
-  closeEmailForm(button) {
-    const panel = this.formRow(button, `
-      <div class="card-title">Close an email that could not be sent</div>
-      <div class="u-row">
-        <label class="field"><span class="sr-only">What was done instead</span>
-          <input id="excNote" class="u-w-input-lg" placeholder="What was done instead? (required)">
-        </label>
-        <button type="button" class="btn btn-primary btn-sm" id="excCloseEmail">Close case</button>
-        <button type="button" class="btn btn-sm" id="excCloseEmailCancel">Cancel</button>
-      </div>
-      <div id="excEmErr" class="u-danger u-text-sm u-mt-2" role="status"></div>`);
-    panel.querySelector("#excCloseEmailCancel")?.addEventListener("click", () => panel.remove());
-    panel.querySelector("#excCloseEmail")?.addEventListener("click", async (e) => {
-      const note = panel.querySelector("#excNote").value.trim();
-      if (!note) { panel.querySelector("#excEmErr").textContent = "Say what was done instead."; return; }
-      const res = await this.send(e.currentTarget, `/api/cases/${encodeURIComponent(button.dataset.closeEmail)}/close`, {
-        outcome: "handled_otherwise",
-        note,
-      });
-      if (!res.ok) { panel.querySelector("#excEmErr").textContent = res.detail || "The case was not closed."; return; }
-      UI.toast("The case is closed.", "success");
-      await this.load();
-    });
-  },
-
-  // A case for a person (a change in the ERP's demand, supply promised too late): say what was done, then it is closed.
-  closeForm(button, row) {
-    if (!row || !row.case) return;
+    const footer = dialog.querySelector(".suite-side-foot");
+    const original = footer.querySelector(".decision-bar");
     const words = {
       reduced: "Order reduced", cancelled: "Order cancelled", kept_for_stock: "Kept for stock",
-      expedited: "Supplier asked to deliver earlier", not_possible: "Not possible", returned_to_stock: "Returned to stock",
+      expedited: "Supplier asked to deliver earlier", not_possible: "Earlier delivery unavailable", returned_to_stock: "Returned to stock",
       kept_for_production: "Kept for production", accepted_late: "Accepted late", bought_elsewhere: "Bought elsewhere",
     };
-    const needs = (row.case.note_needed || []).map((o) => (words[o] || o).toLowerCase()).join(" or ");
-    const panel = this.formRow(button, `
-      <div class="card-title">Close ${this.esc(row.ref)}</div>
-      <div class="u-row u-mt-2">
-        <label class="field"><span class="sr-only">What was done</span>
-          <select id="excOutcome" aria-label="What was done">${(row.case.outcomes || []).map((o) => `<option value="${this.esc(o)}">${this.esc(words[o] || o)}</option>`).join("")}</select>
-        </label>
-        <label class="field"><span class="sr-only">Note</span>
-          <input id="excNote" class="u-w-input-lg" placeholder="Note${needs ? ` (needed for ${needs})` : ""}">
-        </label>
-        <button type="button" class="btn btn-primary btn-sm" id="excSave">Close case</button>
-        <button type="button" class="btn btn-sm" id="excSaveCancel">Cancel</button>
-      </div>
-      <div id="excErr" class="u-danger u-text-sm u-mt-2" role="status"></div>`);
-    panel.querySelector("#excSaveCancel")?.addEventListener("click", () => panel.remove());
-    panel.querySelector("#excSave")?.addEventListener("click", async (e) => {
-      const res = await this.send(e.currentTarget, row.case.close_url || `/api/demand/cases/${encodeURIComponent(row.case.task_id)}/close`, {
-        outcome: panel.querySelector("#excOutcome").value,
-        note: panel.querySelector("#excNote").value,
-      });
-      if (!res.ok) { panel.querySelector("#excErr").textContent = res.detail || "The case was not closed."; return; }
-      UI.toast("The case is closed.", "success");
-      await this.load();
-    });
+    const label = reassign ? "Reassign" : "Close case";
+    const options = (row.case.note_needed || []).map((key) => words[key] || key.replaceAll("_", " ").toLowerCase());
+    const fields = reassign ? `<label>Person<select name="person" id="excTo">${candidates.map((person) =>
+      `<option value="${this.esc(person.user_id)}">${this.esc(person.name)}</option>`).join("")}</select></label>` : email ? "" :
+      `<label>Outcome<select name="outcome" id="excOutcome">${row.case.outcomes.map((key) =>
+        `<option value="${this.esc(key)}">${this.esc(words[key] || key.replaceAll("_", " "))}</option>`).join("")}</select></label>`;
+    host.innerHTML = UI.formSection(label, `<form id="excActionForm" class="form-grid">
+      ${fields}<label>${reassign ? "Reason" : email ? "How was the email handled?" : "Note"}
+        <input name="note" id="excNote"${reassign || email ? " required" : ""}></label>
+      ${options.length ? `<small>Note required for ${this.esc(options.join(", "))}.</small>` : ""}
+      <div class="u-danger u-text-sm" role="status"></div></form>`);
+    original.hidden = true;
+    footer.insertAdjacentHTML("afterbegin", `<div data-exc-actions>${UI.formActions({
+      primary: `<button type="submit" form="excActionForm" class="btn btn-primary">${label}</button>`,
+      secondary: '<button type="button" class="btn" data-case-cancel>Cancel</button>',
+    })}</div>`);
+    const controls = footer.querySelector("[data-exc-actions]");
+    const form = host.querySelector("form");
+    controls.querySelector("[data-case-cancel]").onclick = () => {
+      host.replaceChildren();
+      controls.remove();
+      original.hidden = false;
+      button.focus();
+    };
+    form.querySelector("select, input")?.focus();
+    form.onsubmit = async (event) => {
+      event.preventDefault();
+      const note = form.elements.note.value.trim();
+      const outcome = email ? "handled_otherwise" : form.elements.outcome?.value;
+      const required = reassign || email || (row.case.note_needed || []).includes(outcome);
+      UI.fieldError(form.elements.note, required && !note ? "Add a short explanation." : "");
+      if (required && !note) {
+        form.elements.note.focus();
+        return;
+      }
+      const url = reassign ? `/api/cases/${task}/reassign` : email ? `/api/cases/${task}/close` :
+        row.case.close_url || `/api/demand/cases/${task}/close`;
+      const to = form.elements.person;
+      const done = await this.send(controls.querySelector('[type="submit"]'), url,
+        reassign ? { to: to.value, reason: note } : { outcome, note });
+      if (!done.ok) {
+        form.querySelector("[role=status]").textContent = done.detail || "The case could not be updated. Try again.";
+        return;
+      }
+      const owner = to?.selectedOptions[0]?.textContent;
+      await this.finish(controls, row, reassign ? {
+        status: "Reassigned", owner, due: done.data?.due_at, message: `Assigned to ${owner}.`,
+      } : { status: "Resolved", message: "The case was removed from Open cases." });
+    };
   },
 };

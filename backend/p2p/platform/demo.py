@@ -41,6 +41,7 @@ from p2p.config import REPO_ROOT
 from p2p.formulas.calendar import business_now, business_today, today_is_pinned
 from p2p.formulas.orders import current_gst_rate
 from p2p.formulas.words import count
+from p2p.masters.bom_import import import_bom
 from p2p.masters.importer import ImportReport, import_masters
 from p2p.masters.supplier_status import ACTIVATION_ROLE
 from p2p.orders import dispatch, quotes
@@ -174,13 +175,21 @@ def dataset_for(tenant: str) -> Path | None:
 
 
 def ensure_dataset(dataset: Path, demo: DemoCompany) -> Path:
-    """Build a missing dataset or refresh a built-in dataset that predates its catalogue people."""
+    """Build a missing dataset or refresh a built-in dataset missing current catalogue records."""
     people_file = dataset / "master" / "user.csv"
     rebuild = not people_file.is_file()
     if not rebuild and dataset == demo.dataset:
         with people_file.open(encoding="utf-8-sig", newline="") as file:
             present = {row["code"] for row in csv.DictReader(file)}
         rebuild = any(person["code"] not in present for person in demo.data.get("people", []))
+        if demo.data.get("mrp", {}).get("use_input_boms") and not rebuild:
+            bom_file = dataset / "erp" / "bom.csv"
+            if bom_file.is_file():
+                with bom_file.open(encoding="utf-8-sig", newline="") as file:
+                    parents = {row["parent_item_code"] for row in csv.DictReader(file)}
+                rebuild = any(row[0] not in parents for row in demo.data["inputs"]["bom"]["rows"])
+            else:
+                rebuild = True
     if rebuild:
         problems = demo.build(dataset)
         if problems:
@@ -451,6 +460,11 @@ def reset_company(
             # the ERP-MRP demo: the company is built from the simulated ERP (item master, BOMs, stock, open POs and the
             # production plan), and is left ready for the planner's Run MRP. The plan is the ERP's, not a file upload.
             result.sync = sync_from_erp(db, slug, folder, erp_name=demo.erp_name, erp_system=demo.erp_system)
+        elif demo.data.get("mrp", {}).get("use_input_boms"):
+            with (folder / "erp" / "bom.csv").open(encoding="utf-8-sig", newline="") as handle:
+                bills = import_bom(db, audit.SYSTEM, list(csv.DictReader(handle)))
+            if problem := next((reason for _, status, reason in bills.rows if status == "rejected"), None):
+                raise DemoError(f"The demo bill of materials could not be loaded: {problem}")
         if (
             not with_mrp
             and not with_order

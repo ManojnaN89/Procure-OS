@@ -290,7 +290,8 @@ const ItemsView = {
    * unless it is told which one; the screen asks for that same plant by name, so the label and the figure agree.
    */
   async place() {
-    if (this.plant !== undefined) return this.plant;
+    if (this.plantUser === Auth.me && this.plant !== undefined) return this.plant;
+    this.plantUser = Auth.me;
     try {
       const rows = await API.getJSON("/api/masters/locations");
       this.plant = (Array.isArray(rows) ? rows : []).find((row) => String(row.type || "").toLowerCase() === "plant") || null;
@@ -417,14 +418,13 @@ const ItemsView = {
 
   preview(item, opener) {
     const host = document.querySelector("[data-item-preview]");
-    const panel = UI.openPreview(host, {
+    UI.openPreview(host, {
       id: "item-preview", title: Master.name(item.name, item.code, "Item"), number: item.code, status: Master.badge(item.make_or_buy),
       href: "#/items/" + encodeURIComponent(item.code),
       facets: [["Category", Master.esc(this.category(item))], ["On hand", this.measured(item.on_hand, item.base_uom)]],
-      body: this.itemCard(item) + this.planningCard(item),
+      items: this.itemFacts(item), body: this.planningCard(item),
+      footer: this.hasBom(item) ? `<a class="btn" href="#/boms/${encodeURIComponent(item.code)}">Open bill of materials</a>` : "",
     }, { opener });
-    if (this.hasBom(item)) panel.querySelector(".suite-side-body").insertAdjacentHTML("beforeend",
-      `<a class="btn" href="#/boms/${encodeURIComponent(item.code)}">Open bill of materials</a>`);
   },
 
   exportPage() {
@@ -444,6 +444,7 @@ const ItemsView = {
     link.href = url;
     link.download = "items.csv";
     link.click();
+    UI.actionToast({ outcome: "Item list downloaded", detail: plural(records.length, "item"), href: "#/items" });
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   },
 
@@ -584,9 +585,11 @@ const ItemsView = {
   },
 
   itemCard(item) {
-    return UI.card({
-      title: "Facts",
-      body: UI.facts([
+    return UI.card({ title: "Item details", body: this.itemFacts(item) });
+  },
+
+  itemFacts(item) {
+    return UI.facts([
         ["Item code", `<span class="doc-no">${Master.esc(item.code || "")}</span>`],
         ["Name", Master.esc(item.name || "")],
         ["Category", Master.esc(this.category(item)) + (item.category_code ? " " + UI.tableText(item.category_code, "cell-muted doc-no") : "")],
@@ -594,8 +597,7 @@ const ItemsView = {
         ["Base unit", Master.dash(UI.unit(item.base_uom))],
         ["Purchase unit", Master.dash(UI.unit(item.purchase_uom))],
         ["Description", Master.dash(item.description)],
-      ]),
-    });
+      ]);
   },
 
   /** Stock at the plant the rest of the screen reads: usable only, and said so. */
@@ -609,7 +611,7 @@ const ItemsView = {
         ["Safety stock", this.measured(item.safety_stock, unit)],
         ...this.planningFacts(item),
       ]),
-      actions: '<a class="btn btn-sm" href="#/inventory">Open stock</a>',
+      actions: Auth.can("stock.view", "replenishment.run") ? '<a class="btn btn-sm" href="#/inventory">Open stock</a>' : "",
     });
   },
 };

@@ -11,6 +11,11 @@ const AutomatedReportView = (() => {
     "supplier.remind": "Remind supplier", "delivery.remind": "Follow up delivery",
   };
   const subjects = { request: "requisitions", rfq: "rfqs", po: "purchase-orders" };
+  const subjectPermissions = {
+    request: ["request.view", "request.view_own", "request.create"],
+    rfq: ["rfq.create", "rfq.send", "po.approve"],
+    po: ["po.create", "po.send", "po.approve", "grn.create", "invoice.view"],
+  };
   const modes = ["Live", "Replay", "Trial"];
   const tabs = [["purchases", "Orders"], ["stops", "Stops"], ["time", "Time and value"]];
   const buyingStops = new Set([
@@ -174,7 +179,7 @@ const AutomatedReportView = (() => {
   }
 
   function issue(error, what) {
-    if (error?.status === 403) return UI.noAccess({ what, error });
+    if (error?.status === 403) return UI.noAccess({ what });
     return UI.errorState({ title: `Unable to load ${what}`, text: "Reload the page to try again." });
   }
 
@@ -219,18 +224,23 @@ const AutomatedReportView = (() => {
     }
   }
 
-  function why(row) {
-    return UI.whyDrawer(`<div data-auto-evidence data-auto-case="${esc(row.case_key)}" data-auto-action="${esc(row.action)}"
-      data-auto-at="${esc(row.occurred_at)}" data-auto-ref="${esc(row.subject_ref)}" data-auto-reason="${esc(row.reason_text)}"></div>`);
+  function decisionInsight(row) {
+    const triggered = row.actor === "service:autopilot" ? "Autopilot" : row.actor_name || "Purchasing workflow";
+    return UI.insight({ summary: [row.reason_text || "See the recorded evidence.", triggered, DashKit.dateTime(row.occurred_at)].join(" · "), details:
+      `<div data-auto-evidence data-auto-case="${esc(row.case_key)}" data-auto-action="${esc(row.action)}"
+        data-auto-at="${esc(row.occurred_at)}" data-auto-ref="${esc(row.subject_ref)}" data-auto-reason="${esc(row.reason_text)}"></div>` });
   }
 
   function bindEvidence(root, api) {
-    UI.bindWhy(root, (_, panel) => {
-      const target = panel.querySelector("[data-auto-evidence]");
-      if (!target) return;
-      const data = target.dataset;
-      void evidence(target, { case_key: data.autoCase, action: data.autoAction, occurred_at: data.autoAt,
-        subject_ref: data.autoRef, reason_text: data.autoReason }, api);
+    root.querySelectorAll("[data-auto-evidence]").forEach((target) => {
+      const insight = target.closest("details");
+      insight.addEventListener("toggle", () => {
+        if (!insight.open || target.dataset.loaded) return;
+        target.dataset.loaded = "true";
+        const data = target.dataset;
+        void evidence(target, { case_key: data.autoCase, action: data.autoAction, occurred_at: data.autoAt,
+          subject_ref: data.autoRef, reason_text: data.autoReason }, api);
+      });
     });
   }
 
@@ -244,14 +254,15 @@ const AutomatedReportView = (() => {
 
   function subjectHref(row) {
     const target = subjects[row.subject_type];
-    return target ? "#/" + target + "/" + encodeURIComponent(row.subject_ref) : "";
+    return target && Auth.can(...subjectPermissions[row.subject_type]) ? "#/" + target + "/" + encodeURIComponent(row.subject_ref) : "";
   }
 
   function loggedRow(row, trial, me) {
     return { record: row.subject_ref + (row.subject_type === "po" && row.subject_version ? " · v" + row.subject_version : ""),
       href: subjectHref(row), item: [actions[row.action], UI.placeName(row.location_code, row.location_name)].filter(Boolean).join(" · "),
       badge: trial ? "Would stop" : "Logged stop", tone: "info", at: row.occurred_at, priority: 3,
-      reason: [row.reason_text, row.next_action?.label, row.policy_revision == null ? "" : "Policy v" + row.policy_revision]
+      nextStep: row.next_action?.label,
+      reason: [row.reason_text, row.policy_revision == null ? "" : "Policy version " + row.policy_revision]
         .filter(Boolean).join(" · "), age: -1,
       owner: row.assignee_id != null && String(row.assignee_id) === String(me?.user_id) ? me.display_name : "", time: DashKit.dateTime(row.occurred_at),
       timeTitle: "First stop " + DashKit.dateTime(row.firstAt) + " · Last stop " + DashKit.dateTime(row.occurred_at), action: "Open record" };
@@ -264,9 +275,9 @@ const AutomatedReportView = (() => {
     const soon = !overdue && remaining != null && remaining <= 2;
     const age = row.age_days;
     return { record: row.ref, item: row.kind_title,
-      href: row.link.startsWith("#/") ? row.link : "#/exceptions", badge: overdue ? "Overdue" : "Open handoff",
+      href: ExceptionsView.recordLink(row), badge: overdue ? "Overdue" : "Open",
       tone: overdue ? "danger" : "info", priority: overdue ? 0 : soon ? 1 : 2, age: age ?? -1, at: row.since,
-      reason: [row.reason, row.next_step].filter(Boolean).join(" · "), owner: row.case?.assignee_name || row.owner,
+      reason: row.reason, nextStep: row.next_step, owner: row.case?.assignee_name || row.owner,
       time: overdue ? "Overdue" : due ? DashKit.date(due) : age == null ? "" : plural(age, "working day"),
       timeTone: overdue ? "danger" : soon ? "warning" : "neutral", timeTitle: due ? "Due " + DashKit.date(due) : "",
       action: "Review handoff" };
@@ -300,6 +311,7 @@ const AutomatedReportView = (() => {
     const form = filters.mode === "replay" ? "" : `<form class="dash-header-form" data-report-filters>
       ${UI.filterDateField({ label: "From", name: "from", value: filters.from })}
       ${UI.filterDateField({ label: "To", name: "to", value: filters.to, max: businessToday() })}
+      <label class="u-row"><input type="checkbox" name="mine" value="1"${filters.mine ? " checked" : ""}> Mine</label>
       <details${filters.supplier || filters.buyingRoute || filters.policy || filters.reason ? " open" : ""}>
       <summary class="dash-text-link">More filters</summary><div class="dash-header-form">
       ${select("plant", "Plant", locations.length ? locations : [...modeEntries.map((row) => row.location_code), ...(facts?.locations || [])])}
@@ -336,7 +348,7 @@ const AutomatedReportView = (() => {
       const [outcome, tone] = actionOutcome(row);
       const label = actions[row.action];
       return { key: index, values: { action: label, document: row.subject_ref, outcome, date: row.occurred_at },
-        cells: { action: UI.recordButton(label), document: UI.tableText(row.subject_ref, "doc-no cell-muted"),
+        cells: { action: UI.recordButton(label), document: UI.documentNumber(row.subject_ref),
           outcome: UI.statusChip(outcome, tone), date: UI.tableText(UI.date(row.occurred_at)) } };
     });
     return `<div data-auto-actions>${logError ? issue(logError, "Autopilot actions") : ""}
@@ -436,7 +448,7 @@ const AutomatedReportView = (() => {
     const dispatches = purchases.slice(0, fullPurchases ? purchases.length : 5).filter((row) => row.event);
     const evidenceSection = dispatches.length ? DashKit.section({ title: "Dispatch evidence",
       body: `<ul class="dash-work-list">${dispatches.map(({ event }) => `<li class="dash-list-foot">
-        <details><summary>${esc(event.subject_ref)} · ${esc(DashKit.dateTime(event.occurred_at))}</summary>${why(event)}</details></li>`).join("")}</ul>` }) : "";
+        <details><summary>${UI.documentNumber(event.subject_ref)} · ${esc(DashKit.dateTime(event.occurred_at))}</summary>${decisionInsight(event)}</details></li>`).join("")}</ul>` }) : "";
     const band = durationBands.find(([key]) => key === filters.days);
     const timeRows = durations.filter((row) => !band || band[2](row.days)).map((row) => ({
       record: row.subject_ref, item: row.doc.request_no, time: plural(row.days, "calendar day"),
@@ -453,12 +465,13 @@ const AutomatedReportView = (() => {
         empty: timeLoading ? "Loading requisition dates…" : "No orders have a linked requisition date in this period." }) });
     const plantsSection = DashKit.section({ title: "Order value by plant", controls: overviewLink,
       body: DashKit.workList({ error: orderError, rows: plants.map((plant) => ({ record: plural(plant.count, "order"),
-        item: UI.placeName(plant.code) || "Unassigned plant", amount: money(plantValue(plant)), href: plantLink(plant), action: "View orders" })),
+        item: UI.placeName(plant.code) || "Unassigned plant", amount: money(plantValue(plant)), href: plantLink(plant),
+        linkOnly: true, action: "View orders" })),
         empty: orderLoading ? "Loading order values…" : "No purchase order values in this period." }) });
     const touchless = kpi?.touchless?.pct != null ? DashKit.section({ title: "Touchless Requisitions",
       info: "Requisitions that reached an order without staff action, across all recorded dates.",
       body: DashKit.workList({ rows: [{ record: "Company-wide", item: plural(kpi.touchless.requests, "requisition"), time: kpi.touchless.pct + "%",
-        href: "#/requisitions", action: "View requisitions" }] }) }) : "";
+        href: Auth.can(...subjectPermissions.request) ? "#/requisitions" : "", linkOnly: true, action: "View requisitions" }] }) }) : "";
     let content;
     if (fullWork) content = slot(12, work);
     else if (fullPurchases) content = slot(12, purchaseSection) + (evidenceSection ? slot(12, evidenceSection) : "");
@@ -547,7 +560,10 @@ const AutomatedReportView = (() => {
       const form = head.querySelector("[data-report-filters]");
       if (!form) return;
       UI.bindFilters(form, {
-        panel: output, read: () => UI.readFilterRange(form, { start: "from", end: "to", display: true }),
+        panel: output, read: () => {
+          const values = UI.readFilterRange(form, { start: "from", end: "to", display: true });
+          return values && { ...values, mine: values.mine || "" };
+        },
         onChange: (next, state) => {
           Router.rememberFilters({ ...next, unassigned: null });
           return render(container, { ...params, ...Router.context.params, ...next, unassigned: "" }, state);
@@ -600,12 +616,30 @@ const AutomatedReportView = (() => {
         bindEvidence(output, api);
         if (table) UI.bindTable(table, { onOpen: (key, opener) => {
           const row = rendered.actionRows[Number(key)];
-          const preview = UI.openPreview(body, { id: "autoAction", title: actions[row.action], number: row.subject_ref, href: subjectHref(row),
+          if (!row) return;
+          const options = { id: "autoAction", title: actions[row.action], number: row.subject_ref, href: subjectHref(row),
             status: UI.statusChip(...actionOutcome(row)),
-            facets: [["Date", UI.date(row.occurred_at)], ["Next step", esc(row.next_action?.label)]],
-            body: why(row),
-          }, { opener });
+            owner: row.assignee_name || (String(row.assignee_id) === String(me?.user_id) ? me?.display_name : ""),
+            nextStep: row.next_action?.label || "Review recorded evidence",
+            amount: check(row, "over_limit_po")?.taxable == null ? "" : UI.money(check(row, "over_limit_po").taxable, true),
+            facets: [["Date", UI.date(row.occurred_at)], ["Plant", UI.placeText(row.location_code, row.location_name)]],
+            items: "", insight: decisionInsight(row),
+            activity: [{ title: actionOutcome(row)[0], date: row.occurred_at, detail: actions[row.action] }],
+          };
+          const preview = UI.openPreview(body, options, { opener });
           bindEvidence(preview, api);
+          if (!options.href || !Auth.can("track.view")) return;
+          void TrackView.previewData(row.subject_ref).then((data) => {
+            if (!preview.isConnected || preview.querySelector("details[open]")) return;
+            UI.refreshPanel(preview, { ...options, owner: options.owner || data.owner, amount: options.amount || data.amount,
+              facets: [...new Map([...(data.facets || []), ...options.facets])], items: data.items,
+              activity: data.activity.length ? data.activity : options.activity });
+            TrackView.bindItems(preview);
+            bindEvidence(preview, api);
+          }).catch((error) => {
+            if (preview.isConnected) preview.querySelector(".suite-side-body").insertAdjacentHTML("afterbegin",
+              UI.recordEmpty(error?.status === 403 ? "Document details are restricted." : "Document details could not load."));
+          });
         } });
       }
       function publish(next) {

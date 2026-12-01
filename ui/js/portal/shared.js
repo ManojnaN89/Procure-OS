@@ -86,6 +86,22 @@ const PortalUI = {
   preview(host, opener, options) {
     const panel = UI.openPreview(host, { id: "portal-preview", ...options }, { opener });
     this.bindTables(panel);
+    return panel;
+  },
+
+  recordPreview(host, opener, options, path, draw) {
+    const panel = this.preview(host, opener, { ...options, body: UI.skeletonRows(3, "Loading details") });
+    const refresh = async () => {
+      try {
+        const data = await (typeof path === "function" ? path() : PortalAPI.json(path));
+        if (panel.open) draw(panel, data, refresh);
+      } catch (error) {
+        if (panel.open) panel.querySelector(".suite-side-body").innerHTML = UI.errorState({
+          title: "Details could not load", text: this.error(error), compact: true,
+        });
+      }
+    };
+    return refresh();
   },
 
   error(error) {
@@ -108,7 +124,7 @@ const PortalUI = {
 
   notice() { return '<p class="portal-status" data-message role="status" aria-live="polite"></p>'; },
 
-  bind(form, action) {
+  bind(form, action, { uploadFeedback = true } = {}) {
     let busy = false;
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
@@ -129,7 +145,7 @@ const PortalUI = {
       const names = files.map((file) => file.name).join(", ");
       try {
         await action(data, button, notice);
-        if (names) UI.toast(`${names} uploaded`, "success");
+        if (names && uploadFeedback) UI.toast(`${names} uploaded`, "success");
       } catch (error) {
         if (form.isConnected) this.message(notice, this.error(error), true);
         if (names) UI.toast(`${names}: ${this.error(error)}`, "error");

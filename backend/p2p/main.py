@@ -3,7 +3,7 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 from fastapi import FastAPI, Request, Response
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -13,6 +13,7 @@ from p2p.platform import db_logins, logs, tenants
 from p2p.platform.admin_api import router as admin_router
 from p2p.platform.agent_api import router as agent_router
 from p2p.platform.ai_api import router as ai_router
+from p2p.platform.ai_models_api import router as ai_models_router
 from p2p.platform.approval_link_api import router as approval_link_router
 from p2p.platform.auth import router as auth_router
 from p2p.platform.autopilot_ai_api import router as autopilot_ai_router
@@ -130,6 +131,7 @@ app.include_router(trace_router)
 app.include_router(setup_router)
 app.include_router(buying_rules_router)
 app.include_router(autopilot_ai_router)
+app.include_router(ai_models_router)
 app.include_router(autopilot_router)
 app.include_router(autopilot_buying_router)
 app.include_router(autopilot_demand_router)
@@ -180,24 +182,14 @@ def health() -> dict[str, str]:
     return {"status": "ok", "database": db, "database_login": login}
 
 
-def mount_frontend(admin_dist: Path | None = None, ui_dir: Path | None = None) -> None:
-    """Serve the two web front ends from the API's own address.
-
-    /admin  is the React admin app (built into frontend/dist); /  is the main interface (ui/), which is plain files.
-    """
-    admin_dist = admin_dist or REPO_ROOT / "frontend" / "dist"
+def mount_frontend(ui_dir: Path | None = None) -> None:
+    """Serve the main app, including Configuration, from the API's own address."""
     ui_dir = ui_dir or REPO_ROOT / "ui"
-    admin_index = admin_dist / "index.html"
-    if admin_index.is_file():
-        app.mount("/admin/assets", StaticFiles(directory=admin_dist / "assets"), name="admin-assets")
 
-        @app.get("/admin", include_in_schema=False)
-        @app.get("/admin/{path:path}", include_in_schema=False)
-        def admin_app(path: str = "") -> FileResponse:
-            candidate = (admin_dist / path).resolve()
-            if path and candidate.is_file() and candidate.is_relative_to(admin_dist.resolve()):
-                return FileResponse(candidate)
-            return FileResponse(admin_index)
+    @app.get("/admin", include_in_schema=False)
+    @app.get("/admin/{path:path}", include_in_schema=False)
+    def admin_app(path: str = "") -> RedirectResponse:
+        return RedirectResponse("/#/configuration")
 
     if (ui_dir / "index.html").is_file():
         app.mount("/", StaticFiles(directory=ui_dir, html=True), name="ui")

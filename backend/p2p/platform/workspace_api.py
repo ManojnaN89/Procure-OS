@@ -7,7 +7,7 @@ nothing is written except by running the alert engine.
 from datetime import date
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
@@ -18,7 +18,16 @@ from p2p.formulas.kpis import BUCKETS, working_days_between
 from p2p.formulas.money import format_inr
 from p2p.formulas.words import count
 from p2p.invoices import runs
-from p2p.platform import alerts, control_tower, decisions, exception_cases, exceptions, reference, routing
+from p2p.platform import (
+    alerts,
+    control_tower,
+    decision_followup,
+    decisions,
+    exception_cases,
+    exceptions,
+    reference,
+    routing,
+)
 from p2p.platform.permissions import can_anywhere, reads, refused, require
 from p2p.platform.rows import rows as _rows
 from p2p.requests import drafts, replenishment
@@ -175,7 +184,7 @@ def _approver(db: Session, user_id: int, org: str | None) -> list[dict[str, Any]
         grouped.setdefault(p["action"], []).append(p)
     for action, (key, title) in titles.items():
         if action in grouped:
-            where = "#/rfqs" if action == "rfq.send" else "/admin/approvals"  # RFQs are confirmed from their list (D42)
+            where = "#/rfqs" if action == "rfq.send" else "#/decisions"  # RFQs are confirmed from their list (D42)
             if action == "payment_run.approve":
                 where = f"#/payments/{(grouped[action][0]['payload'] or {}).get('run_no', '')}"
             rows = [_row(str(p["id"]), p["summary"][:90], where) for p in grouped[action]]
@@ -524,14 +533,14 @@ def _admin(db: Session, today: date) -> list[dict[str, Any]]:
             _section(
                 key,
                 title,
-                "/admin/approvals",
+                "#/decisions",
                 [
                     _row(
                         str(p["id"]),
                         p["summary"][:90],
                         f"#/payments/{p['payload'].get('run_no')}"
                         if action == "payment_run.approve"
-                        else "/admin/approvals",
+                        else "#/decisions",
                         f"for a person who may: {autonomy.label(p['required_permission']).lower()}",
                     )
                     for p in found
@@ -680,6 +689,15 @@ def _approver_proposals_only(db: Session, user_id: int, role: str, roles: list[s
 def decisions_inbox(db: Db, ctx: Ctx) -> dict[str, Any]:
     """Everything waiting for a decision from this person, oldest first: approvals, proposals, awards, checks, services."""
     return decisions.inbox(db, ctx.user_id, business_today(), reference.calendar_for(db))
+
+
+@router.get("/decisions/mine", dependencies=[Depends(require("track.view"))])
+def decided_by_me(
+    db: Db, ctx: Ctx, limit: Annotated[int, Query(ge=1, le=50)] = 20, offset: Annotated[int, Query(ge=0)] = 0
+) -> dict[str, Any]:
+    """Actual decisions made by this login, with their current destination."""
+    items = decision_followup.mine(db, ctx.user_id, limit=limit + 1, offset=offset)
+    return {"items": items[:limit], "next_offset": offset + limit if len(items) > limit else None}
 
 
 @router.get("/control-tower", dependencies=[reads("control_tower")])

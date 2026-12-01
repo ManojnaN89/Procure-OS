@@ -41,6 +41,10 @@ def test_track_resolves_owned_documents_without_exposing_other_requests_or_tenan
     request = ledger.execute(text("select request_no from po_request where po_no = :no"), {"no": po_no}).scalar_one()
     ledger.execute(text("update request set requester = 'OBS-MINE' where no = :no"), {"no": request})
     ledger.execute(
+        text("update request_line set est_source = :source where request_no = :no"),
+        {"source": f"last price paid on {po_no}", "no": request},
+    )
+    ledger.execute(
         text(
             "insert into request (no, requester, ship_to_location, type, channel) "
             "values ('REQ/OBS/1', 'OBS-MINE', 'WH-BLR', 'goods', 'form')"
@@ -55,6 +59,9 @@ def test_track_resolves_owned_documents_without_exposing_other_requests_or_tenan
     order = next(stage for stage in tracked.json()["stages"] if stage["stage"] == "po")
     assert order["restricted"]
     assert order["items"] == [] and po_no not in tracked.text
+    document = client.get("/api/track", params={"no": request, "document": True}, headers=own)
+    assert document.status_code == 200 and document.json()["lines"][0]["price_basis"] == "Last price paid"
+    assert po_no not in document.text
     assert client.get("/api/track", params={"no": "REQ/OBS/1", "document": True}, headers=own).status_code == 200
     assert client.get(f"/api/track/{request}", headers=other).status_code == 404
     assert client.get("/api/search", params={"q": request}, headers=other).json() == []

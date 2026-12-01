@@ -25,6 +25,19 @@ STOCK_SHORTFALL = (
     "r.channel = 'planning' and r.requester is null and exists "
     "(select 1 from material_request_buy b where b.request_no = r.no)"
 )
+REQUESTER_LABEL = """
+    coalesce(u.name, case when r.channel = 'planning' and r.requester is null then (
+        select 'Autopilot (stock check ' || (a.after->>'check') || ')'
+        from audit_event a
+        where a.action = 'stock_check.confirm' and a.entity = 'material_request'
+          and a.entity_id in (
+              select m.mr_no from material_request_buy b
+              join material_request_line m on m.id = b.mr_line_id where b.request_no = r.no
+          )
+          and a.after->'requests' @> jsonb_build_array(r.no)
+        order by a.id desc limit 1
+    ) end, (select d.name from department d where d.code = r.department_code))
+"""
 
 
 def can_submit_shortfall(db: Session, user_id: int, req: dict[str, Any], org_code: str | None) -> bool:
@@ -90,6 +103,7 @@ class DraftRequest:
     outcome: str | None = None  # after submitting: approved or submitted
     submit_error: str | None = None
     owner_code: str | None = None  # who answers for a request the platform raised
+    requester: str | None = None
 
     @property
     def total_value(self) -> Decimal:
@@ -166,7 +180,12 @@ def route(db: Session, req: DraftRequest, as_of: date) -> None:
             location=req.location_code,
         )
         steps = approval_rules.resolve_chain(
-            db, rule.roles, requester=None, department=req.department, on_date=as_of, location=req.location_code
+            db,
+            rule.roles,
+            requester=req.requester,
+            department=req.department,
+            on_date=as_of,
+            location=req.location_code,
         )
     except approval_rules.ApprovalRuleError as exc:
         req.route_kind, req.route = "blocked", str(exc)
@@ -188,14 +207,13 @@ def write(
     justification: str,
     audit_extra: dict[str, Any] | None = None,
 ) -> str:
-    """Number the request and write it with its lines as a draft (no requester: the platform raised it). The caller
-    commits. Returns the number."""
+    """Number the request and write a draft with its lines. The caller commits. Returns the number."""
     req.no = numbering.next_number(db, "request", as_of, location_code=req.location_code)
     db.execute(
         text(
             "insert into request (no, ship_to_location, type, priority, need_by, channel, source_ref, justification, "
-            "status, total_value, department_code, owner_code) values (:no, :loc, 'goods', :prio, :need, 'planning', "
-            ":src, :why, 'draft', :total, :dep, :owner)"
+            "status, total_value, department_code, owner_code, requester) "
+            "values (:no, :loc, 'goods', :prio, :need, 'planning', :src, :why, 'draft', :total, :dep, :owner, :requester)"
         ),
         {
             "no": req.no,
@@ -207,6 +225,7 @@ def write(
             "total": req.total_value,
             "dep": req.department,
             "owner": req.owner_code,
+            "requester": req.requester,
         },
     )
     for n, line in enumerate(req.lines, start=1):

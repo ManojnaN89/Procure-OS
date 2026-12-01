@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from p2p.ai_steps import costs
 from p2p.ai_steps.adapters import BadRequest, RawResponse
 from p2p.ai_steps.gateway import Gateway
+from p2p.formulas.calendar import business_now
 from p2p.platform import routing, tenants, users
 
 PAID = costs.Price("scripted", "paid-1", date(2026, 1, 1), Decimal("1.00"), Decimal("2.00"))
@@ -94,8 +95,10 @@ def test_calls_stop_before_the_budget_is_passed_and_no_model_is_asked(db: Sessio
 def test_the_budget_edges_spend_equal_refused_and_just_below_allowed(db: Session) -> None:
     db.execute(
         text(
-            "insert into model_call (step, provider, model, cost_usd, outcome) values ('x', 'scripted', 'paid-1', 1, 'ok')"
-        )
+            "insert into model_call (at, step, provider, model, cost_usd, outcome)"
+            " values (:at, 'x', 'scripted', 'paid-1', 1, 'ok')"
+        ),
+        {"at": business_now()},
     )
     _cap(db, "1")
     with pytest.raises(costs.CostCapReached):

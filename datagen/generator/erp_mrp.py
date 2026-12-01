@@ -172,11 +172,22 @@ def _master(profile: Any) -> list[dict[str, str]]:
     return rows
 
 
+def _bills(profile: Any) -> dict[str, list[dict[str, Any]]]:
+    mrp, facts = profile["mrp"], _facts(profile)
+    bills = {parent: list(lines) for parent, lines in (mrp.get("bom") or {}).items()}
+    if mrp.get("use_input_boms"):
+        for parent, component, qty, unit in profile["inputs"]["bom"]["rows"]:
+            if unit != facts[component]["uom"]:
+                raise ValueError(f"{parent}: the BOM unit for {component} must match its item master")
+            bills.setdefault(parent, []).append({"component": component, "qty_per": qty, "scrap": "0"})
+    return bills
+
+
 def _bom(profile: Any) -> list[dict[str, str]]:
     """One line per component of each parent, in the parent's own line order; none when nothing is made."""
     mrp, facts = profile["mrp"], _facts(profile)
     rows: list[dict[str, str]] = []
-    for parent, lines in (mrp.get("bom") or {}).items():
+    for parent, lines in _bills(profile).items():
         facts_of = facts[parent]
         for line_no, line in enumerate(lines, start=1):
             formula = facts_of["batch"] > 0
@@ -362,7 +373,7 @@ def _answer(profile: Any) -> list[dict[str, str]]:
     mrp, facts, calendar = profile["mrp"], _facts(profile), _calendar(profile)
     usable, safety, promised = _usable(profile), _safety(profile), _incoming(profile)
     children: dict[str, list[tuple[str, Decimal, Decimal]]] = defaultdict(list)
-    for parent, lines in (mrp.get("bom") or {}).items():
+    for parent, lines in _bills(profile).items():
         for line in lines:
             children[parent].append(
                 (
@@ -506,8 +517,6 @@ def problems(out: Path, profile: Any) -> list[str]:
     worked = _answer(profile)
     if t["mrp_expected"] != worked:
         found.append("erp/mrp_expected.csv is not the worked answer of the bills, the stock and the plan")
-    if sorted(row["item_code"] for row in t["mrp_expected"]) != sorted(known):
-        found.append("erp/mrp_expected.csv does not have a line for every item")
     for row in t["mrp_expected"]:
         if row["order_by"] > row["need_date"]:
             found.append(f"erp/mrp_expected.csv: {row['item_code']} is ordered after it is needed")

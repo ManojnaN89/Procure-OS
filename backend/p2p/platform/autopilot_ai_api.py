@@ -14,10 +14,22 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from p2p.agents import ai_digest, ai_feed, ai_insights, ai_jobs, assistant, capabilities, monitoring, recommendations
+from p2p.agents import (
+    advice_cards,
+    advice_signals,
+    ai_digest,
+    ai_feed,
+    ai_insights,
+    ai_jobs,
+    assistant,
+    capabilities,
+    monitoring,
+    recommendations,
+)
 from p2p.formulas.calendar import IST, business_now
 from p2p.platform import audit, permissions, proposals, routing, worker, workflows
 from p2p.platform.sod import user
+from p2p.requests import reorder_cards
 
 _CODES = {401: "unauthenticated", 403: "forbidden", 404: "not_found", 409: "conflict", 422: "validation"}
 
@@ -65,9 +77,14 @@ class UndoBody(Body):
 
 class DecisionBody(Body):
     revision: int = Field(ge=1)
-    action: Literal["accept", "change"]
+    action: Literal["accept", "change", "dismiss"]
     changes: dict[str, Any] = Field(default_factory=dict)
     reason: str | None = None
+
+
+class AdviceBody(Body):
+    kind: Literal["request", "rfq", "contract", "supplier", "stock_item", "invoice", "material_request", "forecast"] | None = None
+    ref: str | None = Field(default=None, max_length=240)
 
 
 class AskBody(Body):
@@ -163,7 +180,7 @@ def _mutate(
     return dict(response)
 
 
-@router.get("/feed", dependencies=[Depends(permissions.require_any(*ai_feed.SUBJECT_READ_PERMISSIONS))])
+@router.get("/feed", dependencies=[Depends(permissions.require_any(*ai_feed.SUBJECT_READ_PERMISSIONS, *advice_signals.ACTIONS))])
 def feed(
     db: Db,
     ctx: Ctx,
@@ -193,22 +210,45 @@ def undo(id: int, body: UndoBody, db: Db, ctx: Ctx, key: Key) -> dict[str, Any]:
     )
 
 
-@router.get("/cards/{id}", dependencies=[Depends(permissions.require_any(*ai_feed.SUBJECT_READ_PERMISSIONS))])
+@router.get("/cards/reorder", dependencies=[Depends(permissions.require_any(*reorder_cards.ACTIONS))])
+def reorder_recommendations(db: Db, ctx: Ctx) -> dict[str, Any]:
+    return {"items": reorder_cards.cards(db, ctx)}
+
+
+@router.post("/cards/work/refresh")
+def work_cards(body: AdviceBody, db: Db, ctx: Ctx) -> dict[str, Any]:
+    permissions.need_any(db, ctx.user_id, *advice_signals.ACTIONS)
+    if body.ref and not body.kind:
+        raise HTTPException(422, "Choose which kind of record to review.")
+    return {"items": advice_cards.refresh(db, ctx, business_now(), kind=body.kind, target=body.ref)}
+
+
+@router.get(
+    "/cards/{id}",
+    dependencies=[Depends(permissions.require_any(*ai_feed.SUBJECT_READ_PERMISSIONS, *advice_signals.ACTIONS, "replenishment.run"))],
+)
 def card(id: int, db: Db, ctx: Ctx) -> dict[str, Any]:
-    """The decision card and its recorded why, scoped to the underlying subject."""
+    """The decision card and its evidence, scoped to the underlying record."""
     return recommendations.card(db, ctx, id)[0]
 
 
 def _decide(
     id_: int, body: DecisionBody, db: Session, ctx: routing.TenantContext, key: str, route: str
 ) -> dict[str, Any]:
-    return _mutate(
-        db,
-        ctx,
-        f"{route}/{id_}/decide",
-        key,
-        body,
-        lambda work, now: recommendations.decide_card(
+    def decide(work: Session, now: datetime) -> dict[str, Any]:
+        raw = recommendations.get(work, id_) if route == "cards" else None
+        if raw and raw["kind"] == advice_cards.KIND:
+            if body.changes:
+                raise HTTPException(422, "Choose Act or Dismiss.")
+            return advice_cards.decide(work, ctx, id_, action=body.action, revision=body.revision, now=now)
+        _, rec, _ = recommendations.card(work, ctx, id_)
+        if route == "cards" and rec["kind"] == reorder_cards.KIND:
+            if body.changes:
+                raise capabilities.AIError(422, "validation", "Create request uses the suggested quantity.")
+            return reorder_cards.decide(work, ctx, id_, revision=body.revision, action=body.action, now=now)
+        if body.action == "dismiss":
+            raise capabilities.AIError(422, "validation", "This decision supports Accept or Change.")
+        return recommendations.decide_card(
             work,
             ctx,
             id_,
@@ -219,7 +259,15 @@ def _decide(
             key=key,
             now=now,
             forecast_only=route == "forecast",
-        ),
+        )
+
+    return _mutate(
+        db,
+        ctx,
+        f"{route}/{id_}/decide",
+        key,
+        body,
+        decide,
         authorize_replay=lambda work: recommendations.card(work, ctx, id_),
     )
 

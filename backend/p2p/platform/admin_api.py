@@ -5,7 +5,7 @@ admin.users. Proposals are decided by anyone who has the permission the proposal
 Admin, and a role or a limit applies at once and is logged (D60), as on the setup screen.
 """
 
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Annotated, Any
 
@@ -14,8 +14,9 @@ from pydantic import BaseModel
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from p2p.formulas.calendar import business_today
 from p2p.masters import suppliers
-from p2p.platform import permissions, proposals, routing, setup_api, users
+from p2p.platform import permissions, proposals, routing, setting_changes, setup_api, users
 from p2p.platform.permissions import require
 from p2p.platform.rows import rows as _rows
 from p2p.platform.sod import Actor
@@ -235,6 +236,14 @@ class RuleBody(BaseModel):
     note: str | None = None
 
 
+class PublishedRuleBody(BaseModel):
+    jdm: dict[str, Any]
+    base_version: int
+    base_jdm: dict[str, Any]
+    effective_from: date
+    reason: str
+
+
 @router.get("/rules", dependencies=[Depends(require("admin.rules"))])
 def list_rules(db: Db) -> Rows:
     return _rows(
@@ -248,7 +257,9 @@ def list_rules(db: Db) -> Rows:
 def get_rule(key: str, db: Db) -> Rows:
     rows = _rows(
         db,
-        "select version, status, jdm, note, created_by, created_at, published_at from rule_table where key = :k order by version desc",
+        "select r.version, r.status, r.jdm, r.note, r.created_by, r.created_at, r.published_at, p.display_name as name "
+        "from rule_table r left join user_profile p on r.created_by = 'user:' || p.user_id::text "
+        "where r.key = :k order by r.version desc",
         k=key,
     )
     if not rows:
@@ -268,12 +279,45 @@ def save_rule_draft(
 
 @router.post("/rules/{key}/publish")
 def publish_rule(
-    key: str, db: Db, ctx: Annotated[routing.TenantContext, Depends(require("admin.rules"))], reason: str | None = None
+    key: str,
+    db: Db,
+    ctx: Annotated[routing.TenantContext, Depends(require("admin.rules"))],
+    reason: str | None = None,
+    change: PublishedRuleBody | None = None,
 ) -> dict[str, int]:
+    if change is not None:
+        return _publish_rule_change(db, ctx, key, change)
     try:
         return {"version": rules.publish(db, key, user_actor(ctx.user_id), reason)}
     except rules.RuleError as exc:
         raise HTTPException(409, str(exc)) from None
+
+
+def _publish_rule_change(
+    db: Session, ctx: routing.TenantContext, key: str, change: PublishedRuleBody
+) -> dict[str, int]:
+    reason = setup_api.need_reason(change.reason)
+    if change.effective_from != business_today():
+        raise HTTPException(422, "Decision tables can start on the current business date.")
+    rules.lock_table(db, key)
+    versions = get_rule(key, db)
+    live = next((v for v in versions if v["status"] == "published"), None)
+    start = next((v for v in versions if v["status"] == "draft"), live)
+    if start is None or start["version"] != change.base_version or start["jdm"] != change.base_jdm:
+        raise HTTPException(409, "The decision table changed. Reopen it and try again.")
+    actor = user_actor(ctx.user_id)
+    try:
+        rules.save_draft(db, key, change.jdm, actor, reason, commit=False)
+        version = rules.publish(db, key, actor, reason, commit=False)
+    except rules.RuleError as exc:
+        raise HTTPException(422, str(exc)) from None
+    change_id = setting_changes.history(
+        db, actor, "rule_table", key, {"version": live["version"]} if live else None,
+        {"version": version, "effective_from": change.effective_from.isoformat()}, reason,
+    )  # fmt: skip
+    db.commit()
+    setting_changes.outbox_send(db, ctx.slug, [change_id])
+    return {"version": version}
 
 
 # ---- users and roles -------------------------------------------------------------------------

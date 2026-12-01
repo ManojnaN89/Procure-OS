@@ -104,7 +104,30 @@ def _savings(db: Session, locations: list[str] | None, start: date, end: date) -
     ):
         totals[row["month"], "realised"] = row["amount"]
         compared[row["month"], "realised"] = row["n"]
-    labels = {"last_price": "Last Price Paid", "market": "Market Price", "realised": "Realised Savings"}
+    for row in rows(
+        db,
+        """
+        select to_char(coalesce((d.decided_at at time zone 'Asia/Kolkata')::date, a.awarded_on), 'YYYY-MM') as month,
+               sum(a.negotiation_saving) as amount, count(*) as n
+        from award a join rfq r on r.no = a.rfq_no
+        left join award_decision d on d.id = a.decision_id
+        where a.negotiation_saving is not null and a.status in ('final', 'approved') and a.lapsed_at is null
+          and coalesce((d.decided_at at time zone 'Asia/Kolkata')::date, a.awarded_on) between :start and :end
+          and (cast(:locations as text[]) is null or r.delivery_location = any(:locations))
+        group by 1
+        """,
+        start=start,
+        end=end,
+        locations=locations,
+    ):
+        totals[row["month"], "negotiated"] = row["amount"]
+        compared[row["month"], "negotiated"] = row["n"]
+    labels = {
+        "last_price": "Last Price Paid",
+        "market": "Market Price",
+        "realised": "Realised Savings",
+        "negotiated": "Negotiated vs. First Quote",
+    }
     return [
         {
             "month": date.fromisoformat(month + "-01").strftime("%b %Y"),

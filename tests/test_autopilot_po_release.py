@@ -4,6 +4,14 @@ from datetime import timedelta
 from decimal import Decimal
 
 import pytest
+from sqlalchemy import text
+from test_autopilot_policy import NOW, TODAY
+from test_orders import _logins
+from test_orders import shop as shop
+from test_sourcing import _price, _request
+from test_sourcing import db as db
+from test_sourcing import outbox as outbox
+
 from p2p.agents import autopilot
 from p2p.approvals import rules
 from p2p.approvals import workflow as approval
@@ -12,13 +20,6 @@ from p2p.orders import autopilot_release
 from p2p.platform import outbox as delivery
 from p2p.platform import sod
 from p2p.sourcing.autopilot_buying import advance_buying
-from sqlalchemy import text
-from test_autopilot_policy import NOW, TODAY
-from test_orders import _logins
-from test_orders import shop as shop
-from test_sourcing import _price, _request
-from test_sourcing import db as db
-from test_sourcing import outbox as outbox
 
 D = Decimal
 

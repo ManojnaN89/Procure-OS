@@ -81,6 +81,9 @@
 }
 .portal-page .page-header [role="status"] { margin-top: var(--space-2); }
 .portal-page .suite-table .btn-sm { min-height: var(--row-h); }
+.portal-worklist .suite-table tbody td { padding-block: var(--space-3); }
+.portal-page .doc-side, .portal-page .doc-main { min-width: 0; }
+.portal-page .suite-form-actions { gap: var(--space-2); }
 
 @media (max-width: 600px) {
   .portal-bar, .portal-nav, .portal-page { padding-inline: var(--space-3); }

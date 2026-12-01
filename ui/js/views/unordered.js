@@ -21,15 +21,16 @@ const UnorderedView = {
   async render(container, params = {}) {
     this.recordId = params.id ? decodeURIComponent(params.id) : "";
     this.closePreview = null;
+    this.filter = "open";
+    this.suppliers = new Map();
     container.innerHTML = `
       <div class="page-header page-header-row">
         <h1>Unordered Receipts</h1>
-        <div class="page-actions">${Auth.can("grn.create") ? '<button type="button" class="btn btn-primary" id="unorderedNew">Record goods</button>' : ""}</div>
+        <div class="page-actions">${Auth.can("grn.create") && !this.recordId ? '<button type="button" class="btn btn-primary" id="unorderedNew">Record goods</button>' : ""}</div>
       </div>
-      <p class="cell-muted">Stock updates after an order and receipt.</p>
       <div id="unorderedBody">${UI.tabs("unorderedTabs", [
-        { key: "list", label: "Exceptions", html: `<div id="unorderedList">${UI.loadingState(4, "Loading receipts without an order…")}</div>` },
-        { key: "new", label: "Record goods", html: Auth.can("grn.create") ? '<div id="unorderedRecord"></div>' : "" },
+        { key: "list", label: "Receipts", html: `<div id="unorderedList">${UI.loadingState(4, "Loading receipts without an order…")}</div>` },
+        { key: "new", label: "Record goods", html: Auth.can("grn.create") && !this.recordId ? '<div id="unorderedRecord"></div>' : "" },
       ], "list")}</div>`;
     const start = container.querySelector("#unorderedNew");
     const sync = (tab) => { if (start) start.hidden = tab === "new"; };
@@ -62,59 +63,111 @@ const UnorderedView = {
         : UI.errorState({ title: "Receipts without an order could not load", text: (error && error.detail) || "Reload the page to try again." });
       return;
     }
-    if (!document.body.contains(body)) return;
+    if (!body.isConnected) return;
+    this.suppliers = new Map(rows.filter((row) => row.supplier_code).map((row) => [row.supplier_code, row.supplier]));
+    this.draw(body, rows);
+  },
+
+  draw(body, rows) {
     if (this.recordId) {
       const row = rows.find((entry) => entry.id === this.recordId);
       body.innerHTML = Master.recordBack("#/receive-without-order", "Unordered receipts") + (row ?
-        UI.objectHeader(this.recordHeader(row)) + this.recordFacts(row) + '<div id="unorderedAction"></div>' :
+        UI.objectHeader({ ...this.recordHeader(row), actions: this.actionLabel(row) ?
+          `<button type="button" class="btn btn-primary" data-unordered-review>${this.actionLabel(row)}</button>` : "" }) +
+        `<div class="doc-layout"><div class="doc-main">${UI.card({ title: "Items", body: this.recordItems(row) })}
+          <div id="unorderedAction"></div></div><aside class="doc-side">
+          ${UI.card({ title: "Activity", body: UI.timeline(this.activity(row)) })}
+          <details class="card"><summary class="card-head">Receipt details</summary><div class="card-body">${this.recordFacts(row)}</div></details>
+        </aside></div>` :
         UI.emptyState({ title: "Exception unavailable", compact: true }));
       if (row) this.action(row);
+      body.querySelector("[data-unordered-review]")?.addEventListener("click", () => {
+        const action = body.querySelector("#unorderedAction");
+        action.scrollIntoView({ block: "nearest" });
+        action.querySelector("input, button")?.focus();
+      });
       return;
     }
-    const pending = rows.filter((row) => row.status === "pending").length;
-    const open = rows.filter((row) => !["received", "returned"].includes(row.status)).length;
-    body.innerHTML = (rows.length ? '<div class="suite-list-foot">' + this.esc(plural(open, "open exception") +
-      " · " + pending + " pending approval") + '</div>' : "") + UI.dataTable({
+    const filters = [
+      { key: "open", label: "Open", matches: (row) => !["received", "returned"].includes(row.status) },
+      { key: "pending", label: "Waiting for approval", matches: (row) => row.status === "pending" },
+      { key: "approved", label: "Approved", matches: (row) => ["approved", "ordered", "received"].includes(row.status) },
+      { key: "all", label: "All", matches: () => true },
+    ];
+    const matching = rows.filter(filters.find((entry) => entry.key === this.filter).matches);
+    body.innerHTML = (rows.length ? '<div class="filter-bar">' + UI.filterChips({ label: "Receipt status",
+      items: filters.map((entry) => ({ ...entry, active: entry.key === this.filter, count: rows.filter(entry.matches).length })) }) + "</div>" : "") +
+      UI.dataTable({
       label: "Unordered receipts", open: true, empty: "No unordered receipts",
       columns: [
         { key: "receipt", label: "Exception" }, { key: "supplier", label: "Supplier" }, { key: "item", label: "Item" },
         { key: "qty", label: "Quantity", numeric: true }, { key: "received", label: "Arrived" },
         { key: "status", label: "Status" }, { key: "actions", label: "", sort: false },
       ],
-      rows: rows.map((row) => ({
+      rows: matching.map((row) => ({
         key: row.id, values: { receipt: row.id, supplier: row.supplier, item: row.item, qty: row.qty, received: row.received_on },
         cells: {
           receipt: UI.recordButton(row.id), supplier: UI.tableText(row.supplier), item: UI.tableText(row.item),
           qty: Master.qty(row.qty, row.uom), received: UI.date(row.received_on),
           status: UI.statusChip(this.STATUS[row.status] || row.status, this.tone(row.status)),
-          actions: row.can_decide ? '<button type="button" class="btn btn-sm" data-row-open>Review</button>' : "",
+          actions: this.actionLabel(row) ? `<button type="button" class="btn btn-sm" data-row-open>${this.actionLabel(row)}</button>` : "",
         },
       })),
     }) + '<div data-unordered-preview></div>';
+    UI.bindFilterChips(body, (key) => {
+      this.filter = key;
+      this.draw(body, rows);
+      body.querySelector('[data-filter-key="' + CSS.escape(key) + '"]')?.focus();
+    });
     UI.bindTable(body, { onOpen: (key, opener) => {
       const row = rows.find((entry) => entry.id === key);
       const host = body.querySelector("[data-unordered-preview]");
       const panel = UI.openPreview(host, {
         id: "unordered-preview", ...this.recordHeader(row),
         href: "#/receive-without-order/" + encodeURIComponent(row.id),
-        body: this.recordFacts(row) + '<div id="unorderedAction"></div>',
+        items: this.recordItems(row), activity: this.activity(row), body: this.recordFacts(row),
+        footer: this.actionLabel(row) ? '<div id="unorderedAction"></div>' : "",
       }, { opener, onClose: () => { this.closePreview = null; } });
       this.closePreview = () => panel.querySelector("[data-close-panel]").click();
       this.action(row);
     } });
   },
 
+  actionLabel(row) {
+    if (row.can_decide) return "Review decision";
+    if (row.can_order) return "Raise order";
+    if (row.can_receive) return "Post receipt";
+    if (row.can_return) return "Record return";
+    return "";
+  },
+
+  recordItems(row) {
+    return UI.facts([["Item", this.esc(row.item)], ["Quantity", Master.qty(row.qty, row.uom)],
+      ["Serial numbers", this.esc(row.serials?.join(", ") || "—")]]);
+  },
+
+  activity(row) {
+    return [{ title: "Goods arrived", date: row.received_on },
+      ...(row.decision_note ? [{ title: "Decision recorded", detail: row.decision_note }] : []),
+      ...(row.po_no ? [{ title: "Order raised", detail: row.po_no }] : []),
+      ...(row.gr_no ? [{ title: "Goods received", detail: row.gr_no }] : []),
+      ...(row.returned_on ? [{ title: "Returned to supplier", date: row.returned_on, detail: row.return_ref }] : [])];
+  },
+
   recordHeader(row) {
     return {
       title: row.item || "Unordered receipt", number: row.id,
       status: UI.statusChip(this.STATUS[row.status] || row.status, this.tone(row.status)),
-      facets: [["Supplier", this.esc(row.supplier)], ["Quantity", Master.qty(row.qty, row.uom)],
-        ["Received by", this.esc(UI.person(row.received_by, row.received_by_name))]],
+      owner: { pending: "Purchase manager", approved: "Buyer", ordered: "Store team", rejected: "Store team" }[row.status],
+      nextStep: { pending: "Decide exception", approved: "Raise order", ordered: "Receive against order", rejected: "Return to supplier" }[row.status] || "Complete",
+      facets: [["Supplier", this.esc(row.supplier)], ["Arrived", UI.date(row.received_on)],
+        ["Location", this.esc(UI.placeNames?.get(row.location) || "—")]],
     };
   },
 
   recordFacts(row) {
-    const link = (route, id) => id ? `<a class="doc-no" href="#/${route}/${encodeURIComponent(id)}">${this.esc(id)}</a>` : "—";
+    const link = (route, id) => id ? UI.documentNumber(id, { href: route === "purchase-orders" ? ReceivingView.orderHref(id) :
+      Auth.can("grn.create", "po.create", "grn.inspect") ? "#/receiving/" + encodeURIComponent(id) : "" }) : "—";
     return UI.facts([
       ["Reason", this.esc(row.reason)], ["Delivery challan", this.esc(row.challan || "—")],
       ["Serial numbers", this.esc(row.serials?.join(", ") || "—")], ["Decision note", this.esc(row.decision_note || "—")],
@@ -139,14 +192,14 @@ const UnorderedView = {
         note: `You decide this exception as purchase manager: ${this.esc(row.id)} · ${this.esc(row.item)} · ${this.esc(formatQty(row.qty))} ${this.esc(UI.unit(row.uom))}`,
         fields: `<label class="field">Decision note (needed to reject)<input id="unorderedDecisionNote" autocomplete="off"></label>`,
         actions: `<button type="button" class="btn btn-primary" id="unorderedApprove">Approve exception</button>
-          <details class="suite-overflow"><summary class="btn">More actions</summary><div class="suite-overflow-body"><button type="button" class="btn btn-danger" id="unorderedReject">Reject</button></div></details>`,
+          <button type="button" class="btn btn-danger" id="unorderedReject">Reject</button>`,
         label: `Purchase manager decision for ${row.id}`,
       });
       document.getElementById("unorderedApprove").addEventListener("click", () => this.act(row, "approve", { note: document.getElementById("unorderedDecisionNote").value.trim() }));
       document.getElementById("unorderedReject").addEventListener("click", () => {
         const reason = document.getElementById("unorderedDecisionNote").value.trim();
         if (!reason) {
-          this.actionNote("Say why the goods are rejected; they will go back to the supplier.");
+          this.actionNote("Enter the reason for rejecting the goods.");
           return;
         }
         if (!window.confirm(`Reject ${row.id}? ${formatQty(row.qty)} ${UI.unit(row.uom)} of ${row.item} go back to ${row.supplier}.`)) return;
@@ -253,10 +306,17 @@ const UnorderedView = {
       this.actionNote(result.data.detail || "That action was refused.");
       return;
     }
-    if (action === "order") UI.toast(`After-the-fact order ${result.data.po_no} raised.`, "success");
-    else if (action === "receive") UI.toast(`Goods receipt ${result.data.goods_receipt} posted.`, "success");
-    else if (action === "returned") UI.toast(`Return ${result.data.return_no} recorded.`, "success");
-    else UI.toast(`${row.id} ${action === "approve" ? "approved" : "rejected"}.`, "success");
+    const fallback = "#/receive-without-order/" + encodeURIComponent(row.id);
+    const { po_no: order, goods_receipt: receipt, return_no: returned } = result.data;
+    const feedback = {
+      order: { number: order, outcome: "raised", next: { message: "Stores to receive after the order is sent" }, href: ReceivingView.orderHref(order) },
+      receive: { number: receipt, outcome: "posted", next: { message: "See receipt for stock and inspection status" }, href: "#/receiving/" + encodeURIComponent(receipt) },
+      returned: { number: returned, outcome: "recorded", next: { message: "Goods returned to supplier" }, href: "#/returns/" + encodeURIComponent(returned) },
+      approve: { number: row.id, outcome: "approved", next: { message: "Buyer to raise order" } },
+      reject: { number: row.id, outcome: "rejected", next: { message: "Stores to return the goods" } },
+    }[action];
+    UI.actionToast({ ...feedback, href: feedback.href || fallback });
+    if (!this.recordId && ["receive", "returned"].includes(action)) this.filter = "all";
     this.show("list");
   },
 
@@ -267,18 +327,50 @@ const UnorderedView = {
       body.innerHTML = `<p class="cell-muted">Only the store records goods without an order.</p>`;
       return;
     }
-    body.innerHTML = `<section class="card"><div class="card-head"><div><h2 class="card-title">New Unordered Receipt</h2></div></div>
-      <div class="card-body">${UI.decisionBar({
-        note: "Recording this exception does not add stock. Enter one serial number per unit if required.",
-        fields: `<label class="field">Supplier code<input id="unoSupplier" class="doc-no" autocomplete="off"></label><label class="field">Item code<input id="unoItem" class="doc-no" autocomplete="off"></label><label class="field">Quantity<input id="unoQty" inputmode="decimal" min="0" step="any"></label><label class="field">${Labels.term("location")} code<input id="unoLocation" class="doc-no" autocomplete="off"></label><label class="field">Delivery challan number<input id="unoChallan" autocomplete="off"></label><label class="field">Why did it come without an order?<input id="unoReason" autocomplete="off"></label><label class="field">Serial numbers (optional)<textarea id="unoSerials" rows="2"></textarea></label>`,
-        actions: `<button type="button" class="btn btn-primary" id="unoRecord">Record goods</button>`,
+    body.innerHTML = `<section class="card"><div class="card-head"><h2 class="card-title">New unordered receipt</h2></div>
+      <form id="unorderedNewForm" class="card-body">${UI.decisionBar({
+        note: "Stock updates after receipt. Enter one serial number per unit if required.",
+        fields: `<label class="field">Supplier code<input id="unoSupplier" class="doc-no" autocomplete="off"></label><label class="field">Item code<input id="unoItem" class="doc-no" autocomplete="off"></label><label class="field">Quantity<input id="unoQty" type="number" min="0.0001" step="any" required></label><label class="field">${Labels.term("location")} code<input id="unoLocation" class="doc-no" autocomplete="off"></label><label class="field">Delivery challan number<input id="unoChallan" autocomplete="off"></label><label class="field">Reason for receiving without an order<input id="unoReason" autocomplete="off"></label><label class="field">Serial numbers (optional)<textarea id="unoSerials" rows="2"></textarea></label>`,
         label: "Record goods without an order",
-      })}<div id="unoNote" class="field-error" role="alert"></div></div></section>`;
-    document.getElementById("unoRecord").addEventListener("click", () => this.record());
+      })}<div id="unoNote" class="field-error" role="alert"></div>${UI.formActions({
+        primary: '<button type="submit" class="btn btn-primary" id="unoRecord">Record goods</button>',
+      })}</form></section>`;
+    body.querySelector("form").onsubmit = (event) => { event.preventDefault(); this.record(); };
+    void this.receiptPickers(body);
+  },
+
+  async receiptPickers(body) {
+    const [stock, places] = await Promise.all([Master.stockDirectory(), Master.placeNames()]);
+    if (!body.isConnected) return;
+    const bind = (id, choices) => {
+      const input = body.querySelector("#" + id);
+      const options = () => [...choices()].map(([code, name]) => ({ code, label: name ? `${name} (${code})` : code }));
+      input.receiptChoices = options;
+      const field = input.closest("label");
+      field.classList.add("req-picker");
+      field.insertAdjacentHTML("beforeend", '<ul class="req-picker-options" hidden></ul>');
+      UI.bindTypeAhead(input, field.querySelector("ul"), options);
+    };
+    bind("unoItem", () => new Map((stock.lines || []).map((line) => [line.item_code, line.item_name])));
+    bind("unoLocation", () => places);
+    let directory = null;
+    bind("unoSupplier", () => directory || this.suppliers);
+    if (Auth.can("supplier.view", "supplier.propose", "supplier.documents", "supplier.activate", "supplier.verify_bank", "po.create")) {
+      try {
+        const suppliers = await API.getJSON("/api/vendors");
+        if (body.isConnected) directory = new Map(suppliers.map((row) => [row.id, row.name]));
+      } catch {
+        if (body.isConnected) this.note("unoNote", "Supplier suggestions unavailable. Enter the supplier code.");
+      }
+    }
   },
 
   async record() {
-    const value = (id) => document.getElementById(id).value.trim();
+    const value = (id) => {
+      const input = document.getElementById(id);
+      const value = input.value.trim();
+      return input.receiptChoices?.().find((choice) => choice.label === value)?.code || value;
+    };
     const supplier = value("unoSupplier");
     const item = value("unoItem");
     const qty = value("unoQty");
@@ -315,7 +407,8 @@ const UnorderedView = {
       this.note("unoNote", result.data.detail || "The exception was not recorded.");
       return;
     }
-    UI.toast(`Recorded as ${result.data.receipt}; the purchase manager has been asked.`, "success");
+    UI.actionToast({ number: result.data.receipt, outcome: "recorded", next: { message: "Purchase manager to decide" },
+      href: "#/receive-without-order/" + encodeURIComponent(result.data.receipt) });
     document.querySelectorAll("#unorderedRecord input, #unorderedRecord textarea").forEach((field) => { field.value = ""; });
     this.show("list");
   },

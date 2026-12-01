@@ -9,7 +9,8 @@ from p2p.agents.runtime import Decision, Message
 
 SYSTEM = (
     "You are an assistant that works by calling tools. Each turn reply with JSON: either "
-    '{"final": "<answer for the user>"} or {"tool": "<tool name>", "args": {...}, "confidence": <0 to 1>}. '
+    '{"final": "<answer for the user>"} or {"tool": "<tool name>", "args": "<JSON object as a string>", '
+    '"confidence": <0 to 1>}. Encode the argument object as a JSON string and follow the selected tool schema. '
     "Call one tool at a time and use only the tools listed. Never invent values; if something is missing, "
     "say so in the final answer. Do not use native function calling: the tool call is written as JSON text in your reply."
 )

@@ -29,7 +29,10 @@ const Nav = {
       ["returns", "Supplier Returns", "returns"],
     ] },
     { key: "inventory", label: "Inventory", icon: "packages", roles: ["storekeeper"], tabs: [
-      ["inventory", "Inventory"],
+      ["stock", "Stock", "inventory", { section: "stock" }],
+      ["reorder", "To reorder", "inventory", { section: "reorder" }],
+      ["held", "Held", "inventory", { section: "held", needs: "stock.view" }],
+      ["batches", "Batches", "inventory", { section: "batches", needs: "stock.view" }],
     ] },
     { key: "material-requests", label: "Material Requests", icon: "building-factory-2", roles: ["storekeeper"], tabs: [
       ["material-requests", "Requests"], ["store-check", "Stock Checks"], ["shortages", "Material Shortages"], ["demand", "Demand Imports"],
@@ -102,13 +105,15 @@ const Nav = {
       ["order-closure", "Order Closure", "close", { section: "orders" }],
       ["commitments", "Open PO Commitments", "po-commitments", { needs: "commitments.view" }],
     ] },
-    { key: "configuration", label: "Configuration", icon: "settings", roles: ["admin"], tabs: [
-      ["settings", "Company Settings", "settings", { section: "company", sections: [
-        ["company", "Company controls"], ["mine", "My settings"], ["deputy", "Deputy while away"],
-      ] }],
-      ["setup", "Setup & Readiness"],
-      ["roles-permissions", "Roles & Permissions", "roles-permissions", { needs: "admin.users" }],
-      ["automation", "Automation", "settings", { section: "automation" }],
+    { key: "configuration", label: "Configuration", icon: "settings", tabs: [
+      ["company", "Company", "configuration-company"],
+      ["people-roles", "People & Roles", "configuration-people"],
+      ["approvals", "Approvals", "configuration-approvals"],
+      ["buying-rules", "Buying Rules", "configuration-buying"],
+      ["policies", "Policies", "configuration-policies"],
+      ["automation", "Automation", "configuration-automation"],
+      ["ai-models", "AI Models", "configuration-ai-models"],
+      ["go-live", "Go-live", "configuration-go-live"],
       ["help", "Help Centre"],
     ] },
     { key: "integrations", label: "Integrations", icon: "plug", roles: ["admin"], tabs: [
@@ -116,10 +121,13 @@ const Nav = {
         ["onboarding", "Onboarding"], ["integrations", "Connection and sync"], ["master-data", "ERP master data"],
       ] }], ...MASTER_TABS,
     ] },
-    { key: "audit-jobs", label: "Audit & Jobs", icon: "history", roles: ["admin"], tabs: [
+    { key: "audit-jobs", label: "Audit & Jobs", icon: "history", tabs: [
       ["audit", "Audit", "audit", { needs: "audit.view" }],
       ["failed-jobs", "Failed Jobs", "exceptions", { needs: "audit.view", kinds: ["job_failed"] }],
       ["trail", "AI Activity", "trail", { needs: "audit.view" }],
+      ["rule-decisions", "Rule decisions", "audit-rule-decisions"],
+      ["model-calls", "Model calls", "audit-model-calls"],
+      ["agent-runs", "Agent runs", "audit-agent-runs"],
     ] },
   ],
 

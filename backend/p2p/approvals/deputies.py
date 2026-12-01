@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 
 from p2p.approvals import workflow
 from p2p.formulas.calendar import business_today
-from p2p.platform import audit, notifications, permissions
+from p2p.platform import audit, notifications, permissions, setting_changes
 from p2p.platform.sod import Actor
 
 # what a deputy can be named for; a row made before this existed stands in for approvals (migration 0226)
@@ -55,6 +55,38 @@ def _and(words: list[str]) -> str:
     return words[0] if len(words) == 1 else ", ".join(words[:-1]) + " and " + words[-1]
 
 
+def _record_change(
+    db: Session,
+    user_id: int,
+    delegation_id: int,
+    action: str,
+    *,
+    reason: str | None,
+    actor: Actor | None,
+    before: dict[str, Any] | None = None,
+    after: dict[str, Any] | None = None,
+) -> list[int]:
+    audit.record(
+        db, actor or Actor("user", str(user_id)), action, "delegation", delegation_id,
+        before=before, after=after, reason=reason,
+    )  # fmt: skip
+    if actor is None:
+        return []
+
+    def names(value: dict[str, Any] | None) -> dict[str, Any] | None:
+        if value is None:
+            return None
+        return {
+            "person": workflow.name_of(db, value["from"]),
+            "deputy": workflow.name_of(db, value["to"]),
+            "start": value["start"],
+            "end": value["end"],
+            "work": [WORDS.get(cover, cover) for cover in value.get("covers", ())],
+        }
+
+    return [setting_changes.history(db, actor, "deputy", str(user_id), names(before), names(after), reason or "")]
+
+
 def name_deputy(
     db: Session,
     tenant: str,
@@ -65,6 +97,7 @@ def name_deputy(
     reason: str | None = None,
     *,
     covers: Iterable[str] | None = None,
+    actor: Actor | None = None,
 ) -> int:
     """Name a deputy from `start` to `end` (both included) for the work named. Returns the delegation's id."""
     me = _me(db, user_id)
@@ -75,6 +108,10 @@ def name_deputy(
         raise DeputyError("the last day comes before the first")
     if start < business_today():
         raise DeputyError("a deputy starts today or later")
+    if actor is not None:
+        unavailable = [w for w in work if not permissions.can_anywhere(db, user_id, NEEDS[w])]
+        if unavailable:
+            raise DeputyError(f"{workflow.name_of(db, me)} cannot {_and([WORDS[w] for w in unavailable])}")
     if not db.execute(text("select 1 from org_user where code = :c and active"), {"c": deputy}).first():
         raise DeputyError(f"there is no active person {deputy}")
     login = notifications.login_of(db, tenant, deputy)
@@ -83,21 +120,34 @@ def name_deputy(
         raise DeputyError(
             f"{workflow.name_of(db, deputy)} cannot {_and([WORDS[w] for w in missing])}, so cannot stand in"
         )
+    params = {"f": me, "t": deputy, "s": start, "e": end, "c": list(work)}
+    if actor is not None:
+        # Serialise repeated setup requests for the same person.
+        db.execute(text("select 1 from org_user where code = :f for update"), {"f": me})
+        existing = db.execute(
+            text(
+                "select id from delegation where from_user = :f and to_user = :t and start_date = :s and end_date = :e "
+                "and covers @> cast(:c as text[]) and cast(:c as text[]) @> covers order by id limit 1"
+            ),
+            params,
+        ).scalar()
+        if existing is not None:
+            return int(existing)
     new_id = int(
         db.execute(
             text(
                 "insert into delegation (from_user, to_user, start_date, end_date, reason, covers) "
                 "values (:f, :t, :s, :e, :r, cast(:c as text[])) returning id"
             ),
-            {"f": me, "t": deputy, "s": start, "e": end, "r": (reason or "").strip() or None, "c": list(work)},
+            {**params, "r": (reason or "").strip() or None},
         ).scalar_one()
     )
-    audit.record(
-        db, Actor("user", str(user_id)), "delegation.create", "delegation", new_id,
+    changes = _record_change(
+        db, user_id, new_id, "delegation.create", actor=actor, reason=reason,
         after={"from": me, "to": deputy, "start": start.isoformat(), "end": end.isoformat(), "covers": list(work)},
-        reason=reason,
     )  # fmt: skip
     db.commit()
+    setting_changes.outbox_send(db, tenant, changes)
     workflow.notify_person(
         db, tenant, deputy, "approval", f"{workflow.name_of(db, me)} named you deputy",
         f"From {start:%d %b %Y} to {end:%d %b %Y}, {_and([WORDS[w] for w in work])} for {workflow.name_of(db, me)} "
@@ -166,7 +216,11 @@ def candidates(db: Session, user_id: int) -> list[dict[str, Any]]:
 
 def mine(db: Session, user_id: int) -> list[dict[str, Any]]:
     """The deputies this person has named that are not over yet, and what each stands in for."""
-    me = _me(db, user_id)
+    return [{key: value for key, value in row.items() if key != "from_user"} for row in current(db, _me(db, user_id))]
+
+
+def current(db: Session, person_code: str | None = None) -> list[dict[str, Any]]:
+    """The date ranges still in force or due to start, restricted to one person when supplied."""
     return [
         {
             **dict(r),
@@ -176,28 +230,44 @@ def mine(db: Session, user_id: int) -> list[dict[str, Any]]:
         }
         for r in db.execute(
             text(
-                "select d.id, d.to_user, u.name as to_name, d.start_date, d.end_date, d.reason, d.covers "
-                "from delegation d left join org_user u on u.code = d.to_user where d.from_user = :me "
-                "and (d.end_date is null or d.end_date >= :today) order by d.start_date"
+                "select d.id, d.from_user, d.to_user, u.name as to_name, d.start_date, d.end_date, d.reason, d.covers "
+                "from delegation d left join org_user u on u.code = d.to_user "
+                "where (cast(:me as text) is null or d.from_user = :me) "
+                "and (d.end_date is null or d.end_date >= :today) order by d.start_date, d.id"
             ),
-            {"me": me, "today": business_today()},
+            {"me": person_code, "today": business_today()},
         ).mappings()
     ]
 
 
-def remove(db: Session, user_id: int, delegation_id: int) -> None:
+def remove(
+    db: Session,
+    user_id: int,
+    delegation_id: int,
+    *,
+    actor: Actor | None = None,
+    tenant: str = "",
+    reason: str | None = None,
+) -> None:
     """Take back a deputy one named (steps already given to the deputy stay with them)."""
     me = _me(db, user_id)
     row = (
-        db.execute(text("select * from delegation where id = :i and from_user = :me"), {"i": delegation_id, "me": me})
+        db.execute(
+            text("select * from delegation where id = :i and from_user = :me for update"),
+            {"i": delegation_id, "me": me},
+        )
         .mappings()
         .first()
     )
     if row is None:
         raise DeputyError("no such deputy of yours")
     db.execute(text("delete from delegation where id = :i"), {"i": delegation_id})
-    audit.record(
-        db, Actor("user", str(user_id)), "delegation.remove", "delegation", delegation_id,
-        before={"from": me, "to": row["to_user"], "start": str(row["start_date"]), "end": str(row["end_date"])},
+    changes = _record_change(
+        db, user_id, delegation_id, "delegation.remove", actor=actor, reason=reason,
+        before={
+            "from": me, "to": row["to_user"], "start": str(row["start_date"]),
+            "end": str(row["end_date"]), "covers": list(row["covers"] or ()),
+        },
     )  # fmt: skip
     db.commit()
+    setting_changes.outbox_send(db, tenant, changes)

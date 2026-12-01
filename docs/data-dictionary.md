@@ -161,7 +161,9 @@ A request is taken back and ended by its requester, not only by an approver. `re
 
 **rfq_supplier** · rfq_no, supplier_code, invited_at, reminders_sent int, responded_at, declined bool, decline_reason
 
-**quote** · no, rfq_no, supplier_code, revision int (negotiation round), received_at, valid_until, payment_terms_code, delivery_terms, packing_forwarding money, freight money, taxes_extra bool, warranty_months, deviations, document_ref
+**rfq_counter_offer** · One row per RFQ, round and supplier. It holds the quote revision the buyer negotiated, unit targets before GST by item, the buyer, sending time, reply-by business date and optional best-and-final flag and note. The supplier can accept the target, submit revised unit prices or decline and keep its last offer. A new price creates a quote revision with the other terms copied from the base quote. An awarded negotiated item records its first quoted unit price and the difference at the awarded quantity for the Savings report. Company setting `rfq_negotiation_rounds` defaults to 2.
+
+**quote** · no, rfq_no, supplier_code, revision int, received_at, valid_until, payment_terms_code, delivery_terms, packing_forwarding money, freight money, taxes_extra bool, warranty_months, deviations, document_ref
 
 **quote_line** · quote_no, rfq_line_no, item_code, offered_brand, qty, moq, unit_price, discount_pct, gst_rate, delivery_days, deviation
 
@@ -788,3 +790,7 @@ is posted once at the item and place. `budget_actual` is written once for each s
 account, split again by that source's allocation parts, and the rows add up to the accepted value. A source whose
 request line is cancelled stops without touching the order: the order line is reduced only when a person approves the
 proposal `po.reduce_source` (a source that has all arrived closes instead).
+
+**AI models** are configured per company. The `ai_model_config` table holds encrypted provider keys, their display
+suffixes, and ordered model routes for each task. `model_call.provider_attempts` counts requests sent to each
+provider for the call, including retries and fallbacks. The monthly budget stays in the company settings.

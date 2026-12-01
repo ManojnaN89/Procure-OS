@@ -6,16 +6,16 @@
 const LocationsView = {
   async render(container, params = {}) {
     const wanted = params.id ? masterCode(params.id) : "";
+    const orgKey = params.unit || "";
     await Labels.load();
     container.innerHTML = `
       <div class="page-header page-header-row">
         <div style="min-width:0;">
-          ${wanted ? "" : "<h1>" + escapeHtml(Labels.term("location", 2)) + "</h1>"}
+          ${wanted || orgKey ? "" : "<h1>" + escapeHtml(Labels.term("location", 2)) + "</h1>"}
           <div id="locationSource"></div>
         </div>
       </div>
-      <div id="locationBody">${UI.loadingState(5, "Loading locations.")}</div>
-      <div id="locationStock"></div>`;
+      <div id="locationBody">${UI.loadingState(5, "Loading locations.")}</div>`;
     const [locations, organisation] = await Promise.allSettled([
       API.getJSON("/api/masters/locations"),
       this.org(),
@@ -32,10 +32,10 @@ const LocationsView = {
     const source = document.getElementById("locationSource");
     if (source) source.innerHTML = Master.sourceLine(payload);
     const org = organisation.status === "fulfilled" ? organisation.value : { units: [], stores: [], failed: true };
-    this.draw(body, rows, org, wanted);
+    this.draw(body, rows, org, wanted, orgKey);
   },
 
-  draw(body, places, org, wanted) {
+  draw(body, places, org, wanted, orgKey) {
     const label = Labels.term("location", 2);
     const units = new Map(org.units.map((unit) => [unit.code, unit]));
     const byPlace = new Map(places.map((place) => [place.code, place]));
@@ -76,12 +76,16 @@ const LocationsView = {
     for (const group of children.values()) {
       group.sort((a, b) => Number(Boolean(b.place)) - Number(Boolean(a.place)) || String(a.name || "").localeCompare(b.name || ""));
     }
-    const stock = wanted && byPlace.get(wanted);
-    if (wanted) {
-      body.innerHTML = stock ? Master.recordBack("#/locations", label) + UI.objectHeader({
-        title: stock.name || label, number: stock.code, status: UI.statusChip(Labels.kind(stock.type), "info"),
-      }) : UI.emptyState({ title: "Location unavailable", compact: true });
-      if (stock) void this.stock(stock.code, stock.name || stock.code, document.getElementById("locationStock"));
+    if (wanted || orgKey) {
+      const entry = orgKey ? byKey.get(orgKey) : placeEntry.get(wanted);
+      const back = Master.recordBack("#/locations", label);
+      if (!entry) { body.innerHTML = back + UI.recordEmpty("Location or organisation unit unavailable."); return; }
+      const place = entry.place || byPlace.get(entry.location);
+      const record = this.locationRecord(entry, place, byKey);
+      body.innerHTML = back + UI.objectHeader(record) +
+        `<div class="doc-layout"><div class="doc-main">${record.items}</div>
+          <aside class="doc-side">${UI.card({ title: "Location details", body: record.body })}</aside></div>`;
+      this.recordStock(body, place);
       return;
     }
     const summary = '<div class="suite-list-foot">' + [
@@ -143,17 +147,30 @@ const LocationsView = {
     UI.bindTable(tree, { onOpen: (key, opener) => {
       const entry = byKey.get(key);
       const place = entry.place || byPlace.get(entry.location);
-      const panel = UI.openPreview(tree, {
-        id: "location-preview", title: Master.name(entry.name, entry.code, entry.type), number: entry.code,
-        status: UI.statusChip(entry.type, "info"), href: place ? "#/locations/" + encodeURIComponent(place.code) : "",
-        facets: [["Parent", escapeHtml(entry.parent || "—")], ["Location", escapeHtml(place?.name || "—")]],
-        body: UI.facts([["City", escapeHtml(entry.place?.city || "—")],
-          ["State", escapeHtml(entry.place?.state_code || entry.place?.state || "—")],
-          [Labels.term("department"), escapeHtml([...byKey.values()].find((unit) => unit.department && unit.department === entry.department)?.name || "—")],
-          [Labels.term("cost_centre"), escapeHtml([...byKey.values()].find((unit) => unit.costCentre && unit.costCentre === entry.costCentre)?.name || "—")]]) + '<div data-location-stock-body></div>',
-      }, { opener });
-      if (place) this.stock(place.code, place.name || place.code, panel.querySelector("[data-location-stock-body]"));
+      const panel = UI.openPreview(tree, { id: "location-preview", ...this.locationRecord(entry, place, byKey) }, { opener });
+      this.recordStock(panel, place);
     } });
+  },
+
+  locationRecord(entry, place, byKey) {
+    const organisations = [...byKey.values()];
+    return {
+      title: Master.name(entry.name, entry.code, entry.type), number: entry.code,
+      status: UI.statusChip(entry.type, "info"),
+      href: entry.place ? "#/locations/" + encodeURIComponent(entry.place.code) : "#/locations?unit=" + encodeURIComponent(entry.key),
+      facets: [["Parent", escapeHtml(entry.parent || "—")], ["Location", escapeHtml(place?.name || "—")]],
+      items: '<div data-location-stock-body></div>',
+      body: UI.facts([["City", escapeHtml(place?.city || "—")],
+        ["State", escapeHtml(place?.state_code || place?.state || "—")],
+        [Labels.term("department"), escapeHtml(organisations.find((unit) => unit.department && unit.department === entry.department)?.name || "—")],
+        [Labels.term("cost_centre"), escapeHtml(organisations.find((unit) => unit.costCentre && unit.costCentre === entry.costCentre)?.name || "—")]]),
+    };
+  },
+
+  recordStock(root, place) {
+    const items = root.querySelector("[data-location-stock-body]");
+    if (place) void this.stock(place.code, place.name || place.code, items);
+    else items.innerHTML = UI.recordEmpty("No stock location assigned.");
   },
 
   usable(place) {

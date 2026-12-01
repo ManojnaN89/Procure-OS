@@ -12,13 +12,14 @@ from fastapi.testclient import TestClient
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from p2p.formulas.calendar import business_now
 from p2p.formulas.money import format_qty
-from p2p.formulas.replenishment import purchase_quantity, shortfall
+from p2p.formulas.replenishment import capped_purchase_quantity, lead_time_need, purchase_quantity, shortfall
 from p2p.main import app
 from p2p.platform import numbering, routing, tenants, users, worker
 from p2p.platform.tokens import create_access_token
 from p2p.receiving.stock import stock_levels
-from p2p.requests import jobs, replenishment
+from p2p.requests import jobs, reorder_cards, replenishment
 
 D = Decimal
 client = TestClient(app)
@@ -48,6 +49,20 @@ def test_the_shortfall_follows_the_planning_policy(policy: str | None, position:
 def test_a_policy_without_its_numbers_orders_nothing() -> None:
     assert shortfall("minmax", D(5), max_qty=None, order_qty=None) == 0
     assert shortfall("rop", D(5), max_qty=None, order_qty=None) == 0
+
+
+def test_restock_uses_measured_consumption_and_only_buys_packs_that_fit_the_maximum() -> None:
+    # Given 900 units issued in 90 days, a six-day lead, 32 in stock or on the way, and a maximum of 58.
+    need = lead_time_need(D(900), 6, D(32), D(58))
+
+    # When the suggestion is packed in fives, the sixth pack would pass the maximum.
+    suggested = capped_purchase_quantity(need, base_per_purchase_unit=D(5), moq=D(2), room=D(26))
+
+    # Then five packs fit. A minimum of six packs would leave nothing purchasable.
+    assert need == D(26)
+    assert suggested == D(5)
+    assert capped_purchase_quantity(need, base_per_purchase_unit=D(5), moq=D(6), room=D(26)) == 0
+    assert lead_time_need(D(900), 3, D(32), D(58)) == 0
 
 
 @pytest.mark.parametrize(
@@ -381,6 +396,115 @@ def _headers(slug: str, role: str) -> dict[str, str]:
         slug, f"{role.lower()}{uuid.uuid4().hex[:6]}@example.com", "correct horse battery", role, role
     )
     return {"Authorization": f"Bearer {create_access_token(uid, slug, role)}"}
+
+
+def test_restock_preview_and_daily_run_skip_an_unknown_target_and_keep_valid_stockouts(
+    company: tuple[str, Session],
+) -> None:
+    # Given a stocked-out item missing its maximum and another with a known target but no reorder point.
+    slug, db = company
+    db.execute(text("update item_location set max_qty = null where item_code = 'B'"))
+    db.execute(text("update item_location set reorder_point = null where item_code = 'A'"))
+    db.execute(text("update stock_opening set qty = 0 where item_code = 'A'"))
+    db.execute(text("insert into app_setting (key, value) values ('auto_replenishment', 'true')"))
+    db.commit()
+
+    # When the store previews restock and the daily replenishment runs.
+    preview = client.get("/api/inventory/restock", headers=_headers(slug, "Store"))
+    assert preview.status_code == 200, preview.text
+    items = {item["item_code"]: item for item in preview.json()["items"]}
+    now = datetime(2026, 11, 6, 3, tzinfo=UTC)
+    jobs._run(worker.JobContext(id=-1, tenant=slug, payload={}, now=now))
+
+    # Then the missing maximum is unknown, and the job orders only the item that has a target.
+    assert items["B"]["max_qty"] is None and "unknown" in items["B"]["blocked"] and "qty" not in items["B"]
+    assert items["A"]["reorder_point"] is None and items["A"]["qty"] == "100"
+    ordered = dict(db.execute(text("select item_code, reason from request_line")).tuples().all())
+    assert "B" not in ordered and "reorder point is unknown" in ordered["A"]
+    assert _queued(slug) == [jobs.next_run(now)]
+
+
+def test_the_store_can_adjust_one_selected_restock_without_buying_it_twice(company: tuple[str, Session]) -> None:
+    # Given a storekeeper and a carton item at its reorder point.
+    slug, db = company
+    email = f"restock-{slug}@stores.example"
+    db.execute(
+        text("insert into org_user (code, name, email, active) values ('RESTOCKER', 'Store Keeper', :email, true)"),
+        {"email": email},
+    )
+    db.commit()
+    uid = users.create_user(slug, email, "correct horse battery", "Store Keeper", "Store")
+    store = {"Authorization": f"Bearer {create_access_token(uid, slug, 'Store')}"}
+    path = "/api/inventory/restock"
+    preview = client.get(path, headers=store).json()
+    item = next(row for row in preview["items"] if row["item_code"] == "B")
+    assert (item["qty"], item["uom"], item["lead_days"]) == ("8", "CTN", 3)
+
+    # When the storekeeper asks for too much or for a place outside this selection, no request is written.
+    item_key = {"item_code": "B", "location": "WH-BLR"}
+    over = client.post(path, headers=store, json={"items": [{**item_key, "qty": "9"}]})
+    assert over.status_code == 200 and over.json()["requests"] == []
+    assert "maximum" in over.json()["skipped_items"][0]["reason"]
+    assert client.post(path, headers=store, json={"location": "WH-X", "items": [item_key]}).status_code == 403
+    assert client.get(path, headers=_headers(slug, "Requester")).status_code == 403
+
+    # Then a valid adjustment makes only the selected item and a retry leaves that request alone.
+    selected = {"items": [{**item_key, "qty": "7"}]}
+    made = client.post(path, headers=store, json=selected)
+    assert made.status_code == 200, made.text
+    (request,) = made.json()["requests"]
+    assert made.json()["destinations"][0]["no"] == request["no"]
+    assert client.get(f"/api/track/{request['no']}", headers=store).status_code == 200
+    assert client.post(path, headers=store, json=selected).json()["requests"] == []
+    rows = db.execute(
+        text("""
+        select r.requester, l.item_code, l.qty, l.uom
+        from request r join request_line l on l.request_no = r.no
+        """)
+    ).all()
+    assert rows == [("RESTOCKER", "B", D(7), "CTN")]
+
+
+def test_the_store_can_create_or_dismiss_its_reorder_cards_without_double_buying(company: tuple[str, Session]) -> None:
+    # Given stock at its reorder points and two storekeepers with the same permissions.
+    slug, db = company
+    store, another_store = _headers(slug, "Store"), _headers(slug, "Store")
+    now = business_now()
+    reorder_cards.watch(db, slug, now, automatic=False)
+    path = "/api/ai/cards/reorder"
+
+    # When the scheduled check finds the need, only the responsible person sees the evidence and can decide.
+    cards = client.get(path, headers=store).json()["items"]
+    assert len(cards) >= 2
+    assert client.get(path, headers=another_store).json()["items"] == []
+    create, dismiss = cards[:2]
+    assert create["can_accept"] and {f["id"] for f in create["facts"]} >= {"qty", "on_hand", "lead_days", "open_supply"}
+    url = f"/api/ai/cards/{create['id']}/decide"
+    assert (
+        client.post(
+            url,
+            headers={**another_store, "Idempotency-Key": "other"},
+            json={"revision": create["revision"], "action": "accept"},
+        ).status_code
+        == 404
+    )
+    decision = {"revision": create["revision"], "action": "accept"}
+    headers = {**store, "Idempotency-Key": "create-restock"}
+    made = client.post(url, headers=headers, json=decision)
+    assert made.status_code == 200, made.text
+    assert client.post(url, headers=headers, json=decision).json() == made.json()
+    refused = client.post(
+        f"/api/ai/cards/{dismiss['id']}/decide",
+        headers={**store, "Idempotency-Key": "dismiss-restock"},
+        json={"revision": dismiss["revision"], "action": "dismiss"},
+    )
+    assert refused.status_code == 200 and refused.json()["status"] == "dismissed"
+
+    # Then there is only one draft and the same facts do not put either card back in the queue.
+    assert len(_requests(db)) == 1
+    reorder_cards.watch(db, slug, now, automatic=False)
+    remaining = {card["subject"]["ref"] for card in client.get(path, headers=store).json()["items"]}
+    assert not {create["subject"]["ref"], dismiss["subject"]["ref"]} & remaining
 
 
 def test_only_a_buyer_may_run_it_and_a_preview_is_the_default(company: tuple[str, Session]) -> None:

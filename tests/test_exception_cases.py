@@ -7,6 +7,7 @@ from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 from test_invoices import _goods, _invoice, ledger  # noqa: F401 - fixtures
@@ -16,6 +17,7 @@ from test_sourcing import PASSWORD, Outbox, db, outbox  # noqa: F401 - fixtures
 
 from p2p.formulas.calendar import IST, business_now, pin_today
 from p2p.invoices import service as invoices
+from p2p.main import app
 from p2p.platform import (
     exception_cases,
     proposals,
@@ -405,6 +407,33 @@ def test_a_failed_job_is_resolved_when_the_job_has_run(ledger: Session, outbox: 
     exception_cases.sweep(ledger, ledger.info["slug"], NOW + timedelta(minutes=5))
 
     assert _case_for(ledger, case["case_key"])["status"] == "done"
+
+
+def test_failed_restock_job_opens_as_a_job_record_with_a_plain_language_reason(ledger: Session) -> None:
+    # Given an older failed daily restock job with internal diagnostics in its case.
+    admin = _admin(ledger)
+    slug = ledger.info["slug"]
+    internal_error = "TypeError: conversion from NoneType to Decimal is not supported"
+    with tenants.control_engine().begin() as c:
+        job = c.execute(
+            text("""
+                insert into job (tenant_slug, kind, payload, status, attempts, run_at, last_error)
+                values (:t, 'replenishment', '{}', 'failed', 5, :n, :error) returning id
+            """),
+            {"t": slug, "n": NOW, "error": internal_error},
+        ).scalar_one()
+    task_id = exception_cases.open_job_failure(slug, job, "replenishment", 5, internal_error, NOW)
+
+    # When the administrator reads the failed-job record.
+    response = TestClient(app).get("/api/exceptions?kind=job_failed", headers=_headers(slug, admin, "Admin"))
+
+    # Then the job and retry guidance are shown without the internal error.
+    assert response.status_code == 200, response.text
+    row = next(item for item in response.json()["rows"] if item["ref"] == f"JOB-{job}")
+    assert row["link"] == f"#/audit-jobs/failed-jobs?taskId={task_id}"
+    assert row["case"]["job"] == {"title": "Daily restock", "attempts": 5, "status": "failed"}
+    assert row["reason"] == "The daily restock run stopped because an item has a missing quantity."
+    assert "run again" in row["next_step"] and internal_error not in response.text
 
 
 def test_a_case_in_one_company_is_never_seen_in_another(ledger: Session, outbox: Outbox) -> None:  # noqa: F811

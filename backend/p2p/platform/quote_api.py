@@ -10,14 +10,17 @@ from urllib.parse import quote as urlquote
 
 from fastapi import APIRouter, Depends, HTTPException, Response
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from p2p.agents import recommendations
-from p2p.formulas.calendar import business_today
-from p2p.platform import routing, storage
+from p2p.formulas.calendar import business_now, business_today
+from p2p.orders.quotes import Comparison
+from p2p.platform import emails, permissions, routing, storage
 from p2p.platform.permissions import PermissionDenied, reads, require
-from p2p.sourcing import closing, notes, quote_preview, quote_sources, rfq_document
+from p2p.platform.sod import user
+from p2p.sourcing import closing, negotiations, notes, quote_preview, quote_sources, reminders, rfq_document
 from p2p.sourcing import service as sourcing
 
 router = APIRouter(prefix="/api", tags=["quotes"])
@@ -132,6 +135,42 @@ def extend_rfq(no: str, payload: dict[str, Any], db: Db, ctx: Sender) -> dict[st
         raise HTTPException(exc.status, str(exc)) from None
 
 
+class Invitees(BaseModel):
+    suppliers: list[str] = Field(min_length=1, max_length=100)
+
+
+@router.post("/rfqs/{no}/invitees")
+def edit_invitees(no: str, payload: Invitees, db: Db, ctx: Sender) -> dict[str, int]:
+    try:
+        count = sourcing.edit_invitees(db, no, payload.suppliers, ctx.user_id, business_today())
+    except sourcing.SourcingError as exc:
+        db.rollback()
+        raise HTTPException(409, str(exc)) from None
+    return {"suppliers": count}
+
+
+@router.post("/rfqs/{no}/remind")
+def remind_suppliers(no: str, db: Db, ctx: Sender) -> dict[str, int]:
+    rfq = db.execute(text("select delivery_location from rfq where no = :n"), {"n": no}).first()
+    if rfq is None:
+        raise HTTPException(404, "RFQ not found")
+    permissions.need(db, ctx.user_id, "rfq.send", location=rfq[0])
+    now = business_now()
+    result = reminders.run(db, rfq_no=no, as_of=now.date(), now=now, actor=user(ctx.user_id))
+    return {"sent": len(result.sent)}
+
+
+@router.post("/rfqs/{no}/counter-offers")
+def send_counter_offer(no: str, payload: negotiations.CounterOffer, db: Db, ctx: Sender) -> dict[str, int]:
+    try:
+        number = negotiations.send(db, ctx.slug, no, payload, user(ctx.user_id), business_now())
+    except negotiations.NegotiationError as exc:
+        db.rollback()
+        raise HTTPException(exc.status, str(exc)) from None
+    emails.commit_and_send(db)
+    return {"round": number, "suppliers": len(set(payload.suppliers))}
+
+
 @router.post("/requests/{no}/lines/{line_no}/path")
 def choose_path(no: str, line_no: int, payload: dict[str, Any], db: Db, ctx: Buyer) -> dict[str, Any]:
     """The buyer chooses path A (buy on the contract, with a reason) or B (ask for quotes) for a held line."""
@@ -187,14 +226,19 @@ def _iso(value: Any) -> str | None:
     return value.isoformat() if value is not None else None
 
 
-def rfq_extras(db: Session, rfq: dict[str, Any]) -> dict[str, Any]:
+def rfq_extras(db: Session, rfq: dict[str, Any], ctx: routing.TenantContext, comparison: Comparison) -> dict[str, Any]:
     """What block 6 adds to the RFQ page: whether it has closed, how each quote came, the records, the open case."""
     no = str(rfq["no"])
+    today = business_today()
+    can_send = permissions.can(db, ctx.user_id, "rfq.send", location=rfq["delivery_location"])
+    owner_id = rfq["confirmed_by"] or closing.buyer_of(db, ctx.slug, no)
+    owner = db.execute(text("select display_name from user_profile where user_id = :u"), {"u": owner_id}).scalar()
     quotes = [
         {
             "quote_no": q["no"], "supplier_code": q["supplier_code"], "revision": q["revision"],
             "channel": q["channel"], "sender_address": q["sender_address"], "sender_auth": q["sender_auth"],
-            "received_on": _iso(q["received_on"]), "valid_until": _iso(q["valid_until"]),
+            "received_on": _iso(q["received_on"]), "received_at": _iso(q["received_at"]),
+            "valid_until": _iso(q["valid_until"]),
             "entered_by_name": q["entered_by_name"],
         }
         for q in db.execute(
@@ -214,7 +258,18 @@ def rfq_extras(db: Session, rfq: dict[str, Any]) -> dict[str, Any]:
         {"k": closing.NO_RESPONSE, "n": no},
     ).mappings().first()  # fmt: skip
     return {
-        "closed": rfq["due_date"] < business_today(),
+        "closed": rfq["due_date"] < today,
+        "owner_name": owner,
+        "delivery_terms": rfq["delivery_terms"],
+        "payment_terms": rfq["payment_terms_proposed"],
+        "can_edit_invitees": can_send and rfq["status"] == "draft" and rfq["confirmed_at"] is None,
+        "can_remind": can_send and rfq["status"] == "sent" and rfq["due_date"] >= today,
+        "invitation_options": [
+            {"code": invite.code, "name": invite.name} for invite in sourcing.invitation_options(db, rfq, today)
+        ]
+        if can_send
+        else [],
+        "negotiation": negotiations.summary(db, comparison, rfq["status"], today, can_send=can_send),
         "quotes": quotes,
         "recommendations": notes.for_rfq(db, no),
         "no_response_task": {

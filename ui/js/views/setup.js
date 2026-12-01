@@ -1,203 +1,261 @@
-/**
- * Setup checklist (WP2): what is left before go-live, in the order it is done.
- *
- * Every item is the server's go-live readiness check for the company's operating profile - the screen decides nothing
- * itself, it only says what to do next. Changing the profile asks a second administrator (it changes what is required).
- */
+/** Company state, readiness checks and cutover loads. */
 const SetupView = {
-  profileMessage: "",
-
-  esc(value) {
-    return String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+  templates: {
+    po: "Purchase orders", po_line: "Purchase order lines", goods_receipt: "Goods receipts",
+    gr_line: "Goods receipt lines", service_entry: "Service entries", invoice: "Invoices",
+    invoice_line: "Invoice lines", advance: "Advances", supplier_ytd: "Supplier year-to-date",
+    control: "Control totals",
   },
 
-  word(value) {
-    const words = String(value ?? "").replace(/_/g, " ").trim();
-    return words ? words.charAt(0).toUpperCase() + words.slice(1) : "—";
+  stateLabel(value) {
+    return { setup: "Setup", cutover: "Cutover", live: "Live", suspended: "Suspended" }[value] || "—";
   },
 
-  /** The server's sentence without its internal decision code, "(D-03)". */
-  plain(text) {
-    return String(text ?? "").replace(/\s*\((?:D|DF|AT)-\d+(?:\s*R\d+)?\)/g, "").trim();
-  },
-
-  /** The same finding about many records ("SUP-001 ... not verified", "SUP-002 ... not verified") is one line with the records listed. */
-  problemList(areas) {
-    const found = new Map();
-    for (const area of areas) {
-      for (const check of area.checks || []) {
-        for (const raw of check.problems || []) {
-          const text = this.plain(raw);
-          const match = /^([A-Z]{2,}-[\w-]+)(?:\s+\*+\w+)?\s+(.*)$/.exec(text);
-          const key = match ? match[2] : text;
-          if (!found.has(key)) found.set(key, []);
-          found.get(key).push(match ? match[1] : "");
-        }
-      }
-    }
-    return [...found.entries()].map(([text, ids]) => {
-      const named = ids.filter(Boolean);
-      if (named.length < 2) return `<li>${named.length ? `${this.esc(named[0])} ` : ""}${this.esc(text)}</li>`;
-      return `<li>${this.esc(plural(named.length, "record"))}: ${this.esc(text)}<details><summary class="text-xs">Which ones</summary><span class="text-xs">${named.map((id) => this.esc(id)).join(", ")}</span></details></li>`;
-    }).join("");
-  },
-
-  adminGoLiveLink() {
-    return '<a class="btn" href="/admin/setup" target="_blank" rel="noopener" title="Opens Company setup; choose the Go-live tab">Open admin go-live<i class="ti ti-external-link" aria-hidden="true"></i></a>';
-  },
-
-  state(area) {
-    if (area.ok) return UI.pill("Done", "done");
-    if (area.blocked) return UI.pill("Blocks go-live", "blocked");
-    return UI.pill("Warning", "waiting");
-  },
-
-  async render(container) {
-    container.innerHTML = `
-      <div class="page-header page-header-row">
-        <div>
-          <div style="display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap;">
-            <h1>Setup &amp; Readiness</h1>
-            <span id="setupHeadStatus">${UI.pill("Loading", "draft")}</span>
-          </div>
-        </div>
-        <div class="page-actions" id="setupActions">
-          ${this.adminGoLiveLink()}
-        </div>
-      </div>
-      <section class="card" id="setupHead">${UI.loadingState(4, "Loading the setup checklist…")}</section>
-      <section class="card" id="setupBody" style="margin-top:var(--space-4);">${UI.loadingState(5, "Loading setup areas…")}</section>`;
-    await this.load();
-  },
-
-  async load() {
-    const head = document.getElementById("setupHead");
-    const body = document.getElementById("setupBody");
-    const status = document.getElementById("setupHeadStatus");
-    const actions = document.getElementById("setupActions");
-    if (!head || !body) return;
-    let data;
-    try {
-      data = await API.getJSON("/api/setup/checklist");
-    } catch (err) {
-      if (status) status.innerHTML = UI.pill("Unavailable", "blocked");
-      head.innerHTML = err && err.status === 403
-        ? UI.noAccess({ what: "the setup checklist", error: err })
-        : UI.errorState({
-          title: "The setup checklist could not load",
-          text: `${err && err.detail ? err.detail : "The server did not answer"}. Reload the page to try again.`,
-        });
-      body.innerHTML = "";
+  async render(container, params = {}) {
+    container.innerHTML = '<div class="page-header"><h1>Go-live</h1></div><div class="u-stack" data-go-live></div>';
+    const host = container.querySelector("[data-go-live]");
+    const canRead = Auth.can("admin.users", "admin.rules", "admin.settings", "audit.view");
+    const canLoad = Auth.can("company.cutover");
+    if (!canRead && !canLoad) {
+      host.innerHTML = UI.noAccess({ what: "go-live" });
       return;
     }
-    if (!document.body.contains(head) || !document.body.contains(body)) return;
-    const c = data.counts || {};
-    const profile = data.profile || {};
-    const done = Number(c.done) || 0;
-    const areas = Number(c.areas) || 0;
-    const blockers = Number(c.blockers) || 0;
-    const warnings = Number(c.warnings) || 0;
-    const canChange = typeof Auth !== "undefined" && Auth.can("admin.settings");
-    if (status) {
-      status.innerHTML = data.ready
-        ? UI.pill("Ready for go-live", "done")
-        : blockers
-          ? UI.pill(`${plural(blockers, "blocker")} to clear`, "blocked")
-          : UI.pill(plural(warnings, "warning"), "waiting");
-    }
-    if (actions) {
-      actions.innerHTML = `${canChange ? '<button type="submit" form="setupProfileForm" class="btn btn-primary" id="setupProfileSave">Ask another administrator</button>' : ""}
-        ${this.adminGoLiveLink()}`;
-    }
-    head.innerHTML = `
-      <div class="card-head"><h2 class="card-title">${this.esc(profile.name || "Operating profile")}</h2></div>
-      <div class="card-body">
-        ${UI.kpiStrip([{ label: "Complete", value: `${done} / ${areas}` }, { label: "Blockers", value: blockers },
-          { label: "Warnings", value: warnings }, { label: "Company state", value: this.word(data.state) }], "Readiness")}
-        <h3 class="section-title" style="margin-top:var(--space-4);">Company Profile</h3>
-        ${canChange ? `
-          <form id="setupProfileForm" style="margin-top:var(--space-4);" novalidate>
-            <div class="form-grid">
-              <label>Change it to<select id="setupProfile">${(data.profiles || []).map((p) => `<option value="${this.esc(p.code)}"${p.code === profile.code ? " selected" : ""}>${this.esc(p.name)}</option>`).join("")}</select></label>
-              <label>Why the profile changes<input id="setupProfileReason" placeholder="Why it changes" required></label>
-            </div>
-            <p class="help" style="margin:var(--space-2) 0 0;">Changing the profile changes what go-live requires, so another administrator approves it.</p>
-            <div id="setupProfileError" class="field-error" role="alert" style="margin-top:var(--space-2);"></div>
-            <div id="setupProfileSuccess" class="help" role="status" style="margin-top:var(--space-2);"></div>
-          </form>` : `
-          <dl class="facts" style="margin-top:var(--space-4);">
-            <div><dt>Change it to</dt><dd>${this.esc(profile.name || "—")}</dd></div>
-            <div><dt>Why the profile changes</dt><dd>—</dd></div>
-          </dl>
-          <p class="help" style="margin:var(--space-2) 0 0;">Only an administrator changes the company profile.</p>`}
-      </div>`;
-    body.innerHTML = UI.card({ title: "Setup checklist", body: UI.dataTable({
-      label: "Setup checklist", empty: "No checks for this profile", minWidth: 605,
-      columns: [{ key: "item", label: "Item" }, { key: "state", label: "State" },
-        { key: "owner", label: "Owner" }, { key: "findings", label: "Findings", sort: false },
-        { key: "actions", label: "", sort: false }],
-      rows: (data.areas || []).map((area) => {
-        const links = (area.checks || []).filter((check) => check.link && !area.ok);
-        const findings = this.problemList([area]);
+    let report;
+    let loading = false;
+    const refresh = async () => {
+      if (loading) return;
+      loading = true;
+      if (!host.innerHTML) host.innerHTML = UI.skeletonRows(6, "Checking readiness");
+      const [state, checklist, imports] = await Promise.allSettled([
+        API.getJSON("/api/company/state"),
+        canRead ? API.getJSON("/api/setup/checklist") : null,
+        canLoad ? API.getJSON("/api/company/cutover/imports") : null,
+      ]);
+      loading = false;
+      if (!host.isConnected) return;
+      const current = state.value;
+      const ready = checklist.value;
+      host.innerHTML = this.companyCard(state, ready)
+        + this.checklistCard(checklist, params.checks)
+        + (current?.state === "cutover" || imports.value?.length || report
+          ? this.cutoverCard(imports, report, current?.state === "cutover" && canLoad) : "");
+      host.querySelectorAll(".suite-table-scroll").forEach((table) => UI.bindTable(table));
+      const filters = host.querySelector("[data-readiness-filter]");
+      if (filters) UI.bindFilters(filters, { onChange: ({ checks }) => {
+        params.checks = checks;
+        Router.rememberFilters({ checks: checks || null });
+        const list = host.querySelector("[data-readiness-table]");
+        list.innerHTML = this.checklistTable(ready, checks);
+        UI.bindTable(list);
+      } });
+      const refreshButton = host.querySelector("[data-readiness-refresh]");
+      if (refreshButton) refreshButton.onclick = async () => {
+        refreshButton.disabled = true;
+        try { await refresh(); } finally {
+          const next = host.querySelector("[data-readiness-refresh]");
+          if (next?.isConnected) next.focus();
+        }
+      };
+      const change = host.querySelector("[data-go-live-change]");
+      if (change) change.onclick = () => ConfigUI.open(container, {
+        title: "Take company live", opener: change, action: "Go live", success: "Company is live",
+        fields: UI.facts([["Company", escapeHtml(current.name)], ["New state", "Live"]]),
+        submit: async ({ reason }) => {
+          const result = await API.postJSON("/api/company/go-live", { reason });
+          if (!result.ok && result.data.blockers?.length) {
+            const titles = new Map(ready.areas.flatMap((area) => area.checks.map((check) => [check.code, check.title])));
+            result.data.blockers = result.data.blockers.map((code) => titles.get(code) || "Readiness check failed");
+          }
+          return result;
+        },
+        onSaved: refresh,
+      });
+      const openLoad = host.querySelector("[data-cutover-load]");
+      if (openLoad) openLoad.onclick = () => this.openLoad(container, openLoad, async (data) => {
+        report = data;
+        await refresh();
+        host.querySelector("[data-cutover-report]")?.focus();
+      });
+    };
+    await refresh();
+  },
+
+  readError(result, title) {
+    return result.reason?.status === 403 ? UI.noAccess({ what: title.toLowerCase(), error: result.reason })
+      : UI.errorState({ title: title + " unavailable", text: result.reason?.detail, compact: true });
+  },
+
+  companyCard(result, readiness) {
+    const data = result.value;
+    if (!data) return UI.card({ title: "Company state", body: this.readError(result, "Company state") });
+    const canGoLive = data.state === "cutover" && Auth.can("admin.settings");
+    const tone = { live: "done", suspended: "blocked", cutover: "waiting", setup: "info" }[data.state];
+    const history = [...(data.history || [])].reverse().map((row) => ({
+      ...row,
+      by_name: row.by_name || (row.by?.startsWith("operator:") ? row.by.slice("operator:".length)
+        : UI.person(row.by, "", "Former user")),
+      subject: row.from ? `${this.stateLabel(row.from)} → ${this.stateLabel(row.to)}` : this.stateLabel(row.to),
+    }));
+    return UI.card({
+      title: "Company state",
+      actions: canGoLive && readiness?.ready ? '<button type="button" class="btn btn-primary" data-go-live-change>Go live</button>' : "",
+      body: UI.facts([["Company", escapeHtml(data.name)], ["State", UI.pill(this.stateLabel(data.state), tone)],
+        ["Since", UI.dateTime(data.since)]])
+        + (Auth.can("admin.users", "admin.rules", "admin.settings", "audit.view")
+          ? `<details class="u-mt-3"><summary>State history</summary>${ConfigUI.history(history, { subjectLabel: "State change" })}</details>` : ""),
+    });
+  },
+
+  checklistCard(result, selected = "") {
+    const data = result.value;
+    if (!data) return UI.card({ title: "Readiness checklist", body: result.reason ? this.readError(result, "Readiness checklist")
+      : '<span class="cell-muted">For administrators and auditors.</span>' });
+    const { done, areas, blockers, warnings } = data.counts;
+    return UI.card({
+      title: "Readiness checklist",
+      sub: escapeHtml(data.profile.name),
+      actions: '<button type="button" class="btn btn-sm" data-readiness-refresh>Check again</button>',
+      body: `<div class="u-stack">${UI.kpiStrip([
+        { label: "Completed", value: `${done} / ${areas}` }, { label: "Blockers", value: blockers },
+        { label: "Warnings", value: warnings }, { label: "Status", value: data.ready ? "Ready" : "Not ready" },
+      ], "Readiness")}
+        <form data-readiness-filter class="form-grid">${UI.filterSelect({
+          label: "Show", name: "checks", value: selected,
+          options: [["", "All checks"], ["blockers", "Blockers"], ["warnings", "Warnings"], ["done", "Completed"]],
+        })}</form>
+        <div data-readiness-table>${this.checklistTable(data, selected)}</div></div>`,
+    });
+  },
+
+  checklistTable(data, selected) {
+    const checks = data.areas.flatMap((area) => area.checks.map((check) => ({ ...check, area: area.title })));
+    const state = (check) => check.ok ? "done" : check.severity === "blocker" ? "blockers" : "warnings";
+    return UI.dataTable({
+      label: "Readiness checks", empty: "No checks match", minWidth: 590,
+      columns: [{ key: "check", label: "Check" }, { key: "area", label: "Area", width: 146 },
+        { key: "status", label: "Status", width: 94 }, { key: "detail", label: "Findings", width: 83, sort: false },
+        { key: "actions", label: "", width: 70, sort: false }],
+      rows: checks.filter((check) => !selected || state(check) === selected).map((check, index) => {
+        const link = check.link?.startsWith("#/") && !Router.resolve(check.link).restricted ? check.link : "";
         return {
-          key: area.code,
-          cells: {
-            item: UI.tableText(area.title) + (area.applicability === "optional" ? ' <span class="cell-muted">Optional</span>' : ""),
-            state: this.state(area),
-            owner: this.esc(area.owner_name || area.owner || "—"),
-            findings: findings ? UI.whyDrawer(`<ul>${findings}</ul>`) : "—",
-            actions: links.length === 1
-              ? `<a class="btn btn-sm" href="${this.esc(links[0].link)}" aria-label="Fix ${this.esc(area.title)}">Fix</a>`
-              : links.length ? `<details><summary class="btn btn-sm">Fix</summary><ul>${links.map((check) =>
-                `<li><a href="${this.esc(check.link)}">${this.esc(check.title || area.title)}</a></li>`).join("")}</ul></details>` : "",
+          key: index, cells: {
+            check: UI.tableText(check.title), area: UI.tableText(check.area),
+            status: check.ok ? UI.pill("Done", "done")
+              : check.severity === "blocker" ? UI.pill("Blocker", "blocked") : UI.pill("Warning", "waiting"),
+            detail: UI.whyDrawer(check.problems.length ? `<ul>${check.problems.map((problem) => `<li>${escapeHtml(UI.displayText(problem))}</li>`).join("")}</ul>` : ""),
+            actions: link && !check.ok ? `<a class="btn btn-sm" aria-label="Fix ${escapeHtml(check.title)}" href="${escapeHtml(link)}">Fix</a>` : "",
           },
         };
       }),
-    }) });
-    UI.bindTable(body.querySelector(".suite-table-scroll"));
-    UI.bindWhy(body);
-    const form = document.getElementById("setupProfileForm");
-    if (form) form.addEventListener("submit", (event) => { event.preventDefault(); this.changeProfile(); });
-    if (this.profileMessage) {
-      const note = document.getElementById("setupProfileSuccess");
-      if (note) note.textContent = this.profileMessage;
-      this.profileMessage = "";
+    });
+  },
+
+  cutoverCard(result, report, canLoad) {
+    const history = result.value || [];
+    const log = history.map((row) => ({
+      id: row.id, at: row.at, by: row.imported_by, by_name: row.imported_by_name || "Former user",
+      subject: row.control_ok ? "Totals match" : "Totals differ", reason: row.reason,
+    }));
+    return UI.card({
+      title: "Cutover loads",
+      actions: canLoad ? '<button type="button" class="btn" data-cutover-load>Load documents</button>' : "",
+      body: `${report ? this.report(report) : ""}
+        ${result.reason ? this.readError(result, "Load history")
+          : result.value == null ? '<span class="cell-muted">Load history is available to cutover loaders.</span>'
+            : ConfigUI.history(log, { subjectLabel: "Control totals" })}`,
+    });
+  },
+
+  openLoad(container, opener, onSaved) {
+    const panel = ConfigUI.open(container, {
+      title: "Cutover documents", opener, action: "Check files", requireReason: false, success: "",
+      fields: `<div class="form-grid">
+        ${UI.filterSelect({ label: "Template", name: "template", value: "po", options: Object.entries(this.templates) })}
+        <div class="form-actions"><button class="btn" type="button" data-cutover-template>Download template</button></div>
+        <label class="field">Cutover files<input type="file" name="files" accept=".csv,.xlsx" multiple required></label>
+        ${UI.filterSelect({ label: "Mode", name: "mode", value: "check", options: [["check", "Check only"], ["load", "Load files"]] })}
+      </div><div data-cutover-reason hidden><label class="field">Reason<textarea name="reason" rows="2" disabled></textarea></label></div>`,
+      submit: (values, form) => {
+        const input = form.elements.files;
+        const files = [...input.files];
+        const dryRun = values.mode === "check";
+        const reason = values.reason?.trim();
+        if (!dryRun && !reason) return { ok: false, data: { detail: [{ loc: ["body", "reason"], msg: "Enter a reason." }] } };
+        const upload = new FormData();
+        for (const file of files) upload.append("files", file);
+        upload.append("dry_run", String(dryRun));
+        if (reason) upload.append("reason", reason);
+        return API.upload("/api/company/cutover/import", upload, {
+          inputs: [input], buttons: [form.querySelector('[type="submit"]')],
+          success: () => dryRun ? "checked" : "loaded",
+          problem: (data) => data.rejected?.length ? plural(data.rejected.length, "row") + " left out"
+            : !data.control_ok ? "Control totals need review" : "",
+        });
+      },
+      onSaved,
+    });
+    if (!panel) return;
+    const form = panel.querySelector("form");
+    form.elements.mode.onchange = () => {
+      const load = form.elements.mode.value === "load";
+      form.querySelector("[data-cutover-reason]").hidden = !load;
+      form.elements.reason.disabled = !load;
+      form.elements.reason.required = load;
+      form.querySelector('[type="submit"]').textContent = load ? "Load files" : "Check files";
+    };
+    form.querySelector("[data-cutover-template]").onclick = () => this.downloadTemplate(form.elements.template.value);
+  },
+
+  async downloadTemplate(kind) {
+    try {
+      const path = `/api/company/cutover/templates/${encodeURIComponent(kind)}`;
+      const response = await Auth.fetch(API.base + path);
+      if (!response.ok) throw await API.failure(path, response);
+      const url = URL.createObjectURL(await response.blob());
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = kind + ".csv";
+      document.body.append(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 0);
+    } catch (error) {
+      UI.toast(error.detail || "Template could not be downloaded.", "error");
     }
   },
 
-  async changeProfile() {
-    const chosen = document.getElementById("setupProfile");
-    const reason = document.getElementById("setupProfileReason");
-    const error = document.getElementById("setupProfileError");
-    const button = document.getElementById("setupProfileSave");
-    if (!chosen || !reason || !error || !button || button.disabled) return;
-    error.textContent = "";
-    reason.removeAttribute("aria-invalid");
-    if (!reason.value.trim()) {
-      error.textContent = "Write why the operating profile changes.";
-      reason.setAttribute("aria-invalid", "true");
-      reason.focus();
-      return;
-    }
-    button.disabled = true;
-    button.setAttribute("aria-busy", "true");
-    let res;
-    try {
-      res = await API.putJSON("/api/setup/operating-profile", { profile: chosen.value, reason: reason.value.trim() });
-    } catch {
-      res = { ok: false, data: { detail: "The server could not be reached. Nothing was changed." } };
-    }
-    if (!document.body.contains(button)) return;
-    if (!res.ok) {
-      error.textContent = res.data.detail || "The change was refused.";
-      reason.setAttribute("aria-invalid", "true");
-      button.disabled = false;
-      button.removeAttribute("aria-busy");
-      return;
-    }
-    this.profileMessage = res.data.message || "Saved for approval: another administrator has to approve it.";
-    await this.load();
-    const status = document.getElementById("setupHeadStatus");
-    if (status) status.innerHTML = UI.pill("Profile change waiting", "waiting");
+  report(data) {
+    const control = Object.entries(data.control || {});
+    const kinds = [...new Set([...Object.keys(data.loaded || {}), ...Object.keys(data.already || {})])];
+    const kindsTable = UI.dataTable({
+      label: "Documents", empty: "No documents", columns: [{ key: "kind", label: "Document" },
+        { key: "loaded", label: data.dry_run ? "Would load" : "Loaded", numeric: true },
+        { key: "already", label: "Loaded before", numeric: true }],
+      rows: kinds.map((kind) => ({ key: kind, cells: {
+        kind: escapeHtml(this.templates[kind] || "Other documents"),
+        loaded: escapeHtml(data.loaded?.[kind] || 0), already: escapeHtml(data.already?.[kind] || 0),
+      } })),
+    });
+    const controlTable = UI.dataTable({
+      label: "Control totals", empty: "No control totals supplied", minWidth: 464,
+      columns: [{ key: "kind", label: "Document" }, { key: "file", label: "Old system" },
+        { key: "loaded", label: "Company" }, { key: "status", label: "Totals" }],
+      rows: control.map(([kind, row]) => ({ key: kind, cells: {
+        kind: escapeHtml(this.templates[kind] || "Other documents"),
+        file: `${escapeHtml(row.file_count)} · ${UI.money(row.file_total, true)}`,
+        loaded: `${escapeHtml(row.loaded_count)} · ${UI.money(row.loaded_total, true)}`,
+        status: row.ok ? UI.pill("Match", "done") : UI.pill("Differ", "blocked"),
+      } })),
+    });
+    return `<section class="u-stack u-mb-3" data-cutover-report tabindex="-1">
+      <h3 class="section-title">${data.dry_run ? "Check results" : "Load results"}</h3>
+      ${kindsTable}${controlTable}
+      ${data.rejected?.length ? `<details open><summary>${plural(data.rejected.length, "row")} left out</summary><ul>
+        ${data.rejected.map((row) => `<li>${escapeHtml(row.file)} · Line ${escapeHtml(row.line)} · ${escapeHtml(row.reason)}</li>`).join("")}
+      </ul></details>` : ""}
+      ${data.warnings?.length ? `<details><summary>${plural(data.warnings.length, "warning")}</summary><ul>
+        ${data.warnings.map((warning) => `<li>${escapeHtml(warning)}</li>`).join("")}
+      </ul></details>` : ""}
+    </section>`;
   },
 };

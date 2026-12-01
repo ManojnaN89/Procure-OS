@@ -359,7 +359,12 @@ def on_quote(db: Session, rfq_no: str) -> None:
         return
     today = business_today()
     comp = quotes.comparison(db, rfq_no, today)
-    if comp.quotes_received == 0 or (rfq[1] >= today and comp.waiting_for):
+    if comp.quotes_received == 0:
+        return
+    if rfq[1] >= today and comp.waiting_for:
+        for line in comp.lines:
+            write_negotiation_message(db, rfq_no, line, today)
+        flush(db)
         return
     write_ranking(db, rfq_no, comp, today)
     flush(db)
@@ -409,7 +414,14 @@ def decide_ranking(db: Session, rfq_no: str, actor: Actor, *, accepted: bool, no
     _decide(db, "ranking", rfq_no, actor, accepted=accepted, note=note)
 
 
-def brief_figures(db: Session, rfq_no: str, line: Any, on: date) -> dict[str, Any] | None:
+def brief_figures(
+    db: Session,
+    rfq_no: str,
+    line: Any,
+    on: date,
+    *,
+    counter_offer: bool = False,
+) -> dict[str, Any] | None:
     """A line's brief figures, or None when it gets none (no single recommended offer, or nothing triggers)."""
     if line.recommended is None or line.split_recommended or line.awarded or not line.item_code:
         return None
@@ -417,7 +429,8 @@ def brief_figures(db: Session, rfq_no: str, line: Any, on: date) -> dict[str, An
     l1 = next((o for o in ranked if o.supplier_code == line.recommended), None)
     if l1 is None:
         return None
-    l2 = next((o for o in ranked if o.supplier_code != l1.supplier_code), None)
+    others = [o for o in ranked if o.supplier_code != l1.supplier_code]
+    l2 = min(others, key=lambda o: o.net_price, default=None) if counter_offer else next(iter(others), None)
     rfq = db.execute(text("select category_code, delivery_location from rfq where no = :n"), {"n": rfq_no}).one()
     try:
         rule = price_review.rule_for(db, rfq[0], on)
@@ -433,7 +446,21 @@ def brief_figures(db: Session, rfq_no: str, line: Any, on: date) -> dict[str, An
         for p, d in found.prices
     ]
     got = negotiation.brief(l1.net_price, line.qty, rule, last_paid=last, markets=markets)
-    if got is None:
+    if got is None and not counter_offer:
+        return None
+    candidates = [(t.reference.price, t.reference.kind) for t in got.triggers] if got else []
+    if counter_offer:
+        if last:
+            candidates.append((last.price, "last_paid"))
+        if markets and len(markets) >= rule.min_sources:
+            candidates.append((min(m.price for m in markets), "market"))
+        if l2:
+            candidates.append((l2.net_price, "other_quote"))
+    if not candidates:
+        return None
+    price, basis = min(candidates)
+    target = price.quantize(TWO, rounding=ROUND_HALF_UP)
+    if counter_offer and not 0 < target < l1.net_price:
         return None
     return _plain({
         "rfq": rfq_no, "line": line.rfq_line_no, "item": line.item_code, "item_name": line.name,
@@ -443,9 +470,10 @@ def brief_figures(db: Session, rfq_no: str, line: Any, on: date) -> dict[str, An
         "references": [
             {"kind": t.reference.kind, "price": t.reference.price, "on": t.reference.on, "ref": t.reference.ref,
              "benchmark": t.reference.ref_id, "gap": t.gap.gap_inr, "gap_pct": t.gap.gap_pct, "saving": t.gap.saving}
-            for t in got.triggers
+            for t in (got.triggers if got else [])
         ],
-        "target": got.target, "saving_at_target": got.saving_at_target,
+        "target": target, "target_basis": basis, "gap": (l1.net_price - target).quantize(TWO, rounding=ROUND_HALF_UP),
+        "saving_at_target": ((l1.net_price - target) * line.qty).quantize(TWO, rounding=ROUND_HALF_UP),
     })  # fmt: skip
 
 
@@ -474,8 +502,19 @@ def brief_summary(f: dict[str, Any]) -> str:
     return words
 
 
+def write_negotiation_message(db: Session, rfq_no: str, line: Any, on: date) -> None:
+    key = f"{rfq_no}/{line.rfq_line_no}"
+    message = negotiation_figures(db, rfq_no, line, on)
+    if message:
+        safe = {k: message[k] for k in ("item_name", "target", "qty", "uom")}
+        _write(db, "negotiation_message", key, message["message"], safe, [])
+    else:
+        _withdraw(db, "negotiation_message", key, "The quote is within target")
+
+
 def write_brief(db: Session, rfq_no: str, line: Any, on: date) -> int | None:
     key = f"{rfq_no}/{line.rfq_line_no}"
+    write_negotiation_message(db, rfq_no, line, on)
     figures = brief_figures(db, rfq_no, line, on)
     if figures is None:
         _withdraw(db, "negotiation_brief", key, "L1 is now within the thresholds")
@@ -486,6 +525,20 @@ def write_brief(db: Session, rfq_no: str, line: Any, on: date) -> int | None:
          *({"kind": r["kind"], "ref": r["ref"], "benchmark": r["benchmark"]} for r in figures["references"])],
         {"price_threshold": figures["rule"]},
     )  # fmt: skip
+
+
+def negotiation_figures(db: Session, rfq_no: str, line: Any, on: date) -> dict[str, Any] | None:
+    figures = brief_figures(db, rfq_no, line, on, counter_offer=True)
+    if figures is None:
+        return None
+    template = (
+        f"Could you offer {figures['item_name']} at {format_inr(Decimal(figures['target']))} per unit before GST? "
+        "Please confirm the target or send your revised price."
+    )
+    rec = _open(db, "negotiation_message", f"{rfq_no}/{line.rfq_line_no}")
+    figures["message"] = template
+    figures["ai_message"] = rec["ai_note"] if rec and rec["summary"] == template else None
+    return figures
 
 
 def rerun_for_item(db: Session, item: str) -> None:

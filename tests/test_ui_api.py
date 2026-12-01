@@ -155,6 +155,25 @@ def test_the_briefing_puts_the_most_serious_alert_first(env: Env) -> None:
     assert b["signal_counts"] == {"high": 1, "medium": 1, "low": 1} and b["total_unresolved"] == 3
 
 
+def test_unread_count_after_sign_in_binds_the_notification_recipient(env: Env) -> None:
+    # Given private and shared notifications, including two that should no longer count.
+    env.alert("Your unread alert", user=env.admin)
+    env.alert("Their unread alert", user=env.other)
+    env.alert("Company notice", user=None)
+    read = env.alert("Already read", user=env.admin)
+    resolved = env.alert("Already resolved", user=None)
+    env.db.execute(text("update notification set read_at = now() where id = :i"), {"i": read})
+    env.db.execute(text("update notification set resolved = true where id = :i"), {"i": resolved})
+    env.db.commit()
+
+    # When the signed-in administrator reads the badge.
+    response = client.get("/api/notifications/unread-count", headers=env.h(env.admin, "Admin"))
+
+    # Then the count includes only their own and the shared active unread notification.
+    assert response.status_code == 200, response.text
+    assert response.json() == {"count": 2}
+
+
 def test_the_trail_shows_what_an_agent_did_in_the_shape_the_interface_expects(env: Env) -> None:
     run = env.db.execute(
         text("insert into agent_run (thread_id, agent, input) values ('t-1', 'payments', 'Pay') returning id")

@@ -1,7 +1,11 @@
 /**
  * Small shared pieces of the interface, used by every screen, built from the design system in DESIGN.md
  * (`ui/css/tokens.css` and `ui/css/kit.css`):
- *   UI.toast(text, kind)        a short message in the corner that goes away by itself
+ *   UI.toast(text, kind, open)  a short message with an optional link or callback
+ *   UI.actionToast({outcome, number, next, href, detail}) confirms an action and gives its destination
+ *   UI.documentNumber(number, {href, location}) shows the document type, number and series tooltip
+ *   UI.documentText(text)      formats document numbers in a plain-text sentence as HTML
+ *   UI.pageActions(primary, secondary) groups a page action and its overflow
  *   UI.backLink(href, label)    "← Purchase orders" above a document's title
  *   UI.callout(kind, title, html)  a hold, an error or a tip explained in words (kind: info, warning, danger, success)
  *   UI.pill(text, tone)         a status pill (draft, waiting, done, blocked, info, ai)
@@ -17,7 +21,7 @@
  *   UI.showTabOf(el)            opens the tab an element sits in (before scrolling to it)
  *   UI.label(key, fallback)     the company's own word for a thing (A3's labels), else the plain English one
  *   UI.ruleWords(raw)           a stored rule and version in words: "mrp v1" reads "MRP rule, version 1"
- *   UI.noAccess({what, error})  a page the person may not open: why, what permission, a way back
+ *   UI.noAccess({what, error})  an access refusal in plain language and a way back
  *   UI.emptyState / UI.loadingState / UI.errorState  a screen with nothing, still loading, or broken
  *   UI.enhanceTables(root)      right-aligns columns of amounts and quantities, and labels cells for the phone layout
  *   Theme.init()                light by default, with a remembered dark choice
@@ -43,15 +47,16 @@
  *   UI.readFilterRange(form, {start, end, display}) validates dates and returns ISO values.
  *   UI.filterChips({label, items}) and UI.bindFilterChips(root, onChange) apply a new chip immediately.
  *   UI.bindSearch(input, onChange) waits 300 ms and returns {apply, sync, cancel}.
- *   UI.sidePanel({id, title, number, status, facets, href, tabs, active, body, footer, modal})
+ *   UI.sidePanel({id, title, number, status, owner, amount, nextStep, facets, href, body, items, insight, activity, footer, modal})
  *     UI.bindPanel(panel, {opener, onClose, focus}) mounts it and returns a close function. modal uses a native dialog.
  *     UI.openPreview(host, options, binding) opens a modal side panel and returns its element.
  *   UI.objectHeader({title, number, status, facets, actions})  document title and key facts.
  *     facets are [label, escaped HTML] pairs. status, actions, body and footer are escaped HTML.
  *   UI.timeline(items)         items: [{title, date?, detail?}], in the caller's order
- *   UI.whyDrawer(evidence) and UI.bindWhy(root, onOpen?)  a Why button and a modal evidence drawer.
- *     onOpen(opener, panel) can load evidence into the drawer on demand.
+ *   UI.insight({summary, details, recommendation})  inline evidence, with More for supporting detail
+ *   UI.stockInsight(record)    stock and demand figures recorded by the engine
  *   UI.formSection(title, body) and UI.formActions({primary, secondary})
+ *   UI.bindTypeAhead(input, list, options)  searchable picker with option labels and supporting text
  *   UI.fieldError(input, message)  set or clear inline validation for an input, including aria-invalid
  *   UI.emptyState, UI.skeletonRows(rows, label), UI.toast, UI.tooltip(text)
  * Every table drawn into the page is enhanced, so new screens get it without doing anything.
@@ -138,6 +143,80 @@ const UI = {
 
   unit(value) { return String(value ?? "").trim().toUpperCase(); },
 
+  documents: {
+    SC: ["Stock check", "clipboard-check"], REQ: ["Request", "file-text"],
+    PO: ["Purchase order", "file-invoice"], RFQ: ["RFQ", "messages"],
+    GRN: ["Goods receipt", "package"], SRN: ["Service receipt", "clipboard-check"],
+    URN: ["Unordered receipt", "package"], PI: ["Invoice", "receipt"], INV: ["Invoice", "receipt"],
+    PR: ["Payment run", "credit-card"], PAY: ["Payment", "credit-card"],
+    MR: ["Material request", "list-details"], MO: ["Production order", "building-factory-2"],
+    MRP: ["MRP run", "sitemap"],
+    RTV: ["Return to supplier", "arrow-back-up"], RTN: ["Supplier return", "arrow-back-up"],
+    RCL: ["Recovery claim", "receipt-refund"], CNT: ["Contract", "file-certificate"], FB: ["Forward buy", "calendar-dollar"],
+    HOLD: ["Stock hold", "package"], JOB: ["Background job", "clock"],
+  },
+
+  documentPattern() {
+    return new RegExp(`\\b(?:${Object.keys(this.documents).join("|")})-(?:[A-Z0-9]+-)*[A-Z0-9]*\\d[A-Z0-9]*(?:-[A-Z0-9]+)*\\b`, "g");
+  },
+
+  documentInfo(value, location) {
+    const no = String(value ?? "").trim();
+    const match = no.match(this.documentPattern())?.[0];
+    if (match !== no) return null;
+    const [prefix, ...parts] = no.split("-");
+    const [defaultType, icon] = this.documents[prefix];
+    const fyAt = parts.findIndex((part, index) => {
+      if (index >= parts.length - 1 || !/^\d{4}$/.test(part)) return false;
+      return Number(part.slice(2)) === (Number(part.slice(0, 2)) + 1) % 100;
+    });
+    const loc = fyAt > 0 ? parts[fyAt - 1] : "";
+    const known = loc && [...(this.placeNames || [])].find(([code]) => code.split("-").at(-1) === loc)?.[1];
+    const place = location || known || ({ CKN: "Plant, Chakan", SND: "Plant, Sanand", SNA: "Plant, Sanand" })[loc];
+    const fy = fyAt >= 0 ? parts[fyAt] : "";
+    const type = prefix === "PR" && !fy ? "ERP purchase requisition" : defaultType;
+    const title = [loc && `${loc} = ${place || "Location code"}`, fy && `${fy} = FY 20${fy.slice(0, 2)}-${fy.slice(2)}`].filter(Boolean).join(" · ");
+    return { no, type, icon, title };
+  },
+
+  documentNumber(number, { href = "", location, showType = true } = {}) {
+    const doc = this.documentInfo(number, location);
+    const linked = typeof href === "string" && href.startsWith("#/");
+    if (!doc) return linked ? `<a href="${escapeHtml(href)}">${escapeHtml(number)}</a>` : escapeHtml(number);
+    const tag = linked ? "a" : "span";
+    return `<${tag} class="document-number"${linked ? ` href="${escapeHtml(href)}"` : ""} title="${escapeHtml(doc.title || doc.type)}">` +
+      `<i class="ti ti-${doc.icon}" aria-hidden="true"></i>${showType ? `<span class="document-type">${doc.type}</span> ` : ""}<span class="doc-no">${escapeHtml(doc.no)}</span></${tag}>`;
+  },
+
+  documentText(value) {
+    const text = String(value ?? "");
+    let html = "";
+    let end = 0;
+    for (const match of text.matchAll(this.documentPattern())) {
+      const before = text.slice(end, match.index);
+      const doc = this.documentInfo(match[0]);
+      const lead = before.toLowerCase().trimEnd();
+      const duplicate = lead.endsWith(doc.type.toLowerCase()) || lead.endsWith(doc.type.toLowerCase() + ":");
+      html += escapeHtml(before) + this.documentNumber(match[0], { showType: !duplicate });
+      end = match.index + match[0].length;
+    }
+    return html + escapeHtml(text.slice(end));
+  },
+
+  enhanceDocuments(root) {
+    if (!root) return;
+    const pattern = this.documentPattern();
+    root.querySelectorAll(".doc-no, .suite-cell-text, td, dd, h1, h2, a[href^='#/']").forEach((element) => {
+      if (element.childElementCount || element.closest(".document-number") || element.dataset.rawDocument) return;
+      const number = element.textContent.trim();
+      if (!number.match(pattern)) return;
+      element.dataset.rawDocument = number;
+      element.innerHTML = this.documentText(number);
+      const doc = this.documentInfo(number);
+      if (doc) element.title = doc.title || doc.type;
+    });
+  },
+
   placeName(code, name) {
     return name || this.placeNames?.get(code) || code || "";
   },
@@ -180,18 +259,42 @@ const UI = {
       host.setAttribute("aria-live", "polite");
       document.body.appendChild(host);
     }
-    const el = document.createElement(open ? "button" : "div");
+    // A modal dialog owns the top layer, including the feedback for decisions made in it.
+    const surface = [...document.querySelectorAll("dialog[open]")].at(-1) || document.body;
+    if (host.parentElement !== surface) surface.appendChild(host);
+    const href = typeof open === "string" && open.startsWith("#/") ? open : "";
+    const callback = typeof open === "function" ? open : null;
+    const el = document.createElement(href ? "a" : callback ? "button" : "div");
     el.className = `toast toast-${kind}`;
-    el.textContent = message;
-    if (open) {
-      el.type = "button";
-      el.addEventListener("click", () => { el.remove(); open(); });
-    }
+    el.innerHTML = this.documentText(message);
+    if (href) el.href = href;
+    if (callback) el.type = "button";
+    if (href || callback) el.addEventListener("click", () => { el.remove(); callback?.(); });
     host.appendChild(el);
     const dismiss = () => { if (document.activeElement !== el && !el.matches(":hover")) el.remove(); };
     setTimeout(dismiss, open ? 10000 : 4500);
     el.addEventListener("blur", () => setTimeout(dismiss, 4500));
     el.addEventListener("mouseleave", () => setTimeout(dismiss, 4500));
+  },
+
+  moveToasts(panel) {
+    const host = panel.querySelector("#toastHost");
+    if (host) document.body.appendChild(host);
+  },
+
+  actionToast({ outcome, number, next, href, detail, kind = "success" }) {
+    const destination = [next?.message, next?.next_owner && `with ${next.next_owner}`].filter(Boolean).join(" ");
+    const documents = Array.isArray(next?.documents) ? next.documents.map((doc) => doc.no).filter(Boolean).join(", ") : "";
+    const lead = [number, outcome].filter(Boolean).join(" ");
+    this.toast([lead, detail, destination, documents].filter(Boolean).join(" · "),
+      kind, href || next?.href);
+  },
+
+  pageActions(primary, secondary = "") {
+    if (!primary && !secondary) return "";
+    return `<div class="page-actions">${primary}${secondary ? `<details class="suite-overflow">
+      <summary class="btn">More <i class="ti ti-chevron-down" aria-hidden="true"></i></summary>
+      <div class="suite-overflow-body">${secondary}</div></details>` : ""}</div>`;
   },
 
   uploadProgress(files, { inputs = [], buttons = [] } = {}) {
@@ -399,7 +502,9 @@ const UI = {
   },
 
   recordButton(label, secondary = "") {
-    return `<button class="suite-record" type="button" data-row-open>${this.tableText(label)}${secondary ? this.tableText(secondary, "doc-no") : ""}</button>`;
+    const number = secondary && this.documentInfo(secondary) ? secondary : !secondary && this.documentInfo(label) ? label : "";
+    return `<button class="suite-record" type="button" data-row-open>${number ? this.documentNumber(number) : ""}
+      ${label === number ? "" : this.tableText(label)}${secondary && secondary !== number ? this.tableText(secondary, "doc-no") : ""}</button>`;
   },
 
   tableText(text, className = "") {
@@ -426,7 +531,7 @@ const UI = {
         ${sortable.map((column) => `<option value="${esc(column.key)}">${esc(column.label)}</option>
           <option value="-${esc(column.key)}">${esc(column.label)} (descending)</option>`).join("")}</select></label>` : ""}
     </div>` : "";
-    return `<div class="suite-table-scroll">${phone}<table class="data-table suite-table${hasWidths ? " suite-table-fixed" : ""}" data-suite-table${open ? " data-open-rows" : ""}
+    return `<div class="suite-table-scroll">${phone}<table class="data-table suite-table" data-suite-table${open ? " data-open-rows" : ""}
         role="table" aria-label="${esc(label)}"${Number.isFinite(minWidth) ? ` style="--suite-table-min:${minWidth}px"` : ""}>
       ${colgroup}
       <thead role="rowgroup"><tr role="row">${select ? `<th scope="col" role="columnheader" class="suite-select">${check('data-check-all aria-label="Select visible records"')}</th>` : ""}
@@ -536,81 +641,145 @@ const UI = {
       `<div><dt>${escapeHtml(label)}</dt><dd>${value}</dd></div>`).join("")}</dl>` : "";
   },
 
-  objectHeader({ title, number = "", status = "", facets = [], actions = "" }) {
+  objectHeader({ title, number = "", status = "", owner = "", amount = "", nextStep = "", facets = [], actions = "", insight = "" }) {
     const esc = escapeHtml;
     return `<section class="suite-object card"><div class="page-header page-header-row">
       <div><div class="suite-heading"><h1>${esc(title)}</h1>${status}</div>
-        ${number ? `<div class="doc-no cell-muted">${esc(number)}</div>` : ""}</div>
-      ${actions ? `<div class="page-actions">${actions}</div>` : ""}</div>${this.facets(facets)}</section>`;
+        ${number ? `<div class="cell-muted">${this.documentNumber(number)}</div>` : ""}</div>
+      ${actions ? `<div class="page-actions">${actions}</div>` : ""}</div>
+      ${this.facets([["Owner", esc(owner)], ["Amount", esc(amount)], ["Next step", esc(nextStep)], ...facets])}${insight}</section>`;
   },
 
-  sidePanel({ id, title, number = "", status = "", facets = [], href = "", tabs = [], active, body = "", footer = "", modal = false }) {
+  sidePanel({ id, title, number = "", status = "", owner = "", amount = "", nextStep = "", facets = [],
+    href = "", openLabel = "Open full page", tabs = [], active, body = "", items, insight, activity, footer = "", modal = false }) {
     const esc = escapeHtml;
     const tag = modal ? "dialog" : "aside";
+    const record = items !== undefined || insight !== undefined || activity !== undefined;
+    const content = tabs.length ? this.tabs(id + "-tabs", tabs, active || tabs[0].key) : body;
+    const fullPage = href?.startsWith("#/") ? `<a href="${esc(href)}" class="btn btn-sm">${esc(openLabel)} <i class="ti ti-external-link" aria-hidden="true"></i></a>` : "";
     return `<${tag} class="suite-side${modal ? " suite-side-modal" : ""}" id="${esc(id)}" aria-labelledby="${esc(id)}-title">
-      <header class="suite-side-head"><div class="suite-side-tools">
-        ${href ? `<a href="${esc(href)}" class="btn btn-sm">Open in full page <i class="ti ti-external-link" aria-hidden="true"></i></a>` : ""}
-        <button class="icon-btn suite-side-close" data-close-panel type="button" aria-label="Close panel"><i class="ti ti-x" aria-hidden="true"></i></button></div>
+      <header class="suite-side-head">
+        <button class="icon-btn suite-side-close" data-close-panel type="button" aria-label="Close panel"><i class="ti ti-x" aria-hidden="true"></i></button>
+        ${number ? `<div class="cell-muted">${this.documentNumber(number)}</div>` : ""}
         <div class="suite-heading"><h2 id="${esc(id)}-title" tabindex="-1">${esc(title)}</h2>${status}</div>
-        ${number ? `<div class="doc-no cell-muted">${esc(number)}</div>` : ""}${this.facets(facets)}</header>
-      <div class="suite-side-body">${tabs.length ? this.tabs(id + "-tabs", tabs, active || tabs[0].key) : body}</div>
-      ${footer ? `<footer class="suite-side-foot">${footer}</footer>` : ""}
+        ${this.facets([["Amount", esc(amount)], ["Owner", esc(owner)], ["Next step", esc(nextStep)], ...facets])}</header>
+      <div class="suite-side-body">${record ? `<div class="suite-record-layout">
+          <div>${this.formSection("Items", items || this.recordEmpty("No items recorded."))}${content}</div>
+          <div>${insight || this.insight({ summary: "No insight recorded." })}${this.formSection("Activity",
+            Array.isArray(activity) && activity.length ? this.timeline(activity.slice(-3)) :
+              typeof activity === "string" && activity ? activity : this.recordEmpty("No activity recorded."))}</div></div>`
+        : content || this.recordEmpty("Details are unavailable.")}</div>
+      ${footer || fullPage ? `<footer class="suite-side-foot">${footer}${fullPage ? `<div class="suite-side-open">${fullPage}</div>` : ""}</footer>` : ""}
     </${tag}>`;
   },
 
+  recordEmpty(text) {
+    return `<p class="suite-record-empty">${escapeHtml(text)}</p>`;
+  },
+
+  refreshPanel(panel, options) {
+    const hadFocus = panel.contains(document.activeElement);
+    const template = document.createElement("template");
+    template.innerHTML = this.sidePanel({ ...options, modal: panel.tagName === "DIALOG" });
+    for (const child of [...panel.children]) {
+      if (child.id !== "toastHost") child.remove();
+    }
+    panel.prepend(...template.content.firstElementChild.children);
+    if (panel.panelBinding) this.bindPanel(panel, { ...panel.panelBinding, focus: hadFocus });
+    if (typeof WorkRecommendations !== "undefined") WorkRecommendations.attachPreview(panel, options.href);
+  },
+
   bindPanel(panel, { opener, onClose, focus = true } = {}) {
+    panel.panelBinding = { opener, onClose };
     const modal = panel.tagName === "DIALOG";
     const close = () => {
       if (onClose?.() === false) return;
+      this.moveToasts(panel);
       if (modal && panel.open) panel.close();
       panel.remove();
       if (opener?.isConnected) opener.focus({ preventScroll: true });
     };
     panel.querySelector("[data-close-panel]").onclick = close;
-    panel.addEventListener(modal ? "cancel" : "keydown", (event) => {
+    const full = panel.querySelector(".suite-side-open a");
+    if (full) full.onclick = () => {
+      if (full.hash === window.location.hash) close();
+      else this.moveToasts(panel);
+    };
+    panel[modal ? "oncancel" : "onkeydown"] = (event) => {
       if (modal || event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();
         close();
       }
-    });
-    if (modal) panel.showModal();
+    };
+    if (modal && !panel.open) panel.showModal();
     if (focus && (modal || opener)) panel.querySelector("h2").focus({ preventScroll: true });
     return close;
   },
 
   openPreview(host, options, binding) {
-    host.querySelector(".suite-side-modal[data-record-preview]")?.remove();
+    const previous = host.querySelector(".suite-side-modal[data-record-preview]");
+    if (previous) {
+      this.moveToasts(previous);
+      previous.remove();
+    }
     host.insertAdjacentHTML("beforeend", this.sidePanel({ ...options, modal: true }));
     const panel = host.lastElementChild;
     panel.dataset.recordPreview = "";
     this.bindPanel(panel, binding);
-    this.bindWhy(panel);
+    if (typeof WorkRecommendations !== "undefined") WorkRecommendations.attachPreview(panel, options.href);
     return panel;
   },
 
-  whyDrawer(evidence) {
-    return evidence ? `<span class="suite-why-trigger"><button type="button" class="btn btn-sm" data-open-why>Why</button><template>${evidence}</template></span>` : "";
+  insight({ summary = "", details = "", recommendation = false } = {}) {
+    if (!summary && !details) return "";
+    const heading = `<span class="suite-insight-label"><i class="ti ti-sparkles" aria-hidden="true"></i>
+      ${recommendation ? "Recommendation" : "AI insight"}</span>`;
+    const brief = summary ? `<span class="suite-insight-summary">${this.documentText(summary)}</span>` : "";
+    return details || summary.length > 70 ? `<details class="suite-insight"><summary>${heading}${brief}<span class="suite-insight-more">
+      <span>More</span><span>Less</span> <i class="ti ti-chevron-down" aria-hidden="true"></i></span></summary>
+      ${details ? `<div class="suite-insight-details">${details}</div>` : ""}</details>`
+      : `<span class="suite-insight suite-insight-static">${heading}${brief}</span>`;
   },
 
-  bindWhy(root, onOpen) {
-    root.querySelectorAll("[data-open-why]").forEach((opener) => {
-      opener.onclick = () => {
-        const host = root.closest("#appContent") || root;
-        if (host.querySelector("#suiteWhy")) return;
-        host.insertAdjacentHTML("beforeend", this.sidePanel({
-          id: "suiteWhy", title: "Why", body: opener.nextElementSibling.innerHTML, modal: true,
-        }));
-        const panel = host.querySelector("#suiteWhy");
-        this.bindPanel(panel, { opener });
-        onOpen?.(opener, panel);
-      };
-    });
+  stockInsight({ lines = [], trigger, triggerLabel, triggered_at, created_at, as_of, rule_version, rule, reason } = {}) {
+    const words = { manual: "Store team", import: "ERP upload", mrp: "MRP", reorder: "Reorder point",
+      auto: "Autopilot", job: "Scheduled run", schedule: "Scheduled run", event: "Stock changed", change: "Demand changed" };
+    const source = triggerLabel || words[trigger] || trigger;
+    const date = triggered_at || created_at || as_of;
+    const timing = date && (/^\d{4}-\d{2}-\d{2}$/.test(date) ? this.date(date) : this.dateTime(date));
+    const check = this.ruleWords(rule_version || rule || "");
+    const row = (line) => [
+      ["Asked", line.need_qty ?? line.requested_qty ?? line.qty],
+      ["From stock", line.counted_qty ?? line.from_stock ?? line.stock_used],
+      ["Stock left", line.stock_left ?? line.free_after],
+      ["Extra needed", line.uncovered ?? line.short_qty ?? line.buy_qty],
+    ].filter(([, value]) => value != null).map(([label, value]) => `${label} ${formatQty(value)}${line.uom ? " " + this.unit(line.uom) : ""}`);
+    const figures = lines.map((line) => ({ name: line.item_name || line.name || line.description, facts: row(line) }))
+      .filter(({ facts }) => facts.length);
+    const first = figures[0];
+    const summary = [first && [first.name, ...first.facts].filter(Boolean).join(" · "), reason, check,
+      [source, timing].filter(Boolean).join(" · ")].filter(Boolean).join(" · ");
+    const details = [...figures.map(({ name, facts }) => [name, ...facts].filter(Boolean).join(" · ")),
+      check, [source, timing].filter(Boolean).join(" · "), reason].filter(Boolean);
+    return this.insight({ summary, details: details.length > 1 || summary.length > 115
+      ? details.map((text) => `<p>${this.documentText(text)}</p>`).join("") : "" });
+  },
+
+  // Existing call sites supply rich evidence markup. Keep it inline while they adopt structured insight data.
+  whyDrawer(evidence) {
+    if (!evidence) return "";
+    const template = document.createElement("template");
+    template.innerHTML = evidence;
+    const first = template.content.firstElementChild;
+    if (first?.classList.contains("suite-insight") && template.content.childElementCount === 1 && template.content.textContent.trim() === first.textContent.trim()) return evidence;
+    const summary = (first?.querySelector(".suite-insight-summary")?.textContent || template.content.textContent).trim().replace(/\s+/g, " ");
+    return this.insight({ summary, details: first ? evidence : "" });
   },
 
   timeline(items) {
     return `<ol class="suite-timeline">${items.map(({ title, date, detail }) =>
-      `<li><div><strong>${escapeHtml(title)}</strong>${detail ? `<div class="cell-muted">${escapeHtml(detail)}</div>` : ""}</div>
+      `<li><div><strong>${this.documentText(title)}</strong>${detail ? `<div class="cell-muted">${this.documentText(detail)}</div>` : ""}</div>
         ${date ? `<time>${escapeHtml(this.date(date))}</time>` : ""}</li>`).join("")}</ol>`;
   },
 
@@ -620,6 +789,70 @@ const UI = {
 
   formActions({ primary, secondary = "" }) {
     return `<div class="suite-form-actions">${secondary}${primary}</div>`;
+  },
+
+  bindTypeAhead(input, list, options) {
+    list.id = `typeAhead-${this.nextPickerId = (this.nextPickerId || 0) + 1}`;
+    input.setAttribute("role", "combobox");
+    input.setAttribute("aria-autocomplete", "list");
+    input.setAttribute("aria-controls", list.id);
+    list.setAttribute("role", "listbox");
+    list.setAttribute("aria-label", input.labels[0]?.textContent.trim() || "Choices");
+    let matches = [];
+    let active = -1;
+    const close = () => {
+      list.hidden = true;
+      input.setAttribute("aria-expanded", "false");
+      input.removeAttribute("aria-activedescendant");
+    };
+    const open = () => {
+      const words = input.value.trim().toLowerCase().split(/\s+/);
+      matches = options().filter(({ label }) => words.every((word) => label.toLowerCase().includes(word))).slice(0, 20);
+      active = -1;
+      input.removeAttribute("aria-activedescendant");
+      list.innerHTML = matches.map(({ label, detail }, i) => `<li id="${list.id}-${i}" role="option" aria-selected="false" data-choice="${i}">
+        <span>${escapeHtml(label)}</span>${detail ? `<small>${escapeHtml(detail)}</small>` : ""}</li>`).join("")
+        || '<li role="presentation" class="cell-muted">No matching items</li>';
+      list.hidden = false;
+      input.setAttribute("aria-expanded", "true");
+    };
+    const choose = (index) => {
+      if (!matches[index]) return;
+      input.value = matches[index].label;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      close();
+    };
+    close();
+    input.addEventListener("focus", open);
+    input.addEventListener("input", () => { if (document.activeElement === input) open(); });
+    input.addEventListener("blur", close);
+    list.addEventListener("mousedown", (event) => event.preventDefault());
+    list.addEventListener("click", (event) => {
+      const option = event.target.closest("[data-choice]");
+      if (option) choose(Number(option.dataset.choice));
+    });
+    input.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && !list.hidden) {
+        event.preventDefault();
+        close();
+      } else if (event.key === "Enter" && !list.hidden && (active >= 0 || matches.length === 1)
+        && (active >= 0 || input.value !== matches[0].label)) {
+        event.preventDefault();
+        choose(Math.max(active, 0));
+      } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        event.preventDefault();
+        if (list.hidden) open();
+        if (!matches.length) return;
+        const delta = event.key === "ArrowDown" ? 1 : -1;
+        active = active < 0 && delta < 0 ? matches.length - 1 : (active + delta + matches.length) % matches.length;
+        list.querySelector('[aria-selected="true"]')?.setAttribute("aria-selected", "false");
+        const option = list.children[active];
+        option.setAttribute("aria-selected", "true");
+        input.setAttribute("aria-activedescendant", option.id);
+        option.scrollIntoView({ block: "nearest" });
+      }
+    });
+    return () => { if (!list.hidden) open(); };
   },
 
   fieldError(input, message = "") {
@@ -690,11 +923,11 @@ const UI = {
    * One compact suggestion: what it noticed, the evidence, and Accept or Dismiss for a person. It is markup only; the
    * screen wires the two buttons. It never changes a price, a ranking or a quantity by itself.
    */
-  aiCard({ title = "Suggested by AI", text = "", evidence = "", acceptId = "", dismissId = "", acceptLabel = "Accept", dismissLabel = "Dismiss" } = {}) {
+  aiCard({ title = "Suggested by AI", label = "Suggestion", text = "", evidence = "", acceptId = "", dismissId = "", acceptLabel = "Accept", dismissLabel = "Dismiss" } = {}) {
     return `<div class="ai-card" role="note">
       <i class="ti ti-sparkles" aria-hidden="true"></i>
       <div class="ai-card-body">
-        <div class="ai-card-head"><strong>${escapeHtml(title)}</strong>${this.pill("Suggestion", "ai", { dot: false })}</div>
+        <div class="ai-card-head"><strong>${escapeHtml(title)}</strong>${this.pill(label, "ai", { dot: false })}</div>
         <div class="ai-card-text">${text}</div>
         ${evidence ? `<div class="ai-card-evidence">${evidence}</div>` : ""}
         <div class="ai-card-actions">
@@ -807,9 +1040,8 @@ const UI = {
    * "could not load".
    */
   noAccess({ what = "this page", error = null } = {}) {
-    const permission = error && error.permission ? error.permission : "";
-    const text = (error && error.detail ? `${escapeHtml(error.detail)} ` : "")
-      + (permission ? `Ask your administrator for the permission <code>${escapeHtml(permission)}</code>.` : "Ask your administrator if you need it.");
+    const detail = typeof error?.detail === "string" && (!error.permission || !error.detail.includes(error.permission)) ? error.detail : "";
+    const text = [escapeHtml(detail), "Ask your administrator if you need access."].filter(Boolean).join(" ");
     return this.emptyState({
       title: `You do not have access to ${what}`,
       text,
@@ -910,6 +1142,7 @@ const UI = {
   // An amount, a quantity with its unit, or a percentage: "₹1,890", "10 NOS", "18%", "1,274.40"
   FIGURE: /^[-−]?(?:[₹$€£]\s?)?\d[\d,]*(?:\.\d+)?(?:\s?%|\s[A-Za-z]{1,6})?$/,
   FIGURE_COLUMN: /^(?:amount|quantity|qty|unit price|price|value|total|gross amount|net paid|taxable amount|tds|gst|rate|on hand|on order|short)$/i,
+  DATE_COLUMN: /^(?:date|due|when|time|need(?:ed)? by|due on)$|\b(?:date|on|at)\s*$/i,
 
   /** Right-aligns the columns of figures, and labels each cell with its column (a list stacks into cards on a phone). */
   enhanceTables(root) {
@@ -921,6 +1154,7 @@ const UI = {
       heads.forEach((th, i) => {
         const label = th.textContent.trim();
         rows.forEach((tr) => { if (label && !tr.children[i].dataset.label) tr.children[i].dataset.label = label; });
+        if (this.DATE_COLUMN.test(label)) rows.forEach((tr) => tr.children[i].classList.add("table-date"));
         const firstLines = rows.map((tr) => tr.children[i].innerText.trim().split("\n")[0].trim()).filter((t) => t && t !== "—");
         const numeric = th.classList.contains("num") || this.FIGURE_COLUMN.test(label)
           || firstLines.length && firstLines.every((t) => this.FIGURE.test(t));
@@ -936,6 +1170,15 @@ const UI = {
   fitTables(root) {
     (root || document).querySelectorAll("table.data-table, table.table").forEach((table) => {
       if (table.closest(".suite-table-scroll")) return;
+      if (table.closest(".suite-side-body")) {
+        if (!table.closest(".table-wrap")) {
+          const wrap = document.createElement("div");
+          wrap.className = "table-wrap";
+          table.before(wrap);
+          wrap.append(table);
+        }
+        return;
+      }
       const card = table.closest(".table-wrap, .panel, .card");
       if (!card) return;
       const measure = () => card.classList.toggle("is-scroll", table.scrollWidth > card.clientWidth + 2);
@@ -1018,43 +1261,14 @@ const Theme = {
   },
 };
 
-/**
- * The "Why?" panel is fixed to the viewport and placed on opening, so a table's clipped card can never cut it off. One
- * open at a time; a scroll, a resize, Escape or a click elsewhere closes it.
- */
-(function () {
-  const closeAll = (except) => document.querySelectorAll(".why[open]").forEach((d) => { if (d !== except) d.open = false; });
-  const place = (details) => {
-    const pop = details.querySelector(".why-pop");
-    if (!pop) return;
-    pop.style.visibility = "hidden";
-    pop.style.left = "0px"; pop.style.top = "0px";
-    const anchor = details.getBoundingClientRect();
-    const box = pop.getBoundingClientRect();
-    const vw = document.documentElement.clientWidth;
-    const vh = window.innerHeight;
-    let left = Math.min(Math.max(8, anchor.left), Math.max(8, vw - box.width - 8));
-    let top = anchor.bottom + 6;
-    if (top + box.height > vh - 8) top = Math.max(8, anchor.top - box.height - 6);
-    pop.style.left = `${Math.round(left)}px`;
-    pop.style.top = `${Math.round(top)}px`;
-    pop.style.visibility = "";
-  };
-  document.addEventListener("toggle", (e) => {
-    const details = e.target;
-    if (!details || !details.classList || !details.classList.contains("why")) return;
-    closeAll(details);
-    if (details.open) place(details);
-  }, true);
-  document.addEventListener("click", (e) => { if (!e.target.closest || !e.target.closest(".why")) closeAll(null); });
-  document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeAll(null); });
-  document.addEventListener("scroll", () => closeAll(null), true);
-  window.addEventListener("resize", () => closeAll(null));
-})();
-
 (function () {
   let queued = false;
-  const run = () => { queued = false; UI.enhanceTables(document.getElementById("appContent")); };
+  const run = () => {
+    queued = false;
+    const root = document.getElementById("appContent");
+    UI.enhanceTables(root);
+    UI.enhanceDocuments(root);
+  };
   const start = () => new MutationObserver(() => {
     if (!queued) { queued = true; requestAnimationFrame(run); }
   }).observe(document.getElementById("appContent") || document.body, { childList: true, subtree: true });

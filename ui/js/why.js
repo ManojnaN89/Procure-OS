@@ -1,19 +1,16 @@
 /** Short decision reasons and the recorded facts behind them. */
 const Why = {
-  render({ title = "Why", reasons = [], rule = "", rows = [], note = "" } = {}) {
-    const chips = reasons.filter(Boolean);
+  render({ title = "Evidence", reasons = [], rule = "", rows = [], note = "", recommendation = false } = {}) {
+    const reasonsShown = reasons.filter(Boolean);
     const facts = rows.filter(([, value]) => value !== null && value !== undefined && value !== "");
-    if (!chips.length && !rule && !facts.length && !note) return "";
-    const details = rule || facts.length || note
-      ? `<details class="why"><summary>${chips.length ? "Details" : "Why?"}</summary><div class="why-pop">
-        <div class="why-title">${escapeHtml(title)}</div>
-        ${rule ? `<div class="why-rule">${escapeHtml(rule)}</div>` : ""}
-        ${facts.length ? `<dl class="why-rows">${facts.map(([k, v]) => `<dt>${escapeHtml(k)}</dt><dd>${escapeHtml(v)}</dd>`).join("")}</dl>` : ""}
-        ${note ? `<div class="why-note">${escapeHtml(note)}</div>` : ""}
-      </div></details>` : "";
-    if (!chips.length) return details;
-    return `<div class="why-summary"><strong>Why</strong><ul class="why-chips">${chips.map((reason) =>
-      `<li>${escapeHtml(reason)}</li>`).join("")}</ul>${details}</div>`;
+    const summary = [...reasonsShown, rule, note, ...facts.map(([key, value]) => `${key} ${value}`)].filter(Boolean).join(" · ");
+    if (!summary) return "";
+    const details = facts.length || summary.length > 115 ? `<div class="why-title">${escapeHtml(title)}</div>
+      ${rule ? `<div class="why-rule">${UI.documentText(rule)}</div>` : ""}
+      ${reasonsShown.length ? `<div>${UI.documentText(reasonsShown.join(" · "))}</div>` : ""}
+      ${facts.length ? `<dl class="why-rows">${facts.map(([k, v]) => `<dt>${escapeHtml(k)}</dt><dd>${UI.documentText(v)}</dd>`).join("")}</dl>` : ""}
+      ${note ? `<div class="why-note">${UI.documentText(note)}</div>` : ""}` : "";
+    return UI.insight({ summary, details, recommendation });
   },
 
   route({ rule, reason, checks = [], minQuotes }) {
@@ -125,7 +122,7 @@ const Why = {
     });
     return `<div class="why-supplier">
       ${!showOffers && names.length ? `<div class="why-title">Recommended · ${escapeHtml(names.join(", "))}</div>` : ""}
-      ${this.render({ title: "Supplier recommendation", reasons: (explanation.reasons || []).map(words), rule, rows: [
+      ${this.render({ title: "Supplier recommendation", recommendation: true, reasons: (explanation.reasons || []).map(words), rule, rows: [
         ["Method", method], ["GST", credit],
       ] })}
       ${explanation.trade_offs?.length ? `<ul class="why-context" aria-label="Trade-offs">${explanation.trade_offs.map((line) =>
@@ -161,6 +158,6 @@ const Why = {
     if (!card) return "";
     const rows = card.why?.rows || [];
     const reasons = rows.map(([label, value]) => `${label} · ${value}`);
-    return this.render({ title: "Recommendation evidence", reasons, rule: card.why?.rule });
+    return this.render({ title: "Recommendation evidence", recommendation: true, reasons, rule: card.why?.rule });
   },
 };

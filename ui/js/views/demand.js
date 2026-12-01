@@ -56,23 +56,38 @@ const DemandView = {
   async render(container, params = {}) {
     this.step = "kind";
     this.importId = params.import || "";
+    this.caseId = params.case || "";
+    this.needId = params.need || "";
+    this.changeId = params.change || "";
+    this.beforeImport = params.before || "";
     this.busy = false;
     this.mappingEdit = false;
-    this.closing = null;
     this.result = null;
+    if (this.resultOwner !== Auth.me) {
+      this.loadedResult = null;
+      this.resultOwner = Auth.me;
+    }
     this.pendingFile = null; // a new visit starts with an empty file chooser
-    this.tab = params.tab === "loaded" ? "loaded" : params.tab === "load" && this.mayImport() ? "load" : null;
+    this.tab = ["loaded", "changes", "need"].includes(params.tab) ? params.tab : params.tab === "load" && this.mayImport() ? "load" : null;
     this.needRows = null;
+    this.needNames = new Map();
     this.needCursor = 0;
     this.needError = null;
     container.innerHTML = `
-      <div class="page-header page-header-row">
-        <div>
-          <h1>Demand Imports</h1>
-        </div>
-      </div>
+      ${this.importId || this.caseId || this.needId || this.changeId ? "" : `<div class="page-header page-header-row">
+        <h1>Demand Imports</h1>
+        ${this.mayImport() ? UI.pageActions('<button type="button" class="btn btn-primary" data-load-erp>Load from the ERP</button>') : ""}
+      </div>`}
       <div id="dmStatus" class="cell-muted u-mb-3" role="status"></div>
+      <div id="dmResult" class="u-mb-3"></div>
       <div id="dmBody">${UI.loadingState(5, "Loading the ERP's demand…")}</div>`;
+    container.querySelector("[data-load-erp]")?.addEventListener("click", () => {
+      if (document.getElementById("dmTabs")) {
+        this.tab = "load";
+        UI.showTab("dmTabs", "load");
+      }
+      else window.location.hash = "#/demand?tab=load";
+    });
     try {
       await this.loadAll();
     } catch {
@@ -83,9 +98,12 @@ const DemandView = {
 
   async loadAll() {
     const host = document.getElementById("dmBody");
+    const search = new URLSearchParams();
+    if (this.importId) search.set("import_id", this.importId);
+    else if (this.beforeImport) search.set("before_id", this.beforeImport);
     const [kinds, imports, changes, cases] = await Promise.allSettled([
       API.getJSON("/api/demand/kinds"),
-      API.getJSON("/api/demand/imports"),
+      API.getJSON("/api/demand/imports" + (search.size ? `?${search}` : "")),
       API.getJSON("/api/demand/changes"),
       API.getJSON("/api/exceptions?kind=demand"),
     ]);
@@ -138,6 +156,42 @@ const DemandView = {
     const box = document.getElementById("dmBody");
     if (!box) return;
     this.drawStatus();
+    const result = document.getElementById("dmResult");
+    result.innerHTML = this.loadedResult ? this.resultCard(this.loadedResult) : "";
+    result.querySelector("[data-dismiss-import]")?.addEventListener("click", () => {
+      this.loadedResult = null;
+      result.innerHTML = "";
+      document.querySelector('#dmBody button[aria-selected="true"]')?.focus();
+    });
+    if (this.changeId) {
+      const change = this.changes.find((row) => this.changeKey(row) === this.changeId);
+      box.innerHTML = UI.backLink("#/demand?tab=changes", "Changes and cases");
+      if (!change) {
+        box.innerHTML += UI.recordEmpty("Demand change unavailable.");
+        return;
+      }
+      const record = this.changeRecord(change);
+      box.innerHTML += UI.objectHeader(record) + `<div class="doc-layout">
+        <div class="doc-main">${UI.card({ title: "Items", body: record.items + record.body })}</div>
+        <aside class="doc-side">${UI.card({ title: "Activity", body: UI.timeline(record.activity) })}</aside></div>`;
+      return;
+    }
+    if (this.caseId) {
+      const row = this.cases.find((entry) => String(entry.case?.task_id) === this.caseId);
+      box.innerHTML = UI.backLink("#/demand?tab=changes", "Changes and cases") +
+        (row ? this.casePage(row) : UI.recordEmpty("Demand case closed or unavailable."));
+      this.wireCase(box);
+      return;
+    }
+    if (this.needId) {
+      void this.needPage(box, this.needId);
+      return;
+    }
+    if (this.importId) {
+      box.innerHTML = this.importsCard();
+      this.wire();
+      return;
+    }
     const tabs = [
       // loading files and reading the column mapping belong to the store, so others are not shown a tab that is only a refusal
       { key: "load", label: "Load from the ERP", html: this.mayImport() ? (this.kind ? this.loadTab() : this.noKinds()) : "" },
@@ -160,15 +214,74 @@ const DemandView = {
   needCard() {
     if (this.needError) return this.failedBody(this.needError, "need checks", "Need checks could not load");
     if (this.needRows === null) return UI.loadingState(3, "Loading need checks");
-    const rows = this.needRows.map((line) => `<tr>
-      <td><strong>${this.esc(line.item_code || line.source_ref)}</strong><div class="cell-muted">${this.esc(line.source_ref)}</div></td>
-      <td>${Master.qty(line.qty, line.uom)}</td>
-      <td>${line.need_why ? Why.need(line.need_why) : '<span class="cell-muted">Awaiting check</span>'}</td>
-    </tr>`).join("");
-    const more = this.needCursor != null ? '<button type="button" class="btn btn-sm u-mt-3" id="dmMoreNeed">Load more</button>' : "";
-    return UI.card({ title: "Need checks", body: rows ? `<div class="table-wrap"><table class="table">
-      <thead><tr><th>Demand</th><th>Quantity</th><th>Check</th></tr></thead><tbody>${rows}</tbody>
-    </table></div>${more}` : UI.emptyState({ title: "No demand lines", compact: true }) });
+    const table = UI.dataTable({
+      label: "Need checks", open: true, empty: "No demand lines",
+      columns: [{ key: "demand", label: "Demand" }, { key: "qty", label: "Quantity", numeric: true },
+        { key: "need_by", label: "Need by" }, { key: "status", label: "Status" }],
+      rows: this.needRows.map((line) => ({
+        key: line.id, values: { ...line, demand: this.needNames.get(line.item_code) || line.source_ref },
+        cells: {
+          demand: UI.recordButton(this.needNames.get(line.item_code) || "Demand line", line.source_ref),
+          qty: Master.qty(line.qty, line.uom), need_by: UI.date(line.need_by), status: this.needStatus(line),
+        },
+      })),
+    });
+    const more = this.needCursor != null ? '<button type="button" class="btn btn-sm" id="dmMoreNeed">Load more</button>' : "";
+    return '<div data-demand-needs>' + table + "</div>" + more;
+  },
+
+  needStatus(line) {
+    return UI.statusChip(line.need_why?.outcome || "Awaiting check", line.need_why?.outcome === "Go" ? "done" : "waiting");
+  },
+
+  needRecord(line) {
+    const name = this.needNames.get(line.item_code);
+    return {
+      title: name || "Demand line", number: line.source_ref, status: this.needStatus(line),
+      nextStep: line.need_why?.outcome === "Go" ? "Follow the demand" : "Review need check",
+      facets: [["Source", this.esc(this.kindTitle(line.source_kind))], ["Need by", UI.date(line.need_by)]],
+      items: UI.facts([["Item", this.esc(name || line.item_code || "—")], ["Asked", Master.qty(line.qty, line.uom)]]),
+      insight: line.need_why ? Why.render(line.need_why) : "",
+      activity: [{ title: "Demand recorded", date: line.created_at }],
+      href: "#/demand?need=" + encodeURIComponent(line.id),
+    };
+  },
+
+  async needPage(box, id) {
+    const back = UI.backLink("#/demand?tab=need", "Need checks");
+    box.innerHTML = back + UI.loadingState(3, "Loading demand line");
+    const after = Number(id) - 1;
+    if (!Number.isSafeInteger(after) || after < 0) {
+      box.innerHTML = back + UI.recordEmpty("Demand line unavailable.");
+      return;
+    }
+    try {
+      const page = await API.getJSON(`/api/demand-lines?after_id=${after}&limit=1`);
+      const line = page.entries.find((entry) => String(entry.id) === id);
+      if (!box.isConnected || this.needId !== id) return;
+      if (!line) {
+        box.innerHTML = back + UI.recordEmpty("Demand line unavailable.");
+        return;
+      }
+      this.needNames = await Master.itemNames([line.item_code]);
+      if (!box.isConnected || this.needId !== id) return;
+      const record = this.needRecord(line);
+      box.innerHTML = back + UI.objectHeader(record) +
+        `<div class="doc-layout"><div class="doc-main">${UI.card({ title: "Items", body: record.items })}</div>
+          <aside class="doc-side">${record.insight}${UI.card({ title: "Activity", body: UI.timeline(record.activity) })}</aside></div>`;
+    } catch (error) {
+      if (box.isConnected && this.needId === id) box.innerHTML = back + this.failedBody(error, "the demand line", "Demand line unavailable");
+    }
+  },
+
+  wireNeeds(root) {
+    const table = root.querySelector("[data-demand-needs]");
+    if (!table) return;
+    UI.bindTable(table, { onOpen: (key, opener) => {
+      const line = this.needRows.find((row) => String(row.id) === key);
+      if (line) UI.openPreview(table, { id: "need-preview", ...this.needRecord(line) }, { opener });
+    } });
+    root.querySelector("#dmMoreNeed")?.addEventListener("click", () => this.loadNeedChecks());
   },
 
   async loadNeedChecks() {
@@ -180,6 +293,9 @@ const DemandView = {
     try {
       const page = await API.getJSON(`/api/demand-lines?after_id=${encodeURIComponent(this.needCursor)}`);
       if (!panel.isConnected) return;
+      const names = await Master.itemNames(page.entries.map((line) => line.item_code));
+      if (!panel.isConnected) return;
+      for (const [code, name] of names) this.needNames.set(code, name);
       this.needRows = [...(this.needRows || []), ...page.entries];
       this.needCursor = page.next_after_id;
     } catch (error) {
@@ -189,7 +305,7 @@ const DemandView = {
       delete panel.dataset.loading;
     }
     panel.innerHTML = this.needCard();
-    panel.querySelector("#dmMoreNeed")?.addEventListener("click", () => this.loadNeedChecks());
+    this.wireNeeds(panel);
   },
 
   /** One quiet status line: where the page is in Mode B and how much history it could read. */
@@ -280,7 +396,7 @@ const DemandView = {
       '<button type="button" class="btn" id="dmTemplate">Download template</button>' : "";
     return UI.formSection({
       kind: "Choose kind", check: "Upload and check", load: "Load file",
-    }[this.step], '<div class="form-grid">' + field + '</div>' + UI.formActions({
+    }[this.step], '<div class="form-grid u-mb-4">' + field + '</div>' + UI.formActions({
       primary: action[this.step], secondary: (this.step === "kind" ? "" : back) + template,
     }) + '<div id="dmErr" class="field-error" role="alert"></div>');
   },
@@ -348,33 +464,22 @@ const DemandView = {
 
   // ---------- the answer to a check or a load ----------
 
-  resultCard() {
-    const r = this.result;
+  resultCard(r = this.result) {
     if (!r) return "";
+    if (r.error) return UI.card({ title: "Upload failed · " + this.esc(r.file_name),
+      actions: '<button type="button" class="btn btn-sm" data-dismiss-import>Dismiss</button>',
+      body: `<p role="alert">${this.esc(r.error)}</p>` });
     const refused = Array.isArray(r.rejected) ? r.rejected : [];
     const warnings = Array.isArray(r.warnings) ? r.warnings : [];
     const changes = Array.isArray(r.changes) ? r.changes : [];
-    const requests = Array.isArray(r.material_requests) ? r.material_requests : [];
     const facts = [
       ["Rows loaded", `${this.esc(this.text(r.loaded))}${r.changed ? ` (${this.esc(this.text(r.changed))} changed)` : ""}`],
-      ["Loaded before, unchanged", this.esc(this.text(r.already_loaded))],
-      ["Left out", refused.length ? UI.pill(plural(refused.length, "row"), "blocked", { dot: false }) : "Nothing"],
+      ["Rows skipped", `${this.esc(this.text(r.already_loaded))}${r.already_loaded ? " · Already loaded and unchanged" : ""}`],
+      ["Rows refused", this.esc(refused.length)],
       ["Mapping version", this.esc(r.mapping_version ? `Version ${r.mapping_version}` : "Our column names")],
-      ["Material requests", requests.length
-        ? requests.map((no) => `<a class="doc-no" href="#/material-requests">${this.esc(no)}</a>`).join(", ")
-        : `<span class="cell-muted">None</span>`],
     ];
-    const refusedTable = refused.length
-      ? `${UI.callout("warning", "Rows left out", "Each of these was not written. The reason says what the file must change.")}
-         <div class="table-wrap u-mt-3">
-           <table class="data-table">
-             <thead><tr><th>Line</th><th>Why it was left out</th></tr></thead>
-             <tbody>${refused.map((p) => `<tr><td class="num">${this.esc(this.text(p.line))}</td><td>${this.esc(p.reason)}</td></tr>`).join("")}</tbody>
-           </table>
-         </div>`
-      : "";
     const warningList = warnings.length
-      ? `<div class="u-mt-3">${UI.callout("info", "Worth knowing", `<ul class="u-list">${warnings.map((w) => `<li>${this.esc(w)}</li>`).join("")}</ul>`)}</div>`
+      ? `<div class="u-mt-3">${UI.callout("info", "Warnings", `<ul class="u-list">${warnings.map((w) => `<li>${UI.documentText(w)}</li>`).join("")}</ul>`)}</div>`
       : "";
     const changeList = changes.length
       ? `<div class="u-strong u-mt-4 u-mb-2">Changes applied</div>
@@ -382,17 +487,90 @@ const DemandView = {
            ${changes.map((c) => `<li>${this.esc(this.changeSentence(c))}</li>`).join("")}
          </ul>`
       : "";
-    const next = !r.dry_run && requests.length
-      ? `<div class="next-up u-mt-4" role="status"><strong>Next:</strong> the store check proposes what these requests can take from stock.
-           <div class="u-mt-2"><a class="btn btn-sm" href="#/store-check">Open the store check</a></div></div>`
-      : "";
     return UI.card({
-      title: `${r.dry_run ? "Checked" : "Loaded"}: ${this.esc(r.file_name || "the file")}`,
-      sub: this.esc(r.summary || ""),
-      body: `${facts.length ? `<dl class="facts">${facts.map(([k, v]) => `<div><dt>${this.esc(k)}</dt><dd>${v}</dd></div>`).join("")}</dl>` : ""}
-        ${r.dry_run ? `` : ""}
-        ${refusedTable}${warningList}${changeList}${next}`,
+      title: `${r.dry_run ? "File checked" : this.loadOutcome(r)} · ${this.esc(r.file_name || "ERP file")}`,
+      actions: r.dry_run ? "" : '<button type="button" class="btn btn-sm" data-dismiss-import>Dismiss</button>',
+      body: UI.facets(facts) + this.rowReasons("Refused rows", refused) +
+        this.rowReasons("Skipped rows", r.skipped_rows || []) + warningList + changeList +
+        (r.dry_run ? "" : this.documentResult(r.documents, { refused: refused.length, changed: r.changed, loaded: r.loaded })),
     });
+  },
+
+  loadOutcome(r) {
+    if (r.loaded || r.changed) return "File processed";
+    return r.rejected?.length ? "Rows refused" : "No new rows";
+  },
+
+  rowReasons(title, rows) {
+    if (!rows.length) return "";
+    return `<details class="u-mt-3"${title === "Refused rows" ? " open" : ""}>
+      <summary>${this.esc(title)} (${rows.length})</summary>${UI.dataTable({
+        label: title,
+        columns: [{ key: "line", label: "Row", numeric: true, sort: false }, { key: "reason", label: "Reason", sort: false }],
+        rows: rows.map((row, key) => ({ key, cells: { line: this.esc(row.line || "—"), reason: this.esc(row.reason) } })),
+      })}</details>`;
+  },
+
+  resultLink(kind, no) {
+    const [label, href] = {
+      order: ["Production order", Auth.can("track.view") ? TrackView.href(no) : `#/plan-tracker?plan=${encodeURIComponent(no)}`],
+      material: ["Material request", Auth.can("material.manage") ? `#/material-requests/${encodeURIComponent(no)}`
+        : Auth.can("track.view") ? TrackView.href(no) : ""],
+      request: ["Request", Auth.can("request.view") ? `#/requisitions/${encodeURIComponent(no)}`
+        : Auth.can("track.view") ? TrackView.href(no) : ""],
+      check: ["Stock check", Auth.can("material.manage") ? `#/store-check/${encodeURIComponent(no)}` : ""],
+    }[kind];
+    const caption = `${this.esc(label)} ${this.esc(no)}`;
+    return UI.documentInfo(no) ? UI.documentNumber(no, { href }) : href ? `<a href="${this.esc(href)}">${caption}</a>` : caption;
+  },
+
+  requestProgress(row) {
+    if (row.message) return [row.message, row.next_owner && `with ${row.next_owner}`].filter(Boolean).join(" ");
+    return {
+      submitted: row.owner ? `Waiting for approval by ${row.owner}` : "Waiting for approval",
+      approved: "Ready for sourcing",
+      draft: row.owner ? `Draft with ${row.owner}` : "Draft",
+      returned: row.owner ? `Sent back to ${row.owner}` : "Sent back",
+      cancelled: "Cancelled", rejected: "Rejected",
+    }[row.status] || "Open in Track for the current stage";
+  },
+
+  autopilotProgress(row, enabled) {
+    if (row.status === "held") return `Held · ${row.reason || "Review needed"}${row.owner ? ` · With ${row.owner}` : ""}`;
+    if (row.status === "submitted") return row.disposition === "reserve_stock"
+      ? "Stock set aside for this demand" : "Passed the need check and sent onward";
+    if (row.status === "pending" && enabled === false) return "Autopilot is off. The demand is recorded.";
+    return { pending: "Waiting for its need check", advancing: "Need check in progress", cancelled: "Cancelled", closed: "Closed" }[row.status]
+      || "Recorded";
+  },
+
+  documentResult(documents, counts = {}) {
+    const { production_orders: orders = [], materials = [], requests = [], autopilot = [] } = documents || {};
+    const links = [
+      ...orders.map((no) => this.resultLink("order", no)),
+      ...materials.map((row) => this.resultLink("material", row.mr_no) +
+        (row.stock_check ? ` · Waiting for ${this.resultLink("check", row.stock_check)} to be confirmed` : "")),
+      ...requests.map((row) => this.resultLink("request", row.no) +
+        ` · ${this.esc(this.requestProgress(row))}${row.source_ref ? ` · From ${UI.documentText(row.source_ref)}` : ""}`),
+    ];
+    const held = autopilot.find((row) => row.status === "held");
+    const check = materials.find((row) => row.stock_check);
+    const waiting = requests.find((row) => row.status === "submitted" || row.status === "draft" || row.status === "returned");
+    const next = held ? `Review the Autopilot hold${held.owner ? ` with ${this.esc(held.owner)}` : ""}.
+      <a href="#/exceptions?mine=false">Open exceptions</a>`
+      : check ? `Stores confirms ${this.resultLink("check", check.stock_check)}.`
+      : waiting ? `${this.resultLink("request", waiting.no)} · ${this.esc(this.requestProgress(waiting))}.`
+      : requests.some((row) => row.status === "approved") ? "Purchasing takes approved requests into sourcing."
+      : orders.length > 0 && !materials.length ? "Planning reviews the production orders and runs MRP when components are needed."
+      : counts.refused ? "Correct the refused rows and upload them again."
+      : "Open Import history to review this load.";
+    return `<div class="u-stack u-mt-3">
+      ${UI.formSection("Documents", links.length ? `<ul class="u-list">${links.map((link) => `<li>${link}</li>`).join("")}</ul>` : '<p class="cell-muted">No linked documents.</p>')}
+      ${UI.formSection("Autopilot", autopilot.length
+        ? `<ul class="u-list">${autopilot.map((row) => `<li>${UI.documentText(row.source_ref)} · ${UI.documentText(this.autopilotProgress(row, documents.autopilot_enabled))}</li>`).join("")}</ul>`
+        : '<p class="cell-muted">No Autopilot decision recorded for this load.</p>')}
+      ${UI.callout("info", "Next step", next + (counts.refused && (held || check || waiting) ? " Correct and reload any refused rows." : ""))}
+    </div>`;
   },
 
   /** A read that failed: a refusal says so with its reason, any other failure says to reload. */
@@ -404,66 +582,63 @@ const DemandView = {
   // ---------- the cases a change left ----------
 
   casesCard() {
-    const rows = this.cases || [];
-    const head = "Open cases";
-    if (this.casesFailed) {
-      return UI.card({ title: head, body: this.failedBody(this.casesFailed, "the open cases", "The open cases could not load") });
-    }
-    if (!rows.length) {
-      return UI.card({
-        title: head,
-        body: UI.emptyState({
-          title: "No open cases",
-          icon: "ti-circle-check",
-          compact: true,
-        }),
-      });
-    }
-    const body = rows
-      .map((row) => {
-        const c = row.case || {};
-        const task = c.task_id;
-        const open = String(this.closing) === String(task);
-        const outcomes = Array.isArray(c.outcomes) ? c.outcomes : [];
-        const noteNeeded = Array.isArray(c.note_needed) ? c.note_needed : [];
-        const form = open
-          ? `<tr class="case-form"><td colspan="5">
-              <div class="form-grid">
-                <label>What was done
-                  <select id="dmOutcome">${outcomes.map((o) => `<option value="${this.esc(o)}">${this.esc(this.OUTCOMES[o] || this.word(o))}</option>`).join("")}</select>
-                </label>
-                <label>Note
-                  <input id="dmCaseNote" placeholder="Why (required for some outcomes)" autocomplete="off">
-                </label>
-              </div>
-              <p class="help">A note is required for: ${this.esc(noteNeeded.map((o) => (this.OUTCOMES[o] || this.word(o)).toLowerCase()).join(", "))}.</p>
-              <div class="btn-row">
-                <button type="button" class="btn btn-sm" id="dmCaseSave" data-task="${this.esc(task)}">Close the case</button>
-                <button type="button" class="btn btn-sm" id="dmCaseCancel">Cancel</button>
-              </div>
-              <div id="dmCaseErr" class="field-error u-mt-2" role="alert"></div>
-            </td></tr>`
-          : "";
-        return `<tr>
-          <td>${UI.tableText(UI.displayText(row.reason || "Demand change", { wholeMoney: true }))}${c.owner_kind ? UI.tableText(this.word(c.owner_kind), "cell-muted") : ""}</td>
-          <td>${this.esc(row.owner || "—")}${row.amount ? `<div class="cell-muted">${Master.money(row.amount)}</div>` : ""}</td>
-          <td class="nowrap">${UI.date(row.since)}<div class="cell-muted u-text-xs">${plural(row.age_days ?? 0, "working day")}</div></td>
-          <td>${UI.tableText(row.next_step || "—")}</td>
-          <td>${row.mine
-            ? `<button type="button" class="btn btn-sm" data-case="${this.esc(task)}">Close case</button>`
-            : `<span class="cell-muted">Read only</span>`}</td>
-        </tr>${form}`;
-      })
-      .join("");
-    return UI.card({
-      title: head,
-      body: `<div class="table-wrap">
-        <table class="data-table">
-          <thead><tr><th>Case</th><th>Owner</th><th>Open since</th><th>What to do</th><th><span class="sr-only">Action</span></th></tr></thead>
-          <tbody>${body}</tbody>
-        </table>
-      </div>`,
-    });
+    if (this.casesFailed) return UI.card({ title: "Open cases",
+      body: this.failedBody(this.casesFailed, "the open cases", "Open cases could not load") });
+    return '<div data-demand-cases>' + UI.dataTable({
+      label: "Open demand cases", open: true, empty: "No open cases",
+      columns: [{ key: "reason", label: "Case" }, { key: "owner", label: "Owner" },
+        { key: "since", label: "Open since" }, { key: "next_step", label: "Next step" }, { key: "actions", label: "", sort: false }],
+      rows: this.cases.map((row, index) => ({
+        key: index, values: row, cells: {
+          reason: UI.recordButton(UI.displayText(row.reason || "Demand change", { wholeMoney: true })),
+          owner: UI.tableText(row.owner || "—"), since: UI.date(row.since), next_step: UI.tableText(row.next_step || "—"),
+          actions: row.mine && row.case?.outcomes?.length ? '<button type="button" class="btn btn-sm" data-row-open>Close case</button>' : "",
+        },
+      })),
+    }) + '</div>';
+  },
+
+  caseRecord(row) {
+    const task = row.case?.task_id;
+    return {
+      title: "Demand case", number: row.doc_no, status: UI.statusChip("Open", "waiting"),
+      owner: row.owner, nextStep: UI.displayText(row.next_step),
+      amount: row.amount == null ? "" : Master.money(row.amount, true),
+      facets: [["Open since", UI.date(row.since)]],
+      items: UI.facts([["Change", UI.documentText(UI.displayText(row.reason || "Demand change"))]]),
+      activity: [{ title: "Case opened", date: row.since }],
+      href: task == null ? "" : "#/demand?case=" + encodeURIComponent(task),
+    };
+  },
+
+  caseFields(row) {
+    if (!row.mine || !row.case?.outcomes?.length) return "";
+    const outcomes = row.case.outcomes;
+    const noteNeeded = row.case.note_needed || [];
+    return `<div class="form-grid">
+      <label class="field">Outcome<select id="dmOutcome">${outcomes.map((key) =>
+        `<option value="${this.esc(key)}">${this.esc(this.OUTCOMES[key] || this.word(key))}</option>`).join("")}</select></label>
+      <label class="field">Decision reason<input id="dmCaseNote" autocomplete="off"></label>
+    </div>${noteNeeded.length ? '<p class="help">Reason required for ' +
+      this.esc(noteNeeded.map((key) => this.OUTCOMES[key] || this.word(key)).join(", ")) + '.</p>' : ""}
+    <div id="dmCaseErr" class="field-error" role="alert"></div>`;
+  },
+
+  caseButton(row) {
+    return row.mine && row.case?.outcomes?.length ?
+      `<button type="button" class="btn btn-primary" id="dmCaseSave" data-task="${this.esc(row.case.task_id)}">Close case</button>` : "";
+  },
+
+  casePage(row) {
+    const record = this.caseRecord(row);
+    return UI.objectHeader({ ...record, actions: this.caseButton(row) }) +
+      `<div class="doc-layout"><div class="doc-main">${UI.card({ title: "Change", body: record.items + this.caseFields(row) })}</div>
+        <aside class="doc-side">${UI.card({ title: "Activity", body: UI.timeline(record.activity) })}</aside></div>`;
+  },
+
+  wireCase(root) {
+    const save = root.querySelector("#dmCaseSave");
+    if (save) save.onclick = () => this.closeCase(save.dataset.task);
   },
 
   // ---------- what the ERP changed ----------
@@ -488,7 +663,7 @@ const DemandView = {
           key: index, values: { when: change.applied_at, document: change.doc_no, item, change: words, effects: effects.length },
           cells: {
             when: UI.date(change.applied_at),
-            document: `<button type="button" class="suite-record doc-no" data-row-open>${this.esc(change.doc_no || "Open change")}</button>`,
+            document: UI.recordButton(change.doc_no || "Open change"),
             item: UI.tableText(item) + (change.item_code ? UI.tableText(change.item_code, "doc-no cell-muted") : ""),
             change: UI.tableText(words || "Changed"),
             effects: UI.tableText(effects.length ? plural(effects.length, "effect") : "—"),
@@ -502,14 +677,24 @@ const DemandView = {
     return this.items?.get(code) || (code ? "Item" : "—");
   },
 
-  previewChange(root, change, opener) {
-    UI.openPreview(root, {
-      id: "demand-change", title: this.kindTitle(change.kind), number: change.doc_no,
+  changeKey(change) {
+    return String(change.id ?? [change.doc_no, change.line_key, change.applied_at].join("|"));
+  },
+
+  changeRecord(change) {
+    return {
+      title: this.kindTitle(change.kind), number: change.doc_no, status: UI.statusChip("Change applied", "done"),
       facets: [["Changed", UI.date(change.applied_at)], ["Item", this.esc(this.itemName(change.item_code))],
         ["Location", this.esc(change.location_name || this.places.get(change.location_code) || "—")]],
-      body: UI.formSection("Change", this.changeWords(change) + this.lineRef(change)) +
-        UI.formSection("Effects", this.changeEffects(change)),
-    }, { opener });
+      items: this.changeWords(change) + this.lineRef(change),
+      body: UI.formSection("Effects", this.changeEffects(change)),
+      activity: [{ title: "Change applied", date: change.applied_at }],
+      href: "#/demand?change=" + encodeURIComponent(this.changeKey(change)),
+    };
+  },
+
+  previewChange(root, change, opener) {
+    UI.openPreview(root, { id: "demand-change", ...this.changeRecord(change) }, { opener });
   },
 
   changeWords(change) {
@@ -573,13 +758,20 @@ const DemandView = {
   importsCard() {
     if (this.importsFailed) return this.failedBody(this.importsFailed, "import history", "Import history could not load");
     const selected = this.importId && this.imports.find((entry) => String(entry.id) === this.importId);
-    if (selected) return UI.objectHeader(this.importHeader(selected)) + this.importDetail(selected);
-    return '<div data-demand-imports>' + UI.dataTable({
+    const back = this.importId || this.beforeImport ? UI.backLink("#/demand?tab=loaded", "Latest imports") : "";
+    if (selected) return back + UI.objectHeader(this.importHeader(selected)) + `<div class="doc-layout">
+      <div class="doc-main">${this.importDetail(selected)}</div>
+      <aside class="doc-side">${UI.card({ title: "Activity", body: UI.timeline(this.importActivity(selected)) })}</aside></div>`;
+    if (this.importId) return back + UI.recordEmpty("Import unavailable.");
+    const older = this.imports.length === 50
+      ? `<a class="btn btn-sm" href="#/demand?tab=loaded&before=${encodeURIComponent(this.imports.at(-1).id)}">Older imports</a>` : "";
+    return back + '<div data-demand-imports>' + UI.dataTable({
       label: "Import history", open: true, empty: "No imports",
       columns: [
         { key: "source", label: "Source" }, { key: "when", label: "Imported", width: 110 },
         { key: "by", label: "Imported by", width: 180 }, { key: "loaded", label: "Loaded", width: 80, numeric: true },
         { key: "changed", label: "Changed", width: 84, numeric: true },
+        { key: "skipped", label: "Skipped", width: 84, numeric: true },
         { key: "rejected", label: "Left out", width: 82, numeric: true },
         { key: "orders", label: "Orders", width: 80, numeric: true },
       ],
@@ -588,15 +780,15 @@ const DemandView = {
         const by = this.importActor(entry);
         const orders = entry.orders?.length || 0;
         return {
-          key: entry.id, values: { ...entry, source, by, orders, when: entry.imported_at },
+          key: entry.id, values: { ...entry, source, by, orders, skipped: entry.already_loaded, when: entry.imported_at },
           cells: {
             source: UI.recordButton(source), when: UI.date(entry.imported_at), by: UI.tableText(by),
-            loaded: Master.qty(entry.loaded || 0), changed: Master.qty(entry.changed || 0),
+            loaded: Master.qty(entry.loaded || 0), changed: Master.qty(entry.changed || 0), skipped: Master.qty(entry.already_loaded || 0),
             rejected: Master.qty(entry.rejected || 0), orders: Master.qty(orders),
           },
         };
       }),
-    }) + '</div>';
+    }) + '</div>' + older;
   },
 
   importSource(entry) {
@@ -614,7 +806,13 @@ const DemandView = {
 
   importHeader(entry) {
     return { title: this.importSource(entry), number: "Import " + entry.id,
-      facets: [["Imported", UI.date(entry.imported_at)], ["Imported by", this.esc(this.importActor(entry))]] };
+      status: UI.statusChip(entry.rejected ? "Rows refused" : "Processed", entry.rejected ? "waiting" : "done"),
+      owner: this.importActor(entry), nextStep: entry.rejected ? "Review refused rows" : "Review created documents",
+      facets: [["Imported", UI.date(entry.imported_at)]] };
+  },
+
+  importActivity(entry) {
+    return [{ title: "File processed", date: entry.imported_at, detail: this.importActor(entry) }];
   },
 
   importDetail(entry) {
@@ -634,19 +832,35 @@ const DemandView = {
         ["Component lines", Master.qty(order.lines)], ["Status", this.esc(this.word(order.status))],
       ]) });
     });
+    const skipped = Object.values(entry.files || {}).flatMap((result) => result?.skipped_rows || []);
+    const refused = Object.values(entry.files || {}).flatMap((result) => result?.rejected_rows || []);
     return UI.formSection("Rows", UI.facts([
       ["Loaded", Master.qty(entry.loaded || 0)], ["Changed", Master.qty(entry.changed || 0)],
-      ["Left out", Master.qty(entry.rejected || 0)], ["Already loaded", Master.qty(entry.already_loaded || 0)],
+      ["Rows refused", Master.qty(entry.rejected || 0)],
+      ["Rows skipped", Master.qty(entry.already_loaded || 0) + (entry.already_loaded ? " · Already loaded and unchanged" : "")],
       ...kinds,
-    ])) + (orders.length ? UI.formSection("Production orders", orders.join("")) : "");
+    ])) + this.rowReasons("Refused rows", refused) + this.rowReasons("Skipped rows", skipped) +
+      (entry.rejected && !refused.length ? '<p class="cell-muted">This earlier import recorded a refusal count.</p>' : "") +
+      (orders.length ? UI.formSection("Production orders", orders.join("")) : "") +
+      `<div data-import-result="${this.esc(entry.id)}">${UI.skeletonRows(2, "Loading documents and routing")}</div>`;
   },
 
   previewImport(root, entry, opener) {
-    UI.openPreview(root, {
+    const panel = UI.openPreview(root, {
       id: "demand-import-preview", ...this.importHeader(entry),
       href: "#/demand?tab=loaded&import=" + encodeURIComponent(entry.id),
-      body: this.importDetail(entry),
+      items: this.importDetail(entry), activity: this.importActivity(entry),
     }, { opener });
+    void this.loadImportResult(panel.querySelector("[data-import-result]"), entry);
+  },
+
+  async loadImportResult(host, entry) {
+    try {
+      const data = await API.getJSON(`/api/demand/imports/${encodeURIComponent(entry.id)}`);
+      if (host.isConnected) host.innerHTML = this.documentResult(data, { refused: entry.rejected });
+    } catch (error) {
+      if (host.isConnected) host.innerHTML = this.failedBody(error, "import results", "Documents and routing unavailable");
+    }
   },
 
   // ---------- actions ----------
@@ -671,26 +885,62 @@ const DemandView = {
     const form = new FormData();
     form.append("file", file);
     let result;
+    const done = dryRun ? null : UI.uploadProgress([file], { inputs, buttons });
     try {
-      result = await API.demandUpload(kind, form, { inputs, buttons }, dryRun);
+      result = dryRun ? await API.demandUpload(kind, form, { inputs, buttons }, true) :
+        await API.postForm(`/api/demand/import/${encodeURIComponent(kind)}`, form);
     } catch {
       const detail = "The upload could not start. Try again.";
-      UI.toast(file.name + ": " + detail, "error");
+      if (dryRun) UI.toast(file.name + ": " + detail, "error");
       result = { ok: false, data: { detail } };
     } finally {
+      done?.();
       if (host?.isConnected) this.busy = false;
     }
     if (!host?.isConnected || this.kind?.kind !== kind) return;
     const { ok, data: body } = result;
-    if (!ok) {
+    const allRefused = body?.rejected?.length && !(body.loaded || body.changed || body.already_loaded);
+    if (!ok || (dryRun && allRefused)) {
       const detail = body?.detail;
-      if (err) err.textContent = (typeof detail === "string" ? detail : detail?.message || detail?.[0]?.msg) || "The file could not be uploaded.";
+      const reason = (typeof detail === "string" ? detail : detail?.message || detail?.[0]?.msg) || body?.rejected?.[0]?.reason;
+      const message = reason || "The file could not be uploaded. Check the file kind and try again.";
+      if (err) err.textContent = message;
+      if (!dryRun) UI.toast(`${file.name} · ${message}`, "error");
+      if (!ok) {
+        this.loadedResult = { error: message, file_name: file.name };
+        this.draw();
+        const field = document.getElementById("dmErr");
+        if (field) field.textContent = message;
+      }
+      if (dryRun && allRefused) {
+        this.result = body;
+        this.draw();
+        document.getElementById("dmErr").textContent = "Every row was refused. Review the reasons and choose a corrected file.";
+      }
       return;
     }
-    this.result = body;
+    this.result = dryRun ? body : null;
+    if (!dryRun) {
+      this.loadedResult = body;
+      const refused = body.rejected?.length || 0;
+      const figures = [`${body.loaded || 0} loaded`, `${body.already_loaded || 0} skipped`, `${refused} refused`];
+      if (body.changed) figures.splice(1, 0, `${body.changed} updated`);
+      const documents = body.documents || {};
+      const held = documents.autopilot?.find((row) => row.status === "held");
+      const request = documents.requests?.find((row) => row.status === "submitted") || documents.requests?.[0];
+      const check = documents.materials?.find((row) => row.stock_check);
+      const outcome = held ? this.autopilotProgress(held)
+        : request ? `${request.no} · ${this.requestProgress(request)}`
+        : check ? `${check.stock_check} waiting for Stores`
+        : documents.production_orders?.length ? "Production orders ready for Planning" : "";
+      const href = body.import_id ? `#/demand?tab=loaded&import=${encodeURIComponent(body.import_id)}` : "";
+      UI.toast([this.loadOutcome(body), file.name, figures.join(", "), outcome].filter(Boolean).join(" · "),
+        refused && !(body.loaded || body.changed) ? "error" : "success", href || undefined);
+    }
     this.step = dryRun ? "load" : "done";
     this.pendingFile = dryRun ? file : null; // a checked file can be loaded without choosing it again
-    await this.loadAll(); // a load changes the imports and the changes, so both are read again
+    this.draw();
+    if (!dryRun) await this.loadAll();
   },
 
   async downloadTemplate() {
@@ -748,10 +998,12 @@ const DemandView = {
     }
     this.mappingEdit = false;
     this.draw();
-    UI.toast(`Mapping version ${made} saved; the next import uses it.`, "success");
+    UI.actionToast({ outcome: `Mapping version ${made} saved`, next: { message: "The next upload uses this mapping" },
+      href: "#/demand?tab=load" });
   },
 
   async closeCase(task) {
+    const host = document.getElementById("dmBody");
     const err = document.getElementById("dmCaseErr");
     const outcome = document.getElementById("dmOutcome")?.value;
     const note = document.getElementById("dmCaseNote")?.value.trim() || "";
@@ -774,13 +1026,15 @@ const DemandView = {
       if (err) err.textContent = (res.data || {}).detail || "The case was not closed.";
       return;
     }
-    this.closing = null;
-    UI.toast("The case was closed.", "success");
+    UI.actionToast({ outcome: "Demand case closed", next: { message: "Demand Imports updated" }, href: "#/demand?tab=changes" });
+    const panel = save?.closest("dialog");
+    if (panel) UI.moveToasts(panel);
     // the case is off the open list, and the change it came from stays in the history
     const [cases, changes] = await Promise.allSettled([
       API.getJSON("/api/exceptions?kind=demand"),
       API.getJSON("/api/demand/changes"),
     ]);
+    if (!host?.isConnected) return;
     this.casesFailed = cases.status === "rejected" ? cases.reason || true : false;
     this.changesFailed = changes.status === "rejected" ? changes.reason || true : false;
     if (cases.status === "fulfilled" && Array.isArray(cases.value.rows)) this.cases = cases.value.rows;
@@ -791,6 +1045,11 @@ const DemandView = {
   // ---------- wiring ----------
 
   wire() {
+    const result = document.querySelector("#dmBody [data-import-result]");
+    if (result) {
+      const entry = this.imports.find((row) => String(row.id) === result.dataset.importResult);
+      if (entry) void this.loadImportResult(result, entry);
+    }
     const imports = document.querySelector("[data-demand-imports]");
     if (imports) UI.bindTable(imports, { onOpen: (key, opener) =>
       this.previewImport(imports, this.imports.find((entry) => String(entry.id) === key), opener) });
@@ -805,7 +1064,8 @@ const DemandView = {
         if (this.needRows === null && !this.needError) this.loadNeedChecks();
       });
     });
-    document.getElementById("dmMoreNeed")?.addEventListener("click", () => this.loadNeedChecks());
+    this.wireNeeds(document.getElementById("dmBody"));
+    if (this.tab === "need" && this.needRows === null && !this.needError) void this.loadNeedChecks();
     const select = document.querySelector('#dmBody select[name="kind"]');
     if (select) select.addEventListener("change", () => {
       this.kind = this.kinds.find((kind) => kind.kind === select.value) || this.kind;
@@ -855,21 +1115,13 @@ const DemandView = {
     const save = document.getElementById("dmMapSave");
     if (save) save.addEventListener("click", () => this.saveMapping());
 
-    document.querySelectorAll("[data-case]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        this.closing = btn.dataset.case;
-        this.draw();
-        const outcome = document.getElementById("dmOutcome");
-        if (outcome) outcome.focus();
-      });
-    });
-    const caseCancel = document.getElementById("dmCaseCancel");
-    if (caseCancel) caseCancel.addEventListener("click", () => {
-      this.closing = null;
-      this.draw();
-    });
-    const caseSave = document.getElementById("dmCaseSave");
-    if (caseSave) caseSave.addEventListener("click", () => this.closeCase(caseSave.dataset.task));
+    const cases = document.querySelector("[data-demand-cases]");
+    if (cases) UI.bindTable(cases, { onOpen: (key, opener) => {
+      const row = this.cases[Number(key)];
+      const panel = UI.openPreview(cases, { id: "demand-case", ...this.caseRecord(row),
+        body: this.caseFields(row), footer: this.caseButton(row) }, { opener });
+      this.wireCase(panel);
+    } });
 
     // a file just checked stays chosen, so Load reads the same one without a second trip to the file picker
     const input = document.getElementById("dmFile");

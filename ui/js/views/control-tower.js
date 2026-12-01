@@ -57,10 +57,15 @@ const ControlTowerView = {
       <div id="ctKpis">${UI.loadingState(4, "Loading the key figures…")}</div>
       ${workSection ? sections.find(({ key }) => key === workSection).html : UI.tabs("ctTabs", sections, "stages")}`;
 
-    document.getElementById("ctLocation")?.addEventListener("change", (e) => {
-      this.location = e.target.value;
-      this.closeDrill();
-      this.loadTower(false);
+    const location = document.getElementById("ctLocation");
+    if (location) UI.bindFilters(location, {
+      panel: container.querySelector("#ctBody"),
+      read: () => ({ location: location.value }),
+      onChange: ({ location }, state) => {
+        this.location = location;
+        this.closeDrill();
+        return this.loadTower(false, state.isCurrent);
+      },
     });
 
     await Promise.all([
@@ -89,22 +94,22 @@ const ControlTowerView = {
 
   // ---------------------------------------------------------------- stages and ageing
 
-  async loadTower(first) {
+  async loadTower(first, isCurrent = () => true) {
     const box = document.getElementById("ctBody");
     if (!box) return;
     let t;
     try {
       t = await API.getJSON(`/api/control-tower${this.location ? `?location=${encodeURIComponent(this.location)}` : ""}`);
     } catch (error) {
-      if (box) box.innerHTML = `<div class="card">${error && error.status === 403 ? UI.noAccess({ what: "the control tower", error }) : UI.errorState({ title: "The control tower could not load", text: "Reload the page to try again." })}</div>`;
+      if (box.isConnected && isCurrent()) box.innerHTML = `<div class="card">${error?.status === 403 ? UI.noAccess({ what: "the control tower" }) : UI.errorState({ title: "The control tower could not load", text: "Reload the page to try again." })}</div>`;
       return;
     }
-    if (!document.getElementById("ctBody")) return;
+    if (!box.isConnected || !isCurrent()) return;
     if (first) {
       const sel = document.getElementById("ctLocation");
       if (sel) {
         sel.innerHTML = `<option value="">All places</option>` +
-          (t.locations || []).map((l) => `<option value="${this.esc(l)}">${this.esc(l)}</option>`).join("");
+          (t.locations || []).map((place) => `<option value="${this.esc(place)}" data-place-code="${this.esc(place)}">${this.esc(UI.placeName(place))}</option>`).join("");
         sel.value = this.location;
       }
     }
@@ -163,13 +168,14 @@ const ControlTowerView = {
   closeDrill() {
     const box = document.getElementById("ctDrill");
     if (box) box.innerHTML = "";
-    this.drillStage = "";
+    this.drillStage = null;
   },
 
   async drill(stage, bucket) {
     const box = document.getElementById("ctDrill");
     if (!box) return;
-    this.drillStage = stage;
+    const token = this.drillStage = {};
+    const current = () => box.isConnected && this.drillStage === token;
     box.innerHTML = `<div class="card u-mt-4">${UI.loadingState(2, "Loading these cases…")}</div>`;
     const q = new URLSearchParams({ bucket });
     if (this.location) q.set("location", this.location);
@@ -177,35 +183,31 @@ const ControlTowerView = {
     try {
       d = await API.getJSON(`/api/control-tower/${encodeURIComponent(stage)}?${q}`);
     } catch {
-      if (document.getElementById("ctDrill")) {
+      if (current()) {
         box.innerHTML = `<div class="card u-mt-4">${UI.errorState({ title: "These cases could not load", text: "Reload the page to try again." })}</div>`;
       }
       return;
     }
-    if (!document.getElementById("ctDrill")) return;
+    if (!current()) return;
+    const rows = (d.rows || []).map((row) => ({
+      record: row.label, item: UI.placeName(row.location, row.location_name),
+      amount: row.value == null ? "" : UI.money(row.value, true), time: plural(row.age_days, "working day"),
+      href: Auth.can("track.view") && UI.documentInfo(row.id) ? TrackView.href(row.id, true) : "",
+      reason: `Open since ${UI.date(row.since)}`, badge: "Open", action: "Track document",
+    }));
     box.innerHTML = `
       <div class="card u-mt-4">
         <div class="card-head">
           <div>
             <h2 class="card-title">${this.esc(d.title)}</h2>
-            <p class="card-sub">${plural((d.rows || []).length, "case")} aged ${this.esc(this.BUCKET_LABEL[bucket] || bucket)}${this.location ? ` at ${this.esc(this.location)}` : ""}, oldest first.</p>
+            <p class="card-sub">${plural(rows.length, "case")} · ${this.esc(this.BUCKET_LABEL[bucket])}${this.location ? ` · ${UI.placeText(this.location)}` : ""}</p>
           </div>
           <div class="card-actions"><button type="button" class="btn btn-sm" id="ctDrillClose">Close</button></div>
         </div>
-        <div class="card-body">
-          ${(d.rows || []).length ? `<div class="table-wrap"><table class="data-table">
-            <thead><tr><th scope="col">Case</th><th scope="col">Place</th><th scope="col" class="num">Value</th><th scope="col">Since</th><th scope="col" class="num">Age</th></tr></thead>
-            <tbody>${d.rows.map((r) => `<tr>
-              <td><a class="doc-no" href="${this.esc(r.link)}">${this.esc(r.label)}</a></td>
-              <td>${r.location ? `<span class="doc-no">${this.esc(r.location)}</span>` : `<span class="cell-muted">—</span>`}</td>
-              <td class="num">${this.esc(UI.money(r.value))}</td>
-              <td class="nowrap">${UI.date(r.since)}</td>
-              <td class="num">${this.esc(plural(r.age_days, "working day"))}</td>
-            </tr>`).join("")}</tbody>
-          </table></div>` : UI.emptyState({ title: "No case is in that age band now", text: "Pick another age band or stage; the counts above come from the records.", icon: "ti-calendar", compact: true })}
-        </div>
+        <div class="dash-kit">${DashKit.workList({ rows, empty: "No cases in this age range." })}</div>
       </div>`;
-    document.getElementById("ctDrillClose")?.addEventListener("click", () => this.closeDrill());
+    box.querySelector("#ctDrillClose").addEventListener("click", () => this.closeDrill());
+    box.onclick = (event) => DashKit.preview(event, box);
   },
 
   // ---------------------------------------------------------------- quality figures
@@ -245,20 +247,15 @@ const ControlTowerView = {
             ${cards.map(([key, value, sub]) => UI.kpi({ label: this.KPI_LABELS[key], value, sub })).join("")}
             ${UI.kpi({ label: "Saving, potential", value: UI.money(k.savings.potential), sub: `realised ${UI.money(k.savings.realised)} · ${plural(k.savings.awards, "award")}` })}
           </div>
-          <div class="u-mt-4 u-right">
-            ${UI.why({
-              title: "How these figures are counted",
-              rule: "The count is made by the control tower over the platform's own records; the screen adds nothing.",
-              rows: [
-                ["Spend under management", "orders made on a contract or an awarded quotation, before tax"],
-                ["Touchless", "requests that reached an order with no person acting on the request, its quotations or its orders"],
-                ["Delivered on time", "the first receipt was on or before the promised date"],
-                ["Matched first time", "the invoice was never blocked by the match"],
-                ["Small suppliers paid on time", "paid on or before the due date, for a micro or small supplier"],
-              ],
-              note: "No confidence percentage is put on a counted figure.",
-            })}
-          </div>
+          <details class="u-mt-4"><summary>Measure definitions</summary>
+            ${UI.facets([
+              ["Spend under management", "Order value before GST on contracts and awarded quotations"],
+              ["Automated purchasing", "Requests that reached a purchase order without staff action"],
+              ["On-time delivery", "First receipt by the promised date"],
+              ["First-pass matching", "Invoices that cleared matching without a block"],
+              ["On-time small supplier payments", "Micro and small suppliers paid by the due date"],
+            ])}
+          </details>
         </div>
         <div class="card-body">
           <h3 class="card-title">Time to Payment ${UI.info("Working days for requests paid in full.")}</h3>
@@ -283,13 +280,13 @@ const ControlTowerView = {
     const figures = [["budget", "Budget"], ["held_by_requests", "Held by requests"],
       ["held_by_orders", "Held by orders"], ["spent", "Spent"], ["left", "Available"]];
     return UI.dataTable({
-      label, minWidth: 740,
+      label, minWidth: 740, open: true,
       columns: [{ key: "holder", label }, { key: "account", label: "Account" },
         ...figures.map(([key, caption]) => ({ key, label: caption, numeric: true }))],
       rows: rows.map((row, index) => ({
         key: index, values: Object.fromEntries(figures.map(([key]) => [key, row[key]])),
         cells: {
-          holder: holder(row), account: UI.tableText(row.gl_name || "GL account") +
+          holder: UI.recordButton(holder(row)), account: UI.tableText(row.gl_name || "GL account") +
             (row.gl_code ? ` <span class="doc-no cell-muted">${this.esc(row.gl_code)}</span>` : ""),
           ...Object.fromEntries(figures.map(([key]) => [key, key === "left" && row.over
             ? UI.statusChip(UI.wholeMoney(row.left), "blocked") : UI.wholeMoney(row[key])])),
@@ -313,8 +310,8 @@ const ControlTowerView = {
       if (box) box.innerHTML = `<div class="card u-mt-4">${UI.errorState({ title: "The budgets could not load", text: "Reload the page to try again." })}</div>`;
       return;
     }
-    if (!document.getElementById("ctBudgets")) return;
-    if (!b.rows.length) {
+    if (!box.isConnected) return;
+    if (!b.rows.length && !b.locations?.length && !b.unassigned?.length) {
       box.innerHTML = `<div class="card u-mt-4">${UI.emptyState({
         title: "No budgets are set up",
         text: "Budgets are loaded with the company's master data.",
@@ -328,16 +325,31 @@ const ControlTowerView = {
       <div class="card">
         <div class="card-head">
           <h2 class="card-title">Budget position</h2>
-          <a class="btn btn-sm" href="#/close">Open close register</a>
+          ${Auth.can("payment.view") ? '<a class="btn btn-sm" href="#/budgets-period-close/period-close">Open period close</a>' : ""}
         </div>
         <div class="card-body u-stack">
-          ${this.budgetTable("Cost centre", b.rows, (row) => UI.tableText(row.cost_centre_name || "Cost centre"))}
-          ${(b.locations || []).length ? this.budgetTable("Place", b.locations, (row) => UI.tableText(place(row))) : ""}
+          ${this.budgetTable("Cost centre", b.rows, (row) => row.cost_centre_name || "Cost centre")}
+          ${(b.locations || []).length ? this.budgetTable("Place", b.locations, place) : ""}
           ${b.unassigned.length ? `<p class="cell-muted u-mt-3">Also held against a place with no cost centre: ${b.unassigned.map((u) => `${this.esc(place(u))} <span class="doc-no cell-muted">${this.esc(u.gl_code)}</span> ${UI.money(u.committed, true)}`).join("; ")}</p>` : ""}
           ${p ? `<div class="filter-bar u-mt-3"><strong class="cell-muted">Periods, FY ${this.esc(p.fy)}${p.year_closed ? " (closed)" : ""}:</strong>
             ${p.periods.map((m) => `<span class="badge badge-${m.status === "locked" ? "draft" : m.status === "open" ? "approved" : "draft"}" title="${this.esc(m.status === "locked" ? `Locked${m.reason ? `: ${m.reason}` : ""}` : m.status === "open" ? "Open" : "Not ended")}">${m.status === "locked" ? '<i class="ti ti-lock" aria-hidden="true"></i> ' : ""}${this.esc(m.label)}</span>`).join("")}</div>` : ""}
         </div>
       </div>`;
-    box.querySelectorAll(".suite-table-scroll").forEach((table) => UI.bindTable(table));
+    const groups = [b.rows, b.locations || []];
+    const preview = document.createElement("div");
+    box.append(preview);
+    box.querySelectorAll(".suite-table-scroll").forEach((table, group) => UI.bindTable(table, { onOpen: (key, opener) => {
+      const budget = groups[group][Number(key)];
+      const title = group === 0 ? budget.cost_centre_name || "Cost centre" : place(budget);
+      UI.openPreview(preview, {
+        id: "budget-preview", title, status: UI.pill(budget.over ? "Over budget" : "Within budget", budget.over ? "blocked" : "done"),
+        owner: "Finance", amount: UI.money(budget.budget, true), nextStep: budget.over ? "Review commitments and spending" : "",
+        facets: [["Account", this.esc(budget.gl_name || "General ledger account")], ["Available", UI.money(budget.left, true)]],
+        items: UI.facts([["Held by requests", UI.money(budget.held_by_requests, true)],
+          ["Held by orders", UI.money(budget.held_by_orders, true)], ["Spent", UI.money(budget.spent, true)]]),
+        href: Auth.can("payment.view") ? "#/budgets-period-close/period-close" : "",
+        activity: [],
+      }, { opener });
+    } }));
   },
 };

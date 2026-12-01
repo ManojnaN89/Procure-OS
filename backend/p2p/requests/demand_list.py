@@ -225,7 +225,7 @@ def _current_check(row: dict[str, Any], rec: dict[str, Any] | None) -> dict[str,
     return None
 
 
-def request_why(db: Session, request_no: str, user_id: int) -> dict[str, list[dict[str, Any]]]:
+def request_need_checks(db: Session, request_no: str, user_id: int) -> dict[str, list[dict[str, Any]]]:
     """Current need-check reasons for the visible demand behind each request line."""
     by_line: dict[str, list[dict[str, Any]]] = {}
     linked = db.execute(
@@ -240,7 +240,13 @@ def request_why(db: Session, request_no: str, user_id: int) -> dict[str, list[di
         row = dict(raw)
         figures = _current_check(row, row)
         if figures is not None and visible(db, row, user_id):
-            by_line.setdefault(str(row["document_line"]), []).append(_check_why(figures))
+            by_line.setdefault(str(row["document_line"]), []).append(
+                {
+                    **_check_why(figures),
+                    "source_kind": row["source_kind"],
+                    "created_at": row["first_seen_at"].isoformat(),
+                }
+            )
     return by_line
 
 
@@ -371,12 +377,8 @@ def _record_check(db: Session, tenant: str, row: dict[str, Any], basis: dict[str
     prior = recommendations.get(db, row["recommendation_id"]) if row["recommendation_id"] else None
     if prior and prior["status"] == "proposed" and prior["engine_figures"]["basis_hash"] == workflows.hash_of(basis):
         return int(prior["id"])
-    gateway = Gateway()
-    if "need_check_note" in gateway.routes:
-        with Session(db.connection(), join_transaction_mode="create_savepoint") as note_db:
-            note = need_check_note.explain(basis["flags"], basis["figures"], db=note_db, gateway=gateway)
-    else:
-        note = need_check_note.explain(basis["flags"], basis["figures"])
+    with Session(db.connection(), join_transaction_mode="create_savepoint") as note_db:
+        note = need_check_note.explain(basis["flags"], basis["figures"], db=note_db, gateway=Gateway())
     return recommendations.record(
         db,
         capability="autopilot",

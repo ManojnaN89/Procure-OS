@@ -20,8 +20,8 @@ from test_material_requests import APEX, MO1, Apex, _orders  # noqa: F401 - the 
 from p2p.formulas.calendar import business_today
 from p2p.mrp import policy as mrp_policy
 from p2p.mrp import service as mrp
-from p2p.platform.audit import SYSTEM
 from p2p.platform import demo, routing, tenants, users
+from p2p.platform.audit import SYSTEM
 from p2p.platform.sod import user
 from p2p.receiving.stock import post_count
 from p2p.requests import demand_sources, material, stock_check

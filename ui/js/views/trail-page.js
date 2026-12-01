@@ -66,18 +66,19 @@ const TrailPageView = {
   /** A link to the record an agent worked on, when the evidence names one and the screen exists. */
   recordLink(value) {
     const key = String(value || "").trim();
+    if (key.startsWith("JOB-")) return "";
     const found = [
-      [/^REQ-[A-Z0-9-]+$/i, "requisitions"],
-      [/^PR-[A-Z0-9-]+$/i, "requisitions"],
-      [/^RFQ-[A-Z0-9-]+$/i, "rfqs"],
-      [/^PO-[A-Z0-9-]+$/i, "purchase-orders"],
-      [/^(?:INV|PI)-[A-Z0-9-]+$/i, "invoices"],
-      [/^GRN-[A-Z0-9-]+$/i, "receiving"],
-      [/^MR-[A-Z0-9-]+$/i, "material-requests"],
-      [/^SUP-[A-Z0-9-]+$/i, "vendors"],
-      [/^PAY-[A-Z0-9-]+$/i, "payments"],
+      [/^REQ-[A-Z0-9-]+$/i, "requisitions", ["request.view", "request.create", "request.view_own", "audit.view"]],
+      [/^RFQ-[A-Z0-9-]+$/i, "rfqs", ["rfq.create", "rfq.send", "po.approve", "contract.manage", "contract.activate", "audit.view"]],
+      [/^PO-[A-Z0-9-]+$/i, "purchase-orders", ["po.create", "po.approve", "po.send", "grn.create", "invoice.view"]],
+      [/^(?:INV|PI|CN|DN)-[A-Z0-9-]+$/i, "invoices", ["invoice.view", "invoice.book", "invoice.match", "invoice.approve", "audit.view"]],
+      [/^GRN-[A-Z0-9-]+$/i, "receiving", ["grn.create", "grn.inspect", "po.create", "audit.view"]],
+      [/^MR-[A-Z0-9-]+$/i, "material-requests", ["material.manage"]],
+      [/^SUP-[A-Z0-9-]+$/i, "vendors", ["supplier.view", "supplier.propose", "supplier.verify_bank", "supplier.activate", "supplier.documents", "audit.view"]],
+      [/^(?:PR|PAYRUN)-[A-Z0-9-]+$/i, "payments", ["payment.view", "payment.approve"]],
     ].find(([pattern]) => pattern.test(key));
-    return found ? `#/${found[1]}/${encodeURIComponent(key)}` : "";
+    if (found && (!key.startsWith("PR-") || UI.documentInfo(key)?.type === "Payment run") && Auth.can(...found[2])) return `#/${found[1]}/${encodeURIComponent(key)}`;
+    return UI.documentInfo(key) && Auth.can("track.view") ? TrackView.href(key, true) : "";
   },
 
   /** The proposal behind a recommendation is decided in Decisions; there is no per-proposal page. */
@@ -129,7 +130,7 @@ const TrailPageView = {
     }
     if (typeof value === "object") return this.evidenceList(value);
     const href = this.recordLink(value);
-    if (href) return `<a class="doc-no" href="${this.esc(href)}">${this.esc(value)}</a>`;
+    if (href || UI.documentInfo(value)) return UI.documentNumber(value, { href });
     if (/^(?:passes|passed|ok|eligible|checks_passed|within_limit)$/.test(key) && /^(?:true|false)$/.test(String(value))) {
       const passed = String(value) === "true";
       return UI.statusChip(passed ? "Pass" : "Fail", passed ? "done" : "blocked");
@@ -166,20 +167,20 @@ const TrailPageView = {
     return head + (rows.length ? `<dl class="facts facts-stack">${rows.join("")}</dl>` : head ? "" : "No details");
   },
 
-  async audit(container) {
+  async audit(container, { document: entity = "", event = "", since = "", actor = "" } = {}) {
     if (!Auth.can("audit.view")) {
       container.innerHTML = UI.noAccess({ what: "audit" });
       return;
     }
-    container.innerHTML = `<div class="page-header page-header-row"><h1>Audit</h1>
-      <a class="btn" href="/admin/audit">Advanced search</a></div>
+    container.innerHTML = `<div class="page-header page-header-row"><h1>Audit</h1></div>
       <form class="form-grid" data-audit-filters>
-        ${FinanceDisplay.dateField({ label: "From", name: "since", optional: true })}
+        ${FinanceDisplay.dateField({ label: "From", name: "since", optional: true, value: since })}
         ${UI.filterSelect({ label: "Person", name: "actor", options: [["", "All people"]], value: "" })}
-        <label>Document number<input type="search" name="document" autocomplete="off"></label>
+        <label>Document number<input type="search" name="document" value="${this.esc(entity)}" autocomplete="off"></label>
       </form><div data-audit-results>${UI.loadingState(4)}</div>`;
     const form = container.querySelector("[data-audit-filters]");
     const host = container.querySelector("[data-audit-results]");
+    if (event) form.insertAdjacentHTML("beforebegin", '<div class="u-mb-3"><a class="btn btn-sm" href="#/audit-jobs/audit">Show all audit events</a></div>');
     let request;
     const load = async ({ since, actor, document }, isCurrent = () => true) => {
       const turn = request = {};
@@ -189,13 +190,27 @@ const TrailPageView = {
       if (actor) query.set("actor_id", actor);
       if (document.trim()) query.set("entity_id", document.trim());
       try {
-        const rows = await API.getJSON(`/api/admin/audit${query.size ? "?" + query : ""}`);
+        const entries = await API.getJSON(`/api/admin/audit${query.size ? "?" + query : ""}`);
         if (!current()) return;
-        for (const row of rows.filter((entry) => entry.actor_id != null)) {
+        for (const row of entries.filter((entry) => entry.actor_id != null)) {
           const select = form.elements.actor;
           if ([...select.options].some((option) => option.value === String(row.actor_id))) continue;
           const label = UI.actor(row);
-          select.add(new Option(label === "User" ? `User · ${row.actor_id}` : label, row.actor_id));
+          select.add(new Option(label, row.actor_id));
+        }
+        if (actor) form.elements.actor.value = actor;
+        const rows = event ? entries.filter((entry) => String(entry.id) === event) : entries;
+        const details = (row) => [
+          ["Previous values", row.before], ["New values", row.after],
+        ].filter(([, value]) => value).map(([label, value]) => `<details><summary>${label}</summary>${this.evidenceList(value)}</details>`).join("");
+        if (event && rows.length) {
+          const [row] = rows;
+          host.innerHTML = UI.card({ title: this.auditAction(row.action), body: UI.facts([
+            ["Time", UI.dateTime(row.at)], ["Person", this.esc(UI.actor(row))],
+            ["Record", UI.documentNumber(row.entity_id, { href: this.recordLink(row.entity_id) })],
+            ["Reason", this.esc(row.reason || "")],
+          ]) + (details(row) || UI.recordEmpty("No values recorded.")) });
+          return;
         }
         host.innerHTML = UI.dataTable({
           label: "Audit events", minWidth: 730, open: true, empty: "No audit events match",
@@ -206,23 +221,28 @@ const TrailPageView = {
             cells: {
               date: UI.dateTime(row.at), actor: UI.tableText(UI.actor(row)),
               action: UI.recordButton(this.auditAction(row.action)),
-              document: UI.tableText(row.entity_id || "—", "doc-no"), reason: UI.tableText(row.reason || "—"),
+              document: UI.documentNumber(row.entity_id || "—"), reason: UI.tableText(row.reason || "—"),
             },
           })),
         });
         UI.bindTable(host, { onOpen: (key, opener) => {
           const row = rows.find((entry) => String(entry.id) === key);
+          const doc = this.recordLink(row.entity_id);
+          const auditQuery = new URLSearchParams({ event: row.id, since, actor, document });
           UI.openPreview(host, {
             id: "audit-preview", title: this.auditAction(row.action), number: row.entity_id || "",
-            href: this.recordLink(row.entity_id) || "/admin/audit",
-            facets: [["Person", this.esc(UI.actor(row))], ["Time", UI.dateTime(row.at)]],
-            body: UI.facts([["Record type", this.esc(this.auditAction(row.entity))],
-              ["Reason", this.esc(row.reason || "")], ["Rule version", this.esc(row.rule_version || "")]]),
+            href: doc || (!event ? "#/audit-jobs/audit?" + auditQuery : ""),
+            openLabel: doc ? "Open document" : "Open full page",
+            status: UI.pill("Recorded", "done"), owner: UI.actor(row),
+            facets: [["Time", UI.dateTime(row.at)], ["Record type", this.esc(this.auditAction(row.entity))]],
+            items: details(row),
+            insight: row.reason ? UI.insight({ summary: row.reason, details: UI.facts([["Rule version", this.esc(UI.ruleWords(row.rule_version))]]) }) : "",
+            activity: [{ title: this.auditAction(row.action), date: row.at, detail: UI.actor(row) }],
           }, { opener });
         } });
       } catch (error) {
         if (!current()) return;
-        host.innerHTML = error.status === 403 ? UI.noAccess({ what: "audit", error }) : UI.errorState({ title: "Audit could not load" });
+        host.innerHTML = error.status === 403 ? UI.noAccess({ what: "audit" }) : UI.errorState({ title: "Audit could not load" });
       }
     };
     const read = () => {
@@ -230,7 +250,7 @@ const TrailPageView = {
       return since !== null && form.checkValidity() ? { ...Object.fromEntries(new FormData(form)), since } : null;
     };
     UI.bindFilters(form, { panel: host, read, onChange: (values, { isCurrent }) => load(values, isCurrent) });
-    await load(read());
+    await load({ ...read(), actor });
   },
 
   auditAction(code) {
@@ -306,7 +326,7 @@ const TrailPageView = {
     try {
       rows = await API.getTrail(canSeeAll ? { limit: 200 } : { session_id: Conversation.sessionId, limit: 200 });
     } catch (error) {
-      return { html: `<div id="fullTrailList">${error && error.status === 403 ? UI.noAccess({ what: "the agent trail", error }) : UI.errorState({ title: "The trail could not load", text: "Reload this page; if it still fails, tell your administrator." })}</div>` };
+      return { html: `<div id="fullTrailList">${error && error.status === 403 ? UI.noAccess({ what: "AI activity" }) : UI.errorState({ title: "The trail could not load", text: "Reload this page; if it still fails, tell your administrator." })}</div>` };
     }
     const shown = (Array.isArray(rows) ? rows : [])
       .filter((row) => canSeeAll || String(row.session_id || "") === String(Conversation.sessionId || ""))
@@ -333,7 +353,7 @@ const TrailPageView = {
     const rows = (Array.isArray(runs) ? runs : []).slice().sort((a, b) => Number(a.id) - Number(b.id))
       .map((run) => ({ ...run, title: this.agentName(run.agent), ref: `Run ${run.id}`, at: run.started_at }));
     return { id, rows, count: rows.length, html: `<div id="${id}">${this.activityList("Runs", rows)}</div>`,
-      preview: (run) => ({ href: "/admin/runs", body: '<div data-activity-detail></div>',
+      preview: (run) => ({ href: "#/audit-jobs/agent-runs", body: '<div data-activity-detail></div>',
         load: (detail) => this.loadRun(run.id, detail) }) };
   },
 

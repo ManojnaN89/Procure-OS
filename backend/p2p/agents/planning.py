@@ -398,7 +398,7 @@ def explain(
     if seen is not None:
         return _stored(db, int(seen), figures)
     runtime = AgentRuntime(
-        tenant, db, build_registry(db), GatewayDecider(gateway, "agent", db, max_wait=30.0), agent="planning",
+        tenant, db, build_registry(db), GatewayDecider(gateway, "planning", db, max_wait=30.0), agent="planning",
         max_steps=MAX_STEPS, system=SYSTEM, capability=CAPABILITY, user_id=user_id,
         started_by=started_by or (f"user:{user_id}" if user_id is not None else "service:planning"),
         workflow_id=workflow_id, job_id=job_id,
@@ -629,7 +629,7 @@ def explain_ai(
         if any(row["stale"] for row in stale):
             flags.append("stale_data")
         if "history_months" in params and "unusual_pct" in params:
-            history = ai_insights._source_series(
+            history = ai_insights.forecast_history(
                 db, item, location, day, capabilities.int_param(params, "history_months")
             )
             history_qty = [Decimal(row["qty"]) for row in history if row["qty"] is not None]

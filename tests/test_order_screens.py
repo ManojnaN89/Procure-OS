@@ -85,7 +85,7 @@ def test_a_buyer_opens_the_document_changes_cancels_and_closes_and_a_store_perso
         # the document and the version are on the page; nothing has been received, so cancelling is offered, closing is not
         buyer.goto(f"{URL}/#/purchase-orders/PO-OC-1")
         panel = buyer.locator("#poChangesBox")
-        expect(panel).to_contain_text("Order document and changes")
+        expect(buyer.get_by_role("tab", name="Versions")).to_be_visible()
         expect(panel).to_contain_text("Version 1")
         expect(buyer.locator("#poCancelOpen")).to_have_count(1)
         expect(buyer.locator("#poCloseOpen")).to_have_count(0)
@@ -114,9 +114,9 @@ def test_a_buyer_opens_the_document_changes_cancels_and_closes_and_a_store_perso
         expect(buyer.locator("#poChangeNote")).to_contain_text("reason is needed")
         buyer.locator("#poChangeReason").fill("The plant no longer needs it")
         buyer.locator("#poCancelGo").click()
-        expect(buyer.locator("#appContent .page-header p")).to_contain_text(re.compile("cancelled", re.I))
+        expect(buyer.locator(".suite-heading")).to_contain_text(re.compile("cancelled", re.I))
         expect(buyer.locator("#poCancelOpen")).to_have_count(0)
-        expect(buyer.locator("#appContent")).to_contain_text("Cancelled: Cancelled by")
+        expect(buyer.locator("#appContent")).to_contain_text("The plant no longer needs it")
 
         # part of the other order has arrived: it cannot be cancelled, what is still to come can be closed
         buyer.goto(f"{URL}/#/purchase-orders/PO-OC-2")
@@ -124,8 +124,9 @@ def test_a_buyer_opens_the_document_changes_cancels_and_closes_and_a_store_perso
         buyer.locator("#poCloseOpen").click()
         buyer.locator("#poChangeReason").fill("The supplier stopped making it")
         buyer.locator("#poCloseGo").click()
-        # with the rest closed nothing is left to come, which the header says in its words for that (not "closed")
-        expect(buyer.locator("#appContent .page-header p")).to_contain_text("Nothing left to deliver")
+        expect(buyer.locator("#toastHost")).to_contain_text("balance closed")
+        buyer.get_by_role("tab", name="Receipts").click()
+        expect(buyer.locator("#poTabs-panel-delivery")).to_contain_text("Nothing to come")
         assert db.execute(text("select short_closed_qty from po_line where po_no = 'PO-OC-2'")).scalar_one() == 6
 
         # an approver sees the versions and compares them before deciding, like anyone who opens the order (block 7)

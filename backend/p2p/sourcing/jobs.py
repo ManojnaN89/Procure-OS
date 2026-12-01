@@ -8,7 +8,14 @@ from sqlalchemy.orm import Session
 
 from p2p.formulas.calendar import IST
 from p2p.platform import routing, worker
-from p2p.sourcing import autopilot_buying, award_approval, notes, price_review, reminders, service  # noqa: F401 - their event routes
+from p2p.sourcing import (  # noqa: F401 - their event routes
+    autopilot_buying,
+    award_approval,
+    notes,
+    price_review,
+    reminders,
+    service,
+)
 
 log = logging.getLogger(__name__)
 JOB = "source_request"
@@ -51,6 +58,14 @@ def _sourcing_note(ctx: worker.JobContext) -> None:
     with Session(routing.engine_for(ctx.tenant)) as db:
         if capabilities.job_allowed(db, ctx.tenant, notes.JOB, ctx.payload):
             sourcing_note.explain(db, int(ctx.payload["recommendation_id"]), Gateway())
+
+
+@worker.register("read_counter_offer_reply")
+def _read_counter_reply(ctx: worker.JobContext) -> None:
+    from p2p.sourcing import replies
+
+    with Session(routing.engine_for(ctx.tenant)) as db:
+        replies.read_reply(db, ctx.tenant, int(ctx.payload["email_id"]), None, as_of=ctx.now.astimezone(IST).date())
 
 
 @worker.register("read_supplier_reply")

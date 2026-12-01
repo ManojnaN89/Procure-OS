@@ -4,7 +4,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal
-from typing import TypedDict
+from typing import NotRequired, TypedDict
 
 from p2p.formulas import selection as sel
 from p2p.formulas.money import format_inr, format_qty, round_money
@@ -52,6 +52,7 @@ class QuoteComparison(TypedDict):
     recommended: bool
     risks: list[str]
     dropped: list[str]
+    checks: NotRequired[list[dict[str, str | bool]]]
 
 
 class Explanation(TypedDict):
@@ -138,10 +139,25 @@ def _reasons(winner: QuoteFacts, runner: QuoteFacts | None, rule: sel.SelectionR
         factors.insert(0, "Tie-break · " + tie.split("decided by ", 1)[1])
     supporting = [delivery] if a.delivery_days is not None else []
     if winner.on_time is not None:
-        supporting.append(f"{format_qty(winner.on_time)}% on time · recorded receipts")
+        supporting.append(f"{format_qty(winner.on_time)}% on time across recorded receipts")
     elif winner.accepted is not None:
-        supporting.append(f"{format_qty(winner.accepted)}% accepted · recorded receipts")
-    return [lead, *factors, *supporting][:3]
+        supporting.append(f"{format_qty(winner.accepted)}% accepted across recorded receipts")
+    return [lead, *supporting, *factors][:4]
+
+
+def _checks(offer: QuoteFacts, last_paid: Decimal | None) -> list[dict[str, str | bool]]:
+    checks: list[dict[str, str | bool]] = [
+        {"pass": False, "text": label} for label in (*offer.dropped, *offer.document_flags)
+    ]
+    if offer.status == "active" and not offer.document_flags:
+        checks.append({"pass": True, "text": "Supplier active, required documents valid"})
+    if offer.price_questions:
+        checks.extend({"pass": False, "text": f"Price {label}"} for label in offer.price_questions)
+    elif last_paid is not None:
+        checks.append(
+            {"pass": True, "text": f"Quoted {_amount(offer.net_price)} per unit, last paid {_amount(last_paid)}"}
+        )
+    return checks
 
 
 def _trade_off(winner: QuoteFacts, other: QuoteFacts, delivery: str, label: str) -> str:
@@ -227,6 +243,7 @@ def explain(
                     *_premium(o.net_price, market, "market benchmark"),
                 ],
                 "dropped": list(o.dropped),
+                "checks": _checks(o, last_paid),
             }
             for o in offers
         ],

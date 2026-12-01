@@ -35,7 +35,7 @@ from p2p.masters.importer import read_table
 from p2p.masters.report import ImportReport
 from p2p.masters.schema import Table
 from p2p.orders import versions
-from p2p.platform import audit, company_state, numbering
+from p2p.platform import audit, company_state, numbering, setting_changes
 from p2p.platform.sod import user
 from p2p.receiving import goods
 
@@ -806,7 +806,9 @@ def _control(f: dict[str, list[tuple[int, Row]]], held: dict[str, set[str]], rep
     report.control_ok = bool(given) and all(v["ok"] for v in report.control.values())
 
 
-def import_cutover(db: Session, folder: Path, *, user_id: int, dry_run: bool) -> CutoverReport:
+def import_cutover(
+    db: Session, folder: Path, *, user_id: int, dry_run: bool, reason: str | None = None
+) -> CutoverReport:
     """Check, and unless a dry run load, the open documents of the old system in `folder`."""
     company_state.require_state(db, "cutover")
     report = CutoverReport(dry_run=dry_run)
@@ -815,6 +817,9 @@ def import_cutover(db: Session, folder: Path, *, user_id: int, dry_run: bool) ->
     plan = checker.run()
     _control(f, plan.held, report)
     write = _Writer(db, user_id, checker.m)
+    by = user(user_id)
+    reason = reason.strip() if reason else None
+    change_id = None
     try:
         for y in plan.ytd:
             write.ytd(y)
@@ -858,11 +863,23 @@ def import_cutover(db: Session, folder: Path, *, user_id: int, dry_run: bool) ->
             ).scalar_one()
         )  # fmt: skip
         audit.record(
-            db, user(user_id), "cutover.import", "cutover_import", report.import_id,
+            db, by, "cutover.import", "cutover_import", report.import_id, reason=reason,
             after={"loaded": report.loaded, "already": report.already, "rejected": len(report.rejected), "control": report.view()["control"], "control_ok": report.control_ok},
         )  # fmt: skip
+        if reason:
+            change_id = setting_changes.history(
+                db,
+                by,
+                "company",
+                "cutover load",
+                None,
+                {"loaded": report.loaded, "rejected": len(report.rejected), "control_ok": report.control_ok},
+                reason,
+            )
         db.commit()
     except Exception:
         db.rollback()
         raise
+    if change_id is not None:
+        setting_changes.outbox_send(db, company_state.slug_of_session(db), [change_id])
     return report

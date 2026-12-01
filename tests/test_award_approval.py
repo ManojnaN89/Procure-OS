@@ -77,7 +77,20 @@ def test_p1_approval_awards_makes_the_draft_contract_and_sends_the_letters_once(
     done = apex.call("director", "POST", f"/api/rfqs/{rfq}/award/approve", {"note": "Good price"})
 
     assert done.status_code == 200, done.text
-    assert done.json() == {"status": "approved", "contracts": ["CNT-0002"], "letters": 3}
+    assert done.json() == {
+        "status": "approved",
+        "contracts": ["CNT-0002"],
+        "letters": 3,
+        "next": {
+            "no": rfq,
+            "status": "awarded",
+            "stage": "contract",
+            "next_owner": "Neha Kulkarni",
+            "message": "Award approved. Draft contracts are with the buyer",
+            "documents": [{"kind": "contract", "no": "CNT-0002", "href": "#/contracts"}],
+            "href": f"#/track/{rfq}",
+        },
+    }
     assert apex.one("select status from rfq where no = :n", n=rfq)[0] == "awarded"
     assert apex.one("select status from award where rfq_no = :n", n=rfq)[0] == "approved"
     assert apex.one("select status from period_demand_line")[0] == "awarded"
@@ -131,7 +144,8 @@ def test_p2_the_director_rejects_and_the_buyer_selects_again_in_round_two(apex: 
         "director", "POST", f"/api/rfqs/{rfq}/award/reject", {"reason": "Check SUP-003's delivery record"}
     )
 
-    assert rejected.status_code == 200 and rejected.json() == {"status": "rejected"}
+    assert rejected.status_code == 200 and rejected.json()["status"] == "rejected"
+    assert rejected.json()["next"]["stage"] == "sourcing"
     assert _decision(apex, rfq)[1] == "rejected"
     assert apex.one("select status from award where rfq_no = :n", n=rfq)[0] == "rejected"
     assert apex.one("select status from rfq where no = :n", n=rfq)[0] == "sent"

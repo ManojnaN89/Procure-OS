@@ -312,7 +312,9 @@ def _route_email(db: Session, tenant: str, ev: events.EventRow) -> None:
     """A stored mail goes to the one capability that reads it; a mail for nobody stays stored and nothing else."""
     email_id, linked_type, to_addrs = int(ev.payload["email_id"]), ev.payload.get("linked_type"), ev.payload["to"]
     if linked_type == "rfq":
-        kind = "read_supplier_reply"  # a supplier's reply: read it into a draft
+        from p2p.sourcing import replies  # noqa: PLC0415
+
+        kind = "read_counter_offer_reply" if replies.is_counter_offer_reply(db, email_id) else "read_supplier_reply"
     elif linked_type == "po":
         kind = "supplier_message"  # a supplier's mail about an order: the supplier communication agent reads it
     elif linked_type is None and _to_invoice_mailbox(db, to_addrs):

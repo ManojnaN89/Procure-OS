@@ -45,19 +45,29 @@ def list_benchmarks(
     today = business_today()
     rule = price_review.rule_for(db, None, today)
     rows = benchmarks.records(db, item=item, status=status, region=region)
-    out = [
-        benchmarks.described(
-            db, [r], on=today, max_age_days=rule.evidence_max_age_days,
-            scope=Scope.of(regions=[r["region_code"]]) if r["region_code"] else Scope(), uom=None,
+    can_enter = can_anywhere(db, ctx.user_id, "benchmark.enter")
+    can_verify = can_anywhere(db, ctx.user_id, "benchmark.verify")
+    me = {benchmarks.person(db, ctx.user_id), f"user:{ctx.user_id}"} if can_verify else set()
+    out = []
+    for row in rows:
+        benchmark = benchmarks.described(
+            db,
+            [row],
+            on=today,
+            max_age_days=rule.evidence_max_age_days,
+            scope=Scope.of(regions=[row["region_code"]]) if row["region_code"] else Scope(),
+            uom=None,
         )[0]
-        for r in rows
-    ]  # fmt: skip
+        pending = row["status"] == "unverified"
+        benchmark["can_edit"] = pending and can_enter
+        benchmark["can_verify"] = pending and can_verify and row["entered_by"] not in me
+        out.append(benchmark)
     return {
         "benchmarks": out,
         "on": today.isoformat(),
         "evidence_max_age_days": rule.evidence_max_age_days,
-        "can_enter": can_anywhere(db, ctx.user_id, "benchmark.enter"),
-        "can_verify": can_anywhere(db, ctx.user_id, "benchmark.verify"),
+        "can_enter": can_enter,
+        "can_verify": can_verify,
     }
 
 
@@ -94,8 +104,12 @@ def add_benchmark(payload: dict[str, Any], db: Db, ctx: Enterer) -> dict[str, An
 @router.put("/benchmarks/{bid}")
 def edit_benchmark(bid: int, payload: dict[str, Any], db: Db, ctx: Enterer) -> dict[str, Any]:
     """Correct an unverified benchmark; a verified one is never edited (409): enter a correction that replaces it."""
+    fields = _fields(payload)
+    for key in ("region_code", "source_ref", "note"):
+        if key in payload and payload[key] in (None, ""):
+            fields[key] = None
     try:
-        benchmarks.edit(db, bid, _fields(payload), ctx.user_id)
+        benchmarks.edit(db, bid, fields, ctx.user_id)
     except benchmarks.BenchmarkError as exc:
         db.rollback()
         raise _http(exc) from None

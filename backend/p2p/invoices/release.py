@@ -334,7 +334,7 @@ def request_release(db: Session, no: str, reason: str, user_id: int, *, tenant: 
                 "price_variance",
                 f"Accept a price variance on {no}: {format_inr(variance)}",
                 summary,
-                link="/admin/approvals",
+                link="#/decisions",
             )
     return pid
 

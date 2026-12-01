@@ -263,6 +263,8 @@ items:
 
   # What the plant builds (the ERP→MRP flow below) and the three bought parts it needs that the catalogue did not have.
   # A made item carries no stock: the store holds bought parts, and a planned pump is a production order, not inventory.
+  - {code: FG-01, name: Monoblock pump 1 HP, description: "1 HP finished pump from the ERP production plan", category: FGM, unit: NOS, hsn: "84137010", gst: [18, 5], price: "4800.00", lead: 0}
+  - {code: FG-02, name: Monoblock pump 0.5 HP, description: "0.5 HP finished pump from the ERP production plan", category: FGM, unit: NOS, hsn: "84137010", gst: [18, 5], price: "3600.00", lead: 0}
   - {code: PMP-100, name: Centrifugal pump 5 HP, description: "Single stage end-suction centrifugal pump, 5 HP, 50 mm delivery", category: FGM, unit: NOS, hsn: "84137010", gst: [18, 5], price: "18500.00", lead: 5}
   - {code: PMP-200, name: Monoblock pump 3 HP, description: "Monoblock pump set, 3 HP, 40 mm delivery", category: FGM, unit: NOS, hsn: "84137010", gst: [18, 5], price: "12400.00", lead: 5}
   - {code: SMA-MOT, name: Motor assembly, description: "Stator, rotor and body assembly of the 3 HP motor", category: FGM, unit: NOS, hsn: "850300", gst: [18, 18], price: "4200.00", lead: 4}
@@ -484,6 +486,7 @@ budget_scenarios:
 # are the store's after `demo reset` (the demo's opening count), not the dataset's closing stock.
 mrp:
   plant: PLT-CKN
+  use_input_boms: true
   department: PRD
   bom_version: 1
   bom_effective_from: "2026-04-01"
@@ -495,13 +498,17 @@ mrp:
   # what the ERP says about each item of the plan: made in the plant or bought, the level MRP nets it at (0 pump,
   # 1 sub-assembly, 2 bought part) and the smallest lot it comes in
   items:
+    FG-01: {make_or_buy: make, low_level: 0, lot: "1"}
+    FG-02: {make_or_buy: make, low_level: 0, lot: "1"}
     PMP-100: {make_or_buy: make, low_level: 0, lot: "1"}
     PMP-200: {make_or_buy: make, low_level: 0, lot: "1"}
     SMA-MOT: {make_or_buy: make, low_level: 1, lot: "1"}
     SMA-IMP: {make_or_buy: make, low_level: 1, lot: "1"}
     SMA-CSG: {make_or_buy: make, low_level: 1, lot: "1"}
     RM-01: {make_or_buy: buy, low_level: 2, lot: "20"}
+    RM-02: {make_or_buy: buy, low_level: 1, lot: "1"}
     RM-03: {make_or_buy: buy, low_level: 2, lot: "25"}
+    RM-04: {make_or_buy: buy, low_level: 1, lot: "1"}
     RM-05: {make_or_buy: buy, low_level: 2, lot: "20"}
     RM-06: {make_or_buy: buy, low_level: 2, lot: "50"}
     RM-07: {make_or_buy: buy, low_level: 2, lot: "25"}

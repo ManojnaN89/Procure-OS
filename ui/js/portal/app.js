@@ -45,47 +45,24 @@ const PortalApp = {
       if (route === "orders") PortalOrders.render(page, id);
       if (route === "payments") PortalAccount.payments(page, id);
       if (route === "messages") this.disposeInbox = this.messages(page, id);
-      if (route === "details") PortalAccount.profile(page);
+      if (route === "details") PortalAccount.profile(page, id);
     }
     if (document.activeElement !== this.logout && !page.querySelector("dialog[open]")) this.host.focus({ preventScroll: true });
     window.scrollTo(0, 0);
   },
 
   messages(page, id) {
-    const dispose = Inbox.mount(page, {
+    return Inbox.mount(page, {
       title: "Messages",
       path: "/messages",
       firstId: id,
+      full: Boolean(id),
+      instantSearch: true,
+      recordHref: (messageId) => `#/messages/${encodeURIComponent(messageId)}`,
+      backHref: "#/messages",
+      backLabel: "Back to messages",
       request: (path, options) => PortalAPI.response(path, options),
     });
-
-    // Inbox keeps its native dialog, heading and content between messages.
-    const reader = page.querySelector(".inbox-reader");
-    const heading = reader.querySelector("h2");
-    const content = reader.querySelector(".inbox-reader-content");
-    const template = document.createElement("template");
-    template.innerHTML = UI.sidePanel({ id: "portalMessageReader", title: "Message", modal: true });
-    const frame = template.content.firstElementChild;
-    const close = frame.querySelector("[data-close-panel]");
-    close.autofocus = true;
-    close.onclick = () => reader.close();
-    frame.querySelector("h2").replaceWith(heading);
-    content.classList.add("suite-side-body");
-    frame.querySelector(".suite-side-body").replaceWith(content);
-    reader.classList.add("suite-side", "suite-side-modal");
-    reader.replaceChildren(...frame.children);
-    if (reader.open) close.focus({ preventScroll: true });
-
-    const search = page.querySelector(".inbox-search");
-    const input = search.querySelector("input");
-    search.querySelector("button").remove();
-    const filter = UI.bindSearch(input, () => search.requestSubmit());
-    input.addEventListener("keydown", (event) => {
-      if (event.key !== "Enter" || event.isComposing) return;
-      event.preventDefault();
-      void filter.apply(event);
-    });
-    return () => { filter.cancel(); dispose(); };
   },
 
   async signOut() {

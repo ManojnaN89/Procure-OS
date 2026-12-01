@@ -59,7 +59,9 @@ const ExportList = {
       link.click();
       link.remove();
       setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+      if (name.startsWith("report-")) UI.actionToast({ outcome: "Report downloaded", detail: link.download, href: window.location.hash });
     } catch {
+      if (name.startsWith("report-")) UI.toast("The report could not be downloaded. Try again.", "error");
       button.textContent = "Export failed. Try again.";
       setTimeout(() => { button.innerHTML = '<i class="ti ti-download"></i>Export'; }, 3000);
     } finally {

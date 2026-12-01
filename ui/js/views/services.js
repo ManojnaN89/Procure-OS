@@ -63,26 +63,31 @@ const ServicesView = {
           ["Confirmed so far", `${this.esc(formatQty(line.confirmed))} ${this.esc(line.uom || "")} · ${UI.money(line.confirmed_amount)}`],
           ["Left to confirm", `${this.esc(formatQty(line.left))} ${this.esc(line.uom || "")}`],
         ])}
-        <div class="form-grid u-mt-3">
-          <label>How you measure it<select class="svc-basis"><option value="pct">Percent of the order</option><option value="qty">Quantity</option><option value="amount">Amount in rupees</option></select></label>
-          <label>How much was done<input class="svc-value" type="number" inputmode="decimal" min="0" step="any"></label>
-        </div>
-        <details class="u-mt-2"><summary>Period and remarks (optional)</summary>
-          <div class="form-grid u-mt-2">
-            <label>Period from<input class="svc-from" type="date"></label>
-            <label>Period to<input class="svc-to" type="date"></label>
-            <label>Remarks<input class="svc-remarks" autocomplete="off"></label>
-          </div>
-        </details>
-        <div class="form-actions u-row u-mt-3">
-          <button type="button" class="btn${only ? " btn-primary" : ""} svc-send"><i class="ti ti-check" aria-hidden="true"></i>Confirm service</button>
-          <span class="field-error svc-note" role="alert"></span>
-        </div>
+        ${this.confirmFields()}
+        ${this.confirmButton(only)}
       </div>
     </section>`;
   },
 
-  async confirm(box) {
+  confirmFields() {
+    return `<div class="form-grid u-mt-3">
+      <label>How you measure it<select class="svc-basis"><option value="pct">Percent of the order</option><option value="qty">Quantity</option><option value="amount">Amount in rupees</option></select></label>
+      <label>How much was done<input class="svc-value" type="number" inputmode="decimal" min="0" step="any"></label>
+      </div><details class="u-mt-2"><summary>Period and remarks (optional)</summary>
+        <div class="form-grid u-mt-2">
+          <label>Period from<input class="svc-from" type="date"></label>
+          <label>Period to<input class="svc-to" type="date"></label>
+          <label>Remarks<input class="svc-remarks" autocomplete="off"></label>
+        </div></details>`;
+  },
+
+  confirmButton(primary = true) {
+    return `<div class="form-actions u-row u-mt-3">
+      <button type="button" class="btn${primary ? " btn-primary" : ""} svc-send"><i class="ti ti-check" aria-hidden="true"></i>Confirm service</button>
+      <span class="field-error svc-note" role="alert"></span></div>`;
+  },
+
+  async confirm(box, onDecision) {
     if (!box) return;
     const note = box.querySelector(".svc-note");
     const basis = box.querySelector(".svc-basis");
@@ -114,8 +119,13 @@ const ServicesView = {
       note.textContent = result.data.detail || "The confirmation was not recorded.";
       return;
     }
-    UI.toast(`Service confirmed as ${result.data.entry} for ${UI.money(result.data.amount)}.`, "success");
-    this.render(document.getElementById("appContent"));
+    if (onDecision) onDecision(result.data);
+    else {
+      const href = Auth.can("track.view") ? TrackView.href(result.data.entry) : "#/services?tab=done";
+      UI.actionToast({ number: result.data.entry, outcome: "confirmed", detail: UI.money(result.data.amount),
+        next: { message: "Recorded against the purchase order", documents: [{ no: box.dataset.po }] }, href });
+      this.render(document.getElementById("appContent"));
+    }
   },
 
   confirmations(data) {

@@ -6,7 +6,7 @@ Worked on the main demo company, Apex Pumps, where Production (PRD) has two cost
 """
 
 import uuid
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 
 import pytest
@@ -18,11 +18,13 @@ from test_intake_agent import gateway, reading
 from test_material_requests import Apex, apex, company  # noqa: F401 - fixtures
 
 from p2p.agents import intake
+from p2p.approvals import workflow
 from p2p.formulas.calendar import business_today
 from p2p.main import app
-from p2p.platform import demo, routing, tenants, users
+from p2p.platform import audit, demo, routing, tenants, users
 from p2p.platform.sod import user
 from p2p.platform.tokens import create_access_token
+from p2p.receiving.stock import post_count
 from p2p.requests import demand, demand_sources, material
 
 client = TestClient(app)
@@ -198,6 +200,57 @@ def test_the_cost_centre_and_account_reach_the_purchase_request(apex: Apex) -> N
     (line,) = _bought(apex)
     assert (line["item_code"], line["cost_centre_code"], line["gl_code"]) == ("RM-01", "CC-PRD", "1410")
     assert made.material_request_nos == [head["no"]]
+
+
+def test_the_requester_can_open_and_track_a_purchase_automatically_approved_for_their_material_need(apex: Apex) -> None:
+    today = business_today()
+    requester = apex.uid("production")
+    store = apex.uid("store")
+    post_count(apex.db, store, "RM-07", PLANT, D(0), "No seals on the shelf")
+    made = intake.create_from_form(
+        apex.db, requester, [("RM-07", D(20))], today + timedelta(days=7), PLANT, "Seals for repairs", today=today
+    )
+    (mr,) = made.material_request_nos
+    confirm_all(apex.db, user(store))
+    (bought,) = _bought(apex)
+    no = str(bought["request_no"])
+    assert workflow.submit(apex.db, apex.slug, no, audit.SYSTEM, today=today).status == "approved"
+
+    owner = apex.headers("production", "Requester")
+    worklist = client.get("/api/requisitions?mine=true", headers=owner)
+    assert worklist.status_code == 200
+    (purchase,) = worklist.json()
+    assert (purchase["id"], purchase["status"], purchase["stage"]) == (no, "approved", "sourcing")
+    assert "Mechanical seal" in purchase["title"]
+
+    material_worklist = client.get("/api/material-requests/mine?worklist=true", headers=owner)
+    (need,) = material_worklist.json()["requests"]
+    assert need["no"] == mr
+    (linked,) = need["purchases"]
+    assert (linked["id"], linked["status"], linked["can_open"]) == (no, "approved", True)
+
+    material_detail = client.get(f"/api/material-requests/mine/{mr}", headers=owner)
+    assert material_detail.status_code == 200
+    (line,) = material_detail.json()["lines"]
+    assert (line["entered_qty"], line["reserved_qty"], line["buy_qty"]) == ("20", "0", "20")
+    assert line["stock"]["on_hand"] == "0"
+    assert line["price_bases"]
+    purchase_detail = client.get(f"/api/requisitions/{no}", headers=owner)
+    assert purchase_detail.status_code == 200 and purchase_detail.json()["approved_by"] == "policy"
+    track = client.get("/api/track", params={"no": no}, headers=owner)
+    assert track.status_code == 200
+
+    other_email = "material-worklist-requester@apexpumps.example"
+    other_id = users.create_user(apex.slug, other_email, demo.DEV_PASSWORD, "Other requester", "Requester")
+    apex.db.execute(
+        text("insert into org_user (code, name, email, active) values ('WORKLIST-OTHER', 'Other requester', :e, true)"),
+        {"e": other_email},
+    )
+    apex.db.commit()
+    other = {"Authorization": f"Bearer {create_access_token(other_id, apex.slug, 'Requester')}"}
+    assert client.get("/api/requisitions?mine=true", headers=other).json() == []
+    assert client.get(f"/api/material-requests/mine/{mr}", headers=other).status_code == 404
+    assert client.get("/api/track", params={"no": no}, headers=other).status_code == 404
 
 
 def test_a_chosen_cost_centre_overrides_the_derived_one_and_a_wrong_one_is_refused(apex: Apex) -> None:

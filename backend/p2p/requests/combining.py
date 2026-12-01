@@ -30,6 +30,29 @@ from p2p.requests import drafts
 DEFAULT_WINDOW_DAYS = "7"
 LIVE_REQUEST = ("draft", "submitted", "approved", "returned")  # a line of these may still be made smaller
 
+# A requester can open a system purchase made solely for their material needs. A combined request with other
+# contributors is followed from the requester's own material record.
+PERSONAL_SHORTFALL = """
+    r.requester is null
+    and exists (
+        select 1 from material_request_buy b where b.request_no = r.no
+    )
+    and not exists (
+        select 1 from request_line p where p.request_no = r.no and (
+            coalesce(p.stock_qty, 0) > 0
+            or not exists (
+                select 1 from material_request_buy b
+                where b.request_no = p.request_no and b.request_line_no = p.line_no
+            )
+        )
+    )
+    and not exists (
+        select 1 from material_request_buy b join material_request_line m on m.id = b.mr_line_id
+        join material_request h on h.no = m.mr_no
+        where b.request_no = r.no and h.requested_by is distinct from :me
+    )
+"""
+
 # what each line buys for material requests that are not cancelled, and the latest need-by among them
 _LINKED = """
     select b.request_no, b.request_line_no, sum(b.qty) as qty, max(m.need_by) as latest
@@ -195,10 +218,13 @@ def sources(db: Session, request_no: str) -> dict[int, list[dict[str, Any]]]:
     out: dict[int, list[dict[str, Any]]] = {}
     for r in db.execute(
         text(
-            "select b.request_line_no, m.mr_no, h.order_no, m.uom, sum(b.qty) as qty, max(m.status) as status "
+            "select b.request_line_no, m.mr_no, h.order_no, h.source_kind, m.uom, sum(b.qty) as qty, "
+            "sum(m.need_qty) as asked, sum(m.reserved_qty) as reserved, sum(m.issued_qty) as issued, "
+            "max(m.status) as status "
             "from material_request_buy b join material_request_line m on m.id = b.mr_line_id "
             "join material_request h on h.no = m.mr_no where b.request_no = :n "
-            "group by b.request_line_no, m.mr_no, h.order_no, m.uom order by b.request_line_no, h.order_no"
+            "group by b.request_line_no, m.mr_no, h.order_no, h.source_kind, m.uom "
+            "order by b.request_line_no, h.order_no"
         ),
         {"n": request_no},
     ).mappings():
@@ -206,8 +232,12 @@ def sources(db: Session, request_no: str) -> dict[int, list[dict[str, Any]]]:
             {
                 "material_request": r["mr_no"],
                 "order_no": r["order_no"],
+                "source_kind": r["source_kind"],
                 "qty": format_qty(r["qty"]),
                 "uom": r["uom"],
+                "asked": format_qty(r["asked"]),
+                "reserved": format_qty(r["reserved"]),
+                "issued": format_qty(r["issued"]),
                 "cancelled": r["status"] == "cancelled",
             }
         )

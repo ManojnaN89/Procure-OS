@@ -52,10 +52,14 @@ def listing(
     clauses, params = ["true"], {}
     for column, value in (("status", status), ("item_code", item), ("request_no", request_no)):
         if value:
-            clauses.append(f"{column} = :{column}")
+            clauses.append(f"f.{column} = :{column}")
             params[column] = value
     rows = db.execute(
-        text(f"select * from forward_buy where {' and '.join(clauses)} order by id desc limit 200"),  # noqa: S608 - fixed columns
+        text(
+            "select f.*, i.name as item_name, l.name as location_name from forward_buy f "  # noqa: S608 - fixed columns
+            "left join item i on i.code = f.item_code left join location l on l.code = f.location_code "
+            f"where {' and '.join(clauses)} order by f.id desc limit 200"
+        ),
         params,
     ).mappings()
     out = []
@@ -63,6 +67,7 @@ def listing(
         out.append(
             {
                 "id": r["id"], "item_code": r["item_code"], "location_code": r["location_code"],
+                "item_name": r["item_name"], "location_name": r["location_name"],
                 "request_no": r["request_no"], "status": r["status"], "qty": str(r["qty"]), "uom": r["uom"],
                 "net_saving": str(r["net_saving"]), "value": str(r["value"]), "created_at": r["created_at"].isoformat(),
                 "new_request_no": r["new_request_no"],
@@ -96,7 +101,7 @@ def one(fid: int, db: Db, ctx: Ctx) -> dict[str, Any]:
     rec = fwd.load(db, fid)
     if rec is None:
         raise HTTPException(404, "Not found")
-    return fwd.as_json(db, rec)
+    return fwd.as_json(db, rec, user_id=ctx.user_id)
 
 
 class AcceptIn(BaseModel):

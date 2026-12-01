@@ -30,9 +30,9 @@ from p2p.formulas.calendar import business_now, business_today
 from p2p.formulas.contracts import ContractUse
 from p2p.formulas.deliveries import line_due
 from p2p.formulas.money import format_qty, round_money
-from p2p.formulas.sourcing import cap_reply_due
 from p2p.formulas.scope import label as scope_label
 from p2p.formulas.scoring import risk_level
+from p2p.formulas.sourcing import cap_reply_due
 from p2p.formulas.suppliers import LABELS
 from p2p.formulas.words import count
 from p2p.invoices.trace import STAGES, People
@@ -42,7 +42,7 @@ from p2p.orders import contracts as contract_usage
 from p2p.orders import dispatch, dispatch_notes, quotes, supplier_links, versions
 from p2p.orders import service as orders  # noqa: F401 - registers the price-variance proposal executor
 from p2p.orders import workflow as po_workflow
-from p2p.platform import audit, quote_api, ratelimit, reference, routing, sod
+from p2p.platform import audit, decision_followup, quote_api, ratelimit, reference, routing, sod
 from p2p.platform.permissions import (
     CONTRACTS,
     QUOTATIONS,
@@ -63,9 +63,18 @@ from p2p.platform.rows import rows as _rows
 from p2p.platform.tokens import decode_access_token
 from p2p.receiving import goods, transfers
 from p2p.receiving.kinds import service_lines
-from p2p.receiving.stock import SafetyStockError, StockError, post_count, post_issue, stock_levels
-from p2p.requests import combining, demand_list, demand_sources, drafts, duplicates, jobs, lifecycle
-from p2p.requests import replenishment, reservation
+from p2p.receiving.stock import SafetyStockError, StockError, StockLine, post_count, post_issue, stock_levels
+from p2p.requests import (
+    combining,
+    demand_list,
+    demand_sources,
+    drafts,
+    duplicates,
+    jobs,
+    lifecycle,
+    replenishment,
+    reservation,
+)
 from p2p.requests import structure as request_structure
 from p2p.sourcing import award_approval, quote_sheet, replies, rfq_document
 from p2p.sourcing import documents as supplier_documents
@@ -178,7 +187,7 @@ def update_settings(
 
 # ---- notifications (alerts) -------------------------------------------------------------------
 
-_MINE = "(user_id = :u or user_id is null)"
+_NOTIFICATION_RECIPIENT = "(user_id = :u or user_id is null)"
 
 
 def _notification(r: dict[str, Any]) -> dict[str, Any]:
@@ -208,7 +217,7 @@ def list_notifications(
     severity: str | None = None,
     limit: int = 50,
 ) -> list[dict[str, Any]]:
-    where = [_MINE]
+    where = [_NOTIFICATION_RECIPIENT]
     if unread_only:
         where.append("read_at is null")
     if unresolved_only:
@@ -231,7 +240,7 @@ def list_notifications(
 @router.get("/notifications/unread-count")
 def unread_count(db: Db, ctx: Ctx) -> dict[str, int]:
     n = db.execute(
-        text(f"select count(*) from notification where {_MINE} and read_at is null and not resolved"),  # noqa: S608
+        text(f"select count(*) from notification where {_NOTIFICATION_RECIPIENT} and read_at is null and not resolved"),  # noqa: S608
         {"u": ctx.user_id},
     ).scalar_one()
     return {"count": int(n)}
@@ -240,7 +249,7 @@ def unread_count(db: Db, ctx: Ctx) -> dict[str, int]:
 @router.post("/notifications/{notification_id}/read")
 def mark_read(notification_id: int, db: Db, ctx: Ctx) -> dict[str, Any]:
     updated = db.execute(
-        text(f"update notification set read_at = now() where id = :i and {_MINE} returning id"),  # noqa: S608
+        text(f"update notification set read_at = now() where id = :i and {_NOTIFICATION_RECIPIENT} returning id"),  # noqa: S608
         {"i": notification_id, "u": ctx.user_id},
     ).first()
     db.commit()
@@ -251,7 +260,8 @@ def mark_read(notification_id: int, db: Db, ctx: Ctx) -> dict[str, Any]:
 def mark_resolved(notification_id: int, db: Db, ctx: Ctx) -> dict[str, Any]:
     updated = db.execute(
         text(
-            f"update notification set resolved = true, resolved_at = now() where id = :i and {_MINE} returning id"  # noqa: S608
+            "update notification set resolved = true, resolved_at = now() "  # noqa: S608
+            f"where id = :i and {_NOTIFICATION_RECIPIENT} returning id"
         ),
         {"i": notification_id, "u": ctx.user_id},
     ).first()
@@ -263,7 +273,7 @@ def mark_resolved(notification_id: int, db: Db, ctx: Ctx) -> dict[str, Any]:
 def briefing(db: Db, ctx: Ctx) -> dict[str, Any]:
     rows = _rows(
         db,
-        f"select * from notification where {_MINE} and not resolved order by id",  # noqa: S608
+        f"select * from notification where {_NOTIFICATION_RECIPIENT} and not resolved order by id",  # noqa: S608
         u=ctx.user_id,
     )
     rank = {"high": 0, "medium": 1, "low": 2}
@@ -652,11 +662,15 @@ def _requisition(r: dict[str, Any]) -> dict[str, Any]:
         "reason": r["justification"],
         "items": n_lines,
         "amount": str(r["total_value"]),
-        "requested_by": r.get("requester_name") or ("System" if r.get("stock_shortfall") else "Automatic restock"),
+        "requested_by": r.get("requester_name")
+        or r.get("requester_label")
+        or ("System" if r.get("stock_shortfall") else "Automatic restock"),
         "owner_name": r.get("owner_name"),
         "status": _REQUISITION_STATUS.get(r["status"], r["status"]),
         "priority": r["priority"],
         "created_at": _iso(r["created_at"]),
+        "need_by": r["need_by"].isoformat() if r.get("need_by") else None,
+        "stage": r.get("stage"),
         "waiting_for": r.get("waiting_for"),
         "mine": bool(r.get("mine")),
         "needs_me": bool(r.get("needs_me")),
@@ -668,31 +682,67 @@ _WAITING = (
     "where s.request_no = r.no and s.round = r.approval_round and s.status = 'pending' limit 1)"
 )
 
+_REQUEST_STAGE = """
+    case
+        when r.status in ('draft', 'returned') then 'request'
+        when r.status = 'submitted' then 'approval'
+        when r.status in ('cancelled', 'rejected') then 'ended'
+        when exists (
+            select 1 from request_line l where l.request_no = r.no and l.status = 'ordered'
+        ) then 'order'
+        when r.status = 'closed' then 'ended'
+        when exists (
+            select 1 from sourcing_decision d join rfq q on q.no = d.rfq_no
+            where d.request_no = r.no and q.status <> 'cancelled'
+        ) then 'quotation'
+        else 'sourcing'
+    end
+"""
+_REQUEST_MINE = (
+    "(cast(:me as text) is not null and (r.requester = :me or (r.requester is null and r.owner_code = :me) "
+    f"or ({combining.PERSONAL_SHORTFALL})))"
+)
+
 
 @router.get("/requisitions", dependencies=[reads("requests")])
-def list_requisitions(db: Db, ctx: Ctx) -> list[dict[str, Any]]:
+def list_requisitions(db: Db, ctx: Ctx, mine: bool = False) -> list[dict[str, Any]]:
     me = approvals.org_code_of(db, ctx.user_id)
+    only_mine = mine or not can_any(db, ctx.user_id, "request.view", "audit.view")
+    if only_mine and me is None:
+        return []
     sql = (
         f"select r.*, {_WAITING} as waiting_for, u.name as requester_name, o.name as owner_name, "  # noqa: S608
         f"({drafts.STOCK_SHORTFALL}) as stock_shortfall, "
         "(select count(*) from request_line l where l.request_no = r.no) as n_lines, "
         "(select coalesce(i.name, l.free_text) from request_line l left join item i on i.code = l.item_code "
         " where l.request_no = r.no order by l.line_no limit 1) as first_item, "
-        "(r.requester = :me or (r.requester is null and r.owner_code = :me)) as mine, "
+        f"{_REQUEST_MINE} as mine, ({_REQUEST_STAGE}) as stage, "
         "exists (select 1 from approval_step s where s.request_no = r.no and s.round = r.approval_round "
         " and s.status = 'pending' and coalesce(s.delegate, s.approver) = :me) as needs_me "
         "from request r left join org_user u on u.code = r.requester left join org_user o on o.code = r.owner_code "
-        "order by r.created_at desc, r.no desc limit 500"
+        f"where (not :only_mine or {_REQUEST_MINE}) "
+        "order by r.created_at desc, r.no desc"
     )
-    return [
-        _requisition(r) | {
-            "needs_me": bool(r["needs_me"]) or bool(
-                r["stock_shortfall"] and me and r["owner_code"] == me
-                and drafts.can_submit_shortfall(db, ctx.user_id, r, me)
-            ),
-        }
-        for r in _rows(db, sql, me=me)
-    ]
+    if not only_mine:
+        sql += " limit 500"
+    shown = []
+    scopes: dict[tuple[str, str | None], bool] = {}
+    for r in _rows(db, sql, me=me, only_mine=only_mine):
+        key = r["ship_to_location"], r["department_code"]
+        if only_mine and key not in scopes:
+            scopes[key] = any(
+                can(db, ctx.user_id, action, location=key[0], department=key[1]) for action in SCREENS["requests"]
+            )
+        if only_mine and not scopes[key]:
+            continue
+        needs_me = bool(r["needs_me"]) or bool(
+            r["stock_shortfall"]
+            and me
+            and r["owner_code"] == me
+            and drafts.can_submit_shortfall(db, ctx.user_id, r, me)
+        )
+        shown.append(_requisition(r) | {"needs_me": needs_me})
+    return shown
 
 
 def _may_submit_request(db: Db, user_id: int, req: dict[str, Any]) -> bool:
@@ -855,17 +905,7 @@ def _forward_buy_of(db: Session, no: str, source_ref: str | None, user_id: int) 
     )
     shown = None
     if rec is not None and rec["request_no"] == no:
-        shown = forward_buy.as_json(db, dict(rec))
-        payload = (
-            db.execute(text("select payload from proposal where id = :i"), {"i": rec["proposal_id"]}).scalar()
-            if rec["proposal_id"] else None
-        )  # fmt: skip
-        me = approvals.org_code_of(db, user_id)
-        shown["can_decide"] = rec["status"] == "open" and can_anywhere(db, user_id, "po.create")
-        shown["can_approve"] = (
-            rec["status"] == "accepted" and payload is not None and me in (payload.get("approver"), payload.get("delegate"))
-            and me != payload.get("buyer")
-        )  # fmt: skip
+        shown = forward_buy.as_json(db, dict(rec), user_id=user_id)
     made_by = None
     if source_ref and source_ref.startswith("FB-"):
         made = db.execute(
@@ -884,19 +924,67 @@ def _may_view_allocations(db: Db, user_id: int, req: dict[str, Any]) -> bool:
     return bool(me and me == (req["requester"] or req["owner_code"]) and can(db, user_id, "request.view_own", **scope))
 
 
+def _line_stock(stock: StockLine | None, sources: list[dict[str, Any]]) -> dict[str, Any] | None:
+    if stock is None:
+        return None
+    held = sum((Decimal(s["reserved"]) for s in sources if "reserved" in s and not s["cancelled"]), Decimal(0))
+    return {
+        "on_hand": _qty(stock.on_hand),
+        "available": _qty(stock.available),
+        "reserved_elsewhere": _qty(max(stock.reserved - held, Decimal(0))),
+        "uom": stock.uom,
+    }
+
+
+def _request_activity(db: Session, no: str) -> list[dict[str, Any]]:
+    """Decisions from every approval round, with the person who actually decided."""
+    return [
+        {**event, "at": _iso(event["at"])}
+        for event in _rows(
+            db,
+            "select s.status, s.acted_at as at, u.name as actor, s.comment "
+            "from approval_step s left join org_user u on u.code = coalesce(s.acted_by, s.delegate, s.approver) "
+            "where s.request_no = :no and s.acted_at is not null "
+            "and s.status in ('approved', 'rejected', 'returned') order by s.acted_at, s.id",
+            no=no,
+        )
+    ]
+
+
+def _request_documents(db: Session, no: str) -> list[dict[str, Any]]:
+    return [
+        {**doc, "created_at": _iso(doc["created_at"])}
+        for doc in _rows(
+            db,
+            """
+            select 'rfq' as kind, q.no, q.status, q.created_at from rfq q where q.request_no = :no
+                or exists (select 1 from rfq_line l where l.rfq_no = q.no and l.request_no = :no)
+            union all
+            select 'po', p.no, p.status, p.created_at from po p where p.request_no = :no
+                or exists (select 1 from po_request l where l.po_no = p.no and l.request_no = :no)
+            order by created_at, no
+            """,
+            no=no,
+        )
+    ]
+
+
 @router.get("/requests/{no}", dependencies=[reads("requests")])  # the same page by the name the block 6 interface uses
 @router.get("/requisitions/{no}", dependencies=[reads("requests")])
 def get_requisition(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
+    me = approvals.org_code_of(db, ctx.user_id)
     rows = _rows(
         db,
         f"select r.*, u.name as requester_name, o.name as owner_name, {_WAITING} as waiting_for, "  # noqa: S608
-        f"({drafts.STOCK_SHORTFALL}) as stock_shortfall, "
+        f"{drafts.REQUESTER_LABEL} as requester_label, "
+        f"({drafts.STOCK_SHORTFALL}) as stock_shortfall, ({_REQUEST_STAGE}) as stage, {_REQUEST_MINE} as mine, "
         "(select count(*) from request_line l where l.request_no = r.no) as n_lines, "
         "(select coalesce(i.name, l.free_text) from request_line l left join item i on i.code = l.item_code "
         " where l.request_no = r.no order by l.line_no limit 1) as first_item "
         "from request r left join org_user u on u.code = r.requester "
         "left join org_user o on o.code = r.owner_code where r.no = :n",
         n=no,
+        me=me,
     )
     if not rows:
         raise HTTPException(404, "Not found")
@@ -918,9 +1006,17 @@ def get_requisition(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
         n=no,
     )
     bought_for = combining.sources(db, no)
-    need_why = demand_list.request_why(db, no, ctx.user_id)
+    need_checks = demand_list.request_need_checks(db, no, ctx.user_id)
     allocations_by_line: dict[int, list[dict[str, str | None]]] = {}
     budget_check = rows[0]["budget_check"] or []
+    locations = {place["code"]: place["name"] for place in _rows(db, "select code, name from location")}
+    codes = [b["gl_code"] for b in budget_check if b.get("gl_code")]
+    account_rows = _rows(db, "select code, name from gl_account where code = any(:codes)", codes=codes) if codes else []
+    accounts = {account["code"]: account["name"] for account in account_rows}
+    budget_check = [
+        {**b, "gl_name": accounts.get(b.get("gl_code")), "location_name": locations.get(b.get("location"))}
+        for b in budget_check
+    ]
     budget_outside = budget.outside_request(db, no, budget_check) if rows[0]["budget_check"] is not None else None
     decision = rows[0]["decision_reason"]
     show_allocations = _may_view_allocations(db, ctx.user_id, rows[0])
@@ -943,6 +1039,8 @@ def get_requisition(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
             budget_outside = [line for line in budget_outside if line["part"] is None]
     request_rule = rows[0]["rule_code"]
     request_version = rows[0]["rule_version"]
+    documents = _request_documents(db, no)
+    stock = {(s.item_code, s.location_code): s for s in stock_levels(db)}
     return {
         **_requisition(rows[0]),
         "approved_by": approvals.approval_actors(db, [no]).get(no),
@@ -969,8 +1067,13 @@ def get_requisition(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
         },
         "description": rows[0]["justification"],
         "ship_to": rows[0]["ship_to_location"],
+        "ship_to_name": locations.get(rows[0]["ship_to_location"]),
         "need_by": rows[0]["need_by"].isoformat() if rows[0]["need_by"] else None,
         "channel": rows[0]["channel"],
+        "activity": _request_activity(db, no),
+        "submitted_at": _iso(rows[0]["submitted_at"]),
+        "decided_at": _iso(rows[0]["decided_at"]),
+        "related_documents": documents,
         "lines": [
             {
                 "line_no": line["line_no"],
@@ -980,6 +1083,11 @@ def get_requisition(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
                 "uom": line["uom"],
                 "est_price": str(line["est_price"]) if line["est_price"] is not None else None,
                 "est_source": line["est_source"],
+                "delivery_location": line["delivery_location"],
+                "stock": _line_stock(
+                    stock.get((line["item_code"], line["delivery_location"] or rows[0]["ship_to_location"])),
+                    bought_for.get(line["line_no"], []),
+                ),
                 "cost_centre_code": line["cost_centre_code"],
                 "project_code": line["project_code"],
                 "allocations": allocations_by_line.get(int(line["line_no"]), []),
@@ -988,7 +1096,7 @@ def get_requisition(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
                 "reason": line["reason"],
                 "status": line["status"],
                 "bought_for": bought_for.get(line["line_no"], []),
-                "need_why": need_why.get(str(line["line_no"]), []),
+                "need_why": need_checks.get(str(line["line_no"]), []),
                 "path_case": line["path_case"],
                 "path_recommendation": quote_api.path_json(db, line["path_recommendation_id"]),
                 "source": {
@@ -1015,7 +1123,8 @@ def get_requisition(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
         "purchase_order": next(
             (
                 {"id": po["no"], "status": _PO_STATUS.get(po["status"], po["status"])}
-                for po in _rows(db, "select no, status from po where request_no = :n order by no", n=no)
+                for po in documents
+                if po["kind"] == "po"
             ),
             None,
         ),
@@ -1197,16 +1306,17 @@ def override_duplicate(
 @router.post("/requisitions/{no}/approve")
 def approve_requisition(
     no: str, payload: dict[str, Any], db: Db, ctx: Annotated[routing.TenantContext, Depends(require("request.approve"))]
-) -> dict[str, str]:
+) -> dict[str, Any]:
     quantities: dict[int, Decimal] = {}
     for line, qty in (payload.get("quantities") or {}).items():
         try:
             quantities[int(line)] = Decimal(str(qty))
         except (ValueError, InvalidOperation):
             raise HTTPException(422, f"line {line}: the quantity must be a number") from None
-    return _approval_action(
+    result = _approval_action(
         lambda: approvals.approve(db, ctx.slug, no, ctx.user_id, payload.get("comment"), quantities=quantities or None)
     )
+    return {**result, "next": decision_followup.request_for_user(db, no, ctx.user_id)}
 
 
 @router.post("/requisitions/bulk-approve")
@@ -1219,9 +1329,11 @@ def bulk_approve_requisitions(
     if not nos or len(nos) > 50:
         raise HTTPException(422, "choose between 1 and 50 requests")
     results = approvals.bulk_approve(db, ctx.slug, nos, ctx.user_id, payload.get("comment"))
+    approved = [n for n, r in results.items() if "status" in r]
     return {
-        "approved": [n for n, r in results.items() if "status" in r],
+        "approved": approved,
         "refused": {n: r["error"] for n, r in results.items() if "error" in r},
+        "next": {n: decision_followup.request_for_user(db, n, ctx.user_id) for n in approved},
     }
 
 
@@ -1292,17 +1404,19 @@ def remove_deputy(delegation_id: int, db: Db, ctx: Delegable) -> dict[str, str]:
 @router.post("/requisitions/{no}/reject")
 def reject_requisition(
     no: str, payload: dict[str, Any], db: Db, ctx: Annotated[routing.TenantContext, Depends(require("request.approve"))]
-) -> dict[str, str]:
-    return _approval_action(lambda: approvals.reject(db, no, ctx.user_id, payload.get("reason"), tenant=ctx.slug))
+) -> dict[str, Any]:
+    result = _approval_action(lambda: approvals.reject(db, no, ctx.user_id, payload.get("reason"), tenant=ctx.slug))
+    return {**result, "next": decision_followup.request_for_user(db, no, ctx.user_id)}
 
 
 @router.post("/requisitions/{no}/return")
 def return_requisition(
     no: str, payload: dict[str, Any], db: Db, ctx: Annotated[routing.TenantContext, Depends(require("request.approve"))]
-) -> dict[str, str]:
-    return _approval_action(
+) -> dict[str, Any]:
+    result = _approval_action(
         lambda: approvals.return_for_changes(db, no, ctx.user_id, payload.get("reason"), tenant=ctx.slug)
     )
+    return {**result, "next": decision_followup.request_for_user(db, no, ctx.user_id)}
 
 
 @router.post("/requisitions/{no}/source")
@@ -1442,7 +1556,9 @@ def get_rfq(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
     suppliers = _rows(
         db,
         "select s.supplier_code, coalesce(v.trade_name, v.legal_name) as name, s.email, s.invited_at, s.send_error, "
-        "s.responded_at, s.declined, s.reminders_sent, s.last_reminded_at from rfq_supplier s join supplier v on v.code = s.supplier_code "
+        "s.responded_at, s.viewed_at, s.declined, s.reminders_sent, s.last_reminded_at, "
+        "exists (select 1 from quote q where q.rfq_no = s.rfq_no and q.supplier_code = s.supplier_code) as quoted "
+        "from rfq_supplier s join supplier v on v.code = s.supplier_code "
         "where s.rfq_no = :n order by s.supplier_code",
         n=no,
     )
@@ -1458,6 +1574,7 @@ def get_rfq(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
 
     comparison_scope = {"type": "rfq", "ref": no}
     show_why = any(ai_feed.can_act_on(db, ctx.user_id, comparison_scope, a) for a in (*QUOTATIONS, *CONTRACTS))
+    comparison = quotes.comparison_as_shown(db, no, business_today(), explain=show_why)
     return {
         "id": r["no"],
         "title": f"{r['category'] or 'Quotation request'}: {count(len(lines), 'item')} for "
@@ -1515,12 +1632,16 @@ def get_rfq(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
                 "reminders": s["reminders_sent"],
                 "last_reminded_at": _iso(s["last_reminded_at"]),
                 "state": state(s),
+                "display_state": (
+                    "Declined" if s["declined"] else "Quoted" if s["quoted"] else "Viewed" if s["viewed_at"]
+                    else "Sent" if s["invited_at"] else "Send failed" if s["send_error"] else "To send"
+                ),
             }
             for s in suppliers
         ],
-        "comparison": _comparison_json(db, no, ctx.user_id, show_why=show_why),
+        "comparison": _comparison_json(db, comparison, r["status"], ctx.user_id),
         "drafts": [_draft_json(d) for d in replies.drafts_of(db, no)],
-        **quote_api.rfq_extras(db, dict(r)),
+        **quote_api.rfq_extras(db, dict(r), ctx, comparison),
     }
 
 
@@ -1564,9 +1685,7 @@ def _money(value: Decimal | None) -> str | None:
     return None if value is None else str(value)
 
 
-def _comparison_json(db: Session, rfq_no: str, user_id: int, *, show_why: bool) -> dict[str, Any]:
-    comp = quotes.comparison_as_shown(db, rfq_no, business_today(), explain=show_why)
-    status = db.execute(text("select status from rfq where no = :n"), {"n": rfq_no}).scalar_one()
+def _comparison_json(db: Session, comp: quotes.Comparison, status: str, user_id: int) -> dict[str, Any]:
     return {
         "min_quotes": comp.min_quotes,
         "min_quotes_rule": comp.min_quotes_rule,
@@ -1901,7 +2020,24 @@ _PO_SELECT = (
 @router.get("/purchase-orders", dependencies=[reads("orders_read")])
 def list_purchase_orders(db: Db, ctx: Ctx) -> list[dict[str, Any]]:
     rows = _rows(db, _PO_SELECT + " order by p.created_at desc, p.no desc limit 500")
-    return [{**_po(r), "waiting_for": r["waiting_for"]} for r in rows]
+    person = approvals.org_code_of(db, ctx.user_id)
+    assigned = set()
+    if person and rows:
+        assigned = {
+            step["po_no"]
+            for step in _rows(
+                db,
+                "select st.po_no from po_approval_step st join po p on p.no = st.po_no "
+                "where st.round = p.approval_round and st.status = 'pending' "
+                "and :code in (st.approver, st.delegate) and st.po_no = any(:orders)",
+                code=person,
+                orders=[row["no"] for row in rows],
+            )
+        }
+    return [
+        {**_po(r), "waiting_for": r["waiting_for"], "mine": bool(person and (r["buyer"] == person or r["no"] in assigned))}
+        for r in rows
+    ]
 
 
 @router.get("/purchase-orders/{no}", dependencies=[reads("orders_read")])
@@ -1922,6 +2058,11 @@ def get_purchase_order(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
     can_dispatch = can_anywhere(db, ctx.user_id, "po.send")
     can_act = po_workflow.can_act(db, no, ctx.user_id)
     from p2p.orders import closure as order_closure  # noqa: PLC0415 - the closure check is block 13's
+
+    closure = order_closure.state(db, no)
+    person = approvals.org_code_of(db, ctx.user_id) if closure["short_closes"] else None
+    for row in closure["short_closes"]:
+        row["can_withdraw"] = bool(person and person == row["asked_by"] and row["status"] == "waiting")
 
     step_version = db.execute(
         text("select max(version) from po_approval_step where po_no = :n and round = :r"),
@@ -2003,7 +2144,7 @@ def get_purchase_order(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
             for c in _rows(db, "select * from recovery_claim where po_no = :n order by no", n=no)
         ],
         "waiting_for": r["waiting_for"],
-        "closure": order_closure.state(db, no),
+        "closure": closure,
         "buyer_gstin": r["buyer_gstin"],
         "supplier_gstin": r["supplier_gstin"],
         "touchless_checks": r["touchless_checks"] or [],
@@ -2038,6 +2179,7 @@ def get_purchase_order(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
                 "promised_date": line["promised_date"].isoformat() if line["promised_date"] else None,
                 **_due(line),
                 "received_qty": _qty(line["received_qty"]),
+                "short_closed_qty": _qty(line["short_closed_qty"]),
                 "source": line["source"],
                 "source_ref": line["source_ref"],
                 "status": line["status"],
@@ -2541,21 +2683,23 @@ def resend_purchase_order_link(
 @router.post("/purchase-orders/{no}/approve")
 def approve_purchase_order(
     no: str, payload: dict[str, Any], db: Db, ctx: Annotated[routing.TenantContext, Depends(require("po.approve"))]
-) -> dict[str, str]:
+) -> dict[str, Any]:
     version, code = _seen_version(payload), payload.get("code")
-    return _po_action(
+    result = _po_action(
         lambda: po_workflow.approve(
             db, ctx.slug, no, ctx.user_id, payload.get("comment"), version=version, code=str(code) if code else None
         )
     )
+    return {**result, "next": decision_followup.order_next(db, no)}
 
 
 @router.post("/purchase-orders/{no}/reject")
 def reject_purchase_order(
     no: str, payload: dict[str, Any], db: Db, ctx: Annotated[routing.TenantContext, Depends(require("po.approve"))]
-) -> dict[str, str]:
+) -> dict[str, Any]:
     version = _seen_version(payload)
-    return _po_action(lambda: po_workflow.reject(db, no, ctx.user_id, payload.get("reason"), version=version))
+    result = _po_action(lambda: po_workflow.reject(db, no, ctx.user_id, payload.get("reason"), version=version))
+    return {**result, "next": decision_followup.order_next(db, no)}
 
 
 def _seen_version(payload: dict[str, Any]) -> int | None:

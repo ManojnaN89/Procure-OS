@@ -168,6 +168,10 @@ def move(
                 reason=reason.strip(),
             )
             ts.commit()
+    if to == "live":
+        from p2p.requests.jobs import schedule  # noqa: PLC0415 - schedule when the company starts work
+
+        schedule(slug)
     return StateChange(slug, state, to, now)
 
 

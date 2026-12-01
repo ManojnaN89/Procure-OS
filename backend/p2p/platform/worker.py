@@ -242,6 +242,12 @@ def run_once(now: datetime | None = None, limit: int = 10, tenant: str | None = 
 
 
 def run_forever(poll_seconds: float = 5.0) -> None:  # pragma: no cover - the loop itself
+    from p2p.requests.jobs import schedule  # noqa: PLC0415 - the request jobs register with this module
+
+    with tenants.control_engine().connect() as db:
+        active = db.execute(text("select slug from tenant where active and state = 'live'")).scalars().all()
+    for slug in active:
+        schedule(str(slug))
     while True:
         if run_once() == 0:
             time.sleep(poll_seconds)

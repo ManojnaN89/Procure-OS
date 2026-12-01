@@ -24,7 +24,7 @@ _RECIPIENT = """
 _VISIBLE = f"""
     e.direction = 'out' and e.status = 'sent' and e.inbox_body is not null
     and exists (select 1 from email_inbox_recipient r where {_RECIPIENT})
-"""
+"""  # noqa: S608 - the recipient predicate is fixed SQL
 _PREVIEW = {"application/pdf", "image/gif", "image/jpeg", "image/png", "image/webp", "text/plain"}
 
 
@@ -48,9 +48,13 @@ def _message(db: Session, reader: Reader, email_id: int) -> RowMapping:
     row = db.execute(
         text(f"""
             select e.id, e.subject, e.from_addr, e.sent_at, e.linked_type, e.linked_id, e.status, e.inbox_body,
-                e.attachment_ids, array(select distinct r.address from email_inbox_recipient r
+                seen.read_at is null as unread, e.attachment_ids,
+                array(select distinct r.address from email_inbox_recipient r
                     where {_RECIPIENT} order by r.address) as recipients
-            from email_message e where e.id = :id and {_VISIBLE}
+            from email_message e
+            left join email_inbox_read seen on seen.email_id = e.id
+                and seen.principal_kind = :kind and seen.principal_id = :principal
+            where e.id = :id and {_VISIBLE}
         """),  # noqa: S608 - visibility predicates are fixed
         {"id": email_id, **reader.params()},
     ).mappings().first()

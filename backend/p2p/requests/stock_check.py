@@ -209,7 +209,9 @@ def _open_rows(
     return [
         r
         for r in rows
-        if (r["mr_no"] in named or (r["item_code"], r["location_code"]) in wanted or (places is None and mr_nos is None))
+        if (
+            r["mr_no"] in named or (r["item_code"], r["location_code"]) in wanted or (places is None and mr_nos is None)
+        )
         and (only_mr is None or r["mr_no"] == only_mr)
     ]
 
@@ -312,8 +314,9 @@ def propose(
     result = material.CheckResult(as_of)
     checked_before: set[str] = set()
     if skip_pending and rows:
-        existing = db.execute(
-            text("""
+        existing = (
+            db.execute(
+                text("""
                 select c.no, c.mr_no, m.order_no, c.status,
                        case when c.status = 'proposed' then (
                            select count(*) from stock_check_line l where l.check_id = c.id and l.uncovered > 0
@@ -322,8 +325,11 @@ def propose(
                 where c.mr_no = any(:m) and c.status in ('proposed', 'confirming', 'confirmed', 'corrected')
                 order by c.no
             """),
-            {"m": sorted({r["mr_no"] for r in rows})},
-        ).mappings().all()
+                {"m": sorted({r["mr_no"] for r in rows})},
+            )
+            .mappings()
+            .all()
+        )
         pending = {r["mr_no"] for r in existing if r["status"] in {"proposed", "confirming"}}
         checked_before = {r["mr_no"] for r in existing if r["status"] in {"confirmed", "corrected"}}
         result.pending_checks = [
@@ -623,7 +629,9 @@ def _confirmed(
     if moved:
         db.execute(text("update stock_check set status = 'superseded' where id = :i"), {"i": check_id})
         db.commit()
-        fresh = propose(db, actor, tenant=tenant, today=as_of, trigger="event", only_mr=mr_no, submit=head["submit_after"])
+        fresh = propose(
+            db, actor, tenant=tenant, today=as_of, trigger="event", only_mr=mr_no, submit=head["submit_after"]
+        )
         raise Stale(
             f"the stock changed since {head['no']} was proposed ({', '.join(sorted(set(moved)))}): "
             f"{fresh.checks[0]['no'] if fresh.checks else 'a fresh check'} is ready to look at"
@@ -650,6 +658,33 @@ def _confirmed(
     new_requests = {req.no for req in result.purchase_requests if req.no is not None}
     combined_requests = {no for checked in result.requests for no in checked.combined.values()}
     requests_made = sorted(new_requests | combined_requests)
+    purchases = (
+        [
+            {"request_no": row.request_no, "item_code": row.item_code, "qty": str(row.qty), "uom": row.uom}
+            for row in db.execute(
+                text("""
+            select b.request_no, m.item_code, b.qty, m.uom from material_request_buy b
+            join material_request_line m on m.id = b.mr_line_id
+            where m.mr_no = :mr and b.request_no = any(:requests) and b.qty > 0
+            order by m.line_no
+            """),
+                {"mr": mr_no, "requests": sorted(new_requests)},
+            )
+        ]
+        if new_requests
+        else []
+    )
+    purchases.extend(
+        {
+            "request_no": checked.combined[line.item_code],
+            "item_code": line.item_code,
+            "qty": str(checked.joined[line.id]),
+            "uom": line.uom,
+        }
+        for checked in result.requests
+        for line in checked.lines
+        if line.id in checked.joined and line.item_code in checked.combined
+    )
     pegged = _pegs(db, actor, mr_no, {line_id: p for line_id, p in planned.items()}, as_of)
     status = "corrected" if any(line["counted_qty"] is not None for line in lines) else "confirmed"
     db.execute(
@@ -667,6 +702,7 @@ def _confirmed(
             "set_aside": {k: str(v) for k, v in taken.items() if v},
             "incoming_pegged": {k: str(v) for k, v in pegged.items() if v},
             "requests": requests_made,
+            "purchases": purchases,
             "automatic": automatic,
             **({"on_behalf_of": on_behalf} if on_behalf else {}),
         },
@@ -706,6 +742,7 @@ def _confirmed(
         "check": head["no"],
         "status": status,
         "requests": requests_made,
+        "purchases": purchases,
         "submitted_requests": submitted_requests,
         "submission_errors": submission_errors,
         "set_aside": {k: str(v) for k, v in taken.items() if v},

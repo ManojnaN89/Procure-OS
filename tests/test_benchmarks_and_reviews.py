@@ -92,11 +92,21 @@ def _ordered(db_: Session, qty: str) -> None:
 
 def test_a_benchmark_is_verified_only_by_someone_other_than_who_entered_it(market: Session) -> None:
     bid = _bench(market, "58900", date(2026, 10, 31))
+    slug = market.info["slug"]
+    buyer = _headers(slug, market.info["buyer"], "Buyer")
+    reviewer = _headers(slug, market.info["boss"], "Approver")
+    entered = client.get("/api/benchmarks", headers=buyer).json()["benchmarks"][0]
+    waiting = client.get("/api/benchmarks", headers=reviewer).json()["benchmarks"][0]
+    assert entered["id"] == waiting["id"] == bid
+    assert entered["can_edit"] and not entered["can_verify"]
+    assert waiting["can_verify"]
 
     with pytest.raises(benchmarks.BenchmarkError) as refused:
         benchmarks.verify(market, bid, market.info["buyer"], None)
     assert refused.value.status == 403
     _verify(market, bid)
+    verified = client.get("/api/benchmarks", headers=reviewer).json()["benchmarks"][0]
+    assert not verified["can_edit"] and not verified["can_verify"]
     with pytest.raises(benchmarks.BenchmarkError) as twice:
         _verify(market, bid)
     assert twice.value.status == 409

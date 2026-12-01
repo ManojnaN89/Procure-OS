@@ -116,7 +116,7 @@ def decimal_input(raw: Any, *, minimum: Decimal = ZERO) -> Decimal:
     return value
 
 
-def _source_series(db: Session, item: str, location: str, day: date, months: int) -> list[dict[str, Any]]:
+def forecast_history(db: Session, item: str, location: str, day: date, months: int) -> list[dict[str, Any]]:
     """An issue linked to a sales order is fulfilment. Its movement is counted only once."""
     start, end = formulas.month_at(day, -months), formulas.month_at(day, 0)
     moves = rows(
@@ -152,7 +152,7 @@ def _source_series(db: Session, item: str, location: str, day: date, months: int
 def _forecast_basis(
     db: Session, item: str, location: str, day: date, month: date, policy: Mapping[str, Any]
 ) -> dict[str, Any]:
-    series = _source_series(db, item, location, day, capabilities.int_param(policy["parameters"], "history_months"))
+    series = forecast_history(db, item, location, day, capabilities.int_param(policy["parameters"], "history_months"))
     current = db.execute(
         text(
             "select forecast_revision from product_demand where source = 'forecast' and product_code = :i "
@@ -196,7 +196,7 @@ def forecast(
     months, horizon = capabilities.int_param(params, "history_months"), capabilities.int_param(params, "horizon_months")
     scale = capabilities.int_param(params, "quantity_scale", minimum=0)
     adjustments = _adjustments(params)
-    series = _source_series(db, item, location, day, months)
+    series = forecast_history(db, item, location, day, months)
     calc = formulas.forecast([Decimal(r["qty"]) if r["qty"] is not None else None for r in series], adjustments, scale)
     subject = _subject("item_location", f"{item}|{location}")
     facts = [fact(r["month"], "Monthly demand", r["qty"], subject) for r in series]
@@ -701,7 +701,7 @@ def select_advice(
 
     def gateway_choice(payload: dict[str, Any]) -> object:
         answer = assistant_gateway().complete(
-            "agent",
+            "recommendation",
             [
                 {
                     "role": "system",

@@ -2,6 +2,7 @@
 requester's reminder to whoever has the request."""
 
 import time
+import uuid
 from decimal import Decimal
 from typing import Any
 
@@ -15,7 +16,7 @@ from test_sourcing import _headers
 
 from p2p.approvals import email_links, workflow
 from p2p.main import app
-from p2p.platform import mail, permissions, users
+from p2p.platform import mail, permissions, tenants, users
 
 D = Decimal
 client = TestClient(app)
@@ -118,7 +119,9 @@ def test_the_screens_approve_with_a_quantity_and_in_bulk_over_the_api(db: Sessio
     one, two = _big(db, "R-A1"), _big(db, "R-A2")
 
     r = client.post(f"/api/requisitions/{one}/approve", json={"comment": "less", "quantities": {"1": "4"}}, headers=h)
-    assert r.status_code == 200 and r.json() == {"status": "approved"}
+    assert r.status_code == 200 and r.json()["status"] == "approved"
+    assert r.json()["next"]["stage"] == "sourcing"
+    assert r.json()["next"]["href"] == f"#/track/{one}"
     assert (
         client.post(f"/api/requisitions/{two}/approve", json={"quantities": {"1": "abc"}}, headers=h).status_code == 422
     )
@@ -134,6 +137,61 @@ def test_the_screens_approve_with_a_quantity_and_in_bulk_over_the_api(db: Sessio
     assert client.post("/api/requisitions/bulk-approve", json={"requests": []}, headers=h).status_code == 422
     keeper = _headers(slug, logins.keeper, "Requester")
     assert client.post("/api/requisitions/bulk-approve", json={"requests": [two]}, headers=keeper).status_code == 403
+
+
+def test_an_approver_tracks_only_their_own_decisions_in_their_current_scope(db: Session, logins: Logins) -> None:
+    # Given one approved request, one rejected request, and another awaiting the same approver.
+    slug = db.info["slug"]
+    headers = _headers(slug, logins.stores, "Approver")
+    approved, rejected = _big(db, "R-HISTORY-A"), _big(db, "R-HISTORY-R")
+    _big(db, "R-HISTORY-PENDING")
+    assert client.post(f"/api/requisitions/{approved}/approve", json={}, headers=headers).status_code == 200
+    outcome = client.post(f"/api/requisitions/{rejected}/reject", json={"reason": "Duplicate"}, headers=headers)
+    assert outcome.status_code == 200 and outcome.json()["next"]["stage"] == "rejected"
+
+    # When the approver opens their history, then it lists the two actual decisions with their Track links.
+    history = client.get("/api/decisions/mine?limit=1", headers=headers).json()
+    assert history["next_offset"] == 1
+    second = client.get("/api/decisions/mine?limit=1&offset=1", headers=headers).json()
+    assert second["next_offset"] is None
+    items = {item["record"]: item for item in history["items"] + second["items"]}
+    assert {no: item["stage"] for no, item in items.items()} == {approved: "sourcing", rejected: "rejected"}
+    assert items[approved]["href"] == f"#/track/{approved}"
+    assert client.get("/api/decisions/mine", headers=_headers(slug, logins.director, "Approver")).json()["items"] == []
+    requester = client.get("/api/decisions/mine", headers=_headers(slug, logins.keeper, "Requester"))
+    assert requester.status_code == 200
+    assert requester.json() == {"items": [], "next_offset": None}
+
+    db.execute(text("insert into location (code, name) values ('WH-OTHER', 'Other store')"))
+    db.execute(
+        text("update user_role set scope_location = 'WH-OTHER' where user_id = :id and role = 'Approver'"),
+        {"id": logins.stores},
+    )
+    db.commit()
+    assert client.get("/api/decisions/mine", headers=headers).json()["items"] == []
+
+
+def test_approval_inbox_names_the_department_for_a_request_without_a_person(db: Session, logins: Logins) -> None:
+    # Given a request with a department and no individual requester.
+    no = _big(db, "REQ-QA-REQUESTER")
+    db.execute(text("update department set name = 'Logistics' where code = 'LOG'"))
+    db.commit()
+    headers = _headers(db.info["slug"], logins.stores, "Approver")
+
+    # When the approver reads the queue and the requisition.
+    queued = client.get("/api/decisions", headers=headers)
+    detail = client.get(f"/api/requisitions/{no}", headers=headers)
+
+    # Then both use the department label.
+    assert queued.status_code == detail.status_code == 200
+    assert next(item for item in queued.json()["items"] if item["record"] == no)["requester"] == "Logistics"
+    assert detail.json()["requested_by"] == "Logistics"
+
+    # Another tenant, even with the same role and display name, cannot see these decisions.
+    other = "hist" + uuid.uuid4().hex[:8]
+    assert tenants.create_tenant(other, load_reference=False).ok
+    uid = users.create_user(other, "stores@history.example", PASSWORD, "Stores Prakash", "Approver")
+    assert client.get("/api/decisions/mine", headers=_headers(other, uid, "Approver")).json()["items"] == []
 
 
 # ---- an emailed link --------------------------------------------------------------------------
