@@ -68,7 +68,7 @@ const SettingsView = {
     container.innerHTML = `<div class="page-header page-header-row"><h1>Roles &amp; Permissions</h1>
       <a class="btn" href="/admin/setup">Manage roles</a></div>
       <label class="field">Search permissions<input type="search" data-role-search></label>
-      <div data-role-matrix class="card" style="inline-size:100%;min-inline-size:0;max-inline-size:100%;overflow:auto" tabindex="0" role="region" aria-label="Role permissions matrix">${UI.loadingState(4)}</div>`;
+      <div data-role-matrix class="card">${UI.loadingState(4)}</div>`;
     const host = container.querySelector("[data-role-matrix]");
     const data = await API.getJSON("/api/setup/roles");
     if (!host.isConnected) return;
@@ -77,19 +77,25 @@ const SettingsView = {
     data.roles.forEach((role) => role.permissions.forEach((action) => {
       if (!permissions.has(action)) permissions.set(action, action.replace(/[_.]/g, " "));
     }));
+    const permissionWidth = 280;
+    const roleWidth = 112;
     host.innerHTML = UI.dataTable({
-      label: "Role permissions", minWidth: 340 + 94 * data.roles.length,
-      columns: [{ key: "permission", label: "Permission", width: 340 },
-        ...data.roles.map((role) => ({ key: role.role, label: roleName(role.role), width: 94, sort: false }))],
+      label: "Role permissions", minWidth: permissionWidth + roleWidth * data.roles.length,
+      columns: [{ key: "permission", label: "Permission", width: permissionWidth },
+        ...data.roles.map((role) => ({ key: role.role, label: roleName(role.role), width: roleWidth, sort: false }))],
       rows: [...permissions].map(([action, label]) => ({
         key: action, cells: {
-          permission: `<span style="white-space:normal;overflow-wrap:normal">${this.esc(label)}</span>`,
+          permission: this.esc(label),
           ...Object.fromEntries(data.roles.map((role) => [role.role, role.permissions.includes(action)
             ? '<i class="ti ti-check" aria-hidden="true"></i><span class="sr-only">Granted</span>' : '<span class="cell-muted" aria-label="Not granted">—</span>'])),
         },
       })),
     });
-    const table = UI.bindTable(host);
+    const scroll = host.querySelector(".suite-table-scroll");
+    scroll.setAttribute("tabindex", "0");
+    scroll.setAttribute("role", "region");
+    scroll.setAttribute("aria-label", "Role permissions matrix");
+    const table = UI.bindTable(scroll);
     UI.bindSearch(container.querySelector("[data-role-search]"), table.search);
   },
 

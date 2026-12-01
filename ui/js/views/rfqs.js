@@ -295,12 +295,15 @@ const RfqsView = {
       const r = await API.getRfq(encodeURIComponent(key));
       if (!panel.isConnected) return;
       const send = row.waiting_to_send && r.status === "draft" && r.proposal_id && Auth.can("rfq.send");
-      const offers = (r.comparison?.lines || []).flatMap((line) => (line.offers || []).map((offer) => ({
-        key: `${line.rfq_line_no}-${offer.supplier_code}`, values: { cost: offer.cost },
-        cells: { item: this.esc(line.name), supplier: this.esc(offer.supplier_name || this.supplierName(r, offer.supplier_code)),
-          cost: `<span class="suite-money">${UI.money(offer.cost, true)}</span>`,
-          delivery: offer.delivery_days == null ? "—" : this.esc(plural(offer.delivery_days, "day")) },
-      })));
+      const offers = (r.comparison?.lines || []).flatMap((line) => (line.offers || []).map((offer) => {
+        const fact = line.explanation?.offers?.find((entry) => entry.quote === offer.quote_no);
+        return {
+          key: `${line.rfq_line_no}-${offer.supplier_code}`, values: { cost: offer.cost },
+          cells: { item: this.esc(line.name), supplier: this.esc(offer.supplier_name || this.supplierName(r, offer.supplier_code)),
+            cost: `<span class="suite-money">${UI.money(offer.cost, true)}</span>`,
+            delivery: Why.delivery(fact?.delivery, line.explanation, offer.delivery_days) },
+        };
+      }));
       body.innerHTML = `${UI.facets(this.rfqFacets(r))}${send ? this.letterCard(r) : UI.dataTable({
         label: "Quotes", columns: [{ key: "item", label: "Item" }, { key: "supplier", label: "Supplier" },
           { key: "cost", label: "Total cost", numeric: true }, { key: "delivery", label: "Delivery" }],
@@ -732,10 +735,16 @@ const RfqsView = {
   },
 
   quoteWords(text, r) {
-    return UI.displayText(text).replace(/\bRFQ-[A-Z0-9-]+?-(SUP-[A-Z0-9-]+?)-R(\d+)\b/g, (_, code, revision) => {
-      const name = this.supplierName(r, code);
-      return name === code ? `Quote revision ${revision}` : `${name} · revision ${revision}`;
-    });
+    const offers = [
+      ...(r.quotes || []).map((quote) => ({
+        quote_no: quote.quote_no,
+        name: r.suppliers?.find((supplier) => supplier.code === quote.supplier_code)?.name,
+      })),
+      ...(r.comparison?.suppliers || []),
+      ...(r.comparison?.lines || []).flatMap((line) => line.explanation?.offers || line.offers || []),
+      ...(r.award_decision?.supplier_recommendations || []).flatMap((line) => line.explanation?.offers || []),
+    ];
+    return Why.quoteWords(text, offers);
   },
 
   comparisonEvidence(r, comparison) {
@@ -753,7 +762,7 @@ const RfqsView = {
         const supplier = (comparison.suppliers || []).find((quote) => quote.code === offer.supplier_code) || {};
         const facts = offers.find((fact) => fact.quote === offer.quote_no);
         const title = offer.supplier_name || supplier.name || "Supplier quote";
-        return UI.formSection(title, this.offerEvidence(offer, supplier, facts, r));
+        return UI.formSection(title, this.offerEvidence(offer, supplier, facts, r, explanation));
       }).join("");
       const split = line.split ? UI.facts([
         ["Split", text(line.split.reason)], ["Saving", UI.money(line.split.saving, true)],
@@ -823,15 +832,16 @@ const RfqsView = {
         source: this.sourceButton(o.quote_no || quote.quote_no, name),
         rank: this.esc(rank), price: UI.money(o.net_price, true), freight: Number(o.charges) > 0 ? UI.money(o.charges, true) : "—",
         tax: UI.money(o.tax, true), cost: UI.money(o.cost, true),
-        delivery: UI.tableText(facts?.delivery || (o.delivery_days == null ? "—" : plural(o.delivery_days, "day"))),
+        delivery: Why.delivery(facts?.delivery, l.explanation, o.delivery_days),
         checks: status,
       },
     };
   },
 
-  offerEvidence(o, quote, facts, r) {
+  offerEvidence(o, quote, facts, r, explanation) {
     return UI.facts([
       ["Supplier code", this.esc(o.supplier_code)], ["Revision", this.esc(quote.revision || "")],
+      ["Delivery", Why.delivery(facts?.delivery, explanation, o.delivery_days)],
       ["Payment", facts ? this.esc(facts.payment) : o.payment_days ? this.esc(plural(o.payment_days, "day")) : ""],
       ["Valid until", quote.valid_until ? UI.date(quote.valid_until) : ""],
       ["Supplier status", this.esc(o.supplier_status)], ["Exclusion", this.esc(o.counts === false ? o.why_not : "")],
@@ -911,7 +921,7 @@ const RfqsView = {
       title: `Award, round ${d.round}`,
       sub: UI.pill(said, tone),
       actions: UI.whyDrawer(`${UI.facts([["Approver", this.esc(approver)], ["Band", this.esc(d.band)], ["Rule", this.esc(ruleName(d.rule))]])}
-        ${Why.awards(d.supplier_recommendations, r.comparison?.lines).replace(/\bRFQ-[A-Z0-9-]+?-SUP-[A-Z0-9-]+?-R(\d+)\b/g, "Quote revision $1")}`),
+        ${Why.awards(d.supplier_recommendations, r.comparison?.lines)}`),
       body,
       foot: (actions || withdrawField) ? UI.decisionBar({
         label: "Decide the award",

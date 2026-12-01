@@ -463,6 +463,25 @@ a.stage:hover { background: var(--color-hover); color: var(--color-text); }
 .suite-table tbody tr:is(:hover, :focus-within) > [data-column="actions"] { background: var(--color-hover); }
 .suite-table tbody tr[aria-current="true"] > [data-column="actions"] { background: var(--color-selected); }
 .suite-table tbody tr[aria-current="true"]:hover > [data-column="actions"] { background: var(--color-selected-hover); }
+
+[data-role-matrix] { contain: inline-size; min-inline-size: 0; max-inline-size: 100%; padding: 0; overflow: clip; }
+[data-role-matrix] > .suite-table-scroll { max-inline-size: 100%; }
+[data-role-matrix] > .suite-table-scroll:focus-visible { outline-offset: -2px; }
+[data-role-matrix] .suite-table :is(th, td) { white-space: normal; overflow-wrap: anywhere; }
+@media (min-width: 651px) {
+  [data-role-matrix] > .suite-table-scroll { max-block-size: 65vh; overscroll-behavior-inline: contain; }
+  [data-role-matrix] .suite-table thead th { position: sticky; }
+  [data-role-matrix] .suite-table [data-column="permission"] {
+    position: sticky;
+    inset-inline-start: 0;
+    z-index: 1;
+    border-inline-end: 1px solid var(--color-border);
+    background: var(--color-surface);
+  }
+  [data-role-matrix] .suite-table thead [data-column="permission"] { z-index: 3; background: var(--color-surface-muted); }
+  [data-role-matrix] .suite-table tbody tr:hover > [data-column="permission"] { background: var(--color-hover); }
+}
+
 .suite-list-foot { padding: var(--space-2) var(--space-3); border-top: 1px solid var(--color-border); color: var(--color-text-muted); font-size: var(--text-sm); }
 .suite-split { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; gap: var(--space-4); }
 .suite-split:has(.suite-side) { grid-template-columns: minmax(0, 1fr) minmax(370px, 37%); }

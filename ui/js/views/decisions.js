@@ -436,7 +436,7 @@ const DecisionsView = {
     const evidence = Why.render({
       title: "Award approval", rule: award.rule,
       reasons: [award.delegate_name || award.approver_name, award.band ? `Band ${award.band}` : ""],
-      note: award.note,
+      note: Why.quoteWords(award.note, rfq.comparison?.suppliers),
     }) + Why.awards(award.supplier_recommendations, rfq.comparison?.lines);
     const esc = this.esc;
     const sections = (rfq.comparison?.lines || []).map((line) => {
@@ -448,21 +448,21 @@ const DecisionsView = {
         const fact = facts.get(offer.supplier_code);
         const name = fact?.name || offer.supplier_name || rfq.suppliers?.find((supplier) => supplier.code === offer.supplier_code)?.name || offer.supplier_code;
         const price = offer.net_price ?? offer.unit_price;
-        const delivery = fact?.delivery || (offer.delivery_days == null ? "—" : plural(offer.delivery_days, "day"));
         const onTime = fact?.on_time;
         return {
           key: offer.quote_no || offer.supplier_code, values: { rate: price, onTime },
           cells: {
             supplier: `${UI.tableText(name)}${recommended.has(offer.supplier_code) && offer.compliant !== false ? UI.statusChip("Recommended", "approved") : ""}`,
             rate: `<span class="suite-money">${UI.money(price, true)}${line.uom ? "/" + esc(UI.unit(line.uom)) : ""}</span>`,
-            delivery: UI.tableText(delivery), onTime: onTime == null ? "—" : esc(`${onTime}%`),
+            delivery: Why.delivery(fact?.delivery, explanation, offer.delivery_days),
+            onTime: onTime == null ? "—" : esc(`${onTime}%`),
           },
         };
       });
       return `<section class="suite-award-line"><h3>${esc(line.name || "Supplier comparison")}</h3>${UI.dataTable({
         label: line.name || "Supplier comparison", rows, minWidth: 385, columns: [
           { key: "supplier", label: "Supplier", sort: false }, { key: "rate", label: "Rate", numeric: true, sort: false, width: 92 },
-          { key: "delivery", label: "Delivery", sort: false, width: 100 }, { key: "onTime", label: "On time", numeric: true, sort: false, width: 66 },
+          { key: "delivery", label: "Delivery", sort: false, width: 112 }, { key: "onTime", label: "On time", numeric: true, sort: false, width: 66 },
         ],
       })}${Why.supplier(explanation, { showOffers: false })}</section>`;
     });
