@@ -48,202 +48,198 @@
     return out;
   }
 
+  function options(values, selected) {
+    return values.map(([value, label]) => `<option value="${esc(value)}"${String(value) === String(selected) ? " selected" : ""}>${esc(label)}</option>`).join("");
+  }
+
+  const select = (label, key, choices, value) =>
+    `<label>${label}<select data-money-filter="${key}">${options(choices, value)}</select></label>`;
+  const actionLink = (label, href) => `<a class="dash-text-link" href="${esc(href)}">${esc(label)}</a>`;
+  const source = (title, grants, load) => ({ title, grants, load });
+  const metric = (label, value, route, params, { basis = "", comparison } = {}) => ({ label, value, route, params, basis, comparison });
+
+  const dayInIndia = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" });
+  const dayOf = (value) => value?.length > 10 ? dayInIndia.format(new Date(value)) : value;
+
+  function rowTiming(row, today) {
+    const due = dayOf(row.due);
+    const remaining = due ? (Date.parse(due) - Date.parse(today)) / DAY : null;
+    const since = dayOf(row.since);
+    const waited = row.ageDays ?? (since ? Math.max(0, (Date.parse(today) - Date.parse(since)) / DAY) : null);
+    const overdue = row.overdue || (remaining != null && remaining < 0);
+    const soon = remaining != null && remaining <= 2;
+    let time = row.time;
+    if (due) {
+      const kind = row.dueLabel || "Due";
+      time = overdue ? `${kind} ${dateText(due, true)} · overdue` : remaining === 0 ? `${kind} today` : `${kind} ${dateText(due, true)}`;
+    } else if (overdue) time = "Overdue";
+    else if (!time && waited != null) time = waited === 0 ? "Today" : plural(waited, row.ageDays == null ? "day" : row.ageUnit || "day");
+    return { ...row, time, timeTone: overdue ? "danger" : soon ? "warning" : "neutral",
+      urgency: overdue ? 0 : soon ? 1 : row.tone === "danger" ? 2 : row.tone === "warning" ? 3 : 4, waited: waited ?? -1 };
+  }
+
+  function workGroups(sources, filters, today) {
+    const priority = (a, b) =>
+      a.urgency - b.urgency || byDate(dayOf(a.due), dayOf(b.due)) || b.waited - a.waited || byID(a.record, b.record);
+    const groups = filters.map(([key, label]) => {
+      const queue = sources[key];
+      const rows = (queue.rows || []).filter((row) => row.work !== false).map((row) => rowTiming({
+        ...row, route: row.route || queue.route, params: { ...queue.params, ...row.params },
+      }, today));
+      return { ...queue, key, label, rows: rows.sort(priority) };
+    });
+    const allRows = groups.flatMap(({ rows }) => rows);
+    const actions = allRows.filter((row) => !row.contextOnly);
+    return [{ key: "all", label: "All", rows: (actions.length ? actions : allRows).sort(priority),
+      error: groups.some((group) => group.error), none: "No work in this queue" }, ...groups];
+  }
+
+  function queueList(queue, href, { limit, viewAllHref } = {}) {
+    const rows = (queue.rows || []).map((row) => ({
+      ...row, href: href(row.route || queue.route, { ...queue.params, ...row.params }),
+    }));
+    return DashKit.workList({ rows, error: queue.error, empty: queue.none || "No work in this queue", limit, viewAllHref });
+  }
+
+  function figureCard(data, tint, symbol, href) {
+    const comparison = data.comparison;
+    const delta = comparison?.latest - comparison?.previous;
+    const change = comparison?.week ? { delta, tone: delta > 0 ? "danger" : delta < 0 ? "success" : "neutral" } : undefined;
+    const tile = DashKit.tile({ label: data.label || data.title, value: data.error ? null : data.value, tint, symbol, change,
+      href: data.route && href(data.route, data.params),
+      note: data.error ? (data.error.status === 403 ? "Access restricted" : "Could not load") : data.basis });
+    const compare = comparison ? actionLink(`${comparison.label} · latest ${comparison.latest} · previous ${comparison.previous}`,
+      href(data.route, comparison.params)) : "";
+    return compare ? `<div class="money-tile-comparison">${tile}${compare}</div>` : tile;
+  }
+
+  function chartExtraLink(chart, choice, href) {
+    const params = chart.extraLink?.params(choice);
+    return params ? actionLink(chart.extraLink.label, href(chart.route, params)) : "";
+  }
+
+  function chartBody(chart, choice, href) {
+    const axis = chart.series?.find((series) => series.key === choice)?.axis || chart.axis;
+    const description = typeof chart.description === "function" ? chart.description(choice) : chart.description;
+    const points = (chart.points?.(choice) || []).map(({ params, ...point }) => ({
+      ...point, href: href(chart.route, { ...chart.params, ...params }),
+    }));
+    return DashKit.chart({ ...chart, axis, description, points, error: chart.error, empty: chart.none || "No records to chart" });
+  }
+
+  function chartCard(key, chart, href, selections) {
+    const series = chart.series || [];
+    const choice = series.some((item) => item.key === selections[key]) ? selections[key] : series[0]?.key;
+    const choices = series.length > 1 ? `<label>Show <select aria-label="${esc(chart.title)} breakdown" data-money-chart="${key}">
+      ${options(series.map((item) => [item.key, item.label]), choice)}</select></label>` : "";
+    return `<div class="money-plot" data-money-plot="${key}">${chartBody(chart, choice, href)}</div>
+      ${choices || chart.route ? `<div class="dash-header-form money-chart-controls">${choices}
+        <span data-money-chart-link="${key}">${chartExtraLink(chart, choice, href)}</span>
+        ${chart.route ? actionLink("Open list", href(chart.route, chart.params)) : ""}</div>` : ""}`;
+  }
+
+  function header(role, today, locations, state, allowed, workViews) {
+    const fiscalStart = `${Number(today.slice(0, 4)) - (today.slice(5, 7) < "04" ? 1 : 0)}-04`;
+    const workView = workViews.length > 1
+      ? select("Work view", "workView", workViews.map((key) => [key, WorkViews.label(key)]), role) : "";
+    const plant = locations.length > 1 && role !== "admin" ? select(role === "ap" ? "GRNI plant" : "Budget plant", "plant",
+      [["", "All assigned plants"], ...locations.map((place) => [place, place])], state.plant) : "";
+    const dates = role === "finance" ? `<label>Payment run date<input type="date" value="${esc(state.runDate)}" data-money-filter="runDate"></label>
+      ${allowed("payment.view") ? `<label>Close through month<input type="month" min="${esc(fiscalStart)}" max="${esc(today.slice(0, 7))}"
+        value="${esc(state.month)}" data-money-filter="month"></label>` : ""}
+      ${allowed("budget.view") && !locations.length ? select("Budget dimension", "dimension",
+        [["cost_centre", "Cost centres"], ["location", "Sites"]], state.dimension) : ""}` : "";
+    return `<header class="dash-header"><div><h1>${TITLES[role]}</h1><p data-money-scope></p>
+      <p data-money-freshness role="status">Data last updated —</p></div>
+      <div class="dash-header-form">${workView}${plant}${dates}
+        ${role === "ap" && allowed("invoice.view") ? select("GRNI comparison", "period", periods, state.period) : ""}
+        ${role === "admin" && allowed("admin.erp") ? '<div hidden data-money-connections><label>Connection<select data-money-filter="connection"></select></label></div>' : ""}
+      </div></header>`;
+  }
+
   function installStyles() {
     if (document.getElementById("money-dashboard-styles")) return;
     const style = document.createElement("style");
     style.id = "money-dashboard-styles";
     style.textContent = `
-      .money-grid { display:grid; grid-template-columns:repeat(12,minmax(0,1fr)); gap:20px; align-items:start; }
-      .money-grid > [data-money-card] { grid-column:span var(--money-span); min-width:0; }
-      .money-header { grid-column:1/-1; margin:0; }
-      .money-controls > summary { display:none; }
-      .money-controls .money-filters { display:flex; flex-wrap:wrap; align-items:end; gap:var(--space-3); }
-      .money-controls label { display:grid; gap:var(--space-1); }
-      .money-grid .card-body { min-width:0; }
-      .money-grid .card-body > .table-wrap { max-width:100%; overflow:auto; }
-      .money-grid td { overflow-wrap:anywhere; }
-      .money-grid td:last-child a { white-space:normal; }
-      .money-list tr[data-money-row] { cursor:pointer; }
-      .money-list tr[data-money-row]:focus-within { background:var(--color-hover); }
-      .money-grid .money-gap .kpi-value { font-size:var(--text-base); }
-      .money-comparison { font-size:var(--text-sm); padding:var(--space-1) var(--space-2); }
-      .money-chart { display:grid; gap:var(--space-2); margin-bottom:var(--space-3); }
-      .money-chart-row { display:grid; gap:var(--space-1); }
-      .money-chart-row svg { display:block; width:100%; height:20px; overflow:visible; }
-      .money-chart-axis { stroke:var(--color-border-strong); pointer-events:none; }
-      .money-chart a:hover rect, .money-chart a:focus-visible rect { stroke:var(--color-text); stroke-width:2; }
-      .money-chart a:focus-visible { outline:none; }
-      .money-scroll-chart { overflow:auto; }
-      .money-scroll-chart svg { display:block; width:100%; min-width:34rem; }
-      .money-heat { display:grid; gap:var(--space-2); }
-      .money-heat svg { width:100%; min-width:30rem; }
-      .money-grid svg text { fill:var(--color-text); font-family:var(--font-sans); }
-      .money-grid .money-heat svg .money-heat-word { fill:var(--color-text); }
-      .money-chart-details { margin-top:var(--space-3); }
-      .money-chart-details summary { cursor:pointer; }
-      .money-chart-key { display:flex; flex-wrap:wrap; gap:var(--space-2); padding:0; list-style:none; font-size:var(--text-sm); }
-      .money-chart-key i { display:inline-block; width:.65em; height:.65em; margin-right:var(--space-1); }
-      @media (max-width:1050px) {
-        .money-grid > [data-money-card] { grid-column:1/-1; }
-        .money-grid > [data-money-kpi] { grid-column:span 6; }
-        .money-controls > summary { display:list-item; cursor:pointer; margin-bottom:var(--space-2); }
-        .money-list .data-table { min-width:0; }
-        .money-list thead { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
-        .money-list tr { display:grid; padding:var(--space-2) 0; border-top:1px solid var(--color-border); }
-        .money-list .data-table td { display:flex; justify-content:space-between; align-items:baseline; gap:var(--space-2); text-align:right; border:0; padding:var(--space-1) var(--space-2); }
-        .money-list td::before { content:attr(data-caption); font-weight:var(--weight-semibold); text-align:left; }
-        .money-list td:first-child { order:-2; }
-        .money-list td:last-child { order:-1; justify-content:flex-end; }
-        .money-list td:last-child::before { content:none; }
-      }
-      @media (max-width:400px) { .money-grid > [data-money-kpi] { grid-column:1/-1; } }
+      .money-dashboard .dash-header-form input { min-height:44px; color:var(--dash-text); background:var(--dash-surface); border-color:var(--dash-control); }
+      .money-dashboard .dash-tile-value { font-size:clamp(1.25rem, 3cqi, 2.125rem); overflow-wrap:anywhere; }
+      .money-dashboard .money-tile-comparison { display:grid; grid-template-rows:1fr auto; height:100%; }
+      .money-dashboard .money-tile-comparison > a + a { padding-inline:4px; text-align:center; }
+      .money-dashboard .money-chart-controls { padding:8px 0 0; }
+      .money-dashboard .money-work-links { padding-inline:20px; }
+      .money-dashboard .money-plot { --dash-chart-2:var(--dash-chart-4); --dash-chart-3:var(--dash-chart-5); }
     `;
     document.head.append(style);
   }
 
-  function options(values, selected) {
-    return values.map(([value, label]) => `<option value="${esc(value)}"${String(value) === String(selected) ? " selected" : ""}>${esc(label)}</option>`).join("");
-  }
+  async function render(host, ctx, role, layout, build) {
+    if (typeof DashKit === "undefined" && document.readyState === "loading") {
+      await new Promise((resolve) => document.addEventListener("DOMContentLoaded", resolve, { once: true }));
+      if (!host.isConnected) return;
+    }
 
-  function permittedLayout(layout, allowed) {
-    let width = 0;
-    let row = [];
-    return layout.flatMap(([id, span, grant]) => {
-      width += span;
-      if (!grant || allowed(...grant)) row.push([id, span]);
-      if (width < 12) return [];
-      const grantedWidth = row.reduce((total, [, cols]) => total + cols, 0);
-      const expanded = row.map(([key, cols]) => [key, Math.round(12 * cols / grantedWidth)]);
-      row = [];
-      width = 0;
-      return expanded;
-    });
-  }
-
-  function render(host, ctx, role, layout, build) {
     installStyles();
     const today = businessToday();
     const locations = ctx.me?.locations || [];
-    const fyStart = `${Number(today.slice(0, 4)) - (today.slice(5, 7) < "04" ? 1 : 0)}-04`;
     const identity = [ctx.me?.tenant, ctx.me?.user_id, role].join(":");
-    const previous = remembered.get(identity);
+    const saved = remembered.get(identity);
+    const previous = saved?.day === today ? saved : null;
     const state = {
       period: "7", plant: "", gstPeriod: "", runDate: today, month: today.slice(0, 7),
-      dimension: locations.length ? "location" : "cost_centre", connection: "",
-      ...(previous?.day === today ? previous.filters : {}),
+      dimension: locations.length ? "location" : "cost_centre", connection: "", ...previous?.filters,
     };
     if (!locations.includes(state.plant)) state.plant = "";
     if (locations.length) state.dimension = "location";
-    const remember = (scroll) => remembered.set(identity, { day: today, filters: { ...state }, scroll });
     const allowed = (...permissions) => permissions.some((permission) => ctx.me?.permissions?.includes(permission));
     const workViews = typeof WorkViews === "undefined" ? [] : WorkViews.keys();
-    const media = window.matchMedia("(max-width: 1050px)");
-    const allowedBlocks = permittedLayout(layout.desktop, allowed);
-    const slotsHTML = allowedBlocks.map(([id, span]) =>
-      `<div data-money-card="${id}" ${id.startsWith("kpi-") ? "data-money-kpi" : ""} style="--money-span:${span}"></div>`).join("");
-    host.innerHTML = `<div class="money-grid">
-      <header class="page-header money-header">
-        <h1>${TITLES[role]}</h1>
-        <p data-money-scope></p>
-        <details class="money-controls"${media.matches ? "" : " open"}><summary>Filters</summary>
-          <div class="money-filters">
-            ${workViews.length > 1 ? `<label>Work view<select data-money-filter="workView">${options(workViews.map((key) => [key, WorkViews.label(key)]), role)}</select></label>` : ""}
-            ${role === "ap" && allowed("invoice.view") ? `<label>GRNI comparison<select data-money-filter="period">${options(periods, state.period)}</select></label>` : ""}
-            ${locations.length > 1 && role !== "admin" ? `<label>${role === "ap" ? "GRNI plant" : "Budget plant"}<select data-money-filter="plant">
-              ${options([["", "All assigned plants"], ...locations.map((plant) => [plant, plant])], state.plant)}</select></label>` : ""}
-            ${role === "finance" ? `<label>Payment run date<input type="date" value="${esc(state.runDate)}" data-money-filter="runDate"></label>
-              ${allowed("payment.view") ? `<label>Close through month<input type="month" min="${esc(fyStart)}" max="${esc(today.slice(0, 7))}" value="${esc(state.month)}" data-money-filter="month"></label>` : ""}
-              ${allowed("budget.view") && !locations.length ? `<label>Budget dimension<select data-money-filter="dimension">${options([["cost_centre", "Cost centres"], ["location", "Sites"]], state.dimension)}</select></label>` : ""}` : ""}
-            ${role === "admin" && allowed("admin.erp") ? '<label data-money-connections hidden>Connection<select data-money-filter="connection"></select></label>' : ""}
-          </div>
-        </details>
-        <p class="muted" data-money-freshness role="status">Data last updated —</p>
-      </header>${slotsHTML}
-    </div>`;
-    const root = host.firstElementChild;
-    const slots = new Map([...root.querySelectorAll("[data-money-card]")].map((slot) => [slot.dataset.moneyCard, slot]));
-    const freshness = root.querySelector("[data-money-freshness]");
-    const scopeSummary = root.querySelector("[data-money-scope]");
-    const connections = root.querySelector("[data-money-connections]");
+    const fullQueue = typeof Router !== "undefined" ? Router.context?.params?.money_work : "";
+    let active = fullQueue || previous?.active || "all";
+    const selections = { ...previous?.selections };
+    const remember = () => remembered.set(identity, { day: today, filters: { ...state }, active, selections: { ...selections }, scroll: window.scrollY });
+    const grid = fullQueue ? [["work", 12]] : [
+      ...layout.tiles.map(([id]) => [id, 3]), ["work", 12],
+      ...layout.charts.map((id) => [id, 6]), ...layout.support.map((id) => [id, layout.support.length === 1 ? 12 : 6]),
+    ];
+
+    host.classList.add("dash-kit", "money-dashboard");
+    host.innerHTML = header(role, today, locations, state, allowed, workViews) + `<div class="dash-grid">${grid.map(([id, span]) =>
+      `<div class="dash-slot" data-dash-span="${span}" data-money-card="${id}" style="--dash-span:${span}">${UI.loadingState(2)}</div>`).join("")}</div>`;
+    const slots = new Map([...host.querySelectorAll("[data-money-card]")].map((slot) => [slot.dataset.moneyCard, slot]));
+    const freshness = host.querySelector("[data-money-freshness]");
+    const scopeSummary = host.querySelector("[data-money-scope]");
+    const connections = host.querySelector("[data-money-connections]");
     let generation = 0;
-    let targets = [];
-    let seenOnScreen = false;
+    let targets = new Map();
+    let model;
+    let groups = [];
 
-    function arrange() {
-      const order = media.matches ? layout.phone : layout.desktop.map(([id]) => id);
-      for (const id of order) if (slots.has(id)) root.append(slots.get(id));
-      root.querySelector(".money-controls").open = !media.matches;
-    }
-    arrange();
-    // DOM order follows the layout so keyboard navigation follows the visible order.
-    const observer = new ResizeObserver(() => {
-      if (root.isConnected) seenOnScreen = true;
-      if (seenOnScreen && !root.isConnected) observer.disconnect();
-      if (root.isConnected && root.dataset.phone !== String(media.matches)) {
-        root.dataset.phone = String(media.matches);
-        arrange();
-      }
-    });
-    observer.observe(root);
-
-    function destination(route, params = {}) {
+    function href(route, params = {}) {
       const { id, ...filters } = params;
-      const href = query(`#/${route}${id == null ? "" : `/${encodeURIComponent(id)}`}`, filters);
-      return { index: targets.push([route, params]) - 1, href };
+      const url = query(`#/${route}${id == null ? "" : `/${encodeURIComponent(id)}`}`, filters);
+      targets.set(url, [route, params]);
+      return url;
     }
 
-    function attrs(route, params) {
-      const { index, href } = destination(route, params);
-      return `href="${esc(href)}" data-money-link="${index}"`;
+    function paintWork() {
+      if (!groups.some(({ key }) => key === active)) active = "all";
+      const filters = DashKit.filters({ label: "Filter work", items: groups.map(({ key, label, rows }) =>
+        ({ key, label, count: rows.length, active: key === active })) });
+      const controls = filters + (fullQueue ? actionLink("Back to dashboard", href("dashboard")) : "");
+      slots.get("work").innerHTML = DashKit.section({ title: "Needs you now", emphasis: true, controls,
+        body: `<div data-money-work aria-live="polite"></div><div class="money-work-links">
+          <span data-money-work-register></span>${fullQueue ? "<div data-money-work-controls></div>" : ""}</div>` });
+      paintWorkRows();
     }
 
-    const link = (label, route, params, cls = "") => `<a ${attrs(route, params)} class="${cls}">${esc(label)}</a>`;
-    const mark = (label, route, params, shape) => `<a ${attrs(route, params)} tabindex="0" aria-label="${esc(label)}"><title>${esc(label)}</title>${shape}</a>`;
-    root.addEventListener("click", (event) => {
-      const target = event.target.closest("[data-money-link], [data-money-row]");
-      if (!target) return;
-      event.preventDefault();
-      remember(window.scrollY);
-      ctx.openRoute(...targets[Number(target.dataset.moneyLink ?? target.dataset.moneyRow)]);
-    });
-
-    const empty = (title) => UI.emptyState({ title, compact: true });
-    function metric(label, value, route, params, { basis = "", comparison = null } = {}) {
-      const target = destination(route, params);
-      const current = UI.kpi({ label, value: String(value), sub: basis, href: target.href })
-        .replace("<a ", `<a data-money-link="${target.index}" `);
-      if (comparison) {
-        return current + `<div class="money-comparison">${link(comparison.label, route, comparison.params)}<br>
-          ${esc(`Latest ${comparison.latest} · Previous ${comparison.previous}`)}</div>`;
-      }
-      return current;
-    }
-
-    function list({ title, sub = "", headers, rows, limit = 5, route, params, none, controls = "" }) {
-      const body = rows.length ? `<div class="table-wrap money-list">
-        <table class="data-table" role="table">
-          <thead><tr>${headers.map((heading) => `<th scope="col">${esc(heading)}</th>`).join("")}<th scope="col">Action</th></tr></thead>
-          <tbody>${rows.slice(0, limit).map((row) => {
-            const target = destination(row.route || route, { ...params, ...row.params });
-            return `<tr data-money-row="${target.index}" role="row">
-              ${row.cells.map((cell, i) => `<td role="cell" data-caption="${esc(headers[i])}"${cell?.num !== undefined ? ' class="num"' : ""}>${esc(cell?.num ?? cell ?? "—")}</td>`).join("")}
-              <td role="cell"><a class="btn btn-sm" href="${esc(target.href)}" data-money-link="${target.index}"${row.label ? ` aria-label="${esc(row.label)}"` : ""}>${esc(row.action)}</a></td>
-            </tr>`;
-          }).join("")}</tbody>
-        </table></div>` : empty(none || "Nothing in this queue");
-      return UI.card({ title: esc(title), sub: esc(sub), actions: controls + link("View all", route, params, "btn btn-sm"), body });
-    }
-
-    function chartTable(headers, rows) {
-      return `<details class="money-chart-details"><summary>View data table</summary>
-        <div class="table-wrap"><table class="data-table">
-          <thead><tr>${headers.map((heading) => `<th scope="col">${esc(heading)}</th>`).join("")}</tr></thead>
-          <tbody>${rows.map(([head, ...cells]) => `<tr><th scope="row">${head}</th>${cells.map((cell) => `<td class="num">${cell}</td>`).join("")}</tr>`).join("")}</tbody>
-        </table></div></details>`;
-    }
-
-    function stateCard(title, body, route, params) {
-      return UI.card({ title: esc(title), actions: route ? link("View all", route, params, "btn btn-sm") : "", body });
+    function paintWorkRows() {
+      const group = groups.find(({ key }) => key === active);
+      host.querySelector("[data-money-work]").innerHTML = queueList(group, href, fullQueue ? {} : {
+        limit: 8, viewAllHref: href("dashboard", { money_work: active }),
+      });
+      host.querySelector("[data-money-work-register]").innerHTML = group.route
+        ? actionLink(`Open ${group.label.toLowerCase()} list`, href(group.route, group.params)) : "";
+      if (fullQueue) host.querySelector("[data-money-work-controls]").innerHTML = group.controls || "";
     }
 
     async function refresh() {
@@ -252,13 +248,22 @@
       const loc = selected.plant ? [selected.plant] : locations;
       const plantParams = loc.length > 1 ? { locations: loc.join(",") } : loc.length ? { location: loc[0] } : {};
       const reads = new Map();
-      targets = [];
       let lastRead;
       let externalFreshness;
+      let stage = ctx.me?.company_state;
+      let connectionName;
+      targets = new Map();
+
       function paintFreshness() {
         if (serial !== generation) return;
         const value = externalFreshness === undefined ? lastRead && stamp(lastRead) : externalFreshness;
         freshness.textContent = `Data last updated ${value || "—"}`;
+      }
+      function paintScope() {
+        if (serial !== generation) return;
+        const roleScope = role === "admin" ? describe(connectionName, stage && `Readiness stage ${words(stage)}`)
+          : loc.length ? `${role === "ap" ? "GRNI" : "Budget"} plants ${loc.join(", ")}` : "Company scope";
+        scopeSummary.textContent = describe(ctx.me?.tenant_name, roleScope, `Business date ${dateText(today)}`);
       }
       const get = (path) => {
         if (!reads.has(path)) {
@@ -270,60 +275,83 @@
         }
         return reads.get(path);
       };
-      let stage = ctx.me?.company_state;
-      let connectionName;
-      function paintScope() {
-        if (serial !== generation) return;
-        const roleScope = role === "admin" ? describe(connectionName, stage && `Readiness stage ${words(stage)}`)
-          : loc.length ? `${role === "ap" ? "GRNI" : "Budget"}: ${loc.join(", ")}` : "Company scope";
-        scopeSummary.textContent = describe(ctx.me?.tenant_name, roleScope, `Business date ${dateText(today)}`);
-      }
       paintScope();
       const tools = {
-        ...selected, today, locations: loc, plantParams, allowed, get, link, mark, metric, list, empty, chartTable, stateCard,
+        ...selected, today, locations: loc, plantParams, allowed, get,
         setConnections(rows) {
           if (serial !== generation || !connections) return;
           connections.hidden = rows.length < 2;
-          connections.querySelector("select").innerHTML = options([["", "All connections"], ...rows.map((row) => [row.id, row.name || row.display_system])], selected.connection);
+          connections.querySelector("select").innerHTML = options([["", "All connections"], ...rows.map((row) =>
+            [row.id, row.name || row.display_system])], selected.connection);
           const current = rows.length === 1 ? rows[0] : rows.find((row) => String(row.id) === selected.connection);
           connectionName = current?.name || current?.display_system || (rows.length ? "All connections" : "");
           paintScope();
         },
-        showStage(value) {
-          stage = value;
-          paintScope();
-        },
-        showExternalFreshness(value) {
-          externalFreshness = value;
-          paintFreshness();
-        },
+        showStage(value) { stage = value; paintScope(); },
+        showExternalFreshness(value) { externalFreshness = value; paintFreshness(); },
       };
-      const blocks = build(tools);
-      await Promise.all([...slots].map(async ([id, slot]) => {
-        const { title, load } = blocks[id];
-        const kpi = id.startsWith("kpi-");
-        function failure(titleText, reason) {
-          return kpi ? `<div class="money-gap">${UI.kpi({ label: title, value: titleText, sub: reason })}</div>`
-            : UI.card({ title: esc(title), body: UI.emptyState({
-              title: titleText, text: esc(reason), compact: true,
-            }) });
-        }
-        slot.innerHTML = UI.card({ title: esc(title), body: UI.loadingState(2, "Loading…") });
-        try {
-          const body = await load();
-          if (serial === generation) slot.innerHTML = body;
-        } catch (error) {
-          if (serial !== generation) return;
-          slot.innerHTML = error?.status === 403 ? failure("Access restricted", "This view requires permission.")
-            : failure("Could not load", "Reload the dashboard to try again.");
-        }
+
+      for (const slot of slots.values()) slot.innerHTML = UI.loadingState(2);
+      const permitted = Object.entries(build(tools)).filter(([, entry]) => allowed(...entry.grants));
+      const entries = await Promise.all(permitted.map(async ([key, entry]) => {
+        try { return [key, await entry.load()]; }
+        catch (error) { return [key, { title: entry.title, error: error || true }]; }
       }));
+      if (serial !== generation) return;
+
+      model = Object.fromEntries(entries);
+      groups = workGroups(model, layout.work.filter(([key]) => model[key]), today);
+      paintWork();
+      if (fullQueue) return;
+
+      layout.tiles.forEach(([key, symbol], index) => {
+        if (model[key]) slots.get(key).innerHTML = figureCard(model[key], index + 1, symbol, href);
+        else slots.get(key).hidden = true;
+      });
+      for (const key of layout.charts) {
+        if (model[key]) slots.get(key).innerHTML = chartCard(key, model[key], href, selections);
+        else slots.get(key).hidden = true;
+      }
+      for (const key of layout.support) {
+        const queue = model[key];
+        if (queue) {
+          const viewAllHref = queue.route && href(queue.route, queue.params);
+          const controls = (queue.controls || "") + (viewAllHref && !queue.rows.length ? actionLink("Open list", viewAllHref) : "");
+          slots.get(key).innerHTML = DashKit.section({ title: queue.title, description: queue.description, controls,
+            body: queueList({ ...queue, none: queue.emptyPreview || queue.none, rows: (queue.rows || []).map((row) => rowTiming(row, today)) },
+              href, { limit: 5, viewAllHref }) });
+        } else slots.get(key).hidden = true;
+      }
     }
 
-    root.addEventListener("change", (event) => {
+    host.addEventListener("click", (event) => {
+      const filter = event.target.closest("[data-dash-filter]");
+      if (filter) {
+        active = filter.dataset.dashFilter;
+        remember();
+        host.querySelectorAll("[data-dash-filter]").forEach((button) => button.setAttribute("aria-pressed", String(button === filter)));
+        paintWorkRows();
+        return;
+      }
+      const anchor = event.target.closest('a[href^="#/"]') || event.target.closest("[data-dash-row]")?.querySelector("a");
+      const target = targets.get(anchor?.getAttribute("href"));
+      if (!target || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      remember();
+      ctx.openRoute(...target);
+    });
+    host.addEventListener("change", (event) => {
+      const chart = event.target.dataset.moneyChart;
       const key = event.target.dataset.moneyFilter;
-      if (!key || !event.target.checkValidity()) return;
       const value = event.target.value;
+      if (chart && model?.[chart]) {
+        selections[chart] = value;
+        const spec = model[chart];
+        host.querySelector(`[data-money-plot="${chart}"]`).innerHTML = chartBody(spec, value, href);
+        host.querySelector(`[data-money-chart-link="${chart}"]`).innerHTML = chartExtraLink(spec, value, href);
+        return;
+      }
+      if (!key || !event.target.checkValidity()) return;
       if (key === "workView" && workViews.includes(value)) {
         WorkViews.select(value);
         if (typeof TopBar !== "undefined") TopBar.workViews();
@@ -334,31 +362,21 @@
       if (key === "runDate" && !isDate(value)) return;
       if (key === "month" && !/^\d{4}-\d{2}$/.test(value)) return;
       state[key] = value;
+      remember();
       return refresh();
     });
-    return refresh().then(() => {
-      if (root.isConnected && previous?.day === today && previous.scroll) window.scrollTo(0, previous.scroll);
-    });
+
+    await refresh();
+    if (host.isConnected && previous?.scroll && !fullQueue) window.scrollTo(0, previous.scroll);
   }
-
-  const block = (title, load) => ({ title, load });
-  const COLORS = ["var(--color-warning)", "var(--color-primary)", "var(--color-info)"];
-  const rect = (x, y, width, height, fill) =>
-    `<rect x="${x}" y="${y}" width="${width}" height="${height}" fill="${fill}" rx="1"></rect>`;
-  const legend = (labels, colours, entry) => `<ul class="money-chart-key" aria-label="Chart legend">${labels.map((label, i) =>
-    `<li><i aria-hidden="true" style="background:${colours[i]}"></i>${entry(label, i)}</li>`).join("")}</ul>`;
-
 
   const INVOICE_READ = ["invoice.view", "invoice.book", "invoice.match", "invoice.approve"];
   const DRAFT_READ = ["invoice.view", "invoice.book"];
   const AP_LAYOUT = {
-    desktop: [
-      ["kpi-blocked", 3, INVOICE_READ], ["kpi-drafts", 3, DRAFT_READ], ["kpi-match", 3, ["invoice.match"]], ["kpi-grni", 3, ["invoice.view"]],
-      ["blocked", 8, INVOICE_READ], ["reasons", 4, INVOICE_READ],
-      ["drafts", 6, DRAFT_READ], ["receipts", 6, ["invoice.view"]],
-      ["age", 7, ["invoice.view"]], ["gst", 5, ["gst.reconcile"]],
-    ],
-    phone: ["blocked", "drafts", "receipts", "gst", "kpi-blocked", "kpi-drafts", "kpi-match", "kpi-grni", "reasons", "age"],
+    tiles: [["kpi-blocked", "attention"], ["kpi-drafts", "quotes"], ["kpi-match", "source"], ["kpi-grni", "orders"]],
+    work: [["blocked", "Blocked"], ["drafts", "Drafts"], ["match", "To check"], ["receipts", "Receipts"], ["gst", "GST"]],
+    charts: ["reasons", "age"],
+    support: ["gst"],
   };
   const INVOICE_REASONS = {
     duplicate: "Duplicate", match: "Match discrepancy", tax: "Tax discrepancy",
@@ -371,66 +389,59 @@
   const BLOCK_FILTERS = ["due", "later", "undated"];
   const GRNI_ROUTE = "reconciliation/grni";
   const GRNI_BASIS = "Accepted goods and confirmed services by order line";
-  const COMPANY = "Company-wide register";
   const TO_CHECK = ["received", "matched", "awaiting_authorisation", "awaiting_approval"];
 
-  function grniAgeChart(lines, params, tools) {
+  function grniAgeChart(lines, params) {
     const buckets = [
       { label: "0–7 days", max: 7 }, { label: "8–14 days", max: 14 },
       { label: "15–30 days", max: 30 }, { label: "31+ days", max: Infinity }, { label: "Undated" },
-    ];
-    const totals = buckets.map((bucket) => ({ ...bucket, count: 0, value: 0n }));
+    ].map((bucket) => ({ ...bucket, count: 0, value: 0n }));
     for (const row of lines) {
-      const bucket = row.age_days == null ? totals.at(-1) : totals.find(({ max }) => row.age_days <= max);
+      const bucket = row.age_days == null ? buckets.at(-1) : buckets.find(({ max }) => row.age_days <= max);
       bucket.count += 1;
       bucket.value += paise(row.not_invoiced);
     }
-    const largest = totals.reduce((max, row) => row.value > max ? row.value : max, 0n);
-    const rows = totals.map((row) => {
-      const filter = { ...params, age: row.label };
-      const cells = [row.label, row.count, inr(row.value)].map((value) => tools.link(value, GRNI_ROUTE, filter));
-      const bar = row.count ? tools.mark(`${row.label}, ${inr(row.value)} before tax`, GRNI_ROUTE, filter,
-        rect(1, 4, Math.max(1, scale(row.value, largest, 298)), 12, COLORS[1])) : "";
-      return { cells, svg: `<div class="money-chart-row"><div>${cells[0]} · ${cells[2]}</div>
-        <svg role="group" aria-label="${esc(row.label)}" viewBox="0 0 300 20" preserveAspectRatio="none">
-          <line class="money-chart-axis" x1="1" x2="1" y1="1" y2="19"></line>${bar}</svg></div>` };
-    });
-    return `<p class="cell-muted">Before-tax value by calendar days since the oldest unmatched acceptance on each order line.</p>
-      <div class="money-chart">${rows.map(({ svg }) => svg).join("")}</div>
-      ${tools.chartTable(["Age", "Order lines", "Before-tax value"], rows.map(({ cells }) => cells))}`;
+    const aged = buckets[2].value + buckets[3].value;
+    return {
+      title: "Uninvoiced receipts by age", route: GRNI_ROUTE, params,
+      description: aged ? `${inr(aged)} before tax has been open for more than 14 calendar days.`
+        : "Before-tax value by calendar days since the oldest unmatched acceptance on each line.",
+      series: [{ key: "value", label: "Before-tax value", axis: "INR before tax" }, { key: "count", label: "Order lines", axis: "Order lines" }],
+      points: (key) => buckets.map((row) => ({
+        label: row.label, size: key === "count" ? row.count : Number(row.value) / 100,
+        text: key === "count" ? String(row.count) : inr(row.value), params: { age: row.label },
+      })),
+    };
   }
 
-  function invoiceReasonsChart(groups, params, tools) {
+  function invoiceReasonsChart(groups, params) {
     const ranked = [...groups].map(([reason, counts]) => ({ reason, counts, total: counts.reduce((a, b) => a + b, 0) }))
       .sort((a, b) => b.total - a.total || byID(a.reason, b.reason));
     const shown = ranked.slice(0, 5);
     if (ranked.slice(5).some(({ reason }) => reason === "duplicate")) shown.push(ranked.find(({ reason }) => reason === "duplicate"));
-    if (!shown.length) return tools.empty("No current invoice blocks");
-    const rows = shown.map(({ reason, counts, total }) => {
-      const label = INVOICE_REASONS[reason] || words(reason);
-      const filters = { ...params, reason };
-      const series = (index) => ({ ...filters, due_state: BLOCK_FILTERS[index] });
-      let x = 1;
-      const bars = counts.map((value, index) => {
-        const width = 298 * value / ranked[0].total;
-        const shape = rect(x, 4, width, 12, COLORS[index]);
-        x += width;
-        return value ? tools.mark(`${label}, ${BLOCK_COHORTS[index]}, ${plural(value, "invoice")}`, "invoices", series(index), shape) : "";
-      }).join("");
-      const bar = `<div class="money-chart-row"><div>${tools.link(label, "invoices", filters)} · ${tools.link(total, "invoices", filters)}</div>
-        <svg role="group" aria-label="${esc(label)}" viewBox="0 0 300 20" preserveAspectRatio="none">
-          <line class="money-chart-axis" x1="1" x2="1" y1="1" y2="19"></line>${bars}</svg></div>`;
-      const cells = [tools.link(label, "invoices", filters), ...counts.map((value, i) => tools.link(value, "invoices", series(i))), tools.link(total, "invoices", filters)];
-      return { bar, cells };
-    });
     const reasons = shown.map(({ reason }) => reason).join(",");
-    return `${legend(BLOCK_COHORTS, COLORS, (name, i) =>
-      tools.link(name, "invoices", { ...params, reasons, due_state: BLOCK_FILTERS[i] }))}<div class="money-chart">${rows.map(({ bar }) => bar).join("")}</div>
-      ${tools.chartTable(["Reason", ...BLOCK_COHORTS, "Total"], rows.map(({ cells }) => cells))}`;
+    const labelFor = (reason) => INVOICE_REASONS[reason] || words(reason);
+    const lead = shown[0];
+    return {
+      title: "Invoice blocks by reason", route: "invoices", params, axis: "Invoices",
+      description: lead ? `${labelFor(lead.reason)} affects ${plural(lead.total, "invoice")}. One invoice can have several reasons.` : "",
+      none: "No current invoice blocks",
+      series: [{ key: "all", label: "All due dates" },
+        ...BLOCK_FILTERS.map((key, index) => ({ key, label: BLOCK_COHORTS[index] }))],
+      extraLink: { label: "Open due-date group", params: (key) => key === "all" ? null :
+        { ...params, reasons, due_state: key } },
+      points: (key) => shown.map(({ reason, counts, total }) => {
+        const index = BLOCK_FILTERS.indexOf(key);
+        return {
+          label: labelFor(reason), size: index < 0 ? total : counts[index],
+          params: { reason, due_state: index < 0 ? undefined : key },
+        };
+      }),
+    };
   }
 
   async function gstExceptions(tools) {
-    const { get, today, list } = tools;
+    const { get, today } = tools;
     const imports = await get("/api/gst/gstr2b");
     const periods = [...new Set(imports.map((row) => row.period))].sort().reverse();
     const period = periods.includes(tools.gstPeriod) ? tools.gstPeriod : periods[0];
@@ -451,24 +462,25 @@
     }) : [(await get(query("/api/gst/not-in-2b", { as_of: today }))).map((row) => ({
       our_invoice_no: row.invoice, doc_date: row.date, gstin: row.gstin, outcome: "only_books",
     }))];
-    return list({
-      title: "GSTR-2B exceptions", sub: period ? describe(period, current.map((row) => row.gstin).join(", "))
+    return {
+      title: "GSTR-2B exceptions", description: period ? describe(period, current.map((row) => row.gstin).join(", "))
         : "Book invoices awaiting comparison · no GSTR-2B upload",
-      headers: ["GSTIN", "Invoice", "Tax period", "Match reason", "Owner"],
       route: "reconciliation/gstr2b", params: { tab: "gst", period, filter: "differences" },
-      controls: periods.length > 1 ? `<label>GST period <select data-money-filter="gstPeriod">${options(periods.map((value) => [value, value]), period)}</select></label>` : "",
+      controls: periods.length > 1 ? `<div class="dash-header-form">${select("GST period", "gstPeriod", periods.map((value) => [value, value]), period)}</div>` : "",
       none: period ? "No exceptions in this tax period" : "No book invoices awaiting comparison",
       rows: exceptions.flat().sort((a, b) => byDate(a.doc_date, b.doc_date) || byID(a.our_invoice_no || a.doc_no, b.our_invoice_no || b.doc_no)).map((row) => ({
-        cells: [row.gstin || "GSTIN not recorded", row.our_invoice_no || row.doc_no, period || row.doc_date.slice(0, 7),
-          describe(GST_OUTCOMES[row.outcome] || words(row.outcome), row.reason), "Accounts payable"],
+        record: row.our_invoice_no || row.doc_no, item: describe(row.gstin || "GSTIN not recorded", period || row.doc_date.slice(0, 7)),
+        badge: GST_OUTCOMES[row.outcome] || words(row.outcome), tone: period ? "warning" : "info",
+        reason: row.reason || (period ? "Review the GST comparison" : "Awaiting GSTR-2B upload"),
+        owner: "Accounts payable", since: row.doc_date, contextOnly: !period,
         params: { importId: row.importId, gstin: row.gstin, outcome: row.outcome, invoice: row.our_invoice_no || row.doc_no },
-        action: "Review GST match", label: `Review GST match for ${row.our_invoice_no || row.doc_no}`,
+        action: "Review GST match",
       })),
-    });
+    };
   }
 
   function apBlocks(tools) {
-    const { get, today, locations, plantParams, list, metric, stateCard } = tools;
+    const { get, today, locations, plantParams } = tools;
     const invoiceParams = { as_of: today, sort: "due_date" };
     const held = { ...invoiceParams, tab: "blocked", status: "blocked" };
     const drafts = { tab: "drafts", filter: "pending_review", sort: "received" };
@@ -477,7 +489,11 @@
     const invoices = (status) => get(query("/api/invoices", { status }));
     const blocked = async () => (await invoices("blocked")).filter((row) => row.type === "invoice");
     const pendingDrafts = () => get("/api/invoice-drafts");
+    let checkRead;
+    const toCheck = () => checkRead ||= Promise.all(TO_CHECK.map(invoices)).then((rows) =>
+      unique(rows.flat().filter((row) => row.type === "invoice"), (row) => row.id));
     const grniReads = new Map();
+
     function openLines(day = today) {
       if (!grniReads.has(day)) {
         grniReads.set(day, get(query("/api/reconciliation/received-not-invoiced", { as_of: day })).then(async (data) => {
@@ -492,69 +508,74 @@
       return grniReads.get(day);
     }
     return {
-      "kpi-blocked": block("Blocked invoices due or undated", async () => {
+      "kpi-blocked": source("Blocked invoices due or undated", INVOICE_READ, async () => {
         const due = (await blocked()).filter((row) => !row.due_date || row.due_date <= today);
         return metric("Blocked invoices due or undated", due.length, "invoices", { ...held, due_state: "due_or_undated" },
           { basis: "Due by business date or awaiting a due date · up to 500 recent blocks" });
       }),
-      "kpi-drafts": block("Invoice drafts to check", async () =>
+      "kpi-drafts": source("Invoice drafts to check", DRAFT_READ, async () =>
         metric("Invoice drafts to check", (await pendingDrafts()).length, "invoices", drafts,
           { basis: "Pending extraction review · up to 200 recent drafts" })),
-      "kpi-match": block("Invoices to check", async () => {
-        const rows = (await Promise.all(TO_CHECK.map(invoices))).flat().filter((row) => row.type === "invoice");
-        return metric("Invoices to check", unique(rows, (row) => row.id).length, "invoices", match,
-          { basis: "Received, matched, or awaiting authorisation or approval · up to 500 per state" });
-      }),
-      "kpi-grni": block("Uninvoiced order lines", async () => {
+      "kpi-match": source("Invoices to check", ["invoice.match"], async () =>
+        metric("Invoices to check", (await toCheck()).length, "invoices", match,
+          { basis: "Received, matched, or awaiting authorisation or approval · up to 500 per state" })),
+      "kpi-grni": source("Uninvoiced order lines", ["invoice.view"], async () => {
         const days = Number(tools.period);
         const earlier = shift(today, -days);
-      const [rows, previous] = await Promise.all([openLines(), days ? openLines(earlier).catch(() => null) : null]);
+        const [rows, previous] = await Promise.all([openLines(), days ? openLines(earlier).catch(() => null) : null]);
         const delta = rows.length - (previous?.length ?? 0);
         return metric("Uninvoiced order lines", rows.length, GRNI_ROUTE, grni, { basis: GRNI_BASIS,
           comparison: previous ? { label: `${delta > 0 ? "+" : ""}${delta} vs ${dateText(earlier, true)}`,
-            latest: rows.length, previous: previous.length, params: { ...grni, as_of: earlier } } : null });
+            week: days === 7, latest: rows.length, previous: previous.length, params: { ...grni, as_of: earlier } } : null });
       }),
-      blocked: block("Blocked invoices to resolve", async () => {
-        const [rows, cases] = await Promise.all([blocked(), get("/api/exceptions?kind=invoice").catch(() => null)]);
-        const owners = new Map((cases?.rows || []).map((row) => [row.ref, row.case?.assignee_name || row.owner]));
-        return list({
-          title: "Blocked invoices to resolve", sub: COMPANY, headers: ["Invoice", "Supplier", "Block reason", "Due", "Owner", "Incl. GST"],
-          route: "invoices", params: held, none: "No blocked invoices",
-          rows: [...rows].sort((a, b) => byDate(a.due_date, b.due_date) || byID(a.id, b.id)).map((row) => ({
-            cells: [row.id, row.supplier, row.block === "duplicate" ? describe("Duplicate", row.reason)
-              : row.reason || INVOICE_REASONS[row.block] || words(row.block),
-              row.due_date ? describe(dateText(row.due_date, true), row.due_date < today ? "Overdue" : row.due_date === today ? "Due today" : "") : "Undated",
-              owners.get(row.id) || "Accounts payable triage", { num: money(row.total) }],
-            params: { id: row.id }, action: "Review invoice block", label: `Review invoice block ${row.id}`,
-          })),
-        });
+      blocked: source("Blocked invoices to resolve", INVOICE_READ, async () => {
+        const [rows, exceptions] = await Promise.all([blocked(), get("/api/exceptions?kind=invoice").catch(() => null)]);
+        const cases = new Map((exceptions?.rows || []).map((row) => [row.ref, row]));
+        return {
+          title: "Blocked invoices to resolve", route: "invoices", params: held, none: "No blocked invoices",
+          rows: rows.map((row) => {
+            const entry = cases.get(row.id);
+            const due = byDate(row.due_date, dayOf(entry?.case?.due_at)) <= 0 ? row.due_date : entry.case.due_at;
+            const badge = INVOICE_REASONS[row.block] || words(row.block) || "Blocked";
+            return {
+              record: row.id, item: describe(row.supplier, money(row.total)), badge, tone: "danger",
+              reason: row.reason || badge, owner: entry?.case?.assignee_name || entry?.owner || "Accounts payable triage",
+              due, overdue: entry?.case?.overdue, since: entry?.since,
+              ageDays: entry?.age_days, ageUnit: "working day", params: { id: row.id }, action: "Review invoice block",
+            };
+          }),
+        };
       }),
-      drafts: block("Invoice drafts to check", async () => {
-        const received = (row) => row.received_on || row.created_at;
-        return list({
-          title: "Invoice drafts to check", sub: COMPANY, headers: ["Supplier", "Invoice reference", "Received", "Extraction review"],
-          route: "invoices", params: drafts, none: "No invoice drafts awaiting review",
-          rows: [...await pendingDrafts()].sort((a, b) => byDate(received(a), received(b)) || byID(a.id, b.id)).map((row) => ({
-            cells: [row.supplier || "Unknown supplier", row.number || row.filename, dateText(received(row), true),
-              describe(row.path === "model" ? "AI extraction" : row.path === "qr" ? "QR extraction" : "Manual review", words(row.source),
-                row.problems?.[0] || (row.path === "model" && row.confidence != null ? `${Number(row.confidence).toLocaleString("en-IN", { style: "percent", maximumFractionDigits: 1 })} confidence` : ""))],
-            params: { draftId: row.id }, action: "Review draft", label: `Review draft ${row.number || row.id}`,
-          })),
-        });
-      }),
-      receipts: block("Receipts awaiting invoices", async () => list({
-        title: "Receipts awaiting invoices", sub: `${GRNI_BASIS} · before tax`,
-        headers: ["Order line", "Supplier", "Item", "Open since", "Age", "Uninvoiced"],
-        route: GRNI_ROUTE, params: grni, none: "No order lines with uninvoiced value",
-        rows: [...await openLines()].sort((a, b) => byDate(a.since, b.since) || byID(a.po_no, b.po_no) || a.line_no - b.line_no)
-          .map((row) => ({
-            cells: [`${row.po_no} / ${row.line_no}`, row.supplier, row.description || row.item_code,
-              dateText(row.since, true), row.age_days == null ? "Undated" : plural(row.age_days, "day"), { num: money(row.not_invoiced) }],
-            params: { supplier: row.supplier_code, po_no: row.po_no, line_no: row.line_no },
-            action: "Review GRNI", label: `Review GRNI on ${row.po_no}, line ${row.line_no}`,
-          })),
+      drafts: source("Invoice drafts to check", DRAFT_READ, async () => ({
+        route: "invoices", params: drafts, none: "No invoice drafts awaiting review",
+        rows: (await pendingDrafts()).map((row) => ({
+          record: row.number || row.filename || `Draft ${row.id}`, item: row.supplier || "Unknown supplier",
+          badge: row.path === "model" ? "AI extraction" : row.path === "qr" ? "QR extraction" : "Manual review", tone: "info",
+          reason: describe(words(row.source), row.problems?.[0] ||
+            (row.path === "model" && row.confidence != null ? `${Number(row.confidence).toLocaleString("en-IN", { style: "percent", maximumFractionDigits: 1 })} confidence` : "")),
+          owner: "Accounts payable", since: row.received_on || row.created_at, params: { draftId: row.id }, action: "Review draft",
+        })),
       })),
-      reasons: block("Invoice blocks by reason", async () => {
+      match: source("Invoices to check", ["invoice.match"], async () => ({
+        route: "invoices", params: match, none: "No invoices to check",
+        rows: (await toCheck()).map((row) => ({
+          record: row.id, item: describe(row.supplier, money(row.total)), badge: words(row.status), tone: "info",
+          reason: row.kind === "non_po" ? "Bill without a purchase order" : "Check invoice against the order and receipt",
+          owner: row.status === "awaiting_authorisation" ? "Cost centre authoriser"
+            : row.status === "awaiting_approval" ? "Invoice approver" : "Accounts payable",
+          due: row.due_date, since: row.date, params: { id: row.id }, action: "Open invoice",
+        })),
+      })),
+      receipts: source("Receipts awaiting invoices", ["invoice.view"], async () => ({
+        route: GRNI_ROUTE, params: grni, none: "No order lines with uninvoiced value",
+        rows: (await openLines()).map((row) => ({
+          record: `${row.po_no} / ${row.line_no}`, item: describe(row.description || row.item_code, row.supplier),
+          badge: "Receipt uninvoiced", tone: "info", reason: `${money(row.not_invoiced)} before tax awaiting an invoice`,
+          owner: "Accounts payable", ageDays: row.age_days, since: row.since,
+          params: { supplier: row.supplier_code, po_no: row.po_no, line_no: row.line_no }, action: "Review GRNI",
+        })),
+      })),
+      reasons: source("Invoice blocks by reason", INVOICE_READ, async () => {
         const rows = await blocked();
         const byReason = new Map();
         await details(rows, async (row) => {
@@ -569,37 +590,26 @@
             byReason.get(reason)[segment] += 1;
           }
         });
-        return stateCard("Invoice blocks by reason", `<p class="cell-muted">Counts by reason and due date. One invoice can have several reasons.</p>
-          ${invoiceReasonsChart(byReason, held, tools)}`, "invoices", held);
+        return invoiceReasonsChart(byReason, held);
       }),
-      age: block("Uninvoiced receipts by age", async () =>
-        stateCard("Uninvoiced receipts by age", grniAgeChart(await openLines(), grni, tools), GRNI_ROUTE, grni)),
-      gst: block("GSTR-2B exceptions", () => gstExceptions(tools)),
+      age: source("Uninvoiced receipts by age", ["invoice.view"], async () => grniAgeChart(await openLines(), grni)),
+      gst: source("GSTR-2B exceptions", ["gst.reconcile"], () => gstExceptions(tools)),
     };
   }
 
-
   const PAYMENT_READ = ["payment.view", "payment.approve"];
   const FINANCE_LAYOUT = {
-    desktop: [
-      ["kpi-overdue", 3, PAYMENT_READ], ["kpi-through", 3, PAYMENT_READ], ["kpi-runs", 3, PAYMENT_READ],
-      ["kpi-bank", 3, ["supplier.verify_bank"]],
-      ["runs", 7, PAYMENT_READ], ["bank", 5, ["supplier.verify_bank"]],
-      ["cash", 7, PAYMENT_READ], ["budget", 5, ["budget.view"]],
-      ["over", 7, ["budget.view"]], ["close", 5, ["payment.view"]],
-    ],
-    phone: ["runs", "bank", "kpi-overdue", "kpi-through", "kpi-runs", "kpi-bank", "over", "close", "cash", "budget"],
+    tiles: [["kpi-overdue", "attention"], ["kpi-through", "orders"], ["kpi-runs", "quotes"], ["kpi-bank", "source"]],
+    work: [["runs", "Runs"], ["bank", "Bank details"], ["over", "Budget overages"], ["close", "Close"]],
+    charts: ["cash", "budget"],
+    support: ["over", "close"],
   };
   const CASH_LABELS = ["Micro and small supplier invoices", "Other invoices", "Advances"];
   const CASH_SERIES = ["msme", "other", "advance"];
-  const CASH_COLORS = ["var(--color-primary)", "var(--color-info)", "var(--color-warning)"];
-  const BUDGET_LABELS = ["Actual", "Remaining open commitment", "Budget"];
-  const BUDGET_COLORS = ["var(--color-primary)", "var(--color-info)", "var(--color-text)"];
   const CASH_WINDOW = 120;
-
-  function scale(value, max, range) {
-    return max > 0n ? Number(value * BigInt(range * 100) / max) / 100 : 0;
-  }
+  const BANK_READ = ["supplier.verify_bank"];
+  const BUDGET_READ = ["budget.view"];
+  const CLOSE_READ = ["payment.view"];
 
   function dueBuckets(rows, run) {
     const dated = Array.from({ length: 7 }, (_, i) => shift(run, i));
@@ -617,36 +627,25 @@
     });
   }
 
-  function cashChart(buckets, route, params, tools) {
-    const max = buckets.reduce((largest, row) => row.total > largest ? row.total : largest, 0n);
-    const filter = (row, series) => ({
-      ...params, pay_bucket: row.key, pay_by: isDate(row.key) ? row.key : undefined,
-      segment: series === undefined ? undefined : CASH_SERIES[series],
-    });
-    const chart = buckets.map((row, index) => {
-      const x = 32 + index * 62;
-      const name = `<text x="${x + 20}" y="156" text-anchor="middle" font-size="10">${esc(row.label)}</text>`;
-      let y = 133;
-      return name + row.parts.map((value, series) => {
-        const height = value > 0n ? Math.max(1, scale(value, max, 115)) : 0;
-        y -= height;
-        return height > 0 ? tools.mark(`${row.label}, ${CASH_LABELS[series]}, ${inr(value)} net payable`, route, filter(row, series),
-          rect(x, y, 40, height, CASH_COLORS[series])) : "";
-      }).join("");
-    }).join("");
-    const table = buckets.map((row) => [
-      tools.link(row.label, route, filter(row)),
-      ...row.parts.map((amount, series) => tools.link(inr(amount), route, filter(row, series))),
-      tools.link(inr(row.total), route, filter(row)),
-    ]);
-    return `${legend(CASH_LABELS, CASH_COLORS, (name, i) =>
-      tools.link(name, route, { ...params, pay_bucket: "through", due_through: shift(params.on, 6), segment: CASH_SERIES[i] }))}
-      <div class="money-chart money-scroll-chart"><svg role="group" aria-label="Eligible net payable by payment date in rupees" viewBox="0 0 656 164">
-        <line class="money-chart-axis" x1="28" x2="649" y1="133" y2="133"></line>
-        <text x="4" y="135" font-size="10">₹0</text>${chart}
-      </svg></div>
-      <p class="cell-muted">Company-wide. Current eligible balances at the selected run date. Later covers the rest of the ${CASH_WINDOW}-day preview.</p>
-      ${tools.chartTable(["Pay-by date", ...CASH_LABELS, "Net payable"], table)}`;
+  function cashChart(buckets, route, params) {
+    const available = buckets.filter((row) => row.inWeek).reduce((sum, row) => sum + row.total, 0n);
+    const later = buckets.find((row) => row.key === "later").total;
+    return {
+      title: "Cash due by payment date", route, params, axis: "Net payable (INR)",
+      description: `${inr(available)} due through the selected week · ${inr(later)} later in the ${CASH_WINDOW}-day preview.`,
+      series: [{ key: "all", label: "All eligible balances" }, ...CASH_SERIES.map((key, index) => ({ key, label: CASH_LABELS[index] }))],
+      extraLink: { label: "Open this week's list", params: (key) => key === "all" ? null :
+        { ...params, pay_bucket: "through", due_through: shift(params.on, 6), segment: key } },
+      points: (key) => buckets.map((row) => {
+        const index = CASH_SERIES.indexOf(key);
+        const amount = index < 0 ? row.total : row.parts[index];
+        return {
+          label: row.label, fullLabel: describe(row.label, CASH_LABELS[index]), size: Number(amount < 0n ? -amount : amount) / 100,
+          text: inr(amount), tone: row.key === "overdue" ? "danger" : undefined,
+          params: { pay_bucket: row.key, pay_by: isDate(row.key) ? row.key : undefined, segment: index < 0 ? undefined : key },
+        };
+      }),
+    };
   }
 
   function runAction(run, tools) {
@@ -669,56 +668,40 @@
     return null;
   }
 
-  function budgetChart(rows, dimension, params, tools) {
+  function budgetChart(rows, dimension, params, range) {
     const grouped = new Map();
     for (const row of rows) {
       const code = row[dimension];
-      if (!grouped.has(code)) grouped.set(code, { code, label: row.cost_centre_name || code, actual: 0n, open: 0n, budget: 0n });
+      if (!grouped.has(code)) grouped.set(code, { code, label: row.cost_centre_name || code, actual: 0n, commitment: 0n, budget: 0n });
       const group = grouped.get(code);
       group.actual += paise(row.spent);
-      group.open += paise(row.committed);
+      group.commitment += paise(row.committed);
       group.budget += paise(row.budget);
     }
-    const ranked = [...grouped.values()].map((row) => ({ ...row, over: row.actual + row.open - row.budget }))
-      .sort((a, b) => byAmount(b.over, a.over) || byID(a.code, b.code)).slice(0, 5);
-    if (!ranked.length) return tools.empty("No budgets in this scope");
-    const variance = (row) => row.over > 0n ? `${inr(row.over)} over` : `${inr(-row.over)} left`;
-    const amounts = ranked.flatMap((row) => [row.actual, row.actual + row.open, row.budget]);
-    const high = amounts.reduce((a, b) => b > a ? b : a, 0n);
-    const low = amounts.reduce((a, b) => b < a ? b : a, 0n);
-    const x = (amount) => 2 + scale(amount - low, high - low, 294);
-    const target = (row, part) => ({ ...params, [dimension]: row.code, component: part });
-    const route = "budgets-period-close/budgets";
-    const rowBars = ranked.map((row) => {
-      const parts = [
-        [row.actual, 0n, row.actual, "actual"], [row.open, row.actual, row.actual + row.open, "commitment"],
-        [row.budget, row.budget, row.budget, "budget"],
-      ];
-      const bars = parts.map(([amount, start, end, key], i) => {
-        const a = x(start);
-        const b = x(end);
-        const shape = i === 2 ? rect(a - 1.4, 1, 2.8, 18, BUDGET_COLORS[i]) :
-          rect(Math.min(a, b), 4, Math.abs(b - a), 12, BUDGET_COLORS[i]);
-        return amount || i === 2 ? tools.mark(`${row.label}, ${BUDGET_LABELS[i]}, ${inr(amount)}`, route, target(row, key), shape) : "";
-      }).join("");
-      return `<div class="money-chart-row"><div>${tools.link(row.label, route, target(row))} · ${tools.link(variance(row), route, target(row))}</div>
-        <svg role="group" aria-label="${esc(row.label)}" viewBox="0 0 300 20" preserveAspectRatio="none">
-          <line class="money-chart-axis" x1="${x(0n)}" x2="${x(0n)}" y1="0" y2="20"></line>${bars}
-        </svg></div>`;
-    }).join("");
-    const components = ["actual", "commitment", "budget"];
-    return `${legend(BUDGET_LABELS, BUDGET_COLORS, (name, i) => tools.link(name, route, {
-      ...params, [dimension === "location" ? "locations" : "cost_centres"]: ranked.map((row) => row.code).join(","), component: components[i],
-    }))}
-      <div class="money-chart">${rowBars}</div><p class="cell-muted">Shared INR scale · zero baseline</p>
-      ${tools.chartTable([dimension === "location" ? "Site" : "Cost centre", ...BUDGET_LABELS, "Budget position"],
-        ranked.map((row) => [tools.link(row.label, route, target(row)), tools.link(inr(row.actual), route, target(row, "actual")),
-          tools.link(inr(row.open), route, target(row, "commitment")), tools.link(inr(row.budget), route, target(row, "budget")),
-          tools.link(variance(row), route, target(row))]))}`;
+    const ranked = [...grouped.values()].map((row) => ({
+      ...row, used: row.actual + row.commitment, over: row.actual + row.commitment - row.budget,
+    })).sort((a, b) => byAmount(b.over, a.over) || byID(a.code, b.code)).slice(0, 5);
+    const series = [["used", "Actual and commitments"], ["actual", "Actual"], ["commitment", "Open commitment"], ["budget", "Budget"]];
+    const nearest = ranked[0];
+    const position = (row) => row.over > 0n ? `${inr(row.over)} over budget` : `${inr(-row.over)} left`;
+    return {
+      title: "Budget utilisation", route: "budgets-period-close/budgets", params, axis: "INR",
+      description: nearest ? `${nearest.label} has ${position(nearest)} · ${range}.` : range,
+      none: "No budgets in this scope",
+      series: series.map(([key, label]) => ({ key, label })),
+      extraLink: { label: "Open this component", params: (key) => key === "used" ? null : {
+        ...params, [dimension === "location" ? "locations" : "cost_centres"]: ranked.map((row) => row.code).join(","), component: key,
+      } },
+      points: (key) => ranked.map((row) => ({
+        label: row.label, fullLabel: describe(row.label, position(row)), size: Number(row[key] < 0n ? -row[key] : row[key]) / 100,
+        text: inr(row[key]), tone: key === "used" && row.over > 0n ? "danger" : undefined,
+        params: { [dimension]: row.code, component: key === "used" ? undefined : key },
+      })),
+    };
   }
 
   function financeBlocks(tools) {
-    const { get, today, locations, plantParams, allowed, runDate, dimension, month, list, metric, stateCard } = tools;
+    const { get, today, locations, plantParams, allowed, runDate, dimension, month } = tools;
     const through = shift(runDate, 6);
     const due = { on: runDate, window: CASH_WINDOW, sort: "pay_by", eligibility: "eligible" };
     const dueRoute = allowed("payment.propose") ? "payments/due" : "payments";
@@ -755,148 +738,151 @@
     };
 
     return {
-      "kpi-overdue": block("Overdue net payable", async () => {
+      "kpi-overdue": source("Overdue net payable", PAYMENT_READ, async () => {
         const amounts = await paymentBuckets();
         return metric("Overdue net payable", inr(amounts[0].total), dueRoute, { ...due, pay_bucket: "overdue" },
           { basis: "Current eligible balances with pay-by before the run date" });
       }),
-      "kpi-through": block(`Net payable through ${dateText(through, true)}`, async () => {
+      "kpi-through": source(`Net payable through ${dateText(through, true)}`, PAYMENT_READ, async () => {
         const amounts = await paymentBuckets();
         const total = amounts.filter((row) => row.inWeek).reduce((sum, row) => sum + row.total, 0n);
         return metric(`Net payable through ${dateText(through, true)}`, inr(total), dueRoute,
           { ...due, pay_bucket: "through", due_through: through }, { basis: "Current eligible balances · includes overdue and advances" });
       }),
-      "kpi-runs": block("Payment runs needing action", async () =>
+      "kpi-runs": source("Payment runs needing action", PAYMENT_READ, async () =>
         metric("Payment runs needing action", (await actionable()).length, runRoute, runParams,
           { basis: "Waiting for approval, bank file or settlement" })),
-      "kpi-bank": block("Bank details awaiting verification", async () =>
+      "kpi-bank": source("Bank details awaiting verification", BANK_READ, async () =>
         metric("Bank details awaiting verification", (await pendingBank()).length, bankRoute, bankParams,
           { basis: "Pending supplier bank submissions" })),
-      runs: block("Payment runs needing action", async () => {
-        const eligible = await actionable();
-        return list({
-          title: "Payment runs needing action", sub: "Company-wide · approval, bank file and settlement",
-          headers: ["Run", "Date", "Net payable", "State", "Current owner", "Next step"],
-          route: runRoute, params: runParams, none: "No runs waiting for approval, bank file or settlement",
-          rows: [...eligible].sort((a, b) => byDate(a.run.run_date, b.run.run_date) || byID(a.run.id, b.run.id)).map(({ run, step }) => ({
-            cells: [run.id, dateText(run.run_date, true), { num: money(run.total) }, step.state, step.owner, step.next],
-            params: { id: run.id, step: step.next }, action: "Open run step", label: `Open run step for ${run.id}`,
-          })),
-        });
-      }),
-      bank: block("Bank details awaiting verification", async () => list({
-        title: "Bank details awaiting verification", sub: "Pending supplier bank submissions",
-        headers: ["Supplier", "Account", "Submitted", "Evidence", "Owner"],
-        route: bankRoute, params: bankParams, none: "No pending supplier bank submissions",
-        rows: (await pendingBank()).map((row) => ({
-          cells: [row.name, row.account_mask, stamp(row.submitted_at), row.evidence_id ? "Attached" : "Awaiting evidence", "Finance"],
-          params: { id: row.id, candidate_id: row.candidate_id }, action: "Open supplier bank details",
-          label: `Open bank details for ${row.name}`,
+      runs: source("Payment runs needing action", PAYMENT_READ, async () => ({
+        route: runRoute, params: runParams, none: "No runs waiting for approval, bank file or settlement",
+        rows: (await actionable()).map(({ run, step }) => ({
+          record: run.id, item: money(run.total), badge: step.state, tone: "info",
+          reason: step.next, owner: step.owner, due: run.run_date, dueLabel: "Run",
+          params: { id: run.id, step: step.next }, action: "Open run step",
         })),
       })),
-      cash: block("Cash due by payment date", async () =>
-        stateCard("Cash due by payment date", cashChart(await paymentBuckets(), dueRoute, due, tools), dueRoute, due)),
-      budget: block("Budget utilisation", async () => {
+      bank: source("Bank details awaiting verification", BANK_READ, async () => ({
+        route: bankRoute, params: bankParams, none: "No pending supplier bank submissions",
+        rows: (await pendingBank()).map((row) => ({
+          record: row.id, item: describe(row.name, row.account_mask), badge: "Bank verification", tone: "info",
+          reason: row.evidence_id ? "Verification evidence attached" : "Awaiting evidence", owner: "Finance", since: row.submitted_at,
+          params: { id: row.id, candidate_id: row.candidate_id }, action: "Open supplier bank details",
+        })),
+      })),
+      cash: source("Cash due by payment date", PAYMENT_READ, async () => cashChart(await paymentBuckets(), dueRoute, due)),
+      budget: source("Budget utilisation", BUDGET_READ, async () => {
         const { rows, params, range } = await budgets();
-        return UI.card({ title: "Budget utilisation", sub: esc(range), body: budgetChart(rows, dimension, params, tools),
-          actions: tools.link("View all", budgetRoute, params, "btn btn-sm") });
+        return budgetChart(rows, dimension, params, range);
       }),
-      over: block("Budgets over limit", async () => {
+      over: source("Budgets over limit", BUDGET_READ, async () => {
         const { rows, params, range } = await budgets();
         const ranked = rows.map((row) => ({ row, over: -paise(row.left) }))
           .sort((a, b) => byAmount(b.over, a.over) || byID(a.row[dimension], b.row[dimension]) || byID(a.row.gl_code, b.row.gl_code));
         const over = ranked.filter((entry) => entry.row.over);
-        return list({
+        return {
           title: over.length ? "Budgets over limit" : "Budget headroom",
-          sub: describe(range, over.length ? "" : "No budgets over limit · smallest balances first"),
-          headers: [dimension === "location" ? "Site" : "Cost centre", "Account", "Actual", "Open commitment", "Budget", over.length ? "Overage" : "Remaining"],
-          route: budgetRoute, params: { ...params, filter: over.length ? "over_limit" : "headroom" }, none: "No budgets in this scope",
+          description: describe(range, over.length ? "" : "No budgets over limit · smallest balances first"),
+          route: budgetRoute, params: { ...params, filter: over.length ? "over_limit" : "headroom" }, none: "No budgets over limit",
+          emptyPreview: "No budgets in this scope",
           rows: (over.length ? over : ranked).map(({ row, over: variance }) => ({
-            cells: [row.cost_centre_name || row[dimension], row.gl_code, { num: money(row.spent) }, { num: money(row.committed) },
-              { num: money(row.budget) }, { num: inr(over.length ? variance : -variance) }],
+            record: row.gl_code, item: row.cost_centre_name || row[dimension],
+            badge: over.length ? `${inr(variance)} over` : `${inr(-variance)} left`, tone: over.length ? "danger" : "info", work: Boolean(over.length),
+            reason: describe(`${money(row.spent)} actual`, `${money(row.committed)} committed`, `${money(row.budget)} budget`), owner: "Finance",
             params: { [dimension]: row[dimension], gl_code: row.gl_code }, action: "Review budget variance",
-            label: `Review budget variance for ${row[dimension]}, ${row.gl_code}`,
           })),
-        });
+        };
       }),
-      close: block("Period close status", async () => {
+      close: source("Period close status", CLOSE_READ, async () => {
         const data = await get("/api/close/periods");
         const priority = { open: 0, future: 1, locked: 2, closed: 3 };
         const rows = data.periods.filter((row) => row.period <= month).sort((a, b) =>
           priority[a.status] - priority[b.status] || byID(b.period, a.period));
-        return list({
-          title: "Period close status", sub: `Company-wide · FY ${data.fy} · through ${month}`,
-          headers: ["Fiscal period", "Stage", "Next step or lock", "GRNI at close"],
-          limit: 4, route: "budgets-period-close/period-close", params: { tab: "month", fy: data.fy, through: month },
-          none: "No periods in this fiscal year",
+        return {
+          title: "Period close status", description: `Company-wide · FY ${data.fy} · through ${month}`,
+          route: "budgets-period-close/period-close", params: { tab: "month", fy: data.fy, through: month },
+          none: "No periods ready to close", emptyPreview: "No periods in this fiscal year",
           rows: rows.map((row) => ({
-            cells: [row.label, row.status === "future" ? "Month in progress" : row.status === "locked" ? "Budget locked" : words(row.status),
-              row.status === "future" ? "Wait for month end" : row.period === data.can_lock ? "Finance can close"
-                : row.locked_at ? describe(row.locked_by && `Locked by ${row.locked_by}`, stamp(row.locked_at)) : "Review period close",
-              { num: row.grni_total == null ? "Open balance not frozen" : money(row.grni_total) }],
-            params: { period: row.period }, action: "Open period close", label: `Open period close for ${row.label || row.period}`,
+            record: row.label, item: row.grni_total == null ? "Open balance not frozen" : `GRNI ${money(row.grni_total)}`,
+            badge: row.status === "future" ? "Month in progress" : row.status === "locked" ? "Budget locked" : words(row.status),
+            tone: row.status === "open" ? "warning" : row.status === "closed" ? "success" : "info",
+            work: row.period === data.can_lock,
+            reason: row.status === "future" ? "Wait for month end" : row.period === data.can_lock ? "Finance can close"
+              : row.locked_at ? describe(row.locked_by && `Locked by ${row.locked_by}`, stamp(row.locked_at)) : "Review period close",
+            owner: "Finance", time: row.locked_at ? dateText(dayOf(row.locked_at), true) : "",
+            params: { period: row.period }, action: "Open period close",
           })),
-        });
+        };
       }),
     };
   }
-
 
   const ERP_READ = ["admin.erp"];
   const JOB_READ = ["audit.view"];
   const READY_READ = ["admin.users", "admin.rules", "admin.settings", "audit.view"];
   const ADMIN_LAYOUT = {
-    desktop: [
-      ["kpi-feeds", 3, ERP_READ], ["kpi-jobs", 3, JOB_READ], ["kpi-refused", 3, ERP_READ], ["kpi-ready", 3, READY_READ],
-      ["feeds", 7, ERP_READ], ["jobs", 5, JOB_READ],
-      ["latest", 5, ERP_READ], ["history", 7, ERP_READ],
-      ["readiness", 12, READY_READ],
-    ],
-    phone: ["feeds", "jobs", "readiness", "kpi-feeds", "kpi-jobs", "kpi-refused", "kpi-ready", "latest", "history"],
+    tiles: [["kpi-feeds", "attention"], ["kpi-jobs", "source"], ["kpi-refused", "orders"], ["kpi-ready", "quotes"]],
+    work: [["feeds", "Feeds"], ["jobs", "Failed jobs"], ["readiness", "Readiness"]],
+    charts: ["feedChart", "history"],
+    support: ["latest"],
   };
 
   function outcome(run) {
-    const refused = run.outcome_counts.rejected;
-    if (!run.finished_at) return { label: run.status ? words(run.status) : "In progress", color: "var(--color-surface-muted)" };
+    if (!run.finished_at) return { label: words(run.status) || "In progress", tone: "info" };
     if (run.status === "complete") {
-      if (refused === 0) return { label: "Succeeded", color: "var(--color-success-soft)" };
-      return { label: "Completed with refusals", color: "var(--color-warning-soft)" };
+      if (run.outcome_counts.rejected === 0) return { label: "Succeeded", tone: "success" };
+      return { label: "Completed with refusals", tone: "warning" };
     }
-    if (run.status === "failed") return { label: "Failed", color: "var(--color-danger-soft)" };
-    if (run.status === "partial") return { label: "Partial", color: "var(--color-warning-soft)" };
-    return { label: words(run.status), color: "var(--color-surface-muted)" };
+    if (run.status === "failed") return { label: "Failed", tone: "danger" };
+    if (run.status === "partial") return { label: "Partial", tone: "warning" };
+    return { label: words(run.status), tone: "neutral" };
   }
 
-  function syncHeat(connections, blocking, tools, route, params) {
-    if (!connections.length) return tools.empty("No connections configured");
+  function syncChart(connections, route, params) {
+    const hasIssue = (row) => ["failed", "partial"].includes(row.terminal[0]?.status);
     const shown = [...connections].sort((a, b) =>
-      Number(blocking.has(b.id)) - Number(blocking.has(a.id)) || byID(a.name, b.name) || byID(a.id, b.id)).slice(0, 5);
-    const groups = shown.map((connection) => {
-      const runs = connection.terminal.slice(0, 7).reverse();
-      const cells = [...Array(7 - runs.length).fill(null), ...runs];
-      const accessible = cells.map((run, index) => {
-        const x = 4 + 97 * index;
-        const shape = rect(x, 3, 91, 42, run ? outcome(run).color : "var(--color-surface-muted)");
-        const text = (y, value) => `<text class="money-heat-word" x="${x + 45.5}" y="${y}" text-anchor="middle" font-size="9">${esc(value)}</text>`;
-        if (!run) return { svg: shape + text(27, "No run"), table: "No run" };
-        const status = outcome(run).label;
-        const short = status === "Completed with refusals" ? "Refusals" : status;
-        const filter = { ...params, id: run.id, connection_id: connection.id };
-        const label = `Run ${run.id} · ${status} · ${stamp(run.finished_at)}`;
-        return {
-          svg: tools.mark(label, route, filter, shape + text(20, stamp(run.finished_at).replace(" IST", "")) + text(34, short)),
-          table: tools.link(label, route, filter),
-        };
-      });
-      return {
-        row: `<div><strong>${esc(connection.name)}</strong>
-          <svg role="group" aria-label="${esc(connection.name)}" viewBox="0 0 681 48">${accessible.map((cell) => cell.svg).join("")}</svg></div>`,
-        table: [esc(connection.name), ...accessible.map((cell) => cell.table)],
-      };
-    });
-    return `<p class="cell-muted">Up to seven finished runs per connection from its latest 50 attempts · oldest to newest · IST</p>
-      <div class="money-chart money-scroll-chart money-heat">${groups.map(({ row }) => row).join("")}</div>
-      ${tools.chartTable(["Connection", ...Array.from({ length: 7 }, (_, i) => `Run ${i + 1}`)], groups.map(({ table }) => table))}`;
+      Number(hasIssue(b)) - Number(hasIssue(a)) || byID(a.name, b.name) || byID(a.id, b.id)).slice(0, 5);
+    const series = shown.map((connection) => ({ key: String(connection.id), label: connection.name }));
+    const selected = (key) => shown.find(({ id }) => String(id) === key);
+    return {
+      title: "Recent sync outcomes", route, params, series, axis: "Refused rows",
+      description: (key) => {
+        const connection = selected(key);
+        const latest = connection?.terminal[0];
+        return latest ? `${connection.name} last finished run: ${outcome(latest).label} · ${plural(latest.outcome_counts.rejected, "refused row")}.`
+          : "Up to seven finished runs per connection.";
+      },
+      none: connections.length ? "No finished ERP sync runs" : "No ERP connections configured",
+      points: (key) => {
+        const connection = selected(key);
+        return (connection?.terminal.slice(0, 7).reverse() || []).map((run) => {
+          const { label, tone } = outcome(run);
+          return {
+            label: `Run ${run.id} · ${stamp(run.finished_at)}`, size: run.outcome_counts.rejected, tone,
+            text: `${label} · ${run.outcome_counts.rejected}`, params: { id: run.id, connection_id: connection.id },
+          };
+        });
+      },
+    };
+  }
+
+  const FEED_STATES = [
+    ["Update failed", "danger"], ["No data received", "info"], ["Update overdue", "danger"], ["Current", "success"],
+  ];
+
+  function feedChart({ conns, rows }, route, params) {
+    const issues = rows.filter((row) => row.rank < 3).length;
+    return {
+      title: "ERP feeds by status", route, params, axis: "Feeds",
+      description: issues ? `${plural(issues, "feed")} ${issues === 1 ? "needs" : "need"} attention across the selected connections.`
+        : "Shows feeds with sync activity or a revised freshness policy.",
+      none: conns.length ? "No feed observations reported" : "No ERP connections configured",
+      points: () => rows.length ? FEED_STATES.map(([label, tone], index) => ({
+        label, tone, size: rows.filter((row) => row.rank === index).length,
+        params: { filter: index === 3 ? "" : "attention", state: label },
+      })) : [],
+    };
   }
 
   function feedRows(connection, feeds) {
@@ -940,7 +926,7 @@
   }
 
   function adminBlocks(tools) {
-    const { get, today, connection, metric, list, empty, stateCard, setConnections, showStage, showExternalFreshness } = tools;
+    const { get, today, connection, setConnections, showStage, showExternalFreshness } = tools;
     const syncRoute = "integrations/erp";
     const jobRoute = "audit-jobs/failed-jobs";
     const readyRoute = "configuration/setup";
@@ -985,83 +971,81 @@
     });
 
     return {
-      "kpi-feeds": block("Feeds needing attention", async () => {
+      "kpi-feeds": source("Feeds needing attention", ERP_READ, async () => {
         const { conns, rows } = await feeds();
         return metric("Feeds needing attention", rows.filter((row) => row.rank < 3).length, syncRoute, feedParams,
           { basis: conns.length ? "Feeds with sync activity or a revised freshness policy" : "No ERP connections configured" });
       }),
-      "kpi-jobs": block("Open failed jobs", async () =>
+      "kpi-jobs": source("Open failed jobs", JOB_READ, async () =>
         metric("Open failed jobs", (await jobs()).length, jobRoute, jobsParams, { basis: "Unresolved background job cases" })),
-      "kpi-refused": block(connection ? "Refused rows in latest run" : "Refused rows in latest runs", async () => {
+      "kpi-refused": source(connection ? "Refused rows in latest run" : "Refused rows in latest runs", ERP_READ, async () => {
         const { current, finished, drill, comparison } = refusalComparison(await runs(), syncParams);
         return metric(connection ? "Refused rows in latest run" : "Refused rows in latest runs", current, syncRoute, drill,
           { comparison, basis: finished ? "Latest finished run per connection that has one" : "No finished ERP sync runs" });
       }),
-      "kpi-ready": block("Readiness blockers", async () => {
+      "kpi-ready": source("Readiness blockers", READY_READ, async () => {
         const { stage, checks, blockers } = await readiness();
         return metric("Readiness blockers", blockers.length, readyRoute, { stage, filter: "blockers" },
           { basis: `${words(stage)} · ${plural(checks.length, "check")} reported` });
       }),
-      feeds: block("Data feeds needing attention", async () => {
+      feeds: source("Data feed status", ERP_READ, async () => {
         const { conns, rows } = await feeds();
-        const issues = rows.filter((row) => row.rank < 3);
-        return list({
-          title: issues.length ? "Data feeds needing attention" : "Data feed status",
-          sub: conns.length ? "Feeds with sync activity or a revised freshness policy · issues first" : "",
-          headers: ["Dataset", "Connection", "Last successful refresh", "Threshold", "State"],
-          route: syncRoute, params: { ...feedParams, filter: issues.length ? "attention" : "" },
+        const issues = rows.some((row) => row.rank < 3);
+        return {
+          route: syncRoute, params: { ...feedParams, filter: issues ? "attention" : "" },
           none: conns.length ? "No feed observations reported" : "No ERP connections configured",
           rows: rows.map((row) => ({
-            cells: [words(row.label || row.entity), row.connection.name, row.last_synced_at ? stamp(row.last_synced_at) : "No successful sync",
-              { num: `${row.threshold_hours} h` }, describe(row.state, row.details)],
-            params: { connection_id: row.connection.id, entity: row.entity, state: row.state },
-            action: "Inspect feed", label: `Inspect ${row.label || row.entity} on ${row.connection.name}`,
+            record: words(row.label || row.entity), item: row.connection.name, badge: row.state,
+            tone: FEED_STATES[row.rank][1], overdue: row.stale, since: row.ageFrom, contextOnly: row.rank === 3,
+            reason: describe(row.details || (row.last_synced_at ? `Last successful sync ${stamp(row.last_synced_at)}` : "No successful sync"),
+              `${row.threshold_hours} h threshold`), owner: "Administrator",
+            params: { connection_id: row.connection.id, entity: row.entity, state: row.state }, action: "Inspect feed",
           })),
-        });
+        };
       }),
-      jobs: block("Failed jobs to review", async () => list({
-        title: "Failed jobs to review", headers: ["Job", "Error summary", "Age", "Owner"],
+      jobs: source("Failed jobs to review", JOB_READ, async () => ({
         route: jobRoute, params: jobsParams, none: "No unresolved failed jobs",
         rows: (await jobs()).map((row) => ({
-          cells: [row.ref, row.reason, { num: plural(row.age_days, "working day") }, row.case?.assignee_name || row.owner],
-          params: { taskId: row.task_id, ref: row.ref }, action: "Review job", label: `Review job ${row.ref}`,
+          record: row.ref, badge: "Failed job", tone: "danger", reason: row.reason,
+          owner: row.case?.assignee_name || row.owner, due: row.case?.due_at, overdue: row.case?.overdue,
+          ageDays: row.age_days, ageUnit: "working day", since: row.since,
+          params: { taskId: row.task_id, ref: row.ref }, action: "Review job",
         })),
       })),
-      latest: block("Latest sync result", async () => {
+      latest: source("Latest sync result", ERP_READ, async () => {
         const latest = (await runs()).map((conn) => {
           const run = conn.runs[0];
           const previousSuccess = conn.terminal.find((item) => item.status === "complete" && item.outcome_counts?.rejected === 0);
-          const last = previousSuccess?.finished_at;
-          return { run, last, conn };
+          return { run, last: previousSuccess?.finished_at, conn };
         }).sort((a, b) => (b.run?.started_at || "").localeCompare(a.run?.started_at || "") || byID(b.run?.id || 0, a.run?.id || 0));
-        return list({
-          title: "Latest sync result", headers: ["Connection", "Run", "Time", "Outcome", "Refused", "Last success"],
-          route: syncRoute, params: syncParams, limit: connection ? 1 : 5, none: "No ERP connections configured",
-          rows: latest.map(({ run, last, conn }) => ({
-            cells: [conn.name, run?.id, stamp(run?.finished_at || run?.started_at), run ? outcome(run).label : "No sync attempts",
-              { num: run?.outcome_counts.rejected ?? 0 }, last && last === run?.finished_at ? "Same as this run" : stamp(last)],
-            params: { id: run?.id, connection_id: conn.id }, action: run ? "Open sync run" : "Open connection",
-          })),
-        });
+        return {
+          title: "Latest sync result", route: syncRoute, params: syncParams, none: "No ERP connections configured",
+          rows: latest.map(({ run, last, conn }) => {
+            const result = run ? outcome(run) : { label: "No sync attempts", tone: "neutral" };
+            return {
+              record: run ? `Run ${run.id}` : conn.name, item: run ? conn.name : "", badge: result.label, tone: result.tone,
+              reason: describe(plural(run?.outcome_counts.rejected ?? 0, "refused row"),
+                last ? (last === run?.finished_at ? "Latest success" : `Last success ${stamp(last)}`) : "No successful run"),
+              time: run ? stamp(run.finished_at || run.started_at) : "",
+              params: { id: run?.id, connection_id: conn.id }, action: run ? "Open sync run" : "Open connection",
+            };
+          }),
+        };
       }),
-      history: block("Recent sync outcomes", async () => {
-        const conns = await runs();
-        const blocking = new Set(conns.filter((conn) => conn.terminal.length && ["failed", "partial"].includes(conn.terminal[0].status)).map((conn) => conn.id));
-        return stateCard("Recent sync outcomes", syncHeat(conns, blocking, tools, syncRoute, syncParams), syncRoute, syncParams);
-      }),
-      readiness: block("Readiness blockers", async () => {
+      feedChart: source("ERP feeds by status", ERP_READ, async () => feedChart(await feeds(), syncRoute, feedParams)),
+      history: source("Recent sync outcomes", ERP_READ, async () => syncChart(await runs(), syncRoute, syncParams)),
+      readiness: source("Readiness checks", READY_READ, async () => {
         const { stage, checks, blockers } = await readiness();
         const rows = blockers.length ? blockers : [...checks].sort((a, b) => Number(a.ok) - Number(b.ok));
-        return list({
-          title: blockers.length ? "Readiness blockers" : "Readiness checks",
-          sub: describe(words(stage), blockers.length ? "" : "No readiness blockers"),
-          headers: ["Check", "Stage", "Result"],
+        return {
           route: readyRoute, params: { stage, filter: blockers.length ? "blockers" : "" }, none: "No readiness checks reported",
           rows: rows.map((row) => ({
-            cells: [row.title, words(row.group), row.ok ? "Passed" : row.problems.join(" · ")],
-            params: { check: row.code, group: row.group }, action: "Open setup check", label: `Open setup check ${row.title}`,
+            record: row.title, item: words(row.group), badge: row.ok ? "Passed" : words(row.severity),
+            reason: row.ok ? "Readiness check passed" : row.problems.join(" · "), owner: "Administrator",
+            tone: row.ok ? "success" : row.severity === "blocker" ? "danger" : "warning", contextOnly: row.ok,
+            params: { check: row.code, group: row.group }, action: "Open setup check",
           })),
-        });
+        };
       }),
     };
   }

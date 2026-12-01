@@ -98,7 +98,7 @@ const AutomatedReportView = (() => {
       current.push({ kind: work === "Closed short" ? "rfq_no_response" : listRow.waiting_to_send ? "rfq.send" : "award",
         kind_title: work, link: "#/rfqs/" + encodeURIComponent(doc.id), ref: doc.id, reason: doc.award_decision?.reason || work,
         next_step: work === "Closed short" ? "Review quotation coverage" : "Open quotation request",
-        owner: doc.award_decision?.approver_name || "Buyer", mine: false });
+        owner: doc.award_decision?.approver_name || "Buyer", due: work === "Ready to send" ? listRow.due_date : "", mine: false });
     }
     return { orders: linkedOrders, byRequest, current, locations: (orderList.data || []).map((row) => row.ship_to),
       ordersError: orderList.error || orders.error,
@@ -177,20 +177,6 @@ const AutomatedReportView = (() => {
     return `#/${route}${query.size ? `?${query}` : ""}`;
   }
 
-  function recordLink(row) {
-    const target = subjects[row.subject_type];
-    const label = `${row.subject_ref}${row.subject_type === "po" && row.subject_version ? ` · v${row.subject_version}` : ""}`;
-    return target
-      ? `<a class="doc-no" href="#/${target}/${encodeURIComponent(row.subject_ref)}">${esc(label)}</a>`
-      : esc(label);
-  }
-
-  function table(columns, rows, empty) {
-    if (!rows.length) return UI.emptyState({ title: empty, compact: true });
-    return `<div class="table-wrap"><table class="data-table"><thead><tr>${columns.map((label) => `<th scope="col">${label}</th>`).join("")}</tr></thead>
-      <tbody>${rows.map((cells) => `<tr data-report-row>${cells.map((cell) => `<td>${cell}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
-  }
-
   function issue(error, what) {
     if (error?.status === 403) return UI.noAccess({ what, error });
     return UI.errorState({ title: `Unable to load ${what}`, text: "Reload the page to try again." });
@@ -240,26 +226,112 @@ const AutomatedReportView = (() => {
       data-at="${esc(row.occurred_at)}" data-ref="${esc(row.subject_ref)}" aria-expanded="false">Why?</button><div hidden></div>`;
   }
 
-  function stopList(rows, trial) {
-    return table(["Case", "Plant", "Stopped step", "Reason", "First stop", "Last stop", "Owner", "Next action", "Policy"], rows.map((row) => [
-      recordLink(row), esc(row.location_code || "—"), esc(actions[row.action]), esc(tidyMoney(row.reason_text)),
-      esc(topbarWhen(row.firstAt) || "—"), esc(topbarWhen(row.occurred_at) || "—"),
-      esc(row.assignee_id ? `Login ${row.assignee_id} at stop` : "—"), esc(row.next_action?.label || "—"),
-      esc(row.policy_revision ?? "—"),
-    ]), trial ? "No trial stops in this period" : "No purchasing stops in this period");
+  function slot(span, body) {
+    return `<div class="dash-slot" data-dash-span="${span}" style="--dash-span:${span}">${body}</div>`;
   }
 
-  function currentStopList(rows) {
-    return table(["Record", "Stop", "Reason", "Next action", "Owner", "Waiting"], rows.map((row) => [
-      `<a href="${esc(row.link.startsWith("#/") ? row.link : "#/exceptions")}">${esc(row.ref)}</a>`,
-      esc(row.kind_title), esc(tidyMoney(row.reason)), esc(row.next_step), esc(row.case?.assignee_name || row.owner),
-      esc(row.age_days == null ? "—" : plural(row.age_days, "working day")),
-    ]), "No open buying exceptions match these filters");
+  function link(target, label, css = "dash-text-link", current = false) {
+    return `<a class="${css}" href="${esc(target)}"${current ? ' aria-current="page"' : ""}>${esc(label)}</a>`;
   }
 
-  function sourceContent(error, count, what, body) {
-    if (!error) return body;
-    return count ? body + '<p class="cell-muted u-mt-3">Some records could not load.</p>' : issue(error, what);
+  function subjectHref(row) {
+    const target = subjects[row.subject_type];
+    return target ? "#/" + target + "/" + encodeURIComponent(row.subject_ref) : "";
+  }
+
+  function loggedRow(row, trial) {
+    return { record: row.subject_ref + (row.subject_type === "po" && row.subject_version ? " · v" + row.subject_version : ""),
+      href: subjectHref(row), item: [actions[row.action], row.location_code].filter(Boolean).join(" · "),
+      badge: trial ? "Would stop" : "Logged stop", tone: "info", at: row.occurred_at, priority: 3,
+      reason: [tidyMoney(row.reason_text), row.next_action?.label, row.policy_revision == null ? "" : "Policy v" + row.policy_revision]
+        .filter(Boolean).join(" · "), age: -1,
+      owner: row.assignee_id ? "Login " + row.assignee_id + " at stop" : "", time: topbarWhen(row.occurred_at),
+      timeTitle: "First stop " + topbarWhen(row.firstAt) + " · Last stop " + topbarWhen(row.occurred_at), action: "Open record" };
+  }
+
+  function currentRow(row, today) {
+    const due = dayKey(row.case?.due_at || row.due);
+    const remaining = due ? daysBetween(today, due) : null;
+    const overdue = row.case?.overdue || Boolean(due && due < today);
+    const soon = !overdue && remaining != null && remaining <= 2;
+    const age = row.age_days;
+    return { record: row.ref, item: row.kind_title,
+      href: row.link.startsWith("#/") ? row.link : "#/exceptions", badge: overdue ? "Overdue" : "Open handoff",
+      tone: overdue ? "danger" : "info", priority: overdue ? 0 : soon ? 1 : 2, age: age ?? -1, at: row.since,
+      reason: [tidyMoney(row.reason), row.next_step].filter(Boolean).join(" · "), owner: row.case?.assignee_name || row.owner,
+      time: overdue ? "Overdue" : due ? formatDate(due) : age == null ? "" : plural(age, "working day"),
+      timeTone: overdue ? "danger" : soon ? "warning" : "neutral", timeTitle: due ? "Due " + formatDate(due) : "",
+      action: "Review handoff" };
+  }
+
+  function purchaseRow(row) {
+    const dispatch = row.event ? "Autopilot sent " + formatDate(dayKey(row.event.occurred_at)) :
+      row.doc.touchless && row.doc.sent_at ? "Touchless order sent " + formatDate(dayKey(row.doc.sent_at)) :
+        row.doc.sent_at ? "Sent " + formatDate(dayKey(row.doc.sent_at)) : row.doc.status.replaceAll("_", " ");
+    return { record: row.subject_ref + (row.subject_version ? " · v" + row.subject_version : ""), href: subjectHref(row),
+      item: row.doc.supplier, badge: dispatch, tone: row.doc.sent_at ? "success" : "info",
+      reason: [row.doc.request_no || row.doc.rfq_no, row.location_code, row.source.map((value) => value.replaceAll("_", " ")).join(", ")]
+        .filter(Boolean).join(" · "), time: money(row.taxablePaise), timeTitle: "Value before GST", action: "View order" };
+  }
+
+  function reportHeader(filters, locations, facts, modeEntries, lastEvent, policies, reportLink) {
+    const select = (name, label, values, words = (value) => value) => {
+      const selected = filters[name];
+      const options = [...new Set([...values, selected].filter(Boolean).map(String))].sort();
+      return `<label>${label}<select name="${name}"><option value="">All</option>${options.map((value) =>
+        `<option value="${esc(value)}"${value === selected ? " selected" : ""}>${esc(words(value))}</option>`).join("")}</select></label>`;
+    };
+    const words = (value) => value.replaceAll("_", " ");
+    const scope = filters.unassigned ? "Unassigned plant" : filters.plant || (locations.length ? "Assigned plants" : "All plants");
+    const modeLinks = modes.map((name) => {
+      const mode = name.toLowerCase();
+      return link(reportLink("purchases", { mode, mine: "", reason: "", view: "", work: "", days: "", action: "" }), name,
+        mode === filters.mode ? "dash-button" : "dash-text-link", mode === filters.mode);
+    }).join("");
+    const form = filters.mode === "replay" ? "" : `<form class="dash-header-form" data-report-filters>
+      <label class="field">From<input type="date" name="from" value="${esc(filters.from)}" required></label>
+      <label class="field">To<input type="date" name="to" value="${esc(filters.to)}" max="${esc(businessToday())}" required></label>
+      <button type="submit" class="dash-button">Apply</button>
+      <details${filters.supplier || filters.buyingRoute || filters.policy || filters.reason ? " open" : ""}>
+      <summary class="dash-text-link">More filters</summary><div class="dash-header-form">
+      ${select("plant", "Plant", locations.length ? locations : [...modeEntries.map((row) => row.location_code), ...(facts?.locations || [])])}
+      ${select("supplier", "Supplier", [...modeEntries.flatMap(suppliers), ...(facts?.orders || []).map((doc) => doc.supplier_code)])}
+      ${select("buyingRoute", "Buying source", [...modeEntries.flatMap(routes), ...(facts?.orders || []).flatMap((doc) => doc.lines.map((line) => line.source))], words)}
+      ${select("policy", "Policy version", modeEntries.map((row) => row.policy_revision))}
+      ${select("reason", "Stop reason", modeEntries.filter((row) => row.decision === "stop" || row.evidence?.would_outcome === "stop")
+        .map(stopReason).concat((facts?.current || []).map((row) => row.kind)), words)}
+      </div></details></form>`;
+    return `<header class="dash-header"><div><h1>Automated Purchasing Report</h1>
+      <p>${esc(scope)}${facts || lastEvent ? " · Data last updated " + esc(formatDate(businessToday())) : ""}</p>
+      <p>${esc(formatDate(filters.from))} – ${esc(formatDate(filters.to))}${lastEvent ? " · Latest logged event " + esc(topbarWhen(lastEvent)) : ""}
+      ${policies.length ? " · Policy versions " + esc(policies.join(", ")) : ""}</p>
+      <nav class="dash-filters" aria-label="Report mode">${modeLinks}</nav>
+      ${filters.mine || filters.reason ? `<p>${filters.mine ? "Your stops only. " : ""}${filters.reason ? "Reason · " + esc(words(filters.reason)) : ""}
+        ${link(reportLink("stops", { mine: "", reason: "" }), "Clear stop filters")}</p>` : ""}</div>${form}</header>`;
+  }
+
+  const durationBands = [
+    ["0", "Same day", (days) => days === 0], ["1", "1 day", (days) => days === 1],
+    ["2-7", "2–7 days", (days) => days >= 2 && days <= 7], ["8+", "8+ days", (days) => days >= 8],
+  ];
+
+  function pointsBy(rows, keyOf, labelOf, target, tone) {
+    const counts = new Map();
+    for (const row of rows) {
+      const key = keyOf(row);
+      if (key) counts.set(key, (counts.get(key) || 0) + 1);
+    }
+    return [...counts].sort((a, b) => b[1] - a[1]).map(([key, count]) =>
+      ({ label: labelOf(key), size: count, href: target(key), tone }));
+  }
+
+  function observedWeek(rows, dateOf, { from, to }, error) {
+    const start = Date.parse(to) - 6 * 86400000;
+    if (error || Date.parse(from) > start) return undefined;
+    return Array.from({ length: 7 }, (_, index) => {
+      const day = new Date(start + index * 86400000).toISOString().slice(0, 10);
+      return rows.filter((row) => dateOf(row) === day).length;
+    });
   }
 
   function report(entries, filters, me, kpi, locations, facts, logError) {
@@ -294,82 +366,125 @@ const AutomatedReportView = (() => {
     const link = (tab, extras = {}) => href({ ...filters, tab, ...extras });
     const trialAllowed = trial ? entries.filter((row) => inScope(row) && row.decision === "trial" && row.evidence?.would_outcome === "allow") : [];
     const orderError = facts?.ordersError || (filters.policy ? logError : null);
-    const unavailable = "Load failed";
-    const tiles = [
-      ...(trial ? [{ label: "Trial checks that would proceed", value: logError ? unavailable : trialAllowed.length, href: link("purchases") }] : [
-        { label: "Purchasing Workflow Orders", value: orderError && !purchases.length ? unavailable : purchases.length,
-          sub: "Orders linked to requisitions or quotations", href: link("purchases") },
-        { label: "Purchasing Workflow Value", value: orderError && !purchases.length ? unavailable : money(value),
-          sub: "Before GST · Current order versions" + (missing ? ` · ${plural(missing, "order")} without value` : ""), href: link("time") },
-      ]),
-      { label: trial ? "Trial stops" : "Logged purchasing stops", value: logError ? unavailable : purchasingStops.length,
-        sub: trial ? "Cases that would have stopped" : "Distinct logged case, action and version in the period", href: link("stops") },
-      ...(trial ? [] : [
-        { label: "Requisition-to-Order Time", value: average == null ? (orderError || facts.timeError ? unavailable : "0 linked orders") : average + " days",
-          sub: "Average calendar days from requisition to PO creation", href: link("time") },
-        { label: "Open buying handoffs", value: facts.stopsError && !current.length ? unavailable : current.length,
-          sub: "Buying exceptions and RFQs needing send, award approval or review · Across all dates", href: link("stops") },
-      ]),
+    const loadFailed = "Load failed";
+    const observed = average != null ? average + " days" : orderError || facts?.timeError ? loadFailed : "0 linked orders";
+    const liveTiles = [
+      { label: "Purchasing Workflow Orders", value: orderError && !purchases.length ? loadFailed : purchases.length,
+        title: "Orders linked to requisitions or quotations", href: link("purchases", { view: "purchases" }),
+        history: observedWeek(purchases, (row) => dayKey(row.createdAt), filters, orderError) },
+      { label: "Purchasing Workflow Value", value: orderError && !purchases.length ? loadFailed : money(value),
+        title: "Before GST · Current order versions", note: missing ? plural(missing, "order") + " without value" : "",
+        href: link("time", { view: "plants" }) },
+      { label: "Logged purchasing stops", value: logError ? loadFailed : purchasingStops.length,
+        title: "Distinct logged case, action and version in the period", href: link("stops", { work: "logged", view: "work" }),
+        history: observedWeek(purchasingStops, (row) => row.business_date, filters, logError) },
+      { label: "Open buying handoffs", value: facts?.stopsError && !current.length ? loadFailed : current.length,
+        title: "Current buying exceptions and RFQ handoffs across all dates", href: link("stops", { work: "current", view: "work" }) },
     ];
-    const buyBody = trial
-      ? table(["Case", "Plant", "Check", "Checked on", "Outcome"], trialAllowed.slice().reverse().map((row) => [
-        recordLink(row), esc(row.location_code || "—"), esc(actions[row.action]), esc(topbarWhen(row.occurred_at)), UI.pill("Would allow", "info"),
-      ]), "No trial checks would have proceeded in this period")
-      : table(["Purchase order", "Source record", "Plant", "Supplier", "Buying source", "Dispatch", "Value before GST", "Evidence"], purchases.map((row) => [
-        recordLink(row), esc(row.doc.request_no || row.doc.rfq_no), esc(row.location_code || "—"), esc(row.doc.supplier),
-        esc(row.source.map((value) => value.replaceAll("_", " ")).join(", ") || "—"),
-        esc(row.event ? "Autopilot sent " + formatDate(dayKey(row.event.occurred_at)) :
-          row.doc.touchless && row.doc.sent_at ? "Touchless order sent " + formatDate(dayKey(row.doc.sent_at)) :
-            row.doc.sent_at ? "Sent " + formatDate(dayKey(row.doc.sent_at)) : row.doc.status.replaceAll("_", " ")),
-        esc(money(row.taxablePaise)), row.event ? why(row.event) : "—",
-      ]), "No purchasing workflow orders match this period");
-    const timeBody = UI.card({ title: "Time from requisition to order", sub: "Calendar days between document creation dates.",
-      body: sourceContent(orderError || facts?.timeError, durations.length, "order timings",
-        table(["Purchase order", "Requisition", "Created on", "Calendar days"], durations.map((row) => [
-          recordLink(row), esc(row.doc.request_no), esc(formatDate(dayKey(row.createdAt))), String(row.days),
-        ]), "No orders have a linked requisition date in this period")) }) +
-      UI.card({ title: "Order value by plant", cls: "u-mt-4", body: sourceContent(orderError, plants.length, "plant order values",
-        table(["Plant", "Orders", "Value before GST"], plants.map((plant) => {
-          const target = esc(link("purchases", { plant: plant.code, unassigned: plant.code ? "" : "1" }));
-          return [esc(plant.code || "Unassigned plant"), `<a href="${target}">${plant.count}</a>`,
-            `<a href="${target}">${esc(money(plant.value))}</a>`];
-        }), "No purchasing workflow order value in this period")) }) +
-      (kpi?.touchless?.pct != null ? UI.card({ title: "Company-wide touchless requisitions", cls: "u-mt-4",
-        body: UI.kpi({ label: "Requisitions that reached an order without staff action", value: `${kpi.touchless.pct}%`,
-          sub: `${plural(kpi.touchless.requests, "requisition")} reached an order · All recorded dates`, href: "#/requisitions" }) }) : "");
+    const trialTiles = [
+      { label: "Trial checks that would proceed", value: logError ? loadFailed : trialAllowed.length,
+        href: link("purchases", { view: "purchases" }), history: observedWeek(trialAllowed, (row) => row.business_date, filters, logError) },
+      { label: "Trial stops", value: logError ? loadFailed : purchasingStops.length, href: link("stops", { work: "logged", view: "work" }),
+        history: observedWeek(purchasingStops, (row) => row.business_date, filters, logError) },
+    ];
     const modeEntries = entries.filter((row) => trial === (row.decision === "trial"));
     const lastEvent = modeEntries.filter(inScope)
       .reduce((last, row) => !last || Date.parse(row.occurred_at) > Date.parse(last) ? row.occurred_at : last, "");
-    const select = (name, label, values, words = (value) => value) => {
-      const selected = filters[name];
-      const options = [...new Set([...values, selected].filter(Boolean).map(String))].sort();
-      return `<label class="field">${label} <select name="${name}"><option value="">All</option>${options.map((value) =>
-        `<option value="${esc(value)}"${value === selected ? " selected" : ""}>${esc(words(value))}</option>`).join("")}</select></label>`;
-    };
-    const words = (value) => value.replaceAll("_", " ");
-    return `<form class="filter-bar" data-report-filters>
-      <label class="field">From <input type="date" name="from" value="${esc(filters.from)}" required></label>
-      <label class="field">To <input type="date" name="to" value="${esc(filters.to)}" max="${esc(businessToday())}" required></label>
-      ${select("plant", "Plant", locations.length ? locations : [...modeEntries.map((row) => row.location_code), ...(facts?.locations || [])])}
-      ${select("supplier", "Supplier", [...modeEntries.flatMap(suppliers), ...(facts?.orders || []).map((doc) => doc.supplier_code)])}
-      ${select("buyingRoute", "Buying source", [...modeEntries.flatMap(routes), ...(facts?.orders || []).flatMap((doc) => doc.lines.map((line) => line.source))], words)}
-      ${select("policy", "Policy version", modeEntries.map((row) => row.policy_revision))}
-      ${select("reason", "Stop reason", modeEntries.filter((row) => row.decision === "stop" || row.evidence?.would_outcome === "stop")
-        .map(stopReason).concat((facts?.current || []).map((row) => row.kind)), words)}
-      <button type="submit" class="btn btn-sm">Apply filters</button>
-    </form>
-    <p class="cell-muted u-mb-3">${esc(formatDate(filters.from))} – ${esc(formatDate(filters.to))}${lastEvent ? ` · Latest logged event ${esc(topbarWhen(lastEvent))}` : ""}${policies.length ? ` · Policy versions ${esc(policies.join(", "))}` : ""}</p>
-    ${filters.mine || filters.reason ? `<p class="cell-muted u-mb-3">${filters.mine ? "Stops logged against your login. " : ""}${filters.reason ? `Reason filter ${esc(filters.reason.replaceAll("_", " "))}. ` : ""}<a href="${esc(link("stops", { mine: "", reason: "" }))}">Clear stop filters</a></p>` : ""}
-    <div class="card-grid u-mb-3">${tiles.map((tile) => UI.kpi(tile)).join("")}</div>
-    ${UI.tabs("automatedPurchasingReportTabs", [
-      { key: "purchases", label: "Purchases", html: UI.card({ title: trial ? "Trial checks" : "Purchasing Workflow Orders",
-        body: sourceContent(trial ? logError : orderError, trial ? trialAllowed.length : purchases.length, "purchase records", buyBody) }) },
-      { key: "stops", label: "Stops", html: UI.card({ title: "Logged during period",
-        body: sourceContent(logError, purchasingStops.length, "logged stops", stopList(purchasingStops, trial)) }) +
-        (trial ? "" : UI.card({ title: "Open now", cls: "u-mt-4", sub: "Current buying exceptions and RFQ handoffs, filtered by plant, reason and ownership.",
-          body: sourceContent(facts.stopsError, current.length, "open buying exceptions", currentStopList(current)) })) },
-      ...(trial ? [] : [{ key: "time", label: "Time and money", html: timeBody }]),
-    ], filters.tab)}`;
+    const header = reportHeader(filters, locations, facts, modeEntries, lastEvent, policies, link);
+    const currentWork = current.map((row) => currentRow(row, businessToday()));
+    const loggedWork = purchasingStops.map((row) => loggedRow(row, trial));
+    const groups = [["all", "All", [...currentWork, ...loggedWork], facts?.stopsError || logError],
+      ...(!trial ? [["current", "Open handoffs", currentWork, facts?.stopsError]] : []),
+      ["logged", trial ? "Trial stops" : "Logged stops", loggedWork, logError]];
+    const group = groups.find(([key]) => key === filters.work) || groups[0];
+    const fullWork = filters.view === "work";
+    const sectionTabs = trial ? tabs.slice(0, 2) : tabs;
+    const nav = `<nav class="dash-filters" aria-label="Report sections">${sectionTabs.map(([key, label]) =>
+      `<a class="${filters.tab === key ? "dash-button" : "dash-text-link"}" href="${esc(link(key, { view: "", work: "", days: "", action: "" }))}"
+        ${filters.tab === key ? 'aria-current="page"' : ""}>${esc(label)}</a>`).join("")}</nav>`;
+    const overviewLink = `<a class="dash-text-link" href="${esc(link(filters.tab, { view: "", days: "", action: "" }))}">Back to report</a>`;
+    const workControls = fullWork ? overviewLink : DashKit.filters({ label: "Filter work", items: groups.map(([key, label, rows]) => ({
+      key, label, count: rows.length, active: key === group[0],
+    })) });
+    const work = DashKit.section({ title: "Needs you now", emphasis: true, controls: workControls,
+      description: trial ? "Checks that would have stopped under the selected policy." :
+        "Current handoffs come first, followed by stops logged during the selected period.",
+      body: `<div data-report-work aria-live="polite">${reportWork(filters, group, fullWork)}</div>` });
+
+    const plantPoint = (plant) => ({ label: plant.code || "Unassigned plant", size: Number(plant.value) / 100, text: money(plant.value),
+      href: link("purchases", { plant: plant.code, unassigned: plant.code ? "" : "1", view: "purchases" }) });
+    const timeError = orderError || facts?.timeError;
+    const charts = trial ? [
+      DashKit.chart({ title: "Trial checks that would proceed", description: "See where the policy would let purchasing continue.",
+        axis: "Checks", error: logError, empty: "No trial checks would have proceeded in this period.",
+        points: pointsBy(trialAllowed, (row) => row.action, (key) => actions[key],
+          (action) => link("purchases", { view: "purchases", action }), "info") }),
+      DashKit.chart({ title: "Trial stops by reason", description: "Open a reason to review the checks that would have stopped.",
+        axis: "Stops", error: logError, empty: "No trial stops in this period.",
+        points: pointsBy(purchasingStops, stopReason, (reason) => reason.replaceAll("_", " "),
+          (reason) => link("stops", { view: "work", work: "logged", reason })) }),
+    ] : [
+      DashKit.chart({ title: "Order value by plant", description: "Open a plant to review its order value before GST.",
+        axis: "Value before GST (₹)", points: plants.map(plantPoint), error: orderError }),
+      DashKit.chart({ title: "Requisition-to-order time", description: average == null ? observed : "Average " + observed + " from requisition creation.",
+        axis: "Linked orders", orientation: "column", error: timeError, points: timeError && !durations.length ? [] :
+          durationBands.map(([days, label, includes]) => ({ label, size: durations.filter((row) => includes(row.days)).length,
+            tone: "info", href: link("time", { view: "time", days }) })) }),
+    ];
+
+    const fullPurchases = filters.view === "purchases";
+    const purchaseRows = trial ? trialAllowed.slice().reverse().filter((row) => !filters.action || row.action === filters.action).map((row) =>
+      ({ record: row.subject_ref, href: subjectHref(row), item: actions[row.action], badge: "Would allow", tone: "info",
+        reason: row.location_code, time: topbarWhen(row.occurred_at), action: "Open record" })) : purchases.map(purchaseRow);
+    const purchaseSection = DashKit.section({ title: trial ? "Trial checks" : "Purchasing Workflow Orders",
+      description: filters.action && trial ? actions[filters.action] : "", controls: fullPurchases ? overviewLink : nav,
+      body: DashKit.workList({ rows: purchaseRows, limit: fullPurchases ? purchaseRows.length : 5,
+        viewAllHref: fullPurchases ? "" : link("purchases", { view: "purchases" }), error: trial ? logError : orderError,
+        empty: trial ? "No trial checks would have proceeded in this period." : "No purchasing workflow orders match this period." }) });
+    const dispatches = purchases.slice(0, fullPurchases ? purchases.length : 5).filter((row) => row.event);
+    const evidenceSection = dispatches.length ? DashKit.section({ title: "Dispatch evidence",
+      body: `<ul class="dash-work-list">${dispatches.map(({ event }) => `<li class="dash-list-foot">
+        <details><summary>${esc(event.subject_ref)} · ${esc(topbarWhen(event.occurred_at))}</summary>${why(event)}</details></li>`).join("")}</ul>` }) : "";
+    const band = durationBands.find(([key]) => key === filters.days);
+    const timeRows = durations.filter((row) => !band || band[2](row.days)).map((row) => ({
+      record: row.subject_ref, item: row.doc.request_no, badge: plural(row.days, "calendar day"), tone: "info",
+      reason: "Order created " + formatDate(dayKey(row.createdAt)), href: subjectHref(row), action: "View order",
+    }));
+    const fullTime = filters.view === "time";
+    const timeSection = DashKit.section({ title: "Time from requisition to order", description: band?.[1] || "Calendar days between document creation dates.",
+      controls: fullTime ? overviewLink : nav, body: DashKit.workList({ rows: timeRows, limit: fullTime ? timeRows.length : 5,
+        viewAllHref: fullTime ? "" : link("time", { view: "time" }), error: timeError,
+        empty: "No orders have a linked requisition date in this period." }) });
+    const plantsSection = DashKit.section({ title: "Order value by plant", controls: overviewLink,
+      body: DashKit.workList({ error: orderError, rows: plants.map((plant) => ({ record: plant.code || "Unassigned plant",
+        item: plural(plant.count, "order"), badge: money(plant.value), href: plantPoint(plant).href, action: "View orders" })),
+        empty: "No purchasing workflow order value in this period." }) });
+    const touchless = kpi?.touchless?.pct != null ? DashKit.section({ title: "Company-wide touchless requisitions",
+      body: DashKit.workList({ rows: [{ record: kpi.touchless.pct + "%", item: "Requisitions that reached an order without staff action",
+        reason: plural(kpi.touchless.requests, "requisition") + " reached an order · All recorded dates",
+        href: "#/requisitions", action: "View requisitions" }] }) }) : "";
+    let content;
+    if (fullWork) content = slot(12, work);
+    else if (fullPurchases) content = slot(12, purchaseSection) + (evidenceSection ? slot(12, evidenceSection) : "");
+    else if (fullTime) content = slot(12, timeSection);
+    else if (filters.view === "plants") content = slot(12, plantsSection);
+    else {
+      const icons = ["orders", "source", "attention", "quotes"];
+      content = (trial ? trialTiles : liveTiles).map((tile, index) =>
+        slot(3, DashKit.tile({ ...tile, tint: index + 1, symbol: icons[index] }))).join("") +
+        slot(12, work) + charts.map((body) => slot(6, body)).join("") +
+        (filters.tab === "time" && !trial ? slot(12, timeSection) + (touchless ? slot(12, touchless) : "") :
+          slot(12, purchaseSection) + (evidenceSection ? slot(12, evidenceSection) : ""));
+    }
+    return { groups, html: header + `<div class="dash-grid">${content}</div>` };
+  }
+
+  function reportWork(filters, group, full) {
+    const rows = [...group[2]].sort((a, b) => a.priority - b.priority || b.age - a.age ||
+      (b.at || "").localeCompare(a.at || "") || a.record.localeCompare(b.record));
+    return DashKit.workList({ rows, limit: full ? rows.length : 8, error: group[3],
+      viewAllHref: full ? "" : href({ ...filters, tab: "stops", work: group[0], view: "work" }),
+      empty: "No purchasing stops or handoffs match this filter." });
   }
 
   function open(params, target) {
@@ -383,6 +498,10 @@ const AutomatedReportView = (() => {
   }
 
   async function render(container, params = {}) {
+    if (typeof DashKit === "undefined" && document.readyState === "loading") {
+      await new Promise((resolve) => document.addEventListener("DOMContentLoaded", resolve, { once: true }));
+      if (!container.isConnected) return;
+    }
     const query = { ...Object.fromEntries(new URLSearchParams(params.id || "")), ...params };
     const mode = modes.some((name) => name.toLowerCase() === query.mode) ? query.mode : "live";
     const today = businessToday();
@@ -400,23 +519,36 @@ const AutomatedReportView = (() => {
       from: date(query.from) && query.from <= to ? query.from : [businessDate(-29), to].sort()[0], to,
       plant, unassigned: !locations.length && !plant && query.unassigned === "1" ? "1" : "",
       mine: query.mine === "1" ? "1" : "", reason: query.reason || "", supplier: query.supplier || "",
-      buyingRoute: query.buyingRoute || "", policy: query.policy || "" };
-    container.innerHTML = `<div class="page-header"><h1>Automated Purchasing Report</h1></div>
-      <div class="btn-row u-mb-3" role="group" aria-label="Report mode">${modes.map((name) => {
-        const key = name.toLowerCase();
-        return `<a class="btn ${mode === key ? "btn-primary" : ""}"${mode === key ? ' aria-current="true"' : ""} href="${esc(href({ ...filters, mode: key, mine: "", reason: "" }))}">${name}</a>`;
-      }).join("")}</div>
-      <div data-automated-report-body>${UI.loadingState(4, "Loading purchasing evidence…")}</div>`;
+      buyingRoute: query.buyingRoute || "", policy: query.policy || "",
+      work: query.work || "", view: query.view || "", days: query.days || "", action: Object.hasOwn(actions, query.action) ? query.action : "" };
+    container.innerHTML = `<div class="dash-kit" data-automated-report-body><header class="dash-header"><h1>Automated Purchasing Report</h1></header>
+      ${UI.loadingState(4, "Loading purchasing evidence…")}</div>`;
     const body = container.querySelector("[data-automated-report-body]");
-    for (const anchor of container.querySelectorAll('.btn-row a[href^="#/"]')) {
-      anchor.addEventListener("click", (event) => {
-        if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-        event.preventDefault();
-        open(params, anchor.getAttribute("href"));
-      });
-    }
+    let groups = [];
+    let selectedWork = filters.work;
+    body.addEventListener("click", (event) => {
+      const filter = event.target.closest("[data-dash-filter]");
+      if (filter) {
+        const group = groups.find(([key]) => key === filter.dataset.dashFilter) || groups[0];
+        selectedWork = group[0];
+        body.querySelectorAll("[data-dash-filter]").forEach((button) => button.setAttribute("aria-pressed", String(button === filter)));
+        body.querySelector("[data-report-work]").innerHTML = reportWork(filters, group, false);
+        return;
+      }
+      const explanation = event.target.closest("button[data-case]");
+      if (explanation) {
+        evidence(explanation, api);
+        return;
+      }
+      if (event.target.closest("button, input, select, summary")) return;
+      const anchor = event.target.closest('a[href^="#/"]') || event.target.closest("[data-dash-row]")?.querySelector('a[href^="#/"]');
+      if (!anchor || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      open(params, anchor.getAttribute("href"));
+    });
     if (mode === "replay") {
-      body.innerHTML = UI.card({ title: "Replay", body: UI.emptyState({ title: "Replay report not available yet", compact: true }) });
+      body.innerHTML = reportHeader(filters, locations, null, [], "", [], (tab, extras) => href({ ...filters, tab, ...extras })) +
+        DashKit.section({ title: "Replay", body: DashKit.workList({ rows: [], empty: "Replay report not available yet" }) });
       return;
     }
     try {
@@ -433,9 +565,9 @@ const AutomatedReportView = (() => {
       if (!body.isConnected) return;
       const entries = (log.data || []).filter((row) => (!locations.length || locations.includes(row.location_code)) &&
         (!filters.unassigned || !row.location_code));
-      body.innerHTML = (mode === "trial" ? UI.callout("info", "Trial results", "These are hypothetical policy checks.") : "") +
-        report(entries, filters, me, kpi.data, locations, facts, log.error) +
-        (kpi.error ? issue(kpi.error, "the touchless purchasing measure") : "");
+      const rendered = report(entries, filters, me, kpi.data, locations, facts, log.error);
+      groups = rendered.groups;
+      body.innerHTML = rendered.html + (kpi.error ? issue(kpi.error, "the touchless purchasing measure") : "");
       body.querySelector("[data-report-filters]").addEventListener("submit", (event) => {
         event.preventDefault();
         const next = Object.fromEntries(new FormData(event.currentTarget));
@@ -443,18 +575,8 @@ const AutomatedReportView = (() => {
           UI.toast("Choose a start date on or before the end date.", "warning");
           return;
         }
-        const active = body.querySelector('[data-tabs="automatedPurchasingReportTabs"][aria-selected="true"]');
-        open(params, href({ ...filters, ...next, unassigned: "", tab: active?.dataset.tab || filters.tab }));
+        open(params, href({ ...filters, ...next, unassigned: "", work: selectedWork }));
       });
-      body.addEventListener("click", (event) => {
-        if (event.target.closest("button, input, select")) return;
-        const anchor = event.target.closest('a[href^="#/"]') || event.target.closest("[data-report-row]")?.querySelector('a[href^="#/"]');
-        if (!anchor || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-        event.preventDefault();
-        open(params, anchor.getAttribute("href"));
-      });
-      for (const button of body.querySelectorAll("button[data-case]")) button.addEventListener("click", () => evidence(button, api));
-      UI.enhanceTables(body);
     } catch (error) {
       if (body.isConnected) body.innerHTML = issue(error, "purchasing evidence");
     }

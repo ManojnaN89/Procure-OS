@@ -3,15 +3,9 @@
   const esc = escapeHtml;
   const roles = {
     buyer: { title: "Purchasing Dashboard", job: "Buyer" },
-    plant_head: { title: "Approvals Dashboard", job: "Plant head",
-      grid: [["awaiting", 4], ["overdue", 4], ["urgent", 4], ["inbox", 7], ["urgentList", 5], ["needBy", 7], ["recent", 5]],
-      phone: ["inbox", "urgentList", "awaiting", "overdue", "urgent", "recent", "needBy"] },
-    purchase_manager: { title: "Approvals Dashboard", job: "Purchase manager",
-      grid: [["awaiting", 4], ["flagged", 4], ["supplier", 4], ["inbox", 8], ["flags", 4], ["flaggedList", 7], ["suppliers", 5], ["recent", 12]],
-      phone: ["inbox", "flaggedList", "suppliers", "awaiting", "flagged", "supplier", "recent", "flags"] },
-    director: { title: "Director Dashboard", job: "Director",
-      grid: [["awaiting", 3], ["value", 3], ["delayed", 3], ["gaps", 3], ["inbox", 7], ["issues", 5], ["plantValue", 6], ["pipeline", 6], ["recent", 12]],
-      phone: ["inbox", "issues", "awaiting", "value", "delayed", "gaps", "recent", "plantValue", "pipeline"] },
+    plant_head: { title: "Approvals Dashboard", job: "Plant head" },
+    purchase_manager: { title: "Approvals Dashboard", job: "Purchase manager" },
+    director: { title: "Director Dashboard", job: "Director" },
   };
   const periods = { 1: "Today", 7: "Last 7 days", 30: "Last 30 days" };
   const labels = {
@@ -24,7 +18,6 @@
     value: "Order and award value awaiting you", delayed: "Delayed approval steps", gaps: "Approval routing gaps",
     issues: "Approval coverage", plantValue: "Order and award value by plant", pipeline: "Cross-plant pipeline",
   };
-  const colours = { primary: "var(--color-primary)", warning: "var(--color-warning)", neutral: "var(--color-text-muted)" };
   const scrollPositions = new Map();
   const byId = (a, b) => String(a.id).localeCompare(String(b.id), undefined, { numeric: true });
   const dated = (a, b) => (a || "9999").localeCompare(b || "9999");
@@ -68,10 +61,8 @@
     return date.toISOString().slice(0, 10);
   }
 
-  function day(value) { return esc(value ? formatDate(value) : "—"); }
-  function age(value) { return value == null ? "—" : esc(plural(value, "working day")); }
   function paise(value) { return AutomatedReportView.paise(value); }
-  function money(value) { return esc(AutomatedReportView.money(paise(value))); }
+  function money(value) { return AutomatedReportView.money(paise(value)); }
   function version(value) { return value == null ? "" : " · v" + value; }
   function dayKey(value) { return AutomatedReportView.dayKey(value); }
   function details(...args) { return AutomatedReportView.details(...args); }
@@ -80,88 +71,11 @@
     return UI.errorState({ title: "Unable to load records", text: "Reload the page to try again." });
   }
 
-  function metric(ctx, key, value, queue, definition, filters = {}, error) {
-    if (error && value == null) return UI.card({ title: labels[key], body: loadError() });
-    return UI.kpi({ label: labels[key], value, sub: definition + (error ? " · Some records could not load" : ""),
-      href: drill(ctx, queue, filters) });
-  }
-
-  function preview(columns, rows, action, options = {}) {
-    return { columns, rows, action, ...options };
-  }
-
-  function listTable(list, rows) {
-    if (!rows.length) return list.error ? loadError() : UI.emptyState({ title: list.empty || "No matching records", compact: true });
-    return '<div class="table-wrap"><table class="data-table"><thead><tr>' +
-      list.columns.map((col) => '<th scope="col">' + esc(col) + '</th>').join("") + '<th scope="col">Action</th></tr></thead><tbody>' +
-      rows.map((row) => '<tr data-buy-record>' + row.cells.map((value, index) => {
-        const numeric = list.numeric?.includes(index);
-        return '<td data-label="' + esc(list.columns[index]) + '"' + (numeric ? ' class="num" data-buy-number' : '') + '>' + value + '</td>';
-      }).join("") + '<td>' + link(row.href, list.action, "btn btn-sm") + '</td></tr>').join("") + '</tbody></table></div>' +
-      (list.error ? '<p class="cell-muted u-mt-3">Some records could not load.</p>' : "");
-  }
-
-  function listCard(ctx, key, list, full = false) {
-    const rows = full ? list.rows.filter((row) => !list.filter || list.filter(row, ctx.params)) : list.rows.slice(0, list.limit || 5);
-    return UI.card({ title: labels[key], sub: esc([list.note, full && list.filterLabel?.(ctx.params)].filter(Boolean).join(" · ")),
-      actions: link(full ? drill(ctx, "") : drill(ctx, key), full ? "Back to dashboard" : "View all", "btn btn-sm"),
-      body: listTable(list, rows) });
-  }
-
-  function chartTable(series, label) {
-    return '<details class="buy-chart-data"><summary>View data table</summary><div class="table-wrap"><table class="data-table">' +
-      '<thead><tr><th scope="col">' + esc(label) + '</th><th scope="col" class="num">Value</th></tr></thead><tbody>' +
-      series.map((point) => '<tr><th scope="row">' + esc(point.label) + '</th><td class="num">' +
-        link(point.href, point.text) + '</td></tr>').join("") + '</tbody></table></div></details>';
-  }
-
-  function chartLink(point, svg) {
-    return '<a href="' + esc(point.href) + '" tabindex="0" aria-label="' + esc(point.label + ", " + point.text) + '">' +
-      '<title>' + esc(point.label + " · " + point.text) + '</title>' + svg + '</a>';
-  }
-
-  function chart(key, series, { label, unit, horizontal = false, note = "", error }) {
-    if (!series.length) return UI.card({ title: labels[key], sub: esc(note),
-      body: error ? loadError() : UI.emptyState({ title: "No matching records", compact: true }) });
-    const largest = Math.max(1, ...series.map((point) => point.size));
-    const header = '<svg class="buy-chart" aria-label="' + esc(labels[key] + " · " + unit) + '" role="group"';
-    let svg;
-    if (horizontal) {
-      svg = header + ' viewBox="0 0 420 ' + (series.length * 38 + 20) + '"><path d="M 4 0 V ' +
-        series.length * 38 + '" class="buy-axis"/>' + series.map((point, index) => {
-        const y = index * 38;
-        const width = 412 * point.size / largest;
-        const text = point.label.length > 28 ? point.label.slice(0, 26) + "…" : point.label;
-        return '<text x="5" y="' + (y + 13) + '">' + esc(text) + '</text>' + chartLink(point,
-          '<text x="416" y="' + (y + 13) + '" text-anchor="end" class="buy-chart-value">' + esc(point.text) + '</text>' +
-          '<rect x="4" y="' + (y + 18) + '" width="' + width + '" height="11" fill="' + (point.colour || colours.primary) + '" rx="2"/>');
-      }).join("") + '<text x="4" y="' + (series.length * 38 + 14) + '">0</text></svg>';
-    } else {
-      const slot = 480 / series.length;
-      svg = header + ' viewBox="0 0 510 190"><path d="M 21 10 V 148 H 505" class="buy-axis"/>' +
-        '<text x="4" y="147">0</text>' + series.map((point, index) => {
-          const x = 23 + slot * (index + 0.5);
-          const height = 116 * point.size / largest;
-          return chartLink(point, '<rect x="' + (x - slot / 3) + '" y="' + (148 - height) + '" width="' + (slot * 2 / 3) +
-            '" height="' + height + '" fill="' + (point.colour || colours.primary) + '" rx="2"/>' +
-            '<text text-anchor="middle" x="' + x + '" y="' + (140 - height) + '" class="buy-chart-value">' + esc(point.text) + '</text>') +
-            '<text text-anchor="middle" x="' + x + '" y="167">' + esc(point.short || point.label) + '</text>';
-        }).join("") + '</svg>';
-    }
-    return UI.card({ title: labels[key], sub: esc(unit), body: svg + chartTable(series, label) +
-      (note ? '<p class="cell-muted u-mt-3">' + esc(note) + '</p>' : "") +
-      (error ? '<p class="cell-muted u-mt-3">Some records could not load.</p>' : "") });
-  }
-
   function groups(ctx, rows, queue, keys) {
     const counts = new Map();
     for (const row of rows) for (const key of keys(row)) counts.set(key, (counts.get(key) || 0) + 1);
     return [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 5)
       .map(([label, count]) => ({ label, size: count, text: String(count), href: drill(ctx, queue, { filter: label }) }));
-  }
-
-  function countMetric(ctx, key, rows, queue, note, error, filters) {
-    return metric(ctx, key, rows.length || (error ? null : 0), queue, note, filters, error);
   }
 
   function dateBucket(due, today) {
@@ -539,7 +453,7 @@
       for (const run of payments.rows.filter((run) => run.can_approve && String(run.proposed_by) !== String(ctx.me.user_id))) {
         const name = run.steps.find((step) => !step.approved_at)?.name;
         rows.push({ id: "payment:" + run.id, record: run.id, kind: "Payment run", href: linkTo("payments", { id: run.id }),
-          amount: run.total, due: run.run_date, basis: "Net payable", reason: "Scheduled bank run" + (name ? " · " + name : "") });
+          amount: run.total, due: run.run_date, basis: "Net payable", reason: "Scheduled bank run", owner: name });
       }
     }
     for (const section of billSections) {
@@ -548,7 +462,7 @@
         const bill = billsById.get(record);
         rows.push({ id: "bill:" + item.id, record, kind: section.key === "bills_to_authorise" ? "Bill authorisation" : "Bill approval",
           href: item.link, amount: bill?.total, basis: bill ? "Including GST" : "",
-          reason: [bill?.supplier, item.label].filter(Boolean).join(" · ") });
+          reason: [bill?.supplier, item.label].filter(Boolean).join(" · "), owner: ctx.me?.display_name });
       }
     }
     const today = queue.data?.as_of || work.data?.as_of || ctx.today;
@@ -560,13 +474,17 @@
       supplier: items.filter((item) => supplierKinds.has(item.kind)) };
   }
 
-  function inbox(rows, error) {
-    return preview(["Record / type", "Plant", "Amount / basis", "Due / run date", "Waiting", "Decision context"],
-      rows.map((row) => ({ ...row, cells: [esc(row.record + version(row.version)) + '<div class="cell-muted">' + esc(row.kind) + '</div>',
-        esc(row.plant || "—"), money(row.amount) + '<div class="cell-muted">' + esc(row.basis || "") + '</div>',
-        day(row.due), age(row.age), esc(tidyMoney(row.reason))] })), "Review decision", { numeric: [2, 4], error,
-        note: "Waiting is in working days. Dates come from approval reminders or the scheduled bank run.",
-        empty: "No decisions are waiting for you", filter: (row, params) => params.filter !== "overdue" || row.overdue });
+  function approvalRow(ctx, row, options = {}) {
+    const amount = row.amount == null ? "" : [money(row.amount), row.basis].filter(Boolean).join(" ");
+    const shown = buyerRow(ctx, { ...row, record: row.record + version(row.version), ageDays: row.age, due: row.due || row.needBy,
+      item: row.item || row.plant, badge: row.kind, tone: row.overdue ? "danger" : "info",
+      reason: [row.reason, amount].filter(Boolean).map(tidyMoney).join(" · "),
+      owner: row.owner || (row.request || row.order || row.award ? ctx.me?.display_name : ""), action: "Review decision", ...options });
+    if (row.needBy && shown.due === row.needBy && shown.due !== row.due) {
+      shown.time = shown.time === "Overdue" ? "Past need-by" : "Need by " + formatDate(row.needBy);
+      shown.timeTitle = shown.timeTitle.replace(/^Due /, "Need by ");
+    }
+    return shown;
   }
 
   async function recentDecisions(ctx) {
@@ -588,8 +506,9 @@
     ]) {
       for (const doc of docs.filter((row) => inScope(ctx, row.ship_to))) {
         const add = (outcome, at, name, id) => rows.push({ id: doc.id + ":" + id, at, href: linkTo(route, { id: doc.id }),
-          cells: [esc(doc.id + version(doc.version) + " · " + label), esc(doc.ship_to || "—"), esc(name || "—"),
-            esc(decisionOutcomes[outcome]), esc(topbarWhen(at))] });
+          record: doc.id + version(doc.version), item: label, badge: decisionOutcomes[outcome],
+          tone: outcome === "rejected" ? "danger" : outcome === "returned" ? "info" : "success",
+          reason: doc.ship_to || label, owner: name, time: topbarWhen(at), action: "View decision" });
         for (const step of doc.approval.steps.filter((row) => recent(row.acted_at) && Object.hasOwn(decisionOutcomes, row.status))) {
           add(step.status, step.acted_at, step.stand_in || step.name, step.step);
         }
@@ -600,28 +519,48 @@
       }
     }
     rows.sort((a, b) => Date.parse(b.at) - Date.parse(a.at) || byId(a, b));
-    return preview(["Record / type", "Plant", "Approval owner", "Outcome", "Decided on"], rows, "View decision", {
+    return { rows,
       error: requests.error || orders.error || reqs.error || pos.error, empty: "No completed purchasing approvals in this period",
       note: ctx.role === "plant_head" ? "Latest requisition approval steps at your plants." :
         "Latest requisition and PO approval steps in this scope, including short closes.",
-    });
+    };
+  }
+
+  function figure(ctx, key, value, queue, title, error, filter) {
+    return { key, label: labels[key], value, title, href: drill(ctx, queue, { filter }),
+      note: error ? (value == null ? "Unable to load" : "Some records could not load") : "" };
+  }
+
+  function countFigure(ctx, key, rows, queue, title, error, filter) {
+    return figure(ctx, key, rows.length || (error ? null : 0), queue, title, error, filter);
+  }
+
+  function decisionChart(ctx, rows, error) {
+    const points = groups(ctx, rows, "inbox", (row) => [row.kind]);
+    return DashKit.chart({ title: "Decisions by type", description: "The largest groups in your decision queue.",
+      axis: "Decisions", points, error, empty: "No decisions are waiting for you" });
   }
 
   function plantModel(ctx, model, queue) {
     const latest = shift(ctx.today, 7);
     const requests = queue.rows.filter((row) => row.request).sort((a, b) => dated(a.needBy, b.needBy) || byId(a, b));
     const urgent = (row) => row.needBy && row.needBy <= latest;
-    model.metrics.overdue = countMetric(ctx, "overdue", queue.rows.filter((row) => row.overdue), "inbox",
-      "Open approval reminders marked overdue", queue.reminderError || queue.decisionError, { filter: "overdue" });
-    model.metrics.urgent = countMetric(ctx, "urgent", requests.filter(urgent), "urgentList",
-      "Your pending requests due by " + formatDate(latest), queue.requestError, { filter: "urgent" });
-    model.lists.urgentList = preview(["Request", "Requester", "Item", "Need by", "Priority"], requests.map((row) => ({
-      ...row, cells: [esc(row.record), esc(row.doc?.requested_by || "—"), esc(row.item || "—"), day(row.needBy), esc(row.doc?.priority || "—")],
-    })), "Review request", { error: queue.requestError, note: "Pending requests assigned to you, earliest need-by first.",
+    model.tiles.push(countFigure(ctx, "overdue", queue.rows.filter((row) => row.overdue), "inbox",
+      "Open approval reminders marked overdue", queue.reminderError || queue.decisionError, "overdue"),
+    countFigure(ctx, "urgent", requests.filter(urgent), "urgentList",
+      "Your pending requests due by " + formatDate(latest), queue.requestError, "urgent"));
+    model.lists.urgentList = { rows: requests.map((row) => approvalRow(ctx, row, {
+      due: row.needBy, badge: row.doc?.priority || "Request", reason: row.doc?.requested_by || row.reason, action: "Review request",
+    })), error: queue.requestError, note: "Pending requests assigned to you, earliest need-by first.",
       filter: (row, params) => !params.filter || (params.filter === "urgent" ? urgent(row) : dateBucket(row.needBy, ctx.today) === params.filter),
-      filterLabel: (params) => params.filter === "urgent" ? "Due within 7 days or overdue" : params.filter });
-    model.cards.needBy = chart("needBy", queue.requestError && !requests.length ? [] : dateSeries(ctx, requests, "urgentList", (row) => row.needBy),
-      { label: "Need by", unit: "Pending requisitions assigned to you", error: queue.requestError });
+      filterLabel: (params) => params.filter === "urgent" ? "Due within 7 days or overdue" : params.filter };
+    const tones = ["danger", "info", "success", "neutral"];
+    model.charts.push(DashKit.chart({ title: labels.needBy, description: "Use need-by dates to identify requests that may affect plant work.",
+      orientation: "column", axis: "Pending requisitions", error: queue.requestError,
+      points: queue.requestError && !requests.length ? [] : dateSeries(ctx, requests, "urgentList", (row) => row.needBy)
+        .map((point, index) => ({ ...point, tone: tones[index] })) }), decisionChart(ctx, queue.rows, queue.error));
+    model.support.push("urgentList");
+    model.workGroups.push(["requests", "Requests", model.work.filter((row) => row.request)], ["other", "Other decisions", model.work.filter((row) => !row.request)]);
   }
 
   async function managerModel(ctx, model, queue, vendors) {
@@ -638,39 +577,45 @@
         current?.override_reason ? "Supplier selection overridden" : "",
       ].filter(Boolean);
       if (!reasons.length) reasons.push("PO approval");
-      return { ...row, reasons, cells: [esc(row.record + version(row.version)), esc(doc.supplier), money(doc.taxable),
-        esc(tidyMoney(doc.hold_reason || reasons.join(" · "))), esc(row.owner || doc.waiting_for || "—")] };
+      return approvalRow(ctx, row, { reasons, item: doc.supplier, badge: reasons[0],
+        tone: doc.hold_reason ? "danger" : reasons[0] === "PO approval" ? "info" : "warning",
+        reason: [tidyMoney(doc.hold_reason || reasons.join(" · ")), money(doc.taxable) + " before GST"].join(" · "),
+        owner: row.owner || doc.waiting_for, action: "Open review" });
     });
-    const commercial = queue.rows.filter((row) => commercialKinds.has(row.key)).map((row) => ({
-      ...row, reasons: [row.kind], cells: [esc(row.record), "—", money(row.amount), esc(tidyMoney(row.reason)), "—"],
-    }));
+    const commercial = queue.rows.filter((row) => commercialKinds.has(row.key)).map((row) =>
+      approvalRow(ctx, row, { reasons: [row.kind], action: "Open review" }));
     const reviews = [...flags, ...commercial];
-    const supplier = queue.supplier.map((item) => ({ id: item.record, href: item.link,
-      cells: [esc(item.what), esc(item.kind_label), age(item.age_days)] }));
+    const supplier = queue.supplier.map((item) => buyerRow(ctx, { id: item.kind + ":" + item.record,
+      record: item.record, href: item.link, badge: item.kind_label, tone: "info",
+      reason: item.what, owner: item.detail, ageDays: item.age_days, action: "Review supplier" }));
     for (const vendor of (vendors.data || []).filter((row) => ["draft", "prospect"].includes(row.status))) {
       const state = !vendor.identity_checked && vendor.status === "prospect" ? "Identity check pending" : "Onboarding review";
-      supplier.push({ id: vendor.id, href: linkTo("vendors", { id: vendor.id }), cells: [esc(vendor.name),
-        esc(state + (vendor.open_flags ? " · " + plural(vendor.open_flags, "open flag") : "")), "—"] });
+      supplier.push(buyerRow(ctx, { id: vendor.id, record: vendor.id, item: vendor.name, href: linkTo("vendors", { id: vendor.id }),
+        badge: state, tone: vendor.open_flags ? "warning" : "info",
+        reason: vendor.open_flags ? plural(vendor.open_flags, "open flag") : state, action: "Review supplier" }));
     }
     const error = queue.orderError || controls.find((result) => result.error)?.error;
     const supplierError = vendors.error || queue.decisionError;
-    model.metrics.flagged = countMetric(ctx, "flagged", reviews, "flaggedList", "Pending PO approvals and commercial proposals in your inbox", error);
-    model.metrics.supplier = countMetric(ctx, "supplier", supplier, "suppliers", "Supplier proposals and suppliers still in onboarding", supplierError);
-    model.lists.flaggedList = preview(["Record / version", "Supplier", "Value", "Review reason", "Approval owner"], reviews, "Open review",
-      { numeric: [2], error, note: "Order values are before GST. Proposal values use the amount on the decision record.",
-        filter: (row, params) => !params.filter || row.reasons.includes(params.filter), filterLabel: (params) => params.filter });
-    model.lists.suppliers = preview(["Supplier / proposal", "Review reason", "Waiting"], supplier, "Review supplier",
-      { numeric: [2], error: supplierError });
+    model.tiles.push(countFigure(ctx, "flagged", reviews, "flaggedList", "Pending PO approvals and commercial proposals in your inbox", error),
+      countFigure(ctx, "supplier", supplier, "suppliers", "Supplier proposals and suppliers still in onboarding", supplierError));
+    model.lists.flaggedList = { rows: reviews, error, note: "Order values are before GST. Proposal values use the amount on the decision record.",
+      filter: (row, params) => !params.filter || row.reasons.includes(params.filter) };
+    model.lists.suppliers = { rows: supplier, error: supplierError };
+    const other = new Set([...reviews, ...supplier].map((row) => row.id));
+    const remaining = model.work.filter((row) => !other.has(row.id));
+    model.work = [...reviews, ...supplier, ...remaining];
+    model.workError ||= error || supplierError;
+    model.workGroups.push(["commercial", "Commercial", reviews], ["suppliers", "Suppliers", supplier], ["other", "Other decisions", remaining]);
     const orderFlags = flags.length ? flags : commercial;
-    model.cards.flags = chart("flags", groups(ctx, orderFlags, "flaggedList", (row) => row.reasons),
-      { horizontal: true, label: "Review reason", unit: flags.length ? "Pending orders per reason" : "Commercial proposals per reason", error });
+    model.charts.push(DashKit.chart({ title: labels.flags, description: "See which commercial checks are holding up approvals.",
+      axis: flags.length ? "Pending orders" : "Commercial proposals", points: groups(ctx, orderFlags, "flaggedList", (row) => row.reasons), error }),
+    decisionChart(ctx, queue.rows, queue.error));
+    model.support.push("suppliers");
   }
 
   function directorModel(ctx, model, queue, coverage, tower) {
-    const buying = queue.rows.filter((row) => row.order || row.award).map((row) => ({
-      ...row, value: paise(row.amount), cells: [esc(row.record + version(row.version)), esc(row.plant || "Unassigned"),
-        esc(row.kind), money(row.amount), age(row.age)],
-    }));
+    const buying = queue.rows.filter((row) => row.order || row.award).map((row) =>
+      approvalRow(ctx, row, { value: paise(row.amount), item: row.plant || "Unassigned" }));
     const total = buying.reduce((sum, row) => sum + (row.value ?? 0n), 0n);
     const byPlant = new Map();
     for (const row of buying) {
@@ -678,28 +623,38 @@
       byPlant.set(plant, (byPlant.get(plant) || 0n) + (row.value ?? 0n));
     }
     const orderError = queue.orderError || queue.awardError;
-    model.metrics.value = metric(ctx, "value", buying.length || !orderError ? AutomatedReportView.money(total) : null,
-      "plantValue", "Pending order and award approval values, including GST", {}, orderError);
-    model.lists.plantValue = preview(["Record / version", "Plant", "Type", "Value including GST", "Waiting"], buying, "Review decision",
-      { numeric: [3, 4], filter: (row, params) => !params.filter || (row.plant || "Unassigned") === params.filter,
-        filterLabel: (params) => params.filter, error: orderError });
-    model.cards.plantValue = chart("plantValue", [...byPlant].map(([plant, value]) => ({
-      label: plant, size: Number(value), text: AutomatedReportView.money(value), href: drill(ctx, "plantValue", { filter: plant }),
-    })), { horizontal: true, label: "Plant", unit: "Pending order and award value including GST", error: orderError });
-    const issues = coverage.rows.map((row) => ({ ...row, id: row.kind + ":" + row.ref, href: row.link,
-      cells: [esc(row.ref), esc(row.plant || "—"), age(row.age_days), esc(row.owner), esc(tidyMoney(row.reason))] }));
-    const issueMetric = (key, field, note) => countMetric(ctx, key, issues.filter((row) => row[field]), "issues", note,
-      coverage.error, { filter: field });
-    model.metrics.delayed = issueMetric("delayed", "delayed", "Open requisitions with an approval reminder");
-    model.metrics.gaps = issueMetric("gaps", "routing", "PO drafts held because nobody may approve");
-    model.lists.issues = preview(["Record", "Plant", "Waiting", "Approval owner", "Status / reason"], issues,
-      "Open approval", { numeric: [2], error: coverage.error, note: "Open requisition and PO stages, including reminders and routing holds.",
-        filter: (row, params) => !params.filter || row[params.filter] === true });
-    model.cards.pipeline = chart("pipeline", (tower.data?.stages || []).map((stage) => ({
-      label: stage.title, size: stage.count, text: String(stage.count),
-      href: linkTo("procurement-overview", { stage: stage.stage, plant: ctx.plant }),
-    })), { horizontal: true, label: "Stage", unit: "Open records at each stage", note: "Each stage counts its own records in the selected plants.",
-      error: tower.error });
+    model.tiles.push(figure(ctx, "value", buying.length || !orderError ? AutomatedReportView.money(total) : null,
+      "plantValue", "Pending order and award approval values, including GST", orderError));
+    model.lists.plantValue = { rows: buying, filter: (row, params) => !params.filter || (row.plant || "Unassigned") === params.filter,
+      error: orderError };
+    const issues = coverage.rows.map((row) => buyerRow(ctx, { ...row, id: row.kind + ":" + row.ref, href: row.link,
+      record: row.ref, item: row.plant, ageDays: row.age_days, badge: row.status, reason: tidyMoney(row.reason),
+      tone: row.routing ? "danger" : row.delayed ? "warning" : "info", action: "Open approval" }));
+    const issueFigure = (key, field, note) => countFigure(ctx, key, issues.filter((row) => row[field]), "issues", note, coverage.error, field);
+    model.tiles.push(issueFigure("delayed", "delayed", "Open requisitions with an approval reminder"),
+      issueFigure("gaps", "routing", "PO drafts held because nobody may approve"));
+    model.lists.issues = { rows: issues, error: coverage.error, note: "Open requisition and PO stages, including reminders and routing holds.",
+      filter: (row, params) => !params.filter || row[params.filter] === true };
+    model.charts.push(DashKit.chart({ title: labels.plantValue, description: "Compare the value awaiting your decision across plants.",
+      axis: "Value including GST (₹)", error: orderError, points: [...byPlant].map(([plant, value]) => ({
+        label: plant, size: Number(value) / 100, text: AutomatedReportView.money(value), href: drill(ctx, "plantValue", { filter: plant }),
+      })) }),
+    DashKit.chart({ title: labels.pipeline, description: "See where open purchasing records are concentrated.",
+      axis: "Open records", error: tower.error, points: (tower.data?.stages || []).map((stage) => ({
+        label: stage.title, size: stage.count, href: linkTo("procurement-overview", { stage: stage.stage, plant: ctx.plant }),
+      })) }));
+    const pending = model.work;
+    const flagged = issues.filter((row) => row.routing || row.delayed);
+    const byRecord = new Map(flagged.map((row) => [row.href, row]));
+    const pendingLinks = new Set(pending.map((row) => row.href));
+    model.work = [...pending.map((row) => {
+      const issue = byRecord.get(row.href);
+      return issue ? { ...row, badge: issue.badge, tone: issue.tone, urgency: Math.min(row.urgency, issue.urgency) } : row;
+    }), ...flagged.filter((row) => !pendingLinks.has(row.href))];
+    model.workError ||= coverage.error;
+    model.workGroups.push(["inbox", "Your decisions", pending], ["delayed", "Reminders", flagged.filter((row) => row.delayed)],
+      ["routing", "Routing gaps", flagged.filter((row) => row.routing)]);
+    model.support.push("issues");
   }
 
   async function approverModel(ctx) {
@@ -712,77 +667,114 @@
       ctx.role === "director" ? ProcurementOverviewView.towerFor(api, scopes) : null,
     ]);
     ctx.today = queue.today;
+    const work = queue.rows.map((row) => approvalRow(ctx, row));
     const model = {
-      metrics: { awaiting: countMetric(ctx, "awaiting", queue.rows, "inbox", "Current decisions and assigned bills", queue.error) },
-      lists: { inbox: inbox(queue.rows, queue.error), recent },
-      cards: {},
+      tiles: [countFigure(ctx, "awaiting", queue.rows, "inbox", "Current decisions and assigned bills", queue.error)],
+      lists: { inbox: { rows: work, error: queue.error, empty: "No decisions are waiting for you",
+        note: "Waiting is in working days. Dates come from approval reminders or the scheduled bank run.",
+        filter: (row, params) => !params.filter || (params.filter === "overdue" ? row.overdue : row.kind === params.filter) }, recent },
+      charts: [], support: [], work, workError: queue.error, workGroups: [],
     };
     if (ctx.role === "plant_head") plantModel(ctx, model, queue);
     if (ctx.role === "purchase_manager") await managerModel(ctx, model, queue, vendors);
     if (ctx.role === "director") directorModel(ctx, model, queue, coverage, tower);
+    if (ctx.role !== "director") {
+      const history = !recent.error && ctx.period >= 7 ? Array.from({ length: 7 }, (_, index) =>
+        recent.rows.filter((row) => dayKey(row.at) === shift(ctx.today, index - 6)).length) : undefined;
+      model.tiles.push({ ...countFigure(ctx, "recent", recent.rows, "recent", "Completed purchasing decisions in this period", recent.error),
+        key: "recentCount", history });
+    }
+    model.support.push("recent");
     return model;
   }
 
-  function mountStyles() {
-    if (document.getElementById("buy-dashboard-styles")) return;
-    const style = document.createElement("style");
-    style.id = "buy-dashboard-styles";
-    style.textContent = [
-      ".buy-dashboard-grid{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:20px;align-items:start}",
-      ".buy-dashboard-grid > [data-buy-cell]{grid-column:span var(--buy-span);min-width:0}",
-      ".buy-dashboard .buy-header{margin:0}.buy-dashboard :is(.card,.kpi){margin-bottom:0}",
-      ".buy-dashboard .data-table .num,.buy-dashboard .kpi-value{font-variant-numeric:tabular-nums}",
-      ".buy-dashboard td[data-buy-number]{cursor:pointer}.buy-dashboard td[data-buy-number]:hover{text-decoration:underline}",
-      ".buy-chart{display:block;width:100%;height:auto;overflow:visible;color:var(--color-text);font:13px var(--font-sans)}",
-      ".buy-chart text{fill:currentColor}.buy-chart .buy-axis{fill:none;stroke:var(--color-border)}",
-      ".buy-chart .buy-chart-value{font-weight:600;fill:var(--color-primary-text);font-variant-numeric:tabular-nums}",
-      ".buy-chart a:focus-visible rect,.buy-chart a:hover rect{stroke:var(--color-text);stroke-width:2}",
-      ".buy-chart a:focus-visible text,.buy-chart a:hover text{text-decoration:underline}",
-      ".buy-chart-data{margin-top:var(--space-3)}.buy-chart-data summary{cursor:pointer}",
-      ".buy-filter-dialog{color:var(--color-text);background:var(--color-surface);border:1px solid var(--color-border);border-radius:var(--radius-lg);padding:var(--space-5)}",
-      ".buy-filter-dialog::backdrop{background:var(--color-bg);opacity:.65}.buy-filter-drawer{display:none}",
-      "@media(max-width:1100px){.buy-dashboard-grid > [data-buy-cell]{grid-column:1/-1}}",
-      "@media(max-width:600px){.buy-filters-inline{display:none}.buy-filter-drawer{display:inline-flex}.buy-filter-dialog{margin:auto 0 0;max-width:none;width:100%;border-radius:var(--radius-lg) var(--radius-lg) 0 0}.buy-filter-dialog .filter-bar{align-items:stretch;flex-direction:column}",
-      ".buy-dashboard .data-table td[data-buy-number]{text-align:left}.buy-dashboard .buy-chart{font-size:15px}}",
-    ].join("");
-    document.head.append(style);
-  }
-
-  function header(ctx, role) {
-    const jobs = typeof WorkViews !== "undefined" ? WorkViews.keys() : [];
-    const filters = '<label class="field">Period <select name="period">' +
-      Object.entries(periods).map(([key, name]) => '<option value="' + key + '"' + (Number(key) === ctx.period ? ' selected' : '') + '>' +
-        esc(name) + '</option>').join("") + '</select></label>' +
-      (ctx.locations.length > 1 ? '<label class="field">Plant <select name="plant"><option value="">All assigned plants</option>' +
-        ctx.locations.map((plant) => '<option value="' + esc(plant) + '"' + (plant === ctx.plant ? ' selected' : '') + '>' + esc(plant) + '</option>').join("") +
-        '</select></label>' : "") +
-      (jobs.length > 1 ? '<label class="field">Work view <select name="workView">' +
-        jobs.map((key) => '<option value="' + esc(key) + '"' + (key === ctx.role ? ' selected' : '') + '>' + esc(WorkViews.label(key)) + '</option>').join("") +
-        '</select></label>' : "") + '<button type="submit" class="btn btn-sm">Apply</button>';
+  function approverHeader(ctx, role) {
+    const jobs = WorkViews.keys();
+    const select = (label, name, values, selected) => `<label>${label}<select name="${name}">${values.map(([key, text]) =>
+      `<option value="${esc(key)}"${String(key) === String(selected) ? " selected" : ""}>${esc(text)}</option>`).join("")}</select></label>`;
+    const plant = ctx.locations.length > 1 ? select("Plant", "plant",
+      [["", "All assigned plants"], ...ctx.locations.map((location) => [location, location])], ctx.plant) : "";
+    const jobsField = jobs.length > 1 ? select("Work view", "workView", jobs.map((key) => [key, WorkViews.label(key)]), ctx.role) : "";
     const scope = ctx.plant || (ctx.locations.length ? ctx.locations.join(" · ") :
       ctx.role === "plant_head" ? "Assigned decisions" : ctx.role === "director" ? "All authorised plants" : "Assigned procurement scope");
-    const overview = ["plant_head", "director"].includes(ctx.role) ? link(linkTo("procurement-overview", { plant: ctx.plant }), "Procurement Overview", "btn btn-sm") : "";
-    return '<header class="page-header page-header-row buy-header"><div><h1>' + esc(role.title) +
-      '</h1><p>' + esc(role.job + " · " + scope) + ' <span data-buy-freshness></span></p></div><div class="page-actions">' +
-      '<form class="filter-bar buy-filters-inline" data-buy-filters>' + filters + '</form>' + overview +
-      '<button type="button" class="btn btn-sm buy-filter-drawer" data-buy-show-filters>Filters</button></div>' +
-      '<dialog class="buy-filter-dialog" data-buy-filter-dialog aria-label="Dashboard filters"><form class="filter-bar" data-buy-filters>' +
-      filters + '<button type="button" class="btn btn-ghost btn-sm" data-buy-close-filters>Close</button></form></dialog></header>';
+    const overview = ctx.role === "purchase_manager" ? "" :
+      link(linkTo("procurement-overview", { plant: ctx.plant }), "Procurement Overview", "dash-text-link");
+    return `<header class="dash-header"><div><h1>${esc(role.title)}</h1><p>${esc(role.job + " · " + scope)}<span data-buy-freshness></span></p>
+      ${overview}</div><form class="dash-header-form" data-approver-filters>${plant}${jobsField}
+      ${select("Period", "period", Object.entries(periods), ctx.period)}<button type="submit" class="dash-button">Apply</button></form></header>`;
   }
 
-  function layout(grid, role) {
-    const compact = window.matchMedia("(max-width: 1100px)");
-    const cells = new Map([...grid.querySelectorAll("[data-buy-cell]")].map((cell) => [cell.dataset.buyCell, cell]));
-    const apply = () => {
-      if (!grid.isConnected) {
-        compact.removeEventListener("change", apply);
-        return;
-      }
-      const order = compact.matches ? role.phone : role.grid.map(([key]) => key);
-      order.forEach((key) => { if (cells.has(key)) grid.append(cells.get(key)); });
+  function sortedWork(rows) {
+    return [...rows].sort((a, b) => (a.urgency ?? 3) - (b.urgency ?? 3) ||
+      (b.waited ?? -1) - (a.waited ?? -1) || dated(a.due || a.needBy, b.due || b.needBy) || byId(a, b));
+  }
+
+  function approverWork(ctx, model, group, full) {
+    return DashKit.workList({ rows: sortedWork(group[2]), error: model.workError, limit: full ? group[2].length : 8,
+      viewAllHref: full ? "" : drill(ctx, "work", { work: group[0] }), empty: "No work in this queue." });
+  }
+
+  function approverList(ctx, key, list, full) {
+    if (!list) return DashKit.section({ title: "Work list", body: DashKit.workList({ rows: [] }),
+      controls: link(drill(ctx, ""), "Back to dashboard", "dash-text-link") });
+    const rows = full && list.filter ? list.rows.filter((row) => list.filter(row, ctx.params)) : list.rows;
+    return DashKit.section({ title: labels[key], description: [list.note, full && (list.filterLabel?.(ctx.params) || ctx.params.filter)].filter(Boolean).join(" · "),
+      controls: full ? link(drill(ctx, ""), "Back to dashboard", "dash-text-link") : "",
+      body: DashKit.workList({ ...list, rows, limit: full ? rows.length : 5, viewAllHref: full ? "" : drill(ctx, key) }) });
+  }
+
+  async function renderApprover(host, ctx, loaded, place) {
+    const { params } = ctx;
+    const slot = (key, span, body) => `<div class="dash-slot" data-dash-span="${span}" data-buy-cell="${key}" style="--dash-span:${span}">${body}</div>`;
+    host.classList.add("dash-kit");
+    host.innerHTML = approverHeader(ctx, roles[ctx.role]) + '<div class="dash-grid" data-buy-grid>' +
+      slot("loading", 12, UI.loadingState(4, "Loading decisions…")) + "</div>";
+    const grid = host.querySelector("[data-buy-grid]");
+    host.querySelector("[data-approver-filters]").onsubmit = (event) => {
+      event.preventDefault();
+      const fields = Object.fromEntries(new FormData(event.currentTarget));
+      if (fields.workView && fields.workView !== ctx.role) {
+        WorkViews.select(fields.workView);
+        ctx.openRoute("dashboard", { period: fields.period });
+      } else ctx.openRoute("dashboard", { queue: params.queue, filter: params.filter, plants: params.plants, work: params.work,
+        period: fields.period, plant: fields.plant ?? ctx.plant });
     };
-    apply();
-    compact.addEventListener("change", apply);
+    try {
+      const model = await approverModel(ctx);
+      if (!grid.isConnected) return;
+      const groups = [["all", "All", model.work], ...model.workGroups];
+      let active = groups.find(([key]) => key === params.work) || groups[0];
+      const full = params.queue === "work";
+      const controls = DashKit.filters({ label: "Filter work", items: groups.map(([key, label, rows]) =>
+        ({ key, label, count: rows.length, active: key === active[0] })) });
+      const work = () => DashKit.section({ title: "Needs you now", emphasis: true,
+        controls: full ? link(drill(ctx, "", { work: active[0] }), "Back to dashboard", "dash-text-link") : controls,
+        body: `<div data-approver-work aria-live="polite">${approverWork(ctx, model, active, full)}</div>` });
+      const icons = ["attention", "quotes", "source", "orders"];
+      grid.innerHTML = params.queue ? slot("drill", 12, full ? work() : approverList(ctx, params.queue, model.lists[params.queue], true)) :
+        model.tiles.map(({ key, ...tile }, index) => slot(key, 3, DashKit.tile({ ...tile, tint: index + 1, symbol: icons[index] }))).join("") +
+        slot("work", 12, work()) + model.charts.map((chart, index) => slot("chart-" + index, 6, chart)).join("") +
+        model.support.map((key) => slot(key, 12, approverList(ctx, key, model.lists[key], false))).join("");
+      host.querySelector("[data-buy-freshness]").textContent = loaded() ? " · Data last updated " + formatDate(ctx.today) : "";
+      host.onclick = (event) => {
+        const filter = event.target.closest("[data-dash-filter]");
+        if (filter) {
+          active = groups.find(([key]) => key === filter.dataset.dashFilter) || groups[0];
+          grid.querySelectorAll("[data-dash-filter]").forEach((button) => button.setAttribute("aria-pressed", String(button === filter)));
+          grid.querySelector("[data-approver-work]").innerHTML = approverWork(ctx, model, active, false);
+          return;
+        }
+        const anchor = event.target.closest('a[href^="#/"]') || event.target.closest("[data-dash-row]")?.querySelector("a");
+        if (!anchor || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        scrollPositions.set(place, window.scrollY);
+        open(ctx, anchor.getAttribute("href"));
+      };
+      if (scrollPositions.has(place)) window.scrollTo(0, scrollPositions.get(place));
+    } catch (error) {
+      if (grid.isConnected) grid.innerHTML = slot("error", 12, error?.status === 403
+        ? UI.noAccess({ what: "this dashboard", error }) : loadError());
+    }
   }
 
   async function render(host, context) {
@@ -801,68 +793,12 @@
     Object.assign(ctx, activeLocations(ctx));
     const role = roles[ctx.role];
     const place = [ctx.me?.tenant, ctx.me?.user_id, ctx.role, ctx.plant, ctx.period, params.queue || "", params.filter || "", params.plants || ""].join("|");
-    if (ctx.role === "buyer") {
-      if (typeof DashKit === "undefined" && document.readyState === "loading") {
-        await new Promise((resolve) => document.addEventListener("DOMContentLoaded", resolve, { once: true }));
-        if (!host.isConnected) return;
-      }
-      return renderBuyer(host, ctx, () => loaded, place + "|" + (params.work || ""));
+    if (typeof DashKit === "undefined" && document.readyState === "loading") {
+      await new Promise((resolve) => document.addEventListener("DOMContentLoaded", resolve, { once: true }));
+      if (!host.isConnected) return;
     }
-    mountStyles();
-    host.classList.add("buy-dashboard");
-    host.innerHTML = header(ctx, role) + '<div class="buy-dashboard-grid u-mt-4" data-buy-grid>' +
-      (params.queue ? '<div data-buy-cell="drill" style="--buy-span:12">' + UI.loadingState(4) + '</div>' : role.grid.map(([key, span]) =>
-        '<div data-buy-cell="' + key + '" style="--buy-span:' + span + '">' + UI.loadingState(2, "Loading " + labels[key]) + '</div>').join("")) + '</div>';
-    const grid = host.querySelector("[data-buy-grid]");
-    if (!params.queue) layout(grid, role);
-    host.onclick = (event) => {
-      const anchor = event.target.closest('a[href^="#/"]') || event.target.closest("[data-buy-record]")?.querySelector("a");
-      if (!anchor || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-      const target = anchor.getAttribute("href");
-      if (!target?.startsWith("#/")) return;
-      event.preventDefault();
-      scrollPositions.set(place, window.scrollY);
-      open(ctx, target);
-    };
-    const dialog = host.querySelector("[data-buy-filter-dialog]");
-    host.querySelector("[data-buy-show-filters]").onclick = () => dialog.showModal();
-    host.querySelector("[data-buy-close-filters]").onclick = () => dialog.close();
-    host.querySelectorAll("[data-buy-filters]").forEach((form) => {
-      form.onsubmit = (event) => {
-        event.preventDefault();
-        const fields = Object.fromEntries(new FormData(form));
-        if (dialog.open) dialog.close();
-        if (fields.workView && fields.workView !== ctx.role) {
-          WorkViews.select(fields.workView);
-          ctx.openRoute("dashboard", { period: fields.period });
-        } else {
-          ctx.openRoute("dashboard", { queue: params.queue, filter: params.filter, plants: params.plants,
-            period: fields.period, plant: fields.plant ?? ctx.plant });
-        }
-      };
-    });
-    try {
-      const model = await approverModel(ctx);
-      if (!grid.isConnected) return;
-      if (params.queue) {
-        const list = model.lists[params.queue];
-        const body = list ? listCard(ctx, params.queue, { ...list, rows: list.fullCohort || list.rows }, true)
-          : UI.emptyState({ title: "This queue is not available", actions: link(drill(ctx, ""), "Back to dashboard", "btn btn-sm") });
-        grid.querySelector("[data-buy-cell]").innerHTML = body;
-      } else {
-        grid.querySelectorAll("[data-buy-cell]").forEach((cell) => {
-          const key = cell.dataset.buyCell;
-          cell.innerHTML = model.metrics[key] || model.cards[key] || listCard(ctx, key, model.lists[key]);
-        });
-      }
-      const freshness = host.querySelector("[data-buy-freshness]");
-      freshness.textContent = loaded ? " · As of " + formatDate(ctx.today) : "";
-      UI.enhanceTables(grid);
-      if (scrollPositions.has(place)) window.scrollTo(0, scrollPositions.get(place));
-    } catch (error) {
-      if (grid.isConnected) grid.innerHTML = '<div style="grid-column:1/-1">' + (error?.status === 403
-        ? UI.noAccess({ what: "this dashboard", error }) : UI.errorState({ title: "Unable to load this dashboard", text: "Reload the page to try again." })) + '</div>';
-    }
+    if (ctx.role === "buyer") return renderBuyer(host, ctx, () => loaded, place + "|" + (params.work || ""));
+    return renderApprover(host, ctx, () => loaded, place);
   }
 
   for (const [role, spec] of Object.entries(roles)) RoleDashboards.register(role, { title: spec.title, render });
