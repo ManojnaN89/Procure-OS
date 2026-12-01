@@ -11,6 +11,7 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from p2p.platform.rows import rows
 from p2p.platform.sod import Actor
 
 SYSTEM = Actor("service", "system")
@@ -59,6 +60,126 @@ def record(
             "pv": prompt_version,
         },
     )
+
+
+_ACTIVITY_FIELDS = (
+    "status",
+    "state",
+    "from_status",
+    "to_status",
+    "version",
+    "round",
+    "step",
+    "line",
+    "lines",
+    "qty",
+    "quantity",
+    "new_qty",
+    "unit_price",
+    "value",
+    "taxable",
+    "total",
+    "new_total",
+    "amount",
+    "net",
+    "accepted",
+    "rejected",
+    "excess",
+    "pending_inspection",
+    "po_status",
+    "due_date",
+    "promised_date",
+    "need_by",
+    "run_date",
+    "complete",
+    "queued",
+    "available_at",
+    "result",
+    "outcome",
+    "action",
+    "policy_revision",
+)
+
+
+def _display_value(value: Any) -> Any:
+    if isinstance(value, dict) and all(str(key).isdigit() for key in value):
+        return {key: item for key, item in value.items() if isinstance(item, (str, int, bool))}
+    return value if isinstance(value, (str, int, bool)) else None
+
+
+def _changes(before: Any, after: Any) -> list[dict[str, Any]]:
+    old = before if isinstance(before, dict) else {}
+    new = after if isinstance(after, dict) else {}
+    changes = []
+    for field in _ACTIVITY_FIELDS:
+        if field not in new:
+            continue
+        previous, current = _display_value(old.get(field)), _display_value(new.get(field))
+        if previous != current:
+            changes.append({"field": field, "before": previous, "after": current})
+    return changes
+
+
+def _activity_actor(row: dict[str, Any]) -> str:
+    kind, actor_id = row["actor_type"], row["actor_id"]
+    if kind == "user":
+        return row["person_name"] or "Former user"
+    if kind in {"service", "rule"} and actor_id.split(".")[0] == "autopilot":
+        return "Autopilot"
+    return "Supplier" if kind == "supplier" else "System"
+
+
+def activity(db: Session, entity: str, ref: str, *, after_id: int, limit: int) -> dict[str, Any]:
+    """Chronological, record-only audit projection. The route checks read access before calling."""
+    events = rows(
+        db,
+        """
+        with target as (
+            select cast(:entity as text) as entity, cast(:ref as text) as ref, cast(:after as bigint) as cursor_id
+        ), related(entity, entity_id) as (
+            select entity, ref from target
+            union all select 'quote', q.no from target t join quote q on q.rfq_no = t.ref where t.entity = 'rfq'
+            union all select 'payment', p.no from target t join payment p on p.run_no = t.ref
+                where t.entity = 'payment_run'
+            union all select 'receipt_excess', x.id::text from target t join receipt_excess x on x.gr_no = t.ref
+                where t.entity = 'goods_receipt'
+            union all select 'autopilot_log', l.id::text from target t
+                join autopilot_log l on l.subject_type = t.entity and l.subject_ref = t.ref
+        ), record_events as (
+            select a.id, a.at, a.action, a.actor_type, a.actor_id, a.before, a.after
+            from audit_event a join related r using (entity, entity_id)
+            union all
+            select a.id, a.at, a.action, a.actor_type, a.actor_id, a.before, a.after
+            from target t join audit_event a on a.entity = t.entity and starts_with(a.entity_id, t.ref || '/')
+            where t.entity in ('request', 'po', 'rfq')
+        )
+        select a.*, coalesce(u.display_name, o.name) as person_name
+        from record_events a
+        cross join target t
+        left join user_profile u on a.actor_type = 'user' and u.user_id::text = replace(a.actor_id, 'user:', '')
+        left join org_user o on a.actor_type = 'user' and o.code = a.actor_id
+        left join record_events cursor_event on cursor_event.id = t.cursor_id
+        where t.cursor_id = 0 or (a.at, a.id) > (cursor_event.at, cursor_event.id)
+        order by a.at, a.id limit :limit
+        """,
+        entity=entity,
+        ref=ref,
+        after=after_id,
+        limit=limit + 1,
+    )
+    return {
+        "items": [
+            {
+                "id": row["id"],
+                "at": row["at"],
+                "action": row["action"],
+                "actor": _activity_actor(row),
+                "changes": _changes(row["before"], row["after"]),
+            }
+            for row in events[:limit]
+        ],
+        "next_after_id": events[limit - 1]["id"] if len(events) > limit else None,
+    }
 
 
 CHAINED = ("audit_event", "setup_change")

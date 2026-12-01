@@ -2,10 +2,11 @@
 # Safety rules of this repo: PANs carry 0000 (never issued), phones are +91 00000 ..., emails end in .example.
 
 dataset: apex-v1
-description: One pump plant (a second plant at Sanand starts in January 2027), eleven people, twenty-four items, six suppliers in use plus a blocked one and two prospects, one rate contract, twelve months of history to 31 October 2026. Production orders as ERP input, and a three-level bill of materials for the ERP→MRP flow.
+description: One pump plant (a second plant at Sanand starts in January 2027), thirteen people, twenty-four items, six suppliers in use plus a blocked one and two prospects, one rate contract, twelve months of history to 31 October 2026. The ERP sends production orders as demand and the planner runs MRP in ProcureOS.
 tenant: apex
+supplier_portal: true
 hold_out_suppliers: [SUP-005]  # kept back from tuning the document readers (splits.json, used by generator/documents.py)
-operating_profile: manufacturing_erp  # the ERP plans production (datagen/catalog/apex/demo_inputs, the simulated ERP)
+operating_profile: manufacturing_standalone  # ProcureOS runs MRP from the ERP's production orders
 
 # The demo's own ERP: what the ERP connection screen shows. A real connection is named by whoever makes it; no company's
 # name ever sits in the product's own defaults.
@@ -84,6 +85,7 @@ people:
   - {code: U10, name: Kavita Bhosale, designation: Accounts Assistant, department: FIN, manager: U05, limit: "0.00", login: admin2, roles: [requester]}  # a plain requester: control changes need no second administrator (D60)
   - {code: U11, name: Prasad Kale, designation: Planner, department: PRD, manager: U07, limit: "0.00", login: planner, roles: [requester, planner]}  # runs MRP (mrp.run, mrp.release) and reads the master data
   - {code: U12, name: Swati Patil, designation: Quality Inspector, department: PRD, manager: U07, limit: "0.00", login: quality, roles: [requester, quality]}
+  - {code: U13, name: Rohit Kulkarni, designation: Finance Executive, department: FIN, manager: U05, limit: "0.00", login: finance2, roles: [requester, payment_preparer]}
 
 # how a role named in an approval chain becomes a person (the approver_role table)
 approver_roles:
@@ -109,7 +111,8 @@ approval_rules: |
   REQ-02,request,10000.01,100000.00,ANY,ANY,ANY,ANY,plant_head,1,2025-04-01,
   REQ-03,request,100000.01,999999999.00,ANY,ANY,ANY,ANY,director,1,2025-04-01,
   REQ-04,request,100000.01,999999999.00,ANY,ANY,ANY,capex,+purchase_manager,1,2025-04-01,
-  PO-01,po,0.00,100000.00,ANY,ANY,ANY,ANY,auto,1,2025-04-01,
+  PO-01,po,0.00,100000.00,ANY,ANY,ANY,ANY,auto,1,2025-04-01,2026-11-30
+  PO-01,po,0.00,100000.00,ANY,ANY,ANY,ANY,buyer,2,2026-12-01,
   PO-02,po,100000.01,500000.00,ANY,ANY,ANY,ANY,purchase_manager,1,2025-04-01,
   PO-03,po,500000.01,999999999.00,ANY,ANY,ANY,ANY,director,1,2025-04-01,
   POA-01,po_amendment,0.00,100000.00,ANY,ANY,ANY,ANY,auto,1,2025-04-01,
@@ -121,7 +124,7 @@ approval_rules: |
   SC-03,short_close,500000.01,999999999.00,ANY,ANY,ANY,ANY,director,1,2025-04-01,
   PAY-01,payment_run,0.00,999999999.00,ANY,ANY,ANY,ANY,director,1,2025-04-01,
   ADV-01,advance,0.00,999999999.00,ANY,ANY,ANY,ANY,purchase_manager,1,2025-04-01,
-  SUP-01,supplier_activation,0.00,999999999.00,ANY,ANY,ANY,ANY,director,1,2025-04-01,
+  SUP-01,supplier_activation,0.00,999999999.00,ANY,ANY,ANY,ANY,purchase_manager,1,2025-04-01,
   FWD-01,forward_buy,0.00,999999999.00,ANY,ANY,ANY,ANY,purchase_manager,1,2025-04-01,
   NPO-01,non_po_invoice,0.00,50000.00,ANY,ANY,ANY,ANY,auto,1,2025-04-01,
   NPO-02,non_po_invoice,50000.01,500000.00,ANY,ANY,ANY,ANY,finance_manager,1,2025-04-01,
@@ -156,7 +159,7 @@ settings:
   - [approval_escalation_days, "2", Working days before a waiting request approval escalates to the approver's manager or the next approver]
   - [approval_otp_above, "500000.00", "Approving a purchase order above this value needs a code sent to the approver. Every decision from an email link needs a code whatever the value."]
   - [auto_approve_requires_budget, "true", Auto-approval only when budget is available]
-  - [po_send_requires_confirmation, "true", A person confirms before a PO is sent to a supplier]
+  - [po_send_requires_confirmation, "false", Approved orders can be sent without a separate confirmation. Autopilot releases eligible orders under its own policy.]
   - [payment_run_otp_above, "0.00", "Approving a payment run above this total needs a one-time code (0: every run that pays money)"]
   - [tds_auto_confirm_zero, "true", "A zero TDS under the item category's own section needs no confirmation"]
   - [rtgs_from, "200000.00", "A payment above this goes by RTGS, else NEFT"]
@@ -186,8 +189,8 @@ tolerances:
       - [small_diff_abs, "100.00", Total invoice difference up to this amount is accepted]
       - [receipt_over_pct, "2.00", Receipt above ordered quantity by this percent is accepted]
       - [supplier_change_pct, "5.00", Supplier quantity change noted by the agent up to this percent]
-      - [supplier_price_pct, "2.00", Supplier price rise a buyer may accept up to this percent; above it the purchase manager decides]
-      - [supplier_date_days, "3", Supplier delivery date slip accepted by the agent up to this many days]
+      - [supplier_price_pct, "2.00", Maximum supplier price rise eligible for Autopilot when its value and price checks pass. Above it the purchase manager decides.]
+      - [supplier_date_days, "3", Maximum automatic supplier delivery slip in calendar days. Longer slips go to the buyer.]
       - [gstr2b_diff_abs, "1.00", GSTR-2B and our books agree when each tax head and the taxable value differ by at most this]
   - version: 2
     effective_from: "2026-07-01"

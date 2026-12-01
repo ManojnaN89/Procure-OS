@@ -22,8 +22,6 @@ const AssistantPageView = {
       <div class="page-header page-header-row">
         <div>
           <h1>Assistant</h1>
-          <p>Ask where something stands, or say what you need in plain words. It reads the company's records and answers;
-             it drafts, but a person confirms everything it changes.</p>
         </div>
         <div class="page-actions">
           <span class="pill pill-info" id="statusPill" role="status"><span class="dot" aria-hidden="true"></span>Assistant ready</span>
@@ -34,7 +32,6 @@ const AssistantPageView = {
           <div class="card-head">
             <div>
               <h2 class="card-title">Conversation</h2>
-              <p class="card-sub">Answers are read from the company's records. An answer that rests on a record links to it; when it found nothing, it says so.</p>
             </div>
           </div>
           <div class="card-body" style="display:flex;flex-direction:column;min-height:420px;">
@@ -50,8 +47,7 @@ const AssistantPageView = {
         <div class="card">
           <div class="card-head">
             <div>
-              <h2 class="card-title">What it can answer</h2>
-              <p class="card-sub">It reads records; it does not calculate a total or approve anything.</p>
+              <h2 class="card-title">What It Can Answer</h2>
             </div>
           </div>
           <div class="card-body">
@@ -67,8 +63,7 @@ const AssistantPageView = {
         <div class="card">
           <div class="card-head">
             <div>
-              <h2 class="card-title">Agent trail</h2>
-              <p class="card-sub">The steps it took in this conversation.</p>
+              <h2 class="card-title">Agent Trail</h2>
             </div>
             <div class="card-actions"><a class="btn btn-sm" id="openTrailBtn" href="#/trail"><i class="ti ti-history" aria-hidden="true"></i>Open agent trail</a></div>
           </div>

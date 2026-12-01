@@ -14,8 +14,8 @@
 .card { overflow: hidden; }
 .panel { padding: var(--panel-pad); }
 .card-head, .card-head-row {
-  display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-3);
-  padding: var(--space-3) var(--space-4);
+  display: flex; align-items: center; justify-content: space-between; gap: var(--space-3);
+  padding: var(--space-3) var(--panel-pad);
   border-bottom: 1px solid var(--color-border);
   flex-wrap: wrap;
 }
@@ -30,8 +30,15 @@
   background: var(--color-surface-muted);
   font-size: var(--text-sm); color: var(--color-text-muted);
 }
-.card-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: var(--space-3); }
+.card-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 216px), 1fr)); align-items: stretch; gap: var(--space-3); }
+.card-grid > *, .stat-grid > * { min-width: 0; }
 .card-actions { display: flex; gap: var(--space-2); align-items: center; flex-wrap: wrap; }
+.data-table td .btn { min-height: 32px; padding: 0 var(--space-2); font-size: var(--text-sm); }
+.card-info {
+  display: inline-flex; align-items: center; justify-content: center; vertical-align: middle;
+  width: 24px; height: 24px; border-radius: var(--radius-sm);
+  color: var(--color-text-secondary); font-size: var(--text-base); font-weight: var(--weight-medium);
+}
 
 /* A key figure: what it counts, the number, and one quiet line under it */
 .kpi {
@@ -41,11 +48,11 @@
 }
 a.kpi:hover { border-color: var(--color-primary); color: var(--color-text); }
 .kpi-label { font-size: var(--type-label); line-height: var(--type-label-line); font-weight: var(--weight-semibold); color: var(--color-text-muted); }
-.kpi-value { font-size: var(--text-2xl); font-weight: var(--weight-semibold); letter-spacing: -0.02em; line-height: 1.2; margin-top: var(--space-1); }
+.kpi-value { text-align: end; font-size: var(--text-2xl); font-weight: var(--weight-semibold); letter-spacing: -0.02em; line-height: 1.2; margin-top: var(--space-1); }
 .kpi-sub { font-size: var(--text-sm); color: var(--color-text-muted); margin-top: 2px; }
-.kpi.is-warning { border-top: 3px solid var(--color-warning); }
-.kpi.is-danger { border-top: 3px solid var(--color-danger); }
-.kpi.is-success { border-top: 3px solid var(--color-success); }
+.kpi.is-warning { border-color: var(--color-warning); }
+.kpi.is-danger { border-color: var(--color-danger); }
+.kpi.is-success { border-color: var(--color-success); }
 
 /* ======================================================================
    Status pills: 20 px high, the word always there, the tone from the tokens
@@ -168,7 +175,7 @@ a.stage:hover { background: var(--color-hover); color: var(--color-text); }
 }
 .stage-body { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 .stage-name { font-size: var(--text-sm); font-weight: var(--weight-semibold); color: var(--color-text-secondary); white-space: nowrap; }
-.stage-meta { font-size: var(--type-label); color: var(--color-text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 170px; }
+.stage-meta { font-size: var(--type-label); color: var(--color-text-muted); overflow-wrap: anywhere; max-width: 170px; }
 .stage-done .stage-mark { background: var(--color-success); border-color: var(--color-success); color: var(--color-on-primary); }
 .stage-done .stage-name { color: var(--color-text); }
 .stage-current { background: var(--color-primary-soft); }
@@ -259,6 +266,15 @@ a.stage:hover { background: var(--color-hover); color: var(--color-text); }
 .why-rows dt { color: var(--color-text-secondary); }
 .why-rows dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
 .why-note { margin-top: var(--space-2); font-size: var(--type-label); color: var(--color-text-muted); }
+.why-summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-2); font-size: var(--text-sm); }
+.why-chips { display: flex; flex-wrap: wrap; gap: var(--space-2); margin: 0; padding: 0; list-style: none; }
+.why-chips li { padding: 2px 8px; border: 1px solid var(--color-border); border-radius: 12px; color: var(--color-text-secondary); }
+.why-supplier, .why-compare { margin-block: var(--space-2); }
+.why-compare > summary { cursor: pointer; color: var(--color-primary); font-size: var(--text-sm); }
+.why-context { margin-block: var(--space-2); padding-inline-start: var(--space-4); font-size: var(--text-sm); }
+.why-recommended { background: var(--color-primary-soft, transparent); }
+.why-award + .why-award { margin-top: var(--space-3); padding-top: var(--space-3); border-top: 1px solid var(--color-border); }
+.why-context-line { margin-top: var(--space-2); }
 
 /* ======================================================================
    One compact AI suggestion: what it noticed, the evidence, Accept or Dismiss.
@@ -314,6 +330,7 @@ a.stage:hover { background: var(--color-hover); color: var(--color-text); }
 .state.is-error .state-icon { color: var(--color-danger); }
 .state.is-error .state-title { color: var(--color-danger-text); }
 .state.is-compact { padding: var(--space-5) var(--space-4); }
+.card-body > .state.is-empty { padding-block: var(--space-4); }
 
 /* Loading: a quiet skeleton, so the page does not jump when the figures arrive */
 .state-loading { padding: var(--space-4); display: flex; flex-direction: column; gap: var(--space-2); }

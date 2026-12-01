@@ -74,10 +74,6 @@
 .nav-item:hover i { color: var(--sidebar-fg); }
 .nav-item.active { background: var(--sidebar-bg-active); color: var(--sidebar-fg-strong); font-weight: var(--weight-semibold); }
 .nav-item.active i { color: var(--sidebar-accent); }
-.nav-item.active::before {
-  content: ""; position: absolute; left: 0; top: 0; bottom: 0;
-  width: 3px; background: var(--sidebar-accent);
-}
 .nav-item .nav-count {
   margin-left: auto; min-width: 20px; padding: 0 6px; border-radius: var(--radius-pill);
   background: var(--color-surface-sunken); color: var(--sidebar-fg-strong); font-size: 12px; line-height: 18px; text-align: center;
@@ -306,7 +302,7 @@ a.topbar-place:hover { background: var(--color-hover); color: var(--color-text);
 .page-header { margin-bottom: var(--space-4); }
 .page-header h1 { font-size: var(--type-h1); font-weight: var(--weight-semibold); letter-spacing: -0.02em; margin: 0; }
 .page-header p { margin: var(--space-1) 0 0; font-size: var(--text-base); color: var(--color-text-secondary); max-width: 760px; }
-.page-header-row { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-4); flex-wrap: wrap; }
+.page-header-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); flex-wrap: wrap; }
 .page-header-row > div:last-child:not(:first-child) { display: flex; gap: var(--space-2); flex-wrap: wrap; align-items: center; }
 .page-actions { display: flex; gap: var(--space-2); flex-wrap: wrap; align-items: center; }
 /* a header of title and description gets its actions on the right */
@@ -346,3 +342,4 @@ a.topbar-place:hover { background: var(--color-hover); color: var(--color-text);
 
 /* A list that scrolls inside itself, so its header lines up and the page keeps one scroll */
 .scroll-x { overflow-x: auto; max-width: 100%; }
+.login-portal-link { display: inline-block; margin-top: var(--space-4); }

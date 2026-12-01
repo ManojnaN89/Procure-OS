@@ -14,7 +14,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from p2p.agents import autonomy
-from p2p.formulas.calendar import BusinessCalendar
+from p2p.formulas.calendar import BusinessCalendar, pin_today
 from p2p.formulas.sourcing import PriceOption, pick_contract_price, reminder_due
 from p2p.formulas.suppliers import SupplierDocument, check_documents, required_documents
 from p2p.main import app
@@ -438,6 +438,39 @@ def test_one_quotation_request_is_made_for_each_category_in_the_request(db: Sess
     assert result.rfqs == ["RFQ-2627-00001", "RFQ-2627-00002"]
     cats = db.execute(text("select no, category_code from rfq order by no")).all()
     assert [tuple(c) for c in cats] == [("RFQ-2627-00001", "C1"), ("RFQ-2627-00002", "C2")]
+
+
+def test_rfq_reply_date_respects_earliest_need_and_every_view_uses_the_effective_quote_minimum(
+    db: Session, outbox: Outbox
+) -> None:
+    # Given a small quotation line whose category requires three quotes and whose need is before the default deadline.
+    day = date(2026, 12, 1)
+    pin_today(day)
+    buyer = users.create_user(db.info["slug"], f"b{db.info['sfx']}@x.example", PASSWORD, "Buyer", "Buyer")
+    headers = _headers(db.info["slug"], buyer, "Buyer")
+    req = _request(db, "R-CAPACITOR", [("B", "1", None, "C1")], total="1.00")
+    db.execute(text("update item_category set min_quotes = 3 where code = 'C1'"))
+    db.execute(text("update request_line set need_by = '2026-12-05', est_price = 1 where request_no = :n"), {"n": req})
+    db.commit()
+
+    # When the buyer prepares the RFQ and confirms sending it later.
+    (rfq,) = service.source_request(db, db.info["slug"], req, as_of=day).rfqs
+    draft = client.get(f"/api/rfqs/{rfq}", headers=headers).json()
+    assert draft["status"] == "draft" and draft["proposal_id"] is not None
+    assert draft["due_date"] <= "2026-12-05"
+    pin_today(date(2026, 12, 3))
+    sent = client.post("/api/rfqs/confirm-send", headers=headers, json={"rfqs": [rfq]})
+    assert sent.status_code == 200 and sent.json()["results"][0]["status"] == "sent", sent.text
+
+    # The sent deadline stays inside the need date and the stored RFQ policy is what both screens say.
+    quote = client.get(f"/api/rfqs/{rfq}", headers=headers).json()
+    assert quote["status"] == "sent"
+    assert "2026-12-03" <= quote["due_date"] <= quote["lines"][0]["need_by"] == "2026-12-05"
+    assert date.fromisoformat(quote["due_date"]).strftime("%d %b %Y") in service.preview_mail(db, rfq, "S1").body
+    source = client.get(f"/api/requisitions/{req}", headers=headers).json()["lines"][0]["source"]
+    assert source["min_quotes"] == quote["min_quotes"] == 3
+    assert "needs 3 quotes" in source["reason"]
+    assert "needs 3 quotes" in quote["lines"][0]["reason"]
 
 
 def test_fewer_approved_suppliers_than_the_category_wants_is_flagged_on_the_rfq(db: Session) -> None:

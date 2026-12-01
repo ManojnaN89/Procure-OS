@@ -369,7 +369,7 @@ def not_in_2b(db: Session, as_of: date, gstin: str | None = None) -> list[dict[s
     for r in db.execute(
         text(
             "select i.no, i.supplier_code, coalesce(s.trade_name, s.legal_name) as supplier, "
-            "i.invoice_date, i.total, i.buyer_gstin "
+            "i.invoice_date, i.total, i.buyer_gstin, i.supplier_gstin "
             "from invoice i join supplier s on s.code = i.supplier_code where i.type = 'invoice' "
             "and i.status <> 'cancelled' and i.invoice_date <= :d "
             "and (cast(:g as text) is null or i.buyer_gstin = :g) "
@@ -384,7 +384,7 @@ def not_in_2b(db: Session, as_of: date, gstin: str | None = None) -> list[dict[s
             {
                 "invoice": r["no"], "supplier": r["supplier"], "supplier_code": r["supplier_code"],
                 "date": r["invoice_date"], "total": r["total"], "months": months,
-                "gstin": r["buyer_gstin"],
+                "gstin": r["buyer_gstin"], "supplier_gstin": r["supplier_gstin"],
             }
         )  # fmt: skip
     return out

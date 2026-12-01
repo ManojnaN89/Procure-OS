@@ -4,8 +4,7 @@
  *
  * An approval is decided here, from the record's own API and the same endpoints its page uses. A proposal shows the
  * facts its API sends and opens the record when the proposal carries a record number. Every row comes from
- * /api/decisions, which already leaves out anything the person asked for themselves (segregation of duties) and
- * anything their permission may not decide.
+ * the shared personal approvals list.
  *
  * A13a kit: .page-header/.page-actions, .card, .pill, .doc-no, UI.pill/UI.why/UI.decisionBar/UI.emptyState/
  * UI.loadingState/UI.errorState. Tokens only: no one-off colours.
@@ -51,29 +50,36 @@ const DecisionsView = {
   proposal: null, // the matching row of /api/admin/proposals, when there is one
 
   async render(container) {
+    if (typeof DashKit === "undefined" && document.readyState === "loading") {
+      await new Promise((resolve) => document.addEventListener("DOMContentLoaded", resolve, { once: true }));
+      if (!container.isConnected) return;
+    }
     container.innerHTML = `
       <div class="page-header page-header-row">
         <div>
-          <h1>Decisions</h1>
-          <p>Everything waiting for your decision, most urgent first. Pick one to read it here. Requests and orders are decided here; everything else opens its own page.</p>
+          <h1>Approval Inbox</h1>
         </div>
         <div class="page-actions"><a class="btn btn-sm" href="#/my-work"><i class="ti ti-list-check" aria-hidden="true"></i>My work</a></div>
       </div>
-      <div id="decWrap">${UI.loadingState(4, "Loading your decisions…")}</div>`;
+      <div id="decWrap"><div class="cx-queue">
+        <div>${UI.loadingState(5, "Loading approval inbox")}</div>
+        <aside class="cx-detail">${UI.loadingState(3, "Loading decisions")}</aside>
+      </div></div>`;
+    const wrap = container.querySelector("#decWrap");
+    this.detailSeq += 1;
 
     let data;
     try {
-      data = await API.getJSON("/api/decisions");
+      data = await DashKit.approvals(API);
+      if (data.error && !data.items.length) throw data.error;
     } catch (error) {
-      const wrap = document.getElementById("decWrap");
-      if (wrap) wrap.innerHTML = `<div class="card">${error && error.status === 403
+      if (wrap.isConnected) wrap.innerHTML = `<div class="card">${error && error.status === 403
         ? UI.noAccess({ what: "decisions", error })
         : UI.errorState({ title: "Your decisions could not load", text: "Reload the page; if it still fails, tell your administrator." })}</div>`;
       return;
     }
-    const wrap = document.getElementById("decWrap");
-    if (!wrap) return; // the person has already gone to another page
-    this.items = this.inboxItems(data.items || []).sort((x, y) => (Number(y.age_days) || 0) - (Number(x.age_days) || 0));
+    if (!wrap.isConnected) return;
+    this.items = data.items;
     this.selected = this.items[0] || null;
     if (!this.items.length) {
       wrap.innerHTML = `<div class="card">${UI.emptyState({
@@ -88,7 +94,7 @@ const DecisionsView = {
     const total = this.items.length;
     const late = this.items.filter((i) => Number(i.age_days) >= 4).length;
     const oldest = this.items[0];
-    const oldestWords = Number(oldest.age_days) > 0 ? `the oldest has waited ${this.ageWords(oldest.age_days)}` : "all arrived today";
+    const oldestWords = Number(oldest.age_days) > 0 ? `Oldest · ${this.ageWords(oldest.age_days)}` : "Arrived today";
     // A tab per label the person reads, counted from the rows sent; one kind needs no tabs.
     const labels = this.labels();
     const tabs = [{ key: "all", label: "All", count: total, html: this.listHtml(this.items) }].concat(labels.length > 1
@@ -97,9 +103,9 @@ const DecisionsView = {
     wrap.innerHTML = `
       <div class="cx-step">
         <div class="cx-step-body">
-          <div class="cx-eyebrow">Waiting for your decision</div>
           <div class="cx-step-title"><strong>${this.esc(plural(total, "decision"))}</strong><span>${this.esc(oldestWords)}</span></div>
-          <div class="cx-step-sub">${late ? `${this.esc(plural(late, "decision"))} waiting 4 or more working days. ` : ""}Anything you asked for yourself goes to someone else.</div>
+          ${data.error ? '<div class="cx-step-sub" role="status">Some decisions could not load</div>' : ""}
+          ${late ? `<div class="cx-step-sub">${this.esc(plural(late, "decision"))} waiting 4 or more working days</div>` : ""}
         </div>
       </div>
       <div class="cx-queue">
@@ -114,19 +120,9 @@ const DecisionsView = {
     // a new tab shows its own first decision
     wrap.querySelectorAll('button[data-tabs="decTabs"]').forEach((tab) => tab.addEventListener("click", () => {
       const first = wrap.querySelector(`[data-tabs-panel="decTabs"][data-tab="${tab.dataset.tab}"] [data-idx]`);
-      if (first) this.select(Number(first.dataset.idx));
+      if (first) this.select(Number(first.dataset.idx), false);
     }));
-    this.select(0);
-  },
-
-  inboxItems(items) {
-    const byRecord = new Map();
-    for (const item of items) {
-      // The named period award opens the RFQ where its backing proposal is decided.
-      if (item.kind === "rfq.award_approve") continue;
-      byRecord.set(`${item.kind}:${item.record}`, item);
-    }
-    return [...byRecord.values()];
+    this.select(0, false);
   },
 
   /** One tab per label the person reads (two kinds with the same label share a tab), largest first. */
@@ -159,19 +155,19 @@ const DecisionsView = {
     }).join("")}</div>`;
   },
 
-  select(idx) {
+  select(idx, load = true) {
     this.selected = this.items[idx] || null;
     document.querySelectorAll("#decWrap .cx-queue-row").forEach((el) => {
       const on = Number(el.dataset.idx) === idx;
       el.classList.toggle("is-selected", on);
       el.setAttribute("aria-current", String(on));
     });
-    this.drawDetail();
+    this.drawDetail(load);
   },
 
   row(item) {
     const idx = this.items.indexOf(item);
-    const worth = item.value === null || item.value === undefined ? "" : formatCurrency(Number(item.value));
+    const worth = item.value === null || item.value === undefined ? "" : UI.money(item.value);
     const n = Number(item.age_days) || 0;
     return `<div class="cx-queue-row" role="listitem" tabindex="0" data-idx="${idx}" aria-current="false">
       <span class="cx-bar"></span>
@@ -196,10 +192,10 @@ const DecisionsView = {
   },
 
   isProposal(item) {
-    return !!item && String(item.kind).includes(".");
+    return !!item?.proposal_id && item.kind !== "award";
   },
 
-  drawDetail() {
+  drawDetail(load = true) {
     const box = document.getElementById("decDetail");
     if (!box) return;
     const item = this.selected;
@@ -210,35 +206,60 @@ const DecisionsView = {
     const seq = ++this.detailSeq;
     this.record = null;
     this.proposal = null;
-    box.innerHTML = `${this.detailHead(item)}${UI.loadingState(3, "Loading this decision…")}`;
+    this.detailError = "";
+    const hasDetail = this.isApproval(item) || this.isProposal(item) || item.kind === "award";
+    if (!load || !hasDetail) {
+      box.innerHTML = this.detailHead(item) + this.fallbackBody(item, { load: hasDetail });
+      box.querySelector("[data-review-decision]")?.addEventListener("click", () => this.drawDetail());
+      return;
+    }
+    box.innerHTML = `${this.detailHead(item)}${UI.loadingState(3, "Loading decision details")}`;
     this.loadDetail(item, box, seq);
   },
 
   /** Read only what the owning record API gives; a failure here never hides the queue. */
   async loadDetail(item, box, seq) {
     let error = "";
+    let record = null;
+    let proposal = null;
     if (item.kind === "request_approval") {
       try {
-        this.record = await API.getRequisition(item.record || item.what);
+        record = await API.getRequisition(item.record || item.what);
       } catch { error = "This request could not load."; }
     } else if (item.kind === "order_approval") {
       try {
-        this.record = await API.getPurchaseOrder(item.record || item.what);
+        record = await API.getPurchaseOrder(item.record || item.what);
       } catch { error = "This order could not load."; }
+    } else if (item.kind === "award") {
+      try {
+        record = await API.getJSON(`/api/rfqs/${encodeURIComponent(item.record || item.what)}`);
+      } catch { error = "This award could not load."; }
     } else if (this.isProposal(item)) {
       try {
-        const list = await API.getJSON("/api/admin/proposals?status=pending");
         const id = this.proposalId(item);
-        this.proposal = (Array.isArray(list) ? list : []).find((p) => String(p.id) === id) || null;
+        proposal = item.proposal;
+        if (!proposal) {
+          const list = await API.getJSON(`/api/admin/proposals?status=pending&proposal_id=${encodeURIComponent(id)}`);
+          proposal = (Array.isArray(list) ? list : []).find((p) => String(p.id) === id) || null;
+        }
       } catch { error = "This proposal could not load."; }
     }
     if (seq !== this.detailSeq || document.getElementById("decDetail") !== box) return;
+    this.record = record;
+    this.proposal = proposal;
     if (error) this.detailError = error;
     else this.detailError = "";
     box.innerHTML = this.isApproval(item)
       ? this.detailHead(item) + (this.record && !this.record.error ? this.approvalBody(item) : this.fallbackBody(item))
       : this.detailHead(item) + this.fallbackBody(item);
     if (this.isApproval(item) && this.record && !this.record.error && this.canAct(item)) this.wireApproval(item);
+    const recId = proposal?.payload?._recommendation_id;
+    if (recId) {
+      const target = box.querySelector("[data-decision-ai]");
+      API.getJSON(`/api/ai/cards/${encodeURIComponent(recId)}`).then((card) => {
+        if (target?.isConnected && seq === this.detailSeq) target.innerHTML = Why.card(card);
+      }).catch(() => {});
+    }
   },
 
   /** The small icon-and-kind line, and the one title, kept the same for every kind. */
@@ -249,7 +270,13 @@ const DecisionsView = {
     if (this.proposal && this.proposal.payload && this.proposal.payload.reason) title = String(title).replace(/\s*Reason:.*$/s, "");
     title = tidyMoney(title);
     return `<div class="cx-eyebrow"><i class="ti ${this.ICON[item.kind] || "ti-inbox"}" aria-hidden="true"></i> ${this.esc(item.kind_label)}</div>
-      <h2>${this.esc(title)}</h2>`;
+      <h2>${this.esc(title)}</h2>${this.readOnlyLink(item)}`;
+  },
+
+  readOnlyLink(item) {
+    if (!Auth.can("track.view") || typeof TrackView === "undefined") return "";
+    const path = /^#\/(?:requisitions|purchase-orders|receiving|invoices|rfqs)\/([^/?#]+)/.exec(this.decisionLink(item));
+    return path ? TrackView.link(decodeURIComponent(path[1]), "View", true) : "";
   },
 
   canAct(item) {
@@ -266,8 +293,8 @@ const DecisionsView = {
   },
 
   /** A record we could not read, or a kind decided on its own screen: never an empty panel. */
-  fallbackBody(item) {
-    const worth = item.value === null || item.value === undefined ? "" : formatCurrency(Number(item.value));
+  fallbackBody(item, { load = false } = {}) {
+    const worth = item.value === null || item.value === undefined ? "" : UI.money(item.value);
     const n = Number(item.age_days) || 0;
     const link = this.decisionLink(item);
     return `
@@ -276,25 +303,24 @@ const DecisionsView = {
         ${!this.isProposal(item) && item.record && item.record !== item.what ? `<dt>Record</dt><dd><span class="doc-no">${this.esc(item.record)}</span></dd>` : ""}
         ${this.detailRow(item)}
         ${worth ? `<dt>Value</dt><dd><strong>${this.esc(worth)}</strong></dd>` : ""}
-        <dt>Waiting</dt><dd>${n >= 4 ? UI.pill(this.ageWords(n), "blocked") : this.esc(this.ageWords(n))}${item.since ? ` · since ${formatDate(item.since)}` : ""}</dd>
+        <dt>Waiting</dt><dd>${n >= 4 ? UI.pill(this.ageWords(n), "blocked") : this.esc(this.ageWords(n))}${item.since ? ` · since ${UI.date(item.since)}` : ""}</dd>
       </dl>
       ${this.proposalFacts(item)}
-      <div class="cx-box"><div class="cx-eyebrow">Why this came to you</div>
-        <div class="cell-muted">${this.esc(this.whyWords(item))}</div>
-      </div>
+      <div data-decision-ai></div>
+      ${item.kind === "award" ? this.awardWhy(this.record) : ""}
       <div class="cx-detail-actions">
-        <a class="btn btn-primary" href="${this.esc(link)}">Open to decide<i class="ti ti-arrow-right" aria-hidden="true"></i></a>
+        ${load ? '<button type="button" class="btn btn-primary" data-review-decision>Review decision</button>' : ""}
+        <a class="btn${load ? "" : " btn-primary"}" href="${this.esc(link)}">Open to decide<i class="ti ti-arrow-right" aria-hidden="true"></i></a>
       </div>`;
   },
 
-  /**
-   * Why a decision with no rule of its own came to this person. The server sends the permission a proposal needs
-   * (`required_permission`); there is no rule text to show, so the permission is said in words.
-   */
-  whyWords(item) {
-    const permission = this.proposal && this.proposal.required_permission;
-    const asked = permission ? `This needs the permission "${String(permission).replace(/[._]/g, " ")}", which your role holds. ` : "";
-    return `${asked}The rules send it to the people allowed to decide it. You never see something you asked for, made or changed yourself.`;
+  awardWhy(rfq) {
+    const award = rfq?.award_decision;
+    if (!award) return "";
+    return Why.render({
+      title: "Award approval",
+      reasons: [award.delegate_name || award.approver_name, award.band ? `Band ${award.band}` : "", award.rule],
+    }) + Why.awards(award.supplier_recommendations, rfq.comparison?.lines);
   },
 
   /** "asked by Neha Kulkarni" reads as who asked; any other detail is what the decision is. */
@@ -314,8 +340,7 @@ const DecisionsView = {
 
   /** The number from "proposal 8", matching /api/admin/proposals, when the server sent one. */
   proposalId(item) {
-    const m = /^proposal\s+(\d+)$/i.exec(String(item.record || "").trim());
-    return m ? m[1] : "";
+    return item.proposal_id || "";
   },
 
   /** Payload fields the proposal API actually sends, with their record links. */
@@ -347,6 +372,7 @@ const DecisionsView = {
 
   /** The record wins over the kind's list link whenever the proposal carries a number. */
   decisionLink(item) {
+    if (/^#\/[^/]+\//.test(item.link || "")) return item.link;
     const found = this.proposalRecord(this.proposal, item);
     if (found) return found.href;
     return item.link || "#";
@@ -364,7 +390,7 @@ const DecisionsView = {
       x.new !== undefined ? ["Proposed", this.esc(this.valueWords(x.new))] : null,
       x.qty ? ["Quantity", this.esc(formatQty(x.qty))] : null,
       p.risk ? ["Risk", UI.pill(String(p.risk), p.risk === "high" ? "blocked" : "info", { dot: false })] : null,
-      p.expires_at ? ["Expires", this.esc(formatDate(p.expires_at))] : null,
+      p.expires_at ? ["Expires", this.esc(UI.date(p.expires_at))] : null,
     ].filter(Boolean);
     return `<dl class="cx-dl">${pairs.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("")}</dl>`;
   },
@@ -380,7 +406,7 @@ const DecisionsView = {
       isRequest
         ? ["Raised by", this.esc(r.requested_by || "the requester")]
         : ["Supplier", this.esc(r.supplier || "")],
-      isRequest && r.need_by ? ["Needed by", this.esc(formatDate(r.need_by))] : null,
+      isRequest && r.need_by ? ["Needed by", this.esc(UI.date(r.need_by))] : null,
       !isRequest && r.request_no ? ["Request", `<a class="doc-no" href="#/requisitions/${encodeURIComponent(r.request_no)}">${this.esc(r.request_no)}</a>`] : null,
       !isRequest && r.rfq_no ? ["Quotation", `<a class="doc-no" href="#/rfqs/${encodeURIComponent(r.rfq_no)}">${this.esc(r.rfq_no)}</a>`] : null,
       r.status ? ["Status", statusBadge(r.status)] : null,
@@ -397,13 +423,13 @@ const DecisionsView = {
 
   requestBody(r) {
     const a = r.approval || {};
-    const budget = (a.budget || []).filter((b) => b.status !== "unchecked")[0] || null;
+    const budgets = (a.budget || []).filter((b) => b.status !== "unchecked");
     const rows = (r.lines || []).filter((l) => l.status !== "cancelled").map((l) => {
-      const estimate = l.est_price !== undefined && l.est_price !== null ? formatCurrency(l.est_price) : "";
+      const estimate = l.est_price !== undefined && l.est_price !== null ? UI.money(l.est_price) : "";
       return `<tr>
         <td>${this.esc(l.name)}<div class="cell-muted">${this.esc(l.est_source || "Not sourced yet")}${l.item_code ? ` · ${this.esc(l.item_code)}` : ""}</div></td>
         <td class="num">${this.esc(formatQty(l.qty))} <span class="cell-muted">${this.esc(l.uom || "")}</span></td>
-        <td class="num">${this.esc(estimate)}${l.value ? `<div class="cell-muted">${this.esc(formatCurrency(l.value))} in all</div>` : ""}</td>
+        <td class="num">${this.esc(estimate)}${l.value ? `<div class="cell-muted">${this.esc(UI.money(l.value))} in all</div>` : ""}</td>
       </tr>`;
     });
     // the request API sends the requester's stored justification as `reason` (also `description`)
@@ -413,10 +439,11 @@ const DecisionsView = {
       ${this.lineTable(
         [{ label: "Item" }, { label: "Quantity", num: true }, { label: "Estimate", num: true }],
         rows,
-        `<tr><td colspan="2">Estimated total</td><td class="num">${this.esc(formatCurrency(r.amount))}</td></tr>`,
+        `<tr><td colspan="2">Estimated total</td><td class="num">${this.esc(UI.money(r.amount))}</td></tr>`,
       )}
-      ${this.budgetBox(budget)}
-      ${this.requestWhy(r, budget)}`;
+      ${RequisitionsView.budgetSummary(r)}
+      ${budgets.map((b) => this.budgetBox(b)).join("")}
+      ${this.requestWhy(r)}`;
   },
 
   /**
@@ -427,9 +454,9 @@ const DecisionsView = {
     if (!b) return "";
     const used = b.used_pct === null || b.used_pct === undefined ? null : Number(b.used_pct);
     const row = (label, v, strong) => v === null || v === undefined || v === ""
-      ? "" : `<dt>${label}</dt><dd>${strong ? "<strong>" : ""}${this.esc(formatCurrency(v))}${strong ? "</strong>" : ""}</dd>`;
+      ? "" : `<dt>${label}</dt><dd>${strong ? "<strong>" : ""}${this.esc(UI.money(v))}${strong ? "</strong>" : ""}</dd>`;
     return `<div class="cx-box">
-      <div class="cx-eyebrow">Budget${b.holder ? ` · ${this.esc(b.holder)}` : ""}</div>
+      <div class="cx-eyebrow">Budget ${this.esc(b.gl_code)}${b.holder ? ` · ${this.esc(b.holder)}` : ""}</div>
       ${b.period ? `<div class="cell-muted u-mb-3">${this.esc(b.period)}</div>` : ""}
       ${used === null || !Number.isFinite(used) ? "" : UI.meter({ label: "Used after this decision", value: used, max: 100, text: `${b.used_pct}% used`, tone: b.status === "over" ? "danger" : "" })}
       <dl class="cx-dl u-mt-3">
@@ -437,39 +464,29 @@ const DecisionsView = {
         ${row("Held by requests", b.held_by_requests)}
         ${row("Held by orders", b.held_by_orders)}
         ${row("Spent", b.spent)}
-        ${row("This request", b.requested, true)}
+        ${row("Charged to this budget", b.requested, true)}
       </dl>
-      ${b.status === "over" ? UI.callout("warning", "Over the budget", `<p>${this.esc(formatCurrency(Number(b.over_by) || 0))} over the limit. Approving it needs the budget rule's say-so.</p>`) : ""}
+      ${b.status === "over" ? UI.callout("warning", "Over the budget", `<p>${this.esc(UI.money(b.over_by))} over the limit. Approving it needs the budget rule's say-so.</p>`) : ""}
     </div>`;
   },
 
-  requestWhy(r, budget) {
+  requestWhy(r) {
     const a = r.approval || {};
     const step = (a.steps || []).find((s) => s.status === "pending") || {};
-    const rows = [
-      step.why ? ["Value band", step.why] : null,
-      budget && budget.used_pct ? ["Budget after", `${budget.used_pct}% used`] : null,
-      ["Your part", "You did not raise or change this request."],
-    ].filter(Boolean);
-    return UI.why({
-      title: "Why this comes to you",
-      rule: a.rule_code ? `Approval rule ${a.rule_code}, version ${a.rule_version}` : "",
-      rows,
-      note: "The rule and its version stay with the request, so this decision can be reproduced later.",
-    });
+    return Why.approval(step.rule_code ? step : a, { who: step.stand_in || step.name, note: step.why });
   },
 
   // ---------------------------------------------------------------- the order's own record
 
   orderBody(po) {
     const rows = (po.lines || []).map((l) => `<tr>
-      <td>${this.esc(l.name)}<div class="cell-muted">${l.item_code ? `${this.esc(l.item_code)} · ` : ""}${this.esc(formatMoney(l.unit_price))} · ${this.esc(l.gst_rate)}% GST${l.source ? ` · ${this.esc(String(l.source).replace(/_/g, " "))}` : ""}</div></td>
+      <td>${this.esc(l.name)}<div class="cell-muted">${l.item_code ? `${this.esc(l.item_code)} · ` : ""}${this.esc(UI.money(l.unit_price, true))} · ${this.esc(l.gst_rate)}% GST${l.source ? ` · ${this.esc(String(l.source).replace(/_/g, " "))}` : ""}</div></td>
       <td class="num">${this.esc(formatQty(l.qty))} <span class="cell-muted">${this.esc(l.uom || "")}</span></td>
-      <td class="num">${this.esc(formatMoney(l.taxable))}</td>
+      <td class="num">${this.esc(UI.money(l.taxable, true))}</td>
     </tr>`);
     (po.charges || []).forEach((c) => rows.push(`<tr>
       <td>${c.type === "freight" ? "Freight" : "Packing and forwarding"}<div class="cell-muted">${this.esc(c.gst_rate)}% GST</div></td>
-      <td></td><td class="num">${this.esc(formatMoney(c.amount))}</td>
+      <td></td><td class="num">${this.esc(UI.money(c.amount, true))}</td>
     </tr>`));
     return `
       ${this.lineTable(
@@ -480,23 +497,16 @@ const DecisionsView = {
         ["Taxable", po.taxable], ["CGST", po.cgst], ["SGST", po.sgst], ["IGST", po.igst], ["Total", po.total],
       ])}
       ${this.orderWhy(po)}
+      ${Why.awards(po.supplier_recommendations)}
       ${po.hold_reason ? UI.callout("warning", "On hold until a person accepts the price", `<p>${this.esc(po.hold_reason)}</p>`) : ""}`;
   },
 
   orderWhy(po) {
     const a = po.approval || {};
-    const rows = [
-      a.decision ? ["Approval", a.decision.replace(/ under rule [A-Za-z0-9-]+ v\d+/, "")] : null,
-      po.tier ? ["Approval tier", po.tier] : null,
-      a.needs_code ? ["One-time code", `Needed above ${formatCurrency(a.code_above)}`] : null,
-      po.waiting_for ? ["Waiting for", po.waiting_for] : null,
-      ["Your part", "You did not make this order; its maker never approves it."],
-    ].filter(Boolean);
-    return UI.why({
-      title: "Why this order comes to you",
-      rule: a.rule_code ? `Approval rule ${a.rule_code}, version ${a.rule_version}` : "",
-      rows,
-      note: `Approving version ${po.version} is recorded against that version; a change since you opened it is refused.`,
+    return Why.approval(a, {
+      who: po.waiting_for || po.approver,
+      tier: po.tier ? `${PurchaseOrdersView.tierLabel(po.tier)} tier` : "",
+      note: po.touchless_note,
     });
   },
 
@@ -511,7 +521,7 @@ const DecisionsView = {
         note: `<strong>You cannot approve this request now.</strong> ${this.esc(a.decision || "It is not waiting for your approval.")}`,
       });
     }
-    const amount = this.esc(formatCurrency(r.amount));
+    const amount = this.esc(UI.money(r.amount));
     return UI.decisionBar({
       label: "Approve or send this request back",
       note: `You are approving <strong>${amount}</strong>. Rejecting or returning it needs a reason, which is kept with the request.`,
@@ -546,10 +556,10 @@ const DecisionsView = {
     }
     return UI.decisionBar({
       label: "Approve or reject this order",
-      note: `Version ${this.esc(po.version)} is on your desk, for ${this.esc(formatMoney(po.total))}. Approving is recorded against this version; a revision since you opened it is refused.`,
+      note: `Version ${this.esc(po.version)} is on your desk, for ${this.esc(UI.money(po.total, true))}. Approving is recorded against this version; a revision since you opened it is refused.`,
       fields: `
         <label class="field">Reason (needed to reject)<textarea id="decPoReason" rows="2" placeholder="Why you reject it"></textarea></label>
-        ${a.needs_code ? `<div class="field"><span class="cell-muted">This order is above ${this.esc(formatCurrency(a.code_above))}: approving needs a one-time code.</span>
+        ${a.needs_code ? `<div class="field"><span class="cell-muted">This order is above ${this.esc(UI.money(a.code_above))}: approving needs a one-time code.</span>
           <div class="btn-row u-mt-2">
             <button type="button" class="btn btn-sm" id="decPoCodeAsk"><i class="ti ti-mail" aria-hidden="true"></i>Email me a code</button>
             <label class="sr-only" for="decPoCode">Six-digit code</label>
@@ -622,7 +632,7 @@ const DecisionsView = {
       on("decReqApprove", () => {
         say("decReqNote", "");
         const less = document.getElementById("decReqLessBox");
-        if (!less || less.hidden) return confirmStep("decReq", "decReqApprove", `Approve ${no} for ${formatCurrency(r.amount)}? This cannot be undone here.`, () => act("approve", {}));
+        if (!less || less.hidden) return confirmStep("decReq", "decReqApprove", `Approve ${no} for ${UI.money(r.amount)}? This cannot be undone here.`, () => act("approve", {}));
         const quantities = {};
         document.querySelectorAll(".dec-req-qty").forEach((el) => {
           if (el.value !== "" && Number(el.value) !== Number(el.max)) quantities[el.dataset.line] = el.value;
@@ -662,7 +672,7 @@ const DecisionsView = {
       const comment = (document.getElementById("decPoReason") || {}).value || "";
       if (code.trim()) body.code = code.trim();
       if (comment.trim()) body.comment = comment.trim();
-      confirmStep("decPo", "decPoApprove", `Approve ${no} version ${version} for ${formatMoney(r.total)}? The approval is recorded against that version.`, () => act("approve", body));
+      confirmStep("decPo", "decPoApprove", `Approve ${no} version ${version} for ${UI.money(r.total, true)}? The approval is recorded against that version.`, () => act("approve", body));
     });
     on("decPoReject", () => {
       const reason = (document.getElementById("decPoReason") || {}).value || "";

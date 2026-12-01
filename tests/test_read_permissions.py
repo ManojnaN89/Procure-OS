@@ -5,7 +5,7 @@ Three things are proved here.
 1. Sweep: every GET route is public by design, open to any signed-in person for a stated reason, guarded by a
    permission dependency, or guarded inside its handler (and then proved by the role test below). A new route that is
    none of these breaks the build.
-2. A requester, who holds only five permissions, is refused on every business read, and the refusal is a sentence plus
+2. A requester is refused on business reads outside their permissions, and the refusal is a sentence plus
    the permission code.
 3. Every demo role can read what each screen of its menu reads, and the menu's `data-needs` in ui/index.html agrees with
    the router's groups (p2p.platform.permissions.SCREENS), so the two cannot drift again.
@@ -53,6 +53,8 @@ PUBLIC = {  # answered without signing in
     "/api/supplier-portal/orders/{no}/versions/{version}/pdf": "the supplier portal session",
     "/api/supplier-portal/payments": "the supplier portal session",
     "/api/supplier-portal/details": "the supplier portal session",
+    "/api/supplier-portal/dashboard": "the supplier portal session",
+    "/api/supplier-portal/dashboard/{section}": "the supplier portal session",
 }
 
 SIGNED_IN = {  # any signed-in person: their own things, labels and reference data every screen needs to draw
@@ -63,7 +65,7 @@ SIGNED_IN = {  # any signed-in person: their own things, labels and reference da
     "/api/briefing": "the person's own signals; the company spend is added only for those who work the flow",
     "/api/dashboard": "request counts for everyone; orders, spend and invoices only for those who work the flow",
     "/api/me/deputies": "the person's own deputies (its own guard: only those who approve may name one)",
-    "/api/search": "finds suppliers only, and finds none for a person without a supplier permission",
+    "/api/search": "finds only document numbers and suppliers the caller may read",
     "/api/workspace": "what needs this person, built from their own roles",
     "/api/decisions": "what waits for this person's decision",
     "/api/exceptions": "stuck things, narrowed to what the person's permissions reach",
@@ -102,7 +104,6 @@ HANDLER_GUARDED = {  # no permission dependency: the handler or its service asks
     "/api/payment-runs": "payment.view or payment.approve, checked in the handler",
     "/api/payment-runs/{no}": "payment.view or payment.approve, or the run's own approver",
     "/api/advances": "payment.view or payment.approve, checked in the handler",
-    "/api/trace/{no}": "need_any in the handler",
     "/api/reconciliation/received-not-invoiced": "need_any in the handler",
     "/api/reconciliation/msme": "need_any in the handler",
     "/api/reconciliation/vendor-statements/template": "need_any in the handler",
@@ -112,6 +113,7 @@ HANDLER_GUARDED = {  # no permission dependency: the handler or its service asks
     "/api/reconciliation/msme/year-end": "need_any in the handler",
     "/api/reconciliation/msme/year-end-banner": "need_any in the handler",
     "/api/recovery-claims": "invoice.view or po.create, checked in the handler",
+    "/api/records/{kind}/{no:path}/activity": "the requested record's read permission, checked in the handler",
 }
 
 
@@ -135,6 +137,18 @@ def test_the_allow_lists_name_only_routes_that_exist() -> None:
     paths = {r.path for r in _reads()}
     stale = [p for allow in (PUBLIC, SIGNED_IN, HANDLER_GUARDED) for p in allow if p not in paths]
     assert stale == []
+
+
+def test_observation_routes_require_their_read_permissions() -> None:
+    guards = {route.path: set(route.guards) for route in _reads()}
+    assert guards["/api/trace/{no}"] == {"track.view"}
+    assert guards["/api/track"] == {"track.view"}
+    assert guards["/api/track/{no}"] == {"track.view"}
+    assert guards["/api/track/{no}/document"] == {"track.view"}
+    assert guards["/api/reports/{name}"] == {"reports.view"}
+    assert guards["/api/read-only/stock"] == {"plant_operations.view"}
+    assert guards["/api/read-only/inbound"] == {"plant_operations.view"}
+    assert guards["/api/read-only/commitments"] == {"commitments.view"}
 
 
 def test_a_route_is_on_one_allow_list_and_a_guarded_route_is_on_none() -> None:
@@ -211,6 +225,7 @@ def test_a_requester_is_refused_on_every_business_read(company: Company) -> None
         "request.create",
         "request.submit",
         "request.view_own",
+        "track.view",
     }
     open_to_all = set(PUBLIC) | set(SIGNED_IN)
     wrong = []

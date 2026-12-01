@@ -21,7 +21,7 @@ from p2p.invoices import runs
 from p2p.platform import alerts, control_tower, decisions, exception_cases, exceptions, reference, routing
 from p2p.platform.permissions import can_anywhere, reads, refused, require
 from p2p.platform.rows import rows as _rows
-from p2p.requests import replenishment
+from p2p.requests import drafts, replenishment
 
 router = APIRouter(prefix="/api", tags=["workspace"])
 Db = Annotated[Session, Depends(routing.tenant_session)]
@@ -69,6 +69,25 @@ def _requester(db: Session, org: str | None) -> list[dict[str, Any]]:
             )
         )
     return out
+
+
+def _stock_shortfall_drafts(db: Session, user_id: int, org: str) -> dict[str, Any]:
+    rows = _rows(
+        db,
+        f"select r.no, r.total_value, r.status, r.owner_code, r.department_code, r.ship_to_location "  # noqa: S608
+        f"from request r where r.owner_code = :o and r.status in ('draft', 'returned') and {drafts.STOCK_SHORTFALL} "
+        "order by r.created_at desc",
+        o=org,
+    )
+    return _section(
+        "stock_shortfall_drafts",
+        "Shortfall requests to submit",
+        "#/requisitions",
+        [
+            _row(r["no"], f"Submit {r['no']}", f"#/requisitions/{r['no']}", format_inr(r["total_value"]))
+            for r in rows if drafts.can_submit_shortfall(db, user_id, r, org)
+        ],
+    )
 
 
 def _run_waits_for(db: Session, proposal: dict[str, Any], org: str | None) -> bool:
@@ -596,6 +615,8 @@ def workspace(db: Db, ctx: Ctx) -> dict[str, Any]:
     sections += _bill_tasks(db, ctx.user_id)
     if "Requester" in roles:
         sections += _requester(db, org)
+    if org:
+        sections.append(_stock_shortfall_drafts(db, ctx.user_id, org))
     if "Approver" in roles:
         sections += _approver(db, ctx.user_id, org)
     if "Admin" in roles and not {"Approver", "Buyer", "Finance"} & set(roles):
@@ -668,7 +689,8 @@ def control_tower_summary(db: Db, ctx: Ctx, location: str | None = None) -> dict
 
 @router.get("/control-tower/{stage}", dependencies=[reads("control_tower")])
 def control_tower_stage(
-    db: Db, ctx: Ctx, stage: str, bucket: str | None = None, location: str | None = None
+    db: Db, ctx: Ctx, stage: str, bucket: str | None = None, location: str | None = None,
+    approval_summary: bool = False,
 ) -> dict[str, Any]:
     if stage not in {k for k, _ in control_tower.STAGES}:
         raise HTTPException(404, "Not found")
@@ -676,6 +698,10 @@ def control_tower_stage(
         raise HTTPException(422, f"bucket must be one of {', '.join(BUCKETS)}")
     title = dict(control_tower.STAGES)[stage]
     rows = control_tower.drill(db, stage, business_today(), reference.calendar_for(db), bucket, location)
+    if approval_summary:
+        summaries = control_tower.approval_summaries(db, stage, ctx.user_id, [row["id"] for row in rows])
+        for row in rows:
+            row["approval_summary"] = summaries.get(row["id"])
     return {"stage": stage, "title": title, "rows": rows}
 
 

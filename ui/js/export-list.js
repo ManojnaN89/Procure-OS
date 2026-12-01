@@ -18,15 +18,15 @@ const ExportList = {
 
   /** Called after a page has drawn. Only a list page (no case id) gets the button, and only once. */
   attach(route, id) {
-    const name = this.NAMES[route];
+    const name = this.NAMES[route] || (route.startsWith("report-") ? route : null);
     const bar = document.querySelector("#appContent .page-header");
     if (!name || id || !bar || bar.querySelector("[data-export]")) return;
-    const button = document.createElement("div");
+    const button = document.createElement("button");
     button.className = "btn btn-sm";
+    button.type = "button";
     button.dataset.export = name;
-    button.setAttribute("role", "button");
     button.innerHTML = '<i class="ti ti-download"></i>Export';
-    button.addEventListener("click", () => this.download(name, button));
+    button.addEventListener("click", () => this.download(name, button, bar.dataset.exportQuery));
     this.actionsOf(bar).appendChild(button);
   },
 
@@ -46,10 +46,10 @@ const ExportList = {
     return box;
   },
 
-  async download(name, button) {
-    button.classList.add("disabled");
+  async download(name, button, query) {
+    button.disabled = true;
     try {
-      const res = await Auth.fetch(`/api/export/${encodeURIComponent(name)}`);
+      const res = await Auth.fetch(`/api/export/${encodeURIComponent(name)}${query ? "?" + query : ""}`);
       if (!res.ok) throw new Error(String(res.status));
       const match = /filename="([^"]+)"/.exec(res.headers.get("content-disposition") || "");
       const link = document.createElement("a");
@@ -63,7 +63,7 @@ const ExportList = {
       button.textContent = "Export failed. Try again.";
       setTimeout(() => { button.innerHTML = '<i class="ti ti-download"></i>Export'; }, 3000);
     } finally {
-      button.classList.remove("disabled");
+      button.disabled = false;
     }
   },
 };

@@ -13,8 +13,7 @@ const ServicesView = {
   async render(container, params, tab = "todo") {
     container.innerHTML = `
       <div class="page-header page-header-row">
-        <div><h1>Confirm services</h1>
-          <p>Services you asked for that the supplier has delivered. Your confirmation is the service receipt: its invoice stays on hold until you confirm.</p></div>
+        <div><h1>Service Confirmations</h1></div>
       </div>
       <div id="serviceBody">${UI.loadingState(4, "Loading services…")}</div>`;
     let data;
@@ -46,7 +45,7 @@ const ServicesView = {
       return UI.emptyState({ title: "Nothing is waiting for your confirmation", text: "A service you asked for appears here once its order has been sent to the supplier.", icon: "ti-clipboard-check" });
     }
     return `<div class="u-stack">${data.lines.map((line) => this.card(line, data.lines.length === 1)).join("")}</div>
-      ${data.lines.length === 500 ? `<div class="card-foot cell-muted">Showing the first 500. Use the search or a view to narrow it.</div>` : ""}`;
+      ${data.lines.length === 500 ? `<div class="card-foot cell-muted">First 500 records</div>` : ""}`;
   },
 
   /** One service waiting: what was ordered and confirmed so far (the API's figures), and the form to confirm more.
@@ -56,12 +55,12 @@ const ServicesView = {
     return `<section class="card" id="svc-${this.esc(key)}" data-po="${this.esc(line.po_no)}" data-line="${this.esc(line.line_no)}">
       <div class="card-head"><div>
         <h2 class="card-title">${this.esc(line.name)}</h2>
-        <p class="card-sub">${this.esc(line.supplier)} · <a class="doc-no" href="#/purchase-orders/${encodeURIComponent(line.po_no)}">${this.esc(line.po_no)}</a> line ${this.esc(line.line_no)}${line.need_by ? ` · needed by ${formatDate(line.need_by)}` : ""}</p>
+        <p class="card-sub">${this.esc(line.supplier)} · <a class="doc-no" href="#/purchase-orders/${encodeURIComponent(line.po_no)}">${this.esc(line.po_no)}</a> line ${this.esc(line.line_no)}${line.need_by ? ` · needed by ${UI.date(line.need_by)}` : ""}</p>
       </div></div>
       <div class="card-body">
         ${UI.facts([
-          ["Ordered", `${this.esc(formatQty(line.ordered))} ${this.esc(line.uom || "")} · ${formatCurrency(line.amount)}`],
-          ["Confirmed so far", `${this.esc(formatQty(line.confirmed))} ${this.esc(line.uom || "")} · ${formatCurrency(line.confirmed_amount)}`],
+          ["Ordered", `${this.esc(formatQty(line.ordered))} ${this.esc(line.uom || "")} · ${UI.money(line.amount)}`],
+          ["Confirmed so far", `${this.esc(formatQty(line.confirmed))} ${this.esc(line.uom || "")} · ${UI.money(line.confirmed_amount)}`],
           ["Left to confirm", `${this.esc(formatQty(line.left))} ${this.esc(line.uom || "")}`],
         ])}
         <div class="form-grid u-mt-3">
@@ -115,17 +114,17 @@ const ServicesView = {
       note.textContent = result.data.detail || "The confirmation was not recorded.";
       return;
     }
-    UI.toast(`Service confirmed as ${result.data.entry} for ${formatCurrency(result.data.amount)}.`, "success");
+    UI.toast(`Service confirmed as ${result.data.entry} for ${UI.money(result.data.amount)}.`, "success");
     this.render(document.getElementById("appContent"));
   },
 
   confirmations(data) {
     const list = data.entries.length
-      ? `<section class="card"><div class="card-head"><div><h2 class="card-title">Your confirmations</h2>
-      <p class="card-sub">${plural(data.entries.length, "confirmation", "confirmations")} · select one inside its correction window to reverse it</p></div></div>
+      ? `<section class="card"><div class="card-head"><div><h2 class="card-title">Your Confirmations</h2>
+      <p class="card-sub">${plural(data.entries.length, "confirmation")}</p></div></div>
       <div class="table-wrap"><table class="data-table"><thead><tr><th><span class="sr-only">Select</span></th><th>Entry</th><th>Order</th><th>Service</th><th class="num">Confirmed</th><th class="num">Amount</th><th>On</th><th>How</th><th>Status</th></tr></thead>
-      <tbody>${data.entries.map((entry) => `<tr><td>${entry.can_reverse ? `<input type="radio" name="serviceEntry" value="${this.esc(entry.id)}" aria-label="Reverse ${this.esc(entry.id)}">` : `<span class="cell-muted text-xs">Cannot be reversed</span>`}</td><td class="doc-no">${this.esc(entry.id)}</td><td><a class="doc-no" href="#/purchase-orders/${encodeURIComponent(entry.po_no)}">${this.esc(entry.po_no)}</a> line ${this.esc(entry.line_no)}</td><td>${this.esc(entry.name)}<div class="cell-muted">${this.esc(entry.supplier)}</div></td><td class="num">${this.esc(formatQty(entry.qty))} ${this.esc(entry.uom || "")}</td><td class="num">${formatCurrency(entry.amount)}</td><td>${formatDate(entry.on)}</td><td>${this.via(entry)}${entry.period_from || entry.period_to ? `<div class="cell-muted">${entry.period_from ? formatDate(entry.period_from) : "—"} to ${entry.period_to ? formatDate(entry.period_to) : "—"}</div>` : ""}</td><td>${statusBadge(entry.status)}${entry.reversed_on ? `<div class="cell-muted">reversed ${formatDate(entry.reversed_on)}</div>` : ""}</td></tr>`).join("")}</tbody></table></div>
-      ${data.entries.length === 500 ? `<div class="card-foot cell-muted">Showing the first 500. Use the search or a view to narrow it.</div>` : ""}</section><div id="serviceReverseAction"></div>`
+      <tbody>${data.entries.map((entry) => `<tr><td>${entry.can_reverse ? `<input type="radio" name="serviceEntry" value="${this.esc(entry.id)}" aria-label="Reverse ${this.esc(entry.id)}">` : `<span class="cell-muted text-xs">Cannot be reversed</span>`}</td><td class="doc-no">${this.esc(entry.id)}</td><td><a class="doc-no" href="#/purchase-orders/${encodeURIComponent(entry.po_no)}">${this.esc(entry.po_no)}</a> line ${this.esc(entry.line_no)}</td><td>${this.esc(entry.name)}<div class="cell-muted">${this.esc(entry.supplier)}</div></td><td class="num">${this.esc(formatQty(entry.qty))} ${this.esc(entry.uom || "")}</td><td class="num">${UI.money(entry.amount)}</td><td>${UI.date(entry.on)}</td><td>${this.via(entry)}${entry.period_from || entry.period_to ? `<div class="cell-muted">${entry.period_from ? UI.date(entry.period_from) : "—"} to ${entry.period_to ? UI.date(entry.period_to) : "—"}</div>` : ""}</td><td>${statusBadge(entry.status)}${entry.reversed_on ? `<div class="cell-muted">reversed ${UI.date(entry.reversed_on)}</div>` : ""}</td></tr>`).join("")}</tbody></table></div>
+      ${data.entries.length === 500 ? `<div class="card-foot cell-muted">First 500 records</div>` : ""}</section><div id="serviceReverseAction"></div>`
       : UI.emptyState({ title: "You have not confirmed a service yet", text: "Confirm a service on the To confirm tab and it will appear here.", icon: "ti-history" });
     return `<div id="svcDone">${list}</div>`;
   },
@@ -149,7 +148,7 @@ const ServicesView = {
       return;
     }
     box.innerHTML = UI.decisionBar({
-      note: `You can reverse ${this.esc(entry.id)} · ${this.esc(entry.name)} · ${formatCurrency(entry.amount)}`,
+      note: `You can reverse ${this.esc(entry.id)} · ${this.esc(entry.name)} · ${UI.money(entry.amount)}`,
       fields: `<label class="field">Reason for reversal<input id="serviceReverseReason" autocomplete="off"></label>`,
       actions: `<button type="button" class="btn btn-danger" id="serviceReverseGo">Reverse confirmation</button>`,
       label: `Reverse ${entry.id}`,
@@ -160,7 +159,7 @@ const ServicesView = {
         this.reverseNote("Say why the confirmation is reversed.");
         return;
       }
-      if (!window.confirm(`Reverse ${entry.id}: ${formatQty(entry.qty)} ${entry.uom || ""} of ${entry.name} for ${formatCurrency(entry.amount)}? Its invoice goes back on hold.`)) return;
+      if (!window.confirm(`Reverse ${entry.id}: ${formatQty(entry.qty)} ${entry.uom || ""} of ${entry.name} for ${UI.money(entry.amount)}? Its invoice goes back on hold.`)) return;
       this.reverseNote("");
       const button = document.getElementById("serviceReverseGo");
       button.disabled = true;

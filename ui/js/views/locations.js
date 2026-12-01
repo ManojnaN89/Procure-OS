@@ -10,9 +10,7 @@ const LocationsView = {
       <div class="page-header page-header-row">
         <div style="min-width:0;">
           <h1>${escapeHtml(Labels.term("location", 2))}</h1>
-          <p>The places the ERP holds stock in, the ${escapeHtml(Labels.term("store", 2).toLowerCase())} inside them, and how much of what is there can be used</p>
           <div id="locationSource"></div>
-          ${Master.readOnly("the ERP keeps its places and the stock in them; nothing is changed on this screen.")}
         </div>
       </div>
       <div id="locationBody">${UI.loadingState(5, "Loading locations.")}</div>
@@ -44,7 +42,7 @@ const LocationsView = {
         <thead><tr><th>${escapeHtml(Labels.term("location"))}</th><th>${escapeHtml(Labels.term("org_unit"))}</th><th>${escapeHtml(Labels.term("store", 2))}</th><th>${escapeHtml(Labels.term("item", 2))} and usable stock</th><th></th></tr></thead>
         <tbody>${rows.map((place) => this.row(place, org)).join("")}</tbody>
       </table></div>
-      <p class="help">Usable stock is the ERP's on-hand figure. Quarantine and blocked stock are held apart; open a place to see them separately.</p>`;
+      `;
       body.querySelectorAll("[data-location]").forEach((button) => button.addEventListener("click", () => this.stock(button.dataset.location, button.dataset.name)));
     }
     this.directories(document.getElementById("locationOrg"), org);
@@ -73,7 +71,7 @@ const LocationsView = {
   async stock(code, name) {
     const box = document.getElementById("locationStock");
     if (!box) return;
-    box.innerHTML = UI.card({ title: `Stock at ${escapeHtml(name)}`, sub: `Read-only inventory for ${escapeHtml(code)}.`, body: UI.loadingState(5, "Loading stock by place.") });
+    box.innerHTML = UI.card({ title: `Stock at ${escapeHtml(name)}`, body: UI.loadingState(5, "Loading stock by place.") });
     box.scrollIntoView({ behavior: "smooth", block: "start" });
     let data;
     try { data = await API.getJSON(`/api/inventory?location=${encodeURIComponent(code)}`); }
@@ -129,8 +127,8 @@ const LocationsView = {
       <td>${store.is_default ? UI.pill("Default", "done") : "—"}</td>
     </tr>`).join("");
     box.innerHTML = `<div class="card-grid" style="grid-template-columns:1fr;">
-      ${UI.card({ title: escapeHtml(Labels.term("org_unit", 2)), sub: `Read-only organisation master · ${plural(units.length, escapeHtml(Labels.term("org_unit").toLowerCase()))}`, body: unitRows ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Code and name</th><th>Type</th><th>Parent and ${escapeHtml(Labels.term("location"))}</th><th>${escapeHtml(Labels.term("department"))} and ${escapeHtml(Labels.term("cost_centre"))}</th></tr></thead><tbody>${unitRows}</tbody></table></div>` : UI.emptyState({ title: `No ${escapeHtml(Labels.term("org_unit", 2).toLowerCase())} yet`, text: "The organisation master has not sent any units.", compact: true }) })}
-      ${UI.card({ title: escapeHtml(Labels.term("store", 2)), sub: `Read-only store master · ${plural(stores.length, escapeHtml(Labels.term("store").toLowerCase()))}`, body: storeRows ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Code and name</th><th>${escapeHtml(Labels.term("location"))} and kind</th><th>Default</th></tr></thead><tbody>${storeRows}</tbody></table></div>` : UI.emptyState({ title: `No ${escapeHtml(Labels.term("store", 2).toLowerCase())} yet`, text: "The organisation master has not sent any stores.", compact: true }) })}
+      ${UI.card({ title: escapeHtml(Labels.term("org_unit", 2)), sub: `${plural(units.length, escapeHtml(Labels.term("org_unit").toLowerCase()))}`, body: unitRows ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Code and name</th><th>Type</th><th>Parent and ${escapeHtml(Labels.term("location"))}</th><th>${escapeHtml(Labels.term("department"))} and ${escapeHtml(Labels.term("cost_centre"))}</th></tr></thead><tbody>${unitRows}</tbody></table></div>` : UI.emptyState({ title: `No ${escapeHtml(Labels.term("org_unit", 2).toLowerCase())} yet`, text: "The organisation master has not sent any units.", compact: true }) })}
+      ${UI.card({ title: escapeHtml(Labels.term("store", 2)), sub: `${plural(stores.length, escapeHtml(Labels.term("store").toLowerCase()))}`, body: storeRows ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Code and name</th><th>${escapeHtml(Labels.term("location"))} and kind</th><th>Default</th></tr></thead><tbody>${storeRows}</tbody></table></div>` : UI.emptyState({ title: `No ${escapeHtml(Labels.term("store", 2).toLowerCase())} yet`, text: "The organisation master has not sent any stores.", compact: true }) })}
     </div>${org.failed ? UI.callout("warning", "Organisation directories could not load", "The locations and their stock figures above are still available.") : ""}`;
   },
 };

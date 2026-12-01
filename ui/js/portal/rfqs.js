@@ -6,7 +6,7 @@ const PortalRFQs = {
 
   render(host, no) {
     if (no) return this.detail(host, no);
-    host.innerHTML = PortalUI.heading("RFQs", "Requests for quotation sent to you.") + '<div class="portal-stack" data-rfq-list></div>';
+    host.innerHTML = PortalUI.heading("RFQs") + '<div class="portal-stack" data-rfq-list></div>';
     const list = host.querySelector("[data-rfq-list]");
     let selected = "open";
     return PortalUI.paged(list, "/rfqs", "Loading RFQs…", (items, more) => {
@@ -43,14 +43,14 @@ const PortalRFQs = {
     const detail = host.querySelector("[data-rfq-detail]");
     detail.innerHTML = PortalUI.heading(rfq.no) + `
       <div class="btn-row">${PortalUI.status(rfq.status)} <span>Quote cutoff <strong>${PortalUI.date(rfq.quote_cutoff_at, true)}</strong></span></div>
-      ${UI.card({ title: "Delivery and terms", body: `<dl class="portal-facts portal-fields">
+      ${UI.card({ title: "Delivery and Terms", body: `<dl class="portal-facts portal-fields">
         <div><dt>Deliver to</dt><dd>${PortalUI.text(rfq.delivery_place.name)}
           ${rfq.delivery_place.address ? `<br>${escapeHtml(rfq.delivery_place.address)}` : ""}</dd></div>
         <div><dt>Payment terms</dt><dd>${PortalUI.text(rfq.terms.payment)}</dd></div>
         <div><dt>Delivery terms</dt><dd>${PortalUI.text(rfq.terms.delivery)}</dd></div>
         <div><dt>Quote by</dt><dd>${PortalUI.date(rfq.terms.quote_by)}</dd></div>
       </dl>` })}
-      ${UI.card({ title: "Requested items", body: rfq.lines.length ? PortalUI.table(
+      ${UI.card({ title: "Requested Items", body: rfq.lines.length ? PortalUI.table(
         ["Line", "Item", "Quantity", "Need by"], rfq.lines.map((line) => [
           PortalUI.text(line.line_no),
           `${PortalUI.text(line.description || line.item_code)}${line.description && line.item_code ? `<div class="muted">${escapeHtml(line.item_code)}</div>` : ""}`,
@@ -71,7 +71,7 @@ const PortalRFQs = {
       const note = submitted
         ? `Quote ${draft.quote_id} was sent to the buyer.`
         : stale ? "This draft belongs to an earlier version of the RFQ." : "Quote entry is closed.";
-      host.innerHTML = UI.card({ title: "Your quote", actions: status, body: `<p role="status">${escapeHtml(note)}</p>
+      host.innerHTML = UI.card({ title: "Your Quote", actions: status, body: `<p role="status">${escapeHtml(note)}</p>
         ${draft ? `<dl class="portal-facts portal-fields">
           <div><dt>Valid until</dt><dd>${PortalUI.date(draft.valid_until)}</dd></div>
           <div><dt>Remarks</dt><dd>${PortalUI.text(draft.remarks)}</dd></div>
@@ -87,11 +87,10 @@ const PortalRFQs = {
     }
 
     const offers = new Map(draft?.lines.map((line) => [line.line_no, line]) || []);
-    host.innerHTML = UI.card({ title: "Your quote", actions: status, body: `
+    host.innerHTML = UI.card({ title: "Your Quote", actions: status, body: `
       ${message ? `<p role="status">${escapeHtml(message)}</p>` : ""}
       ${this.review(draft)}
       <form class="portal-form" data-quote-form>
-        <p class="muted">Keep the lines you can supply. You can save a draft and finish it later.</p>
         ${rfq.lines.map((line) => this.line(line, offers.get(line.line_no), !draft)).join("")}
         <label>Valid until<input name="valid_until" type="date" value="${escapeHtml(draft?.valid_until)}"></label>
         <label>Remarks<textarea name="remarks" rows="3" maxlength="2000">${escapeHtml(draft?.remarks)}</textarea></label>

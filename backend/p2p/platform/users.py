@@ -15,7 +15,8 @@ from p2p.platform.sod import Actor
 
 hasher = PasswordHasher()
 MIN_PASSWORD_LENGTH = 10
-ROLES = ("Requester", "Approver", "Buyer", "Store", "Quality", "AP", "Finance", "Admin", "Planner")
+PAYMENT_PREPARER = "Payment Preparer"
+ROLES = ("Requester", "Approver", "Buyer", "Store", "Quality", "AP", "Finance", "Admin", "Planner", PAYMENT_PREPARER)
 
 
 ADMIN_BY_SYSTEM_ONLY = "add the person with another role, then give the Admin role: another administrator approves it"

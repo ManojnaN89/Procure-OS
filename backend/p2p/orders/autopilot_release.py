@@ -613,20 +613,12 @@ def mark_phase_sent(db: Session, tenant: str, entry: dict[str, Any], now: dateti
         )
 
 
-def undo_release(
-    db: Session, tenant: str, po_no: str, version: int, actor: Actor, reason: str, *, now: datetime
-) -> dict[str, Any]:
-    from p2p.orders.changes import _drop_open_decisions
-
-    require_tenant(db, tenant)
-    if not reason.strip():
-        raise ReleaseError("Give a reason for undoing the purchase", 422)
-    lock_cases(db, po_cases(db, po_no))
-    po = workflow._locked(db, po_no)
+def undo_refusal(db: Session, po_no: str, actor: Actor, location: str | None) -> str | None:
+    """Read the same Undo authority for the dashboard and the locked write."""
     if actor.kind != "user" or not any(
-        permissions.can(db, int(actor.id), right, location=po["ship_to_location"]) for right in UNDO_RIGHTS
+        permissions.can(db, int(actor.id), right, location=location) for right in UNDO_RIGHTS
     ):
-        raise ReleaseError("A scoped buyer or purchase manager is required", 403)
+        return "A scoped buyer or purchase manager is required"
     requester = org_code_of(db, int(actor.id))
     if (
         requester
@@ -638,7 +630,22 @@ def undo_release(
             {"n": po_no, "r": requester},
         ).first()
     ):
-        raise ReleaseError("The requester cannot undo their purchase", 403)
+        return "The requester cannot undo their purchase"
+    return None
+
+
+def undo_release(
+    db: Session, tenant: str, po_no: str, version: int, actor: Actor, reason: str, *, now: datetime
+) -> dict[str, Any]:
+    from p2p.orders.changes import _drop_open_decisions
+
+    require_tenant(db, tenant)
+    if not reason.strip():
+        raise ReleaseError("Give a reason for undoing the purchase", 422)
+    lock_cases(db, po_cases(db, po_no))
+    po = workflow._locked(db, po_no)
+    if refusal := undo_refusal(db, po_no, actor, po["ship_to_location"]):
+        raise ReleaseError(refusal, 403)
     row = find(db, po_no, version)
     if row is None or po["version"] != version:
         raise ReleaseError("This purchase order version is no longer current")

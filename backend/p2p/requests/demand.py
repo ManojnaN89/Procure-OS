@@ -334,7 +334,8 @@ def import_demand(
         if report.material_requests or applier.to_check:
             # the check runs by itself on new demand (D-3); it is a proposal the storekeeper confirms (D-4)
             material.store_check(
-                db, audit.SYSTEM, tenant=tenant, places=sorted(applier.to_check) or None, trigger="import"
+                db, audit.SYSTEM, tenant=tenant, places=sorted(applier.to_check),
+                mr_nos=report.material_requests, trigger="import",
             )
     report.seconds = round(time.monotonic() - started, 2)
     return report

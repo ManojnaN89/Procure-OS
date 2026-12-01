@@ -1,6 +1,6 @@
 """Scenario tests for supplier answers, dispatch, and working-day reminders."""
 
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 
 import pytest
@@ -32,6 +32,35 @@ def test_a_working_day_commitment_at_the_configured_boundary(limit: int, move: i
     )
     # Then the tolerance includes the boundary.
     assert (problem is None) is fits
+
+
+@pytest.mark.parametrize(("days", "status"), [(3, "accepted"), (4, "to_buyer")], ids=["plus-3", "plus-4"])
+def test_a_supplier_delivery_slip_moves_to_the_buyer_after_three_calendar_days(
+    shop: Session, outbox: Outbox, days: int, status: str,
+) -> None:  # fmt: skip
+    # Given a sent order now due on Friday and Autopilot enabled.
+    po_no, _, _ = send_p(shop, outbox)
+    original = date(2026, 12, 4)
+    shop.execute(text("update po_line set promised_date = :due where line_no = 1"), {"due": original})
+    shop.execute(text("update autopilot_policy_version set enabled = true"))
+    shop.commit()
+    target = original + timedelta(days=days)
+
+    # When the supplier offers Monday or Tuesday, the three-day window includes Sunday.
+    result = confirmation.supplier_answer(
+        shop, shop.info["slug"], po_no, 1,
+        principal={"supplier_code": "S1", "channel": "replay", "auth_ref": "verified-fixture"},
+        source="replay", source_ref=f"date-plus-{days}",
+        answer={"kind": "accept", "promised_dates": [{"line_no": 1, "date": target.isoformat()}]},
+        now=datetime(2026, 11, 23, 10, tzinfo=IST),
+    )  # fmt: skip
+
+    # Then +3 updates the order and +4 leaves the order with the buyer.
+    assert result["status"] == status
+    assert result["version"] == (2 if status == "accepted" else 1)
+    assert (result["task_id"] is not None) == (status == "to_buyer")
+    if status == "accepted":
+        assert shop.execute(text("select promised_date from po_line where line_no = 1")).scalar_one() == target
 
 
 @pytest.mark.parametrize(("qty", "fits"), [("95.000", True), ("105.000", True), ("94.999", False)])

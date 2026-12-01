@@ -38,8 +38,7 @@ const ControlTowerView = {
     container.innerHTML = `
       <div class="page-header page-header-row">
         <div>
-          <h1>Control tower</h1>
-          <p>Read only: where every case stands, how long it has waited in working days, and the figures behind the flow.</p>
+          <h1>Control Tower</h1>
         </div>
         <div class="page-actions">
           ${!workSection || workSection === "stages" ? `<label class="field u-w-input-lg">
@@ -112,8 +111,7 @@ const ControlTowerView = {
       <div class="card" id="ctTower">
         <div class="card-head">
           <div>
-            <h2 class="card-title">Where every case stands</h2>
-            <p class="card-sub">Each stage says how many cases wait, what they are worth and the longest wait in working days. Pick a number to see those cases. As of ${formatDate(t.as_of)}.</p>
+            <h2 class="card-title">Where Every Case Stands</h2>
           </div>
         </div>
         <div class="card-body" id="ctTowerTable">
@@ -150,7 +148,7 @@ const ControlTowerView = {
     return `<tr>
       <td><strong>${this.esc(s.title)}</strong></td>
       <td class="num">${count ? `<strong>${this.esc(count)}</strong>` : `<span class="cell-muted">0</span>`}</td>
-      <td class="num">${count ? this.esc(formatCurrency(s.value)) : `<span class="cell-muted">—</span>`}</td>
+      <td class="num">${count ? this.esc(UI.money(s.value)) : `<span class="cell-muted">—</span>`}</td>
       ${ages}
       <td class="num">${count ? this.esc(plural(s.oldest_days, "working day")) : `<span class="cell-muted">—</span>`}</td>
     </tr>`;
@@ -194,8 +192,8 @@ const ControlTowerView = {
             <tbody>${d.rows.map((r) => `<tr>
               <td><a class="doc-no" href="${this.esc(r.link)}">${this.esc(r.label)}</a></td>
               <td>${r.location ? `<span class="doc-no">${this.esc(r.location)}</span>` : `<span class="cell-muted">—</span>`}</td>
-              <td class="num">${this.esc(formatCurrency(r.value))}</td>
-              <td class="nowrap">${formatDate(r.since)}</td>
+              <td class="num">${this.esc(UI.money(r.value))}</td>
+              <td class="nowrap">${UI.date(r.since)}</td>
               <td class="num">${this.esc(plural(r.age_days, "working day"))}</td>
             </tr>`).join("")}</tbody>
           </table></div>` : UI.emptyState({ title: "No case is in that age band now", text: "Pick another age band or stage; the counts above come from the records.", icon: "ti-calendar", compact: true })}
@@ -227,20 +225,19 @@ const ControlTowerView = {
       ["on_time_delivery", this.pct(k.on_time_delivery.pct), `${plural(k.on_time_delivery.lines, "order line")}`],
       ["first_pass_match", this.pct(k.first_pass_match.pct), `${plural(k.first_pass_match.invoices, "invoice")}`],
       ["msme_on_time_payment", this.pct(k.msme_on_time_payment.pct), `${plural(k.msme_on_time_payment.invoices, "invoice")} from small suppliers`],
-      ["duplicates_avoided", this.esc(k.duplicates_avoided.count), `${formatCurrency(k.duplicates_avoided.value)} stopped: ${this.esc(k.duplicates_avoided.requests.count)} requests, ${this.esc(k.duplicates_avoided.invoices.count)} invoices`],
+      ["duplicates_avoided", this.esc(k.duplicates_avoided.count), `${UI.money(k.duplicates_avoided.value)} stopped: ${this.esc(k.duplicates_avoided.requests.count)} requests, ${this.esc(k.duplicates_avoided.invoices.count)} invoices`],
     ];
     box.innerHTML = `
       <div class="card u-mt-4">
         <div class="card-head">
           <div>
-            <h2 class="card-title">Quality of the flow</h2>
-            <p class="card-sub">Each figure is counted from the records, over everything the company has bought. Open “Why?” for the test behind it.</p>
+            <h2 class="card-title">Quality of the Flow</h2>
           </div>
         </div>
         <div class="card-body">
           <div class="card-grid">
             ${cards.map(([key, value, sub]) => UI.kpi({ label: this.KPI_LABELS[key], value, sub })).join("")}
-            ${UI.kpi({ label: "Saving, potential", value: formatCurrency(k.savings.potential), sub: `realised ${formatCurrency(k.savings.realised)} · ${plural(k.savings.awards, "award")}` })}
+            ${UI.kpi({ label: "Saving, potential", value: UI.money(k.savings.potential), sub: `realised ${UI.money(k.savings.realised)} · ${plural(k.savings.awards, "award")}` })}
           </div>
           <div class="u-mt-4 u-right">
             ${UI.why({
@@ -258,8 +255,7 @@ const ControlTowerView = {
           </div>
         </div>
         <div class="card-body">
-          <h3 class="card-title">Cycle time, request to paid</h3>
-          <p class="card-sub">Working days spent in each step, over the requests paid in full.</p>
+          <h3 class="card-title">Time to Payment ${UI.info("Working days for requests paid in full.")}</h3>
           <div class="table-wrap u-mt-3">
             <table class="data-table">
               <thead><tr><th scope="col">Step</th><th scope="col" class="num">Cases</th><th scope="col" class="num">Median</th><th scope="col" class="num">90th percentile</th></tr></thead>
@@ -271,7 +267,6 @@ const ControlTowerView = {
               </tr>`).join("")}</tbody>
             </table>
           </div>
-          <p class="cell-muted u-mt-2">A blank median means no paid case has reached that step yet.</p>
         </div>
       </div>`;
   },
@@ -282,11 +277,11 @@ const ControlTowerView = {
     return rows.map((r) => `<tr>
       <td>${holder(r)}</td>
       <td><span class="doc-no">${this.esc(r.gl_code)}</span></td>
-      <td class="num">${formatCurrency(r.budget)}</td>
-      <td class="num">${formatCurrency(r.held_by_requests)}</td>
-      <td class="num">${formatCurrency(r.held_by_orders)}</td>
-      <td class="num">${formatCurrency(r.spent)}</td>
-      <td class="num">${r.over ? `<span class="badge badge-rejected">${formatCurrency(r.left)}</span>` : formatCurrency(r.left)}</td>
+      <td class="num">${UI.money(r.budget)}</td>
+      <td class="num">${UI.money(r.held_by_requests)}</td>
+      <td class="num">${UI.money(r.held_by_orders)}</td>
+      <td class="num">${UI.money(r.spent)}</td>
+      <td class="num">${r.over ? `<span class="badge badge-rejected">${UI.money(r.left)}</span>` : UI.money(r.left)}</td>
     </tr>`).join("");
   },
 
@@ -316,9 +311,9 @@ const ControlTowerView = {
       <div class="card u-mt-4">
         <div class="card-head">
           <div>
-            <h2 class="card-title">Budgets, this financial year so far</h2>
-            <p class="card-sub">What each cost centre and account holds, and what is left of it. Money is held by a request or an order and spent when it is paid. Read only: month locks, the year close and adjustments are on <a href="#/close">Close</a>.</p>
+            <h2 class="card-title">Budgets This Financial Year</h2>
           </div>
+          <a class="btn btn-sm" href="#/close">Open close register</a>
         </div>
         <div class="card-body">
           <div class="table-wrap">
@@ -327,7 +322,7 @@ const ControlTowerView = {
             </table>
           </div>
           ${(b.locations || []).length ? `<div class="table-wrap u-mt-3"><table class="data-table">${head("Place")}<tbody>${this.budgetRows(b.locations, (r) => this.esc(r.location))}</tbody></table></div>` : ""}
-          ${b.unassigned.length ? `<p class="cell-muted u-mt-3">Also held against a place with no cost centre: ${b.unassigned.map((u) => `${this.esc(u.gl_code)} at ${this.esc(u.location)} ${formatCurrency(u.committed)}`).join("; ")}</p>` : ""}
+          ${b.unassigned.length ? `<p class="cell-muted u-mt-3">Also held against a place with no cost centre: ${b.unassigned.map((u) => `${this.esc(u.gl_code)} at ${this.esc(u.location)} ${UI.money(u.committed)}`).join("; ")}</p>` : ""}
           ${p ? `<div class="filter-bar u-mt-3"><strong class="cell-muted">Periods, FY ${this.esc(p.fy)}${p.year_closed ? " (closed)" : ""}:</strong>
             ${p.periods.map((m) => `<span class="badge badge-${m.status === "locked" ? "draft" : m.status === "open" ? "approved" : "draft"}" title="${this.esc(m.status === "locked" ? `Locked${m.reason ? `: ${m.reason}` : ""}` : m.status === "open" ? "Open" : "Not ended")}">${m.status === "locked" ? '<i class="ti ti-lock" aria-hidden="true"></i> ' : ""}${this.esc(m.label)}</span>`).join("")}</div>` : ""}
         </div>

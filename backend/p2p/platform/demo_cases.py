@@ -46,6 +46,7 @@ from p2p.sourcing import autopilot_buying, closing
 
 REQUESTER, STORE, BUYER = "Production Manager", "Storekeeper", "Buyer"
 AP, FINANCE = "AP Executive", "Finance Manager"
+PAYMENT_PREPARER = "Finance Executive"
 PURCHASE_MANAGER, DIRECTOR = "Purchase Manager", "Director"
 LOCATION = "PLT-CKN"
 GAP = 14  # an order of the same item a fortnight apart is not taken for a repeat
@@ -106,6 +107,10 @@ class _Run:
         self._invoice_seq = 0
         self._used: dict[str, int] = {}
         self.out = Populated(slug)
+
+    @property
+    def payer(self) -> str:
+        return PAYMENT_PREPARER if PAYMENT_PREPARER in self._email else FINANCE
 
     # ---- plumbing -------------------------------------------------------------------------------------
 
@@ -391,7 +396,7 @@ class _Run:
 
         calendar = reference.calendar_for(self.db)
         day = self.today if calendar.is_working_day(self.today) else calendar.next_working_day(self.today)
-        made = self.call(FINANCE, "POST", "/api/payment-runs", {"run_date": day.isoformat(), "window_days": 120})
+        made = self.call(self.payer, "POST", "/api/payment-runs", {"run_date": day.isoformat(), "window_days": 120})
         return str(made.get("run") or made.get("id") or made.get("no"))
 
     def approve_run(self, run: str) -> None:
@@ -408,7 +413,7 @@ class _Run:
 
     def settle_run(self, run_no: str) -> None:
         """Finance records each payment with its bank reference, then the bank's statement settles them."""
-        finance = users.user_id_by_email(self.slug, self._email.get(FINANCE, ""))
+        finance = users.user_id_by_email(self.slug, self._email.get(self.payer, ""))
         if finance is None:
             raise demo.DemoError("the company has no Finance login")
         run_date = self.q("select run_date from payment_run where no = :r", r=run_no)[0][0]
@@ -448,6 +453,11 @@ def populate(slug: str = demo.MAIN) -> Populated:
     # are off while the cases are made and set back as the company had them afterwards.
     level = run.db.execute(text("select level from autonomy_setting where decision_type = 'po.issue'")).scalar()
     autonomy.configure(run.db, audit.SYSTEM, "po.issue", level="propose")
+    send_policy = run.db.execute(
+        text("select value from org_setting where key = 'po_send_requires_confirmation'")
+    ).scalar()
+    if send_policy == "false":
+        _stage_manual_sends(run.db, "true")
     try:
         _early(run)
         try:
@@ -461,9 +471,19 @@ def populate(slug: str = demo.MAIN) -> Populated:
         run.out.low_items_left = _still_low(run)
     finally:
         run.db.rollback()
+        if send_policy == "false":
+            _stage_manual_sends(run.db, send_policy)
         autonomy.configure(run.db, audit.SYSTEM, "po.issue", level=str(level or "propose"))
         run.db.close()
     return run.out
+
+
+def _stage_manual_sends(db: Session, value: str) -> None:
+    """Let the rehearsal populate both an unsent order and orders later in the journey."""
+    key = "po_send_requires_confirmation"
+    db.execute(text("update org_setting set value = :v where key = :k"), {"k": key, "v": value})
+    audit.record(db, audit.SYSTEM, "demo.configure", "org_setting", key, after={"value": value})
+    db.commit()
 
 
 def _early(run: _Run) -> None:
@@ -551,7 +571,7 @@ def _later(run: _Run) -> None:
     _expect(first, "approved", "the first invoice")
     paid_run = run.payment_run()
     run.approve_run(paid_run)
-    run.call(FINANCE, "POST", f"/api/payment-runs/{paid_run}/file")
+    run.call(run.payer, "POST", f"/api/payment-runs/{paid_run}/file")
     run.settle_run(paid_run)
     run.work()
     _stage(run, LATER[9], first["invoice"])
@@ -570,7 +590,7 @@ def _later(run: _Run) -> None:
     _expect(run.invoice(po), "approved", "the invoice of the second run")
     filed_run = run.payment_run()
     run.approve_run(filed_run)
-    run.call(FINANCE, "POST", f"/api/payment-runs/{filed_run}/file")
+    run.call(run.payer, "POST", f"/api/payment-runs/{filed_run}/file")
     _stage(run, LATER[8], filed_run)
 
     po = run.received_order("RM-05", 5, "Shafts for the test bench")

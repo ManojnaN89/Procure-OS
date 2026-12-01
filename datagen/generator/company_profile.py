@@ -422,6 +422,7 @@ class MasterWriter:
         )
         items, plan, stock = [], [], []
         plant, asof = self.p["location"]["code"], self.p["opening_stock_date"]
+        planning_items = (self.p.data.get("mrp") or {}).get("items", {})
         for it in self.p["items"]:
             before, after = it["gst"]
             stocked = "on_hand" in it
@@ -459,6 +460,7 @@ class MasterWriter:
                     "active": "true",
                     "batch_controlled": str(it.get("batch", False)).lower(),
                     "shelf_life_days": it.get("shelf_days", ""),
+                    "make_or_buy": planning_items.get(it["code"], {}).get("make_or_buy", ""),
                 }
             )
             if not stocked:
@@ -836,7 +838,7 @@ INPUT_REFERENCES = {
     "kit": ("inputs", "joiner_kit", "kit"),
 }
 MONEY = re.compile(r"^\d+\.\d{2}$")
-JOBS = ("approver", "store", "ap", "finance", "buyer", "admin")  # one of these per person at most
+JOBS = ("approver", "store", "ap", "finance", "payment_preparer", "buyer", "admin")
 GST_RATES = {"0", "5", "12", "18", "28", "40"}
 
 
@@ -904,17 +906,28 @@ def check(out: Path, profile: CompanyProfile | None = None) -> list[str]:
         problems.append("nobody is only a requester")
 
     # approval bands: for each document and scope, from zero to the top with no gap and no overlap
-    bands: dict[tuple[str, ...], list[tuple[Decimal, Decimal]]] = defaultdict(list)
+    bands: dict[tuple[str, ...], list[dict[str, str]]] = defaultdict(list)
     for r in t["approval_rule"]:
         if r["approver_chain"].startswith("+"):
             continue  # a row that adds an approver covers only its own band
         key = (r["document"], r["category_code"], r["department_code"], r["location_code"], r["spend_type"])
-        bands[key].append((Decimal(r["min_value"]), Decimal(r["max_value"])))
-    for key, spans in bands.items():
-        spans.sort()
-        edges = [Decimal(0)] + [hi + Decimal("0.01") for _, hi in spans[:-1]]
-        if [lo for lo, _ in spans] != edges or spans[-1][1] != Decimal(TOP):
-            problems.append(f"approval bands for {'/'.join(key)} leave a gap or overlap")
+        bands[key].append(r)
+    for key, rules in bands.items():
+        dates = {r["effective_from"] for r in rules}
+        dates.update(
+            (date.fromisoformat(r["effective_to"]) + timedelta(days=1)).isoformat()
+            for r in rules
+            if r["effective_to"] and r["effective_to"] != date.max.isoformat()
+        )
+        for on in sorted(dates):
+            spans = sorted(
+                (Decimal(r["min_value"]), Decimal(r["max_value"]))
+                for r in rules
+                if r["effective_from"] <= on and (not r["effective_to"] or on <= r["effective_to"])
+            )
+            edges = [Decimal(0)] + [hi + Decimal("0.01") for _, hi in spans[:-1]]
+            if [lo for lo, _ in spans] != edges or spans[-1][1] != Decimal(TOP):
+                problems.append(f"approval bands for {'/'.join(key)} leave a gap or overlap on {on}")
     for document in ("request", "po", "price_variance", "payment_run", "supplier_activation", "short_close"):
         if not any(k[0] == document for k in bands):
             problems.append(f"no approval rule for {document}")

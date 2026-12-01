@@ -21,8 +21,7 @@ const UnorderedView = {
   async render(container) {
     container.innerHTML = `
       <div class="page-header page-header-row">
-        <div><h1>Receive without order</h1>
-          <p>Goods that arrived with no purchase order. They stay out of stock until the exception is decided.</p></div>
+        <div><h1>Unordered Receipts</h1></div>
       </div>
       ${UI.callout("warning", "There is no order for these goods yet — this is a flagged exception, not a receipt",
         "<p><strong>They are not in stock.</strong> The purchase manager approves or rejects the exception; the buyer raises the after-the-fact order; only then does the store post the normal goods receipt on that order. A rejected exception goes back to the supplier.</p>")}
@@ -69,10 +68,10 @@ const UnorderedView = {
         ${UI.pill(`${plural(open, "open exception", "open exceptions")}`, pending ? "waiting" : "info", { dot: false })}
         <span class="cell-muted">${plural(pending, "exception", "exceptions")} waiting for the purchase manager</span>
       </div>
-      <section class="card"><div class="card-head"><div><h2 class="card-title">Flagged exceptions</h2>
-        <p class="card-sub">${plural(rows.length, "record", "records")} · select one to see the action open to your role</p></div></div>
+      <section class="card"><div class="card-head"><div><h2 class="card-title">Flagged Exceptions</h2>
+        <p class="card-sub">${plural(rows.length, "record")}</p></div></div>
       <div class="table-wrap"><table class="data-table"><thead><tr><th></th><th>Receipt</th><th>Supplier</th><th>Item</th><th class="num">Quantity</th><th>Reason</th><th>Status</th><th>Order / receipt</th></tr></thead>
-      <tbody>${rows.map((row) => `<tr><td><input type="radio" name="unorderedChoice" value="${this.esc(row.id)}" aria-label="Select ${this.esc(row.id)}"></td><td><span class="doc-no">${this.esc(row.id)}</span><div class="cell-muted">${formatDate(row.received_on)} · ${this.esc(row.received_by)}</div></td><td>${this.esc(row.supplier)}<div class="cell-muted doc-no">${this.esc(row.supplier_code)}</div></td><td>${this.esc(row.item)}<div class="cell-muted doc-no">${this.esc(row.item_code)}</div>${row.serials.length ? `<div class="cell-muted">${row.serials.map(this.esc).join(", ")}</div>` : ""}</td><td class="num u-nowrap">${this.esc(formatQty(row.qty))} ${this.esc(row.uom || "")}</td><td>${this.esc(row.reason)}<div class="cell-muted">${this.esc(row.challan || "no challan")}</div></td><td>${UI.pill(this.STATUS[row.status] || row.status, this.tone(row.status), { dot: false })}${row.decision_note ? `<div class="cell-muted">${this.esc(row.decision_note)}</div>` : ""}</td><td>${row.po_no ? `<a class="doc-no" href="#/purchase-orders/${encodeURIComponent(row.po_no)}">${this.esc(row.po_no)}</a> ${statusBadge(row.po_status)}` : `<span class="cell-muted">No order yet</span>`}${row.gr_no ? `<div><a class="doc-no" href="#/receiving/${encodeURIComponent(row.gr_no)}">${this.esc(row.gr_no)}</a></div>` : ""}${row.return_ref ? `<div class="cell-muted doc-no">${this.esc(row.return_ref)}</div>` : ""}</td></tr>`).join("")}</tbody></table></div></section><div id="unorderedAction"></div>`;
+      <tbody>${rows.map((row) => `<tr><td><input type="radio" name="unorderedChoice" value="${this.esc(row.id)}" aria-label="Select ${this.esc(row.id)}"></td><td><span class="doc-no">${this.esc(row.id)}</span><div class="cell-muted">${UI.date(row.received_on)} · ${this.esc(UI.person(row.received_by, row.received_by_name))}</div></td><td>${this.esc(row.supplier)}<div class="cell-muted doc-no">${this.esc(row.supplier_code)}</div></td><td>${this.esc(row.item)}<div class="cell-muted doc-no">${this.esc(row.item_code)}</div>${row.serials.length ? `<div class="cell-muted">${row.serials.map(this.esc).join(", ")}</div>` : ""}</td><td class="num u-nowrap">${this.esc(formatQty(row.qty))} ${this.esc(row.uom || "")}</td><td>${this.esc(row.reason)}<div class="cell-muted">${this.esc(row.challan || "no challan")}</div></td><td>${UI.pill(this.STATUS[row.status] || row.status, this.tone(row.status), { dot: false })}${row.decision_note ? `<div class="cell-muted">${this.esc(row.decision_note)}</div>` : ""}</td><td>${row.po_no ? `<a class="doc-no" href="#/purchase-orders/${encodeURIComponent(row.po_no)}">${this.esc(row.po_no)}</a> ${statusBadge(row.po_status)}` : `<span class="cell-muted">No order yet</span>`}${row.gr_no ? `<div><a class="doc-no" href="#/receiving/${encodeURIComponent(row.gr_no)}">${this.esc(row.gr_no)}</a></div>` : ""}${row.return_ref ? `<div class="cell-muted doc-no">${this.esc(row.return_ref)}</div>` : ""}</td></tr>`).join("")}</tbody></table></div></section><div id="unorderedAction"></div>`;
     document.querySelectorAll('input[name="unorderedChoice"]').forEach((input) => {
       input.addEventListener("change", () => {
         UI.showTabOf(input);
@@ -125,7 +124,7 @@ const UnorderedView = {
           this.actionNote("Enter the agreed unit price.");
           return;
         }
-        if (!window.confirm(`Raise an order to ${row.supplier} for ${formatQty(row.qty)} ${row.uom || ""} of ${row.item} at ${formatMoney(unitPrice)} per unit before GST?`)) return;
+        if (!window.confirm(`Raise an order to ${row.supplier} for ${formatQty(row.qty)} ${row.uom || ""} of ${row.item} at ${UI.money(unitPrice, true)} per unit before GST?`)) return;
         this.act(row, "order", { unit_price: unitPrice });
       });
       return;
@@ -225,9 +224,9 @@ const UnorderedView = {
       body.innerHTML = `<p class="cell-muted">Only the store records goods without an order.</p>`;
       return;
     }
-    body.innerHTML = `<section class="card"><div class="card-head"><div><h2 class="card-title">Record goods that arrived without an order</h2><p class="card-sub">This records the exception only. There is no order, so it does not put stock on the shelf.</p></div></div>
+    body.innerHTML = `<section class="card"><div class="card-head"><div><h2 class="card-title">New Unordered Receipt</h2></div></div>
       <div class="card-body">${UI.decisionBar({
-        note: "Supplier, item, quantity, location and the reason are needed. Serial numbers are one per unit for a serialised item.",
+        note: "Recording this exception does not add stock. Enter one serial number per unit if required.",
         fields: `<label class="field">Supplier code<input id="unoSupplier" class="doc-no" autocomplete="off"></label><label class="field">Item code<input id="unoItem" class="doc-no" autocomplete="off"></label><label class="field">Quantity<input id="unoQty" inputmode="decimal" min="0" step="any"></label><label class="field">${Labels.term("location")} code<input id="unoLocation" class="doc-no" autocomplete="off"></label><label class="field">Delivery challan number<input id="unoChallan" autocomplete="off"></label><label class="field">Why did it come without an order?<input id="unoReason" autocomplete="off"></label><label class="field">Serial numbers (optional)<textarea id="unoSerials" rows="2"></textarea></label>`,
         actions: `<button type="button" class="btn btn-primary" id="unoRecord">Record and ask the purchase manager</button>`,
         label: "Record goods without an order",

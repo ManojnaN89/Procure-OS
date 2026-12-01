@@ -1017,6 +1017,26 @@ def _headers(slug: str, user_id: int, role: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {create_access_token(user_id, slug, role)}"}
 
 
+def test_the_requisition_shows_the_rule_and_deciding_check_for_each_buying_route(shop: Session, outbox: Outbox) -> None:
+    # Given an approved request with a contract line and a line that needs quotes
+    buyer = _headers(shop.info["slug"], _logins(shop)["buyer"], "Buyer")
+    request, rfq = _sent_rfq(shop, outbox)
+
+    # When the buyer reads both records
+    requisition = client.get(f"/api/requisitions/{request}", headers=buyer)
+    quotation = client.get(f"/api/rfqs/{rfq}", headers=buyer)
+
+    # Then each decision shows its recorded route and rule, and the quotation agrees with the request line
+    assert requisition.status_code == quotation.status_code == 200
+    contract, quotes_line = (line["source"] for line in requisition.json()["lines"])
+    assert contract["route"] == "contract" and contract["rule"]
+    assert contract["checks"][-1]["test"] == "contract" and contract["checks"][-1]["passed"]
+    assert quotes_line["route"] == "rfq" and quotes_line["min_quotes"] == 2
+    assert quotes_line["checks"][-1]["test"] == "rfq" and quotes_line["checks"][-1]["passed"]
+    (line,) = quotation.json()["lines"]
+    assert (line["route"], line["route_rule"], line["reason"]) == ("rfq", quotes_line["rule"], quotes_line["reason"])
+
+
 def test_the_rfq_page_data_includes_the_comparison_and_who_may_quote_or_award(shop: Session, outbox: Outbox) -> None:
     logins = _logins(shop)
     slug = shop.info["slug"]
@@ -1054,6 +1074,11 @@ def test_the_rfq_page_data_includes_the_comparison_and_who_may_quote_or_award(sh
     )
     assert line["split"] is None and line["cheapest"] == "S1" and line["qualifying"] == 2
     assert s1["questions"] == [] and s1["score"] is None and data["lines"][0]["needs_question"] is False
+    why = line["explanation"]
+    assert why["rule"] == data["rule"] and why["recommended"] == ["S1"] and why["input_credit"]
+    assert why["offers"][0]["gst"] == "175.59" and why["offers"][0]["payment"] == "Net 30 · 30 days credit"
+    assert why["offers"][-1]["quote"] == last["quote_no"] and why["offers"][-1]["dropped"] == last["flags"]
+    assert any("6 days after need-by" in comparison for comparison in why["trade_offs"])
     # a requester may not read the quotation page at all (the quotation screen's permission), so there is no comparison
     refused = client.get(f"/api/rfqs/{rfq}", headers=requester)
     assert refused.status_code == 403 and "comparison" not in refused.json()
@@ -1117,6 +1142,12 @@ def test_the_purchase_order_pages_show_lines_gst_charges_and_the_approval_trail(
         ("packing_forwarding", "25.50", "4.59"),
     ]
     assert po["approval"]["can_act"] is True and po["approval"]["rule_code"] == "PO-01"
+    assert po["approval"]["band"] == "₹ 0.00 to ₹ 5,00,000.00"
+    (award_why,) = po["supplier_recommendations"]
+    assert award_why["recorded"] and award_why["rfq_no"] == rfq and award_why["supplier_code"] == "S1"
+    assert award_why["explanation"]["recommended"] == ["S1"]
+    store = _headers(slug, logins["store"], "Store")
+    assert client.get(f"/api/purchase-orders/{po_no}", headers=store).json()["supplier_recommendations"] == []
     assert client.get(f"/api/purchase-orders/{po_no}", headers=buyer).json()["approval"]["can_act"] is False
     assert client.get("/api/purchase-orders/NOPE", headers=buyer).status_code == 404
 

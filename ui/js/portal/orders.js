@@ -21,10 +21,11 @@ const PortalOrders = {
   paintDetail(host, order) {
     const pdfPath = order.pdf_url?.startsWith(PortalAPI.base + "/orders/")
       ? order.pdf_url.slice(PortalAPI.base.length) : null;
-    host.innerHTML = PortalUI.heading(order.no, `Version ${order.version}`) +
+    host.innerHTML = PortalUI.heading(order.no) +
       `<div class="btn-row">${PortalUI.status(order.status)} ${PortalUI.status(order.answer_status)}
+      <span class="muted">Version ${PortalUI.text(order.version)}</span>
       ${pdfPath ? '<button type="button" class="btn" data-order-pdf>Download order PDF</button>' + PortalUI.notice() : ""}</div>` +
-      UI.card({ title: "Delivery schedule", body: order.lines.length ? PortalUI.table(
+      UI.card({ title: "Delivery Schedule", body: order.lines.length ? PortalUI.table(
         ["Line", "Item", "Quantity", "Unit price", "Delivery date"], order.lines.map((line) => [
           PortalUI.text(line.line_no), PortalUI.text(line.description || line.item_code),
           `${PortalUI.text(line.qty)} ${escapeHtml(line.uom)}`,
@@ -72,14 +73,14 @@ const PortalOrders = {
         </div>
       </fieldset>`;
     }).join("");
-    host.innerHTML = UI.card({ title: canAnswer ? "Answer this order" : "Ask for a change", body: `
+    host.innerHTML = UI.card({ title: canAnswer ? "Order Response" : "Change Request", body: `
       <form class="portal-form">
         <label>Answer<select name="answer" required>
           ${canAnswer ? '<option value="">Choose an answer</option><option value="accept">Accept</option><option value="decline">Decline</option>' : ""}
           <option value="change">Ask for a change</option>
         </select></label>
         <div class="portal-stack" data-order-changes>
-          <p class="muted">Fill only the fields you want to change.</p>${changeLines}
+          ${changeLines}
         </div>
         <label data-order-reason>Reason<textarea name="reason" rows="3" maxlength="500"></textarea></label>
         <div class="btn-row"><button type="submit" class="btn btn-primary">Send answer</button></div>
@@ -120,7 +121,7 @@ const PortalOrders = {
         change_pending: "The buying company will review your request.",
         change_applied: "Reload the order to see the updated schedule.",
       };
-      host.innerHTML = UI.card({ title: "Answer sent", actions: PortalUI.status(result.status), body: `
+      host.innerHTML = UI.card({ title: "Answer Sent", actions: PortalUI.status(result.status), body: `
         <p role="status">${escapeHtml(Object.hasOwn(note, result.status) ? note[result.status] : "The buyer can now see your answer.")}</p>
         <button class="btn" type="button" data-reload-order>Reload order</button>` });
       host.querySelector("[data-reload-order]").addEventListener("click", () => PortalApp.show());

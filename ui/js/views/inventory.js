@@ -13,10 +13,11 @@
  */
 const InventoryView = {
   // worst first, so the page opens on what needs attention
-  ORDER: ["negative", "stockout", "below_safety", "reorder", "covered", "over_max", "ok", "not_planned"],
+  ORDER: ["negative", "stockout", "all_reserved", "below_safety", "reorder", "covered", "over_max", "ok", "not_planned"],
   LABELS: {
     negative: "Negative stock",
     stockout: "Stockout",
+    all_reserved: "All reserved",
     below_safety: "Below safety",
     reorder: "Reorder",
     covered: "On order",
@@ -27,6 +28,7 @@ const InventoryView = {
   TONE: {
     negative: "blocked",
     stockout: "blocked",
+    all_reserved: "waiting",
     below_safety: "blocked",
     reorder: "waiting",
     covered: "waiting",
@@ -35,7 +37,7 @@ const InventoryView = {
     not_planned: "draft",
   },
   // the statuses that need a person to look at the item: a covered line waits for supply, not for a decision
-  REORDER_STATUSES: ["negative", "stockout", "below_safety", "reorder", "covered"],
+  REORDER_STATUSES: ["negative", "stockout", "all_reserved", "below_safety", "reorder", "covered"],
   POLICY: { minmax: "Min/max", rop: "Reorder point", none: "No reorder policy" },
   // The batches read sends dates, not an expiry state or a warning window. This only marks a row for a person; no
   // decision reads it. An API-supplied expiry state takes precedence when one is present.
@@ -71,8 +73,7 @@ const InventoryView = {
     container.innerHTML = `
       <div class="page-header page-header-row">
         <div>
-          <h1>Stock <span id="invHeadStatus" class="cell-muted u-text-sm"></span></h1>
-          <p>What is on the shelf at each place, what is ready to reorder, the batches it came in, and the stock held for quality.</p>
+          <h1>Inventory <span id="invHeadStatus" class="cell-muted u-text-sm"></span></h1>
         </div>
         <div class="page-actions">
           ${this.mayRead ? `<a class="btn btn-sm" href="#/shortages"><i class="ti ti-alert-circle" aria-hidden="true"></i>Shortages</a>` : ""}
@@ -106,7 +107,7 @@ const InventoryView = {
       <div class="card">
         <div class="card-head">
           <div>
-            <h2 class="card-title">Stock by place</h2>
+            <h2 class="card-title">Stock by Place</h2>
             <p class="card-sub" id="invSummary">Loading the stock…</p>
           </div>
         </div>
@@ -159,10 +160,11 @@ const InventoryView = {
     const stats = document.getElementById("invStats");
     if (stats) {
       const by = data.summary.by_status || {};
-      const attention = ["negative", "stockout", "below_safety", "reorder"].reduce((n, k) => n + (by[k] || 0), 0);
+      const attention = ["negative", "stockout", "all_reserved", "below_safety", "reorder"].reduce((n, k) => n + (by[k] || 0), 0);
       // the point first, in one line: a row of four cards would push the list off a phone's first screen
       const parts = [];
       if (by.stockout) parts.push(plural(by.stockout, "stockout"));
+      if (by.all_reserved) parts.push(`${plural(by.all_reserved, "line")} fully reserved`);
       if (by.negative) parts.push(`${plural(by.negative, "line")} with negative books`);
       if (by.below_safety) parts.push(`${by.below_safety} below safety stock`);
       if (by.reorder) parts.push(`${by.reorder} at the reorder point`);
@@ -259,7 +261,7 @@ const InventoryView = {
             </tr>`).join("")}
         </tbody>
       </table>
-      ${(this.allLines || []).length === 500 ? `<div class="card-foot cell-muted">Showing the first 500. Use the search or a view to narrow it.</div>` : ""}`;
+      ${(this.allLines || []).length === 500 ? `<div class="card-foot cell-muted">First 500 records</div>` : ""}`;
     wrap.querySelectorAll("[data-row-actions]").forEach((b) => {
       b.addEventListener("click", () => this.toggleRowActions(b, wrap));
     });
@@ -340,8 +342,8 @@ const InventoryView = {
     box.innerHTML = `
       <section class="card">
         <div class="card-head"><div>
-          <h2 class="card-title">Stock to reorder</h2>
-          <p class="card-sub">${plural(rows.length, "stock line")} at or below the reorder point, or covered by supply already on order. The status comes from the stock rule; open “Why?” to see the figures and the policy it used.</p>
+          <h2 class="card-title">Stock to Reorder</h2>
+          <p class="card-sub">${plural(rows.length, "stock line")}</p>
         </div></div>
         <div class="card-body"><div class="table-wrap">
           <table class="data-table">
@@ -412,7 +414,7 @@ const InventoryView = {
         <div class="card-head">
           <div>
             <h2 class="card-title">Transfer stock: ${this.esc(line.item_name)}</h2>
-            <p class="card-sub">From ${this.esc(line.location_name)} (${this.esc(line.location_code)}). Posting updates both locations immediately. If tracked by batch, the earliest eligible expiry is used first.</p>
+            <p class="card-sub">From ${this.esc(line.location_name || line.location_code)}</p>
           </div>
           <div class="card-actions"><button type="button" class="btn btn-sm" id="transferCancel">Close</button></div>
         </div>
@@ -457,7 +459,7 @@ const InventoryView = {
       }
       const done = result.data;
       const batches = done.lines.filter((pick) => pick.batch_no).map((pick) =>
-        `<li>${this.esc(pick.batch_no)}: ${this.qty(pick.qty, line.uom)}${pick.expiry_date ? ` · expires ${this.esc(formatDate(pick.expiry_date))}` : ""}${pick.certificate_no ? ` · COA ${this.esc(pick.certificate_no)}` : ""}</li>`).join("");
+        `<li>${this.esc(pick.batch_no)}: ${this.qty(pick.qty, line.uom)}${pick.expiry_date ? ` · expires ${this.esc(UI.date(pick.expiry_date))}` : ""}${pick.certificate_no ? ` · COA ${this.esc(pick.certificate_no)}` : ""}</li>`).join("");
       if (box.contains(form)) {
         box.innerHTML = UI.callout("success", "Stock transferred", `
           <p>${this.qty(done.qty, line.uom)} of ${this.esc(line.item_name)} moved from ${this.esc(line.location_name)} to ${this.esc(this.places[destination] || destination)}.</p>
@@ -584,7 +586,6 @@ const InventoryView = {
         <div class="card-head">
           <div>
             <h2 class="card-title">Hold stock: ${this.esc(line.item_name)} at ${this.esc(line.location_name || line.location_code)}</h2>
-            <p class="card-sub">Held stock is never set aside or issued. Stock set aside for production is given back from the latest order first.</p>
           </div>
           <div class="card-actions"><button type="button" class="btn btn-sm" id="holdCancel">Close</button></div>
         </div>
@@ -660,7 +661,7 @@ const InventoryView = {
     if (!rows.length) {
       box.innerHTML = this.batchesFailed ? "" : `
         <section class="card">
-          <div class="card-head"><div><h2 class="card-title">Batches on the shelf</h2></div></div>
+          <div class="card-head"><div><h2 class="card-title">Batches on the Shelf</h2></div></div>
           <div class="card-body">${UI.emptyState({
             title: this.filter.location ? "No batches at this place" : "No batches on record",
             text: "A batch appears here when a receipt or transfer brings in batch-controlled stock.",
@@ -679,8 +680,8 @@ const InventoryView = {
     box.innerHTML = `
       <section class="card">
         <div class="card-head"><div>
-          <h2 class="card-title">Batches on the shelf</h2>
-          <p class="card-sub">${plural(rows.length, "batch")} in expiry order. A transferred batch keeps the dates and certificate it had at the source.</p>
+          <h2 class="card-title">Batches on the Shelf</h2>
+          <p class="card-sub">${plural(rows.length, "batch")}</p>
         </div></div>
         <div class="card-body"><div class="table-wrap">
           <table class="data-table">
@@ -699,15 +700,14 @@ const InventoryView = {
                 ${b.transfer_reference ? `<div class="cell-muted">From ${this.esc(b.source_location)} · lot ${this.esc(b.source_lot_id)}<br>${this.esc(b.transfer_reference)}</div>` : ""}</td>
               <td>${this.esc(b.item_name)}<div class="cell-muted"><span class="doc-no">${this.esc(b.item_code)}</span></div></td>
               <td>${this.place(b.location_code)}</td>
-              ${made ? `<td class="nowrap">${b.mfg_date ? this.esc(formatDate(b.mfg_date)) : `<span class="cell-muted">—</span>`}</td>` : ""}
-              ${expires ? `<td class="nowrap">${b.expiry_date ? this.esc(formatDate(b.expiry_date)) : `<span class="cell-muted">—</span>`} ${this.expiryPill(b)}</td>` : ""}
+              ${made ? `<td class="nowrap">${b.mfg_date ? this.esc(UI.date(b.mfg_date)) : `<span class="cell-muted">—</span>`}</td>` : ""}
+              ${expires ? `<td class="nowrap">${b.expiry_date ? this.esc(UI.date(b.expiry_date)) : `<span class="cell-muted">—</span>`} ${this.expiryPill(b)}</td>` : ""}
               <td class="num">${this.qty(b.on_hand, b.uom)}</td>
               <td>${UI.pill(this.batchQuality(b.status), b.status === "quarantine" ? "waiting" : b.status === "released" ? "done" : "info", { dot: false })}</td>
               ${certificate ? `<td>${this.certificateCell(b, canCertify, i)}</td>` : ""}
             </tr>`).join("")}</tbody>
           </table>
         </div>
-        <p class="cell-muted u-mt-2">The batch read gives usable quantity only: it sends no quarantine or blocked quantity per lot, so held stock is on the Held and quarantine tab. Expiry warnings are marked from the expiry date; an expiry state from the API is used when one is sent.${certificate ? "" : " No certificate state was sent either."}</p>
         </div>
       </section>`;
     box.querySelectorAll("[data-coa]").forEach((button) => {
@@ -916,8 +916,8 @@ const InventoryView = {
     box.innerHTML = `
       <section class="card">
         <div class="card-head"><div>
-          <h2 class="card-title">Held stock</h2>
-          <p class="card-sub">${plural(rows.length, "hold")}. A hold is decided by the quality person, never by the one who received the goods.</p>
+          <h2 class="card-title">Held Stock</h2>
+          <p class="card-sub">${plural(rows.length, "hold")}</p>
         </div></div>
         <div class="card-body"><div class="table-wrap">
           <table class="data-table">
@@ -936,7 +936,7 @@ const InventoryView = {
               <td>${UI.pill(h.quality === "blocked" ? "Blocked" : "Quarantine", h.quality === "blocked" ? "blocked" : "waiting", { dot: false })}</td>
               <td class="num">${this.esc(formatQty(h.left_qty))}</td>
               <td>${this.esc(h.reason)}${h.reference ? `<div class="cell-muted">${this.esc(h.reference)}</div>` : ""}</td>
-              <td class="nowrap">${h.held_at ? this.esc(formatDate(h.held_at)) : `<span class="cell-muted">—</span>`}</td>
+              <td class="nowrap">${h.held_at ? this.esc(UI.date(h.held_at)) : `<span class="cell-muted">—</span>`}</td>
               <td class="u-right">${this.decisionCell(h, canDecide)}</td>
             </tr>`).join("")}</tbody>
           </table>

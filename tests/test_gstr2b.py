@@ -171,3 +171,27 @@ def test_given_a_matching_2b_file_when_imported_then_nothing_about_the_invoice_c
     )
     assert ledger.execute(text("select count(*) from gstr2b_import")).scalar_one() == 1
     assert ledger.execute(text("select count(*) from task where kind = 'gstr2b_differences'")).scalar_one() == 0
+
+
+def test_given_an_invoice_missing_from_2b_when_filtered_by_buyer_then_the_row_has_the_supplier_gstin(
+    ledger: Session,
+) -> None:  # noqa: F811
+    supplier_gstin = "27AAAAA0000A1Z2"
+    ledger.execute(
+        text(
+            "insert into invoice (no, type, supplier_code, supplier_gstin, buyer_gstin, supplier_invoice_no, dedupe_key, "
+            "invoice_date, fy, received_at, received_on, channel, taxable, cgst, sgst, igst, cess, round_off, total, "
+            "payment_block, status, tds_amount, advance_used, advance_taxable_used, discount_taken, reverse_charge) "
+            "values ('PI-MISSING', 'invoice', 'S1', :supplier, :buyer, 'G/MISSING', 'G/MISSING', '2026-10-05', "
+            "'2026-27', now(), '2026-10-05', 'manual', 1000, 90, 90, 0, 0, 0, 1180, 'none', "
+            "'approved', 0, 0, 0, 0, false)"
+        ),
+        {"supplier": supplier_gstin, "buyer": OURS},
+    )
+
+    on = date(2026, 11, 1)
+    row = next(row for row in gstr2b.not_in_2b(ledger, on, OURS) if row["invoice"] == "PI-MISSING")
+
+    assert row["gstin"] == OURS
+    assert row["supplier_gstin"] == supplier_gstin
+    assert all(row["invoice"] != "PI-MISSING" for row in gstr2b.not_in_2b(ledger, on, supplier_gstin))

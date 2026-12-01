@@ -1,7 +1,7 @@
 ﻿# Demo script: Apex Pumps
 
-Apex Pumps is the main demo company: one pump plant at Chakan, eleven people (two administrators and a planner), the
-sixteen bought items plus the pumps and sub-assemblies the ERP sends, six suppliers, and twelve months of stock history.
+Apex Pumps is the main demo company, with a pump plant at Chakan, 13 people, 24 items and twelve months of stock history.
+The ERP sends production orders as demand. The planner runs MRP in ProcureOS.
 This script follows one demonstrable flow, from the ERP's data to a quotation request waiting for the buyer's Send, with
 no file upload anywhere in it. By hand it takes about twenty minutes. The second demo company, Brightwave Technologies
 (`brightwave`, IT services), is made the same way and has no bills of materials.
@@ -14,9 +14,9 @@ the app with `python scripts/dev.py` (which also starts the job worker), open ht
 windows (one normal, one private) so you can switch role quickly. Test emails land in Mailpit at http://127.0.0.1:8025.
 The job worker must be running: it turns an approved request into RFQs by itself. Apex and Veridian are on the one server on port 8000: sign-in finds the company from the email (`@apexpumps.example`, `@veridian.example`), so there is no second address to open.
 
-| Log in as (`@apexpumps.example`) | Role in the app | Does |
+| Log in as (staff use `@apexpumps.example`) | Role in the app | Does |
 |---|---|---|
-| admin2@ | Admin (ERP administrator) | Syncs the ERP, owns the link, reads the master data |
+| admin2@ | Requester (Accounts Assistant) | Raises requests |
 | planner@ | Planner | Runs MRP, releases the buy items to the store |
 | store@ | Store (Storekeeper) | Loads the ERP's demand (**Demand from ERP**), confirms the stock check, reads the shortages |
 | production@ | Requester (Production Manager) | Owns and submits the draft request |
@@ -25,8 +25,20 @@ The job worker must be running: it turns an approved request into RFQs by itself
 | purchasemanager@ | Approver (Purchase Manager) | Approves orders, price variances |
 | buyer@ | Buyer | Sources, previews and sends quotation requests |
 | ap@ | AP (AP Executive) | Enters invoices |
-| finance@ | Finance (Finance Manager) | Plans and pays |
-| admin@ | Admin | Setup only |
+| finance@ | Finance (Finance Manager) | Approves invoices and verifies supplier bank details |
+| finance2@ | Payment Preparer (Finance Executive) | Plans payment runs, makes bank files and records payments |
+| quality@ | Quality (Quality Inspector) | Inspects receipts |
+| admin@ | Admin | Configures the company and the ERP link, and runs sync |
+| `sales@deccancastings.example` | Supplier · Deccan Castings | Supplier Portal |
+| `sales@gujaratbearings.example` | Supplier · Gujarat Bearings and Seals | Supplier Portal |
+| `sales@shreewires.example` | Supplier · Shree Wires and Electricals | Supplier Portal |
+| `sales@westernpackaging.example` | Supplier · Western Packaging | Supplier Portal |
+| `sales@punecopper.example` | Supplier · Pune Copper | Supplier Portal |
+| `sales@westernindustrial.example` | Supplier · Western Industrial Supplies | Supplier Portal |
+| `billing@sahyadrinetlink.example` | Supplier · Sahyadri Netlink | Supplier Portal |
+| `accounts@mehendalegokhale.example` | Supplier · Mehendale and Gokhale | Supplier Portal |
+
+For a supplier, choose **Supplier portal** on the sign-in page or open `/portal.html?company=apex`. Enter the email and use the code from Mailpit.
 
 The Admin does setup and the ERP link only (migration 0263): it does not run MRP, release a run or load the ERP's demand. The planner runs and releases MRP; the store loads demand and confirms the stock check.
 
@@ -37,8 +49,12 @@ is the brief's: RM-06 60 usable, **20 in quarantine and 5 blocked**, 20 as safet
 on for every bought part. Two acknowledged orders come from the ERP: `PO-CKN-2627-00051` (50 castings, promised
 25 November, **in time**) and `PO-CKN-2627-00052` (100 bearings, promised 15 December, **too late to count**). Three
 bought parts have a rate contract, the rest go to quotation. Rules: up to ₹10,000 a request approves itself, then the
-plant head, above ₹1,00,000 the director. Orders up to ₹1,00,000 go out touchless when they qualify; payment runs go to
-the director.
+plant head, above ₹1,00,000 the director. When a PO needs a human decision, the buyer approves through ₹1,00,000 unless
+they made or submitted it. The purchase manager takes the buyer's own orders in that band and approves through
+₹5,00,000. The director approves above ₹5,00,000 and approves payment runs. With Autopilot enabled, eligible POs up to
+₹50,000 before GST are issued and sent after the undo window under the step 7 policy. Apex also sends approved orders
+without a second send confirmation. The purchase manager activates suppliers once their identity and required
+documents are verified.
 
 ## The flow: ERP → MRP → RFQ
 
@@ -46,9 +62,9 @@ The figures below are those a company reset on Wed 25 November 2026 showed; the 
 
 | # | Who | Where and what | You should see |
 |---|---|---|---|
-| 1 | admin2@ (ERP administrator) | **Data** (Admin group of the menu, `#/erp`) → **Integrations** | "SAP S/4HANA (simulated)" marked **Working**; the connection shows kind **Simulated ERP**, schedule **daily 05:00**, status **Connected** and the last sync. The **Sync log** lists the five entities of the last run: **18 items, 22 BOM lines, 13 stock rows, 2 open orders, 2 plan orders** |
-| 2 | admin2@ | **Test connection**, then **Sync now** | A sentence that it answered, then a new run in the sync log with per-entity counts; a second sync changes nothing and says so |
-| 3 | admin2@ | **Masters** → **Items**, then **Bills of material** (the **Master data** tab on **Data** shows freshness, who owns each field and units instead) | MAKE/BUY, lead time, minimum lot, low-level code, usable stock and safety per item, with `Source: ERP (simulated) · synced <time>`; the BOM tree pump → sub-assembly → bought part with qty per, scrap % and level |
+| 1 | admin@ | **Data** (Admin group of the menu, `#/erp`) → **Integrations** | "SAP S/4HANA (simulated)" marked **Working**; the connection shows kind **Simulated ERP**, schedule **daily 05:00**, status **Connected** and the last sync. The **Sync log** lists the five entities of the last run: **18 items, 22 BOM lines, 13 stock rows, 2 open orders, 2 plan orders** |
+| 2 | admin@ | **Test connection**, then **Sync now** | A sentence that it answered, then a new run in the sync log with per-entity counts; a second sync changes nothing and says so |
+| 3 | admin@ | **Masters** → **Items**, then **Bills of material** (the **Master data** tab on **Data** shows freshness, who owns each field and units instead) | MAKE/BUY, lead time, minimum lot, low-level code, usable stock and safety per item, with `Source: ERP (simulated) · synced <time>`; the BOM tree pump → sub-assembly → bought part with qty per, scrap % and level |
 | 4 | planner@ | **MRP** (`#/mrp`) → **Run MRP** | `MRP-2627-0001`: 2 pumps, 3 sub-assemblies at 130 each, 13 bought parts — **18 items, 5 make, 13 buy**. The summary reads **13 short to buy, 5 planned production orders** and planned quantity **1618.45 NOS · 281.36 KGS · 35 LTR · 148.9 MTR** |
 | 5 | planner@ | Read the netting | **RM-06**: 392.6 needed, 60 usable, 20 quarantine, 5 blocked, 20 safety → **352.6 to buy**. **RM-01**: 131.3 needed, 30 on the shelf, **50 arriving 25 Nov** → only **51.3 to buy**. **RM-06 on `PO-…00052`** promised 15 Dec: not counted for a 30 Nov need. Order-by: pumps **4 Dec** and **15 Dec** (the plant works Mon–Sat) |
 | 6 | planner@ | **Release 13 buy items** (the button names the count) → **Yes, release 13 buy items** | Material request **MR-CKN-2627-00001** and stock check **SC-000001**; the 5 MAKE lines stay planned production orders |
@@ -85,15 +101,15 @@ A small purchase from request to payment, on the same company: run it after the 
 | 7 | buyer@ | **My work** → **RFQs waiting to be sent**: open the belts RFQ → **Confirm and send**; then on **Quotations** tick the other two → **Confirm and send selected** (D42) | Emails to the suppliers in Mailpit (belts to Western Industrial; seals and wire to three suppliers each) |
 | 8 | the supplier, then buyer@ | Western Industrial replies to the belt RFQ by email (205 a belt). **Quotations** → "Replies read from email" → **Confirm this quote**. One quote where two are wanted: write a reason → **Select these suppliers** | The selection is refused without a reason |
 | 9 | buyer@ | Seals: **Enter a quote** for Gujarat (94), Deccan (99), Shree (97); wire: Shree (905), Pune Copper (915), Deccan (930) → **Select these suppliers** | The cheapest is recommended: Gujarat for seals, Shree for wire |
-| 10 | purchasemanager@ | **My work** → **Orders waiting for my approval** → open each of the belt, seal and wire orders → **Approve** | All three wait: they came from quotations, so they are not touchless, and the buyer never approves an order they made, even below Rs 1,00,000. IGST on Gujarat's order, CGST and SGST on the rest. buyer@ cannot approve. The panel says which version is being approved; if the buyer changed the order since the page was opened, Approve is refused ("open it again"). An order above Rs 5,00,000 (director@) needs a one-time code: "Email me a code", type it, Approve |
-| 11 | buyer@, the suppliers | **My work** → **Approved orders to send to the supplier** → **Send to supplier** for the belt, seal and wire orders, now approved. Deccan Castings opens the link in its order email → **Email me a code**, types the code from its Mailpit mail → **Accept the order** (a date per line, as ordered). Gujarat Bearings opens its link → **Email me a code** → **Ask for a change**: a date nine days on, with the code → **Send the change to the buyer**; buyer@ opens the seal order → **Supplier's answer** → **Accept**. **Record the supplier's confirmation** on the belt and wire orders: the version, each line's date and a note of how the supplier confirmed | "Sent", then "acknowledged"; the seal order becomes version 2 with the new date and the production manager is told; the PDFs are in Mailpit |
+| 10 | purchasemanager@ | **My work** → **Orders waiting for my approval** → open each of the belt, seal and wire orders → **Approve** | The buyer made these three orders. The purchase manager takes them, including those in the buyer's band through ₹1,00,000. IGST applies to Gujarat's order. CGST and SGST apply to the rest. The panel shows the version being approved. If the buyer changes the order after you open the page, reopen it to approve the current version. The director needs a one-time code for an order above ₹5,00,000 |
+| 11 | buyer@, the suppliers | Open the belt, seal and wire orders after approval and check **Sent to** once the worker sends them. Deccan Castings opens the link in its order email → **Email me a code**, types the code from its Mailpit mail → **Accept the order** (a date per line, as ordered). Gujarat Bearings opens its link → **Email me a code** → **Ask for a change**: a date nine days on, with the code → **Submit changes**. buyer@ opens the seal order → **Supplier's answer** → **Accept**. **Record the supplier's confirmation** on the belt and wire orders: the version, each line's date and a note of how the supplier confirmed | "Sent", then "acknowledged"; the seal order becomes version 2 with the new date and the production manager is told; the PDFs are in Mailpit |
 | 12 | store@, then quality@ | **Goods receipt** → **Receive goods**: impellers 120 of 200, later the other 80; the rest in full. The seals wait for inspection; quality@ opens the receipt → **Record inspection** (the store person who received them cannot) | The impeller order stays open after 120 and the buyer is told. Stock goes up only after inspection for the seals. Above the order, the receipt says "held in quarantine; the buyer decides" |
 | 13 | ap@ | **Invoices** → **Upload an invoice** with Shree's PDF (e-invoice QR code) → **Check and enter**. **Enter an invoice** for Deccan (200 at 220) and Western Industrial (11 at 205) | The QR invoice is read by code alone. Each matches and is approved |
 | 14 | ap@, then purchasemanager@ | **Enter an invoice** for Gujarat's seals 12% above the order. It is **Blocked** → **Explain why and what to do** → **Accept the price and request payment** → reason → **Send**. purchasemanager@: **My work** → **Price variances to accept** → **Approve** | The clerk cannot release their own invoice, and finance@ cannot accept a price variance: VAR-01 names the purchase manager only. Afterwards it is approved for payment, with the accepted variance kept on the line |
-| 15 | finance@ | **My work → Invoices due: plan a payment run** → **Payments** → **See what is due** (the **On hold** list says why anything waits) → **Send the run for approval** | One payment per supplier, the micro supplier first; tax at source shown; finance@ cannot approve its own run |
-| 16 | director@, then finance@ | director@: **My work → Payment runs to approve** → open the run → **Email me a code** → the code from Mailpit → **Approve**. finance@: **Make the bank file** → **Record payment** (the UTR from the bank) or **Import the bank statement** | The run waits for the director alone; each payment settles only on the bank's line; invoices paid, orders closed, advice with the bank reference to each supplier |
+| 15 | finance2@ | **My work → Invoices due: plan a payment run** → **Payments** → **See what is due** (the **On hold** list says why anything waits) → **Send the run for approval** | One payment per supplier, the micro supplier first; tax at source shown; finance2@ sends the run to the director for approval |
+| 16 | director@, then finance2@ | director@: **My work → Payment runs to approve** → open the run → **Email me a code** → the code from Mailpit → **Approve**. finance2@: **Make the bank file**, then **Record payment** using the bank's UTR and **Import the bank statement** to settle | The run waits for the director alone; each payment settles only on the bank's line; invoices paid, orders closed, advice with the bank reference to each supplier |
 | 17 | director@ | **Control tower** → **Where cases stand**, and **Dashboard** → **The flow at a glance** | Nothing left in any stage; the cycle KPIs count the four requests |
-| 18 | admin@ | **Admin** (the link at the foot of the menu opens the admin app) → **Company setup** → **Policies** → reason, change **Days suppliers get to quote**, **Save**; a second administrator presses **Approve** under **Changes waiting for a second administrator**; then **Audit** and **History** | The change waits until another administrator approves it (D-22), then it is in both, with its reason. Apex has two administrators (admin@ and admin2@), so admin2@ approves it |
+| 18 | admin@ | **Company setup** → **Policies** → change **Days suppliers get to quote**, give a reason and **Save**. Open **Audit** and **History** | The change takes effect immediately. Both views show the reason, and the director receives an email (D60) |
 | 19 | store@ | **Demand from ERP** (Plan; or **Load from the ERP** on **Material requests**) → kind **Production orders**, a CSV with MO-3 (20 pumps of 1 HP, 20 Jan) → **Check the file** → **Load the file**; the same for **Production order components** (the template is **Download our template**) | "Loaded 1 row"; MO-3 gets its material request |
 | 20 | store@ | **Run store check**, then **Issue for production** on MO-1 → **Issue what is set aside** | Stock is set aside earliest need-by first; what is short goes for approval, priced at the contract price, else the last price paid (the wire and seals the journey bought), else the standard price |
 | 21 | planthead@, then buyer@ | Open MO-1's request (lines "Short for MO-1", the budget) and approve it by the emailed link; buyer@ opens it | Each line shows its buying route and why; the castings go straight to an order on the contract |
@@ -105,7 +121,7 @@ Sahyadri Netlink and Mehendale and Gokhale bill without a purchase order: an int
 1. ap@: **Invoices** → **Enter an invoice** → **Invoice basis**: No purchase order. Choose Sahyadri, the category **Utilities and telecom** (its limit, Rs 50,000, is shown), the cost centre **CC-ADM**, the bill number and date, the line (1 at 15,000 at 18%), and attach the bill copy. **Enter the bill.** It waits for the plant head, who owns CC-ADM.
 2. planthead@: **My work -> Bills to authorise -> Authorise.** The amount is in the automatic band: the bill is approved, due 30 days from its date, and its Rs 15,000 is held on CC-ADM 5460.
 3. ap@: the auditor's bill, **Professional fees**, Rs 75,000, with the **Engagement letter** attached (the category names it). planthead@ authorises it; it then waits for finance@, because the amount is in the finance manager's band.
-4. finance@: **My work -> Bills to approve -> Approve.** The due date is the MSME deadline (30 days from the acceptance) where that is earlier than the terms.
+4. finance@: **My work -> Bills to approve -> Approve.** The due date is the MSME deadline (30 days from the acceptance) where that is earlier than the terms. finance2@ files and records the payment after the director approves the run. finance@ is refused if they try to pay this invoice.
 5. Try a bill with no supporting document, a blocked supplier, a stocked category or a total over the limit: each is refused with the reason. A header or arithmetic fault blocks the bill and is corrected and matched again; it is never released by proposal.
 
 ## Reconciliation (step 13)
@@ -135,9 +151,9 @@ Instead of **Record the supplier's confirmation** in step 11, let the suppliers 
 
 | # | Who | Where and what | You should see |
 |---|---|---|---|
-| 1 | the suppliers | Open the belt and wire order emails → the link → **Email me a code** → the code from Mailpit; each line shows its delivery date as ordered (change one by a day or two) → **Accept the order** | The orders are acknowledged (**Versions**: "by link with a code" and the line dates); a date more than 3 days later, a Sunday or 24 Nov is refused with the reason; each supplier gets a second email with a link to record the dispatch |
-| 2 | Gujarat Bearings and Seals | Open the seal order email → the link → **Email me a code** → **Ask for a change**: new date 6 Dec, with the code → **Send the change to the buyer** | The order is unchanged: version 1 |
-| 3 | buyer@ | **Purchase orders** → the seal order → **Supplier's answer**: "delivery date ... to 06 Dec 2026" → **Accept** | Version 2 with the new date; the supplier gets the revised order. A date moved more than 3 days from the approved one, a higher quantity or price, or a higher total goes for approval again; anything else carries the approval. A price rise above 2% of the first approved price (rises add up) goes to purchasemanager@ instead |
+| 1 | the suppliers | Open the belt and wire order emails → the link → **Email me a code** → the code from Mailpit; each line shows its delivery date as ordered (change one by a day or two) → **Accept the order** | The orders are acknowledged (**Versions**: "by link with a code" and the line dates); a slip of up to 3 calendar days can be accepted automatically. A slip of 4 or more calendar days goes to the buyer. Choose a working day at the delivery location; each supplier gets a second email with a link to record the dispatch |
+| 2 | Gujarat Bearings and Seals | Open the seal order email → the link → **Email me a code** → **Ask for a change**: a working-day date more than 3 calendar days later, with the code → **Submit changes** | The order is unchanged: version 1 |
+| 3 | buyer@ | **Purchase orders** → the seal order → **Supplier's answer**: "delivery date and its new value" → **Accept** | Version 2 with the new date; the supplier gets the revised order. A date moved more than 3 days from the approved one, a higher quantity or price, or a higher total goes for approval again; anything else carries the approval. A cumulative price rise of up to 2% can be accepted automatically when the amended PO is within the Autopilot limit and passes the last-paid price check. If either check fails, buyer@ decides. Above 2%, purchasemanager@ receives the proposal directly |
 | 4 | Western Industrial | The dispatch link → part of the belts, a vehicle and LR number → **Record the dispatch** | store@ sees **On the way** on **Goods receipt**; the supplier gets a link for the rest |
 
 Two working days before a line's date (promised, else needed) the supplier is reminded, and while nothing has arrived after it, on the plant's working days (Monday to Saturday at Chakan; the job worker sends these each morning). An order not acknowledged two working days after its version was sent is chased with a fresh link every three working days, three times at most; then buyer@ gets a task. An old version's link says which version is current and offers **Email me the current version**.
@@ -215,7 +231,7 @@ The data holds what these show; the screens come with the backend of block 0b.
 1. admin@ **Company setup** → **Go-live**: state setup, readiness with no blocker; warnings for the bank accounts verified by a file.
 2. Make some test data in setup (a request, an order). Then, as the platform team: `python -m p2p.cli company cutover apex --reason "go-live rehearsal" --operator "Your name"`. The setup database is kept as `..._apex__setup_<time>` (`company archives apex`); the test documents are gone from the company, numbers start again.
 3. store@ cannot sign in now ("Sign-in opens at go-live ..."); finance@ can. As finance@, on the Go-live tab, load the files of `data/datasets/apex-v1/cutover/` (dry run, then load): 31 orders, 45 receipts, 44 invoices (Rs 6,05,557; PI-2627-000247 blocked as in the old system), the advance on PO-CKN-2627-00202 and the control totals, all ok. `cutover-bad/` shows every refusal with its reason.
-4. admin@ proposes going live; admin2@ approves it. The company is live: everyone signs in, the jobs run, the first payment run takes the cutover invoices.
+4. admin@ chooses **Go live** and enters a reason. Readiness and cutover checks must pass. Once live, everyone can sign in, jobs run, and finance2@ can prepare the first payment run for the cutover invoices.
 
 ## Budget and forward buying (block 3)
 

@@ -9,6 +9,7 @@ import io
 import json
 import re
 from collections.abc import Callable
+from datetime import date
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -16,7 +17,7 @@ from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
 from p2p.formulas.calendar import business_today
-from p2p.platform import audit, invoice_api, payment_api, permissions, reconciliation_api, routing, ui_api
+from p2p.platform import audit, invoice_api, payment_api, permissions, reconciliation_api, reports, routing, ui_api
 from p2p.platform.sod import user
 
 router = APIRouter(prefix="/api", tags=["export"])
@@ -76,14 +77,20 @@ def to_csv(rows: list[dict[str, Any]]) -> str:
 
 
 @router.get("/export/{name}")
-def export_list(name: str, db: Db, ctx: Ctx) -> Response:
+def export_list(
+    name: str, db: Db, ctx: Ctx, start: date | None = None, end: date | None = None, group: str = "category"
+) -> Response:
     """The list as a CSV file (UTF-8 with a byte-order mark, so a spreadsheet shows rupee signs and accents right)."""
     reader = LISTS.get(name)
-    if reader is None:
+    if name.startswith("report-"):
+        permissions.need_any(db, ctx.user_id, "reports.view")
+        rows = reports.report(db, ctx.user_id, name.removeprefix("report-"), start, end, group)["rows"]
+    elif reader is None:
         raise HTTPException(404, f"There is no list called {name}. Choose one of: {', '.join(sorted(LISTS))}.")
-    if name in SCREEN_OF:
-        permissions.need_screen(db, ctx.user_id, SCREEN_OF[name])
-    rows = reader(db, ctx)
+    else:
+        if name in SCREEN_OF:
+            permissions.need_screen(db, ctx.user_id, SCREEN_OF[name])
+        rows = reader(db, ctx)
     audit.record(db, user(ctx.user_id), "export.list", "list", name, after={"rows": len(rows)})
     db.commit()
     body = "﻿" + to_csv(rows)

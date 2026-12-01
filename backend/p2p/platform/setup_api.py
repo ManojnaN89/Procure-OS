@@ -51,6 +51,11 @@ AuditViewer = Annotated[routing.TenantContext, Depends(require("audit.view"))]
 # ---- what can be set --------------------------------------------------------------------------
 
 PERMISSIONS: dict[str, str] = {
+    "track.view": "Track documents they can read",
+    "reports.view": "See management reports",
+    "decision_records.view": "See records behind their decisions",
+    "plant_operations.view": "See their plant's stock and inbound deliveries",
+    "commitments.view": "See open purchase order commitments",
     "request.create": "Raise a purchase request",
     "request.allocate": "Split a request line between cost centres, GL accounts or projects",
     "request.view_own": "See the requests they raised",
@@ -622,7 +627,7 @@ POLICIES: dict[str, tuple[str, str, str, str, str, float | None, float | None, t
         "app",
         "bool",
         "Daily store check",
-        "Set stock aside and raise shortfall requests every morning at 05:30, before replenishment",
+        "Propose stock checks each morning at 05:30. The storekeeper confirms each check before stock is set aside.",
         "true",
         None,
         None,
@@ -631,9 +636,9 @@ POLICIES: dict[str, tuple[str, str, str, str, str, float | None, float | None, t
     "store_check_submit": (
         "app",
         "bool",
-        "Send automatic shortfall requests for approval",
-        "Shortfall requests made by the daily store check or after an event go into approval at once; when off they "
-        "wait as drafts for the requester or planner to submit",
+        "Send confirmed shortfalls for approval",
+        "Send shortfall requests into approval when the storekeeper confirms the check. When this is off, "
+        "the request owner can submit the draft.",
         "false",
         None,
         None,

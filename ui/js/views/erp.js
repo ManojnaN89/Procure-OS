@@ -117,14 +117,11 @@ const ErpView = {
     container.innerHTML = `
       <div class="page-header page-header-row">
         <div>
-          ${detail ? UI.backLink("#/erp", "Data") : ""}
+          ${detail ? UI.backLink("#/erp", "ERP") : ""}
           <div style="display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap;">
-            <h1>${detail ? `Sync run ${this.esc(this.runId)}` : "Data"}</h1>
+            <h1>${detail ? `Sync Run ${this.esc(this.runId)}` : "ERP"}</h1>
             <span id="erpHeaderStatus">${UI.pill(detail ? "Loading" : "Checking", "draft")}</span>
           </div>
-          <p>${detail
-            ? "Every row this sync pulled, in the order it was written, and what was left out."
-            : "The ERP connection this company pulls its item master, bills of material, stock on hand, open orders and production plan from, and what the platform keeps from it"}</p>
         </div>
         <div class="page-actions" id="erpActions"></div>
       </div>
@@ -287,14 +284,13 @@ const ErpView = {
     const tested = this.testResult && this.testResult.checked_at ? this.exact(this.testResult.checked_at) : null;
     return UI.card({
       title: this.stepTitle(1, "Connect and test", this.statusPill(c.status)),
-      sub: "The one system this company pulls from, and whether it answers",
       body: `<dl class="facts">
           <div><dt>System</dt><dd>${this.esc(c.system || "—")}</dd></div>
           <div><dt>Kind</dt><dd>${UI.pill(kind, c.kind === "simulated" ? "info" : "done", { dot: false })}</dd></div>
           <div><dt>Status</dt><dd>${this.statusPill(c.status)}</dd></div>
           <div><dt>Last tested</dt><dd>${tested ? this.esc(tested) : `<span class="cell-muted">not tested since this page opened</span>`}</dd></div>
         </dl>
-        <p class="help" style="margin:var(--space-3) 0 0;">Test connection and Sync now are in the page's action bar; the test's answer, in the ERP's own words, is shown above the tabs.</p>`,
+        `,
       foot: this.mayManage() ? "" : UI.callout("info", "Read only", "An ERP administrator tests the connection and runs a sync."),
     });
   },
@@ -326,7 +322,6 @@ const ErpView = {
       });
     return UI.card({
       title: this.stepTitle(2, "First sync", latest ? this.runPill(latest.status) : UI.pill("Not yet", "draft")),
-      sub: latest ? "What the latest run brought in, entity by entity, as the server counted it" : "",
       body,
     });
   },
@@ -369,21 +364,19 @@ const ErpView = {
         : UI.pill("Not measured", "draft");
     const lines = [];
     if (!rows.length) {
-      lines.push("The server named no entity to time.");
+      lines.push("No sources tracked.");
     } else {
       if (!tracked.length) {
-        lines.push(`Nothing has come from the ERP yet: ${never.map((r) => this.entityLabel(r.entity).toLowerCase()).join(", ")} are all waiting.`);
-        lines.push(this.mayManage() ? "Next step: press Sync now to bring them in; the ages show here afterwards." : "Next step: the ERP administrator runs the first sync; the ages show here afterwards.");
+        lines.push(`Awaiting first sync · ${never.map((r) => this.entityLabel(r.entity)).join(", ")}`);
       } else {
-        lines.push(`${tracked.length} of ${rows.length} entities have come from the ERP.`);
-        if (never.length) lines.push(`Not come from the ERP yet: ${never.map((r) => this.entityLabel(r.entity).toLowerCase()).join(", ")}.`);
+        lines.push(`${plural(tracked.length, "entity", "entities")} synced · ${rows.length} tracked`);
+        if (never.length) lines.push(`Never synced · ${never.map((r) => this.entityLabel(r.entity)).join(", ")}`);
       }
-      if (stale.length) lines.push(`Past the threshold: ${stale.map((r) => r.reason || this.entityLabel(r.entity)).join("; ")}.`);
+      if (stale.length) lines.push(`Stale · ${stale.map((r) => r.reason || this.entityLabel(r.entity)).join(" · ")}`);
     }
     return UI.card({
       title: this.stepTitle(3, "Data freshness", state),
-      sub: "How old each entity is against the hours this company allows it",
-      actions: `<button type="button" class="btn btn-sm" id="erpToMaster">Open Master data</button>`,
+      actions: `<button type="button" class="btn btn-sm" id="erpToMaster">Open master data</button>`,
       body: lines.map((line) => `<p class="help" style="margin:0 0 var(--space-2);">${this.esc(line)}</p>`).join(""),
     });
   },
@@ -407,7 +400,6 @@ const ErpView = {
     else lines.push(`${plural(conversions.length, "unit conversion")} on record, so a quantity the ERP sends in another unit is converted to the item's own.`);
     return UI.card({
       title: this.stepTitle(4, "Ownership and units", state),
-      sub: "Who writes each field, and the units the ERP sends beside ours",
       body: lines.map((line) => `<p class="help" style="margin:0 0 var(--space-2);">${this.esc(line)}</p>`).join(""),
     });
   },
@@ -426,7 +418,7 @@ const ErpView = {
   connectionCard() {
     if (this.connectionsFailed) {
       return UI.card({
-        title: "The connection in use",
+        title: "The Connection in Use",
         body: UI.errorState({
           title: "The ERP connection could not load",
           text: "Reload the page to try again. If it still fails, the platform logs say why.",
@@ -437,7 +429,7 @@ const ErpView = {
     const c = this.connection;
     if (!c) {
       return UI.card({
-        title: "The connection in use",
+        title: "The Connection in Use",
         body: UI.emptyState({
           title: "No ERP connection yet",
           text: "Until one is made, no item, bill of materials, stock, open order or production order comes from an ERP.",
@@ -458,7 +450,7 @@ const ErpView = {
           <div><dt>Status</dt><dd>${this.statusPill(c.status)}</dd></div>
           <div><dt>Last sync</dt><dd>${this.lastSync(c.last_sync_at)}</dd></div>
         </dl>
-        <p class="help" style="margin:var(--space-3) 0 0;">A sync pulls the five entities below and lists every row it refuses with the reason; nothing else is written from the ERP. Test connection and Sync now act on this connection from the page's action bar.</p>`,
+        `,
       foot: this.mayManage()
         ? ""
         : UI.callout("info", "Read only", "An ERP administrator runs a sync and tests the connection."),
@@ -470,7 +462,6 @@ const ErpView = {
     return UI.card({
       id: "erpConnectorCatalogue",
       title: "Connector catalogue",
-      sub: "A company uses one connector. Choose one to see what it reads and how its connection is set up.",
       body: `<div class="card-grid" id="erpConnectorGrid" role="group" aria-label="Connectors">
         ${this.connectorCatalogue().map((entry) => this.connectorTile(entry)).join("")}
       </div>`,
@@ -547,9 +538,8 @@ const ErpView = {
 
   changeConnectionCard() {
     return UI.card({
-      title: "Changing the connection",
-      sub: "This screen cannot change it: there is no create or update step here, and a company has one connection.",
-      body: `<p class="help" style="margin:0 0 var(--space-2);">The platform team points that connection at another system from the command line, and every change is audited.</p>
+      title: "Changing the Connection",
+      body: `
         <pre style="margin:0;">python -m p2p.cli erp connect &lt;company&gt; --kind sftp --folder DIR
 python -m p2p.cli erp connect &lt;company&gt; --kind api --config config.json
 python -m p2p.cli erp connect &lt;company&gt; --kind simulated --dataset DIR</pre>`,
@@ -606,7 +596,6 @@ python -m p2p.cli erp connect &lt;company&gt; --kind simulated --dataset DIR</pr
     return UI.card({
       id: "erpFreshnessCard",
       title: "Freshness per entity",
-      sub: "When each entity last came from the ERP, how old it is and the hours this company allows it. An entity past its threshold is stale, and the steps that act on its figures by themselves wait.",
       body: this.freshnessFailed
         ? UI.errorState({ title: "Freshness could not load", text: "Reload the page to try again.", compact: true })
         : this.table(headers, rows,
@@ -643,7 +632,6 @@ python -m p2p.cli erp connect &lt;company&gt; --kind simulated --dataset DIR</pr
     return UI.card({
       id: "erpOwnershipCard",
       title: "Who owns each field",
-      sub: "A sync writes only the fields the ERP owns; a person, a screen or a masters import writes only the platform's. A field with no row is the platform's.",
       body: this.ownershipFailed
         ? UI.errorState({ title: "The ownership matrix could not load", text: "Reload the page to try again.", compact: true })
         : this.table(headers, rows,
@@ -669,7 +657,7 @@ python -m p2p.cli erp connect &lt;company&gt; --kind simulated --dataset DIR</pr
           compact: true,
         }));
     const form = this.mayManage() ? `<form id="uomForm" style="margin-top:var(--space-4);" novalidate>
-        <h3 class="section-title">Add a conversion</h3>
+        <h3 class="section-title">Add a Conversion</h3>
         <div class="form-grid">
           <label>Item code<input id="uomItem" required autocomplete="off" placeholder="The item's code"></label>
           <label>The ERP sends<input id="uomFrom" required autocomplete="off" placeholder="e.g. BOX"></label>
@@ -685,7 +673,6 @@ python -m p2p.cli erp connect &lt;company&gt; --kind simulated --dataset DIR</pr
     return UI.card({
       id: "erpConversionsCard",
       title: "Unit conversions",
-      sub: "How many of the unit we keep one of the ERP's units is. A pair with no row is refused, with the reason in its run.",
       body: `${list}${form}`,
     });
   },
@@ -700,8 +687,7 @@ python -m p2p.cli erp connect &lt;company&gt; --kind simulated --dataset DIR</pr
       <td class="nowrap">${r.last_seen_at ? this.esc(this.exact(r.last_seen_at)) : `<span class="cell-muted">—</span>`}</td>
     </tr>`);
     return UI.card({
-      title: "External keys",
-      sub: "The ERP's own key for each of our rows, kept so a later sync resolves the same thing to the same row instead of guessing from a code.",
+      title: "External Keys",
       body: this.refsFailed
         ? UI.errorState({ title: "The external keys could not load", text: "Reload the page to try again.", compact: true })
         : this.table(["Entity", "Our row", "The ERP's key", "Its name", "System", "Last seen"], rows,
@@ -724,8 +710,7 @@ python -m p2p.cli erp connect &lt;company&gt; --kind simulated --dataset DIR</pr
       <td>${r.last_error ? this.esc(r.last_error) : `<span class="cell-muted">—</span>`}</td>
     </tr>`);
     return UI.card({
-      title: "Outbound postings",
-      sub: "One row per order and version handed to the ERP. Posted means the ERP answered with its own number, which is what its receipt and invoice will quote; after five failed attempts it gives up and leaves a case on Exceptions.",
+      title: "Outbound Postings",
       body: this.postingsFailed
         ? UI.errorState({ title: "The postings could not load", text: "Reload the page to try again.", compact: true })
         : this.table(["Order", "Version", "State", "Attempts", "The ERP's number", "Last error"], rows,
@@ -770,13 +755,13 @@ python -m p2p.cli erp connect &lt;company&gt; --kind simulated --dataset DIR</pr
   syncLogCard() {
     if (this.runsFailed) {
       return UI.card({
-        title: "Sync log",
+        title: "Sync Log",
         body: UI.errorState({ title: "The sync log could not load", text: "Reload the page to try again." }),
       });
     }
     if (!this.runs.length) {
       return UI.card({
-        title: "Sync log",
+        title: "Sync Log",
         body: UI.emptyState({
           title: "No sync has run yet",
           text: this.mayManage()
@@ -801,8 +786,7 @@ python -m p2p.cli erp connect &lt;company&gt; --kind simulated --dataset DIR</pr
       )
       .join("");
     return UI.card({
-      title: "Sync log",
-      sub: "Newest first. Open a run to see every row it touched, and the ones it left out with the reason.",
+      title: "Sync Log",
       body: `<div class="table-wrap">
         <table class="data-table">
           <thead><tr><th>Run</th><th>Started</th><th>Trigger</th><th>Status</th><th>What it did</th><th></th></tr></thead>
@@ -832,8 +816,7 @@ python -m p2p.cli erp connect &lt;company&gt; --kind simulated --dataset DIR</pr
   planChangeCard() {
     if (!this.mayManage()) return "";
     return UI.card({
-      title: "A change made in the ERP",
-      sub: "Demo: the ERP raises the quantity on its first open production order, and the next MRP run is what sees it",
+      title: "A Change Made in the ERP",
       body: `
         <p class="help" style="margin:0 0 var(--space-3);">
           This is the inbound direction only: the ERP changes its plan and the platform reads it again. No document is posted back to the ERP.
@@ -880,7 +863,7 @@ python -m p2p.cli erp connect &lt;company&gt; --kind simulated --dataset DIR</pr
       ${this.runCard(run, rejected)}
       <div id="erpRunNote"></div>
       ${UI.card({
-        title: "Rows this run touched",
+        title: "Rows This Run Touched",
         sub: `${plural(records.length, "row")}${rejected ? `, ${plural(rejected, "row")} left out; the ones left out come first` : ", none left out"}`,
         body: ordered.length
           ? `<div class="table-wrap">
@@ -892,8 +875,7 @@ python -m p2p.cli erp connect &lt;company&gt; --kind simulated --dataset DIR</pr
           : UI.emptyState({ title: "This run touched no rows", text: "The ERP sent nothing for the entities it pulled.", compact: true, icon: "ti-inbox" }),
       })}
       ${UI.card({
-        title: "Counts by entity",
-        sub: "Loaded / updated / left out, as the run recorded them",
+        title: "Counts by Entity",
         body: `<div class="table-wrap" style="max-width:420px;">
           <table class="data-table">
             <thead><tr><th>Entity</th><th class="num">Loaded / updated / left out</th></tr></thead>
@@ -1374,15 +1356,6 @@ python -m p2p.cli erp connect &lt;company&gt; --kind simulated --dataset DIR</pr
   },
 
   exact(iso) {
-    if (!iso) return "never";
-    const at = new Date(iso);
-    if (Number.isNaN(at.getTime())) return "—";
-    return at.toLocaleString(AppConfig.currencyLocale, {
-      day: "numeric",
-      month: "short",
-      year: "numeric",
-      hour: "2-digit",
-      minute: "2-digit",
-    });
+    return iso ? UI.dateTime(iso) : "Never";
   },
 };

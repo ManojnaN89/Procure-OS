@@ -2,6 +2,7 @@
 const AutomatedReportView = (() => {
   const route = "automated-report";
   const esc = escapeHtml;
+  const businessDayFormat = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" });
   const actions = {
     "request.create": "Create purchase requisition", "request.approve": "Approve purchase requisition",
     "source.route": "Choose buying route", "rfq.send": "Send quotation request", "quote.read": "Read quotation",
@@ -22,17 +23,17 @@ const AutomatedReportView = (() => {
     catch (error) { return { error }; }
   }
 
-  async function details(getJSON, path, records) {
-    const rows = [];
-    let error;
-    for (let start = 0; start < records.length; start += 8) {
-      const batch = await Promise.all(records.slice(start, start + 8).map((id) => read(getJSON, `/api/${path}/${encodeURIComponent(id)}`)));
-      for (const result of batch) {
-        if (result.data) rows.push(result.data);
-        else error ||= result.error;
+  async function details(getJSON, path, records, concurrency = 8) {
+    const results = [];
+    let next = 0;
+    await Promise.all(Array.from({ length: Math.min(concurrency, records.length) }, async () => {
+      while (next < records.length) {
+        const index = next++;
+        results[index] = await read(getJSON, `/api/${path}/${encodeURIComponent(records[index])}`);
       }
-    }
-    return { rows, error };
+    }));
+    return { rows: results.flatMap((result) => result.data ? [result.data] : []),
+      error: results.find((result) => result.error)?.error };
   }
 
   function openStops(rows, scope, documents) {
@@ -56,7 +57,7 @@ const AutomatedReportView = (() => {
     if (!value) return "";
     if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
     const time = new Date(value);
-    return Number.isNaN(time.valueOf()) ? "" : new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(time);
+    return Number.isNaN(time.valueOf()) ? "" : businessDayFormat.format(time);
   }
 
   function daysBetween(start, end) {
@@ -66,30 +67,32 @@ const AutomatedReportView = (() => {
     return (Date.parse(to) - Date.parse(from)) / 86400000;
   }
 
-  async function workflow(api, filters, locations, orderList, exceptions, rfqList) {
-    const get = (url) => api.getJSON(url);
-    const matchesPlant = (place) => inPlants(filters.plant, locations, place);
-    const records = (orderList.data || []).filter((row) => matchesPlant(row.ship_to) && (!filters.unassigned || !row.ship_to) && row.status !== "cancelled" &&
+  function orderWindow(orderList, filters, locations) {
+    return (orderList.data || []).filter((row) => inPlants(filters.plant, locations, row.ship_to) && (!filters.unassigned || !row.ship_to) && row.status !== "cancelled" &&
       dayKey(row.created_at) >= filters.from && dayKey(row.created_at) <= filters.to);
+  }
+
+  async function handoffs(get, filters, locations, orderList, exceptions, rfqList, rfqDetails, publish) {
+    const matchesPlant = (place) => inPlants(filters.plant, locations, place) && (!filters.unassigned || !place);
     const cases = (exceptions.data?.rows || []).filter((row) => buyingStops.has(row.kind));
-    const needsPlant = Boolean(filters.plant || locations.length);
+    const needsPlant = Boolean(filters.plant || locations.length || filters.unassigned);
     const caseRefs = (path) => needsPlant ? cases.filter((row) => row.link.startsWith("#/" + path + "/"))
       .map((row) => row.ref.split("/")[0]) : [];
-    const requestRefs = [...new Set([...records.map((row) => row.request_no).filter(Boolean),
-      ...caseRefs("requisitions")])];
+    const closedShort = new Set(cases.filter((row) => row.kind === "rfq_no_response").map((row) => row.ref));
+    const today = businessToday();
     const rfqCandidates = new Map((rfqList.data || []).filter((row) =>
-      ["draft", "sent", "award_proposed"].includes(row.status)).map((row) => [row.id, row]));
-    const [orders, requests, rfqs] = await Promise.all([
-      details(get, "purchase-orders", records.map((row) => row.id)),
-      details(get, "requisitions", requestRefs),
-      details(get, "rfqs", [...new Set([...rfqCandidates.keys(), ...caseRefs("rfqs")])]),
+      row.waiting_to_send || row.status === "award_proposed" ||
+      row.status === "sent" && !closedShort.has(row.id) && (exceptions.error || row.due_date <= today))
+      .map((row) => [row.id, row]));
+    if (!needsPlant && cases.length) publish({ current: cases });
+    const [requests, rfqs] = await Promise.all([
+      details(get, "requisitions", [...new Set(caseRefs("requisitions"))]),
+      rfqDetails([...new Set([...rfqCandidates.keys(), ...caseRefs("rfqs")])]),
     ]);
     const plants = new Map([...(orderList.data || []).map((row) => [row.id, row.ship_to]),
       ...requests.rows.map((row) => [row.id, row.ship_to]), ...rfqs.rows.map((row) => [row.id, row.delivery_location])]);
-    const byRequest = new Map(requests.rows.map((row) => [row.id, row]));
-    const linkedOrders = orders.rows.filter((doc) => doc.request_no || doc.rfq_no);
-    const current = openStops(cases, (place) => matchesPlant(place) && (!filters.unassigned || !place), plants);
-    for (const doc of rfqs.rows.filter((row) => matchesPlant(row.delivery_location) && (!filters.unassigned || !row.delivery_location))) {
+    const current = openStops(cases, matchesPlant, plants);
+    for (const doc of rfqs.rows.filter((row) => matchesPlant(row.delivery_location))) {
       const listRow = rfqCandidates.get(doc.id);
       if (!listRow) continue;
       const work = rfqWork(listRow, doc);
@@ -100,22 +103,22 @@ const AutomatedReportView = (() => {
         next_step: work === "Closed short" ? "Review quotation coverage" : "Open quotation request",
         owner: doc.award_decision?.approver_name || "Buyer", due: work === "Ready to send" ? listRow.due_date : "", mine: false });
     }
-    return { orders: linkedOrders, byRequest, current, locations: (orderList.data || []).map((row) => row.ship_to),
-      ordersError: orderList.error || orders.error,
-      stopsError: exceptions.error || rfqList.error || rfqs.error || (needsPlant && (orderList.error || requests.error)),
-      timeError: requests.error };
+    return { current, stopsLoading: false,
+      stopsError: exceptions.error || rfqList.error || rfqs.error || (needsPlant && (orderList.error || requests.error)) };
   }
 
-  async function readLog(api) {
+  async function readLog(api, onPage, active = () => true) {
     const entries = [];
     let cursor = 0;
     do {
       const page = await api.getJSON(`/api/autopilot/log?limit=200&after_id=${cursor}`);
-      entries.push(...page.entries);
+      if (!active()) break;
+      entries.push(...page.entries.filter((entry) => Object.hasOwn(actions, entry.action)));
       if (page.next_after_id != null && page.next_after_id <= cursor) throw new Error("Invalid log cursor");
       cursor = page.next_after_id;
-    } while (cursor != null);
-    return entries.filter((entry) => Object.hasOwn(actions, entry.action));
+      onPage?.(entries, cursor != null);
+    } while (cursor != null && active());
+    return entries;
   }
 
   function stops(entries) {
@@ -205,9 +208,14 @@ const AutomatedReportView = (() => {
         if (page.next_after_id != null && page.next_after_id <= cursor) throw new Error("Invalid feed cursor");
         cursor = page.next_after_id;
       } while (!item && cursor != null);
-      panel.innerHTML = item?.why
-        ? `<p class="cell-muted">${esc(DashKit.text(item.why))}</p>`
-        : `<p class="cell-muted">No explanation recorded.</p>`;
+      let card;
+      if (item?.recommendation_id) {
+        const result = await read((url) => api.getJSON(url), `/api/ai/cards/${encodeURIComponent(item.recommendation_id)}`);
+        card = result.data;
+      }
+      panel.innerHTML = Why.card(card) || (item?.why
+        ? Why.render({ reasons: [DashKit.text(item.why)] })
+        : `<div class="cell-muted">No explanation recorded</div>`);
       panel.dataset.loaded = "true";
     } catch (error) {
       panel.innerHTML = issue(error, "AI evidence");
@@ -322,7 +330,7 @@ const AutomatedReportView = (() => {
     });
   }
 
-  function report(entries, filters, me, kpi, locations, facts, logError) {
+  function report(entries, filters, me, kpi, locations, facts, logError, logLoading) {
     const trial = filters.mode === "trial";
     const inWindow = (row) => row.business_date >= filters.from && row.business_date <= filters.to;
     const inScope = (row) => inWindow(row) && (!filters.plant || row.location_code === filters.plant) &&
@@ -352,35 +360,41 @@ const AutomatedReportView = (() => {
     const link = (tab, extras = {}) => href({ ...filters, tab, ...extras });
     const trialAllowed = trial ? entries.filter((row) => inScope(row) && row.decision === "trial" && row.evidence?.would_outcome === "allow") : [];
     const orderError = facts?.ordersError || (filters.policy ? logError : null);
-    const valueKnown = !purchases.length ? !orderError : missing < purchases.length;
+    const orderLoading = facts?.ordersLoading || Boolean(filters.policy && logLoading);
+    const stopsLoading = facts?.stopsLoading;
+    const timeLoading = facts?.timeLoading || orderLoading;
+    const valueKnown = !purchases.length ? !orderError && !orderLoading : missing < purchases.length;
     const observed = average != null ? "Average " + average + " days" : "";
     const liveTiles = [
-      { label: "Purchase Orders", value: orderError && !purchases.length ? null : purchases.length,
-        status: orderError ? "Unable to load" : "", href: link("purchases", { view: "purchases" }),
-        history: observedWeek(purchases, (row) => dayKey(row.createdAt), filters, orderError) },
+      { label: "Purchase Orders", value: !purchases.length && (orderLoading || orderError) ? null : purchases.length,
+        status: orderLoading ? "Loading order details" : orderError ? "Unable to load" : "", href: link("purchases", { view: "purchases" }),
+        history: observedWeek(purchases, (row) => dayKey(row.createdAt), filters, orderError || orderLoading) },
       { label: "Order Value", value: valueKnown ? money(value) : null, info: "Current order versions, before GST.",
-        status: missing ? "Missing order values" : orderError ? "Unable to load" : "",
+        status: orderLoading ? "Loading order values" : missing ? "Missing order values" : orderError ? "Unable to load" : "",
         href: link("time", { view: "plants" }) },
-      { label: "Logged Stops", value: logError ? null : purchasingStops.length,
-        status: logError ? "Unable to load" : "", href: link("stops", { work: "logged", view: "work" }),
-        history: observedWeek(purchasingStops, (row) => row.business_date, filters, logError) },
-      { label: "Open Handoffs", value: facts?.stopsError && !current.length ? null : current.length,
-        info: "Current handoffs across all dates.", status: facts?.stopsError ? (current.length ? "Partial results" : "Unable to load") : "",
+      { label: "Logged Stops", value: !purchasingStops.length && (logLoading || logError) ? null : purchasingStops.length,
+        status: logLoading ? "Loading log" : logError ? "Partial log" : "", href: link("stops", { work: "logged", view: "work" }),
+        history: observedWeek(purchasingStops, (row) => row.business_date, filters, logError || logLoading) },
+      { label: "Open Handoffs", value: !current.length && (stopsLoading || facts?.stopsError) ? null : current.length,
+        info: "Current handoffs across all dates.", status: stopsLoading ? "Loading handoffs" :
+          facts?.stopsError ? (current.length ? "Partial results" : "Unable to load") : "",
         href: link("stops", { work: "current", view: "work" }) },
     ];
     const trialTiles = [
-      { label: "Trial Checks Allowed", value: logError ? null : trialAllowed.length, status: logError ? "Unable to load" : "",
-        href: link("purchases", { view: "purchases" }), history: observedWeek(trialAllowed, (row) => row.business_date, filters, logError) },
-      { label: "Trial Stops", value: logError ? null : purchasingStops.length, status: logError ? "Unable to load" : "", href: link("stops", { work: "logged", view: "work" }),
-        history: observedWeek(purchasingStops, (row) => row.business_date, filters, logError) },
+      { label: "Trial Checks Allowed", value: !trialAllowed.length && (logLoading || logError) ? null : trialAllowed.length,
+        status: logLoading ? "Loading log" : logError ? "Partial log" : "",
+        href: link("purchases", { view: "purchases" }), history: observedWeek(trialAllowed, (row) => row.business_date, filters, logError || logLoading) },
+      { label: "Trial Stops", value: !purchasingStops.length && (logLoading || logError) ? null : purchasingStops.length,
+        status: logLoading ? "Loading log" : logError ? "Partial log" : "", href: link("stops", { work: "logged", view: "work" }),
+        history: observedWeek(purchasingStops, (row) => row.business_date, filters, logError || logLoading) },
     ];
     const modeEntries = entries.filter((row) => trial === (row.decision === "trial"));
     const header = reportHeader(filters, locations, facts, modeEntries, link);
     const currentWork = current.map((row) => currentRow(row, businessToday()));
     const loggedWork = purchasingStops.map((row) => loggedRow(row, trial, me));
-    const groups = [["all", "All", [...currentWork, ...loggedWork], facts?.stopsError || logError],
-      ...(!trial ? [["current", "Open handoffs", currentWork, facts?.stopsError]] : []),
-      ["logged", trial ? "Trial stops" : "Logged stops", loggedWork, logError]];
+    const groups = [["all", "All", [...currentWork, ...loggedWork], facts?.stopsError || logError, stopsLoading || logLoading],
+      ...(!trial ? [["current", "Open handoffs", currentWork, facts?.stopsError, stopsLoading]] : []),
+      ["logged", trial ? "Trial stops" : "Logged stops", loggedWork, logError, logLoading]];
     const group = groups.find(([key]) => key === filters.work) || groups[0];
     const fullWork = filters.view === "work";
     const sectionTabs = trial ? tabs.slice(0, 2) : tabs;
@@ -402,19 +416,22 @@ const AutomatedReportView = (() => {
     const timeError = orderError || facts?.timeError;
     const charts = trial ? [
       DashKit.chart({ title: "Trial Checks Allowed",
-        axis: "Checks", error: logError, empty: "No trial checks would have proceeded in this period.",
+        axis: "Checks", error: logError, empty: logLoading ? "Loading log…" : "No trial checks would have proceeded in this period.",
         points: pointsBy(trialAllowed, (row) => row.action, (key) => actions[key],
           (action) => link("purchases", { view: "purchases", action }), "info") }),
       DashKit.chart({ title: "Trial Stops by Reason",
-        axis: "Stops", error: logError, empty: "No trial stops in this period.",
+        axis: "Stops", error: logError, empty: logLoading ? "Loading log…" : "No trial stops in this period.",
         points: pointsBy(purchasingStops, stopReason, (reason) => reason.replaceAll("_", " "),
           (reason) => link("stops", { view: "work", work: "logged", reason })) }),
     ] : [
       DashKit.chart({ title: "Order Value by Plant",
-        axis: "Value before GST (₹)", points: plants.map(plantPoint), error: orderError }),
+        axis: "Value before GST (₹)", points: plants.map(plantPoint), error: orderError,
+        empty: orderLoading ? "Loading order values…" : undefined }),
       DashKit.chart({ title: "Requisition-to-Order Time", context: observed,
         info: "Calendar days between requisition and order creation.",
-        axis: "Linked orders", orientation: "column", error: timeError, points: timeError && !durations.length ? [] :
+        axis: "Linked orders", orientation: "column", error: timeError,
+        empty: timeLoading ? "Loading requisition dates…" : undefined,
+        points: (timeError || timeLoading) && !durations.length ? [] :
           durationBands.map(([days, label, includes]) => ({ label, size: durations.filter((row) => includes(row.days)).length,
             tone: "info", href: link("time", { view: "time", days }) })) }),
     ];
@@ -427,7 +444,8 @@ const AutomatedReportView = (() => {
       context: filters.action && trial ? actions[filters.action] : "", controls: fullPurchases ? overviewLink : nav,
       body: DashKit.workList({ rows: purchaseRows, limit: fullPurchases ? purchaseRows.length : 5,
         viewAllHref: fullPurchases ? "" : link("purchases", { view: "purchases" }), error: trial ? logError : orderError,
-        empty: trial ? "No trial checks allowed." : "No purchase orders in this period." }) });
+        empty: trial ? logLoading ? "Loading log…" : "No trial checks allowed."
+          : orderLoading ? "Loading orders…" : "No purchase orders in this period." }) });
     const dispatches = purchases.slice(0, fullPurchases ? purchases.length : 5).filter((row) => row.event);
     const evidenceSection = dispatches.length ? DashKit.section({ title: "Dispatch evidence",
       body: `<ul class="dash-work-list">${dispatches.map(({ event }) => `<li class="dash-list-foot">
@@ -441,11 +459,11 @@ const AutomatedReportView = (() => {
     const timeSection = DashKit.section({ title: "Requisition-to-Order Time", context: band?.[1] || "",
       controls: fullTime ? overviewLink : nav, body: DashKit.workList({ rows: timeRows, limit: fullTime ? timeRows.length : 5,
         viewAllHref: fullTime ? "" : link("time", { view: "time" }), error: timeError,
-        empty: "No orders have a linked requisition date in this period." }) });
+        empty: timeLoading ? "Loading requisition dates…" : "No orders have a linked requisition date in this period." }) });
     const plantsSection = DashKit.section({ title: "Order value by plant", controls: overviewLink,
       body: DashKit.workList({ error: orderError, rows: plants.map((plant) => ({ record: plant.code || "Unassigned plant",
         item: plural(plant.count, "order"), time: money(plantValue(plant)), href: plantPoint(plant).href, action: "View orders" })),
-        empty: "No purchase order values in this period." }) });
+        empty: orderLoading ? "Loading order values…" : "No purchase order values in this period." }) });
     const touchless = kpi?.touchless?.pct != null ? DashKit.section({ title: "Touchless Requisitions",
       info: "Requisitions that reached an order without staff action, across all recorded dates.",
       body: DashKit.workList({ rows: [{ record: "Company-wide", item: plural(kpi.touchless.requests, "requisition"), time: kpi.touchless.pct + "%",
@@ -463,7 +481,7 @@ const AutomatedReportView = (() => {
         (filters.tab === "time" && !trial ? slot(12, timeSection) + (touchless ? slot(12, touchless) : "") :
           slot(12, purchaseSection) + (evidenceSection ? slot(12, evidenceSection) : ""));
     }
-    return { groups, html: header + `<div class="dash-grid">${content}</div>` };
+    return { groups, header, html: `<div class="dash-grid">${content}</div>` };
   }
 
   function reportWork(filters, group, full) {
@@ -471,7 +489,7 @@ const AutomatedReportView = (() => {
       (b.at || "").localeCompare(a.at || "") || a.record.localeCompare(b.record));
     return DashKit.workList({ rows, limit: full ? rows.length : 8, error: group[3],
       viewAllHref: full ? "" : href({ ...filters, tab: "stops", work: group[0], view: "work" }),
-      empty: "No purchasing stops or handoffs match this filter." });
+      empty: group[4] ? "Loading stops and handoffs…" : "No purchasing stops or handoffs match this filter." });
   }
 
   function open(params, target) {
@@ -508,16 +526,19 @@ const AutomatedReportView = (() => {
       mine: query.mine === "1" ? "1" : "", reason: query.reason || "", supplier: query.supplier || "",
       buyingRoute: query.buyingRoute || "", policy: query.policy || "",
       work: query.work || "", view: query.view || "", days: query.days || "", action: Object.hasOwn(actions, query.action) ? query.action : "" };
-    container.innerHTML = `<div class="dash-kit" data-automated-report-body><header class="dash-header"><h1>Automated Purchasing Report</h1></header>
-      ${UI.loadingState(4, "Loading purchasing evidence…")}</div>`;
+    const baseHeader = reportHeader(filters, locations, null, [], (tab, extras) => href({ ...filters, tab, ...extras }));
+    container.innerHTML = `<div class="dash-kit" data-automated-report-body><div data-report-head>${baseHeader}</div>
+      <div data-report-content>${UI.loadingState(4, "Loading purchasing evidence…")}</div></div>`;
     const body = container.querySelector("[data-automated-report-body]");
+    const head = body.querySelector("[data-report-head]");
+    const output = body.querySelector("[data-report-content]");
     let groups = [];
-    let selectedWork = filters.work;
     body.addEventListener("click", (event) => {
       const filter = event.target.closest("[data-dash-filter]");
       if (filter) {
         const group = groups.find(([key]) => key === filter.dataset.dashFilter) || groups[0];
-        selectedWork = group[0];
+        if (!group) return;
+        filters.work = group[0];
         body.querySelectorAll("[data-dash-filter]").forEach((button) => button.setAttribute("aria-pressed", String(button === filter)));
         body.querySelector("[data-report-work]").innerHTML = reportWork(filters, group, false);
         return;
@@ -533,39 +554,112 @@ const AutomatedReportView = (() => {
       event.preventDefault();
       open(params, anchor.getAttribute("href"));
     });
+    body.addEventListener("submit", (event) => {
+      if (!event.target.matches("[data-report-filters]")) return;
+      event.preventDefault();
+      const next = Object.fromEntries(new FormData(event.target));
+      if (next.from > next.to) {
+        UI.toast("Choose a start date on or before the end date.", "warning");
+        return;
+      }
+      open(params, href({ ...filters, ...next, unassigned: "" }));
+    });
     if (mode === "replay") {
-      body.innerHTML = reportHeader(filters, locations, null, [], (tab, extras) => href({ ...filters, tab, ...extras })) +
-        DashKit.section({ title: "Replay", body: DashKit.workList({ rows: [], empty: "Replay report not available yet" }) });
+      output.innerHTML = DashKit.section({ title: "Replay", body: DashKit.workList({ rows: [], empty: "Replay report not available yet" }) });
       return;
     }
     try {
       const live = mode === "live";
+      const journalOnly = me?.permissions?.includes("admin.settings") &&
+        !me.permissions.some((right) => ["rfq.create", "po.create", "po.send", "po.approve"].includes(right));
       const companyWide = live && !plant && !filters.unassigned && !locations.length && typeof ProcurementOverviewView !== "undefined" &&
         ProcurementOverviewView.roleFor(me) === "director";
-      const get = (url) => api.getJSON(url);
-      const [log, kpi, orders, exceptions, rfqs] = await Promise.all([
-        read(() => readLog(api)), companyWide ? read(get, "/api/kpis") : {},
-        live ? read(get, "/api/purchase-orders") : {}, live ? read(get, "/api/exceptions") : {},
-        live ? read(get, "/api/rfqs") : {},
-      ]);
-      const facts = live ? await workflow(api, filters, locations, orders, exceptions, rfqs) : null;
-      if (!body.isConnected) return;
-      const entries = (log.data || []).filter((row) => (!locations.length || locations.includes(row.location_code)) &&
-        (!filters.unassigned || !row.location_code));
-      const rendered = report(entries, filters, me, kpi.data, locations, facts, log.error);
-      groups = rendered.groups;
-      body.innerHTML = rendered.html + (kpi.error ? issue(kpi.error, "the touchless purchasing measure") : "");
-      body.querySelector("[data-report-filters]").addEventListener("submit", (event) => {
-        event.preventDefault();
-        const next = Object.fromEntries(new FormData(event.currentTarget));
-        if (next.from > next.to) {
-          UI.toast("Choose a start date on or before the end date.", "warning");
-          return;
-        }
-        open(params, href({ ...filters, ...next, unassigned: "", work: selectedWork }));
+      const requests = new Map();
+      const get = (url) => {
+        if (!requests.has(url)) requests.set(url, api.getJSON(url));
+        return requests.get(url);
+      };
+      const workflow = live && !journalOnly;
+      const facts = workflow ? { orders: [], byRequest: new Map(), current: [], locations: [],
+        ordersLoading: true, timeLoading: true, stopsLoading: true } : null;
+      let entries = [];
+      let logLoading = true;
+      let logError;
+      let kpi = {};
+      function paint() {
+        if (!body.isConnected) return;
+        const modeEntries = journalOnly ? entries.filter((row) => (row.decision === "trial") === (mode === "trial")) : [];
+        const decisions = journalOnly ? modeEntries.filter((row) => row.phase === "decision" &&
+          row.business_date >= filters.from && row.business_date <= filters.to && (!filters.plant || row.location_code === filters.plant) &&
+          (!filters.supplier || suppliers(row).includes(filters.supplier)) && (!filters.buyingRoute || routes(row).includes(filters.buyingRoute)) &&
+          (!filters.policy || String(row.policy_revision) === filters.policy) && (!filters.reason || stopReason(row) === filters.reason) &&
+          (!filters.mine || String(row.assignee_id) === String(me.user_id))).reverse() : [];
+        const rendered = journalOnly ? {
+          groups: [],
+          header: reportHeader(filters, locations, null, modeEntries, (tab, extras) => href({ ...filters, tab, ...extras })),
+          html: (logLoading ? '<p class="dash-empty" role="status">Loading decision log…</p>' : "") +
+            (logError ? issue(logError, "Autopilot decisions") : "") +
+            (decisions.length || !logLoading && !logError ? AutopilotUI.logReport(decisions) : ""),
+        } : report(entries, filters, me, kpi.data, locations, facts, logError, logLoading);
+        groups = rendered.groups;
+        if (!head.contains(document.activeElement) && head.innerHTML !== rendered.header) head.innerHTML = rendered.header;
+        output.innerHTML = rendered.html + (kpi.error ? issue(kpi.error, "the touchless purchasing measure") : "");
+      }
+      function publish(next) {
+        Object.assign(facts, next);
+        paint();
+      }
+
+      const log = readLog(api, (page, more) => {
+        entries = page.filter((row) => (!locations.length || locations.includes(row.location_code)) &&
+          (!filters.unassigned || !row.location_code));
+        logLoading = more;
+        paint();
+      }, () => body.isConnected).catch((error) => {
+        logLoading = false;
+        logError = error;
+        paint();
       });
+      const measures = companyWide ? read(get, "/api/kpis").then((data) => { kpi = data; paint(); }) : null;
+      if (!workflow) {
+        await log;
+        return;
+      }
+      const orders = read(get, "/api/purchase-orders");
+      const exceptions = read(get, "/api/exceptions");
+      const rfqs = read(get, "/api/rfqs");
+      const requestIndex = read(get, "/api/requisitions");
+      const rfqDetails = (ids) => details(get, "rfqs", ids, 12);
+      const quotations = rfqs.then(({ data }) => {
+        if (body.isConnected) return rfqDetails((data || [])
+          .filter((row) => row.waiting_to_send || row.status === "award_proposed").map((row) => row.id));
+      });
+      const purchaseDetails = orders.then(async (list) => {
+        const records = orderWindow(list, filters, locations);
+        publish({ orders: records.filter((row) => row.request_no).map((row) => ({ ...row, lines: [] })),
+          locations: (list.data || []).map((row) => row.ship_to), ordersError: list.error });
+        if (!body.isConnected) return;
+        const docs = await details(get, "purchase-orders", records.map((row) => row.id), 16);
+        const provided = new Set(docs.rows.map((row) => row.id));
+        const known = [...docs.rows.filter((row) => row.request_no || row.rfq_no),
+          ...records.filter((row) => row.request_no && !provided.has(row.id)).map((row) => ({ ...row, lines: [] }))];
+        publish({ orders: known, ordersLoading: false, ordersError: list.error || docs.error });
+      });
+      const requestDates = Promise.all([orders, requestIndex]).then(async ([list, requests]) => {
+        const byRequest = new Map((requests.data || []).map((row) => [row.id, row]));
+        const missing = orderWindow(list, filters, locations).map((row) => row.request_no)
+          .filter((ref) => ref && !byRequest.get(ref)?.created_at);
+        if (!body.isConnected) return;
+        const docs = await details(get, "requisitions", [...new Set(missing)], 12);
+        for (const row of docs.rows) byRequest.set(row.id, row);
+        publish({ byRequest, timeLoading: false, timeError: docs.error });
+      });
+      const current = Promise.all([orders, exceptions, rfqs]).then(async ([list, stops, quotes]) => {
+        if (body.isConnected) publish(await handoffs(get, filters, locations, list, stops, quotes, rfqDetails, publish));
+      });
+      await Promise.all([log, measures, purchaseDetails, requestDates, current, quotations]);
     } catch (error) {
-      if (body.isConnected) body.innerHTML = issue(error, "purchasing evidence");
+      if (body.isConnected) output.innerHTML = issue(error, "purchasing evidence");
     }
   }
 

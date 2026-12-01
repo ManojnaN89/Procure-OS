@@ -195,6 +195,7 @@ def undo(id: int, body: UndoBody, db: Db, ctx: Ctx, key: Key) -> dict[str, Any]:
 
 @router.get("/cards/{id}", dependencies=[Depends(permissions.require_any(*ai_feed.SUBJECT_READ_PERMISSIONS))])
 def card(id: int, db: Db, ctx: Ctx) -> dict[str, Any]:
+    """The decision card and its recorded why, scoped to the underlying subject."""
     return recommendations.card(db, ctx, id)[0]
 
 

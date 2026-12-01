@@ -558,7 +558,9 @@ def main(argv: list[str] | None = None) -> int:
                 for ln in got.lines or got.facts:
                     print(f"  {json.dumps(ln, default=str)}")
                 return 0
-            checked = material.store_check(db, tenant=args.tenant, submit=False if args.no_submit else None)
+            checked = material.store_check(
+                db, tenant=args.tenant, submit=False if args.no_submit else None, skip_pending=True
+            )
         for c in checked.checks:
             print(
                 f"  {c['mr_no']} ({c['order_no']}): {count(int(c['short']), 'line')} short — "

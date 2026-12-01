@@ -109,9 +109,7 @@ const MrpView = {
     container.innerHTML = `
       <div class="page-header page-header-row">
         <div>
-          <h1>MRP runs</h1>
-          <p>Each run explodes the production plan through the bills of material and nets it against usable stock and
-             the orders that arrive in time. Open a run to see what is short and what its release made.</p>
+          <h1>MRP Runs</h1>
         </div>
         <div class="page-actions" id="mrpActions"></div>
       </div>
@@ -177,15 +175,15 @@ const MrpView = {
               <td class="num">${this.esc(run.lines)}</td>
               <td class="num">${this.esc(run.short)}</td>
               <td class="num">${this.esc(run.make ?? "—")}</td>
-              <td>${UI.pill(status.label, status.tone)}${this.isReleased(run) ? `<div class="cell-muted">released ${formatDate(run.released_at)}</div>` : ""}</td>
+              <td>${UI.pill(status.label, status.tone)}${this.isReleased(run) ? `<div class="cell-muted">released ${UI.date(run.released_at)}</div>` : ""}</td>
             </tr>`;
           }).join("")}</tbody>
         </table></div>`
       : `<div class="card-body">${UI.emptyState({ title: "No run in this view", text: "Choose another filter above." })}</div>`;
     wrap.innerHTML = `<div class="card">
       <div class="card-head">
-        <div><h2 class="card-title">Run history</h2>
-          <p class="card-sub">Every run replaces the last: a new run supersedes the one before it.</p></div>
+        <div><h2 class="card-title">Run History</h2>
+          </div>
         <div class="card-actions filter-bar" role="group" aria-label="Filter the runs">
           ${filters.map(([key, label, n]) => `<button type="button" class="chip${this.listFilter === key ? " is-on" : ""}"
             data-mrp-run-filter="${key}" aria-pressed="${this.listFilter === key}">${label} <span class="cell-muted">${n}</span></button>`).join("")}
@@ -226,7 +224,7 @@ const MrpView = {
       <div class="page-header page-header-row">
         <div>
           ${UI.backLink("#/mrp", "MRP runs")}
-          <h1>MRP run <span class="doc-no">${this.esc(no)}</span></h1>
+          <h1>MRP Run <span class="doc-no">${this.esc(no)}</span></h1>
           <div id="mrpMeta"></div>
         </div>
         <div class="page-actions" id="mrpActions"></div>
@@ -284,7 +282,7 @@ const MrpView = {
       ${UI.pill(status.label, status.tone)}
       <span>ran ${this.when(run.run_at)}${run.by ? ` by ${this.esc(run.by)}` : ""}</span>
       ${rule ? `<span>· ${this.esc(UI.ruleWords(rule))}</span>` : ""}
-      ${run.released_at ? `<span>· released ${formatDate(run.released_at)}</span>` : ""}
+      ${run.released_at ? `<span>· released ${UI.date(run.released_at)}</span>` : ""}
     </p>`;
   },
 
@@ -299,8 +297,8 @@ const MrpView = {
     }
     const stages = rows.map((row) => ({
       name: planStageName(row.kind) || row.label,
-      state: row.status === "done" ? "done" : row.status === "blocked" ? "blocked" : row.status === "waiting" ? "current" : "todo",
-      current: row.status === "waiting",
+      state: row.kind === this.chain.stage && row.status !== "blocked" ? "current" : row.status,
+      current: row.kind === this.chain.stage,
       href: row.href,
     }));
     // the record numbers sit under the strip, each one whole: a document number is never cut by a strip's width
@@ -310,19 +308,18 @@ const MrpView = {
         return `<a class="doc-no" href="${this.esc(row.href || "#/mrp")}">${this.esc(no)}</a>`;
       })
       .join(" · ");
-    // the stage that waits; when none does, the flow is complete and the run sits at the last stage
-    const step = rows.findIndex((row) => row.status === "waiting" || row.status === "blocked") + 1 || rows.length;
+    const step = rows.findIndex((row) => row.kind === this.chain.stage) + 1;
     box.innerHTML = UI.card({
       title: `Where ${this.esc(this.run.no)} is`,
-      sub: `${(this.chain && this.chain.plan_no) ? `Plan line <span class="doc-no">${this.esc(this.chain.plan_no)}</span> · ` : ""}stage ${step} of ${rows.length}`,
+      sub: `Plan line <span class="doc-no">${this.esc(this.chain.plan_no)}</span> · ${step ? `Stage ${step} of ${rows.length}` : "Complete"}`,
       body: `${UI.stageStrip({ stages, bare: true, label: `Stages of MRP run ${this.run.no}`, note: this.stripNote() })}
         ${records ? `<p class="cell-muted u-mt-2 u-mb-0">Records: ${records}</p>` : ""}`,
     });
   },
 
   stripNote() {
-    const current = ((this.chain && this.chain.rows) || []).find((row) => row.status === "waiting" || row.status === "blocked");
-    if (!current) return "the flow is complete: the quotation request is out";
+    const current = this.chain.rows.find((row) => row.kind === this.chain.stage);
+    if (!current) return "Plan to RFQ complete";
     return `${this.esc(current.label)}${current.who ? ` · waiting for ${this.esc(current.who)}` : ""}`;
   },
 
@@ -377,7 +374,7 @@ const MrpView = {
   shortTab() {
     const lines = this.lines();
     if (!lines.length) {
-      return UI.card({ title: "What is short", body: UI.emptyState({
+      return UI.card({ title: "What Is Short", body: UI.emptyState({
         title: "This run has no lines", text: "The run found no confirmed order to explode.", compact: true,
       }) });
     }
@@ -398,7 +395,7 @@ const MrpView = {
         compact: true,
       });
     return UI.card({
-      title: "What is short, and what to do",
+      title: "What Is Short, and What to Do",
       sub: `${plural(short.length, "buy item")} short${make.length ? ` · ${plural(make.length, "planned production order")} ${make.length === 1 ? "stays" : "stay"} planned` : ""}, earliest need-by first.`
         + (this.released() ? " This run was released; what it made is on the last tab." : ""),
       actions: this.netWhy(),
@@ -432,14 +429,14 @@ const MrpView = {
     return `<tr>
       <td><div style="padding-left:${indent}px;">${this.esc(line.item_name || line.item_code)} ${UI.pill(make ? "MAKE" : "BUY", make ? "info" : "draft", { dot: false })}</div>
         <div class="cell-muted"><a class="doc-no" href="#/items/${encodeURIComponent(line.item_code)}">${this.esc(line.item_code)}</a> · level ${this.esc(line.level ?? "—")} · ${pegged}</div></td>
-      <td class="nowrap">${formatDate(line.need_date)}</td>
+      <td class="nowrap">${UI.date(line.need_date)}</td>
       <td class="num">${this.esc(formatQty(line.gross))}</td>
       <td class="num">${this.esc(formatQty(line.on_hand))}</td>
       <td class="num">${this.esc(formatQty(line.incoming))}</td>
       <td class="num">${this.esc(formatQty(line.safety))}</td>
       <td class="num">${net > 0 ? `<strong>${this.esc(formatQty(line.net))}</strong>` : `<span class="cell-muted">${this.esc(formatQty(line.net))}</span>`}</td>
       <td class="num">${this.esc(formatQty(planned))} <span class="cell-muted">${this.esc(line.uom || "")}</span>${made}</td>
-      <td class="nowrap">${formatDate(line.order_by)}${line.lead_days ? `<div class="cell-muted">${plural(line.lead_days, "day")} lead</div>` : ""}</td>
+      <td class="nowrap">${UI.date(line.order_by)}${line.lead_days ? `<div class="cell-muted">${plural(line.lead_days, "day")} lead</div>` : ""}</td>
       ${withWhere ? `<td>${next}</td>` : ""}
     </tr>`;
   },
@@ -465,7 +462,7 @@ const MrpView = {
   allTab() {
     const lines = this.lines();
     if (!lines.length) {
-      return UI.card({ title: "All materials", body: UI.emptyState({
+      return UI.card({ title: "All Materials", body: UI.emptyState({
         title: "This run has no lines", text: "The run found no confirmed order to explode.", compact: true,
       }) });
     }
@@ -478,8 +475,8 @@ const MrpView = {
       ["short", "Short", short],
     ];
     return UI.card({
-      title: "All materials",
-      sub: `Every item the explosion found, sorted by bill of material level${this.rule() ? ` · ${this.esc(UI.ruleWords(this.rule()))}` : ""}.`,
+      title: "All Materials",
+      sub: `${this.rule() ? this.esc(UI.ruleWords(this.rule())) : ""}`,
       body: `<div class="filter-bar" role="group" aria-label="Filter the netting">
           <label class="table-search"><i class="ti ti-search" aria-hidden="true"></i><span class="sr-only">Search the materials</span>
             <input id="mrpSearch" type="search" value="${this.esc(this.query)}" placeholder="Item code or name" autocomplete="off"></label>
@@ -512,7 +509,7 @@ const MrpView = {
   tableHtml() {
     const lines = this.matching();
     if (!lines.length) return `<div class="empty-state">No material matches that filter.</div>`;
-    return `${lines.length !== this.lines().length ? `<p class="cell-muted">${plural(lines.length, "line")} of ${this.lines().length}.</p>` : ""}
+    return `${lines.length !== this.lines().length ? `<p class="cell-muted">${plural(lines.length, "line")} shown · ${this.lines().length} total</p>` : ""}
       <div class="table-wrap"><table class="data-table">
         <thead><tr>${this.heads()}</tr></thead>
         <tbody>${lines.map((line) => this.lineRow(line, false)).join("")}</tbody>
@@ -544,7 +541,7 @@ const MrpView = {
     const p = this.run?.parameters || {};
     const orders = Array.isArray(p.orders) ? p.orders : [];
     const orderRows = orders.length
-      ? orders.map((order) => `<li><span class="doc-no u-strong">${this.esc(order.order_no)}</span> · ${this.esc(order.product_code || "")}${order.qty ? ` × ${this.esc(formatQty(order.qty))} ${this.esc(order.uom || "")}` : ""}${order.need_by ? ` · due ${formatDate(order.need_by)}` : ""}</li>`).join("")
+      ? orders.map((order) => `<li><span class="doc-no u-strong">${this.esc(order.order_no)}</span> · ${this.esc(order.product_code || "")}${order.qty ? ` × ${this.esc(formatQty(order.qty))} ${this.esc(order.uom || "")}` : ""}${order.need_by ? ` · due ${UI.date(order.need_by)}` : ""}</li>`).join("")
       : `<li class="cell-muted">The run does not name the orders it used.</li>`;
     const boms = p.boms && Object.keys(p.boms).length
       ? Object.entries(p.boms).map(([item, version]) => `<li><span class="doc-no">${this.esc(item)}</span> · version ${this.esc(version)}</li>`).join("")
@@ -553,7 +550,7 @@ const MrpView = {
     const facts = [
       ["Rule", this.rule() ? this.esc(UI.ruleWords(this.rule())) : "—"],
       [UI.label("location", "Place"), this.esc(p.location || "—")],
-      ["Business day", formatDate(p.today)],
+      ["Business day", UI.date(p.today)],
       ["Receiving buffer", p.receiving_buffer_days !== undefined && p.receiving_buffer_days !== null
         ? plural(p.receiving_buffer_days, "working day") : "—"],
       ["Weekly off", offDays.length ? this.esc(offDays.join(", ")) : "—"],
@@ -561,15 +558,14 @@ const MrpView = {
       ...(p.bom_version !== undefined && p.bom_version !== null ? [["Newest bill version", this.esc(p.bom_version)]] : []),
     ];
     return UI.card({
-      title: "How this run was worked out",
-      sub: "The rule and the plan behind every figure; no estimate and no confidence score.",
+      title: "How This Run Was Worked Out",
       body: `<p class="cell-muted u-mt-0">Net = gross + safety − usable on hand − supply due by the need date less the receiving buffer (D-5).
           The server works every figure out; this screen only shows it. The quick formula is under <strong>Why?</strong> on the shortages tab.</p>
         ${UI.facts(facts)}`,
     }) + UI.card({
       id: "mrpPlanUsed",
       title: "The plan it used",
-      sub: `${orders.length ? plural(orders.length, "order") : "no order named"} · <span data-label="location">${UI.label("location", "Place")}</span> ${this.esc(p.location || "—")}${p.today ? ` · business day ${formatDate(p.today)}` : ""}`,
+      sub: `${orders.length ? plural(orders.length, "order") : "no order named"} · <span data-label="location">${UI.label("location", "Place")}</span> ${this.esc(p.location || "—")}${p.today ? ` · business day ${UI.date(p.today)}` : ""}`,
       body: `<ul class="u-list">${orderRows}</ul>
         <dl class="facts facts-stack u-mt-3">
           ${boms ? `<div><dt>Bills of material</dt><dd><ul class="u-list">${boms}</ul></dd></div>` : ""}
@@ -613,8 +609,8 @@ const MrpView = {
           <tbody>${make.map((line) => `<tr>
             <td>${this.esc(line.item_name || line.item_code)}<div class="cell-muted"><span class="doc-no">${this.esc(line.item_code)}</span></div></td>
             <td class="num">${this.esc(formatQty(line.planned_qty))} <span class="cell-muted">${this.esc(line.uom || "")}</span></td>
-            <td class="nowrap">${formatDate(line.need_date)}</td>
-            <td class="nowrap">${formatDate(line.order_by)}${line.lead_days ? `<div class="cell-muted">${plural(line.lead_days, "day")} lead</div>` : ""}</td>
+            <td class="nowrap">${UI.date(line.need_date)}</td>
+            <td class="nowrap">${UI.date(line.order_by)}${line.lead_days ? `<div class="cell-muted">${plural(line.lead_days, "day")} lead</div>` : ""}</td>
           </tr>`).join("")}</tbody>
         </table></div>`
       : `<p class="cell-muted">This run planned no production order.</p>`;
@@ -627,7 +623,7 @@ const MrpView = {
         ["Material requests", this.releaseLinks(requests, "material-requests") || "—"],
         ["Store checks", this.releaseLinks(checks, "store-check") || "—"],
         ["Planned production orders", `${plural(this.plannedMake().length, "make item")} ${this.plannedMake().length === 1 ? "stays" : "stay"} planned`],
-      ])}${carried}<h3 class="card-title u-mt-4">What stays planned</h3>${makeRows}`
+      ])}${carried}<h3 class="card-title u-mt-4">What Stays Planned</h3>${makeRows}`
       : UI.emptyState({
         title: released ? "The release made no records" : "Nothing was released from this run yet",
         text: released ? "The run was released, but no material request or store check is recorded against it."

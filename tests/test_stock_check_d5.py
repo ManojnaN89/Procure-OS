@@ -18,11 +18,13 @@ from sqlalchemy.orm import Session
 from test_material_requests import APEX, MO1, Apex, _orders  # noqa: F401 - the fixture and its helpers
 
 from p2p.formulas.calendar import business_today
+from p2p.mrp import policy as mrp_policy
 from p2p.mrp import service as mrp
+from p2p.platform.audit import SYSTEM
 from p2p.platform import demo, routing, tenants, users
 from p2p.platform.sod import user
 from p2p.receiving.stock import post_count
-from p2p.requests import material, stock_check
+from p2p.requests import demand_sources, material, stock_check
 
 D = Decimal
 CKN = "PLT-CKN"
@@ -271,11 +273,24 @@ def test_mrp_counts_the_same_incoming_by_the_same_rule(world: World) -> None:
     line = next(ln for ln in lines if ln["item_code"] == "RM-01")  # type: ignore[union-attr]
     assert (D(str(line["gross"])), D(str(line["incoming"])), D(str(line["net"]))) == (D(50), D(30), D(20))
 
-    # and with the same buffer and a promise that is not usable in time, it counts nothing either
-    _setting(world, "receiving_buffer_days", "2")
+    # MRP gets the same two working days as the store check from its versioned planning policy.
+    today = business_today()
+    on = today + timedelta(days=1)
+    mrp_policy.publish(
+        world.db,
+        SYSTEM,
+        tenant=world.slug,
+        item="RM-01",
+        location=CKN,
+        on=on,
+        today=today,
+        expected=None,
+        reason="Set the same receiving buffer used by the store check",
+        values={"receiving_buffer_workdays": 2},
+    )
     world.db.execute(text("update po_line set promised_date = '2026-12-04' where item_code = 'RM-01'"))
     world.db.commit()
-    again = mrp.run(world.db, user(world.uid("buyer")))["lines"]
+    again = mrp.run(world.db, user(world.uid("buyer")), today=on)["lines"]
     line = next(ln for ln in again if ln["item_code"] == "RM-01")  # type: ignore[union-attr]
     assert (D(str(line["incoming"])), D(str(line["net"]))) == (D(0), D(50))
 
@@ -365,7 +380,7 @@ def test_a_second_run_after_a_release_buys_nothing_and_a_plan_change_buys_only_t
     second = mrp.run(world.db, user(world.uid("buyer")))
     line = next(ln for ln in second["lines"] if ln["item_code"] == "RM-01")  # type: ignore[union-attr]
     assert (D(str(line["incoming"])), D(str(line["net"]))) == (D(50), D(0))  # the open requirement is supply
-    with pytest.raises(mrp.MrpError, match="nothing new is short"):
+    with pytest.raises(mrp.MrpError, match="Nothing is short in this run"):
         mrp.release(world.db, str(second["no"]), user(world.uid("buyer")))
     assert D(world.db.execute(text("select sum(qty) from material_requirement")).scalar_one()) == D(50)
 
@@ -464,20 +479,21 @@ def test_a_count_makes_the_stock_fresh_again(world: World) -> None:
 
 def test_the_person_who_asked_cannot_confirm_their_own_check(world: World) -> None:
     # given a material request raised by the storekeeper themselves
-    _orders(world, {"MO-1": (NEED, MO1)})
-    check = _propose(world)
-    world.db.execute(
-        text("update material_request set created_by = :by where no = :n"),
-        {"by": f"user:{world.uid('store')}", "n": check["mr_no"]},
+    demand = demand_sources.manual(
+        world.db, user(world.uid("store")), person_code="U02", department_code="PRD", location_code=CKN,
+        need_by=date.fromisoformat(NEED), lines=[demand_sources.ManualLine("RM-01", D(50), "NOS", D(50))],
+        source="Typed by the storekeeper", today=business_today(),
     )
     world.db.commit()
+    check = stock_check.propose_one(world.db, mr_no=demand.no, tenant=world.slug)
+    assert check
 
     # when they confirm it
     with pytest.raises(stock_check.StockCheckError, match="segregation of duties"):
-        stock_check.confirm(world.db, user(world.uid("store")), _id(world, str(check["no"])), tenant=world.slug)
+        stock_check.confirm(world.db, user(world.uid("store")), _id(world, check), tenant=world.slug)
 
     # and a second person in the store confirms it instead
-    done = stock_check.confirm(world.db, user(world.second_store), _id(world, str(check["no"])), tenant=world.slug)
+    done = stock_check.confirm(world.db, user(world.second_store), _id(world, check), tenant=world.slug)
     assert done["status"] == "confirmed"
 
 

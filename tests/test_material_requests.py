@@ -6,6 +6,7 @@ repeat check know about all of it. Worked on the main demo company, Apex Pumps."
 import csv
 import uuid
 from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
@@ -52,19 +53,26 @@ class Apex:
         return {"Authorization": f"Bearer {create_access_token(self.uid(login), self.slug, role)}"}
 
 
-@pytest.fixture(scope="module")
-def company(control_db: str, tmp_path_factory: pytest.TempPathFactory) -> Iterator[Apex]:
+@contextmanager
+def apex_company(folder: Path) -> Iterator[Apex]:
     slug = "mr" + uuid.uuid4().hex[:8]
     demo.reset_company(demo.company("apex"), APEX, credentials=None, slug=slug)
-    with Session(routing.engine_for(slug)) as session:
-        yield Apex(slug, session, tmp_path_factory.mktemp("erp"))
-    routing.clear_engine_cache()
-    tenants.drop_tenant(slug)
+    try:
+        with Session(routing.engine_for(slug)) as session:
+            yield Apex(slug, session, folder)
+    finally:
+        routing.clear_engine_cache()
+        tenants.drop_tenant(slug)
 
 
-@pytest.fixture
-def apex(company: Apex) -> Apex:
-    """Apex as the demo reset leaves it, with its own demand taken out so each scenario loads the orders it names."""
+@pytest.fixture(scope="module")
+def company(control_db: str, tmp_path_factory: pytest.TempPathFactory) -> Iterator[Apex]:
+    with apex_company(tmp_path_factory.mktemp("erp")) as seeded:
+        yield seeded
+
+
+def clear_apex_demand(company: Apex) -> None:
+    """Take out the demo demand so the scenario loads the orders it names."""
     db = company.db
     db.rollback()
     for sql in (
@@ -84,6 +92,11 @@ def apex(company: Apex) -> Apex:
     ):
         db.execute(text(sql))
     db.commit()
+
+
+@pytest.fixture
+def apex(company: Apex) -> Apex:
+    clear_apex_demand(company)
     return company
 
 
@@ -289,6 +302,7 @@ def test_stock_exactly_equal_to_the_need_is_all_set_aside_and_nothing_is_bought(
     assert result.purchase_requests == []
     (level,) = stock_levels(apex.db, item="RM-03")
     assert (level.on_hand, level.reserved, level.free) == (D(60), D(60), D(0))
+    assert level.status == "all_reserved"
 
 
 def test_an_item_with_no_stock_is_all_bought(apex: Apex) -> None:
@@ -464,6 +478,7 @@ def test_replenishment_counts_stock_set_aside_and_restocks_beside_a_shortfall_bo
     # then the 18 on order are held for the order, not counted as stock on the way
     (level,) = stock_levels(apex.db, item="SP-01")
     assert (level.on_order, level.for_requests, level.free_on_order, level.free) == (D(18), D(18), D(0), D(0))
+    assert level.status == "all_reserved"
 
     # and the order's request line does not stop the restock (it buys nothing for stock): the shelf is refilled to 15,
     # and the 18 are not bought again
@@ -527,11 +542,14 @@ def test_the_store_works_its_material_requests_on_the_screen(apex: Apex) -> None
     (mr,) = listed["requests"]
     assert (mr["order_no"], mr["status"], len(mr["lines"])) == ("MO-1", "open", 5)
 
-    # the store runs the check: a proposal with what it would set aside and what would still be short
-    proposed = client.post("/api/material-requests/check", json={}, headers=store).json()
-    assert proposed["checked"][0]["purchase_request"] is None
-    (proposal,) = proposed["proposals"]
-    (waiting,) = [c for c in client.get("/api/store-checks", headers=store).json() if c["no"] == proposal["no"]]
+    # The ERP import has already proposed the check. A manual run leaves that proposal waiting for confirmation.
+    (proposal,) = [c for c in client.get("/api/store-checks", headers=store).json() if c["mr_no"] == mr["no"]]
+    run = client.post("/api/material-requests/check", json={}, headers=store)
+    assert run.status_code == 200, run.text
+    assert run.json()["proposals"] == run.json()["checked"] == []
+    (waiting,) = [c for c in client.get("/api/store-checks", headers=store).json() if c["mr_no"] == mr["no"]]
+    assert waiting["no"] == proposal["no"]
+    assert apex.db.execute(text("select count(*) from request")).scalar_one() == 0
     assert {ln["item_code"]: ln["from_stock"] for ln in waiting["lines"]} == {
         "RM-01": "0.0000", "RM-03": "50.0000", "RM-06": "40.0000", "RM-08": "50.0000", "PK-01": "20.0000",
     }  # fmt: skip

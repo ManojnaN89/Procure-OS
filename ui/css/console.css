@@ -61,14 +61,13 @@
   padding: var(--space-4);
   background: var(--color-surface);
   border: 1px solid var(--color-border);
-  border-top: 3px solid var(--color-border-strong);
   border-radius: var(--radius-xl);
   text-decoration: none; color: inherit;
 }
-a.cx-kpi:hover { border-color: var(--color-border-strong); border-top-color: var(--color-primary); }
-.cx-kpi.is-attention { border-top-color: var(--color-warning); }
-.cx-kpi.is-risk { border-top-color: var(--color-danger); }
-.cx-kpi.is-good { border-top-color: var(--color-success); }
+a.cx-kpi:hover { border-color: var(--color-primary); }
+.cx-kpi.is-attention { border-color: var(--color-warning); }
+.cx-kpi.is-risk { border-color: var(--color-danger); }
+.cx-kpi.is-good { border-color: var(--color-success); }
 .cx-kpi-label { font-size: var(--text-sm); font-weight: var(--weight-medium); color: var(--color-text-secondary); }
 .cx-kpi-value { font-size: var(--type-h1); line-height: var(--type-h1-line); font-weight: 700; color: var(--color-text); font-variant-numeric: tabular-nums; }
 .cx-kpi-sub { font-size: var(--text-sm); color: var(--color-text-secondary); }
@@ -154,7 +153,7 @@ details.cx-collapse > .cx-collapse-body { padding: 0 var(--space-4) var(--space-
 .cx-detail {
   position: sticky; top: calc(var(--topbar-h) + var(--space-4));
   background: var(--color-surface); border: 1px solid var(--color-border);
-  border-top: 3px solid var(--color-primary); border-radius: var(--radius-xl);
+  border-radius: var(--radius-xl);
   padding: var(--space-5); min-width: 0; overflow-wrap: anywhere;
 }
 .cx-detail .cx-eyebrow { margin-bottom: var(--space-1); }
@@ -212,7 +211,6 @@ details.cx-collapse > .cx-collapse-body { padding: 0 var(--space-4) var(--space-
 /* ---------- Quiet shell: menu items are rounded rows, no coloured stripes on cards ---------- */
 .nav-item { margin: 0 var(--space-2); padding: 0 10px; border-radius: 6px; }
 .nav-item.active { color: var(--sidebar-accent); }
-.nav-item.active::before { display: none; }
 .cx-step { border-left: 1px solid var(--color-border); }
 .cx-kpi, .cx-kpi.is-attention, .cx-kpi.is-risk, .cx-kpi.is-good { border-top: 1px solid var(--color-border); }
 .cx-kpi.is-attention .cx-kpi-value { color: var(--color-warning-text); }
@@ -282,7 +280,7 @@ a.cx-kpi:hover { border-top-color: var(--color-border-strong); }
   border: 2px solid var(--color-border-strong); background: var(--color-surface); color: var(--color-text-muted);
 }
 .pfs-name { font-size: var(--text-sm); font-weight: var(--weight-semibold); color: var(--color-text-secondary); white-space: nowrap; }
-.pfs-meta { font-size: var(--text-xs); color: var(--color-text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 160px; }
+.pfs-meta { font-size: var(--text-xs); color: var(--color-text-muted); overflow-wrap: anywhere; max-width: 160px; }
 .pfs-done .pfs-dot { background: var(--color-success); border-color: var(--color-success); color: var(--color-on-primary); }
 .pfs-waiting .pfs-dot { background: var(--color-warning); border-color: var(--color-warning); color: var(--color-on-primary); }
 .pfs-waiting .pfs-name { color: var(--color-warning-text); }

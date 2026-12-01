@@ -22,7 +22,7 @@ count, never this screen. Lowering it opens a discrepancy case and a count propo
 
 import logging
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 
@@ -31,8 +31,10 @@ from sqlalchemy.orm import Session
 
 from p2p.agents import ai_jobs
 from p2p.approvals import deputies
+from p2p.approvals.rules import ApprovalRuleError
+from p2p.approvals.workflow import ApprovalError, org_code_of
 from p2p.formulas import material as rules
-from p2p.formulas.calendar import business_today
+from p2p.formulas.calendar import IST, business_now, business_today
 from p2p.formulas.money import format_qty
 from p2p.platform import audit, notifications, settings, tasks, tenants
 from p2p.platform.sod import Actor
@@ -192,19 +194,29 @@ def _snapshot(db: Session, actor: Actor, rows: list[dict[str, Any]], as_of: date
 
 
 def _open_rows(
-    db: Session, *, places: list[reservation.Place] | None, location: str | None, only_mr: str | None
+    db: Session,
+    *,
+    places: list[reservation.Place] | None,
+    location: str | None,
+    only_mr: str | None,
+    mr_nos: list[str] | None = None,
+    today: date | None = None,
 ) -> list[dict[str, Any]]:
-    wanted = set(places) if places is not None else None
-    rows = reservation.open_lines(db, location=location, items=sorted({i for i, _ in wanted}) if wanted else None)
+    wanted = set(places or ())
+    named = set(mr_nos or ())
+    items = sorted({i for i, _ in wanted}) if wanted and not named else None
+    rows = reservation.open_lines(db, location=location, items=items, today=today)
     return [
         r
         for r in rows
-        if (wanted is None or (r["item_code"], r["location_code"]) in wanted)
+        if (r["mr_no"] in named or (r["item_code"], r["location_code"]) in wanted or (places is None and mr_nos is None))
         and (only_mr is None or r["mr_no"] == only_mr)
     ]
 
 
-def _unanswered_lines(db: Session, rows: list[dict[str, Any]], *, location: str | None) -> list[dict[str, Any]]:
+def _unanswered_lines(
+    db: Session, rows: list[dict[str, Any]], *, location: str | None, today: date
+) -> list[dict[str, Any]]:
     """A request that already has a proposal waiting gets its fresh one for every open line, not just the lines at the
     places that moved: the new proposal replaces the old, so lines left out would lose their check altogether."""
     waiting = {
@@ -217,7 +229,7 @@ def _unanswered_lines(db: Session, rows: list[dict[str, Any]], *, location: str 
     have = {r["id"] for r in rows}
     return [
         r
-        for r in _open_rows(db, places=None, location=location, only_mr=None)
+        for r in _open_rows(db, places=None, location=location, only_mr=None, today=today)
         if r["mr_no"] in waiting and r["id"] not in have
     ]
 
@@ -286,23 +298,42 @@ def propose(
     only_mr: str | None = None,
     submit: bool | None = None,
     commit: bool = True,
+    mr_nos: list[str] | None = None,
+    skip_pending: bool = False,
 ) -> material.CheckResult:
-    """Propose a check for every open material request line (or only those places, or one material request). Nothing is
-    reserved and nothing is bought. Commits. Returns the proposals in the shape the screens already read."""
+    """Propose checks for open lines at the requested places or on named material requests.
+
+    A regular run leaves pending checks in place. A known change can replace a pending snapshot for the affected
+    request. Nothing is reserved or bought here.
+    """
     as_of = today or business_today()
     db.execute(text("select pg_advisory_xact_lock(hashtext('store_check'))"))
-    rows = _open_rows(db, places=places, location=location, only_mr=only_mr)
+    rows = _open_rows(db, places=places, location=location, only_mr=only_mr, mr_nos=mr_nos, today=as_of)
+    checked_before: set[str] = set()
+    if skip_pending:
+        existing = db.execute(
+            text(
+                "select distinct mr_no, status from stock_check where mr_no = any(:m) and status <> 'superseded'"
+            ),
+            {"m": sorted({r["mr_no"] for r in rows})},
+        ).all()
+        pending = {no for no, status in existing if status in {"proposed", "confirming"}}
+        checked_before = {no for no, status in existing if status in {"confirmed", "corrected"}}
+        rows = [r for r in rows if r["mr_no"] not in pending]
     result = material.CheckResult(as_of)
     if not rows:
         if commit:
             db.commit()
         return result
-    rows += _unanswered_lines(db, rows, location=location)
+    if not skip_pending:
+        rows += _unanswered_lines(db, rows, location=location, today=as_of)
     planned = _snapshot(db, actor, rows, as_of)
     by_mr: dict[str, list[Planned]] = {}
     for p in planned:
         by_mr.setdefault(p.row["mr_no"], []).append(p)
     for mr_no, lines in by_mr.items():
+        if mr_no in checked_before and not any(p.from_stock or p.from_incoming or p.uncovered for p in lines):
+            continue
         no = _store(db, mr_no, lines, as_of=as_of, trigger=trigger, submit=submit)
         checked = material.Checked(mr_no, lines[0].row["order_no"], department=lines[0].row.get("department_code"))
         for p in lines:
@@ -398,7 +429,7 @@ def _head_of_department(db: Session, department: str | None) -> str | None:
     return drafts.department_head(db, department)
 
 
-def _refuse_self(db: Session, actor: Actor, mr_no: str, mr: dict[str, Any]) -> None:
+def _refuse_self(db: Session, actor: Actor, mr_no: str, mr: dict[str, Any], on_behalf: str | None) -> None:
     """Segregation of duties (G13): the person who asked for the material cannot confirm the check on their own demand.
     It binds people (and an agent standing in for one), never the system: a system confirmation goes through the
     autonomy gate (`confirm_without_person`)."""
@@ -407,7 +438,12 @@ def _refuse_self(db: Session, actor: Actor, mr_no: str, mr: dict[str, Any]) -> N
     mine = {actor.identity}
     if actor.kind == "user" and actor.id.isdigit():
         mine.add(f"user:{actor.id}")
-    if str(mr.get("created_by") or "") in mine:
+        org = org_code_of(db, int(actor.id))
+        if org:
+            mine.add(org)
+    if on_behalf:
+        mine.add(on_behalf)
+    if not mr["external_demand"] and (mr["created_by"] in mine or mr["requested_by"] in mine):
         raise StockCheckError(
             f"{mr_no} was raised by you: someone else in the store confirms its stock check (segregation of duties)"
         )
@@ -513,13 +549,20 @@ def confirm(
     mr_no = str(head["mr_no"])
     mr = (
         db.execute(
-            text("select created_by, department_code, order_no from material_request where no = :m"), {"m": mr_no}
+            text(
+                "select m.created_by, m.requested_by, m.department_code, "
+                "(m.source_kind in ('production_order', 'joiner') or (m.source_kind = 'mrp' and not exists ("
+                "select 1 from material_request_line l join material_requirement q on q.id = l.requirement_id "
+                "where l.mr_no = m.no and q.mrp_run_id is not null))) as external_demand "
+                "from material_request m where m.no = :m"
+            ),
+            {"m": mr_no},
         )
         .mappings()
         .first()
     )
     if mr is not None:
-        _refuse_self(db, actor, mr_no, dict(mr))
+        _refuse_self(db, actor, mr_no, dict(mr), on_behalf)
     _refuse_stale(db, head, lines, as_of)
     _claim(db, head)
     try:
@@ -547,7 +590,7 @@ def _confirmed(
     check_id = int(head["id"])
     mr_no = str(head["mr_no"])
     db.execute(text("select pg_advisory_xact_lock(hashtext('store_check'))"))
-    rows = _open_rows(db, places=None, location=None, only_mr=mr_no)
+    rows = _open_rows(db, places=None, location=None, only_mr=mr_no, today=as_of)
     wanted_ids = {int(line["mr_line_id"]) for line in lines}
     rows = [r for r in rows if r["id"] in wanted_ids]
     planned = {p.row["id"]: p for p in _snapshot(db, actor, rows, as_of)}
@@ -571,7 +614,7 @@ def _confirmed(
     if moved:
         db.execute(text("update stock_check set status = 'superseded' where id = :i"), {"i": check_id})
         db.commit()
-        fresh = propose(db, actor, tenant=tenant, today=as_of, trigger="event", only_mr=mr_no)
+        fresh = propose(db, actor, tenant=tenant, today=as_of, trigger="event", only_mr=mr_no, submit=head["submit_after"])
         raise Stale(
             f"the stock changed since {head['no']} was proposed ({', '.join(sorted(set(moved)))}): "
             f"{fresh.checks[0]['no'] if fresh.checks else 'a fresh check'} is ready to look at"
@@ -587,7 +630,7 @@ def _confirmed(
         actor,
         tenant=tenant,
         today=as_of,
-        submit=submit_setting,
+        submit=False,
         places=places,
         only_mr=mr_no,
         caps=caps or None,
@@ -595,7 +638,9 @@ def _confirmed(
         automatic=head["trigger"] != "manual",
     )
     taken = {ln.item_code: ln.reserved_now for ln in (result.requests[0].lines if result.requests else [])}
-    requests_made = [checked.request.no for checked in result.requests if checked.request is not None]
+    new_requests = {req.no for req in result.purchase_requests if req.no is not None}
+    combined_requests = {no for checked in result.requests for no in checked.combined.values()}
+    requests_made = sorted(new_requests | combined_requests)
     pegged = _pegs(db, actor, mr_no, {line_id: p for line_id, p in planned.items()}, as_of)
     status = "corrected" if any(line["counted_qty"] is not None for line in lines) else "confirmed"
     db.execute(
@@ -618,11 +663,23 @@ def _confirmed(
         },
     )
     db.commit()
+    submission_errors: dict[str, str] = {}
+    submitted_requests: dict[str, str] = {}
+    if tenant and submit_setting:
+        now = datetime.combine(as_of, business_now().astimezone(IST).timetz())
+        for no in requests_made:
+            try:
+                submitted_requests[no] = drafts.submit_shortfall(db, tenant, no, audit.SYSTEM, now=now)
+            except (ApprovalError, ApprovalRuleError) as exc:
+                db.rollback()
+                submission_errors[no] = str(exc)
     if status == "corrected":
         ai_jobs.monitor_after(db, head["as_of"], discrepancy=True)
     if tenant and requests_made:
         for no in requests_made:
-            owner = db.execute(text("select owner_code, total_value from request where no = :n"), {"n": no}).first()
+            owner = db.execute(
+                text("select owner_code, total_value from request where no = :n and status = 'draft'"), {"n": no}
+            ).first()
             if owner and owner[0]:
                 user_id = notifications.login_of(db, tenant, str(owner[0]))
                 if user_id:
@@ -640,6 +697,8 @@ def _confirmed(
         "check": head["no"],
         "status": status,
         "requests": requests_made,
+        "submitted_requests": submitted_requests,
+        "submission_errors": submission_errors,
         "set_aside": {k: str(v) for k, v in taken.items() if v},
         **({"on_behalf_of": on_behalf} if on_behalf else {}),
         "incoming_pegged": {k: str(v) for k, v in pegged.items() if v},

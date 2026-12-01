@@ -604,7 +604,7 @@ def _record_mail_answer(
     except confirmation.ConfirmationError:
         db.rollback()
         return None
-    status = "task" if result["status"] in ("declined", "to_buyer") else "applied"
+    status = "task" if result["status"] in ("declined", "to_buyer", "to_purchase_manager") else "applied"
     if kind == "partial_dispatch" and reading.qty is not None:
         _note_dispatch(db, tenant, order, reading, mail, as_of, whole=False)
     return Handled(status, kind, "Supplier answer recorded.", result["task_id"])

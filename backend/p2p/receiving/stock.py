@@ -182,12 +182,13 @@ def stock_levels(db: Session, *, location: str | None = None, item: str | None =
                 blocked=quality.get((r["item_code"], r["location_code"], "blocked"), Decimal(0)),
                 holds=int(quality.get((r["item_code"], r["location_code"], "holds"), 0)),
                 status=rules.stock_status(
-                    r["on_hand"] - reserved,
+                    r["on_hand"],
                     on_order - for_requests,
                     policy=r["policy"],
                     reorder_point=r["reorder_point"],
                     safety_stock=r["safety_stock"],
                     max_qty=r["max_qty"],
+                    reserved=reserved,
                 ),
             )
         )

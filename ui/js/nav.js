@@ -42,14 +42,14 @@ const Nav = {
       ["holds", "Quality Holds", "returns", { needs: "stock.view", control: '[data-tabs="returnTabs"][data-tab="holds"]' }],
     ] },
     { key: "purchasing-workbench", label: "Purchasing Workbench", icon: "briefcase", roles: ["buyer"], tabs: [
+      ["requisitions", "Requisitions to Source", "requisitions", { control: '#reqTabs [data-tab="approved"]' }],
+      ["rfqs", "RFQs & Quotations"],
+      ["purchase-orders", "Purchase Orders"],
       ["exceptions", "Automated Purchasing Exceptions", "exceptions", { needs: "rfq.create po.create po.send", kinds: [
         "supplier", "order", "consolidated_source", "late_supply", "demand", "rfq_no_response",
         "quote_sender_check", "quote_expired", "path_case", "po_ack_overdue", "supplier_ack_confirm",
         "supplier_sender_check", "receipt_excess", "po_late",
       ] }],
-      ["requisitions", "Requisitions to Source", "requisitions", { control: '#reqTabs [data-tab="approved"]' }],
-      ["rfqs", "RFQs & Quotations"],
-      ["purchase-orders", "Purchase Orders"],
       ["automated-report", "Automated Purchasing Report", "automated-report", { needs: "rfq.create po.create po.send" }],
     ] },
     { key: "supplier-management", label: "Supplier Management", icon: "building-store", roles: ["buyer"], tabs: [
@@ -65,6 +65,14 @@ const Nav = {
     ] },
     { key: "procurement-overview", label: "Procurement Overview", icon: "radar-2", roles: ["plant_head", "director"], tabs: [
       ["procurement-overview", "Procurement Overview"],
+      ["stock", "Plant Stock", "plant-stock", { roles: ["plant_head"], needs: "plant_operations.view" }],
+      ["inbound", "Inbound Deliveries", "plant-inbound", { roles: ["plant_head"], needs: "plant_operations.view" }],
+    ] },
+    { key: "reports", label: "Reports", icon: "chart-bar", roles: ["plant_head", "purchase_manager", "director"], tabs: [
+      ["spend", "Spend", "report-spend"],
+      ["savings", "Savings", "report-savings"],
+      ["supplier-performance", "Supplier Performance", "report-supplier-performance"],
+      ["cycle-times", "Cycle Times", "report-cycle-times"],
     ] },
     { key: "invoices", label: "Invoices", icon: "file-invoice", roles: ["ap"], tabs: [
       ["invoices", "Invoices"],
@@ -73,8 +81,9 @@ const Nav = {
       ["grni", "GRNI Reconciliation", "reconciliation", { roles: ["ap"], needs: "invoice.view", section: "grni" }],
       ["bank", "Bank Lines", "reconciliation", { roles: ["finance"], needs: "payment.view payment.propose", section: "bank" }],
       ["supplier-statements", "Supplier Statements", "reconciliation", { section: "statements", sections: [
-        ["statements", "Supplier Statements"], ["trace", "Order trace"], ["msme", "Small suppliers"], ["grni", "Received not invoiced"],
+        ["statements", "Supplier Statements"], ["msme", "Small suppliers"], ["grni", "Received not invoiced"],
       ] }],
+      ["trace", "Order Trace", "reconciliation", { needs: "track.view", section: "trace" }],
       ["gstr2b", "GSTR-2B Reconciliation", "close", { roles: ["ap"], needs: "gst.reconcile", section: "gst" }],
     ] },
     { key: "payments", label: "Payments", icon: "credit-card", roles: ["finance"], tabs: [
@@ -94,6 +103,7 @@ const Nav = {
         ["month", "Month-end close"], ["prices", "Price variance and savings"],
       ] }],
       ["order-closure", "Order Closure", "close", { section: "orders" }],
+      ["commitments", "Open PO Commitments", "po-commitments", { needs: "commitments.view" }],
     ] },
     { key: "configuration", label: "Configuration", icon: "settings", roles: ["admin"], tabs: [
       ["settings", "Company Settings", "settings", { section: "company", sections: [
@@ -156,9 +166,10 @@ const Nav = {
     };
     return this.menus.flatMap((menu) => {
       if (menu.key === "service-confirmations" && !this.openServices) return [];
+      if (menu.key === "reports" && (!holdsRole(menu.roles) || !this.permits("reports.view"))) return [];
       if (!holdsRole(menu.roles) && !(customRole && menu.key !== "procurement-overview" && this.permits(menuGrant[menu.key]))) return [];
       const tabs = this.tabs(menu).filter((tab) => (
-        (holdsRole(tab.roles) || (customRole && this.permits(tab.needs))) &&
+        (holdsRole(tab.roles) || (customRole && menu.key !== "procurement-overview" && this.permits(tab.needs))) &&
         this.permits(tab.needs) && (tab.route !== "help" || this.permits(menuGrant.configuration))
       ));
       if (menu.key === "approvals" && !this.permits(menuGrant.approvals)) return [];

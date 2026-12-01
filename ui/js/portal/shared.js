@@ -16,11 +16,12 @@ const PortalUI = {
   },
 
   date(value, time = false) {
+    if (!time) return UI.date(value);
     if (!value) return "—";
     const date = new Date(value);
     if (Number.isNaN(date.getTime())) return "—";
     const format = { timeZone: "Asia/Kolkata", day: "numeric", month: "short", year: "numeric" };
-    if (time) Object.assign(format, { hour: "numeric", minute: "2-digit", timeZoneName: "short" });
+    Object.assign(format, { hour: "numeric", minute: "2-digit", timeZoneName: "short" });
     return new Intl.DateTimeFormat("en-IN", format).format(date);
   },
 
@@ -29,19 +30,22 @@ const PortalUI = {
     if (!match) return "—";
     const [, sign, whole, part = ""] = match;
     const grouped = new Intl.NumberFormat("en-IN").format(BigInt(whole));
-    return `${sign}${currency === "INR" ? "₹" : `${currency} `}${grouped}.${part.padEnd(2, "0")}`;
+    const fraction = /[1-9]/.test(whole + part) ? "." + part.padEnd(2, "0") : "";
+    return `${fraction && sign ? "−" : ""}${currency === "INR" ? "₹" : `${currency} `}${grouped}${fraction}`;
   },
 
   text(value) { return value === null || value === undefined || value === "" ? "—" : escapeHtml(value); },
 
-  heading(title, description = "") {
-    return `<div class="page-header"><h1 tabindex="-1">${escapeHtml(title)}</h1>${description ? `<p>${escapeHtml(description)}</p>` : ""}</div>`;
+  heading(title) {
+    return `<div class="page-header"><h1 tabindex="-1">${escapeHtml(title)}</h1></div>`;
   },
 
   table(headings, rows) {
+    const figures = /^(Quantity|Unit price|Price before GST|Quoted unit price|Paid on this invoice|Transfer amount|TDS on transfer|Invoice value|Net paid)$/;
+    const num = headings.map((heading) => figures.test(heading) ? ' class="num"' : "");
     return `<div class="table-wrap portal-table"><table class="data-table">
-      <thead><tr>${headings.map((heading) => `<th scope="col">${escapeHtml(heading)}</th>`).join("")}</tr></thead>
-      <tbody>${rows.map((row) => `<tr>${row.map((value, i) => `<td data-label="${escapeHtml(headings[i])}">${value}</td>`).join("")}</tr>`).join("")}</tbody>
+      <thead><tr>${headings.map((heading, i) => `<th scope="col"${num[i]}>${escapeHtml(heading)}</th>`).join("")}</tr></thead>
+      <tbody>${rows.map((row) => `<tr>${row.map((value, i) => `<td${num[i]} data-label="${escapeHtml(headings[i])}">${value}</td>`).join("")}</tr>`).join("")}</tbody>
     </table></div>`;
   },
 

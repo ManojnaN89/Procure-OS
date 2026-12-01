@@ -146,5 +146,44 @@ def test_another_company_is_never_in_this_chain(apex: Apex) -> None:
     assert client.get("/api/trace/plan").status_code == 401
 
 
+def test_given_a_sent_rfq_when_mrp_and_stock_are_rechecked_then_the_plan_keeps_its_completed_path(apex: Apex) -> None:
+    plan = _plan(apex)
+    check_id = _id(apex, plan["check_no"])
+    (request_no,) = stock_check.confirm(apex.db, user(apex.uid("store")), check_id, tenant=apex.slug)["requests"]
+    assert plan_tracker.chain(apex.db, "request", request_no)["stage"] == "request"
+
+    apex.db.execute(text("update request set status = 'approved' where no = :n"), {"n": request_no})
+    apex.db.execute(
+        text("insert into rfq (no, request_no, due_date, status) values ('RFQ-TRACE', :n, '2026-12-07', 'sent')"),
+        {"n": request_no},
+    )
+    apex.db.execute(
+        text(
+            "insert into stock_check (no, mr_no, as_of, trigger) "
+            "select 'SC-TRACE-NEW', mr_no, as_of, 'event' from stock_check where id = :id"
+        ),
+        {"id": check_id},
+    )
+    newer_run = apex.db.execute(text("insert into mrp_run (no) values ('MRP-TRACE-NEW') returning id")).scalar_one()
+    apex.db.execute(
+        text(
+            "insert into mrp_line (run_id, line_no, item_code, level, pegged_order_no, need_date, gross, net, "
+            "planned_qty, uom, order_by) select :r, l.line_no, l.item_code, l.level, l.pegged_order_no, l.need_date, "
+            "l.gross, l.net, l.planned_qty, l.uom, l.order_by from mrp_line l join mrp_run r on r.id = l.run_id "
+            "where r.no = :previous"
+        ),
+        {"r": newer_run, "previous": plan["run_no"]},
+    )
+
+    (line,) = plan_tracker.lines(apex.db, plan_no=plan["plan_no"])
+    trace = plan_tracker.chain(apex.db, "request", request_no)
+
+    assert line["stage"] == trace["stage"] == "done"
+    assert all(stage["state"] == "done" for stage in line["stages"])
+    assert trace["rows"][2]["no"] == plan["check_no"]
+    assert trace["rows"][-1]["no"] == "RFQ-TRACE"
+    apex.db.rollback()
+
+
 def _id(apex: Apex, no: str) -> int:
     return int(apex.db.execute(text("select id from stock_check where no = :n"), {"n": no}).scalar_one())

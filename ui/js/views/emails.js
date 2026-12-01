@@ -5,8 +5,7 @@
  */
 const EmailsView = {
   when(iso) {
-    if (!iso) return "—";
-    return new Date(iso).toLocaleString(AppConfig.currencyLocale, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+    return iso ? UI.dateTime(iso) : "";
   },
 
   /** The text of an email as text, with every web address made a link that opens in a new tab. */
@@ -21,7 +20,6 @@ const EmailsView = {
     container.innerHTML = `
       <div class="page-header">
         <h1>Emails</h1>
-        <p>The emails sent to this user, newest first. Development only: read from Mailpit.</p>
       </div>
       <div class="panel" id="mailBody" hidden></div>
       <div class="table-wrap" id="mailList"><div class="empty-state">Loading…</div></div>`;

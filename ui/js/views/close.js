@@ -16,9 +16,6 @@ const CloseView = {
     ["prices", "Price variance and savings"],
   ],
 
-  purpose(text) {
-    return `<p class="cx-step-sub">${this.esc(text)}</p>`;
-  },
 
   tile({ label, value, sub = "", filter, tone = "", active = false }) {
     const selected = active ? "background:var(--color-primary-soft);box-shadow:inset 0 0 0 1px var(--color-primary);" : "";
@@ -42,7 +39,7 @@ const CloseView = {
 
   filterStatus(shown, total) {
     if (!total) return "";
-    const text = shown === total ? plural(total, "row") : `Showing ${plural(shown, "row")} of ${plural(total, "row")}`;
+    const text = shown === total ? plural(total, "row") : `${plural(shown, "row")} shown ? ${total} total`;
     return `<p class="cell-muted" data-filter-status style="margin:var(--space-2) 0 0;">${this.esc(text)}.</p>`;
   },
 
@@ -73,7 +70,7 @@ const CloseView = {
     root.querySelectorAll("[data-filter-table]").forEach((table) => { table.hidden = shown === 0; });
     root.querySelectorAll("[data-filter-empty]").forEach((empty) => { empty.hidden = shown > 0; });
     const status = root.querySelector("[data-filter-status]");
-    if (status) status.textContent = counted.length ? `${countedShown === counted.length ? plural(counted.length, "row") : `Showing ${plural(countedShown, "row")} of ${plural(counted.length, "row")}`}.` : "";
+    if (status) status.textContent = counted.length ? `${countedShown === counted.length ? plural(counted.length, "row") : `${plural(countedShown, "row")} shown ? ${counted.length} total`}.` : "";
   },
 
   supplierOptions(selected = "") {
@@ -97,7 +94,7 @@ const CloseView = {
   async render(container, { workSection } = {}) {
     container.innerHTML = `
       <div class="page-header page-header-row">
-        <div><h1>Close</h1><p>Close order balances, freeze the month, lock budgets, compare the 2B, and keep price measures apart</p></div>
+        <div><h1>Period Close</h1></div>
       </div>
       ${workSection ? "" : `<div class="tabs" id="closeTabs" role="tablist" aria-label="Close jobs">${this.TABS.map(([key, label], index) => `<button type="button" class="tab${index === 0 ? " active" : ""}" id="closeTab-${key}" data-tab="${key}" role="tab" aria-selected="${index === 0 ? "true" : "false"}" aria-controls="closeBody">${label}</button>`).join("")}</div>`}
       <div id="closeBody"${workSection ? "" : ' role="tabpanel" aria-labelledby="closeTab-orders"'}>${UI.loadingState(4, "Loading close…")}</div>`;
@@ -143,7 +140,7 @@ const CloseView = {
   },
 
   money(value) {
-    return value == null ? "—" : formatCurrency(value);
+    return value == null ? "—" : UI.money(value);
   },
 
   // ---------------------------------------------------------------- order closure
@@ -164,17 +161,17 @@ const CloseView = {
     }
     const count = (status) => closable.filter((row) => row.status === status).length;
     const tiles = this.tiles([
-      { label: "All reviewable orders", value: closable.length, sub: "with a supplier", filter: "all", active: true },
-      { label: "With supplier", value: count("sent") + count("acknowledged"), sub: "not received yet", filter: "with_supplier" },
-      { label: "Part received", value: count("part_received"), sub: "a balance remains", filter: "part_received", tone: count("part_received") ? "warning" : "" },
-      { label: "Received", value: count("received"), sub: "supply complete", filter: "received" },
-      { label: "Closed", value: count("closed"), sub: "nothing left to close", filter: "closed" },
+      { label: "All reviewable orders", value: closable.length, filter: "all", active: true },
+      { label: "With supplier", value: count("sent") + count("acknowledged"), filter: "with_supplier" },
+      { label: "Part received", value: count("part_received"), filter: "part_received", tone: count("part_received") ? "warning" : "" },
+      { label: "Received", value: count("received"), filter: "received" },
+      { label: "Closed", value: count("closed"), filter: "closed" },
     ], "Filter orders for closure");
-    body.innerHTML = `${tiles}${this.filterStatus(closable.length, closable.length)}<section class="card" style="margin-top:var(--space-3);" data-filter-table><div class="card-head"><div><h2 class="card-title">Order closure</h2><p class="card-sub">Select an order to see supply, money and any balance still to close</p></div></div>
-      <div class="card-body">${this.purpose("Review supply and money side by side, then close only the quantity that will not arrive.")}</div>
+    body.innerHTML = `${tiles}${this.filterStatus(closable.length, closable.length)}<section class="card" style="margin-top:var(--space-3);" data-filter-table><div class="card-head"><div><h2 class="card-title">Order Closure</h2></div></div>
+
       <div class="table-wrap"><table class="data-table"><thead><tr><th></th><th>Order</th><th>Supplier</th><th>Amount</th><th>Status</th></tr></thead>
       <tbody>${closable.map((row) => `<tr data-filter-row data-filter-primary data-filter-value="${["sent", "acknowledged"].includes(row.status) ? "with_supplier" : row.status}"><td><input type="radio" name="closeOrder" value="${this.esc(row.id)}" aria-label="Review ${this.esc(row.id)}"></td>
-        <td><a class="doc-no" href="#/purchase-orders/${encodeURIComponent(row.id)}">${this.esc(row.id)}</a></td><td>${this.esc(row.supplier)}</td><td>${formatCurrency(row.total || row.amount)}</td><td>${statusBadge(row.status)}</td></tr>`).join("")}</tbody></table></div></section>
+        <td><a class="doc-no" href="#/purchase-orders/${encodeURIComponent(row.id)}">${this.esc(row.id)}</a></td><td>${this.esc(row.supplier)}</td><td>${UI.money(row.total || row.amount)}</td><td>${statusBadge(row.status)}</td></tr>`).join("")}</tbody></table></div></section>
       <div data-filter-empty hidden>${UI.emptyState({ title: "No orders in this view", text: "Choose All reviewable orders to see every order.", compact: true })}</div>
       <div id="closureDetail"></div><div id="closureAction"></div>`;
     body.querySelectorAll('input[name="closeOrder"]').forEach((input) => {
@@ -214,18 +211,18 @@ const CloseView = {
   closureDocument(order) {
     const closure = order.closure || {};
     const stages = [
-      { name: "Supply complete", meta: closure.supply_done ? formatDate(closure.supply_done_on) : "still open", state: closure.supply_done ? "done" : "waiting", current: !closure.supply_done },
+      { name: "Supply complete", meta: closure.supply_done ? UI.date(closure.supply_done_on) : "still open", state: closure.supply_done ? "done" : "waiting", current: !closure.supply_done },
       { name: "Money settled", meta: closure.settled ? "settled" : closure.blockers && closure.blockers.length ? `${plural(closure.blockers.length, "blocker")}` : "waiting", state: closure.settled ? "done" : "waiting", current: closure.supply_done && !closure.settled },
-      { name: "Order closed", meta: order.status === "closed" ? formatDate(order.updated_at || order.sent_at) : "not closed", state: order.status === "closed" ? "done" : "todo" },
+      { name: "Order closed", meta: order.status === "closed" ? UI.date(order.updated_at || order.sent_at) : "not closed", state: order.status === "closed" ? "done" : "todo" },
     ];
     const blockers = closure.blockers && closure.blockers.length
-      ? `<section class="card" style="margin-top:var(--space-3);"><div class="card-head"><div><h2 class="card-title">What keeps the money open</h2></div></div><div class="card-body"><ul>${closure.blockers.map((row) => `<li>${this.esc(row.words || row.code)}</li>`).join("")}</ul></div></section>`
+      ? `<section class="card" style="margin-top:var(--space-3);"><div class="card-head"><div><h2 class="card-title">What Keeps the Money Open</h2></div></div><div class="card-body"><ul>${closure.blockers.map((row) => `<li>${this.esc(row.words || row.code)}</li>`).join("")}</ul></div></section>`
       : "";
     const history = closure.short_closes && closure.short_closes.length
-      ? `<section class="card" style="margin-top:var(--space-3);"><div class="card-head"><div><h2 class="card-title">Short-close history</h2></div></div><div class="table-wrap"><table class="data-table"><thead><tr><th>Asked</th><th>Lines</th><th>Value</th><th>Risk</th><th>Approver</th><th>Status</th><th>Reason</th></tr></thead><tbody>${closure.short_closes.map((row) => `<tr><td>${formatDate(row.asked_at)}</td><td>${this.esc(Array.isArray(row.lines) ? row.lines.map((line) => line.line).join(", ") : row.lines)}</td><td>${formatCurrency(row.value)}</td><td>${this.esc(row.risk)}</td><td>${this.esc(row.approver || "—")}</td><td>${statusBadge(row.status)}</td><td>${this.esc(row.reason)}</td></tr>`).join("")}</tbody></table></div></section>`
+      ? `<section class="card" style="margin-top:var(--space-3);"><div class="card-head"><div><h2 class="card-title">Short-Close History</h2></div></div><div class="table-wrap"><table class="data-table"><thead><tr><th>Asked</th><th>Lines</th><th>Value</th><th>Risk</th><th>Approver</th><th>Status</th><th>Reason</th></tr></thead><tbody>${closure.short_closes.map((row) => `<tr><td>${UI.date(row.asked_at)}</td><td>${this.esc(Array.isArray(row.lines) ? row.lines.map((line) => line.line).join(", ") : row.lines)}</td><td>${UI.money(row.value)}</td><td>${this.esc(row.risk)}</td><td>${this.esc(row.approver || "—")}</td><td>${statusBadge(row.status)}</td><td>${this.esc(row.reason)}</td></tr>`).join("")}</tbody></table></div></section>`
       : "";
     return `${UI.stageStrip({ stages, note: closure.settled ? "Supply is complete and the API reports the money settled." : "The order closes only when both supply and money are complete.", label: `Two-track closure for ${order.id}` })}
-      <section class="card"><div class="card-head"><div><h2 class="card-title"><a class="doc-no" href="#/purchase-orders/${encodeURIComponent(order.id)}">${this.esc(order.id)}</a> · ${this.esc(order.supplier)}</h2><p class="card-sub">${formatCurrency(order.total)} · ${this.esc(order.status.replace(/_/g, " "))}</p></div></div>
+      <section class="card"><div class="card-head"><div><h2 class="card-title"><a class="doc-no" href="#/purchase-orders/${encodeURIComponent(order.id)}">${this.esc(order.id)}</a> · ${this.esc(order.supplier)}</h2><p class="card-sub">${UI.money(order.total)} · ${this.esc(order.status.replace(/_/g, " "))}</p></div></div>
         <div class="table-wrap"><table class="data-table"><thead><tr><th>Line</th><th>Item</th><th>Ordered</th><th>Received</th><th>Line status</th><th></th></tr></thead><tbody>${order.lines.map((line) => `<tr><td>${this.esc(line.line_no)}</td><td>${this.esc(line.name)}<div class="cell-muted doc-no">${this.esc(line.item_code || "")}</div></td><td>${this.esc(formatQty(line.qty))} ${this.esc(line.uom)}</td><td>${this.esc(formatQty(line.received_qty))}</td><td>${statusBadge(line.status)}</td><td>${this.closureControls && this.closureControls.can_close_balance && ["open", "part_received", "short_closed"].includes(line.status) ? `<label class="field-label"><input type="checkbox" class="close-line" value="${this.esc(line.line_no)}"> Close balance</label>` : ""}</td></tr>`).join("")}</tbody></table></div></section>${blockers}${history}`;
   },
 
@@ -264,7 +261,7 @@ const CloseView = {
     const lines = preview.lines.map((line) => line.line);
     box.innerHTML = `${UI.callout(preview.risk === "high" ? "warning" : "info", preview.risk === "high" ? "A person must approve this short-close" : "This short-close runs at once", `<p>${this.esc(flags)}</p>`)}
       ${UI.decisionBar({
-        note: `Value ${formatCurrency(preview.value)} · rule ${this.esc(preview.rule.code)} version ${this.esc(preview.rule.version)}${preview.approver ? ` · ${this.esc(preview.approver)} decides` : ""}`,
+        note: `Value ${UI.money(preview.value)} · rule ${this.esc(preview.rule.code)} version ${this.esc(preview.rule.version)}${preview.approver ? ` · ${this.esc(UI.person(preview.approver, preview.approver_name, "The approver"))} decides` : ""}`,
         fields: `<label class="field">Reason for closing the balance<input id="closeBalanceReason" autocomplete="off"></label>`,
         actions: `<button type="button" class="btn btn-primary" id="closeBalanceGo">${preview.risk === "high" ? "Ask to close the balance" : "Close the balance"}</button>`,
         label: `Close balances on ${order.id}`,
@@ -284,7 +281,7 @@ const CloseView = {
         return;
       }
       if (result.data.status === "waiting_approval") {
-        UI.toast(`Short-close proposed for ${this.esc(result.data.approver)}.`, "success");
+        UI.toast(`Short-close proposed for ${this.esc(UI.person(result.data.approver, result.data.approver_name, "the approver"))}.`, "success");
       } else {
         UI.toast("Balance closed. The API will close the order when supply and money are both complete.", "success");
       }
@@ -303,8 +300,8 @@ const CloseView = {
   async month(body) {
     // The tab and its cards stay for every role; the periods themselves need payment.view.
     const mayRead = Auth.can("payment.view");
-    body.innerHTML = `<section class="card" style="margin-bottom:var(--space-3);"><div class="card-head"><div><h2 class="card-title">Financial year</h2><p class="card-sub">Choose the year whose months you want to review</p></div></div>
-      <div class="card-body">${this.purpose("Freeze received-not-invoiced and the accounts export for a month, with its budget lock and adjustments beside it.")}${mayRead ? UI.decisionBar({ fields: `<label class="field">Financial year<input id="closeFy" value="${this.currentFy()}" autocomplete="off"></label>`, actions: `<button type="button" class="btn" id="closeLoad">Show the months</button>`, label: "Load close periods" }) : this.withheld("Month-end close is not shown to your role: finance and close roles can read the periods and close a month.")}</div></section>
+    body.innerHTML = `<section class="card" style="margin-bottom:var(--space-3);"><div class="card-head"><div><h2 class="card-title">Financial Year</h2></div></div>
+      <div class="card-body">${mayRead ? UI.decisionBar({ fields: `<label class="field">Financial year<input id="closeFy" value="${this.currentFy()}" autocomplete="off"></label>`, actions: `<button type="button" class="btn" id="closeLoad">Show the months</button>`, label: "Load close periods" }) : this.withheld("Month-end close is not shown to your role: finance and close roles can read the periods and close a month.")}</div></section>
       <div id="closeMonths"></div><div id="closeBudget"></div><div id="closePreview"></div>`;
     if (!mayRead) {
       this.withheldBudgetCard();
@@ -318,7 +315,7 @@ const CloseView = {
   withheldBudgetCard() {
     const box = document.getElementById("closeBudget");
     if (!box) return;
-    box.innerHTML = `<section class="card" style="margin-top:var(--space-3);"><div class="card-head"><div><h2 class="card-title">Budget month locks and adjustments</h2><p class="card-sub">Month-end close locks the same budget period. This card keeps the lock history, year-end carry-forward and adjustment proposals together.</p></div></div>
+    box.innerHTML = `<section class="card" style="margin-top:var(--space-3);"><div class="card-head"><div><h2 class="card-title">Budget Month Locks and Adjustments</h2></div></div>
       <div class="card-body">${this.withheld("Only finance and close roles read the lock history; a second finance person approves an adjustment.")}</div></section>`;
   },
 
@@ -336,15 +333,15 @@ const CloseView = {
       const count = (status) => periods.filter((period) => period.status === status).length;
       const tiles = this.tiles([
         { label: "All months", value: periods.length, sub: `FY ${this.esc(payload.fy)}`, filter: "all", active: true },
-        { label: "Open", value: count("open"), sub: "month ended, not yet locked", filter: "open", tone: count("open") ? "warning" : "" },
-        { label: "Locked", value: count("locked"), sub: "budget locked, accounts not closed", filter: "locked" },
-        { label: "Future", value: count("future"), sub: "month not ended", filter: "future" },
-        { label: "Closed", value: count("closed"), sub: "accounts closed", filter: "closed" },
+        { label: "Open", value: count("open"), filter: "open", tone: count("open") ? "warning" : "" },
+        { label: "Locked", value: count("locked"), filter: "locked" },
+        { label: "Future", value: count("future"), filter: "future" },
+        { label: "Closed", value: count("closed"), filter: "closed" },
       ], "Filter close periods");
       const detail = (period) => period.status === "locked" && period.locked_by
         ? `<div class="cell-muted">Budget locked by ${this.esc(period.locked_by_name || "a colleague")}${period.reason ? ` · ${this.esc(period.reason)}` : ""}</div>`
-        : period.status === "closed" && period.grni_total ? `<div class="cell-muted">GRNI ${formatCurrency(period.grni_total)}</div>` : "";
-      box.innerHTML = `${tiles}${this.filterStatus(periods.length, periods.length)}${periods.length ? `<section class="card" style="margin-top:var(--space-3);" data-filter-table><div class="table-wrap"><table class="data-table"><thead><tr><th>Month</th><th>State</th><th>Received not invoiced</th><th></th></tr></thead><tbody>${periods.map((period) => `<tr data-filter-row data-filter-primary data-filter-value="${this.esc(period.status)}"><td>${this.esc(period.label)}</td><td>${statusBadge(period.status)}${detail(period)}</td><td>${period.grni_total ? formatCurrency(period.grni_total) : "—"}</td><td><button type="button" class="btn btn-sm" data-preview="${this.esc(period.period)}">Preview</button></td></tr>`).join("")}</tbody></table></div></section><div data-filter-empty hidden>${UI.emptyState({ title: "No months in this view", text: "Choose All months to see the financial year.", compact: true })}</div>` : UI.emptyState({ title: "No close periods for this financial year", text: "Check the year and try again.", icon: "ti-calendar" })}`;
+        : period.status === "closed" && period.grni_total ? `<div class="cell-muted">GRNI ${UI.money(period.grni_total)}</div>` : "";
+      box.innerHTML = `${tiles}${this.filterStatus(periods.length, periods.length)}${periods.length ? `<section class="card" style="margin-top:var(--space-3);" data-filter-table><div class="table-wrap"><table class="data-table"><thead><tr><th>Month</th><th>State</th><th>Received not invoiced</th><th></th></tr></thead><tbody>${periods.map((period) => `<tr data-filter-row data-filter-primary data-filter-value="${this.esc(period.status)}"><td>${this.esc(period.label)}</td><td>${statusBadge(period.status)}${detail(period)}</td><td>${UI.money(period.grni_total)}</td><td><button type="button" class="btn btn-sm" data-preview="${this.esc(period.period)}">Preview</button></td></tr>`).join("")}</tbody></table></div></section><div data-filter-empty hidden>${UI.emptyState({ title: "No months in this view", text: "Choose All months to see the financial year.", compact: true })}</div>` : UI.emptyState({ title: "No close periods for this financial year", text: "Check the year and try again.", icon: "ti-calendar" })}`;
       box.querySelectorAll("[data-preview]").forEach((button) => button.addEventListener("click", () => this.previewMonth(button.dataset.preview)));
       this.wireFilters(box);
       this.renderBudgetPeriods(payload);
@@ -374,7 +371,7 @@ const CloseView = {
     if (manage && lock) actions.push(`<label class="field">Reason for locking ${this.esc(lock.label)}<input id="budgetLockReason" autocomplete="off"></label><button type="button" class="btn btn-sm" id="budgetLockGo">Lock ${this.esc(lock.label)}</button>`);
     if (manage && payload.can_close) actions.push(`<button type="button" class="btn btn-sm" id="budgetYearClose">Close FY ${this.esc(payload.fy)}</button>`);
     if (manage) actions.push(`<button type="button" class="btn btn-sm" id="budgetAdjustOpen">Adjust a budget</button>`);
-    box.innerHTML = `<section class="card" style="margin-top:var(--space-3);"><div class="card-head"><div><h2 class="card-title">Budget month locks and adjustments</h2><p class="card-sub">Month-end close locks the same budget period. This card keeps the lock history, year-end carry-forward and adjustment proposals together.</p></div></div>
+    box.innerHTML = `<section class="card" style="margin-top:var(--space-3);"><div class="card-head"><div><h2 class="card-title">Budget Month Locks and Adjustments</h2></div></div>
       <div class="card-body">
         <p class="cell-muted">FY ${this.esc(payload.fy)} · ${this.esc(plural(closed, "closed month"))} · ${this.esc(plural(locked, "legacy lock"))} · ${payload.year_closed ? "year closed" : "year open"}</p>
         <div class="filter-bar" style="margin-top:var(--space-2);">${badges}</div>
@@ -422,7 +419,7 @@ const CloseView = {
       try {
         const result = await API.postJSON(`/api/budgets/years/${encodeURIComponent(payload.fy)}/close`, { note: "" });
         if (!result.ok) { fail("budgetLockNote", result, "The year was not closed."); return; }
-        UI.toast(`FY ${result.data.fy} closed; ${formatCurrency(result.data.carried_total)} carried into the new year.`, "success");
+        UI.toast(`FY ${result.data.fy} closed; ${UI.money(result.data.carried_total)} carried into the new year.`, "success");
         this.loadMonths();
       } catch {
         this.note("budgetLockNote", "The year was not closed. Reload the page to try again.");
@@ -476,11 +473,10 @@ const CloseView = {
     this.monthPreview = preview;
     const warnings = preview.warnings || [];
     const blocking = preview.blocking || [];
-    box.innerHTML = `<section class="card"><div class="card-head"><div><h2 class="card-title">${this.esc(preview.label)}</h2><p class="card-sub">${statusBadge(preview.status)} · received not invoiced ${preview.grni_total ? formatCurrency(preview.grni_total) : "not frozen yet"}</p></div></div>
+    box.innerHTML = `<section class="card"><div class="card-head"><div><h2 class="card-title">${this.esc(preview.label)}</h2><p class="card-sub">${statusBadge(preview.status)} · received not invoiced ${UI.money(preview.grni_total)}</p></div></div>
       <div class="card-body">
         ${blocking.length ? UI.callout("warning", "This month cannot be closed", `<ul>${blocking.map((row) => `<li>${this.esc(row)}</li>`).join("")}</ul>`) : ""}
-        ${warnings.length ? UI.callout("info", "Warnings to read before closing", `<ul>${warnings.map((row) => `<li>${this.esc(row.words)}${row.amount ? ` (${formatCurrency(row.amount)})` : ""}${row.link ? ` <a href="${this.esc(row.link)}">Open</a>` : ""}</li>`).join("")}</ul>`) : ""}
-        <p class="cell-muted">Closing records the price measures, freezes received-not-invoiced, stores the final export and locks the month.</p>
+        ${warnings.length ? UI.callout("info", "Warnings to read before closing", `<ul>${warnings.map((row) => `<li>${this.esc(row.words)}${row.amount ? ` (${UI.money(row.amount)})` : ""}${row.link ? ` <a href="${this.esc(row.link)}">Open</a>` : ""}</li>`).join("")}</ul>`) : ""}
       </div>
       ${this.monthDecisionBar(preview)}
       <div id="monthGrni"></div><div id="monthNote" class="card-body field-error" role="alert"></div></section>`;
@@ -499,7 +495,7 @@ const CloseView = {
     if (mayClose) actions.push(`<button type="button" class="btn btn-primary" id="monthCloseGo">Close the month</button>`);
     if (!actions.length) return "";
     return UI.decisionBar({
-      note: preview.status === "closed" ? `Closed by ${this.esc(preview.closed_by || "a close role")} on ${formatDate(preview.closed_at)}.` : preview.status === "locked" ? "This month has a budget lock but no month-end close. It cannot be closed here." : "The close is final. Read the warnings before confirming.",
+      note: preview.status === "closed" ? `Closed by ${this.esc(preview.closed_by || "a close role")} on ${UI.date(preview.closed_at)}.` : preview.status === "locked" ? "This month has a budget lock but no month-end close. It cannot be closed here." : "The close is final. Read the warnings before confirming.",
       fields: mayClose ? `<label class="field">Reason for closing<input id="monthReason" autocomplete="off"></label>` : "",
       actions: actions.join(""),
       label: `Month-end actions for ${preview.period}`,
@@ -535,7 +531,7 @@ const CloseView = {
     if (!box) return;
     try {
       const payload = await API.getJSON(`/api/close/periods/${encodeURIComponent(period)}/grni`);
-      box.innerHTML = `<div class="card-head"><div><h2 class="card-title">Frozen received not invoiced</h2><p class="card-sub">${formatCurrency(payload.total)}</p></div></div><div class="table-wrap"><table class="data-table"><thead><tr><th>Order line</th><th>Item</th><th>Not invoiced</th><th>GL account</th></tr></thead><tbody>${payload.lines.map((line) => `<tr><td><a class="doc-no" href="#/purchase-orders/${encodeURIComponent(line.po_no)}">${this.esc(line.po_no)}</a> / ${this.esc(line.line_no)}</td><td>${this.esc(line.item_code)}</td><td>${formatCurrency(line.value)}</td><td>${this.esc(line.gl_code)}</td></tr>`).join("")}</tbody></table></div>`;
+      box.innerHTML = `<div class="card-head"><div><h2 class="card-title">Frozen Received Not Invoiced</h2><p class="card-sub">${UI.money(payload.total)}</p></div></div><div class="table-wrap"><table class="data-table"><thead><tr><th>Order line</th><th>Item</th><th>Not invoiced</th><th>GL account</th></tr></thead><tbody>${payload.lines.map((line) => `<tr><td><a class="doc-no" href="#/purchase-orders/${encodeURIComponent(line.po_no)}">${this.esc(line.po_no)}</a> / ${this.esc(line.line_no)}</td><td>${this.esc(line.item_code)}</td><td>${UI.money(line.value)}</td><td>${this.esc(line.gl_code)}</td></tr>`).join("")}</tbody></table></div>`;
     } catch {
       box.innerHTML = UI.errorState({ title: "The frozen GRNI could not load", text: "Reload the page to try again." });
     }
@@ -575,12 +571,12 @@ const CloseView = {
           actions: `<button type="button" class="btn" id="gstTemplate">CSV template</button><button type="button" class="btn btn-primary" id="gstGo">Upload and compare</button>`,
           label: "GSTR-2B upload",
         })
-        : `<p class="cell-muted">Your role can read comparisons but cannot upload a portal file.</p>`;
-    body.innerHTML = `<section class="card" style="margin-bottom:var(--space-3);"><div class="card-head"><div><h2 class="card-title">GSTR-2B check</h2><p class="card-sub">Upload the portal JSON or the CSV template. The API compares exact amounts and holds no invoice.</p></div></div>
-      <div class="card-body">${this.purpose("Compare the portal file with the books; a difference is evidence to review, never an invoice hold.")}${upload}</div><div id="gstNote" class="card-body field-error" role="alert"></div></section>
+        : `<p class="cell-muted">Read only.</p>`;
+    body.innerHTML = `<section class="card" style="margin-bottom:var(--space-3);"><div class="card-head"><div><h2 class="card-title">GSTR-2B Check</h2></div></div>
+      <div class="card-body">${upload}</div><div id="gstNote" class="card-body field-error" role="alert"></div></section>
       <div id="gstList"></div><div id="gstResult"></div>`;
     if (!mayRead) {
-      document.getElementById("gstList").innerHTML = `<section class="card" style="margin-top:var(--space-3);"><div class="card-head"><div><h2 class="card-title">Comparisons kept</h2></div></div><div class="card-body">${this.withheld("Only AP and finance roles read the comparisons kept.")}</div></section>`;
+      document.getElementById("gstList").innerHTML = `<section class="card" style="margin-top:var(--space-3);"><div class="card-head"><div><h2 class="card-title">Comparisons Kept</h2></div></div><div class="card-body">${this.withheld("Only AP and finance roles read the comparisons kept.")}</div></section>`;
       return;
     }
     document.getElementById("gstTemplate")?.addEventListener("click", () => this.downloadGstTemplate());
@@ -643,12 +639,12 @@ const CloseView = {
       const matchedCount = (row) => Number((row.outcomes || {}).matched || 0);
       const review = rows.filter((row) => matchedCount(row) < Number(row.documents)).length;
       const tiles = this.tiles([
-        { label: "All comparisons", value: rows.length, sub: "portal files", filter: "all", active: true },
-        { label: "Fully matched", value: rows.length - review, sub: "every document agrees", filter: "matched" },
-        { label: "With differences", value: review, sub: "read the comparison", filter: "differences", tone: review ? "warning" : "" },
+        { label: "All comparisons", value: rows.length, filter: "all", active: true },
+        { label: "Fully matched", value: rows.length - review, filter: "matched" },
+        { label: "With differences", value: review, filter: "differences", tone: review ? "warning" : "" },
       ], "Filter GSTR-2B comparisons");
       const kind = (row) => matchedCount(row) < Number(row.documents) ? "differences" : "matched";
-      box.innerHTML = `${tiles}${this.filterStatus(rows.length, rows.length)}${rows.length ? `<section class="card" style="margin-top:var(--space-3);" data-filter-table><div class="card-head"><div><h2 class="card-title">Comparisons kept</h2></div></div><div class="table-wrap"><table class="data-table"><thead><tr><th>Period</th><th>GSTIN</th><th>Documents</th><th>Outcomes</th><th></th></tr></thead><tbody>${rows.map((row) => `<tr data-filter-row data-filter-primary data-filter-value="${kind(row)}"><td>${this.esc(row.period)}</td><td class="doc-no">${this.esc(row.gstin)}</td><td>${this.esc(row.documents)}</td><td>${Object.entries(row.outcomes || {}).map(([key, count]) => `${this.esc(key.replace(/_/g, " "))} ${this.esc(count)}`).join(", ")}</td><td><button type="button" class="btn btn-sm" data-gst="${this.esc(row.id)}">Open</button></td></tr>`).join("")}</tbody></table></div></section><div data-filter-empty hidden>${UI.emptyState({ title: "No comparisons in this view", text: "Choose All comparisons to see every portal file.", compact: true })}</div>` : UI.emptyState({ title: "No GSTR-2B has been compared yet", icon: "ti-file-invoice", compact: true })}`;
+      box.innerHTML = `${tiles}${this.filterStatus(rows.length, rows.length)}${rows.length ? `<section class="card" style="margin-top:var(--space-3);" data-filter-table><div class="card-head"><div><h2 class="card-title">Comparisons Kept</h2></div></div><div class="table-wrap"><table class="data-table"><thead><tr><th>Period</th><th>GSTIN</th><th>Documents</th><th>Outcomes</th><th></th></tr></thead><tbody>${rows.map((row) => `<tr data-filter-row data-filter-primary data-filter-value="${kind(row)}"><td>${UI.month(row.period)}</td><td class="doc-no">${this.esc(row.gstin)}</td><td>${this.esc(row.documents)}</td><td>${Object.entries(row.outcomes || {}).map(([key, count]) => `${this.esc(key.replace(/_/g, " "))} ${this.esc(count)}`).join(", ")}</td><td><button type="button" class="btn btn-sm" data-gst="${this.esc(row.id)}">Open</button></td></tr>`).join("")}</tbody></table></div></section><div data-filter-empty hidden>${UI.emptyState({ title: "No comparisons in this view", text: "Choose All comparisons to see every portal file.", compact: true })}</div>` : UI.emptyState({ title: "No GSTR-2B has been compared yet", icon: "ti-file-invoice", compact: true })}`;
       box.querySelectorAll("[data-gst]").forEach((button) => button.addEventListener("click", async () => this.showGst(await API.getJSON(`/api/gst/gstr2b/${button.dataset.gst}`))));
       this.wireFilters(box);
     } catch {
@@ -663,13 +659,13 @@ const CloseView = {
     const matched = rows.filter((row) => row.outcome === "matched").length;
     const differences = rows.length - matched;
     const tiles = this.tiles([
-      { label: "All documents", value: rows.length, sub: "in this comparison", filter: "all", active: true },
-      { label: "Matched", value: matched, sub: "portal and books agree", filter: "matched" },
-      { label: "Differences", value: differences, sub: "never holds an invoice", filter: "differences", tone: differences ? "warning" : "" },
+      { label: "All documents", value: rows.length, filter: "all", active: true },
+      { label: "Matched", value: matched, filter: "matched" },
+      { label: "Differences", value: differences, filter: "differences", tone: differences ? "warning" : "" },
     ], "Filter GSTR-2B documents");
-    box.innerHTML = `<section class="card" style="margin-top:var(--space-3);"><div class="card-head"><div><h2 class="card-title">${this.esc(data.period)} · ${this.esc(data.gstin)}</h2><p class="card-sub">Portal figures beside ours; differences never hold an invoice</p></div></div>
+    box.innerHTML = `<section class="card" style="margin-top:var(--space-3);"><div class="card-head"><div><h2 class="card-title">${UI.month(data.period)} · ${this.esc(data.gstin)}</h2></div></div>
       ${tiles}${this.filterStatus(rows.length, rows.length)}
-      ${rows.length ? `<div class="table-wrap" style="margin-top:var(--space-3);" data-filter-table><table class="data-table"><thead><tr><th>Outcome</th><th>Document</th><th>Supplier GSTIN</th><th>Ours</th><th>2B taxable</th><th>Differences</th></tr></thead><tbody>${rows.map((row) => `<tr data-filter-row data-filter-primary data-filter-value="${row.outcome === "matched" ? "matched" : "differences"}"><td>${statusBadge(row.outcome)}</td><td>${this.esc(row.doc_no)}<div class="cell-muted">${this.esc(row.doc_type)} · ${formatDate(row.doc_date)}</div></td><td class="doc-no">${this.esc(row.supplier_gstin)}</td><td>${this.esc(row.our_invoice_no || "—")}</td><td>${formatCurrency(row.taxable)}</td><td>${(row.differences || []).map((difference) => this.esc(difference)).join("; ")}${row.reason ? `<div class="cell-muted">${this.esc(row.reason)}</div>` : ""}</td></tr>`).join("")}</tbody></table></div><div data-filter-empty hidden>${UI.emptyState({ title: "No documents in this view", text: "Choose All documents to see the complete comparison.", compact: true })}</div>` : UI.emptyState({ title: "This comparison has no documents", icon: "ti-file-off" })}</section>`;
+      ${rows.length ? `<div class="table-wrap" style="margin-top:var(--space-3);" data-filter-table><table class="data-table"><thead><tr><th>Outcome</th><th>Document</th><th>Supplier GSTIN</th><th>Ours</th><th>2B taxable</th><th>Differences</th></tr></thead><tbody>${rows.map((row) => `<tr data-filter-row data-filter-primary data-filter-value="${row.outcome === "matched" ? "matched" : "differences"}"><td>${statusBadge(row.outcome)}</td><td>${this.esc(row.doc_no)}<div class="cell-muted">${this.esc(row.doc_type)} · ${UI.date(row.doc_date)}</div></td><td class="doc-no">${this.esc(row.supplier_gstin)}</td><td>${this.esc(row.our_invoice_no || "—")}</td><td>${UI.money(row.taxable)}</td><td>${(row.differences || []).map((difference) => this.esc(difference)).join("; ")}${row.reason ? `<div class="cell-muted">${this.esc(row.reason)}</div>` : ""}</td></tr>`).join("")}</tbody></table></div><div data-filter-empty hidden>${UI.emptyState({ title: "No documents in this view", text: "Choose All documents to see the complete comparison.", compact: true })}</div>` : UI.emptyState({ title: "This comparison has no documents", icon: "ti-file-off" })}</section>`;
     this.wireFilters(box);
   },
 
@@ -678,27 +674,27 @@ const CloseView = {
   async prices(body) {
     // The tab and its two cards stay for every role; the measures need price.view.
     if (!Auth.can("price.view")) {
-      body.innerHTML = `<section class="card" style="margin-bottom:var(--space-3);"><div class="card-head"><div><h2 class="card-title">Price variance and savings</h2><p class="card-sub">Each measure keeps its own reference and total. They are never added together.</p></div></div>
-        <div class="card-body">${this.purpose("Choose one measure to see its own reference and lines; a standard price is proposed separately.")}${this.withheld("Price measures are not shown to your role: buying and close roles can read each measure separately.")}</div></section>
-        <section class="card" style="margin-top:var(--space-3);"><div class="card-head"><div><h2 class="card-title">Standard price versions</h2><p class="card-sub">A new price is a proposal for a second person</p></div></div>
+      body.innerHTML = `<section class="card" style="margin-bottom:var(--space-3);"><div class="card-head"><div><h2 class="card-title">Price Variance and Savings</h2></div></div>
+        <div class="card-body">${this.withheld("Price measures are not shown to your role: buying and close roles can read each measure separately.")}</div></section>
+        <section class="card" style="margin-top:var(--space-3);"><div class="card-head"><div><h2 class="card-title">Standard Price Versions</h2></div></div>
         <div class="card-body">${this.withheld("Only a buying person reads standard prices and proposes a new one for a second person to approve.")}</div></section>`;
       return;
     }
     await this.loadVendors();
     if (!document.body.contains(body)) return;
-    body.innerHTML = `<section class="card" style="margin-bottom:var(--space-3);"><div class="card-head"><div><h2 class="card-title">Price variance and savings</h2><p class="card-sub">Each measure keeps its own reference and total. They are never added together.</p></div></div>
-      <div class="card-body">${this.purpose("Choose one measure to see its own reference and lines; a standard price is proposed separately.")}${UI.decisionBar({
+    body.innerHTML = `<section class="card" style="margin-bottom:var(--space-3);"><div class="card-head"><div><h2 class="card-title">Price Variance and Savings</h2></div></div>
+      <div class="card-body">${UI.decisionBar({
         fields: `<label class="field">From<input id="measureFrom" type="date"></label><label class="field">To<input id="measureTo" type="date"></label><label class="field">Item code<input id="measureItem" autocomplete="off"></label><label class="field">Supplier<select id="measureSupplier">${this.supplierOptions()}</select></label>`,
         actions: `<button type="button" class="btn btn-primary" id="measureLoad">Show measures</button>`,
         label: "Filter price measures",
       })}</div></section>
       <div id="measureSummary"></div><div id="measureTabs"></div><div id="measureBody"></div>
-      <section class="card" style="margin-top:var(--space-3);"><div class="card-head"><div><h2 class="card-title">Standard price versions</h2><p class="card-sub">A new price is a proposal for a second person</p></div></div><div class="card-body">
+      <section class="card" style="margin-top:var(--space-3);"><div class="card-head"><div><h2 class="card-title">Standard Price Versions</h2></div></div><div class="card-body">
         ${Auth.can("price.standard") ? UI.decisionBar({
           fields: `<label class="field">Item code<input id="stdItem" autocomplete="off"></label><label class="field">Price<input id="stdPrice" inputmode="decimal"></label><label class="field">Effective from<input id="stdFrom" type="date"></label><label class="field">Reason<input id="stdReason" autocomplete="off"></label>`,
           actions: `<button type="button" class="btn" id="stdGo">Propose a new price</button>`,
           label: "Propose a standard price",
-        }) : `<p class="cell-muted">Your role can read standard prices but cannot propose a new one.</p>`}
+        }) : `<p class="cell-muted">Read only.</p>`}
         <div id="stdNote" class="field-error" role="alert"></div><div id="stdVersions"></div></div></section>`;
     document.getElementById("measureLoad").addEventListener("click", () => this.loadMeasures());
     document.getElementById("stdGo")?.addEventListener("click", () => this.proposeStandard());
@@ -734,7 +730,7 @@ const CloseView = {
       };
       summary.innerHTML = entries.length ? this.tiles(entries.map(([key, value], index) => ({
         label: value.label,
-        value: formatCurrency(value.total),
+        value: UI.money(value.total),
         sub: plural(value.rows.length, "line"),
         filter: key,
         active: index === 0,
@@ -748,11 +744,31 @@ const CloseView = {
     }
   },
 
+  measureReference(row) {
+    const routes = {
+      invoice_line: "invoices",
+      gr_line: "receiving",
+      gr_reversal: "receiving",
+      return_line: "returns",
+      award: "rfqs",
+      price_record: "contracts",
+    };
+    const route = routes[row.source_type];
+    const no = row.source_type === "award" ? row.basis?.rfq
+      : row.source_type === "price_record" ? row.basis?.contract
+      : row.source_ref;
+    const doc = route && no
+      ? `<a class="doc-no" href="#/${route}/${encodeURIComponent(no)}">${this.esc(no)}</a>`
+      : "";
+    const label = typeof row.reference === "string" ? this.esc(row.reference) : "";
+    return doc && label ? `${doc}<div class="cell-muted">${label}</div>` : doc || label || "—";
+  },
+
   showMeasure(key) {
     const box = document.getElementById("measureBody");
     const measure = this.measures && this.measures[key];
     if (!box || !measure) return;
-    box.innerHTML = `<section class="card"><div class="card-head"><div><h2 class="card-title">${this.esc(measure.label)}</h2><p class="card-sub">${formatCurrency(measure.total)}</p></div></div>${measure.rows.length ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Date</th><th>Item</th><th>Supplier</th><th>Order</th><th>Quantity</th><th>Unit price</th><th>Reference price</th><th>Reference</th><th>Amount</th></tr></thead><tbody>${measure.rows.map((row) => `<tr><td>${formatDate(row.on_date)}</td><td>${this.esc(row.item_code || "—")}</td><td>${this.esc(row.supplier_code || "—")}</td><td>${row.po_no ? `<a class="doc-no" href="#/purchase-orders/${encodeURIComponent(row.po_no)}">${this.esc(row.po_no)}</a>` : "—"}</td><td>${this.esc(formatQty(row.qty))}</td><td>${this.money(row.unit_price)}</td><td>${this.money(row.reference_price)}</td><td>${this.esc(row.reference)}${row.basis ? `<div class="cell-muted">${this.esc(row.basis)}</div>` : ""}</td><td>${formatCurrency(row.amount)}</td></tr>`).join("")}</tbody></table></div>` : `<div class="card-body">${UI.emptyState({ title: `No ${measure.label.toLowerCase()} lines`, text: "Try a wider date range or remove the item and supplier.", icon: "ti-coin", compact: true })}</div>`}</section>`;
+    box.innerHTML = `<section class="card"><div class="card-head"><div><h2 class="card-title">${this.esc(measure.label)}</h2><p class="card-sub">${UI.money(measure.total)}</p></div></div>${measure.rows.length ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Date</th><th>Item</th><th>Supplier</th><th>Order</th><th>Quantity</th><th>Unit price</th><th>Reference price</th><th>Reference</th><th>Amount</th></tr></thead><tbody>${measure.rows.map((row) => `<tr><td>${UI.date(row.on_date)}</td><td>${this.esc(row.item_code || "—")}</td><td>${this.esc(row.supplier_code || "—")}</td><td>${row.po_no ? `<a class="doc-no" href="#/purchase-orders/${encodeURIComponent(row.po_no)}">${this.esc(row.po_no)}</a>` : "—"}</td><td>${this.esc(formatQty(row.qty))}</td><td>${this.money(row.unit_price)}</td><td>${this.money(row.reference_price)}</td><td>${this.measureReference(row)}</td><td>${UI.money(row.amount)}</td></tr>`).join("")}</tbody></table></div>` : `<div class="card-body">${UI.emptyState({ title: `No ${measure.label.toLowerCase()} lines`, text: "Try a wider date range or remove the item and supplier.", icon: "ti-coin", compact: true })}</div>`}</section>`;
   },
 
   async proposeStandard() {
@@ -787,12 +803,12 @@ const CloseView = {
       const count = (status) => rows.filter((row) => row.status === status).length;
       const tiles = this.tiles([
         { label: "All versions", value: rows.length, sub: item, filter: "all", active: true },
-        { label: "Active", value: count("active"), sub: "in force", filter: "active" },
-        { label: "Proposed", value: count("proposed"), sub: "waiting for a decision", filter: "proposed", tone: count("proposed") ? "warning" : "" },
-        { label: "Superseded", value: count("superseded"), sub: "kept for history", filter: "superseded" },
-        { label: "Rejected", value: count("rejected"), sub: "not made active", filter: "rejected" },
+        { label: "Active", value: count("active"), filter: "active" },
+        { label: "Proposed", value: count("proposed"), filter: "proposed", tone: count("proposed") ? "warning" : "" },
+        { label: "Superseded", value: count("superseded"), filter: "superseded" },
+        { label: "Rejected", value: count("rejected"), filter: "rejected" },
       ], "Filter standard price versions");
-      box.innerHTML = `${tiles}${this.filterStatus(rows.length, rows.length)}${rows.length ? `<div class="table-wrap" style="margin-top:var(--space-3);" data-filter-table><table class="data-table"><thead><tr><th>Version</th><th>Price</th><th>From</th><th>To</th><th>Status</th></tr></thead><tbody>${rows.map((row) => `<tr data-filter-row data-filter-primary data-filter-value="${this.esc(row.status)}"><td>${this.esc(row.version)}</td><td>${formatCurrency(row.price)}</td><td>${formatDate(row.effective_from)}</td><td>${row.effective_to ? formatDate(row.effective_to) : "—"}</td><td>${statusBadge(row.status)}</td></tr>`).join("")}</tbody></table></div><div data-filter-empty hidden>${UI.emptyState({ title: "No versions in this view", text: "Choose All versions to see the price history.", compact: true })}</div>` : UI.emptyState({ title: "No standard price versions for this item", text: "A proposed version appears here after it is sent for approval.", icon: "ti-coin", compact: true })}`;
+      box.innerHTML = `${tiles}${this.filterStatus(rows.length, rows.length)}${rows.length ? `<div class="table-wrap" style="margin-top:var(--space-3);" data-filter-table><table class="data-table"><thead><tr><th>Version</th><th>Price</th><th>From</th><th>To</th><th>Status</th></tr></thead><tbody>${rows.map((row) => `<tr data-filter-row data-filter-primary data-filter-value="${this.esc(row.status)}"><td>${this.esc(row.version)}</td><td>${UI.money(row.price)}</td><td>${UI.date(row.effective_from)}</td><td>${row.effective_to ? UI.date(row.effective_to) : "—"}</td><td>${statusBadge(row.status)}</td></tr>`).join("")}</tbody></table></div><div data-filter-empty hidden>${UI.emptyState({ title: "No versions in this view", text: "Choose All versions to see the price history.", compact: true })}</div>` : UI.emptyState({ title: "No standard price versions for this item", text: "A proposed version appears here after it is sent for approval.", icon: "ti-coin", compact: true })}`;
       this.wireFilters(box);
     } catch {
       box.innerHTML = UI.errorState({ title: "Standard price versions could not load", text: "Check the item code and try again." });

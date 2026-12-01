@@ -10,10 +10,9 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from p2p.approvals.workflow import name_of, org_code_of
+from p2p.approvals.workflow import org_code_of
 from p2p.formulas.calendar import IST, BusinessCalendar
 from p2p.formulas.kpis import working_days_between
 from p2p.platform import permissions
@@ -163,25 +162,22 @@ def _proposals(db: Session, user_id: int, today: date, cal: BusinessCalendar) ->
     out = []
     for p in rows(
         db,
-        "select p.id, p.action, p.summary, p.value, p.created_at, p.proposed_by_type, p.proposed_by_id "
-        "from proposal p where p.status = 'pending' and exists (select 1 from user_role ur "
+        "select p.id, p.action, p.summary, p.value, p.created_at, "
+        "case when p.proposed_by_type = 'user' then coalesce(o.name, u.display_name) else 'an agent' end as asked_by "
+        "from proposal p left join org_user o on p.proposed_by_type = 'user' and o.code = p.proposed_by_id "
+        "left join user_profile u on p.proposed_by_type = 'user' "
+        "and u.user_id = case when p.proposed_by_id ~ '^[0-9]{1,9}$' then cast(p.proposed_by_id as integer) end "
+        "left join invoice i on p.action = 'invoice.release_block' and i.no = p.payload->>'invoice' "
+        "where p.status = 'pending' "
+        "and (p.proposed_by_type <> 'user' or p.proposed_by_id is distinct from cast(:u as text)) "
+        "and i.entered_by is distinct from cast(:u as text) "
+        "and exists (select 1 from user_role ur "
         "join role_permission rp on rp.role = ur.role where ur.user_id = :u and rp.action = p.required_permission) "
         "order by p.created_at, p.id",
         u=user_id,
     ):
-        if p["proposed_by_type"] == "user" and p["proposed_by_id"] == str(user_id):
-            continue
-        if p["action"] == "invoice.release_block":
-            entered = db.execute(
-                text(
-                    "select entered_by from invoice where no = (select payload->>'invoice' from proposal where id = :i)"
-                ),
-                {"i": p["id"]},
-            ).scalar()
-            if entered == str(user_id):
-                continue
         label, link = PROPOSALS.get(p["action"], ("Proposal", "/admin/approvals"))
-        asked_by = name_of(db, p["proposed_by_id"]) if p["proposed_by_type"] == "user" else "an agent"
+        asked_by = p["asked_by"]
         out.append(
             _item(
                 p["action"],

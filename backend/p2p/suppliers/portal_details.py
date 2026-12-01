@@ -94,6 +94,17 @@ def _projection(row: Any) -> dict[str, Any]:
     return result
 
 
+def latest_bank_change(ctx: PortalContext) -> dict[str, Any] | None:
+    row = ctx.db.execute(
+        text(
+            "select id, kind, state, revision, submitted_at from supplier_portal_submission "
+            "where supplier_code = :s and kind = 'bank' order by id desc limit 1"
+        ),
+        {"s": ctx.supplier},
+    ).mappings().first()
+    return _projection(row) if row else None
+
+
 def details(ctx: PortalContext) -> dict[str, Any]:
     db, params = ctx.db, {"s": ctx.supplier}
     name = db.execute(
@@ -105,16 +116,7 @@ def details(ctx: PortalContext) -> dict[str, Any]:
         ),
         params,
     ).scalar()
-    pending = (
-        db.execute(
-            text(
-                "select * from supplier_portal_submission where supplier_code = :s and kind = 'bank' and state = 'pending'"
-            ),
-            params,
-        )
-        .mappings()
-        .first()
-    )
+    latest = latest_bank_change(ctx)
     docs = [
         dict(row)
         for row in db.execute(
@@ -152,7 +154,8 @@ def details(ctx: PortalContext) -> dict[str, Any]:
         "documents": docs,
         "bank": {
             "live_masked_account": _mask(live, ctx.policy_version) if live else None,
-            "pending": _projection(pending) if pending else None,
+            "pending": latest if latest and latest["status"] == "pending" else None,
+            "latest": latest,
         },
     }
 

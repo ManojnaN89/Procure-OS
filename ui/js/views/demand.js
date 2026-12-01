@@ -59,11 +59,13 @@ const DemandView = {
     this.result = null;
     this.pendingFile = null; // a new visit starts with an empty file chooser
     this.tab = null;
+    this.needRows = null;
+    this.needCursor = 0;
+    this.needError = null;
     container.innerHTML = `
       <div class="page-header page-header-row">
         <div>
-          <h1>Demand from ERP</h1>
-          <p>Your ERP sends what to buy as files. ${this.mayImport() ? "Load them here, see every row it refused and every change it made, and close the case a change leaves." : "See what was loaded and what the ERP changed. The store loads the files."}</p>
+          <h1>Demand Imports</h1>
         </div>
       </div>
       <div id="dmStatus" class="cell-muted u-mb-3" role="status"></div>
@@ -129,6 +131,8 @@ const DemandView = {
       { key: "load", label: "Load files", html: this.mayImport() ? (this.kind ? this.loadTab() : this.noKinds()) : "" },
       { key: "loaded", label: "What was loaded", count: this.imports.length || "", html: this.importsCard() },
       { key: "mapping", label: "Column mapping", html: this.kind && this.mayImport() ? this.mappingCard() : "" },
+      { key: "need", label: "Need checks", html: Auth.can("request.create", "request.approve", "material.manage", "mrp.run", "rfq.create", "grn.create")
+        ? this.needCard() : "" },
       {
         key: "changes",
         label: "Changes and cases",
@@ -139,6 +143,41 @@ const DemandView = {
     ];
     box.innerHTML = UI.tabs("dmTabs", tabs, this.tab || "load");
     this.wire();
+  },
+
+  needCard() {
+    if (this.needError) return this.failedBody(this.needError, "need checks", "Need checks could not load");
+    if (this.needRows === null) return UI.loadingState(3, "Loading need checks");
+    const rows = this.needRows.map((line) => `<tr>
+      <td><strong>${this.esc(line.item_code || line.source_ref)}</strong><div class="cell-muted">${this.esc(line.source_ref)}</div></td>
+      <td>${this.esc(formatQty(line.qty))} ${this.esc(line.uom)}</td>
+      <td>${line.need_why ? Why.need(line.need_why) : '<span class="cell-muted">Awaiting check</span>'}</td>
+    </tr>`).join("");
+    const more = this.needCursor != null ? '<button type="button" class="btn btn-sm u-mt-3" id="dmMoreNeed">Load more</button>' : "";
+    return UI.card({ title: "Need checks", body: rows ? `<div class="table-wrap"><table class="table">
+      <thead><tr><th>Demand</th><th>Quantity</th><th>Check</th></tr></thead><tbody>${rows}</tbody>
+    </table></div>${more}` : UI.emptyState({ title: "No demand lines", compact: true }) });
+  },
+
+  async loadNeedChecks() {
+    const panel = document.querySelector('[data-tabs-panel="dmTabs"][data-tab="need"]');
+    if (!panel || panel.dataset.loading || this.needCursor == null) return;
+    panel.dataset.loading = "true";
+    const more = panel.querySelector("#dmMoreNeed");
+    if (more) more.disabled = true;
+    try {
+      const page = await API.getJSON(`/api/demand-lines?after_id=${encodeURIComponent(this.needCursor)}`);
+      if (!panel.isConnected) return;
+      this.needRows = [...(this.needRows || []), ...page.entries];
+      this.needCursor = page.next_after_id;
+    } catch (error) {
+      if (!panel.isConnected) return;
+      this.needError = error;
+    } finally {
+      delete panel.dataset.loading;
+    }
+    panel.innerHTML = this.needCard();
+    panel.querySelector("#dmMoreNeed")?.addEventListener("click", () => this.loadNeedChecks());
   },
 
   /** One quiet status line: where the page is in Mode B and how much history it could read. */
@@ -155,7 +194,7 @@ const DemandView = {
     }
     const last = this.imports[0];
     if (last && !this.importsFailed) {
-      parts.push(`last import ${formatDate(last.imported_at)}${this.time(last.imported_at) ? `, ${this.time(last.imported_at)}` : ""}`);
+      parts.push(`last import ${UI.date(last.imported_at)}${this.time(last.imported_at) ? `, ${this.time(last.imported_at)}` : ""}`);
     }
     box.innerHTML = parts.join(" · ");
   },
@@ -244,7 +283,6 @@ const DemandView = {
       : `<p class="cell-muted u-m-0">The store loads the ERP's files.</p>`;
     return UI.card({
       title: "Load the ERP's file",
-      sub: "One kind of file at a time; check it first, then load it",
       body: controls,
     });
   },
@@ -280,7 +318,7 @@ const DemandView = {
             )
             .join("")}
         </div>
-        <p class="help">Leave a column empty to read it by our own name. Saving keeps the earlier versions; the next import uses the new one.</p>
+        <p class="help">Blank fields use the default column names.</p>
         <div class="btn-row">
           <button type="button" class="btn" id="dmMapSave">Save the mapping</button>
           <button type="button" class="btn" id="dmMapCancel">Cancel</button>
@@ -354,7 +392,7 @@ const DemandView = {
       title: `${r.dry_run ? "Checked" : "Loaded"}: ${this.esc(r.file_name || "the file")}`,
       sub: this.esc(r.summary || ""),
       body: `${facts.length ? `<dl class="facts">${facts.map(([k, v]) => `<div><dt>${this.esc(k)}</dt><dd>${v}</dd></div>`).join("")}</dl>` : ""}
-        ${r.dry_run ? `<p class="help u-mt-2">A check writes nothing; load the file to keep these rows.</p>` : ""}
+        ${r.dry_run ? `` : ""}
         ${refusedTable}${warningList}${changeList}${next}`,
     });
   },
@@ -411,8 +449,8 @@ const DemandView = {
           : "";
         return `<tr>
           <td>${this.esc(row.reason || "A change in the ERP's demand")}${c.owner_kind ? ` <span class="cell-muted">${this.esc(this.word(c.owner_kind))}</span>` : ""}</td>
-          <td>${this.esc(row.owner || "—")}${row.amount ? `<div class="cell-muted u-text-xs">${formatCurrency(row.amount)}</div>` : ""}</td>
-          <td class="nowrap">${formatDate(row.since)}<div class="cell-muted u-text-xs">${plural(row.age_days ?? 0, "working day")}</div></td>
+          <td>${this.esc(row.owner || "—")}${row.amount ? `<div class="cell-muted u-text-xs">${UI.money(row.amount)}</div>` : ""}</td>
+          <td class="nowrap">${UI.date(row.since)}<div class="cell-muted u-text-xs">${plural(row.age_days ?? 0, "working day")}</div></td>
           <td>${this.esc(row.next_step || "—")}</td>
           <td>${row.mine
             ? `<button type="button" class="btn btn-sm" data-case="${this.esc(task)}">Close case</button>`
@@ -422,7 +460,6 @@ const DemandView = {
       .join("");
     return UI.card({
       title: head,
-      sub: "A change that leaves too much on an order or too much issued is a case for its owner. Only that person, or someone who acts for them, may close it.",
       body: `<div class="table-wrap">
         <table class="data-table">
           <thead><tr><th>Case</th><th>Owner</th><th>Open since</th><th>What to do</th><th><span class="sr-only">Action</span></th></tr></thead>
@@ -436,11 +473,11 @@ const DemandView = {
 
   changesCard() {
     if (this.changesFailed) {
-      return UI.card({ title: "What the ERP changed", body: this.failedBody(this.changesFailed, "what the ERP changed", "The changes could not load") });
+      return UI.card({ title: "What the ERP Changed", body: this.failedBody(this.changesFailed, "what the ERP changed", "The changes could not load") });
     }
     if (!this.changes.length) {
       return UI.card({
-        title: "What the ERP changed",
+        title: "What the ERP Changed",
         body: UI.emptyState({
           title: "No change yet",
           text: "A row sent again with other values is a change; it is listed here with what the platform did about it.",
@@ -451,7 +488,7 @@ const DemandView = {
     }
     const rows = this.changes
       .map((change) => `<tr>
-        <td class="nowrap">${formatDate(change.applied_at)}<div class="cell-muted u-text-xs">${this.esc(this.kindTitle(change.kind))}</div></td>
+        <td class="nowrap">${UI.date(change.applied_at)}<div class="cell-muted u-text-xs">${this.esc(this.kindTitle(change.kind))}</div></td>
         <td><span class="doc-no">${this.esc(change.doc_no || "—")}</span>${this.lineRef(change)}</td>
         <td>${change.item_code ? this.esc(change.item_code) : `<span class="cell-muted">—</span>`}${change.location_code ? `<div class="cell-muted u-text-xs">${this.esc(change.location_code)}</div>` : ""}</td>
         <td>${this.changeWords(change)}</td>
@@ -459,7 +496,7 @@ const DemandView = {
       </tr>`)
       .join("");
     return UI.card({
-      title: "What the ERP changed",
+      title: "What the ERP Changed",
       sub: `Newest first, at most 200. A change is applied to the requests, the stock set aside and the cases it touches.`,
       body: `<div class="table-wrap">
         <table class="data-table">
@@ -497,11 +534,11 @@ const DemandView = {
       `<a class="doc-no" href="#/requisitions/${encodeURIComponent(no)}">${this.esc(no)}</a> cancelled`,
     ));
     (change.need_by_moved || []).forEach((moved) => lines.push(
-      `<a class="doc-no" href="#/requisitions/${encodeURIComponent(moved.request_no)}">${this.esc(moved.request_no)}</a> line ${this.esc(this.text(moved.line_no))}: needed ${formatDate(moved.from)} → ${formatDate(moved.to)}`,
+      `<a class="doc-no" href="#/requisitions/${encodeURIComponent(moved.request_no)}">${this.esc(moved.request_no)}</a> line ${this.esc(this.text(moved.line_no))}: needed ${UI.date(moved.from)} → ${UI.date(moved.to)}`,
     ));
     if (change.store_check) lines.push(`The <span data-label="store">store</span> check ran again`);
     (change.cases || []).forEach((c) => lines.push(
-      `A case was raised for the ${c.owner_kind === "store" ? `<span data-label="store">store</span>` : "buyer"}${c.assignee ? `: ${this.esc(c.assignee)}` : ""}${c.due_at ? `, due ${formatDate(c.due_at)}` : ""}`,
+      `A case was raised for the ${c.owner_kind === "store" ? `<span data-label="store">store</span>` : "buyer"}${c.assignee ? `: ${this.esc(c.assignee)}` : ""}${c.due_at ? `, due ${UI.date(c.due_at)}` : ""}`,
     ));
     return lines.length
       ? `<ul class="u-list u-text-sm">${lines.map((line) => `<li>${line}</li>`).join("")}</ul>`
@@ -516,7 +553,7 @@ const DemandView = {
     Object.entries(change.released || {}).forEach(([item, qty]) => effects.push(`released ${formatQty(qty)} ${item}`));
     (change.requests_cut || []).forEach((cut) => effects.push(`${cut.request_no} line ${cut.line_no}: ${formatQty(cut.qty_before)} → ${formatQty(cut.qty_after)}`));
     (change.requests_cancelled || []).forEach((no) => effects.push(`${no} cancelled`));
-    (change.need_by_moved || []).forEach((moved) => effects.push(`${moved.request_no} now needed ${formatDate(moved.to)}`));
+    (change.need_by_moved || []).forEach((moved) => effects.push(`${moved.request_no} now needed ${UI.date(moved.to)}`));
     (change.cases || []).forEach((c) => effects.push(`a case was raised for the ${c.owner_kind === "store" ? "store" : "buyer"}${c.assignee ? ` (${c.assignee})` : ""}`));
     if (change.store_check) effects.push("the store check ran again");
     const tail = effects.length ? `; ${effects.join("; ")}` : "";
@@ -527,11 +564,11 @@ const DemandView = {
 
   importsCard() {
     if (this.importsFailed) {
-      return UI.card({ title: "What was loaded", body: this.failedBody(this.importsFailed, "what was loaded", "The imports could not load") });
+      return UI.card({ title: "What Was Loaded", body: this.failedBody(this.importsFailed, "what was loaded", "The imports could not load") });
     }
     if (!this.imports.length) {
       return UI.card({
-        title: "What was loaded",
+        title: "What Was Loaded",
         body: UI.emptyState({
           title: "Nothing has been imported yet",
           text: "Every load of an ERP file is kept here: what it brought in, and the orders it made.",
@@ -556,11 +593,12 @@ const DemandView = {
           })
           .join("");
         const orders = (imp.orders || [])
-          .map((o) => `<div><span class="doc-no">${this.esc(o.order_no)}</span> · ${this.esc(o.product_code)} × ${this.esc(formatQty(o.qty))} · needed ${formatDate(o.need_by)} · ${plural(o.lines, "component line")} · ${this.esc(this.word(o.status))}</div>`)
+          .map((o) => `<div><span class="doc-no">${this.esc(o.order_no)}</span> · ${this.esc(o.product_code)} × ${this.esc(formatQty(o.qty))} · needed ${UI.date(o.need_by)} · ${plural(o.lines, "component line")} · ${this.esc(this.word(o.status))}
+            ${Auth.can("track.view") ? TrackView.link(o.order_no) : ""}</div>`)
           .join("");
         return `<tr>
           <td>${this.esc(imp.source || "a file")}<div class="cell-muted u-text-xs">Import ${this.esc(imp.id)}</div></td>
-          <td class="nowrap">${formatDate(imp.imported_at)}<div class="cell-muted u-text-xs">${this.esc(this.time(imp.imported_at))}</div></td>
+          <td class="nowrap">${UI.date(imp.imported_at)}<div class="cell-muted u-text-xs">${this.esc(this.time(imp.imported_at))}</div></td>
           <td class="nowrap">${this.esc(imp.imported_by ? this.actor(imp.imported_by) : "—")}</td>
           <td>${loaded || `<span class="cell-muted">Nothing</span>`}<div class="cell-muted u-text-xs">${this.esc(plural(imp.loaded || 0, "row"))}${imp.changed ? `, ${this.esc(plural(imp.changed, "row"))} changed` : ""}${imp.rejected ? `, ${this.esc(plural(imp.rejected, "row"))} left out` : ""}</div></td>
           <td>${orders || `<span class="cell-muted">None</span>`}</td>
@@ -568,8 +606,7 @@ const DemandView = {
       })
       .join("");
     return UI.card({
-      title: "What was loaded",
-      sub: "Newest first: the file, what it loaded and the production orders it made",
+      title: "What Was Loaded",
       body: `<div class="table-wrap">
         <table class="data-table">
           <thead><tr><th>File</th><th>When</th><th>By</th><th>What it loaded</th><th>Orders it made</th></tr></thead>
@@ -726,8 +763,15 @@ const DemandView = {
 
   wire() {
     document.querySelectorAll('button[data-tabs="dmTabs"]').forEach((button) => {
-      button.addEventListener("click", () => { this.tab = button.dataset.tab; });
+      button.addEventListener("click", () => {
+        this.tab = button.dataset.tab;
+        if (this.tab === "need" && this.needRows === null && !this.needError) this.loadNeedChecks();
+      });
+      if (button.dataset.tab === "need") button.addEventListener("focus", () => {
+        if (this.needRows === null && !this.needError) this.loadNeedChecks();
+      });
     });
+    document.getElementById("dmMoreNeed")?.addEventListener("click", () => this.loadNeedChecks());
     const select = document.getElementById("dmKind");
     if (select) {
       select.addEventListener("change", () => {
@@ -826,7 +870,7 @@ const DemandView = {
   fieldValue(key, value) {
     if (value === null || value === undefined || value === "") return "—";
     if (key === "qty") return formatQty(value);
-    if (key === "need_by") return formatDate(value);
+    if (key === "need_by") return UI.date(value);
     return String(value);
   },
 

@@ -14,7 +14,7 @@ const MaterialRequestsView = {
     if (c.what.includes("cancelled")) return "cancelled";
     const parts = [];
     if (c.before.qty !== c.after.qty) parts.push(`${this.esc(formatQty(c.before.qty))} -> ${this.esc(formatQty(c.after.qty))}`);
-    if (c.before.need_by !== c.after.need_by && c.after.need_by) parts.push(`need-by ${formatDate(c.before.need_by)} -> ${formatDate(c.after.need_by)}`);
+    if (c.before.need_by !== c.after.need_by && c.after.need_by) parts.push(`need-by ${UI.date(c.before.need_by)} -> ${UI.date(c.after.need_by)}`);
     return parts.join(", ") || c.what.map((w) => this.WHAT[w] || w).join(", ");
   },
 
@@ -26,8 +26,8 @@ const MaterialRequestsView = {
     if (released.length) out.push(`released ${released.map(([k, v]) => `${this.esc(formatQty(v))} ${this.esc(k)}`).join(", ")}`);
     (c.requests_cut || []).forEach((x) => out.push(`${req(x.request_no)} line ${this.esc(x.line_no)} ${this.esc(formatQty(x.qty_before))} -> ${this.esc(formatQty(x.qty_after))}`));
     (c.requests_cancelled || []).forEach((n) => out.push(`${req(n)} cancelled`));
-    (c.need_by_moved || []).forEach((x) => out.push(`${req(x.request_no)} line ${this.esc(x.line_no)} need-by ${formatDate(x.to)}`));
-    (c.cases || []).forEach((x) => out.push(`<a href="#/exceptions">case for ${this.esc(x.assignee)}</a> (${this.esc(x.doc_no)}), due ${formatDate(x.due_at.slice(0, 10))}`));
+    (c.need_by_moved || []).forEach((x) => out.push(`${req(x.request_no)} line ${this.esc(x.line_no)} need-by ${UI.date(x.to)}`));
+    (c.cases || []).forEach((x) => out.push(`<a href="#/exceptions">case for ${this.esc(x.assignee)}</a> (${this.esc(x.doc_no)}), due ${UI.date(x.due_at.slice(0, 10))}`));
     if (c.store_check) out.push("store check run again");
     return out.join("; ");
   },
@@ -40,8 +40,7 @@ const MaterialRequestsView = {
     container.innerHTML = `
       <div class="page-header page-header-row">
         <div>
-          <h1>Material requests</h1>
-          <p>What each production order needs from the store: set aside, issued, and still short</p>
+          <h1>Material Requests</h1>
         </div>
       </div>
       <div id="mrAction"></div>
@@ -144,12 +143,12 @@ const MaterialRequestsView = {
         <div class="card-head-row">
           <div>
             <h2 class="panel-title">${this.esc(r.no)}${r.order_no && r.order_no !== r.no ? ` <span class="cell-muted">·</span> ${this.esc(r.order_no)}` : ""}${r.source_kind === "mrp" ? ` <span class="cell-muted">· MRP plan</span>` : r.product_code ? ` <span class="cell-muted">(${this.esc(r.product_code)})</span>` : ""}</h2>
-            <p class="card-sub">Need by ${formatDate(r.need_by)} · ${status}${r.at_risk ? ` ${UI.pill("At risk", "waiting")}` : ""}</p>
+            <p class="card-sub">Need by ${UI.date(r.need_by)} · ${status}${r.at_risk ? ` ${UI.pill("At risk", "waiting")}` : ""}</p>
             <p class="mr-status u-mt-2">${this.statusLine(r, anySetAside)}</p>
           </div>
-          <div class="card-actions">${buttons}</div>
+          <div class="card-actions">${Auth.can("track.view") ? TrackView.link(r.no) : ""}${buttons}</div>
         </div>
-        ${(r.changes || []).map((c) => `<p class="cell-muted">Changed on ${formatDate(c.at.slice(0, 10))}: ${this.changeWords(c)}</p>`).join("")}
+        ${(r.changes || []).map((c) => `<p class="cell-muted">Changed on ${UI.date(c.at.slice(0, 10))}: ${this.changeWords(c)}</p>`).join("")}
         ${r.cancel_reason ? `<p class="cell-muted">Cancelled: ${this.esc(r.cancel_reason)}</p>` : ""}
         <div id="mrExplain${i}">${r.explanation ? this.explanationHtml(r.explanation) : ""}</div>
         ${folded ? `<details class="more"><summary>Show the ${plural(r.lines.length, "line")}</summary>` : ""}
@@ -180,7 +179,7 @@ const MaterialRequestsView = {
     if (r.status === "cancelled") return `<span class="cell-muted">Cancelled.</span>`;
     const short = r.lines.filter((l) => Number(l.short) !== 0).length;
     const late = r.lines.filter((l) => Number(l.at_risk_qty) !== 0).length;
-    if (short) return `<strong>${plural(short, "line")} of ${n} still short.</strong>${anySetAside ? " The rest can be issued now." : ""}`;
+    if (short) return `<strong>${plural(short, "line")} short · ${n} total</strong>${anySetAside ? " The rest can be issued now." : ""}`;
     if (late) return `<strong>${plural(late, "line")} covered only by supply that comes late.</strong>`;
     return anySetAside ? "All lines are covered. Ready to issue." : "Nothing is set aside yet; the store check does that.";
   },
@@ -194,7 +193,7 @@ const MaterialRequestsView = {
     if (!(l.supply || []).length) {
       return `${this.esc(formatQty(l.requested_qty))} on ${l.requests.map((n) => `<a href="#/requisitions/${encodeURIComponent(n)}">${this.esc(n)}</a>`).join(", ")}`;
     }
-    return l.supply.map((s) => `${this.esc(formatQty(s.qty))} on <a href="${link(s)}">${this.esc(s.doc_no)}</a>, ${when[s.date_kind] || ""} ${formatDate(s.date)}${s.timely ? "" : " (late)"}`).join("<br>");
+    return l.supply.map((s) => `${this.esc(formatQty(s.qty))} on <a href="${link(s)}">${this.esc(s.doc_no)}</a>, ${when[s.date_kind] || ""} ${UI.date(s.date)}${s.timely ? "" : " (late)"}`).join("<br>");
   },
 
   explanationHtml(e) {
@@ -309,7 +308,7 @@ const MaterialRequestsView = {
     box.innerHTML = `
       <div class="panel">
         <div class="panel-title">Load from the ERP</div>
-        <p class="cell-muted">A CSV or Excel file in our template or with your ERP's column names. Rows loaded before are skipped; every row left out is listed with its reason. A production order gets its material request.</p>
+        <p class="cell-muted">Upload a CSV or Excel file.</p>
         <div class="form-grid">
           <label class="field">Kind of file
             <select id="mrKind">${kinds.map((k) => `<option value="${this.esc(k.kind)}">${this.esc(k.title)}</option>`).join("")}</select>

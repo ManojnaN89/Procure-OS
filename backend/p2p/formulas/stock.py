@@ -13,6 +13,7 @@ QTY = Decimal("0.0001")
 # Worst first: the first one that applies is the status.
 NEGATIVE = "negative"  # the books say less than nothing is on the shelf: a posting error to look into
 STOCKOUT = "stockout"
+ALL_RESERVED = "all_reserved"
 BELOW_SAFETY = "below_safety"
 REORDER = "reorder"
 COVERED = "covered"  # at or below the reorder point, but enough is already on order
@@ -29,19 +30,23 @@ def stock_status(
     reorder_point: Decimal | None,
     safety_stock: Decimal | None,
     max_qty: Decimal | None,
+    reserved: Decimal = Decimal(0),
 ) -> str:
-    """The inventory position (on hand plus on order) is compared with the reorder point; physical stock with the rest."""
-    if on_hand < 0:
+    """Compare the stock left after reservations with policy, using physical stock to identify a stockout."""
+    free = on_hand - reserved
+    if free < 0:
         return NEGATIVE
     if on_hand == 0:
         return STOCKOUT
+    if free == 0:
+        return ALL_RESERVED
     if policy in (None, "none"):
         return NOT_PLANNED
-    if safety_stock is not None and on_hand < safety_stock:
+    if safety_stock is not None and free < safety_stock:
         return BELOW_SAFETY
-    if reorder_point is not None and on_hand <= reorder_point:
-        return COVERED if on_hand + on_order > reorder_point else REORDER
-    if max_qty is not None and on_hand > max_qty:
+    if reorder_point is not None and free <= reorder_point:
+        return COVERED if free + on_order > reorder_point else REORDER
+    if max_qty is not None and free > max_qty:
         return OVER_MAX
     return OK
 

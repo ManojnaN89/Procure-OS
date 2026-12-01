@@ -230,6 +230,41 @@ def drill(
     return rows
 
 
+def approval_summaries(db: Session, stage: str, user_id: int, numbers: list[str]) -> dict[str, dict[str, Any]]:
+    """The current approval step for a drill-down, read in one query under the record's permissions."""
+    if not numbers or stage not in {"request_approval", "po_approval"}:
+        return {}
+    request = stage == "request_approval"
+    table, steps, foreign = ("request", "approval_step", "request_no") if request else ("po", "po_approval_step", "po_no")
+    fields = "s.reminded_at, s.route_reason, null as hold_reason" if request else "null as reminded_at, null as route_reason, x.hold_reason"
+    department = "x.department_code" if request else "null::text"
+    actions = ["request.view", "audit.view"] if request else ["po.approve", "po.create", "po.send", "grn.create", "invoice.view", "audit.view"]
+    facts = _rows(
+        db,
+        f"""
+        select x.no, x.status, {fields}, coalesce(d.name, a.name) as owner
+        from {table} x
+        left join lateral (
+            select s.* from {steps} s
+            where s.{foreign} = x.no and s.round = x.approval_round and s.status = 'pending'
+            order by s.step limit 1
+        ) s on true
+        left join org_user a on a.code = s.approver
+        left join org_user d on d.code = s.delegate
+        where x.no = any(:nos) and exists (
+            select 1 from user_role ur join role_permission rp on rp.role = ur.role
+            where ur.user_id = :user_id and rp.action = any(:actions)
+              and (ur.scope_location is null or ur.scope_location = x.ship_to_location)
+              and (ur.scope_department is null or ur.scope_department = {department})
+        )
+        """,  # noqa: S608 - fixed SQL fragments
+        nos=numbers,
+        user_id=user_id,
+        actions=actions,
+    )
+    return {row.pop("no"): row for row in facts}
+
+
 # ---- the KPIs ---------------------------------------------------------------------------------
 
 CYCLE_STAGES = [

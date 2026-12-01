@@ -134,6 +134,7 @@ def check(db: Db, ctx: Store, payload: dict[str, Any] | None = None) -> dict[str
         tenant=ctx.slug,
         location=str(payload.get("location") or "") or None,
         submit=payload.get("submit") if "submit" in payload else None,
+        skip_pending=True,
     )
     return {
         "cases": [

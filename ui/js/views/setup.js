@@ -62,10 +62,9 @@ const SetupView = {
       <div class="page-header page-header-row">
         <div>
           <div style="display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap;">
-            <h1>Setup</h1>
+            <h1>Setup &amp; Readiness</h1>
             <span id="setupHeadStatus">${UI.pill("Loading", "draft")}</span>
           </div>
-          <p>The setup task checklist for this operating profile. Company state, cutover and the go-live proposal stay in the Admin app.</p>
         </div>
         <div class="page-actions" id="setupActions">
           ${this.adminGoLiveLink()}
@@ -121,9 +120,8 @@ const SetupView = {
         <p class="card-sub">${this.esc(this.plain(profile.description || ""))}</p>
       </div></div>
       <div class="card-body">
-        <p style="margin:0 0 var(--space-4);"><strong>${done} of ${areas} areas done</strong> · ${blockers ? plural(blockers, "blocker") : "nothing blocks go-live"} · ${warnings ? plural(warnings, "warning") : "no warnings"} · company state: ${this.esc(this.word(data.state))}</p>
-        <p class="help">This is the one setup checklist. Company state, cutover and the go-live proposal are in the Admin app's Go-live tab.</p>
-        <h3 class="section-title" style="margin-top:var(--space-4);">Company profile</h3>
+        <p style="margin:0 0 var(--space-4);"><strong>${done} complete · ${areas} total</strong> · ${blockers ? plural(blockers, "blocker") : "nothing blocks go-live"} · ${warnings ? plural(warnings, "warning") : "no warnings"} · company state: ${this.esc(this.word(data.state))}</p>
+        <h3 class="section-title" style="margin-top:var(--space-4);">Company Profile</h3>
         ${canChange ? `
           <form id="setupProfileForm" style="margin-top:var(--space-4);" novalidate>
             <div class="form-grid">
@@ -142,8 +140,7 @@ const SetupView = {
       </div>`;
     body.innerHTML = `
       <div class="card-head"><div>
-        <h2 class="card-title">Setup checklist</h2>
-        <p class="card-sub">Work from top to bottom. A blocking area must be cleared before go-live; an optional area does not stop it.</p>
+        <h2 class="card-title">Setup Checklist</h2>
       </div></div>
       <div class="card-body">${(data.areas || []).map((area) => `
         <div data-area="${this.esc(area.code)}" style="padding:var(--space-3) 0;border-bottom:1px solid var(--color-border);">
@@ -151,7 +148,6 @@ const SetupView = {
             <span><strong>${this.esc(area.title)}</strong> ${this.badge(area)}</span>
             <span>${this.state(area)}</span>
           </div>
-          <p class="help" style="margin:var(--space-1) 0 0;">${this.esc(this.plain(area.help))}</p>
           ${(area.checks || []).some((check) => (check.problems || []).length)
             ? `<ul class="field-error" style="margin:var(--space-2) 0 0;padding-left:var(--space-4);">${this.problemList([area])}</ul>`
             : ""}

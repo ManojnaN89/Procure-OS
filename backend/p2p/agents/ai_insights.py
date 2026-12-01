@@ -20,6 +20,7 @@ from p2p.formulas.calendar import IST
 from p2p.formulas.money import round_money
 from p2p.formulas.suppliers import required_documents
 from p2p.masters import regions
+from p2p.orders.spend import placed_lines
 from p2p.platform import audit, permissions, routing, worker, workflows
 from p2p.platform.routing import TenantContext
 from p2p.platform.rows import rows
@@ -507,22 +508,7 @@ def spend(db: Session, ctx: TenantContext, args: Mapping[str, Any], day: date, p
         raise AIError(422, "validation", "The start date must be on or before the end date")
     if policy["parameters"].get("reporting_currency", "INR") != "INR":
         raise AIError(422, "missing_conversion", "A reporting currency conversion is unavailable")
-    placed = rows(
-        db,
-        """
-        select p.no, l.line_no, p.supplier_code, p.rfq_no, p.ship_to_location,
-               coalesce(i.category_code, r.category_code) as category, l.qty, l.unit_price,
-               l.taxable, l.source, l.source_ref, l.item_code, l.uom, p.sent_at
-        from po p join po_line l on p.no = l.po_no left join item i on i.code = l.item_code
-        left join request_line r on r.request_no = l.request_no and r.line_no = l.request_line_no
-        where p.ship_to_location = :l and p.status in ('sent', 'acknowledged', 'part_received', 'received', 'closed')
-        and l.status <> 'cancelled' and (p.sent_at at time zone 'Asia/Kolkata')::date between :start and :end
-        order by p.no, l.line_no
-        """,
-        l=location,
-        start=start,
-        end=end,
-    )
+    placed = placed_lines(db, [location], start, end)
     aggregates: dict[str, dict[str, Any]] = {}
     field = {"category": "category", "supplier": "supplier_code", "location": "ship_to_location"}[group]
     facts = []

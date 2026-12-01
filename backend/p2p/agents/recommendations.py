@@ -275,6 +275,30 @@ def _may_decide(
     return False
 
 
+def _card_why(rec: dict[str, Any], facts: list[dict[str, Any]]) -> dict[str, Any]:
+    """Short evidence from the recorded decision, available for older cards too."""
+    rows = []
+    for fact in facts:
+        value = fact["value"]
+        if value is None or not isinstance(value, (str, int, bool)):
+            continue
+        unit = fact.get("unit")
+        label = f"{fact['label']} · {fact['id'][:7]}" if rec["kind"] == "ai_forecast" else str(fact["label"])
+        rows.append([label, f"{value} {unit}" if unit else str(value)])
+    rules = [f"{key.replace('_', ' ').replace('.', ' ').capitalize()} · {value}"
+             for key, value in rec["rule_versions"].items() if value is not None]  # fmt: skip
+    if not rows:
+        fields = {
+            "ranking": (("quoted", "Quotes received"), ("min_quotes", "Quotes required"), ("basis", "Compared on")),
+            "rfq_draft": (("location_name", "Delivery"), ("min_quotes", "Quotes required")),
+            "award": (("value_total", "Value with GST"), ("basis", "Compared on")),
+            "negotiation_brief": (("target", "Target price"), ("saving_at_target", "Saving at target")),
+        }.get(rec["kind"], ())
+        figures = rec["engine_figures"]
+        rows = [[label, str(figures[key])] for key, label in fields if figures.get(key) is not None]
+    return {"rule": " · ".join(rules), "rows": rows[:3]}
+
+
 def card(
     db: Session, ctx: TenantContext, rec_id: int, *, lock: bool = False
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any] | None]:
@@ -324,6 +348,7 @@ def card(
             "subject": subject,
             "advice": rec["summary"],
             "facts": facts,
+            "why": _card_why(rec, facts),
             "confidence": figures.get("confidence", "low"),
             "status": status,
             "can_accept": allowed,

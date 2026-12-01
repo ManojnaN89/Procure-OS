@@ -43,7 +43,7 @@ const FlowStrip = {
     if (r.purchase_order && !["rejected", "cancelled"].includes(s)) {
       return this.html({ stage: 3, note: `Order ${r.purchase_order.id} has been made` });
     }
-    if (s === "draft") return this.html({ stage: 0, note: "A draft: the person who raised it submits it for approval" });
+    if (s === "draft") return this.html({ stage: 0, note: r.owner_name ? `${r.owner_name} submits the draft for approval` : "A draft: the person who raised it submits it for approval" });
     if (s === "returned") return this.html({ stage: 0, note: "Sent back to the person who raised it for changes" });
     if (s === "pending" || s === "submitted") {
       return this.html({ stage: 1, note: r.waiting_for ? `Waiting for ${r.waiting_for} to approve` : "Waiting for an approver" });
@@ -106,9 +106,9 @@ const FlowStrip = {
   /** One plan-to-RFQ stage as a dot, its name and its record (both shapes: /api/trace/plan and /api/trace/chain). */
   planStage(st, index) {
     const state = String(st.state || st.status || "todo");
-    const key = String(st.key || "");
+    const key = String(st.key || st.kind || "");
     const name = st.name || planStageName(key);
-    const no = st.no ? String(st.no) : "";
+    const no = st.no && key !== "approval" ? String(st.no) : "";
     // a stage waiting on a person leads with the person's name (the record number is in the tooltip and the link)
     const meta = (state === "waiting" ? [st.who, no] : [no, st.who]).filter(Boolean).join(" · ");
     const mark = state === "done" ? "✓" : state === "blocked" ? "✕" : String(index + 1);
@@ -127,7 +127,7 @@ const FlowStrip = {
    * under it (who it waits on); `trace` adds the "Full trace" link for a record on the chain.
    */
   plan({ stages = [], title = "", note = "", current = "", trace = null, label = "Plan to RFQ", bare = false } = {}) {
-    const items = (stages || []).map((st, i) => this.planStage({ ...st, current: st.current || st.key === current }, i)).join("");
+    const items = (stages || []).map((st, i) => this.planStage({ ...st, current: st.current || (st.key || st.kind) === current }, i)).join("");
     return `
       <div class="plan-strip${bare ? " plan-strip-bare" : ""}">
         ${title ? `<div class="pfs-head"><span>${escapeHtml(label)} · <strong>${escapeHtml(title)}</strong></span></div>` : ""}

@@ -30,7 +30,7 @@ from p2p.platform.supplier_portal_auth import (
     policy_for,
     verify_code,
 )
-from p2p.suppliers import portal, portal_details, portal_quotes
+from p2p.suppliers import portal, portal_dashboard, portal_details, portal_quotes
 
 NO_STORE = {"Cache-Control": "no-store"}
 
@@ -73,8 +73,8 @@ After = Annotated[int, Query(ge=0)]
 
 
 class Credentials(BaseModel):
-    company: str = Field(min_length=1, max_length=100)
-    supplier_code: str = Field(min_length=1, max_length=100)
+    company: str | None = Field(default=None, min_length=1, max_length=100)
+    supplier_code: str | None = Field(default=None, min_length=1, max_length=100)
     email: str = Field(min_length=1, max_length=320)
 
 
@@ -102,6 +102,16 @@ def end_session(ctx: Ctx, key: Key) -> Response:
         raise portal.invalid("An Idempotency-Key is required")
     logout(ctx, business_now())
     return Response(status_code=204)
+
+
+@external.get("/dashboard")
+def dashboard(ctx: Ctx) -> dict[str, Any]:
+    return portal_dashboard.summary(ctx, business_now())
+
+
+@external.get("/dashboard/{section}")
+def dashboard_list(section: str, ctx: Ctx, after_id: After = 0, limit: int | None = None) -> dict[str, Any]:
+    return portal_dashboard.work_list(ctx, section, after_id, limit, business_now())
 
 
 @external.get("/rfqs")

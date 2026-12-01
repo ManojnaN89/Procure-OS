@@ -1087,8 +1087,12 @@ def generate_file(db: Session, run_no: str, user_id: int) -> str:
     out = io.StringIO()
     writer = csv.writer(out, lineterminator="\n")
     writer.writerow(FILE_HEADER)
+    from p2p.invoices import settlement  # noqa: PLC0415 - settlement builds on this module
+
+    filer = org_code_of(db, user_id)
     zero: list[str] = []
     for p in db.execute(text("select * from payment where run_no = :n order by no"), {"n": run_no}).mappings():
+        settlement.invoice_approver_ok(db, p["no"], user_id, filer)
         if D(p["amount"]) <= 0:
             zero.append(str(p["no"]))
             continue
@@ -1109,8 +1113,6 @@ def generate_file(db: Session, run_no: str, user_id: int) -> str:
         {"f": text_, "h": hashlib.sha256(text_.encode()).hexdigest(), "n": run_no},
     )
     db.execute(text("update payment set status = 'in_file' where run_no = :n and amount > 0"), {"n": run_no})
-    from p2p.invoices import settlement  # noqa: PLC0415 - settlement builds on this module
-
     for pay_no in zero:
         settlement.settle_zero(db, pay_no, user(user_id))
     audit.record(

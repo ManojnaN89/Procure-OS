@@ -48,6 +48,13 @@ def test_p1_the_buyer_proposes_and_the_director_is_named_for_the_value_with_no_o
     )  # fmt: skip
     assert apex.one("select status from rfq where no = :n", n=rfq)[0] == "award_proposed"
     assert apex.all("select status, supplier_code from award where rfq_no = :n", n=rfq) == [("proposed", "SUP-005")]
+    view = apex.call("director", "GET", f"/api/rfqs/{rfq}")
+    assert view.status_code == 200
+    award = view.json()["award_decision"]
+    (line,) = award["supplier_recommendations"]
+    assert award["band"] and award["rule"] == "PO-03 v1"
+    assert line["selected"] == ["SUP-005"] and line["explanation"]["reasons"]
+    assert len(line["explanation"]["offers"]) == 3
     assert apex.one("select count(*) from po")[0] == orders_before  # no order comes from a period award
     assert apex.all("select * from budget_actual order by 1") == budget_before
     action, permission, value, status = apex.one(

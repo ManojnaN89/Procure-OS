@@ -55,6 +55,7 @@ _WORK_ROLES: dict[str, WorkRoleKey] = {
     "Buyer": "buyer",
     "AP": "ap",
     "Finance": "finance",
+    users.PAYMENT_PREPARER: "finance",
     "Admin": "admin",
 }
 _APPROVER_TIERS: dict[str, WorkRoleKey] = {

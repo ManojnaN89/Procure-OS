@@ -27,7 +27,7 @@ client = TestClient(app)
 D = Decimal
 
 
-def status(on_hand: str, on_order: str = "0", **kw: str | None) -> str:
+def status(on_hand: str, on_order: str = "0", *, reserved: str = "0", **kw: str | None) -> str:
     plan = {"policy": "minmax", "reorder_point": "100", "safety_stock": "20", "max_qty": "300"} | kw
     return stock_status(
         D(on_hand),
@@ -36,6 +36,7 @@ def status(on_hand: str, on_order: str = "0", **kw: str | None) -> str:
         reorder_point=D(plan["reorder_point"]) if plan["reorder_point"] is not None else None,
         safety_stock=D(plan["safety_stock"]) if plan["safety_stock"] is not None else None,
         max_qty=D(plan["max_qty"]) if plan["max_qty"] is not None else None,
+        reserved=D(reserved),
     )
 
 
@@ -62,6 +63,12 @@ def test_an_item_without_a_reorder_policy_is_not_planned_unless_it_is_empty() ->
     assert status("50", policy="none") == "not_planned"
     assert status("50", policy=None) == "not_planned"
     assert status("0", policy="none") == "stockout"
+
+
+def test_given_stock_on_the_shelf_when_all_is_set_aside_then_it_is_all_reserved() -> None:
+    assert status("50", reserved="50") == "all_reserved"
+    assert status("50", reserved="40") == "below_safety"
+    assert status("0") == "stockout"
 
 
 # ---- the database -----------------------------------------------------------------------------

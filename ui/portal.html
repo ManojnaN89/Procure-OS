@@ -21,23 +21,26 @@
   <script defer src="/js/portal/rfqs.js"></script>
   <script defer src="/js/portal/orders.js"></script>
   <script defer src="/js/portal/account.js"></script>
+  <script defer src="/js/portal/dashboard.js"></script>
   <script defer src="/js/portal/app.js"></script>
 </head>
 <body>
   <a class="skip-link" href="#appContent">Skip to the content</a>
   <header class="portal-header">
     <div class="portal-bar">
-      <a class="brand" href="#/rfqs" aria-label="ProcureOS Supplier Portal">
+      <a class="brand" href="#/dashboard" aria-label="ProcureOS Supplier Portal">
         <span class="brandmark" aria-hidden="true"><i></i><i></i><i></i></span>
         <span class="wordmark">Procure<span>OS</span></span>
         <span class="portal-brand-label">Supplier Portal</span>
       </a>
       <div class="portal-actions">
+        <a class="btn" href="/">Staff sign-in</a>
         <button type="button" class="icon-btn" id="themeBtn" aria-label="Switch theme"><i class="ti ti-moon" aria-hidden="true"></i></button>
         <button type="button" class="btn" id="portalLogout" hidden>Sign out</button>
       </div>
     </div>
     <nav class="portal-nav" id="portalNav" aria-label="Supplier portal" hidden>
+      <a class="tab" href="#/dashboard">Dashboard</a>
       <a class="tab" href="#/rfqs">RFQs</a>
       <a class="tab" href="#/orders">Purchase Orders</a>
       <a class="tab" href="#/payments">Payment Status</a>

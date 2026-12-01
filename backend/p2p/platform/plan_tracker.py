@@ -95,7 +95,7 @@ class _Chain:
         order_nos = [str(o["order_no"]) for o in self.orders]
         self.erp = self._erp(order_nos)
         self.runs = self._runs(order_nos, [str(o["product_code"]) for o in self.orders])
-        run_ids = [int(r["run_id"]) for r in self.runs.values()]
+        run_ids = list(self._known_runs)
         self.mrs = self._material_requests(order_ids, run_ids)
         checks = self._load_checks([str(m["mr_no"]) for m in self.mrs])
         self.requests, req_by_mr = self._requests_by_material_request([str(m["mr_no"]) for m in self.mrs])
@@ -139,13 +139,15 @@ class _Chain:
         return first
 
     def _runs(self, order_nos: list[str], products: list[str]) -> dict[str, dict[str, Any]]:
-        """The latest run that planned each order: by the line's pegged order, else its level-0 product."""
+        """The latest run per order, plus older runs that may have produced its material requests."""
         runs: dict[str, dict[str, Any]] = {}
+        self._known_runs: dict[int, dict[str, Any]] = {}
+        self._run_ids_by_order: dict[str, set[int]] = {}
         self._run_heads: dict[int, dict[str, Any]] = {}
         if order_nos:
             rows = self.db.execute(
                 text(
-                    "select distinct on (l.pegged_order_no) l.pegged_order_no as order_no, r.id as run_id, r.no, "
+                    "select distinct l.pegged_order_no as order_no, r.id as run_id, r.no, "
                     "r.run_at, r.status, r.run_by, r.released_at, r.plan_no "
                     "from mrp_line l join mrp_run r on r.id = l.run_id "
                     "where l.pegged_order_no = any(:orders) "
@@ -154,12 +156,15 @@ class _Chain:
                 {"orders": order_nos},
             ).mappings()
             for row in rows:
-                runs[str(row["order_no"])] = dict(row)
+                no, run_id = str(row["order_no"]), int(row["run_id"])
+                self._known_runs[run_id] = dict(row)
+                self._run_ids_by_order.setdefault(no, set()).add(run_id)
+                runs.setdefault(no, self._known_runs[run_id])
         missing = [no for no in order_nos if no not in runs]
         if missing and products:
             rows = self.db.execute(
                 text(
-                    "select distinct on (l.item_code) l.item_code as product_code, r.id as run_id, r.no, r.run_at, "
+                    "select distinct l.item_code as product_code, r.id as run_id, r.no, r.run_at, "
                     "r.status, r.run_by, r.released_at, r.plan_no "
                     "from mrp_line l join mrp_run r on r.id = l.run_id "
                     "where l.level = 0 and l.item_code = any(:products) "
@@ -167,10 +172,17 @@ class _Chain:
                 ),
                 {"products": products},
             ).mappings()
-            by_product = {str(r["product_code"]): dict(r) for r in rows}
+            by_product: dict[str, list[int]] = {}
+            for row in rows:
+                run_id = int(row["run_id"])
+                self._known_runs[run_id] = dict(row)
+                by_product.setdefault(str(row["product_code"]), []).append(run_id)
             for order in self.orders:
-                if str(order["order_no"]) not in runs and str(order["product_code"]) in by_product:
-                    runs[str(order["order_no"])] = by_product[str(order["product_code"])]
+                no = str(order["order_no"])
+                candidates = by_product.get(str(order["product_code"]))
+                if no not in runs and candidates:
+                    self._run_ids_by_order[no] = set(candidates)
+                    runs[no] = self._known_runs[candidates[0]]
         if runs:
             counts = self.db.execute(
                 text(
@@ -180,7 +192,7 @@ class _Chain:
                     "coalesce(sum(planned_qty) filter (where make_or_buy = 'buy'), 0) as buy_qty "
                     "from mrp_line where run_id = any(:runs) group by run_id"
                 ),
-                {"runs": sorted({int(r["run_id"]) for r in runs.values()})},
+                {"runs": list(self._known_runs)},
             ).mappings()
             for row in counts:
                 self._run_heads[int(row["run_id"])] = dict(row)
@@ -192,20 +204,20 @@ class _Chain:
         rows = self.db.execute(
             text(
                 "select m.no as mr_no, m.order_no, m.status, m.created_at, m.need_by, m.production_order_id, "
-                "q.mrp_run_id, q.source_kind, count(l.id) as line_count "
+                "m.location_code, q.mrp_run_id, q.mrp_demand_ref, q.source_kind, count(l.id) as line_count "
                 "from material_request m "
                 "join material_request_line l on l.mr_no = m.no "
                 "join material_requirement q on q.id = l.requirement_id "
                 "where m.production_order_id = any(:orders) or q.mrp_run_id = any(:runs) "
                 "group by m.no, m.order_no, m.status, m.created_at, m.need_by, m.production_order_id, "
-                "q.mrp_run_id, q.source_kind "
+                "q.mrp_run_id, q.mrp_demand_ref, q.source_kind "
                 "order by m.created_at desc, m.no desc"
             ),
             {"orders": order_ids or [-1], "runs": run_ids or [-1]},
         ).mappings()
         return [dict(r) for r in rows]
 
-    def _load_checks(self, mr_nos: list[str]) -> dict[str, dict[str, Any]]:
+    def _load_checks(self, mr_nos: list[str]) -> dict[str, list[dict[str, Any]]]:
         if not mr_nos:
             return {}
         rows = self.db.execute(
@@ -215,17 +227,17 @@ class _Chain:
                 "count(l.id) filter (where l.uncovered > 0) as short_lines, "
                 "coalesce(sum(l.uncovered), 0) as short_qty "
                 "from stock_check c left join stock_check_line l on l.check_id = c.id "
-                "where c.mr_no = any(:mrs) "
+                "where c.mr_no = any(:mrs) and c.status <> 'superseded' "
                 "group by c.id, c.no, c.mr_no, c.as_of, c.status, c.trigger, c.created_at, c.confirmed_by, "
                 "c.confirmed_at "
                 "order by c.created_at desc, c.id desc"
             ),
             {"mrs": mr_nos},
         ).mappings()
-        latest: dict[str, dict[str, Any]] = {}
+        checks: dict[str, list[dict[str, Any]]] = {}
         for row in rows:
-            latest.setdefault(str(row["mr_no"]), dict(row))
-        return latest
+            checks.setdefault(str(row["mr_no"]), []).append(dict(row))
+        return checks
 
     def _requests_by_material_request(
         self, mr_nos: list[str]
@@ -305,7 +317,7 @@ class _Chain:
             str(r["delegate"]) for r in self.requests.values() if r["delegate"]
         }
         codes |= {str(r["owner_code"]) for r in self.requests.values() if r["owner_code"]}
-        codes |= {str(r["confirmed_by"]) for r in self.check_of.values() if r["confirmed_by"]}
+        codes |= {str(r["confirmed_by"]) for checks in self.check_of.values() for r in checks if r["confirmed_by"]}
         codes = {c for c in codes if "@" not in c}
         if codes:
             for row in self.db.execute(
@@ -364,14 +376,19 @@ class _Chain:
     def _run_for(self, order_no: str) -> dict[str, Any] | None:
         return self.runs.get(order_no)
 
-    def _mrs_for(self, order: dict[str, Any], run: dict[str, Any] | None) -> list[dict[str, Any]]:
-        found = [
+    def _mrs_for(self, order: dict[str, Any]) -> list[dict[str, Any]]:
+        run_ids = self._run_ids_by_order.get(str(order["order_no"]), set())
+        return [
             m
             for m in self.mrs
             if int(m["production_order_id"] or 0) == int(order["id"])
-            or (run is not None and int(m["mrp_run_id"] or 0) == int(run["run_id"]))
+            or (
+                m["production_order_id"] is None
+                and m["mrp_run_id"] in run_ids
+                and m["location_code"] == order["location_code"]
+                and m["mrp_demand_ref"] in (None, order["order_no"])
+            )
         ]
-        return found
 
     def _main_mr(self, mrs: list[dict[str, Any]]) -> dict[str, Any] | None:
         if not mrs:
@@ -399,16 +416,38 @@ class _Chain:
 
     def stages(self, order: dict[str, Any]) -> list[dict[str, Any]]:
         run = self._run_for(str(order["order_no"]))
-        mrs = self._mrs_for(order, run)
-        mr = self._main_mr(mrs)
-        check = self.check_of.get(str(mr["mr_no"])) if mr else None
+        mrs = self._mrs_for(order)
         request = self._request_for(mrs)
+        if request:
+            mrs = [m for m in mrs if request["no"] in self._req_by_mr.get(str(m["mr_no"]), [])]
+        mr = self._main_mr(mrs)
+        if mr and mr["mrp_run_id"] is not None:
+            run = self._known_runs.get(int(mr["mrp_run_id"]), run)
+        elif mr and run and run["status"] not in {"released", "superseded"}:
+            # Component demand from the ERP already reached Stores. A draft run is a separate planning attempt.
+            run = None
+        checks = self.check_of.get(str(mr["mr_no"]), []) if mr else []
+        if request:
+            check = next(
+                (
+                    c
+                    for c in checks
+                    if c["status"] in {"confirmed", "corrected"} and c["created_at"] <= request["created_at"]
+                ),
+                None,
+            )
+        else:
+            check = checks[0] if checks else None
         rfq = self._rfq_for(str(request["no"])) if request else None
         location = str(order["location_code"])
         out = [self._erp_stage(order)]
 
         # MRP run
-        if run is None:
+        if mr is not None and mr["source_kind"] == "production_order" and (
+            run is None or run["status"] not in {"released", "superseded"}
+        ):
+            out.append(_stage("mrp", "done", detail="component demand supplied by the ERP"))
+        elif run is None:
             planner = self.role_holder("Planner", location)
             out.append(
                 _stage(
@@ -445,28 +484,31 @@ class _Chain:
             )
 
         # store check
-        if check is None:
-            store = self.role_holder("Store", location)
+        if check is None and request is not None:
+            out.append(_stage("check", "done", detail="stock was assessed before the purchase request was raised"))
+        elif check is None:
+            ready = mr is not None or (run is not None and run["status"] == "released")
+            store = self.role_holder("Store", location) if ready else None
             out.append(
                 _stage(
                     "check",
-                    "waiting" if run is not None and run["status"] == "released" else "todo",
-                    who=(store or {}).get("name") if run is not None and run["status"] == "released" else None,
+                    "waiting" if ready else "todo",
+                    who=(store or {}).get("name"),
                     detail=(
-                        "proposed for the storekeeper to confirm"
-                        if run is not None and run["status"] == "released"
+                        "the stock check needs to be proposed"
+                        if ready
                         else "proposed after the MRP run is released"
                     ),
                     action=(
-                        f"{(store or {}).get('name') or 'the storekeeper'} confirms the store check"
-                        if run is not None and run["status"] == "released"
+                        f"{(store or {}).get('name') or 'the storekeeper'} runs the store check"
+                        if ready
                         else ""
                     ),
                     href="#/store-check",
                 )
             )
         else:
-            proposed = check["status"] == "proposed"
+            proposed = check["status"] in {"proposed", "confirming"}
             store = self.role_holder("Store", location) if proposed else None
             short = int(check["short_lines"])
             out.append(
@@ -491,7 +533,15 @@ class _Chain:
         # shortages
         confirmed = check is not None and check["status"] in {"confirmed", "corrected"}
         short = int(check["short_lines"]) if confirmed and check is not None else 0
-        if check is None or not confirmed:
+        if request is not None and not confirmed and mr is not None:
+            out.append(
+                _stage(
+                    "shortage", "done", no=str(mr["mr_no"]), at=request["created_at"],
+                    detail=f"shortfall raised on {request['no']}", href="#/shortages",
+                    label=f"Shortage on {mr['mr_no']}",
+                )  # fmt: skip
+            )
+        elif check is None or not confirmed:
             out.append(_stage("shortage", "todo", detail="after the store confirms the check", href="#/shortages"))
         elif short == 0:
             out.append(_stage("shortage", "done", detail="nothing short: stock covers it all", href="#/shortages"))
@@ -564,11 +614,14 @@ class _Chain:
 
         # approval
         if request is None:
-            out.append(_stage("approval", "todo", detail="after the request is submitted", href="#/requisitions"))
+            if confirmed and not short:
+                out.append(_stage("approval", "done", detail="stock covers the demand"))
+            else:
+                out.append(_stage("approval", "todo", detail="after the request is submitted", href="#/requisitions"))
         else:
             status = str(request["status"])
             approver = self.name(str(request["delegate"] or request["approver"]))
-            if status in {"draft"}:
+            if status in {"draft", "returned"}:
                 out.append(
                     _stage("approval", "todo", detail="not submitted yet", href=f"#/requisitions/{request['no']}")
                 )
@@ -616,8 +669,9 @@ class _Chain:
             out.append(
                 _stage(
                     "rfq",
-                    "todo",
-                    detail="a buyer prepares the quotation request after approval",
+                    "done" if confirmed and not short and request is None else "todo",
+                    detail="stock covers the demand" if confirmed and not short and request is None
+                    else "the buyer sources the approved request",
                     href="#/rfqs",
                 )
             )
@@ -650,6 +704,7 @@ class _Chain:
                         no=str(rfq["no"]),
                         at=rfq["sent_at"],
                         detail=f"sent to {suppliers}: waiting for their quotations",
+                        action="Suppliers reply to the quotation request. The buyer then compares quotes and selects suppliers.",
                         href=f"#/rfqs/{rfq['no']}",
                         label=f"RFQ {rfq['no']}",
                     )
@@ -831,12 +886,13 @@ def _plan_of(db: Session, kind: str, no: str) -> str | None:
         return None
     row2 = db.execute(
         text(
-            "select p.order_no from material_request m "
+            "select coalesce(p.order_no, demand.order_no, ml.pegged_order_no) from material_request m "
             "join material_request_line l on l.mr_no = m.no "
             "join material_requirement q on q.id = l.requirement_id "
             "left join production_order p on p.id = m.production_order_id "
-            "left join mrp_line ml on ml.run_id = q.mrp_run_id and ml.pegged_order_no is not null "
-            "where m.no = :n order by (p.order_no is null), ml.level, l.line_no limit 1"
+            "left join production_order demand on demand.order_no = q.mrp_demand_ref "
+            "left join mrp_line ml on ml.run_id = q.mrp_run_id and ml.line_no = q.mrp_line_no "
+            "where m.no = :n order by (p.order_no is null), (demand.order_no is null), ml.level, l.line_no limit 1"
         ),
         {"n": str(mr_no)},
     ).scalar()
@@ -895,6 +951,7 @@ def chain(db: Session, kind: str, no: str) -> dict[str, Any]:
         "kind": kind,
         "no": no,
         "plan_no": line["no"],
+        "stage": line["stage"],
         "title": f"{line['item_name']} · {line['qty']} {line['uom']} needed by {line['need_by'] or '—'}",
         "screen": SCREENS[kind],
         "rows": trace,
@@ -912,10 +969,31 @@ def next_step(db: Session, kind: str, no: str) -> dict[str, Any]:
     if not rows:
         raise NotInChain(f"There is no {STAGE_NAMES.get(kind, kind).lower()} {no} in an open plan line.")
     line = rows[0]
-    current = next((s for s in line["stages"] if s["state"] in {"waiting", "blocked"}), None)
+    stages = line["stages"]
+    if kind in {"check", "shortage", "request", "approval", "rfq"}:
+        start = next(i for i, (key, _) in enumerate(STAGES) if key == kind)
+        stages = stages[start:]
+    rfq = stages[-1]
+    if rfq["state"] == "done" and rfq["action"]:
+        return {
+            "message": rfq["action"],
+            "screen": rfq["href"],
+            "label": _screen_label("rfq"),
+            "stage": "rfq",
+            "state": "waiting",
+        }
+    current = next((s for s in stages if s["state"] in {"waiting", "blocked"}), None)
     if current is None:
-        current = next((s for s in line["stages"] if s["state"] == "todo"), None)  # the next step nobody started
+        current = next((s for s in stages if s["state"] == "todo"), None)
     if current is None:
+        if rfq["no"] is None:
+            return {
+                "message": "Stock covers the demand. Stores issue the material when it is needed.",
+                "screen": "#/material-requests",
+                "label": "Open material requests",
+                "stage": "done",
+                "state": "done",
+            }
         return {
             "message": f"{line['item_name']} ({line['no']}): the flow is complete, the quotation request is out.",
             "screen": "#/plan-tracker",
@@ -963,7 +1041,7 @@ def _sentence(line: dict[str, Any], stage: dict[str, Any]) -> str:
                 f"{stage['label']} is waiting: {who or 'the storekeeper'} confirms it, then the shortages and the "
                 "purchase request follow."
             )
-        return f"Plan line {plan}: the store check has not been proposed yet."
+        return f"{action.rstrip('.').capitalize()}."
     if stage["key"] == "shortage":
         return f"{stage['label']} confirmed: {stage['detail']}." + (f" Next: {action}." if action else "")
     if stage["key"] == "request":
@@ -971,7 +1049,7 @@ def _sentence(line: dict[str, Any], stage: dict[str, Any]) -> str:
             return f"{stage['label']} is {stage['detail'].split(' · ')[-1]}." + (f" Next: {action}." if action else "")
         return f"Plan line {plan}: the store has not raised a purchase request yet."
     if stage["key"] == "approval":
-        if stage["no"] and who:
+        if stage["no"]:
             return f"{stage['label']}: {stage['detail']}, then a buyer prepares the quotation request."
         return f"Plan line {plan}: the request is not submitted for approval yet."
     if stage["key"] == "rfq":

@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from p2p.formulas.calendar import business_today
 from p2p.formulas.fy import financial_year
-from p2p.invoices import bank_statement, reconciliation, trace, vendor_statement
+from p2p.invoices import bank_statement, reconciliation, track, vendor_statement
 from p2p.invoices.service import InvoiceError
 from p2p.platform import files, ratelimit, routing, settings
 from p2p.platform.permissions import need_any, require
@@ -20,7 +20,6 @@ from p2p.platform.permissions import need_any, require
 router = APIRouter(prefix="/api", tags=["reconciliation"])
 Db = Annotated[Session, Depends(routing.tenant_session)]
 Ctx = Annotated[routing.TenantContext, Depends(routing.tenant_context)]
-TRACE = ("po.create", "po.approve", "request.view", "grn.create", "invoice.view", "payment.view", "audit.view")
 BOOKS = ("invoice.view", "payment.view")
 
 
@@ -46,11 +45,11 @@ def _day(value: str | None, field: str) -> date | None:
         raise HTTPException(422, f"{field} must be a date like 2026-11-20") from None
 
 
-@router.get("/trace/{no}")
+@router.get("/trace/{no}", dependencies=[Depends(require("track.view"))])
 def order_trace(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
-    """The whole chain one document belongs to, from the production order to the payment."""
-    need_any(db, ctx.user_id, *TRACE)
-    found = trace.chain(db, no)
+    """The stages of this chain that the person may read."""
+    reader, kind, number = track.open_document(db, ctx.user_id, no)
+    found = reader.chain(kind, number)
     if found is None:
         raise HTTPException(404, f"No document has the number {no}")
     return wire(found)  # type: ignore[no-any-return]

@@ -378,7 +378,7 @@ TABLES: tuple[Table, ...] = (
             ("serialised", "boolean"),
             ("hazardous", "boolean"),
             ("default_lead_days", "integer"),
-            ("make_or_buy", "text"),  # the ERP's own fields (0214): carried by hand, the generator does not know them
+            ("make_or_buy", "text"),  # ERP planning fields (0214)
             ("low_level_code", "integer"),
             ("lot_size_min", "numeric(18,4)"),
             ("attributes", "text"),

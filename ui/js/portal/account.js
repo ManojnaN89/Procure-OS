@@ -6,7 +6,7 @@ const PortalAccount = {
   },
 
   payments(host) {
-    host.innerHTML = PortalUI.heading("Payment Status", "Payment updates for your invoices.") +
+    host.innerHTML = PortalUI.heading("Payment Status") +
       '<div class="portal-stack" data-payment-list></div>';
     const list = host.querySelector("[data-payment-list]");
     return PortalUI.paged(list, "/payments", "Loading payments…", (items) => {
@@ -21,9 +21,9 @@ const PortalAccount = {
         body: `<div class="portal-stack">
           <dl class="portal-facts portal-fields">
             <div><dt>Invoice date</dt><dd>${PortalUI.date(invoice.invoice_date)}</dd></div>
-            <div><dt>Gross amount</dt><dd>${money(invoice.gross_amount, invoice.currency)}</dd></div>
-            <div><dt>TDS deducted</dt><dd>${money(invoice.tds_deducted, invoice.currency)}</dd></div>
-            <div><dt>Net paid</dt><dd>${money(invoice.net_paid, invoice.currency)}</dd></div>
+            <div><dt>Gross amount</dt><dd class="num">${money(invoice.gross_amount, invoice.currency)}</dd></div>
+            <div><dt>TDS deducted</dt><dd class="num">${money(invoice.tds_deducted, invoice.currency)}</dd></div>
+            <div><dt>Net paid</dt><dd class="num">${money(invoice.net_paid, invoice.currency)}</dd></div>
             <div><dt>Due date</dt><dd>${PortalUI.date(invoice.due_date)}</dd></div>
             <div><dt>Latest paid date</dt><dd>${PortalUI.date(invoice.paid_date)}</dd></div>
           </dl>
@@ -56,12 +56,11 @@ const PortalAccount = {
         <h3>Contacts</h3>${contacts.length ? PortalUI.table(["Name", "Role", "Email", "Phone"], contacts.map((contact) => [
           PortalUI.text(contact.name), PortalUI.text(contact.role), PortalUI.text(contact.email), PortalUI.text(contact.phone),
         ])) : UI.emptyState({ title: "No contacts on file", compact: true })}` }) +
-      UI.card({ title: "Bank details", body: `<div class="portal-stack">
+      UI.card({ title: "Bank Details", body: `<div class="portal-stack">
         <div data-bank-status></div>
-        <p>A person at the buying company verifies the new account. Until then, the current account stays in use.</p>
         <details><summary>Submit new bank details</summary>
           <form class="portal-form" data-bank-form>
-            <p class="muted">A new submission replaces any bank request still under review.</p>
+            <p class="muted">The current account stays active until verification. A new submission replaces any pending request.</p>
             <div class="portal-fields">
               <label>New account number<input name="account_no" inputmode="numeric" autocomplete="off" required></label>
               <label>IFSC<input name="ifsc" autocapitalize="characters" autocomplete="off" required></label>
@@ -74,11 +73,10 @@ const PortalAccount = {
             ${PortalUI.notice()}
           </form>
         </details></div>` }) +
-      UI.card({ title: "Supplier documents", body: `<div class="portal-stack">
+      UI.card({ title: "Supplier Documents", body: `<div class="portal-stack">
         <div data-documents></div>
         <details><summary>Submit a document</summary>
           <form class="portal-form" data-document-form>
-            <p class="muted">A person at the buying company checks your file before verifying it.</p>
             <div class="portal-fields">
               <label>Document type<select name="document_type" required><option value="">Choose a document</option>
                 ${Object.entries(this.documentTypes).map(([key, label]) => `<option value="${key}">${escapeHtml(label)}</option>`).join("")}
@@ -127,9 +125,10 @@ const PortalAccount = {
   },
 
   bank(host, bank) {
+    const change = bank.pending || bank.latest;
     host.innerHTML = `<dl class="portal-facts">
       <dt>Current verified account</dt><dd>${bank.live_masked_account ? escapeHtml(bank.live_masked_account) : "No verified account on file"}</dd>
-      ${bank.pending ? `<dt>Bank change</dt><dd>${PortalUI.status(bank.pending.status)} · Sent ${PortalUI.date(bank.pending.submitted_at)}</dd>` : ""}
+      ${change ? `<dt>Bank change</dt><dd>${PortalUI.status(change.status)} · ${PortalUI.date(change.submitted_at)}</dd>` : ""}
     </dl>`;
   },
 

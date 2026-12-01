@@ -322,8 +322,8 @@
     const toFinish = requisitions({ status: "draft,returned" });
     const inProgress = requisitions({ status: "pending,approved" });
     const [mine, serviceRows] = await Promise.all([
-      canRead ? collect(env.get("/api/requisitions").then((rows) => rows.filter((row) => row.mine))) : { data: [] },
-      collect(env.get("/api/services/to-confirm").then(({ lines }) => lines.filter((line) => positive(line.left)))),
+      canRead ? collect(env.get("/api/requisitions").then((rows) => (rows ?? []).filter((row) => row.mine))) : { data: [] },
+      collect(env.get("/api/services/to-confirm").then((data) => (data?.lines ?? []).filter((line) => positive(line.left)))),
     ]);
     const own = mine.data || [];
     const counts = (status) => countOf(mine, (rows) => rows.filter((row) => row.status === status).length);
@@ -333,12 +333,12 @@
     const details = await Promise.all(drafts.slice(0, 5).map((row) => tryRead(env.get("/api/requisitions/" + encodeURIComponent(row.id)))));
     const finish = queue("Requests to finish", toFinish, { ...mine, data: drafts }, (row, index) => {
       const doc = details[index];
-      const reason = row.status === "returned" && doc?.approval?.steps.find((step) => step.status === "returned")?.comment;
+      const reason = row.status === "returned" && doc?.approval?.steps?.find((step) => step.status === "returned")?.comment;
       return {
         record: row.id, item: row.title, status: row.status, badge: words(row.status), tone: row.status === "returned" ? "danger" : "info",
         reason: reason || (row.status === "returned" ? "Revise and resubmit the request" : "Finish and submit the draft"),
-        owner: row.requested_by || "Requester", due: doc?.need_by, since: row.created_at,
-        target: action("requisitions", { id: row.id }), action: "Resume request",
+        owner: row.owner_name || row.requested_by || "Requester", due: doc?.need_by, since: row.created_at,
+        target: action("requisitions", { id: row.id }), action: row.needs_me || doc?.approval?.can_submit ? "Submit" : "Open request",
       };
     });
     const confirmations = queue("Service confirmations", services(), serviceRows, (row) => ({
@@ -396,7 +396,7 @@
   const planRisk = (row) => row.state === "waiting" || row.state === "blocked";
   const planReady = (row) => planStage(row, "check")?.state === "waiting" || !planStage(row, "mrp")?.no;
   const planSort = (a, b) => byDate(a.date, b.date) || byId(a.id, b.id);
-  const lowStock = (row) => ["stockout", "below_safety", "reorder"].includes(row.status);
+  const lowStock = (row) => ["stockout", "all_reserved", "below_safety", "reorder"].includes(row.status);
   const stockLink = (scope, row) => action("inventory", { ...scope, ...(row && { location: row.location_code, search: row.item_code }) });
 
   async function selectRuns(env) {
@@ -652,13 +652,13 @@
   const holds = (params) => action("quality-holds/holds", params);
 
   async function inspectionQueue(env) {
-    const all = await env.get("/api/receipts");
+    const all = (await env.get("/api/receipts")) ?? [];
     const pending = all.filter((row) => row.status === "posted" && row.inspection === "pending" && atLocation(env, row.location));
     const details = [];
     for (let index = 0; index < pending.length; index += 8) {
       const records = await Promise.all(pending.slice(index, index + 8)
         .map((row) => env.get("/api/receipts/" + encodeURIComponent(row.id))));
-      details.push(...records.filter((row) => row.can_inspect && atLocation(env, row.location)));
+      details.push(...records.filter((row) => row?.can_inspect && atLocation(env, row.location)));
     }
     return details;
   }
@@ -715,17 +715,17 @@
     const olderTarget = move(inspectionTarget, { minAge: 8 });
     const pending = canInspect && inspectionQueue(env);
     const aged = canInspect && inspectionAges(env, pending);
-    const held = canReview && env.get(read("/api/inventory/holds", scope)).then(({ holds: rows }) =>
-      rows.filter((row) => atLocation(env, row.location_code) && positive(row.left_qty)));
+    const held = canReview && env.get(read("/api/inventory/holds", scope)).then((data) =>
+      (data?.holds ?? []).filter((row) => atLocation(env, row.location_code) && positive(row.left_qty)));
     const [pendingRows, ages, holdRows, stock] = await Promise.all([
       collect(pending), collect(aged), collect(held), canReview ? tryRead(env.get(read("/api/inventory", scope))) : null,
     ]);
     const { rows = [], days = "Calendar days" } = ages.data || {};
-    const batches = canReview && rows.slice(0, 5).some((row) => row.lines.some((line) => line.lot_id))
+    const batches = canReview && rows.slice(0, 5).some((row) => row.lines?.some((line) => line.lot_id))
       ? await tryRead(env.get(read("/api/inventory/batches", scope))) : null;
     const byLot = byKey(batches?.batches || [], (lot) => lot.lot_id);
     const inspectionRows = queue("Inspections", inspectionTarget, { ...ages, data: rows }, (row) => {
-      const lines = row.lines.filter((line) => line.accepted == null);
+      const lines = (row.lines ?? []).filter((line) => line.accepted == null);
       const first = lines[0];
       const certificates = [...new Set(lines.map((line) => certificateState(line, byLot)))];
       return {
@@ -760,7 +760,7 @@
       locationLabel: "Inspection location",
       tiles: [
         canInspect && figure("pending", "Pending Inspections", countOf(pendingRows), inspectionTarget),
-        canInspect && figure("older", "Inspections Waiting 8+ " + (ages.error ? "Days" : DashKit.titleCase(days)),
+        canInspect && figure("older", "Inspections Waiting 8+ " + (ages.error ? "Days" : days),
           ages.error ? null : older, olderTarget),
         canReview && figure("active", "Active Holds", countOf(holdRows), holdTarget),
         canReview && figure("blocked", "Blocked Holds", holdRows.error ? null : blocked.rows.length, env.drill("blocked")),

@@ -13,7 +13,7 @@ from playwright.sync_api import Page, Route, expect, sync_playwright
 UI_ROOT = Path(__file__).resolve().parents[2]
 ORIGIN = "https://portal.test"
 PREFIX = "/api/supplier-portal"
-IDENTITY = {"company": "apex", "supplier_code": "SUP-TEST", "email": "portal@supplier.example"}
+EMAIL = "portal@supplier.example"
 TOKEN = "synthetic-supplier-session"
 
 RFQ_LINE = {
@@ -50,6 +50,21 @@ PROFILE = {
 }
 
 
+DASHBOARD_LISTS = {
+    "quotes": {"id": 1, "no": "RFQ-101", "due_at": "2026-12-04T18:30:00+00:00"},
+    "confirmations": {"id": 1, "no": "PO-101", "due_at": "2026-12-01", "status": "unanswered"},
+    "changes": {"id": 2, "no": "PO-102", "due_at": "2026-12-01", "status": "unanswered"},
+    "deliveries": {"id": 1, "no": "PO-101", "due_at": "2026-12-01", "lines": [
+        {"line_no": 1, "item": "Valve body", "qty": "8.0000", "uom": "each", "due_at": "2026-12-01"},
+    ]},
+    "due": {"id": 1, "no": "INV-033", "due_at": "2026-12-01", "amount": "125500.25", "paid_amount": "500.00",
+            "status": "part_paid"},
+    "paid": {"id": 2, "no": "INV-034", "due_at": "2026-12-01", "amount": "500.00", "status": "paid"},
+    "documents": {"id": 1, "document_type": "iso", "due_at": "2026-12-01", "status": "verified"},
+    "bank": {"id": 1, "status": "pending", "submitted_at": "2026-12-01T04:00:00+00:00"},
+}
+
+
 def json_reply(route: Route, body: object, status: int = 200, headers: dict[str, str] | None = None) -> None:
     route.fulfill(status=status, json=body, headers={"Cache-Control": "no-store", **(headers or {})})
 
@@ -67,6 +82,7 @@ class SyntheticPortal:
         self.rfq_unavailable = True
         self.empty = False
         self.expired = False
+        self.company = None
 
     def respond(self, route: Route) -> None:
         request = route.request
@@ -89,7 +105,9 @@ class SyntheticPortal:
         self.requests.append((method, path))
         if path in {"/auth/code", "/auth/verify"}:
             assert headers.get("authorization") is None
-            assert {field: body[field] for field in IDENTITY} == IDENTITY
+            assert {field: value for field, value in body.items() if field != "code"} == {
+                "email": EMAIL, **({"company": self.company} if self.company else {}),
+            }
             if path == "/auth/code":
                 return json_reply(route, {"status": "accepted"}, 202)
             if body["code"] == "222222":
@@ -105,6 +123,18 @@ class SyntheticPortal:
             return json_reply(route, {"detail": "Invalid or expired supplier session", "code": "invalid_session"}, 401)
         if path == "/auth/logout":
             route.fulfill(status=204)
+        elif path == "/dashboard":
+            actions = ("quotes", "confirmations", "changes", "deliveries", "documents")
+            json_reply(route, {
+                "supplier_name": PROFILE["name"], "as_of": "2026-12-01",
+                "counts": dict.fromkeys(DASHBOARD_LISTS, 0 if self.empty else 1),
+                "amounts": {"due": "0.00" if self.empty else "125500.25", "paid": "0.00" if self.empty else "500.00"},
+                "bank_status": None if self.empty else "pending",
+                "needs": [] if self.empty else [{"section": key, **DASHBOARD_LISTS[key]} for key in actions],
+            })
+        elif path.startswith("/dashboard/"):
+            item = DASHBOARD_LISTS[path.removeprefix("/dashboard/")]
+            json_reply(route, page_of() if self.empty else page_of(item))
         elif path == "/rfqs":
             if self.rfq_unavailable:
                 self.rfq_unavailable = False
@@ -237,11 +267,10 @@ def no_sideways_scroll(page: Page) -> None:
 
 
 def sign_in(page: Page) -> None:
-    page.get_by_label("Company code").fill(IDENTITY["company"])
-    page.get_by_label("Supplier code").fill(IDENTITY["supplier_code"])
-    page.get_by_label("Registered email").fill(IDENTITY["email"])
+    expect(page.locator("#portalSignIn input")).to_have_count(1)
+    page.get_by_label("Email", exact=True).fill(EMAIL)
     page.get_by_role("button", name="Send code").click()
-    expect(page.get_by_role("heading", name="Enter your code")).to_be_visible()
+    expect(page.get_by_role("heading", name="Enter Your Code")).to_be_visible()
     for code, message in (("000000", "wrong or has expired"), ("222222", "Try again in 30 seconds")):
         page.get_by_label("Email code").fill(code)
         page.get_by_role("button", name="Sign in", exact=True).click()
@@ -249,6 +278,24 @@ def sign_in(page: Page) -> None:
     page.get_by_label("Email code").fill("123456")
     page.get_by_role("button", name="Sign in", exact=True).click()
     expect(page.get_by_role("navigation", name="Supplier portal")).to_be_visible()
+    expect(page.get_by_role("heading", name="Dashboard")).to_be_visible()
+
+
+def exercise_dashboard(page: Page) -> None:
+    expect(page.get_by_role("heading", name="Needs You Now")).to_be_visible()
+    expect(page.get_by_role("link", name="Quote RFQ-101")).to_have_attribute("href", "#/rfqs/RFQ-101")
+    expect(page.get_by_role("link", name="Review changes PO-102")).to_have_attribute("href", "#/orders/PO-102")
+    expect(page.get_by_text("₹1,25,500.25", exact=False)).to_be_visible()
+    for section, reference in zip(DASHBOARD_LISTS, (
+        "RFQ-101", "PO-101", "PO-102", "Valve body", "INV-033", "INV-034", "ISO certificate", "Bank details",
+    ), strict=True):
+        page.locator(f'.portal-dashboard-figures a[href="#/dashboard/{section}"]').click()
+        expect(page.get_by_text(reference, exact=section != "deliveries")).to_be_visible()
+        if section == "due":
+            expect(page.get_by_text("1 Dec 2026", exact=True)).to_be_visible()
+        no_sideways_scroll(page)
+        page.get_by_role("navigation").get_by_role("link", name="Dashboard", exact=True).click()
+    page.get_by_role("navigation").get_by_role("link", name="RFQs", exact=True).click()
 
 
 def exercise_rfqs(page: Page, upload: dict) -> None:
@@ -306,7 +353,7 @@ def exercise_orders(page: Page) -> None:
     expect(page.get_by_role("heading", name="Purchase Orders")).to_be_visible()
     for number, answer, status in ((101, "change", "Change under review"), (102, "accept", "Accepted"), (103, "decline", "Declined")):
         page.get_by_role("link", name=f"PO-{number}").click()
-        expect(page.get_by_role("heading", name="Delivery schedule")).to_be_visible()
+        expect(page.get_by_role("heading", name="Delivery Schedule")).to_be_visible()
         if number == 101:
             with page.expect_download() as downloaded:
                 page.get_by_role("button", name="Download order PDF").click()
@@ -320,7 +367,7 @@ def exercise_orders(page: Page) -> None:
         elif answer == "decline":
             page.get_by_label("Reason").fill("Out of stock")
         page.get_by_role("button", name="Send answer").click()
-        expect(page.get_by_role("heading", name="Answer sent")).to_be_visible()
+        expect(page.get_by_role("heading", name="Answer Sent")).to_be_visible()
         expect(page.get_by_text(status, exact=True).first).to_be_visible()
         no_sideways_scroll(page)
         page.get_by_role("navigation").get_by_role("link", name="Purchase Orders").click()
@@ -370,8 +417,10 @@ def main() -> None:
         page.add_init_script("sessionStorage.setItem('p2p.access', 'synthetic-employee-session')")
         page.goto(ORIGIN + "/portal.html")
         expect(page.get_by_role("navigation")).to_be_hidden()
+        expect(page.get_by_role("link", name="Staff sign-in")).to_have_attribute("href", "/")
         no_sideways_scroll(page)
         sign_in(page)
+        exercise_dashboard(page)
         exercise_rfqs(page, upload)
         exercise_orders(page)
         exercise_account(page, upload)
@@ -386,7 +435,10 @@ def main() -> None:
         expect(page.get_by_text("You’re signed out.")).to_be_visible()
         assert ("POST", "/auth/logout") in api.requests
 
+        api.company = "apex"
+        page.goto(ORIGIN + "/portal.html?company=apex")
         sign_in(page)
+        expect(page.get_by_text("No action needed", exact=True)).to_be_visible()
         api.expired = True
         page.get_by_role("link", name="Supplier Profile").click()
         expect(page.get_by_text("Your session has ended.", exact=False)).to_be_visible()

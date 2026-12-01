@@ -1064,8 +1064,10 @@ def log_page(
     while len(entries) <= limit:
         batch = rows(
             db,
-            "select * from autopilot_log where id > :after and (cast(:case as text) is null or case_key = :case) "
-            "and (cast(:action as text) is null or action = :action) order by id limit :limit",
+            "select l.*, u.display_name as assignee_name from autopilot_log l "
+            "left join user_profile u on u.user_id = l.assignee_id "
+            "where l.id > :after and (cast(:case as text) is null or l.case_key = :case) "
+            "and (cast(:action as text) is null or l.action = :action) order by l.id limit :limit",
             after=cursor,
             case=case_key,
             action=action,

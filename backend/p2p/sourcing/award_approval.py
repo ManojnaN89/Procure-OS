@@ -255,6 +255,7 @@ def propose(
     as_of: date,
     regret_notes: bool = True,
     tenant: str | None = None,
+    supplier_why: dict[str, Any] | None = None,
 ) -> Proposed:
     """Record the buyer's selection as an award waiting for the band's approver (called by orders/quotes.award)."""
     rfq = dict(db.execute(text("select * from rfq where no = :n for update"), {"n": rfq_no}).mappings().one())
@@ -319,7 +320,7 @@ def propose(
             "decision": decision_id, "round": rnd, "value_taxable": value.taxable, "cgst": value.cgst,
             "sgst": value.sgst, "igst": value.igst, "value_total": value.total, "rule": rule.code,
             "rule_version": rule.version, "approver": step.approver, "delegate": step.delegate,
-            "regret_notes": regret_notes, "awards": found["lines"],
+            "regret_notes": regret_notes, "awards": found["lines"], "supplier_why": supplier_why or {},
         },
         reason=reason, rule_version=f"{rule.code} v{rule.version}",
     )  # fmt: skip
@@ -562,7 +563,7 @@ def _refresh(db: Session, tenant: str, ev: events.EventRow) -> None:
 # ---- for the screens -----------------------------------------------------------------------------------------------
 
 
-def as_json(db: Session, rfq_no: str, user_id: int) -> dict[str, Any] | None:
+def as_json(db: Session, rfq_no: str, user_id: int, *, supplier_why_allowed: bool = False) -> dict[str, Any] | None:
     """The latest award decision of the RFQ, with what the person looking may do."""
     d = latest(db, rfq_no)
     if d is None:
@@ -587,12 +588,30 @@ def as_json(db: Session, rfq_no: str, user_id: int) -> dict[str, Any] | None:
     made = [str(r[0]) for r in db.execute(
         text("select code from contract where award_decision_id = :d order by code"), {"d": d["id"]}
     )]  # fmt: skip
+    supplier_why = (db.execute(
+        text(
+            "select after->'supplier_why' from audit_event where entity = 'rfq' and entity_id = :n "
+            "and action = 'award.propose' and after->>'decision' = :d order by id desc limit 1"
+        ),
+        {"n": rfq_no, "d": str(d["id"])},
+    ).scalar() or {}) if supplier_why_allowed else {}  # fmt: skip
+    selections: dict[int, dict[str, Any]] = {}
+    for part in _parts(db, rfq_no, d["id"]) if supplier_why_allowed else []:
+        line = part["rfq_line_no"]
+        entry = selections.setdefault(line, {
+            "line_no": line, "description": part["description"], "selected": [],
+            "explanation": supplier_why.get(str(line)),
+        })  # fmt: skip
+        entry["selected"].append(part["supplier_code"])
     return {
         "id": d["id"], "round": d["round"], "status": d["status"], "value_taxable": str(d["value_taxable"]),
         "cgst": str(d["cgst"]), "sgst": str(d["sgst"]), "igst": str(d["igst"]), "value_total": str(d["value_total"]),
         "rule": f"{d['rule_code']} v{d['rule_version']}" if d["rule_code"] else None, "approver": d["approver"],
-        "approver_name": person(db, d["approver"]), "delegate": d["delegate"], "note": d["note"],
+        "approver_name": person(db, d["approver"]), "delegate": d["delegate"],
+        "delegate_name": person(db, d["delegate"]) if d["delegate"] else None, "note": d["note"],
         "note_source": d["note_source"], "reason": d["reason"], "proposed_by": user_name(db, d["proposed_by"]),
         "can_decide": can, "can_withdraw": d["status"] == "waiting" and str(d["proposed_by"]) == str(user_id),
         "decision_note": d["decision_note"], "regret_notes": d["regret_notes"], "letters": letters, "contracts": made,
+        "supplier_recommendations": list(selections.values()),
+        "band": approval_rules.band_label(db, "po", d["rule_code"], d["rule_version"]),
     }  # fmt: skip

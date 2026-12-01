@@ -21,6 +21,11 @@ const ExceptionsView = {
   },
 
   async render(container) {
+    this.approvalsPage = typeof Router !== "undefined" && Router.context?.menu?.key === "approvals";
+    if (this.approvalsPage && typeof DashKit === "undefined" && document.readyState === "loading") {
+      await new Promise((resolve) => document.addEventListener("DOMContentLoaded", resolve, { once: true }));
+      if (!container.isConnected) return;
+    }
     this.kind = "";
     this.mine = false;
     this.all = [];
@@ -28,19 +33,19 @@ const ExceptionsView = {
     container.innerHTML = `
       <div class="page-header page-header-row">
         <div>
-          <h1>Exceptions</h1>
-          <p>Everything that is stuck and needs a person. The nearest deadline comes first; age is in working days.
-             A row opens the screen where it is worked, and “Check again” runs its source once more.</p>
+          <h1>${this.failedJobs ? "Failed Jobs" : "Exceptions"}</h1>
         </div>
         <div class="page-actions">
           <a class="btn" href="#/decisions"><i class="ti ti-checks" aria-hidden="true"></i>Decisions</a>
         </div>
       </div>
+      ${this.approvalsPage ? `<div class="dash-kit" data-approval-exceptions>${UI.loadingState(2, "Loading decisions")}</div>
+        <details class="card u-mt-3"><summary>Other exceptions</summary>` : ""}
       <div id="excKpis">${UI.loadingState(2, "Loading the exceptions…")}</div>
       <section class="card" id="excCard">
         <div class="card-head">
           <div>
-            <h2 class="card-title">Stuck work</h2>
+            <h2 class="card-title">${this.failedJobs ? "Job Failures" : "Stuck Work"}</h2>
             <p class="card-sub" id="excSummary">Loading…</p>
           </div>
         </div>
@@ -56,7 +61,7 @@ const ExceptionsView = {
           </div>
           <div id="excList">${UI.loadingState(5, "Loading the exceptions…")}</div>
         </div>
-      </section>`;
+      </section>${this.approvalsPage ? "</details>" : ""}`;
     document.getElementById("excKind").addEventListener("change", (e) => { this.kind = e.target.value; this.apply(); this.tiles(); });
     document.getElementById("excMine").addEventListener("change", (e) => { this.mine = e.target.checked; this.apply(); this.tiles(); });
     await this.load();
@@ -65,6 +70,18 @@ const ExceptionsView = {
   async load() {
     const box = document.getElementById("excList");
     if (!box) return;
+    const approvalBox = document.querySelector("[data-approval-exceptions]");
+    const personal = approvalBox ? DashKit.approvals(API) : null;
+    if (personal) void personal.then((queue) => {
+      if (!approvalBox.isConnected) return;
+      approvalBox.innerHTML = DashKit.section({ title: "Your Decisions",
+        context: queue.items.length || !queue.error ? plural(queue.items.length, "decision") : "",
+        body: DashKit.workList({ rows: queue.items.map((item) => ({ record: item.record, item: item.doc?.title,
+          badge: item.kind_label, reason: item.detail || item.what, owner: item.owner,
+          amount: item.value == null ? "" : DashKit.inr(DashKit.paise(item.value)),
+          href: item.link?.startsWith("#/") ? item.link : "#/decisions", action: "Review decision" })),
+          error: queue.error, empty: "No decisions are waiting for you" }) });
+    });
     let data;
     try {
       data = await API.getJSON("/api/exceptions");
@@ -78,7 +95,14 @@ const ExceptionsView = {
       if (tiles) tiles.innerHTML = "";
       return;
     }
-    if (!document.getElementById("excList")) return; // the person has already gone to another page
+    if (document.getElementById("excList") !== box) return;
+    if (personal) {
+      const queue = await personal;
+      if (!box.isConnected) return;
+      const decisions = new Set(queue.items.map((item) => item.link));
+      const decisionCases = new Set(["approval", "invoice_authorise", "invoice_approve", "proposal"]);
+      data = { ...data, rows: (data.rows || []).filter((row) => !decisionCases.has(row.kind) && !decisions.has(row.link)) };
+    }
     const select = document.getElementById("excKind");
     if (select) {
       const present = new Set((data.rows || []).map((r) => r.kind));
@@ -105,15 +129,13 @@ const ExceptionsView = {
       .sort((a, b) => this.order(a, b));
     const summary = document.getElementById("excSummary");
     if (summary) {
-      const first = this.rows[0];
-      const next = first && this.deadline(first) !== Infinity ? `Closest deadline: ${this.dueWords(first)}. ` : "";
       summary.textContent = this.rows.length
-        ? `${plural(this.rows.length, "case")}${this.mine ? " on you" : ""}${this.kind ? " of this kind" : ""}, nearest deadline first. ${next}As of ${formatDate(this.asOf)}.`
-        : `Nothing is stuck${this.mine ? " on you" : ""} as of ${formatDate(this.asOf)}.`;
+        ? `${plural(this.rows.length, "case")}${this.mine ? " assigned to you" : ""}`
+        : `No open cases${this.mine ? " assigned to you" : ""}`;
     }
     box.innerHTML = this.rows.length ? this.table() : UI.emptyState({
-      title: this.mine ? "Nothing is stuck on you." : "Nothing is stuck.",
-      text: this.mine
+      title: this.failedJobs ? "No open failed jobs" : this.mine ? "Nothing is stuck on you." : "Nothing is stuck.",
+      text: this.failedJobs ? "" : this.mine
         ? "Turn off Only mine to see the other cases, or pick another kind."
         : "Blocked invoices, goods without an order, services not confirmed and decisions that wait appear here.",
       icon: "ti-checks",
@@ -154,15 +176,15 @@ const ExceptionsView = {
   dueWords(row) {
     const due = this.dueDate(row);
     if (!due) return "no deadline";
-    if (this.isOverdue(row)) return `overdue, was due ${formatDate(due)}`;
-    return this.isToday(row) ? "due today" : `due ${formatDate(due)}`;
+    if (this.isOverdue(row)) return `overdue, was due ${UI.date(due)}`;
+    return this.isToday(row) ? "due today" : `due ${UI.date(due)}`;
   },
 
   dueCell(row) {
     const due = this.dueDate(row);
     if (!due) return `<span class="cell-muted">No deadline</span>`;
-    if (this.isOverdue(row)) return `${UI.pill("Overdue", "blocked")}<div class="cell-muted">due ${formatDate(due)}</div>`;
-    return this.isToday(row) ? UI.pill("Due today", "waiting") : this.esc(formatDate(due));
+    if (this.isOverdue(row)) return `${UI.pill("Overdue", "blocked")}<div class="cell-muted">due ${UI.date(due)}</div>`;
+    return this.isToday(row) ? UI.pill("Due today", "waiting") : this.esc(UI.date(due));
   },
 
   /** Chips for the busiest kinds; the select still reaches every kind the server sent. */
@@ -254,8 +276,8 @@ const ExceptionsView = {
       <td class="nowrap">${this.dueCell(r)}</td>
       <td>${assigned}</td>
       <td>${this.esc(r.next_step)}${actions}</td>
-      <td class="num">${this.esc(plural(r.age_days, "working day"))}${r.since ? `<div class="cell-muted">since ${formatDate(r.since)}</div>` : ""}</td>
-      <td class="num">${r.amount === null || r.amount === undefined ? `<span class="cell-muted">—</span>` : formatCurrency(r.amount)}</td>
+      <td class="num">${this.esc(plural(r.age_days, "working day"))}${r.since ? `<div class="cell-muted">since ${UI.date(r.since)}</div>` : ""}</td>
+      <td class="num">${r.amount === null || r.amount === undefined ? `<span class="cell-muted">—</span>` : UI.money(r.amount)}</td>
     </tr>`;
   },
 
@@ -370,7 +392,7 @@ const ExceptionsView = {
   closeEmailForm(button) {
     const panel = this.formRow(button, `
       <div class="card-title">Close an email that could not be sent</div>
-      <p class="cell-muted u-mb-2">Say what was done instead; the case closes on that note.</p>
+      <p class="cell-muted u-mb-2">Enter a reason to close the case.</p>
       <div class="u-row">
         <label class="field"><span class="sr-only">What was done instead</span>
           <input id="excNote" class="u-w-input-lg" placeholder="What was done instead? (required)">

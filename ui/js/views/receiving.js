@@ -81,14 +81,13 @@ const ReceivingView = {
     container.innerHTML = `
       <div class="page-header page-header-row">
         <div>
-          <h1>Goods receipt</h1>
-          <p>Open an order and record what arrived: its lines start with what is still to come. Receipts already booked are below.</p>
+          <h1>Goods Receipt</h1>
         </div>
       </div>
       <div id="waitingWrap">${UI.loadingState(4, "Loading the goods still to come…")}</div>
       <section class="card u-mt-4">
-        <div class="card-head"><div><h2 class="card-title">Receipts already booked</h2>
-          <p class="card-sub">What arrived, who received it, and where the quality decision stands</p></div></div>
+        <div class="card-head"><div><h2 class="card-title">Receipts Already Booked</h2>
+          </div></div>
         <div class="table-wrap" id="receiptsWrap">${UI.loadingState(4, "Loading the receipts…")}</div>
       </section>`;
     let waiting;
@@ -143,7 +142,7 @@ const ReceivingView = {
         <td><a class="doc-no" href="#/receiving/${encodeURIComponent(row.id)}">${this.esc(row.id)}</a><div class="cell-muted">${this.place(row.location)}</div></td>
         <td><a class="doc-no" href="#/purchase-orders/${encodeURIComponent(row.po_no)}">${this.esc(row.po_no)}</a></td>
         <td>${this.esc(row.supplier)}</td>
-        <td>${formatDate(row.received_at)}<div class="cell-muted">${this.esc(row.received_by_name || row.received_by)}</div></td>
+        <td>${UI.date(row.received_at)}<div class="cell-muted">${this.esc(UI.person(row.received_by, row.received_by_name))}</div></td>
         <td>${this.esc(this.INSPECTION[row.inspection] || row.inspection || "Received")}</td>
         <td>${statusBadge(row.status)}${row.source && row.source !== "platform" ? `<div class="cell-muted">Source: ${this.esc(row.source)}</div>` : ""}</td>
       </tr>`).join("")}</tbody></table>`;
@@ -153,7 +152,7 @@ const ReceivingView = {
     const due = order.lines.map((line) => line.due).filter(Boolean).sort()[0];
     const late = order.lines.filter((line) => line.late).length;
     return [
-      due ? `First line due ${formatDate(due)}` : "",
+      due ? `First line due ${UI.date(due)}` : "",
       late ? `${plural(late, "line")} late` : "",
     ].filter(Boolean).join(" · ");
   },
@@ -161,7 +160,7 @@ const ReceivingView = {
   orderCard(order) {
     const dispatch = (order.dispatches || []).map((note) => `
       <div class="cell-muted">
-        <i class="ti ti-truck" aria-hidden="true"></i> On the way: shipped ${formatDate(note.shipped_on)}${note.expected_on ? `, expected ${formatDate(note.expected_on)}` : ""}
+        <i class="ti ti-truck" aria-hidden="true"></i> On the way: shipped ${UI.date(note.shipped_on)}${note.expected_on ? `, expected ${UI.date(note.expected_on)}` : ""}
         ${note.vehicle ? ` · vehicle ${this.esc(note.vehicle)}` : ""}${note.lr_no ? ` · LR/AWB ${this.esc(note.lr_no)}` : ""}
       </div>`).join("");
     const firstDue = this.firstDue(order);
@@ -205,11 +204,10 @@ const ReceivingView = {
     editor.innerHTML = `<section class="card" id="recv-${this.esc(poNo)}">
       <div class="card-head">
         <div><h2 class="card-title">Receive ${this.esc(poNo)}</h2>
-          <p class="card-sub">Every line starts with what is still to come. Change it to what arrived; the receipt rules decide what is accepted, rejected or held.</p></div>
+          </div>
         <div class="card-actions"><button type="button" class="btn btn-sm" id="recvClose" data-recv-close>Close</button></div>
       </div>
       <div class="card-body">
-        ${UI.callout("info", "Above the order", "<p>Each line shows what was ordered and what has arrived so far. Goods above the order are held in quarantine for a buyer to accept by revision or return; they are not refused at the gate.</p>")}
         <div class="table-wrap"><table class="data-table">
           <thead><tr><th>Item</th><th class="num">Ordered</th><th class="num">Received so far</th><th>Arrived now</th><th class="num">Rejected</th><th>Reason for rejection</th></tr></thead>
           <tbody>${order.lines.map((line) => this.receiveLine(line)).join("")}</tbody>
@@ -273,7 +271,7 @@ const ReceivingView = {
         data-uom="${this.esc(line.uom || "")}" data-ordered="${this.esc(line.ordered)}"
         data-received="${this.esc(line.received)}">
       <td>${this.esc(line.name)}<div class="cell-muted doc-no">${this.esc(line.item_code || "")}</div>
-        ${line.due ? `<div class="cell-muted">Due ${formatDate(line.due)} (${line.due_source === "promised" ? "promised" : "needed"})${line.late ? " · late" : ""}</div>` : ""}
+        ${line.due ? `<div class="cell-muted">Due ${UI.date(line.due)} (${line.due_source === "promised" ? "promised" : "needed"})${line.late ? " · late" : ""}</div>` : ""}
         ${line.serialised ? `<label class="field u-mt-2">Serial numbers<input class="recv-serials" autocomplete="off" placeholder="One per unit, separated by commas"></label><div class="recv-serialbox"></div>` : ""}${batchControlled || !line.serialised ? batch : ""}
       </td>
       <td class="num" data-label="Ordered">${this.esc(formatQty(line.ordered))} <span class="cell-muted">${this.esc(line.uom)}</span></td>
@@ -425,6 +423,7 @@ const ReceivingView = {
     if (!document.body.contains(container)) return;
     container.innerHTML = this.document(receipt);
     this.wireDetail(receipt);
+    AutopilotUI.mountRecord(container, "receipt", receipt.id);
     if (Auth.can("stock.view")) this.mountHolds(container, receipt);
   },
 
@@ -439,16 +438,19 @@ const ReceivingView = {
     const held = this.heldLines(receipt);
     const complete = inspected && !reversed && !held;
     const stages = [
-      { name: "Received", meta: formatDate(receipt.received_at), state: "done" },
+      { name: "Received", meta: UI.date(receipt.received_at), state: "done" },
       { name: "Inspection", meta: reversed ? "reversed" : String(this.INSPECTION[receipt.inspection] || "not required").toLowerCase(), state: reversed ? "blocked" : inspected ? "done" : "current" },
-      { name: "Above the order", meta: reversed ? "reversed" : held ? `${plural(held, "line")} waiting for the buyer` : "nothing waiting", state: reversed ? "blocked" : held ? (inspected ? "current" : "waiting") : inspected ? "done" : "todo" },
-      { name: "Receipt complete", meta: reversed ? `reversed ${formatDate(receipt.reversed_on)}` : complete ? "accepted figures recorded" : "not complete", state: reversed ? "blocked" : complete ? "done" : "todo" },
+      ...(receipt.lines.some((line) => Number(line.excess) > 0) ? [
+        { name: "Excess receipt", meta: reversed ? "reversed" : held ? `${plural(held, "line")} waiting for the buyer` : "reviewed",
+          state: reversed ? "blocked" : held ? (inspected ? "current" : "waiting") : inspected ? "done" : "todo" },
+      ] : []),
+      { name: "Receipt complete", meta: reversed ? `reversed ${UI.date(receipt.reversed_on)}` : complete ? "accepted figures recorded" : "not complete", state: reversed ? "blocked" : complete ? "done" : "todo" },
     ];
     return UI.stageStrip({ stages, note: this.nowNote(receipt), label: `Where receipt ${receipt.id} is` });
   },
 
   nowNote(receipt) {
-    if (receipt.status === "reversed") return `Reversed on ${formatDate(receipt.reversed_on)}: ${this.esc(receipt.reversal_reason || "")}`;
+    if (receipt.status === "reversed") return `Reversed on ${UI.date(receipt.reversed_on)}: ${this.esc(receipt.reversal_reason || "")}`;
     if (receipt.inspection === "pending") return receipt.can_inspect
       ? "A quality person other than the receiver records the accepted and rejected quantities."
       : "Waiting for a quality person who did not receive or make this order.";
@@ -457,24 +459,25 @@ const ReceivingView = {
   },
 
   document(receipt) {
+    const hasExcess = receipt.lines.some((line) => Number(line.excess) > 0);
     const facts = [
       ["Purchase order", `<a class="doc-no" href="#/purchase-orders/${encodeURIComponent(receipt.po_no)}">${this.esc(receipt.po_no)}</a>`],
       ["Supplier", this.esc(receipt.supplier || "See the purchase order")],
       [Labels.term("location"), this.place(receipt.location)],
-      ["Received by", this.esc(receipt.received_by_name || receipt.received_by)],
+      ["Received by", this.esc(UI.person(receipt.received_by, receipt.received_by_name))],
       ["Delivery challan", this.esc(receipt.challan || "none")],
       ["Supplier invoice", this.esc(receipt.invoice_ref || "none")],
       ["E-way bill", this.esc(receipt.eway_bill || "none")],
       ["Vehicle", this.esc(receipt.vehicle || "none")],
       ["Source", receipt.source === "platform" ? "ProcureOS" : this.esc(receipt.source)],
       ["External reference", receipt.external_ref ? this.esc(receipt.external_ref) : ""],
-      ["Inspected by", receipt.inspected_by ? `${this.esc(receipt.inspected_by_name || receipt.inspected_by)}${receipt.inspected_at ? ` · ${formatDate(receipt.inspected_at)}` : ""}` : ""],
+      ["Inspected by", receipt.inspected_by ? `${this.esc(receipt.inspected_by_name || receipt.inspected_by)}${receipt.inspected_at ? ` · ${UI.date(receipt.inspected_at)}` : ""}` : ""],
     ];
     return `<div class="page-header page-header-row">
       <div>
         ${UI.backLink("#/receiving", "Goods receipt")}
         <h1><span class="doc-no">${this.esc(receipt.id)}</span> <span class="cell-muted">· ${this.esc(receipt.po_no)}</span></h1>
-        <p>${statusBadge(receipt.status)} ${UI.pill(this.INSPECTION[receipt.inspection] || receipt.inspection, receipt.inspection === "pending" ? "waiting" : "done")} · Received ${formatDate(receipt.received_at)} for <a class="doc-no" href="#/purchase-orders/${encodeURIComponent(receipt.po_no)}">${this.esc(receipt.po_no)}</a>${receipt.supplier ? ` from ${this.esc(receipt.supplier)}` : ""}</p>
+        <p>${statusBadge(receipt.status)} ${UI.pill(this.INSPECTION[receipt.inspection] || receipt.inspection, receipt.inspection === "pending" ? "waiting" : "done")} · Received ${UI.date(receipt.received_at)} for <a class="doc-no" href="#/purchase-orders/${encodeURIComponent(receipt.po_no)}">${this.esc(receipt.po_no)}</a>${receipt.supplier ? ` from ${this.esc(receipt.supplier)}` : ""}</p>
       </div>
     </div>
     ${this.stageStrip(receipt)}
@@ -483,32 +486,33 @@ const ReceivingView = {
         ${this.decisionBar(receipt)}
         ${receipt.remarks ? UI.callout("info", "Receipt remarks", `<p>${this.esc(receipt.remarks)}</p>`) : ""}
         <section class="card">
-          <div class="card-head"><div><h2 class="card-title">Received lines</h2><p class="card-sub">What arrived, what was accepted or rejected, and anything above the order</p></div></div>
+          <div class="card-head"><div><h2 class="card-title">Received Lines</h2></div></div>
           <div class="table-wrap"><table class="data-table">
-            <thead><tr><th>Item</th><th>Received</th><th>Accepted</th><th>Rejected</th><th>Above the order</th><th>Batch / serials</th></tr></thead>
-            <tbody>${receipt.lines.map((line) => this.detailLine(receipt, line)).join("")}</tbody>
+            <thead><tr><th>Item</th><th>Received</th><th>Accepted</th><th>Rejected</th>${hasExcess ? "<th>Excess</th>" : ""}<th>Batch / serials</th></tr></thead>
+            <tbody>${receipt.lines.map((line) => this.detailLine(receipt, line, hasExcess)).join("")}</tbody>
           </table></div>
         </section>
+        <div data-autopilot-activity></div>
         <div id="receiptHolds"></div>
-        ${receipt.returns.length ? `<section class="card u-mt-3"><div class="card-head"><div><h2 class="card-title">Supplier returns</h2></div></div>
-          <div class="card-body">${receipt.returns.map((row) => `<a class="doc-no" href="#/returns/${encodeURIComponent(row.no)}">${this.esc(row.no)}</a> ${statusBadge(row.status)}${row.dispatched_on ? ` · ${formatDate(row.dispatched_on)}` : ""}`).join("<br>")}</div></section>` : ""}
+        ${receipt.returns.length ? `<section class="card u-mt-3"><div class="card-head"><div><h2 class="card-title">Supplier Returns</h2></div></div>
+          <div class="card-body">${receipt.returns.map((row) => `<a class="doc-no" href="#/returns/${encodeURIComponent(row.no)}">${this.esc(row.no)}</a> ${statusBadge(row.status)}${row.dispatched_on ? ` · ${UI.date(row.dispatched_on)}` : ""}`).join("<br>")}</div></section>` : ""}
       </div>
-      <div class="doc-side"><section class="card"><div class="card-head"><div><h2 class="card-title">Receipt facts</h2></div></div><div class="card-body">${UI.facts(facts)}</div></section></div>
+      <div class="doc-side"><section class="card"><div class="card-head"><div><h2 class="card-title">Receipt Facts</h2></div></div><div class="card-body">${UI.facts(facts)}</div></section></div>
     </div>`;
   },
 
-  detailLine(receipt, line) {
+  detailLine(receipt, line, hasExcess) {
     const editing = receipt.inspection === "pending" && receipt.can_inspect;
     const serials = line.serials.map((row) => `${this.esc(row.serial)} (${this.esc(row.status)})`).join(", ");
     const batch = line.batch_no
-      ? `${this.esc(line.batch_no)}${line.mfg_date ? ` · made ${formatDate(line.mfg_date)}` : ""}${line.expiry_date ? ` · expires ${formatDate(line.expiry_date)}` : ""}${line.lot_id ? ` · lot ${this.esc(line.lot_id)}` : ""}`
+      ? `${this.esc(line.batch_no)}${line.mfg_date ? ` · made ${UI.date(line.mfg_date)}` : ""}${line.expiry_date ? ` · expires ${UI.date(line.expiry_date)}` : ""}${line.lot_id ? ` · lot ${this.esc(line.lot_id)}` : ""}`
       : "Not batch-controlled";
     return `<tr data-line="${this.esc(line.line_no)}">
       <td>${this.esc(line.name)}<div class="cell-muted doc-no">${this.esc(line.item_code || "")}</div></td>
       <td data-label="Received">${this.esc(formatQty(line.received))} <span class="cell-muted">${this.esc(line.uom)}</span></td>
       <td data-label="Accepted">${editing ? `<input class="insp-acc" type="number" min="0" step="any" value="${this.esc(formatQty(line.received))}" aria-label="Accepted: ${this.esc(line.name)}">` : line.accepted == null ? '<span class="cell-muted">waiting</span>' : this.esc(formatQty(line.accepted))}</td>
       <td data-label="Rejected">${editing ? `<input class="insp-rej" type="number" min="0" step="any" value="0" aria-label="Rejected: ${this.esc(line.name)}"><input class="insp-why" placeholder="Reason" aria-label="Rejection reason: ${this.esc(line.name)}">${line.serials.some((row) => row.status === "received") ? `<div class="insp-serialbox">${line.serials.filter((row) => row.status === "received").map((row) => `<label class="field-label"><input type="checkbox" value="${this.esc(row.serial)}"> ${this.esc(row.serial)}</label>`).join("")}</div>` : ""}` : `${this.esc(formatQty(line.rejected ?? ""))}${line.reason ? `<div class="cell-muted">${this.esc(line.reason)}</div>` : ""}`}</td>
-      <td data-label="Above the order">${this.esc(formatQty(line.excess || "0"))}${line.excess_status ? `<div class="cell-muted">${this.esc(this.EXCESS[line.excess_status] || line.excess_status.replace(/_/g, " "))}</div>` : ""}</td>
+      ${hasExcess ? `<td data-label="Excess">${this.esc(formatQty(line.excess || "0"))}${line.excess_status ? `<div class="cell-muted">${this.esc(this.EXCESS[line.excess_status] || line.excess_status.replace(/_/g, " "))}</div>` : ""}</td>` : ""}
       <td data-label="Batch / serials">${batch}${serials ? `<div class="cell-muted">${serials}</div>` : ""}</td>
     </tr>`;
   },
@@ -532,7 +536,7 @@ const ReceivingView = {
       });
     }
     const note = receipt.can_reverse
-      ? `You can reverse this receipt if it was booked wrongly. The whole receipt is reversed. ${receipt.reverse_by === "proposal" ? `The correction window ended on ${formatDate(receipt.window_end)}; the purchase manager approves it.` : `The correction window runs until ${formatDate(receipt.window_end)}.`}`
+      ? `You can reverse this receipt if it was booked wrongly. The whole receipt is reversed. ${receipt.reverse_by === "proposal" ? `The correction window ended on ${UI.date(receipt.window_end)}; the purchase manager approves it.` : `The correction window runs until ${UI.date(receipt.window_end)}.`}`
       : "You record the accepted and rejected quantities in the lines below. Accepted goods become usable stock; rejected goods are blocked.";
     return UI.decisionBar({ note, fields: fields.join(""), actions: actions.join(""), label: "Receipt decision" })
       + `<div id="receiptNote" class="field-error" role="alert"></div>`;
@@ -613,7 +617,7 @@ const ReceivingView = {
       const payload = await API.getJSON("/api/inventory/holds");
       const holds = payload.holds.filter((hold) => hold.gr_no === receipt.id);
       if (!holds.length) return;
-      box.innerHTML = `<section class="card u-mt-3"><div class="card-head"><div><h2 class="card-title">Quality holds</h2><p class="card-sub">Open stock held against this receipt</p></div>
+      box.innerHTML = `<section class="card u-mt-3"><div class="card-head"><div><h2 class="card-title">Quality Holds</h2></div>
         <div class="card-actions"><a class="btn btn-sm" href="#/returns">Open Quality hold and returns</a></div></div>
         <div class="table-wrap"><table class="data-table"><thead><tr><th>Item</th><th>Quality</th><th class="num">Held</th><th class="num">Left</th><th>Reason</th></tr></thead>
         <tbody>${holds.map((hold) => `<tr><td>${this.esc(hold.item_name)}<div class="cell-muted doc-no">${this.esc(hold.item_code)}</div></td><td class="u-nowrap">${this.qualityPill(hold.quality)}</td><td class="num">${this.esc(formatQty(hold.qty))}</td><td class="num">${this.esc(formatQty(hold.left_qty))}</td><td>${this.esc(hold.reason)}</td></tr>`).join("")}</tbody></table></div></section>`;

@@ -73,3 +73,8 @@ def first_send_due(due_date: date, today: date, response_days: int, calendar: Bu
     """The closing date when an RFQ first goes out: at least `response_days` working days from the sending (OP-6), so a
     late confirmation never shortens the time suppliers have."""
     return max(due_date, calendar.add_working_days(today, response_days))
+
+
+def cap_reply_due(due_date: date, need_by: date | None, calendar: BusinessCalendar) -> date:
+    """A purchasing RFQ closes by the earliest line's need date on the delivery calendar."""
+    return min(due_date, calendar.on_or_before(need_by)) if need_by is not None else due_date

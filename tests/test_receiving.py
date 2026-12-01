@@ -147,6 +147,18 @@ def _on_hand(shop: Session, item: str = "A") -> Decimal:
     )
 
 
+def test_receipt_activity_and_received_by_show_the_posting_storekeepers_name(store: Session, outbox: Outbox) -> None:
+    po_no, logins = _sent(store)
+    receipt = _receive(store, po_no, "10", user=logins["store"]).no
+    headers = _headers(store.info["slug"], logins["buyer"], "Buyer")
+    doc = client.get(f"/api/receipts/{receipt}", headers=headers)
+    assert doc.status_code == 200, doc.text
+    assert doc.json()["received_by_name"] == "Store Gita"
+    response = client.get(f"/api/records/receipt/{receipt}/activity", headers=headers)
+    assert response.status_code == 200, response.text
+    assert any(row["action"] == "grn.post" and row["actor"] == "Store Gita" for row in response.json()["items"])
+
+
 def _line(shop: Session) -> tuple[Decimal, str]:
     shop.expire_all()
     row = shop.execute(text("select received_qty, status from po_line where line_no = 1")).one()

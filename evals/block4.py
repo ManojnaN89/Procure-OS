@@ -415,6 +415,12 @@ class Co(s2.Co):
     def __init__(self, profile: str, prefix: str, client: Any, box: Any) -> None:
         self.box = box
         super().__init__(profile, prefix, client)
+        # These fixtures send a named version at a prescribed step. Apex's current default sends on approval.
+        with lib.owner_session(self.slug) as session:
+            session.execute(
+                text("update org_setting set value = 'true' where key = 'po_send_requires_confirmation'")
+            )
+            session.commit()
 
     # ---- people ----
     @property

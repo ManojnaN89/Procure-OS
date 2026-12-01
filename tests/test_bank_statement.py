@@ -59,6 +59,24 @@ def test_a_debit_line_with_the_payments_reference_and_amount_settles_that_paymen
     assert ledger.execute(text("select status from payment_run where no = :r"), {"r": run_no}).scalar_one() == "paid"
 
 
+def test_payment_run_activity_pages_through_run_and_settlement_events(ledger: Session, outbox: Outbox) -> None:
+    run, _, pay_no, finance, _ = _run(ledger, outbox)
+    statement.import_statement(
+        ledger, HEAD + f"2026-11-13,UTRACTIVITY,{pay_no},1180.00,0.00\n", finance,
+        today=date(2026, 11, 13), tenant=ledger.info["slug"],
+    )
+    headers = _headers(ledger.info["slug"], finance, "Finance")
+    path = f"/api/records/payment_run/{run}/activity"
+    first = client.get(path, headers=headers, params={"limit": 1})
+    assert first.status_code == 200, first.text
+    page = first.json()
+    assert page["items"][0]["action"] == "payment_run.propose"
+    assert page["next_after_id"] == page["items"][0]["id"]
+    next_page = client.get(path, headers=headers, params={"after_id": page["next_after_id"]})
+    assert next_page.status_code == 200, next_page.text
+    assert any(row["action"] == "payment.settle" for row in next_page.json()["items"])
+
+
 def test_a_signed_statement_with_value_date_headers_settles_posts_the_budget_and_closes_the_order(
     ledger: Session, outbox: Outbox
 ) -> None:  # noqa: F811

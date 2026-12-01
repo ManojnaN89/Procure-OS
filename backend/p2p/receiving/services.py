@@ -23,7 +23,7 @@ from p2p.formulas import receiving as rules
 from p2p.platform import audit, numbering
 from p2p.platform.sod import Actor, user
 from p2p.receiving import goods
-from p2p.receiving.kinds import service_lines
+from p2p.receiving.kinds import IS_SERVICE, SERVICE_JOINS, service_lines
 
 REMATCH = Actor("service", "service_entry")
 
@@ -133,28 +133,24 @@ def confirm(db: Session, c: Confirmation, user_id: int, *, as_of: date, via: str
     return Confirmed(no, c.po_no, c.po_line_no, done.qty, done.amount, status, rematched)
 
 
-_OPEN = """
+_OPEN = f"""
     select l.po_no, l.line_no, l.description, l.item_code, l.qty, l.uom, l.unit_price, l.received_qty, l.need_by,
            p.status as po_status, p.ship_to_location, coalesce(s.trade_name, s.legal_name) as supplier,
            r.requester, r.on_behalf_of
     from po_line l join po p on p.no = l.po_no join supplier s on s.code = p.supplier_code
+    {SERVICE_JOINS}
     left join request r on r.no = l.request_no
     where p.status = any(:st) and l.status in ('open', 'part_received')
+      and ({IS_SERVICE}) is true
+      and (cast(:person as text) is null or :person in (r.requester, r.on_behalf_of))
     order by p.sent_at nulls last, l.po_no, l.line_no
-"""
+"""  # noqa: S608 - fixed SQL fragments
 
 
 def open_lines(db: Session, *, for_person: str | None = None) -> list[dict[str, Any]]:
     """Service lines on sent orders that still wait for confirmation; only those a person asked for, when one is named."""
     out: list[dict[str, Any]] = []
-    services: dict[str, set[int]] = {}
-    for r in db.execute(text(_OPEN), {"st": list(goods.RECEIVABLE)}).mappings():
-        if for_person is not None and for_person not in asked_by(dict(r)):
-            continue
-        if r["po_no"] not in services:
-            services[r["po_no"]] = service_lines(db, r["po_no"])
-        if r["line_no"] not in services[r["po_no"]]:
-            continue
+    for r in db.execute(text(_OPEN), {"st": list(goods.RECEIVABLE), "person": for_person}).mappings():
         price, ordered, done = Decimal(r["unit_price"]), Decimal(r["qty"]), Decimal(r["received_qty"])
         out.append(
             {

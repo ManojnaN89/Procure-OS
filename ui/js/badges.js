@@ -118,10 +118,11 @@ const AppConfig = {
   currencyLocale: CURRENCY_PRESETS.INR.locale,
   currencyPreset: "INR",
   launchInFocusMode: false,
-  asOf: null, // the business date the server counts to, set from /api/workspace
+  asOf: null,
   async load() {
     try {
       const settings = await API.getSettings();
+      this.asOf = settings.as_of || null;
       const preset = settings.currency_preset === "INR" ? CURRENCY_PRESETS.INR : null;
       if (preset) {
         this.currencyPreset = settings.currency_preset;

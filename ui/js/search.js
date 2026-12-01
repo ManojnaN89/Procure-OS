@@ -1,7 +1,5 @@
 /**
- * Global search in the top bar. Read-only — searches vendors, RFQs,
- * requisitions and purchase orders, and routes to the
- * matching detail page on click.
+ * Top-bar search for document numbers and suppliers.
  */
 const Search = {
   init() {
@@ -12,8 +10,20 @@ const Search = {
     this.input.addEventListener("input", () => {
       clearTimeout(debounce);
       const q = this.input.value.trim();
-      if (q.length < 2) { this.close(); return; }
+      if (!q) { this.close(); return; }
       debounce = setTimeout(() => this.run(q), 200);
+    });
+
+    this.input.addEventListener("keydown", async (event) => {
+      if (event.key === "Escape") {
+        clearTimeout(debounce);
+        this.close();
+      }
+      if (event.key === "Enter" && this.input.value.trim()) {
+        event.preventDefault();
+        clearTimeout(debounce);
+        if (await this.run(this.input.value.trim())) this.results.querySelector("a")?.click();
+      }
     });
 
     document.addEventListener("click", (e) => {
@@ -22,12 +32,17 @@ const Search = {
   },
 
   async run(q) {
+    const turn = this.turn = (this.turn || 0) + 1;
     try {
       const rows = await API.search(q);
-      this.render(rows);
+      if (this.turn === turn && this.input.value.trim() === q) {
+        this.render(rows);
+        return true;
+      }
     } catch {
-      this.close();
+      if (this.turn === turn) this.close();
     }
+    return false;
   },
 
   render(rows) {
@@ -37,7 +52,7 @@ const Search = {
       return;
     }
     const routeFor = {
-      vendor: "vendors", rfq: "rfqs",
+      track: "track", vendor: "vendors", rfq: "rfqs",
       requisition: "requisitions", purchase_order: "purchase-orders",
     };
     rows = rows.filter((r) => routeFor[r.type]); // a kind with no page of its own (an old auction) is not offered
@@ -48,11 +63,11 @@ const Search = {
     }
     this.results.innerHTML = "";
     rows.forEach((r) => {
-      const item = document.createElement("div");
+      const item = document.createElement("a");
       item.className = "search-result-item";
-      item.innerHTML = `<span>${escapeHtml(r.label)}</span><span class="type-badge">${r.type.replace("_", " ")}</span>`;
+      item.href = `#/${routeFor[r.type]}/${encodeURIComponent(r.id)}`;
+      item.innerHTML = `<span>${escapeHtml(r.label)}</span><span class="type-badge">${r.type === "track" ? "Track" : "Supplier"}</span>`;
       item.addEventListener("click", () => {
-        window.location.hash = `#/${routeFor[r.type]}/${encodeURIComponent(r.id)}`;
         this.close();
         this.input.value = "";
       });
@@ -62,6 +77,8 @@ const Search = {
   },
 
   close() {
+    this.turn = (this.turn || 0) + 1;
     this.results.classList.remove("open");
+    this.results.replaceChildren();
   },
 };

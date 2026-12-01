@@ -23,6 +23,7 @@ The logins are written to `.dev-credentials` (git-ignored). It refuses to run ag
 machine. Running it twice leaves one company and one set of logins.
 """
 
+import csv
 import importlib.util
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -173,8 +174,14 @@ def dataset_for(tenant: str) -> Path | None:
 
 
 def ensure_dataset(dataset: Path, demo: DemoCompany) -> Path:
-    """The dataset folder, made first when it is not there."""
-    if not (dataset / "master" / "user.csv").is_file():
+    """Build a missing dataset or refresh a built-in dataset that predates its catalogue people."""
+    people_file = dataset / "master" / "user.csv"
+    rebuild = not people_file.is_file()
+    if not rebuild and dataset == demo.dataset:
+        with people_file.open(encoding="utf-8-sig", newline="") as file:
+            present = {row["code"] for row in csv.DictReader(file)}
+        rebuild = any(person["code"] not in present for person in demo.data.get("people", []))
+    if rebuild:
         problems = demo.build(dataset)
         if problems:
             raise DemoError("the generated dataset is not as designed: " + "; ".join(problems))
@@ -185,6 +192,7 @@ def ensure_dataset(dataset: Path, demo: DemoCompany) -> Path:
 ROLE_ORDER = (
     ("admin", "Admin"),
     ("finance", "Finance"),
+    ("payment_preparer", users.PAYMENT_PREPARER),
     ("ap", "AP"),
     ("buyer", "Buyer"),
     ("store", "Store"),
@@ -196,6 +204,17 @@ ROLE_ORDER = (
 
 def login_role(held: set[str]) -> str:
     return next((login for org, login in ROLE_ORDER if org in held), "Requester")
+
+
+def configure_payment_preparer(db: Session) -> None:
+    actions = ("payment.view", "payment.propose", "payment.record")
+    db.execute(
+        text("insert into role_permission (role, action) values (:role, :action) on conflict do nothing"),
+        [{"role": users.PAYMENT_PREPARER, "action": action} for action in actions],
+    )
+    audit.record(
+        db, audit.SYSTEM, "demo.configure", "role_permission", users.PAYMENT_PREPARER, after={"actions": actions}
+    )
 
 
 def configure(db: Session, demo: DemoCompany, slug: str) -> None:
@@ -302,13 +321,13 @@ def require_local_database() -> None:
 def _buyer_band(db: Session, slug: str) -> None:
     """As migration 0269 does for a company that existed before it: the lowest automatic order band in force becomes the
     buyer's from the reset day, a new version with the same limits and scope (the dataset's history keeps version 1).
-    The dataset keeps `auto`, because its history and cutover files are generated from that band."""
+    Also supports an older generated dataset that still has an automatic lowest band."""
     today = business_today()
     rows = (
         db.execute(
             text(
                 "select * from approval_rule where document = 'po' and approver_chain = 'auto' and effective_from <= :d "
-                "and (effective_to is null or effective_to >= :d) and min_value = (select min(min_value) from approval_rule "
+                "and effective_to is null and min_value = (select min(min_value) from approval_rule "
                 "x where x.document = 'po' and x.effective_from <= :d and (x.effective_to is null or x.effective_to >= :d))"
             ),
             {"d": today},
@@ -397,11 +416,15 @@ def reset_company(
         role = login_role(jobs)
         password = DEV_PASSWORD
         user_id = users.create_user(slug, email, password, name, role)
-        if role == "Planner" and "requester" in jobs:
+        if role in ("Planner", users.PAYMENT_PREPARER) and "requester" in jobs:
             users.grant_role(slug, user_id, "Requester")
         written.append((email, password, role, designation))
         result.logins.append((email, role, designation))
     with Session(routing.engine_for(slug)) as db:
+        if any("payment_preparer" in jobs for jobs in held.values()):
+            configure_payment_preparer(db)
+        if demo.data.get("supplier_portal"):
+            register_supplier_contacts(db, _person(db, slug, "buyer"))
         if with_order or with_mrp:  # the demo's own opening stock, before the import proposes the check on it
             set_stock(db, demo, slug)  # after the logins: the count is the store person's
         configure(db, demo, slug)
@@ -447,6 +470,29 @@ def reset_company(
     if state == "live":
         go_live(slug)
     return result
+
+
+def register_supplier_contacts(db: Session, buyer: int) -> None:
+    """Provision one portal membership from each active demo supplier's primary contact."""
+    from p2p.suppliers import portal  # noqa: PLC0415 - use the audited membership service
+
+    contacts = db.execute(text("""
+        select s.code, c.email from supplier s
+        left join lateral (
+            select email from supplier_contact c where c.supplier_code = s.code and c.is_primary
+              and nullif(trim(c.email), '') is not null
+            order by c.id limit 1
+        ) c on true
+        where s.status = 'active' order by s.code
+    """)).all()
+    for supplier, email in contacts:
+        if not email or not email.lower().endswith(".example"):
+            raise DemoError(f"{supplier} needs a primary .example contact for the demo portal")
+    now = business_now()
+    for supplier, email in contacts:
+        portal.set_membership(
+            db, supplier, buyer, email, True, None, "Demo supplier portal", f"demo-portal-{supplier}", now
+        )
 
 
 def sync_from_erp(

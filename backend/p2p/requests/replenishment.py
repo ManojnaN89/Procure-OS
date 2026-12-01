@@ -21,7 +21,7 @@ from sqlalchemy.orm import Session
 from p2p.formulas.calendar import IST
 from p2p.formulas.money import format_qty, round_money
 from p2p.formulas.replenishment import purchase_quantity, shortfall
-from p2p.formulas.stock import BELOW_SAFETY, COVERED, NEGATIVE, REORDER, STOCKOUT
+from p2p.formulas.stock import ALL_RESERVED, BELOW_SAFETY, COVERED, NEGATIVE, REORDER, STOCKOUT
 from p2p.formulas.words import count
 from p2p.platform import audit, reference
 from p2p.platform.sod import Actor
@@ -29,8 +29,8 @@ from p2p.receiving.stock import StockLine, stock_levels
 from p2p.requests import combining, demand_list, demand_sources, drafts, estimates
 from p2p.requests.drafts import DraftLine, DraftRequest
 
-NEEDS_ORDER = {STOCKOUT, BELOW_SAFETY, REORDER}
-URGENT = {STOCKOUT, BELOW_SAFETY}
+URGENT = {STOCKOUT, ALL_RESERVED, BELOW_SAFETY}
+NEEDS_ORDER = URGENT | {REORDER}
 
 __all__ = ["DraftLine", "DraftRequest", "RunResult", "Skipped", "plan", "run", "summary"]
 

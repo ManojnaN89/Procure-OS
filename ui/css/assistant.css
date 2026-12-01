@@ -58,9 +58,7 @@
 .attach-chip-error { color: var(--color-danger-text); border-color: var(--color-danger); }
 
 .typing-dots { display: flex; gap: 5px; padding-left: 2px; }
-.typing-dots span { width: 5px; height: 5px; border-radius: 50%; background: var(--color-text-muted); animation: dotPulse 1.2s ease-in-out infinite; }
-.typing-dots span:nth-child(2) { animation-delay: 0.2s; }
-.typing-dots span:nth-child(3) { animation-delay: 0.4s; }
+.typing-dots span { width: 5px; height: 5px; border-radius: 50%; background: var(--color-text-muted); }
 
 /* Charts and extras inside a reply */
 .chart-wrap { background: var(--color-surface); border: 1px solid var(--color-border); border-radius: var(--radius-lg); padding: var(--space-3); margin-bottom: 10px; width: 100%; max-width: 100%; }
@@ -139,7 +137,7 @@
 .drawer-overlay { position: fixed; inset: 0; background: rgba(20, 28, 43, 0.35); z-index: 40; display: none; }
 .drawer-overlay.open { display: block; }
 .drawer-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px; }
-.drawer-header h3 { font-size: var(--text-md); margin: 0; }
+.drawer-header h2 { font-size: var(--text-md); margin: 0; }
 .drawer-close {
   display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; padding: 0;
   border: 0; border-radius: var(--radius-md); background: none; cursor: pointer; color: var(--color-text-muted); font-size: 18px;

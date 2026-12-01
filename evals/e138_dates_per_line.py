@@ -8,8 +8,8 @@ date ordered) and walks the delivery reminders per line on that calendar with th
 working days before; 1 after, then every 3, at most 3).
 
 Given a fresh Apex reset on Mon 23 Nov 2026, P approved and sent (L1); the contact asks for a code:
-- line 2 on Fri 11 Dec: "line 2: 11 Dec 2026 is 4 days after the date ordered (07 Dec 2026), more than the 3 accepted:
-  ask for a change instead"; line 3 on Sun 13 Dec: "line 3: 13 Dec 2026 is not a working day at Plant, Chakan (Pune)";
+- a separate order with line 2 on Fri 11 Dec (+4 calendar days) waits with the buyer, under the 1 Dec 2026
+  decision for step 8. On P, line 3 on Sun 13 Dec is refused because the plant is closed;
   line 1 on 20 Nov: "line 1: 20 Nov 2026 is in the past"; each 409, nothing written, the code still open.
 - line 1 as ordered (7 Dec), line 2 Wed 9 Dec, line 3 as ordered (14 Dec): promised 7, 9, 14 Dec line by line; three
   `po_commitment` rows of version 1 (source ack_link); the buyer is told line 2 is later than ordered.
@@ -35,10 +35,10 @@ from lib import Outcome, capture_mail
 ID = "E138"
 TITLE = "Delivery dates per line: each line's own date, checked on the delivery place's calendar, reminded per line"
 REQUIREMENT = (
-    "Task 11b.3, DF-27 (block 8 spec 8.5, 8.6.1, K4): the accept form takes one date per line; past, non-working "
-    "(ship-to calendar) and too-late dates refused in the spec's words with nothing written and the code still open; "
-    "accepted dates line by line with a commitment each; the buyer's Record acknowledgement takes a date per line and a "
-    "required note; delivery reminders per line on the PLT-CKN calendar = the oracle; tenant check"
+    "Task 11b.3, DF-27 (block 8 spec 8.5, 8.6.1, K4, and the 1 Dec 2026 decision): the accept form takes one date "
+    "per line. Past and non-working dates are refused and keep the code open. A valid +4 calendar day slip creates a "
+    "buyer decision. Accepted dates carry a commitment per line. Buyer acknowledgement and delivery reminder checks "
+    "still use the PLT-CKN calendar."
 )
 PREFIX = "e138"
 WALK = (e.TODAY + timedelta(days=1), date(2026, 12, 17))
@@ -79,9 +79,11 @@ def _run(ctx: Any) -> Outcome:
         po2, l2 = _record(check, apex, oracle, who, notes)
         if po:
             _reminders(out, check, apex, oracle, m, po)
+        e.pin(e.TODAY)
+        late, late_link = _route_late_date(check, apex, who, notes)
         m.report(check, out, ["one_date_every_line", "company_calendar"])
         e.pin(e.TODAY)
-        e.tenant_check8(check, apex, bw, [po, po2], [l1, l2], start)
+        e.tenant_check8(check, apex, bw, [po, po2, late], [l1, l2, late_link], start)
     finally:
         mail.send_email = saved  # type: ignore[assignment]
     out.metrics.update({"checks": check.done, "failed": len(check.failed)})
@@ -105,7 +107,7 @@ def _k4(check: b.Checker, co: e.Co8, oracle: e.Oracle8, m: k.Mutations, who: str
     r, code, _mails = co.ask_code(l1)
     check(r.status_code == 200 and code is not None, f"K4: Email me a code answered {r.status_code}")
     before = co.fp(po)
-    for n, promised in ((2, e.DEC11), (3, date(2026, 12, 13)), (1, date(2026, 11, 20))):
+    for n, promised in ((3, date(2026, 12, 13)), (1, date(2026, 11, 20))):
         words = oracle.date_refusal(n, ORDERED[n], promised, e.TODAY)
         check(words is not None, f"K4: the oracle accepts line {n} on {promised} (precondition)", "medium")
         r = co.answer(l1, "accept", code or "000000", **co.date_fields({**ORDERED, n: promised}))
@@ -148,6 +150,25 @@ def _k4(check: b.Checker, co: e.Co8, oracle: e.Oracle8, m: k.Mutations, who: str
     check("line 2" in e.page(told) and po.lower() in e.page(told), f"K4: the buyer's notifications do not mention line "
           f"2 of {po} being later than ordered (8.5.2): {e.page(told)[:200]}", "medium")  # fmt: skip
     return po, l1
+
+
+def _route_late_date(
+    check: b.Checker, co: e.Co8, who: str, notes: list[str]
+) -> tuple[str, str | None]:
+    po = co.p_order(check, "P late answer", who, notes)
+    if not po:
+        return "", None
+    token, _ = co.send8(check, po, "P late answer send")
+    _, code, _ = co.ask_code(token)
+    response = co.answer(token, "accept", code or "000000", **co.date_fields({**ORDERED, 2: e.DEC11}))
+    changes = co.changes(po)
+    row = co.po_row(po)
+    check(response.status_code == 200 and row.get("status") == "sent" and row.get("version") == 1,
+          f"K4 +4 calendar days: {response.status_code}, {row.get('status')}, version {row.get('version')}")  # fmt: skip
+    check(len(changes) == 1 and changes[0].get("kind") == "date" and changes[0].get("po_line_no") == 2
+          and changes[0].get("status") == "proposed" and changes[0].get("task_id") is not None,
+          f"K4 +4 calendar days: expected a buyer task for line 2, found {changes}")  # fmt: skip
+    return po, token
 
 
 def _record(check: b.Checker, co: e.Co8, oracle: e.Oracle8, who: str, notes: list[str]) -> tuple[str, str | None]:

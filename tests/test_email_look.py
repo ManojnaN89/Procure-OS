@@ -98,6 +98,22 @@ def test_every_mailed_link_is_built_from_the_one_base_address(
     assert supplier_links.url("tok").startswith("http://127.0.0.1:8091/supplier/")
 
 
+def test_supplier_emails_use_the_configured_public_url_in_a_worker_without_server_arguments(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from p2p.config import Settings
+    from p2p.orders import supplier_links
+
+    monkeypatch.setattr(sys, "argv", ["worker"])
+    monkeypatch.setenv("PUBLIC_BASE_URL", "https://review.example.com:8443/")
+    monkeypatch.setenv("UVICORN_PORT", "8191")
+    configured = Settings(_env_file=None)
+    monkeypatch.setattr(public_url, "get_settings", lambda: configured)
+    assert supplier_links.url("tok") == "https://review.example.com:8443/supplier/tok"
+    configured.public_base_url = ""
+    assert supplier_links.url("tok") == "http://127.0.0.1:8191/supplier/tok"
+
+
 # ---- the email layout -------------------------------------------------------------------------------------------
 
 

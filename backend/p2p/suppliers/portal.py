@@ -2,7 +2,7 @@
 
 import hashlib
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any
@@ -295,32 +295,48 @@ def rfqs(ctx: PortalContext, after: int, limit: int | None, now: datetime) -> di
     return page([_rfq(ctx, row, now) for row in rows], size)
 
 
+def rfqs_to_quote(ctx: PortalContext, now: datetime) -> list[dict[str, Any]]:
+    rows = ctx.db.execute(
+        text(
+            _RFQ + "and r.status = 'sent' and not exists (select 1 from quote q "  # noqa: S608
+            "where q.rfq_no = r.no and q.supplier_code = i.supplier_code) order by r.portal_id"
+        ),
+        {"s": ctx.supplier},
+    ).mappings()
+    return [
+        {"id": row["id"], "no": row["no"], "due_at": autopilot_buying.cutoff_of(row).isoformat()}
+        for row in rows if _rfq_open(row, now)
+    ]
+
+
 _ORDER = (
-    "select p.portal_id as id, p.no, p.status, v.version, v.snapshot, v.acknowledged_at, v.document_id "
-    "from po p join lateral (select version, snapshot, acknowledged_at, document_id from po_version "
+    "select p.portal_id as id, p.no, p.status, p.version as current_version, p.ship_to_location, "
+    "v.version, v.snapshot, v.acknowledged_at, v.document_id, v.id as issued_id, a.kind as answer_kind, "
+    "exists (select 1 from po_version old where old.po_no = p.no and old.version < v.version "
+    "and old.sent_at is not null and coalesce(old.snapshot ->> 'supplier_code', p.supplier_code) = p.supplier_code) as revised "
+    "from po p join lateral (select id, version, snapshot, acknowledged_at, document_id from po_version "
     "where po_no = p.no and sent_at is not null "
     "and coalesce(snapshot ->> 'supplier_code', p.supplier_code) = p.supplier_code "
     "order by version desc limit 1) v on true "
+    "left join lateral (select kind from po_change where po_no = p.no and po_version = v.version "
+    "and (status in ('proposed', 'waiting_approval') or (kind = 'decline' and status = 'accepted')) "
+    "order by id desc limit 1) a on true "
     "where p.supplier_code = :s "
 )
 
 
-def _order(ctx: PortalContext, row: Any) -> dict[str, Any]:
-    answer = ctx.db.execute(
-        text(
-            "select kind from po_change where po_no = :n and po_version = :v "
-            "and (status in ('proposed', 'waiting_approval') or (kind = 'decline' and status = 'accepted')) "
-            "order by id desc limit 1"
-        ),
-        {"n": row["no"], "v": row["version"]},
-    ).scalar()
-    answer_status = (
+def order_answer_status(row: Any) -> str:
+    answer = row["answer_kind"]
+    return (
         "declined"
         if answer == "decline"
         else "change_pending"
         if answer
         else ("accepted" if row["acknowledged_at"] else "unanswered")
     )
+
+
+def _order(row: Any) -> dict[str, Any]:
     status = row["status"] if row["status"] in ("closed", "cancelled") else "sent"
     lines = [
         {
@@ -340,7 +356,7 @@ def _order(ctx: PortalContext, row: Any) -> dict[str, Any]:
         "no": row["no"],
         "version": row["version"],
         "status": status,
-        "answer_status": answer_status,
+        "answer_status": order_answer_status(row),
         "lines": lines,
         "pdf_url": (
             f"/api/supplier-portal/orders/{quote(row['no'], safe='')}/versions/{row['version']}/pdf"
@@ -353,7 +369,7 @@ def order(ctx: PortalContext, no: str) -> dict[str, Any]:
     row = ctx.db.execute(text(_ORDER + "and p.no = :n"), {"s": ctx.supplier, "n": no}).mappings().first()
     if row is None:
         raise missing()
-    return _order(ctx, row)
+    return _order(row)
 
 
 def order_pdf(ctx: PortalContext, no: str, version: int) -> bytes:
@@ -383,7 +399,17 @@ def orders(ctx: PortalContext, after: int, limit: int | None) -> dict[str, Any]:
         text(_ORDER + "and p.portal_id > :after order by p.portal_id limit :size"),
         {"s": ctx.supplier, "after": after, "size": size + 1},
     ).mappings()
-    return page([_order(ctx, row) for row in rows], size)
+    return page([_order(row) for row in rows], size)
+
+
+def open_issued_orders(ctx: PortalContext) -> list[dict[str, Any]]:
+    return [
+        dict(row)
+        for row in ctx.db.execute(
+            text(_ORDER + "and p.status not in ('cancelled', 'closed', 'received') order by p.portal_id"),
+            {"s": ctx.supplier},
+        ).mappings()
+    ]
 
 
 def answer_order(
@@ -442,9 +468,11 @@ def answer_order(
             raise PortalError(exc.status, "order_refused", str(exc)) from None
         except confirmation.ConfirmationError as exc:
             raise PortalError(exc.status, "order_refused", str(exc)) from None
-        status = {"to_buyer": "change_pending", "commitment_recorded": "change_applied"}.get(
-            result["status"], result["status"]
-        )
+        status = {
+            "to_buyer": "change_pending",
+            "to_purchase_manager": "change_pending",
+            "commitment_recorded": "change_applied",
+        }.get(result["status"], result["status"])
         if answer == "change" and result["version"] != po_version:
             status = "change_applied"
         audit.record(
@@ -572,8 +600,7 @@ def _erp_transfers(ctx: PortalContext, invoice_no: str) -> list[dict[str, Any]]:
     ]
 
 
-def payments(ctx: PortalContext, after: int, limit: int | None) -> dict[str, Any]:
-    size = page_limit(ctx, limit)
+def payment_items(ctx: PortalContext, after: int = 0, count: int | None = None) -> Iterator[dict[str, Any]]:
     erp = ownership.owner_of(ctx.db, "payment_status", "status") == "erp"
     # With ERP ownership, count the page only after omitting invoices with no visible status.
     rows = ctx.db.execute(
@@ -592,9 +619,9 @@ def payments(ctx: PortalContext, after: int, limit: int | None) -> dict[str, Any
             "and i.type = 'invoice' and i.status in ('approved', 'part_paid', 'paid') "
             "order by i.portal_id limit :size"
         ),
-        {"s": ctx.supplier, "after": after, "size": None if erp else size + 1},
+        {"s": ctx.supplier, "after": after, "size": None if erp else count},
     ).mappings()
-    results = []
+    found = 0
     for row in rows:
         number, status = row["supplier_invoice_no"], row["status"]
         if erp:
@@ -615,7 +642,7 @@ def payments(ctx: PortalContext, after: int, limit: int | None) -> dict[str, Any
             net = Decimal(0)
         paid_dates = [p["paid_date"] for p in transfers if p["paid_date"]]
         paid_on = row["paid_on"] if not erp and visible in ("paid", "part_paid") else None
-        results.append({
+        yield {
             "id": row["portal_id"],
             "invoice_no": number,
             "status": visible,
@@ -627,10 +654,15 @@ def payments(ctx: PortalContext, after: int, limit: int | None) -> dict[str, Any
             "due_date": row["due_date"],
             "paid_date": max(paid_dates, default=paid_on.isoformat() if paid_on else None),
             "payments": transfers,
-        })
-        if len(results) > size:
+        }
+        found += 1
+        if count is not None and found >= count:
             break
-    return page(results, size)
+
+
+def payments(ctx: PortalContext, after: int, limit: int | None) -> dict[str, Any]:
+    size = page_limit(ctx, limit)
+    return page(list(payment_items(ctx, after, size + 1)), size)
 
 
 class PolicyEdit(Policy):

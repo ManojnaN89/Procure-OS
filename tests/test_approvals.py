@@ -614,6 +614,8 @@ def test_the_requisition_page_data_shows_the_trail_and_who_may_act(db: Session, 
     assert listed[0]["status"] == "pending" and listed[0]["waiting_for"] == "Stores Prakash"
     detail = client.get(f"/api/requisitions/{no}", headers=stores).json()
     assert detail["approval"]["rule_code"] == "REQ-04" and detail["approval"]["rule_version"] == 1
+    assert "5,00,000.01" in detail["approval"]["band"]
+    assert "band" in detail["approval"]["steps"][0]["why"]
     assert [(s["name"], s["status"]) for s in detail["approval"]["steps"]] == [
         ("Stores Prakash", "pending"),
         ("Dir Rajesh", "waiting"),

@@ -13,10 +13,11 @@ const ProcurementOverviewView = (() => {
     return `#/${route}${query.size ? `?${query}` : ""}`;
   }
 
-  function source(path, location, bucket) {
+  function source(path, location, bucket, approvalSummary) {
     const query = new URLSearchParams();
     if (location) query.set("location", location);
     if (bucket) query.set("bucket", bucket);
+    if (approvalSummary) query.set("approval_summary", "true");
     return `/api/control-tower${path}${query.size ? `?${query}` : ""}`;
   }
 
@@ -26,44 +27,33 @@ const ProcurementOverviewView = (() => {
   }
 
   function read(api, url) { return AutomatedReportView.read((path) => api.getJSON(path), url); }
-  function readDetails(api, path, rows) {
-    return AutomatedReportView.details((url) => api.getJSON(url), path, rows.map((row) => row.id));
-  }
-
-  async function stageFor(api, stage, locations, bucket) {
-    const results = await Promise.all(locations.map((plant) => read(api, source("/" + stage, plant, bucket))));
+  async function stageFor(api, stage, locations, bucket, approvalSummary = false) {
+    const results = await Promise.all(locations.map((plant) => read(api, source("/" + stage, plant, bucket, approvalSummary))));
     const views = results.flatMap((result) => result.data ? [result.data] : []);
     const rows = views.flatMap((view) => view.rows).sort((a, b) => b.age_days - a.age_days || a.id.localeCompare(b.id));
     return { ...views[0], rows, error: results.find((result) => result.error)?.error };
   }
 
-  async function coverageFor(api, locations) {
+  async function coverageFor(api, locations, personal = DashKit.approvals(api)) {
     const [requests, orders, decisions] = await Promise.all([
-      stageFor(api, approvalStages[0], locations), stageFor(api, approvalStages[1], locations), read(api, "/api/decisions"),
+      stageFor(api, approvalStages[0], locations, null, true), stageFor(api, approvalStages[1], locations, null, true),
+      personal,
     ]);
-    const [requestDocs, orderDocs] = await Promise.all([
-      readDetails(api, "requisitions", requests.rows), readDetails(api, "purchase-orders", orders.rows),
-    ]);
-    const personal = decisions.data?.items.filter((item) =>
-      (item.kind === "request_approval" ? requests.rows : item.kind === "order_approval" ? orders.rows : [])
-        .some((row) => row.id === item.record));
-    const rows = [[requests.rows, requestDocs.rows, "request"], [orders.rows, orderDocs.rows, "order"]]
-      .flatMap(([stages, docs, kind]) => {
-        const byId = new Map(docs.map((doc) => [doc.id, doc]));
+    const rows = [[requests.rows, "request"], [orders.rows, "order"]]
+      .flatMap(([stages, kind]) => {
         return stages.map((stage) => {
-          const doc = byId.get(stage.id);
-          const step = doc?.approval.steps.find((item) => item.status === "pending");
-          const delayed = Boolean(step?.reminded_at);
-          const routing = kind === "order" && Boolean(doc?.hold_reason?.startsWith("Nobody may approve it:"));
-          const status = routing ? "Routing gap" : delayed ? "Approval reminder" : doc?.status === "draft"
+          const summary = stage.approval_summary;
+          const delayed = Boolean(summary?.reminded_at);
+          const routing = kind === "order" && Boolean(summary?.hold_reason?.startsWith("Nobody may approve it:"));
+          const status = routing ? "Routing gap" : delayed ? "Approval reminder" : summary?.status === "draft"
             ? "Draft order" : "Awaiting approval";
-          const reason = doc?.hold_reason || (delayed ? `Reminded on ${DashKit.date(step.reminded_at)}` : step?.why || status);
+          const reason = summary?.hold_reason || (delayed ? `Reminded on ${DashKit.date(summary.reminded_at)}` : summary?.route_reason || status);
           return { ...stage, ref: stage.id, plant: stage.location, kind, delayed, routing, status,
-            owner: step?.stand_in || step?.name || doc?.waiting_for || (routing ? "Approval rules administrator" : "—"), reason };
+            owner: summary?.owner || (routing ? "Approval rules administrator" : "—"), reason };
         });
       }).sort((a, b) => Number(b.routing) - Number(a.routing) || Number(b.delayed) - Number(a.delayed) ||
         b.age_days - a.age_days || a.ref.localeCompare(b.ref));
-    return { rows, personal, error: requests.error || orders.error || requestDocs.error || orderDocs.error,
+    return { rows, personal: decisions.items, error: requests.error || orders.error,
       personalError: decisions.error };
   }
 
@@ -106,22 +96,27 @@ const ProcurementOverviewView = (() => {
   }
 
   function coverageGroups(coverage) {
-    const yours = new Set((coverage.personal || []).map((item) => item.record));
+    const own = coverage.personal.map((item) => ({
+      record: item.record, href: item.link?.startsWith("#/") ? item.link : "#/decisions", item: item.doc?.title,
+      badge: item.kind_label, reason: item.detail || item.what, owner: item.owner,
+      amount: item.value == null ? "" : DashKit.inr(DashKit.paise(item.value)),
+      time: item.age_days ? plural(item.age_days, "working day") : "", action: "Review decision",
+    }));
     const rows = coverage.rows.map((row) => ({ ...row, record: row.ref, href: row.link, item: row.plant,
       badge: row.status, tone: row.routing ? "danger" : row.delayed ? "warning" : "info",
       reason: tidyMoney(row.reason), time: plural(row.age_days, "working day"), action: "Open approval" }))
       .sort((a, b) => Number(b.routing) - Number(a.routing) || Number(b.delayed) - Number(a.delayed) ||
-        Number(yours.has(b.ref)) - Number(yours.has(a.ref)) || b.age_days - a.age_days || a.ref.localeCompare(b.ref));
+        b.age_days - a.age_days || a.ref.localeCompare(b.ref));
     return [
-      ["all", "All", rows],
-      ["personal", "Your approvals", rows.filter((row) => yours.has(row.ref))],
+      ["personal", "Your decisions", own],
+      ["all", "Plant approvals", rows],
       ["delayed", "Reminders", rows.filter((row) => row.delayed)],
       ["routing", "Routing gaps", rows.filter((row) => row.routing)],
     ];
   }
 
   function coverageList(coverage, location, group, full) {
-    return DashKit.workList({ rows: group[2], error: coverage.error || (group[0] === "personal" && coverage.personalError),
+    return DashKit.workList({ rows: group[2], error: group[0] === "personal" ? coverage.personalError : coverage.error,
       empty: "No open approvals match this filter.", limit: full ? group[2].length : 8,
       viewAllHref: full ? "" : href({ plant: location, view: "coverage", work: group[0] }) });
   }
@@ -131,7 +126,7 @@ const ProcurementOverviewView = (() => {
       DashKit.filters({ label: "Filter approval coverage", items: groups.map(([key, label, rows]) => ({
         key, label, count: rows.length, active: key === group[0],
       })) });
-    return DashKit.section({ title: "Needs You Now", context: full && group[0] !== "all" ? group[1] : "",
+    return DashKit.section({ title: group[0] === "personal" ? "Needs You Now" : "Approval Coverage", context: full ? group[1] : "",
       emphasis: true, controls, body: `<div data-overview-work aria-live="polite">${coverageList(coverage, location, group, full)}</div>` });
   }
 
@@ -177,7 +172,8 @@ const ProcurementOverviewView = (() => {
         info: "Counts records at each stage. A purchase can appear at more than one stage." },
       { label: "Approval coverage", value: coverage.rows.length || (coverage.error ? null : 0), href: href({ plant: location, view: "coverage" }),
         status: coverage.error ? (coverage.rows.length ? "Partial results" : "Unable to load") : "" },
-      { label: "Awaiting You", value: coverage.personal?.length, href: "#/decisions", status: coverage.personalError ? "Unable to load" : "" },
+      { label: "Awaiting You", value: coverage.personal.length || (coverage.personalError ? null : 0), href: "#/decisions",
+        status: coverage.personalError ? coverage.personal.length ? "Partial results" : "Unable to load" : "" },
       kpi?.pct != null || kpiError ? { label: "Spend under management", value: kpi?.pct == null ? null : kpi.pct + "%", href: "#/purchase-orders",
         info: "Share of purchase order value on contracts or awarded quotations, across all recorded dates.",
         status: kpiError ? "Unable to load" : "" } :
@@ -220,16 +216,11 @@ const ProcurementOverviewView = (() => {
     const locations = [...new Set((params.locations || me?.locations || []).filter(Boolean))];
     const requested = String(query.plant || "");
     const location = locations.length ? (locations.includes(requested) ? requested : locations.length === 1 ? locations[0] : "") : director ? requested : "";
-    const scopes = location ? [location] : locations.length ? locations : [""];
+    const scopes = location ? [location] : !locations.length && director ? [""] : locations;
     container.innerHTML = `<div class="dash-kit" data-procurement-overview>${overviewHeader({ location, locations, director })}
       ${UI.loadingState(4, "Loading the procurement pipeline…")}</div>`;
     const body = container.querySelector("[data-procurement-overview]");
     try {
-      if (!director && !locations.length) {
-        body.innerHTML = overviewHeader({ location, locations, director }) +
-          DashKit.section({ title: "Approval Coverage", body: failure("plant records", { status: 403 }) });
-        return;
-      }
       const [tower, coverage, kpis] = await Promise.all([
         towerFor(api, scopes), coverageFor(api, scopes),
         director && !location && !locations.length ? read(api, "/api/kpis") : {},
@@ -260,7 +251,10 @@ const ProcurementOverviewView = (() => {
         if (filter) {
           active = groups.find(([key]) => key === filter.dataset.dashFilter) || groups[0];
           body.querySelectorAll("[data-dash-filter]").forEach((button) => button.setAttribute("aria-pressed", String(button === filter)));
-          body.querySelector("[data-overview-work]").innerHTML = coverageList(coverage, location, active, false);
+          const work = body.querySelector("[data-overview-work]");
+          work.innerHTML = coverageList(coverage, location, active, false);
+          const heading = work.closest(".dash-section")?.querySelector("h2");
+          if (heading) heading.textContent = active[0] === "personal" ? "Needs You Now" : "Approval Coverage";
           return;
         }
         if (event.target.closest("button, input, select")) return;

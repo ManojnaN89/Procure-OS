@@ -200,10 +200,11 @@
       }
     }
     for (const item of (inventory.data?.lines || []).filter((row) => inPlant(row.location_code) &&
-      ["stockout", "below_safety", "reorder"].includes(row.status))) {
+      ["stockout", "all_reserved", "below_safety", "reorder"].includes(row.status))) {
       sourcing.push({ id: item.location_code + ":" + item.item_code, record: item.item_code, item: item.item_name,
         href: linkTo("inventory", { location: item.location_code, search: item.item_code }),
-        badge: "Low stock", tone: "warning", reason: `${item.available} ${item.uom} available · ${item.location_code}`, action: "Review stock" });
+        badge: item.status === "all_reserved" ? "All reserved" : "Low stock", tone: "warning",
+        reason: `${item.available} ${item.uom} available · ${item.location_code}`, action: "Review stock" });
     }
     const follow = orders.rows.map(orderFollowUp).filter(Boolean);
     for (const rows of [sourcing, replies, follow]) rows.sort((a, b) => dated(a.due, b.due) || byId(a, b));
@@ -391,80 +392,33 @@
   function workingDecision(item, doc, reminder) {
     const request = item.kind === "request_approval";
     const order = item.kind === "order_approval";
-    const pending = doc?.approval?.steps.find((step) => step.status === "pending");
-    const line = doc?.lines.filter((line) => !["cancelled", "rejected", "closed"].includes(line.status))
+    const pending = doc?.approval?.steps?.find((step) => step.status === "pending");
+    const line = doc?.lines?.filter((line) => !["cancelled", "rejected", "closed"].includes(line.status))
       .sort((a, b) => dated(a.need_by, b.need_by))[0];
-    return { id: item.kind + ":" + item.record, record: item.record, kind: item.kind_label, key: item.kind,
-      href: item.link.startsWith("#/") ? item.link : linkTo("decisions"),
+    return { id: item.identity, record: item.record, kind: item.kind_label, key: item.kind,
+      href: item.link?.startsWith("#/") ? item.link : linkTo("decisions"),
       request, order, award: item.kind === "award", doc, version: doc?.version ?? doc?.award_decision?.round,
       plant: doc?.ship_to || doc?.delivery_location, amount: item.value, age: item.age_days,
-      due: dayKey(reminder?.case?.due_at), overdue: Boolean(reminder?.case?.overdue), needBy: line?.need_by || doc?.need_by,
-      item: line?.name || doc?.title, basis: request ? "Estimated value" : approvalRoutes[item.kind] ? "Including GST" : "",
+      due: dayKey(reminder?.case?.due_at || item.due), overdue: Boolean(reminder?.case?.overdue), needBy: line?.need_by || doc?.need_by,
+      item: line?.name || doc?.title || doc?.supplier,
+      basis: request ? "Estimated value" : item.kind === "payment_run.approve" ? "Net payable" :
+        approvalRoutes[item.kind] || ["invoice_authorise", "invoice_approve"].includes(item.kind) ? "Including GST" : "",
       reason: pending?.why || doc?.hold_reason || doc?.award_decision?.reason || item.detail || item.what,
-      owner: pending?.stand_in || pending?.name || doc?.award_decision?.approver_name };
+      owner: pending?.stand_in || pending?.name || doc?.award_decision?.delegate_name || doc?.award_decision?.approver_name || item.owner };
   }
 
-  async function approvalQueue(ctx) {
-    const [queue, reminders, work, runs] = await Promise.all([
-      read(ctx, "/api/decisions"), read(ctx, "/api/exceptions?kind=approval&mine=true"), read(ctx, "/api/workspace"),
-      ctx.role === "director" ? read(ctx, "/api/payment-runs") : {},
+  async function approvalQueue(ctx, personal) {
+    const [queue, reminders] = await Promise.all([
+      personal, read(ctx, "/api/exceptions?kind=approval&mine=true"),
     ]);
-    const itemsByRecord = new Map();
-    for (const item of queue.data?.items || []) {
-      // The period award proposal backs the named award decision, whose record and link identify the RFQ.
-      if (item.kind === "rfq.award_approve") continue;
-      itemsByRecord.set(item.kind + ":" + item.record, item);
-    }
-    const items = [...itemsByRecord.values()];
-    const records = (kind) => items.filter((item) => item.kind === kind).map((item) => item.record);
-    const sections = work.data?.sections || [];
-    const billSections = sections.filter((row) => ["bills_to_authorise", "bills_to_approve"].includes(row.key));
-    const billIds = [...new Set(billSections.flatMap((section) => section.rows.map((item) => item.link.split("/").at(-1))))];
-    const [reqs, pos, rfqs, payments, bills] = await Promise.all([
-      details(ctx.read, "requisitions", records("request_approval")),
-      details(ctx.read, "purchase-orders", records("order_approval")),
-      details(ctx.read, "rfqs", records("award")),
-      details(ctx.read, "payment-runs", (runs.data || []).filter((row) => row.status === "proposed").map((row) => row.id)),
-      details(ctx.read, "invoices", billIds),
-    ]);
-    const byRef = new Map([...reqs.rows, ...pos.rows, ...rfqs.rows].map((row) => [row.id, row]));
-    const billsById = new Map(bills.rows.map((row) => [row.id, row]));
     const byReminder = new Map((reminders.data?.rows || []).map((row) => [row.ref, row]));
-    const rows = [];
-    const releases = new Set(sections.find((section) => section.key === "releases")?.rows.map((row) => "proposal " + row.id));
-    for (const item of items) {
-      // These decisions have a named approver in addition to a permission check.
-      if (item.kind === "payment_run.approve") continue;
-      if (item.kind === "invoice.release_block" && !releases.has(item.record)) continue;
-      const doc = byRef.get(item.record);
-      const canDecide = item.kind === "award" ? doc?.award_decision?.can_decide : doc?.approval?.can_act;
-      if (canDecide === false) continue;
-      const row = workingDecision(item, doc, byReminder.get(item.record));
-      if (row.plant ? inScope(ctx, row.plant) : !doc || inScope(ctx, row.plant)) rows.push(row);
-    }
-    if (!ctx.plant && !ctx.locations.length) {
-      for (const run of payments.rows.filter((run) => run.can_approve && String(run.proposed_by) !== String(ctx.me.user_id))) {
-        const name = run.steps.find((step) => !step.approved_at)?.name;
-        rows.push({ id: "payment:" + run.id, record: run.id, kind: "Payment run", href: linkTo("payments", { id: run.id }),
-          amount: run.total, due: run.run_date, basis: "Net payable", reason: "Scheduled bank run", owner: name });
-      }
-    }
-    for (const section of billSections) {
-      for (const item of section.rows) {
-        const record = item.link.split("/").at(-1);
-        const bill = billsById.get(record);
-        rows.push({ id: "bill:" + item.id, record, kind: section.key === "bills_to_authorise" ? "Bill authorisation" : "Bill approval",
-          href: item.link, amount: bill?.total, basis: bill ? "Including GST" : "",
-          reason: [bill?.supplier, item.label].filter(Boolean).join(" · "), owner: ctx.me?.display_name });
-      }
-    }
-    const today = queue.data?.as_of || work.data?.as_of || ctx.today;
+    const rows = queue.items.map((item) => workingDecision(item, item.doc, byReminder.get(item.record)));
+    const today = queue.as_of || ctx.today;
     rows.sort((a, b) => Number(Boolean(b.overdue)) - Number(Boolean(a.overdue)) || (b.age ?? -1) - (a.age ?? -1) ||
       dated(a.needBy, b.needBy) || byId(a, b));
-    return { today, rows, reminderError: reminders.error, requestError: reqs.error || queue.error,
-      orderError: pos.error || queue.error, awardError: rfqs.error || queue.error, decisionError: queue.error,
-      error: queue.error || work.error || reminders.error || reqs.error || pos.error || rfqs.error || runs.error || payments.error || bills.error,
-      supplier: items.filter((item) => supplierKinds.has(item.kind)) };
+    return { today, rows, reminderError: reminders.error, requestError: queue.detailErrors.get("request_approval") || queue.error,
+      orderError: queue.detailErrors.get("order_approval") || queue.error, awardError: queue.detailErrors.get("award") || queue.error,
+      decisionError: queue.error, error: queue.error, supplier: queue.items.filter((item) => supplierKinds.has(item.kind)) };
   }
 
   function approvalRow(ctx, row, options = {}) {
@@ -472,7 +426,7 @@
     const shown = buyerRow(ctx, { ...row, record: row.record + version(row.version), ageDays: row.age, due: row.due || row.needBy,
       item: row.item || row.plant, badge: row.kind, tone: row.overdue ? "danger" : "info",
       amount, amountTitle: row.basis, reason: row.reason,
-      owner: row.owner || (row.request || row.order || row.award ? ctx.me?.display_name : ""), action: "Review decision", ...options });
+      owner: row.owner || ctx.me?.display_name, action: "Review decision", ...options });
     if (row.needBy && shown.due === row.needBy && shown.due !== row.due) {
       shown.time = shown.time === "Overdue" ? "Past need-by" : "Need by " + DashKit.date(row.needBy);
       shown.timeTitle = shown.timeTitle.replace(/^Due /, "Need by ");
@@ -534,7 +488,8 @@
 
   function plantModel(ctx, model, queue) {
     const latest = shift(ctx.today, 7);
-    const requests = queue.rows.filter((row) => row.request).sort((a, b) => dated(a.needBy, b.needBy) || byId(a, b));
+    const requests = queue.rows.filter((row) => row.request && (!row.plant || inScope(ctx, row.plant)))
+      .sort((a, b) => dated(a.needBy, b.needBy) || byId(a, b));
     const urgent = (row) => row.needBy && row.needBy <= latest;
     model.tiles.push(countFigure(ctx, "overdue", queue.rows.filter((row) => row.overdue), "inbox", queue.reminderError || queue.decisionError,
       { filter: "overdue" }),
@@ -576,9 +531,10 @@
     const commercial = queue.rows.filter((row) => commercialKinds.has(row.key)).map((row) =>
       approvalRow(ctx, row, { reasons: [row.kind], action: "Open review" }));
     const reviews = [...flags, ...commercial];
-    const supplier = queue.supplier.map((item) => buyerRow(ctx, { id: item.kind + ":" + item.record,
-      record: item.record, href: item.link, badge: item.kind_label, tone: "info",
+    const supplier = queue.supplier.map((item) => buyerRow(ctx, { id: item.identity,
+      record: item.record, href: item.link?.startsWith("#/") ? item.link : linkTo("decisions"), badge: item.kind_label, tone: "info",
       reason: item.what, owner: item.detail, ageDays: item.age_days, action: "Review supplier" }));
+    const supplierDecisions = [...supplier];
     for (const vendor of (vendors.data || []).filter((row) => ["draft", "prospect"].includes(row.status))) {
       const state = !vendor.identity_checked && vendor.status === "prospect" ? "Identity check pending" : "Onboarding review";
       supplier.push(buyerRow(ctx, { id: vendor.id, record: vendor.id, item: vendor.name, href: linkTo("vendors", { id: vendor.id }),
@@ -594,9 +550,9 @@
     model.lists.suppliers = { rows: supplier, error: supplierError };
     const other = new Set([...reviews, ...supplier].map((row) => row.id));
     const remaining = model.work.filter((row) => !other.has(row.id));
-    model.work = [...reviews, ...supplier, ...remaining];
-    model.workError ||= error || supplierError;
-    model.workGroups.push(["commercial", "Commercial", reviews], ["suppliers", "Suppliers", supplier], ["other", "Other decisions", remaining]);
+    model.work = [...reviews, ...supplierDecisions, ...remaining];
+    model.workGroups.push(["commercial", "Commercial", reviews, error], ["suppliers", "Suppliers", supplier, supplierError],
+      ["other", "Other decisions", remaining]);
     const orderFlags = flags.length ? flags : commercial;
     model.charts.push(DashKit.chart({ title: labels.flags,
       axis: flags.length ? "Pending orders" : "Commercial proposals", points: groups(ctx, orderFlags, "flaggedList", (row) => row.reasons), error }),
@@ -637,24 +593,25 @@
     const pending = model.work;
     const flagged = issues.filter((row) => row.routing || row.delayed);
     const byRecord = new Map(flagged.map((row) => [row.href, row]));
-    const pendingLinks = new Set(pending.map((row) => row.href));
-    model.work = [...pending.map((row) => {
+    model.work = pending.map((row) => {
       const issue = byRecord.get(row.href);
       return issue ? { ...row, badge: issue.badge, tone: issue.tone, urgency: Math.min(row.urgency, issue.urgency) } : row;
-    }), ...flagged.filter((row) => !pendingLinks.has(row.href))];
-    model.workError ||= coverage.error;
-    model.workGroups.push(["inbox", "Your decisions", pending], ["delayed", "Reminders", flagged.filter((row) => row.delayed)],
-      ["routing", "Routing gaps", flagged.filter((row) => row.routing)]);
+    });
+    model.workGroups.push(["inbox", "Your decisions", pending],
+      ["delayed", "Reminders", flagged.filter((row) => row.delayed), coverage.error],
+      ["routing", "Routing gaps", flagged.filter((row) => row.routing), coverage.error]);
     model.support.push("issues");
   }
 
-  async function approverModel(ctx) {
+  async function approverModel(ctx, showQueue) {
     const api = { getJSON: ctx.read };
+    const personal = DashKit.approvals(api);
     const scopes = ctx.plant ? [ctx.plant] : ctx.locations.length ? ctx.locations : [""];
     const [queue, recent, vendors, coverage, tower] = await Promise.all([
-      approvalQueue(ctx), recentDecisions(ctx),
+      approvalQueue(ctx, personal).then((queue) => { showQueue(queue); return queue; }),
+      ctx.role === "director" ? null : recentDecisions(ctx),
       ctx.role === "purchase_manager" ? read(ctx, "/api/vendors") : {},
-      ctx.role === "director" ? ProcurementOverviewView.coverageFor(api, scopes) : null,
+      ctx.role === "director" ? ProcurementOverviewView.coverageFor(api, scopes, personal) : null,
       ctx.role === "director" ? ProcurementOverviewView.towerFor(api, scopes) : null,
     ]);
     ctx.today = queue.today;
@@ -674,7 +631,7 @@
       model.tiles.push({ ...countFigure(ctx, "recent", recent.rows, "recent", recent.error),
         key: "recentCount", history });
     }
-    model.support.push("recent");
+    if (recent) model.support.push("recent");
     return model;
   }
 
@@ -699,7 +656,7 @@
   }
 
   function approverWork(ctx, model, group, full) {
-    return DashKit.workList({ rows: sortedWork(group[2]), error: model.workError, limit: full ? group[2].length : 8,
+    return DashKit.workList({ rows: sortedWork(group[2]), error: group[3] || model.workError, limit: full ? group[2].length : 8,
       viewAllHref: full ? "" : drill(ctx, "work", { work: group[0] }), empty: "No work in this queue." });
   }
 
@@ -718,8 +675,10 @@
     const { params } = ctx;
     const slot = (key, span, body) => `<div class="dash-slot" data-dash-span="${span}" data-buy-cell="${key}" style="--dash-span:${span}">${body}</div>`;
     host.classList.add("dash-kit");
+    const skeleton = () => slot("loading", 3, UI.loadingState(1, "Loading decision count")) +
+      slot("work", 12, DashKit.section({ title: "Needs You Now", body: UI.loadingState(5, "Loading decision rows") }));
     host.innerHTML = approverHeader(ctx, roles[ctx.role]) + '<div class="dash-grid" data-buy-grid>' +
-      slot("loading", 12, UI.loadingState(4, "Loading decisions…")) + "</div>";
+      (params.queue ? slot("loading", 12, UI.loadingState(5, "Loading decision rows")) : skeleton()) + "</div>";
     const grid = host.querySelector("[data-buy-grid]");
     host.querySelector("[data-approver-filters]").onsubmit = (event) => {
       event.preventDefault();
@@ -731,7 +690,19 @@
         period: fields.period, plant: fields.plant ?? ctx.plant });
     };
     try {
-      const model = await approverModel(ctx);
+      if (ctx.role === "director" && params.queue === "recent") {
+        const recent = await recentDecisions(ctx);
+        if (grid.isConnected) grid.innerHTML = slot("recent", 12, approverList(ctx, "recent", recent, true));
+        return;
+      }
+      const model = await approverModel(ctx, (queue) => {
+        if (!grid.isConnected || params.queue) return;
+        const tile = countFigure(ctx, "awaiting", queue.rows, "inbox", queue.error);
+        grid.innerHTML = slot("awaiting", 3, DashKit.tile({ ...tile, symbol: "attention" })) +
+          slot("work", 12, DashKit.section({ title: "Needs You Now", emphasis: true,
+            body: DashKit.workList({ rows: queue.rows.map((row) => approvalRow(ctx, row)), limit: 8, error: queue.error,
+              viewAllHref: drill(ctx, "inbox"), empty: "No decisions are waiting for you" }) }));
+      });
       if (!grid.isConnected) return;
       const groups = [["all", "All", model.work], ...model.workGroups];
       let active = groups.find(([key]) => key === params.work) || groups[0];
@@ -745,7 +716,9 @@
       grid.innerHTML = params.queue ? slot("drill", 12, full ? work() : approverList(ctx, params.queue, model.lists[params.queue], true)) :
         model.tiles.map(({ key, ...tile }, index) => slot(key, 3, DashKit.tile({ ...tile, tint: index + 1, symbol: icons[index] }))).join("") +
         slot("work", 12, work()) + model.charts.map((chart, index) => slot("chart-" + index, 6, chart)).join("") +
-        model.support.map((key) => slot(key, 12, approverList(ctx, key, model.lists[key], false))).join("");
+        model.support.map((key) => slot(key, 12, approverList(ctx, key, model.lists[key], false))).join("") +
+        (ctx.role === "director" ? slot("recent", 12, DashKit.section({ title: labels.recent, body: "",
+          controls: link(drill(ctx, "recent"), "View recent decisions", "dash-text-link") })) : "");
       host.onclick = (event) => {
         const filter = event.target.closest("[data-dash-filter]");
         if (filter) {

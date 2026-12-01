@@ -44,6 +44,20 @@ def _rows(dataset: Path, name: str) -> list[dict[str, str]]:
         return list(csv.DictReader(f))
 
 
+def test_given_apex_planning_flags_when_the_master_is_generated_then_pumps_and_subassemblies_are_make(
+    tmp_path: Path,
+) -> None:
+    subprocess.run(
+        [sys.executable, "-I", str(ROOT / "datagen/generator/company_profile.py"), "apex", "--out", str(tmp_path)],
+        check=True,
+        cwd=ROOT,
+    )
+
+    flags = {row["code"]: row["make_or_buy"] for row in _rows(tmp_path, "item")}
+    assert all(flags[code] == "make" for code in ("PMP-100", "PMP-200", "SMA-MOT", "SMA-IMP"))
+    assert flags["RM-01"] == "buy"
+
+
 def _count(db: Session, table: str) -> int:
     return int(db.execute(text(f"select count(*) from {table}")).scalar_one())
 

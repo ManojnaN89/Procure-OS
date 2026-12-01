@@ -7,7 +7,7 @@ const PortalAPI = {
   restore() {
     try {
       const saved = JSON.parse(sessionStorage.getItem(this.storageKey));
-      if (saved?.token && saved.company && saved.supplier_code && saved.email) this.session = saved;
+      if (saved?.token && saved.email) this.session = saved;
     } catch { /* Storage may be unavailable. */ }
   },
 

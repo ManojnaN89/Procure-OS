@@ -16,7 +16,7 @@ from test_sourcing import PASSWORD, Outbox, db, outbox  # noqa: F401 - fixtures
 
 from p2p.invoices import payment, runs
 from p2p.main import app
-from p2p.platform import users
+from p2p.platform import demo, users
 
 D = Decimal
 client = TestClient(app)
@@ -214,3 +214,39 @@ def test_only_a_payment_permission_reads_what_is_due_and_the_named_person_approv
     assert approved.status_code == 200 and approved.json()["status"] == "approved"
     assert client.post(f"/api/payment-runs/{run_no}/file", headers=h_fin).status_code == 200
     assert client.get(f"/api/payment-runs/{run_no}", headers=h_fin).json()["has_file"] is True
+
+
+def test_finance2_records_a_payment_and_finance_cannot_pay_its_own_invoice(ledger: Session, outbox: Outbox) -> None:  # noqa: F811
+    # Given finance approved the invoice and the director's equivalent approved its run.
+    finance, approver, _ = _people(ledger)
+    _, inv_no = _two_suppliers(ledger)
+    _due_on(ledger, inv_no, TODAY)
+    ledger.execute(text("update invoice set approved_by = :u where no = :n"), {"u": str(finance), "n": inv_no})
+    demo.configure_payment_preparer(ledger)
+    ledger.commit()
+    slug = ledger.info["slug"]
+    finance2 = users.create_user(slug, "finance2@x.example", PASSWORD, "Finance Executive", users.PAYMENT_PREPARER)
+    run_no = _propose(ledger, finance2, TODAY)
+    _approve(ledger, outbox, run_no, approver)
+    h_fin = _headers(slug, finance, "Finance")
+    h_fin2 = _headers(slug, finance2, users.PAYMENT_PREPARER)
+
+    # When both logins try to file the run and record the payment.
+    file_path = f"/api/payment-runs/{run_no}/file"
+    assert client.post(file_path, headers=h_fin).status_code == 403
+    assert client.post(file_path, headers=h_fin2).status_code == 200
+    ledger.rollback()
+    pay_no = ledger.execute(text("select no from payment where run_no = :r"), {"r": run_no}).scalar_one()
+    record_path = f"/api/payments/{pay_no}/record"
+    data = {"utr": "SYNTHETIC123", "value_date": TODAY.isoformat()}
+    refused = client.post(record_path, headers=h_fin, data=data)
+    assert refused.status_code == 403 and "approved an invoice" in refused.json()["detail"]
+    assert client.post(record_path, headers=h_fin2, data=data).json()["status"] == "recorded"
+
+    # Then the bank reference belongs to finance2's recorded payment, awaiting statement evidence.
+    ledger.rollback()
+    assert ledger.execute(text("select status, recorded_by, utr from payment where no = :p"), {"p": pay_no}).one() == (
+        "recorded",
+        str(finance2),
+        "SYNTHETIC123",
+    )

@@ -18,14 +18,15 @@ const PaymentsView = {
 
   STATUS: {
     proposed: "Waiting for approval", approved: "Approved", file_generated: "Bank file made", paid: "Paid",
-    cancelled: "Cancelled", planned: "Planned", in_file: "In the bank file", recorded: "Recorded, waiting for the bank",
+    cancelled: "Cancelled", planned: "Planned", ready_for_file: "Awaiting bank file",
+    in_file: "In the bank file", recorded: "Recorded, waiting for the bank",
     settled: "Settled by the bank", failed: "Returned by the bank", reversed: "Reversed",
     requested: "Requested", in_run: "In a payment run", recovering: "Recovering", recovered: "Recovered",
     used: "Used", rejected: "Rejected",
   },
   TONE: {
     proposed: "waiting", approved: "done", file_generated: "info", paid: "done", cancelled: "draft",
-    planned: "waiting", in_file: "info", recorded: "waiting", settled: "done", failed: "blocked", reversed: "draft",
+    planned: "waiting", ready_for_file: "waiting", in_file: "info", recorded: "waiting", settled: "done", failed: "blocked", reversed: "draft",
     requested: "waiting", in_run: "info", recovering: "waiting", recovered: "done", used: "done", rejected: "blocked",
   },
 
@@ -67,17 +68,16 @@ const PaymentsView = {
     const mayPropose = this.canPropose();
     container.innerHTML = `
       <div class="page-header page-header-row">
-        <div><h1>${this.pluralLabel("payment", "Payments")}</h1><p>What is due, the approval chain for a run, the bank file and the bank's own settlement.</p></div>
+        <div><h1>${this.pluralLabel("payment", "Payments")}</h1></div>
       </div>
       ${!workSection || workSection === "due" ? UI.card({
-        title: "Plan a payment run",
-        sub: "Small suppliers are considered first. The server checks every invoice, advance, tax row and bank account again before approval and before the file is made.",
+        title: "Plan a Payment Run",
         body: mayPropose ? `<form id="runPlanForm" class="form-grid">
           <label>Run date<input id="runDate" type="date" required value="${businessToday()}"></label>
           <label>Pay what is due within (days)<input id="runWindow" type="number" min="0" value="7" required></label>
           <label class="check-field" style="display:flex;flex-direction:row;gap:8px;align-items:center;align-self:end;padding-bottom:9px;"><input id="runAdvances" type="checkbox" checked> Include approved advances</label>
           <div class="form-actions" style="grid-column:1/-1;"><button type="button" class="btn btn-primary" id="previewRun">See what is due</button><button type="submit" class="btn" id="planRun" disabled title="See what is due first">Send the run for approval</button></div>
-          <p class="help" id="planHint" style="grid-column:1/-1;margin:0;">Step 1: see what is due. Step 2: send the run for approval.</p>
+          <p class="help" id="planHint" style="grid-column:1/-1;margin:0;">Preview the run before sending.</p>
           <div id="planNote" class="field-error text-sm" role="status" style="grid-column:1/-1;"></div>
         </form>
         <div id="duePreview"></div>` : UI.callout("info", "Read only", "<p>Only Finance or the purchase manager can make a payment run.</p>"),
@@ -140,20 +140,20 @@ const PaymentsView = {
     const for_ = row.kind === "advance"
       ? `Advance on <a href="#/purchase-orders/${encodeURIComponent(row.po_no)}">${this.docNo(row.po_no)}</a>`
       : `<a href="#/invoices/${encodeURIComponent(row.invoice)}">${this.docNo(row.invoice)}</a>`;
-    const figure = (value) => (Number(value) ? formatCurrency(value) : "—");
-    const tds = `${Number(row.tds) ? formatCurrency(row.tds) : "—"}${row.tds_status === "proposed" ? ` ${UI.pill("To confirm", "waiting", { dot: false })}` : ""}`;
+    const figure = (value) => (Number(value) ? UI.money(value) : "—");
+    const tds = `${Number(row.tds) ? UI.money(row.tds) : "—"}${row.tds_status === "proposed" ? ` ${UI.pill("To confirm", "waiting", { dot: false })}` : ""}`;
     return `<tr>
       <td>${for_}</td>
       <td>${this.esc(row.supplier)}</td>
-      <td>${row.pay_by ? formatDate(row.pay_by) : "—"}</td>
-      <td>${row.msme ? `Yes${row.msme_deadline ? ` · by ${formatDate(row.msme_deadline)}` : ""}` : "No"}</td>
-      <td>${formatCurrency(row.total)}</td>
+      <td>${row.pay_by ? UI.date(row.pay_by) : "—"}</td>
+      <td>${row.msme ? `Yes${row.msme_deadline ? ` · by ${UI.date(row.msme_deadline)}` : ""}` : "No"}</td>
+      <td>${UI.money(row.total)}</td>
       <td>${tds}</td>
       <td>${figure(row.credit)}</td>
       <td>${figure(row.advance)}</td>
       <td>${figure(row.discount)}</td>
       <td>${figure(row.interest)}</td>
-      <td>${formatCurrency(row.net)} ${UI.why({ title: "How the amount to pay is worked out", rule: "Payment rule · server-calculated", rows: [["Invoice or advance total", formatCurrency(row.total)], ["TDS", formatCurrency(row.tds)], ["Credit note", formatCurrency(row.credit)], ["Advance taken off", formatCurrency(row.advance)], ["Discount", formatCurrency(row.discount)], ["Interest", formatCurrency(row.interest)], ["To pay", formatCurrency(row.net)]], note: "These are the inputs and result returned by the payment API. No figure is calculated in this screen." })}</td>
+      <td>${UI.money(row.net)} ${UI.why({ title: "How the amount to pay is worked out", rule: "Payment rule · server-calculated", rows: [["Invoice or advance total", UI.money(row.total)], ["TDS", UI.money(row.tds)], ["Credit note", UI.money(row.credit)], ["Advance taken off", UI.money(row.advance)], ["Discount", UI.money(row.discount)], ["Interest", UI.money(row.interest)], ["To pay", UI.money(row.net)]], note: "These are the inputs and result returned by the payment API. No figure is calculated in this screen." })}</td>
     </tr>`;
   },
 
@@ -161,7 +161,7 @@ const PaymentsView = {
 
   selectedBand(rows) {
     return UI.card({
-      title: "Selected for the run",
+      title: "Selected for the Run",
       sub: rows.length ? `${escapeHtml(this.previewCounts(rows))} · small suppliers are paid first` : "",
       body: rows.length
         ? `<div class="table-wrap"><table class="data-table">${this.DUE_HEAD}<tbody>${rows.map((row) => this.dueRow(row)).join("")}</tbody></table></div>`
@@ -172,15 +172,15 @@ const PaymentsView = {
   /** Approved advances this plan's own choice leaves out — the only rows the screen itself can hold back. */
   notSelectedBand(rows) {
     return UI.card({
-      title: "Not selected, and why",
+      title: "Not Selected, and Why",
       sub: rows.length
         ? "Why: “Include approved advances” is off. Tick it and preview again to pay them in this run."
         : "",
       body: rows.length
         ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>For</th><th data-label="supplier">${this.supplierWord()}</th><th>Pay by</th><th>Total</th><th>TDS</th><th>To pay</th></tr></thead><tbody>
             ${rows.map((row) => `<tr><td>Advance on <a href="#/purchase-orders/${encodeURIComponent(row.po_no)}">${this.docNo(row.po_no)}</a></td>
-              <td>${this.esc(row.supplier)}</td><td>${row.pay_by ? formatDate(row.pay_by) : "—"}</td>
-              <td>${formatCurrency(row.total)}</td><td>${row.tds ? formatCurrency(row.tds) : "—"}</td><td>${formatCurrency(row.net)}</td></tr>`).join("")}
+              <td>${this.esc(row.supplier)}</td><td>${row.pay_by ? UI.date(row.pay_by) : "—"}</td>
+              <td>${UI.money(row.total)}</td><td>${row.tds ? UI.money(row.tds) : "—"}</td><td>${UI.money(row.net)}</td></tr>`).join("")}
           </tbody></table></div>`
         : UI.emptyState({ title: "Nothing is left out by choice", text: "Approved advances are in Selected. Untick “Include approved advances” above and preview again to see them here first.", icon: "ti-square-check", compact: true }),
     });
@@ -189,13 +189,12 @@ const PaymentsView = {
   /** Approved items the server holds back, with its reason for each (a block, tax to confirm, an unverified account). */
   heldBand(rows) {
     return UI.card({
-      title: "On hold",
-      sub: "Approved, but the server keeps it out of the run until its reason is fixed",
+      title: "On Hold",
       body: rows.length
         ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Invoice</th><th data-label="supplier">${this.supplierWord()}</th><th>Pay by</th><th>Amount</th><th>Why it is held</th></tr></thead><tbody>
             ${rows.map((row) => `<tr><td><a href="#/invoices/${encodeURIComponent(row.item)}">${this.docNo(row.item)}</a></td>
-              <td>${this.esc(row.supplier_code || "")}</td><td>${row.due_date ? formatDate(row.due_date) : "—"}</td>
-              <td>${formatCurrency(row.amount)}</td><td class="cell-muted">${this.esc(row.reason || "")}</td></tr>`).join("")}
+              <td>${this.esc(row.supplier_code || "")}</td><td>${row.due_date ? UI.date(row.due_date) : "—"}</td>
+              <td>${UI.money(row.amount)}</td><td class="cell-muted">${this.esc(row.reason || "")}</td></tr>`).join("")}
           </tbody></table></div>`
         : UI.emptyState({ title: "Nothing is on hold", text: "An approved invoice the run cannot pay yet (a payment block, tax to confirm, an unverified bank account) appears here with the reason.", icon: "ti-alert-triangle", compact: true }),
     });
@@ -258,8 +257,8 @@ const PaymentsView = {
       if (!document.body.contains(body)) return;
       body.innerHTML = `<div id="tableWrap" class="table-wrap">${rows.length
         ? `<table class="data-table"><thead><tr><th>Run</th><th>Date</th><th>Payments</th><th>Total</th><th>Status</th></tr></thead><tbody>
-            ${rows.map((row) => `<tr data-id="${this.esc(row.id)}" tabindex="0" aria-label="Open payment run ${this.esc(row.id)}"><td>${this.docNo(row.id)}</td><td>${formatDate(row.run_date)}</td>
-              <td>${this.esc(plural(row.payments, "payment"))}</td><td>${formatCurrency(row.total)}</td><td>${this.status(row.status)}${row.cancel_reason ? `<div class="cell-muted text-xs">${this.esc(row.cancel_reason)}</div>` : ""}</td></tr>`).join("")}</tbody></table>`
+            ${rows.map((row) => `<tr data-id="${this.esc(row.id)}" tabindex="0" aria-label="Open payment run ${this.esc(row.id)}"><td>${this.docNo(row.id)}</td><td>${UI.date(row.run_date)}</td>
+              <td>${this.esc(plural(row.payments, "payment"))}</td><td>${UI.money(row.total)}</td><td>${this.status(row.status)}${row.cancel_reason ? `<div class="cell-muted text-xs">${this.esc(row.cancel_reason)}</div>` : ""}</td></tr>`).join("")}</tbody></table>`
         : UI.emptyState({ title: "No payment runs yet", next: this.canPropose() ? "choose a date above and press See what is due." : "wait for finance to plan a run.", icon: "ti-calendar-dollar" })}</div>`;
       body.querySelectorAll("tr[data-id]").forEach((tr) => {
         const open = () => { window.location.hash = `#/payments/${encodeURIComponent(tr.dataset.id)}`; };
@@ -285,11 +284,10 @@ const PaymentsView = {
       const rows = await API.getJSON("/api/tds?status=proposed");
       if (!document.body.contains(body)) return;
       body.innerHTML = rows.length ? UI.card({
-        title: "Tax at source to confirm",
-        sub: "The tax owner confirms the proposed section and amount, or changes the section with a reason.",
+        title: "Tax at Source to Confirm",
         body: `<form id="tdsForm"><div class="table-wrap"><table class="data-table"><thead><tr><th>Confirm</th><th>Invoice</th><th data-label="supplier">${this.supplierWord()}</th><th>Section</th><th>Base</th><th>Rate</th><th>Amount</th><th>Why</th></tr></thead><tbody>
           ${rows.map((row) => `<tr><td><input type="checkbox" data-tds="${this.esc(row.id)}" aria-label="Confirm TDS for ${this.esc(row.invoice)}"></td><td>${this.docNo(row.invoice)}<div class="cell-muted text-xs">${this.esc(row.invoice_no || "")}</div></td><td>${this.esc(row.supplier)}</td>
-            <td>${this.esc(row.section)}<div class="cell-muted text-xs">${this.esc(row.section_code)}</div></td><td>${formatCurrency(row.base)}</td><td>${this.esc(row.rate)}%</td><td>${formatCurrency(row.amount)}</td><td class="cell-muted text-xs">${this.esc(row.words)}</td></tr>`).join("")}</tbody></table></div>
+            <td>${this.esc(row.section)}<div class="cell-muted text-xs">${this.esc(row.section_code)}</div></td><td>${UI.money(row.base)}</td><td>${this.esc(row.rate)}%</td><td>${UI.money(row.amount)}</td><td class="cell-muted text-xs">${this.esc(row.words)}</td></tr>`).join("")}</tbody></table></div>
           ${UI.decisionBar({ label: "Confirm TDS", note: "A changed section needs a reason. The server recalculates the amount.", fields: `<label class="field">Change section (optional)<input id="tdsSection"></label><label class="field">Reason for a change<input id="tdsReason"></label>`, actions: `<button type="submit" class="btn btn-primary">Confirm selected</button>` })}
           <div id="tdsNote" class="field-error text-sm" role="status"></div></form>`,
       }) : UI.emptyState({ title: "Nothing waits for the tax owner", text: "Proposed TDS rows appear here before their invoices can enter a payment run.", icon: "ti-receipt-tax", compact: true });
@@ -323,10 +321,9 @@ const PaymentsView = {
       if (!document.body.contains(body)) return;
       body.innerHTML = rows.length ? UI.card({
         title: "Advances",
-        sub: "An advance is paid only after approval. An unused paid advance can be recovered through a debit note.",
         body: `<div class="table-wrap"><table class="data-table"><thead><tr><th>Order</th><th data-label="supplier">${this.supplierWord()}</th><th>Percent</th><th>Gross</th><th>Taxable</th><th>Unused</th><th>Status</th><th>Approver</th><th>Action</th></tr></thead><tbody>
           ${rows.map((row) => `<tr><td><a href="#/purchase-orders/${encodeURIComponent(row.po_no)}">${this.docNo(row.po_no)}</a></td><td>${this.esc(row.supplier)}</td><td>${this.esc(row.pct)}%</td>
-            <td>${formatCurrency(row.gross)}</td><td>${formatCurrency(row.taxable)}</td><td>${row.unused == null ? "—" : formatCurrency(row.unused)}</td><td>${this.status(row.status)}</td><td>${this.esc(row.approver || "")}</td>
+            <td>${UI.money(row.gross)}</td><td>${UI.money(row.taxable)}</td><td>${row.unused == null ? "—" : UI.money(row.unused)}</td><td>${this.status(row.status)}</td><td>${this.esc(row.approver || "")}</td>
             <td>${Auth.can("advance.request") && ["paid", "in_run", "recovering"].includes(row.status) && row.unused != null ? `<button type="button" class="btn btn-sm" data-recover="${this.esc(row.id)}">Recover</button>` : ""}${Auth.can("advance.approve") && row.status === "requested" ? `<button type="button" class="btn btn-sm" data-reject-advance="${this.esc(row.id)}">Reject</button>` : ""}
               <div class="advance-reason" data-advance-editor="${this.esc(row.id)}" hidden style="display:flex;gap:6px;margin-top:6px;align-items:center;"><label class="sr-only" for="advReason${this.esc(row.id)}">Reason</label><input id="advReason${this.esc(row.id)}" data-adv-reason="${this.esc(row.id)}" placeholder="Reason (needed)" autocomplete="off"><button type="button" class="btn btn-sm" data-adv-confirm="${this.esc(row.id)}">Confirm</button></div></td></tr>`).join("")}</tbody></table></div>
           <div id="advanceNote" class="field-error text-sm" role="status"></div>`,
@@ -378,16 +375,16 @@ const PaymentsView = {
       const rows = await API.getJSON("/api/reconciliation/bank-lines");
       if (!document.body.contains(body)) return;
       body.innerHTML = rows.length ? UI.card({
-        title: "Bank lines to reconcile",
-        sub: "A debit line can settle a payment. A credit line may be a returned payment; it is never applied automatically. The person who approved a run cannot confirm its settlement.",
+        title: "Bank Lines to Reconcile",
+        actions: '<a class="btn btn-sm" href="#/reconciliation">Open reconciliation</a>',
         body: `<div class="table-wrap"><table class="data-table"><thead><tr><th>Date</th><th>Direction</th><th>Narration</th><th>Amount</th><th>Why open</th><th>Payment</th><th>Reason</th><th>Action</th></tr></thead><tbody>
-          ${rows.map((row) => `<tr data-bank-row="${this.esc(row.id)}"><td>${row.value_date ? formatDate(row.value_date) : "—"}</td><td>${this.esc(row.direction === "credit" ? "Credit" : "Debit")}</td>
-            <td>${this.esc(row.narration || "")}${row.utr ? `<div class="cell-muted text-xs">${this.esc(row.utr)}</div>` : ""}</td><td>${formatCurrency(row.amount)}</td><td class="cell-muted text-xs">${this.esc(row.why || "")}</td>
+          ${rows.map((row) => `<tr data-bank-row="${this.esc(row.id)}"><td>${row.value_date ? UI.date(row.value_date) : "—"}</td><td>${this.esc(row.direction === "credit" ? "Credit" : "Debit")}</td>
+            <td>${this.esc(row.narration || "")}${row.utr ? `<div class="cell-muted text-xs">${this.esc(row.utr)}</div>` : ""}</td><td>${UI.money(row.amount)}</td><td class="cell-muted text-xs">${this.esc(row.why || "")}</td>
             <td>${row.suggestions.length ? `<select data-payment="${this.esc(row.id)}" aria-label="Payment for bank line ${this.esc(row.id)}">${row.suggestions.map((payment) => `<option value="${this.esc(payment)}">${this.docNo(payment)}</option>`).join("")}</select>` : `<span class="cell-muted text-xs">No payment of this amount is waiting</span>`}</td>
             <td><input data-reason="${this.esc(row.id)}" aria-label="Reason for bank line ${this.esc(row.id)}" placeholder="Reason for return or not ours"></td>
             <td>${row.direction === "debit" && row.suggestions.length && this.canPropose() ? `<button type="button" class="btn btn-sm" data-confirm="${this.esc(row.id)}">Confirm settlement</button>` : ""}${row.direction === "credit" && row.suggestions.length && this.canRecord() ? `<button type="button" class="btn btn-sm" data-return="${this.esc(row.id)}">Record bank return</button>` : ""}${this.canPropose() ? `<button type="button" class="btn btn-sm" data-notours="${this.esc(row.id)}">Not ours</button>` : ""}<div class="field-error text-xs" data-note="${this.esc(row.id)}" role="status"></div></td></tr>`).join("")}
         </tbody></table></div>
-        <p class="help">This is the one queue of open bank lines. For the order trace, received-not-invoiced and supplier statements, open <a href="#/reconciliation">Reconciliation</a>.</p>`,
+        `,
       }) : UI.emptyState({ title: "Every imported bank line is matched", text: "Import a bank statement on a payment run to bring in new lines.", icon: "ti-file-check", compact: true });
       const fail = (button, message) => {
         const key = button.dataset.confirm || button.dataset.return || button.dataset.notours;
@@ -457,6 +454,7 @@ const PaymentsView = {
     }
     if (!document.body.contains(container)) return;
     this.drawRun(container, run);
+    AutopilotUI.mountRecord(container, "payment_run", run.id);
   },
 
   drawRun(container, run) {
@@ -489,12 +487,10 @@ const PaymentsView = {
       fields.push(`<label class="field">Reason to cancel (needed)<input id="cancelReason"></label>`);
     }
     // the amount is said next to the buttons that move it
-    const lead = canApprove ? `You are deciding ${formatCurrency(run.total)} for ${plural((run.payments || []).length, "payment")}. ` : canFile ? `${formatCurrency(run.total)} goes into the bank file. ` : "";
+    const lead = canApprove ? `${UI.money(run.total)} · ${plural((run.payments || []).length, "payment")}` : canFile ? UI.money(run.total) : "";
     const decisionBar = UI.decisionBar({
       label: "Payment run actions",
-      note: actions.length
-        ? lead + (canApprove ? "The server checks again that no approver requested, confirmed or approved an item in this run." : canFile ? "The file is made only for an approved run and only on or before its run date." : "Only the actions your role may take are shown.")
-        : "Only Finance or the purchase manager acts on this run; your role can read it.",
+      note: actions.length ? lead : "Read only.",
       fields: fields.join(""),
       actions: actions.join(""),
     });
@@ -505,15 +501,14 @@ const PaymentsView = {
       ? `<form id="statementForm" class="form-grid"><label>Bank statement CSV<input id="stmtFile" type="file" accept=".csv,text/csv" required></label><div class="form-actions"><button type="submit" class="btn${!canApprove && !canFile ? " btn-primary" : ""}" id="importStmt">Import and reconcile</button></div><div id="stmtResult" class="text-sm" role="status" style="grid-column:1/-1;"></div></form>`
       : UI.callout("info", "Read only", "<p>Only Finance imports the bank statement and settles the run.</p>");
     const importCard = run.has_file || settleable ? UI.card({
-      title: "Import the bank statement",
-      sub: "CSV with a date, bank reference or narration carrying the payment number, and debit/credit amounts. Each debit settles its own payment; a credit is kept for a person.",
+      title: "Bank Statement",
       body: importBody,
     }) : "";
 
     container.innerHTML = `
       <div class="page-header">${UI.backLink("#/payments", this.pluralLabel("payment", "Payments"))}
         <h1><span class="doc-no">${this.esc(run.id)}</span></h1>
-        <p>${this.status(run.status)} · ${formatCurrency(run.total)} · run date ${formatDate(run.run_date)}${run.rule ? ` · ${this.esc(this.ruleText(run.rule))}` : ""}</p>
+        <p>${this.status(run.status)} · ${UI.money(run.total)} · run date ${UI.date(run.run_date)}${run.rule ? ` · ${this.esc(this.ruleText(run.rule))}` : ""}</p>
       </div>
       ${this.runStrip(run)}
       ${decisionBar}
@@ -521,21 +516,22 @@ const PaymentsView = {
       ${run.cancel_reason ? UI.callout("warning", "Run cancelled", `<p>${this.esc(run.cancel_reason)}</p>`) : ""}
       <div class="doc-layout" style="margin-top:var(--space-4);">
         <div class="doc-main">
-          ${steps.length ? UI.card({ title: "Approval chain", sub: canApprove ? "You are the current approver." : "Each person decides in order; the server enforces segregation of duties.", body: UI.approvalSteps(steps, { pending: "Waiting", approved: "Approved", rejected: "Rejected" }) }) : ""}
-          ${(run.removed || []).length ? UI.card({ title: "Left out", sub: "These items were removed by the server's checks.", body: `<ul style="margin:0 0 0 18px;">${run.removed.map((item) => `<li>${this.docNo(item.item)}: ${this.esc(item.reason)}</li>`).join("")}</ul>` }) : ""}
+          ${steps.length ? UI.card({ title: "Approval Chain", sub: canApprove ? "You are the current approver." : "Each person decides in order; the server enforces segregation of duties.", body: UI.approvalSteps(steps, { pending: "Waiting", approved: "Approved", rejected: "Rejected" }) }) : ""}
+          ${(run.removed || []).length ? UI.card({ title: "Left Out", body: `<ul style="margin:0 0 0 18px;">${run.removed.map((item) => `<li>${this.docNo(item.item)}: ${this.esc(item.reason)}</li>`).join("")}</ul>` }) : ""}
           ${(run.payments || []).length ? (run.payments || []).map((payment) => this.paymentCard(payment, run)).join("") : UI.emptyState({ title: "This run has no payments", text: "Everything it covered was left out, or it was planned on an empty window.", icon: "ti-wallet" })}
           ${importCard}
-          <div id="runFilePanel" hidden>${UI.card({ title: "Bank file", sub: "The bank instruction exactly as generated. This is not proof that the bank paid.", body: `<pre id="fileText" class="bank-file"></pre>` })}</div>
+          <div id="runFilePanel" hidden>${UI.card({ title: "Bank File", info: "The bank file is a payment instruction. Settlement requires bank confirmation.", body: `<pre id="fileText" class="bank-file"></pre>` })}</div>
         </div>
         <div class="doc-side">
-          ${UI.card({ title: "Run details", body: UI.facts([
-            ["Total to pay", formatCurrency(run.total)],
-            ["Run date", formatDate(run.run_date)],
+          ${UI.card({ title: "Run Details", body: UI.facts([
+            ["Total to pay", UI.money(run.total)],
+            ["Run date", UI.date(run.run_date)],
             ["Payments", plural((run.payments || []).length, "payment")],
             ["Approval rule", run.rule ? this.esc(this.ruleText(run.rule)) : ""],
           ]) })}
+          <div data-autopilot-activity></div>
           <div id="runAudit"></div>
-          <p class="help">${canOpenReconciliation ? `<a href="#/reconciliation">Open reconciliation</a> for` : "Reconciliation holds"} received-not-invoiced, supplier statements and the same open bank lines.</p>
+          ${canOpenReconciliation ? `<a class="btn btn-sm" href="#/reconciliation">Open reconciliation</a>` : ""}
         </div>
       </div>`;
     this.wireRun(container, run, note(), reload);
@@ -647,36 +643,42 @@ const PaymentsView = {
 
   /** One payment (one supplier): what it settles, its figures, and the forms its status allows. */
   paymentCard(payment, run) {
+    const state = this.paymentState(payment, run);
     const canRecord = Boolean(run.can_record) && this.canRecord();
     const action = canRecord && ["in_file", "recorded", "settled"].includes(payment.status)
       ? `<details class="payment-actions"><summary>Record or correct this payment</summary>
-          ${payment.status === "in_file" ? `<form data-payment-form="record" data-payment="${this.esc(payment.id)}" class="form-grid"><label>Bank reference (UTR)<input class="pay-utr" autocomplete="off"></label><label>Value date<input class="pay-date" type="date" required value="${this.esc(payment.value_date || run.run_date)}"></label><label>Proof of payment (PDF or image, if no reference)<input class="pay-proof" type="file" accept=".pdf,image/*"></label><div class="form-actions" style="grid-column:1/-1;"><button type="submit" class="btn btn-sm">Record payment</button></div><p class="help" style="grid-column:1/-1;">Recording is not settlement. The bank statement or a confirmed bank line settles it.</p></form>` : ""}
+          ${payment.status === "in_file" ? `<form data-payment-form="record" data-payment="${this.esc(payment.id)}" class="form-grid"><label>Bank reference (UTR)<input class="pay-utr" autocomplete="off"></label><label>Value date<input class="pay-date" type="date" required value="${this.esc(payment.value_date || run.run_date)}"></label><label>Proof of payment (PDF or image, if no reference)<input class="pay-proof" type="file" accept=".pdf,image/*"></label><div class="form-actions" style="grid-column:1/-1;"><button type="submit" class="btn btn-sm">Record payment</button></div><p class="help" style="grid-column:1/-1;">Settlement requires a confirmed bank line.</p></form>` : ""}
           ${["in_file", "recorded"].includes(payment.status) ? `<form data-payment-form="failed" data-payment="${this.esc(payment.id)}" class="form-grid"><label>What did the bank say?<textarea class="pay-reason" rows="2" required></textarea></label><label>Value date<input class="pay-date" type="date" required value="${this.esc(payment.value_date || run.run_date)}"></label><label>Proof of return (PDF or image)<input class="pay-proof" type="file" accept=".pdf,image/*"></label><label>Bank statement line ID (optional)<input class="pay-line" type="number" min="1"></label><div class="form-actions" style="grid-column:1/-1;"><button type="submit" class="btn btn-danger btn-sm">Record bank return</button></div></form>` : ""}
           ${payment.status === "settled" ? `<form data-payment-form="reverse" data-payment="${this.esc(payment.id)}" class="form-grid"><label>Why is the settlement reversed?<textarea class="pay-reason" rows="2" required></textarea></label><label>Proof of reversal (PDF or image)<input class="pay-proof" type="file" accept=".pdf,image/*"></label><label>Bank statement line ID (optional)<input class="pay-line" type="number" min="1"></label><div class="form-actions" style="grid-column:1/-1;"><button type="submit" class="btn btn-danger btn-sm">Reverse settlement</button></div></form>` : ""}
         </details>`
       : "";
     return UI.card({
       title: this.esc(payment.supplier),
-      sub: `${this.docNo(payment.id)} · ${this.esc((payment.mode || "").toUpperCase())} · ${this.status(payment.status)}${payment.kind === "advance" ? ` · advance on ${this.docNo(payment.po_no)}` : ""}`,
-      body: `<p class="help" style="margin:0 0 8px;">${this.esc(this.paymentNote(payment))}</p>
+      sub: `${this.docNo(payment.id)} · ${this.esc((payment.mode || "").toUpperCase())} · ${this.status(state)}${payment.kind === "advance" ? ` · advance on ${this.docNo(payment.po_no)}` : ""}`,
+      body: `<p class="help" style="margin:0 0 8px;">${this.esc(this.paymentNote(payment, run))}</p>
         <div class="table-wrap"><table class="data-table"><thead><tr><th>Invoice</th><th>Supplier's number</th><th>Allocated</th><th>Discount</th></tr></thead><tbody>
-          ${(payment.invoices || []).map((invoice) => `<tr><td><a href="#/invoices/${encodeURIComponent(invoice.id)}">${this.docNo(invoice.id)}</a>${invoice.type !== "invoice" ? ` ${UI.pill(String(invoice.type).replace(/_/g, " "), "info", { dot: false })}` : ""}</td><td>${this.esc(invoice.number)}</td><td>${formatCurrency(invoice.amount)}</td><td>${Number(invoice.discount) ? formatCurrency(invoice.discount) : "—"}</td></tr>`).join("")}
+          ${(payment.invoices || []).map((invoice) => `<tr><td><a href="#/invoices/${encodeURIComponent(invoice.id)}">${this.docNo(invoice.id)}</a>${invoice.type !== "invoice" ? ` ${UI.pill(String(invoice.type).replace(/_/g, " "), "info", { dot: false })}` : ""}</td><td>${this.esc(invoice.number)}</td><td>${UI.money(invoice.amount)}</td><td>${Number(invoice.discount) ? UI.money(invoice.discount) : "—"}</td></tr>`).join("")}
         </tbody></table></div>
-        ${UI.facts([["Payment amount", formatCurrency(payment.amount)], ["TDS", Number(payment.tds) ? formatCurrency(payment.tds) : ""], ["MSME interest", Number(payment.interest) ? formatCurrency(payment.interest) : ""], ["Bank reference", payment.utr ? this.docNo(payment.utr) : ""], ["Value date", payment.value_date ? formatDate(payment.value_date) : ""], ["Settled", payment.settled_at ? formatDate(payment.settled_at) : ""], ["Evidence", payment.evidence ? `<a href="/api/files/${payment.evidence}" target="_blank" rel="noopener">Open proof</a>` : ""]])}
+        ${UI.facts([["Payment amount", UI.money(payment.amount)], ["TDS", Number(payment.tds) ? UI.money(payment.tds) : ""], ["MSME interest", Number(payment.interest) ? UI.money(payment.interest) : ""], ["Bank reference", payment.utr ? this.docNo(payment.utr) : ""], ["Value date", payment.value_date ? UI.date(payment.value_date) : ""], ["Settled", payment.settled_at ? UI.date(payment.settled_at) : ""], ["Evidence", payment.evidence ? `<a href="/api/files/${payment.evidence}" target="_blank" rel="noopener">Open proof</a>` : ""]])}
         ${payment.fail_reason ? UI.callout("warning", "Bank return or reversal", `<p>${this.esc(payment.fail_reason)}</p>`) : ""}
         ${action}`,
     });
   },
 
-  /** One sentence of status under each payment's pill, so the next step is said in words. */
-  paymentNote(payment) {
-    switch (String(payment.status || "")) {
-      case "planned": return "Waiting for the run's approval; nothing has gone to the bank yet.";
-      case "in_file": return "The bank has the instruction. Record its reference when you have it, or import the statement.";
+  paymentState(payment, run) {
+    return payment.status === "planned" && run.status === "approved" ? "ready_for_file" : payment.status;
+  },
+
+  paymentNote(payment, run) {
+    switch (this.paymentState(payment, run)) {
+      case "planned": return run.status === "proposed" ? "Awaiting run approval." : "";
+      case "ready_for_file": return "Run approved. The bank file is ready to generate.";
+      case "in_file": return "Included in the bank file. Record the bank reference or import the statement.";
       case "recorded": return "Recorded with the bank's reference; the statement or a confirmed bank line settles it.";
-      case "settled": return payment.settled_at ? `Settled on ${formatDate(payment.settled_at)}; its invoices are paid.` : "Settled by the bank; its invoices are paid.";
+      case "settled": return payment.settled_at ? `Settled on ${UI.date(payment.settled_at)}; its invoices are paid.` : "Settled by the bank; its invoices are paid.";
       case "failed": return "Returned by the bank; its invoices are due again.";
       case "reversed": return "The settlement was reversed; the payment waits again.";
+      case "cancelled": return "Cancelled.";
       default: return "";
     }
   },
@@ -714,9 +716,9 @@ const PaymentsView = {
       const rows = await API.getJSON(`/api/admin/audit?entity=payment_run&entity_id=${encodeURIComponent(id)}&limit=100`);
       if (!document.body.contains(box)) return;
       const words = (action) => String(action || "").replace(/^payment_run\./, "").replace(/[._]/g, " ").replace(/^./, (letter) => letter.toUpperCase());
-      box.innerHTML = `<aside class="trace-aside" aria-label="Payment run audit"><div class="trace-aside-head"><h2>Audit history</h2></div>
+      box.innerHTML = `<aside class="trace-aside" aria-label="Payment run audit"><div class="trace-aside-head"><h2>Audit History</h2></div>
         ${rows.length ? `<ol class="trace-list">${rows.map((row) => `<li class="trace-entry is-done"><span class="trace-dot" aria-hidden="true"></span><div class="trace-body">
-          <div class="trace-who">${this.esc(words(row.action))}</div><div class="trace-role">${formatDate(row.at)} · ${this.esc(row.actor_id || row.actor_type)}</div>
+          <div class="trace-who">${this.esc(words(row.action))}</div><div class="trace-role">${UI.date(row.at)} · ${this.esc(UI.actor(row))}</div>
           ${row.reason ? `<div class="trace-what">${this.esc(row.reason)}</div>` : ""}${row.rule_version ? `<div class="trace-role">Rule ${this.esc(row.rule_version)}</div>` : ""}
           ${row.before || row.after ? `<details><summary class="text-xs">Changed values</summary><pre class="trace-diff">${this.esc(JSON.stringify({ before: row.before, after: row.after }, null, 2))}</pre></details>` : ""}
         </div></li>`).join("")}</ol>` : `<div class="state is-compact"><p class="state-text">No audit entries yet.</p></div>`}</aside>`;

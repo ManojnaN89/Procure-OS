@@ -4,8 +4,8 @@ No sign-in: the signed link is the key (orders/supplier_links.py), and an answer
 to the address the link was sent to (D53), so a forwarded link decides nothing. Opening the page or asking for a code
 changes nothing on the order; the answer is a separate button and the link works once. Accepting gives a delivery date
 per line. A link of an older version says which version is current and can have it emailed to the supplier's contact. The page offers the document of the version the link was mailed with, exactly
-as it was stored (orders/versions.py). A change or a decline goes to the buyer as a proposed change; nothing on the
-order moves until the buyer accepts it (orders/confirmation.py). A dispatch is stored against the order for the store
+as it was stored (orders/versions.py). Supplier changes follow the confirmation policy (orders/confirmation.py).
+A dispatch is stored against the order for the store
 (orders/dispatch_notes.py). A link that was altered, has expired, was used, or is for an order that has moved on says so
 and does nothing. Wrong links are counted per address, so guessing is stopped.
 """
@@ -24,7 +24,7 @@ from starlette.concurrency import run_in_threadpool
 from p2p.agents import autopilot_policy
 from p2p.formulas.calendar import IST, business_today
 from p2p.formulas.money import format_inr, format_qty
-from p2p.orders import autopilot_followup, changes, confirmation, dispatch_notes, supplier_links, versions
+from p2p.orders import autopilot_followup, changes, confirmation, dispatch, dispatch_notes, supplier_links, versions
 from p2p.platform import routing
 from p2p.platform.link_pages import Refused, bad_link, guard, open_company, page, refuse
 
@@ -117,7 +117,9 @@ def _line_inputs(prefix: str, lines: list[dict[str, Any]], fields: list[tuple[st
     return "".join(out)
 
 
-def _respond_form(token: str, po: dict[str, Any], lines: list[dict[str, Any]], note: str = "") -> str:
+def _respond_form(
+    token: str, po: dict[str, Any], lines: list[dict[str, Any]], note: str = "", *, slip_days: int = 3,
+) -> str:  # fmt: skip
     items = "".join(
         f"<li><b>{escape(ln['description'])}</b><br>{escape(format_qty(ln['qty']))} {escape(ln['uom'] or '')} at "
         f"{escape(format_inr(ln['unit_price']))}"
@@ -140,14 +142,14 @@ def _respond_form(token: str, po: dict[str, Any], lines: list[dict[str, Any]], n
         f"<p><a href='/supplier/{escape(token)}/pdf'>This version of the order (PDF)</a></p>"
         "<h2>What would you like to do?</h2>"
         f"<details class=choice id=accept open><summary>Accept the order</summary><div><form method=post action='{action}'>"
-        "<p class=muted>The delivery date of each line is as ordered. A date a few days later can be given here; for a "
-        "later one, ask for a change.</p>"
+        f"<p class=muted>A delivery slip of up to {slip_days} calendar days can be accepted automatically. "
+        f"A slip of {slip_days + 1} calendar days or more goes to the buyer. Choose a working day at the delivery "
+        "location.</p>"
         + _line_inputs("accept", lines, [("date", "Delivery date", "", True)])
         + "<label for=note>A note for the buyer (optional)</label><input id=note name=note maxlength=300>"
         f"{code}<button class=ok name=action value=accept>Accept the order</button></form></div></details>"
         f"<details class=choice id=change><summary>Ask for a change</summary><div><form method=post action='{action}'>"
-        "<p class=muted>Fill in only what you need changed. The buyer accepts or rejects each change; the order stands "
-        "as it is until then.</p>"
+        "<p class=muted>Fill in only what you need changed. Changes that need a decision wait for review.</p>"
         + _line_inputs(
             "change",
             lines,
@@ -158,7 +160,7 @@ def _respond_form(token: str, po: dict[str, Any], lines: list[dict[str, Any]], n
             ],
         )
         + "<label for=creason>Why (the buyer sees it)</label><textarea id=creason name=reason rows=2 maxlength=500></textarea>"
-        f"{code}<button class=back name=action value=change>Send the change to the buyer</button></form></div></details>"
+        f"{code}<button class=back name=action value=change>Submit changes</button></form></div></details>"
         f"<details class=choice id=decline><summary>Decline the order</summary><div><form method=post action='{action}'>"
         "<label for=dreason>Why you cannot supply it</label><textarea id=dreason name=reason rows=2 maxlength=500 required></textarea>"
         f"{code}<button class=no name=action value=decline>Decline the order</button></form></div></details>"
@@ -239,9 +241,12 @@ def _form(token: str, link: supplier_links.Link, note: str = "", status: int = 2
             po, lines = _order(db, link)
         except Stale as error:
             return _stale_page(token, error)
+        slip_days = dispatch.date_slip(db, business_today()) if link.purpose == "respond" else 0
     if link.purpose == "dispatch":
         return page(f"Dispatch against order {po['no']}", _dispatch_form(token, po, lines, note), status, po["company"])
-    return page(f"Purchase order {po['no']}", _respond_form(token, po, lines, note), status, po["company"])
+    return page(
+        f"Purchase order {po['no']}", _respond_form(token, po, lines, note, slip_days=slip_days), status, po["company"]
+    )
 
 
 @router.get("/supplier/{token}", response_class=HTMLResponse)
@@ -365,8 +370,9 @@ def _answer(token: str, link: supplier_links.Link, form: dict[str, str]) -> HTML
                 else [],
             }
             result, replayed = confirmation.answer_authenticated_link(db, link.tenant, link, payload, code)
-            if result["status"] in ("to_buyer", "declined"):
-                return page(f"Order {link.po_no}", "<p>Thank you. The buyer will review your answer.</p>")
+            if result["status"] in ("to_buyer", "to_purchase_manager", "declined"):
+                reviewer = "purchase manager" if result["status"] == "to_purchase_manager" else "buyer"
+                return page(f"Order {link.po_no}", f"<p>Thank you. The {reviewer} will review your answer.</p>")
             if replayed:
                 return page(f"Order {link.po_no}", "<p>Your answer has already been recorded.</p>")
             dispatch_token = supplier_links.issue(db, link.tenant, link.po_no, "dispatch")
@@ -383,25 +389,27 @@ def _answer(token: str, link: supplier_links.Link, form: dict[str, str]) -> HTML
                 f"<p>Thank you. When you ship, <a href='/supplier/{escape(dispatch_token)}'>record a dispatch</a>.</p>",
             )
         if action == "accept" and link.purpose == "respond":
-            dispatch_token, warnings = confirmation.accept_by_link(
+            legacy_dispatch_token, warnings = confirmation.accept_by_link(
                 db, link.tenant, link, _line_dates(form), form.get("note"), code
             )
+            if legacy_dispatch_token is None:
+                return page(f"Order {link.po_no}", "<p>Thank you. The buyer will review your delivery dates.</p>")
             late = f"<p class=note>Noted: {escape('; '.join(warnings))}.</p>" if warnings else ""
             return page(
                 f"Order {link.po_no} accepted",
                 f"<p>Thank you. The buyer has been told.</p>{late}<p>When you ship, record the dispatch here (we have "
-                f"emailed you this link too): <a href='/supplier/{escape(dispatch_token)}'>record a dispatch</a>.</p>",
+                f"emailed you this link too): <a href='/supplier/{escape(legacy_dispatch_token)}'>record a dispatch</a>.</p>",
             )
         if action in ("change", "decline") and link.purpose == "respond":
             asked = [confirmation.Proposed("decline")] if action == "decline" else _asked(form)
             if not asked:
                 raise confirmation.ConfirmationError("fill in at least one new date, quantity or price")
-            confirmation.answer_by_link(db, link.tenant, link, asked, form.get("reason"), code)
-            said = "that you cannot supply the order" if action == "decline" else "the change you asked for"
+            ids = confirmation.answer_by_link(db, link.tenant, link, asked, form.get("reason"), code)
+            buyer_waits = any(confirmation._change(db, change_id)["status"] == "proposed" for change_id in ids)
+            reviewer = "buyer" if buyer_waits else "purchase manager"
             return page(
                 f"Order {link.po_no}",
-                f"<p>Thank you. The buyer has {escape(said)} and will reply by email. Until then the order stands as "
-                "it is.</p><p class=muted>You can close this page.</p>",
+                f"<p>Thank you. The {reviewer} will review your answer.</p>",
             )
         if action == "dispatch" and link.purpose == "dispatch":
             return _record_dispatch(db, link, form)

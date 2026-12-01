@@ -4,7 +4,7 @@
  * figures, the fields the platform owns (GST, HSN, standard price, ABC class) and its bill of materials.
  *
  * `Master` (below) is the one place the three master-data screens share: how a row is escaped, how a quantity reads,
- * how "Source: ERP (simulated) · synced <time>" is written, and how a bill of materials is drawn and folded.
+ * how the ERP source is shown and how a bill of materials is drawn and folded.
  */
 /** A code taken from the address bar: the router hands it over still encoded, so it is decoded once here. */
 function masterCode(value) {
@@ -42,39 +42,17 @@ const Master = {
 
   /** When the ERP last sent this record: the day and the time, in the company's own format. */
   when(iso) {
-    if (!iso) return "";
-    const at = new Date(iso);
-    if (Number.isNaN(at.getTime())) return String(iso);
-    return at.toLocaleString(AppConfig.currencyLocale, { day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit" });
+    return iso ? UI.dateTime(iso) : "";
   },
 
-  /**
-   * The line every master-data screen carries: where the rows come from and when they last arrived. The API sends
-   * `source` and `synced_at` on the list or on each row; whatever it leaves out reads as not synced yet.
-   */
+  /** Source of the master records. The top bar carries the reporting date. */
   sourceLine(payload) {
     const rows = Array.isArray(payload) ? payload : (payload && (payload.items || payload.boms || payload.locations)) || [];
-    const carriesSync = (value) => Boolean(value) && typeof value === "object" && ("source" in value || "synced_at" in value);
-    const knows = carriesSync(payload) || (Array.isArray(rows) && rows.some((row) => carriesSync(row)));
-    let source = Array.isArray(payload) ? null : payload && payload.source;
-    let synced = Array.isArray(payload) ? null : payload && payload.synced_at;
-    if (Array.isArray(rows)) {
-      rows.forEach((row) => {
-        if (!row) return;
-        if (!source && row.source) source = row.source;
-        if (row.synced_at && (!synced || new Date(row.synced_at) > new Date(synced))) synced = row.synced_at;
-      });
-    }
-    const label = source && !/erp/i.test(String(source)) ? String(source) : "ERP (simulated)";
-    // a list that reports no sync at all (locations) is named without a time; one that does says when, or that it has not
-    const when = synced ? ` \u00b7 synced ${this.when(synced)}` : knows ? " \u00b7 not synced yet" : "";
-    return `<span class="src-tag"><span class="dot" aria-hidden="true"></span>${this.esc(`Source: ${label}${when}`)}</span>`;
+    const first = Array.isArray(rows) ? rows.find((row) => row?.source) : null;
+    const source = payload?.source || first?.source || "ERP";
+    return `<span class="src-tag"><span class="dot" aria-hidden="true"></span>${this.esc(source)}</span>`;
   },
 
-  /** The sentence that says nobody edits this data on the screen (a block of its own: Locations uses it in its header). */
-  readOnly(what) {
-    return `<div class="cell-muted u-text-xs" style="margin-top:var(--space-1);">Read-only: ${this.esc(what)}</div>`;
-  },
 
   /** A value the API sent, or a quiet dash where it sent nothing. `render` formats the value; the default escapes it. */
   dash(value, render) {
@@ -265,11 +243,9 @@ const ItemsView = {
       <div class="page-header page-header-row">
         <div style="min-width:0;">
           <h1>Items</h1>
-          <p>The item master the ERP sends: what we make, what we buy, and what is on the shelf at the plant</p>
           <div class="filter-bar" style="margin:var(--space-2) 0 0;">
             <div id="itemSource"></div>
-            ${Master.readOnly("the ERP keeps the item master; nothing is changed on this screen. The platform's own fields are shown as recorded; a new standard price is proposed on Close.")}
-          </div>
+            </div>
         </div>
       </div>
       <div class="filter-bar">
@@ -388,7 +364,6 @@ const ItemsView = {
           </tbody>
         </table>
       </div>
-      <p class="cell-muted" style="margin:var(--space-2) 0 0;">On hand is the usable stock ${this.plant ? `at ${Master.esc(this.plant.name || this.plant.code)}` : "at the plant the master reads"}: quarantine and blocked stock are held apart and are not counted. Quantities are in the item's own unit; the unit it is bought in is on the item.</p>
       ${this.pager()}
     `;
     body.querySelectorAll("tr[data-code]").forEach((tr) => {
@@ -409,7 +384,7 @@ const ItemsView = {
     if (pages <= 1) return "";
     return `<div class="filter-bar" style="margin:var(--space-3) 0 0;justify-content:flex-end;">
       <button type="button" class="btn btn-sm" id="itemPrev"${this.pageNo <= 1 ? " disabled" : ""}>Previous</button>
-      <span class="cell-muted">Page ${this.pageNo} of ${pages}</span>
+      <span class="cell-muted">Page ${this.pageNo} / ${pages}</span>
       <button type="button" class="btn btn-sm" id="itemNext"${this.pageNo >= pages ? " disabled" : ""}>Next</button>
     </div>`;
   },
@@ -461,7 +436,7 @@ const ItemsView = {
       <td>${Master.badge(item.make_or_buy)}<div class="help">Level ${Master.dash(item.low_level_code, (value) => Master.qty(value))}${made || this.hasBom(item) ? ` · Bill of materials: ${bomCell}` : ""}</div></td>
       <td>${lead}<div class="help">Lot ${this.measured(item.lot_size_min, item.base_uom)}</div></td>
       <td>${this.measured(item.on_hand, item.base_uom)}</td>
-      <td>${item.standard_price === null || item.standard_price === undefined ? `<span class="cell-muted">&mdash;</span>` : formatCurrency(item.standard_price)}</td>
+      <td>${item.standard_price === null || item.standard_price === undefined ? `<span class="cell-muted">&mdash;</span>` : UI.money(item.standard_price)}</td>
     </tr>`;
   },
 
@@ -512,7 +487,6 @@ const ItemsView = {
           <p>${where}</p>
           <div class="filter-bar" style="margin:var(--space-2) 0 0;">
             <div id="itemSource">${Master.sourceLine(item)}</div>
-            ${Master.readOnly("the ERP keeps the item master; nothing is changed on this screen.")}
           </div>
         </div>
       </div>
@@ -531,7 +505,7 @@ const ItemsView = {
     if (!bom) {
       const made = String(item.make_or_buy || "").toLowerCase() === "make";
       return UI.card({
-        title: "Bill of materials",
+        title: "Bill of Materials",
         body: UI.callout(
           "info",
           "No bill of materials",
@@ -546,10 +520,9 @@ const ItemsView = {
     const shape = Master.bomShape(rows);
     const version = bom.version === null || bom.version === undefined ? "no version" : `version ${bom.version}`;
     return UI.card({
-      title: "Bill of materials",
-      sub: `${Master.esc(version.charAt(0).toUpperCase() + version.slice(1))} &middot; in force from ${formatDate(bom.effective_from)} &middot; ${plural(shape.lines, "line")} over ${plural(shape.levels, "level")}`,
+      title: "Bill of Materials",
+      sub: `${Master.esc(version.charAt(0).toUpperCase() + version.slice(1))} &middot; in force from ${UI.date(bom.effective_from)} &middot; ${plural(shape.lines, "line")} over ${plural(shape.levels, "level")}`,
       body: `
-        <p class="cell-muted" style="margin:0 0 var(--space-2);">Quantity per is what one ${Master.esc(item.name || item.code)} takes. Scrap is the allowance MRP adds for what the process loses. The number on the left is the line's place in the tree.</p>
         <div id="itemBom">${Master.bomTable(rows)}</div>`,
     });
   },
@@ -566,11 +539,10 @@ const ItemsView = {
     ].filter(([, value]) => value !== "" && value !== null && value !== undefined);
     return UI.card({
       title: "Planning",
-      sub: "What MRP works with for this item.",
       body: `<dl class="facts">${rows
         .map(([label, value]) => `<div><dt>${Master.esc(label)}</dt><dd>${value}</dd></div>`)
         .join("")}</dl>
-      <p class="cell-muted" style="margin:var(--space-3) 0 0;">The lead time is read at the plant; a planned quantity is rounded up to the minimum lot and never ordered below the minimum order quantity. The low-level code is the ERP's planning level for the item.</p>`,
+      `,
     });
   },
 
@@ -578,15 +550,14 @@ const ItemsView = {
   ownedCard(item) {
     const gst = item.gst_rate ?? item.gst_rate_override ?? item.gst_rate_pct;
     const rows = [
-      ["Standard price", item.standard_price === null || item.standard_price === undefined ? "" : formatCurrency(item.standard_price)],
+      ["Standard price", item.standard_price === null || item.standard_price === undefined ? "" : UI.money(item.standard_price)],
       ["GST rate", gst === null || gst === undefined || gst === "" ? "" : Master.pct(gst)],
       ["HSN/SAC", item.hsn_sac || item.hsn || ""],
       ["ABC class", item.abc_class || ""],
     ].filter(([, value]) => value !== "" && value !== null && value !== undefined);
     if (!rows.length) return "";
     return UI.card({
-      title: "Fields the platform owns",
-      sub: "Recorded on the item and read here only; a new standard price is proposed on Close.",
+      title: "Fields the Platform Owns",
       body: `<dl class="facts">${rows
         .map(([label, value]) => `<div><dt>${Master.esc(label)}</dt><dd>${value}</dd></div>`)
         .join("")}</dl>`,
@@ -619,7 +590,6 @@ const ItemsView = {
           <div><dt>On hand (usable)</dt><dd>${this.measured(item.on_hand, unit)}</dd></div>
           <div><dt>Safety stock</dt><dd>${this.measured(item.safety_stock, unit)}</dd></div>
         </dl>
-        <p class="cell-muted" style="margin:var(--space-3) 0 var(--space-3);">Usable stock only: quarantine and blocked stock are held apart and are not counted here.</p>
         <a class="btn btn-sm" href="#/inventory">Open Stock</a>`,
     });
   },

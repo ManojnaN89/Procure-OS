@@ -25,6 +25,70 @@
  * Every table drawn into the page is enhanced, so new screens get it without doing anything.
  */
 const UI = {
+  dateFormatter: new Intl.DateTimeFormat("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short", year: "numeric" }),
+  dateTimeFormatter: new Intl.DateTimeFormat("en-IN", {
+    timeZone: "Asia/Kolkata", day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit",
+  }),
+  monthFormatter: new Intl.DateTimeFormat("en-IN", { timeZone: "Asia/Kolkata", month: "short", year: "numeric" }),
+  wholeRupees: new Intl.NumberFormat("en-IN", { maximumFractionDigits: 0 }),
+  rupeesAndPaise: new Intl.NumberFormat("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
+
+  date(value) {
+    if (value === null || value === undefined || value === "") return "—";
+    const date = new Date(value);
+    return Number.isNaN(date.getTime()) ? "—" : this.dateFormatter.format(date);
+  },
+
+  dateTime(value) {
+    if (value === null || value === undefined || value === "") return "—";
+    const date = new Date(value);
+    return Number.isNaN(date.getTime()) ? "—" : this.dateTimeFormatter.format(date);
+  },
+
+  month(value) {
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(value || "")) return "—";
+    return this.monthFormatter.format(new Date(value + "-01"));
+  },
+
+  person(reference, name = "", fallback = "—") {
+    if (name) return name;
+    const key = String(reference ?? "").trim();
+    if (!key) return fallback;
+    const me = typeof Auth === "undefined" ? null : Auth.me;
+    if (me?.display_name && [me.id, me.user_id, me.org_code, me.user_code].some((id) => id != null && String(id) === key)) return me.display_name;
+    if (/^(?:service|system)(?::|$)/i.test(key)) return "System";
+    // Some older records carry a display name where imports carry an employee code.
+    return (/\s/.test(key) && !/[:@]/.test(key)) || /^[A-Z][a-z]{2,}$/.test(key) ? key : fallback;
+  },
+
+  actor(row) {
+    if (row.actor_type === "user") return this.person(row.actor_id, row.actor_name, "User");
+    return row.actor_name || ({ supplier: "Supplier", agent: "Assistant", model: "Assistant", service: "System" })[row.actor_type] || "—";
+  },
+
+  money(value, paise = false) {
+    if ((typeof value !== "number" && typeof value !== "string") || !String(value).trim()) return "—";
+    const decimal = /^([+-]?)(\d+)(?:\.(\d{1,2}))?$/.exec(String(value).trim());
+    if (decimal) {
+      const [, sign, whole, part = ""] = decimal;
+      const integer = BigInt(whole);
+      const hasPaise = /[1-9]/.test(part);
+      if (integer === 0n && !hasPaise) return "₹0";
+      const fraction = paise || hasPaise ? "." + part.padEnd(2, "0") : "";
+      return `${sign === "-" ? "−" : ""}₹${this.wholeRupees.format(integer)}${fraction}`;
+    }
+    const amount = Number(value);
+    if (!Number.isFinite(amount)) return "—";
+    if (amount === 0) return "₹0";
+    const formatter = paise || !Number.isInteger(amount) ? this.rupeesAndPaise : this.wholeRupees;
+    return `${amount < 0 ? "−" : ""}₹${formatter.format(Math.abs(amount))}`;
+  },
+
+  info(text) {
+    const description = escapeHtml(text);
+    return `<span class="card-info" role="img" tabindex="0" title="${description}" aria-label="${description}"><i class="ti ti-info-circle" aria-hidden="true"></i></span>`;
+  },
+
   toast(message, kind = "info") {
     let host = document.getElementById("toastHost");
     if (!host) {
@@ -74,9 +138,9 @@ const UI = {
   },
 
   /** A bordered surface with a header, a body and an optional footer. All parts are markup the caller escaped. */
-  card({ title = "", sub = "", body = "", actions = "", foot = "", cls = "", id = "" } = {}) {
+  card({ title = "", sub = "", body = "", actions = "", foot = "", cls = "", id = "", info = "" } = {}) {
     return `<section class="card ${cls}"${id ? ` id="${escapeHtml(id)}"` : ""}>
-      ${title ? `<div class="card-head"><div><h2 class="card-title">${title}</h2>${sub ? `<p class="card-sub">${sub}</p>` : ""}</div>${actions ? `<div class="card-actions">${actions}</div>` : ""}</div>` : ""}
+      ${title ? `<div class="card-head"><div><h2 class="card-title">${title}${info ? " " + this.info(info) : ""}</h2>${sub ? `<p class="card-sub">${sub}</p>` : ""}</div>${actions ? `<div class="card-actions">${actions}</div>` : ""}</div>` : ""}
       <div class="card-body">${body}</div>
       ${foot ? `<div class="card-foot">${foot}</div>` : ""}
     </section>`;
@@ -107,12 +171,7 @@ const UI = {
    * percentage: it carries the rule that made it and the inputs it used. `rows` is [[label, value], …] (escaped here).
    */
   why({ title = "How this is worked out", rule = "", rows = [], note = "" } = {}) {
-    return `<details class="why"><summary>Why?</summary><div class="why-pop">
-      <div class="why-title">${escapeHtml(title)}</div>
-      ${rule ? `<div class="why-rule">${escapeHtml(rule)}</div>` : ""}
-      ${rows.length ? `<dl class="why-rows">${rows.map(([k, v]) => `<dt>${escapeHtml(k)}</dt><dd>${escapeHtml(v)}</dd>`).join("")}</dl>` : ""}
-      ${note ? `<div class="why-note">${escapeHtml(note)}</div>` : ""}
-    </div></details>`;
+    return Why.render({ title, rule, rows, note });
   },
 
   /**
@@ -294,7 +353,7 @@ const UI = {
   /** Where a record came from, and when it was last brought in. Never a made-up system. */
   sourceTag(source, at) {
     if (!source && !at) return "";
-    const when = at ? ` · ${formatDate(at)}` : "";
+    const when = at ? ` · ${this.date(at)}` : "";
     return `<span class="src-tag"><span class="dot" aria-hidden="true"></span>${escapeHtml(`Source: ${source || "ERP"}${when}`)}</span>`;
   },
 
@@ -314,9 +373,9 @@ const UI = {
       const tone = s.status === "waiting" ? "draft" : statusTone(s.status);
       return `<li class="tl-${tone}">
         <div class="tl-head"><span class="tl-who">${escapeHtml(s.name)}</span><span class="badge badge-${tone}">${escapeHtml(labels[s.status] || s.status)}</span></div>
-        <div class="tl-meta">${escapeHtml(s.designation || s.role)}${s.stand_in ? ` · ${escapeHtml(s.stand_in)} standing in` : ""}${s.acted_at ? ` · ${formatDate(s.acted_at)}` : ""}</div>
+        <div class="tl-meta">${escapeHtml(s.designation || s.role)}${s.stand_in ? ` · ${escapeHtml(s.stand_in)} standing in` : ""}${s.acted_at ? ` · ${this.date(s.acted_at)}` : ""}</div>
         ${s.comment ? `<div class="tl-note">“${escapeHtml(s.comment)}”</div>` : ""}
-        ${s.why ? `<div class="tl-meta">Why: ${escapeHtml(s.why)}</div>` : ""}
+        ${s.why ? Why.approval(s, { note: s.why }) || Why.render({ reasons: [s.why] }) : ""}
       </li>`;
     }).join("")}</ol>`;
   },
@@ -332,12 +391,13 @@ const UI = {
     const rows = pairs.filter(([label, v], i) => i === pairs.length - 1 || !/GST|cess/i.test(label) || Number(v) !== 0);
     return `<dl class="totals">${rows.map(([label, v], i) => {
       const grand = i === rows.length - 1 ? " grand" : "";
-      return `<dt class="${grand}">${escapeHtml(label)}</dt><dd class="${grand}">${formatCurrency(v)}</dd>`;
+      return `<dt class="${grand}">${escapeHtml(label)}</dt><dd class="${grand}">${this.money(v)}</dd>`;
     }).join("")}</dl>`;
   },
 
   // An amount, a quantity with its unit, or a percentage: "₹1,890", "10 NOS", "18%", "1,274.40"
   FIGURE: /^[-−]?(?:[₹$€£]\s?)?\d[\d,]*(?:\.\d+)?(?:\s?%|\s[A-Za-z]{1,6})?$/,
+  FIGURE_COLUMN: /^(?:amount|quantity|qty|unit price|price|value|total|gross amount|net paid|taxable amount|tds|gst|rate|on hand|on order|short)$/i,
 
   /** Right-aligns the columns of figures, and labels each cell with its column (a list stacks into cards on a phone). */
   enhanceTables(root) {
@@ -350,7 +410,9 @@ const UI = {
         const label = th.textContent.trim();
         rows.forEach((tr) => { if (label && !tr.children[i].dataset.label) tr.children[i].dataset.label = label; });
         const firstLines = rows.map((tr) => tr.children[i].innerText.trim().split("\n")[0].trim()).filter((t) => t && t !== "—");
-        if (!firstLines.length || !firstLines.every((t) => this.FIGURE.test(t))) return;
+        const numeric = th.classList.contains("num") || this.FIGURE_COLUMN.test(label)
+          || firstLines.length && firstLines.every((t) => this.FIGURE.test(t));
+        if (!numeric) return;
         th.classList.add("num");
         rows.forEach((tr) => tr.children[i].classList.add("num"));
       });

@@ -46,7 +46,6 @@ const SettingsView = {
       <div class="page-header page-header-row">
         <div>
           <h1>Settings</h1>
-          <p>Personal preferences and deputy cover here. Company policies and automation are read-only summaries; their forms live once in the Admin app.</p>
         </div>
       </div>
       ${workSection ? sections.find(({ key }) => key === workSection).html : UI.tabs("settingsTabs", sections, "mine")}
@@ -90,8 +89,7 @@ const SettingsView = {
     if (this.may("admin.settings")) links.push(["Company setup and policies", "/admin/setup"], ["Automation and AI capabilities", "/admin/automation"]);
     if (this.may("audit.view")) links.push(["Audit trail", "/admin/audit"], ["Agent runs", "/admin/runs"], ["Model calls", "/admin/model-calls"]);
     box.innerHTML = links.length ? UI.card({
-      title: "Admin app",
-      sub: "These forms live in one place. A new tab opens with your current sign-in.",
+      title: "Admin App",
       body: `<div class="btn-row">${links.map(([label, href]) => `<a class="btn" href="${this.esc(href)}" target="_blank" rel="noopener">${this.esc(label)}<i class="ti ti-external-link" aria-hidden="true"></i></a>`).join("")}</div>`,
     }) : "";
   },
@@ -103,7 +101,7 @@ const SettingsView = {
     { key: "signal_check_interval_minutes", label: "Background check interval", suffix: "minutes", group: "Alerts" },
     { key: "risk_score_medium_cutoff", label: "Risk score: medium starts at", suffix: "points of 100", group: "Supplier risk" },
     { key: "risk_score_high_cutoff", label: "Risk score: high starts at", suffix: "points of 100", group: "Supplier risk" },
-    { key: "currency_preset", label: "Currency", suffix: "Every amount is shown in rupees with lakh and crore grouping. A supplier's other currency belongs to the document, not to this display.", group: "Display", readOnly: "India (₹)" },
+    { key: "currency_preset", label: "Currency Format", suffix: "", group: "Display", readOnly: "India (₹)" },
     { key: "launch_in_focus_mode", label: "Launch in Focus mode", suffix: "open Focus mode instead of My work", group: "Display", isBoolean: true },
     { key: "assistant_enabled", label: "Assistant", suffix: "answer questions about requests, quotations, orders and stock", group: "App behaviour", isBoolean: true },
     { key: "replenishment_department", label: "Department for automatic requests", suffix: "its head approves them, for example LOG", group: "App behaviour", isText: true },
@@ -123,8 +121,7 @@ const SettingsView = {
     this.FIELDS.forEach((field) => { (groups[field.group] = groups[field.group] || []).push(field); });
     box.innerHTML = `
       <div class="card-head"><div>
-        <h2 class="card-title">App preferences</h2>
-        <p class="card-sub">These preferences apply to this company. A policy change that needs a second administrator stays in the Admin app.</p>
+        <h2 class="card-title">App Preferences</h2>
       </div></div>
       <div class="card-body">
         ${Object.entries(groups).map(([group, fields]) => `<section class="settings-group" style="margin-top:var(--space-4);"><h3 class="section-title">${this.esc(group)}</h3><div class="form-grid">${fields.map((field) => this.settingField(field, values[field.key])).join("")}</div></section>`).join("")}
@@ -139,7 +136,7 @@ const SettingsView = {
     const helpId = `setting-help-${field.key}`;
     let control;
     if (field.readOnly) {
-      return `<div class="field"><span class="label">${this.esc(field.label)}</span><div id="setting-readonly-${field.key}" aria-describedby="${helpId}">${this.esc(field.readOnly)}</div><span class="help" id="${helpId}">${this.esc(field.suffix)}</span></div>`;
+      return `<div class="field"><span class="label">${this.esc(field.label)}</span><div id="setting-readonly-${field.key}">${this.esc(field.readOnly)}</div></div>`;
     }
     if (field.isBoolean) {
       control = `<select data-key="${field.key}" aria-describedby="${helpId}"><option value="true"${current.toLowerCase() === "true" ? " selected" : ""}>Enabled</option><option value="false"${current.toLowerCase() === "false" ? " selected" : ""}>Disabled</option></select>`;
@@ -197,7 +194,7 @@ const SettingsView = {
     if (!box) return;
     if (!this.may("admin.settings")) {
       box.innerHTML = UI.card({
-        title: "Company policies",
+        title: "Company Policies",
         body: UI.callout("info", "Administrator only", "Company policies and tolerances are managed in the Admin app."),
       });
       return;
@@ -216,10 +213,10 @@ const SettingsView = {
     if (!reader) {
       // The four-card shape stays; without a read permission no endpoint is called.
       box.innerHTML = `<div style="display:grid;gap:var(--space-4);">${[
-        UI.card({ title: "Automation", body: `<p class="help" style="margin:0;">Read only. Holds each decision's level, limits and last-30-day record; an administrator manages it in the Admin app.</p>` }),
-        UI.card({ title: "AI capabilities", body: `<p class="help" style="margin:0;">Read only. Holds each capability's on/off state, the decisions it owns and open work; an administrator manages it in the Admin app.</p>` }),
-        UI.card({ title: "AI cost", body: `<p class="help" style="margin:0;">Read only. Holds this month's recorded model calls, spend and budget; an administrator manages it in the Admin app.</p>` }),
-        UI.card({ title: "AI handover", body: `<p class="help" style="margin:0;">Read only. Holds work a switched-off capability gave to a person; finish it on Exceptions.</p>` }),
+        UI.card({ title: "Automation", body: `` }),
+        UI.card({ title: "AI Capabilities", body: `` }),
+        UI.card({ title: "AI Cost", body: `` }),
+        UI.card({ title: "AI Handover", body: `` }),
       ].join("")}</div>`;
       return;
     }
@@ -256,18 +253,18 @@ const SettingsView = {
   },
 
   policiesCard(result) {
-    if (!result) return UI.card({ title: "Company policies", body: UI.callout("info", "Administrator only", "Policy and tolerance values are managed in the Admin app.") });
+    if (!result) return UI.card({ title: "Company Policies", body: UI.callout("info", "Administrator only", "Policy and tolerance values are managed in the Admin app.") });
     if (result.status !== "fulfilled") return this.failedCard("Company policies", result);
     const data = result.value;
     const rows = data.settings.map((policy) => `<tr>
       <td>${this.esc(this.plain(policy.label))}${policy.help ? `<div class="help">${this.esc(this.plain(policy.help))}</div>` : ""}</td>
       <td>${this.policyValue(policy)}<div class="help">${policy.set ? "Explicitly set" : "Default"}</div></td>
-      <td>${policy.last_change ? `${this.esc(formatDate(policy.last_change.at))}<div class="help">${this.esc(policy.last_change.reason)}</div>` : "Never changed"}</td>
+      <td>${policy.last_change ? `${this.esc(UI.date(policy.last_change.at))}<div class="help">${this.esc(policy.last_change.reason)}</div>` : "Never changed"}</td>
     </tr>`).join("");
     const tolerance = data.tolerances.map((row) => `<tr><td>${this.esc(row.label)}</td><td>${row.values.length ? row.values.map((value) => `${this.esc(value.category)}: ${this.esc(value.value)}`).join("<br>") : "Not set"}</td></tr>`).join("");
     return UI.card({
-      title: "Company policies",
-      sub: `Read only here. Invoice tolerance version ${this.esc(data.in_force)} is in force.`,
+      title: "Company Policies",
+      sub: `Active version · ${this.esc(data.in_force)}`,
       actions: '<a class="btn btn-sm" href="/admin/setup" target="_blank" rel="noopener">Manage in Admin<i class="ti ti-external-link" aria-hidden="true"></i></a>',
       body: `<div class="table-wrap"><table class="data-table"><thead><tr><th>Policy</th><th>Value</th><th>Last change</th></tr></thead><tbody>${rows}</tbody></table></div>
         <div class="section-title">Tolerances in force</div>${tolerance
@@ -296,15 +293,14 @@ const SettingsView = {
     const rows = data.decisions.map((decision) => `<tr>
       <td>${this.esc(decision.label)}<div class="help">${this.esc(decision.locked ? decision.note : decision.help || decision.decision_type)}</div></td>
       <td>${decision.locked ? UI.pill("Person only", "info") : this.esc(this.levelWord(decision.level))}</td>
-      <td>${decision.value_cap ? formatCurrency(decision.value_cap) : "—"}${decision.locked || decision.decision_type === "po.send" ? "" : `<div class="help">Confidence ≥ ${this.esc(decision.min_confidence)} · wrong rate ≤ ${this.esc(decision.max_wrong_rate)}</div>`}</td>
+      <td>${decision.value_cap ? UI.money(decision.value_cap) : "—"}${decision.locked || decision.decision_type === "po.send" ? "" : `<div class="help">Confidence ≥ ${this.esc(decision.min_confidence)} · wrong rate ≤ ${this.esc(decision.max_wrong_rate)}</div>`}</td>
       <td>${plural(Number(decision.record.automatic) || 0, "automatic action")}${decision.record.wrong ? `, ${plural(Number(decision.record.wrong), "wrong action")}` : ""}</td>
     </tr>`).join("");
     return UI.card({
       title: "Automation",
-      sub: "Read only here. Payment runs, supplier activation and payment-block release always need a person.",
       actions: '<a class="btn btn-sm" href="/admin/automation" target="_blank" rel="noopener">Manage in Admin<i class="ti ti-external-link" aria-hidden="true"></i></a>',
       body: `${data.kill_switch ? UI.callout("danger", "The kill switch is on", "No automatic action runs. People can still do everything by hand.") : UI.callout("success", "The kill switch is off", "Automatic actions still obey each decision's own limits.")}
-        ${data.last_kill_switch ? `<p class="help">Last changed ${this.esc(formatDate(data.last_kill_switch.at))}: ${this.esc(data.last_kill_switch.reason)}</p>` : ""}
+        ${data.last_kill_switch ? `<p class="help">Last changed ${this.esc(UI.date(data.last_kill_switch.at))}: ${this.esc(data.last_kill_switch.reason)}</p>` : ""}
         ${rows ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Decision</th><th>Level</th><th>Limits</th><th>Last 30 days</th></tr></thead><tbody>${rows}</tbody></table></div>` : UI.emptyState({ title: "No automation decisions are configured", text: "The Admin app lists each decision the platform can recommend or take within limits.", compact: true, icon: "ti-settings" })}`,
     });
   },
@@ -319,8 +315,7 @@ const SettingsView = {
       <td>${Object.entries(capability.open_work || {}).filter(([, count]) => Number(count) > 0).map(([kind, count]) => plural(Number(count), String(kind).replace(/_/g, " "))).join("<br>") || "None"}</td>
     </tr>`).join("");
     return UI.card({
-      title: "AI capabilities",
-      sub: "Switching on waits for a second administrator. Switching off is immediate and hands open work to people.",
+      title: "AI Capabilities",
       actions: '<a class="btn btn-sm" href="/admin/automation" target="_blank" rel="noopener">Manage in Admin<i class="ti ti-external-link" aria-hidden="true"></i></a>',
       body: rows
         ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Capability</th><th>State</th><th>Decisions it owns</th><th>Open work</th></tr></thead><tbody>${rows}</tbody></table></div>`
@@ -331,12 +326,13 @@ const SettingsView = {
   costCard(result) {
     if (result.status !== "fulfilled") return this.failedCard("AI cost", result);
     const data = result.value;
-    const money = (value) => `$${Number(value || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 6 })}`;
+    const usd = new Intl.NumberFormat("en-IN", { style: "currency", currency: "USD", maximumFractionDigits: 6 });
+    const money = (value) => value != null && value !== "" && Number.isFinite(Number(value)) ? usd.format(Number(value)) : "—";
     const rows = data.by_capability.map((row) => `<tr><td>${this.esc(row.capability)}</td><td>${this.esc(row.calls)}</td><td>${money(row.cost_usd)}</td></tr>`).join("");
     const models = data.by_model.map((row) => `<tr><td>${this.esc(row.provider)}</td><td>${this.esc(row.model)}</td><td>${this.esc(row.calls)}</td><td>${money(row.cost_usd)}</td></tr>`).join("");
     return UI.card({
-      title: "AI cost",
-      sub: `${this.esc(data.month)} · server-recorded model calls only`,
+      title: "AI Cost",
+      sub: `${UI.month(data.month)}`,
       body: `<div class="stat-grid">
         ${UI.kpi({ label: "Spent this month", value: money(data.spent_usd) })}
         ${UI.kpi({ label: "Monthly budget", value: data.cap_usd ? money(data.cap_usd) : "Not set", sub: data.cap_usd ? `Warning at ${this.esc(data.warn_pct)}%` : "No budget cap is set" })}
@@ -351,8 +347,7 @@ const SettingsView = {
     if (result.status !== "fulfilled") return this.failedCard("AI handover", result);
     const rows = result.value.rows || [];
     return UI.card({
-      title: "AI handover",
-      sub: "Work a switched-off capability gave to a person. Finish it on Exceptions, then close the task there.",
+      title: "AI Handover",
       actions: '<a class="btn btn-sm" href="#/exceptions">Open exceptions</a>',
       body: rows.length ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Work</th><th>Owner</th><th>Next step</th><th>Age</th><th></th></tr></thead><tbody>${rows.map((row) => `<tr>
         <td><a href="${this.esc(row.link || "#/exceptions")}">${this.esc(row.reason || `${row.kind_title} ${row.ref}`)}</a><div class="help">${this.esc(row.kind_title)} ${this.esc(row.ref)}</div></td>
@@ -365,8 +360,8 @@ const SettingsView = {
     const box = document.getElementById("deputyPanel");
     if (!box) return;
     const head = `<div class="card-head"><div>
-      <h2 class="card-title">Deputy while away</h2>
-      <p class="card-sub">Approvals that come up while you are away go to your deputy, who must also be an approver.</p>
+      <h2 class="card-title">Deputy While Away</h2>
+
     </div></div>`;
     if (!this.may("request.approve")) {
       box.innerHTML = `${head}<div class="card-body">${UI.callout("info", "Approver only", "A person who may approve requests can name a deputy for the dates they are away.")}</div>`;
@@ -386,10 +381,10 @@ const SettingsView = {
     box.innerHTML = `${head}<div class="card-body">
       ${deputies.length
         ? `<div style="display:grid;gap:var(--space-2);margin-bottom:var(--space-4);">${deputies.map((deputy) => `<div class="deputy-row" style="display:flex;align-items:center;justify-content:space-between;gap:var(--space-3);flex-wrap:wrap;padding-bottom:var(--space-2);border-bottom:1px solid var(--color-border);">
-            <span>${this.esc(deputy.to_name || deputy.to_user)} · ${this.esc(deputy.start_date)} to ${this.esc(deputy.end_date)}</span>
+            <span>${this.esc(deputy.to_name || "Approver")} · ${UI.date(deputy.start_date)} – ${UI.date(deputy.end_date)}</span>
             <button type="button" class="btn btn-sm" data-remove-deputy="${this.esc(deputy.id)}">Remove</button>
           </div>`).join("")}</div>`
-        : `<p class="help" style="margin:0 0 var(--space-4);">No deputy is named yet. Add the dates and person below.</p>`}
+        : `<p class="help" style="margin:0 0 var(--space-4);">No deputy assigned.</p>`}
       ${people.length
         ? `<form id="deputyForm" class="form-grid">
             <label>Deputy<select name="deputy" required>${people.map((person) => `<option value="${this.esc(person.code)}">${this.esc(person.name)}</option>`).join("")}</select></label>
@@ -398,9 +393,9 @@ const SettingsView = {
             <div class="form-actions"><button type="submit" class="btn btn-primary" id="saveDeputy">Name deputy</button></div>
             <span id="deputyNote" class="field-error" role="alert" style="grid-column:1/-1;"></span>
           </form>`
-        : `${UI.callout("warning", "No eligible deputy is available", "Ask an administrator to give another approver access before naming them here.")}
+        : `${UI.callout("warning", "No approver available is available", "Ask an administrator to give another approver access before naming them here.")}
            <form id="deputyForm" class="form-grid">
-             <label>Deputy<select name="deputy" disabled><option value="">No eligible deputy</option></select></label>
+             <label>Deputy<select name="deputy" disabled><option value="">No approver available</option></select></label>
              <label>From<input name="start" type="date" value="${today}" disabled></label>
              <label>To<input name="end" type="date" value="${today}" disabled></label>
              <div class="form-actions"><button type="submit" class="btn btn-primary" id="saveDeputy" disabled>Name deputy</button></div>

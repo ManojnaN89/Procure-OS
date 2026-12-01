@@ -38,7 +38,6 @@ const Trace = {
 
   async open(kind, no) {
     this.close();
-    FlowStrip.ensureStyles(); // the dots and the panel's look live in one place, with the plan strip
     const overlay = document.createElement("div");
     overlay.className = "trace-overlay";
     const panel = document.createElement("aside");

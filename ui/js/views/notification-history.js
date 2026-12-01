@@ -19,14 +19,12 @@ const NotificationHistoryView = {
       <div class="page-header page-header-row">
         <div>
           <h1>Notifications</h1>
-          <p>Every notification the system raised for you, resolved and unresolved. Open one to go to its record, mark it read,
-             or resolve it once it needs nothing more.</p>
         </div>
       </div>
       <div class="card">
         <div class="card-head">
           <div>
-            <h2 class="card-title">All notifications</h2>
+            <h2 class="card-title">All Notifications</h2>
             <p class="card-sub" id="nhSummary">Loading…</p>
           </div>
         </div>
@@ -106,7 +104,7 @@ const NotificationHistoryView = {
     const summary = document.getElementById("nhSummary");
     if (summary) {
       summary.textContent = rows.length
-        ? `${plural(rows.length, "notification")} shown of ${plural(this.rows.length, "notification")}. Newest first.`
+        ? `${plural(rows.length, "notification")} shown · ${this.rows.length} total`
         : this.rows.length ? "No notification matches this filter." : "No notifications yet.";
     }
     if (!rows.length) {
@@ -150,7 +148,7 @@ const NotificationHistoryView = {
       <div class="attention-row-body nh-open" data-id="${this.esc(n.id)}" role="button" tabindex="0" aria-label="Open: ${this.esc(n.message)}">
         <div class="u-row">${UI.pill(this.label(n.type), tone, { dot: false })}${state}</div>
         <div class="attention-row-msg u-mt-2">${this.esc(n.message)}</div>
-        <div class="cell-muted u-text-sm">${formatDate(n.created_at)}${n.resolved_at ? ` · resolved ${formatDate(n.resolved_at)}` : ""}</div>
+        <div class="cell-muted u-text-sm">${UI.date(n.created_at)}${n.resolved_at ? ` · resolved ${UI.date(n.resolved_at)}` : ""}</div>
       </div>
       <div class="btn-row">
         ${n.read || n.resolved ? "" : `<button type="button" class="btn btn-sm" data-read="${this.esc(n.id)}">Mark read</button>`}

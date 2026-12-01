@@ -14,7 +14,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 from test_invoices import ledger  # noqa: F401 - fixtures
 from test_non_po_invoices import _enter, bills  # noqa: F401 - fixtures
-from test_orders import shop  # noqa: F401 - fixtures
+from test_orders import _ordered, shop  # noqa: F401 - fixture
 from test_payments import _people, _propose, _two_suppliers
 from test_receiving import TODAY, _receive, _sent, store  # noqa: F401 - fixtures
 from test_sourcing import PASSWORD, Outbox, _headers, db, outbox  # noqa: F401 - fixtures
@@ -27,6 +27,23 @@ from p2p.receiving import quality, returns
 
 D = Decimal
 client = TestClient(app)
+
+
+def test_a_buyer_in_another_tenant_cannot_read_the_rfq_or_po_recommendation(shop: Session, outbox: Outbox) -> None:
+    # Given an RFQ award and the order it produced in the first tenant
+    _, rfq_no, orders = _ordered(shop, outbox)
+    slug = "w" + uuid.uuid4().hex[:8]
+    assert tenants.create_tenant(slug, load_reference=False).ok
+    try:
+        buyer = users.create_user(slug, f"buyer-{slug}@x.example", PASSWORD, "Buyer", "Buyer")
+        headers = _headers(slug, buyer, "Buyer")
+        # When a buyer from a second tenant guesses the references
+        rfq = client.get(f"/api/rfqs/{rfq_no}", headers=headers)
+        po = client.get(f"/api/purchase-orders/{orders.pos[0]}", headers=headers)
+        # Then neither read can disclose the first tenant's recommendation
+        assert rfq.status_code == po.status_code == 404
+    finally:
+        tenants.drop_tenant(slug)
 
 
 def test_a_company_sees_only_its_own_receipts_excess_returns_and_claims(store: Session, outbox: Outbox) -> None:  # noqa: F811

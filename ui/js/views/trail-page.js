@@ -43,12 +43,7 @@ const TrailPageView = {
   },
 
   when(iso) {
-    if (!iso) return "";
-    const at = new Date(iso);
-    if (Number.isNaN(at.getTime())) return "";
-    return at.toLocaleString(AppConfig.currencyLocale, {
-      day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit",
-    });
+    return iso ? UI.dateTime(iso) : "";
   },
 
   /** A stored value as a person reads it: never a JSON dump, and never more than a short line. */
@@ -181,10 +176,7 @@ const TrailPageView = {
     container.innerHTML = `
       <div class="page-header page-header-row">
         <div>
-          <h1>Agent trail</h1>
-          <p>${canSeeAll
-            ? "Every step the assistant and agents took in this company, oldest first. Each step keeps the evidence behind it."
-            : "What the assistant did for you in this session, oldest first. Each step keeps the evidence behind it."}</p>
+          <h1>AI Activity</h1>
         </div>
         <div class="page-actions"><a class="btn btn-primary btn-sm" id="openAssistantBtn" href="#/assistant"><i class="ti ti-sparkles" aria-hidden="true"></i>Ask Assistant</a></div>
       </div>

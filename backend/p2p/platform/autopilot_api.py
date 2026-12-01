@@ -3,13 +3,15 @@
 from datetime import date
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from p2p.agents import autopilot, autopilot_policy, capabilities
+from p2p.agents import ai_feed, autopilot, autopilot_policy, autopilot_visibility, capabilities
 from p2p.formulas.calendar import business_now, business_today
-from p2p.platform import permissions, routing, sod
+from p2p.invoices import service as invoices
+from p2p.platform import audit, payment_api, permissions, routing, sod
+from p2p.platform.rows import rows
 
 router = APIRouter(tags=["autopilot"])
 Db = Annotated[Session, Depends(routing.tenant_session)]
@@ -28,6 +30,15 @@ LOG_READ = permissions.require_any(
     "budget.manage",
     what="review Autopilot decisions",
 )
+PANEL_READ = permissions.require_any(*autopilot_visibility.DASHBOARD_PERMISSIONS, what="see the Autopilot dashboard")
+_RECORDS = {
+    "request": ("request", "requests"),
+    "rfq": ("rfq", "quotations"),
+    "po": ("po", "orders_read"),
+    "receipt": ("goods_receipt", "receiving"),
+    "invoice": ("invoice", None),
+    "payment_run": ("payment_run", None),
+}
 
 
 def _need_settings_admin(db: Session, ctx: routing.TenantContext) -> None:
@@ -62,6 +73,40 @@ def get_log(
     return autopilot.log_page(
         db, ctx.slug, ctx.user_id, case_key=case_key, action=action, after_id=after_id, limit=limit
     )
+
+
+@router.get("/api/autopilot/dashboard", dependencies=[Depends(PANEL_READ)])
+def get_dashboard(db: Db, ctx: Ctx, plant: str | None = None) -> dict[str, Any]:
+    return autopilot_visibility.dashboard(db, ctx.user_id, business_now(), plant)
+
+
+@router.get("/api/records/{kind}/{no:path}/activity")
+def get_activity(
+    kind: str,
+    no: str,
+    db: Db,
+    ctx: Ctx,
+    after_id: Annotated[int, Query(ge=0)] = 0,
+    limit: Annotated[int, Query(ge=1, le=100)] = 40,
+) -> dict[str, Any]:
+    record = _RECORDS.get(kind)
+    if record is None:
+        raise HTTPException(404, "Record not found")
+    table, screen = record
+    if screen:
+        permissions.need_screen(db, ctx.user_id, screen)
+    elif kind == "payment_run":
+        payment_api._may_read(db, ctx, no)
+    elif not invoices.can_read(db, ctx.user_id, no):
+        raise permissions.refused(*permissions.INVOICES)
+    if not rows(db, f"select 1 from {table} where no = :no", no=no):  # noqa: S608 - allowlisted tables
+        raise HTTPException(404, "Record not found")
+    result = audit.activity(db, table, no, after_id=after_id, limit=limit)
+    if not after_id and kind in {"request", "rfq", "po"}:
+        subject = {"type": kind, "ref": no}
+        if permissions.can(db, ctx.user_id, "admin.settings") or ai_feed.can_read(db, ctx.user_id, subject):
+            result["decisions"] = autopilot_visibility.decisions(db, kind, no)
+    return result
 
 
 class RetryBody(BaseModel):

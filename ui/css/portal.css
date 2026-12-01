@@ -81,11 +81,34 @@
   color: var(--color-primary-text);
 }
 .portal-page .page-header [role="status"] { margin-top: var(--space-2); }
+.portal-dashboard-figures {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 215px), 1fr));
+  gap: var(--space-3);
+}
+.portal-dashboard-figures .kpi { min-width: 0; }
+.portal-work { list-style: none; margin: 0; padding: 0; }
+.portal-work li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(120px, auto) minmax(125px, auto);
+  align-items: center;
+  gap: var(--space-3);
+  padding-block: var(--space-2);
+  border-bottom: 1px solid var(--color-border);
+}
+.portal-work li:first-child { padding-top: 0; }
+.portal-work li:last-child { border-bottom: 0; padding-bottom: 0; }
+.portal-work-date { text-align: end; font-variant-numeric: tabular-nums; }
 
 @media (max-width: 600px) {
   .portal-bar, .portal-nav, .portal-page { padding-inline: var(--space-3); }
   .portal-nav { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0; }
   .portal-nav .tab { justify-content: center; }
+  .portal-dashboard-figures { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .portal-dashboard-figures .kpi { padding-inline: var(--space-2); }
+  .portal-work li { grid-template-columns: minmax(0, 1fr) auto; }
+  .portal-work-date { text-align: start; grid-column: 1; }
+  .portal-work .btn { grid-column: 2; grid-row: 1 / span 2; }
   .portal-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .portal-table tbody, .portal-table tr, .portal-table td { display: block; }
   .portal-table tr { padding: var(--space-2) var(--space-3); border-bottom: 1px solid var(--color-border); }
@@ -104,6 +127,8 @@
     font-size: var(--text-xs);
     font-weight: var(--weight-semibold);
   }
+  .portal-table .data-table td.num { text-align: end; }
+  .portal-table .data-table td.num::before { text-align: start; }
   .portal-table td > .pill { justify-self: start; }
   .portal-table td > a { padding-block: var(--space-2); }
 }

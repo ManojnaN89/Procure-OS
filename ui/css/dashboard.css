@@ -472,7 +472,7 @@ a.dash-mark:hover :is(.dash-bar-label, .dash-column-label) { text-decoration: un
   .dash-slot[data-dash-span="6"] { grid-column: span 12; }
 }
 @container (max-width: 560px) {
-  .dash-kit > .dash-grid { --dash-inset: 12px; }
+  .dash-kit > .dash-grid, [data-report-content] > .dash-grid { --dash-inset: 12px; }
   .dash-grid > .dash-slot { grid-column: span 12; }
   .dash-grid { gap: 14px; }
   .dash-tile { min-height: 114px; }

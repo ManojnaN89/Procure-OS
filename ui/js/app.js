@@ -31,18 +31,15 @@ const TopBar = {
     } catch { /* the business date is already on the bar */ }
   },
 
-  async businessDate(workspace) {
+  businessDate(workspace) {
     const chip = document.getElementById("topbarSync");
-    if (!chip) return;
-    try {
-      const work = workspace || await API.getJSON("/api/workspace");
-      AppConfig.asOf = work.as_of || null;
-      if (this.lastSync) return;
-      chip.hidden = false;
-      chip.classList.add("is-off");
-      chip.innerHTML = `<span class="dot" aria-hidden="true"></span>${escapeHtml(`Data as of ${topbarWhen(work.as_of).split(",")[0] || ""}`)}`;
-      chip.title = "The business date this screen's figures are counted to";
-    } catch { if (!this.lastSync) chip.hidden = true; }
+    if (workspace?.as_of) AppConfig.asOf = workspace.as_of;
+    if (!chip || this.lastSync) return;
+    chip.hidden = !AppConfig.asOf;
+    if (chip.hidden) return;
+    chip.classList.add("is-off");
+    chip.innerHTML = `<span class="dot" aria-hidden="true"></span>${escapeHtml(`Data as of ${topbarWhen(AppConfig.asOf).split(",")[0]}`)}`;
+    chip.title = "The business date this screen's figures are counted to";
   },
 
   places(rows) {
@@ -147,12 +144,7 @@ const TopBar = {
   DevSwitch.mount(); // development only: the super admin's company and user switcher
   document.getElementById("signOutBtn").addEventListener("click", () => Auth.signOut());
   TopBar.account();
-  const [, work] = await Promise.all([
-    AppConfig.load(),
-    API.getJSON("/api/workspace").catch(() => null),
-    Nav.refreshServices(),
-  ]);
-  Nav.workspaceRoles = work?.roles;
+  await AppConfig.load();
   Nav.build();
   TopBar.workViews();
 
@@ -165,7 +157,8 @@ const TopBar = {
   Search.init();
   FocusMode.init();
   Notifications.init();
-  Router.init(work);
+  Router.init();
+  Nav.refreshServices();
   TopBar.load().catch(() => {}); // the company, its places and the data's freshness, in the top bar's one line
 
   const rawHash = window.location.hash.replace(/^#\//, "");

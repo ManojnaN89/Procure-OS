@@ -27,7 +27,7 @@ from sqlalchemy.orm import Session
 
 from p2p.formulas.budget import BLOCK_PCT, WARN_PCT, BudgetCheck, check_budget
 from p2p.formulas.fy import financial_year, fy_bounds
-from p2p.formulas.money import format_inr
+from p2p.formulas.money import format_inr, round_money
 from p2p.platform import settings
 
 CENTS = Decimal("0.01")
@@ -135,7 +135,7 @@ def period_words(today: date) -> str:
 
 
 def _lines(db: Session, requests: Sequence[str], final_prices: bool) -> list[dict[str, Any]]:
-    """The requests' lines with a GL account: value, where each is charged and where it spends.
+    """The requests' lines: value, where each is charged and where it spends.
 
     A line with allocations gives one row for each part, at that part's cost centre, GL account and amount, so the
     budget is checked against the cost centre that will actually pay. The amounts are the ones `structure` shared
@@ -173,10 +173,36 @@ def _lines(db: Session, requests: Sequence[str], final_prices: bool) -> list[dic
         "and d.location_code = coalesce(l.delivery_location, r.ship_to_location)) as department_has_one "
         "from request_line l join request r on r.no = l.request_no "
         "left join pr_line_allocation a on a.request_no = l.request_no and a.line_no = l.line_no "
-        "where l.request_no = any(:n) and l.status <> 'cancelled' "
-        "and coalesce(a.gl_code, l.gl_code) is not null order by l.request_no, l.line_no, a.seq"
+        "where l.request_no = any(:n) and l.status <> 'cancelled' order by l.request_no, l.line_no, a.seq"
     )
     return [dict(r) for r in db.execute(text(sql), {"n": list(requests)}).mappings()]
+
+
+def _charge_key(line: dict[str, Any]) -> tuple[str, tuple[str, ...], str, str | None, str | None]:
+    level = "cost_centre" if line["cost_centre_code"] else "department" if line["department_has_one"] else "cost_centres"
+    return (line["gl_code"], tuple(line["scope"]), level,
+            line["department_code"] if level == "department" else None, line["location"])  # fmt: skip
+
+
+def outside_request(db: Session, no: str, checks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Lines or parts that neither a charge budget nor a location budget covered at submission."""
+    charged = {
+        (c["gl_code"], tuple(c.get("cost_centres", [])), c.get("level"), c.get("department"), c.get("location"))
+        for c in checks if c.get("budget") is not None and c.get("level") != "location"
+    }
+    locations = {
+        (c["gl_code"], c.get("location")) for c in checks if c.get("budget") is not None and c.get("level") == "location"
+    }
+    return [
+        {
+            "line_no": line["line_no"],
+            "part": line["allocation_seq"],
+            "amount": str(round_money(line["value"])),
+            "reason": f"No budget for GL {line['gl_code']}" if line["gl_code"] else "No GL account",
+        }
+        for line in _lines(db, [no], False)
+        if _charge_key(line) not in charged and (line["gl_code"], line["location"]) not in locations
+    ]
 
 
 def _used(db: Session, where: str, params: dict[str, Any]) -> tuple[Decimal, Decimal, Decimal]:
@@ -210,11 +236,9 @@ def _check(db: Session, requests: Sequence[str], today: date, *, final_prices: b
     covered: dict[tuple[str, tuple[str, ...], str, str | None, str | None], list[str]] = {}
     at_location: dict[tuple[str, str], Decimal] = {}
     for ln in _lines(db, requests, final_prices):
-        level = (
-            "cost_centre" if ln["cost_centre_code"] else "department" if ln["department_has_one"] else "cost_centres"
-        )
-        key = (ln["gl_code"], tuple(ln["scope"]), level, ln["department_code"] if level == "department" else None,
-               ln["location"])  # fmt: skip
+        if ln["gl_code"] is None:
+            continue
+        key = _charge_key(ln)
         charged[key] = charged.get(key, Decimal(0)) + Decimal(ln["value"])
         # which line, and which of its parts, this check covers: a split line is reported part by part
         if ln["allocation_seq"] is not None:

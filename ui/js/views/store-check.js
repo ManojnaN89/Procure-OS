@@ -27,8 +27,7 @@ const StoreCheckView = {
     container.innerHTML = `
       <div class="page-header page-header-row">
         <div>
-          <h1>Store check</h1>
-          <p>What the stock covers for each material request, waiting for you to confirm it</p>
+          <h1>Stock Checks</h1>
         </div>
       </div>
       <div id="scNote"></div>
@@ -76,20 +75,30 @@ const StoreCheckView = {
       })}</div>`;
       return;
     }
-    const rows = this.checks
+    const short = this.checks.filter((check) => check.short_lines > 0);
+    const covered = this.checks.filter((check) => check.short_lines === 0);
+    box.innerHTML = [
+      this.checkTable("Waiting for Confirmation", short),
+      this.checkTable("Fully Covered", covered, "Open a check to confirm the stock allocation."),
+    ].join("");
+  },
+
+  checkTable(title, checks, note = "") {
+    if (!checks.length) return "";
+    const rows = checks
       .map(
         (c) => `<tr>
           <td><a class="doc-no" href="#/store-check/${encodeURIComponent(c.no)}">${this.esc(c.no)}</a></td>
           <td>${this.esc(c.order_no)}<div class="cell-muted">${this.esc(c.mr_no)}</div></td>
           <td>${c.short_lines ? UI.pill(`${plural(c.short_lines, "line")} short`, "waiting") : UI.pill("All covered", "done")}</td>
-          <td>${formatDate(c.as_of)}</td>
+          <td>${UI.date(c.as_of)}</td>
           <td>${this.esc(this.triggerWords(c.trigger))}</td>
         </tr>`,
       )
       .join("");
-    box.innerHTML = UI.card({
-      title: "Waiting for confirmation",
-      sub: plural(this.checks.length, "check"),
+    return UI.card({
+      title,
+      sub: [plural(checks.length, "check"), note].filter(Boolean).join(" · "),
       body: `<div class="table-wrap"><table class="data-table"><thead><tr><th scope="col">Check</th><th scope="col">Order</th><th scope="col">Short</th><th scope="col">As of</th><th scope="col">Why</th></tr></thead><tbody>${rows}</tbody></table></div>`,
     });
   },
@@ -111,7 +120,7 @@ const StoreCheckView = {
         (ln) => `<tr>
           <td>${this.esc(ln.item_name || ln.item_code)}<div class="cell-muted"><span class="doc-no">${this.esc(ln.item_code)}</span></div></td>
           <td class="num">${this.esc(formatQty(ln.need_qty))} <span class="cell-muted">${this.esc(ln.uom)}</span></td>
-          <td>${formatDate(ln.need_by)}</td>
+          <td>${UI.date(ln.need_by)}</td>
           <td class="num">${this.esc(formatQty(ln.usable))}${Number(ln.quarantine) > 0 ? `<div class="cell-muted">${this.esc(formatQty(ln.quarantine))} in quarantine</div>` : ""}${Number(ln.blocked) > 0 ? `<div class="cell-muted">${this.esc(formatQty(ln.blocked))} blocked</div>` : ""}</td>
           <td class="num">${this.esc(formatQty(ln.safety))}</td>
           <td class="num">${this.esc(formatQty(ln.free))}</td>
@@ -128,7 +137,7 @@ const StoreCheckView = {
         <div class="card-head-row">
           <div>
             <h2 class="panel-title">${this.esc(check.no)} <span class="cell-muted">·</span> ${this.esc(check.order_no)} <span class="cell-muted">(${this.esc(check.mr_no)})</span></h2>
-            <p class="card-sub">Read on ${formatDate(check.as_of)} · ${UI.pill("Waiting for you", "waiting")}${check.department ? ` · ${this.esc(check.department)}` : ""}${check.location_name ? ` · ${this.esc(check.location_name)}` : ""}</p>
+            <p class="card-sub">Read on ${UI.date(check.as_of)} · ${UI.pill("Waiting for you", "waiting")}${check.department ? ` · ${this.esc(check.department)}` : ""}${check.location_name ? ` · ${this.esc(check.location_name)}` : ""}</p>
           </div>
           <div class="card-actions">${UI.why({
             title: "How the stock check is worked out",
@@ -141,7 +150,6 @@ const StoreCheckView = {
             note: "The figures are calculated by the store check; the storekeeper may lower a line with a reason.",
           })}</div>
         </div>
-        <p class="cell-muted">Free stock is what is usable, less what is already set aside and the safety stock. Each line takes what it needs from free stock, earliest need-by first; what stock cannot cover is short. Confirming sets the stock aside and raises the draft request for what is still short.</p>
         <div class="table-wrap">
           <table class="data-table">
             <thead><tr><th scope="col">Item</th><th scope="col" class="num">Need</th><th scope="col">Needed by</th><th scope="col" class="num">Usable</th><th scope="col" class="num">Safety</th><th scope="col" class="num">Free</th><th scope="col" class="num">Coming in time</th><th scope="col" class="num">From stock</th><th scope="col" class="num">Short</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
@@ -233,9 +241,16 @@ const StoreCheckView = {
     const data = res.data;
     const plan = document.getElementById("scPlan");
     if (plan) plan.innerHTML = "";
+    const link = (n) => `<a href="#/requisitions/${encodeURIComponent(n)}">${this.esc(n)}</a>`;
+    const drafts = (data.requests || []).filter((n) => !data.submitted_requests?.[n]);
+    const submitted = Object.entries(data.submitted_requests || {}).map(([n, status]) =>
+      `${link(n)} ${status === "approved" ? "approved" : "sent for approval"}`);
+    const errors = Object.entries(data.submission_errors || {}).map(([n, error]) => `${link(n)} · ${this.esc(error)}`);
     this.note(
       `Confirmed ${this.esc(no)}. Stock set aside: ${Object.entries(data.set_aside || {}).map(([k, v]) => `${this.esc(formatQty(v))} ${this.esc(k)}`).join(", ") || "nothing"}.` +
-        (data.requests && data.requests.length ? ` Draft request: ${data.requests.map((n) => `<a href="#/requisitions/${encodeURIComponent(n)}">${this.esc(n)}</a>`).join(", ")}.` : ""),
+        (drafts.length ? ` Draft request: ${drafts.map(link).join(", ")}.` : "") +
+        (submitted.length ? ` ${submitted.join(". ")}.` : "") +
+        (errors.length ? `<ul>${errors.map((error) => `<li>${error}</li>`).join("")}</ul>` : ""),
     );
     // what happens next, in the server's words, with the button to that screen
     UIFlow.next("check", no, document.getElementById("scNext"));

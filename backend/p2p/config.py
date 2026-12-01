@@ -19,6 +19,8 @@ class Settings(BaseSettings):
     public_base_url: str = (
         ""  # where the links in emails point; empty means this server's own port (platform/public_url.py)
     )
+    uvicorn_port: str = ""
+    port: str = ""
     mail_domain: str = "cbcpl.example"  # replies come back to name+TAG@this domain
     mailpit_url: str = "http://127.0.0.1:8025"
     imap_host: str = ""  # set these four to read a real mailbox instead of Mailpit

@@ -1,4 +1,4 @@
-"""Record authenticated supplier answers and route changes requiring a decision to the buyer.
+"""Record authenticated supplier answers and route changes to the buyer or purchase manager.
 
 Eligible delivery or price amendments share one successor version. A quantity commitment records the supplier's
 promise while keeping the ordered quantity. Buyer and purchase-manager decisions continue through the PO workflow.
@@ -130,9 +130,7 @@ def propose(
     on: date | None = None,
     commit: bool = True,
 ) -> list[int]:
-    """Record what the supplier asks for, for the buyer. Nothing on the order changes. Returns the change ids.
-
-    A task for the buyer is made unless the caller already made one (`task_id`, the supplier-mail agent's)."""
+    """Record what the supplier asks for and route it without changing the order. Return the change IDs."""
     po = _order(db, po_no, lock=True)
     if po["status"] not in ANSWERABLE:
         db.rollback()
@@ -181,21 +179,16 @@ def propose(
                 Decimal(base), Decimal(new), rule.decimal("supplier_price_pct", "2", category)
             ).ok
         rows.append({"kind": item.kind, "line": item.line_no, "old": old, "new": new, "within": within, "base": base})
-    if task_id is None:
-        what = "cannot supply" if any(r["kind"] == "decline" for r in rows) else "asks for a change to"
-        assignee = _buyer_login(db, tenant, po)
-        title = f"{_supplier_name(db, po['supplier_code'])} {what} {po_no}: accept or reject"[:200]
-        with Session(db.connection(), join_transaction_mode="create_savepoint") as task_db:
-            task_id = tasks.create_task(
-                task_db,
-                tenant,
-                kind="supplier_declined" if any(r["kind"] == "decline" for r in rows) else "supplier_change",
-                title=title,
-                assignee=assignee,
-                sla_hours=24,
-                payload={"po_no": po_no, "source": source},
-                actor=actor,
-            )
+    manager_only = all(r["kind"] == "price" and r["within"] is False for r in rows)
+    if task_id is None and not manager_only:
+        declining = any(r["kind"] == "decline" for r in rows)
+        what = "cannot supply" if declining else "asks for a change to"
+        task_id = _change_task(
+            db, tenant, po_no, actor,
+            kind="supplier_declined" if declining else "supplier_change",
+            title=f"{_supplier_name(db, po['supplier_code'])} {what} {po_no}: accept or reject",
+            assignee=_buyer_login(db, tenant, po), payload={"source": source},
+        )  # fmt: skip
     ids: list[int] = []
     for r in rows:
         ids.append(
@@ -214,6 +207,26 @@ def propose(
                 ).scalar_one()
             )
         )  # fmt: skip
+    group_task = task_id
+    for change_id, row in zip(ids, rows, strict=True):
+        if row["kind"] == "price" and row["within"] is False:
+            try:
+                referral = _refer_price(db, tenant, _change(db, change_id), actor, reason, on=on or business_today())
+            except ConfirmationError as exc:
+                # Keep the supplier's answer available if nobody in the rule can approve this order.
+                group_task = group_task or _change_task(
+                    db, tenant, po_no, actor, kind="supplier_change",
+                    title=f"Review the price approval rule for {po_no}",
+                    assignee=_buyer_login(db, tenant, po), payload={"source": source, "reason": str(exc)},
+                )  # fmt: skip
+                continue
+            if group_task is None:
+                group_task = referral["task_id"]
+    if manager_only and task_id is None and group_task is not None:
+        db.execute(
+            text("update po_change set task_id = :t where id = any(:ids)"),
+            {"t": group_task, "ids": ids},
+        )
     audit.record(
         db, actor, "po.change_proposed", "po", po_no,
         after={
@@ -225,6 +238,17 @@ def propose(
     if commit:
         db.commit()
     return ids
+
+
+def _change_task(
+    db: Session, tenant: str, po_no: str, actor: Actor, *,
+    kind: str, title: str, assignee: int, payload: dict[str, Any],
+) -> int:  # fmt: skip
+    with Session(db.connection(), join_transaction_mode="create_savepoint") as task_db:
+        return tasks.create_task(
+            task_db, tenant, kind=kind, title=title[:200], assignee=assignee,
+            sla_hours=24, payload={"po_no": po_no, **payload}, actor=actor,
+        )  # fmt: skip
 
 
 def _supplier_name(db: Session, code: str) -> str:
@@ -361,7 +385,7 @@ def _answer_changes(
                 raise ConfirmationError(f"Line {line_no} exceeds the supported unit price precision.")
             first = approved_versions.base_price(db, po["no"], line_no) or Decimal(current)
             price_check = judge.judge_price(first, price, rule.decimal("supplier_price_pct", "2", category))
-            if price_check.ok and line["item_code"] and not line["price_record_id"]:
+            if price_check.ok and line["item_code"]:
                 # The amended order itself is not evidence of a price paid before it was issued.
                 prior_day = min(on, po["created_at"].astimezone(IST).date() - timedelta(days=1))
                 last = price_history.last_paid_at(db, line["item_code"], po["ship_to_location"], line["uom"], prior_day)
@@ -379,7 +403,9 @@ def _answer_changes(
                 else:
                     why = "A prior paid price is required to accept a price amendment automatically."
             else:
-                why = price_check.detail if not price_check.ok else "The commercial amendment requires approval."
+                why = (
+                    price_check.detail if not price_check.ok else "A prior paid price is required to check this price."
+                )
         if why:
             pending.append(item)
             reasons.append(why)
@@ -501,6 +527,9 @@ def _supplier_answer(
         taxable = Decimal(po["taxable"])
         for price in prices:
             taxable += round_money(price["qty"] * price["proposed_unit_price"]) - price["current_taxable"]
+        facts: dict[str, Any] = {"authenticated": True, "tolerance_version": rule_version}
+        if prices:
+            facts.update(po_taxable=taxable, price=prices)
         decision = autopilot_followup.gate(
             db,
             tenant,
@@ -508,7 +537,7 @@ def _supplier_answer(
             po,
             now=now,
             attempt_key=f"answer:{po_no}:{version}:{source}:{source_ref}",
-            facts={"authenticated": True, "tolerance_version": rule_version, "po_taxable": taxable, "price": prices},
+            facts=facts,
         )
         if not decision["allowed"]:
             reasons.append(str(decision["reason"]))
@@ -531,6 +560,7 @@ def _supplier_answer(
     task_id = None
     acknowledge = False
     if pending:
+        price_check_task = decision.get("task_id") if decision and decision.get("reason_code") == "price_jump" else None
         change_ids = propose(
             db,
             tenant,
@@ -539,11 +569,17 @@ def _supplier_answer(
             source="email" if source == "mail" else "link",
             reason=answer.get("reason"),
             actor=actor,
+            task_id=price_check_task,
             on=on,
             commit=False,
         )
         task_id = db.execute(text("select task_id from po_change where id = :id"), {"id": change_ids[0]}).scalar()
-        status = "declined" if answer["kind"] == "decline" else "to_buyer"
+        if answer["kind"] == "decline":
+            status = "declined"
+        elif all(_change(db, change_id)["status"] == "waiting_approval" for change_id in change_ids):
+            status = "to_purchase_manager"
+        else:
+            status = "to_buyer"
     else:
         if dates or prices:
             successor = _amend(db, po, dates, prices, actor)
@@ -747,13 +783,27 @@ def accept_by_link(
     dates: dict[int, date | None] | None,
     note: str | None,
     code: str | None,
-) -> tuple[str, list[str]]:
+) -> tuple[str | None, list[str]]:
     """The supplier accepts the order from its link with the code sent to the link's address, and a date per line (none
-    given: the line's date). Returns a link to record the dispatch (also emailed to the supplier) and the lines later
-    than ordered. A wrong code or a date refused writes nothing and leaves the code open."""
+    given: the line's date). Returns a dispatch link and any date warnings, or no link if the buyer must review it."""
     row = supplier_links.verify(db, link, code)
     try:
         _current_supplier_answer(db, link.po_no, int(row["po_version"]), link.supplier_code)
+        if dates:
+            answer = {
+                "kind": "accept",
+                "promised_dates": [{"line_no": n, "date": d} for n, d in dates.items() if d is not None],
+            }
+            po = _order(db, link.po_no)
+            pending, _, accepted, _, _, _ = _answer_changes(db, po, answer, business_today())
+            if pending:
+                supplier_links.use(db, link, "change")
+                propose(
+                    db, tenant, link.po_no,
+                    [*pending, *[Proposed("date", n, str(d)) for n, d in accepted.items()]],
+                    source="link", reason=note, actor=supplier_actor(link.supplier_code),
+                )  # fmt: skip
+                return None, []
         supplier_links.use(db, link, "accept")
         warnings = dispatch.acknowledge(
             db,
@@ -769,6 +819,9 @@ def accept_by_link(
     except dispatch.DispatchError as exc:
         db.rollback()
         raise ConfirmationError(str(exc)) from None
+    except ConfirmationError:
+        db.rollback()
+        raise
     token = supplier_links.issue(db, tenant, link.po_no, "dispatch")
     db.commit()
     po = _order(db, link.po_no)
@@ -909,6 +962,17 @@ def _finish(db: Session, ch: dict[str, Any], status: str, user_id: int, note: st
         {"s": status, "u": str(user_id), "n": note, "v": version, "i": ch["id"]},
     )
     db.commit()
+    if ch["proposal_id"]:
+        for task_id in (
+            db.execute(
+                text("select id from task where kind = 'supplier_price_change' and payload ->> 'proposal_id' = :p"),
+                {"p": str(ch["proposal_id"])},
+            )
+            .scalars()
+            .all()
+        ):
+            if task_id != ch["task_id"]:
+                tasks.complete_task(db, int(task_id), user_id)
     if ch["task_id"]:
         left = db.execute(
             text("select count(*) from po_change where task_id = :t and status in ('proposed', 'waiting_approval')"),
@@ -1018,14 +1082,12 @@ def _maker_raises_price(db: Session, ch: dict[str, Any], user_id: int) -> bool:
     return org_code_of(db, user_id) in po_workflow.makers(db, _order(db, ch["po_no"]))
 
 
-def _price_approver(db: Session, po_no: str, value: Decimal) -> approval_rules.Step:
+def _price_approver(db: Session, po_no: str, value: Decimal, on: date) -> approval_rules.Step:
     """The first person the price variance rule names, never one of the order's makers."""
-    rule = approval_rules.find_rule(db, "price_variance", value, business_today())
+    rule = approval_rules.find_rule(db, "price_variance", value, on)
     never = po_workflow.makers(db, _order(db, po_no))
     try:
-        steps = approval_rules.resolve_chain(
-            db, rule.roles, requester=None, department=None, on_date=business_today(), exclude=never
-        )
+        steps = approval_rules.resolve_chain(db, rule.roles, requester=None, department=None, on_date=on, exclude=never)
     except approval_rules.ApprovalRuleError:
         raise ConfirmationError(
             "everyone the price variance rule names made this order, so none of them may accept its price; "
@@ -1039,6 +1101,14 @@ def _price_approver(db: Session, po_no: str, value: Decimal) -> approval_rules.S
 def _ask_for_price_approval(
     db: Session, tenant: str, ch: dict[str, Any], user_id: int, note: str | None
 ) -> dict[str, Any]:
+    result = _refer_price(db, tenant, ch, user(user_id), note, on=business_today())
+    db.commit()
+    return result
+
+
+def _refer_price(
+    db: Session, tenant: str, ch: dict[str, Any], actor: Actor, note: str | None, *, on: date
+) -> dict[str, Any]:
     qty = db.execute(
         text("select qty from po_line where po_no = :p and line_no = :l"), {"p": ch["po_no"], "l": ch["po_line_no"]}
     ).scalar_one()
@@ -1046,14 +1116,13 @@ def _ask_for_price_approval(
     base = Decimal(ch["base_value"] or ch["old_value"])
     rise = ((Decimal(ch["new_value"]) - base) * Decimal(qty)).quantize(Decimal("0.01"), ROUND_HALF_UP)
     try:
-        step = _price_approver(db, ch["po_no"], rise)
+        step = _price_approver(db, ch["po_no"], rise, on)
     except approval_rules.ApprovalRuleError as exc:
-        db.rollback()
         raise ConfirmationError(str(exc)) from None
     what = _describe(ch, db)
     pid = proposals.propose(
         db,
-        user(user_id),
+        actor,
         action=PRICE_ACTION,
         summary=f"Accept the supplier's price rise on {ch['po_no']}, {what} ({format_inr(rise)} more before tax)",
         payload={"tenant": tenant, "change_id": int(ch["id"]), "approver": step.approver, "delegate": step.delegate},
@@ -1065,19 +1134,24 @@ def _ask_for_price_approval(
         {"p": pid, "i": ch["id"]},
     )
     audit.record(
-        db, user(user_id), "po.change_referred", "po", ch["po_no"],
+        db, actor, "po.change_referred", "po", ch["po_no"],
         after={"change": ch["id"], "proposal": pid, "to": step.approver, "rise": rise}, reason=note,
     )  # fmt: skip
-    db.commit()
     who = notifications.login_of(db, tenant, step.delegate or step.approver)
-    if who:
-        tasks.create_task(
-            db, tenant, kind="supplier_price_change",
+    task_id = (
+        _change_task(
+            db, tenant, ch["po_no"], actor, kind="supplier_price_change",
             title=f"Accept or reject a price rise on {ch['po_no']}: {what}"[:200],
-            assignee=who, sla_hours=24, payload={"po_no": ch["po_no"], "change_id": int(ch["id"]), "proposal_id": pid},
-            actor=user(user_id),
-        )  # fmt: skip
-    return {"status": "waiting_approval", "proposal_id": pid, "approver": name_of(db, step.approver)}
+            assignee=who, payload={"change_id": int(ch["id"]), "proposal_id": pid},
+        )
+        if who else None
+    )  # fmt: skip
+    return {
+        "status": "waiting_approval",
+        "proposal_id": pid,
+        "approver": name_of(db, step.approver),
+        "task_id": task_id,
+    }
 
 
 def _named(db: Session, payload: dict[str, Any], user_id: int) -> None:
@@ -1118,6 +1192,8 @@ def _may_accept_price(db: Session, payload: dict[str, Any], actor: Actor) -> Non
     _named(db, payload, user_id)
     ch = _change(db, int(payload["change_id"]))
     po_workflow.refuse_maker(db, _order(db, ch["po_no"]), org_code_of(db, user_id))
+    if stale_since(db, ch) is not None:
+        raise proposals.StaleError("The order changed after the supplier asked for this price.")
 
 
 @proposals.executor(PRICE_ACTION)

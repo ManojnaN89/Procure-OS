@@ -116,7 +116,7 @@ a.btn, a.btn:hover { text-decoration: none; }
 .panel-row .panel-title { margin: 0; }
 
 /* Key figures */
-.stat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: var(--space-3); margin-bottom: var(--space-4); }
+.stat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 216px), 1fr)); align-items: stretch; gap: var(--space-3); margin-bottom: var(--space-4); }
 .stat-card {
   display: block;
   background: var(--color-surface);
@@ -128,7 +128,7 @@ a.btn, a.btn:hover { text-decoration: none; }
 }
 .stat-card-top { display: flex; align-items: center; justify-content: space-between; margin-bottom: var(--space-3); }
 .stat-label { color: var(--color-text-muted); font-size: var(--text-xs); font-weight: var(--weight-semibold); margin-bottom: 4px; }
-.stat-value { color: var(--color-text); font-size: var(--text-2xl); font-weight: var(--weight-semibold); font-variant-numeric: tabular-nums; letter-spacing: -0.01em; }
+.stat-value { text-align: end; color: var(--color-text); font-size: var(--text-2xl); font-weight: var(--weight-semibold); font-variant-numeric: tabular-nums; letter-spacing: -0.01em; }
 .stat-card-clickable { cursor: pointer; transition: border-color 0.12s ease, box-shadow 0.12s ease; text-decoration: none; }
 .stat-card-clickable:hover { border-color: var(--color-primary); box-shadow: var(--shadow-md); }
 .stat-icon { width: 32px; height: 32px; border-radius: var(--radius-md); display: flex; align-items: center; justify-content: center; font-size: 16px; }
@@ -451,7 +451,7 @@ a.btn, a.btn:hover { text-decoration: none; }
 .stage-chip:hover { border-color: var(--color-primary); box-shadow: var(--shadow-md); color: var(--color-text); }
 .stage-chip .n { font-size: var(--text-2xl); font-weight: var(--weight-semibold); font-variant-numeric: tabular-nums; line-height: 1.2; }
 .stage-chip .l { font-size: var(--text-sm); color: var(--color-text-secondary); margin-top: 2px; }
-.stage-chip.hot { border-top: 3px solid var(--color-warning); }
+.stage-chip.hot { border-color: var(--color-warning); }
 .stage-chip:not(.hot) .n { color: var(--color-text-muted); }
 
 /* The administrator's strip: every step of the flow with its count */

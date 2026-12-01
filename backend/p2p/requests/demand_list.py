@@ -201,17 +201,60 @@ def _assignee(db: Session, task_id: int | None) -> int | None:
     return db.execute(text("select assignee from task where id = :id"), {"id": task_id}).scalar()
 
 
+def _check_why(figures: dict[str, Any]) -> dict[str, Any]:
+    labels = {
+        "stock_covers": "Usable stock covers the need",
+        "already_ordered": "Stock and timely open purchasing cover the need",
+        "unusual_qty": "Quantity above usual use",
+        "unusual_price": "Price outside the last-paid threshold",
+        "duplicate": "Similar open request",
+        "clarification": "Catalogue item needs clarification",
+    }
+    flags = figures["flags"]
+    return {
+        "outcome": "Flag" if flags else "Go",
+        "rule": f"Need check v{figures['policy_revision']}",
+        "reasons": [labels.get(flag, flag.replace("_", " ").capitalize()) for flag in flags] or ["No need check flags"],
+    }
+
+
+def _current_check(row: dict[str, Any], rec: dict[str, Any] | None) -> dict[str, Any] | None:
+    if rec and rec["engine_figures"]["revision"] == row["source_revision"]:
+        return dict(rec["engine_figures"])
+    return None
+
+
+def request_why(db: Session, request_no: str, user_id: int) -> dict[str, list[dict[str, Any]]]:
+    """Current need-check reasons for the visible demand behind each request line."""
+    by_line: dict[str, list[dict[str, Any]]] = {}
+    linked = db.execute(
+        text("""
+            select distinct d.*, l.document_line, r.engine_figures from autopilot_demand_link l
+            join autopilot_demand_line d on d.id = l.demand_id join recommendation r on r.id = d.recommendation_id
+            where l.document_type = 'request' and l.document_ref = :n order by d.id
+        """),
+        {"n": request_no},
+    ).mappings()
+    for raw in linked:
+        row = dict(raw)
+        figures = _current_check(row, row)
+        if figures is not None and visible(db, row, user_id):
+            by_line.setdefault(str(row["document_line"]), []).append(_check_why(figures))
+    return by_line
+
+
 def checked(db: Session, row: dict[str, Any]) -> dict[str, Any]:
     rec_id = row["recommendation_id"]
     rec = recommendations.get(db, rec_id) if rec_id else None
-    if rec is None or rec["engine_figures"]["revision"] != row["source_revision"]:
+    figures = _current_check(row, rec)
+    if figures is None or rec is None:
         raise NeedError("This revision has not been checked.")
-    figures = rec["engine_figures"]
     return {
         **figures,
         "recommendation": {**figures["recommendation"], "note": rec["ai_note"] or rec["summary"]},
         "assignee_id": _assignee(db, row["task_id"]),
         "next_action": figures["recommendation"]["next_action"],
+        "why": _check_why(figures),
     }
 
 
@@ -239,12 +282,14 @@ def listing(
         if len(entries) == limit:
             return {"entries": entries, "next_after_id": entries[-1]["id"]}
         rec = recommendations.get(db, row["recommendation_id"]) if row["recommendation_id"] else None
+        check = _current_check(row, rec)
         entries.append(
             {
                 **row,
                 "qty": str(row["qty"]),
                 "revision": row["source_revision"],
                 "reasons": rec["engine_figures"]["flags"] if rec else [],
+                "need_why": _check_why(check) if check is not None else None,
                 "links": [{**ln, "qty": str(ln["qty"])} for ln in links_of(db, [row["id"]])],
                 "assignee_id": _assignee(db, row["task_id"]),
             }

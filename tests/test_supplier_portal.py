@@ -537,7 +537,7 @@ def test_current_sent_order_answers_reuse_domain_history_and_replay(portal_world
         "po_version": 2,
         "answer": answer,
         "reason": "Synthetic supplier response",
-        "changes": ([{"line_no": 1, "field": "unit_price", "value": "110.00"}] if answer == "change" else []),
+        "changes": ([{"line_no": 1, "field": "unit_price", "value": "101.00"}] if answer == "change" else []),
     }
     assert (
         client.post(path, json={**body, "po_version": 1}, headers={**headers, "Idempotency-Key": "stale"}).status_code

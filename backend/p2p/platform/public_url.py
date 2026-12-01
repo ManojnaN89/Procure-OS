@@ -13,15 +13,18 @@ DEFAULT_PORT = 8000
 
 
 def _running_port() -> int:
-    """The port this server was started on (its --port argument or PORT), else the usual 8000."""
+    """The server's command-line port, or the configured port shared with the worker."""
     args = sys.argv
     for i, arg in enumerate(args):
         if arg == "--port" and i + 1 < len(args) and args[i + 1].isdigit():
             return int(args[i + 1])
         if arg.startswith("--port=") and arg[7:].isdigit():
             return int(arg[7:])
-    port = os.environ.get("PORT", "")
-    return int(port) if port.isdigit() else DEFAULT_PORT
+    settings = get_settings()
+    for port in (os.environ.get("UVICORN_PORT", settings.uvicorn_port), os.environ.get("PORT", settings.port)):
+        if port.isdigit():
+            return int(port)
+    return DEFAULT_PORT
 
 
 def base() -> str:

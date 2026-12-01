@@ -61,6 +61,24 @@ def _recorder_ok(db: Session, payment_no: str, user_id: int) -> None:
     me = org_code_of(db, user_id)
     if me and me in _run_people(db, payment_no):
         raise InvoiceError("segregation of duties: this person approved the run")
+    invoice_approver_ok(db, payment_no, user_id, me)
+
+
+def invoice_approver_ok(db: Session, payment_no: str, user_id: int, org_code: str | None) -> None:
+    """Refuse the person who approved any invoice this payment covers."""
+    people = [str(user_id), f"user:{user_id}"]
+    if org_code:
+        people.append(org_code)
+    approved = db.execute(
+        text(
+            "select 1 from payment_allocation a join invoice i on i.no = a.invoice_no "
+            "where a.payment_no = :p and a.amount > 0 and i.type = 'invoice' "
+            "and i.approved_by = any(:people) limit 1"
+        ),
+        {"p": payment_no, "people": people},
+    ).first()
+    if approved:
+        raise InvoiceError("segregation of duties: this person approved an invoice in the payment")
 
 
 def _pay(db: Session, payment_no: str) -> dict[str, Any]:

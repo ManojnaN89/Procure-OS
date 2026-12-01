@@ -92,6 +92,20 @@ def login_ok(address: str, email: str) -> None:
         _hits.pop(f"login-fail:{address}:{email.strip().lower()}", None)
 
 
+def take_portal_discovery(address: str) -> None:
+    """Bound anonymous membership lookups before opening any tenant database."""
+    window = _login_window()
+    limit = get_settings().login_ip_max_failures
+    key = f"portal-discovery:{address}"
+    with _lock:
+        now = clock()
+        hits = _recent(key, window, now)
+        if len(hits) < limit:
+            hits.append(now)
+            return
+    raise _refuse(key, window, "supplier sign-in requests")
+
+
 # ---- per person per minute --------------------------------------------------------------------------
 
 LIMITS = {"upload": "upload_max_per_minute", "model": "model_calls_max_per_minute"}

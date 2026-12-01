@@ -40,7 +40,6 @@ const VendorsView = {
       <div class="page-header page-header-row">
         <div>
           <h1>${escapeHtml(Labels.term("supplier", 2))}</h1>
-          <p>Onboard suppliers, keep their evidence current, and see the record behind every buying decision</p>
         </div>
         ${canOnboard ? '<div class="page-actions"><button type="button" class="btn btn-primary" id="newSupplierBtn"><i class="ti ti-plus" aria-hidden="true"></i>Onboard supplier</button></div>' : ""}
       </div>
@@ -94,7 +93,7 @@ const VendorsView = {
             <td>${this.statusPill(row.status)}${row.prospect && !row.identity_checked ? '<div class="cell-muted">Identity not checked</div>' : ""}</td>
             <td>${this.esc(row.category || "—")}</td>
             <td>${this.esc(row.email || "—")}</td>
-            <td>${formatCurrency(row.total_spend)}</td>
+            <td>${UI.money(row.total_spend)}</td>
             <td><a class="btn btn-sm" href="#/vendors/${encodeURIComponent(row.id)}" aria-label="Open ${this.esc(row.name)}">Open</a></td>
           </tr>`).join("")}</tbody>
       </table>`;
@@ -169,8 +168,7 @@ const VendorsView = {
     try { terms = await API.getJSON("/api/payment-terms"); } catch { /* the form still works without saved terms */ }
     if (!document.body.contains(box) || !this.onboardingOpen) return;
     box.innerHTML = UI.card({
-      title: "Onboard a supplier",
-      sub: "Saved as a draft. Evidence is checked by a second person before activation.",
+      title: "Onboard a Supplier",
       body: `<form id="supplierOnboardForm">
         <div class="form-grid">
           ${this.FIELDS.map(([key, label, kind]) => this.field(key, label, kind, key === "gst_reg_type" ? "regular" : key === "msme_category" ? "none" : "", terms)).join("")}
@@ -185,7 +183,7 @@ const VendorsView = {
           <span id="onboardingNote" class="field-error" role="alert"></span>
         </div>
       </form>
-      <p class="help">After saving, add PAN, bank proof, GST and Udyam documents. A prospect may be invited to quote immediately, but its quote counts only after an independent identity check.</p>
+      <p class="help">Add PAN, bank proof, GST and Udyam documents after saving.</p>
       <div id="prospectFlags"></div>`,
     });
     document.getElementById("cancelOnboarding").addEventListener("click", () => { this.onboardingOpen = false; box.innerHTML = ""; });
@@ -296,13 +294,13 @@ const VendorsView = {
     const risk = supplier.risk || {};
     const kpis = [UI.kpi({
       label: "Ordered so far",
-      value: formatCurrency(supplier.total_spend),
+      value: UI.money(supplier.total_spend),
       sub: orders.length ? `${plural(orders.length, "order")} placed with this supplier` : "purchase orders placed with this supplier",
     })];
-    if (score && this.hasEvidence(score)) kpis.push(UI.kpi({ label: "Supplier score", value: `${score.score} of 100`, sub: `price, delivery and quality · ${risk.risk_level || "no"} risk` }));
+    if (score && this.hasEvidence(score)) kpis.push(UI.kpi({ label: "Supplier score", value: `${score.score} / 100`, sub: `${risk.risk_level || "No"} risk` }));
     else if (score) kpis.push(UI.kpi({ label: "Supplier score", value: "No deliveries yet", sub: "a score needs delivered orders to judge" }));
     if (Number(supplier.open_flags) > 0) {
-      kpis.push(UI.kpi({ label: "Flags to review", value: String(supplier.open_flags), sub: "identity or evidence matches waiting for a person", tone: "danger" }));
+      kpis.push(UI.kpi({ label: "Flags to review", value: String(supplier.open_flags), tone: "danger" }));
     }
     return `<div class="stat-grid" style="grid-template-columns:repeat(auto-fit,minmax(180px,1fr));">${kpis.join("")}</div>
       <div class="doc-layout" style="margin-top:var(--space-3);">
@@ -325,7 +323,7 @@ const VendorsView = {
     const frozen = new Set(profile.frozen_fields || []);
     const fields = profile.fields || {};
     box.innerHTML = UI.card({
-      title: "Details and contacts",
+      title: "Details and Contacts",
       sub: profile.can_edit ? "The primary contact receives quotation requests and order mail." : "Read only: you do not have permission to edit this supplier.",
       body: `<form id="supplierDetailsForm">
         <div class="form-grid">
@@ -334,7 +332,7 @@ const VendorsView = {
         ${frozen.size ? '<p class="help">PAN, GST and MSME details are locked while the supplier is in use. Put it under review first.</p>' : ""}
         <div class="form-actions">${profile.can_edit ? '<button type="submit" class="btn btn-primary" id="saveSupplierDetails">Save details</button>' : ""}<span id="detailsNote" class="field-error" role="alert"></span></div>
       </form>
-      <p class="help">The bank account this supplier is paid into is its own tab, with its own checks. Additional registered contacts are kept by the supplier master import; the primary contact above is the one this record edits.</p>`,
+      `,
     });
     const form = box.querySelector("#supplierDetailsForm");
     if (form && profile.can_edit) form.addEventListener("submit", async (event) => {
@@ -356,16 +354,15 @@ const VendorsView = {
   bank(box, id, supplier, profile) {
     if (!box) return;
     if (!profile) {
-      box.innerHTML = UI.card({ title: "Bank account", body: UI.errorState({ title: "The editable record could not load", text: "The account on file cannot be read right now. Reload to try again.", compact: true }) });
+      box.innerHTML = UI.card({ title: "Bank Account", body: UI.errorState({ title: "The editable record could not load", text: "The account on file cannot be read right now. Reload to try again.", compact: true }) });
       return;
     }
     const bank = profile.bank;
     const verified = bank && bank.verified
-      ? `Verified${bank.method ? ` by ${this.esc(String(bank.method).replace(/_/g, " "))}` : ""}${bank.verified_at ? ` on ${this.esc(formatDate(bank.verified_at))}` : ""}`
+      ? `Verified${bank.method ? ` by ${this.esc(String(bank.method).replace(/_/g, " "))}` : ""}${bank.verified_at ? ` on ${this.esc(UI.date(bank.verified_at))}` : ""}`
       : "Not verified. Nothing is paid into it until a second person checks it.";
     box.innerHTML = UI.card({
-      title: "Bank account",
-      sub: "Nothing is paid into an account until a second person has checked it against proof.",
+      title: "Bank Account",
       body: `${bank ? `<dl class="facts">
           <div><dt>Account number</dt><dd>${this.esc(bank.account)}</dd></div>
           <div><dt>IFSC</dt><dd>${this.esc(bank.ifsc)}</dd></div>
@@ -379,7 +376,6 @@ const VendorsView = {
             <div class="form-actions"><button type="submit" class="btn btn-primary" id="verifySupplierBank">Verify bank account</button></div>
           </form>` : ""}
           <span id="bankVerifyNote" class="field-error" role="alert"></span>
-          <p class="help">A person other than the one who recorded the account checks it, and the proof is kept with the record.</p>
         </div>` : ""}
         <div class="form-actions">${profile.can_edit ? `<button type="button" class="btn" id="openBankChange" aria-expanded="false" aria-controls="bankChangeWrap">${supplier.status === "draft" ? "Set a bank account" : "Ask to change the account"}</button>` : ""}</div>
         <div id="bankChangeWrap" hidden>
@@ -390,7 +386,7 @@ const VendorsView = {
             <div class="form-actions"><button type="submit" class="btn" id="changeSupplierBank">${supplier.status === "draft" ? "Set bank account" : "Ask to change bank account"}</button></div>
           </form>` : ""}
           <span id="bankChangeNote" class="field-error" role="alert"></span>
-          ${supplier.status !== "draft" ? '<p class="help">For a supplier in use, another person approves the change and the new proof is checked again.</p>' : ""}
+          ${supplier.status !== "draft" ? '<p class="help">Bank changes require independent approval and verification.</p>' : ""}
         </div>`,
     });
     this.revealOn(box.querySelector("#openBankVerify"), "bankVerifyWrap");
@@ -447,7 +443,7 @@ const VendorsView = {
       return `<tr>
         <td>${this.esc(document.type)}</td>
         <td>${this.esc(document.number || "—")}</td>
-        <td>${document.expires_on ? this.esc(formatDate(document.expires_on)) : "—"}${document.expired ? ` ${UI.pill("Expired", "blocked")}` : ""}</td>
+        <td>${document.expires_on ? this.esc(UI.date(document.expires_on)) : "—"}${document.expired ? ` ${UI.pill("Expired", "blocked")}` : ""}</td>
         <td>${file ? `<button type="button" class="btn btn-sm document-file" data-file="${this.esc(file.id)}" data-name="${this.esc(file.filename)}">${this.esc(file.filename)}</button>` : supplier.can_add_documents ? `<label class="btn btn-sm">Attach scan<input type="file" class="document-attach" data-id="${document.id}" accept=".pdf,.png,.jpg,.jpeg" hidden></label>` : '<span class="cell-muted">No scan</span>'}</td>
         <td>${document.verified ? UI.pill("Verified", "done") : supplier.can_verify_documents ? `<button type="button" class="btn btn-sm document-verify" data-id="${document.id}">Verify</button>` : UI.pill("Not verified", "waiting")}</td>
       </tr>`;
@@ -467,7 +463,7 @@ const VendorsView = {
             <div class="form-actions"><button type="submit" class="btn btn-primary" id="addSupplierDocument">Add document</button></div>
           </form>` : ""}
           <span id="documentNote" class="field-error" role="alert"></span>
-          <p class="help">Add the document, then attach its scan. A person other than the one who added it verifies it against the original.</p>
+          <p class="help">Attach a scan for verification.</p>
         </div>`,
     });
     const note = (text) => this.showNote(box, "documentNote", text);
@@ -519,10 +515,10 @@ const VendorsView = {
     if (!document.body.contains(box)) return;
     const flags = identity.flags || [];
     box.innerHTML = UI.card({
-      title: "Identity check",
-      sub: identity.checked ? `Checked by ${this.esc(identity.checked_by)} on ${this.esc(formatDate(identity.checked_at))}` : "An independent person checks the supplier's identity before activation.",
+      title: "Identity Check",
+      sub: identity.checked ? `Checked by ${this.esc(UI.person(identity.checked_by, identity.checked_by_name, "reviewer"))} on ${this.esc(UI.date(identity.checked_at))}` : "An independent person checks the supplier's identity before activation.",
       body: `${identity.checked ? `<p>${this.esc(String(identity.method || "").replace(/_/g, " "))} · proof ${this.esc((identity.documents || []).join(", ") || "none")}${identity.note ? ` · ${this.esc(identity.note)}` : ""}</p>` : ""}
-        ${identity.registered_by ? `<p class="help">Registered by ${this.esc(identity.registered_by)}. They do not check its identity or clear its flags.</p>` : ""}
+        ${identity.registered_by ? `<p class="help">Registered by ${this.esc(UI.person(identity.registered_by, identity.registered_by_name, "User"))}. They do not check its identity or clear its flags.</p>` : ""}
         ${flags.length ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Flag</th><th>Matched with</th><th>What matched</th><th>State</th></tr></thead><tbody>${flags.map((flag) => `<tr>
           <td>${this.esc(String(flag.kind).replace(/_/g, " "))}</td><td>${this.esc(flag.other_ref || "—")}</td><td>${this.esc(flag.detail || "—")}</td>
           <td>${flag.cleared_at ? `Cleared by ${this.esc(flag.cleared_by)}: ${this.esc(flag.clear_reason || "")}` : supplier.can_check_identity ? `<label class="field"><span>Why it is fine</span><input class="flag-reason" data-id="${flag.id}" required></label><button type="button" class="btn btn-sm flag-clear" data-id="${flag.id}">Clear flag</button>` : UI.pill("Open", "blocked")}</td>
@@ -563,10 +559,9 @@ const VendorsView = {
     if (!box) return;
     const rows = supplier.approved_for || [];
     box.innerHTML = UI.card({
-      title: "Category and region scope",
-      sub: "Where this supplier is approved to quote, and from when.",
-      body: `${rows.length ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Category</th><th>From</th><th>Where</th></tr></thead><tbody>${rows.map((row) => `<tr><td>${this.esc(row.code)}</td><td>${row.approved_from ? this.esc(formatDate(row.approved_from)) : "—"}</td><td>${this.esc(row.where)}</td></tr>`).join("")}</tbody></table></div>` : '<p class="cell-muted">Not approved for any category. It cannot be asked to quote.</p>'}
-        <div style="margin-top:var(--space-3);">${supplier.can_propose ? '<button type="button" class="btn" id="openSupplierScope">Ask for a scope change</button>' : ""}</div><div id="supplierScopeForm"></div>`,
+      title: "Approved Categories and Regions",
+      body: `${rows.length ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Category</th><th>From</th><th>Where</th></tr></thead><tbody>${rows.map((row) => `<tr><td>${this.esc(row.code)}</td><td>${row.approved_from ? this.esc(UI.date(row.approved_from)) : "—"}</td><td>${this.esc(row.where)}</td></tr>`).join("")}</tbody></table></div>` : '<p class="cell-muted">Not approved for any category. It cannot be asked to quote.</p>'}
+        <div style="margin-top:var(--space-3);">${supplier.can_propose ? '<button type="button" class="btn" id="openSupplierScope">Request a change</button>' : ""}</div><div id="supplierScopeForm"></div>`,
     });
     const open = box.querySelector("#openSupplierScope");
     if (!open) return;
@@ -585,7 +580,7 @@ const VendorsView = {
         <label>Reason for the change<input name="reason" required></label>
         <div class="form-actions"><button type="submit" class="btn btn-primary" id="sendSupplierScope">Send for approval</button></div>
         <span id="supplierScopeNote" class="field-error" role="alert"></span>
-      </form><p class="help">Choose no place, or Everywhere, for all locations. Another person approves the change.</p>`;
+      </form><p class="help">Leave locations blank to request approval for all locations.</p>`;
       form.querySelector("form").addEventListener("submit", async (event) => {
         event.preventDefault();
         const selected = [...form.querySelector('select[name="where"]').selectedOptions].map((option) => option.value).filter(Boolean);
@@ -596,7 +591,7 @@ const VendorsView = {
           reason: form.elements.reason.value.trim(),
         }).catch(() => ({ ok: false, data: { detail: "The server could not be reached." } }));
         const note = form.querySelector("#supplierScopeNote");
-        note.textContent = result.ok ? `Waiting for approval (proposal ${this.esc(result.data.proposal_id)}). Nothing changes until another person approves it.` : result.data.detail || "The scope change was not sent.";
+        note.textContent = result.ok ? `Waiting for approval (proposal ${this.esc(result.data.proposal_id)}). Nothing changes until another person approves it.` : result.data.detail || "The change request was not sent.";
       });
     });
   },
@@ -605,10 +600,10 @@ const VendorsView = {
     if (!box) return;
     const own = contracts.filter((contract) => contract.vendor && contract.vendor.id === id);
     if (!own.length) {
-      box.innerHTML = UI.card({ title: "Contract prices", body: UI.emptyState({ title: "No contract prices on file", text: "A rate contract and an active price version will appear here.", compact: true, icon: "ti-file-invoice" }) });
+      box.innerHTML = UI.card({ title: "Contract Prices", body: UI.emptyState({ title: "No contract prices on file", text: "A rate contract and an active price version will appear here.", compact: true, icon: "ti-file-invoice" }) });
       return;
     }
-    box.innerHTML = UI.card({ title: "Contract prices", body: UI.loadingState(4, "Loading this supplier's contract prices.") });
+    box.innerHTML = UI.card({ title: "Contract Prices", body: UI.loadingState(4, "Loading this supplier's contract prices.") });
     const results = await Promise.allSettled(own.map((contract) => API.getContract(contract.id)));
     if (!document.body.contains(box)) return;
     const prices = [];
@@ -620,26 +615,26 @@ const VendorsView = {
       ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Item</th><th>Contract</th><th>Price</th><th>Where</th><th>Valid</th><th>Version</th><th><span class="sr-only">Price view</span></th></tr></thead><tbody>${prices.map((price) => `<tr>
           <td><a href="#/items/${encodeURIComponent(price.item_code)}">${this.esc(price.name || price.item_code)}</a><div class="cell-muted doc-no">${this.esc(price.item_code)}</div></td>
           <td><a href="#/contracts/${encodeURIComponent(price.contract.id)}">${this.esc(price.contract.title)}</a></td>
-          <td>${formatCurrency(price.price)} <span class="cell-muted">/ ${this.esc(price.uom || "unit")}</span></td>
+          <td>${UI.money(price.price)} <span class="cell-muted">/ ${this.esc(price.uom || "unit")}</span></td>
           <td>${this.esc(price.where || "everywhere")}</td>
-          <td>${price.valid_from ? this.esc(formatDate(price.valid_from)) : "—"} → ${price.valid_to ? this.esc(formatDate(price.valid_to)) : "—"}</td>
+          <td>${price.valid_from ? this.esc(UI.date(price.valid_from)) : "—"} → ${price.valid_to ? this.esc(UI.date(price.valid_to)) : "—"}</td>
           <td>${this.esc(price.version)} ${price.status === "draft" ? UI.pill("Draft", "waiting") : price.status === "active" ? UI.pill("In force", "done") : this.esc(price.status)}</td>
           <td><button type="button" class="btn btn-sm supplier-price-view" data-item="${this.esc(price.item_code)}" data-location="${this.esc(price.location_code || "")}"${this.may("price.view") ? "" : ' disabled title="Only a role with price view can open this."'}>Price view</button></td>
         </tr>`).join("")}</tbody></table></div>`
       : UI.emptyState({ title: "No price records yet", text: "The contract exists, but no price version has been entered.", compact: true, icon: "ti-file-invoice" });
-    box.innerHTML = UI.card({ title: "Contract prices", sub: "Each price type stays separate. A draft version is not in force.", body: `${results.some((result) => result.status === "rejected") ? UI.callout("warning", "Some contracts could not load", "The prices that did load are shown below.") : ""}${body}<div id="supplierPriceView"></div>` });
+    box.innerHTML = UI.card({ title: "Contract Prices", body: `${results.some((result) => result.status === "rejected") ? UI.callout("warning", "Some contracts could not load", "The prices that did load are shown below.") : ""}${body}<div id="supplierPriceView"></div>` });
     box.querySelectorAll(".supplier-price-view").forEach((button) => button.addEventListener("click", () => PriceView.open(document.getElementById("supplierPriceView"), button.dataset.item, button.dataset.location || null)));
   },
 
   orders(box, orders) {
     if (!box) return;
     box.innerHTML = UI.card({
-      title: "Purchase order history",
+      title: "Purchase Order History",
       body: orders.length ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Order</th><th>Placed</th><th>Status</th><th>Amount</th></tr></thead><tbody>${orders.map((order) => `<tr>
         <td><a class="doc-no" href="#/purchase-orders/${encodeURIComponent(order.id)}">${this.esc(order.id)}</a></td>
-        <td>${order.created_at ? this.esc(formatDate(order.created_at)) : "—"}</td>
+        <td>${order.created_at ? this.esc(UI.date(order.created_at)) : "—"}</td>
         <td>${statusBadge(order.status)}${order.held ? ` ${UI.pill("Held", "blocked")}` : ""}</td>
-        <td>${formatCurrency(order.amount)}</td>
+        <td>${UI.money(order.amount)}</td>
       </tr>`).join("")}</tbody></table></div>` : UI.emptyState({ title: "No purchase orders yet", text: "Orders placed with this supplier will appear here.", compact: true, icon: "ti-shopping-cart" }),
     });
   },
@@ -655,7 +650,7 @@ const VendorsView = {
     const risk = supplier.risk || {};
     if (!score) { box.innerHTML = ""; return; }
     if (!this.hasEvidence(score)) {
-      box.innerHTML = UI.card({ title: "Supplier score", sub: "The versioned score uses price, delivery and quality evidence.", body: UI.emptyState({ title: "No deliveries yet", text: "There is no score until this supplier has delivered against an order. Nothing is estimated in the meantime.", icon: "ti-truck-delivery", compact: true }) });
+      box.innerHTML = UI.card({ title: "Supplier Score", body: UI.emptyState({ title: "No deliveries yet", text: "There is no score until this supplier has delivered against an order. Nothing is estimated in the meantime.", icon: "ti-truck-delivery", compact: true }) });
       return;
     }
     const components = [
@@ -665,9 +660,8 @@ const VendorsView = {
     ];
     box.innerHTML = UI.card({
       title: `Supplier score: ${this.esc(score.score)} of 100`,
-      sub: "The versioned score uses price, delivery and quality evidence. It never changes a quotation ranking by itself.",
       body: `<dl class="facts facts-stack">${components.map(([label, value, weight, detail]) => `<div><dt>${label}</dt><dd>${this.esc(value)} <span class="cell-muted">· weight ${this.esc(weight)}</span><div class="help">${detail}</div></dd></div>`).join("")}</dl>
-        ${risk.basis ? UI.why({ title: "What the score is based on", rows: [["Basis", risk.basis], ["Total score", `${score.score} of 100`], ["Price weight", String((score.weights && score.weights.price) ?? "—")], ["Delivery weight", String((score.weights && score.weights.delivery) ?? "—")], ["Quality weight", String((score.weights && score.weights.quality) ?? "—")]], note: "Calculated by the supplier scoring service from receipts and item prices." }) : ""}
+        ${risk.basis ? UI.why({ title: "What the score is based on", rows: [["Basis", risk.basis], ["Total score", `${score.score} / 100`], ["Price weight", String((score.weights && score.weights.price) ?? "—")], ["Delivery weight", String((score.weights && score.weights.delivery) ?? "—")], ["Quality weight", String((score.weights && score.weights.quality) ?? "—")]], note: "Calculated by the supplier scoring service from receipts and item prices." }) : ""}
         <div class="section-title">Risk evidence</div>
         <dl class="facts facts-stack">
           <div><dt>Risk level</dt><dd>${this.esc(risk.risk_level || "—")}</dd></div>
@@ -692,7 +686,7 @@ const VendorsView = {
     const buttons = canChange ? '<button type="button" class="btn btn-primary" id="sendSupplierStatus"></button>' : "";
     const note = canChange ? "" : "No status change is available.";
     box.innerHTML = UI.card({
-      title: "Supplier status",
+      title: "Supplier Status",
       body: `${pending ? UI.callout("warning", "Waiting for approval", `${this.esc(pending.summary)}. Approve it in the <a href="/admin/approvals">Admin approvals</a> screen.`) : ""}
         ${UI.decisionBar({ label: "Supplier status decision", note, fields: actions, actions: buttons })}
         <div id="supplierStatusNote" class="field-error" role="alert"></div>`,
@@ -719,7 +713,7 @@ const VendorsView = {
     if (!box) return;
     const fields = (profile && profile.fields) || {};
     box.innerHTML = UI.card({
-      title: "Record facts",
+      title: "Record Facts",
       body: UI.facts([
         ["Legal name", this.esc(supplier.legal_name || fields.legal_name || "—")],
         ["Supplier code", `<span class="doc-no">${this.esc(supplier.id)}</span>`],

@@ -124,6 +124,29 @@ def test_the_supplier_accepts_from_the_link_once_and_gets_a_link_for_the_dispatc
     assert "record what you sent" in outbox.sent[-1]["body"] and "/supplier/" in outbox.sent[-1]["body"]
 
 
+@pytest.mark.parametrize(("slip", "message"), [(3, "accepted"), (4, "buyer will review")])
+def test_the_signed_link_explains_and_applies_the_three_calendar_day_boundary(
+    shop: Session, outbox: Outbox, slip: int, message: str,
+) -> None:  # fmt: skip
+    # Given a sent order due on a Monday, with Thursday and Friday open for receiving.
+    _, _, token = _sent(shop, outbox)
+    due = date(2026, 11, 16)
+    shop.execute(text("update po_line set need_by = :due, promised_date = null"), {"due": due})
+    shop.commit()
+    shown = client.get(f"/supplier/{token}")
+    assert "up to 3 calendar days" in shown.text and "4 calendar days or more goes to the buyer" in shown.text
+
+    # When the supplier enters a date in the acceptance form.
+    target = due + timedelta(days=slip)
+    done = answer(client, outbox.sent, token, {"action": "accept", "date_1": target.isoformat()})
+
+    # Then the outcome and order state agree with the rule on the page.
+    assert done.status_code == 200 and message in done.text
+    shop.rollback()
+    assert shop.execute(text("select status from po")).scalar_one() == ("acknowledged" if slip == 3 else "sent")
+    assert shop.execute(text("select kind from po_change")).scalar() == ("date" if slip == 4 else None)
+
+
 def test_a_link_altered_expired_or_for_another_suppliers_order_is_refused(shop: Session, outbox: Outbox) -> None:  # noqa: F811
     po_no, _, token = _sent(shop, outbox)
     slug = shop.info["slug"]
@@ -332,17 +355,16 @@ def test_a_price_rise_within_the_tolerance_on_the_buyers_own_order_goes_to_the_p
 def test_a_price_rise_just_above_the_tolerance_needs_the_purchase_manager(shop: Session, outbox: Outbox) -> None:  # noqa: F811
     _price_rule(shop)
     po_no, logins, token = _sent(shop, outbox)
-    answer(client, outbox.sent, token, {"action": "change", "price_1": "102.01", "reason": "steel price"})
+    submitted = answer(client, outbox.sent, token, {"action": "change", "price_1": "102.01", "reason": "steel price"})
     shop.rollback()
-    change_id, within = shop.execute(text("select id, within_tolerance from po_change")).one()
+    change_id, within, status = shop.execute(text("select id, within_tolerance, status from po_change")).one()
     slug = shop.info["slug"]
     buyer, director = _headers(slug, logins["buyer"], "Buyer"), _headers(slug, logins["director"], "Approver")
     manager = _headers(slug, logins["procurement"], "Approver")
 
-    # the buyer's acceptance only refers it: a proposal for the person the price variance rule names
-    referred = client.post(f"/api/supplier-changes/{change_id}/decide", json={"accept": True}, headers=buyer)
-    assert within is False and referred.status_code == 200
-    assert referred.json()["status"] == "waiting_approval" and referred.json()["approver"] == "Procure Vikram"
+    # the supplier's answer immediately creates a proposal for the purchase manager
+    assert submitted.status_code == 200 and "purchase manager will review" in submitted.text
+    assert within is False and status == "waiting_approval"
     shop.rollback()
     assert shop.execute(text("select unit_price, version from po_line join po on po.no = po_line.po_no")).one() == (
         D("100.0000"), 1,
@@ -370,17 +392,11 @@ def test_a_price_rise_just_above_the_tolerance_needs_the_purchase_manager(shop: 
 
 def test_the_purchase_manager_may_reject_a_price_rise(shop: Session, outbox: Outbox) -> None:  # noqa: F811
     _price_rule(shop)
-    po_no, logins, token = _sent(shop, outbox)
+    _, logins, token = _sent(shop, outbox)
     answer(client, outbox.sent, token, {"action": "change", "price_1": "130"})
     shop.rollback()
     change_id = shop.execute(text("select id from po_change")).scalar_one()
     slug = shop.info["slug"]
-    client.post(
-        f"/api/supplier-changes/{change_id}/decide",
-        json={"accept": True},
-        headers=_headers(slug, logins["buyer"], "Buyer"),
-    )
-
     got = client.post(
         f"/api/supplier-changes/{change_id}/decide",
         json={"accept": False, "note": "too high"},
@@ -392,6 +408,54 @@ def test_the_purchase_manager_may_reject_a_price_rise(shop: Session, outbox: Out
     assert shop.execute(text("select status from po_change")).scalar_one() == "rejected"
     assert shop.execute(text("select status from proposal")).scalar_one() == "rejected"
     assert shop.execute(text("select unit_price from po_line")).scalar_one() == D("100.0000")
+
+
+@pytest.mark.parametrize(
+    ("limit", "prior_price", "expected_price", "expected_version"),
+    [
+        ("1020.00", "100", "102.00", 2),
+        ("1019.99", "100", "100.00", 1),
+        ("1020.00", "90", "100.00", 1),
+    ],
+    ids=["at-limit", "one-paisa-over-limit", "price-check-fails"],
+)
+def test_a_two_percent_supplier_price_rise_requires_both_autopilot_checks(
+    shop: Session,
+    outbox: Outbox,  # noqa: F811
+    limit: str,
+    prior_price: str,
+    expected_price: str,
+    expected_version: int,
+) -> None:
+    # Given an authenticated supplier's order with ten units at 100 and a previous paid price.
+    po_no, _, token = _sent(shop, outbox)
+    shop.execute(
+        text("""
+            insert into order_history (po_no, line_no, item_code, location_code, ordered_on, qty, uom, unit_price)
+            select 'HIST-PRICE', 1, l.item_code, p.ship_to_location, date '2026-11-01', 10, l.uom, :price
+            from po p join po_line l on l.po_no = p.no where p.no = :no
+        """),
+        {"no": po_no, "price": prior_price},
+    )
+    shop.execute(
+        text("update autopilot_policy_version set enabled = true, autopilot_limit = :limit"),
+        {"limit": limit},
+    )
+    shop.commit()
+
+    # When the supplier asks for exactly two percent more.
+    done = answer(client, outbox.sent, token, {"action": "change", "price_1": "102.00"})
+
+    # Then the amended taxable amount at the limit passes, and a failed check leaves the buyer a decision.
+    assert done.status_code == 200
+    shop.rollback()
+    assert shop.execute(text("select version, taxable from po")).one() == (
+        expected_version, D(expected_price) * 10,
+    )  # fmt: skip
+    assert shop.execute(text("select unit_price from po_line")).scalar_one() == D(expected_price)
+    assert shop.execute(text("select status from po_change")).scalar() == (
+        "proposed" if expected_version == 1 else None
+    )
 
 
 # ---- a decline -----------------------------------------------------------------------------------------

@@ -42,7 +42,7 @@ def upgrade() -> None:
             mrp_mode, request_mode, po_mode, receipt_mode, invoice_mode
         ) values (
             '0001-01-01', 1, 'service:migration', 'Initial policy. Enable only after company configuration.',
-            false, false, 50000.00, 20, 500000.00, 120, 10, 14, 'erp', 'local', 'local', 'local', 'local'
+            false, false, 50000.00, 20, 500000.00, 120, 10, 14, 'local', 'local', 'local', 'local', 'local'
         )
     """)
 

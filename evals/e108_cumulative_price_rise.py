@@ -8,9 +8,9 @@ Independence: written from the block 4 spec (sections 4.2, 4.3, 6.3 V4 and V4b, 
 V4 on a fresh Apex reset: Q(120, 905.00), approved, sent. The supplier asks 920.00 from its link: base 905, within
 (1.66%); the buyer accepts: version 2 (1,30,272.00), material (price up; the total went up), back to the purchase
 manager with version 2, who approves; sent. The supplier asks 925.00: out (2.21% from 905, though 0.54% from 920); the
-buyer's acceptance does not apply it (still 920.00, version 2) but makes the `po.supplier_price` proposal for the
-purchase manager worth 2,400.00; he accepts: version 3 (1,30,980.00) and a new round for him (the price approver is not
-a maker).
+answer creates a `po.supplier_price` proposal directly for the purchase manager worth 2,400.00 (owner decision,
+1 Dec 2026, superseding the routing in block 4 §4.2). The PO stays at 920.00 in version 2 until approval. His approval
+creates version 3 (1,30,980.00), which he can approve because he did not make the order.
 V4b: another Q(120, 905.00) to version 2 at 920.00, sent; 923.10 is within (exactly 2.00%): version 3 (1,30,710.96),
 approved, sent; 923.11 is out, value 2,173.20.
 Ends with a tenant check. Mutations: the base is the current price (925 within, value 600.00); the variance valued from
@@ -31,7 +31,7 @@ ID = "E108"
 TITLE = "Supplier price rises add up from the first approved price; above 2% the price approver decides"
 REQUIREMENT = (
     "DF-08, OP-3, OP-16 (block 4 spec 4.2, 4.3, V4, V4b): a supplier's price is judged exactly from the first approved "
-    "price; the buyer alone accepts up to supplier_price_pct in all; above it the buyer's acceptance makes the "
+    "price; above supplier_price_pct, the supplier's answer makes the "
     "po.supplier_price proposal valued (new - base) x quantity for the price_variance person; C1 kept; base_value and "
     "rise_pct shown; amounts against the oracle and the truth file; tenant check"
 )
@@ -169,12 +169,11 @@ def _v4(out: Outcome, check: b.Checker, co: k.Co, oracle: k.Oracle, m: k.Mutatio
     r = co.decide_change(buyer, int(change["id"]))
     co.work()
     ln, row = co.po_line1(po), co.po_row(po)
-    check(r.status_code == 200 and js(r).get("status") == "waiting_approval",
-          f"V4: the buyer accepting 925.00 (out) answered {r.status_code} {r.text[:200]}; expected waiting_approval")  # fmt: skip
+    check(change.get("status") == "waiting_approval" and r.status_code == 403,
+          f"V4: expected direct purchase-manager referral and 403 for the buyer, got {change.get('status')}, {r.status_code}")  # fmt: skip
     check(D(ln.get("unit_price")) == current and int(row.get("version") or 0) == 2,
-          f"V4 (C1): the buyer's acceptance applied the price: {ln.get('unit_price')}, version {row.get('version')}")  # fmt: skip
-    pid = (change.get("row") or {}).get("proposal_id") or js(r).get("proposal_id")
-    pid = pid or next((c.get("proposal_id") for c in co.price_changes(po) if c["id"] == change["id"]), None)
+          f"V4: expected the original price and version until approval, got {ln.get('unit_price')}, {row.get('version')}")  # fmt: skip
+    pid = (change.get("row") or {}).get("proposal_id")
     found = co.qd("select * from proposal where id = :i", i=pid) if pid else []
     prop = found[0] if found else {}
     task = co.one("select t.assignee from po_change c join task t on t.id = c.task_id where c.id = :i", i=change["id"])
@@ -233,12 +232,11 @@ def _v4b(out: Outcome, check: b.Checker, co: k.Co, oracle: k.Oracle, m: k.Mutati
                            label="V4b 923.11")  # fmt: skip
     r = co.decide_change(buyer, int(out_["id"]))
     co.work()
-    pid = js(r).get("proposal_id") or next((c.get("proposal_id") for c in co.price_changes(po) if c["id"] == out_["id"]), None)
+    pid = (out_.get("row") or {}).get("proposal_id")
     prop = co.qd("select * from proposal where id = :i", i=pid) if pid else []
     got = D(prop[0].get("value")) if prop else None
-    check(r.status_code == 200 and js(r).get("status") == "waiting_approval" and got == value,
-          f"V4b: the buyer accepting 923.11 answered {r.status_code} {r.text[:160]}; proposal value {got}, expected "
-          f"waiting_approval worth {value}")  # fmt: skip
+    check(out_.get("status") == "waiting_approval" and r.status_code == 403 and got == value,
+          f"V4b: expected direct referral worth {value} and 403 for the buyer, got {got} and {r.status_code}")  # fmt: skip
     m.case("variance_current", "V4b 923.11 value", got, value,
            k.price_rule(first, Decimal("923.10"), Decimal("923.11"), oracle.price_pct(), Decimal(120),
                         k.Wrong(variance_current=True))[1])  # fmt: skip

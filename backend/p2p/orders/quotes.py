@@ -29,9 +29,11 @@ from p2p.agents import autonomy
 from p2p.approvals.rules import ApprovalRuleError
 from p2p.formulas import comparison as rules
 from p2p.formulas import selection as sel
+from p2p.formulas import selection_explain
 from p2p.formulas.calendar import IST, business_today
 from p2p.formulas.money import format_inr, format_qty, round_money
 from p2p.formulas.orders import current_gst_rate, net_unit_price
+from p2p.formulas.scope import Scope
 from p2p.formulas.scoring import NEUTRAL
 from p2p.formulas.sourcing import is_late
 from p2p.formulas.words import count
@@ -39,7 +41,7 @@ from p2p.masters import prospects, regions
 from p2p.orders import selection_rule
 from p2p.platform import audit, proposals, worker
 from p2p.platform.sod import Actor
-from p2p.sourcing import documents, mrp_shares
+from p2p.sourcing import documents, mrp_shares, price_history, price_review
 from p2p.suppliers import scoring
 
 AWARD_DECISION = "rfq.award"
@@ -339,6 +341,7 @@ class LineComparison:
     award_reason: str | None = None  # the written reason kept with the award when it was not the recommendation
     award_overridden: bool = False
     supplier_allocation: dict[str, Any] | None = None
+    explanation: selection_explain.Explanation | None = None
 
     @property
     def split_recommended(self) -> bool:
@@ -483,7 +486,95 @@ def _why(best: Offer, n: int, rule: sel.SelectionRule, basis: str, tie: str | No
     return f"{why}; {tie}" if tie else why
 
 
-def comparison(db: Session, rfq_no: str, as_of: date, *, cutoff: datetime | None = None) -> Comparison:
+def _explain_line(
+    line: LineComparison,
+    rule: sel.SelectionRule,
+    credit: bool,
+    vendors: _VendorScores,
+    doc_flags: dict[str, tuple[str, ...]],
+    payment: dict[str, str],
+    last_paid: Decimal | None,
+    market: Decimal | None,
+) -> selection_explain.Explanation:
+    facts = []
+    for offer in line.offers:
+        vendor = vendors.get(offer.supplier_code)
+        history = vendor.numbers() if vendor else {}
+        dropped = [*offer.flags]
+        if not offer.counts and offer.why_not:
+            dropped.append(offer.why_not)
+        facts.append(
+            selection_explain.QuoteFacts(
+                candidate=sel.Candidate(
+                    offer.supplier_code, offer.cost, offer.delivery_days, vendor.total if vendor else Decimal(0), offer.score
+                ),
+                name=offer.supplier_name, quote=offer.quote_no, gst=offer.tax, landed=offer.landed,
+                net_price=offer.net_price, payment=payment[offer.quote_no], payment_days=offer.payment_days,
+                status=offer.supplier_status, rank=offer.rank, parts=offer.score_parts,
+                on_time=history.get("on_time_pct"), accepted=history.get("accepted_pct"),
+                partial=offer.partial, dropped=tuple(dropped), document_flags=doc_flags[offer.supplier_code],
+                price_questions=tuple(offer.questions),
+            )
+        )  # fmt: skip
+    chosen = [line.recommended] if line.recommended else []
+    if line.split is not None and line.split_recommended:
+        chosen = [part.supplier_code for part in line.split.parts]
+    if line.supplier_allocation and line.supplier_allocation["status"] == "ready":
+        chosen = [part["supplier_code"] for part in line.supplier_allocation["parts"]]
+    return selection_explain.explain(
+        facts, rule, as_of=vendors.as_of, need_by=line.need_by, input_credit=credit,
+        recommended=chosen, decision=line.why, last_paid=last_paid, market=market,
+    )  # fmt: skip
+
+
+def _explain_comparison(
+    db: Session,
+    rfq: dict[str, Any],
+    quote_rows: list[dict[str, Any]],
+    lines: list[LineComparison],
+    vendors: _VendorScores,
+    rule: sel.SelectionRule,
+    credit: bool,
+) -> None:
+    if not quote_rows:
+        return
+    location, on = rfq["delivery_location"], vendors.as_of
+    try:
+        price_rule = price_review.rule_for(db, rfq["category_code"], on)
+    except price_review.ReviewError:
+        price_rule = None
+    doc_flags = {}
+    payment = {}
+    for quote in quote_rows:
+        supplier = quote["supplier_code"]
+        docs = documents.check_supplier(db, supplier, on)
+        doc_flags[supplier] = tuple([*docs.blocking, *docs.warnings])
+        term = quote["payment_name"] or quote["payment_code"]
+        days = int(quote["payment_days"])
+        payment[quote["no"]] = (
+            f"{term} · {count(days, 'day')} credit" if days else str(term or "Payment terms unavailable")
+        )
+    reference: dict[tuple[str, str | None], tuple[Decimal | None, Decimal | None]] = {}
+    for line in lines:
+        item = line.item_code
+        last, market = None, None
+        if item and line.offers:
+            key = (item, line.uom)
+            if key not in reference:
+                paid = price_history.last_paid_at(db, item, location, line.uom, on)
+                if line.uom and price_rule:
+                    markets = price_review.counting_markets(
+                        db, item, line.uom, Scope.of([location]), on, price_rule.evidence_max_age_days
+                    )
+                    market = min((price for price, _ in markets.prices), default=None)
+                reference[key] = (paid.price if paid else None, market)
+            last, market = reference[key]
+        line.explanation = _explain_line(line, rule, credit, vendors, doc_flags, payment, last, market)
+
+
+def comparison(
+    db: Session, rfq_no: str, as_of: date, *, cutoff: datetime | None = None, explain: bool = False
+) -> Comparison:
     found = db.execute(text("select * from rfq where no = :n"), {"n": rfq_no}).mappings().first()
     if found is None:
         raise QuoteError(f"{rfq_no} does not exist")
@@ -512,11 +603,13 @@ def comparison(db: Session, rfq_no: str, as_of: date, *, cutoff: datetime | None
         for r in db.execute(
             text(
                 "select q.*, coalesce(s.trade_name, s.legal_name) as supplier_name, s.status as supplier_status, "  # noqa: S608
-                "s.gst_reg_type, s.gstin, coalesce((select t.days from payment_terms t "
-                "where t.code = coalesce(q.payment_terms_code, s.payment_terms_code)), 0) as payment_days, "
+                "s.gst_reg_type, s.gstin, coalesce(q.payment_terms_code, s.payment_terms_code) as payment_code, "
+                "t.name as payment_name, coalesce(t.days, 0) as payment_days, "
                 "(cast(:cat as text) is null or exists (select 1 from supplier_category c where c.supplier_code = s.code "
                 f"and c.category_code = :cat and (c.approved_from is null or c.approved_from <= :d) and {regions.approved_in_scope('c')})) as approved "
-                "from quote q join supplier s on s.code = q.supplier_code where q.rfq_no = :n and q.revision = "
+                "from quote q join supplier s on s.code = q.supplier_code "
+                "left join payment_terms t on t.code = coalesce(q.payment_terms_code, s.payment_terms_code) "
+                "where q.rfq_no = :n and q.revision = "
                 "(select max(revision) from quote x where x.rfq_no = q.rfq_no and x.supplier_code = q.supplier_code "
                 "and (cast(:cutoff as timestamptz) is null or x.received_at < :cutoff)) "
                 "order by q.supplier_code"
@@ -709,6 +802,8 @@ def comparison(db: Session, rfq_no: str, as_of: date, *, cutoff: datetime | None
                 supplier_allocation=supplier_allocation,
             )
         )
+    if explain:
+        _explain_comparison(db, rfq, quotes, result_lines, vendors, rule, credit)
     invited = [
         dict(r)
         for r in db.execute(
@@ -746,7 +841,7 @@ def comparison(db: Session, rfq_no: str, as_of: date, *, cutoff: datetime | None
     )
 
 
-def comparison_as_shown(db: Session, rfq_no: str, today: date) -> Comparison:
+def comparison_as_shown(db: Session, rfq_no: str, today: date, *, explain: bool = False) -> Comparison:
     """The comparison a screen shows. An RFQ still out is read as of today; an awarded one as of the day it was
     awarded, so a quote that was in time on that day is not shown as dropped later because the need-by date has since
     passed (the page would say "0 of 3 quotes count" beside the award it recorded)."""
@@ -755,7 +850,60 @@ def comparison_as_shown(db: Session, rfq_no: str, today: date) -> Comparison:
         {"n": rfq_no},
     ).scalar()
     status = db.execute(text("select status from rfq where no = :n"), {"n": rfq_no}).scalar()
-    return comparison(db, rfq_no, min(today, awarded_on) if status == "awarded" and awarded_on else today)
+    return comparison(
+        db, rfq_no, min(today, awarded_on) if status == "awarded" and awarded_on else today, explain=explain
+    )
+
+
+def award_explanations(db: Session, po_no: str) -> list[dict[str, Any]]:
+    """The award facts for the source lines of an order, including orders with more than one source."""
+    found = db.execute(
+        text("""
+            with sources as (
+                select s.request_no, s.request_line_no, s.source_ref from po_line_source s
+                where s.po_no = :n and s.status <> 'cancelled'
+                union
+                select l.request_no, l.request_line_no, l.source_ref from po_line l
+                where l.po_no = :n and l.status <> 'cancelled' and l.source = 'award'
+            )
+            select distinct on (q.rfq_no, rl.line_no) q.rfq_no, rl.line_no, rl.description, a.supplier_code,
+                a.quote_no, a.reason, a.overridden, a.selection_rule, a.awarded_on, a.at,
+                (select e.after->'supplier_why'->rl.line_no::text from audit_event e
+                 where e.entity = 'rfq' and e.entity_id = q.rfq_no and e.action = 'rfq.award'
+                   and e.after->'award_ids'->rl.line_no::text @> jsonb_build_array(a.id)
+                 order by e.id desc limit 1) as explanation
+            from sources s join quote q on q.no = s.source_ref
+            join rfq_line rl on rl.rfq_no = q.rfq_no and rl.request_no = s.request_no
+                and rl.request_line_no = s.request_line_no
+            join award a on a.rfq_no = q.rfq_no and a.rfq_line_no = rl.line_no and a.quote_no = q.no
+            join po p on p.no = :n and p.supplier_code = a.supplier_code
+            where a.status = 'final' and a.at <= p.created_at
+            order by q.rfq_no, rl.line_no, a.id desc
+        """),
+        {"n": po_no},
+    ).mappings()
+    result = []
+    comparisons: dict[tuple[str, date, datetime], Comparison] = {}
+    for raw in found:
+        row = dict(raw)
+        on, at = row.pop("awarded_on"), row.pop("at")
+        row["recorded"] = row["explanation"] is not None
+        if not row["recorded"] and on:
+            key = (row["rfq_no"], on, at)
+            if key not in comparisons:
+                try:
+                    comparisons[key] = comparison(db, key[0], on, cutoff=at, explain=True)
+                except selection_rule.SelectionRuleError:
+                    result.append(row)
+                    continue
+            if comparisons[key].rule == row["selection_rule"]:
+                row["explanation"] = next(
+                    (line.explanation for line in comparisons[key].lines
+                     if line.rfq_line_no == row["line_no"] and any(o.quote_no == row["quote_no"] for o in line.offers)),
+                    None,
+                )  # fmt: skip
+        result.append(row)
+    return result
 
 
 def _flag_links(db: Session, suppliers: list[str]) -> set[frozenset[str]]:
@@ -873,7 +1021,7 @@ def award(
         raise QuoteError("choose a supplier for at least one line")
     if rfq[3] == "combined":  # the lines of several requests: one that moved since the mailing makes the choice stale
         _refuse_changed(db, rfq_no, list(wanted))
-    comp = comparison(db, rfq_no, as_of, cutoff=cutoff)
+    comp = comparison(db, rfq_no, as_of, cutoff=cutoff, explain=True)
     by_line = {line.rfq_line_no: line for line in comp.lines}
     overridden: list[int] = []
     short: list[str] = []
@@ -916,6 +1064,7 @@ def award(
             why.append("a choice is not the recommended, cheapest qualifying offer")
         why.extend(short)
         raise QuoteError("a reason is required: " + " and ".join(why))
+    supplier_why = {str(k): by_line[k].explanation for k in chosen}
     if short and not agreed and (above := _needs_agreement(db, rfq_no, chosen, as_of)):
         pid = proposals.propose(
             db, actor, action=SHORT_ACTION,
@@ -934,7 +1083,7 @@ def award(
         try:
             got = award_approval.propose(
                 db, actor, rfq_no, chosen, reason=reason, overridden=overridden, as_of=as_of,
-                regret_notes=regret_notes, tenant=tenant,
+                regret_notes=regret_notes, tenant=tenant, supplier_why=supplier_why,
             )  # fmt: skip
         except (award_approval.AwardError, ApprovalRuleError) as exc:
             db.rollback()
@@ -944,13 +1093,14 @@ def award(
         return AwardResult(rfq_no, picked_words, overridden, False, decision=got)
 
     who = actor.id if actor.kind == "user" else f"{actor.kind}:{actor.id}"
+    award_ids: dict[str, list[int]] = defaultdict(list)
     for line_no, picked in chosen.items():
         for offer, qty in picked:
-            db.execute(
+            award_id = db.execute(
                 text(
                     "insert into award (rfq_no, rfq_line_no, supplier_code, quote_no, qty, price, reason, overridden, "
                     "by_user, split, selection_rule, conditional, awarded_on) "
-                    "values (:r, :l, :s, :q, :qty, :p, :why, :o, :by, :split, :rule, :cond, :on)"
+                    "values (:r, :l, :s, :q, :qty, :p, :why, :o, :by, :split, :rule, :cond, :on) returning id"
                 ),
                 {
                     "r": rfq_no,
@@ -967,7 +1117,8 @@ def award(
                     "cond": offer.supplier_status == "prospect",
                     "on": as_of,
                 },
-            )
+            ).scalar_one()
+            award_ids[str(line_no)].append(award_id)
             if offer.supplier_status == "prospect":  # a conditional award: no order until the supplier is active (R5)
                 audit.record(
                     db, actor, "award.conditional", "rfq", rfq_no,
@@ -1009,6 +1160,8 @@ def award(
                 for k in chosen
             },
             "why": {str(k): by_line[k].why for k in chosen},
+            "supplier_why": supplier_why,
+            "award_ids": award_ids,
             "overridden": overridden,
             "too_few_quotes": short,
             "complete": complete,

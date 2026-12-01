@@ -44,8 +44,6 @@ const PlanTrackerView = {
       <div class="page-header page-header-row">
         <div>
           <h1>Plan to RFQ</h1>
-          <p>Every open plan line the ERP sent, from the sync and the MRP run through the store check and the purchase
-             request to the quotation request waiting for a buyer.</p>
         </div>
         ${links ? `<div class="page-actions">${links}</div>` : ""}
       </div>
@@ -94,8 +92,8 @@ const PlanTrackerView = {
     const waiting = this.lines.filter((line) => line.state === "waiting" || line.state === "blocked");
     const names = [...new Set(waiting.map((line) => line.waiting_on).filter(Boolean))];
     const text = waiting.length
-      ? `${plural(waiting.length, "plan line")} of ${this.lines.length} ${waiting.length === 1 ? "waits" : "wait"} on a person${names.length ? `: ${names.slice(0, 3).join(", ")}${names.length > 3 ? ` and ${names.length - 3} more` : ""}` : ""}.`
-      : "Every plan line has reached the quotation request; nothing waits on a person.";
+      ? `${plural(waiting.length, "plan line")} awaiting action${names.length ? `: ${names.slice(0, 3).join(", ")}${names.length > 3 ? ` and ${names.length - 3} more` : ""}` : ""}.`
+      : "No plan lines awaiting action.";
     box.innerHTML = `<p class="u-strong u-mb-3" role="status">${this.esc(text)}</p>`;
   },
 
@@ -119,9 +117,10 @@ const PlanTrackerView = {
       };
     });
     box.innerHTML = UI.card({
-      title: "Active plan line",
-      sub: `<span class="doc-no">${this.esc(active.plan_no)}</span> · ${this.itemWords(active)} · ${this.esc(formatQty(active.qty))} ${this.esc(active.uom)} · due ${formatDate(active.need_by)} · <span data-label="location">${UI.label("location", "Place")}</span> ${this.esc(active.location_code)}`,
-      actions: UI.pill(`Step ${this.stepOf(active)} of ${(active.stages || []).length}`, "info", { dot: false }),
+      title: "Active Plan Line",
+      sub: `<span class="doc-no">${this.esc(active.plan_no)}</span> · ${this.itemWords(active)} · ${this.esc(formatQty(active.qty))} ${this.esc(active.uom)} · due ${UI.date(active.need_by)} · <span data-label="location">${UI.label("location", "Place")}</span> ${this.esc(active.location_code)}`,
+      actions: active.stage === "done" ? UI.pill("Complete", "done", { dot: false })
+        : UI.pill(`Stage ${this.stepOf(active)} of ${active.stages.length}`, "info", { dot: false }),
       body: `${UI.stageStrip({ stages, bare: true, label: `Stages of plan line ${active.plan_no}`, note: this.lineNote(active) })}`,
     });
   },
@@ -133,7 +132,7 @@ const PlanTrackerView = {
 
   lineNote(line) {
     const stage = (line.stages || []).find((st) => st.key === line.stage) || {};
-    if (line.state === "done") return "the quotation request is out; nothing waits on a person";
+    if (line.state === "done") return line.stages.at(-1)?.detail || "Plan to RFQ complete";
     if (line.state === "blocked") return `${this.esc(line.stage_name)} is blocked${line.waiting_on ? ` for ${this.esc(line.waiting_on)}` : ""}`;
     const detail = stage.detail ? ` · ${this.esc(stage.detail)}` : stage.action ? ` · next: ${this.esc(stage.action)}` : " · nothing waits on a person";
     return `${this.esc(line.stage_name)}${line.waiting_on ? ` · waiting for ${this.esc(line.waiting_on)}` : ""}${detail}`;
@@ -151,18 +150,18 @@ const PlanTrackerView = {
     const sent = this.rfqs.filter((r) => r.status === "sent");
     const due = sent.map((r) => r.due_date).filter(Boolean).sort()[0];
     const cards = [
-      UI.kpi({ label: "Plan lines", value: String(this.lines.length), sub: this.asOf ? `Open as of ${formatDate(this.asOf)}` : "Open plan lines" }),
+      UI.kpi({ label: "Plan lines", value: String(this.lines.length) }),
       UI.kpi({
         label: "Waiting on a person",
         value: String(waiting),
-        sub: names.length ? `${names[0]}${names.length > 1 ? ` and ${names.length - 1} more` : ""}` : "nobody: all at the RFQ",
+        sub: names.length ? `${names[0]}${names.length > 1 ? ` and ${names.length - 1} more` : ""}` : "",
         tone: waiting ? "warning" : "success",
       }),
       shortagesKnown
-        ? UI.kpi({ label: "Shortages", value: String(this.shortages), sub: "short lines the store confirmed", href: "#/shortages" })
+        ? UI.kpi({ label: "Shortages", value: String(this.shortages), href: "#/shortages" })
         : "",
       rfqsKnown
-        ? UI.kpi({ label: "Quotations out", value: String(sent.length), sub: due ? `the next reply is due ${formatDate(due)}` : "none waiting for a reply", href: "#/rfqs" })
+        ? UI.kpi({ label: "Quotations out", value: String(sent.length), sub: due ? `Next reply · ${UI.date(due)}` : "", href: "#/rfqs" })
         : "",
     ].filter(Boolean);
     box.innerHTML = `<div class="stat-grid">${cards.join("")}</div>`;
@@ -186,7 +185,7 @@ const PlanTrackerView = {
       <div class="card">
         <div class="card-head">
           <div>
-            <h2 class="card-title">Plan lines</h2>
+            <h2 class="card-title">Plan Lines</h2>
             <p class="card-sub" id="ptSummary">${this.summary()}</p>
           </div>
         </div>
@@ -232,7 +231,7 @@ const PlanTrackerView = {
     if (!box) return;
     const lines = this.matching();
     const summary = document.getElementById("ptSummary");
-    if (summary) summary.textContent = lines.length === this.lines.length ? this.summary() : `${plural(lines.length, "plan line")} of ${this.lines.length}`;
+    if (summary) summary.textContent = lines.length === this.lines.length ? this.summary() : `${plural(lines.length, "plan line")} shown · ${this.lines.length} total`;
     if (!lines.length) {
       box.innerHTML = `<div class="empty-state">No plan line matches that filter.</div>`;
       return;
@@ -251,7 +250,7 @@ const PlanTrackerView = {
       const state = ["done", "waiting", "blocked", "todo"].includes(st.state) ? st.state : "todo";
       const word = state === "waiting" ? (st.key === line.stage ? "current" : "waiting") : PLAN_STATE_WORDS[state];
       const inner = `${UI.pill(word, state === "waiting" ? "waiting" : tone[state])}
-        ${st.who ? `<div class="cell-muted">${this.esc(st.who)}</div>` : st.at ? `<div class="cell-muted">${formatDate(st.at)}</div>` : ""}`;
+        ${st.who ? `<div class="cell-muted">${this.esc(st.who)}</div>` : st.at ? `<div class="cell-muted">${UI.date(st.at)}</div>` : ""}`;
       return `<td${st.no ? ' class="u-nowrap"' : ""}>${st.href ? `<a href="${this.esc(st.href)}" style="color:inherit;text-decoration:none;">${inner}</a>` : inner}</td>`;
     }).join("");
     // the record of each stage sits under the plan line, each number whole: never cut by a column's width
@@ -271,7 +270,7 @@ const PlanTrackerView = {
       <td>${UI.pill(line.state === "done" ? "complete" : line.state === "blocked" ? "blocked" : "in progress", line.state === "done" ? "done" : line.state === "blocked" ? "blocked" : "waiting")}
         <div class="doc-no u-strong">${this.esc(line.plan_no)}</div>
         <div>${this.itemWords(line)}</div>
-        <div class="cell-muted">${this.esc(formatQty(line.qty))} ${this.esc(line.uom)} · due ${formatDate(line.need_by)}</div>
+        <div class="cell-muted">${this.esc(formatQty(line.qty))} ${this.esc(line.uom)} · due ${UI.date(line.need_by)}</div>
         <div class="cell-muted"><span data-label="location">${UI.label("location", "Place")}</span> <span class="doc-no">${this.esc(line.location_code)}</span></div>
         ${records ? `<div class="cell-muted">${records}</div>` : ""}
         ${trace}</td>

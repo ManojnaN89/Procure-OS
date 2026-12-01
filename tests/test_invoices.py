@@ -697,6 +697,10 @@ def test_ap_works_a_blocked_invoice_over_the_api_and_the_price_rule_person_appro
     assert (detail["status"], detail["block"], detail["can_act"]) == ("blocked", "match", True) and "price" in detail[
         "reason"
     ].lower()
+    assert detail["block_why"]["cause"] == "Price mismatch"
+    assert detail["block_why"]["next_action"] == "Ask the supplier for a corrected invoice"
+    register = client.get("/api/invoices?status=blocked", headers=h_ap).json()
+    assert next(i["block_why"] for i in register if i["id"] == no) == detail["block_why"]
     assert (
         client.get(f"/api/invoices/{no}", headers=h_boss).json()["can_act"] is False
     )  # finance approves, AP works the block

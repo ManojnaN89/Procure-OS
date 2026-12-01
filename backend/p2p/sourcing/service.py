@@ -15,6 +15,7 @@ to automatic (agents/autonomy.py LOCKED); the reminders on a confirmed RFQ run b
 
 import json
 import logging
+import re
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import date, datetime
@@ -30,7 +31,7 @@ from p2p.formulas.buying_route import Check, is_tighter, quotes_needed
 from p2p.formulas.calendar import business_now, business_today
 from p2p.formulas.contracts import ceiling_breach
 from p2p.formulas.money import format_inr, format_qty
-from p2p.formulas.sourcing import PriceOption, first_send_due, pick_contract_price
+from p2p.formulas.sourcing import PriceOption, cap_reply_due, first_send_due, pick_contract_price
 from p2p.formulas.words import count
 from p2p.masters import regions
 from p2p.mrp import policy as mrp_policy
@@ -744,12 +745,11 @@ def write_rfq(
     `request_no` is the request when one request is quoted; None for a period RFQ and for a combined one, whose lines
     each carry their own request. `rfq_type` is 'combined' when the lines come from several requests.
     """
-    from p2p.agents.autopilot_policy import policy_in_force
-    from p2p.sourcing.autopilot_buying import rfq_policy
-
     on = on or business_today()
-    policy = policy_in_force(db, on)
-    revision = rfq_policy(db, on)["revision"] if policy.enabled and not policy.trial_mode and request_no else None
+    revision = _rfq_revision(db, on, request_no)
+    need_by = min((line.need_by for line in lines if line.request_no and line.need_by is not None), default=None)
+    if need_by is not None:
+        due = cap_reply_due(due, need_by, reference.calendar_for_location(db, location))
     db.execute(
         text(
             "insert into rfq (no, buyer, request_no, category_code, due_date, status, note, min_quotes, min_quotes_rule, "
@@ -857,14 +857,7 @@ def _quotation(
     invited = sorted(suppliers, key=lambda supplier: supplier.code not in required)[: max(wanted, len(required))]
 
     rfq_no = numbering.next_number(db, "rfq", as_of)
-    from p2p.agents.autopilot_policy import policy_in_force
-    from p2p.sourcing.autopilot_buying import rfq_policy
-
-    response_days = (
-        rfq_policy(db, as_of)["default_rfq_response_days"]
-        if policy_in_force(db, as_of).enabled
-        else int(_org_setting(db, "default_rfq_response_days", "5"))
-    )
+    response_days = _response_days(db, as_of, _rfq_revision(db, as_of, req["no"]))
     due = reference.calendar_for_location(db, location).add_working_days(
         as_of, response_days
     )  # the working days of the place the goods go to (its week and its state's holidays)
@@ -882,6 +875,11 @@ def _quotation(
     )  # fmt: skip
     for _, outcome in group:
         outcome.rfq_no, outcome.min_quotes = rfq_no, min_quotes
+        outcome.reason = quotation_reason(outcome.reason, min_quotes) or ""
+        outcome.checks = tuple(
+            Check(c.test, c.passed, quotation_reason(c.detail, min_quotes) or "") if c.test == "rfq" else c
+            for c in outcome.checks
+        )
         outcome.reason = f"{outcome.reason}; quotes asked from {len(invited)} suppliers in {rfq_no}"
     result.rfqs.append(rfq_no)
 
@@ -914,6 +912,18 @@ def quotation_count(
         rules_used = sorted({o.route_rule for _, o in group if o.min_quotes == route_min and o.route_rule})
         count_, rule = route_min, ", ".join(rules_used) or "buying route"
     return count_, rule
+
+
+def quotation_reason(reason: str | None, minimum: int | None) -> str | None:
+    """Use the RFQ's effective minimum in buying-route wording, including older stored reasons."""
+    if reason and minimum:
+        return re.sub(
+            r"(quotation: [^;]*? in \d+ days) needs \d+ quotes?\b",
+            rf"\1 needs {count(minimum, 'quote')}",
+            reason,
+            count=1,
+        )
+    return reason
 
 
 def _save_decision(db: Session, request_no: str, outcome: LineOutcome, decided_on: date) -> None:
@@ -1403,21 +1413,41 @@ def _mail(
     )  # fmt: skip
 
 
-def _due_on_send(db: Session, rfq: dict[str, Any], *, pending: bool, today: date | None = None) -> date:
-    """The reply-by date the mail asks for: a supplier invited on the first sending gets the full reply time (OP-6)."""
+def _rfq_revision(db: Session, on: date, request_no: str | None) -> int | None:
+    from p2p.agents.autopilot_policy import policy_in_force
+    from p2p.sourcing.autopilot_buying import rfq_policy
+
+    policy = policy_in_force(db, on)
+    return rfq_policy(db, on)["revision"] if policy.enabled and not policy.trial_mode and request_no else None
+
+
+def _response_days(db: Session, on: date, revision: int | None) -> int:
+    from p2p.sourcing.autopilot_buying import rfq_policy
+
+    return (
+        rfq_policy(db, on, revision)["default_rfq_response_days"]
+        if revision is not None
+        else int(_org_setting(db, "default_rfq_response_days", "5"))
+    )
+
+
+def _rfq_need_by(db: Session, rfq_no: str) -> date | None:
+    need_by: date | None = db.execute(
+        text("select min(need_by) from rfq_line where rfq_no = :n and request_no is not null"), {"n": rfq_no}
+    ).scalar()
+    return need_by
+
+
+def reply_due(db: Session, rfq: dict[str, Any], *, pending: bool, today: date | None = None) -> date:
+    """Give suppliers the default reply window where the line need-by dates allow it."""
     if not pending or rfq["sent_at"] is not None:
         asked: date = rfq["due_date"]
         return asked
-    from p2p.sourcing.autopilot_buying import rfq_policy
-
     today = today or business_today()
-    revision = rfq.get("autopilot_policy_revision")
-    days = (
-        rfq_policy(db, today, revision)["default_rfq_response_days"]
-        if revision
-        else int(_org_setting(db, "default_rfq_response_days", "5"))
-    )
-    return first_send_due(rfq["due_date"], today, days, reference.calendar_for_location(db, rfq["delivery_location"]))
+    days = _response_days(db, today, rfq.get("autopilot_policy_revision"))
+    calendar = reference.calendar_for_location(db, rfq["delivery_location"])
+    due = first_send_due(rfq["due_date"], today, days, calendar)
+    return cap_reply_due(due, _rfq_need_by(db, rfq["no"]), calendar)
 
 
 def preview_mail(db: Session, rfq_no: str, supplier_code: str) -> Preview:
@@ -1441,7 +1471,7 @@ def preview_mail(db: Session, rfq_no: str, supplier_code: str) -> Preview:
     )
     if invited is None:
         raise SourcingError(f"{supplier_code} was not asked to quote on {rfq_no}")
-    rfq["due_date"] = _due_on_send(db, rfq, pending=invited["invited_at"] is None)
+    rfq["due_date"] = reply_due(db, rfq, pending=invited["invited_at"] is None)
     category = db.execute(text("select name from item_category where code = :c"), {"c": rfq["category_code"]}).scalar()
     return _mail(
         db, rfq, rfq_document.lines(db, rfq_no, business_today()), supplier_code, invited["contact"],
@@ -1509,8 +1539,11 @@ def send_rfq(
             {"e": f"not sent: {why}", "n": rfq_no, "s": code},
         )
     pending = [p for p in pending if str(p[0]) not in refused]
-    if pending:  # the first sending: suppliers get the full reply time (OP-6)
-        rfq["due_date"] = _due_on_send(db, rfq, pending=True, today=today)
+    if pending:
+        rfq["due_date"] = reply_due(db, rfq, pending=True, today=today)
+        if rfq["sent_at"] is None and rfq["due_date"] < today:
+            db.rollback()
+            raise SourcingError(f"{rfq_no} cannot be sent after its reply window. Review the required delivery dates.")
         db.execute(text("update rfq set due_date = :d where no = :n"), {"d": rfq["due_date"], "n": rfq_no})
     queued: list[str] = []
     kept = 0

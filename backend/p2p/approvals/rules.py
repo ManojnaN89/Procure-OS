@@ -113,6 +113,20 @@ def _why(r: dict[str, Any], value: Decimal, adds: bool) -> str:
     return f"{head}: {format_inr(value)} is in the band {band}" + (f" for {scope}" if scope else "")
 
 
+def band_label(db: Session, document: str, code: str | None, version: int | None) -> str | None:
+    """Show the band of the stored rule version, including for historical approvals."""
+    if not code or version is None:
+        return None
+    band = db.execute(
+        text(
+            "select min_value, max_value from approval_rule "
+            "where document = :doc and rule_code = :code and version = :version"
+        ),
+        {"doc": document, "code": code, "version": version},
+    ).first()
+    return f"{format_inr(band[0])} to {format_inr(band[1])}" if band else None
+
+
 def find_rule(
     db: Session,
     document: str,

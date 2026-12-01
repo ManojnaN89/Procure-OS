@@ -35,6 +35,11 @@ class Refused(HTTPException):
 
 # What each permission lets a person do, in words for "You need ...". A code not listed here is named by its code.
 WHAT: dict[str, str] = {
+    "track.view": "track documents",
+    "reports.view": "see procurement reports",
+    "decision_records.view": "read documents behind your approvals",
+    "plant_operations.view": "see stock and inbound deliveries at your plant",
+    "commitments.view": "see open order commitments",
     "request.view": "see purchase requests",
     "request.view_own": "see your own purchase requests",
     "request.create": "raise purchase requests",

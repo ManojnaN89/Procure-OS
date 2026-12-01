@@ -152,8 +152,33 @@ def payment_payable(db: Session, invoice_no: str, on: date) -> Any:
 
 
 @router.get("/payment-runs")
-def list_runs(db: Db, ctx: Ctx) -> list[dict[str, Any]]:
+def list_runs(db: Db, ctx: Ctx, mine: bool = False) -> list[dict[str, Any]]:
     _may_read(db, ctx)
+    if mine:
+        from p2p.approvals.workflow import org_code_of  # noqa: PLC0415
+
+        person = org_code_of(db, ctx.user_id)
+        if person is None:
+            return []
+        return [
+            {"id": r["no"], "run_date": r["run_date"].isoformat(), "total": _money(r["total"]), "owner": r["owner"]}
+            for r in _rows(
+                db,
+                """
+                select r.no, r.run_date, r.total, o.name as owner
+                from payment_run r join lateral (
+                    select a.approver, a.delegate from payment_run_approval a
+                    where a.run_no = r.no and a.approved_by is null order by a.step limit 1
+                ) step on true
+                left join org_user o on o.code = coalesce(step.delegate, step.approver)
+                where r.status = 'proposed' and r.proposed_by <> :user_ref
+                  and :person in (step.approver, step.delegate)
+                order by r.created_at desc, r.no desc
+                """,
+                user_ref=str(ctx.user_id),
+                person=person,
+            )
+        ]
     rows = _rows(
         db,
         "select r.no, r.run_date, r.status, r.total, r.proposed_by, r.approved_by, r.cancel_reason, "

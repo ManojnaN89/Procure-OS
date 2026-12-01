@@ -6,7 +6,7 @@ written the same way.
 """
 
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 
@@ -16,10 +16,45 @@ from sqlalchemy.orm import Session
 from p2p.agents import ai_jobs
 from p2p.approvals import rules as approval_rules
 from p2p.approvals import workflow
-from p2p.formulas.calendar import business_today
+from p2p.formulas.calendar import IST, business_today
 from p2p.formulas.money import round_money
-from p2p.platform import audit, numbering
+from p2p.platform import audit, numbering, permissions, tasks
 from p2p.platform.sod import Actor
+
+STOCK_SHORTFALL = (
+    "r.channel = 'planning' and r.requester is null and exists "
+    "(select 1 from material_request_buy b where b.request_no = r.no)"
+)
+
+
+def can_submit_shortfall(db: Session, user_id: int, req: dict[str, Any], org_code: str | None) -> bool:
+    """An assigned owner can send the system's draft into approval at its location and department."""
+    if req["status"] not in ("draft", "returned"):
+        return False
+    scope = {"location": req["ship_to_location"], "department": req["department_code"]}
+    if org_code and org_code == req["owner_code"]:
+        return any(permissions.can(db, user_id, action, **scope) for action in permissions.REQUESTS)
+    return permissions.can(db, user_id, "rfq.create", **scope) and permissions.can(
+        db, user_id, "request.submit", **scope
+    )
+
+
+def submit_shortfall(db: Session, tenant: str, no: str, actor: Actor, *, now: datetime) -> str:
+    """A confirmed stock need goes through the policy or to the approver named by the request rules."""
+    from p2p.agents import autopilot_policy  # noqa: PLC0415 - only shortfalls use this submission path
+
+    today = now.astimezone(IST).date()
+    if not autopilot_policy.policy_in_force(db, today).enabled:
+        return workflow.submit(db, tenant, no, actor, today=today, now=now).status
+    decision = workflow.submit_autopilot(
+        db, tenant, no, now=now, attempt_key="stock_check", source_facts={"source_kind": "planning"},
+    )
+    if decision is None:
+        return str(db.execute(text("select status from request where no = :n"), {"n": no}).scalar_one())
+    result = workflow.submit(db, tenant, no, actor, today=today, require_human=True, now=now)
+    if decision.task_id is not None:
+        tasks.complete_task(db, decision.task_id, None, now=now)
+    return result.status
 
 
 @dataclass

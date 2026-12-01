@@ -356,14 +356,14 @@ def test_given_a_paid_order_when_traced_from_any_document_then_the_whole_chain_c
     gr_no = ledger.execute(text("select no from goods_receipt")).scalar_one()
     pay_no = ledger.execute(text("select no from payment")).scalar_one()
 
-    chains = {no: trace.chain(ledger, no) for no in (mo, mr, request_no, po_no, gr_no, inv_no, pay_no)}
+    chains = {no: trace.chain(ledger, no) for no in (mo, mr, request_no, po_no, gr_no, inv_no, pay_no, run)}
 
     first = chains[mo]
     assert first is not None
     stages = {s["stage"]: [i["no"] for i in s["items"]] for s in first["stages"]}
     assert stages == {
         "production_order": [mo], "material_request": [mr], "request": [request_no], "po": [po_no],
-        "goods_receipt": [gr_no], "invoice": [inv_no], "payment": [pay_no],
+        "goods_receipt": [gr_no], "invoice": [inv_no], "payment": [pay_no], "payment_run": [run],
     }  # fmt: skip
     for no, got in chains.items():
         assert got is not None and got["kind"] == trace.kind_of(ledger, no)
@@ -621,14 +621,14 @@ def test_the_reconciliation_routes_answer_by_role(ledger: Session, outbox: Outbo
     assert client.get("/api/reconciliation/received-not-invoiced").status_code == 401
     assert client.get("/api/reconciliation/msme?within=-1", headers=h["fin"]).status_code == 422
     assert client.get("/api/reconciliation/msme", headers=h["fin"]).json()["within"] == 7
-    traced = client.get(f"/api/trace/{po_no}", headers=h["fin"]).json()
+    traced = client.get(f"/api/trace/{po_no}", headers=h["ap"]).json()
     assert traced["kind"] == "po"
     order = next(s for s in traced["stages"] if s["stage"] == "po")["items"][0]
-    assert (D(order["to_receive"]), D(order["to_invoice"])) == (D(0), D(10)) and "received, not invoiced" in order[
-        "detail"
-    ]
+    assert order["no"] == po_no and D(order["amount"]) == D("1180.00")
+    receipts = next(s for s in traced["stages"] if s["stage"] == "goods_receipt")
+    assert receipts["restricted"] and receipts["items"] == []
     assert client.get("/api/trace/NOPE-9", headers=h["fin"]).status_code == 404
-    assert client.get(f"/api/trace/{po_no}", headers=h["req"]).status_code == 403
+    assert client.get(f"/api/trace/{po_no}", headers=h["req"]).status_code == 404
     exported = client.get("/api/export/received-not-invoiced", headers=h["ap"])
     assert exported.status_code == 200 and po_no in exported.text and "1000.00" in exported.text
 

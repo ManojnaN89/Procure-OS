@@ -81,8 +81,7 @@ const GuideMeView = {
     container.innerHTML = `
       <div class="page-header page-header-row">
         <div>
-          <h1>Help</h1>
-          <p>A short guide for each role. Yours opens first; the others are one click away.</p>
+          <h1>Help Centre</h1>
         </div>
       </div>
       <div class="doc-layout">
@@ -91,16 +90,16 @@ const GuideMeView = {
         </div>
         <aside class="doc-side">
           <section class="card" id="guideContents" aria-labelledby="guideContentsTitle" hidden>
-            <div class="card-head"><h2 class="card-title" id="guideContentsTitle">In this guide</h2></div>
+            <div class="card-head"><h2 class="card-title" id="guideContentsTitle">In This Guide</h2></div>
             <div class="card-body"><nav id="guideContentsList" aria-labelledby="guideContentsTitle"></nav></div>
           </section>
           <section class="card" id="guideScreens" aria-labelledby="guideScreensTitle" hidden>
-            <div class="card-head"><div><h2 class="card-title" id="guideScreensTitle">Screens named in this guide</h2>
-              <p class="card-sub">The ones in your menu, to open straight away</p></div></div>
+            <div class="card-head"><div><h2 class="card-title" id="guideScreensTitle">Screens Named in This Guide</h2>
+              </div></div>
             <div class="card-body"><div class="btn-row" id="guideScreensList"></div></div>
           </section>
           <section class="card" aria-labelledby="allGuidesTitle">
-            <div class="card-head"><h2 class="card-title" id="allGuidesTitle">All guides</h2></div>
+            <div class="card-head"><h2 class="card-title" id="allGuidesTitle">All Guides</h2></div>
             <div class="card-body">
               <nav id="guideTabs" class="u-stack-sm" aria-label="Guides"><span class="cell-muted">Loading…</span></nav>
             </div>

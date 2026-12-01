@@ -23,8 +23,7 @@ const ShortagesView = {
     container.innerHTML = `
       <div class="page-header page-header-row">
         <div>
-          <h1>Shortages</h1>
-          <p>What the store confirmed it cannot cover from stock, and the purchase request raised for each line.</p>
+          <h1>Material Shortages</h1>
         </div>
         ${this.mayManage() ? `<div class="page-actions">
           <a class="btn btn-sm" href="#/store-check"><i class="ti ti-clipboard-check" aria-hidden="true"></i>Store checks</a>
@@ -62,7 +61,7 @@ const ShortagesView = {
       ${UI.kpi({ label: "Short lines", value: String(this.rows.length), sub: "confirmed by the store" })}
       ${UI.kpi({ label: "Items", value: String(items), sub: items === 1 ? "one item to buy" : "different items to buy" })}
       ${UI.kpi({ label: "Requests raised", value: String(raised), sub: raised === this.rows.length ? "every line has one" : `${plural(this.rows.length - raised, "line")} still to raise`, href: "#/requisitions" })}
-      ${UI.kpi({ label: "Earliest need", value: formatDate(first), sub: "the earliest need-by on the list", tone: "warning" })}
+      ${UI.kpi({ label: "Earliest need", value: UI.date(first), tone: "warning" })}
     </div>`;
   },
 
@@ -78,7 +77,7 @@ const ShortagesView = {
       return;
     }
     box.innerHTML = UI.card({
-      title: "Short lines",
+      title: "Short Lines",
       sub: `<span id="shSummary"></span>`,
       body: `
         <div class="filter-bar" role="group" aria-label="Filter the shortages">
@@ -121,8 +120,8 @@ const ShortagesView = {
     const summary = document.getElementById("shSummary");
     if (summary) {
       summary.textContent = rows.length === this.rows.length
-        ? `${plural(rows.length, "line")}, earliest need-by first`
-        : `${plural(rows.length, "line")} of ${this.rows.length}`;
+        ? `${plural(rows.length, "line")}`
+        : `${plural(rows.length, "line")} shown · ${this.rows.length} total`;
     }
     if (!rows.length) {
       box.innerHTML = UI.emptyState({
@@ -155,7 +154,7 @@ const ShortagesView = {
       <td>${this.esc(r.item_name)}<div class="cell-muted"><span class="doc-no">${this.esc(r.item_code)}</span></div></td>
       <td class="num">${this.esc(formatQty(r.need_qty))} <span class="cell-muted">${this.esc(r.uom)}</span><div class="cell-muted">${this.esc(formatQty(r.from_stock))} from stock</div></td>
       <td class="num"><strong>${this.esc(formatQty(r.short_qty))}</strong></td>
-      <td class="nowrap">${formatDate(r.need_by)}</td>
+      <td class="nowrap">${UI.date(r.need_by)}</td>
       <td>${r.cost_centre_code ? `<span class="doc-no">${this.esc(r.cost_centre_code)}</span>` : `<span class="cell-muted">—</span>`}</td>
       <td>${request}</td>
     </tr>`;

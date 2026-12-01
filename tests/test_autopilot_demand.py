@@ -166,7 +166,11 @@ def test_material_only_form_records_demand_and_waits_for_the_manager(
     assert submitted.json()["status"] == "held"
     assert submitted.json()["material_request_nos"] == draft.json()["material_request_nos"]
     assert submitted.json()["task_id"] is not None
-    assert client.get(f"{target}/need-check").json()["flags"] == ["stock_covers"]
+    check = client.get(f"{target}/need-check").json()
+    assert check["flags"] == ["stock_covers"]
+    assert check["why"]["outcome"] == "Flag" and check["why"]["reasons"] == ["Usable stock covers the need"]
+    (listed,) = client.get("/api/demand-lines", params={"source_kind": "manual"}).json()["entries"]
+    assert listed["need_why"] == check["why"]
     assert shop.execute(text("select sum(reserved_qty) from material_request_line")).scalar_one() == D(0)
     forbidden = client.post(
         f"{target}/need-decision",

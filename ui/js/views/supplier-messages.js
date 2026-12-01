@@ -55,12 +55,7 @@ const SupplierMessages = {
   },
 
   when(iso) {
-    if (!iso) return "";
-    const at = new Date(iso);
-    if (Number.isNaN(at.getTime())) return "";
-    return at.toLocaleString(AppConfig.currencyLocale, {
-      day: "numeric", month: "short", hour: "2-digit", minute: "2-digit",
-    });
+    return iso ? UI.dateTime(iso) : "";
   },
 
   /**
@@ -82,13 +77,13 @@ const SupplierMessages = {
   promiseTable(commitments, always = false) {
     if (!commitments.length && !always) return "";
     return `<div style="margin-top:var(--space-4);">
-        <h3 class="card-title" style="font-size:var(--text-sm);">What the supplier promised</h3>
+        <h3 class="card-title" style="font-size:var(--text-sm);">What the Supplier Promised</h3>
         <div class="table-wrap">
           <table class="data-table">
             <thead><tr><th>Line</th><th>Promised date</th><th>Quantity</th><th>Note</th></tr></thead>
             <tbody>${commitments.length ? commitments.map((c) => `<tr>
               <td>${c.po_line_no ? this.esc(c.po_line_no) : "—"}</td>
-              <td>${c.promised_date ? this.esc(formatDate(c.promised_date)) : "—"}</td>
+              <td>${c.promised_date ? this.esc(UI.date(c.promised_date)) : "—"}</td>
               <td class="num">${c.promised_qty !== null && c.promised_qty !== undefined && c.promised_qty !== "" ? this.esc(formatQty(c.promised_qty)) : "—"}</td>
               <td>${c.note ? `“${this.esc(c.note)}”` : ""}</td>
             </tr>`).join("") : '<tr><td colspan="4" class="cell-muted">No date has been promised for this order yet.</td></tr>'}</tbody>
@@ -119,11 +114,11 @@ const SupplierMessages = {
     if (!Auth.can("po.send")) {
       // the card and the promise table stay for every role; the mail list and chase controls do not
       box.innerHTML = `<section class="card" id="supplierMessagesPanel" aria-labelledby="supplierMessagesTitle">
-        <div class="card-head"><div><h2 class="card-title" id="supplierMessagesTitle">Supplier messages</h2>
-          <p class="card-sub">What the supplier wrote, how it was read and what the system did. Nothing is sent without a person.</p></div></div>
+        <div class="card-head"><div><h2 class="card-title" id="supplierMessagesTitle">Supplier Messages</h2>
+          </div></div>
         <div class="card-body">
           ${kind === "orders" ? this.promiseTable(this.orderPromises(ref), true) : ""}
-          <p class="cell-muted" style="margin-top:var(--space-4);">Only buyers read and chase supplier mail.</p>
+          <p class="cell-muted" style="margin-top:var(--space-4);">Available to buyers.</p>
         </div>
       </section>`;
       return;
@@ -163,10 +158,10 @@ const SupplierMessages = {
     const promises = this.promiseTable(commitments);
     const chases = chasers.length
       ? `<div style="margin-top:var(--space-4);">
-          <h3 class="card-title" style="font-size:var(--text-sm);">Reminders sent</h3>
+          <h3 class="card-title" style="font-size:var(--text-sm);">Reminders Sent</h3>
           <ul style="list-style:none;margin:var(--space-2) 0 0;padding:0;">
             ${chasers.map((c) => `<li style="padding:3px 0;font-size:var(--text-sm);color:var(--color-text-secondary);">
-              ${this.esc(this.CHASE[c.kind] || this.words(c.kind) || "Reminder")} · ${c.how === "task" ? "left for a person" : "emailed"}${c.sent_at ? ` · ${this.esc(formatDate(c.sent_at))}` : ""}
+              ${this.esc(this.CHASE[c.kind] || this.words(c.kind) || "Reminder")} · ${c.how === "task" ? "left for a person" : "emailed"}${c.sent_at ? ` · ${this.esc(UI.date(c.sent_at))}` : ""}
             </li>`).join("")}
           </ul>
         </div>`
@@ -175,7 +170,6 @@ const SupplierMessages = {
     const chase = kind === "orders"
       ? `<div style="margin-top:var(--space-4);padding-top:var(--space-3);border-top:1px solid var(--color-border);">
           <button type="button" class="btn btn-secondary btn-sm" id="chaseNow">Chase suppliers now</button>
-          <p class="cell-muted" style="margin:var(--space-2) 0 0;font-size:var(--text-sm);">Sends every reminder due now across your orders.</p>
           <p class="cell-muted" id="chaseNote" role="status" style="margin:var(--space-2) 0 0;"></p>
         </div>`
       : "";
@@ -189,8 +183,7 @@ const SupplierMessages = {
       <section class="card" id="supplierMessagesPanel" aria-labelledby="supplierMessagesTitle">
         <div class="card-head">
           <div>
-            <h2 class="card-title" id="supplierMessagesTitle">Supplier messages</h2>
-            <p class="card-sub">What the supplier wrote, how it was read and what the system did. Nothing is sent without a person.</p>
+            <h2 class="card-title" id="supplierMessagesTitle">Supplier Messages</h2>
           </div>
           ${messages.length ? `<span class="pill pill-count">${this.esc(plural(messages.length, "reply", "replies"))}</span>` : ""}
         </div>
@@ -201,7 +194,7 @@ const SupplierMessages = {
             compact: true,
             icon: "ti-mail",
           })}
-          <p class="cell-muted" style="margin-top:var(--space-4);font-size:var(--text-sm);">Only buyers read and chase supplier mail.</p>
+          <p class="cell-muted" style="margin-top:var(--space-4);font-size:var(--text-sm);">Available to buyers.</p>
           ${promises}
           ${chases}
           ${quoteNote}

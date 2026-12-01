@@ -67,6 +67,10 @@ const Router = {
     const [key, part, record] = path.split("/");
     const params = Object.fromEntries(new URLSearchParams(query));
     const menu = Nav.visible?.find((area) => area.key === key);
+    if (key === "reconciliation" && part === "supplier-statements" && params.tab === "trace") {
+      const trace = menu?.tabs.find((tab) => tab.key === "trace");
+      if (trace) return this.areaContext(menu, trace, record, params);
+    }
     if (key === "service-confirmations" && !menu) return { route: "services", id: record, params };
     const named = menu?.tabs.find((tab) => tab.key === part || !part && tab.key === params.tab);
     if (named && !part) delete params.tab;
@@ -110,6 +114,11 @@ const Router = {
   },
 
   optionalView(route) {
+    if (route === "track") return TrackView;
+    if (route === "plant-stock") return ReadOnlyView.stock();
+    if (route === "plant-inbound") return ReadOnlyView.inbound();
+    if (route === "po-commitments") return ReadOnlyView.commitments();
+    if (route.startsWith("report-") && Object.hasOwn(ReportsView.specs, route.slice(7))) return ReportsView.create(route.slice(7));
     if (route === "automated-report" && typeof AutomatedReportView !== "undefined") return AutomatedReportView;
     if (route === "procurement-overview" && typeof ProcurementOverviewView !== "undefined") return ProcurementOverviewView;
     return null;
@@ -147,6 +156,7 @@ const Router = {
   /** Apply the work-area filter before the existing view draws its counts, rows and actions. */
   filteredExceptions(kinds, params) {
     return Object.create(ExceptionsView, {
+      failedJobs: { value: kinds?.length === 1 && kinds[0] === "job_failed" },
       all: {
         get() { return this.filtered || []; },
         set(rows) { this.filtered = kinds ? rows.filter((row) => kinds.includes(row.kind)) : rows; },
@@ -219,10 +229,10 @@ const Router = {
     container.innerHTML = UI.loadingState(4, "Loading…");
 
     try {
-      await TopBar.businessDate(workspace);
+      TopBar.businessDate(workspace);
       if (this.turn !== turn) return;
       const overview = route === "procurement-overview";
-      const mayReport = Auth.can("rfq.create", "po.create", "po.send") ||
+      const mayReport = Auth.can("admin.settings", "rfq.create", "po.create", "po.send") ||
         Auth.can("po.approve") && WorkViews.keys().some((key) => ["director", "purchase_manager"].includes(key));
       if (restricted || overview && !menu || route === "automated-report" && !menu && !mayReport) {
         container.innerHTML = UI.noAccess({ what: "this work area" });
@@ -254,6 +264,7 @@ const Router = {
       if (this.turn !== turn) return;
       this.selectTab(container, context);
       Nav.renderSections(container, context);
+      if (typeof TrackView !== "undefined") TrackView.attach(container, route, id);
       ExportList.attach(route, id);
       ListSearch.attach(route, id);
       this.applyListFilters(container, context);
@@ -309,7 +320,7 @@ const Router = {
       audit: {
         title: "Audit", url: "/api/admin/audit", needs: "audit.view", more: "/admin/audit", moreLabel: "Open audit search",
         headers: ["Time", "Actor", "Action", "Record", "Reason"],
-        rows: (data) => data.map((r) => [esc(topbarWhen(r.at)), esc([r.actor_type, r.actor_id].filter(Boolean).join(" ")), esc(r.action), esc([r.entity, r.entity_id].filter(Boolean).join(" ")), esc(r.reason || "—")]),
+        rows: (data) => data.map((r) => [UI.dateTime(r.at), esc(UI.actor(r)), esc(r.action), esc([r.entity, r.entity_id].filter(Boolean).join(" ")), esc(r.reason || "—")]),
       },
       "roles-permissions": {
         title: "Roles & Permissions", url: "/api/setup/roles", needs: "admin.users", more: "/admin/setup", moreLabel: "Manage roles in Company setup",
@@ -322,13 +333,13 @@ const Router = {
       "forward-buys": {
         title: "Forward Buys", url: "/api/forward-buys", needs: "po.create price.view sourcing.route_approve",
         headers: ["Requisition", "Item", "Location", "Quantity", "Value", "Status"],
-        rows: (data) => data.forward_buys.map((r) => [link("requisitions", r.request_no), esc(r.item_code), esc(r.location_code), esc(`${formatQty(r.qty)} ${r.uom}`), formatCurrency(r.value), statusBadge(r.status)]),
+        rows: (data) => data.forward_buys.map((r) => [link("requisitions", r.request_no), esc(r.item_code), esc(r.location_code), esc(`${formatQty(r.qty)} ${r.uom}`), UI.money(r.value), statusBadge(r.status)]),
       },
       payments: {
         title: "Payment History", url: "/api/payment-runs", needs: "payment.view payment.approve",
         headers: ["Run", "Run date", "Payments", "Total", "Status"],
         rows: (data) => data.filter((r) => ["paid", "cancelled", "file_generated"].includes(r.status))
-          .map((r) => [link("payments", r.id), formatDate(r.run_date), esc(r.payments), formatCurrency(r.total), PaymentsView.status(r.status)]),
+          .map((r) => [link("payments", r.id), UI.date(r.run_date), esc(r.payments), UI.money(r.total), PaymentsView.status(r.status)]),
       },
     }[route];
     if (!Nav.permits(content.needs)) {

@@ -2,6 +2,7 @@
 
 import json
 from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from uuid import uuid4
 
 import pytest
@@ -222,6 +223,37 @@ def test_company_jobs_repeat_and_autopilot_transition_wakes_the_feed(control_db)
             ).scalar_one()
             == "no_budget"
         )
+
+
+def test_forecast_card_shows_its_evidence_only_to_a_planner_in_the_plant(ai_company):
+    # Given a committed forecast, two scoped planners and a buyer in the forecast's plant
+    db, slug = ai_company
+    _policy(db, "forecast.demand", FORECAST)
+    _history(db)
+    card_id = _forecast(db, slug)["rows"][0]["recommendation_id"]
+    db.commit()  # the HTTP read opens a separate tenant session
+    app = FastAPI()
+    app.include_router(autopilot_ai_api.router)
+    app.dependency_overrides[routing.tenant_context] = lambda: _ctx(slug)
+    client = TestClient(app)
+    path = f"/api/ai/cards/{card_id}"
+
+    # When the planner in the forecast's plant reads the card
+    result = client.get(path)
+    # Then the short why comes from the recorded evidence
+    assert result.status_code == 200, result.text
+    why = result.json()["why"]
+    assert [(label, Decimal(qty)) for label, qty in why["rows"]] == [
+        ("Monthly demand · 2026-08", 80),
+        ("Monthly demand · 2026-09", 100),
+        ("Monthly demand · 2026-10", 120),
+    ]
+    assert "Forecast demand" in why["rule"]
+    # The other plant's planner and the same-plant buyer cannot read the forecast.
+    app.dependency_overrides[routing.tenant_context] = lambda: _ctx(slug, uid=102)
+    assert client.get(path).status_code == 404
+    app.dependency_overrides[routing.tenant_context] = lambda: _ctx(slug, uid=104, role="Buyer")
+    assert client.get(path).status_code == 404
 
 
 def test_recomputed_forecast_card_increments_revision_and_refuses_old_clicks(ai_company):

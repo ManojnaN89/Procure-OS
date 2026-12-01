@@ -21,11 +21,9 @@ const BomsView = {
     container.innerHTML = `
       <div class="page-header page-header-row">
         <div style="min-width:0;">
-          <h1>Bills of material</h1>
-          <p>Every bill of materials the ERP sends, parent by parent: what a make item needs, level by level</p>
+          <h1>Bills of Material</h1>
           <div class="filter-bar" style="margin:var(--space-2) 0 0;">
             <div id="bomSource"></div>
-            ${Master.readOnly("the ERP keeps the bills of materials; nothing is changed on this screen.")}
           </div>
         </div>
       </div>
@@ -164,7 +162,7 @@ const BomsView = {
           </button>
         </td>
         <td>${version === null || version === undefined ? `<span class="cell-muted">&mdash;</span>` : Master.esc(version)}<div class="help">${statusBadge(this.statusOf(row))}</div></td>
-        <td class="nowrap">${this.effectiveOf(row) ? formatDate(this.effectiveOf(row)) : `<span class="cell-muted">&mdash;</span>`}</td>
+        <td class="nowrap">${this.effectiveOf(row) ? UI.date(this.effectiveOf(row)) : `<span class="cell-muted">&mdash;</span>`}</td>
         <td class="nowrap">${plural(this.lineCount(row), "component")}<div class="help">at level 1</div></td>
       </tr>
       <tr id="${detailId}" data-for="${Master.esc(code)}" hidden>
@@ -199,11 +197,10 @@ const BomsView = {
     const version = payload.version === null || payload.version === undefined ? "no version" : `version ${Master.esc(payload.version)}`;
     return `
       <div style="display:flex;gap:var(--space-4);align-items:baseline;flex-wrap:wrap;margin-bottom:var(--space-1);">
-        <span class="cell-muted">${version.charAt(0).toUpperCase() + version.slice(1)} &middot; in force from ${formatDate(payload.effective_from)}</span>
+        <span class="cell-muted">${version.charAt(0).toUpperCase() + version.slice(1)} &middot; in force from ${UI.date(payload.effective_from)}</span>
         <span class="cell-muted">${plural(shape.lines, "line")} over ${plural(shape.levels, "level")}</span>
         <a href="#/items/${encodeURIComponent(code)}" style="margin-left:auto;">Open the item</a>
       </div>
-      <p class="cell-muted" style="margin:0 0 var(--space-2);">Quantity per is what one ${Master.esc(this.nameOf(row) || code)} takes. Scrap % is the allowance MRP adds to it.</p>
       ${Master.bomTable(rows)}`;
   },
 
@@ -272,7 +269,7 @@ const BomsView = {
     const summary = document.getElementById("bomSummary");
     if (summary) {
       summary.textContent = needle
-        ? `${plural(shown, "parent item")} of ${this.rows.length}`
+        ? `${plural(shown, "parent item")} shown · ${this.rows.length} total`
         : plural(this.rows.length, "parent item");
     }
   },

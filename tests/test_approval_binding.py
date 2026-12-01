@@ -225,9 +225,7 @@ def test_a_quantity_back_up_to_the_approved_one_carries_the_approval(store: Sess
 def _ask_price(db: Session, outbox: Outbox, token: str, price: str) -> tuple[int, bool, str]:
     answer(client, outbox.sent, token, {"action": "change", "price_1": price})  # with the code, as a supplier does
     db.rollback()
-    row = db.execute(
-        text("select id, within_tolerance, base_value from po_change where status = 'proposed' order by id desc")
-    ).first()
+    row = db.execute(text("select id, within_tolerance, base_value from po_change order by id desc")).first()
     assert row is not None
     return int(row[0]), bool(row[1]), str(row[2])
 
@@ -259,8 +257,8 @@ def test_price_rises_are_judged_from_the_first_approved_price_and_the_variance_c
     assert (within, base) == (False, "100")
     shown = client.get(f"/api/purchase-orders/{po_no}/supplier-answer", headers=buyer).json()["changes"][0]
     assert (shown["base_value"], shown["rise_pct"]) == ("100", "2.50")
-    referred = client.post(f"/api/supplier-changes/{change}/decide", json={"accept": True}, headers=buyer)
-    assert referred.json()["status"] == "waiting_approval"
+    assert shown["status"] == "waiting_approval" and not shown["can_decide"]
+    assert client.post(f"/api/supplier-changes/{change}/decide", json={"accept": True}, headers=buyer).status_code == 403
     shop.rollback()
     assert shop.execute(text("select value from proposal where action = 'po.supplier_price'")).scalar_one() == D(
         "25.00"

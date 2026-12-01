@@ -31,6 +31,7 @@ KINDS = (
     ("service_entry", "select no from service_entry where no = :n"),
     ("invoice", "select no from invoice where no = :n"),
     ("payment", "select no from payment where no = :n"),
+    ("payment_run", "select no from payment_run where no = :n"),
 )
 STAGES = (
     ("production_order", "Production orders"),
@@ -42,6 +43,7 @@ STAGES = (
     ("service_entry", "Service entries"),
     ("invoice", "Invoices"),
     ("payment", "Payments"),
+    ("payment_run", "Payment runs"),
 )
 
 
@@ -49,13 +51,21 @@ class People:
     """Names for who acted: an organisation person's code (U03) or a login's number."""
 
     def __init__(self, db: Session) -> None:
-        self.names = {str(r[0]): str(r[1]) for r in db.execute(text("select code, name from org_user"))}
+        self.names = {str(code): name for code, name in db.execute(text("select code, name from org_user")) if name}
         self.names.update(
-            {str(r[0]): str(r[1]) for r in db.execute(text("select user_id, display_name from user_profile"))}
+            {str(uid): name for uid, name in db.execute(text("select user_id, display_name from user_profile")) if name}
         )
+        self.display_names = set(self.names.values())
 
     def __call__(self, who: Any) -> str | None:
-        return None if who in (None, "") else self.names.get(str(who), str(who))
+        return None if who in (None, "") else self.names.get(str(who).removeprefix("user:"), str(who))
+
+    def display(self, who: str | None) -> str | None:
+        if who in self.display_names:
+            return who
+        if who and who.casefold().split(":", 1)[0] in {"system", "service", "policy"}:
+            return "System"
+        return None
 
 
 def kind_of(db: Session, no: str) -> str | None:
@@ -89,8 +99,17 @@ def _seeds(db: Session, kind: str, no: str) -> tuple[set[str], set[str]]:
         return set(), _set(db, "select po_no from service_entry where no = :n", n=no)
     if kind == "invoice":
         return set(), _pos_of_invoices(db, {no} | _set(db, "select ref_invoice_no from invoice where no = :n", n=no))
-    invoices = _set(db, "select invoice_no from payment_allocation where payment_no = :n", n=no)
-    return set(), _pos_of_invoices(db, invoices) | _set(db, "select po_no from payment where no = :n", n=no)
+    payments = _payment_seeds(db, kind, no)
+    invoices = _set(db, "select invoice_no from payment_allocation where payment_no = any(:p)", p=list(payments))
+    return set(), _pos_of_invoices(db, invoices) | _set(
+        db, "select po_no from payment where no = any(:p)", p=list(payments)
+    )
+
+
+def _payment_seeds(db: Session, kind: str, no: str) -> set[str]:
+    if kind == "payment_run":
+        return _set(db, "select no from payment where run_no = :n", n=no)
+    return {no} if kind == "payment" else set()
 
 
 def _requests_of_mrs(db: Session, mrs: set[str]) -> set[str]:
@@ -129,18 +148,34 @@ def chain(db: Session, no: str) -> dict[str, Any] | None:
     if kind == "production_order":
         mrs |= _set(db, "select no from material_request where order_no = :n", n=no)
     invoices = _set(db, "select invoice_no from invoice_line where po_no = any(:p)", p=list(pos))
+    if kind == "invoice":
+        invoices.add(no)
+    payment_seeds = _payment_seeds(db, kind, no)
+    invoices |= _set(
+        db, "select invoice_no from payment_allocation where payment_no = any(:p)", p=list(payment_seeds)
+    )
     invoices |= _set(db, "select no from invoice where ref_invoice_no = any(:i)", i=list(invoices))
     items = {
         "production_order": _production_orders(db, mrs, no if kind == "production_order" else None),
         "material_request": _material_requests(db, mrs, who),
         "request": _requests(db, requests, who),
-        "rfq": _rfqs(db, requests, pos, who),
+        "rfq": _rfqs(db, requests, pos, who, no if kind == "rfq" else None),
         "po": _orders(db, pos, who, focus),
         "goods_receipt": _receipts(db, pos, who),
         "service_entry": _service_entries(db, pos, who),
         "invoice": _invoices(db, invoices, who),
-        "payment": _payments(db, invoices, pos, who),
+        "payment": _payments(db, invoices, pos, who, payment_seeds),
     }
+    runs = {r["run_no"] for r in items["payment"]}
+    if kind == "payment_run":
+        runs.add(no)
+    items["payment_run"] = [
+        _item(r["no"], r["run_date"], r["status"], amount=r["total"], who=who(r["approved_by"] or r["proposed_by"]))
+        for r in _rows(
+            db, "select no, run_date, status, total, approved_by, proposed_by from payment_run where no = any(:r) order by no",
+            r=list(runs),
+        )
+    ]
     return {
         "document": no,
         "kind": kind,
@@ -237,7 +272,8 @@ def _material_requests(db: Session, mrs: set[str], who: People) -> list[dict[str
               detail=f"for {r['order_no']}, {count(r['lines'], 'line')}")
         for r in _rows(
             db,
-            "select m.no, m.created_at, m.status, m.created_by, m.order_no, count(l.id) as lines, sum(l.need_qty) as qty "
+            "select m.no, m.created_at, m.status, m.created_by, m.order_no, count(l.id) as lines, "
+            "case when count(l.id) = 1 then max(l.need_qty) end as qty "
             "from material_request m left join material_request_line l on l.mr_no = m.no where m.no = any(:m) "
             "group by m.no order by m.no",
             m=list(mrs),
@@ -248,29 +284,35 @@ def _material_requests(db: Session, mrs: set[str], who: People) -> list[dict[str
 def _requests(db: Session, requests: set[str], who: People) -> list[dict[str, Any]]:
     approved = _approvals(db, "approval_step", "request_no", requests, who)
     return [
-        _item(r["no"], r["created_at"], r["status"], qty=r["qty"], amount=r["total_value"], who=who(r["requester"]),
+        _item(r["no"], r["created_at"], r["status"], qty=r["qty"], amount=r["total_value"],
+              who=who(r["requester"]) or ("System" if r["channel"] == "planning" else None),
               detail=approved.get(r["no"], ""))
         for r in _rows(
             db,
-            "select r.no, r.created_at, r.status, r.total_value, r.requester, sum(l.qty) as qty from request r "
+            "select r.no, r.created_at, r.status, r.total_value, r.channel, "
+            "coalesce(nullif(btrim(r.requester), ''), nullif(btrim(r.owner_code), ''), "
+            "(select nullif(v.made_by, '') from request_version v where v.request_no = r.no "
+            " order by v.version limit 1), nullif(btrim(r.on_behalf_of), '')) as requester, "
+            "case when count(l.line_no) = 1 then max(l.qty) end as qty from request r "
             "left join request_line l on l.request_no = r.no where r.no = any(:r) group by r.no order by r.no",
             r=list(requests),
         )
     ]  # fmt: skip
 
 
-def _rfqs(db: Session, requests: set[str], pos: set[str], who: People) -> list[dict[str, Any]]:
+def _rfqs(db: Session, requests: set[str], pos: set[str], who: People, seed: str | None = None) -> list[dict[str, Any]]:
     out = []
     for r in _rows(
         db,
         "select q.no, coalesce(q.sent_at, q.created_at) as at, q.status, q.buyer, "
         "(select count(*) from rfq_supplier s where s.rfq_no = q.no) as asked, "
         "(select count(distinct supplier_code) from quote where rfq_no = q.no) as quotes, "
-        "(select sum(qty) from rfq_line where rfq_no = q.no) as qty from rfq q where q.no in "
+        "(select case when count(*) = 1 then max(qty) end from rfq_line where rfq_no = q.no) as qty from rfq q where q.no in "
         "(select rfq_no from rfq_line where request_no = any(:r) union select rfq_no from po where no = any(:p)) "
-        "order by q.no",
+        "or q.request_no = any(:r) or q.no = :seed order by q.no",
         r=list(requests),
         p=list(pos),
+        seed=seed,
     ):
         awards = _rows(
             db,
@@ -299,7 +341,7 @@ def _orders(db: Session, pos: set[str], who: People, focus: frozenset[str] | Non
     for r in _rows(
         db,
         "select po.no, po.created_at, po.approved_at, po.status, po.total, po.buyer, po.version, po.touchless, "
-        "coalesce(s.trade_name, s.legal_name) as supplier, sum(l.qty) as qty, "
+        "coalesce(s.trade_name, s.legal_name) as supplier, case when count(l.line_no) = 1 then max(l.qty) end as qty, "
         "count(distinct l.line_no) filter (where l.status <> 'cancelled') as deliveries, "
         "sum(case when l.status = 'cancelled' then 0 else greatest(l.qty - l.received_qty - l.short_closed_qty, 0) end) as to_receive, "
         "sum(greatest(l.received_qty - l.invoiced_qty, 0)) as to_invoice "
@@ -343,16 +385,18 @@ def _receipts(db: Session, pos: set[str], who: People) -> list[dict[str, Any]]:
         p=list(pos),
     )
     return [
-        _item(r["no"], r["accepted_on"] or r["gate_entry_at"], r["status"] if r["status"] == "reversed"
-              else r["inspection_status"], qty=r["accepted"], amount=r["value"], who=who(r["received_by"]),
-              detail=f"for {r['po_no']}; {r['received']} received, {r['rejected']} rejected"
+        _item(r["no"], r["accepted_on"] or r["gate_entry_at"], r["status"],
+              qty=r["accepted"], amount=r["value"], who=who(r["received_by"]),
+              detail=f"for {r['po_no']}"
+              + (f"; {r['received']} received, {r['rejected']} rejected" if r["received"] is not None else "")
               + (f"; reversed on {r['reversed_on']:%d %b %Y}: {r['reversal_reason']}" if r["reversed_on"] else ""),
               sources=serves.get(r["no"]))
         for r in _rows(
             db,
             "select g.no, g.po_no, g.accepted_on, g.gate_entry_at, g.inspection_status, g.received_by, g.status, "
-            "g.reversed_on, g.reversal_reason, sum(l.qty_received) as received, "
-            "sum(coalesce(l.qty_accepted, 0)) as accepted, sum(coalesce(l.qty_rejected, 0)) as rejected, "
+            "g.reversed_on, g.reversal_reason, case when count(*) = 1 then max(l.qty_received) end as received, "
+            "case when count(*) = 1 then max(l.qty_accepted) end as accepted, "
+            "case when count(*) = 1 then max(coalesce(l.qty_rejected, 0)) end as rejected, "
             "sum(round(coalesce(l.qty_accepted, 0) * pl.unit_price, 2)) as value from goods_receipt g "
             "join gr_line l on l.gr_no = g.no join po_line pl on pl.po_no = l.po_no and pl.line_no = l.po_line_no "
             "where g.po_no = any(:p) group by g.no order by g.gate_entry_at, g.no",
@@ -397,7 +441,7 @@ def _invoices(db: Session, invoices: set[str], who: People) -> list[dict[str, An
     for r in _rows(
         db,
         "select i.no, i.type, i.supplier_invoice_no, i.invoice_date, i.status, i.total, i.entered_by, i.due_date, "
-        "i.block_reason, (select sum(qty) from invoice_line where invoice_no = i.no) as qty, "
+        "i.block_reason, (select case when count(*) = 1 then max(qty) end from invoice_line where invoice_no = i.no) as qty, "
         "(select l.outcome from gstr2b_line l join gstr2b_import x on x.id = l.import_id "
         " where l.our_invoice_no = i.no and x.current order by l.id desc limit 1) as gstr2b "
         "from invoice i where i.no = any(:i) order by i.invoice_date, i.no",
@@ -417,7 +461,9 @@ def _invoices(db: Session, invoices: set[str], who: People) -> list[dict[str, An
     return out
 
 
-def _payments(db: Session, invoices: set[str], pos: set[str], who: People) -> list[dict[str, Any]]:
+def _payments(
+    db: Session, invoices: set[str], pos: set[str], who: People, seeds: set[str]
+) -> list[dict[str, Any]]:
     serves = _linked(
         db,
         "select distinct p.no, s.request_no, s.request_line_no from payment p "
@@ -431,16 +477,19 @@ def _payments(db: Session, invoices: set[str], pos: set[str], who: People) -> li
         p=list(pos),
     )
     return [
-        _item(r["no"], r["paid_on"] or r["run_date"], "paid" if r["paid_on"] else r["run_status"], amount=r["amount"],
-              who=who(r["approved_by"]),
+        {**_item(r["no"], r["paid_on"] or r["run_date"], "paid" if r["status"] == "settled" else r["status"], amount=r["amount"],
+              who=who(r["recorded_by"] or r["approved_by"] or r["proposed_by"]),
               detail="; ".join(x for x in (f"{r['type']} in {r['run_no']}", f"bank reference {r['utr']}" if r["utr"] else "") if x),
-              sources=serves.get(r["no"]))
+              sources=serves.get(r["no"])), "run_no": r["run_no"]}
         for r in _rows(
             db,
-            "select p.no, p.type, p.run_no, p.amount, p.utr, p.paid_on, r.run_date, r.status as run_status, r.approved_by "
+            "select p.no, p.type, p.run_no, p.amount, p.utr, p.paid_on, r.run_date, p.status, "
+            "p.recorded_by, r.approved_by, r.proposed_by "
             "from payment p join payment_run r on r.no = p.run_no where p.no in "
-            "(select payment_no from payment_allocation where invoice_no = any(:i)) or p.po_no = any(:p) order by p.no",
+            "(select payment_no from payment_allocation where invoice_no = any(:i)) or p.po_no = any(:p) "
+            "or p.no = any(:seeds) order by p.no",
             i=list(invoices),
             p=list(pos),
+            seeds=list(seeds),
         )
     ]  # fmt: skip

@@ -73,7 +73,7 @@ def make_requests(
     rows = db.execute(
         text(
             "select r.id, r.item_code, r.unit, r.base_qty, r.need_by, r.location_code, r.source_kind, r.basis, "
-            "r.department_code, r.project_code, p.id as order_id, "
+            "r.department_code, r.project_code, r.mrp_run_id, p.id as order_id, "
             "case when r.source_kind = 'mrp' then r.source_doc_no || '/' || r.location_code else r.source_doc_no end "
             "as order_no, "
             "case when r.source_kind = 'mrp' then null when r.source_kind = 'joiner' "
@@ -118,7 +118,7 @@ def make_requests(
                     "prod": head["product_code"],
                     "loc": head["location_code"],
                     "need": head["order_need_by"],
-                    "by": actor.identity,
+                    "by": actor.identity if head["mrp_run_id"] is not None else audit.SYSTEM.identity,
                     "kind": kind,
                     "dep": head["department_code"],
                 },
@@ -486,6 +486,8 @@ def store_check(
     automatic: bool = False,
     trigger: str | None = None,
     only_mr: str | None = None,
+    mr_nos: list[str] | None = None,
+    skip_pending: bool = False,
     now: datetime | None = None,
 ) -> CheckResult:
     """Propose a stock check for the open lines: what the stock can cover, what is held in quarantine or blocked, what
@@ -508,6 +510,8 @@ def store_check(
         trigger=trigger or ("change" if places else ("job" if automatic else "manual")),
         submit=submit,
         only_mr=only_mr,
+        mr_nos=mr_nos,
+        skip_pending=skip_pending,
     )
     if tenant:
         _after_check(db, tenant, result, None if only_mr else places, as_of)
@@ -542,7 +546,7 @@ def check_after(db: Session, tenant: str | None, places: list[reservation.Place]
         return None
     try:
         return store_check(
-            db, audit.SYSTEM, tenant=tenant, places=sorted(set(places)), submit=submit_setting(db), automatic=True
+            db, audit.SYSTEM, tenant=tenant, places=sorted(set(places)), automatic=True
         )
     except Exception:  # noqa: BLE001 - the event already happened; the job checks again tomorrow
         db.rollback()

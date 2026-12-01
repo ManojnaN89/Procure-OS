@@ -39,12 +39,13 @@ def test_the_blocked_tab_lists_each_blocked_invoice_with_its_reason_and_what_to_
     expect(row).to_have_count(1)
     expect(row).to_contain_text(blocked.no)
     expect(row).to_contain_text("Blocked")
-    expect(row).to_contain_text("Price above the order price")  # the reason
-    expect(row.locator(".next-action")).to_contain_text("Ask the supplier for a corrected invoice")  # what to do next
+    why = row.locator(".why-summary")
+    expect(why).to_contain_text("Price mismatch")
+    expect(why).to_contain_text("Ask the supplier for a corrected invoice")
     expect(page.locator("#tableWrap")).not_to_contain_text(clean.no)
     # opening it shows why, with the match result per line
     row.click()
-    expect(page.locator("#appContent")).to_contain_text("Why it is blocked")
+    expect(page.locator("#appContent")).to_contain_text("Payment blocked")
     expect(page.locator("#appContent")).to_contain_text("Price above the order price")
     assert page.problems == []  # type: ignore[attr-defined]
 

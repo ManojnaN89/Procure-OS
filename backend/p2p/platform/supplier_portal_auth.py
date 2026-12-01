@@ -12,12 +12,13 @@ from typing import Annotated, Any, Literal
 import jwt
 from fastapi import Request
 from pydantic import BaseModel, Field, PositiveInt, model_validator
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from p2p.config import get_settings
 from p2p.formulas.calendar import IST, business_now
-from p2p.platform import audit, files, otp, ratelimit, routing, tokens
+from p2p.platform import audit, files, otp, ratelimit, routing, tenants, tokens
+from p2p.platform.control_models import Tenant, TenantDatabase
 from p2p.platform.sod import Actor
 
 AUDIENCE = "supplier_portal"
@@ -137,6 +138,45 @@ def _membership(db: Session, supplier: str, email: str) -> Any:
     ).first()
 
 
+def _identity(company: str | None, supplier: str | None, email: str, ip: str) -> tuple[str, str] | None:
+    """Resolve a single eligible membership without returning its tenant or supplier to an anonymous caller."""
+    company = (company or "").strip().lower()
+    supplier = (supplier or "").strip()
+    if company and supplier:
+        return company, supplier  # the issuer/verifier still checks the live tenant, contact and membership
+    ratelimit.take_portal_discovery(ip)
+    with Session(tenants.control_engine()) as control:
+        # Older tenants can still be live while their databases await migration.
+        query = (
+            select(Tenant.slug)
+            .join(TenantDatabase, TenantDatabase.tenant_id == Tenant.id)
+            .where(Tenant.active, Tenant.state == "live", TenantDatabase.schema_revision >= "0277")
+        )
+        if company:
+            query = query.where(Tenant.slug == company)
+        slugs = list(control.scalars(query))
+    match = None
+    for slug in slugs:
+        with Session(routing.engine_for(slug)) as db:
+            codes = db.execute(
+                text("""
+                    select u.supplier_code from supplier_portal_user u
+                    join supplier_contact c on c.id = u.contact_id and c.supplier_code = u.supplier_code
+                    join supplier s on s.code = u.supplier_code
+                    where u.canonical_email = :email and lower(trim(c.email)) = :email
+                      and u.enabled and s.status = 'active'
+                      and (cast(:supplier as text) = '' or u.supplier_code = :supplier)
+                    limit 2
+                """),
+                {"email": email, "supplier": supplier},
+            ).scalars().all()
+        if len(codes) > 1 or (codes and match is not None):
+            return None  # a buyer's link can disambiguate without revealing the other memberships
+        if codes:
+            match = slug, str(codes[0])
+    return match
+
+
 def _credential_error() -> PortalError:
     return PortalError(401, "invalid_code", "Invalid or expired code")
 
@@ -154,11 +194,14 @@ def _count_auth(
     ratelimit.take_portal(db, buckets, limit, policy.auth_window_seconds, now, audit.SYSTEM, version.revision)
 
 
-def issue_code(tenant: str, supplier_code: str, email: str, *, ip: str, now: datetime) -> Issued:
-    tenant, supplier_code = tenant.strip().lower(), supplier_code.strip()
+def issue_code(tenant: str | None, supplier_code: str | None, email: str, *, ip: str, now: datetime) -> Issued:
+    email = canonical_email(email)
+    identity = _identity(tenant, supplier_code, email, ip)
+    if identity is None:
+        return Issued()
+    tenant, supplier_code = identity
     if routing._tenant_state(tenant) != "live":
         return Issued()
-    email = canonical_email(email)
     with Session(routing.engine_for(tenant)) as db:
         version = policy_for(db, now.astimezone(IST).date())
         _count_auth(db, "issue", supplier_code, email, ip, now, version)
@@ -178,11 +221,14 @@ def issue_code(tenant: str, supplier_code: str, email: str, *, ip: str, now: dat
     return Issued()
 
 
-def verify_code(tenant: str, supplier_code: str, email: str, code: str, *, ip: str, now: datetime) -> PortalSession:
-    tenant, supplier_code = tenant.strip().lower(), supplier_code.strip()
+def verify_code(tenant: str | None, supplier_code: str | None, email: str, code: str, *, ip: str, now: datetime) -> PortalSession:
+    email = canonical_email(email)
+    identity = _identity(tenant, supplier_code, email, ip)
+    if identity is None:
+        raise _credential_error()
+    tenant, supplier_code = identity
     if routing._tenant_state(tenant) != "live":
         raise _credential_error()
-    email = canonical_email(email)
     with Session(routing.engine_for(tenant)) as db:
         version = policy_for(db, now.astimezone(IST).date())
         _count_auth(db, "verify", supplier_code, email, ip, now, version)

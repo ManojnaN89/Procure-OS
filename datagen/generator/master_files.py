@@ -44,7 +44,7 @@ HEADERS = {
     "non_po_rule": "category_code,version,effective_from,enabled,max_value,supporting_doc,note",
     "forward_buy_rule": "category_code,item_code,location_code,version,effective_from,effective_to,enabled,min_gap_pct,min_trend_months,max_cover_months,holding_cost_pct_month,min_net_saving_inr,shelf_life_months,storage_max_qty,note",
     "category": "code,name,parent_code,kind,default_gl,stocked,capex,min_quotes,buyer_user,approval_category,required_attributes,required_supplier_docs,inspection_required,default_tds_section,reverse_charge_default,certificate_required",
-    "item": "code,name,description,category_code,kind,default_gl,brand,base_uom,purchase_uom,pack_size,moq,hsn_sac,gst_rate_before,gst_rate_after,gst_rate_alt_before,gst_rate_alt_after,gst_rate_change_date,gst_rate_confidence,gst_reverse_charge,gst_note,standard_price,abc_class,stocked,capex,inspection_required,serialised,hazardous,default_lead_days,attributes,active,batch_controlled,shelf_life_days",
+    "item": "code,name,description,category_code,kind,default_gl,brand,base_uom,purchase_uom,pack_size,moq,hsn_sac,gst_rate_before,gst_rate_after,gst_rate_alt_before,gst_rate_alt_after,gst_rate_change_date,gst_rate_confidence,gst_reverse_charge,gst_note,standard_price,abc_class,stocked,capex,inspection_required,serialised,hazardous,default_lead_days,attributes,active,batch_controlled,shelf_life_days,make_or_buy",
     "item_location": "item_code,location_code,reorder_policy,reorder_point,safety_stock,min_qty,max_qty,order_qty,service_level_pct,lead_days_override",
     "item_standard_price": "item_code,price,version,effective_from,effective_to,status,reason,created_by",
     "ledger_map": "purpose,gl_code,ledger_name,version,effective_from,effective_to",

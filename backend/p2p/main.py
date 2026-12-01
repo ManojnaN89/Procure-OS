@@ -42,6 +42,7 @@ from p2p.platform.material_api import router as material_router
 from p2p.platform.material_api import store_router
 from p2p.platform.mrp_api import router as mrp_router
 from p2p.platform.mrp_setup_api import router as mrp_setup_router
+from p2p.platform.observation_api import router as observation_router
 from p2p.platform.order_api import router as order_router
 from p2p.platform.payment_api import router as payment_router
 from p2p.platform.period_rfq_api import router as period_rfq_router
@@ -157,6 +158,7 @@ app.include_router(contract_link_router)
 app.include_router(period_rfq_router)
 app.include_router(payment_router)
 app.include_router(reconciliation_router)
+app.include_router(observation_router)
 app.include_router(supplier_agent_router)
 app.include_router(service_entry_router)
 app.include_router(returns_router)

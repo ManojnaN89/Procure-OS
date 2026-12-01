@@ -172,15 +172,19 @@ class Decision(BaseModel):
 
 
 @router.get("/proposals")
-def list_proposals(db: Db, ctx: Ctx, status: str = "pending") -> Rows:
+def list_proposals(db: Db, ctx: Ctx, status: str = "pending", proposal_id: int | None = None) -> Rows:
     """Proposals the caller is allowed to decide (those asking for a permission they hold)."""
-    rows = _rows(
+    mine = _rows(
         db,
         "select id, action, summary, payload, proposed_by_type, proposed_by_id, risk, required_permission, document, value, "
-        "status, created_at, expires_at, decision_note from proposal where status = :s order by id desc limit 200",
+        "status, created_at, expires_at, decision_note from proposal p where status = :s "
+        "and (cast(:id as bigint) is null or p.id = :id) "
+        "and exists (select 1 from user_role ur join role_permission rp on rp.role = ur.role "
+        "where ur.user_id = :user_id and rp.action = p.required_permission) order by id desc limit 200",
         s=status,
+        id=proposal_id,
+        user_id=ctx.user_id,
     )
-    mine = [r for r in rows if permissions.can_anywhere(db, ctx.user_id, r["required_permission"])]
     for r in mine:  # a bank account is never listed in full: only its last four digits (F1)
         if isinstance(r.get("payload"), dict) and r["payload"].get("account_no"):
             r["payload"] = {**r["payload"], "account_no": suppliers.mask(str(r["payload"]["account_no"]))}

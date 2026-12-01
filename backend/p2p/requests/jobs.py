@@ -51,14 +51,12 @@ def _run(ctx: worker.JobContext) -> None:
 
 
 def run_check(db: Session, tenant: str, *, now: datetime | None = None) -> material.CheckResult | None:
-    """The store check of the whole company by the system, when `auto_store_check` is on: stock set aside, shortfall
-    requests made (sent into approval only when `store_check_submit` is on), late-supply cases worked out. Audited once
-    per run with its counts. Returns None when the setting is off."""
+    """Propose the daily stock checks when `auto_store_check` is on. The submission setting is read on confirmation."""
     if settings.value(db, "auto_store_check", "true") != "true":
         return None
     today = now.astimezone(IST).date() if now else business_today()
     result = material.store_check(
-        db, audit.SYSTEM, tenant=tenant, today=today, submit=material.submit_setting(db), automatic=True, now=now
+        db, audit.SYSTEM, tenant=tenant, today=today, automatic=True, now=now, skip_pending=True
     )
     audit.record(
         db, audit.SYSTEM, "store_check.run", "store_check", today.isoformat(),

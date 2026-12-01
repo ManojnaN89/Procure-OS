@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from p2p.agents import invoice_exceptions
 from p2p.approvals import budget
+from p2p.approvals.rules import band_label
 from p2p.approvals.workflow import name_of
 from p2p.formulas.calendar import business_today
 from p2p.formulas.money import format_qty
@@ -88,6 +89,22 @@ def ready_to_invoice(db: Db, ctx: Ctx, supplier: str | None = None) -> list[dict
     ]
 
 
+def _block_why(db: Session, invoice: dict[str, Any]) -> dict[str, str | None] | None:
+    if invoice["status"] != "blocked":
+        return None
+    block = invoice["payment_block"]
+    cause = str(block).replace("_", " ").capitalize()
+    action: str | None
+    if block == "duplicate":
+        action = "Review the original invoice"
+    else:
+        found = invoice_exceptions.diagnose(db, invoice["no"])
+        action = invoice_exceptions.NEXT_ACTION.get(found.fix) if found else None
+        if found:
+            cause = found.cause.replace("_", " ").capitalize()
+    return {"cause": cause, "next_action": action, "detail": invoice["block_reason"]}
+
+
 @router.get("/invoices")
 def list_invoices(db: Db, ctx: Ctx, status: str | None = None, kind: str | None = None) -> list[dict[str, Any]]:
     if not invoices.can_read(db, ctx.user_id):
@@ -105,16 +122,10 @@ def list_invoices(db: Db, ctx: Ctx, status: str | None = None, kind: str | None 
         k=kind,
     )
 
-    def next_action(r: dict[str, Any]) -> str | None:
-        """What to do about a blocked invoice, worked out by the rules (no model): the list is the exceptions screen."""
-        if r["status"] != "blocked":
-            return None
-        found = invoice_exceptions.diagnose(db, r["no"])
-        return invoice_exceptions.NEXT_ACTION.get(found.fix) if found else None
-
     return [
         {
-            "next_action": next_action(r),
+            "next_action": why["next_action"] if (why := _block_why(db, r)) else None,
+            "block_why": why,
             "id": r["no"],
             "type": r["type"],
             "kind": r["kind"],
@@ -219,6 +230,7 @@ def get_invoice(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
         "status": i["status"],
         "block": i["payment_block"],
         "reason": i["block_reason"],
+        "block_why": _block_why(db, i),
         "duplicate_of": i["duplicate_of"],
         "suspect_of": i["suspect_of"],
         "not_duplicate_reason": i["not_duplicate_reason"],
@@ -227,7 +239,11 @@ def get_invoice(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
         "authorised_by": i["authorised_by"],
         "authorised_on": i["authorised_on"].isoformat() if i["authorised_on"] else None,
         "approved_by": i["approved_by"],
-        "approval_rule": {"code": i["approval_rule_code"], "version": i["approval_rule_version"]}
+        "approval_rule": {
+            "code": i["approval_rule_code"],
+            "version": i["approval_rule_version"],
+            "band": band_label(db, "non_po_invoice", i["approval_rule_code"], i["approval_rule_version"]),
+        }  # fmt: skip
         if i["approval_rule_code"]
         else None,
         "over_budget_reason": i["over_budget_reason"],

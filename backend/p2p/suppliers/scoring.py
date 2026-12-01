@@ -98,7 +98,9 @@ class SupplierScore:
         }
 
 
-def histories(db: Session, as_of: date | None = None) -> dict[str, History]:
+def histories(
+    db: Session, as_of: date | None = None, *, start: date | None = None, locations: list[str] | None = None
+) -> dict[str, History]:
     """One pass over the receipts and orders: every supplier's delivery and quality record up to a date."""
     out: dict[str, History] = {}
     cutoff = as_of or date(9999, 12, 31)
@@ -109,9 +111,11 @@ def histories(db: Session, as_of: date | None = None) -> dict[str, History]:
             "from gr_line gl join goods_receipt g on g.no = gl.gr_no join po on po.no = gl.po_no "
             "join po_line l on l.po_no = gl.po_no and l.line_no = gl.po_line_no "
             "where l.promised_date is not null and g.status = 'posted' "
-            "and (g.gate_entry_at at time zone :tz)::date <= :c"
+            "and (g.gate_entry_at at time zone :tz)::date between :f and :c "
+            "and (cast(:locations as text[]) is null or "
+            "(po.ship_to_location = any(:locations) and g.location_code = any(:locations)))"
         ),
-        {"tz": TZ_NAME, "c": cutoff},
+        {"tz": TZ_NAME, "f": start or date.min, "c": cutoff, "locations": locations},
     ):
         h = out.setdefault(supplier, History())
         h.receipts += 1
@@ -122,9 +126,11 @@ def histories(db: Session, as_of: date | None = None) -> dict[str, History]:
             "select po.supplier_code, gl.qty_received, gl.qty_accepted, gl.qty_rejected from gr_line gl "
             "join goods_receipt g on g.no = gl.gr_no join po on po.no = gl.po_no "
             "where gl.qty_accepted is not null and g.status = 'posted' "
-            "and (g.gate_entry_at at time zone :tz)::date <= :c"
+            "and (g.gate_entry_at at time zone :tz)::date between :f and :c "
+            "and (cast(:locations as text[]) is null or "
+            "(po.ship_to_location = any(:locations) and g.location_code = any(:locations)))"
         ),
-        {"tz": TZ_NAME, "c": cutoff},
+        {"tz": TZ_NAME, "f": start or date.min, "c": cutoff, "locations": locations},
     ):
         h = out.setdefault(supplier, History())
         h.receipt_lines += 1
@@ -132,18 +138,23 @@ def histories(db: Session, as_of: date | None = None) -> dict[str, History]:
         h.rejected_qty += D(rejected)
         h.accepted_shares += D(accepted) / D(received) if D(received) > 0 else D(1)
     for (supplier,) in db.execute(
-        text("select supplier_code from po where sent_at is not null and (sent_at at time zone :tz)::date <= :c"),
-        {"tz": TZ_NAME, "c": cutoff},
+        text(
+            "select supplier_code from po where sent_at is not null and (sent_at at time zone :tz)::date between :f and :c "
+            "and (cast(:locations as text[]) is null or ship_to_location = any(:locations))"
+        ),
+        {"tz": TZ_NAME, "f": start or date.min, "c": cutoff, "locations": locations},
     ):
         out.setdefault(supplier, History()).orders += 1
-    for supplier, counted, quick in _ack_versions(db, as_of or business_today()):
+    for supplier, counted, quick in _ack_versions(db, as_of or business_today(), start=start, locations=locations):
         h = out.setdefault(supplier, History())
         h.acks += counted
         h.quick_acks += quick
     return out
 
 
-def _ack_versions(db: Session, as_of: date) -> list[tuple[str, int, int]]:
+def _ack_versions(
+    db: Session, as_of: date, *, start: date | None = None, locations: list[str] | None = None
+) -> list[tuple[str, int, int]]:
     """Acknowledgement timeliness per sent version (8.8.7, OP-21): a version counts when it was acknowledged, or when its
     due day (`supplier_ack_due_days` working days after its sending, delivery place's calendar) passed before a newer
     version replaced it (or before `as_of`); it is quick when acknowledged on or before that day. A version replaced
@@ -156,9 +167,10 @@ def _ack_versions(db: Session, as_of: date) -> list[tuple[str, int, int]]:
             "select p.supplier_code, p.ship_to_location, v.sent_at, v.acknowledged_at, "
             "(select n.made_at from po_version n where n.po_no = v.po_no and n.version = v.version + 1) "
             "from po_version v join po p on p.no = v.po_no where v.sent_at is not null "
-            "and (v.sent_at at time zone :tz)::date <= :c"
+            "and (v.sent_at at time zone :tz)::date between :f and :c "
+            "and (cast(:locations as text[]) is null or p.ship_to_location = any(:locations))"
         ),
-        {"tz": TZ_NAME, "c": as_of},
+        {"tz": TZ_NAME, "f": start or date.min, "c": as_of, "locations": locations},
     ):
         if place not in calendars:
             calendars[place] = reference.calendar_for_location(db, place)

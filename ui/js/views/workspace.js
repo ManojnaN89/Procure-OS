@@ -8,7 +8,7 @@ const WorkspaceView = {
 
   // What the person does with each kind of item: one plain verb per row.
   VERBS: {
-    drafts: "Submit", returned: "Change", requests: "Review", orders: "Review", payment_runs: "Approve", releases: "Review",
+    drafts: "Submit", stock_shortfall_drafts: "Submit", returned: "Change", requests: "Review", orders: "Review", payment_runs: "Approve", releases: "Review",
     suppliers: "Review", variances: "Decide", rfq_sends: "Confirm", to_source: "Find suppliers", to_send: "Send",
     awards: "Decide", contracts_to_activate: "Activate",
     to_acknowledge: "Record", supplier_messages: "Read", to_receive: "Receive", inspections: "Inspect",
@@ -39,7 +39,7 @@ const WorkspaceView = {
     const parts = String(sub || "").split(" · ").map((p) => p.trim()).filter(Boolean);
     const at = parts.findIndex((p) => this.AMOUNT.test(p));
     if (at < 0) return { value: "", note: parts.join(" · ") };
-    const value = formatCurrency(Number(parts[at].replace(/[^\d.]/g, "")));
+    const value = UI.money(Number(parts[at].replace(/[^\d.]/g, "")));
     return { value, note: parts.filter((_, i) => i !== at).join(" · ") };
   },
 
@@ -57,6 +57,7 @@ const WorkspaceView = {
 
   // A supplier reply belongs to the RFQ stage, not to the request-draft stage that shares its key.
   stageOf(section) {
+    if (section.key === "stock_shortfall_drafts") return workStage("drafts");
     return workStage(this.isReply(section) ? "rfq_award" : section.key);
   },
 
@@ -121,7 +122,7 @@ const WorkspaceView = {
       const stage = (line.stages || []).find((s) => s.key === line.stage) || {};
       return `<a class="todo-row" href="${this.href(stage.href || "#/plan-tracker")}">
         <span>${planStageBadge(line.stage, "waiting")} ${this.esc(line.plan_no)} · ${this.esc(line.item_code)}
-          <span class="sub"> · ${this.esc(line.qty)} ${this.esc(line.uom)}, due ${formatDate(line.need_by)} · ${this.esc(line.stage_name)}</span></span>
+          <span class="sub"> · ${this.esc(line.qty)} ${this.esc(line.uom)}, due ${UI.date(line.need_by)} · ${this.esc(line.stage_name)}</span></span>
         <span class="go">Next ›</span></a>`;
     }).join("");
     return `
@@ -137,7 +138,7 @@ const WorkspaceView = {
 
   async mount(container, { heading = true } = {}) {
     if (!container) return;
-    container.innerHTML = `${heading ? `<h2 class="section-title">My work</h2>` : ""}${UI.loadingState(4, "Loading what waits on you…")}`;
+    container.innerHTML = `${heading ? `<h2 class="section-title">My Work</h2>` : ""}${UI.loadingState(4, "Loading what waits on you…")}`;
     try {
       const [w, decisions] = await Promise.all([
         API.getJSON("/api/workspace"),
@@ -221,7 +222,7 @@ const WorkspaceView = {
       const more = open.reduce((n, s) => n + Math.max(0, s.count - s.rows.length), 0);
       const tasks = rows.length ? `
         <div class="cx-section">
-          <div class="cx-section-head"><h2>${viewing ? "Everything in the flow" : "My tasks"}</h2><span class="cx-count">${this.esc(total)}</span><span class="cx-spacer"></span>${w.as_of ? `<span class="cell-muted">Data as of ${this.esc(formatDate(w.as_of))}</span>` : ""}${decisions && Number(decisions.total) > 0 ? `<a class="btn btn-sm" href="#/decisions">All decisions</a>` : ""}</div>
+          <div class="cx-section-head"><h2>${viewing ? "Everything in the flow" : "My tasks"}</h2><span class="cx-count">${this.esc(total)}</span><span class="cx-spacer"></span>${decisions && Number(decisions.total) > 0 ? `<a class="btn btn-sm" href="#/decisions">All decisions</a>` : ""}</div>
           <div class="cx-section-body flush"><table class="cx-table">
             <thead><tr><th>Stage</th><th>Item</th><th class="num">Value</th><th class="num">Waiting</th><th></th></tr></thead>
             <tbody>${taskRows}</tbody></table></div>
@@ -233,7 +234,7 @@ const WorkspaceView = {
         <div class="cx-section">
           <div class="cx-section-head"><h2>Notifications</h2><span class="cx-count">${this.esc(w.alerts.length)}</span><span class="cx-spacer"></span><span class="cell-muted">Nothing here needs a click</span></div>
           <div class="cx-section-body"><ul class="timeline">${w.alerts.map((a) => `<li class="${this.NOTICE_TONES[a.severity] || ""}">
-            <div class="tl-head"><div><span class="badge ${this.SEVERITY[a.severity] || ""}">${this.esc(a.severity)}</span> <a class="tl-who" href="${this.href(a.link)}">${this.esc(a.title)}</a></div><time class="cell-muted" datetime="${this.esc(a.since)}">${this.esc(formatDate(a.since))}</time></div>
+            <div class="tl-head"><div><span class="badge ${this.SEVERITY[a.severity] || ""}">${this.esc(a.severity)}</span> <a class="tl-who" href="${this.href(a.link)}">${this.esc(a.title)}</a></div><time class="cell-muted" datetime="${this.esc(a.since)}">${this.esc(UI.date(a.since))}</time></div>
             <div class="tl-meta">${this.esc(a.detail)}</div>
           </li>`).join("")}</ul></div>
         </div>` : "";
@@ -271,7 +272,7 @@ const WorkspaceView = {
         await this.mount(container, { heading });
       }));
     } catch (error) {
-      if (document.body.contains(container)) container.innerHTML = `${heading ? `<h2 class="section-title">My work</h2>` : ""}${error && error.status === 403 ? UI.noAccess({ what: "your work", error }) : UI.errorState({ title: "Your work could not load", text: "Reload the page; if it still fails, tell your administrator." })}`;
+      if (document.body.contains(container)) container.innerHTML = `${heading ? `<h2 class="section-title">My Work</h2>` : ""}${error && error.status === 403 ? UI.noAccess({ what: "your work", error }) : UI.errorState({ title: "Your work could not load", text: "Reload the page; if it still fails, tell your administrator." })}`;
     }
   },
 };
@@ -283,8 +284,7 @@ const WorkspacePage = {
     const roles = typeof Nav !== "undefined" ? Nav.roles() : me.role ? [me.role] : [];
     container.innerHTML = `
       <div class="page-header">
-        <h1>My work</h1>
-        <p>Everything waiting on you${me.display_name ? `, ${escapeHtml(me.display_name)}` : ""}${roles.length ? `, as ${escapeHtml(roles.join(", "))}` : ""}. Each row says which step of the purchase it is at.</p>
+        <h1>My Work</h1>
       </div>
       <div id="myWorkPane"></div>`;
     return WorkspaceView.mount(document.getElementById("myWorkPane"), { heading: false });

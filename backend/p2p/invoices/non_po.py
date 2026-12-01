@@ -664,7 +664,11 @@ def steps(db: Session, no: str) -> list[dict[str, Any]]:
             "acted_by": name_of(db, r["acted_by"]) if r["acted_by"] else None,
             "acted_at": r["acted_at"].isoformat() if r["acted_at"] else None,
             "comment": r["comment"],
-            "rule": {"code": r["rule_code"], "version": r["rule_version"]},
+            "rule": {
+                "code": r["rule_code"],
+                "version": r["rule_version"],
+                "band": rules.band_label(db, "non_po_invoice", r["rule_code"], r["rule_version"]),
+            },
         }
         for r in db.execute(
             text("select * from invoice_approval_step where invoice_no = :n order by step"), {"n": no}

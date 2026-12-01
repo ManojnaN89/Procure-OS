@@ -4,7 +4,8 @@ Orders the pipeline made are sent with their signed link. The plan's worked exam
 and the bearing supplier (here: the supplier of the first order) asks to move a line to 6 Dec, the buyer accepts, and
 the order is version 2 with the new date and the requester is told. Price changes at the tolerance edge (the largest
 two-decimal price within `supplier_price_pct` of the dataset, worked out with exact fractions, and one paisa above): the
-first is the buyer's, the second waits for the person the dataset's price variance rule names, found from the raw rule
+first is the buyer's with Autopilot off. Under the 1 Dec 2026 decision for step 8, the second goes directly to the
+price approver found from the raw rule
 and approver role, and only that person can accept it. A decline cancels the order and the line goes back to the buyer;
 nothing orders it again by itself. A part dispatch leaves exactly the rest to ship. Links reused, expired, altered, for
 another supplier's order or signed for another purpose are refused. Delivery reminders are walked day by day over a
@@ -28,11 +29,11 @@ from lib import Outcome, rows
 from sqlalchemy import text
 
 ID = "E42"
-TITLE = "Supplier confirmation: the link works once, every change is the buyer's, a new version tells the requester"
+TITLE = "Supplier confirmation: the link works once, changes go to the right approver, a new version tells the requester"
 REQUIREMENT = (
     "Plan step 8, P1-36: accept, decline or ask for a change from a signed link that works once (or by email); each change "
-    "goes to the buyer old value to new; an accepted date, quantity or price makes a new version and tells the requester; "
-    "a price above tolerance needs the purchase manager; a decline goes back to the buyer to source again; dispatch notes "
+    "that needs approval records the old and new values; an accepted date, quantity or price makes a new version and tells the requester; "
+    "a price above tolerance goes directly to the purchase manager (owner decision, 1 Dec 2026); a decline goes back to the buyer to source again; dispatch notes "
     "for the store; reminders before the promised date and after it while nothing has arrived, on the business calendar, "
     "each once. Done when a date change makes PO version 2 and tells the requester"
 )
@@ -252,7 +253,7 @@ def run(ctx: lib.Ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
         new = outside if above else inside
         post(tokens[po_no], action="change", price_1=str(new))
         ch = one_change(po_no)
-        first = client.post(f"/api/supplier-changes/{ch['id']}/decide", json={"accept": True}, headers=buyer).json()
+        first = client.post(f"/api/supplier-changes/{ch['id']}/decide", json={"accept": True}, headers=buyer)
         if above:
             others = [c for c in world.org_logins if c != approver]
             wrong = client.post(
@@ -261,13 +262,16 @@ def run(ctx: lib.Ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
             right = client.post(
                 f"/api/supplier-changes/{ch['id']}/decide", json={"accept": True}, headers=world.org_headers(approver)
             )
-            if first.get("status") != "waiting_approval" or wrong.status_code != 403 or right.status_code != 200:
+            if (
+                ch.get("status") != "waiting_approval" or first.status_code != 403
+                or wrong.status_code != 403 or right.status_code != 200
+            ):
                 out.find(
                     "high",
                     f"{new} on {old} (above {pct}%): {first}, another approver {wrong.status_code}, {approver} {right.status_code}",
                 )
-        elif first.get("status") != "accepted":
-            out.find("high", f"{new} on {old} (within {pct}%) was not the buyer's to accept: {first}")
+        elif first.status_code != 200 or first.json().get("status") != "accepted":
+            out.find("high", f"{new} on {old} (within {pct}%): buyer got {first.status_code} {first.text[:160]}")
         db.rollback()
         got = db.execute(
             text("select unit_price, taxable from po_line where po_no = :n and line_no = 1"), {"n": po_no}

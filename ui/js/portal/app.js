@@ -29,8 +29,8 @@ const PortalApp = {
       document.title = "Sign in · Supplier Portal";
       PortalSignIn.render(page, message);
     } else {
-      let [route, id] = (location.hash.slice(2) || "rfqs").split("/");
-      if (!["rfqs", "orders", "payments", "details"].includes(route)) route = "rfqs";
+      let [route, id] = (location.hash.slice(2) || "dashboard").split("/");
+      if (!["dashboard", "rfqs", "orders", "payments", "details"].includes(route)) route = "dashboard";
       try { id = id ? decodeURIComponent(id) : ""; } catch { id = ""; }
       this.nav.querySelectorAll("a").forEach((link) => {
         if (link.hash === `#/${route}`) {
@@ -38,6 +38,7 @@ const PortalApp = {
           document.title = `${link.textContent} · Supplier Portal`;
         } else link.removeAttribute("aria-current");
       });
+      if (route === "dashboard") PortalDashboard.render(page, id);
       if (route === "rfqs") PortalRFQs.render(page, id);
       if (route === "orders") PortalOrders.render(page, id);
       if (route === "payments") PortalAccount.payments(page);

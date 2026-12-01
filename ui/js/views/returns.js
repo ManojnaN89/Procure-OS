@@ -18,8 +18,7 @@ const ReturnsView = {
     const seeClaims = Auth.can("invoice.view", "po.create");
     container.innerHTML = `
       <div class="page-header page-header-row">
-        <div><h1>Quality hold and returns</h1>
-          <p>What is held from use, what came above an order, what went back to the supplier, and what was claimed back.</p></div>
+        <div><h1>Quality Holds and Supplier Returns</h1></div>
       </div>
       <div id="returnBody">${UI.loadingState(4, "Loading quality holds and returns…")}</div>`;
     const withheld = (what) => ({ rows: null, reason: `${what} is not open to your role` });
@@ -58,7 +57,7 @@ const ReturnsView = {
   /** The one line under a capped list, used by every tab so the tables keep the same shape. */
   limitNote(rows) {
     return rows.length === 500
-      ? `<div class="card-foot cell-muted">Showing the first 500. Use the search or a view to narrow it.</div>`
+      ? `<div class="card-foot cell-muted">First 500 records</div>`
       : "";
   },
 
@@ -89,12 +88,12 @@ const ReturnsView = {
           <td class="u-nowrap">${ReceivingView.qualityPill(hold.quality)}</td>
           <td class="num">${this.esc(formatQty(hold.qty))}</td><td class="num">${this.esc(formatQty(hold.left_qty))}</td>
           <td>${this.esc(hold.reason)}</td>
-          <td>${hold.gr_no ? `<a class="doc-no u-nowrap" href="#/receiving/${encodeURIComponent(hold.gr_no)}">${this.esc(hold.gr_no)}</a> <span class="u-nowrap">line ${this.esc(hold.gr_line_no)}</span>` : `${this.esc(this.SOURCES[hold.source] || hold.source)}${hold.reference ? ` <span class="doc-no u-nowrap">${this.esc(hold.reference)}</span>` : ""}`}<div class="cell-muted">${formatDate(hold.held_at)}${hold.gr_no && hold.reference ? ` · ${this.esc(hold.reference)}` : ""}</div></td>
+          <td>${hold.gr_no ? `<a class="doc-no u-nowrap" href="#/receiving/${encodeURIComponent(hold.gr_no)}">${this.esc(hold.gr_no)}</a> <span class="u-nowrap">line ${this.esc(hold.gr_line_no)}</span>` : `${this.esc(this.SOURCES[hold.source] || hold.source)}${hold.reference ? ` <span class="doc-no u-nowrap">${this.esc(hold.reference)}</span>` : ""}`}<div class="cell-muted">${UI.date(hold.held_at)}${hold.gr_no && hold.reference ? ` · ${this.esc(hold.reference)}` : ""}</div></td>
         </tr>`).join("")
       : `<tr><td colspan="8" class="cell-muted">${this.esc(result.reason || "No stock is held")}</td></tr>`;
     return `<section class="card">
-      <div class="card-head"><div><h2 class="card-title">Open quality holds</h2>
-        <p class="card-sub">${plural(rows.length, "hold", "holds")} · select one to return, scrap, release or block it</p></div></div>
+      <div class="card-head"><div><h2 class="card-title">Open Quality Holds</h2>
+        <p class="card-sub">${plural(rows.length, "hold")}</p></div></div>
       <div class="table-wrap"><table class="data-table">
         <thead><tr><th></th><th>Item</th><th>Location</th><th>Quality</th><th class="num">Held</th><th class="num">Left</th><th>Reason</th><th>From</th></tr></thead>
         <tbody>${body}</tbody>
@@ -201,8 +200,8 @@ const ReturnsView = {
         <td><a class="doc-no" href="#/purchase-orders/${encodeURIComponent(row.po_no)}">${this.esc(row.po_no)}</a></td><td><a class="doc-no" href="#/receiving/${encodeURIComponent(row.gr_no)}">${this.esc(row.gr_no)}</a></td>
         <td>${this.esc(row.supplier)}</td><td>${statusBadge(row.status)}</td></tr>`).join("")
       : `<tr><td colspan="7" class="cell-muted">${this.esc(result.reason || "No goods above an order are waiting")}</td></tr>`;
-    return `<section class="card"><div class="card-head"><div><h2 class="card-title">Above the order</h2>
-      <p class="card-sub">${plural(waiting.length, "lot", "lots")} waiting · select one to accept by revision or send back</p></div></div>
+    return `<section class="card"><div class="card-head"><div><h2 class="card-title">Above the Order</h2>
+      <p class="card-sub">${plural(waiting.length, "lot")} waiting</p></div></div>
       <div class="table-wrap"><table class="data-table"><thead><tr><th></th><th>Item</th><th class="num">Quantity</th><th>Order</th><th>Receipt</th><th>Supplier</th><th>Status</th></tr></thead>
       <tbody>${body}</tbody></table></div>
       ${this.limitNote(result.rows || [])}
@@ -263,7 +262,7 @@ const ReturnsView = {
           this.note(box, "excessNote", result.data.detail || "That decision was refused.");
           return;
         }
-        UI.toast(accept ? `Revision proposed for ${result.data.approver}.` : `Return ${result.data.return_no} drafted.`, "success");
+        UI.toast(accept ? `Revision proposed for ${UI.person(result.data.approver, result.data.approver_name, "the approver")}.` : `Return ${result.data.return_no} drafted.`, "success");
         this.refresh("excess");
       });
     });
@@ -274,10 +273,10 @@ const ReturnsView = {
     const body = rows.length
       ? rows.map((row) => `<tr><td><a class="doc-no" href="#/returns/${encodeURIComponent(row.no)}">${this.esc(row.no)}</a><div class="cell-muted">${this.esc(this.SOURCES[row.source] || row.source)}</div></td>
         <td>${this.esc(row.supplier)}<div class="cell-muted doc-no">${this.esc(row.supplier_code)}</div></td><td>${ReceivingView.place(row.location)}</td>
-        <td class="num">${this.esc(formatQty(row.qty))}</td><td>${this.esc(row.reason)}</td><td>${statusBadge(row.status)}</td><td>${row.dispatched_on ? formatDate(row.dispatched_on) : "—"}</td></tr>`).join("")
+        <td class="num">${this.esc(formatQty(row.qty))}</td><td>${this.esc(row.reason)}</td><td>${statusBadge(row.status)}</td><td>${row.dispatched_on ? UI.date(row.dispatched_on) : "—"}</td></tr>`).join("")
       : `<tr><td colspan="7" class="cell-muted">${this.esc(result.reason || "No supplier returns yet")}</td></tr>`;
-    return `<section class="card"><div class="card-head"><div><h2 class="card-title">Supplier returns</h2>
-      <p class="card-sub">${plural(rows.length, "return", "returns")} · the store dispatches a draft, the buyer records replacements</p></div></div>
+    return `<section class="card"><div class="card-head"><div><h2 class="card-title">Supplier Returns</h2>
+      <p class="card-sub">${plural(rows.length, "return")}</p></div></div>
       <div class="table-wrap"><table class="data-table"><thead><tr><th>Return</th><th>Supplier</th><th>Location</th><th class="num">Quantity</th><th>Reason</th><th>Status</th><th>Dispatched</th></tr></thead>
       <tbody>${body}</tbody></table></div>
       ${this.limitNote(rows)}
@@ -289,11 +288,11 @@ const ReturnsView = {
     const body = rows.length
       ? rows.map((row) => `<tr><td><span class="doc-no">${this.esc(row.no)}</span><div class="cell-muted">from <a class="doc-no" href="#/returns/${encodeURIComponent(row.return_no)}">${this.esc(row.return_no)}</a></div></td>
         <td>${this.esc(row.supplier)}</td><td><a class="doc-no" href="#/purchase-orders/${encodeURIComponent(row.po_no)}">${this.esc(row.po_no)}</a> line ${this.esc(row.line)}</td>
-        <td class="num">${this.esc(formatQty(row.qty))}</td><td class="num">${formatMoney(row.taxable)}</td><td class="num">${formatMoney(row.igst)}</td><td class="num">${formatMoney(row.cgst)}</td><td class="num">${formatMoney(row.sgst)}</td>
-        <td class="num">${formatMoney(row.total)}</td><td>${statusBadge(row.status)}${row.debit_note_no ? `<div class="cell-muted doc-no">${this.esc(row.debit_note_no)}</div>` : ""}</td></tr>`).join("")
+        <td class="num">${this.esc(formatQty(row.qty))}</td><td class="num">${UI.money(row.taxable, true)}</td><td class="num">${UI.money(row.igst, true)}</td><td class="num">${UI.money(row.cgst, true)}</td><td class="num">${UI.money(row.sgst, true)}</td>
+        <td class="num">${UI.money(row.total, true)}</td><td>${statusBadge(row.status)}${row.debit_note_no ? `<div class="cell-muted doc-no">${this.esc(row.debit_note_no)}</div>` : ""}</td></tr>`).join("")
       : `<tr><td colspan="10" class="cell-muted">${this.esc(result.reason || "No recovery claims")}</td></tr>`;
-    return `<section class="card"><div class="card-head"><div><h2 class="card-title">Recovery claims</h2>
-      <p class="card-sub">${plural(rows.length, "claim", "claims")} · what a counted return claims back from the supplier</p></div></div>
+    return `<section class="card"><div class="card-head"><div><h2 class="card-title">Recovery Claims</h2>
+      <p class="card-sub">${plural(rows.length, "claim")}</p></div></div>
       <div class="table-wrap"><table class="data-table"><thead><tr><th>Claim</th><th>Supplier</th><th>Order</th><th class="num">Quantity</th><th class="num">Taxable</th><th class="num">IGST</th><th class="num">CGST</th><th class="num">SGST</th><th class="num">Total</th><th>Status</th></tr></thead>
       <tbody>${body}</tbody></table></div>
       ${this.limitNote(rows)}
@@ -332,9 +331,9 @@ const ReturnsView = {
       ["Supplier", `${this.esc(detail.supplier)} <span class="cell-muted doc-no">${this.esc(detail.supplier_code)}</span>`],
       [Labels.term("location"), `${this.esc(detail.location_name || detail.location)} <span class="cell-muted doc-no">${this.esc(detail.location)}</span>`],
       ["Reason", this.esc(detail.reason)],
-      ["Created by", this.esc(detail.created_by)],
-      ["Dispatched by", this.esc(detail.dispatched_by || "not dispatched")],
-      ["Dispatched on", detail.dispatched_on ? formatDate(detail.dispatched_on) : "—"],
+      ["Created by", this.esc(UI.person(detail.created_by, detail.created_by_name))],
+      ["Dispatched by", this.esc(UI.person(detail.dispatched_by, detail.dispatched_by_name, detail.dispatched_by ? "—" : "Not dispatched"))],
+      ["Dispatched on", detail.dispatched_on ? UI.date(detail.dispatched_on) : "—"],
       ["Challan", this.esc(detail.challan || "none")],
       ["Vehicle", this.esc(detail.vehicle || "none")],
     ];
@@ -342,18 +341,18 @@ const ReturnsView = {
       <h1><span class="doc-no">${this.esc(detail.no)}</span> <span class="cell-muted">· ${this.esc(detail.supplier)}</span></h1>
       <p>${statusBadge(detail.status)} · ${this.esc(detail.reason)}</p></div></div>
       ${UI.stageStrip({ stages: [
-        { name: "Draft return", meta: detail.created_by, state: "done" },
-        { name: "Sent to supplier", meta: detail.dispatched_on ? formatDate(detail.dispatched_on) : "not dispatched", state: detail.status === "draft" ? "current" : detail.status === "cancelled" ? "blocked" : "done" },
+        { name: "Draft return", meta: UI.person(detail.created_by, detail.created_by_name), state: "done" },
+        { name: "Sent to supplier", meta: detail.dispatched_on ? UI.date(detail.dispatched_on) : "not dispatched", state: detail.status === "draft" ? "current" : detail.status === "cancelled" ? "blocked" : "done" },
         { name: "Replacement decision", meta: detail.lines.some((line) => line.outcome) ? "recorded" : detail.status === "dispatched" ? "waiting for buyer" : "not ready", state: detail.status === "dispatched" ? detail.lines.every((line) => line.outcome || !line.po_no) ? "done" : "waiting" : "todo" },
       ], note: detail.status === "draft" ? "The store dispatches the return with its challan and vehicle." : detail.status === "dispatched" ? "The buyer records whether each counted line is replaced." : "This return is closed.", label: `Where return ${detail.no} is` })}
       <div class="doc-layout"><div class="doc-main">
         ${this.detailDecisionBar(detail)}
         <div id="returnDispatchConfirm" hidden></div>
         <div id="returnNote" class="field-error" role="alert"></div>
-        <section class="card"><div class="card-head"><div><h2 class="card-title">Return lines</h2><p class="card-sub">The lot, serials, counted quantity and replacement outcome recorded by the API</p></div></div>
+        <section class="card"><div class="card-head"><div><h2 class="card-title">Return Lines</h2></div></div>
           <div class="table-wrap"><table class="data-table"><thead><tr><th>Item</th><th class="num">Quantity</th><th>Quality</th><th>Receipt / order</th><th>Lot / serials</th><th>Outcome</th><th>Claim</th></tr></thead>
           <tbody>${detail.lines.map((line) => this.detailLine(detail, line)).join("")}</tbody></table></div></section>
-      </div><div class="doc-side"><section class="card"><div class="card-head"><div><h2 class="card-title">Return facts</h2></div></div><div class="card-body">${UI.facts(facts)}</div></section></div></div>`;
+      </div><div class="doc-side"><section class="card"><div class="card-head"><div><h2 class="card-title">Return Facts</h2></div></div><div class="card-body">${UI.facts(facts)}</div></section></div></div>`;
   },
 
   detailLine(detail, line) {
@@ -363,7 +362,7 @@ const ReturnsView = {
       : pending
         ? `<div class="cell-muted text-xs">Only a buyer records the replacement</div>`
         : this.esc(line.outcome ? line.outcome.replace(/_/g, " ") : "not decided");
-    const lot = line.lot ? `${this.esc(line.lot.batch_no)}${line.lot.expiry_date ? ` · expires ${formatDate(line.lot.expiry_date)}` : ""}<div class="cell-muted">${this.esc(line.lot.status)} · ${this.esc(formatQty(line.lot.on_hand))} ${this.esc(line.lot.uom || "")} usable</div>` : "No batch recorded";
+    const lot = line.lot ? `${this.esc(line.lot.batch_no)}${line.lot.expiry_date ? ` · expires ${UI.date(line.lot.expiry_date)}` : ""}<div class="cell-muted">${this.esc(line.lot.status)} · ${this.esc(formatQty(line.lot.on_hand))} ${this.esc(line.lot.uom || "")} usable</div>` : "No batch recorded";
     return `<tr><td>${this.esc(line.name)}<div class="cell-muted doc-no">${this.esc(line.item_code)}</div></td>
       <td>${this.esc(formatQty(line.qty))} ${this.esc(line.uom || "")}${line.counted ? `<div class="cell-muted">counted return</div>` : ""}</td><td>${this.esc(line.quality)}</td>
       <td>${line.gr_no ? `<a class="doc-no" href="#/receiving/${encodeURIComponent(line.gr_no)}">${this.esc(line.gr_no)}</a>` : this.esc(line.unordered_no || "manual hold")}${line.po_no ? `<div><a class="doc-no" href="#/purchase-orders/${encodeURIComponent(line.po_no)}">${this.esc(line.po_no)}</a> line ${this.esc(line.po_line_no)}</div>` : ""}</td>

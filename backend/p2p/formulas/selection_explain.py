@@ -1,0 +1,233 @@
+"""Explain the selection already made by the ranking and eligibility rules."""
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import date, timedelta
+from decimal import Decimal
+from typing import TypedDict
+
+from p2p.formulas import selection as sel
+from p2p.formulas.money import format_inr, format_qty, round_money
+from p2p.formulas.words import count
+
+
+@dataclass(frozen=True)
+class QuoteFacts:
+    candidate: sel.Candidate
+    name: str
+    quote: str
+    gst: Decimal
+    landed: Decimal
+    net_price: Decimal
+    payment: str
+    payment_days: int
+    status: str
+    rank: int | None = None
+    parts: dict[str, Decimal] | None = None
+    on_time: str | None = None
+    accepted: str | None = None
+    partial: bool = False
+    dropped: tuple[str, ...] = ()
+    document_flags: tuple[str, ...] = ()
+    price_questions: tuple[str, ...] = ()
+
+
+class QuoteComparison(TypedDict):
+    supplier_code: str
+    name: str
+    quote: str
+    rank: int | None
+    cost: str
+    landed: str
+    gst: str
+    gst_credit: str
+    delivery: str
+    vendor_score: str | None
+    on_time: str | None
+    accepted: str | None
+    payment: str
+    status: str
+    score: str | None
+    partial: bool
+    recommended: bool
+    risks: list[str]
+    dropped: list[str]
+
+
+class Explanation(TypedDict):
+    rule: str
+    method: str
+    input_credit: bool
+    as_of: str
+    need_by: str | None
+    recommended: list[str]
+    reasons: list[str]
+    trade_offs: list[str]
+    offers: list[QuoteComparison]
+
+
+def _amount(value: Decimal) -> str:
+    return format_inr(round_money(value)).removesuffix(".00")
+
+
+def _delivery(offer: QuoteFacts, on: date, need_by: date | None) -> str:
+    days = offer.candidate.delivery_days
+    if days is None:
+        return "Delivery date unquoted"
+    if need_by is None:
+        return f"Delivers in {count(days, 'day')} · no need-by date"
+    delta = (on + timedelta(days=days) - need_by).days
+    if not delta:
+        return "Delivers on need-by date"
+    return f"Delivers {count(abs(delta), 'day')} {'after' if delta > 0 else 'before'} need-by"
+
+
+def _premium(price: Decimal, reference: Decimal | None, label: str) -> list[str]:
+    if reference is None:
+        return []
+    gap = round_money(price - reference)
+    return [f"{_amount(gap)} per unit above {label} ({_amount(reference)})"] if gap > 0 else []
+
+
+def _weighted_reasons(winner: QuoteFacts, runner: QuoteFacts, rule: sel.SelectionRule) -> list[str]:
+    """Positive contributions to the winner's margin, using the actual weighted score inputs."""
+    weights = rule.weights
+    factors = (
+        ("price", weights.price, "Lower total cost"),
+        (
+            "delivery",
+            weights.delivery,
+            "Stronger delivery history"
+            if winner.on_time is None
+            else f"Stronger delivery history · {format_qty(winner.on_time)}% on time",
+        ),
+        (
+            "quality",
+            weights.quality,
+            "Stronger quality history"
+            if winner.accepted is None
+            else f"Stronger quality history · {format_qty(winner.accepted)}% accepted",
+        ),
+        ("payment_terms", weights.payment_terms, f"Longer payment terms · {count(winner.payment_days, 'day')}"),
+    )
+    advantages = [
+        (weight * ((winner.parts or {}).get(key, Decimal(0)) - (runner.parts or {}).get(key, Decimal(0))), label)
+        for key, weight, label in factors
+    ]
+    return [label for margin, label in sorted(advantages, key=lambda item: -item[0]) if margin > 0]
+
+
+def _reasons(winner: QuoteFacts, runner: QuoteFacts | None, rule: sel.SelectionRule, delivery: str) -> list[str]:
+    a = winner.candidate
+    if runner is None:
+        lead = "Only eligible full-quantity quote"
+        factors = [f"Total cost · {_amount(a.cost)}"]
+    elif rule.method == "weighted":
+        tied = a.score == runner.candidate.score
+        lead = f"{'Joint top' if tied else 'Top'} weighted score · {a.score}/100"
+        factors = [] if tied else _weighted_reasons(winner, runner, rule)
+    else:
+        gap = runner.candidate.cost - a.cost
+        lead = (
+            f"Lowest total cost · {_amount(gap)} below next"
+            if gap > 0
+            else f"Joint lowest total cost · {_amount(a.cost)}"
+        )
+        factors = []
+    if runner and (tie := sel.tie_reason([a, runner.candidate], rule)):
+        factors.insert(0, "Tie-break · " + tie.split("decided by ", 1)[1])
+    supporting = [delivery] if a.delivery_days is not None else []
+    if winner.on_time is not None:
+        supporting.append(f"{format_qty(winner.on_time)}% on time · recorded receipts")
+    elif winner.accepted is not None:
+        supporting.append(f"{format_qty(winner.accepted)}% accepted · recorded receipts")
+    return [lead, *factors, *supporting][:3]
+
+
+def _trade_off(winner: QuoteFacts, other: QuoteFacts, delivery: str, label: str) -> str:
+    gap = other.candidate.cost - winner.candidate.cost
+    price = f"{_amount(abs(gap))} {'cheaper' if gap < 0 else 'more'}" if gap else "Same total cost"
+    facts = [price, delivery]
+    if other.dropped:
+        facts.extend(other.dropped)
+    else:
+        if other.payment_days != winner.payment_days:
+            facts.append(other.payment)
+        if other.candidate.score is not None:
+            facts.append(f"Weighted score {other.candidate.score}/100")
+    return f"{label} · {other.name} ({other.quote}) · " + " · ".join(facts)
+
+
+def explain(
+    offers: Sequence[QuoteFacts],
+    rule: sel.SelectionRule,
+    *,
+    as_of: date,
+    need_by: date | None,
+    input_credit: bool,
+    recommended: Sequence[str],
+    decision: str,
+    last_paid: Decimal | None = None,
+    market: Decimal | None = None,
+) -> Explanation:
+    """Use the ranked offers in their existing order. Supplemental price evidence never affects ranking."""
+    delivery = {o.quote: _delivery(o, as_of, need_by) for o in offers}
+    eligible = [o for o in offers if not o.partial and not o.dropped and o.rank is not None]
+    winner = next((o for o in eligible if list(recommended) == [o.candidate.supplier_code]), None)
+    reasons, trade_offs = [decision], []
+    if winner is not None:
+        runner = next((o for o in eligible if o is not winner), None)
+        reasons = _reasons(winner, runner, rule, delivery[winner.quote])
+        if runner is not None:
+            trade_offs.append(_trade_off(winner, runner, delivery[runner.quote], "Next eligible"))
+        cheapest = min(eligible, key=lambda o: o.candidate.cost)
+        if cheapest is not runner and cheapest.candidate.cost < winner.candidate.cost:
+            trade_offs.append(_trade_off(winner, cheapest, delivery[cheapest.quote], "Lowest-cost eligible"))
+        cheaper = min(
+            (o for o in offers if o.dropped and not o.partial and o.candidate.cost < winner.candidate.cost),
+            key=lambda o: o.candidate.cost,
+            default=None,
+        )
+        if cheaper is not None:
+            trade_offs.append(_trade_off(winner, cheaper, delivery[cheaper.quote], "Dropped"))
+    return {
+        "rule": rule.label,
+        "method": rule.method,
+        "input_credit": input_credit,
+        "as_of": as_of.isoformat(),
+        "need_by": need_by.isoformat() if need_by else None,
+        "recommended": list(recommended),
+        "reasons": reasons,
+        "trade_offs": trade_offs,
+        "offers": [
+            {
+                "supplier_code": o.candidate.supplier_code,
+                "name": o.name,
+                "quote": o.quote,
+                "rank": o.rank,
+                "cost": str(o.candidate.cost),
+                "landed": str(o.landed),
+                "gst": str(o.gst),
+                "gst_credit": "No GST charged"
+                if not o.gst
+                else ("Input credit applied" if input_credit else "GST included in cost"),
+                "delivery": delivery[o.quote],
+                "vendor_score": str(o.candidate.vendor_score) if o.status == "active" else None,
+                "on_time": o.on_time,
+                "accepted": o.accepted,
+                "payment": o.payment,
+                "status": o.status,
+                "score": str(o.candidate.score) if o.candidate.score is not None else None,
+                "partial": o.partial,
+                "recommended": o.candidate.supplier_code in recommended,
+                "risks": [
+                    *o.document_flags,
+                    *(f"Price {flag}" for flag in o.price_questions),
+                    *_premium(o.net_price, last_paid, "last paid"),
+                    *_premium(o.net_price, market, "market benchmark"),
+                ],
+                "dropped": list(o.dropped),
+            }
+            for o in offers
+        ],
+    }

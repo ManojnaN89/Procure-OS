@@ -439,12 +439,14 @@
       const rows = data.results.filter((row) => row.outcome !== "matched");
       for (const row of missing) {
         if (row.date.slice(0, 7) === period && !known.has(row.invoice)) {
-          rows.push({ our_invoice_no: row.invoice, doc_date: row.date, outcome: "only_books", reason: "Invoice absent from GSTR-2B" });
+          rows.push({ our_invoice_no: row.invoice, doc_date: row.date, supplier_gstin: row.supplier_gstin,
+            outcome: "only_books", reason: "Invoice absent from GSTR-2B" });
         }
       }
-      return rows.map((row) => ({ ...row, gstin: entry.gstin, importId: entry.id }));
+      return rows.map((row) => ({ ...row, buyerGstin: entry.gstin, importId: entry.id }));
     }) : [(await get(query("/api/gst/not-in-2b", { as_of: today }))).map((row) => ({
-      our_invoice_no: row.invoice, doc_date: row.date, gstin: row.gstin, outcome: "only_books",
+      our_invoice_no: row.invoice, doc_date: row.date, supplier_gstin: row.supplier_gstin,
+      buyerGstin: row.gstin, outcome: "only_books",
     }))];
     return {
       title: "GSTR-2B Exceptions",
@@ -452,11 +454,11 @@
       controls: periods.length > 1 ? `<div class="dash-header-form">${select("GST period", "gstPeriod", periods.map((value) => [value, monthText(value)]), period)}</div>` : "",
       none: period ? "No exceptions in this tax period" : "No book invoices awaiting comparison",
       rows: exceptions.flat().sort((a, b) => byDate(a.doc_date, b.doc_date) || byID(a.our_invoice_no || a.doc_no, b.our_invoice_no || b.doc_no)).map((row) => ({
-        record: row.our_invoice_no || row.doc_no, item: describe(row.gstin, monthText(period || row.doc_date.slice(0, 7))),
+        record: row.our_invoice_no || row.doc_no, item: describe(row.supplier_gstin, monthText(period || row.doc_date.slice(0, 7))),
         badge: GST_OUTCOMES[row.outcome] || words(row.outcome), tone: period ? "warning" : "info",
         reason: row.reason || (!period ? "Awaiting GSTR-2B upload" : ""),
         owner: "Accounts payable", since: row.doc_date, contextOnly: !period,
-        params: { importId: row.importId, gstin: row.gstin, outcome: row.outcome, invoice: row.our_invoice_no || row.doc_no },
+        params: { importId: row.importId, gstin: row.buyerGstin, outcome: row.outcome, invoice: row.our_invoice_no || row.doc_no },
         action: "Review match",
       })),
     };
