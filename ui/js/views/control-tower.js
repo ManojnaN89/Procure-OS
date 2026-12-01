@@ -26,10 +26,15 @@ const ControlTowerView = {
     duplicates_avoided: "Duplicates stopped",
   },
 
-  async render(container) {
+  async render(container, { workSection } = {}) {
     this.location = "";
     this.drillStage = "";
     const budgets = typeof Auth !== "undefined" && Auth.can("budget.view");
+    const sections = [
+      { key: "stages", label: "Where cases stand", html: `<div id="ctBody">${UI.loadingState(6, "Loading the control tower…")}</div>` },
+      { key: "quality", label: "Quality of the flow", html: `<div id="ctQuality">${UI.loadingState(4, "Loading the quality figures…")}</div>` },
+      { key: "budgets", label: "Budgets", html: `<div id="ctBudgets">${budgets ? UI.loadingState(3, "Loading the budgets…") : UI.callout("info", "", "<p>Only Finance and the budget owner see the budgets.</p>")}</div>` },
+    ];
     container.innerHTML = `
       <div class="page-header page-header-row">
         <div>
@@ -37,22 +42,17 @@ const ControlTowerView = {
           <p>Read only: where every case stands, how long it has waited in working days, and the figures behind the flow.</p>
         </div>
         <div class="page-actions">
-          <label class="field u-w-input-lg">
+          ${!workSection || workSection === "stages" ? `<label class="field u-w-input-lg">
             <span class="sr-only">${UI.label("location", "Place")}</span>
             <select id="ctLocation" aria-label="Filter by place"><option value="">All places</option></select>
-          </label>
+          </label>` : ""}
           <a class="btn" href="#/exceptions"><i class="ti ti-alert-triangle" aria-hidden="true"></i>Exceptions</a>
         </div>
       </div>
       <div id="ctKpis">${UI.loadingState(4, "Loading the key figures…")}</div>
-      ${UI.tabs("ctTabs", [
-        { key: "stages", label: "Where cases stand", html: `<div id="ctBody">${UI.loadingState(6, "Loading the control tower…")}</div>` },
-        { key: "quality", label: "Quality of the flow", html: `<div id="ctQuality">${UI.loadingState(4, "Loading the quality figures…")}</div>` },
-        // the tab is the same for every role; a role without budget.view is told who the budgets are for
-        { key: "budgets", label: "Budgets", html: `<div id="ctBudgets">${budgets ? UI.loadingState(3, "Loading the budgets…") : UI.callout("info", "", "<p>Only Finance and the budget owner see the budgets.</p>")}</div>` },
-      ], "stages")}`;
+      ${workSection ? sections.find(({ key }) => key === workSection).html : UI.tabs("ctTabs", sections, "stages")}`;
 
-    document.getElementById("ctLocation").addEventListener("change", (e) => {
+    document.getElementById("ctLocation")?.addEventListener("change", (e) => {
       this.location = e.target.value;
       this.closeDrill();
       this.loadTower(false);

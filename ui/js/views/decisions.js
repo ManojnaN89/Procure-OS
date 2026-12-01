@@ -73,7 +73,7 @@ const DecisionsView = {
     }
     const wrap = document.getElementById("decWrap");
     if (!wrap) return; // the person has already gone to another page
-    this.items = (data.items || []).slice().sort((x, y) => (Number(y.age_days) || 0) - (Number(x.age_days) || 0));
+    this.items = this.inboxItems(data.items || []).sort((x, y) => (Number(y.age_days) || 0) - (Number(x.age_days) || 0));
     this.selected = this.items[0] || null;
     if (!this.items.length) {
       wrap.innerHTML = `<div class="card">${UI.emptyState({
@@ -85,7 +85,7 @@ const DecisionsView = {
       return;
     }
 
-    const total = data.total || this.items.length;
+    const total = this.items.length;
     const late = this.items.filter((i) => Number(i.age_days) >= 4).length;
     const oldest = this.items[0];
     const oldestWords = Number(oldest.age_days) > 0 ? `the oldest has waited ${this.ageWords(oldest.age_days)}` : "all arrived today";
@@ -117,6 +117,16 @@ const DecisionsView = {
       if (first) this.select(Number(first.dataset.idx));
     }));
     this.select(0);
+  },
+
+  inboxItems(items) {
+    const byRecord = new Map();
+    for (const item of items) {
+      // The named period award opens the RFQ where its backing proposal is decided.
+      if (item.kind === "rfq.award_approve") continue;
+      byRecord.set(`${item.kind}:${item.record}`, item);
+    }
+    return [...byRecord.values()];
   },
 
   /** One tab per label the person reads (two kinds with the same label share a tab), largest first. */

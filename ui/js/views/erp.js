@@ -98,6 +98,7 @@ const ErpView = {
 
   async render(container, params) {
     this.runId = params && params.id ? String(params.id) : null;
+    this.workSection = params?.workSection;
     this.connections = [];
     this.connection = null;
     this.runs = [];
@@ -107,7 +108,7 @@ const ErpView = {
     this.conversions = [];
     this.refs = [];
     this.postings = [];
-    this.tab = "onboarding";
+    this.tab = this.workSection || "onboarding";
     this.connector = null;
     this.testResult = null;
     this.syncNote = "";
@@ -229,11 +230,15 @@ const ErpView = {
       ? `<button type="button" class="btn" id="erpTest"><i class="ti ti-plug-connected" aria-hidden="true"></i>Test connection</button>
          <button type="button" class="btn btn-primary" id="erpSync"><i class="ti ti-refresh" aria-hidden="true"></i>Sync now</button>`
       : "";
-    box.innerHTML = `${this.testResultHtml()}${this.syncNote}${UI.tabs("erpTabs", [
+    const sections = [
       { key: "onboarding", label: "Onboarding", html: this.onboardingPanel() },
       { key: "integrations", label: "Integrations", html: this.integrationsPanel() },
       { key: "master-data", label: "Master data", html: this.masterDataPanel() },
-    ], this.tab || "onboarding")}`;
+    ];
+    const content = this.workSection
+      ? sections.find(({ key }) => key === this.workSection).html
+      : UI.tabs("erpTabs", sections, this.tab);
+    box.innerHTML = `${this.testResultHtml()}${this.syncNote}${content}`;
     this.wireList();
     this.wireMasterData();
   },
@@ -1243,8 +1248,11 @@ python -m p2p.cli erp connect &lt;company&gt; --kind simulated --dataset DIR</pr
     });
     const toMaster = document.getElementById("erpToMaster");
     if (toMaster) toMaster.addEventListener("click", () => {
-      this.tab = "master-data";
-      UI.showTab("erpTabs", this.tab);
+      if (this.workSection) Router.go("integrations/erp", { tab: "master-data" });
+      else {
+        this.tab = "master-data";
+        UI.showTab("erpTabs", this.tab);
+      }
     });
     const test = document.getElementById("erpTest");
     if (test) test.addEventListener("click", () => this.testConnection());

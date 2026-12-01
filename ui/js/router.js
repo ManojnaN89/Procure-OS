@@ -72,11 +72,24 @@ const Router = {
     if (named && !part) delete params.tab;
     if (named || (menu && !part && !Object.hasOwn(this.routes, key))) {
       const tab = named || menu.tabs[0];
-      return { route: tab.route, id: record, params, menu, tab, workArea: true };
+      return this.areaContext(menu, tab, record, params);
     }
 
     // Old links continue to address the underlying view, with its new menu and tab highlighted.
     const areas = Nav.visible || [];
+    if (!part) {
+      const route = key === "payments" && params.tab === "bank" ? "reconciliation" : key;
+      const sectionLinks = areas.flatMap((area) => area.tabs
+        .filter((tab) => tab.route === route && tab.section)
+        .map((tab) => ({ area, tab })));
+      const defaults = { reconciliation: "grni", payments: "runs", close: "orders", "control-tower": "stages", settings: "mine" };
+      const section = params.tab || defaults[key];
+      const link = sectionLinks.find(({ tab }) => tab.section === section)
+        || sectionLinks.find(({ area, tab }) => Nav.sectionsFor(area, tab).some(([name]) => name === section))
+        || (!params.tab && sectionLinks[0]);
+      if (link) return this.areaContext(link.area, link.tab, undefined, { ...params, tab: section });
+      if (sectionLinks.length) return { route: key, params };
+    }
     const destinations = {
       "my-work": "dashboard", "control-tower": "procurement-overview",
     };
@@ -89,6 +102,11 @@ const Router = {
     const declared = Nav.menus.find((area) => area.key === key);
     const restricted = declared && (declared.tabs.some(([name]) => name === part) || (!menu && !Object.hasOwn(this.routes, key)));
     return { route: key, id: part, params, menu: matching, tab, restricted, workArea: false };
+  },
+
+  areaContext(menu, tab, id, params) {
+    const section = Nav.sectionsFor(menu, tab).some(([key]) => key === params.tab) ? params.tab : tab.section;
+    return { route: tab.route, id, params, menu, tab, section, workArea: true };
   },
 
   optionalView(route) {
@@ -152,15 +170,18 @@ const Router = {
 
   /** Visit the same list with its normal controls set to the chosen tab. */
   selectTab(container, context) {
-    const { menu, tab, route, id, params, workArea } = context;
+    const { menu, tab, route, id, params, workArea, section } = context;
     if (!workArea && !params.tab) return;
     const heading = container.querySelector("h1");
-    if (heading && workArea && !id && !tab.term) heading.textContent = tab.label;
+    if (heading && workArea && !id && !tab.term) {
+      const subpage = section !== tab.section && tab.sections?.find(([key]) => key === section);
+      heading.textContent = subpage ? subpage[1] : tab.label;
+    }
     const select = (control) => {
       if (control && control.getAttribute("aria-selected") !== "true") control.click();
     };
     if (workArea && tab.control) select(container.querySelector(tab.control));
-    if (params.tab) {
+    if (params.tab && !section) {
       const controls = [...container.querySelectorAll('button[data-tab], a[data-tab], #invFilter button[data-s]')];
       const key = route === "invoices" && params.tab === "match" ? "to_check" : params.tab;
       select(controls.find((button) => (button.dataset.tab || button.dataset.s) === key));
@@ -217,7 +238,7 @@ const Router = {
 
       const view = this.currentView = this.viewFor(context);
       if (view) {
-        await view.render(container, { ...params, ...(id ? { id } : {}) });
+        await view.render(container, { ...params, ...(id ? { id } : {}), workSection: context.section });
       } else if (["audit", "roles-permissions", "forward-buys"].includes(route) || route === "payments" && tab?.key === "history") {
         await this.renderRegister(container, route);
       } else if (["automated-report", "procurement-overview", "demand-forecast"].includes(route)) {
@@ -232,6 +253,7 @@ const Router = {
       }
       if (this.turn !== turn) return;
       this.selectTab(container, context);
+      Nav.renderSections(container, context);
       ExportList.attach(route, id);
       ListSearch.attach(route, id);
       this.applyListFilters(container, context);
@@ -245,7 +267,7 @@ const Router = {
     }
   },
 
-  applyListFilters(container, { route, id, params, tab }) {
+  applyListFilters(container, { route, id, params, section }) {
     const fill = (selector, value, event = "change") => {
       if (value == null) return false;
       const control = container.querySelector(selector);
@@ -267,7 +289,7 @@ const Router = {
       const input = [...container.querySelectorAll('input[name="holdChoice"]')].find((row) => row.value === params.hold);
       if (input) { input.click(); input.scrollIntoView({ block: "nearest" }); }
     }
-    if (route === "payments" && !id && tab?.key === "due") {
+    if (route === "payments" && !id && section === "due") {
       fill("#runDate", params.on);
       fill("#runWindow", params.window);
       if (params.on || params.window || params.filter) container.querySelector("#previewRun")?.click();

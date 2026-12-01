@@ -51,25 +51,25 @@ const PaymentsView = {
     return escapeHtml((labels[key] || {}).plural || fallback);
   },
 
-  async render(container, params) {
-    if (!this.canRead()) {
+  async render(container, { id, workSection } = {}) {
+    if (!this.canRead() && !(workSection === "tds" && Auth.can("tds.confirm"))) {
       container.innerHTML = UI.errorState({ title: "Payments are not available to your role", text: "Ask an administrator for payment access if you need to plan or approve a run." });
       return;
     }
-    if (params && params.id) return this.renderRun(container, params.id);
-    return this.renderList(container);
+    if (id) return this.renderRun(container, id);
+    return this.renderList(container, workSection);
   },
 
   // ------------------------------------------------------------------ the list page
 
-  async renderList(container) {
+  async renderList(container, workSection) {
     // The card is the same for every role; only the form inside it is for a person who may propose a run.
     const mayPropose = this.canPropose();
     container.innerHTML = `
       <div class="page-header page-header-row">
         <div><h1>${this.pluralLabel("payment", "Payments")}</h1><p>What is due, the approval chain for a run, the bank file and the bank's own settlement.</p></div>
       </div>
-      ${UI.card({
+      ${!workSection || workSection === "due" ? UI.card({
         title: "Plan a payment run",
         sub: "Small suppliers are considered first. The server checks every invoice, advance, tax row and bank account again before approval and before the file is made.",
         body: mayPropose ? `<form id="runPlanForm" class="form-grid">
@@ -81,14 +81,14 @@ const PaymentsView = {
           <div id="planNote" class="field-error text-sm" role="status" style="grid-column:1/-1;"></div>
         </form>
         <div id="duePreview"></div>` : UI.callout("info", "Read only", "<p>Only Finance or the purchase manager can make a payment run.</p>"),
-      })}
-      <div class="tabs" id="paymentTabs" role="tablist" aria-label="Payment views">
+      }) : ""}
+      ${workSection ? "" : `<div class="tabs" id="paymentTabs" role="tablist" aria-label="Payment views">
         <button type="button" class="tab active" role="tab" aria-selected="true" data-tab="runs">Runs</button>
         <button type="button" class="tab" role="tab" aria-selected="false" data-tab="tds">TDS to confirm</button>
         <button type="button" class="tab" role="tab" aria-selected="false" data-tab="advances">Advances</button>
         <button type="button" class="tab" role="tab" aria-selected="false" data-tab="bank">Bank lines</button>
-      </div>
-      <div id="paymentBody">${UI.loadingState(4, "Loading payment runs")}</div>`;
+      </div>`}
+      ${workSection === "due" ? "" : `<div id="paymentBody">${UI.loadingState(4, "Loading payment runs")}</div>`}`;
     const previewButton = document.getElementById("previewRun");
     if (previewButton) previewButton.addEventListener("click", () => this.preview());
     const planForm = document.getElementById("runPlanForm");
@@ -112,16 +112,16 @@ const PaymentsView = {
       } catch { note.textContent = "The run could not be planned. Check your connection and try again."; }
       finally { button.textContent = "Send the run for approval"; if (document.body.contains(button)) button.disabled = false; }
     });
+    const draw = { runs: () => this.listRuns(), tds: () => this.tds(container), advances: () => this.advances(container), bank: () => this.bankLines(container) };
     document.querySelectorAll("#paymentTabs .tab").forEach((button) => button.addEventListener("click", () => {
       document.querySelectorAll("#paymentTabs .tab").forEach((tab) => {
         const active = tab === button;
         tab.classList.toggle("active", active);
         tab.setAttribute("aria-selected", String(active));
       });
-      const draw = { runs: () => this.listRuns(), tds: () => this.tds(container), advances: () => this.advances(container), bank: () => this.bankLines(container) };
       draw[button.dataset.tab]();
     }));
-    await this.listRuns();
+    if (workSection !== "due") await draw[workSection || "runs"]();
   },
 
   // ------------------------------------------------------------------ the plan preview: three bands

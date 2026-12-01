@@ -12,9 +12,36 @@ const SettingsView = {
     return typeof Auth !== "undefined" && typeof Auth.can === "function" && Auth.can(permission);
   },
 
-  async render(container) {
+  async render(container, { workSection } = {}) {
     await Labels.load();
     const admin = this.may("admin.settings");
+    const sections = [
+      {
+        key: "mine",
+        label: "My settings",
+        html: `<div style="display:grid;gap:var(--space-4);">
+          <div id="settingsAdminLinks"></div>
+          ${admin
+            ? '<section class="card" id="settingsForm"><div class="card-body">' + UI.loadingState(5, "Loading app settings…") + "</div></section>"
+            : UI.callout("info", "App settings are read only", "An administrator changes app preferences. Company controls are in the Admin app.")}
+        </div>`,
+      },
+      {
+        key: "deputy",
+        label: "Deputy while away",
+        html: '<section class="card" id="deputyPanel"><div class="card-body">' + UI.loadingState(3, "Loading deputy cover…") + "</div></section>",
+      },
+      {
+        key: "company",
+        label: "Company",
+        html: `<div id="companyControls">${UI.loadingState(4, "Loading company controls…")}</div>`,
+      },
+      {
+        key: "automation",
+        label: "Automation",
+        html: `<div id="settingsAutomation">${UI.loadingState(6, "Loading automation controls…")}</div>`,
+      },
+    ];
     container.innerHTML = `
       <div class="page-header page-header-row">
         <div>
@@ -22,41 +49,15 @@ const SettingsView = {
           <p>Personal preferences and deputy cover here. Company policies and automation are read-only summaries; their forms live once in the Admin app.</p>
         </div>
       </div>
-      ${UI.tabs("settingsTabs", [
-        {
-          key: "mine",
-          label: "My settings",
-          html: `<div style="display:grid;gap:var(--space-4);">
-            <div id="settingsAdminLinks"></div>
-            ${admin
-              ? '<section class="card" id="settingsForm"><div class="card-body">' + UI.loadingState(5, "Loading app settings…") + "</div></section>"
-              : UI.callout("info", "App settings are read only", "An administrator changes app preferences. Company controls are in the Admin app.")}
-          </div>`,
-        },
-        {
-          key: "deputy",
-          label: "Deputy while away",
-          html: '<section class="card" id="deputyPanel"><div class="card-body">' + UI.loadingState(3, "Loading deputy cover…") + "</div></section>",
-        },
-        {
-          key: "company",
-          label: "Company",
-          html: `<div id="companyControls">${UI.loadingState(4, "Loading company controls…")}</div>`,
-        },
-        {
-          key: "automation",
-          label: "Automation",
-          html: `<div id="settingsAutomation">${UI.loadingState(6, "Loading automation controls…")}</div>`,
-        },
-      ], "mine")}
+      ${workSection ? sections.find(({ key }) => key === workSection).html : UI.tabs("settingsTabs", sections, "mine")}
     `;
     this.wireTabs();
     this.adminLinks(document.getElementById("settingsAdminLinks"));
     await Promise.allSettled([
-      admin ? this.load() : Promise.resolve(),
-      this.loadCompanyControls(),
-      this.loadAutomationControls(),
-      this.loadDeputies(),
+      admin && (!workSection || workSection === "mine") ? this.load() : null,
+      !workSection || workSection === "company" ? this.loadCompanyControls() : null,
+      !workSection || workSection === "automation" ? this.loadAutomationControls() : null,
+      !workSection || workSection === "deputy" ? this.loadDeputies() : null,
     ]);
   },
 

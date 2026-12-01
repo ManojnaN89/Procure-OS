@@ -70,32 +70,44 @@ const Nav = {
       ["invoices", "Invoices"],
     ] },
     { key: "reconciliation", label: "Reconciliation", icon: "scale", roles: ["ap", "finance"], tabs: [
-      ["grni", "GRNI Reconciliation", "reconciliation", { roles: ["ap"], needs: "invoice.view", control: "#recTab-grni" }],
-      ["bank", "Bank Lines", "reconciliation", { roles: ["finance"], needs: "payment.view payment.propose", control: "#recTab-bank" }],
-      ["supplier-statements", "Supplier Statements", "reconciliation", { control: "#recTab-statements" }],
-      ["gstr2b", "GSTR-2B Reconciliation", "close", { roles: ["ap"], needs: "gst.reconcile", control: "#closeTab-gst" }],
+      ["grni", "GRNI Reconciliation", "reconciliation", { roles: ["ap"], needs: "invoice.view", section: "grni" }],
+      ["bank", "Bank Lines", "reconciliation", { roles: ["finance"], needs: "payment.view payment.propose", section: "bank" }],
+      ["supplier-statements", "Supplier Statements", "reconciliation", { section: "statements", sections: [
+        ["statements", "Supplier Statements"], ["trace", "Order trace"], ["msme", "Small suppliers"], ["grni", "Received not invoiced"],
+      ] }],
+      ["gstr2b", "GSTR-2B Reconciliation", "close", { roles: ["ap"], needs: "gst.reconcile", section: "gst" }],
     ] },
     { key: "payments", label: "Payments", icon: "credit-card", roles: ["finance"], tabs: [
-      ["due", "Due", "payments", { needs: "payment.propose" }],
-      ["runs", "Runs", "payments"],
-      ["advances", "Advances", "payments", { control: '#paymentTabs [data-tab="advances"]' }],
+      ["due", "Due", "payments", { needs: "payment.propose tds.confirm", section: "due", sections: [
+        ["due", "Plan a payment run"], ["tds", "TDS to confirm"],
+      ] }],
+      ["runs", "Runs", "payments", { section: "runs" }],
+      ["advances", "Advances", "payments", { section: "advances" }],
       ["history", "History", "payments"],
       ["bank-verification", "Bank Verification", "vendors", { needs: "supplier.verify_bank" }],
     ] },
     { key: "budgets-period-close", label: "Budgets & Period Close", icon: "lock-square", roles: ["finance"], tabs: [
-      ["budgets", "Budgets", "control-tower", { needs: "budget.view budget.manage", control: '[data-tabs="ctTabs"][data-tab="budgets"]' }],
-      ["period-close", "Period Close", "close", { needs: "budget.manage payment.view", control: "#closeTab-month" }],
-      ["order-closure", "Order Closure", "close", { control: "#closeTab-orders" }],
+      ["budgets", "Budgets", "control-tower", { needs: "budget.view budget.manage", section: "budgets", sections: [
+        ["budgets", "Budget position"], ["stages", "Where cases stand"], ["quality", "Quality of the flow"],
+      ] }],
+      ["period-close", "Period Close", "close", { needs: "budget.manage payment.view", section: "month", sections: [
+        ["month", "Month-end close"], ["prices", "Price variance and savings"],
+      ] }],
+      ["order-closure", "Order Closure", "close", { section: "orders" }],
     ] },
     { key: "configuration", label: "Configuration", icon: "settings", roles: ["admin"], tabs: [
-      ["settings", "Company Settings", "settings", { control: '[data-tabs="settingsTabs"][data-tab="company"]' }],
+      ["settings", "Company Settings", "settings", { section: "company", sections: [
+        ["company", "Company controls"], ["mine", "My settings"], ["deputy", "Deputy while away"],
+      ] }],
       ["setup", "Setup & Readiness"],
       ["roles-permissions", "Roles & Permissions", "roles-permissions", { needs: "admin.users" }],
-      ["automation", "Automation", "settings", { control: '[data-tabs="settingsTabs"][data-tab="automation"]' }],
+      ["automation", "Automation", "settings", { section: "automation" }],
       ["help", "Help Centre"],
     ] },
     { key: "integrations", label: "Integrations", icon: "plug", roles: ["admin"], tabs: [
-      ["erp", "ERP"], ...MASTER_TABS,
+      ["erp", "ERP", "erp", { section: "onboarding", sections: [
+        ["onboarding", "Onboarding"], ["integrations", "Connection and sync"], ["master-data", "ERP master data"],
+      ] }], ...MASTER_TABS,
     ] },
     { key: "audit-jobs", label: "Audit & Jobs", icon: "history", roles: ["admin"], tabs: [
       ["audit", "Audit", "audit", { needs: "audit.view" }],
@@ -165,6 +177,25 @@ const Nav = {
   href(menu, tab, id = "") {
     const path = menu === tab.key && menu === tab.route ? menu : `${menu}/${tab.key}`;
     return `#/${path}${id ? `/${id}` : ""}`;
+  },
+
+  sectionsFor(menu, tab) {
+    return (tab.sections || []).filter(([section]) =>
+      !menu.tabs.some((other) => other !== tab && other.route === tab.route && other.section === section));
+  },
+
+  renderSections(container, { menu, tab, section, params, id }) {
+    if (!section || id) return;
+    const sections = this.sectionsFor(menu, tab);
+    if (sections.length < 2) return;
+    const label = document.createElement("label");
+    label.className = "field u-mb-3 u-w-input-lg";
+    label.innerHTML = `View<select>${sections.map(([key, text]) =>
+      `<option value="${escapeHtml(key)}"${section === key ? " selected" : ""}>${escapeHtml(text)}</option>`).join("")}</select>`;
+    label.querySelector("select").addEventListener("change", (event) => {
+      Router.go(this.href(menu.key, tab), { ...params, tab: event.target.value });
+    });
+    container.querySelector(".page-header")?.after(label);
   },
 
   build() {

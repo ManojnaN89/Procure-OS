@@ -300,8 +300,7 @@ a.topbar-place:hover { background: var(--color-hover); color: var(--color-text);
 #appContent[data-work-tab="goods-receipt-inbound"] #receiptsWrap,
 #appContent[data-work-tab="goods-receipt-inbound"] .card:has(> #receiptsWrap),
 #appContent[data-work-tab="goods-receipt-receipts"]:has(#receiptsWrap) #waitingWrap,
-#appContent[data-work-tab^="quality-inspection-"]:has(#receiptsWrap) #waitingWrap,
-#appContent[data-work-tab="payments-due"] :is(#paymentTabs, #paymentBody) { display: none; }
+#appContent[data-work-tab^="quality-inspection-"]:has(#receiptsWrap) #waitingWrap { display: none; }
 
 /* Page header: title, one line of description, and the page's actions on the right */
 .page-header { margin-bottom: var(--space-4); }

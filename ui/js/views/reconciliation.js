@@ -151,13 +151,13 @@ const ReconciliationView = {
     return this.vendors;
   },
 
-  async render(container) {
+  async render(container, { workSection } = {}) {
     container.innerHTML = `
       <div class="page-header page-header-row">
         <div><h1>Reconciliation</h1><p>Trace an order, compare receipts with invoices, review supplier statements and clear bank lines</p></div>
       </div>
-      <div class="tabs" id="recTabs" role="tablist" aria-label="Reconciliation jobs">${this.TABS.map(([key, label], index) => `<button type="button" class="tab${index === 1 ? " active" : ""}" id="recTab-${key}" data-tab="${key}" role="tab" aria-selected="${index === 1 ? "true" : "false"}" aria-controls="recBody">${label}</button>`).join("")}</div>
-      <div id="recBody" role="tabpanel" aria-labelledby="recTab-grni">${UI.loadingState(4, "Loading reconciliation…")}</div>`;
+      ${workSection ? "" : `<div class="tabs" id="recTabs" role="tablist" aria-label="Reconciliation jobs">${this.TABS.map(([key, label], index) => `<button type="button" class="tab${index === 1 ? " active" : ""}" id="recTab-${key}" data-tab="${key}" role="tab" aria-selected="${index === 1 ? "true" : "false"}" aria-controls="recBody">${label}</button>`).join("")}</div>`}
+      <div id="recBody"${workSection ? "" : ' role="tabpanel" aria-labelledby="recTab-grni"'}>${UI.loadingState(4, "Loading reconciliation…")}</div>`;
     const tabs = [...document.querySelectorAll("#recTabs .tab")];
     const open = (button) => {
       tabs.forEach((tab) => {
@@ -180,7 +180,7 @@ const ReconciliationView = {
       });
     });
     this.loadVendors();
-    this.show("grni");
+    this.show(workSection || "grni");
   },
 
   show(tab) {

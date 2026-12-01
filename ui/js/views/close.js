@@ -94,13 +94,13 @@ const CloseView = {
     return this.vendors;
   },
 
-  async render(container) {
+  async render(container, { workSection } = {}) {
     container.innerHTML = `
       <div class="page-header page-header-row">
         <div><h1>Close</h1><p>Close order balances, freeze the month, lock budgets, compare the 2B, and keep price measures apart</p></div>
       </div>
-      <div class="tabs" id="closeTabs" role="tablist" aria-label="Close jobs">${this.TABS.map(([key, label], index) => `<button type="button" class="tab${index === 0 ? " active" : ""}" id="closeTab-${key}" data-tab="${key}" role="tab" aria-selected="${index === 0 ? "true" : "false"}" aria-controls="closeBody">${label}</button>`).join("")}</div>
-      <div id="closeBody" role="tabpanel" aria-labelledby="closeTab-orders">${UI.loadingState(4, "Loading close…")}</div>`;
+      ${workSection ? "" : `<div class="tabs" id="closeTabs" role="tablist" aria-label="Close jobs">${this.TABS.map(([key, label], index) => `<button type="button" class="tab${index === 0 ? " active" : ""}" id="closeTab-${key}" data-tab="${key}" role="tab" aria-selected="${index === 0 ? "true" : "false"}" aria-controls="closeBody">${label}</button>`).join("")}</div>`}
+      <div id="closeBody"${workSection ? "" : ' role="tabpanel" aria-labelledby="closeTab-orders"'}>${UI.loadingState(4, "Loading close…")}</div>`;
     const tabs = [...document.querySelectorAll("#closeTabs .tab")];
     const open = (button) => {
       tabs.forEach((tab) => {
@@ -123,7 +123,7 @@ const CloseView = {
       });
     });
     this.loadVendors();
-    this.show("orders");
+    this.show(workSection || "orders");
   },
 
   show(tab) {
