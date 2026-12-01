@@ -15,12 +15,12 @@ from decimal import Decimal
 import pytest
 from sqlalchemy import text
 from sqlalchemy.orm import Session
-from test_material_requests import APEX, MO1, Apex, _orders  # noqa: F401 - the fixture and its helpers
+from test_material_requests import MO1, Apex, _orders, apex_company
 
 from p2p.formulas.calendar import business_today
 from p2p.mrp import policy as mrp_policy
 from p2p.mrp import service as mrp
-from p2p.platform import demo, routing, tenants, users
+from p2p.platform import routing, users
 from p2p.platform.audit import SYSTEM
 from p2p.platform.sod import user
 from p2p.receiving.stock import post_count
@@ -40,14 +40,10 @@ class World(Apex):
 
 @pytest.fixture(scope="module")
 def tenant(control_db: str, tmp_path_factory: pytest.TempPathFactory) -> Iterator[World]:
-    slug = "d5" + uuid.uuid4().hex[:8]
-    demo.reset_company(demo.company("apex"), APEX, credentials=None, slug=slug)
-    # a second person in the store: a count correction is decided by someone other than the person who counted
-    second = users.create_user(slug, "store2@apexpumps.example", "test pass word", "Store Two", "Store")
-    with Session(routing.engine_for(slug)) as session:
-        yield World(slug, session, tmp_path_factory.mktemp("erp"), second)
-    routing.clear_engine_cache()
-    tenants.drop_tenant(slug)
+    with apex_company(tmp_path_factory.mktemp("erp"), separate_logins=True) as apex:
+        # Count corrections need a second storekeeper.
+        second = users.create_user(apex.slug, f"store2@{apex.login_domain}", "test pass word", "Store Two", "Store")
+        yield World(apex.slug, apex.db, apex.folder, second, login_domain=apex.login_domain)
 
 
 @pytest.fixture

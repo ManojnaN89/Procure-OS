@@ -8,11 +8,13 @@ import json
 from collections.abc import Iterator
 from datetime import date
 from decimal import Decimal
+from pathlib import Path
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import text
+from stock_check_support import copy_demo_with_login_domain
 from stock_scenarios_support import DATASETS, Run, drop, scenarios
 from test_ai_steps import Scripted
 
@@ -20,6 +22,7 @@ from p2p.ai_steps import forward_buy_note
 from p2p.ai_steps.gateway import Gateway
 from p2p.formulas.calendar import pin_today
 from p2p.main import app
+from p2p.platform import demo
 from p2p.platform.tokens import create_access_token
 from p2p.requests import forward_buy
 from p2p.sourcing import benchmarks
@@ -42,12 +45,14 @@ def _truth(company: str, scenario: str) -> list[dict[str, str]]:
 
 
 @pytest.fixture
-def made(control_db: str) -> Iterator[Any]:
+def made(control_db: str, tmp_path: Path) -> Iterator[Any]:
     runs: list[Run] = []
 
     def build(name: str, scenario: str, *, full: bool = True) -> Run:
         r = Run(name)
         runs.append(r)
+        r.dataset = tmp_path / r.slug
+        copy_demo_with_login_domain(demo.company(name), DATASETS[name], r.dataset, r.slug)
         for st in next(s for s in scenarios(name) if s["name"] == scenario)["steps"]:
             if st["do"] == "reset" or full:
                 r.step(st)

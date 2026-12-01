@@ -1,6 +1,7 @@
 """Read the company records used as evidence for the day-to-day recommendation cards."""
 
 import json
+import re
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import date
@@ -52,6 +53,16 @@ PATHS = {
     "material_request": "material-requests",
 }
 TERMINAL_REQUEST = ("cancelled", "rejected", "closed")
+_INR_AMOUNT = re.compile(r"^(-?₹) ?(?=[0-9][0-9,]*\.[0-9]{2}$)")
+
+
+def format_money_facts(facts: list[dict[str, Any]], *, spaced: bool = False) -> list[dict[str, Any]]:
+    """Set the rupee spacing in amounts that occupy an entire fact value."""
+    prefix = r"\g<1> " if spaced else r"\g<1>"
+    return [
+        {**fact, "value": _INR_AMOUNT.sub(prefix, value)} if isinstance(value := fact["value"], str) else fact
+        for fact in facts
+    ]
 
 
 @dataclass(frozen=True)
@@ -63,6 +74,7 @@ class Signal:
     title: str
     summary: str
     facts: list[dict[str, Any]]
+    group: tuple[str | None, ...] = ()
 
     @property
     def subject(self) -> dict[str, Any]:
@@ -79,7 +91,8 @@ class Signal:
 
     @property
     def basis(self) -> str:
-        return json.dumps(self.facts, sort_keys=True, ensure_ascii=False)
+        # Keep the evidence fingerprint used by cards stored before the change in display spacing.
+        return json.dumps(format_money_facts(self.facts, spaced=True), sort_keys=True, ensure_ascii=False)
 
 
 def signal(
@@ -90,13 +103,14 @@ def signal(
     title: str,
     summary: str,
     *facts: tuple[str, Any] | tuple[str, Any, dict[str, Any]],
+    group: tuple[str | None, ...] = (),
 ) -> Signal:
     subject = {"type": kind, "ref": ref, "version": None}
     evidence = [
         ai_feed.fact(str(i), fact[0], fact[1], fact[2] if len(fact) == 3 else subject)
         for i, fact in enumerate(facts, 1)
     ]
-    return Signal(rule, kind, ref, part, title, summary, evidence)
+    return Signal(rule, kind, ref, part, title, summary, format_money_facts(evidence), group)
 
 
 def ref(kind: str, key: str) -> dict[str, str]:
@@ -447,7 +461,7 @@ def buyer_rfqs(db: Session, ctx: TenantContext, target: str | None, day: date) -
     """,
         rfqs=list(allowed),
     )
-    groups: dict[tuple[Any, ...], dict[str, dict[str, Any]]] = {}
+    groups: dict[tuple[str | None, ...], dict[str, dict[str, Any]]] = {}
     for line in lines:
         f = allowed[line["rfq_no"]]
         if f["status"] == "draft":
@@ -460,7 +474,7 @@ def buyer_rfqs(db: Session, ctx: TenantContext, target: str | None, day: date) -
                 f["payment_terms_proposed"],
             )
             groups.setdefault(key, {})[f["no"]] = line
-    for members in groups.values():
+    for group, members in groups.items():
         if len(members) < rules.RFQ_COUNT or (target and target not in members):
             continue
         rfqs = sorted(members)
@@ -478,6 +492,7 @@ def buyer_rfqs(db: Session, ctx: TenantContext, target: str | None, day: date) -
             ("Item", line["name"]),
             ("Earliest delivery needed", first_delivery),
             *((f"Quotation request {i}", rfq, ref("rfq", rfq)) for i, rfq in enumerate(rfqs, 1)),
+            group=group,
         )
     for line in lines:
         no = line["rfq_no"]

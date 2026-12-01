@@ -5,11 +5,25 @@ exercise the outcome (what is set aside, what is bought) confirm first through h
 confirmation together.
 """
 
+from pathlib import Path
+from shutil import copytree
+
 from sqlalchemy.orm import Session
 
-from p2p.platform import audit
+from p2p.platform import audit, demo
 from p2p.platform.sod import Actor
 from p2p.requests import stock_check
+
+
+def copy_demo_with_login_domain(profile: demo.DemoCompany, dataset: Path, target: Path, slug: str) -> str:
+    """Give a test tenant its own logins because the control database indexes email across tenants."""
+    copytree(demo.ensure_dataset(dataset, profile), target)
+    domain = profile.data["company"]["email_domain"]
+    login_domain = f"{slug}.{domain}"
+    people = target / "master" / "user.csv"
+    copied = people.read_text(encoding="utf-8-sig")
+    people.write_text(copied.replace(f"@{domain}", f"@{login_domain}"), encoding="utf-8")
+    return login_domain
 
 
 def confirm_all(db: Session, actor: Actor = audit.SYSTEM, *, tenant: str | None = None) -> list[dict[str, object]]:

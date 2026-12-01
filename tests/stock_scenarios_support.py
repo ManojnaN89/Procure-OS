@@ -64,6 +64,7 @@ class Run:
     db: Session | None = None
     proposal: int | None = None
     refused: StockError | None = None
+    dataset: Path | None = None
 
     @property
     def s(self) -> Session:
@@ -111,7 +112,9 @@ class Run:
         getattr(self, "_" + st["do"])(st["who"], st["args"])
 
     def _reset(self, who: str, args: dict[str, Any]) -> None:
-        demo.reset_company(demo.company(self.name), DATASETS[self.name], credentials=None, slug=self.slug)
+        demo.reset_company(
+            demo.company(self.name), self.dataset or DATASETS[self.name], credentials=None, slug=self.slug
+        )
         self.db = Session(routing.engine_for(self.slug))
 
     def _confirm(self, who: str) -> None:

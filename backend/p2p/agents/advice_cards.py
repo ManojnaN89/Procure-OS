@@ -98,25 +98,30 @@ def _wording(db: Session, ctx: TenantContext, signals: list[advice_signals.Signa
     }
 
 
-def _key(owner: int, signal: advice_signals.Signal) -> str:
+def _keys(owner: int, signal: advice_signals.Signal) -> list[str]:
+    first, second = signal.ref, signal.part
     if signal.rule == "combine_request":
-        first, second = sorted((signal.ref, signal.part))
-        return json.dumps([owner, signal.kind, first, signal.rule, second], ensure_ascii=False)
-    return json.dumps([owner, signal.kind, signal.ref, signal.rule, signal.part], ensure_ascii=False)
+        first, second = sorted((first, second))
+    parts = [owner, signal.kind, first, signal.rule, second]
+    legacy = json.dumps(parts, ensure_ascii=False)
+    if signal.group:
+        # Earlier consolidation cards stored only the RFQ numbers. Match them by their evidence as well.
+        return [json.dumps([*parts, signal.group], ensure_ascii=False), legacy]
+    return [legacy]
 
 
 def _fingerprint(signal: advice_signals.Signal) -> str:
     return hashlib.sha256(signal.basis.encode()).hexdigest()
 
 
-def _previous(db: Session, key: str, fingerprint: str) -> tuple[int, str] | None:
+def _previous(db: Session, keys: list[str], fingerprint: str) -> tuple[int, str] | None:
     row = db.execute(
         text("""
-            select id, status from recommendation where kind = :kind and business_key = :key
+            select id, status from recommendation where kind = :kind and business_key = any(:keys)
             and engine_figures->>'fingerprint' = :fingerprint
             order by (status in ('accepted', 'rejected')) desc, id desc limit 1
         """),
-        {"kind": KIND, "key": key, "fingerprint": fingerprint},
+        {"kind": KIND, "keys": keys, "fingerprint": fingerprint},
     ).first()
     return (row.id, row.status) if row is not None else None
 
@@ -143,7 +148,7 @@ def _result(rec: dict[str, Any]) -> dict[str, Any]:
         "id": rec["id"],
         "title": figures["title"],
         "advice": rec["summary"],
-        "facts": rec["evidence"],
+        "facts": advice_signals.format_money_facts(rec["evidence"]),
         "subject": figures["subject"],
         "href": figures["href"],
         "revision": figures.get(recommendations.CARD_REVISION, figures.get("revision", 1)),
@@ -158,13 +163,14 @@ def _record(
     db: Session,
     ctx: TenantContext,
     signal: advice_signals.Signal,
-    key: str,
     words: str,
     now: datetime,
 ) -> int | None:
+    keys = _keys(ctx.user_id, signal)
+    key = keys[0]
     fingerprint = _fingerprint(signal)
     db.execute(text("select pg_advisory_xact_lock(hashtextextended(:key, 0))"), {"key": f"work-advice:{key}"})
-    prior = _previous(db, key, fingerprint)
+    prior = _previous(db, keys, fingerprint)
     if prior and prior[1] in {"accepted", "rejected", "proposed"}:
         return prior[0] if prior[1] == "proposed" else None
     rec_id = recommendations.record(
@@ -221,10 +227,11 @@ def refresh(
                 dismissed_pairs = _legacy_dismissed_pairs(db, ctx.user_id)
             if tuple(sorted((signal.ref, signal.part))) in dismissed_pairs:
                 continue
-        key = _key(ctx.user_id, signal)
+        keys = _keys(ctx.user_id, signal)
+        key = keys[0]
         if key in found:
             continue
-        prior = _previous(db, key, _fingerprint(signal))
+        prior = _previous(db, keys, _fingerprint(signal))
         if prior and prior[1] in {"accepted", "rejected"}:
             continue
         found[key] = (signal, prior[0] if prior and prior[1] == "proposed" else None)
@@ -237,10 +244,10 @@ def refresh(
         if existing is None and signal.rule not in {"combine_request", "stock_runout"}
     ]
     rewritten = _wording(db, ctx, new)
-    model_words = {_key(ctx.user_id, signal): rewritten.get(i) or signal.summary for i, signal in enumerate(new)}
+    model_words = {_keys(ctx.user_id, signal)[0]: rewritten.get(i) or signal.summary for i, signal in enumerate(new)}
     items = []
     for key, (signal, existing) in found.items():
-        rec_id = existing or _record(db, ctx, signal, key, model_words.get(key, signal.summary), now)
+        rec_id = existing or _record(db, ctx, signal, model_words.get(key, signal.summary), now)
         rec = recommendations.get(db, rec_id) if rec_id else None
         if rec and rec["status"] == "proposed":
             items.append(_result(rec))
@@ -257,7 +264,7 @@ def _current(db: Session, ctx: TenantContext, rec: dict[str, Any], day: date) ->
         (
             signal
             for signal in advice_signals.candidates(db, ctx, day, subject["type"], subject["ref"])
-            if _key(ctx.user_id, signal) == rec["business_key"] and _fingerprint(signal) == figures["fingerprint"]
+            if rec["business_key"] in _keys(ctx.user_id, signal) and _fingerprint(signal) == figures["fingerprint"]
         ),
         None,
     )

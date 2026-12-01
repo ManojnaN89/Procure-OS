@@ -310,7 +310,7 @@ def test_combine_request_card_appears_once_for_the_pair_and_stays_dismissed(
     # Given the same pair presented in both orders.
     session, slug = db
     ctx = routing.TenantContext(slug, 77, "Requester")
-    a, b = "REQ-QA-1", "REQ-QA-2"
+    a, b, c = "REQ-QA-1", "REQ-QA-2", "REQ-QA-3"
     pair = [
         advice_signals.signal(
             "combine_request",
@@ -318,53 +318,93 @@ def test_combine_request_card_appears_once_for_the_pair_and_stays_dismissed(
             no,
             other,
             "Combine open requests",
-            f"Review {a} and {b} together.",
-            ("First request", a, advice_signals.ref("request", a)),
-            ("Second request", b, advice_signals.ref("request", b)),
+            f"Review {first} and {second} together.",
+            ("First request", first, advice_signals.ref("request", first)),
+            ("Second request", second, advice_signals.ref("request", second)),
         )
-        for no, other in [(a, b), (b, a)]
+        for first, second in [(a, b), (a, c)]
+        for no, other in [(first, second), (second, first)]
     ]
     monkeypatch.setattr(advice_signals, "candidates", lambda *args: iter(pair))
     monkeypatch.setattr(advice_cards, "_wording", lambda *args: {})
 
-    # When the recommendations are read and the one card is dismissed.
-    [card] = advice_cards.refresh(session, ctx, NOW)
+    # When the recommendations are read and one pair is dismissed.
+    card, remaining = advice_cards.refresh(session, ctx, NOW)
     advice_cards.decide(session, ctx, card["id"], revision=card["revision"], action="dismiss", now=NOW)
 
-    # Then refreshing in either order does not bring back the pair.
+    # Then reversing the order keeps only the other pair.
     pair.reverse()
-    assert advice_cards.refresh(session, ctx, NOW) == []
+    assert advice_cards.refresh(session, ctx, NOW) == [remaining]
 
 
-def test_rfq_consolidation_starts_at_three_compatible_drafts_at_the_same_place(db: tuple[Session, str]) -> None:
+def test_rfq_consolidation_starts_at_three_compatible_drafts_at_the_same_place(
+    db: tuple[Session, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
     session, slug = db
     _catalogue(session)
     session.execute(text("insert into user_role (user_id, role, scope_location) values (77, 'Buyer', 'A')"))
     ctx = routing.TenantContext(slug, 77, "Buyer")
+    monkeypatch.setattr(advice_cards, "_wording", lambda *args: {})
 
-    def add(no: str, location: str, item: str, day: date) -> None:
+    def add_lines(no: str, location: str, items: tuple[str, ...], day: date, *, start: int = 1) -> None:
+        request_no = no.replace("RFQ-", "REQ-", 1)
+        lines = [
+            {"no": no, "request": request_no, "location": location, "line": line, "item": item, "day": day}
+            for line, item in enumerate(items, start)
+        ]
         session.execute(
             text("""
-            insert into rfq (no, type, status, delivery_location, due_date, created_at)
-            values (:no, 'commercial', 'draft', :location, :due, :at)
+            insert into request_line (request_no, line_no, item_code, qty, uom, delivery_location, need_by, status)
+            values (:request, :line, :item, 10, 'each', :location, :day, 'open')
         """),
-            {"no": no, "location": location, "due": DAY + timedelta(days=2), "at": NOW},
+            lines,
         )
         session.execute(
             text("""
-            insert into rfq_line (rfq_no, line_no, item_code, qty, uom, need_by)
-            values (:no, 1, :item, 10, 'each', :day)
+            insert into rfq_line (rfq_no, line_no, request_no, request_line_no, item_code, qty, uom, need_by)
+            values (:no, :line, :request, :line, :item, 10, 'each', :day)
         """),
-            {"no": no, "item": item, "day": day},
+            lines,
         )
 
-    add("RFQ-1", "A", "W", DAY)
-    add("RFQ-2", "A", "W", DAY)
-    add("RFQ-3", "B", "W", DAY)
-    add("RFQ-4", "A", "N", DAY)
+    def add(no: str, location: str, items: tuple[str, ...], day: date, *, terms: str | None = None) -> None:
+        request_no = no.replace("RFQ-", "REQ-", 1)
+        session.execute(
+            text("""
+            insert into request (no, type, priority, channel, ship_to_location, status, total_value)
+            values (:request, 'goods', 'normal', 'form', :location, 'approved', 0)
+        """),
+            {"request": request_no, "location": location},
+        )
+        session.execute(
+            text("""
+            insert into rfq (no, request_no, type, status, delivery_location, due_date, created_at, delivery_terms)
+            values (:no, :request, 'commercial', 'draft', :location, :due, :at, :terms)
+        """),
+            {"no": no, "request": request_no, "location": location, "due": DAY + timedelta(days=2), "at": NOW, "terms": terms},
+        )  # fmt: skip
+        add_lines(no, location, items, day)
+
+    add("RFQ-1", "A", ("W", "N"), DAY)
+    add("RFQ-2", "A", ("W", "N"), DAY)
+    add("RFQ-3", "B", ("W",), DAY)
+    add("RFQ-4", "A", ("N",), DAY, terms="Collect from the supplier")
     assert not list(advice_signals.buyer_rfqs(session, ctx, None, DAY))
-    add("RFQ-6", "A", "W", DAY + timedelta(days=1))
+    add("RFQ-6", "A", ("W",), DAY + timedelta(days=1))
     [card] = list(advice_signals.buyer_rfqs(session, ctx, "RFQ-6", DAY))
     assert card.rule == "consolidate_rfqs" and card.facts[0]["value"] == 3
     assert card.facts[2]["value"] == DAY.isoformat()
     assert [fact["value"] for fact in card.facts[3:]] == ["RFQ-1", "RFQ-2", "RFQ-6"]
+
+    # A separate compatible item across the same RFQs also gets a card.
+    add_lines("RFQ-6", "A", ("N",), DAY, start=2)
+    cards = advice_cards.refresh(session, ctx, NOW, kind="rfq", target="RFQ-6")
+    assert len(cards) == 2
+    by_item = {entry["facts"][1]["value"]: entry for entry in cards}
+    assert set(by_item) == {"Washer", "Nut"}
+    for entry in cards:
+        assert [fact["value"] for fact in entry["facts"][3:]] == ["RFQ-1", "RFQ-2", "RFQ-6"]
+    washer, nut = by_item["Washer"], by_item["Nut"]
+    assert advice_cards.refresh(session, ctx, NOW, kind="rfq", target="RFQ-1") == cards
+    advice_cards.decide(session, ctx, washer["id"], revision=washer["revision"], action="dismiss", now=NOW)
+    assert advice_cards.refresh(session, ctx, NOW, kind="rfq", target="RFQ-1") == [nut]

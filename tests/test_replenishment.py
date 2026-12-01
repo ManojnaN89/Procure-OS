@@ -414,9 +414,14 @@ def test_restock_preview_and_daily_run_skip_an_unknown_target_and_keep_valid_sto
     assert preview.status_code == 200, preview.text
     items = {item["item_code"]: item for item in preview.json()["items"]}
     now = datetime(2026, 11, 6, 3, tzinfo=UTC)
-    jobs._run(worker.JobContext(id=-1, tenant=slug, payload={}, now=now))
+    job_id = jobs.schedule(slug, now)
+    assert job_id is not None
+    assert worker.run_once(now=now, tenant=slug) >= 1
 
     # Then the missing maximum is unknown, and the job orders only the item that has a target.
+    with tenants.control_engine().connect() as control:
+        status, error = control.execute(text("select status, last_error from job where id = :id"), {"id": job_id}).one()
+    assert status == "done", error
     assert items["B"]["max_qty"] is None and "unknown" in items["B"]["blocked"] and "qty" not in items["B"]
     assert items["A"]["reorder_point"] is None and items["A"]["qty"] == "100"
     ordered = dict(db.execute(text("select item_code, reason from request_line")).tuples().all())
@@ -535,8 +540,8 @@ def test_the_requisition_pages_show_the_drafts_with_their_lines_and_amounts_as_e
     company: tuple[str, Session],
 ) -> None:
     slug, db = company
-    replenishment.run(db, as_of=datetime.now(UTC).date())
-    h = _headers(slug, "Requester")
+    replenishment.run(db, as_of=FRIDAY)
+    h = _headers(slug, "Buyer")
 
     listed = client.get("/api/requisitions", headers=h).json()
     assert len(listed) == 2
