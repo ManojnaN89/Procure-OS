@@ -50,3 +50,4 @@ evals/results/fork_*
 
 # design prototypes (not committed)
 design/
+debug.log
