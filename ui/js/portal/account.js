@@ -31,8 +31,8 @@ const PortalAccount = {
       list.innerHTML = items.length ? PortalUI.table(["Invoice", "Status", "Due date", "Invoice value", "TDS deducted", "Net paid"],
         items.map((invoice) => [
           UI.recordButton(invoice.invoice_no), PortalUI.status(invoice.status), PortalUI.date(invoice.due_date),
-          escapeHtml(PortalUI.money(invoice.gross_amount, invoice.currency)), escapeHtml(PortalUI.money(invoice.tds_deducted, invoice.currency)),
-          escapeHtml(PortalUI.money(invoice.net_paid, invoice.currency)),
+          escapeHtml(PortalUI.money(invoice.gross_amount, invoice.currency, true)), escapeHtml(PortalUI.money(invoice.tds_deducted, invoice.currency, true)),
+          escapeHtml(PortalUI.money(invoice.net_paid, invoice.currency, true)),
         ]), { keys: items.map((row) => row.id), open: true, values: items.map((row) => ({
           2: row.due_date, 3: row.gross_amount, 4: row.tds_deducted, 5: row.net_paid,
         })) }) : UI.emptyState({ title: "No payment updates yet" });
@@ -109,7 +109,7 @@ const PortalAccount = {
               <label>Document type<select name="document_type" required><option value="">Choose a document</option>
                 ${Object.entries(this.documentTypes).map(([key, label]) => `<option value="${key}">${escapeHtml(label)}</option>`).join("")}
               </select></label>
-              <label>Expiry date (if shown)<input type="date" name="expires_on"></label>
+              ${PortalUI.dateField("Expiry date (if shown)", "expires_on")}
               <label>Document file (PDF, JPG or PNG)<input type="file" name="file" ${proof}></label>
             </div>
             <div class="btn-row"><button class="btn btn-primary" type="submit">Send document for review</button></div>

@@ -249,7 +249,7 @@ const AutomatedReportView = (() => {
 
   function loggedRow(row, trial, me) {
     return { record: row.subject_ref + (row.subject_type === "po" && row.subject_version ? " · v" + row.subject_version : ""),
-      href: subjectHref(row), item: [actions[row.action], row.location_code].filter(Boolean).join(" · "),
+      href: subjectHref(row), item: [actions[row.action], UI.placeName(row.location_code, row.location_name)].filter(Boolean).join(" · "),
       badge: trial ? "Would stop" : "Logged stop", tone: "info", at: row.occurred_at, priority: 3,
       reason: [row.reason_text, row.next_action?.label, row.policy_revision == null ? "" : "Policy v" + row.policy_revision]
         .filter(Boolean).join(" · "), age: -1,
@@ -278,15 +278,18 @@ const AutomatedReportView = (() => {
         row.doc.sent_at ? "Sent " + DashKit.date(dayKey(row.doc.sent_at)) : row.doc.status.replaceAll("_", " ");
     return { record: row.subject_ref + (row.subject_version ? " · v" + row.subject_version : ""), href: subjectHref(row),
       item: row.doc.supplier, badge: dispatch, tone: row.doc.sent_at ? "success" : "info",
-      reason: [row.doc.request_no || row.doc.rfq_no, row.location_code, row.source.map((value) => value.replaceAll("_", " ")).join(", ")]
+      reason: [row.doc.request_no || row.doc.rfq_no, UI.placeName(row.location_code, row.doc.ship_to_name), row.source.map((value) => value.replaceAll("_", " ")).join(", ")]
         .filter(Boolean).join(" · "), time: money(row.taxablePaise), timeTitle: "Value before GST", action: "View order" };
   }
 
   function reportHeader(filters, locations, facts, modeEntries, reportLink) {
+    const supplierNames = new Map((facts?.orders || []).filter((doc) => doc.supplier && doc.supplier_code)
+      .map((doc) => [doc.supplier_code, doc.supplier]));
     const select = (name, label, values, words = (value) => value) => {
       const selected = filters[name];
       const options = [...new Set([...values, selected].filter(Boolean).map(String))].sort();
-      return UI.filterSelect({ label, name, options: [["", "All"], ...options.map((value) => [value, words(value)])], value: selected });
+      return UI.filterSelect({ label, name, options: [["", "All"], ...options.map((value) => [value, words(value)])],
+        value: selected, places: name === "plant" });
     };
     const words = (value) => value.replaceAll("_", " ");
     const modeLinks = modes.map((name) => {
@@ -300,7 +303,7 @@ const AutomatedReportView = (() => {
       <details${filters.supplier || filters.buyingRoute || filters.policy || filters.reason ? " open" : ""}>
       <summary class="dash-text-link">More filters</summary><div class="dash-header-form">
       ${select("plant", "Plant", locations.length ? locations : [...modeEntries.map((row) => row.location_code), ...(facts?.locations || [])])}
-      ${select("supplier", "Supplier", [...modeEntries.flatMap(suppliers), ...(facts?.orders || []).map((doc) => doc.supplier_code)])}
+      ${select("supplier", "Supplier", [...modeEntries.flatMap(suppliers), ...supplierNames.keys()], (code) => supplierNames.get(code) || code)}
       ${select("buyingRoute", "Buying source", [...modeEntries.flatMap(routes), ...(facts?.orders || []).flatMap((doc) => doc.lines.map((line) => line.source))], words)}
       ${select("policy", "Policy version", modeEntries.map((row) => row.policy_revision))}
       ${select("reason", "Stop reason", modeEntries.filter((row) => row.decision === "stop" || row.evidence?.would_outcome === "stop")
@@ -423,7 +426,7 @@ const AutomatedReportView = (() => {
     const fullPurchases = filters.view === "purchases";
     const purchaseRows = trial ? trialAllowed.slice().reverse().filter((row) => !filters.action || row.action === filters.action).map((row) =>
       ({ record: row.subject_ref, href: subjectHref(row), item: actions[row.action], badge: "Would allow", tone: "info",
-        reason: row.location_code, time: DashKit.dateTime(row.occurred_at), action: "Open record" })) : purchases.map(purchaseRow);
+        reason: UI.placeName(row.location_code, row.location_name), time: DashKit.dateTime(row.occurred_at), action: "Open record" })) : purchases.map(purchaseRow);
     const purchaseSection = DashKit.section({ title: trial ? "Trial Checks" : "Purchase Orders",
       context: filters.action && trial ? actions[filters.action] : "", controls: fullPurchases ? overviewLink : nav,
       body: DashKit.workList({ rows: purchaseRows, limit: fullPurchases ? purchaseRows.length : 5,
@@ -449,8 +452,8 @@ const AutomatedReportView = (() => {
         viewAllHref: fullTime ? "" : hrefFor("time", { view: "time" }), error: timeError,
         empty: timeLoading ? "Loading requisition dates…" : "No orders have a linked requisition date in this period." }) });
     const plantsSection = DashKit.section({ title: "Order value by plant", controls: overviewLink,
-      body: DashKit.workList({ error: orderError, rows: plants.map((plant) => ({ record: plant.code || "Unassigned plant",
-        item: plural(plant.count, "order"), time: money(plantValue(plant)), href: plantLink(plant), action: "View orders" })),
+      body: DashKit.workList({ error: orderError, rows: plants.map((plant) => ({ record: plural(plant.count, "order"),
+        item: UI.placeName(plant.code) || "Unassigned plant", amount: money(plantValue(plant)), href: plantLink(plant), action: "View orders" })),
         empty: orderLoading ? "Loading order values…" : "No purchase order values in this period." }) });
     const touchless = kpi?.touchless?.pct != null ? DashKit.section({ title: "Touchless Requisitions",
       info: "Requisitions that reached an order without staff action, across all recorded dates.",
@@ -465,7 +468,7 @@ const AutomatedReportView = (() => {
       const actionRows = modeEntries.filter((row) => inScope(row) && (!filters.mine || String(row.assignee_id) === String(me?.user_id)) &&
         (!filters.reason || stopReason(row) === filters.reason)).slice().reverse();
       const figures = (trial ? trialTiles : liveTiles).map((tile) => ({
-        ...tile, value: tile.value ?? "—", sub: tile.status || "",
+        ...tile, value: tile.value == null ? "—" : UI.displayText(tile.value, { wholeMoney: true }), sub: tile.status || "",
       }));
       content = slot(12, UI.kpiStrip(figures, "Purchasing figures")) + slot(12, DashKit.section({
         title: "Automated actions", controls: nav, body: actionTable(actionRows, logError, logLoading),

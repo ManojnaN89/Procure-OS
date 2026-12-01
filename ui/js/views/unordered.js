@@ -65,7 +65,7 @@ const UnorderedView = {
     if (!document.body.contains(body)) return;
     if (this.recordId) {
       const row = rows.find((entry) => entry.id === this.recordId);
-      body.innerHTML = UI.backLink("#/receive-without-order", "Unordered receipts") + (row ?
+      body.innerHTML = Master.recordBack("#/receive-without-order", "Unordered receipts") + (row ?
         UI.objectHeader(this.recordHeader(row)) + this.recordFacts(row) + '<div id="unorderedAction"></div>' :
         UI.emptyState({ title: "Exception unavailable", compact: true }));
       if (row) this.action(row);
@@ -85,7 +85,7 @@ const UnorderedView = {
         key: row.id, values: { receipt: row.id, supplier: row.supplier, item: row.item, qty: row.qty, received: row.received_on },
         cells: {
           receipt: UI.recordButton(row.id), supplier: UI.tableText(row.supplier), item: UI.tableText(row.item),
-          qty: UI.tableText(formatQty(row.qty) + " " + (row.uom || "")), received: UI.date(row.received_on),
+          qty: Master.qty(row.qty, row.uom), received: UI.date(row.received_on),
           status: UI.statusChip(this.STATUS[row.status] || row.status, this.tone(row.status)),
           actions: row.can_decide ? '<button type="button" class="btn btn-sm" data-row-open>Review</button>' : "",
         },
@@ -108,7 +108,7 @@ const UnorderedView = {
     return {
       title: row.item || "Unordered receipt", number: row.id,
       status: UI.statusChip(this.STATUS[row.status] || row.status, this.tone(row.status)),
-      facets: [["Supplier", this.esc(row.supplier)], ["Quantity", this.esc(formatQty(row.qty) + " " + (row.uom || ""))],
+      facets: [["Supplier", this.esc(row.supplier)], ["Quantity", Master.qty(row.qty, row.uom)],
         ["Received by", this.esc(UI.person(row.received_by, row.received_by_name))]],
     };
   },
@@ -136,7 +136,7 @@ const UnorderedView = {
     }
     if (row.can_decide) {
       box.innerHTML = UI.decisionBar({
-        note: `You decide this exception as purchase manager: ${this.esc(row.id)} · ${this.esc(row.item)} · ${this.esc(formatQty(row.qty))} ${this.esc(row.uom || "")}`,
+        note: `You decide this exception as purchase manager: ${this.esc(row.id)} · ${this.esc(row.item)} · ${this.esc(formatQty(row.qty))} ${this.esc(UI.unit(row.uom))}`,
         fields: `<label class="field">Decision note (needed to reject)<input id="unorderedDecisionNote" autocomplete="off"></label>`,
         actions: `<button type="button" class="btn btn-primary" id="unorderedApprove">Approve exception</button>
           <details class="suite-overflow"><summary class="btn">More actions</summary><div class="suite-overflow-body"><button type="button" class="btn btn-danger" id="unorderedReject">Reject</button></div></details>`,
@@ -149,7 +149,7 @@ const UnorderedView = {
           this.actionNote("Say why the goods are rejected; they will go back to the supplier.");
           return;
         }
-        if (!window.confirm(`Reject ${row.id}? ${formatQty(row.qty)} ${row.uom || ""} of ${row.item} go back to ${row.supplier}.`)) return;
+        if (!window.confirm(`Reject ${row.id}? ${formatQty(row.qty)} ${UI.unit(row.uom)} of ${row.item} go back to ${row.supplier}.`)) return;
         this.act(row, "reject", { reason });
       });
       return;
@@ -167,7 +167,7 @@ const UnorderedView = {
           this.actionNote("Enter the agreed unit price.");
           return;
         }
-        if (!window.confirm(`Raise an order to ${row.supplier} for ${formatQty(row.qty)} ${row.uom || ""} of ${row.item} at ${UI.money(unitPrice, true)} per unit before GST?`)) return;
+        if (!window.confirm(`Raise an order to ${row.supplier} for ${formatQty(row.qty)} ${UI.unit(row.uom)} of ${row.item} at ${UI.money(unitPrice, true)} per unit before GST?`)) return;
         this.act(row, "order", { unit_price: unitPrice });
       });
       return;
@@ -213,7 +213,7 @@ const UnorderedView = {
     if (first) first.hidden = true; // the check below replaces it, so one bar shows
     box.insertAdjacentHTML("beforeend", `<div id="unorderedReceiveConfirm">
       ${UI.callout("warning", `Check the receipt for ${this.esc(row.id)}`, `<p>There was no order when these goods arrived. ${this.esc(row.po_no || "the after-the-fact order")} now exists, so posting records them under the normal receipt rules.</p>
-        <p><strong>${this.esc(row.item)}</strong> · ${formatQty(row.qty)} ${this.esc(row.uom || "")} from ${this.esc(row.supplier)}. Nothing is posted until you confirm.</p>`)}
+        <p><strong>${this.esc(row.item)}</strong> · ${formatQty(row.qty)} ${this.esc(UI.unit(row.uom))} from ${this.esc(row.supplier)}. Nothing is posted until you confirm.</p>`)}
       ${UI.decisionBar({
         note: "Posting moves the goods into stock and tells the requester.",
         actions: `<button type="button" class="btn" id="unorderedReceiveBack">Back</button>

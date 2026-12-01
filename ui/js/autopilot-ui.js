@@ -55,18 +55,18 @@ const AutopilotUI = (() => {
   }
 
   function done(row) {
-    return `<li><div class="ap-line">${recordLink(row.subject)}<strong>${esc(inr(row.value))}</strong></div>
+    return `<li><div class="ap-line">${recordLink(row.subject)}<strong>${esc(UI.wholeMoney(row.value))}</strong></div>
       <span class="ap-muted">${esc(actions[row.action] || words(row.action))}${row.action === "rfq.send" && row.value != null ? " · Estimate" : ""}</span></li>`;
   }
 
   function stop(row) {
-    const reason = DashKit.text(row.reason || checks[row.failed_check] || words(row.action));
+    const reason = DashKit.text(row.reason || checks[row.failed_check] || words(row.action), { wholeMoney: true });
     return `<li>${recordLink(row.subject)}<span class="ap-stop-reason" title="${esc(reason)}">${esc(reason)}</span>
       <span class="ap-muted">${esc(row.owner || "Unassigned")}</span></li>`;
   }
 
   function outgoing(row, index) {
-    return `<li>${recordLink(row.subject)}<strong>${esc(inr(row.value))}</strong>
+    return `<li>${recordLink(row.subject)}<strong>${esc(UI.wholeMoney(row.value))}</strong>
       <time data-ap-countdown="${index}" datetime="${esc(row.expires_at)}" title="${esc(DashKit.dateTime(row.expires_at))}"></time>
       ${row.can_undo ? `<button type="button" class="btn btn-sm" data-ap-undo-toggle aria-expanded="false">Undo</button>
       <form class="ap-undo-form" data-ap-undo="${index}" hidden>
@@ -148,12 +148,12 @@ const AutopilotUI = (() => {
     else after.after(panel);
     const path = "/api/autopilot/dashboard" + (plant ? "?" + new URLSearchParams({ plant }) : "");
     const report = "#/automated-report" + (plant ? "?" + new URLSearchParams({ plant }) : "");
-    const link = `<a class="dash-text-link" href="${esc(report)}">Automated Purchasing Report</a>`;
-    const paint = (body, context) => { panel.innerHTML = DashKit.section({ title: "Autopilot", controls: link, body, context }); };
+    const link = `<div class="dash-list-foot"><a class="dash-text-link" href="${esc(report)}" aria-label="View all Autopilot activity">View all</a></div>`;
+    const paint = (body, context) => { panel.innerHTML = DashKit.section({ title: "Autopilot", body: body + link, context }); };
     async function load(message = "") {
       paint('<p class="dash-empty" role="status">Loading…</p>');
       try {
-        const data = await api.getJSON(path);
+        const data = await UI.readWithin(api.getJSON(path));
         if (!panel.isConnected) return;
         const count = data.trial_po_count;
         const mode = data.mode === "off" ? "Autopilot is off"
@@ -166,8 +166,13 @@ const AutopilotUI = (() => {
           </div>`, mode);
         wireUndo(panel, data, api, load);
       } catch (error) {
-        if (error.status === 403) panel.remove();
-        else paint(`<p class="dash-empty" role="status">${message ? esc(message) + " · " : ""}Autopilot unavailable</p>`);
+        if (!panel.isConnected) return;
+        if (error?.status === 403) panel.remove();
+        else {
+          paint(`<p class="dash-empty" role="status">${message ? esc(message) + " · " : ""}Autopilot unavailable
+            <button type="button" class="btn btn-sm" data-ap-retry>Retry</button></p>`);
+          panel.querySelector("[data-ap-retry]").onclick = () => load(message);
+        }
       }
     }
     void load();

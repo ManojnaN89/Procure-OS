@@ -240,10 +240,10 @@ const SupplierMessages = {
 
   messageDetails(message) {
     return `<div class="u-stack">
-      ${message.action ? UI.card({ title: "Action", body: this.esc(message.action) }) : ""}
+      ${message.action ? UI.card({ title: "Action", body: this.esc(UI.displayText(message.action)) }) : ""}
       ${message.reply_draft ? UI.aiCard({
         title: "Draft reply",
-        text: `<div style="white-space:pre-wrap">${this.esc(message.reply_draft)}</div>`,
+        text: `<div style="white-space:pre-wrap">${this.esc(UI.displayText(message.reply_draft))}</div>`,
       }) : ""}
       ${!message.action && !message.reply_draft ? UI.emptyState({ title: "No recorded action", compact: true }) : ""}
     </div>`;

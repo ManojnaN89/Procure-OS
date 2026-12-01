@@ -3,9 +3,8 @@
   const esc = escapeHtml;
   const TITLES = { ap: "Accounts Payable Dashboard", finance: "Finance Dashboard", admin: "Administration Dashboard" };
   const INR = new Intl.NumberFormat("en-IN");
-  const monthCalendar = new Intl.DateTimeFormat("en-IN", { timeZone: "Asia/Kolkata", month: "short", year: "numeric" });
   const dateText = (day) => DashKit.date(day);
-  const monthText = (month) => monthCalendar.format(new Date(`${month}-01`));
+  const monthText = (month) => UI.month(month);
   const stamp = (value) => DashKit.dateTime(value);
   const words = (value) => String(value || "").replaceAll("_", " ").replace(/^./, (c) => c.toUpperCase());
   const personName = (value) => DashKit.person(value);
@@ -46,7 +45,7 @@
     return values.map(([value, label]) => `<option value="${esc(value)}"${String(value) === String(selected) ? " selected" : ""}>${esc(label)}</option>`).join("");
   }
 
-  const select = (label, name, choices, value) => UI.filterSelect({ label, name, options: choices, value });
+  const select = (label, name, choices, value) => UI.filterSelect({ label, name, options: choices, value, places: name === "plant" });
   const actionLink = (label, href, title = "") => `<a class="dash-text-link" href="${esc(href)}"${title
     ? ` title="${esc(title)}" aria-label="${esc(describe(label, title))}"` : ""}>${esc(label)}</a>`;
   const source = (title, grants, load) => ({ title, grants, load });
@@ -141,14 +140,17 @@
   }
 
   function header(role, today, locations, state, allowed, workViews) {
-    const fiscalStart = `${Number(today.slice(0, 4)) - (today.slice(5, 7) < "04" ? 1 : 0)}-04`;
+    const [year, month] = today.split("-").map(Number);
+    const months = Array.from({ length: (month + 8) % 12 + 1 }, (_, index) => {
+      const value = new Date(Date.UTC(year, month - 1 - index, 1)).toISOString().slice(0, 7);
+      return [value, monthText(value)];
+    });
     const workView = workViews.length > 1
       ? select("Work view", "workView", workViews.map((key) => [key, WorkViews.label(key)]), role) : "";
     const plant = locations.length > 1 && role !== "admin" ? select("Plant", "plant",
       [["", "All plants"], ...locations.map((place) => [place, place])], state.plant) : "";
     const dates = role === "finance" ? `${UI.filterDateField({ label: "Payment run date", name: "runDate", value: state.runDate })}
-      ${allowed("payment.view") ? `<label>Close through month<input type="month" min="${esc(fiscalStart)}" max="${esc(today.slice(0, 7))}"
-        value="${esc(state.month)}" name="month"></label>` : ""}
+      ${allowed("payment.view") ? select("Close through month", "month", months, state.month) : ""}
       ${allowed("budget.view") && !locations.length ? select("Budget dimension", "dimension",
         [["cost_centre", "Cost centres"], ["location", "Sites"]], state.dimension) : ""}` : "";
     return `<header class="dash-header"><h1>${TITLES[role]}</h1>
@@ -172,7 +174,8 @@
       .money-dashboard .money-work-links { padding-inline:var(--dash-inset); }
       .money-dashboard .money-plot { --dash-chart-2:var(--dash-chart-4); --dash-chart-3:var(--dash-chart-5); }
       .money-dashboard .dash-section:has(.dash-empty):not(:has(.dash-row, .dash-mark)) { height:auto; }
-      .money-dashboard .dash-mark-value { max-inline-size:15ch; overflow-wrap:anywhere; }
+      .money-dashboard .dash-mark-value { font-variant-numeric:tabular-nums; white-space:nowrap; }
+      .money-dashboard .dash-bar-label { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
       .money-dashboard .dash-bar-ticks > span:not(:first-child):not(:last-child) { display:none; }
       .money-dashboard .dash-mark > .money-zero { visibility:hidden; }
       .money-dashboard .dash-chart-summary .money-zero { display:none; }
@@ -251,7 +254,11 @@
       });
       host.querySelector("[data-money-work-register]").innerHTML = group.route
         ? actionLink("Open list", href(group.route, group.params)) : "";
-      if (fullQueue) host.querySelector("[data-money-work-controls]").innerHTML = group.controls || "";
+      if (fullQueue) {
+        const controls = host.querySelector("[data-money-work-controls]");
+        controls.innerHTML = group.controls || "";
+        bindSupportFilters(controls);
+      }
     }
 
     async function refresh() {
@@ -320,9 +327,11 @@
         if (queue) {
           const viewAllHref = queue.route && href(queue.route, queue.params);
           const controls = (queue.controls || "") + (viewAllHref && !queue.rows.length ? actionLink("Open list", viewAllHref) : "");
-          slots.get(key).innerHTML = DashKit.section({ title: queue.title, controls,
+          const slot = slots.get(key);
+          slot.innerHTML = DashKit.section({ title: queue.title, controls,
             body: queueList({ ...queue, none: queue.emptyPreview || queue.none, rows: (queue.rows || []).map((row) => rowTiming(row, today)) },
               href, { limit: 5, viewAllHref }) });
+          bindSupportFilters(slot);
         } else slots.get(key).hidden = true;
       }
     }
@@ -342,26 +351,31 @@
       remember();
       ctx.openRoute(...target);
     });
-    const form = host.querySelector("[data-money-filters]");
-    UI.bindFilters(form, {
-      panel: host.querySelector(".dash-grid"),
-      onChange: (_, { field }) => {
-        const key = field.name;
-        const value = key === "runDate" ? UI.filterDate(field.value) : field.value;
-        if (key === "workView" && workViews.includes(value)) {
-          WorkViews.select(value);
-          if (typeof TopBar !== "undefined") TopBar.workViews();
-          ctx.openRoute("dashboard", {});
-          return;
-        }
-        if (!Object.hasOwn(state, key) || state[key] === value) return;
-        if (key === "runDate" && !isDate(value)) return;
-        if (key === "month" && !/^\d{4}-\d{2}$/.test(value)) return;
-        state[key] = value;
-        Router.rememberFilters({ [`money_${key}`]: value });
-        remember();
-        return refresh();
-      },
+    function updateFilter(_, { field }) {
+      const key = field.name;
+      const value = key === "runDate" ? UI.filterDate(field.value) : field.value;
+      if (key === "workView" && workViews.includes(value)) {
+        WorkViews.select(value);
+        if (typeof TopBar !== "undefined") TopBar.workViews();
+        ctx.openRoute("dashboard", {});
+        return;
+      }
+      if (!Object.hasOwn(state, key) || state[key] === value) return;
+      if (key === "runDate" && !isDate(value)) return;
+      if (key === "month" && !/^\d{4}-\d{2}$/.test(value)) return;
+      state[key] = value;
+      Router.rememberFilters({ [`money_${key}`]: value });
+      remember();
+      return refresh();
+    }
+
+    function bindSupportFilters(root) {
+      const form = root.querySelector("[data-money-support-filters]");
+      if (form) UI.bindFilters(form, { panel: root, onChange: updateFilter });
+    }
+
+    UI.bindFilters(host.querySelector("[data-money-filters]"), {
+      panel: host.querySelector(".dash-grid"), onChange: updateFilter,
     });
 
     await refresh();
@@ -462,7 +476,7 @@
     return {
       title: "GSTR-2B Exceptions",
       route: "reconciliation/gstr2b", params: { tab: "gst", period, filter: "differences" },
-      controls: periods.length > 1 ? `<div class="dash-header-form">${select("GST period", "gstPeriod", periods.map((value) => [value, monthText(value)]), period)}</div>` : "",
+      controls: periods.length > 1 ? `<form class="dash-header-form" data-money-support-filters>${select("GST period", "gstPeriod", periods.map((value) => [value, monthText(value)]), period)}</form>` : "",
       none: period ? "No exceptions in this tax period" : "No book invoices awaiting comparison",
       rows: exceptions.flat().sort((a, b) => byDate(a.doc_date, b.doc_date) || byID(a.our_invoice_no || a.doc_no, b.our_invoice_no || b.doc_no)).map((row) => ({
         record: row.our_invoice_no || row.doc_no, item: describe(row.supplier_gstin, monthText(period || row.doc_date.slice(0, 7))),
@@ -666,7 +680,7 @@
     const grouped = new Map();
     for (const row of rows) {
       const code = row[dimension];
-      if (!grouped.has(code)) grouped.set(code, { code, label: row.cost_centre_name || code, actual: 0n, commitment: 0n, budget: 0n });
+      if (!grouped.has(code)) grouped.set(code, { code, label: dimension === "location" ? UI.placeName(code, row.location_name) : row.cost_centre_name || code, actual: 0n, commitment: 0n, budget: 0n });
       const group = grouped.get(code);
       group.actual += paise(row.spent);
       group.commitment += paise(row.committed);
@@ -775,7 +789,7 @@
           route: budgetRoute, params: { ...params, filter: over.length ? "over_limit" : "headroom" }, none: "No budgets over limit",
           emptyPreview: "No budgets",
           rows: (over.length ? over : ranked).map(({ row, over: variance }) => ({
-            record: row.gl_code, item: row.cost_centre_name || row[dimension],
+            record: row.gl_code, item: dimension === "location" ? UI.placeName(row.location, row.location_name) : row.cost_centre_name || row.cost_centre,
             amount: inr(over.length ? variance : -variance), badge: over.length ? "Over budget" : "",
             tone: over.length ? "danger" : "info", work: Boolean(over.length),
             reason: describe(`${money(row.spent)} actual`, `${money(row.committed)} committed`, `${money(row.budget)} budget`), owner: "Finance",

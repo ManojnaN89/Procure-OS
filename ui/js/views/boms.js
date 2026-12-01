@@ -15,7 +15,7 @@ const BomsView = {
     container.innerHTML = `
       <div class="page-header page-header-row">
         <div style="min-width:0;">
-          <h1>Bills of Material</h1>
+          ${wanted ? "" : "<h1>Bills of Material</h1>"}
           <div class="filter-bar" style="margin:var(--space-2) 0 0;">
             <div id="bomSource"></div>
           </div>
@@ -53,10 +53,9 @@ const BomsView = {
     if (!body) return;
     if (wanted) {
       const row = this.rows.find((entry) => this.codeOf(entry) === wanted);
-      body.innerHTML = UI.backLink("#/boms", "Bills of material") + (row ?
-        UI.objectHeader(this.header(row)) + '<div data-bom-full></div>' :
+      body.innerHTML = row ? Master.recordBack("#/boms", "Bills of material") + UI.objectHeader(this.header(row)) + '<div data-bom-full></div>' :
         UI.emptyState({ title: "No bill of material for this item", compact: true,
-          actions: `<a href="#/items/${encodeURIComponent(wanted)}">Open item</a>` }));
+          actions: `<a href="#/items/${encodeURIComponent(wanted)}">Open item</a>` });
       if (row) await this.show(row, body.querySelector("[data-bom-full]"));
       return;
     }
@@ -103,7 +102,7 @@ const BomsView = {
   },
 
   nameOf(row) {
-    return String(row.parent_name || (row.bom && row.bom.parent_name) || "");
+    return Master.name(row.parent_name || row.bom?.parent_name, this.codeOf(row), "");
   },
 
   versionOf(row) {

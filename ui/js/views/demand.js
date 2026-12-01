@@ -55,12 +55,13 @@ const DemandView = {
 
   async render(container, params = {}) {
     this.step = "kind";
+    this.importId = params.import || "";
     this.busy = false;
     this.mappingEdit = false;
     this.closing = null;
     this.result = null;
     this.pendingFile = null; // a new visit starts with an empty file chooser
-    this.tab = params.tab === "load" && this.mayImport() ? "load" : null;
+    this.tab = params.tab === "loaded" ? "loaded" : params.tab === "load" && this.mayImport() ? "load" : null;
     this.needRows = null;
     this.needCursor = 0;
     this.needError = null;
@@ -81,13 +82,14 @@ const DemandView = {
   },
 
   async loadAll() {
+    const host = document.getElementById("dmBody");
     const [kinds, imports, changes, cases] = await Promise.allSettled([
       API.getJSON("/api/demand/kinds"),
       API.getJSON("/api/demand/imports"),
       API.getJSON("/api/demand/changes"),
       API.getJSON("/api/exceptions?kind=demand"),
     ]);
-    if (!document.getElementById("dmBody")) return; // the person has already gone to another page
+    if (!host?.isConnected) return;
     // without the kinds (a person who does not import) the page still shows their cases and the history it may read
     this.kindsFailed = kinds.status === "rejected";
     if (this.kindsFailed && [imports, changes, cases].every((r) => r.status === "rejected")) {
@@ -113,6 +115,14 @@ const DemandView = {
     this.imports = imports.status === "fulfilled" && Array.isArray(imports.value) ? imports.value : [];
     this.changes = changes.status === "fulfilled" && Array.isArray(changes.value.changes) ? changes.value.changes : [];
     this.cases = cases.status === "fulfilled" && Array.isArray(cases.value.rows) ? cases.value.rows : [];
+    const [items, places] = await Promise.all([
+      Master.itemNames([...this.imports.flatMap((entry) => (entry.orders || []).map((order) => order.product_code)),
+        ...this.changes.map((change) => change.item_code)]),
+      this.changes.some((change) => change.location_code) ? Master.placeNames() : null,
+    ]);
+    if (!host.isConnected) return;
+    this.items = items;
+    this.places = places || new Map();
     if (!this.tab) this.tab = this.firstTab();
     this.draw();
   },
@@ -152,7 +162,7 @@ const DemandView = {
     if (this.needRows === null) return UI.loadingState(3, "Loading need checks");
     const rows = this.needRows.map((line) => `<tr>
       <td><strong>${this.esc(line.item_code || line.source_ref)}</strong><div class="cell-muted">${this.esc(line.source_ref)}</div></td>
-      <td>${this.esc(formatQty(line.qty))} ${this.esc(line.uom)}</td>
+      <td>${Master.qty(line.qty, line.uom)}</td>
       <td>${line.need_why ? Why.need(line.need_why) : '<span class="cell-muted">Awaiting check</span>'}</td>
     </tr>`).join("");
     const more = this.needCursor != null ? '<button type="button" class="btn btn-sm u-mt-3" id="dmMoreNeed">Load more</button>' : "";
@@ -186,7 +196,7 @@ const DemandView = {
   drawStatus() {
     const box = document.getElementById("dmStatus");
     if (!box) return;
-    const parts = ["Files from your ERP"];
+    const parts = [];
     if (this.importsFailed || this.changesFailed || this.casesFailed) {
       parts.push("some history could not load");
     } else {
@@ -394,7 +404,7 @@ const DemandView = {
 
   casesCard() {
     const rows = this.cases || [];
-    const head = "Cases a change left";
+    const head = "Open cases";
     if (this.casesFailed) {
       return UI.card({ title: head, body: this.failedBody(this.casesFailed, "the open cases", "The open cases could not load") });
     }
@@ -402,8 +412,7 @@ const DemandView = {
       return UI.card({
         title: head,
         body: UI.emptyState({
-          title: "No case is waiting",
-          text: "A change leaves one only when something is already ordered, out for quotation or issued beyond what is now needed.",
+          title: "No open cases",
           icon: "ti-circle-check",
           compact: true,
         }),
@@ -435,10 +444,10 @@ const DemandView = {
             </td></tr>`
           : "";
         return `<tr>
-          <td>${this.esc(row.reason || "A change in the ERP's demand")}${c.owner_kind ? ` <span class="cell-muted">${this.esc(this.word(c.owner_kind))}</span>` : ""}</td>
-          <td>${this.esc(row.owner || "—")}${row.amount ? `<div class="cell-muted u-text-xs">${UI.money(row.amount)}</div>` : ""}</td>
+          <td>${UI.tableText(UI.displayText(row.reason || "Demand change", { wholeMoney: true }))}${c.owner_kind ? UI.tableText(this.word(c.owner_kind), "cell-muted") : ""}</td>
+          <td>${this.esc(row.owner || "—")}${row.amount ? `<div class="cell-muted">${Master.money(row.amount)}</div>` : ""}</td>
           <td class="nowrap">${UI.date(row.since)}<div class="cell-muted u-text-xs">${plural(row.age_days ?? 0, "working day")}</div></td>
-          <td>${this.esc(row.next_step || "—")}</td>
+          <td>${UI.tableText(row.next_step || "—")}</td>
           <td>${row.mine
             ? `<button type="button" class="btn btn-sm" data-case="${this.esc(task)}">Close case</button>`
             : `<span class="cell-muted">Read only</span>`}</td>
@@ -460,38 +469,46 @@ const DemandView = {
 
   changesCard() {
     if (this.changesFailed) {
-      return UI.card({ title: "What the ERP Changed", body: this.failedBody(this.changesFailed, "what the ERP changed", "The changes could not load") });
+      return UI.card({ title: "Demand changes", body: this.failedBody(this.changesFailed, "what the ERP changed", "The changes could not load") });
     }
-    if (!this.changes.length) {
-      return UI.card({
-        title: "What the ERP Changed",
-        body: UI.emptyState({
-          title: "No change yet",
-          text: "A row sent again with other values is a change; it is listed here with what the platform did about it.",
-          icon: "ti-arrows-diff",
-          compact: true,
-        }),
-      });
-    }
-    const rows = this.changes
-      .map((change) => `<tr>
-        <td class="nowrap">${UI.date(change.applied_at)}<div class="cell-muted u-text-xs">${this.esc(this.kindTitle(change.kind))}</div></td>
-        <td><span class="doc-no">${this.esc(change.doc_no || "—")}</span>${this.lineRef(change)}</td>
-        <td>${change.item_code ? this.esc(change.item_code) : `<span class="cell-muted">—</span>`}${change.location_code ? `<div class="cell-muted u-text-xs">${this.esc(change.location_code)}</div>` : ""}</td>
-        <td>${this.changeWords(change)}</td>
-        <td>${this.changeEffects(change)}</td>
-      </tr>`)
-      .join("");
-    return UI.card({
-      title: "What the ERP Changed",
-      sub: `Newest first, at most 200. A change is applied to the requests, the stock set aside and the cases it touches.`,
-      body: `<div class="table-wrap">
-        <table class="data-table">
-          <thead><tr><th>When</th><th>Document</th><th>Item</th><th>What changed</th><th>What it did</th></tr></thead>
-          <tbody>${rows}</tbody>
-        </table>
-      </div>`,
-    });
+    const changes = this.changes;
+    return '<div data-demand-changes>' + UI.dataTable({
+      label: "Demand changes", open: true, empty: "No demand changes",
+      columns: [
+        { key: "when", label: "Date", width: 106 }, { key: "document", label: "Document", width: 180 },
+        { key: "item", label: "Item" }, { key: "change", label: "Change", width: 190 },
+        { key: "effects", label: "Effects", width: 110 },
+      ],
+      rows: changes.map((change, index) => {
+        const item = this.itemName(change.item_code);
+        const words = (change.what || []).map((key) => this.WHAT[key] || this.word(key)).join(" · ");
+        const effects = this.effectList(change);
+        return {
+          key: index, values: { when: change.applied_at, document: change.doc_no, item, change: words, effects: effects.length },
+          cells: {
+            when: UI.date(change.applied_at),
+            document: `<button type="button" class="suite-record doc-no" data-row-open>${this.esc(change.doc_no || "Open change")}</button>`,
+            item: UI.tableText(item) + (change.item_code ? UI.tableText(change.item_code, "doc-no cell-muted") : ""),
+            change: UI.tableText(words || "Changed"),
+            effects: UI.tableText(effects.length ? plural(effects.length, "effect") : "—"),
+          },
+        };
+      }),
+    }) + '</div>';
+  },
+
+  itemName(code) {
+    return this.items?.get(code) || (code ? "Item" : "—");
+  },
+
+  previewChange(root, change, opener) {
+    UI.openPreview(root, {
+      id: "demand-change", title: this.kindTitle(change.kind), number: change.doc_no,
+      facets: [["Changed", UI.date(change.applied_at)], ["Item", this.esc(this.itemName(change.item_code))],
+        ["Location", this.esc(change.location_name || this.places.get(change.location_code) || "—")]],
+      body: UI.formSection("Change", this.changeWords(change) + this.lineRef(change)) +
+        UI.formSection("Effects", this.changeEffects(change)),
+    }, { opener });
   },
 
   changeWords(change) {
@@ -511,9 +528,9 @@ const DemandView = {
     return `${pills}${moved.length ? `<div class="cell-muted u-text-xs">${moved.map((m) => this.esc(m)).join("<br>")}</div>` : ""}`;
   },
 
-  changeEffects(change) {
+  effectList(change) {
     const lines = [];
-    Object.entries(change.released || {}).forEach(([item, qty]) => lines.push(`Set-aside stock released: ${this.esc(formatQty(qty))} ${this.esc(item)}`));
+    Object.entries(change.released || {}).forEach(([item, qty]) => lines.push(`Stock released · ${Master.qty(qty)} ${this.esc(this.itemName(item))}`));
     (change.requests_cut || []).forEach((cut) => lines.push(
       `<a class="doc-no" href="#/requisitions/${encodeURIComponent(cut.request_no)}">${this.esc(cut.request_no)}</a> line ${this.esc(this.text(cut.line_no))}: ${this.esc(formatQty(cut.qty_before))} → ${this.esc(formatQty(cut.qty_after))}`,
     ));
@@ -523,21 +540,24 @@ const DemandView = {
     (change.need_by_moved || []).forEach((moved) => lines.push(
       `<a class="doc-no" href="#/requisitions/${encodeURIComponent(moved.request_no)}">${this.esc(moved.request_no)}</a> line ${this.esc(this.text(moved.line_no))}: needed ${UI.date(moved.from)} → ${UI.date(moved.to)}`,
     ));
-    if (change.store_check) lines.push(`The <span data-label="store">store</span> check ran again`);
+    if (change.store_check) lines.push("Stock check rerun");
     (change.cases || []).forEach((c) => lines.push(
-      `A case was raised for the ${c.owner_kind === "store" ? `<span data-label="store">store</span>` : "buyer"}${c.assignee ? `: ${this.esc(c.assignee)}` : ""}${c.due_at ? `, due ${UI.date(c.due_at)}` : ""}`,
+      `Case · ${c.owner_kind === "store" ? `<span data-label="store">store</span>` : "buyer"}${c.assignee ? `: ${this.esc(c.assignee)}` : ""}${c.due_at ? `, due ${UI.date(c.due_at)}` : ""}`,
     ));
-    return lines.length
-      ? `<ul class="u-list u-text-sm">${lines.map((line) => `<li>${line}</li>`).join("")}</ul>`
-      : `<span class="cell-muted">No request, stock or case changed</span>`;
+    return lines;
+  },
+
+  changeEffects(change) {
+    const lines = this.effectList(change);
+    return lines.length ? `<ul class="u-list">${lines.map((line) => `<li>${line}</li>`).join("")}</ul>` : "No effects";
   },
 
   // A change as one sentence, for the answer under the file that made it.
   changeSentence(change) {
-    const head = `${change.doc_no || "a row"}${change.item_code ? ` ${change.item_code}` : ""}`;
+    const head = `${change.doc_no || "Row"}${change.item_code ? " · " + this.itemName(change.item_code) : ""}`;
     const what = (Array.isArray(change.what) ? change.what : []).map((w) => (this.WHAT[w] || this.word(w)).toLowerCase());
     const effects = [];
-    Object.entries(change.released || {}).forEach(([item, qty]) => effects.push(`released ${formatQty(qty)} ${item}`));
+    Object.entries(change.released || {}).forEach(([item, qty]) => effects.push(`Released ${formatQty(qty)} ${this.itemName(item)}`));
     (change.requests_cut || []).forEach((cut) => effects.push(`${cut.request_no} line ${cut.line_no}: ${formatQty(cut.qty_before)} → ${formatQty(cut.qty_after)}`));
     (change.requests_cancelled || []).forEach((no) => effects.push(`${no} cancelled`));
     (change.need_by_moved || []).forEach((moved) => effects.push(`${moved.request_no} now needed ${UI.date(moved.to)}`));
@@ -550,57 +570,82 @@ const DemandView = {
   // ---------- the imports so far ----------
 
   importsCard() {
-    if (this.importsFailed) {
-      return UI.card({ title: "What Was Loaded", body: this.failedBody(this.importsFailed, "what was loaded", "The imports could not load") });
-    }
-    if (!this.imports.length) {
-      return UI.card({
-        title: "What Was Loaded",
-        body: UI.emptyState({
-          title: "Nothing has been imported yet",
-          text: "Every load of an ERP file is kept here: what it brought in, and the orders it made.",
-          icon: "ti-database-import",
-          compact: true,
-        }),
-      });
-    }
-    const rows = this.imports
-      .map((imp) => {
-        const files = imp.files && typeof imp.files === "object" ? imp.files : {};
-        const loaded = Object.entries(files)
-          .map(([kind, counts]) => {
-            if (typeof counts === "number") {
-              return `<div>${this.esc(this.kindTitle(kind))}: ${plural(counts, "row")} loaded</div>`;
-            }
-            const c = counts && typeof counts === "object" ? counts : {};
-            const bits = [`${this.esc(this.text(c.loaded))} loaded`];
-            if (Number(c.changed || 0)) bits.push(`${this.esc(this.text(c.changed))} changed`);
-            if (Number(c.rejected || 0)) bits.push(`${this.esc(this.text(c.rejected))} left out`);
-            return `<div>${this.esc(this.kindTitle(kind))}: ${bits.join(", ")}</div>`;
-          })
-          .join("");
-        const orders = (imp.orders || [])
-          .map((o) => `<div><span class="doc-no">${this.esc(o.order_no)}</span> · ${this.esc(o.product_code)} × ${this.esc(formatQty(o.qty))} · needed ${UI.date(o.need_by)} · ${plural(o.lines, "component line")} · ${this.esc(this.word(o.status))}
-            ${Auth.can("track.view") ? TrackView.link(o.order_no) : ""}</div>`)
-          .join("");
-        return `<tr>
-          <td>${this.esc(imp.source || "a file")}<div class="cell-muted u-text-xs">Import ${this.esc(imp.id)}</div></td>
-          <td class="nowrap">${UI.date(imp.imported_at)}<div class="cell-muted u-text-xs">${this.esc(this.time(imp.imported_at))}</div></td>
-          <td class="nowrap">${this.esc(imp.imported_by ? this.actor(imp.imported_by) : "—")}</td>
-          <td>${loaded || `<span class="cell-muted">Nothing</span>`}<div class="cell-muted u-text-xs">${this.esc(plural(imp.loaded || 0, "row"))}${imp.changed ? `, ${this.esc(plural(imp.changed, "row"))} changed` : ""}${imp.rejected ? `, ${this.esc(plural(imp.rejected, "row"))} left out` : ""}</div></td>
-          <td>${orders || `<span class="cell-muted">None</span>`}</td>
-        </tr>`;
-      })
-      .join("");
-    return UI.card({
-      title: "What Was Loaded",
-      body: `<div class="table-wrap">
-        <table class="data-table">
-          <thead><tr><th>File</th><th>When</th><th>By</th><th>What it loaded</th><th>Orders it made</th></tr></thead>
-          <tbody>${rows}</tbody>
-        </table>
-      </div>`,
+    if (this.importsFailed) return this.failedBody(this.importsFailed, "import history", "Import history could not load");
+    const selected = this.importId && this.imports.find((entry) => String(entry.id) === this.importId);
+    if (selected) return UI.objectHeader(this.importHeader(selected)) + this.importDetail(selected);
+    return '<div data-demand-imports>' + UI.dataTable({
+      label: "Import history", open: true, empty: "No imports",
+      columns: [
+        { key: "source", label: "Source" }, { key: "when", label: "Imported", width: 110 },
+        { key: "by", label: "Imported by", width: 180 }, { key: "loaded", label: "Loaded", width: 80, numeric: true },
+        { key: "changed", label: "Changed", width: 84, numeric: true },
+        { key: "rejected", label: "Left out", width: 82, numeric: true },
+        { key: "orders", label: "Orders", width: 80, numeric: true },
+      ],
+      rows: this.imports.map((entry) => {
+        const source = this.importSource(entry);
+        const by = this.importActor(entry);
+        const orders = entry.orders?.length || 0;
+        return {
+          key: entry.id, values: { ...entry, source, by, orders, when: entry.imported_at },
+          cells: {
+            source: UI.recordButton(source), when: UI.date(entry.imported_at), by: UI.tableText(by),
+            loaded: Master.qty(entry.loaded || 0), changed: Master.qty(entry.changed || 0),
+            rejected: Master.qty(entry.rejected || 0), orders: Master.qty(orders),
+          },
+        };
+      }),
+    }) + '</div>';
+  },
+
+  importSource(entry) {
+    const raw = String(entry.source || "");
+    if (/^Automatic replenishment\b/i.test(raw)) return "Automatic replenishment";
+    const request = /^Request from .+? by (\w+) on /i.exec(raw);
+    if (request) return "Request " + (request[1].toLowerCase() === "form" ? "form" : "via " + this.word(request[1]).toLowerCase());
+    return raw || "ERP file";
+  },
+
+  importActor(entry) {
+    const request = /^Request from (.+?) by \w+ on /i.exec(String(entry.source || ""));
+    return entry.imported_by_name || request?.[1] || this.actor(entry.imported_by);
+  },
+
+  importHeader(entry) {
+    return { title: this.importSource(entry), number: "Import " + entry.id,
+      facets: [["Imported", UI.date(entry.imported_at)], ["Imported by", this.esc(this.importActor(entry))]] };
+  },
+
+  importDetail(entry) {
+    const kinds = Object.entries(entry.files || {}).map(([kind, counts]) => {
+      const figures = typeof counts === "number" ? { loaded: counts } : (counts || {});
+      return [this.kindTitle(kind), [
+        Master.qty(figures.loaded || 0) + " loaded",
+        figures.changed ? Master.qty(figures.changed) + " changed" : "",
+        figures.rejected ? Master.qty(figures.rejected) + " left out" : "",
+      ].filter(Boolean).join(" · ")];
     });
+    const orders = (entry.orders || []).map((order) => {
+      const item = Master.name(order.product_name || this.items?.get(order.product_code), order.product_code, "Production order");
+      const link = Auth.can("track.view") ? TrackView.link(order.order_no) : "";
+      return UI.card({ title: this.esc(item), sub: this.esc(order.order_no), actions: link, body: UI.facts([
+        ["Quantity", Master.qty(order.qty, order.uom)], ["Need by", UI.date(order.need_by)],
+        ["Component lines", Master.qty(order.lines)], ["Status", this.esc(this.word(order.status))],
+      ]) });
+    });
+    return UI.formSection("Rows", UI.facts([
+      ["Loaded", Master.qty(entry.loaded || 0)], ["Changed", Master.qty(entry.changed || 0)],
+      ["Left out", Master.qty(entry.rejected || 0)], ["Already loaded", Master.qty(entry.already_loaded || 0)],
+      ...kinds,
+    ])) + (orders.length ? UI.formSection("Production orders", orders.join("")) : "");
+  },
+
+  previewImport(root, entry, opener) {
+    UI.openPreview(root, {
+      id: "demand-import-preview", ...this.importHeader(entry),
+      href: "#/demand?tab=loaded&import=" + encodeURIComponent(entry.id),
+      body: this.importDetail(entry),
+    }, { opener });
   },
 
   // ---------- actions ----------
@@ -750,6 +795,11 @@ const DemandView = {
   // ---------- wiring ----------
 
   wire() {
+    const imports = document.querySelector("[data-demand-imports]");
+    if (imports) UI.bindTable(imports, { onOpen: (key, opener) =>
+      this.previewImport(imports, this.imports.find((entry) => String(entry.id) === key), opener) });
+    const changes = document.querySelector("[data-demand-changes]");
+    if (changes) UI.bindTable(changes, { onOpen: (key, opener) => this.previewChange(changes, this.changes[Number(key)], opener) });
     document.querySelectorAll('button[data-tabs="dmTabs"]').forEach((button) => {
       button.addEventListener("click", () => {
         this.tab = button.dataset.tab;
@@ -860,15 +910,17 @@ const DemandView = {
   /** Who ran an import, as the API records it: a person who was signed in, or the platform's own command. */
   actor(identity) {
     const raw = String(identity || "");
-    if (raw.startsWith("service:")) return "The platform";
-    if (raw.startsWith("user:")) return "A signed-in person";
-    return raw || "—";
+    if (raw.startsWith("service:")) return "System";
+    if (raw.startsWith("agent:")) return "Assistant";
+    if (raw.startsWith("user:")) return UI.person(raw.slice(5), "", "User");
+    return UI.person(raw, "", raw ? "User" : "—");
   },
 
   fieldValue(key, value) {
     if (value === null || value === undefined || value === "") return "—";
     if (key === "qty") return formatQty(value);
     if (key === "need_by") return UI.date(value);
+    if (key === "unit") return UI.unit(value);
     return String(value);
   },
 

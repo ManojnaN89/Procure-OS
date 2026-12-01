@@ -19,7 +19,7 @@ const PortalDashboard = {
         const amount = spec.amount && data.amounts[key];
         const value = key === "bank" ? PortalUI.labels[data.bank_status]?.[0] || "No change" : data.counts[key];
         return {
-          label: spec.label, value, sub: spec.amount ? `${PortalUI.money(amount)} · ${spec.amount}` : "",
+          label: spec.label, value, sub: spec.amount ? `${PortalUI.money(amount, "INR", true)} · ${spec.amount}` : "",
           href: `#/dashboard/${key}`,
         };
       });
@@ -79,14 +79,14 @@ const PortalDashboard = {
         const href = this.link(section, row);
         const name = escapeHtml(this.name(row));
         const lines = (row.lines || []).map((line) => {
-          const quantity = [formatQty(line.qty), line.uom].filter(Boolean).join(" ");
+          const quantity = PortalUI.quantity(line.qty, line.uom);
           return `<div>${escapeHtml(line.item || "Line " + line.line_no)} · ${escapeHtml(quantity)} · ${PortalUI.date(line.due_at)}</div>`;
         }).join("");
         return [
           href ? `<a class="doc-no" href="${escapeHtml(href)}">${name}</a>` : `<span class="doc-no">${name}</span>`,
           this.date(section, row), ...(isDelivery ? [`<div>${lines}</div>`] : []),
           ...(hasStatus ? [PortalUI.status(row.status)] : []),
-          ...(spec.amount ? [PortalUI.money(row.amount), ...(hasPaid ? [PortalUI.money(row.paid_amount)] : [])] : []),
+          ...(spec.amount ? [PortalUI.money(row.amount, "INR", true), ...(hasPaid ? [PortalUI.money(row.paid_amount, "INR", true)] : [])] : []),
         ];
       });
       body.innerHTML = UI.card({ body: PortalUI.table(headings, rows) });

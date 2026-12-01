@@ -25,11 +25,7 @@ const StoreCheckView = {
 
   async render(container, params) {
     container.innerHTML = `
-      <div class="page-header page-header-row">
-        <div>
-          <h1>Stock Checks</h1>
-        </div>
-      </div>
+      ${params?.id ? "" : '<div class="page-header"><h1>Stock Checks</h1></div>'}
       <div id="scNote"></div>
       <div id="scNext"></div>
       <div id="scPlan"></div>
@@ -77,7 +73,7 @@ const StoreCheckView = {
       rows: checks.map((check) => ({
         key: check.no, values: { check: check.no, order: check.order_no, short: check.short_lines, asOf: check.as_of },
         cells: {
-          check: UI.recordButton(check.no), order: UI.tableText(check.order_no, "doc-no"),
+          check: UI.recordButton(check.no), order: UI.tableText(check.order_no === check.mr_no ? "" : check.order_no, "doc-no"),
           short: check.short_lines ? UI.statusChip(String(check.short_lines), "waiting") : UI.statusChip("Covered", "done"),
           asOf: UI.date(check.as_of), reason: UI.tableText(this.triggerWords(check.trigger)),
           actions: '<button type="button" class="btn btn-sm" data-row-open>Confirm</button>',
@@ -88,9 +84,10 @@ const StoreCheckView = {
       const check = this.checks.find((row) => row.no === key);
       const host = document.querySelector("[data-check-preview]");
       const panel = UI.openPreview(host, {
-        id: "check-preview", title: check.order_no, number: check.no,
+        id: "check-preview", title: "Stock check", number: check.no,
         status: UI.statusChip("Waiting for confirmation", "waiting"), href: "#/store-check/" + encodeURIComponent(check.no),
-        facets: [["As of", UI.date(check.as_of)], ["Why", this.esc(this.triggerWords(check.trigger))]],
+        facets: [["Order", check.order_no !== check.mr_no ? this.esc(check.order_no) : "—"],
+          ["As of", UI.date(check.as_of)], ["Why", this.esc(this.triggerWords(check.trigger))]],
         body: '<div data-check-body></div>',
       }, { opener });
       this.detail(key, panel.querySelector("[data-check-body]"), true);
@@ -109,26 +106,30 @@ const StoreCheckView = {
       })}</div>`;
       return;
     }
-    const lines = check.lines
-      .map(
-        (ln) => `<tr>
-          <td>${this.esc(ln.item_name || ln.item_code)}<div class="cell-muted"><span class="doc-no">${this.esc(ln.item_code)}</span></div></td>
-          <td class="num">${this.esc(formatQty(ln.need_qty))} <span class="cell-muted">${this.esc(ln.uom)}</span></td>
-          <td>${UI.date(ln.need_by)}</td>
-          <td class="num">${this.esc(formatQty(ln.usable))}${Number(ln.quarantine) > 0 ? `<div class="cell-muted">${this.esc(formatQty(ln.quarantine))} in quarantine</div>` : ""}${Number(ln.blocked) > 0 ? `<div class="cell-muted">${this.esc(formatQty(ln.blocked))} blocked</div>` : ""}</td>
-          <td class="num">${this.esc(formatQty(ln.safety))}</td>
-          <td class="num">${this.esc(formatQty(ln.free))}</td>
-          <td class="num">${this.esc(formatQty(ln.timely))}${Number(ln.late) > 0 ? `<div class="cell-muted">${this.esc(formatQty(ln.late))} late</div>` : ""}</td>
-          <td class="num"><strong>${this.esc(formatQty(ln.counted_qty ?? ln.from_stock))}</strong>${ln.counted_qty !== null ? `<div class="cell-muted">counted</div>` : ""}</td>
-          <td class="num">${Number(ln.uncovered) > 0 ? UI.pill(formatQty(ln.uncovered), "waiting", { dot: false }) : `<span class="cell-muted">0</span>`}</td>
-          <td>${ln.counted_qty === null ? `<button type="button" class="btn btn-sm" data-correct="${this.esc(ln.mr_line_id)}">Correct</button>` : `<span class="cell-muted">${this.esc(ln.correction_reason || "")}</span>`}</td>
-        </tr>`,
-      )
-      .join("");
+    const lines = UI.dataTable({
+      label: "Stock check lines", open: true, empty: "No stock check lines",
+      columns: [
+        { key: "item", label: "Item" }, { key: "need", label: "Need", width: 75, numeric: true },
+        { key: "setAside", label: "Set aside", width: 77, numeric: true },
+        { key: "short", label: "Short", width: 64, numeric: true },
+        { key: "actions", label: "", width: 82, sort: false },
+      ],
+      rows: check.lines.map((line) => ({
+        key: line.mr_line_id,
+        values: { item: line.item_name, need: line.need_qty, setAside: line.counted_qty ?? line.from_stock, short: line.uncovered },
+        cells: {
+          item: UI.recordButton(Master.name(line.item_name, line.item_code, "Item"), line.item_code),
+          need: Master.qty(line.need_qty, line.uom), setAside: Master.qty(line.counted_qty ?? line.from_stock),
+          short: Master.qty(line.uncovered),
+          actions: line.counted_qty == null ? `<button type="button" class="btn btn-sm" data-row-open data-correct>Correct</button>` :
+            UI.tableText("Counted", "cell-muted"),
+        },
+      })),
+    });
     body.innerHTML = `
       <section>
-        ${preview ? "" : UI.backLink("#/store-check", "Stock checks") + UI.objectHeader({
-          title: check.order_no, number: check.no, status: UI.statusChip("Waiting for confirmation", "waiting"),
+        ${preview ? "" : Master.recordBack("#/store-check", "Stock checks") + UI.objectHeader({
+          title: "Stock check", number: check.no, status: UI.statusChip("Waiting for confirmation", "waiting"),
           facets: [["Owner", "Store team"], ["Next step", "Confirm stock"], ["As of", UI.date(check.as_of)],
             ["Material request", this.esc(check.mr_no)], ["Location", this.esc(check.location_name || "—")]],
         })}
@@ -136,15 +137,10 @@ const StoreCheckView = {
           rows: [["Free", "Usable − set aside − safety stock"],
             ["Coming in time", "Usable by the need-by after the receiving buffer"],
             ["From stock", "Available to set aside"]], }))}
-        <div class="table-wrap">
-          <table class="data-table">
-            <thead><tr><th scope="col">Item</th><th scope="col" class="num">Need</th><th scope="col">Needed by</th><th scope="col" class="num">Usable</th><th scope="col" class="num">Safety</th><th scope="col" class="num">Free</th><th scope="col" class="num">Coming in time</th><th scope="col" class="num">From stock</th><th scope="col" class="num">Short</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
-            <tbody>${lines}</tbody>
-          </table>
-        </div>
+        <div data-stock-check-lines>${lines}</div>
+        <div id="scLineReview"></div>
         <div id="scCorrection"></div>
         ${UI.decisionBar({
-          note: "Confirming sets this stock aside for the request. Nothing is set aside until you do.",
           label: "Confirm the store check",
           actions: `${preview ? "" : '<button type="button" class="btn" id="scBack">Back</button>'}
                     <button type="button" class="btn btn-primary" id="scConfirm">Confirm: set this aside</button>`,
@@ -155,9 +151,20 @@ const StoreCheckView = {
     UI.bindWhy(body);
     body.querySelector("#scConfirm").addEventListener("click", () => this.confirm(check.no, body));
     if (!preview) FlowStrip.planFor("check", check.no, "scPlan");
-    body.querySelectorAll("[data-correct]").forEach((el) => {
-      el.addEventListener("click", () => this.correctForm(check.no, el.dataset.correct, body, preview));
-    });
+    UI.bindTable(body.querySelector("[data-stock-check-lines]"), { onOpen: (key, opener) => {
+      const line = check.lines.find((entry) => String(entry.mr_line_id) === key);
+      const review = body.querySelector("#scLineReview");
+      review.innerHTML = UI.formSection(Master.name(line.item_name, line.item_code, "Item"), UI.facts([
+        ["Needed by", UI.date(line.need_by)], ["Usable", Master.qty(line.usable, line.uom)],
+        ["Quarantine", Master.qty(line.quarantine)], ["Blocked", Master.qty(line.blocked)],
+        ["Safety stock", Master.qty(line.safety)], ["Free", Master.qty(line.free)],
+        ["On time", Master.qty(line.timely)], ["Late", Master.qty(line.late)],
+        ["Correction reason", this.esc(line.correction_reason || "")],
+      ]));
+      body.querySelector("#scCorrection").innerHTML = "";
+      if (opener?.hasAttribute("data-correct")) this.correctForm(check.no, key, body, preview);
+      else review.scrollIntoView({ block: "nearest" });
+    } });
   },
 
   correctForm(no, lineId, body, preview) {

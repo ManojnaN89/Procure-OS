@@ -97,6 +97,10 @@ const RequisitionsView = {
     }
   },
 
+  backLink() {
+    return Router.context?.menu ? "" : UI.backLink("#/requisitions", "Requests");
+  },
+
   async render(container, params) {
     if (params && params.id === "new") return this.renderForm(container);
     if (params && params.id) return this.renderDetail(container, params.id);
@@ -201,7 +205,7 @@ const RequisitionsView = {
           key: r.no,
           cells: {
             request: UI.tableText(r.no, "doc-no"),
-            items: UI.tableText((r.lines || []).map((line) => `${line.item_name} (${line.item_code}) · ${formatQty(line.qty)} ${line.uom}`).join(", ")),
+            items: UI.tableText((r.lines || []).map((line) => `${line.item_name} (${line.item_code}) · ${formatQty(line.qty)} ${UI.unit(line.uom)}`).join(", ")),
             status: r.status === "cancelled" || r.status === "issued" ? statusBadge(r.status)
               : UI.statusChip(checkLabels[r.store_check_status] || "No current check", statusTone(r.store_check_status)),
           },
@@ -253,11 +257,11 @@ const RequisitionsView = {
     });
     const bulk = pick ? UI.bulkBar({ actions: `<button type="button" class="btn btn-sm" data-req-bulk>${pick === "source" ? "Source selected" : "Approve selected"}</button>` }) : "";
     const table = UI.dataTable({
-      label: "Purchase requisitions", open: true, select: Boolean(pick),
+      label: "Purchase requisitions", open: true, select: Boolean(pick), minWidth: 1030,
       columns: [
-        { key: "request", label: "Request", width: 167 }, { key: "items", label: "Items" },
+        { key: "request", label: "Request", width: 198 }, { key: "items", label: "Items" },
         { key: "amount", label: "Estimate", numeric: true, width: 130 },
-        { key: "owner", label: "Requested by", width: 145 }, { key: "status", label: "Status", width: 114 },
+        { key: "owner", label: "Owner", width: 170 }, { key: "status", label: "Status", width: 114 },
         { key: "next", label: "Next step", width: 172 }, { key: "need", label: "Needed by", width: 110 },
         { key: "actions", label: "", sort: false, width: 76 },
       ],
@@ -267,8 +271,8 @@ const RequisitionsView = {
         values: { amount: r.amount, need: r.need_by },
         cells: {
           request: UI.recordButton(r.id), items: UI.tableText(r.title),
-          amount: UI.money(r.amount),
-          owner: UI.tableText([r.requested_by, r.owner_name !== r.requested_by && r.owner_name].filter(Boolean).join(" · ")),
+          amount: UI.wholeMoney(r.amount),
+          owner: UI.tableText(r.owner_name || r.requested_by || "—"),
           status: statusBadge(r.status),
           next: UI.tableText(r.priority === "urgent" ? `Urgent · ${this.nextStep(r)}` : this.nextStep(r)),
           need: UI.date(r.need_by),
@@ -408,7 +412,7 @@ const RequisitionsView = {
   },
 
   async renderForm(container) {
-    const head = `<div class="page-header">${UI.backLink("#/requisitions", "Requests")}<h1>New Requisition</h1></div>`;
+    const head = `<div class="page-header">${this.backLink()}<h1>New Requisition</h1></div>`;
     container.innerHTML = `${head}<div data-request-loading>${UI.skeletonRows(3, "Loading request form")}</div>`;
     const pending = container.querySelector("[data-request-loading]");
     let form;
@@ -432,7 +436,7 @@ const RequisitionsView = {
     const items = new Map(form.items.map((item) => [itemName(item), item]));
     const options = () => form.items.map((item) => {
       const stock = this.stock.get(item.code);
-      return `<option value="${this.esc(itemName(item))}" label="${this.esc([item.uom, stock && `${formatQty(stock.on_hand)} on hand`].filter(Boolean).join(" · "))}"></option>`;
+      return `<option value="${this.esc(itemName(item))}" label="${this.esc([UI.unit(item.uom), stock && `${formatQty(stock.on_hand)} on hand`].filter(Boolean).join(" · "))}"></option>`;
     }).join("");
     const canAllocate = Auth.can("request.allocate");
     const row = () => `<div class="req-line u-mb-3">
@@ -488,7 +492,7 @@ const RequisitionsView = {
         const code = el.querySelector(".req-item-code");
         const changed = code.value !== (choice?.code || "");
         code.value = choice?.code || "";
-        const uom = choice?.uom;
+        const uom = UI.unit(choice?.uom);
 
         el.querySelector(".req-uom").textContent = uom || "\u2014";
         if (split) {
@@ -718,7 +722,7 @@ const RequisitionsView = {
           ${r.requests.length
             ? `<p class="cell-muted u-mt-0 u-mb-2">
                  ${plural(r.line_count, "item")} at or below their reorder point would become
-                 ${plural(r.requests.length, "request")}, about ${UI.money(r.total_value)} in all.
+                 ${plural(r.requests.length, "request")}, about ${UI.money(r.total_value, true)} in all.
                </p>
                <p class="cell-muted u-mt-0 u-mb-3">Of these: ${this.esc(routes)}.</p>`
             : `<p class="cell-muted u-mt-0 u-mb-3">Nothing needs ordering right now.</p>`}
@@ -824,7 +828,7 @@ const RequisitionsView = {
         <span>${this.esc(l.name)}</span>
         <span class="u-row"><label class="sr-only" for="lowerQty-${this.esc(l.line_no)}">Quantity of ${this.esc(l.name)}</label>
         <input id="lowerQty-${this.esc(l.line_no)}" type="number" class="lowerQty u-w-input-sm" data-line="${this.esc(l.line_no)}" min="0.0001" max="${this.esc(l.qty)}" step="any" value="${this.esc(formatQty(l.qty))}">
-        <span class="cell-muted">${this.esc(l.uom || "")} of ${this.esc(formatQty(l.qty))}</span></span></div>`).join("")}
+        <span class="cell-muted">${this.esc(UI.unit(l.uom))} of ${this.esc(formatQty(l.qty))}</span></span></div>`).join("")}
       <div class="field"><label for="lowerReason">Reason (required)</label>
       <textarea id="lowerReason" rows="2" placeholder="Why less is approved"></textarea></div>
       <button type="button" class="btn btn-primary btn-sm" id="lowerOk">Approve with these quantities</button>
@@ -845,12 +849,12 @@ const RequisitionsView = {
     return this.budgetSummary(r) + budgets.map((b) => {
       const tone = b.status === "over" ? "danger" : b.status === "warn" ? "warning" : "";
       const facts = [
-        ["Budget", UI.money(b.budget)],
-        ["Used before this request", UI.money(b.committed)],
-        ["Of which", b.held_by_requests !== undefined ? `${UI.money(b.held_by_requests)} held by requests · ${UI.money(b.held_by_orders)} by orders · ${UI.money(b.spent)} spent` : ""],
-        ["Charged to this budget", UI.money(b.requested)],
+        ["Budget", UI.money(b.budget, true)],
+        ["Used before this request", UI.money(b.committed, true)],
+        ["Of which", b.held_by_requests !== undefined ? `${UI.money(b.held_by_requests, true)} held by requests · ${UI.money(b.held_by_orders, true)} by orders · ${UI.money(b.spent, true)} spent` : ""],
+        ["Charged to this budget", UI.money(b.requested, true)],
       ];
-      const state = b.status === "over" ? UI.pill(`Over by ${UI.money(b.over_by)}`, "blocked") : b.status === "warn" ? UI.pill("Nearly used up", "waiting") : "";
+      const state = b.status === "over" ? UI.pill(`Over by ${UI.money(b.over_by, true)}`, "blocked") : b.status === "warn" ? UI.pill("Nearly used up", "waiting") : "";
       const used = b.used_pct === null || b.used_pct === undefined ? "" : UI.meter({ label: "Used with this request", value: Number(b.used_pct), max: 100, text: `${b.used_pct}% used`, tone });
       return UI.card({
         title: `Budget account ${this.esc(b.gl_code)}${b.holder ? ` of ${this.esc(b.holder)}` : ""}`,
@@ -868,11 +872,11 @@ const RequisitionsView = {
     const shown = outside.map((part) => {
       const item = lines.get(part.line_no) || `Line ${part.line_no}`;
       const name = part.part ? `${item} (part ${part.part})` : item;
-      return `<li>${this.esc(name)} · ${this.esc(UI.money(part.amount))} · ${this.esc(part.reason)}</li>`;
+      return `<li>${this.esc(name)} · ${this.esc(UI.money(part.amount, true))} · ${this.esc(part.reason)}</li>`;
     }).join("");
     return UI.card({
       title: "Budget coverage",
-      body: UI.facts([["This request", UI.money(r.amount)]])
+      body: UI.facts([["This request", UI.money(r.amount, true)]])
         + (shown ? `<p class="u-mb-2">Outside the budget</p><ul>${shown}</ul>` : ""),
     });
   },
@@ -910,8 +914,8 @@ const RequisitionsView = {
     // a combined line: what it buys for each production order and for stock
     if (!sources || !sources.length) return "";
     const part = (x) => x.stock
-      ? `stock ${this.esc(formatQty(x.qty))} ${this.esc(x.uom || "")}`
-      : `<a href="#/material-requests">${this.esc(x.order_no)}</a> ${this.esc(formatQty(x.qty))} ${this.esc(x.uom || "")}${x.cancelled ? " (cancelled)" : ""}`;
+      ? `stock ${this.esc(formatQty(x.qty))} ${this.esc(UI.unit(x.uom))}`
+      : `<a href="#/material-requests">${this.esc(x.order_no)}</a> ${this.esc(formatQty(x.qty))} ${this.esc(UI.unit(x.uom))}${x.cancelled ? " (cancelled)" : ""}`;
     return `<div class="bought-for cell-muted">For ${sources.map(part).join(" · ")}</div>`;
   },
 
@@ -926,7 +930,7 @@ const RequisitionsView = {
     return UI.card({
       title: "Check Before Ordering",
       body: `${dup}${rows.length ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Item</th><th class="num">On hand</th><th class="num">Other requests</th><th class="num">Ordered, not sent</th><th class="num">On the way</th><th class="num">Suggested to buy</th></tr></thead><tbody>
-        ${rows.map((l) => `<tr><td>${this.esc(l.name)}</td><td class="num">${this.esc(formatQty(l.on_hand))}</td><td class="num">${this.esc(formatQty(l.open_requests))}</td><td class="num">${this.esc(formatQty(l.open_po_balance))}</td><td class="num">${this.esc(formatQty(l.inbound))}</td><td class="num"><strong>${this.esc(formatQty(l.suggested_net_qty))}</strong> <span class="cell-muted">${this.esc(l.uom)}</span></td></tr>`).join("")}
+        ${rows.map((l) => `<tr><td>${this.esc(l.name)}</td><td class="num">${this.esc(formatQty(l.on_hand))}</td><td class="num">${this.esc(formatQty(l.open_requests))}</td><td class="num">${this.esc(formatQty(l.open_po_balance))}</td><td class="num">${this.esc(formatQty(l.inbound))}</td><td class="num"><strong>${this.esc(formatQty(l.suggested_net_qty))}</strong> <span class="cell-muted">${this.esc(UI.unit(l.uom))}</span></td></tr>`).join("")}
       </tbody></table></div>` : UI.emptyState({ title: "The store check found nothing to set aside", text: "Every line goes out to suppliers as it stands.", compact: true })}`,
     });
   },
@@ -940,7 +944,7 @@ const RequisitionsView = {
     const f = r.forward_buy;
     if (!f) return "";
     const b = f.benchmark || {};
-    const unit = f.uom || "";
+    const unit = UI.unit(f.uom);
     const state = {
       accepted: `Waiting for ${this.esc(f.approver || "the approver")}`,
       approved: `Approved: <a href="#/requisitions/${this.esc(f.new_request_no)}">${this.esc(f.new_request_no)}</a> for ${this.esc(formatQty(f.accepted_qty))} ${this.esc(unit)}`,
@@ -971,14 +975,14 @@ const RequisitionsView = {
     return UI.card({
       title: "Buy More Now While the Price Is Low",
       body: `${Why.render({ title: "Forward buy", reasons: [
-          f.net_saving ? `Net saving ${UI.money(f.net_saving)}` : "",
+          f.net_saving ? `Net saving ${UI.money(f.net_saving, true)}` : "",
           f.trend_points ? `Price trend from ${plural(f.trend_points, "month")}` : "",
         ], rule: ruleName(f.rule), note: f.explanation })}
         <div class="table-wrap"><table class="data-table"><thead><tr><th>Month</th><th class="num">Expected price</th><th class="num">Quantity</th><th class="num">Net saving per unit</th></tr></thead><tbody>
-          ${(f.months || []).map((m) => `<tr><td>${this.esc(m.month)}</td><td class="num">${UI.money(m.expected_price)}</td><td class="num">${this.esc(formatQty(m.qty))} ${this.esc(f.base_uom || unit)}</td><td class="num">${UI.money(m.net_per_unit)}</td></tr>`).join("")}
+          ${(f.months || []).map((m) => `<tr><td>${this.esc(UI.month(m.month))}</td><td class="num">${UI.money(m.expected_price, true)}</td><td class="num">${this.esc(formatQty(m.qty))} ${this.esc(UI.unit(f.base_uom || unit))}</td><td class="num">${UI.money(m.net_per_unit, true)}</td></tr>`).join("")}
         </tbody></table></div>
-        <p class="u-mt-2 u-mb-0">Gross ${UI.money(f.gross_saving)} · holding ${UI.money(f.holding_cost)} · <strong>net ${UI.money(f.net_saving)}</strong></p>
-        <p class="cell-muted u-mt-2 u-mb-0">Evidence: ${this.esc(b.source_name || "")} ${UI.money(b.price)} a ${this.esc(b.uom || "")} on ${UI.date(b.effective_date)}, verified by ${this.esc(b.verified_by || "")}; trend from ${plural(f.trend_points, "month")} · ${this.esc(ruleName(f.rule))}</p>
+        <p class="u-mt-2 u-mb-0">Gross ${UI.money(f.gross_saving, true)} · holding ${UI.money(f.holding_cost, true)} · <strong>net ${UI.money(f.net_saving, true)}</strong></p>
+        <p class="cell-muted u-mt-2 u-mb-0">Evidence: ${this.esc(b.source_name || "")} ${UI.money(b.price, true)} a ${this.esc(UI.unit(b.uom))} on ${UI.date(b.effective_date)}, verified by ${this.esc(b.verified_by || "")}; trend from ${plural(f.trend_points, "month")} · ${this.esc(ruleName(f.rule))}</p>
         ${state ? `<p class="u-mt-2 u-mb-0"><strong>${state}</strong></p>` : ""}
         ${decide}${approve}
         <p id="fwdNote" class="note-line" role="status"></p>`,
@@ -992,8 +996,8 @@ const RequisitionsView = {
     if (l.path_case !== "waiting" || !rec) return "";
     const f = rec.figures || {};
     const words = Why.render({ title: "Contract or quotations", reasons: [
-      f.market ? `Market ${UI.money(f.market)}` : "",
-      f.contract_price ? `Contract ${UI.money(f.contract_price)}` : "",
+      f.market ? `Market ${UI.money(f.market, true)}` : "",
+      f.contract_price ? `Contract ${UI.money(f.contract_price, true)}` : "",
     ], note: rec.ai_note || rec.summary });
     const can = Auth.can("rfq.create");
     return UI.card({
@@ -1069,7 +1073,7 @@ const RequisitionsView = {
     const box = document.getElementById("reasonBox");
     if (!box) return;
     box.hidden = false;
-    document.getElementById("reasonWhat").textContent = `${label}: ${r.id}, ${UI.money(r.amount)} estimated.`;
+    document.getElementById("reasonWhat").textContent = `${label}: ${r.id}, ${UI.money(r.amount, true)} estimated.`;
     const ok = document.getElementById("reasonOk");
     ok.textContent = label;
     ok.className = `btn btn-sm ${tone}`;
@@ -1098,7 +1102,7 @@ const RequisitionsView = {
     on("submitBtn", (b) => act("submit", {}, b));
     on("sourceBtn", (b) => act("source", {}, b));
     on("approveBtn", (b) => UI.confirmInline(b, {
-      question: `Approve ${r.id} for ${UI.money(r.amount)}?`,
+      question: `Approve ${r.id} for ${UI.money(r.amount, true)}?`,
       onYes: () => act("approve", {}, b),
     }));
     on("lowerBtn", () => { const box = document.getElementById("lowerBox"); if (box) box.hidden = !box.hidden; });
@@ -1133,7 +1137,7 @@ const RequisitionsView = {
     return [
       ["Owner", this.esc(r.owner_name || r.requested_by || "—")],
       ["Next step", this.esc(next)],
-      ["Estimate", UI.money(r.amount)],
+      ["Estimate", UI.money(r.amount, true)],
       ["Needed by", UI.date(r.need_by)],
       ["Deliver to", this.esc(place || "—")],
       ["Requested by", r.owner_name && r.owner_name !== r.requested_by ? this.esc(r.requested_by) : ""],
@@ -1153,19 +1157,25 @@ const RequisitionsView = {
     ].filter(Boolean);
     const more = secondary.length ? `<details class="suite-overflow"><summary class="btn btn-sm">More actions</summary>
       <div class="suite-overflow-body">${secondary.join("")}</div></details>` : "";
-    return UI.backLink("#/requisitions", "Requests") + UI.objectHeader({
+    return this.backLink() + UI.objectHeader({
       title: r.title, number: r.id, status: statusBadge(r.status), facets: this.requestFacets(r), actions: `${more}${primary}`,
     });
+  },
+
+  costCentreText(code, name) {
+    if (!code) return name ? this.esc(name) : "Unassigned";
+    const label = name || this.formCostCentres?.find((row) => row.code === code)?.name;
+    return `${label ? `${this.esc(label)} ` : ""}<span class="doc-no cell-muted">${this.esc(code)}</span>`;
   },
 
   requestLines(r, evidence = true) {
     return UI.dataTable({
       label: "Request lines",
       columns: [
-        { key: "item", label: "Item" }, { key: "qty", label: "Quantity", numeric: true, width: 110 },
-        { key: "estimate", label: "Estimate", numeric: true, width: 120 },
-        { key: "status", label: "Status", width: 160 }, { key: "related", label: "Order or RFQ", width: 155 },
-        ...(evidence ? [{ key: "actions", label: "", sort: false, width: 120 }] : []),
+        { key: "item", label: "Item" }, { key: "qty", label: "Quantity", numeric: true, width: evidence ? 105 : undefined },
+        { key: "estimate", label: "Estimate", numeric: true, width: evidence ? 120 : undefined },
+        { key: "status", label: "Status", width: evidence ? 155 : undefined },
+        ...(evidence ? [{ key: "related", label: "Order or RFQ", width: 185 }, { key: "actions", label: "", sort: false, width: 120 }] : []),
       ],
       rows: (r.lines || []).map((l, index) => {
         const s = l.source || {};
@@ -1173,24 +1183,25 @@ const RequisitionsView = {
         const details = evidence ? [
           this.sourceCell(l.source), ...(l.need_why || []).map((check) => Why.need(check)),
           UI.facts([
-            ["Unit estimate", UI.money(l.est_price)], ["Estimate source", this.esc(l.est_source)],
-            ["Cost centre", this.esc(l.cost_centre_code)], ["Needed by", l.need_by !== r.need_by && l.need_by ? UI.date(l.need_by) : ""],
-            ["Allocation", (l.allocations || []).map((part) => `${this.esc(part.cost_centre_code || "Unassigned")} · ${UI.money(part.amount)}`).join("<br>")],
+            ["Unit estimate", UI.money(l.est_price, true)], ["Estimate source", this.esc(l.est_source)],
+            ["Cost centre", this.costCentreText(l.cost_centre_code, l.cost_centre_name)], ["Needed by", l.need_by !== r.need_by && l.need_by ? UI.date(l.need_by) : ""],
+            ["Allocation", (l.allocations || []).map((part) => `${this.costCentreText(part.cost_centre_code, part.cost_centre_name || part.name)} · ${UI.money(part.amount, true)}`).join("<br>")],
             ["Reason", this.esc(l.reason)],
           ]),
           this.boughtFor(l.bought_for),
         ].join("") : "";
         const price = evidence && l.item_code ? `<a href="#" class="price-view" data-item="${this.esc(l.item_code)}" data-loc="${this.esc(l.delivery_location || r.ship_to || "")}">Prices</a>` : "";
         const estimate = l.value ?? l.est_price;
+        const related = ref ? `<a class="doc-no" href="#/${s.po_no ? "purchase-orders" : "rfqs"}/${encodeURIComponent(ref)}">${this.esc(ref)}</a>` : "";
         return {
           key: l.line_no ?? index,
           values: { qty: l.qty, estimate },
           cells: {
-            item: `${UI.tableText(l.name)} ${UI.tableText(l.item_code, "doc-no")}`,
-            qty: `${this.esc(formatQty(l.qty))} <span class="cell-muted">${this.esc(l.uom)}</span>`,
-            estimate: UI.money(estimate),
-            status: this.standCell(l, r),
-            related: ref ? `<a class="doc-no" href="#/${s.po_no ? "purchase-orders" : "rfqs"}/${encodeURIComponent(ref)}">${this.esc(ref)}</a>` : "—",
+            item: `<span title="${this.esc(l.name)}">${this.esc(l.name || "Item")}</span>${l.item_code ? `<div class="doc-no cell-muted">${this.esc(l.item_code)}</div>` : ""}`,
+            qty: `${this.esc(formatQty(l.qty))} <span class="cell-muted">${this.esc(UI.unit(l.uom))}</span>`,
+            estimate: UI.money(estimate, true),
+            status: `${this.standCell(l, r)}${!evidence && related ? `<div>${related}</div>` : ""}`,
+            related: related || "—",
             actions: `<span class="u-row">${price}${UI.whyDrawer(details)}</span>`,
           },
         };
@@ -1291,7 +1302,7 @@ const RequisitionsView = {
     const activeTab = document.querySelector("#reqDetailTabs button.is-active");
     if (this.currentId === id && activeTab) this.tabOf = { id, key: activeTab.dataset.tab };
     else this.tabOf = null;
-    container.innerHTML = `<div class="page-header">${UI.backLink("#/requisitions", "Requests")}<h1><span class="doc-no">${this.esc(id)}</span></h1></div>
+    container.innerHTML = `<div class="page-header">${this.backLink()}<h1><span class="doc-no">${this.esc(id)}</span></h1></div>
       <div class="card"><div class="card-body">${UI.loadingState(4, "Loading the request…")}</div></div>`;
     // a slower answer for a request the person has already left must not draw over the one they opened since
     const seq = (this.drawSeq = (this.drawSeq || 0) + 1);
@@ -1302,7 +1313,7 @@ const RequisitionsView = {
     } catch (err) {
       if (!document.body.contains(container) || this.leftRequest(id, seq)) return;
       const missing = /\(404\)/.test(String(err && err.message));
-      container.innerHTML = `<div class="page-header">${UI.backLink("#/requisitions", "Requests")}<h1><span class="doc-no">${this.esc(id)}</span></h1></div>${missing
+      container.innerHTML = `<div class="page-header">${this.backLink()}<h1><span class="doc-no">${this.esc(id)}</span></h1></div>${missing
         ? UI.emptyState({ title: "That request could not be found", text: "It may have been mistyped. Open it from the list of requests." })
         : err && err.status === 403
           ? UI.noAccess({ what: "this request", error: err })

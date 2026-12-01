@@ -26,6 +26,23 @@ const VendorsView = {
     return UI.statusChip(words[key] || key, { done: "approved", waiting: "waiting", info: "sent", blocked: "held" }[tones[key]] || "draft");
   },
 
+  backLink() {
+    return Router.context?.menu ? "" : UI.backLink("#/vendors", "Suppliers");
+  },
+
+  optionalDate(field) {
+    const value = field.value.trim();
+    const date = UI.filterDate(value);
+    UI.fieldError(field, value && !date ? "Enter a date such as 1 Dec 2026." : "");
+    if (value && !date) { field.focus(); return undefined; }
+    return date || null;
+  },
+
+  prepareOptionalDate(field) {
+    field.required = false;
+    if (field.value === "—") field.value = "";
+  },
+
   async render(container, params) {
     await Labels.load();
     if (params && params.id) return this.detail(container, masterCode(params.id));
@@ -81,7 +98,7 @@ const VendorsView = {
       const table = UI.dataTable({
         label: onboarding ? "Onboarding in progress" : "Suppliers", open: true,
         columns: [
-          { key: "supplier", label: "Supplier" }, { key: "ref", label: "Supplier code", width: 115 },
+          { key: "supplier", label: "Supplier" },
           { key: "status", label: "Status", width: 132 },
           { key: "category", label: "Category", width: 170 }, { key: "contact", label: "Contact", width: 212 },
           { key: "spend", label: "Ordered to date", numeric: true, width: 138 }, { key: "review", label: "Review", width: 170 },
@@ -89,9 +106,9 @@ const VendorsView = {
         rows: rows.map((row) => ({
           key: row.id, values: { spend: row.total_spend },
           cells: {
-            supplier: UI.recordButton(row.name), ref: UI.tableText(row.id, "doc-no"), status: this.statusPill(row.status),
+            supplier: `${UI.recordButton(row.name)}<span class="sr-only">${this.esc(row.id)}</span>`, status: this.statusPill(row.status),
             category: UI.tableText(row.category || "—"), contact: UI.tableText(row.email || "—"),
-            spend: UI.money(row.total_spend),
+            spend: UI.wholeMoney(row.total_spend),
             review: UI.tableText([
               row.open_flags ? plural(row.open_flags, "flag") : "",
               row.prospect && !row.identity_checked ? "Identity check due" : "",
@@ -131,7 +148,7 @@ const VendorsView = {
       if (panel.isConnected) body.innerHTML = UI.facts([
         ...this.supplierFacets(record),
         ["Legal name", this.esc(record.legal_name || record.name)],
-        ["Ordered to date", UI.money(record.total_spend)],
+        ["Ordered to date", UI.money(record.total_spend, true)],
         ["Documents", this.esc(plural(record.documents?.on_file?.length || 0, "document"))],
       ]);
     } catch (error) {
@@ -317,7 +334,7 @@ const VendorsView = {
   },
 
   async detail(container, id) {
-    container.innerHTML = `<div class="page-header">${UI.backLink("#/vendors", "Suppliers")}<h1>Supplier ${this.esc(id)}</h1></div>${UI.loadingState(5, "Loading this supplier.")}`;
+    container.innerHTML = `<div class="page-header">${this.backLink()}<h1>Supplier ${this.esc(id)}</h1></div>${UI.loadingState(5, "Loading this supplier.")}`;
     try {
       const [supplier, profileResult, termsResult, contractsResult, ordersResult] = await Promise.allSettled([
         API.getVendor(id), API.getJSON(`/api/vendors/${encodeURIComponent(id)}/profile`), API.getJSON("/api/payment-terms"), API.listContracts(), API.listPurchaseOrders(),
@@ -332,7 +349,7 @@ const VendorsView = {
       const orders = ordersResult.status === "fulfilled" ? ordersResult.value.filter((order) => order.supplier_code === id) : [];
       this.drawDetail(container, id, supplierData, profile, terms, contracts, orders);
     } catch (error) {
-      container.innerHTML = `<div class="page-header">${UI.backLink("#/vendors", "Suppliers")}<h1>Supplier ${this.esc(id)}</h1></div>${error && error.status === 403 ? UI.noAccess({ what: "this supplier", error }) : UI.errorState({
+      container.innerHTML = `<div class="page-header">${this.backLink()}<h1>Supplier ${this.esc(id)}</h1></div>${error && error.status === 403 ? UI.noAccess({ what: "this supplier", error }) : UI.errorState({
         title: "This supplier could not load",
         text: error && error.message && !error.message.startsWith("Request failed") ? error.message : "It may not be in the supplier master, or the code in the address is not right.",
         action: '<a class="btn" href="#/vendors">Back to suppliers</a>',
@@ -370,7 +387,7 @@ const VendorsView = {
     const pending = supplier.pending_change;
     const status = this.statusPill(supplier.status);
     container.innerHTML = `
-      ${UI.backLink("#/vendors", "Suppliers")}
+      ${this.backLink()}
       ${UI.objectHeader({ title: supplier.name, number: id, status, facets: this.supplierFacets(supplier), actions })}
       ${pending ? UI.callout("warning", "Status change pending", `${this.esc(pending.summary)} · <a href="/admin/approvals">Admin approvals</a>`) : ""}
       <div id="supplierStatus"></div>
@@ -400,7 +417,7 @@ const VendorsView = {
   },
 
   overviewTab(supplier, orders) {
-    const kpis = [{ label: "Ordered to date", value: UI.money(supplier.total_spend), sub: plural(orders.length, "order") }];
+    const kpis = [{ label: "Ordered to date", value: UI.wholeMoney(supplier.total_spend), sub: plural(orders.length, "order") }];
     if (supplier.open_flags) kpis.push({ label: "Flags to review", value: String(supplier.open_flags) });
     return `${UI.kpiStrip(kpis, "Supplier activity")}
       <div class="doc-layout u-mt-3">
@@ -559,7 +576,7 @@ const VendorsView = {
           ${supplier.can_add_documents ? `<form id="documentAddForm" class="form-grid">
             <label>Document type<select name="type"><option value="pan">PAN card</option><option value="gst_cert">GST certificate</option><option value="udyam">Udyam certificate</option><option value="cancelled_cheque">Bank proof</option><option value="msme_agreement">MSME agreement</option><option value="iso">ISO certificate</option><option value="licence">Licence</option><option value="insurance">Insurance</option></select></label>
             <label>Number<input name="number"></label>
-            <label>Expires on<input type="date" name="expires_on"></label>
+            ${UI.filterDateField({ label: "Expires on", name: "expires_on" })}
             <div class="form-actions"><button type="submit" class="btn btn-primary" id="addSupplierDocument">Add document</button></div>
           </form>` : ""}
           <span id="documentNote" class="field-error" role="alert"></span>
@@ -591,10 +608,13 @@ const VendorsView = {
       finally { button.disabled = false; }
     }));
     const form = box.querySelector("#documentAddForm");
+    if (form) this.prepareOptionalDate(form.elements.expires_on);
     if (form) form.addEventListener("submit", async (event) => {
       event.preventDefault();
+      const expires = this.optionalDate(form.elements.expires_on);
+      if (expires === undefined) return;
       const result = await API.postJSON(`/api/vendors/${encodeURIComponent(id)}/documents`, {
-        type: form.elements.type.value, number: form.elements.number.value.trim(), expires_on: form.elements.expires_on.value || null,
+        type: form.elements.type.value, number: form.elements.number.value.trim(), expires_on: expires,
       }).catch(() => ({ ok: false, data: { detail: "The server could not be reached. Nothing was added." } }));
       if (!result.ok) { note(result.data.detail || "The document was not added."); return; }
       UI.toast("Document added. Attach its scan next.", "success");
@@ -660,7 +680,7 @@ const VendorsView = {
     const rows = supplier.approved_for || [];
     box.innerHTML = UI.card({
       title: "Approved Categories and Regions",
-      body: `${rows.length ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Category</th><th>From</th><th>Where</th></tr></thead><tbody>${rows.map((row) => `<tr><td>${this.esc(row.code)}</td><td>${row.approved_from ? this.esc(UI.date(row.approved_from)) : "—"}</td><td>${this.esc(row.where)}</td></tr>`).join("")}</tbody></table></div>` : '<p class="cell-muted">Not approved for any category. It cannot be asked to quote.</p>'}
+      body: `${rows.length ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Category</th><th>From</th><th>Where</th></tr></thead><tbody>${rows.map((row) => `<tr><td>${this.esc(row.name || (rows.length === 1 ? supplier.category : "") || "Category")} <span class="doc-no cell-muted">${this.esc(row.code)}</span></td><td>${row.approved_from ? this.esc(UI.date(row.approved_from)) : "—"}</td><td>${this.esc(row.where)}</td></tr>`).join("")}</tbody></table></div>` : '<p class="cell-muted">Not approved for any category. It cannot be asked to quote.</p>'}
         <div style="margin-top:var(--space-3);">${supplier.can_propose ? '<button type="button" class="btn" id="openSupplierScope">Request a change</button>' : ""}</div><div id="supplierScopeForm"></div>`,
     });
     const open = box.querySelector("#openSupplierScope");
@@ -675,20 +695,24 @@ const VendorsView = {
       const places = regions.flatMap((region) => [[`r:${region.code}`, `${region.name} (region)`], ...(region.locations || []).map((location) => [`l:${location.code}`, location.name])]);
       form.innerHTML = `<form class="form-grid" style="margin-top:var(--space-3);">
         <label>Category<input name="category" placeholder="For example, PKG" required></label>
-        <label>Approved from<input type="date" name="approved_from"></label>
+        ${UI.filterDateField({ label: "Approved from", name: "approved_from" })}
         <label>Where it applies<select name="where" multiple size="${Math.min(6, Math.max(2, places.length))}"><option value="">Everywhere</option>${places.map(([value, label]) => `<option value="${this.esc(value)}">${this.esc(label)}</option>`).join("")}</select></label>
         <label>Reason for the change<input name="reason" required></label>
         <div class="form-actions"><button type="submit" class="btn btn-primary" id="sendSupplierScope">Send for approval</button></div>
         <span id="supplierScopeNote" class="field-error" role="alert"></span>
       </form><p class="help">Leave locations blank to request approval for all locations.</p>`;
-      form.querySelector("form").addEventListener("submit", async (event) => {
+      const editor = form.querySelector("form");
+      this.prepareOptionalDate(editor.elements.approved_from);
+      editor.addEventListener("submit", async (event) => {
         event.preventDefault();
+        const from = this.optionalDate(editor.elements.approved_from);
+        if (from === undefined) return;
         const selected = [...form.querySelector('select[name="where"]').selectedOptions].map((option) => option.value).filter(Boolean);
         const result = await API.postJSON(`/api/vendors/${encodeURIComponent(id)}/categories`, {
-          category: form.elements.category.value.trim().toUpperCase(),
-          approved_from: form.elements.approved_from.value || null,
+          category: editor.elements.category.value.trim().toUpperCase(),
+          approved_from: from,
           scope: { regions: selected.filter((value) => value.startsWith("r:")).map((value) => value.slice(2)), locations: selected.filter((value) => value.startsWith("l:")).map((value) => value.slice(2)) },
-          reason: form.elements.reason.value.trim(),
+          reason: editor.elements.reason.value.trim(),
         }).catch(() => ({ ok: false, data: { detail: "The server could not be reached." } }));
         const note = form.querySelector("#supplierScopeNote");
         note.textContent = result.ok ? `Waiting for approval (proposal ${this.esc(result.data.proposal_id)}). Nothing changes until another person approves it.` : result.data.detail || "The change request was not sent.";
@@ -715,7 +739,7 @@ const VendorsView = {
       ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Item</th><th>Contract</th><th>Price</th><th>Where</th><th>Valid</th><th>Version</th><th><span class="sr-only">Price view</span></th></tr></thead><tbody>${prices.map((price) => `<tr>
           <td><a href="#/items/${encodeURIComponent(price.item_code)}">${this.esc(price.name || price.item_code)}</a><div class="cell-muted doc-no">${this.esc(price.item_code)}</div></td>
           <td><a href="#/contracts/${encodeURIComponent(price.contract.id)}">${this.esc(price.contract.title)}</a></td>
-          <td>${UI.money(price.price)} <span class="cell-muted">/ ${this.esc(price.uom || "unit")}</span></td>
+          <td>${UI.money(price.price, true)} <span class="cell-muted">/ ${this.esc(UI.unit(price.uom) || "unit")}</span></td>
           <td>${this.esc(price.where || "everywhere")}</td>
           <td>${price.valid_from ? this.esc(UI.date(price.valid_from)) : "—"} → ${price.valid_to ? this.esc(UI.date(price.valid_to)) : "—"}</td>
           <td>${this.esc(price.version)} ${price.status === "draft" ? UI.pill("Draft", "waiting") : price.status === "active" ? UI.pill("In force", "done") : this.esc(price.status)}</td>
@@ -734,7 +758,7 @@ const VendorsView = {
         <td><a class="doc-no" href="#/purchase-orders/${encodeURIComponent(order.id)}">${this.esc(order.id)}</a></td>
         <td>${order.created_at ? this.esc(UI.date(order.created_at)) : "—"}</td>
         <td>${statusBadge(order.status)}${order.held ? ` ${UI.pill("Held", "blocked")}` : ""}</td>
-        <td>${UI.money(order.amount)}</td>
+        <td>${UI.wholeMoney(order.amount)}</td>
       </tr>`).join("")}</tbody></table></div>` : UI.emptyState({ title: "No purchase orders yet", text: "Orders placed with this supplier will appear here.", compact: true, icon: "ti-shopping-cart" }),
     });
   },
@@ -824,7 +848,7 @@ const VendorsView = {
         ["GSTIN", this.esc(fields.gstin || supplier.gstin || "—")],
         ["PAN", this.esc(fields.pan || supplier.pan || "—")],
         ["MSME category", this.esc(fields.msme_category || supplier.msme_category || "—")],
-        ["Payment terms", this.esc(fields.payment_terms_code || supplier.payment_terms_code || "—")],
+        ["Payment terms", this.esc(Terms.payment(fields.payment_terms_code || supplier.payment_terms_code))],
         ["Primary contact", this.esc(fields.contact_name || "—")],
         ["Phone", this.esc(fields.phone || "—")],
         ["Address", this.esc([fields.address, fields.city, fields.pincode].filter(Boolean).join(", ") || "—")],

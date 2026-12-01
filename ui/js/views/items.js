@@ -25,13 +25,74 @@ const Master = {
     return String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
   },
 
-  /** A quantity: the number as the ERP sent it, with no trailing zeros ("180.0000" reads "180"). */
-  qty(value, place) {
-    if (value === null || value === undefined || value === "") return "&mdash;";
-    const n = Number(value);
-    if (!Number.isFinite(n)) return this.esc(value);
-    const text = n.toLocaleString(AppConfig.currencyLocale, { maximumFractionDigits: 4 });
-    return place ? `${text} ${this.esc(place)}` : text;
+  qty(value, unit) {
+    const number = formatQty(value);
+    const parts = /^([+-]?)(\d+)(\.\d+)?$/.exec(number);
+    const formatted = parts ? parts[1] + UI.wholeRupees.format(BigInt(parts[2])) + (parts[3] || "") : number;
+    return this.esc(formatted + (unit && number !== "—" ? " " + UI.unit(unit) : ""));
+  },
+
+  money(value, document = false) {
+    return document ? UI.money(value, true) : UI.wholeMoney(value);
+  },
+
+  name(name, code, fallback) {
+    return name && name !== code ? name : fallback;
+  },
+
+  recordBack(href, label) {
+    return Router.context?.menu && Router.context?.id ? "" : UI.backLink(href, label);
+  },
+
+  async stockDirectory() {
+    if (!Auth.can("stock.view", "replenishment.run", "material.manage", "master.view", "grn.create",
+      "request.view", "request.view_own", "request.create", "audit.view")) return {};
+    if (this.stockTurn !== Router.turn || this.stockUser !== Auth.me || !this.stockRead) {
+      this.stockTurn = Router.turn;
+      this.stockUser = Auth.me;
+      this.stockRead = API.getJSON("/api/inventory").catch(() => ({}));
+    }
+    return this.stockRead;
+  },
+
+  async placeNames() {
+    let rows = [];
+    if (Auth.can("master.view", "request.create", "request.view_own")) {
+      rows = await API.getJSON("/api/masters/locations").catch(() => []);
+    }
+    if (!Array.isArray(rows) || !rows.length) rows = (await this.stockDirectory()).locations || [];
+    return new Map([...(UI.placeNames || []), ...rows.map(({ code, name }) => [code, name])]);
+  },
+
+  async costCentreNames() {
+    if (Auth.can("master.view")) {
+      const organisation = await API.getJSON("/api/org/units").catch(() => ({}));
+      return new Map((organisation.units || []).filter((unit) => unit.cost_centre_code)
+        .map((unit) => [unit.cost_centre_code, unit.name]));
+    }
+    if (Auth.can("request.create")) {
+      const form = await API.getJSON("/api/requisition-form").catch(() => ({}));
+      return new Map((form.cost_centres || []).map(({ code, name }) => [code, name]));
+    }
+    return new Map();
+  },
+
+  async itemNames(codes) {
+    const wanted = new Set(codes.filter(Boolean));
+    const names = new Map();
+    if (!wanted.size) return names;
+    const stock = (await this.stockDirectory()).lines || [];
+    for (const { item_code, item_name } of stock) if (wanted.has(item_code)) names.set(item_code, item_name);
+    if (!Auth.can("master.view")) return names;
+    const missing = [...wanted].filter((code) => !names.has(code));
+    for (let i = 0; i < missing.length; i += 6) {
+      await Promise.all(missing.slice(i, i + 6).map(async (code) => {
+        const payload = await API.getJSON("/api/masters/items?size=25&search=" + encodeURIComponent(code)).catch(() => ({}));
+        const item = (payload.items || []).find((entry) => entry.code === code);
+        if (item?.name) names.set(code, item.name);
+      }));
+    }
+    return names;
   },
 
   /** A percentage as the ERP sent it ("2.0000" reads "2%"). */
@@ -150,12 +211,13 @@ const Master = {
 
   bomRowMarkup(row) {
     const indent = Math.min(6, Math.max(0, row.level - 1)) * this.INDENT;
-    const label = this.esc(row.name || row.code || "this part");
+    const itemName = this.name(row.name, row.code, "Component");
+    const label = this.esc(itemName);
     const toggle = row.has_children
       ? `<button type="button" class="bom-node-toggle" aria-expanded="true" aria-label="Hide the parts under ${label}" style="${this.TOGGLE_STYLE}"><i class="ti ti-chevron-down" aria-hidden="true" style="font-size:var(--text-sm);"></i></button>`
       : `<span aria-hidden="true" style="display:inline-block;width:18px;flex-shrink:0;"></span>`;
     const name = row.code
-      ? `<a href="#/items/${encodeURIComponent(row.code)}">${label}</a>`
+      ? `<a href="#/items/${encodeURIComponent(row.code)}">${UI.tableText(itemName)}</a>`
       : label;
     const code = row.code
       ? `<span class="cell-muted doc-no u-text-xs">${this.esc(row.code)}</span>`
@@ -169,7 +231,7 @@ const Master = {
         </div>
       </td>
       <td class="nowrap">${this.qty(row.qty_per)}</td>
-      <td class="cell-muted nowrap">${this.dash(row.uom)}</td>
+      <td class="cell-muted nowrap">${this.dash(UI.unit(row.uom))}</td>
       <td class="nowrap">${this.pct(row.scrap_pct)}</td>
       <td class="nowrap">${this.badge(row.make_or_buy)}</td>
     </tr>`;
@@ -249,14 +311,12 @@ const ItemsView = {
         </div>
         <div class="page-actions"><button class="btn" type="button" id="itemExport" disabled>Export page</button></div>
       </div>
-      <form class="filter-bar" aria-label="Item filters">
-        <label class="table-search" style="min-width:240px;">
-          <i class="ti ti-search" aria-hidden="true"></i>
-          <span class="sr-only">Search items by code or name</span>
+      <form class="filter-bar" style="align-items:end" aria-label="Item filters">
+        <label class="field u-m-0">Search
           <input id="itemSearch" name="search" type="search" autocomplete="off" placeholder="Search code or name" value="${Master.esc(this.filters.search)}">
         </label>
         ${UI.filterSelect({ label: "Make or buy", name: "kind", value: this.filters.kind,
-          options: [["", "All items"], ["make", "Make"], ["buy", "Buy"]] })}
+          options: [["", "All items"], ["make", "Make"], ["buy", "Buy"]] }).replace("<label>", '<label class="field u-m-0">')}
         <span class="cell-muted" id="itemSummary" role="status" aria-live="polite"></span>
       </form>
       <div id="itemsBody">${UI.skeletonRows(5, "Items")}</div>
@@ -336,12 +396,12 @@ const ItemsView = {
       rows: this.rows.map((item) => ({
         key: item.code, values: { ...item, category: this.category(item) },
         cells: {
-          name: UI.recordButton(item.name || "Item", item.code),
+          name: UI.recordButton(Master.name(item.name, item.code, "Item"), item.code),
           category: UI.tableText(this.category(item)) + (item.category_code ? UI.tableText(item.category_code, "cell-muted doc-no") : ""),
           make_or_buy: Master.badge(item.make_or_buy),
           lead_days: item.lead_days == null ? "—" : UI.tableText(plural(item.lead_days, "day")),
           on_hand: this.measured(item.on_hand, item.base_uom),
-          standard_price: UI.money(item.standard_price),
+          standard_price: Master.money(item.standard_price),
         },
       })),
     }) + this.pager();
@@ -358,7 +418,7 @@ const ItemsView = {
   preview(item, opener) {
     const host = document.querySelector("[data-item-preview]");
     const panel = UI.openPreview(host, {
-      id: "item-preview", title: item.name || "Item", number: item.code, status: Master.badge(item.make_or_buy),
+      id: "item-preview", title: Master.name(item.name, item.code, "Item"), number: item.code, status: Master.badge(item.make_or_buy),
       href: "#/items/" + encodeURIComponent(item.code),
       facets: [["Category", Master.esc(this.category(item))], ["On hand", this.measured(item.on_hand, item.base_uom)]],
       body: this.itemCard(item) + this.planningCard(item),
@@ -415,16 +475,13 @@ const ItemsView = {
   /** A quantity with its unit, or a dash when the API sent none: never "— NOS". */
   measured(value, unit) {
     if (value === null || value === undefined || value === "") return `<span class="cell-muted">&mdash;</span>`;
-    return `${Master.qty(value)}${unit ? ` <span class="cell-muted">${Master.esc(unit)}</span>` : ""}`;
+    return Master.qty(value, unit);
   },
 
   /** One item: what MRP plans with, the fields the platform owns, its stock at the plant and its bill of materials. */
   async detail(container, code) {
     container.innerHTML = `
-      <div class="page-header">
-        ${UI.backLink("#/items", "Items")}
-        <h1>${Master.esc(code)}</h1>
-      </div>
+      <div class="page-header">${Master.recordBack("#/items", "Items")}<h1>Item</h1></div>
       <div id="itemBody">${UI.loadingState(4, "Loading this item.")}</div>
     `;
     const plant = await this.place();
@@ -452,13 +509,13 @@ const ItemsView = {
   page(item, plant) {
     const code = String(item.code || "");
     return `<div class="page-header">
-      ${UI.backLink("#/items", "Items")}
+      ${Master.recordBack("#/items", "Items")}
       <div id="itemSource">${Master.sourceLine(item)}</div>
       </div>
       ${UI.objectHeader({
-        title: item.name || "Item", number: code, status: Master.badge(item.make_or_buy),
-        facets: [["Category", Master.esc(this.category(item))], ["Base unit", Master.dash(item.base_uom)],
-          ["Standard price", UI.money(item.standard_price)]],
+        title: Master.name(item.name, item.code, "Item"), number: code, status: Master.badge(item.make_or_buy),
+        facets: [["Category", Master.esc(this.category(item))], ["Base unit", Master.dash(UI.unit(item.base_uom))],
+          ["Standard price", Master.money(item.standard_price, true)]],
       })}
       <div class="doc-layout">
         <div class="doc-main u-stack">
@@ -512,7 +569,7 @@ const ItemsView = {
   ownedCard(item) {
     const gst = item.gst_rate ?? item.gst_rate_override ?? item.gst_rate_pct;
     const rows = [
-      ["Standard price", item.standard_price === null || item.standard_price === undefined ? "" : UI.money(item.standard_price)],
+      ["Standard price", item.standard_price === null || item.standard_price === undefined ? "" : Master.money(item.standard_price, true)],
       ["GST rate", gst === null || gst === undefined || gst === "" ? "" : Master.pct(gst)],
       ["HSN/SAC", Master.esc(item.hsn_sac || item.hsn || "")],
       ["ABC class", Master.esc(item.abc_class || "")],
@@ -534,8 +591,8 @@ const ItemsView = {
         ["Name", Master.esc(item.name || "")],
         ["Category", Master.esc(this.category(item)) + (item.category_code ? " " + UI.tableText(item.category_code, "cell-muted doc-no") : "")],
         ["Kind", Master.dash(item.kind, (word) => Master.esc(word.charAt(0).toUpperCase() + word.slice(1)))],
-        ["Base unit", Master.dash(item.base_uom)],
-        ["Purchase unit", Master.dash(item.purchase_uom)],
+        ["Base unit", Master.dash(UI.unit(item.base_uom))],
+        ["Purchase unit", Master.dash(UI.unit(item.purchase_uom))],
         ["Description", Master.dash(item.description)],
       ]),
     });

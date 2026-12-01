@@ -10,7 +10,7 @@ const LocationsView = {
     container.innerHTML = `
       <div class="page-header page-header-row">
         <div style="min-width:0;">
-          <h1>${escapeHtml(Labels.term("location", 2))}</h1>
+          ${wanted ? "" : "<h1>" + escapeHtml(Labels.term("location", 2)) + "</h1>"}
           <div id="locationSource"></div>
         </div>
       </div>
@@ -40,8 +40,9 @@ const LocationsView = {
     const units = new Map(org.units.map((unit) => [unit.code, unit]));
     const byPlace = new Map(places.map((place) => [place.code, place]));
     const entries = org.units.map((unit) => ({
-      key: "unit:" + unit.code, code: unit.code, name: unit.name, type: this.unitKind(unit.type),
-      parent: unit.parent_code ? units.get(unit.parent_code)?.name || unit.parent_code : "",
+      key: "unit:" + unit.code, code: unit.location_code || unit.department_code || unit.cost_centre_code || unit.code,
+      name: unit.name, type: this.unitKind(unit.type),
+      parent: units.get(unit.parent_code)?.name || "",
       parentKey: unit.parent_code ? "unit:" + unit.parent_code : "",
       place: ["plant", "office"].includes(unit.type) && unit.location_code ? byPlace.get(unit.location_code) : null,
       location: unit.location_code, department: unit.department_code, costCentre: unit.cost_centre_code,
@@ -51,71 +52,105 @@ const LocationsView = {
       entries.push({ key: "place:" + place.code, code: place.code, name: place.name, type: Labels.kind(place.type), place });
     }
     const placeEntry = new Map(entries.filter((entry) => entry.place).map((entry) => [entry.place.code, entry]));
+    for (const entry of entries) {
+      const plant = !entry.place && placeEntry.get(entry.location);
+      const parent = units.get(entry.parentKey?.slice(5));
+      if (plant && (!parent || parent.type === "company")) {
+        entry.parent = plant.name;
+        entry.parentKey = plant.key;
+      }
+    }
     for (const store of org.stores) {
       const parent = placeEntry.get(store.location_code);
       entries.push({ key: "store:" + store.code, code: store.code, name: store.name,
         type: this.storeKind(store.kind), parent: parent?.name || store.place,
         parentKey: parent?.key, location: store.location_code, isDefault: store.is_default });
     }
-    const ordered = [];
-    const visited = new Set();
     const children = new Map();
+    const byKey = new Map(entries.map((entry) => [entry.key, entry]));
     for (const entry of entries) {
-      const parent = entry.parentKey || "";
+      const parent = byKey.has(entry.parentKey) ? entry.parentKey : "";
       if (!children.has(parent)) children.set(parent, []);
       children.get(parent).push(entry);
     }
-    const walk = (entry) => {
-      if (visited.has(entry.key)) return;
-      visited.add(entry.key);
-      ordered.push(entry);
-      (children.get(entry.key) || []).forEach(walk);
-    };
-    (children.get("") || []).forEach(walk);
-    entries.forEach(walk);
+    for (const group of children.values()) {
+      group.sort((a, b) => Number(Boolean(b.place)) - Number(Boolean(a.place)) || String(a.name || "").localeCompare(b.name || ""));
+    }
     const stock = wanted && byPlace.get(wanted);
     if (wanted) {
-      body.innerHTML = UI.backLink("#/locations", label) + (stock ? UI.objectHeader({
+      body.innerHTML = stock ? Master.recordBack("#/locations", label) + UI.objectHeader({
         title: stock.name || label, number: stock.code, status: UI.statusChip(Labels.kind(stock.type), "info"),
-      }) : UI.emptyState({ title: "Location unavailable", compact: true }));
+      }) : UI.emptyState({ title: "Location unavailable", compact: true });
       if (stock) void this.stock(stock.code, stock.name || stock.code, document.getElementById("locationStock"));
       return;
     }
     const summary = '<div class="suite-list-foot">' + [
       plural(places.length, Labels.term("location").toLowerCase()), plural(org.units.length, "unit"), plural(org.stores.length, "store"),
     ].map(escapeHtml).join(" · ") + '</div>';
-    body.innerHTML = (entries.length ? summary : "") + (org.failed ? UI.callout("warning", "Organisation directory unavailable", "") : "") +
-      UI.dataTable({
-        label, open: true, empty: "No locations",
-        columns: [{ key: "name", label: "Name" }, { key: "type", label: "Type" }, { key: "parent", label: "Parent" },
-          { key: "items", label: "Items", numeric: true }, { key: "stock", label: "Usable stock", numeric: true },
-          { key: "actions", label: "", sort: false }],
-        rows: ordered.map((entry) => {
-          const place = entry.place || {};
-          const items = Array.isArray(place.items) ? place.items.length : place.items;
-          const stock = this.usable(place);
-          return {
-            key: entry.key, values: { name: entry.name, type: entry.type, parent: entry.parent, items, stock },
-            cells: {
-              name: UI.recordButton(entry.name || entry.type, entry.code),
-              type: UI.tableText(entry.type) + (entry.isDefault ? UI.tableText("Default", "cell-muted") : ""),
-              parent: UI.tableText(entry.parent || "—"), items: Master.qty(items), stock: Master.qty(stock),
-              actions: entry.place ? '<button type="button" class="btn btn-sm" data-row-open data-location-stock>View stock</button>' : "",
-            },
-          };
-        }),
+    const closed = new Set();
+    const drawTree = () => {
+      const ordered = [];
+      const visited = new Set();
+      const walk = (entry, depth) => {
+        if (visited.has(entry.key)) return;
+        visited.add(entry.key);
+        ordered.push({ entry, depth });
+        if (!closed.has(entry.key)) (children.get(entry.key) || []).forEach((child) => walk(child, depth + 1));
+      };
+      (children.get("") || []).forEach((entry) => walk(entry, 0));
+      body.innerHTML = (entries.length ? summary : "") + (org.failed ? UI.callout("warning", "Organisation directory unavailable", "") : "") +
+        '<div data-location-tree>' + UI.dataTable({
+          label, open: true, empty: "No locations",
+          columns: [{ key: "name", label: "Organisation", sort: false }, { key: "type", label: "Type", width: 135, sort: false },
+            { key: "items", label: "Items", width: 70, numeric: true, sort: false },
+            { key: "stock", label: "Usable stock", width: 115, numeric: true, sort: false },
+            { key: "actions", label: "", width: 98, sort: false }],
+          rows: ordered.map(({ entry, depth }) => {
+            const place = entry.place || {};
+            const items = Array.isArray(place.items) ? place.items.length : place.items;
+            const hasChildren = children.has(entry.key);
+            const name = Master.name(entry.name, entry.code, entry.type);
+            const open = !closed.has(entry.key);
+            const toggle = hasChildren ? `<button type="button" class="icon-btn" data-location-toggle="${escapeHtml(entry.key)}"
+              aria-expanded="${open}" aria-label="${open ? "Collapse" : "Expand"} ${escapeHtml(name)}">
+              <i class="ti ti-chevron-${open ? "down" : "right"}" aria-hidden="true"></i></button>` : "";
+            return {
+              key: entry.key,
+              cells: {
+                name: `<div style="display:flex;align-items:center;gap:var(--space-1);padding-inline-start:calc(var(--space-4) * ${Math.min(5, depth)})">
+                  ${toggle}${UI.recordButton(name, entry.code)}</div>`,
+                type: UI.tableText(entry.isDefault ? "Default " + entry.type.toLowerCase() : entry.type),
+                items: Master.qty(items), stock: Master.qty(this.usable(place)),
+                actions: entry.place ? '<button type="button" class="btn btn-sm" data-row-open data-location-stock>View stock</button>' : "",
+              },
+            };
+          }),
+        }) + '</div>';
+      const tree = body.querySelector("[data-location-tree]");
+      tree.querySelectorAll("[data-location-toggle]").forEach((button) => button.onclick = () => {
+        const key = button.dataset.locationToggle;
+        if (closed.has(key)) closed.delete(key);
+        else closed.add(key);
+        drawTree();
+        body.querySelector('[data-location-toggle="' + CSS.escape(key) + '"]')?.focus();
       });
-    UI.bindTable(body, { onOpen: (key, opener) => {
-      const entry = entries.find((candidate) => candidate.key === key);
+      this.bindTree(tree, byKey, byPlace);
+    };
+    drawTree();
+  },
+
+  bindTree(tree, byKey, byPlace) {
+    UI.bindTable(tree, { onOpen: (key, opener) => {
+      const entry = byKey.get(key);
       const place = entry.place || byPlace.get(entry.location);
-      const panel = UI.openPreview(body, {
-        id: "location-preview", title: entry.name || entry.type, number: entry.code,
+      const panel = UI.openPreview(tree, {
+        id: "location-preview", title: Master.name(entry.name, entry.code, entry.type), number: entry.code,
         status: UI.statusChip(entry.type, "info"), href: place ? "#/locations/" + encodeURIComponent(place.code) : "",
         facets: [["Parent", escapeHtml(entry.parent || "—")], ["Location", escapeHtml(place?.name || "—")]],
         body: UI.facts([["City", escapeHtml(entry.place?.city || "—")],
           ["State", escapeHtml(entry.place?.state_code || entry.place?.state || "—")],
-          [Labels.term("department"), escapeHtml(entry.department || "—")],
-          [Labels.term("cost_centre"), escapeHtml(entry.costCentre || "—")]]) + '<div data-location-stock-body></div>',
+          [Labels.term("department"), escapeHtml([...byKey.values()].find((unit) => unit.department && unit.department === entry.department)?.name || "—")],
+          [Labels.term("cost_centre"), escapeHtml([...byKey.values()].find((unit) => unit.costCentre && unit.costCentre === entry.costCentre)?.name || "—")]]) + '<div data-location-stock-body></div>',
       }, { opener });
       if (place) this.stock(place.code, place.name || place.code, panel.querySelector("[data-location-stock-body]"));
     } });

@@ -7,7 +7,7 @@
   const dash = "—";
   const esc = (value) => escapeHtml(value ?? dash);
   const positive = (value) => /^(?=.*[1-9])\d+(?:\.\d+)?$/.test(formatQty(value));
-  const qty = (value, unit) => value == null ? dash : [formatQty(value), unit].filter(Boolean).join(" ");
+  const qty = (value, unit) => value == null ? dash : [formatQty(value), UI.unit(unit)].filter(Boolean).join(" ");
   const action = (route, params = {}) => ({ route, params });
   const read = (path, params = {}) => {
     const query = new URLSearchParams(Object.entries(params).filter(([, value]) => value != null && value !== ""));
@@ -115,7 +115,7 @@
 
   function header(env, title, view, href) {
     const jobs = typeof WorkViews !== "undefined" ? WorkViews.keys() : [];
-    const select = (label, name, options, value) => UI.filterSelect({ label, name, options, value });
+    const select = (label, name, options, value) => UI.filterSelect({ label, name, options, value, places: name === "ops-location" });
     const locations = view.locationLabel && env.locations.length > 1 ? select(view.locationLabel, "ops-location",
       [["", "All locations"], ...env.locations.map((key) => [key, key])], env.location) : "";
     const roles = jobs.length > 1 ? select("Work view", "ops-work", jobs.map((key) => [key, WorkViews.label(key)]), env.ctx.role) : "";

@@ -289,9 +289,10 @@ const ControlTowerView = {
       rows: rows.map((row, index) => ({
         key: index, values: Object.fromEntries(figures.map(([key]) => [key, row[key]])),
         cells: {
-          holder: holder(row), account: UI.tableText(row.gl_name || row.gl_code, "doc-no"),
+          holder: holder(row), account: UI.tableText(row.gl_name || "GL account") +
+            (row.gl_code ? ` <span class="doc-no cell-muted">${this.esc(row.gl_code)}</span>` : ""),
           ...Object.fromEntries(figures.map(([key]) => [key, key === "left" && row.over
-            ? UI.statusChip(UI.money(row.left), "blocked") : UI.money(row[key])])),
+            ? UI.statusChip(UI.wholeMoney(row.left), "blocked") : UI.wholeMoney(row[key])])),
         },
       })),
     });
@@ -300,11 +301,14 @@ const ControlTowerView = {
   async loadBudgets() {
     const box = document.getElementById("ctBudgets");
     if (!box) return;
-    let b;
-    let p = null;
+    let b, p, locations;
     try {
-      b = await API.getJSON("/api/budgets/variance");
-      p = await API.getJSON("/api/budgets/periods").catch(() => null);
+      [b, p, locations] = await Promise.all([
+        API.getJSON("/api/budgets/variance"),
+        API.getJSON("/api/budgets/periods").catch(() => null),
+        Auth.can("master.view", "request.create", "request.view_own")
+          ? API.getJSON("/api/masters/locations").catch(() => []) : [],
+      ]);
     } catch {
       if (box) box.innerHTML = `<div class="card u-mt-4">${UI.errorState({ title: "The budgets could not load", text: "Reload the page to try again." })}</div>`;
       return;
@@ -318,6 +322,8 @@ const ControlTowerView = {
       })}</div>`;
       return;
     }
+    const places = new Map(locations.map((row) => [row.code, row.name]));
+    const place = (row) => row.location_name || places.get(row.location) || "Location";
     box.innerHTML = `
       <div class="card">
         <div class="card-head">
@@ -325,10 +331,9 @@ const ControlTowerView = {
           <a class="btn btn-sm" href="#/close">Open close register</a>
         </div>
         <div class="card-body u-stack">
-          ${this.budgetTable("Cost centre", b.rows, (row) => UI.tableText(row.cost_centre_name || row.cost_centre) +
-            (row.cost_centre_name ? ` <span class="doc-no cell-muted">${this.esc(row.cost_centre)}</span>` : ""))}
-          ${(b.locations || []).length ? this.budgetTable("Place", b.locations, (row) => UI.tableText(row.location_name || row.location)) : ""}
-          ${b.unassigned.length ? `<p class="cell-muted u-mt-3">Also held against a place with no cost centre: ${b.unassigned.map((u) => `${this.esc(u.gl_code)} at ${this.esc(u.location)} ${UI.money(u.committed)}`).join("; ")}</p>` : ""}
+          ${this.budgetTable("Cost centre", b.rows, (row) => UI.tableText(row.cost_centre_name || "Cost centre"))}
+          ${(b.locations || []).length ? this.budgetTable("Place", b.locations, (row) => UI.tableText(place(row))) : ""}
+          ${b.unassigned.length ? `<p class="cell-muted u-mt-3">Also held against a place with no cost centre: ${b.unassigned.map((u) => `${this.esc(place(u))} <span class="doc-no cell-muted">${this.esc(u.gl_code)}</span> ${UI.money(u.committed, true)}`).join("; ")}</p>` : ""}
           ${p ? `<div class="filter-bar u-mt-3"><strong class="cell-muted">Periods, FY ${this.esc(p.fy)}${p.year_closed ? " (closed)" : ""}:</strong>
             ${p.periods.map((m) => `<span class="badge badge-${m.status === "locked" ? "draft" : m.status === "open" ? "approved" : "draft"}" title="${this.esc(m.status === "locked" ? `Locked${m.reason ? `: ${m.reason}` : ""}` : m.status === "open" ? "Open" : "Not ended")}">${m.status === "locked" ? '<i class="ti ti-lock" aria-hidden="true"></i> ' : ""}${this.esc(m.label)}</span>`).join("")}</div>` : ""}
         </div>

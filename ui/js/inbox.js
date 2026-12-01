@@ -26,12 +26,12 @@ const Inbox = {
       (extra.length ? `<ul class="inbox-links">${extra.map((link) => `<li>${link}</li>`).join("")}</ul>` : "");
   },
 
-  mount(host, { title, path, request, firstId }) {
+  mount(host, { title, path, request, firstId, instantSearch = false }) {
     host.innerHTML = `<div class="page-header"><h1>${escapeHtml(title)}</h1></div>
       <form class="inbox-search" role="search">
         <div class="field"><label for="inboxQuery">Search ${title.toLowerCase()}</label>
           <input id="inboxQuery" type="search" maxlength="200"></div>
-        <button type="submit" class="btn">Search</button>
+        ${instantSearch ? "" : '<button type="submit" class="btn">Search</button>'}
       </form>
       <div data-inbox-list aria-live="polite"></div>
       <div class="inbox-more" data-inbox-more hidden>
@@ -236,10 +236,17 @@ const Inbox = {
       }
     };
 
+    const input = search.querySelector("input");
+    const applySearch = (value) => {
+      if (query === value) return;
+      query = value;
+      return load();
+    };
+    const searchFilter = instantSearch ? UI.bindSearch(input, applySearch) : null;
     search.addEventListener("submit", (event) => {
       event.preventDefault();
-      query = search.querySelector("input").value.trim();
-      load();
+      if (searchFilter) void searchFilter.apply(event);
+      else void applySearch(input.value.trim());
     });
     moreButton.addEventListener("click", () => load(true));
     list.addEventListener("click", (event) => {
@@ -250,6 +257,7 @@ const Inbox = {
     load();
     if (firstId) open(firstId);
     return () => {
+      searchFilter?.cancel();
       disposed = true;
       if (panel.open) panel.close();
       resetPanel();

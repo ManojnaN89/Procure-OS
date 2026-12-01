@@ -285,7 +285,7 @@ def exercise_dashboard(page: Page) -> None:
     expect(page.get_by_role("heading", name="Needs You Now")).to_be_visible()
     expect(page.get_by_role("link", name="Quote RFQ-101")).to_have_attribute("href", "#/rfqs/RFQ-101")
     expect(page.get_by_role("link", name="Review changes PO-102")).to_have_attribute("href", "#/orders/PO-102")
-    expect(page.get_by_text("₹1,25,500.25", exact=False)).to_be_visible()
+    expect(page.get_by_text("₹1,25,500", exact=False)).to_be_visible()
     for section, reference in zip(DASHBOARD_LISTS, (
         "RFQ-101", "PO-101", "PO-102", "Valve body", "INV-033", "INV-034", "ISO certificate", "Bank details",
     ), strict=True):
@@ -379,8 +379,9 @@ def exercise_account(page: Page, upload: dict) -> None:
     page.get_by_role("link", name="Payment Status").click()
     expect(page.get_by_text("INV-033")).to_be_visible()
     expect(page.get_by_text("Part paid")).to_be_visible()
-    expect(page.get_by_text("₹1,200.00", exact=True)).to_be_visible()
+    expect(page.get_by_text("₹1,200", exact=True)).to_be_visible()
     page.get_by_role("button", name="INV-033").click()
+    expect(page.get_by_role("dialog").get_by_text("₹1,200.00", exact=True)).to_be_visible()
     expect(page.get_by_role("dialog").get_by_text("SYNTHETIC-UTR", exact=True)).to_be_visible()
     page.get_by_role("link", name="Open in full page").click()
     expect(page.get_by_text("SYNTHETIC-UTR", exact=True)).to_be_visible()

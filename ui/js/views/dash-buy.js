@@ -137,7 +137,8 @@
     const ref = line.request_no || doc.id;
     return { id: doc.id + ":" + line.line_no, record: ref, item: line.name, due: line.need_by,
       href: linkTo(route, { id: doc.id }), badge: next, tone: next === "Ready to send" ? "warning" : "info", action: "Open sourcing",
-      reason: ["Line " + (line.request_line_no || line.line_no), [line.qty, line.uom].filter(Boolean).join(" "), plant].filter(Boolean).join(" · ") };
+      reason: ["Line " + (line.request_line_no || line.line_no), [formatQty(line.qty), UI.unit(line.uom)].filter(Boolean).join(" "),
+        UI.placeName(plant, doc.ship_to_name || doc.delivery_location_name)].filter(Boolean).join(" · ") };
   }
 
   const buyerReasons = {
@@ -204,7 +205,7 @@
       sourcing.push({ id: item.location_code + ":" + item.item_code, record: item.item_code, item: item.item_name,
         href: linkTo("inventory", { location: item.location_code, search: item.item_code }),
         badge: item.status === "all_reserved" ? "All reserved" : "Low stock", tone: "warning",
-        reason: `${item.available} ${item.uom} available · ${item.location_code}`, action: "Review stock" });
+        reason: `${formatQty(item.available)} ${UI.unit(item.uom)} available · ${UI.placeName(item.location_code, item.location_name)}`, action: "Review stock" });
     }
     const follow = orders.rows.map(orderFollowUp).filter(Boolean);
     for (const rows of [sourcing, replies, follow]) rows.sort((a, b) => dated(a.due, b.due) || byId(a, b));
@@ -262,10 +263,10 @@
 
   function buyerHeader(ctx) {
     const jobs = typeof WorkViews !== "undefined" ? WorkViews.keys() : [];
-    const select = (label, name, options, value) => UI.filterSelect({ label, name, options, value });
+    const select = (label, name, options, value) => UI.filterSelect({ label, name, options, value, places: name === "plant" });
     const plant = ctx.locations.length > 1 ? select("Plant", "plant",
       [["", "All assigned plants"], ...ctx.locations.map((location) => [location, location])], ctx.plant) :
-      ctx.plant ? `<span class="dash-context">${esc(ctx.plant)}</span>` : "";
+      ctx.plant ? `<span class="dash-context">${UI.placeText(ctx.plant)}</span>` : "";
     const job = jobs.length > 1 ? select("Work view", "workView", jobs.map((key) => [key, WorkViews.label(key)]), ctx.role) : "";
     return `<header class="dash-header page-header"><div><h1>${roles.buyer.title}</h1><time class="cell-muted">${DashKit.date(ctx.today)}</time></div>
       <form class="dash-header-form" data-dashboard-filters>${plant}${job}${UI.periodSelect(Object.entries(periods), ctx.period)}</form></header>`;
@@ -278,7 +279,7 @@
       UI.dataTable({
         label: "Needs you now", empty: "No work in this queue", minWidth: 610,
         columns: [
-          { key: "document", label: "Document" }, { key: "status", label: "Status" },
+          { key: "document", label: "Document", width: 225 }, { key: "status", label: "Status" },
           { key: "due", label: "Due / cutoff", width: 140 }, { key: "actions", label: "", sort: false, width: 128 },
         ],
         rows: rows.slice(0, 15).map((row) => {
@@ -287,7 +288,7 @@
             key: row.id, values: { due: row.actionDue || row.due || "" },
             cells: {
               document: `${UI.tableText(row.item || row.record, row.item ? "suite-item-title" : "suite-item-title doc-no")}${row.item ? UI.tableText(row.record, "cell-muted doc-no") : ""}`,
-              status: `${row.badge ? UI.statusChip(row.badge, tone) : ""}${row.reason ? UI.tableText(row.reason, "cell-muted") : ""}`,
+              status: `${row.badge ? UI.statusChip(row.badge, tone) : ""}${row.reason ? UI.tableText(DashKit.text(row.reason, { wholeMoney: true }), "cell-muted") : ""}`,
               due: `<span class="nowrap${row.timeTone === "danger" ? " u-danger" : ""}" title="${esc(row.timeTitle)}">${esc(row.time)}</span>`,
               actions: row.href ? link(row.href, row.action || "Review", "dash-text-link") : "",
             },
@@ -364,6 +365,11 @@
     if (!refresh) {
       bindDashboardFilters(host, ctx, grid, renderBuyer, place);
     }
+    if (!params.queue && grid.autopilotPlant !== ctx.plant) {
+      grid.autopilotPlant = ctx.plant;
+      grid.querySelector("[data-buyer-autopilot]")?.replaceChildren();
+      AutopilotUI.mountDashboard(host, { role: ctx.role, plant: ctx.plant, api: ctx.api });
+    }
     try {
       const model = await buyerModel(ctx);
       if (!current()) return;
@@ -390,11 +396,6 @@
         grid.querySelector("[data-buyer-work]").innerHTML = buyerWorkMarkup(ctx, work, active);
         bindWork();
       });
-      if (!params.queue && grid.autopilotPlant !== ctx.plant) {
-        grid.autopilotPlant = ctx.plant;
-        grid.querySelector("[data-buyer-autopilot]")?.replaceChildren();
-        AutopilotUI.mountDashboard(host, { role: ctx.role, plant: ctx.plant });
-      }
       host.onclick = (event) => {
         const anchor = event.target.closest('a[href^="#/"]') || event.target.closest("[data-dash-row]")?.querySelector("a");
         if (!anchor || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
@@ -588,7 +589,7 @@
 
   function directorModel(ctx, model, queue, coverage, tower) {
     const buying = queue.rows.filter((row) => row.order || row.award).map((row) =>
-      approvalRow(ctx, row, { value: paise(row.amount), item: row.plant || "Unassigned" }));
+      approvalRow(ctx, row, { value: paise(row.amount), item: UI.placeName(row.plant, row.doc?.ship_to_name || row.doc?.delivery_location_name) || "Unassigned" }));
     const total = buying.reduce((sum, row) => row.value == null ? sum : (sum ?? 0n) + row.value, buying.length ? null : 0n);
     const byPlant = new Map();
     for (const row of buying) {
@@ -602,7 +603,7 @@
     model.lists.plantValue = { rows: buying, filter: (row, params) => !params.filter || (row.plant || "Unassigned") === params.filter,
       error: orderError };
     const issues = coverage.rows.map((row) => buyerRow(ctx, { ...row, id: row.kind + ":" + row.ref, href: row.link,
-      record: row.ref, item: row.plant, ageDays: row.age_days, badge: row.status, reason: tidyMoney(row.reason),
+      record: row.ref, item: UI.placeName(row.plant, row.location_name), ageDays: row.age_days, badge: row.status, reason: row.reason, evidenceOnly: true,
       tone: row.routing ? "danger" : row.delayed ? "warning" : "info", action: "Open approval" }));
     const issueFigure = (key, filter) => countFigure(ctx, key, issues.filter((row) => row[filter]), "issues", coverage.error, { filter });
     model.tiles.push(issueFigure("delayed", "delayed"), issueFigure("gaps", "routing"));
@@ -610,7 +611,7 @@
       filter: (row, params) => !params.filter || row[params.filter] === true };
     model.charts.push(DashKit.chart({ title: labels.plantValue,
       axis: "Value including GST (₹)", error: orderError, points: [...byPlant].map(([plant, value]) => ({
-        label: plant, size: value == null ? null : Number(value) / 100, text: AutomatedReportView.money(value), href: drill(ctx, "plantValue", { filter: plant }),
+        label: UI.placeName(plant), size: value == null ? null : Number(value) / 100, text: DashKit.inr(value, false), href: drill(ctx, "plantValue", { filter: plant }),
       })) }),
     DashKit.chart({ title: labels.pipeline,
       axis: "Open records", error: tower.error, points: (tower.data?.stages || []).map((stage) => ({
@@ -663,10 +664,10 @@
 
   function approverHeader(ctx, role) {
     const jobs = WorkViews.keys();
-    const select = (label, name, options, value) => UI.filterSelect({ label, name, options, value });
+    const select = (label, name, options, value) => UI.filterSelect({ label, name, options, value, places: name === "plant" });
     const plant = ctx.locations.length > 1 ? select("Plant", "plant",
       [["", "All assigned plants"], ...ctx.locations.map((location) => [location, location])], ctx.plant) :
-      ctx.plant ? `<span class="dash-context">${esc(ctx.plant)}</span>` : "";
+      ctx.plant ? `<span class="dash-context">${UI.placeText(ctx.plant)}</span>` : "";
     const jobsField = jobs.length > 1 ? select("Work view", "workView", jobs.map((key) => [key, WorkViews.label(key)]), ctx.role) : "";
     const overview = ctx.role === "purchase_manager" ? "" :
       link(linkTo("procurement-overview", { plant: ctx.plant }), "Procurement Overview", "dash-text-link");
@@ -770,7 +771,7 @@
   function readOnce(api) {
     const requests = new Map();
     return (url) => {
-      if (!requests.has(url)) requests.set(url, api.getJSON(url));
+      if (!requests.has(url)) requests.set(url, UI.readWithin(api.getJSON(url)));
       return requests.get(url);
     };
   }

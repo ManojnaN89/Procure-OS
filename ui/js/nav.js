@@ -302,18 +302,19 @@ const Nav = {
     });
   },
 
-  renderTabs(menu, active) {
+  renderTabs(menu, active, pageTitle = "") {
     const host = document.getElementById("workTabs");
     this.markTab(menu, active);
     host.hidden = !menu || !active;
     if (host.hidden) return;
-    const base = menu.key === active.key && menu.tabs.length === 1
+    const matchesTitle = (label) => label.trim().toLowerCase() === pageTitle.trim().toLowerCase();
+    const samePage = menu.key === active.key || menu.label === active.label || matchesTitle(menu.label);
+    const base = samePage
       ? '<span>Workspace</span>'
       : `<a href="${this.href(menu.key, menu.tabs[0])}">${escapeHtml(menu.label)}</a>`;
-    const current = Router.context?.id ? `<a href="${this.href(menu.key, active)}">${escapeHtml(active.label)}</a>
-      <i class="ti ti-chevron-right" aria-hidden="true"></i><span class="doc-no" aria-current="page">${escapeHtml(Router.context.id)}</span>`
-      : `<span aria-current="page"${active.term ? ` data-label="${active.term}"` : ""}>${escapeHtml(active.label)}</span>`;
-    host.innerHTML = `${base}<i class="ti ti-chevron-right" aria-hidden="true"></i>${current}`;
+    const parent = Router.context?.id && !samePage && !matchesTitle(active.label)
+      ? `<i class="ti ti-chevron-right" aria-hidden="true"></i><a href="${this.href(menu.key, active)}"${active.term ? ` data-label="${active.term}"` : ""}>${escapeHtml(active.label)}</a>` : "";
+    host.innerHTML = base + parent;
     this.applyLabels();
   },
 

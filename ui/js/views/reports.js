@@ -26,7 +26,7 @@ const ReportsView = {
 
   format(value, kind) {
     if (value == null) return "—";
-    if (kind === "money") return UI.money(value);
+    if (kind === "money") return UI.wholeMoney(value);
     if (kind === "percent") return `${value}%`;
     return String(value);
   },
@@ -43,20 +43,25 @@ const ReportsView = {
     const charts = spec.charts.map(([title, label, measure, kind, axis, info]) => DashKit.chart({
       title, axis, info,
       points: data.rows.filter((row) => row[measure] != null).map((row) => ({
-        label: name === "savings" ? `${row.month} · ${row[label]}` : row[label],
+        label: name === "savings" ? `${UI.month(row.month)} · ${row[label]}` : row[label],
         size: Math.abs(Number(row[measure])),
         text: this.format(row[measure], kind),
         tone: Number(row[measure]) < 0 ? "danger" : undefined,
       })),
     }));
-    const filters = `<form class="filter-bar u-mb-3" data-report-filters>
-        <label class="field">From<input type="date" name="start" value="${escapeHtml(data.start)}" required></label>
-        <label class="field">To<input type="date" name="end" value="${escapeHtml(data.end)}" required></label>
+    const filters = `<form class="filter-bar suite-filter-fields u-mb-3" data-report-filters>
+        ${UI.filterDateField({ label: "From", name: "start", value: data.start })}
+        ${UI.filterDateField({ label: "To", name: "end", value: data.end })}
       </form>`;
     const results =
       (data.rows.length ? `<div class="dash-kit u-mb-3">${charts.join("")}</div>` : "") +
-      TrackView.table(columns.map(([label]) => label), data.rows.map((row) =>
-        columns.map(([, field, kind]) => escapeHtml(this.format(row[field], kind)))), "No records in this date range");
+      UI.card({ body: `<div data-report-table>${UI.dataTable({
+        label: spec.title, empty: "No records in this date range",
+        columns: columns.map(([label, key, kind]) => ({ label, key,
+          numeric: kind === "money" || kind === "percent" || ["lines", "completed", "median_days", "p90_days"].includes(key) })),
+        rows: data.rows.map((row, key) => ({ key, values: row, cells: Object.fromEntries(columns.map(([, field, kind]) =>
+          [field, UI.tableText(field === "month" ? UI.month(row[field]) : this.format(row[field], kind))])) })),
+      })}</div>` });
     this.paint(container, name, spec.title, data, filters, results, refresh);
   },
 
@@ -83,26 +88,24 @@ const ReportsView = {
 
     const groups = { category: "Category", supplier: "Supplier", month: "Month" };
     const groupLabel = groups[data.group];
-    const dateField = (label, id, value) => `<label class="field">${label}
-      <input type="text" name="${id}" data-filter-date value="${escapeHtml(UI.filterDateText(value))}" placeholder="DD Mmm YYYY" autocomplete="off" required></label>`;
-    const filters = `<form class="card filter-bar suite-spend-filters" data-report-filters>
-      ${dateField("From", "start", data.start)}${dateField("To", "end", data.end)}
-      <label class="field">Group by<select name="group">${Object.entries(groups).map(([key, label]) =>
-        `<option value="${key}"${data.group === key ? " selected" : ""}>${label}</option>`).join("")}</select></label>
+    const filters = `<form class="card filter-bar suite-filter-fields suite-spend-filters" data-report-filters>
+      ${UI.filterDateField({ label: "From", name: "start", value: data.start })}
+      ${UI.filterDateField({ label: "To", name: "end", value: data.end })}
+      ${UI.filterSelect({ label: "Group by", name: "group", options: Object.entries(groups), value: data.group })}
       </form>`;
     const total = this.spendTotal(data.rows);
     const change = this.spendChange(total, prior && this.spendTotal(prior.rows));
     // Supplier buckets are disjoint for orders. Category buckets can count a multi-category order more than once.
     const orders = suppliers?.rows.reduce((sum, row) => sum + row.orders, 0);
     const kpis = UI.kpiStrip([
-      { label: "Total spend", value: DashKit.inr(total), sub: "Before GST" },
+      { label: "Total spend", value: DashKit.inr(total, false), sub: "Before GST" },
       { label: "Orders", value: orders == null ? "—" : this.count(orders) },
       { label: "Suppliers", value: suppliers ? this.count(suppliers.rows.length) : "—" },
       { label: "Change vs previous period", value: change, sub: prior ? `${UI.date(prior.start)} – ${UI.date(prior.end)}` : "" },
     ], "Spend summary");
     const chart = DashKit.chart({
       title: `Spend by ${groupLabel.toLowerCase()}`, axis: "₹", stacked: true, empty: "No spend in this date range",
-      points: data.rows.map((row) => ({ label: row.label, size: Math.abs(Number(row.amount)), text: UI.money(row.amount, true) })),
+      points: data.rows.map((row) => ({ label: this.groupName(row.label, data.group), size: Math.abs(Number(row.amount)), text: UI.wholeMoney(row.amount) })),
     });
     const grouped = this.spendTable(`${groupLabel} totals`, groupLabel, data.rows);
     const bySupplier = data.group !== "supplier" ? this.spendTable("Spend by supplier", "Supplier", suppliers?.rows) : "";
@@ -121,7 +124,7 @@ const ReportsView = {
       minWidth: 340,
       rows: rows.map((row, index) => ({
         key: index, values: row,
-        cells: { label: UI.tableText(row.label), amount: escapeHtml(UI.money(row.amount, true)), orders: escapeHtml(this.count(row.orders)) },
+        cells: { label: UI.tableText(this.groupName(row.label, groupLabel.toLowerCase())), amount: escapeHtml(UI.money(row.amount, true)), orders: escapeHtml(this.count(row.orders)) },
       })),
     }) : UI.emptyState({ title: "Supplier spend unavailable", compact: true });
     return `<section class="card suite-spend-table"${rows ? " data-spend-table" : ""}>
@@ -130,6 +133,12 @@ const ReportsView = {
 
   count(value) {
     return this.counts.format(value);
+  },
+
+  groupName(label, group) {
+    if (group === "month" && /^\d{4}-\d{2}$/.test(label)) return UI.month(label);
+    if (group === "category") return { RAW: "Raw materials", FGM: "Finished goods", MRO: "Maintenance supplies" }[label] || label;
+    return label;
   },
 
   spendTotal(rows) {
@@ -159,14 +168,14 @@ const ReportsView = {
     if (!refresh) container.innerHTML = this.header(title, data) + filters + '<div data-report-results></div>';
     const panel = container.querySelector("[data-report-results]");
     panel.innerHTML = results;
-    panel.querySelectorAll("[data-spend-table]").forEach((table) => UI.bindTable(table));
+    panel.querySelectorAll("[data-report-table], [data-spend-table]").forEach((table) => UI.bindTable(table));
     container.querySelector(".page-header").dataset.exportQuery = new URLSearchParams({
       start: data.start, end: data.end, group: data.group,
     }).toString();
     if (refresh) return;
     const form = container.querySelector("[data-report-filters]");
     UI.bindFilters(form, {
-      panel, read: () => UI.readFilterRange(form, { display: name === "spend" }),
+      panel, read: () => UI.readFilterRange(form, { display: true }),
       onChange: (values, context) => {
         Router.rememberFilters(values);
         return this.render(container, name, { ...Router.context.params, ...values }, context);

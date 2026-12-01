@@ -16,22 +16,42 @@ const PortalUI = {
   },
 
   date(value, time = false) {
-    if (!time) return UI.date(value);
-    if (!value) return "—";
-    const date = new Date(value);
-    if (Number.isNaN(date.getTime())) return "—";
-    const format = { timeZone: "Asia/Kolkata", day: "numeric", month: "short", year: "numeric" };
-    Object.assign(format, { hour: "numeric", minute: "2-digit", timeZoneName: "short" });
-    return new Intl.DateTimeFormat("en-IN", format).format(date);
+    const formatted = time ? UI.dateTime(value) : UI.date(value);
+    return time && formatted !== "—" ? `${formatted} IST` : formatted;
   },
 
-  money(value, currency = "INR") {
-    const match = /^(-?)(\d+)(?:\.(\d+))?$/.exec(String(value ?? ""));
-    if (!match) return "—";
-    const [, sign, whole, part = ""] = match;
-    const grouped = new Intl.NumberFormat("en-IN").format(BigInt(whole));
-    const fraction = /[1-9]/.test(whole + part) ? "." + part.padEnd(2, "0") : "";
-    return `${fraction && sign ? "−" : ""}${currency === "INR" ? "₹" : `${currency} `}${grouped}${fraction}`;
+  money(value, currency = "INR", whole = false) {
+    const formatted = whole ? UI.wholeMoney(value) : UI.money(value, true);
+    return currency === "INR" ? formatted : formatted.replace("₹", currency + " ");
+  },
+
+  quantity(value, unit = "") {
+    return [formatQty(value), String(unit || "").toUpperCase()].filter(Boolean).join(" ");
+  },
+
+  item(line) {
+    const name = line.description || line.item_name || line.name || "Item";
+    return UI.tableText(name) + (line.item_code
+      ? ` <span class="doc-no cell-muted">${this.text(line.item_code)}</span>` : "");
+  },
+
+  dateField(label, name, value) {
+    return UI.filterDateField({ label, name, value }).replace('value="—"', 'value=""').replace(/ required(?=>)/, "");
+  },
+
+  formData(form, validate = false) {
+    const data = new FormData(form);
+    for (const field of form.querySelectorAll("[data-filter-date]:not([disabled])")) {
+      const iso = UI.filterDate(field.value);
+      if (validate) {
+        const message = field.value.trim() && !iso ? "Use a date like 1 Dec 2026." : "";
+        UI.fieldError(field, message);
+        if (message || !field.reportValidity()) return null;
+        if (iso) field.value = UI.filterDateText(iso);
+      }
+      data.set(field.name, iso);
+    }
+    return data;
   },
 
   text(value) { return value === null || value === undefined || value === "" ? "—" : escapeHtml(value); },
@@ -43,8 +63,11 @@ const PortalUI = {
   table(headings, rows, { label = headings[0], keys, values, open = false } = {}) {
     const figures = /^(Line|Version|Quantity|Unit price|Price before GST|Quoted unit price|Paid on this invoice|Transfer amount|TDS on transfer|Invoice value|TDS deducted|Net paid)$/;
     return UI.dataTable({
-      label, open,
-      columns: headings.map((heading, index) => ({ key: String(index), label: heading, numeric: figures.test(heading) })),
+      label, open, minWidth: 108 * headings.length + 62,
+      columns: headings.map((heading, index) => ({
+        key: String(index), label: heading, numeric: figures.test(heading),
+        ...(/^(RFQ|Purchase order|Invoice|Bank reference)$/.test(heading) ? { width: 180 } : {}),
+      })),
       rows: rows.map((row, index) => ({
         key: keys?.[index] ?? index,
         cells: Object.fromEntries(row.map((cell, column) => [String(column), cell])),
@@ -90,8 +113,9 @@ const PortalUI = {
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
       if (busy) return;
+      const data = this.formData(form, true);
+      if (!data) return;
       busy = true;
-      const data = new FormData(form);
       const controls = [...form.elements].filter((control) => !control.disabled);
       const notice = form.querySelector("[data-message]");
       this.message(notice, "");

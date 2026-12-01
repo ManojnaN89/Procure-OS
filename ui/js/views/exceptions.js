@@ -184,11 +184,11 @@ const ExceptionsView = {
       cells: {
         case: UI.recordButton(row.kind_title, row.ref),
         status: this.status(row),
-        reason: UI.tableText(DashKit.text(row.reason)),
+        reason: UI.tableText(DashKit.text(row.reason, { wholeMoney: true })),
         owner: UI.tableText(row.case?.assignee_name || row.owner),
         due: this.dueCell(row),
         age: row.age_days == null ? "&mdash;" : UI.tableText(row.age_days, "num"),
-        amount: UI.tableText(UI.money(row.amount, true), "num"),
+        amount: UI.tableText(UI.wholeMoney(row.amount), "num"),
         actions: (row.link ? `<a class="btn btn-sm btn-ghost" href="${this.esc(row.link)}">Open record</a>` : "") +
           (row.mine && row.case?.task_id ? '<button type="button" class="icon-btn" data-row-open aria-label="More actions"><i class="ti ti-dots" aria-hidden="true"></i></button>' : ""),
       },
@@ -211,7 +211,7 @@ const ExceptionsView = {
     const panel = UI.openPreview(host, { id: "excRecord", title: row.kind_title, number: row.ref, status: this.status(row), href: row.link,
       facets: [["Owner", this.esc(c.assignee_name || row.owner)], ["Role", c.assignee_name ? this.esc(row.owner) : ""],
         ["Due", this.dueCell(row)], ["Age", row.age_days == null ? "" : this.esc(plural(row.age_days, "working day"))],
-        ["Amount", UI.money(row.amount, true)], ["Next step", this.esc(row.next_step)]],
+        ["Amount", UI.money(row.amount, true)], ["Next step", this.esc(UI.displayText(row.next_step))]],
       body: UI.whyDrawer(this.esc(DashKit.text(row.reason))) + '<div data-exc-form></div>',
       footer: canAct ? `<div class="btn-row">${primary}${more}</div><div class="u-danger u-text-sm exc-row-error" role="status"></div>` : "",
     }, { opener });

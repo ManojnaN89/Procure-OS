@@ -23,6 +23,21 @@ const PlanTrackerView = {
     return typeof Auth !== "undefined" && Auth.can(permission);
   },
 
+  stageLink(stage) {
+    const route = /^#\/([\w-]+)(?:\/|\?|$)/.exec(stage.href || "")?.[1];
+    const permissions = {
+      erp: ["admin.erp"], mrp: ["mrp.run"], "store-check": ["stock.view", "material.manage"],
+      shortages: ["stock.view"],
+      requisitions: ["request.view", "request.view_own", "request.create", "audit.view"],
+      rfqs: ["rfq.create", "rfq.send", "po.approve", "contract.manage", "contract.activate", "audit.view"],
+    }[route];
+    return permissions && Auth.can(...permissions) ? stage.href : "";
+  },
+
+  product(line) {
+    return Master.name(line.item_name, line.item_code, this.items.get(line.item_code) || "Production order");
+  },
+
   /** The doors to the ERP connection and MRP, only for people who may open them. */
   links(primary) {
     const erp = this.can("admin.erp")
@@ -57,7 +72,7 @@ const PlanTrackerView = {
     if (plan.status !== "fulfilled") {
       const error = plan.reason;
       document.getElementById("ptBody").innerHTML = error && error.status === 403
-        ? UI.noAccess({ what: "the plan", error })
+        ? UI.noAccess({ what: "the plan" })
         : UI.errorState({
           title: "The plan could not load",
           text: (error && error.detail) || "Reload the page to try again. The plan comes from the ERP connection and the MRP runs.",
@@ -65,6 +80,14 @@ const PlanTrackerView = {
       return;
     }
     this.lines = plan.value.lines || [];
+    const host = document.getElementById("ptBody");
+    const [items, places] = await Promise.all([
+      Master.itemNames(this.lines.filter((line) => !line.item_name || line.item_name === line.item_code).map((line) => line.item_code)),
+      Master.placeNames(),
+    ]);
+    if (!host.isConnected) return;
+    this.items = items;
+    this.places = places;
     this.asOf = plan.value.as_of || "";
     const shortageRows = shortages.status === "fulfilled" && Array.isArray(shortages.value) ? shortages.value : null;
     this.shortages = shortageRows ? shortageRows.length : 0;
@@ -88,7 +111,8 @@ const PlanTrackerView = {
       { label: "Plan lines", value: this.lines.length },
       { label: "Awaiting action", value: waiting, sub: names[0] || "" },
       shortagesKnown ? { label: "Shortages", value: this.shortages, href: "#/shortages" } : null,
-      rfqsKnown ? { label: "Quotations out", value: sent.length, sub: due ? UI.date(due) : "", href: "#/rfqs" } : null,
+      rfqsKnown ? { label: "Quotations out", value: sent.length, sub: due ? UI.date(due) : "",
+        href: this.stageLink({ href: "#/rfqs" }) } : null,
     ].filter(Boolean);
     box.innerHTML = UI.kpiStrip(cards, "Plan summary");
   },
@@ -166,23 +190,24 @@ const PlanTrackerView = {
       ],
       rows: lines.map((line, index) => {
         const stage = this.activeStage(line);
-        const blocker = line.state === "blocked" ? stage.detail || "Blocked" : "—";
+        const blocker = line.state === "blocked" ? UI.displayText(stage.detail || "Blocked", { wholeMoney: true }) : "—";
+        const actionHref = stage.action && this.stageLink(stage);
         const tone = { done: "done", blocked: "blocked", waiting: "waiting" }[line.state] || "info";
         return {
           key: index, values: { item: line.item_name, quantity: line.qty, due: line.need_by, stage: line.stage_name, owner: line.waiting_on, blocker },
           cells: {
-            item: UI.recordButton(line.item_name || line.item_code, line.plan_no),
-            quantity: UI.tableText(formatQty(line.qty) + " " + line.uom), due: UI.date(line.need_by),
+            item: UI.recordButton(this.product(line), line.plan_no),
+            quantity: Master.qty(line.qty, line.uom), due: UI.date(line.need_by),
             stage: UI.statusChip(line.stage_name || "—", tone),
             owner: UI.tableText(line.waiting_on || stage.who || "—"), blocker: UI.tableText(blocker),
-            actions: stage.action && stage.href ? `<a href="${this.esc(stage.href)}">${this.esc(stage.action)}</a>` : "",
+            actions: actionHref ? `<a href="${this.esc(actionHref)}">${this.esc(stage.action)}</a>` : "",
           },
         };
       }),
     });
     UI.bindTable(box, { onOpen: (key, opener) => this.preview(box, lines[Number(key)], opener) });
     if (this.record && lines.length === 1) box.insertAdjacentHTML("beforeend", this.trail(lines[0]));
-    if (typeof Trace !== "undefined") Trace.wire(box);
+    this.wireTrace(box);
   },
 
   activeStage(line) {
@@ -192,22 +217,46 @@ const PlanTrackerView = {
   trail(line) {
     return UI.timeline((line.stages || []).map((stage) => ({
       title: stage.name || planStageName(stage.key), date: stage.at,
-      detail: [PLAN_STATE_WORDS[stage.state] || stage.state, stage.who, stage.no, stage.detail].filter(Boolean).join(" · "),
-    }))) + '<div class="btn-row">' + (line.stages || []).filter((stage) => stage.href).map((stage) =>
-      `<a class="btn btn-sm" href="${this.esc(stage.href)}">${this.esc(stage.no || stage.action || stage.name)}</a>`).join("") +
-      (typeof Trace !== "undefined" ? Trace.link("plan", line.plan_no, "Trace") : "") + "</div>";
+      detail: [PLAN_STATE_WORDS[stage.state] || stage.state, stage.who, stage.no, UI.displayText(stage.detail)].filter(Boolean).join(" · "),
+    }))) + this.stageActions(line.stages) + `<button type="button" class="btn btn-sm" data-plan-trace="${this.esc(line.plan_no)}">Trace</button>`;
+  },
+
+  stageActions(stages) {
+    return '<div class="btn-row">' + (stages || []).map((stage) => {
+      const href = this.stageLink(stage);
+      return href ? `<a class="btn btn-sm doc-no" href="${this.esc(href)}">${this.esc(stage.no || stage.action || stage.name || stage.label)}</a>` : "";
+    }).join("") + "</div>";
+  },
+
+  wireTrace(root) {
+    root.querySelectorAll("[data-plan-trace]").forEach((button) => button.onclick = async () => {
+      const panel = UI.openPreview(root, {
+        id: "plan-full-trace", title: "Trace", number: button.dataset.planTrace,
+        body: '<div data-plan-trace-view>' + UI.skeletonRows(4, "Plan trace") + '</div>',
+      }, { opener: button });
+      const content = panel.querySelector("[data-plan-trace-view]");
+      try {
+        const chain = await API.getJSON("/api/trace/chain/plan/" + encodeURIComponent(button.dataset.planTrace));
+        if (!panel.isConnected) return;
+        content.innerHTML = UI.timeline((chain.rows || []).map((row) => ({
+          title: row.label, date: row.at, detail: [row.who, PLAN_STATE_WORDS[row.status]].filter(Boolean).join(" · "),
+        }))) + this.stageActions(chain.rows) + '<a class="btn btn-sm" href="#/plan-tracker">Open Plan to RFQ</a>';
+      } catch {
+        if (panel.isConnected) content.innerHTML = UI.emptyState({ title: "Trace unavailable", compact: true });
+      }
+    });
   },
 
   preview(host, line, opener) {
     const panel = UI.openPreview(host, {
-      id: "plan-preview", title: line.item_name || line.item_code, number: line.plan_no,
+      id: "plan-preview", title: this.product(line), number: line.plan_no,
       href: "#/plan-tracker?plan=" + encodeURIComponent(line.plan_no),
       status: UI.statusChip(line.stage_name || "—", line.state === "blocked" ? "blocked" : line.state === "done" ? "done" : "waiting"),
       facets: [["Owner", this.esc(line.waiting_on || "—")], ["Due", UI.date(line.need_by)],
-        ["Quantity", this.esc(formatQty(line.qty) + " " + line.uom)],
-        [Labels.term("location"), this.esc(line.location_name || line.location_code)]],
+        ["Quantity", Master.qty(line.qty, line.uom)],
+        [Labels.term("location"), this.esc(line.location_name || this.places.get(line.location_code) || "—")]],
       body: this.trail(line),
     }, { opener });
-    if (typeof Trace !== "undefined") Trace.wire(panel);
+    this.wireTrace(panel);
   },
 };

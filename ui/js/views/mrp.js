@@ -36,12 +36,7 @@ const MrpView = {
   },
 
   when(iso) {
-    if (!iso) return "—";
-    const date = new Date(iso);
-    if (Number.isNaN(date.getTime())) return String(iso);
-    const day = date.toLocaleDateString(AppConfig.currencyLocale, { day: "numeric", month: "short", year: "numeric" });
-    if (!/T\d\d:\d\d/.test(String(iso))) return day;
-    return `${day}, ${date.toLocaleTimeString(AppConfig.currencyLocale, { hour: "2-digit", minute: "2-digit" })}`;
+    return /T\d\d:\d\d/.test(String(iso)) ? UI.dateTime(iso) : UI.date(iso);
   },
 
   lines() {
@@ -214,7 +209,7 @@ const MrpView = {
             item: UI.tableText(line.item_name || line.item_code) + UI.tableText(line.item_code, "cell-muted doc-no"),
             kind: UI.tableText(this.makeBuy(line) === "make" ? "Make" : "Buy"), need: UI.date(line.need_date),
             gross: this.esc(formatQty(line.gross)), net: this.esc(formatQty(line.net)),
-            planned: UI.tableText(formatQty(line.planned_qty ?? line.net) + " " + (line.uom || "")),
+            planned: Master.qty(line.planned_qty ?? line.net, line.uom),
           },
         })),
       });
@@ -251,7 +246,7 @@ const MrpView = {
     container.innerHTML = `
       <div class="page-header page-header-row">
         <div>
-          ${UI.backLink("#/mrp", "MRP")}
+          ${Master.recordBack("#/mrp", "MRP")}
           <div id="mrpMeta"><h1>MRP run</h1></div>
         </div>
         <div class="page-actions" id="mrpActions"></div>
@@ -463,7 +458,7 @@ const MrpView = {
       <td class="num">${this.esc(formatQty(line.incoming))}</td>
       <td class="num">${this.esc(formatQty(line.safety))}</td>
       <td class="num">${net > 0 ? `<strong>${this.esc(formatQty(line.net))}</strong>` : `<span class="cell-muted">${this.esc(formatQty(line.net))}</span>`}</td>
-      <td class="num">${this.esc(formatQty(planned))} <span class="cell-muted">${this.esc(line.uom || "")}</span>${made}</td>
+      <td class="num">${this.esc(formatQty(planned))} <span class="cell-muted">${this.esc(UI.unit(line.uom))}</span>${made}</td>
       <td class="nowrap">${UI.date(line.order_by)}${line.lead_days ? `<div class="cell-muted">${plural(line.lead_days, "day")} lead</div>` : ""}</td>
       ${withWhere ? `<td>${next}</td>` : ""}
     </tr>`;
@@ -569,7 +564,7 @@ const MrpView = {
     const p = this.run?.parameters || {};
     const orders = Array.isArray(p.orders) ? p.orders : [];
     const orderRows = orders.length
-      ? orders.map((order) => `<li><span class="doc-no u-strong">${this.esc(order.order_no)}</span> · ${this.esc(order.product_code || "")}${order.qty ? ` × ${this.esc(formatQty(order.qty))} ${this.esc(order.uom || "")}` : ""}${order.need_by ? ` · due ${UI.date(order.need_by)}` : ""}</li>`).join("")
+      ? orders.map((order) => `<li><span class="doc-no u-strong">${this.esc(order.order_no)}</span> · ${this.esc(order.product_code || "")}${order.qty ? ` × ${this.esc(formatQty(order.qty))} ${this.esc(UI.unit(order.uom))}` : ""}${order.need_by ? ` · due ${UI.date(order.need_by)}` : ""}</li>`).join("")
       : `<li class="cell-muted">The run does not name the orders it used.</li>`;
     const boms = p.boms && Object.keys(p.boms).length
       ? Object.entries(p.boms).map(([item, version]) => `<li><span class="doc-no">${this.esc(item)}</span> · version ${this.esc(version)}</li>`).join("")
@@ -636,7 +631,7 @@ const MrpView = {
           <thead><tr><th scope="col">Planned production item</th><th scope="col" class="num">Planned</th><th scope="col">Need by</th><th scope="col">Order by</th></tr></thead>
           <tbody>${make.map((line) => `<tr>
             <td>${this.esc(line.item_name || line.item_code)}<div class="cell-muted"><span class="doc-no">${this.esc(line.item_code)}</span></div></td>
-            <td class="num">${this.esc(formatQty(line.planned_qty))} <span class="cell-muted">${this.esc(line.uom || "")}</span></td>
+            <td class="num">${this.esc(formatQty(line.planned_qty))} <span class="cell-muted">${this.esc(UI.unit(line.uom))}</span></td>
             <td class="nowrap">${UI.date(line.need_date)}</td>
             <td class="nowrap">${UI.date(line.order_by)}${line.lead_days ? `<div class="cell-muted">${plural(line.lead_days, "day")} lead</div>` : ""}</td>
           </tr>`).join("")}</tbody>

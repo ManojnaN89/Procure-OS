@@ -24,6 +24,8 @@
  *   ListSearch.attach(route)    a search box over a list page's table (called by the router)
  * Enterprise suite components
  *   UI.kpiStrip(items, label)   an array of UI.kpi options, rendered as one count strip
+ *   UI.wholeMoney(value)      rounded rupees for a list or KPI; UI.money(value, true) for document amounts
+ *   UI.displayText(value)     formats dates and INR already embedded in server text
  *   UI.dataTable({label, columns, rows, minWidth, select, open, empty, emptyActions})
  *     Columns: {key, label, numeric?, sort?, width?}. Widths are pixels. One column can take the remaining space.
  *     Rows: {key, cells, values?, selectable?, selected?}.
@@ -66,18 +68,18 @@ const UI = {
   date(value) {
     if (value === null || value === undefined || value === "") return "—";
     const date = new Date(value);
-    return Number.isNaN(date.getTime()) ? "—" : this.dateFormatter.format(date);
+    return Number.isNaN(date.getTime()) ? "—" : this.dateFormatter.format(date).replace(/\bSept\b/, "Sep");
   },
 
   dateTime(value) {
     if (value === null || value === undefined || value === "") return "—";
     const date = new Date(value);
-    return Number.isNaN(date.getTime()) ? "—" : this.dateTimeFormatter.format(date);
+    return Number.isNaN(date.getTime()) ? "—" : this.dateTimeFormatter.format(date).replace(/\bSept\b/, "Sep");
   },
 
   month(value) {
     if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(value || "")) return "—";
-    return this.monthFormatter.format(new Date(value + "-01"));
+    return this.monthFormatter.format(new Date(value + "-01")).replace(/\bSept\b/, "Sep");
   },
 
   person(reference, name = "", fallback = "—") {
@@ -103,15 +105,64 @@ const UI = {
       const [, sign, whole, part = ""] = decimal;
       const integer = BigInt(whole);
       const hasPaise = /[1-9]/.test(part);
-      if (integer === 0n && !hasPaise) return "₹0";
+      if (integer === 0n && !hasPaise) return paise ? "₹0.00" : "₹0";
       const fraction = paise || hasPaise ? "." + part.padEnd(2, "0") : "";
       return `${sign === "-" ? "−" : ""}₹${this.wholeRupees.format(integer)}${fraction}`;
     }
     const amount = Number(value);
     if (!Number.isFinite(amount)) return "—";
-    if (amount === 0) return "₹0";
+    if (amount === 0) return paise ? "₹0.00" : "₹0";
     const formatter = paise || !Number.isInteger(amount) ? this.rupeesAndPaise : this.wholeRupees;
     return `${amount < 0 ? "−" : ""}₹${formatter.format(Math.abs(amount))}`;
+  },
+
+  wholeMoney(value) {
+    const parts = /^([+-]?)(\d+)(?:\.(\d+))?$/.exec(String(value ?? "").trim());
+    if (!parts) return "—";
+    const [, sign, whole, fraction = ""] = parts;
+    const rounded = BigInt(whole) + (fraction[0] >= "5" ? 1n : 0n);
+    return `${sign === "-" && rounded ? "−" : ""}₹${this.wholeRupees.format(rounded)}`;
+  },
+
+  displayText(value, { wholeMoney = false } = {}) {
+    return String(value ?? "")
+      .replace(/(?<![\w-])\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})?)?(?![\w-])/g, (date) => this.date(date))
+      .replace(/\b0([1-9]) (?=(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sept?|Oct|Nov|Dec) \d{4}\b)/g, "$1 ")
+      .replace(/\bSept(?= \d{4}\b)/g, "Sep")
+      .replace(/([−-]?)(?:₹|\bRs\.?(?=[\s\d]))\s*([−-]?)(\d[\d,]*(?:\.\d{1,2})?)(?!\d|\.\d)/gi,
+        (_, before, after, raw) => {
+          const amount = (before || after ? "-" : "") + raw.replaceAll(",", "");
+          return wholeMoney ? this.wholeMoney(amount) : this.money(amount, raw.includes("."));
+        });
+  },
+
+  unit(value) { return String(value ?? "").trim().toUpperCase(); },
+
+  placeName(code, name) {
+    return name || this.placeNames?.get(code) || code || "";
+  },
+
+  placeText(code, name) {
+    return `<span${code && !name ? ` data-place-code="${escapeHtml(code)}"` : ""}>${escapeHtml(this.placeName(code, name))}</span>`;
+  },
+
+  setPlaces(rows) {
+    this.placeNames = new Map(rows.map(({ code, name }) => [code, name]));
+    document.querySelectorAll("[data-place-code]").forEach((label) => {
+      label.textContent = this.placeName(label.dataset.placeCode);
+    });
+  },
+
+  async readWithin(request, milliseconds = 8000) {
+    let timer;
+    const deadline = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error("The request timed out")), milliseconds);
+    });
+    try {
+      return await Promise.race([request, deadline]);
+    } finally {
+      clearTimeout(timer);
+    }
   },
 
   info(text) {
@@ -184,10 +235,10 @@ const UI = {
         ${count == null ? "" : `<span>${esc(count)}</span>`}</button>`).join("")}</div>`;
   },
 
-  filterSelect({ label, name, options, value }) {
+  filterSelect({ label, name, options, value, places = false }) {
     const esc = escapeHtml;
     return `<label>${esc(label)}<select name="${esc(name)}">${options.map(([key, text]) =>
-      `<option value="${esc(key)}"${String(key) === String(value) ? " selected" : ""}>${esc(text)}</option>`).join("")}</select></label>`;
+      `<option value="${esc(key)}"${places && key ? ` data-place-code="${esc(key)}"` : ""}${String(key) === String(value) ? " selected" : ""}>${esc(places && key ? this.placeName(key) : text)}</option>`).join("")}</select></label>`;
   },
 
   periodSelect(options, value) {
@@ -843,12 +894,10 @@ const UI = {
     this.fitTables(root);
   },
 
-  /**
-   * A table wider than its card scrolls inside the card (never clipped, never pushing the page sideways). Only a table
-   * that really is too wide becomes a scroll box, so the ordinary list keeps its header pinned to the page.
-   */
+  /** Legacy tables scroll within their card. Suite tables have their own scroll container. */
   fitTables(root) {
     (root || document).querySelectorAll("table.data-table, table.table").forEach((table) => {
+      if (table.closest(".suite-table-scroll")) return;
       const card = table.closest(".table-wrap, .panel, .card");
       if (!card) return;
       const measure = () => card.classList.toggle("is-scroll", table.scrollWidth > card.clientWidth + 2);

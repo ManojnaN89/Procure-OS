@@ -36,7 +36,7 @@ const TrackView = {
       UI.openPreview(container, { id: "trackRecord", title: item.title || item.supplier || "Document", number: item.no,
         href: item.href, status: this.status(item.status),
         facets: [["Owner", escapeHtml(item.who)], ["Date", UI.date(item.date)],
-          ["Amount", item.amount_restricted ? "Restricted" : UI.money(item.amount)]],
+          ["Amount", item.amount_restricted ? "Restricted" : UI.money(item.amount, true)]],
         body: this.quantities(item),
       }, { opener });
     } });
@@ -59,7 +59,7 @@ const TrackView = {
 
   quantities(item) {
     if (item.quantities?.length) return item.quantities.map((line) =>
-      `<div>${line.item ? escapeHtml(line.item) + " · " : ""}<span class="nowrap">${escapeHtml(formatQty(line.qty))}${line.uom ? " " + escapeHtml(line.uom) : ""}</span></div>`).join("");
+      `<div>${line.item ? escapeHtml(line.item) + " · " : ""}<span class="nowrap">${escapeHtml(formatQty(line.qty))}${line.uom ? " " + escapeHtml(UI.unit(line.uom)) : ""}</span></div>`).join("");
     return escapeHtml(formatQty(item.qty));
   },
 
@@ -86,7 +86,7 @@ const TrackView = {
         key: key++, values: { date: item.date, status: item.status, qty: item.qty, amount: item.amount_restricted ? "" : item.amount },
         cells: { step: UI.tableText(stage.title), document: item.href ? UI.recordButton(item.no) : UI.tableText(item.no, "doc-no"),
           date: UI.tableText(UI.date(item.date)), status: this.status(item.status),
-          qty: this.quantityCell(item), amount: UI.tableText(item.amount_restricted ? "Restricted" : UI.money(item.amount, true), "num"),
+          qty: this.quantityCell(item), amount: UI.tableText(item.amount_restricted ? "Restricted" : UI.wholeMoney(item.amount), "num"),
           owner: UI.tableText(item.who || "—") },
       })),
       ...(stage.restricted ? [{ key: "restricted-" + stage.title, cells: { step: UI.tableText(stage.title), document: "Restricted" } }] : []),
@@ -99,7 +99,7 @@ const TrackView = {
 
   quantityCell(item) {
     const quantities = item.quantities?.map(({ item, qty, uom }) =>
-      [item, [formatQty(qty), uom].filter(Boolean).join(" ")].filter(Boolean).join(" ")) || [];
+      [item, [formatQty(qty), UI.unit(uom)].filter(Boolean).join(" ")].filter(Boolean).join(" ")) || [];
     return UI.tableText(quantities.length ? quantities.join(" · ") : formatQty(item.qty), "num");
   },
 
@@ -111,7 +111,7 @@ const TrackView = {
       ...(data.plant ? [["Plant", escapeHtml(data.plant)]] : []),
       ...(data.supplier_reference ? [["Supplier Invoice", escapeHtml(data.supplier_reference)]] : []),
       ...(data.due_date ? [["Due Date", UI.date(data.due_date)]] : []),
-      ...(data.amount != null || data.amount_restricted ? [["Amount", data.amount_restricted ? "Restricted" : UI.money(data.amount)]] : []),
+      ...(data.amount != null || data.amount_restricted ? [["Amount", data.amount_restricted ? "Restricted" : UI.money(data.amount, true)]] : []),
     ];
     const labels = { description: "Item", qty: "Quantity", uom: "Unit", due: "Due Date", accepted: "Accepted",
       rejected: "Rejected", unit_price: "Unit Price", amount: "Amount" };
@@ -123,6 +123,7 @@ const TrackView = {
       if (key === "due") return UI.date(line[key]);
       if (amounts.includes(key)) return UI.money(line[key], true);
       if (measures.includes(key)) return formatQty(line[key]);
+      if (key === "uom") return UI.unit(line[key]);
       return line[key] ?? "—";
     };
     const rows = data.lines.map((line, key) => ({ key, values: line,

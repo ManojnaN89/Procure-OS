@@ -33,7 +33,11 @@ const ShortagesView = {
       <div id="shKpis"></div>
       <div id="shBody">${UI.loadingState(4, "Loading the shortages…")}</div>`;
     try {
-      this.rows = await API.getJSON("/api/shortages");
+      const host = document.getElementById("shBody");
+      const [rows, centres] = await Promise.all([API.getJSON("/api/shortages"), Master.costCentreNames()]);
+      if (!host?.isConnected) return;
+      this.rows = rows;
+      this.centres = centres;
     } catch (error) {
       const box = document.getElementById("shBody");
       if (!box) return;
@@ -104,7 +108,7 @@ const ShortagesView = {
       if (this.filter === "raised" && !r.request_no) return false;
       if (this.filter === "waiting" && r.request_no) return false;
       if (!needle) return true;
-      return [r.order_no, r.mr_no, r.item_code, r.item_name, r.request_no, r.cost_centre_code]
+      return [r.order_no, r.mr_no, r.item_code, r.item_name, r.request_no, r.cost_centre_code, this.centres?.get(r.cost_centre_code)]
         .some((value) => String(value || "").toLowerCase().includes(needle));
     });
   },
@@ -128,11 +132,11 @@ const ShortagesView = {
       ],
       rows: rows.map((row, index) => ({
         key: index, values: { item: row.item_name, order: row.order_no, needed: row.need_qty,
-          short: row.short_qty, date: row.need_by, centre: row.cost_centre_name || row.cost_centre_code, request: row.request_no },
+          short: row.short_qty, date: row.need_by, centre: row.cost_centre_name || this.centres?.get(row.cost_centre_code), request: row.request_no },
         cells: {
           item: UI.recordButton(row.item_name, row.item_code), order: UI.tableText(row.order_no, "doc-no"),
-          needed: UI.tableText(formatQty(row.need_qty) + " " + row.uom), short: this.esc(formatQty(row.short_qty)),
-          date: UI.date(row.need_by), centre: UI.tableText(row.cost_centre_name || row.cost_centre_code || "—"),
+          needed: Master.qty(row.need_qty, row.uom), short: Master.qty(row.short_qty),
+          date: UI.date(row.need_by), centre: UI.tableText(row.cost_centre_name || this.centres?.get(row.cost_centre_code) || "—"),
           request: row.request_no ? '<a class="doc-no" href="#/requisitions/' + encodeURIComponent(row.request_no) + '">' +
             this.esc(row.request_no) + '</a> ' + (row.request_status ? statusBadge(row.request_status) : "") : UI.tableText("Not raised", "cell-muted"),
         },
@@ -147,9 +151,9 @@ const ShortagesView = {
         href: "#/shortages?item=" + encodeURIComponent(row.item_code),
         facets: [["Source order", this.esc(row.order_no)], ["Need by", UI.date(row.need_by)]],
         body: UI.facts([
-          ["Material request", this.esc(row.mr_no)], ["From stock", this.esc(formatQty(row.from_stock) + " " + row.uom)],
+          ["Material request", this.esc(row.mr_no)], ["From stock", Master.qty(row.from_stock, row.uom)],
           ["Purchase request line", this.esc(row.request_line_no ?? "—")],
-          ["Requested quantity", row.request_qty == null ? "—" : this.esc(formatQty(row.request_qty) + " " + row.uom)],
+          ["Requested quantity", row.request_qty == null ? "—" : Master.qty(row.request_qty, row.uom)],
         ]) + trace,
       }, { opener });
       if (trace) Trace.wire(host);

@@ -27,7 +27,7 @@ const ReadOnlyView = {
             id: "observerRecord", title: row.item || row.supplier || "Purchase order", number: row.no,
             href: TrackView.href(row.no, true), status: TrackView.status(row.status),
             facets: columns.filter(({ key: field }) => !["item", "status"].includes(field)).map(({ label, key: field, format }) =>
-              [label, format ? format(row[field]) : escapeHtml(row[field])]),
+              [label, field === "amount" ? UI.money(row[field], true) : format ? format(row[field]) : escapeHtml(row[field])]),
           }, { opener });
         } });
         const search = container.querySelector("[data-observer-search]");
@@ -43,16 +43,18 @@ const ReadOnlyView = {
 
   stock() {
     return this.create("stock", "Plant stock", [
-      { key: "item", label: "Item" }, { key: "plant", label: "Plant" }, { key: "unit", label: "Unit", width: 64 },
-      { key: "on_hand", label: "On hand", width: 86, numeric: true }, { key: "reserved", label: "Reserved", width: 86, numeric: true },
-      { key: "available", label: "Available", width: 89, numeric: true }, { key: "on_order", label: "On order", width: 86, numeric: true },
+      { key: "item", label: "Item" }, { key: "plant", label: "Plant" },
+      { key: "unit", label: "Unit", width: 64, format: (value) => UI.tableText(UI.unit(value)) },
+      ...[["on_hand", "On hand"], ["reserved", "Reserved"], ["available", "Available"], ["on_order", "On order"]]
+        .map(([key, label]) => ({ key, label, width: 92, numeric: true, format: (value) => Master.qty(value) })),
     ], "No stock to show");
   },
 
   inbound() {
     return this.create("inbound", "Inbound deliveries", [
       { key: "item", label: "Item / order" }, { key: "supplier", label: "Supplier", width: 135 }, { key: "plant", label: "Plant", width: 106 },
-      { key: "unit", label: "Unit", width: 58 }, { key: "remaining", label: "Remaining", width: 92, numeric: true },
+      { key: "unit", label: "Unit", width: 62, format: (value) => UI.tableText(UI.unit(value)) },
+      { key: "remaining", label: "Remaining", width: 92, numeric: true, format: (value) => UI.tableText(formatQty(value), "num") },
       { key: "due", label: "Due", width: 110, format: (value) => UI.tableText(UI.date(value)) },
       { key: "status", label: "Status", width: 110, format: (value) => TrackView.status(value) },
     ], "No inbound deliveries");
@@ -63,7 +65,7 @@ const ReadOnlyView = {
       { key: "supplier", label: "Supplier / order" }, { key: "plant", label: "Plant", width: 130 },
       { key: "due", label: "Due", width: 110, format: (value) => UI.tableText(UI.date(value)) },
       { key: "status", label: "Status", width: 115, format: (value) => TrackView.status(value) },
-      { key: "amount", label: "Amount", width: 145, numeric: true, format: (value) => UI.tableText(UI.money(value, true), "num") },
+      { key: "amount", label: "Amount", width: 145, numeric: true, format: (value) => UI.tableText(UI.wholeMoney(value), "num") },
     ], "No open purchase orders");
   },
 };

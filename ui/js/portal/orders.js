@@ -38,8 +38,8 @@ const PortalOrders = {
     }) + (pdfPath ? PortalUI.notice() : "") +
       UI.card({ title: "Delivery Schedule", body: order.lines.length ? PortalUI.table(
         ["Line", "Item", "Quantity", "Unit price", "Delivery date"], order.lines.map((line) => [
-          PortalUI.text(line.line_no), PortalUI.text(line.description || line.item_code),
-          `${PortalUI.text(line.qty)} ${escapeHtml(line.uom)}`,
+          PortalUI.text(line.line_no), PortalUI.item(line),
+          `${escapeHtml(PortalUI.quantity(line.qty, line.uom))}`,
           escapeHtml(PortalUI.money(line.unit_price, line.currency)), PortalUI.date(line.delivery_on),
         ])) : UI.emptyState({ title: "No lines on this order", compact: true }) }) +
       '<div data-order-answer></div>';
@@ -76,11 +76,11 @@ const PortalOrders = {
     const changeLines = order.lines.map((line) => {
       const no = escapeHtml(line.line_no);
       return `<fieldset class="portal-line" data-change-line="${no}">
-        <legend>Line ${no} · ${PortalUI.text(line.item_code)}</legend>
+        <legend>Line ${no} · ${PortalUI.text(line.description || line.item_name || "Item")}${line.item_code ? ` <span class="doc-no cell-muted">${PortalUI.text(line.item_code)}</span>` : ""}</legend>
         <div class="portal-fields">
-          <label>New delivery date<input type="date" name="delivery_on-${no}"></label>
+          ${PortalUI.dateField("New delivery date", `delivery_on-${no}`)}
           <label>New quantity<input name="qty-${no}" inputmode="decimal" pattern="[0-9]+([.][0-9]{1,4})?"></label>
-          <label>New unit price (${escapeHtml(line.currency || "INR")})<input name="unit_price-${no}" inputmode="decimal" pattern="[0-9]+([.][0-9]{1,2})?"></label>
+          <label>New unit price (${escapeHtml((line.currency || "INR") === "INR" ? "₹" : line.currency)})<input name="unit_price-${no}" inputmode="decimal" pattern="[0-9]+([.][0-9]{1,2})?"></label>
         </div>
       </fieldset>`;
     }).join("");

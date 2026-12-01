@@ -15,7 +15,7 @@ function contractPct(value) {
 function contractMonth(value) {
   const found = /^(\d{4})-(\d{2})$/.exec(String(value || ""));
   if (!found) return String(value || "");
-  return new Date(Number(found[1]), Number(found[2]) - 1, 1).toLocaleDateString(AppConfig.currencyLocale, { month: "short", year: "numeric" });
+  return UI.month(value);
 }
 
 const PriceView = {
@@ -34,21 +34,21 @@ const PriceView = {
     const section = (title, body, sub = "") => `<div class="section-title">${title}</div>${sub ? `<p class="help">${sub}</p>` : ""}${body}`;
     const empty = (text) => `<p class="cell-muted">${text}</p>`;
     const gap = (g) => g.gap_inr !== null
-      ? `${UI.money(g.gap_inr)} per unit (${e(contractPct(g.gap_pct))}%), ${g.above_thresholds ? "above" : "below"} the thresholds`
+      ? `${UI.money(g.gap_inr, true)} per unit (${e(contractPct(g.gap_pct))}%), ${g.above_thresholds ? "above" : "below"} the thresholds`
       : e(g.why);
     box.innerHTML = UI.card({
       title: `Prices of ${e(price.item.name)} (${e(price.item.code)})${price.location ? ` at ${e(price.location)}` : ""}`,
       actions: '<button type="button" class="btn btn-sm" id="closePriceView">Close</button>',
       body: `${section("Contract prices in force here", price.contract_prices.length ? table(["Contract", "Price", "Market gap"], price.contract_prices.map((contract) => `<tr>
-        <td>${e(contract.contract)}<div class="help">Supplier ${e(contract.supplier)} · version ${e(contract.version)} · ${e(contract.where)}</div></td><td>${UI.money(contract.price)}</td>
+        <td>${e(contract.contract)}<div class="help">Supplier ${e(contract.supplier)} · version ${e(contract.version)} · ${e(contract.where)}</div></td><td>${UI.money(contract.price, true)}</td>
         <td>${gap(contract.market_gap)}<div class="help">${e(UI.ruleWords(contract.market_gap.rule))}</div></td>
       </tr>`)) : empty("No contract price applies here."), "The price in force is the active contract version. The market gap is evidence, not a replacement price.")}
-      ${section("Confirmed quotes still valid", price.quotes.length ? table(["RFQ and supplier", "Price", "Valid until"], price.quotes.map((quote) => `<tr><td>${e(quote.rfq)}<div class="help">${e(quote.supplier)}</div></td><td>${UI.money(quote.price)}</td><td>${quote.valid_until ? e(UI.date(quote.valid_until)) : "—"}</td></tr>`)) : empty("No valid quote."))}
-      ${section("Last price paid", price.last_paid ? `<p>${UI.money(price.last_paid.price)} on ${e(price.last_paid.order)}${price.last_paid.date ? `, ${e(UI.date(price.last_paid.date))}` : ""}</p>` : empty("Never ordered."))}
-      ${section("Prices paid, last twelve months", price.price_history.length ? table(["Month", "Orders and quantity", "Average", "Range"], price.price_history.map((history) => `<tr><td>${e(contractMonth(history.month))}</td><td>${e(plural(history.orders, "order"))}<div class="help">${e(formatQty(history.qty))} ${e(price.item.uom || "")}</div></td><td>${UI.money(history.avg_price)}</td><td>${UI.money(history.low)} – ${UI.money(history.high)}</td></tr>`)) : empty("No orders in the last twelve months."))}
-      ${section("Standard price", `<p>${price.standard_price ? UI.money(price.standard_price) : "Not set"}</p>`)}
+      ${section("Confirmed quotes still valid", price.quotes.length ? table(["RFQ and supplier", "Price", "Valid until"], price.quotes.map((quote) => `<tr><td>${e(quote.rfq)}<div class="help">${e(quote.supplier)}</div></td><td>${UI.money(quote.price, true)}</td><td>${quote.valid_until ? e(UI.date(quote.valid_until)) : "—"}</td></tr>`)) : empty("No valid quote."))}
+      ${section("Last price paid", price.last_paid ? `<p>${UI.money(price.last_paid.price, true)} on ${e(price.last_paid.order)}${price.last_paid.date ? `, ${e(UI.date(price.last_paid.date))}` : ""}</p>` : empty("Never ordered."))}
+      ${section("Prices paid, last twelve months", price.price_history.length ? table(["Month", "Orders and quantity", "Average", "Range"], price.price_history.map((history) => `<tr><td>${e(contractMonth(history.month))}</td><td>${e(plural(history.orders, "order"))}<div class="help">${e(formatQty(history.qty))} ${e(UI.unit(price.item.uom))}</div></td><td>${UI.money(history.avg_price, true)}</td><td>${UI.money(history.low, true)} – ${UI.money(history.high, true)}</td></tr>`)) : empty("No orders in the last twelve months."))}
+      ${section("Standard price", `<p>${price.standard_price ? UI.money(price.standard_price, true) : "Not set"}</p>`)}
       ${section("Budget or target price", `<p class="cell-muted">${e(price.budget_price || "Not set")}</p>`)}
-      ${section("Market benchmarks", price.benchmarks.length ? table(["Date and region", "Price", "Source and status", "Counts"], price.benchmarks.map((benchmark) => `<tr><td>${e(UI.date(benchmark.effective_date))}<div class="help">${e(benchmark.region_name)}</div></td><td>${UI.money(benchmark.price)}<div class="help">${e(benchmark.uom)}</div></td><td>${e(benchmark.source_name)}<div class="help">${e(ContractsView.BENCHMARK_WORDS[benchmark.status] || benchmark.status)}</div></td><td>${benchmark.counts ? "Yes" : `No: ${e(benchmark.why)}`}</td></tr>`)) : empty("No benchmark on file."), "Benchmarks are evidence only and never set an estimate, contract price or order price.")}`,
+      ${section("Market benchmarks", price.benchmarks.length ? table(["Date and region", "Price", "Source and status", "Counts"], price.benchmarks.map((benchmark) => `<tr><td>${e(UI.date(benchmark.effective_date))}<div class="help">${e(benchmark.region_name)}</div></td><td>${UI.money(benchmark.price, true)}<div class="help">${e(UI.unit(benchmark.uom))}</div></td><td>${e(benchmark.source_name)}<div class="help">${e(ContractsView.BENCHMARK_WORDS[benchmark.status] || benchmark.status)}</div></td><td>${benchmark.counts ? "Yes" : `No: ${e(benchmark.why)}`}</td></tr>`)) : empty("No benchmark on file."), "Benchmarks are evidence only and never set an estimate, contract price or order price.")}`,
     });
     box.querySelector("#closePriceView").addEventListener("click", () => { box.innerHTML = ""; });
   },
@@ -107,6 +107,32 @@ const ContractsView = {
     return result.data;
   },
 
+  prepareDateFields(form, optional = []) {
+    form?.querySelectorAll("[data-filter-date]").forEach((field) => {
+      if (field.value === "—") field.value = "";
+      if (optional.includes(field.name)) field.required = false;
+    });
+  },
+
+  readForm(form) {
+    const values = Object.fromEntries(new FormData(form));
+    for (const field of form.querySelectorAll("[data-filter-date]")) {
+      const date = UI.filterDate(field.value);
+      if (!date && (field.value.trim() || field.required)) {
+        UI.fieldError(field, "Enter a date such as 1 Dec 2026.");
+        field.focus();
+        return null;
+      }
+      UI.fieldError(field);
+      values[field.name] = date;
+    }
+    return values;
+  },
+
+  backLink() {
+    return Router.context?.menu ? "" : UI.backLink("#/contracts", "Contracts");
+  },
+
   async render(container, params) {
     await Labels.load();
     if (params && params.id) return this.detail(container, masterCode(params.id));
@@ -139,9 +165,9 @@ const ContractsView = {
       container.querySelector("#contractSummary").textContent =
         `${plural(rows.length, "contract")} · ${plural(rows.filter((row) => row.status === "active").length, "active contract")}`;
       wrap.innerHTML = UI.dataTable({
-        label: "Contracts", open: true,
+        label: "Contracts", open: true, minWidth: 960,
         columns: [
-          { key: "contract", label: "Contract" }, { key: "ref", label: "Reference", width: 130 },
+          { key: "contract", label: "Contract" }, { key: "ref", label: "Reference", width: 153 },
           { key: "supplier", label: "Supplier", width: 202 },
           { key: "status", label: "Status", width: 103 },
           { key: "ceiling", label: "Ceiling ex. GST", numeric: true, width: 145 },
@@ -153,9 +179,9 @@ const ContractsView = {
           key: contract.id,
           values: { ceiling: contract.value, used: contract.used, remaining: contract.remaining, end: contract.end_date },
           cells: {
-            contract: UI.recordButton(contract.title), ref: UI.tableText(contract.id, "doc-no"),
+            contract: UI.recordButton(contract.title), ref: `<span class="doc-no">${this.esc(contract.id)}</span>`,
             supplier: UI.tableText(contract.vendor?.name || "—"), status: this.statusPill(contract.status),
-            ceiling: UI.money(contract.value), used: UI.money(contract.used), remaining: UI.money(contract.remaining),
+            ceiling: UI.wholeMoney(contract.value), used: UI.wholeMoney(contract.used), remaining: UI.wholeMoney(contract.remaining),
             end: UI.date(contract.end_date),
           },
         })),
@@ -181,8 +207,8 @@ const ContractsView = {
       href: `#/contracts/${encodeURIComponent(contract.id)}`,
       facets: [
         ["Supplier", this.esc(contract.vendor?.name || "—")], ["Ends", UI.date(contract.end_date)],
-        ["Ceiling ex. GST", UI.money(contract.value)], ["Used", UI.money(contract.used)],
-        ["Available", UI.money(contract.remaining)],
+        ["Ceiling ex. GST", UI.money(contract.value, true)], ["Used", UI.money(contract.used, true)],
+        ["Available", UI.money(contract.remaining, true)],
         ["Ceiling used", contract.pct_used == null ? "—" : `${this.esc(contract.pct_used)}%`],
       ],
     }, { opener, onClose: () => table.select(null) });
@@ -209,8 +235,8 @@ const ContractsView = {
       body: `<form id="contractCreateForm" class="form-grid">
         <label>Supplier<select name="supplier_code" required>${active.map((supplier) => `<option value="${this.esc(supplier.id)}">${this.esc(supplier.name)}</option>`).join("")}</select></label>
         <label>Contract type<select name="type"><option value="rate_contract">Rate contract</option><option value="framework">Framework agreement</option><option value="service_contract">Service contract</option></select></label>
-        <label>Valid from<input type="date" name="valid_from" required></label>
-        <label>Valid to<input type="date" name="valid_to"></label>
+        ${UI.filterDateField({ label: "Valid from", name: "valid_from" })}
+        ${UI.filterDateField({ label: "Valid to", name: "valid_to" })}
         <label>Ceiling before tax<input type="number" min="0" step="any" name="max_value" placeholder="Optional"></label>
         <label>Payment terms<select name="payment_terms_code"><option value="">—</option>${paymentTerms.map((term) => `<option value="${this.esc(term.code)}">${this.esc(term.name)} (${this.esc(term.code)})</option>`).join("")}</select></label>
         <label>Delivery terms<input name="delivery_terms"></label>
@@ -223,11 +249,14 @@ const ContractsView = {
     });
     if (!active.length) box.querySelector("#contractCreateForm").insertAdjacentHTML("afterbegin", UI.callout("warning", "No active supplier is available", "Activate a supplier before storing a contract with it."));
     box.querySelector("#cancelContract").addEventListener("click", () => { this.forming = false; box.innerHTML = ""; });
-    box.querySelector("#contractCreateForm").addEventListener("submit", (event) => {
+    const create = box.querySelector("#contractCreateForm");
+    this.prepareDateFields(create, ["valid_to"]);
+    create.addEventListener("submit", (event) => {
       event.preventDefault();
-      const form = event.currentTarget;
+      const fields = this.readForm(create);
+      if (!fields) return;
       this.run(box.querySelector("#saveContract"), box.querySelector("#contractCreateNote"), async () => {
-        const data = await this.post("/api/contracts", Object.fromEntries(new FormData(form).entries()), "The contract was not stored.");
+        const data = await this.post("/api/contracts", fields, "The contract was not stored.");
         this.forming = false;
         UI.toast("Contract stored as a draft. Add its prices next.", "success");
         window.location.hash = `#/contracts/${encodeURIComponent(data.id)}`;
@@ -254,32 +283,24 @@ const ContractsView = {
       { key: "item", label: "Item" }, { key: "price", label: "Price", numeric: true, width: 120 },
       { key: "date", label: "Effective date", width: 115 }, { key: "region", label: "Region", width: 145 },
       { key: "source", label: "Source", width: 145 }, { key: "status", label: "Status", width: 125 },
-      { key: "counts", label: "Counts", width: 85 }, { key: "actions", label: "", sort: false, width: 180 },
+      { key: "counts", label: "Counts", width: 88 },
     ];
     const rows = data.benchmarks.map((benchmark) => ({
       key: benchmark.id, values: { price: benchmark.price, date: benchmark.effective_date },
       cells: {
-        item: `${UI.tableText(benchmark.item_name || benchmark.item_code)} ${UI.tableText(benchmark.item_code, "doc-no")}`,
-        price: `${UI.money(benchmark.price)} <span class="cell-muted">${e(benchmark.uom)}</span>`,
+        item: UI.recordButton(benchmark.item_name || "Item"),
+        price: `${UI.wholeMoney(benchmark.price)} <span class="cell-muted">${e(UI.unit(benchmark.uom))}</span>`,
         date: UI.date(benchmark.effective_date),
         region: UI.tableText(benchmark.region_name),
         source: UI.tableText(benchmark.source_name),
         status: UI.statusChip(this.BENCHMARK_WORDS[benchmark.status] || benchmark.status, tones[benchmark.status]),
         counts: benchmark.counts ? "Yes" : "No",
-        actions: `<div class="u-row">${UI.whyDrawer(UI.facts([
-          ["Basis", e(this.BASIS_WORDS[benchmark.basis] || String(benchmark.basis || "").replace(/_/g, " "))],
-          ["Source type", e(kindWords[benchmark.source_kind] || String(benchmark.source_kind || "").replace(/_/g, " "))],
-          ["Reference", e(benchmark.source_ref)], ["Age", e(plural(benchmark.age_days, "day"))],
-          ["Verified by", benchmark.status === "verified" ? e(benchmark.verified_by) : ""],
-          ["Rejection reason", e(benchmark.rejected_reason)], ["Eligibility", benchmark.counts ? "" : e(benchmark.why)],
-        ]))}
-        ${data.can_verify && benchmark.status === "unverified" ? `<button type="button" class="btn btn-sm benchmark-verify" data-id="${e(benchmark.id)}">Verify</button><button type="button" class="btn btn-sm benchmark-reject" data-id="${e(benchmark.id)}" aria-label="More benchmark actions">More</button>` : ""}</div>`,
       },
     }));
     const entry = `<details class="more" id="benchmarkEntry"${data.benchmarks.length ? "" : " open"}><summary>Add or upload benchmarks</summary>
       ${UI.card({ title: "Add a Benchmark", body: data.can_enter ? `<form id="benchmarkAddForm" class="form-grid">
         <label>Item code<input name="item_code" required></label><label>Price before GST<input name="price" type="number" min="0" step="any" required></label><label>Unit<input name="uom" required></label>
-        <label>Basis<select name="basis"><option value="delivered">Delivered</option><option value="ex_works">Ex works</option></select></label><label>Effective date<input name="effective_date" type="date" required></label><label>Region code<input name="region_code" placeholder="Empty: national"></label>
+        <label>Basis<select name="basis"><option value="delivered">Delivered</option><option value="ex_works">Ex works</option></select></label>${UI.filterDateField({ label: "Effective date", name: "effective_date" })}<label>Region code<input name="region_code" placeholder="Empty: national"></label>
         <label>Source kind<select name="source_kind">${kinds.map(([value, label]) => `<option value="${value}">${label}</option>`).join("")}</select></label><label>Source name<input name="source_name" required></label><label>Source reference<input name="source_ref" placeholder="URL or document"></label><label>Note<input name="note"></label>
         <div class="form-actions"><button type="submit" class="btn btn-primary" id="addBenchmark">Add benchmark</button></div><span id="benchmarkNote" class="field-error" role="alert"></span>
       </form>` : `<p class="cell-muted">Read only.</p>` })}
@@ -287,24 +308,27 @@ const ContractsView = {
     </details>`;
     const query = wrap.querySelector("#marketSearch")?.value || Router.context?.params.search || "";
     wrap.innerHTML = `${entry}
-      <div id="benchmarkListNote" class="field-error" role="alert"></div>
       <div class="table-toolbar"><label class="table-search"><span class="sr-only">Search market prices</span>
         <input id="marketSearch" type="search" placeholder="Search market prices" value="${e(query)}"></label></div>
-      <div id="benchmarkTable">${UI.dataTable({ label: "Market prices", columns, rows, empty: "No market prices" })}</div>
-      <div id="benchmarkRejectHost"></div>`;
-    const table = UI.bindTable(wrap.querySelector("#benchmarkTable"));
+      <div id="benchmarkTable">${UI.dataTable({ label: "Market prices", columns, rows, open: true, empty: "No market prices" })}</div>
+      <div id="benchmarkPreview"></div>`;
+    const table = UI.bindTable(wrap.querySelector("#benchmarkTable"), { onOpen: (key, opener) => {
+      const benchmark = data.benchmarks.find((row) => String(row.id) === key);
+      this.previewBenchmark(wrap, benchmark, kindWords, data.can_verify, opener, table);
+    } });
     UI.bindSearch(wrap.querySelector("#marketSearch"), (words) => {
       Router.rememberFilters({ search: words || null });
       table.search(words);
     });
     table.search(query);
-    UI.bindWhy(wrap);
-    const listNote = wrap.querySelector("#benchmarkListNote");
     const add = wrap.querySelector("#benchmarkAddForm");
+    this.prepareDateFields(add);
     if (add) add.addEventListener("submit", (event) => {
       event.preventDefault();
+      const fields = this.readForm(add);
+      if (!fields) return;
       this.run(wrap.querySelector("#addBenchmark"), wrap.querySelector("#benchmarkNote"), async () => {
-        await this.post("/api/benchmarks", Object.fromEntries(new FormData(add).entries()), "The benchmark was not added.");
+        await this.post("/api/benchmarks", fields, "The benchmark was not added.");
         UI.toast("Benchmark added. A second person verifies it.", "success");
         await this.market(wrap);
       });
@@ -336,31 +360,56 @@ const ContractsView = {
         }
       });
     });
-    wrap.querySelectorAll(".benchmark-verify").forEach((button) => button.addEventListener("click", () => this.run(button, listNote, async () => {
-      await this.post(`/api/benchmarks/${encodeURIComponent(button.dataset.id)}/verify`, { note: "" }, "The benchmark was not verified.");
-      UI.toast("Benchmark verified.", "success");
-      await this.market(wrap);
-    })));
-    wrap.querySelectorAll(".benchmark-reject").forEach((button) => button.addEventListener("click", () => {
-      const host = wrap.querySelector("#benchmarkRejectHost");
-      const panel = UI.openPreview(host, {
-        id: "benchmarkRejectPanel", title: "Reject benchmark",
-        body: UI.formSection("Reason", '<label>Reason<input id="benchmarkReason" required></label>'),
-        footer: '<span class="field-error" role="alert" id="benchmarkRejectNote"></span><button type="button" class="btn btn-danger" id="benchmarkRejectSend">Reject benchmark</button>',
-      }, { opener: button });
-      const reason = panel.querySelector("#benchmarkReason");
-      const send = panel.querySelector("#benchmarkRejectSend");
-      send.onclick = () => this.run(send, panel.querySelector("#benchmarkRejectNote"), async () => {
-        const value = reason.value.trim();
-        UI.fieldError(reason, value ? "" : "Enter a reason.");
-        if (!value) { reason.focus(); return; }
-        await this.post(`/api/benchmarks/${encodeURIComponent(button.dataset.id)}/reject`, { reason: value }, "The benchmark was not rejected.");
-        UI.toast("Benchmark rejected.", "success");
-        await this.market(wrap);
-      });
-      reason.focus();
-    }));
+  },
 
+  previewBenchmark(wrap, benchmark, kindWords, canVerify, opener, table) {
+    const host = wrap.querySelector("#benchmarkPreview");
+    if (host.firstElementChild) return;
+    const e = this.esc;
+    const review = canVerify && benchmark.status === "unverified";
+    const tones = { verified: "approved", unverified: "waiting", rejected: "rejected" };
+    const status = UI.statusChip(this.BENCHMARK_WORDS[benchmark.status] || benchmark.status, tones[benchmark.status]);
+    table.select(String(benchmark.id));
+    const panel = UI.openPreview(host, {
+      id: "benchmarkPanel", title: benchmark.item_name || "Market price", number: benchmark.item_code, status,
+      facets: [
+        ["Price", `${UI.money(benchmark.price, true)} ${e(UI.unit(benchmark.uom))}`],
+        ["Effective date", UI.date(benchmark.effective_date)], ["Region", e(benchmark.region_name)],
+        ["Source", e(benchmark.source_name)],
+      ],
+      body: UI.facts([
+        ["Basis", e(this.BASIS_WORDS[benchmark.basis] || String(benchmark.basis || "").replace(/_/g, " "))],
+        ["Source type", e(kindWords[benchmark.source_kind] || String(benchmark.source_kind || "").replace(/_/g, " "))],
+        ["Reference", e(benchmark.source_ref)], ["Age", e(plural(benchmark.age_days, "day"))],
+        ["Verified by", benchmark.status === "verified" ? e(benchmark.verified_by) : ""],
+        ["Rejection reason", e(benchmark.rejected_reason)], ["Counts", benchmark.counts ? "Yes" : e(UI.displayText(benchmark.why))],
+      ]),
+      footer: review ? `<div class="btn-row">
+        <button type="button" class="btn btn-primary" id="verifyBenchmark">Verify benchmark</button>
+        <details class="more"><summary class="btn btn-sm">More actions</summary>
+          <label class="field">Rejection reason<input id="benchmarkReason"></label>
+          <button type="button" class="btn btn-danger" id="benchmarkRejectSend">Reject benchmark</button>
+        </details>
+        <span class="field-error" role="alert" id="benchmarkActionNote"></span>
+      </div>` : "",
+    }, { opener, onClose: () => table.select(null) });
+    if (!review) return;
+    const note = panel.querySelector("#benchmarkActionNote");
+    const verify = panel.querySelector("#verifyBenchmark");
+    const reject = panel.querySelector("#benchmarkRejectSend");
+    const reason = panel.querySelector("#benchmarkReason");
+    const action = (button, verb, body) => this.run(button, note, async () => {
+      await this.post(`/api/benchmarks/${encodeURIComponent(benchmark.id)}/${verb}`, body, "Benchmark could not be updated.");
+      UI.toast(verb === "verify" ? "Benchmark verified." : "Benchmark rejected.", "success");
+      await this.market(wrap);
+    });
+    verify.onclick = () => action(verify, "verify", { note: "" });
+    reject.onclick = () => {
+      const value = reason.value.trim();
+      UI.fieldError(reason, value ? "" : "Enter a reason.");
+      if (!value) { reason.focus(); return; }
+      action(reject, "reject", { reason: value });
+    };
   },
 
   /**
@@ -368,7 +417,7 @@ const ContractsView = {
    * and agreed terms; the prices with the market evidence behind them; the price versions; the orders placed on it.
    */
   async detail(container, id) {
-    const head = (title) => `<div class="page-header page-header-row"><div>${UI.backLink("#/contracts", "Rate contracts")}<h1>${title}</h1></div></div>`;
+    const head = (title) => `<div class="page-header page-header-row"><div>${this.backLink()}<h1>${title}</h1></div></div>`;
     container.innerHTML = `${head(`Contract ${this.esc(id)}`)}<div class="card"><div class="card-body">${UI.loadingState(5, "Loading this contract.")}</div></div>`;
     let contract;
     try { contract = await API.getContract(id); }
@@ -392,12 +441,12 @@ const ContractsView = {
     const next = contract.version_waiting ? `Activate version ${contract.draft_version}`
       : contract.status === "draft" ? "Review contract" : "—";
     container.innerHTML = `
-      ${UI.backLink("#/contracts", "Contracts")}
+      ${this.backLink()}
       ${UI.objectHeader({
         title, number: title.includes(String(id)) ? "" : id, status: this.statusPill(contract.status),
         facets: [
           ["Supplier", this.esc(contract.vendor?.name || "—")], ["Owner", this.esc(contract.owner_name || "—")],
-          ["Next step", this.esc(next)], ["Ceiling ex. GST", UI.money(contract.value)], ["Ends", UI.date(contract.end_date)],
+          ["Next step", this.esc(next)], ["Ceiling ex. GST", UI.money(contract.value, true)], ["Ends", UI.date(contract.end_date)],
         ],
       })}
       <div id="contractDecision"></div>
@@ -436,7 +485,7 @@ const ContractsView = {
         const state = draft ? (contract.version_waiting ? UI.pill("Waiting for activation", "waiting") : UI.pill("Draft", "draft")) : active ? UI.pill("In force", "done") : UI.pill("Past", "muted");
         const from = lines.find((line) => line.valid_from)?.valid_from;
         const to = lines.map((line) => line.valid_to).filter(Boolean).sort().pop();
-        const items = lines.map((line) => `${this.esc(line.name || line.item_code)} · ${UI.money(line.price)} / ${this.esc(line.uom || "unit")}${line.where && line.where !== "everywhere" ? ` · ${this.esc(line.where)}` : ""}`);
+        const items = lines.map((line) => `${this.esc(line.name || line.item_code)} · ${UI.money(line.price, true)} / ${this.esc(UI.unit(line.uom))}${line.where && line.where !== "everywhere" ? ` · ${this.esc(line.where)}` : ""}`);
         return `<tr>
           <td><span class="doc-no">Version ${this.esc(version)}</span><div class="help">${state}</div></td>
           <td>${plural(lines.length, "item price")}<div class="help">${items.slice(0, 4).join("<br>")}${items.length > 4 ? `<br>+ ${plural(items.length - 4, "more price")}` : ""}</div></td>
@@ -454,7 +503,7 @@ const ContractsView = {
     if (!box) return;
     const rows = (contract.prices || []).map((price) => `<tr>
       <td><a href="#/items/${encodeURIComponent(price.item_code)}">${this.esc(price.name || price.item_code)}</a><div class="help doc-no">${this.esc(price.item_code)} · ${this.esc(price.where || "everywhere")}</div></td>
-      <td>${UI.money(price.price)} <span class="cell-muted">${this.esc(price.uom || "unit")}</span><div class="help">From ${this.esc(formatQty(price.min_qty ?? "0"))}${price.lead_days !== null && price.lead_days !== undefined ? ` · ${plural(price.lead_days, "day")} lead time` : ""}</div></td>
+      <td>${UI.money(price.price, true)} <span class="cell-muted">${this.esc(UI.unit(price.uom))}</span><div class="help">From ${this.esc(formatQty(price.min_qty ?? "0"))}${price.lead_days !== null && price.lead_days !== undefined ? ` · ${plural(price.lead_days, "day")} lead time` : ""}</div></td>
       <td>${price.valid_from ? this.esc(UI.date(price.valid_from)) : "—"} → ${price.valid_to ? this.esc(UI.date(price.valid_to)) : "—"}<div class="help">Version ${this.esc(price.version)} ${price.status === "draft" ? UI.pill("Draft", "waiting") : price.status === "active" ? UI.pill("In force", "done") : this.esc(price.status)}</div></td>
       <td>${this.may("price.view") ? `<button type="button" class="btn btn-sm contract-price-view" data-item="${this.esc(price.item_code)}" data-location="${this.esc(price.location_code || "")}" aria-label="Price view of ${this.esc(price.name || price.item_code)}">Price view</button>` : `<span class="cell-muted">—</span>`}</td>
     </tr>`).join("");
@@ -468,7 +517,7 @@ const ContractsView = {
         ${contract.can_manage ? `<details class="more"${rows ? "" : " open"}><summary>Add a price</summary><form id="contractPriceForm" class="form-grid">
           <label>Item code<input name="item_code" required></label><label>Unit<input name="uom"></label><label>Price before GST<input name="price" type="number" min="0" step="any" required></label>
           <label>From quantity<input name="min_qty" type="number" min="0" step="any"></label><label>Lead time (days)<input name="lead_days" type="number" min="0"></label>
-          <label>Valid from<input name="valid_from" type="date"></label><label>Valid to<input name="valid_to" type="date"></label>
+          ${UI.filterDateField({ label: "Valid from", name: "valid_from" })}${UI.filterDateField({ label: "Valid to", name: "valid_to" })}
           <label>Where it applies<select name="where"><option value="">Everywhere</option>${places.map(([value, label]) => `<option value="${this.esc(value)}">${this.esc(label)}</option>`).join("")}</select></label>
           <div class="form-actions"><button type="submit" class="btn" id="addContractPrice">${addLabel}</button></div><span id="contractPriceNote" class="field-error" role="alert"></span>
         </form></details>` : ""}
@@ -476,10 +525,12 @@ const ContractsView = {
     });
     box.querySelectorAll(".contract-price-view").forEach((button) => button.addEventListener("click", () => PriceView.open(document.getElementById("contractPriceView"), button.dataset.item, button.dataset.location || null)));
     const form = box.querySelector("#contractPriceForm");
+    this.prepareDateFields(form, ["valid_from", "valid_to"]);
     if (form) form.addEventListener("submit", (event) => {
       event.preventDefault();
+      const data = this.readForm(form);
+      if (!data) return;
       this.run(box.querySelector("#addContractPrice"), box.querySelector("#contractPriceNote"), async () => {
-        const data = Object.fromEntries(new FormData(form).entries());
         const where = data.where || ""; delete data.where;
         data.location_code = where.startsWith("l:") ? where.slice(2) : null;
         data.region_code = where.startsWith("r:") ? where.slice(2) : null;
@@ -543,7 +594,7 @@ const ContractsView = {
     const orders = contract.orders || [];
     box.innerHTML = UI.card({
       title: "Ordered Against This Contract",
-      body: orders.length ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Order</th><th>Status</th><th>Before tax</th></tr></thead><tbody>${orders.map((order) => `<tr><td><a class="doc-no" href="#/purchase-orders/${encodeURIComponent(order.id)}">${this.esc(order.id)}</a><div class="help">Placed ${order.created_at ? this.esc(UI.date(order.created_at)) : "—"}</div></td><td>${statusBadge(order.status)}</td><td>${UI.money(order.amount)}</td></tr>`).join("")}</tbody></table></div>` : UI.emptyState({ title: "No orders yet", text: "An order on this contract's prices appears here, and counts against its ceiling.", icon: "ti-file-invoice", compact: true }),
+      body: orders.length ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Order</th><th>Status</th><th>Before tax</th></tr></thead><tbody>${orders.map((order) => `<tr><td><a class="doc-no" href="#/purchase-orders/${encodeURIComponent(order.id)}">${this.esc(order.id)}</a><div class="help">Placed ${order.created_at ? this.esc(UI.date(order.created_at)) : "—"}</div></td><td>${statusBadge(order.status)}</td><td>${UI.wholeMoney(order.amount)}</td></tr>`).join("")}</tbody></table></div>` : UI.emptyState({ title: "No orders yet", text: "An order on this contract's prices appears here, and counts against its ceiling.", icon: "ti-file-invoice", compact: true }),
     });
   },
 
@@ -552,13 +603,13 @@ const ContractsView = {
     // the meter's width and its tone are drawing only; every figure in words is the server's
     const pct = contract.pct_used === null || contract.pct_used === undefined ? null : Math.max(0, Math.min(100, Number(contract.pct_used)));
     const high = pct !== null && pct >= 90;
-    const room = contract.value ? (Number(contract.remaining) ? UI.money(contract.remaining) : "Nothing left") : "No ceiling";
+    const room = contract.value ? (Number(contract.remaining) ? UI.wholeMoney(contract.remaining) : "Nothing left") : "No ceiling";
     box.innerHTML = UI.card({
       title: "Used Against Ceiling",
       body: `<div class="stat-grid u-mb-3">
-        ${UI.kpi({ label: "Used before tax", value: UI.money(contract.used) })}
+        ${UI.kpi({ label: "Used before tax", value: UI.wholeMoney(contract.used) })}
         ${UI.kpi({ label: "Room left", value: room, tone: high ? "danger" : "" })}
-      </div>${contract.value ? `<div class="meter${high ? " is-danger" : ""}" role="img" aria-label="${this.esc(`${contract.pct_used}% of the contract ceiling used`)}"><span style="width:${pct}%"></span></div><p class="help">Used ${UI.money(contract.used)} · Ceiling ${UI.money(contract.value)} · ${this.esc(contract.pct_used)}%</p>` : '<p class="help">No ceiling is recorded for this contract.</p>'}`,
+      </div>${contract.value ? `<div class="meter${high ? " is-danger" : ""}" role="img" aria-label="${this.esc(`${contract.pct_used}% of the contract ceiling used`)}"><span style="width:${pct}%"></span></div><p class="help">Used ${UI.money(contract.used, true)} · Ceiling ${UI.money(contract.value, true)} · ${this.esc(contract.pct_used)}%</p>` : '<p class="help">No ceiling is recorded for this contract.</p>'}`,
     });
   },
 
@@ -605,8 +656,8 @@ const ContractsView = {
     const canReview = this.may("rfq.create");
     const rows = (market.prices || []).map((price) => `<tr>
       <td>${e((price.latest_benchmark && price.latest_benchmark.item_name) || price.item_code)}<div class="help doc-no">${e(price.item_code)} · ${e(price.where)}</div></td>
-      <td>${UI.money(price.contract_price)} / ${e(price.uom)}<div class="help">Contract · ${price.latest_benchmark ? `${UI.money(price.latest_benchmark.price)} / ${e(price.latest_benchmark.uom)} benchmark, ${e(UI.date(price.latest_benchmark.effective_date))} · ${e(price.latest_benchmark.source_name)}` : "no benchmark counts"}</div></td>
-      <td>${price.gap_inr !== null ? `${UI.money(price.gap_inr)} (${e(contractPct(price.gap_pct))}%)${price.saving !== null ? `<div class="help">Saving ${UI.money(price.saving)} on ${e(formatQty(price.relevant_qty))} ${e(price.uom)}</div>` : ""}` : "—"}<div class="help">${price.above_thresholds ? UI.pill("Above", "waiting") : UI.pill("Below", "done")} ${e(price.why)} · ${e(UI.ruleWords(price.rule))}</div></td>
+      <td>${UI.money(price.contract_price, true)} / ${e(UI.unit(price.uom))}<div class="help">Contract · ${price.latest_benchmark ? `${UI.money(price.latest_benchmark.price, true)} / ${e(UI.unit(price.latest_benchmark.uom))} benchmark, ${e(UI.date(price.latest_benchmark.effective_date))} · ${e(price.latest_benchmark.source_name)}` : "no benchmark counts"}</div></td>
+      <td>${price.gap_inr !== null ? `${UI.money(price.gap_inr, true)} (${e(contractPct(price.gap_pct))}%)${price.saving !== null ? `<div class="help">Saving ${UI.money(price.saving, true)} on ${e(formatQty(price.relevant_qty))} ${e(UI.unit(price.uom))}</div>` : ""}` : "—"}<div class="help">${price.above_thresholds ? UI.pill("Above", "waiting") : UI.pill("Below", "done")} ${e(price.why)} · ${e(UI.ruleWords(price.rule))}</div></td>
       <td>${price.review ? `Open (${e(String(price.review.trigger).replace(/_/g, " "))})` : "—"}</td>
     </tr>`).join("");
     const reviews = market.reviews || [];

@@ -10,7 +10,7 @@ function topbarWhen(iso) {
   const when = new Date(iso);
   if (Number.isNaN(when.getTime())) return "";
   const zone = { timeZone: "Asia/Kolkata" };
-  const day = when.toLocaleDateString(AppConfig.currencyLocale, { day: "numeric", month: "short", ...zone });
+  const day = when.toLocaleDateString(AppConfig.currencyLocale, { day: "numeric", month: "short", ...zone }).replace(/\bSept\b/, "Sep");
   const time = when.toLocaleTimeString(AppConfig.currencyLocale, { hour: "2-digit", minute: "2-digit", hour12: false, ...zone });
   return `${day}, ${time} IST`;
 }
@@ -43,6 +43,7 @@ const TopBar = {
   },
 
   places(rows) {
+    UI.setPlaces(rows);
     const place = document.getElementById("topbarPlace");
     if (place) {
       if (rows.length) {
@@ -157,9 +158,9 @@ const TopBar = {
   Search.init();
   FocusMode.init();
   Notifications.init();
+  TopBar.load().catch(() => {}); // the company, its places and the data's freshness, in the top bar's one line
   Router.init();
   Nav.refreshServices();
-  TopBar.load().catch(() => {}); // the company, its places and the data's freshness, in the top bar's one line
 
   const rawHash = window.location.hash.replace(/^#\//, "");
   const isDefaultRoute = !rawHash || rawHash === "my-work" || rawHash === "dashboard";

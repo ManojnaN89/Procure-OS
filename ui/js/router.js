@@ -275,6 +275,7 @@ const Router = {
       }
       if (this.turn !== turn) return;
       this.selectTab(container, context);
+      if (id) Nav.renderTabs(menu, tab, container.querySelector("h1")?.textContent);
       Nav.renderSections(container, context);
       if (typeof TrackView !== "undefined") TrackView.attach(container, route, id);
       ExportList.attach(route, id);
@@ -336,7 +337,7 @@ const Router = {
     }
     const esc = escapeHtml;
     const columns = [
-      { key: "request", label: "Requisition", width: 165 }, { key: "item", label: "Item" },
+      { key: "request", label: "Requisition", width: 198 }, { key: "item", label: "Item" },
       { key: "location", label: "Location", width: 164 }, { key: "quantity", label: "Quantity", numeric: true, width: 110 },
       { key: "value", label: "Value", numeric: true, width: 125 }, { key: "status", label: "Status", width: 122 },
     ];
@@ -349,24 +350,29 @@ const Router = {
           key: r.id, values: { quantity: r.qty, value: r.value },
           cells: {
             request: UI.recordButton(r.request_no),
-            item: r.item_name ? `${UI.tableText(r.item_name)} ${UI.tableText(r.item_code, "doc-no")}` : UI.tableText(r.item_code, "doc-no"),
-            location: r.location_name ? `${UI.tableText(r.location_name)} ${UI.tableText(r.location_code, "doc-no")}` : UI.tableText(r.location_code, "doc-no"),
-            quantity: `${esc(formatQty(r.qty))} ${esc(r.uom)}`, value: UI.money(r.value), status: statusBadge(r.status),
+            item: r.item_name ? UI.tableText(r.item_name) : UI.tableText(r.item_code, "doc-no cell-muted"),
+            location: UI.placeText(r.location_code, r.location_name),
+            quantity: `${esc(formatQty(r.qty))} ${esc(UI.unit(r.uom))}`, value: UI.wholeMoney(r.value), status: statusBadge(r.status),
           },
         })),
       })}`;
     const table = UI.bindTable(host, { onOpen: (key, opener) => {
       const row = rows.find((r) => String(r.id) === key);
       table.select(key);
-      UI.openPreview(container.querySelector("#forwardBuyPreview"), {
+      const panel = UI.openPreview(container.querySelector("#forwardBuyPreview"), {
         id: "forwardBuyPanel", title: row.item_name || "Forward buy", number: `FB-${key}`, status: statusBadge(row.status),
         href: `#/requisitions/${encodeURIComponent(row.request_no)}`,
         facets: [
-          ["Requisition", esc(row.request_no)], ["Item", esc(row.item_name || row.item_code)],
-          ["Location", esc(row.location_name || row.location_code)], ["Quantity", `${esc(formatQty(row.qty))} ${esc(row.uom)}`],
-          ["Value", UI.money(row.value)], ["Net saving", UI.money(row.net_saving)], ["Created", UI.date(row.created_at)],
+          ["Requisition", esc(row.request_no)], ["Item", `<span data-forward-item>${esc(row.item_name || row.item_code)}</span>`],
+          ["Location", UI.placeText(row.location_code, row.location_name)], ["Quantity", `${esc(formatQty(row.qty))} ${esc(UI.unit(row.uom))}`],
+          ["Value", UI.money(row.value, true)], ["Net saving", UI.money(row.net_saving, true)], ["Created", UI.date(row.created_at)],
         ],
       }, { opener, onClose: () => table.select(null) });
+      if (!row.item_name) API.getJSON(`/api/forward-buys/${encodeURIComponent(key)}`).then((record) => {
+        if (!panel.isConnected || !record?.item_name) return;
+        panel.querySelector("[data-forward-item]").textContent = record.item_name;
+        panel.querySelector("h2").textContent = record.item_name;
+      }).catch(() => {});
     } });
     const search = host.querySelector("#listSearch");
     UI.bindSearch(search, (value) => { this.rememberFilters({ search: value || null }); table.search(value); });

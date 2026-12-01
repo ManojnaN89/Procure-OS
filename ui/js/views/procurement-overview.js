@@ -88,9 +88,9 @@ const ProcurementOverviewView = (() => {
     const allPlants = director && !locations.length;
     const choices = allPlants ? tower?.locations || [] : locations;
     const picker = (allPlants ? choices.length > 0 : choices.length > 1) ? `<form class="dash-header-form" data-overview-filter>
-      ${UI.filterSelect({ label: "Plant", name: "plant", value: location, options:
+      ${UI.filterSelect({ label: "Plant", name: "plant", value: location, places: true, options:
         [["", allPlants ? "All plants" : "All assigned plants"], ...choices.map((place) => [place, place])] })}</form>`
-      : location ? `<span class="dash-context">${esc(location)}</span>` : "";
+      : location ? `<span class="dash-context">${UI.placeText(location)}</span>` : "";
     return `<header class="dash-header"><div><h1>Procurement Overview</h1>
       ${director ? link("#/automated-report", "Automated Purchasing Report") : ""}</div>${picker}</header>`;
   }
@@ -102,9 +102,9 @@ const ProcurementOverviewView = (() => {
       amount: item.value == null ? "" : DashKit.inr(DashKit.paise(item.value)),
       time: item.age_days ? plural(item.age_days, "working day") : "", action: "Review decision",
     }));
-    const rows = coverage.rows.map((row) => ({ ...row, record: row.ref, href: row.link, item: row.plant,
+    const rows = coverage.rows.map((row) => ({ ...row, record: row.ref, href: row.link, item: UI.placeName(row.plant, row.location_name),
       badge: row.status, tone: row.routing ? "danger" : row.delayed ? "warning" : "info",
-      reason: tidyMoney(row.reason), time: plural(row.age_days, "working day"), action: "Open approval" }))
+      reason: row.reason, evidenceOnly: true, time: plural(row.age_days, "working day"), action: "Open approval" }))
       .sort((a, b) => Number(b.routing) - Number(a.routing) || Number(b.delayed) - Number(a.delayed) ||
         b.age_days - a.age_days || a.ref.localeCompare(b.ref));
     return [
@@ -139,7 +139,7 @@ const ProcurementOverviewView = (() => {
     const rows = stages.map((stage) => {
       const value = Object.hasOwn(stage, "valuePaise") ? stage.valuePaise : AutomatedReportView.paise(stage.value);
       return { key: stage.stage, values: { stage: stage.title, count: stage.count, value: value == null ? "" : value, oldest: stage.oldest_days },
-        cells: { stage: UI.tableText(stage.title), count: UI.tableText(stage.count, "num"), value: UI.tableText(DashKit.inr(value), "num"),
+        cells: { stage: UI.tableText(stage.title), count: UI.tableText(stage.count, "num"), value: UI.tableText(DashKit.inr(value, false), "num"),
           oldest: stage.count ? UI.tableText(plural(stage.oldest_days, "working day")) : "&mdash;",
           actions: link(href({ plant: filters.plant, stage: stage.stage }), "View stage") } };
     });
@@ -150,7 +150,7 @@ const ProcurementOverviewView = (() => {
 
   function stageWork(data, filters) {
     const rows = filters.unassigned === "1" ? data.rows.filter((row) => !row.location) : data.rows;
-    const work = rows.map((row) => ({ record: row.label, item: row.location_name || row.location,
+    const work = rows.map((row) => ({ record: row.label, item: UI.placeName(row.location, row.location_name),
       amount: DashKit.inr(AutomatedReportView.paise(row.value)), reason: "Since " + DashKit.date(row.since),
       time: plural(row.age_days, "working day"), action: "Open record",
       href: data.stage === "awaiting_invoice" ? "#/purchase-orders/" + encodeURIComponent(row.id) : row.link }));
@@ -159,12 +159,12 @@ const ProcurementOverviewView = (() => {
   }
 
   function renderDrill(data, filters, stage, plantBreakdown) {
-    const location = filters.unassigned === "1" ? "Unassigned plant" : filters.plant || filters.scopeLabel;
+    const location = filters.unassigned === "1" ? "Unassigned plant" : UI.placeName(filters.plant) || filters.scopeLabel;
     const age = UI.filterSelect({ label: "Age", name: "bucket", value: filters.bucket,
       options: [["", "All ages"], ...Object.entries(buckets).map(([key, label]) => [key, label + " · " + stage.buckets[key]])] });
     const plantLinks = plantBreakdown ? Object.entries(stage.by_location).map(([plant, value]) =>
       link(href({ stage: stage.stage, plant: plant === "-" ? "" : plant, unassigned: plant === "-" ? "1" : "" }),
-        (plant === "-" ? "Unassigned" : plant) + " · " + value.count)).join("") : "";
+        (plant === "-" ? "Unassigned" : UI.placeName(plant, value.name)) + " · " + value.count)).join("") : "";
     return DashKit.section({ title: data.title, context: location,
       controls: `<form class="dash-header-form" data-stage-age>${age}</form>` + link(href({ plant: filters.plant }), "Close list"),
       body: (plantLinks ? `<nav class="dash-list-foot dash-filters" aria-label="Plants">${plantLinks}</nav>` : "") +
@@ -179,10 +179,10 @@ const ProcurementOverviewView = (() => {
       { label: "Open Stage Records", value: tower.data ? stageTotal : null, href: href({ plant: location, view: "stages" }),
         status: tower.error ? (tower.data ? "Partial results" : "Unable to load") : "",
         info: "Counts records at each stage. A purchase can appear at more than one stage." },
-      { label: "Approval coverage", value: coverage.rows.length || (coverage.error ? null : 0), href: href({ plant: location, view: "coverage" }),
-        status: coverage.error ? (coverage.rows.length ? "Partial results" : "Unable to load") : "" },
-      { label: "Awaiting You", value: coverage.personal.length || (coverage.personalError ? null : 0), href: "#/decisions",
-        status: coverage.personalError ? coverage.personal.length ? "Partial results" : "Unable to load" : "" },
+      { label: "Approval coverage", value: coverage ? coverage.rows.length || (coverage.error ? null : 0) : null, href: href({ plant: location, view: "coverage" }),
+        status: coverage?.error ? (coverage.rows.length ? "Partial results" : "Unable to load") : "" },
+      { label: "Awaiting You", value: coverage ? coverage.personal.length || (coverage.personalError ? null : 0) : null, href: "#/decisions",
+        status: coverage?.personalError ? coverage.personal.length ? "Partial results" : "Unable to load" : "" },
       kpi?.pct != null || kpiError ? { label: "Spend under management", value: kpi?.pct == null ? null : kpi.pct + "%", href: "#/purchase-orders",
         info: "Share of purchase order value on contracts or awarded quotations, across all recorded dates.",
         status: kpiError ? "Unable to load" : "" } :
@@ -207,7 +207,8 @@ const ProcurementOverviewView = (() => {
       if (!container.isConnected) return;
     }
     const query = { ...Object.fromEntries(new URLSearchParams(params.id || "")), ...params };
-    const api = params.api || API;
+    const sourceApi = params.api || API;
+    const api = { getJSON: (path) => UI.readWithin(sourceApi.getJSON(path)) };
     const me = params.me || Auth.me;
     const director = (params.role || roleFor(me)) === "director";
     const locations = [...new Set((params.locations || me?.locations || []).filter(Boolean))];
@@ -235,27 +236,41 @@ const ProcurementOverviewView = (() => {
       });
     };
     if (!refresh) bindHead();
+    body.onclick = (event) => {
+      if (DashKit.preview(event, body)) return;
+      const anchor = event.target.closest('a[href^="#/"]');
+      if (!anchor || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      open(params, anchor.getAttribute("href"));
+    };
     try {
-      const [tower, coverage, kpis] = await Promise.all([
-        towerFor(api, scopes), coverageFor(api, scopes),
-        director && !location && !locations.length ? read(api, "/api/kpis") : {},
-      ]);
+      const towerRead = towerFor(api, scopes).catch((error) => ({ error }));
+      const coverageRead = coverageFor(api, scopes).catch((error) =>
+        ({ rows: [], personal: [], error, personalError: error }));
+      const kpiRead = director && !location && !locations.length ? read(api, "/api/kpis") : Promise.resolve({});
+      if (query.view === "coverage") {
+        const coverage = await coverageRead;
+        if (!current()) return;
+        const groups = coverageGroups(coverage);
+        const active = groups.find(([key]) => key === (query.work || "all")) || groups[0];
+        panel.innerHTML = renderCoverage(coverage, location, groups, active, true);
+        UI.bindFilterChips(panel, (key) => {
+          const group = groups.find(([name]) => name === key) || groups[0];
+          Router.rememberFilters({ work: key });
+          panel.querySelector("[data-overview-work]").innerHTML = coverageList(coverage, location, group, true);
+        });
+        return;
+      }
+      const tower = await towerRead;
       if (!current()) return;
       const stages = [...(tower.data?.stages || [])].sort((a, b) => b.oldest_days - a.oldest_days || b.count - a.count);
       const stage = stages.find((row) => row.stage === query.stage);
       const filters = { plant: location, scopeLabel: locations.length ? "All assigned plants" : "All plants",
         bucket: Object.hasOwn(buckets, query.bucket) ? query.bucket : "",
         unassigned: director && !location && !locations.length ? query.unassigned : "" };
-      const groups = coverageGroups(coverage);
-      const coverageFull = query.view === "coverage";
-      const active = groups.find(([key]) => key === (query.work || "all")) || groups[0];
       const stagesFull = query.view === "stages";
-      const tiles = overviewTiles(tower, coverage, kpis.data?.spend_under_management, kpis.error, location);
-      const content = coverageFull ? slot(12, renderCoverage(coverage, location, groups, active, true)) :
-        (stagesFull ? "" : slot(12, UI.kpiStrip(tiles.map((tile) => ({
-          ...tile, value: tile.value ?? "—", sub: tile.status || "",
-        })), "Procurement overview"))) +
-        (stage ? slot(12, `<div data-overview-drill>${UI.skeletonRows(3, "Loading stage records")}</div>`) : "") +
+      const content = (stagesFull ? "" : slot(12, '<div data-overview-figures></div>')) +
+        (stage && !stagesFull ? slot(12, `<div data-overview-drill>${UI.skeletonRows(3, "Loading stage records")}</div>`) : "") +
         slot(12, renderStageTotals(stages, filters, tower.error, stagesFull));
       const header = overviewHeader({ tower: tower.data, location, locations, director });
       if (!head.contains(document.activeElement) && head.innerHTML !== header) {
@@ -263,22 +278,21 @@ const ProcurementOverviewView = (() => {
         bindHead();
       }
       panel.innerHTML = `<div class="dash-grid">${content}</div>`;
-      const stageTable = panel.querySelector("[data-overview-stages]");
-      if (stageTable) UI.bindTable(stageTable);
-      UI.bindFilterChips(panel, (key) => {
-        const group = groups.find(([name]) => name === key) || groups[0];
-        Router.rememberFilters({ work: key });
-        const work = panel.querySelector("[data-overview-work]");
-        work.innerHTML = coverageList(coverage, location, group, true);
-      });
-      body.onclick = (event) => {
-        if (DashKit.preview(event, body)) return;
-        const anchor = event.target.closest('a[href^="#/"]');
-        if (!anchor || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-        event.preventDefault();
-        open(params, anchor.getAttribute("href"));
-      };
-      if (!stage || coverageFull || stagesFull) return;
+      UI.bindTable(panel.querySelector("[data-overview-stages]"));
+      const figures = panel.querySelector("[data-overview-figures]");
+      if (figures) {
+        let coverage;
+        let kpis;
+        const paintFigures = () => {
+          if (!current()) return;
+          const tiles = overviewTiles(tower, coverage, kpis?.data?.spend_under_management, kpis?.error, location);
+          figures.innerHTML = UI.kpiStrip(tiles.map((tile) => ({ ...tile, value: tile.value ?? "?", sub: tile.status || "" })), "Procurement overview");
+        };
+        paintFigures();
+        void coverageRead.then((result) => { coverage = result; paintFigures(); });
+        void kpiRead.then((result) => { kpis = result; paintFigures(); });
+      }
+      if (!stage || stagesFull) return;
       const drill = body.querySelector("[data-overview-drill]");
       try {
         const data = await stageFor(api, stage.stage, scopes, filters.bucket);

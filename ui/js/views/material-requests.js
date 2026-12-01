@@ -23,12 +23,9 @@ const MaterialRequestsView = {
   async render(container, params = {}) {
     this.record = params.id ? decodeURIComponent(params.id) : null;
     this.filter = "open";
+    this.page = 1;
     container.innerHTML = `
-      <div class="page-header page-header-row">
-        <div>
-          <h1>Material Requests</h1>
-        </div>
-      </div>
+      ${this.record ? "" : '<div class="page-header"><h1>Material Requests</h1></div>'}
       <div id="mrAction"></div>
       <div id="mrNote"></div>
       <div id="mrList">${UI.loadingState(3, "Loading the material requests…")}</div>
@@ -37,6 +34,7 @@ const MaterialRequestsView = {
   },
 
   async load() {
+    const list = document.getElementById("mrList");
     let data;
     try {
       data = await API.getJSON("/api/material-requests");
@@ -48,8 +46,10 @@ const MaterialRequestsView = {
         : UI.errorState({ title: "Couldn't load material requests", text: (error && error.detail) || "Reload the page to try again." });
       return;
     }
-    const list = document.getElementById("mrList");
-    if (!list) return; // the person has already gone to another page
+    if (!list?.isConnected) return;
+    const items = await Master.itemNames(data.requests.map((request) => request.product_code));
+    if (!list.isConnected) return;
+    this.items = items;
     this.requests = data.requests;
     this.canManage = data.can_manage;
     const action = document.getElementById("mrAction");
@@ -61,9 +61,8 @@ const MaterialRequestsView = {
     action.querySelector("#mrCheck")?.addEventListener("click", () => this.runCheck());
     if (this.record) {
       const row = this.requests.find((entry) => entry.no === this.record);
-      list.innerHTML = UI.backLink("#/material-requests", "Material requests") +
-        (row ? this.card(row, this.requests.indexOf(row), this.canManage) :
-          UI.emptyState({ title: "Material request unavailable", compact: true }));
+      list.innerHTML = row ? Master.recordBack("#/material-requests", "Material requests") + this.card(row, this.requests.indexOf(row), this.canManage) :
+        UI.emptyState({ title: "Material request unavailable", compact: true });
       this.wireRecord(list, row);
       return;
     }
@@ -81,7 +80,7 @@ const MaterialRequestsView = {
       items: views.map((view) => ({ ...view, active: view.key === this.filter })),
     }) + '</div><div data-mr-results></div><div data-mr-preview></div>';
     const draw = () => this.drawList(list, this.requests.filter(views.find((view) => view.key === this.filter).test));
-    UI.bindFilterChips(list, (key) => { this.filter = key; draw(); });
+    UI.bindFilterChips(list, (key) => { this.filter = key; this.page = 1; draw(); });
     draw();
   },
 
@@ -97,18 +96,37 @@ const MaterialRequestsView = {
     return this.canManage && row.status === "open" && this.setAside(row);
   },
 
-  drawList(list, rows) {
+  orderRef(row) {
+    const ref = row.production_order_no || row.order_no;
+    if (!ref || ref === row.no || ref.startsWith(row.no + "/")) return "";
+    return row.source_kind === "mrp" ? ref.split("/")[0] : ref;
+  },
+
+  orderLabel(row) {
+    const labels = { mrp: "MRP plan", manual: "Manual request", joiner: "Joiner plan" };
+    return Master.name(row.product_name || this.items?.get(row.product_code), row.product_code,
+      labels[row.source_kind] || (this.orderRef(row) ? "Production order" : "—"));
+  },
+
+  issueReason(row) {
+    if (!this.canManage) return "Only the store team can issue stock";
+    if (row.status !== "open") return "Request is closed";
+    return "No stock set aside";
+  },
+
+  drawList(list, matching) {
+    const perPage = 15;
+    const pages = Math.max(1, Math.ceil(matching.length / perPage));
+    this.page = Math.min(this.page, pages);
+    const rows = matching.slice((this.page - 1) * perPage, this.page * perPage);
     const box = list.querySelector("[data-mr-results]");
-    const selectable = rows.some((row) => this.canIssue(row));
-    const bulk = selectable ? UI.bulkBar({
-      actions: '<button type="button" class="btn" data-mr-bulk disabled>Issue selected</button>',
-    }) : "";
+    const bulk = UI.bulkBar({ actions: '<button type="button" class="btn" data-mr-bulk disabled>Issue selected</button>' });
     box.innerHTML = '<div data-mr-table>' + bulk + UI.dataTable({
-      label: "Material requests", open: true, select: selectable, empty: "No material requests",
+      label: "Material requests", open: true, select: true, empty: "No material requests",
       columns: [
-        { key: "request", label: "Material request" }, { key: "order", label: "Order" }, { key: "date", label: "Need by" },
-        { key: "short", label: "Short lines", numeric: true }, { key: "covered", label: "Covered lines", numeric: true },
-        { key: "status", label: "Status" }, { key: "actions", label: "", sort: false },
+        { key: "request", label: "Material request", width: 175 }, { key: "order", label: "Order" }, { key: "date", label: "Need by", width: 94 },
+        { key: "short", label: "Short", width: 68, numeric: true }, { key: "covered", label: "Covered", width: 78, numeric: true },
+        { key: "status", label: "Status", width: 120 }, { key: "actions", label: "", width: 68, sort: false },
       ],
       rows: rows.map((row) => {
         const short = this.shortLines(row);
@@ -116,27 +134,50 @@ const MaterialRequestsView = {
           Number(line.short) === 0 && Number(line.at_risk_qty) === 0 &&
           (Number(line.reserved_qty) || Number(line.issued_qty) || Number(line.requested_qty))).length;
         return {
-          key: row.no, selectable: this.canIssue(row),
-          values: { request: row.no, order: row.order_no, date: row.need_by, short, covered, status: row.status },
+          key: row.no,
+          values: { request: row.no, order: this.orderRef(row) || this.orderLabel(row), date: row.need_by, short, covered, status: row.status },
           cells: {
-            request: UI.recordButton(row.no), order: UI.tableText(row.order_no || "—", "doc-no"), date: UI.date(row.need_by),
+            request: `<button type="button" class="suite-record doc-no" data-row-open>${this.esc(row.no)}</button>`,
+            order: UI.tableText(this.orderLabel(row)) + (this.orderRef(row) ? `<span class="doc-no cell-muted">${this.esc(this.orderRef(row))}</span>` : ""),
+            date: UI.date(row.need_by),
             short: this.esc(short), covered: this.esc(covered),
             status: UI.statusChip(this.STATUS[row.status] || row.status, row.status === "issued" ? "done" : row.status === "open" ? "waiting" : "draft") +
               (row.at_risk ? UI.statusChip("At risk", "waiting") : ""),
-            actions: this.canIssue(row) ? '<button type="button" class="btn btn-sm" data-row-open data-mr-issue>Issue</button>' : "",
+            actions: this.canIssue(row) ? '<button type="button" class="btn btn-sm" data-row-open data-mr-issue>Issue</button>' :
+              `<span title="${this.esc(this.issueReason(row))}"><button type="button" class="btn btn-sm" disabled>Issue</button></span>`,
           },
         };
       }),
-    }) + '</div>';
+    }) + '</div>' + (pages > 1 ? `<div class="filter-bar">
+      <button type="button" class="btn btn-sm" data-mr-page="-1"${this.page === 1 ? " disabled" : ""}>Previous</button>
+      <span class="cell-muted" role="status">Page ${this.page} of ${pages} · ${plural(matching.length, "request")}</span>
+      <button type="button" class="btn btn-sm" data-mr-page="1"${this.page === pages ? " disabled" : ""}>Next</button>
+    </div>` : "");
+    const byNo = new Map(rows.map((row) => [row.no, row]));
+    box.querySelectorAll("tr[data-row-key]").forEach((tr) => {
+      const row = byNo.get(tr.dataset.rowKey);
+      if (!row || this.canIssue(row)) return;
+      const checkbox = tr.querySelector(".suite-select input");
+      checkbox.disabled = true;
+      checkbox.removeAttribute("data-check-row");
+      checkbox.parentElement.title = this.issueReason(row);
+    });
+    box.querySelectorAll("[data-mr-page]").forEach((button) => {
+      button.onclick = () => {
+        this.page += Number(button.dataset.mrPage);
+        this.drawList(list, matching);
+        box.querySelector('[data-mr-page="' + button.dataset.mrPage + '"]:not(:disabled)')?.focus();
+      };
+    });
     const bulkButton = box.querySelector("[data-mr-bulk]");
     const table = UI.bindTable(box.querySelector("[data-mr-table]"), {
       onOpen: (key, opener) => {
         const row = rows.find((entry) => entry.no === key);
         const host = list.querySelector("[data-mr-preview]");
         const panel = UI.openPreview(host, {
-          id: "mr-preview", title: row.order_no || "Material request", number: row.no,
+          id: "mr-preview", title: this.orderLabel(row) === "—" ? "Material request" : this.orderLabel(row), number: row.no,
           href: "#/material-requests/" + encodeURIComponent(row.no),
-          facets: [["Need by", UI.date(row.need_by)]],
+          facets: [["Need by", UI.date(row.need_by)], ["Order", this.esc(this.orderRef(row))]],
           status: UI.statusChip(this.STATUS[row.status] || row.status, row.status === "issued" ? "done" : "waiting"),
           body: this.card(row, this.requests.indexOf(row), this.canManage, true) + '<div data-mr-form></div>',
         }, { opener });
@@ -198,9 +239,9 @@ const MaterialRequestsView = {
     const next = this.statusLine(r, anySetAside);
     const header = preview ? '<div class="card-head-row"><div class="cell-muted">' + next +
       '</div><div class="card-actions">' + actions + '</div></div>' : UI.objectHeader({
-      title: r.order_no || "Material request", number: r.no, status,
+      title: this.orderLabel(r) === "—" ? "Material request" : this.orderLabel(r), number: r.no, status,
       facets: [["Need by", UI.date(r.need_by)], ["Next step", next],
-        ["Source", r.source_kind === "mrp" ? "MRP plan" : this.esc(r.product_name || r.product_code || "—")]],
+        ["Order", this.esc(this.orderRef(r) || "—")]],
       actions,
     });
     return `<section class="panel">
@@ -217,7 +258,7 @@ const MaterialRequestsView = {
               ${r.lines.map((l) => `
                 <tr>
                   <td>${this.esc(l.item_name)}<div class="cell-muted">${this.esc(l.item_code)}</div></td>
-                  <td class="num">${this.esc(formatQty(l.need_qty))} <span class="cell-muted">${this.esc(l.uom)}${l.basis === "net" ? " net" : ""}</span></td>
+                  <td class="num">${this.esc(formatQty(l.need_qty))} <span class="cell-muted">${this.esc(UI.unit(l.uom))}${l.basis === "net" ? " net" : ""}</span></td>
                   <td class="num">${this.esc(formatQty(l.reserved_qty))}</td>
                   <td class="num">${this.esc(formatQty(l.issued_qty))}</td>
                   <td class="num">${Number(l.short) === 0 ? `<span class="cell-muted">0</span>` : `<strong>${this.esc(formatQty(l.short))}</strong>`}${Number(l.at_risk_qty) !== 0 ? `<div class="cell-muted">${this.esc(formatQty(l.at_risk_qty))} covered only by late supply</div>` : ""}${canManage && r.status === "open" && (l.causes || []).includes("safety_stock") ? `<div><button type="button" class="btn btn-sm" data-safety="${i}:${l.line_no}">Use safety stock</button></div>` : ""}</td>

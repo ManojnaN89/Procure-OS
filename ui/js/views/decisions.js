@@ -46,7 +46,7 @@ const DecisionsView = {
     const current = views.saved[views.last] ? views.last : "Mine";
     const heading = `Assigned to me <span class="nav-count">${this.items.length}</span>`;
     wrap.className = "suite-split";
-    wrap.innerHTML = `<section class="card suite-list">
+    wrap.innerHTML = `<section class="card suite-list suite-approval-list">
       <div class="card-head"><h2 class="card-title">${heading}</h2></div>
       <div class="suite-list-tools">${UI.filterChips({ label: "Filter approvals", items: chips })}
         <div class="suite-inbox-view-tools">
@@ -215,9 +215,9 @@ const DecisionsView = {
   requester(item, doc = item.doc) {
     const asked = /^asked by (.+)$/i.exec(this.detailWords(item));
     if (item.kind === "request_approval") {
-      const requester = String(doc?.requested_by_name || doc?.requested_by || "").trim();
+      const requester = String(doc?.raised_for_name || doc?.requested_by_name || doc?.requested_by || "").trim();
       const humanRequester = /^(?:system|automatic restock)$/i.test(requester) ? "" : requester;
-      return humanRequester || doc?.owner_name || asked?.[1] || "";
+      return humanRequester || doc?.submitted_by_name || doc?.owner_name || asked?.[1] || "";
     }
     return UI.person(doc?.requested_by || doc?.award_decision?.proposed_by || item.proposal?.proposed_by || item.owner,
       doc?.requested_by_name || doc?.award_decision?.proposed_by_name || asked?.[1], "");
@@ -229,14 +229,14 @@ const DecisionsView = {
 
   listHtml(rows, select) {
     const columns = [
-      { key: "type", label: "Type", width: 112 }, { key: "document", label: "Document" },
-      { key: "requester", label: "Requester", width: 94 }, { key: "amount", label: "Amount", numeric: true, width: 100 },
-      { key: "waiting", label: "Waiting", numeric: true, width: 70 }, { key: "due", label: "Due", width: 92 },
-      { key: "actions", label: "", sort: false, width: 68 },
+      { key: "type", label: "Type", width: 126 }, { key: "document", label: "Document" },
+      { key: "requester", label: "Requester", width: 132 }, { key: "amount", label: "Amount", numeric: true, width: 87 },
+      { key: "waiting", label: "Waiting", numeric: true, width: 63 }, { key: "due", label: "Due", width: 98 },
+      { key: "actions", label: "", sort: false, width: 64 },
     ];
     const esc = this.esc;
     return UI.dataTable({
-      label: "Approval Inbox", columns, minWidth: 700, select, open: true,
+      label: "Approval Inbox", columns, minWidth: 765, select, open: true,
       empty: this.items.length ? "No matching decisions" : "No decisions waiting",
       emptyActions: this.items.length ? '<button type="button" class="btn btn-sm" data-clear-approvals>Clear filters</button>'
         : '<a class="btn btn-sm" href="#/my-work">My work</a>',
@@ -252,10 +252,10 @@ const DecisionsView = {
           key: item.identity, selectable: this.canBulk(item),
           values: { document: item.record, amount: item.value, waiting: item.age_days, due: due || "" },
           cells: {
-            type: UI.tableText(type),
-            document: `${UI.recordButton(title, title !== item.record ? item.record : "")}<div class="suite-inbox-status">${UI.statusChip(status.label === "Waiting for you" ? "Waiting" : status.label, status.tone)}</div>`,
+            type: `${UI.tableText(type)}<span class="suite-inbox-status">${UI.statusChip(status.label === "Waiting for you" ? "Waiting" : status.label, status.tone)}</span>`,
+            document: UI.recordButton(title, title !== item.record ? item.record : ""),
             requester: UI.tableText(requester || "—"),
-            amount: item.value == null ? "—" : `<span class="suite-money">${UI.money(item.value, true)}</span>`,
+            amount: item.value == null ? "—" : `<span class="suite-money" title="${UI.money(item.value, true)}">${UI.wholeMoney(item.value)}</span>`,
             waiting: `<span title="${esc(this.ageWords(waiting))}">${esc(plural(waiting, "day"))}</span>`, due: UI.date(due),
             actions: actionable ? `<span class="suite-inbox-actions">
               <button type="button" class="icon-btn" data-inbox-action="Approve" aria-label="Approve ${esc(item.record)}" title="Approve"><i class="ti ti-check" aria-hidden="true"></i></button>
@@ -269,8 +269,8 @@ const DecisionsView = {
 
   titleOf(item, doc = item.doc) {
     const record = doc?.title || doc?.lines?.[0]?.name;
-    const summary = String(record || item.what || item.kind_label);
-    return tidyMoney(summary.replace(/^\S+\s+[:–—]\s+/, (prefix) => prefix.startsWith(item.record) ? "" : prefix));
+    const summary = record || (this.isProposal(item) ? item.kind_label : item.what || item.kind_label);
+    return UI.displayText(summary).replace(/^\S+\s+[:–—]\s+/, (prefix) => prefix.startsWith(item.record) ? "" : prefix);
   },
 
   statusOf(item) {
@@ -329,7 +329,7 @@ const DecisionsView = {
    */
   detailWords(item) {
     const text = String(item.detail || "").trim();
-    return /^asked by \d+$/i.test(text) ? "" : text;
+    return /^asked by \d+$/i.test(text) ? "" : UI.displayText(text);
   },
 
   /** True for the two kinds the person decides in this panel, not by leaving the page. */
@@ -454,13 +454,13 @@ const DecisionsView = {
           key: offer.quote_no || offer.supplier_code, values: { rate: price, onTime },
           cells: {
             supplier: `${UI.tableText(name)}${recommended.has(offer.supplier_code) && offer.compliant !== false ? UI.statusChip("Recommended", "approved") : ""}`,
-            rate: `<span class="suite-money">${UI.money(price)}${line.uom ? "/" + esc(line.uom) : ""}</span>`,
+            rate: `<span class="suite-money">${UI.money(price, true)}${line.uom ? "/" + esc(UI.unit(line.uom)) : ""}</span>`,
             delivery: UI.tableText(delivery), onTime: onTime == null ? "—" : esc(`${onTime}%`),
           },
         };
       });
       return `<section class="suite-award-line"><h3>${esc(line.name || "Supplier comparison")}</h3>${UI.dataTable({
-        label: line.name || "Supplier comparison", rows, minWidth: 365, columns: [
+        label: line.name || "Supplier comparison", rows, minWidth: 385, columns: [
           { key: "supplier", label: "Supplier", sort: false }, { key: "rate", label: "Rate", numeric: true, sort: false, width: 92 },
           { key: "delivery", label: "Delivery", sort: false, width: 100 }, { key: "onTime", label: "On time", numeric: true, sort: false, width: 66 },
         ],
@@ -546,6 +546,7 @@ const DecisionsView = {
     return `${this.detailError ? UI.callout("warning", this.detailError, "") : ""}
       <dl class="cx-dl">${this.detailRow(item)}<dt>Waiting</dt><dd>${this.esc(this.ageWords(item.age_days))}</dd>
         ${item.due ? `<dt>Due</dt><dd>${UI.date(item.due)}</dd>` : ""}</dl>
+      ${this.isProposal(item) && item.what ? UI.whyDrawer(this.esc(UI.displayText(item.what))) : ""}
       ${this.proposalFacts(item)}<div data-decision-ai></div>${this.readOnlyLink(item)}`;
   },
 
@@ -644,11 +645,11 @@ const DecisionsView = {
     const a = r.approval || {};
     const budgets = (a.budget || []).filter((b) => b.status !== "unchecked");
     const rows = (r.lines || []).filter((l) => l.status !== "cancelled").map((l) => {
-      const estimate = l.est_price !== undefined && l.est_price !== null ? UI.money(l.est_price) : "";
+      const estimate = l.est_price !== undefined && l.est_price !== null ? UI.money(l.est_price, true) : "";
       return `<tr>
         <td>${this.esc(l.name)}<div class="cell-muted">${this.esc(l.est_source || "Not sourced yet")}${l.item_code ? ` · ${this.esc(l.item_code)}` : ""}</div></td>
-        <td class="num">${this.esc(formatQty(l.qty))} <span class="cell-muted">${this.esc(l.uom || "")}</span></td>
-        <td class="num">${this.esc(estimate)}${l.value ? `<div class="cell-muted">${this.esc(UI.money(l.value))} in all</div>` : ""}</td>
+        <td class="num">${this.esc(formatQty(l.qty))} <span class="cell-muted">${this.esc(UI.unit(l.uom))}</span></td>
+        <td class="num">${this.esc(estimate)}${l.value ? `<div class="cell-muted">${this.esc(UI.money(l.value, true))} in all</div>` : ""}</td>
       </tr>`;
     });
     // the request API sends the requester's stored justification as `reason` (also `description`)
@@ -658,7 +659,7 @@ const DecisionsView = {
       ${this.lineTable(
         [{ label: "Item" }, { label: "Quantity", num: true }, { label: "Estimate", num: true }],
         rows,
-        `<tr><td colspan="2">Estimated total</td><td class="num">${this.esc(UI.money(r.amount))}</td></tr>`,
+        `<tr><td colspan="2">Estimated total</td><td class="num">${this.esc(UI.money(r.amount, true))}</td></tr>`,
       )}
       ${RequisitionsView.budgetSummary(r)}
       ${budgets.map((b) => this.budgetBox(b)).join("")}
@@ -673,7 +674,7 @@ const DecisionsView = {
     if (!b) return "";
     const used = b.used_pct === null || b.used_pct === undefined ? null : Number(b.used_pct);
     const row = (label, v, strong) => v === null || v === undefined || v === ""
-      ? "" : `<dt>${label}</dt><dd>${strong ? "<strong>" : ""}${this.esc(UI.money(v))}${strong ? "</strong>" : ""}</dd>`;
+      ? "" : `<dt>${label}</dt><dd>${strong ? "<strong>" : ""}${this.esc(UI.money(v, true))}${strong ? "</strong>" : ""}</dd>`;
     return `<div class="cx-box">
       <div class="cx-eyebrow">Budget ${this.esc(b.gl_code)}${b.holder ? ` · ${this.esc(b.holder)}` : ""}</div>
       ${b.period ? `<div class="cell-muted u-mb-3">${this.esc(b.period)}</div>` : ""}

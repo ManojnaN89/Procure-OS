@@ -157,11 +157,11 @@ a.btn, a.btn:hover { text-decoration: none; }
   border: 1px solid var(--color-border);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-sm);
-  overflow: clip; /* rounds the corners without becoming a scroll box, so the header can stick to the page */
+  overflow: clip;
 }
 .data-table { width: 100%; border-collapse: separate; border-spacing: 0; font-variant-numeric: tabular-nums; }
 .data-table thead th {
-  position: sticky; top: var(--topbar-h); z-index: 2;
+  position: static;
   text-align: left;
   padding: 10px var(--space-4);
   background: var(--color-surface-muted);

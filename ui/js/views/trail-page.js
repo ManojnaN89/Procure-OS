@@ -8,25 +8,32 @@ const TrailPageView = {
   },
 
   words(value) {
-    return String(value ?? "").trim().replace(/_/g, " ");
+    return String(value ?? "").trim().replace(/[._]+/g, " ")
+      .replace(/\b(?:rfq|po|pr|mrp|gst|msme|hsn|tds|grn|sku|sap|erp|uom)\b/gi, (word) => word.toUpperCase());
   },
 
-  /** An agent or a capability as a person reads it; a tool's own name is left exactly as it is stored. */
   agentName(value) {
-    const text = this.words(value);
-    return text ? text.charAt(0).toUpperCase() + text.slice(1) : "Assistant";
+    return this.labelKey(value) || "Assistant";
   },
 
-  /** "awaiting_approval (awaiting_approval)" is one label, not two. A tool name keeps its stored form. */
   skillLabel(value) {
-    const text = String(value ?? "").trim() || "step";
-    const twice = /^(\S+) \(\1\)$/.exec(text);
-    return twice ? twice[1] : text;
+    const text = String(value ?? "").trim();
+    const repeated = /^(\S+) \(\1\)$/.exec(text);
+    const key = repeated ? repeated[1] : text;
+    return key === "demand.need_check" ? "Check demand coverage" : this.labelKey(key) || "Step";
   },
 
   labelKey(value) {
-    const text = this.words(value);
-    return text ? text.charAt(0).toUpperCase() + text.slice(1) : "";
+    const key = String(value ?? "").trim();
+    const labels = {
+      rfq: "RFQ", request: "Requisition", qty: "Quantity", uom: "Unit",
+      passes: "Eligibility check", passed: "Check result", checks: "Checks",
+      invoice_ap: "Accounts payable automation", supplier_code: "Supplier reference",
+      item_code: "Item reference", location_code: "Location reference", min_quotes: "Minimum quotes",
+      left_out: "Excluded suppliers", invitees: "Invited suppliers", need_by: "Needed by",
+    };
+    if (Object.hasOwn(labels, key)) return labels[key];
+    return this.words(key).replace(/^./, (letter) => letter.toUpperCase());
   },
 
   recKind(value) {
@@ -39,37 +46,21 @@ const TrailPageView = {
       negotiation_brief: "Negotiation brief",
     };
     const key = String(value || "").trim();
-    return known[key] || this.labelKey(key) || "Recommendation";
+    return known[key] || (key ? this.skillLabel(key) : "Recommendation");
   },
 
   when(iso) {
-    return iso ? UI.dateTime(iso) : "";
+    return iso ? UI.dateTime(iso).replace(/\bSept\b/g, "Sep") : "";
   },
 
-  /** A stored value as a person reads it: never a JSON dump, and never more than a short line. */
-  plain(value, depth = 0) {
-    if (value === null || value === undefined || value === "") return "";
-    if (typeof value === "string") {
-      const text = value.replace(/\s+/g, " ").trim();
-      return text.length > 240 ? `${text.slice(0, 237)}…` : text;
-    }
-    if (typeof value === "number" || typeof value === "boolean") return String(value);
-    if (Array.isArray(value)) {
-      if (!value.length) return "none";
-      return value.slice(0, 6).map((one) => this.plain(one, depth + 1)).filter(Boolean).join(", ") + (value.length > 6 ? ` and ${value.length - 6} more` : "");
-    }
-    if (typeof value === "object") {
-      if (depth > 1) return Object.keys(value).length ? `${Object.keys(value).length} fields` : "";
-      return Object.entries(value)
-        .slice(0, 6)
-        .map(([k, v]) => {
-          const one = this.plain(v, depth + 1);
-          return one ? `${this.words(k)}: ${one}` : "";
-        })
-        .filter(Boolean)
-        .join(" · ");
-    }
-    return String(value);
+  plain(value) {
+    if (value == null || typeof value === "object") return "";
+    if (typeof value === "boolean") return value ? "Yes" : "No";
+    return String(value).replace(/\s+/g, " ").trim()
+      .replace(/\b\d{4}-\d{2}-\d{2}(?![\w-])/g, (date) => UI.filterDateText(date))
+      .replace(/\bSept\b/g, "Sep")
+      .replace(/(?:\bRs\.?\s*|₹\s*)(\d+(?:,\d+)*(?:\.\d{1,2})?)/gi, (_, amount) =>
+        UI.money(amount.replaceAll(",", ""), true));
   },
 
   /** A link to the record an agent worked on, when the evidence names one and the screen exists. */
@@ -80,7 +71,10 @@ const TrailPageView = {
       [/^PR-[A-Z0-9-]+$/i, "requisitions"],
       [/^RFQ-[A-Z0-9-]+$/i, "rfqs"],
       [/^PO-[A-Z0-9-]+$/i, "purchase-orders"],
-      [/^INV-[A-Z0-9-]+$/i, "invoices"],
+      [/^(?:INV|PI)-[A-Z0-9-]+$/i, "invoices"],
+      [/^GRN-[A-Z0-9-]+$/i, "receiving"],
+      [/^MR-[A-Z0-9-]+$/i, "material-requests"],
+      [/^SUP-[A-Z0-9-]+$/i, "vendors"],
       [/^PAY-[A-Z0-9-]+$/i, "payments"],
     ].find(([pattern]) => pattern.test(key));
     return found ? `#/${found[1]}/${encodeURIComponent(key)}` : "";
@@ -127,15 +121,49 @@ const TrailPageView = {
     return blocks.length ? blocks.join("") : `<div class="cell-muted">No further detail was recorded.</div>`;
   },
 
+  evidenceValue(key, value) {
+    if (value === null || value === undefined || value === "") return "—";
+    if (Array.isArray(value)) {
+      return value.length ? `<ol class="u-plain-list u-stack-sm">${value.map((entry) =>
+        `<li>${this.evidenceValue(key, entry)}</li>`).join("")}</ol>` : "None";
+    }
+    if (typeof value === "object") return this.evidenceList(value);
+    const href = this.recordLink(value);
+    if (href) return `<a class="doc-no" href="${this.esc(href)}">${this.esc(value)}</a>`;
+    if (/^(?:passes|passed|ok|eligible|checks_passed|within_limit)$/.test(key) && /^(?:true|false)$/.test(String(value))) {
+      const passed = String(value) === "true";
+      return UI.statusChip(passed ? "Pass" : "Fail", passed ? "done" : "blocked");
+    }
+    if (key === "status" && /^(?:pass|fail)$/.test(value)) {
+      return UI.statusChip(value === "pass" ? "Pass" : "Fail", value === "pass" ? "done" : "blocked");
+    }
+    if (/^(?:qty|quantity|unit_price|estimate|amount|limit|total|net|taxable|gross|price)$/.test(key)
+        && /^[+-]?\d+(?:\.\d+)?$/.test(String(value))) {
+      return /^(?:qty|quantity)$/.test(key) ? this.esc(formatQty(value)) : UI.money(value, true);
+    }
+    if (key === "uom") return this.esc(String(value).toUpperCase());
+    if (/^(?:status|mode|outcome)$/.test(key)) return this.esc(this.labelKey(value));
+    if (/^\d{4}-\d{2}-\d{2}T/.test(String(value))) return this.esc(this.when(value));
+    return this.esc(this.plain(value));
+  },
+
   evidenceList(obj) {
-    if (obj === null || obj === undefined || obj === "") return `<div class="cell-muted">—</div>`;
-    if (typeof obj !== "object" || Array.isArray(obj)) return `<div class="u-text-sm">${this.esc(this.plain(obj))}</div>`;
-    const rows = Object.entries(obj).map(([k, v]) => {
-      const link = this.recordLink(v);
-      const value = link ? `<a href="${this.esc(link)}">${this.esc(this.plain(v))}</a>` : this.esc(this.plain(v));
-      return `<div><dt>${this.esc(this.labelKey(k))}</dt><dd>${value || "—"}</dd></div>`;
-    }).join("");
-    return `<dl class="facts facts-stack">${rows}</dl>`;
+    if (!obj || typeof obj !== "object" || Array.isArray(obj)) return this.evidenceValue("", obj);
+    const name = obj.item_name || obj.supplier_name || obj.location_name || obj.name || obj.description;
+    const code = obj.item || obj.item_code || obj.supplier_code || obj.location_code || obj.code || obj.location;
+    const quantity = obj.qty ?? obj.quantity;
+    const hidden = new Set(["item_name", "supplier_name", "location_name", "name", "description"]);
+    if (name && code) {
+      for (const key of ["item", "item_code", "supplier_code", "location_code", "code", "location"]) {
+        if (obj[key] === code) hidden.add(key);
+      }
+    }
+    if (quantity != null) ["qty", "quantity", "uom"].forEach((key) => hidden.add(key));
+    const rows = Object.entries(obj).filter(([key]) => !hidden.has(key)).map(([key, value]) =>
+      `<div><dt>${this.esc(this.labelKey(key))}</dt><dd>${this.evidenceValue(key, value)}</dd></div>`);
+    if (quantity != null) rows.unshift(`<div><dt>Quantity</dt><dd>${this.evidenceValue("qty", quantity)}${obj.uom ? " " + this.evidenceValue("uom", obj.uom) : ""}</dd></div>`);
+    const head = name ? `<div class="u-strong">${this.evidenceValue("name", name)}${code ? ` <span class="doc-no cell-muted">${this.evidenceValue("code", code)}</span>` : ""}</div>` : "";
+    return head + (rows.length ? `<dl class="facts facts-stack">${rows.join("")}</dl>` : head ? "" : "No details");
   },
 
   async audit(container) {
@@ -146,7 +174,7 @@ const TrailPageView = {
     container.innerHTML = `<div class="page-header page-header-row"><h1>Audit</h1>
       <a class="btn" href="/admin/audit">Advanced search</a></div>
       <form class="form-grid" data-audit-filters>
-        <label>From<input type="date" name="since"></label>
+        ${FinanceDisplay.dateField({ label: "From", name: "since", optional: true })}
         ${UI.filterSelect({ label: "Person", name: "actor", options: [["", "All people"]], value: "" })}
         <label>Document number<input type="search" name="document" autocomplete="off"></label>
       </form><div data-audit-results>${UI.loadingState(4)}</div>`;
@@ -197,8 +225,12 @@ const TrailPageView = {
         host.innerHTML = error.status === 403 ? UI.noAccess({ what: "audit", error }) : UI.errorState({ title: "Audit could not load" });
       }
     };
-    UI.bindFilters(form, { panel: host, onChange: (values, { isCurrent }) => load(values, isCurrent) });
-    await load(Object.fromEntries(new FormData(form)));
+    const read = () => {
+      const since = FinanceDisplay.readDate(form.elements.since);
+      return since !== null && form.checkValidity() ? { ...Object.fromEntries(new FormData(form)), since } : null;
+    };
+    UI.bindFilters(form, { panel: host, read, onChange: (values, { isCurrent }) => load(values, isCurrent) });
+    await load(read());
   },
 
   auditAction(code) {
@@ -319,15 +351,15 @@ const TrailPageView = {
     const recs = Array.isArray(d.recommendations) ? d.recommendations : [];
     const stepRows = steps.map((s) => `<article class="trail-entry u-mt-3">
       <div class="trail-entry-top"><span class="trail-agent">${this.esc(this.agentName(s.kind))}</span><span class="trail-time">${this.esc(this.when(s.at))}</span></div>
-      <div class="trail-skill">${this.esc(s.name || "step")}</div>
+      <div class="trail-skill">${this.esc(this.skillLabel(s.name))}</div>
       <details class="more u-mt-2"><summary class="u-text-sm">Show the evidence</summary>
         <div class="u-mt-2">${this.evidence({ args: s.detail && s.detail.args, result: s.detail && (s.detail.result || s.detail) })}</div>
       </details>
     </article>`).join("");
-    const callRows = calls.map((c) => `<li class="u-text-sm">${this.esc(c.action || "tool call")}${c.after ? `: ${this.esc(this.plain(c.after))}` : ""}${c.at ? ` · ${this.esc(this.when(c.at))}` : ""}</li>`).join("");
+    const callRows = calls.map((c) => `<li class="u-text-sm">${this.esc(this.skillLabel(c.action || "tool call"))}${c.after ? this.evidenceList(c.after) : ""}${c.at ? ` · ${this.esc(this.when(c.at))}` : ""}</li>`).join("");
     const recRows = recs.map((r) => `<article class="u-mt-3">
       <div class="u-strong u-text-sm">${this.esc(this.recKind(r.kind))} · ${this.esc(this.words(r.status))}</div>
-      <p class="u-text-sm u-mt-2">${this.esc(r.summary || "")}</p>
+      <p class="u-text-sm u-mt-2">${this.esc(this.plain(r.summary))}</p>
       <p class="u-m-0 u-text-sm">${r.business_key ? `${this.recordLink(r.business_key) ? `<a href="${this.esc(this.recordLink(r.business_key))}">Open ${this.esc(r.business_key)}</a>` : this.esc(r.business_key)} ` : ""}${this.proposalLink(r)}</p>
     </article>`).join("");
     body.innerHTML = `
@@ -335,7 +367,7 @@ const TrailPageView = {
         <div><dt>Status</dt><dd>${this.esc(this.words(d.run.status) || "unknown")}</dd></div>
         <div><dt>Started</dt><dd>${this.esc(this.when(d.run.started_at) || "—")}</dd></div>
         <div><dt>Finished</dt><dd>${this.esc(this.when(d.run.finished_at) || "—")}</dd></div>
-        <div><dt>Input</dt><dd>${this.esc(this.plain(d.run.input) || "—")}</dd></div>
+        <div><dt>Input</dt><dd>${this.evidenceList(d.run.input)}</dd></div>
       </dl>
       ${stepRows || `<p class="cell-muted u-text-sm">No steps were recorded.</p>`}
       ${callRows ? `<div class="u-mt-3"><div class="cell-muted u-strong">Tool calls</div><ul class="u-list u-mt-2">${callRows}</ul></div>` : ""}
@@ -354,7 +386,7 @@ const TrailPageView = {
       .map((row) => ({ ...row, title: this.recKind(row.kind), ref: row.business_key, at: row.created_at }));
     return { id, rows: items, count: items.length, html: `<div id="${id}">${this.activityList("Recommendations", items)}</div>`,
       preview: (row) => ({
-        href: this.recordLink(row.business_key), body: UI.facts([["Summary", this.esc(row.summary || "")]]) +
+        href: this.recordLink(row.business_key), body: UI.facts([["Summary", this.esc(this.plain(row.summary))]]) +
           this.proposalLink(row) + '<div data-activity-detail></div>',
         load: (detail) => this.loadRecommendation(row.id, detail),
       }) };

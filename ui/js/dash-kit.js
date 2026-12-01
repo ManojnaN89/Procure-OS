@@ -9,13 +9,11 @@ const DashKit = (() => {
 
   const hash = (href) => typeof href === "string" && href.startsWith("#/");
   const tone = (value) => tones.includes(value) ? value : "neutral";
-  const dateFormat = new Intl.DateTimeFormat("en-IN", { day: "numeric", month: "short", year: "numeric", timeZone: "Asia/Kolkata" });
   const timeFormat = new Intl.DateTimeFormat("en-IN", { hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: "Asia/Kolkata" });
   const numberFormat = new Intl.NumberFormat("en-IN");
 
   function date(value) {
-    const parsed = value && new Date(value);
-    return parsed && Number.isFinite(parsed.valueOf()) ? dateFormat.format(parsed) : "—";
+    return UI.date(value);
   }
 
   function dateTime(value) {
@@ -24,11 +22,8 @@ const DashKit = (() => {
     return day + ", " + timeFormat.format(new Date(value)) + " IST";
   }
 
-  function text(value) {
-    return String(value ?? "")
-      .replace(/(?<![\w-])\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})?)?(?![\w-])/g, (raw) => date(raw))
-      .replace(/([−-]?)₹[ \u00a0]*([−-]?)(\d+(?:,\d+)*(?:\.\d{1,2})?)(?!\d|\.\d)/g,
-        (_, before, after, amount) => inr(paise((before || after ? "-" : "") + amount.replaceAll(",", ""))));
+  function text(value, options) {
+    return UI.displayText(value, options);
   }
 
   function person(value) {
@@ -43,10 +38,14 @@ const DashKit = (() => {
     return BigInt(sign + whole + fraction.padEnd(2, "0"));
   }
 
-  function inr(paise) {
+  function inr(paise, withPaise = true) {
     if (paise == null) return "—";
     if (paise === 0n) return "₹0";
     const absolute = paise < 0n ? -paise : paise;
+    if (!withPaise) {
+      const rounded = (absolute + 50n) / 100n;
+      return `${paise < 0n && rounded ? "−" : ""}₹${numberFormat.format(rounded)}`;
+    }
     const fraction = String(absolute % 100n).padStart(2, "0");
     return `${paise < 0n ? "−" : ""}₹${numberFormat.format(absolute / 100n)}.${fraction}`;
   }
@@ -62,7 +61,7 @@ const DashKit = (() => {
 
   function tile({ label, value, href, history, change, note = "", status = "", info, title = label }) {
     const sub = status || (value == null ? note : "");
-    const card = UI.kpi({ label: label || title, value: value == null ? "—" : text(value), sub, href: hash(href) ? href : "" });
+    const card = UI.kpi({ label: label || title, value: value == null ? "—" : text(value, { wholeMoney: true }), sub, href: hash(href) ? href : "" });
     const trend = history?.filter(Number.isFinite).length > 1 ? "7-day trend: " + history.map((n) => n ?? "—").join(", ") : "";
     const delta = Number.isFinite(change?.delta) ? "Weekly change: " + change.delta : "";
     const detail = [info, trend, delta].filter(Boolean).join(" · ");
@@ -89,21 +88,22 @@ const DashKit = (() => {
     const badge = text(row.badge);
     const reason = text(row.reason);
     const owner = person(row.owner);
-    const summary = [reason, owner].filter(Boolean).join(" · ");
+    const summary = [text(row.reason, { wholeMoney: true }), owner].filter(Boolean).join(" · ");
     const time = text(row.time);
-    const amount = text(row.amount);
+    const amount = text(row.amount, { wholeMoney: true });
+    const exactAmount = text(row.amount);
     const timeLabel = time ? `<span class="dash-row-time" data-tone="${tone(row.timeTone)}" title="${esc(text(row.timeTitle || time))}">${esc(time)}</span>` : "";
     const status = badge ? UI.statusChip(badge, { danger: "blocked", warning: "waiting", info: "info", success: "done" }[tone(row.tone)]) : "";
     const title = item || row.record;
     const number = item ? row.record : "";
     const linked = hash(row.href);
     return `<li class="dash-row" data-dash-row
-      data-title="${esc(title)}" data-number="${esc(number)}" data-reason="${esc(reason)}" data-owner="${esc(owner)}">
+      data-title="${esc(title)}" data-number="${esc(number)}" data-reason="${esc(reason)}" data-owner="${esc(owner)}" data-amount="${esc(exactAmount)}">
       <div class="dash-row-content">${linked ? UI.recordButton(title, number) :
         UI.tableText(title) + (number ? UI.tableText(number, "doc-no cell-muted") : "")}</div>
       <div class="dash-row-status">${status}
         ${UI.tableText(row.evidenceOnly ? owner : summary, "dash-row-sub")}</div>
-      <div class="dash-row-meta">${amount ? `<span class="dash-row-amount" title="${esc(text(row.amountTitle || amount))}">${esc(amount)}</span>` : ""}${timeLabel}</div>
+      <div class="dash-row-meta">${amount ? `<span class="dash-row-amount" title="${esc(text(row.amountTitle || exactAmount))}">${esc(amount)}</span>` : ""}${timeLabel}</div>
       ${linked ? `<a class="dash-text-link dash-row-action" href="${esc(row.href)}"
         aria-label="${esc((row.action || "Open") + " " + row.record)}">${esc(row.action || "Open")}</a>` : ""}
     </li>`;
@@ -114,11 +114,11 @@ const DashKit = (() => {
     const opener = row?.querySelector("[data-row-open]");
     if (!opener || event.target.closest("a, input, select, summary, [data-record-preview]") ||
         (event.target.closest("button") && !event.target.closest("[data-row-open]"))) return false;
-    const { title, number, owner, reason } = row.dataset;
+    const { title, number, owner, reason, amount } = row.dataset;
     const action = row.querySelector(".dash-row-action");
     UI.openPreview(root, { id: "dashRecord", title, number, href: action.getAttribute("href"),
       status: row.querySelector(".pill")?.outerHTML,
-      facets: [["Owner", esc(owner)], ["Amount", esc(row.querySelector(".dash-row-amount")?.textContent)],
+      facets: [["Owner", esc(owner)], ["Amount", esc(amount)],
         ["Due / age", esc(row.querySelector(".dash-row-time")?.textContent)], ["Next step", esc(action.textContent)]],
       body: reason ? UI.whyDrawer(esc(reason)) : "" }, { opener });
     return true;

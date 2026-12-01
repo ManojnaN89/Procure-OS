@@ -4,6 +4,7 @@ const EmailsView = {
       title: "Emails",
       path: "/api/emails",
       firstId: params.id,
+      instantSearch: true,
       request: async (path, { method = "GET", body } = {}) => {
         const response = await Auth.fetch(path, {
           method,

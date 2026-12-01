@@ -49,15 +49,12 @@ const InventoryView = {
 
   /** A stored quantity is shown exactly as the API sent it; "—" means the API sent none. */
   qty(value, uom = "") {
-    return `${this.esc(formatQty(value))}${uom ? ` <span class="cell-muted">${this.esc(uom)}</span>` : ""}`;
+    return Master.qty(value, uom);
   },
 
   /** A place as people read it: its name first, the code under it (the batches and holds reads send only the code). */
   place(code, name) {
-    const known = name || (this.places || {})[code];
-    return known
-      ? `${this.esc(known)}<div class="cell-muted"><span class="doc-no">${this.esc(code)}</span></div>`
-      : `<span class="doc-no">${this.esc(code)}</span>`;
+    return this.esc(name || this.places?.[code] || UI.placeNames?.get(code) || "—");
   },
 
   async render(container) {
@@ -166,6 +163,8 @@ const InventoryView = {
     this.allLines = data.lines || [];
     this.summary = data.summary || { total: 0, by_status: {} };
     this.fillControls(data);
+    if (this.holds?.length) this.holdsCard();
+    if (this.batches?.length) this.batchesCard();
     this.stockTable();
     this.reorderPanel();
     this.tabCounts();
@@ -258,7 +257,7 @@ const InventoryView = {
         key: index, values: { ...line, item: line.item_name, place: line.location_name || line.location_code },
         cells: {
           item: UI.recordButton(line.item_name || line.item_code, line.item_code),
-          place: UI.tableText(line.location_name || line.location_code) +
+          place: UI.tableText(line.location_name || this.places[line.location_code] || "—") +
             (line.location_name ? UI.tableText(line.location_code, "cell-muted doc-no") : ""),
           on_hand: this.qty(line.on_hand, line.uom), available: this.qty(line.available, line.uom),
           reorder_point: this.qty(line.reorder_point), max_qty: this.qty(line.max_qty),
@@ -345,7 +344,7 @@ const InventoryView = {
         key: index, values: { ...line, item: line.item_name, place: line.location_name || line.location_code },
         cells: {
           item: UI.recordButton(line.item_name || line.item_code, line.item_code),
-          place: UI.tableText(line.location_name || line.location_code),
+          place: UI.tableText(line.location_name || this.places[line.location_code] || "—"),
           status: UI.statusChip(this.LABELS[line.status] || line.status, this.TONE[line.status] || "draft"),
           on_hand: this.qty(line.on_hand, line.uom), on_order: this.qty(line.on_order, line.uom),
           available: this.qty(line.available, line.uom), reorder_point: this.qty(line.reorder_point),
@@ -360,7 +359,7 @@ const InventoryView = {
   reorderWords(l) {
     if (l.status === "covered") return "Supply is already on order; wait for it before raising another request.";
     if (l.policy === "minmax" && l.max_qty !== null && l.max_qty !== undefined) {
-      return `Min/max at this place: fill up to ${formatQty(l.max_qty)} ${l.uom || ""}.`.trim();
+      return `Min/max at this place: fill up to ${formatQty(l.max_qty)} ${UI.unit(l.uom)}.`.trim();
     }
     if (l.policy === "rop") return "Reorder-point policy: order the standard lot for this item.";
     if (l.policy === "none" || !l.policy) return "No reorder policy at this place: a person decides what to buy.";
@@ -371,11 +370,11 @@ const InventoryView = {
   reorderWhy(l) {
     const rows = [
       ["Policy at this place", this.POLICY[l.policy] || l.policy || "not set"],
-      ["On hand", `${formatQty(l.on_hand)} ${l.uom || ""}`.trim()],
+      ["On hand", `${formatQty(l.on_hand)} ${UI.unit(l.uom)}`.trim()],
     ];
     if (l.reserved && String(l.reserved) !== "0") rows.push(["Set aside for production", formatQty(l.reserved)]);
     rows.push(["On order", formatQty(l.on_order)]);
-    rows.push(["Free to use", `${formatQty(l.available)} ${l.uom || ""}`.trim()]);
+    rows.push(["Free to use", `${formatQty(l.available)} ${UI.unit(l.uom)}`.trim()]);
     if (l.safety_stock !== null && l.safety_stock !== undefined) rows.push(["Safety stock", formatQty(l.safety_stock)]);
     if (l.reorder_point !== null && l.reorder_point !== undefined) rows.push(["Reorder point", formatQty(l.reorder_point)]);
     if (l.max_qty !== null && l.max_qty !== undefined) rows.push(["Maximum", formatQty(l.max_qty)]);
@@ -407,7 +406,7 @@ const InventoryView = {
                 ${destinations.map((code) => `<option value="${this.esc(code)}">${this.esc(this.places[code] || code)} (${this.esc(code)})</option>`).join("")}
               </select>
             </label>
-            <label>Quantity (${this.esc(line.uom || "stock units")})
+            <label>Quantity (${this.esc(UI.unit(line.uom) || "stock units")})
               <input name="qty" type="number" min="0.0001" step="0.0001" required>
             </label>
             <div class="form-actions"><button type="submit" class="btn btn-primary btn-sm">Post transfer</button></div>
@@ -511,7 +510,7 @@ const InventoryView = {
       UI.toast(issue ? "Stock issued." : "The count is saved.", "success");
       box.innerHTML = UI.callout("success", issue ? "Stock issued." : res.data.movement
         ? "The books now match the count." : "The books already matched the count.",
-        `<p>${this.esc(line.item_name)} at ${this.esc(line.location_name || line.location_code)} · ${this.esc(formatQty(qty))} ${this.esc(line.uom || "")}</p>`);
+        `<p>${this.esc(line.item_name)} at ${this.esc(line.location_name || line.location_code)} · ${this.esc(formatQty(qty))} ${this.esc(UI.unit(line.uom))}</p>`);
       await this.refresh();
     });
   },
@@ -658,7 +657,7 @@ const InventoryView = {
         key: index, values: { ...lot, place: lot.location_name || this.places[lot.location_code] || lot.location_code },
         cells: {
           batch_no: UI.recordButton(lot.batch_no), item_name: UI.tableText(lot.item_name) + UI.tableText(lot.item_code, "cell-muted doc-no"),
-          place: UI.tableText(lot.location_name || this.places[lot.location_code] || lot.location_code),
+          place: UI.tableText(lot.location_name || this.places[lot.location_code] || "—"),
           mfg_date: UI.date(lot.mfg_date), expiry_date: UI.date(lot.expiry_date) + " " + this.expiryPill(lot),
           on_hand: this.qty(lot.on_hand, lot.uom),
           status: UI.statusChip(this.batchQuality(lot.status), lot.status === "quarantine" ? "waiting" : lot.status === "released" ? "done" : "info"),
@@ -883,7 +882,7 @@ const InventoryView = {
         key: hold.id, values: { ...hold, place: hold.location_name || this.places[hold.location_code] || hold.location_code },
         cells: {
           item_name: UI.recordButton(hold.item_name || "Item", hold.item_code),
-          place: UI.tableText(hold.location_name || this.places[hold.location_code] || hold.location_code),
+          place: UI.tableText(hold.location_name || this.places[hold.location_code] || "—"),
           quality: ReceivingView.qualityPill(hold.quality), left_qty: this.qty(hold.left_qty),
           reason: UI.tableText(hold.reason), held_at: UI.date(hold.held_at), actions: this.decisionCell(hold, canDecide),
         },

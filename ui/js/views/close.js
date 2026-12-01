@@ -180,7 +180,7 @@ const CloseView = {
         rows: shown.map((row) => ({
           key: row.id, values: { total: row.total ?? row.amount },
           cells: { supplier: UI.recordButton(row.supplier || "Supplier"), order: UI.tableText(row.id, "doc-no"),
-            total: UI.money(row.total ?? row.amount), status: statusBadge(row.status) },
+            total: UI.wholeMoney(row.total ?? row.amount), status: statusBadge(row.status) },
         })),
       });
       UI.bindTable(host, { onOpen: (no, opener) => {
@@ -203,7 +203,7 @@ const CloseView = {
     const panel = UI.openPreview(host, {
       id: "order-closure-preview", number: no, title: row.supplier || "Order closure",
       status: statusBadge(row.status), href: `#/purchase-orders/${encodeURIComponent(no)}`,
-      facets: [["Amount", UI.money(row.total ?? row.amount)]],
+      facets: [["Amount", UI.money(row.total ?? row.amount, true)]],
       body: `<div id="closureDetail">${UI.loadingState(4, "Loading order closure")}</div><div id="closureAction"></div>`,
     }, { opener });
     const detail = panel.querySelector("#closureDetail");
@@ -222,6 +222,7 @@ const CloseView = {
     this.closureOrder = order;
     this.closureControls = controls;
     detail.innerHTML = this.closureDocument(order);
+    detail.querySelectorAll(".suite-table-scroll").forEach((table) => UI.bindTable(table));
     detail.querySelectorAll(".close-line").forEach((input) => {
       input.addEventListener("change", () => this.previewClosure(order));
     });
@@ -239,12 +240,47 @@ const CloseView = {
     const blockers = closure.blockers && closure.blockers.length
       ? `<section class="card" style="margin-top:var(--space-3);"><div class="card-head"><div><h2 class="card-title">What Keeps the Money Open</h2></div></div><div class="card-body"><ul>${closure.blockers.map((row) => `<li>${this.esc(row.words || row.code)}</li>`).join("")}</ul></div></section>`
       : "";
-    const history = closure.short_closes && closure.short_closes.length
-      ? `<section class="card" style="margin-top:var(--space-3);"><div class="card-head"><div><h2 class="card-title">Short-Close History</h2></div></div><div class="table-wrap"><table class="data-table"><thead><tr><th>Asked</th><th>Lines</th><th>Value</th><th>Risk</th><th>Approver</th><th>Status</th><th>Reason</th></tr></thead><tbody>${closure.short_closes.map((row) => `<tr><td>${UI.date(row.asked_at)}</td><td>${this.esc(Array.isArray(row.lines) ? row.lines.map((line) => line.line).join(", ") : row.lines)}</td><td>${UI.money(row.value)}</td><td>${this.esc(row.risk)}</td><td>${this.esc(row.approver || "—")}</td><td>${statusBadge(row.status)}</td><td>${this.esc(row.reason)}</td></tr>`).join("")}</tbody></table></div></section>`
-      : "";
-    return `${UI.stageStrip({ stages, note: closure.settled ? "Supply is complete and the API reports the money settled." : "The order closes only when both supply and money are complete.", label: `Two-track closure for ${order.id}` })}
-      <section class="card"><div class="card-head"><div><h2 class="card-title"><a class="doc-no" href="#/purchase-orders/${encodeURIComponent(order.id)}">${this.esc(order.id)}</a> · ${this.esc(order.supplier)}</h2><p class="card-sub">${UI.money(order.total)} · ${this.esc(order.status.replace(/_/g, " "))}</p></div></div>
-        <div class="table-wrap"><table class="data-table"><thead><tr><th>Line</th><th>Item</th><th>Ordered</th><th>Received</th><th>Line status</th><th></th></tr></thead><tbody>${order.lines.map((line) => `<tr><td>${this.esc(line.line_no)}</td><td>${this.esc(line.name)}<div class="cell-muted doc-no">${this.esc(line.item_code || "")}</div></td><td>${this.esc(formatQty(line.qty))} ${this.esc(line.uom)}</td><td>${this.esc(formatQty(line.received_qty))}</td><td>${statusBadge(line.status)}</td><td>${this.closureControls && this.closureControls.can_close_balance && ["open", "part_received", "short_closed"].includes(line.status) ? `<label class="field-label"><input type="checkbox" class="close-line" value="${this.esc(line.line_no)}"> Close balance</label>` : ""}</td></tr>`).join("")}</tbody></table></div></section>${blockers}${history}`;
+    const history = (closure.short_closes || []).length ? UI.card({
+      title: "Short-close history",
+      body: UI.dataTable({
+        label: "Short-close history", minWidth: 705,
+        columns: [{ key: "date", label: "Asked", width: 111 }, { key: "lines", label: "Lines", width: 62 },
+          { key: "value", label: "Value", width: 92, numeric: true }, { key: "risk", label: "Risk", width: 72 },
+          { key: "who", label: "Approver", width: 109 }, { key: "status", label: "Status", width: 98 },
+          { key: "reason", label: "Reason" }],
+        rows: closure.short_closes.map((row, index) => ({
+          key: index, values: { date: row.asked_on || row.at || row.asked_at, value: row.value },
+          cells: {
+            date: UI.tableText(UI.date(row.asked_on || row.at || row.asked_at)), lines: UI.tableText((row.lines || []).join(", ")),
+            value: UI.money(row.value, true),
+            risk: UI.statusChip(Terms.plain(row.risk), row.risk === "high" ? "waiting" : "draft"),
+            who: UI.tableText(UI.person(row.approver, row.approver_name)), status: statusBadge(row.status),
+            reason: UI.tableText(UI.displayText(row.reason)),
+          },
+        })),
+      }),
+    }) : "";
+    const lines = UI.card({
+      title: "Order lines",
+      body: UI.dataTable({
+        label: "Order lines", minWidth: 515,
+        columns: [{ key: "line", label: "Line", width: 45 }, { key: "item", label: "Item" },
+          { key: "qty", label: "Ordered", numeric: true, width: 83 },
+          { key: "received", label: "Received", numeric: true, width: 75 },
+          { key: "status", label: "Status", width: 108 }, { key: "close", label: "Close", width: 58, sort: false }],
+        rows: order.lines.map((line) => ({
+          key: line.line_no, values: { qty: line.qty, received: line.received_qty },
+          cells: {
+            line: this.esc(line.line_no), item: UI.tableText(line.name || line.description || line.item_name || "Item"),
+            qty: `${this.esc(formatQty(line.qty))} ${this.esc(String(line.uom || "").toUpperCase())}`,
+            received: this.esc(formatQty(line.received_qty)), status: statusBadge(line.status),
+            close: this.closureControls?.can_close_balance && ["open", "part_received", "short_closed"].includes(line.status)
+              ? `<input type="checkbox" class="close-line" value="${this.esc(line.line_no)}" aria-label="Close balance on line ${this.esc(line.line_no)}">` : "",
+          },
+        })),
+      }),
+    });
+    return UI.stageStrip({ stages }) + lines + blockers + history;
   },
 
   async previewClosure(order, selected) {
@@ -273,18 +309,23 @@ const CloseView = {
     const box = document.getElementById("closureAction");
     if (!box) return;
     if (!order || !controls || !controls.can_close_balance || !Auth.can("po.create")) {
-      box.innerHTML = UI.decisionBar({ note: order ? "This order is read-only for you, or no balance can be closed." : "Select an order to review its closure.", label: "Order closure action" });
+      box.innerHTML = UI.decisionBar({ note: order ? "Closure unavailable" : "Select an order", label: "Order closure action" });
       return;
     }
     if (!preview) {
-      box.innerHTML = UI.decisionBar({ note: "Choose one or more lines with a balance still to come. The API returns the value, risk, flags and approver.", label: "Choose lines to close" });
+      box.innerHTML = UI.decisionBar({ note: "Select lines to close", label: "Choose lines to close" });
       return;
     }
-    const flags = preview.flags && preview.flags.length ? preview.flags.map((flag) => flag.words).join("; ") : "none";
+    const flags = (preview.flags || []).map((flag) => UI.displayText(flag.words)).join(" · ");
     const lines = preview.lines.map((line) => line.line);
-    box.innerHTML = `${UI.callout(preview.risk === "high" ? "warning" : "info", preview.risk === "high" ? "A person must approve this short-close" : "This short-close runs at once", `<p>${this.esc(flags)}</p>`)}
+    const needsApproval = preview.risk === "high";
+    box.innerHTML = `${UI.callout(needsApproval ? "warning" : "info", needsApproval ? "Approval required" : "Immediate closure", UI.facts([
+      ["Value", UI.money(preview.value, true)],
+      ["Approver", preview.approver ? this.esc(UI.person(preview.approver, preview.approver_name, "Approver")) : ""],
+      ["Flags", this.esc(flags)],
+      ["Rule", `${this.esc(preview.rule.code)} · v${this.esc(preview.rule.version)}`],
+    ]))}
       ${UI.decisionBar({
-        note: `Value ${UI.money(preview.value)} · rule ${this.esc(preview.rule.code)} version ${this.esc(preview.rule.version)}${preview.approver ? ` · ${this.esc(UI.person(preview.approver, preview.approver_name, "The approver"))} decides` : ""}`,
         fields: `<label class="field">Reason for closing the balance<input id="closeBalanceReason" autocomplete="off"></label>`,
         actions: `<button type="button" class="btn btn-primary" id="closeBalanceGo">${preview.risk === "high" ? "Ask to close the balance" : "Close the balance"}</button>`,
         label: `Close balances on ${order.id}`,
@@ -367,12 +408,35 @@ const CloseView = {
         { label: "Future", value: count("future"), filter: "future" },
         { label: "Closed", value: count("closed"), filter: "closed" },
       ], "Filter close periods");
-      const detail = (period) => period.status === "locked" && period.locked_by
-        ? `<div class="cell-muted">Budget locked by ${this.esc(period.locked_by_name || "a colleague")}${period.reason ? ` · ${this.esc(period.reason)}` : ""}</div>`
-        : period.status === "closed" && period.grni_total ? `<div class="cell-muted">GRNI ${UI.money(period.grni_total)}</div>` : "";
-      box.innerHTML = `${tiles}${this.filterStatus(periods.length, periods.length)}${periods.length ? `<section class="card" style="margin-top:var(--space-3);" data-filter-table><div class="table-wrap"><table class="data-table"><thead><tr><th>Month</th><th>State</th><th>Received not invoiced</th><th></th></tr></thead><tbody>${periods.map((period) => `<tr data-filter-row data-filter-primary data-filter-value="${this.esc(period.status)}"><td>${this.esc(period.label)}</td><td>${statusBadge(period.status)}${detail(period)}</td><td>${UI.money(period.grni_total)}</td><td><button type="button" class="btn btn-sm" data-preview="${this.esc(period.period)}">Preview</button></td></tr>`).join("")}</tbody></table></div></section><div data-filter-empty hidden>${UI.emptyState({ title: "No months in this view", text: "Choose All months to see the financial year.", compact: true })}</div>` : UI.emptyState({ title: "No close periods for this financial year", text: "Check the year and try again.", icon: "ti-calendar" })}`;
-      box.querySelectorAll("[data-preview]").forEach((button) => button.addEventListener("click", () => this.previewMonth(button.dataset.preview)));
-      this.wireFilters(box);
+      box.innerHTML = tiles + '<div data-period-register></div>';
+      const host = box.querySelector("[data-period-register]");
+      const draw = (filter) => {
+        const shown = periods.filter((period) => filter === "all" || period.status === filter);
+        host.innerHTML = UI.dataTable({
+          label: "Close periods", minWidth: 645, empty: "No close periods in this view",
+          columns: [{ key: "month", label: "Month", width: 112 }, { key: "state", label: "Status", width: 122 },
+            { key: "grni", label: "Received not invoiced", numeric: true, width: 171 },
+            { key: "note", label: "Lock reason" }, { key: "actions", label: "", sort: false, width: 88 }],
+          rows: shown.map((period) => ({
+            key: period.period, values: { month: period.period, grni: period.grni_total },
+            cells: {
+              month: UI.month(period.period), state: statusBadge(period.status),
+              grni: UI.wholeMoney(period.grni_total),
+              note: UI.tableText(period.locked_by ? [period.locked_by_name, UI.displayText(period.reason)].filter(Boolean).join(" · ") : "—"),
+              actions: `<button type="button" class="btn btn-sm" data-preview="${this.esc(period.period)}">Preview</button>`,
+            },
+          })),
+        });
+        UI.bindTable(host);
+        host.querySelectorAll("[data-preview]").forEach((button) => {
+          button.addEventListener("click", () => this.previewMonth(button.dataset.preview));
+        });
+      };
+      draw("all");
+      box.querySelectorAll("[data-filter-tile]").forEach((button) => button.addEventListener("click", () => {
+        box.querySelectorAll("[data-filter-tile]").forEach((tile) => this.tileState(tile, tile === button));
+        draw(button.dataset.filterTile);
+      }));
       this.renderBudgetPeriods(payload);
       const open = periods.findLast((period) => period.status === "open");
       if (open) await this.previewMonth(open.period);
@@ -451,7 +515,7 @@ const CloseView = {
       try {
         const result = await API.postJSON(`/api/budgets/years/${encodeURIComponent(payload.fy)}/close`, { note: "" });
         if (!result.ok) { fail("budgetLockNote", result, "The year was not closed."); return; }
-        UI.toast(`FY ${result.data.fy} closed; ${UI.money(result.data.carried_total)} carried into the new year.`, "success");
+        UI.toast(`FY ${result.data.fy} closed; ${UI.money(result.data.carried_total, true)} carried into the new year.`, "success");
         this.loadMonths();
       } catch {
         this.note("budgetLockNote", "The year was not closed. Reload the page to try again.");
@@ -511,14 +575,14 @@ const CloseView = {
     box.innerHTML = UI.card({
       title: this.esc(preview.label),
       actions: statusBadge(preview.status),
-      body: UI.facts([["Received not invoiced", UI.money(preview.grni_total)]]) +
+      body: UI.facts([["Received not invoiced", UI.money(preview.grni_total, true)]]) +
         UI.dataTable({
           label: "Close checklist", empty: "No blockers or warnings",
           columns: [{ key: "item", label: "Check" }, { key: "amount", label: "Amount", numeric: true },
             { key: "state", label: "State" }, { key: "actions", label: "", sort: false }],
           rows: [...blocking.map((words) => ({ words, blocked: true })), ...warnings].map((row, index) => ({
             key: index, values: { amount: row.amount },
-            cells: { item: this.esc(row.words), amount: UI.money(row.amount),
+            cells: { item: UI.tableText(UI.displayText(row.words)), amount: UI.money(row.amount, true),
               state: UI.statusChip(row.blocked ? "Blocker" : "Warning", row.blocked ? "blocked" : "waiting"),
               actions: row.link ? `<a class="btn btn-sm" href="${this.esc(row.link)}">Review</a>` : "" },
           })),
@@ -577,7 +641,7 @@ const CloseView = {
     if (!box) return;
     try {
       const payload = await API.getJSON(`/api/close/periods/${encodeURIComponent(period)}/grni`);
-      box.innerHTML = `<div class="card-head"><div><h2 class="card-title">Frozen Received Not Invoiced</h2><p class="card-sub">${UI.money(payload.total)}</p></div></div><div class="table-wrap"><table class="data-table"><thead><tr><th>Order line</th><th>Item</th><th>Not invoiced</th><th>GL account</th></tr></thead><tbody>${payload.lines.map((line) => `<tr><td><a class="doc-no" href="#/purchase-orders/${encodeURIComponent(line.po_no)}">${this.esc(line.po_no)}</a> / ${this.esc(line.line_no)}</td><td>${this.esc(line.item_code)}</td><td>${UI.money(line.value)}</td><td>${this.esc(line.gl_code)}</td></tr>`).join("")}</tbody></table></div>`;
+      box.innerHTML = `<div class="card-head"><div><h2 class="card-title">Frozen Received Not Invoiced</h2><p class="card-sub">${UI.money(payload.total, true)}</p></div></div><div class="table-wrap"><table class="data-table"><thead><tr><th>Order line</th><th>Item</th><th>Not invoiced</th><th>GL account</th></tr></thead><tbody>${payload.lines.map((line) => `<tr><td><a class="doc-no" href="#/purchase-orders/${encodeURIComponent(line.po_no)}">${this.esc(line.po_no)}</a> / ${this.esc(line.line_no)}</td><td>${UI.tableText(line.item_name || line.description || "Item")}${line.item_code ? ` <span class="doc-no cell-muted">${this.esc(line.item_code)}</span>` : ""}</td><td>${UI.money(line.value, true)}</td><td>${this.esc(line.gl_code)}</td></tr>`).join("")}</tbody></table></div>`;
     } catch {
       box.innerHTML = UI.errorState({ title: "The frozen GRNI could not load", text: "Reload the page to try again." });
     }
@@ -775,23 +839,21 @@ const CloseView = {
   async prices(body) {
     // The tab and its two cards stay for every role; the measures need price.view.
     if (!Auth.can("price.view")) {
-      body.innerHTML = `<section class="card" style="margin-bottom:var(--space-3);"><div class="card-head"><div><h2 class="card-title">Price Variance and Savings</h2></div></div>
-        <div class="card-body">${this.withheld("Price measures are not shown to your role: buying and close roles can read each measure separately.")}</div></section>
-        <section class="card" style="margin-top:var(--space-3);"><div class="card-head"><div><h2 class="card-title">Standard Price Versions</h2></div></div>
-        <div class="card-body">${this.withheld("Only a buying person reads standard prices and proposes a new one for a second person to approve.")}</div></section>`;
+      body.innerHTML = UI.emptyState({ title: "Price reporting access required", compact: true });
       return;
     }
     await this.loadVendors();
     if (!document.body.contains(body)) return;
     body.innerHTML = `<form id="measureFilters" class="form-grid">
-      <label>From<input id="measureFrom" name="from" type="date"></label><label>To<input id="measureTo" name="to" type="date"></label>
-      <label>Item<input id="measureItem" name="item" type="search" autocomplete="off"></label>
+      ${FinanceDisplay.dateField({ label: "From", id: "measureFrom", name: "from", optional: true })}
+      ${FinanceDisplay.dateField({ label: "To", id: "measureTo", name: "to", optional: true })}
+      <label class="field">Item<input id="measureItem" name="item" type="search" autocomplete="off"></label>
       ${UI.filterSelect({ label: "Supplier", name: "supplier", options: [["", "All suppliers"], ...(this.vendors || []).map((row) => [row.code || row.id, row.name || row.legal_name || row.code])], value: "" })}
       </form>
       <div id="measureSummary"></div><div id="measureBody"></div>
       <details class="card"><summary class="btn">Standard prices</summary><div class="card-body">
         ${Auth.can("price.standard") ? UI.decisionBar({
-          fields: `<label class="field">Item code<input id="stdItem" autocomplete="off"></label><label class="field">Price<input id="stdPrice" inputmode="decimal"></label><label class="field">Effective from<input id="stdFrom" type="date"></label><label class="field">Reason<input id="stdReason" autocomplete="off"></label>`,
+          fields: `<label class="field">Item code<input id="stdItem" autocomplete="off"></label><label class="field">Price<input id="stdPrice" inputmode="decimal"></label>${FinanceDisplay.dateField({ label: "Effective from", id: "stdFrom" })}<label class="field">Reason<input id="stdReason" autocomplete="off"></label>`,
           actions: `<button type="button" class="btn" id="stdGo">Propose a new price</button>`,
           label: "Propose a standard price",
         }) : `<p class="cell-muted">Read only.</p>`}
@@ -800,10 +862,14 @@ const CloseView = {
     UI.bindFilters(form, {
       panel: body.querySelector("#measureBody"),
       read: () => {
-        const values = Object.fromEntries(new FormData(form));
-        const valid = !values.from || !values.to || values.from <= values.to;
-        UI.fieldError(form.elements.to, valid ? "" : "Choose a date on or after the start date.");
-        return valid ? values : null;
+        const from = FinanceDisplay.readDate(form.elements.from);
+        const to = FinanceDisplay.readDate(form.elements.to);
+        if (from === null || to === null) return null;
+        if (from && to && from > to) {
+          UI.fieldError(form.elements.to, "Choose a date on or after the start date.");
+          return null;
+        }
+        return form.checkValidity() ? { ...Object.fromEntries(new FormData(form)), from, to } : null;
       },
       onChange: (_, { isCurrent }) => this.loadMeasures(isCurrent),
     });
@@ -818,8 +884,8 @@ const CloseView = {
     if (!summary || !body) return;
     if (!summary.firstElementChild) summary.innerHTML = UI.loadingState(3, "Loading price measures");
     const query = new URLSearchParams();
-    const from = document.getElementById("measureFrom").value;
-    const to = document.getElementById("measureTo").value;
+    const from = UI.filterDate(document.getElementById("measureFrom").value);
+    const to = UI.filterDate(document.getElementById("measureTo").value);
     const item = document.getElementById("measureItem").value.trim();
     const supplier = document.getElementById("measureFilters").elements.supplier.value.trim();
     if (from) query.set("from", from);
@@ -829,7 +895,10 @@ const CloseView = {
     try {
       const payload = await API.getJSON(`/api/prices/measures${query.toString() ? `?${query}` : ""}`);
       if (!body.isConnected || !isCurrent()) return;
+      const itemNames = await this.measureItemNames(payload);
+      if (!body.isConnected || !isCurrent()) return;
       this.measures = payload;
+      this.measureNames = itemNames;
       const entries = Object.entries(payload);
       const choose = (key) => {
         this.measureKey = key;
@@ -838,7 +907,7 @@ const CloseView = {
       };
       summary.innerHTML = entries.length ? this.tiles(entries.map(([key, value], index) => ({
         label: value.label,
-        value: UI.money(value.total),
+        value: UI.wholeMoney(value.total),
         sub: plural(value.rows.length, "line"),
         filter: key,
         active: index === 0,
@@ -850,6 +919,29 @@ const CloseView = {
     } catch {
       if (body.isConnected && isCurrent()) summary.innerHTML = UI.errorState({ title: "Price measures could not load", text: "Reload the page to try again." });
     }
+  },
+
+  async measureItemNames(measures) {
+    const names = new Map();
+    const codes = [...new Set(Object.values(measures).flatMap((measure) =>
+      measure.rows.filter((row) => row.item_code && !row.item_name && !row.description).map((row) => row.item_code)))];
+    const needed = new Set(codes);
+    for (let page = 1; needed.size && Auth.can("master.view"); page += 1) {
+      const result = await API.getJSON(`/api/masters/items?size=200&page=${page}`).catch(() => null);
+      if (!result?.items?.length) break;
+      for (const item of result.items) {
+        if (needed.delete(item.code)) names.set(item.code, item.name);
+      }
+      if (page * result.size >= result.total || result.items.length < 200) break;
+    }
+    const missing = [...needed];
+    for (let index = 0; index < missing.length; index += 8) {
+      await Promise.all(missing.slice(index, index + 8).map(async (code) => {
+        const result = await API.getJSON(`/api/items/${encodeURIComponent(code)}/prices`).catch(() => null);
+        if (result?.item?.name) names.set(code, result.item.name);
+      }));
+    }
+    return names;
   },
 
   measureReference(row) {
@@ -880,22 +972,22 @@ const CloseView = {
     const amount = [{ key: "qty", label: "Quantity", numeric: true }, { key: "unit_price", label: "Unit price", numeric: true },
       { key: "reference_price", label: "Reference price", numeric: true }, { key: "amount", label: "Amount", numeric: true }];
     box.innerHTML = UI.card({
-      title: this.esc(measure.label), actions: UI.money(measure.total),
+      title: this.esc(measure.label), actions: UI.money(measure.total, true),
       body: UI.dataTable({
         label: measure.label, minWidth: 965, empty: "No lines match these filters",
         columns: [{ key: "date", label: "Date" }, { key: "item", label: "Item" }, { key: "supplier", label: "Supplier" },
           { key: "order", label: "Order" }, ...amount, { key: "reference", label: "Reference" }],
         rows: measure.rows.map((row, index) => {
           const supplier = row.supplier_name || names.get(row.supplier_code);
-          const item = row.item_name || row.description;
+          const item = row.item_name || row.description || this.measureNames?.get(row.item_code);
           return {
             key: index, values: { ...row, date: row.on_date },
             cells: { date: UI.date(row.on_date),
-              item: UI.tableText(item || row.item_code, item ? "" : "doc-no"),
-              supplier: UI.tableText(supplier || row.supplier_code, supplier ? "" : "doc-no"),
+              item: UI.tableText(item || "Item") + (!item && row.item_code ? ` <span class="doc-no cell-muted">${this.esc(row.item_code)}</span>` : ""),
+              supplier: UI.tableText(supplier || (row.supplier_code ? "Supplier" : "—")),
               order: row.po_no ? `<a class="doc-no" href="#/purchase-orders/${encodeURIComponent(row.po_no)}">${this.esc(row.po_no)}</a>` : "—",
-              qty: this.esc(formatQty(row.qty)), unit_price: this.money(row.unit_price),
-              reference_price: this.money(row.reference_price), reference: this.measureReference(row), amount: UI.money(row.amount) },
+              qty: this.esc(formatQty(row.qty)), unit_price: UI.wholeMoney(row.unit_price),
+              reference_price: UI.wholeMoney(row.reference_price), reference: this.measureReference(row), amount: UI.wholeMoney(row.amount) },
           };
         }),
       }),
@@ -906,12 +998,15 @@ const CloseView = {
   async proposeStandard() {
     const item = document.getElementById("stdItem").value.trim();
     const button = document.getElementById("stdGo");
+    const field = document.getElementById("stdFrom");
+    const date = FinanceDisplay.readDate(field);
+    if (!date) { field.reportValidity(); return; }
     button.disabled = true;
     try {
       const result = await API.postJSON("/api/prices/standard", {
         item,
         price: document.getElementById("stdPrice").value.trim(),
-        effective_from: document.getElementById("stdFrom").value,
+        effective_from: date,
         reason: document.getElementById("stdReason").value.trim(),
       });
       if (!result.ok) {
@@ -940,7 +1035,7 @@ const CloseView = {
         { label: "Superseded", value: count("superseded"), filter: "superseded" },
         { label: "Rejected", value: count("rejected"), filter: "rejected" },
       ], "Filter standard price versions");
-      box.innerHTML = `${tiles}${this.filterStatus(rows.length, rows.length)}${rows.length ? `<div class="table-wrap" style="margin-top:var(--space-3);" data-filter-table><table class="data-table"><thead><tr><th>Version</th><th>Price</th><th>From</th><th>To</th><th>Status</th></tr></thead><tbody>${rows.map((row) => `<tr data-filter-row data-filter-primary data-filter-value="${this.esc(row.status)}"><td>${this.esc(row.version)}</td><td>${UI.money(row.price)}</td><td>${UI.date(row.effective_from)}</td><td>${row.effective_to ? UI.date(row.effective_to) : "—"}</td><td>${statusBadge(row.status)}</td></tr>`).join("")}</tbody></table></div><div data-filter-empty hidden>${UI.emptyState({ title: "No versions in this view", text: "Choose All versions to see the price history.", compact: true })}</div>` : UI.emptyState({ title: "No standard price versions for this item", text: "A proposed version appears here after it is sent for approval.", icon: "ti-coin", compact: true })}`;
+      box.innerHTML = `${tiles}${this.filterStatus(rows.length, rows.length)}${rows.length ? `<div class="table-wrap" style="margin-top:var(--space-3);" data-filter-table><table class="data-table"><thead><tr><th>Version</th><th>Price</th><th>From</th><th>To</th><th>Status</th></tr></thead><tbody>${rows.map((row) => `<tr data-filter-row data-filter-primary data-filter-value="${this.esc(row.status)}"><td>${this.esc(row.version)}</td><td>${UI.wholeMoney(row.price)}</td><td>${UI.date(row.effective_from)}</td><td>${row.effective_to ? UI.date(row.effective_to) : "—"}</td><td>${statusBadge(row.status)}</td></tr>`).join("")}</tbody></table></div><div data-filter-empty hidden>${UI.emptyState({ title: "No versions in this view", text: "Choose All versions to see the price history.", compact: true })}</div>` : UI.emptyState({ title: "No standard price versions for this item", text: "A proposed version appears here after it is sent for approval.", icon: "ti-coin", compact: true })}`;
       this.wireFilters(box);
     } catch {
       box.innerHTML = UI.errorState({ title: "Standard price versions could not load", text: "Check the item code and try again." });
