@@ -2,20 +2,19 @@
 (() => {
   const esc = escapeHtml;
   const roles = {
-    buyer: { title: "Purchasing Dashboard", job: "Buyer" },
-    plant_head: { title: "Approvals Dashboard", job: "Plant head" },
-    purchase_manager: { title: "Approvals Dashboard", job: "Purchase manager" },
-    director: { title: "Director Dashboard", job: "Director" },
+    buyer: { title: "Purchasing Dashboard" },
+    plant_head: { title: "Approvals Dashboard" },
+    purchase_manager: { title: "Approvals Dashboard" },
+    director: { title: "Director Dashboard" },
   };
   const periods = { 1: "Today", 7: "Last 7 days", 30: "Last 30 days" };
   const labels = {
-    auto: "Purchases needing attention", source: "Requisitions and stock to source", quote: "Quotes to check", follow: "Orders needing follow-up",
-    attention: "Purchases needing attention", reasons: "Open buying stops by reason", drafts: "Quotes to check", orders: "Orders needing follow-up",
-    requisitions: "Requisitions and stock to source", risk: "Open deliveries by due date", awaiting: "Decisions awaiting you", overdue: "Overdue decisions",
+    attention: "Purchases Needing Attention", drafts: "Quotes to Check", orders: "Orders to Follow Up",
+    requisitions: "Requisitions and Stock to Source", awaiting: "Decisions Awaiting You", overdue: "Overdue Decisions",
     urgent: "Urgent plant requests", inbox: "Approval Inbox", urgentList: "Plant requests by urgency", needBy: "Plant requests by need-by date",
     recent: "Recent decisions", flagged: "Commercial reviews", supplier: "Supplier reviews",
     flags: "Orders by review reason", flaggedList: "Commercial reviews", suppliers: "Supplier reviews",
-    value: "Order and award value awaiting you", delayed: "Delayed approval steps", gaps: "Approval routing gaps",
+    value: "Order and Award Value", delayed: "Delayed Approvals", gaps: "Approval Routing Gaps",
     issues: "Approval coverage", plantValue: "Order and award value by plant", pipeline: "Cross-plant pipeline",
   };
   const scrollPositions = new Map();
@@ -222,10 +221,10 @@
   }
 
   const buyerTiles = [
-    { key: "auto", queue: "attention", label: "Needs attention", symbol: "attention", title: "Open buying cases and RFQs awaiting send or award approval" },
-    { key: "source", queue: "requisitions", label: "To source", symbol: "source", title: "Approved lines, live RFQ lines and low-stock item locations" },
-    { key: "quote", queue: "drafts", label: "Quotes to check", symbol: "quotes", title: "Reply drafts and latest entered quotes on RFQs that need review" },
-    { key: "follow", queue: "orders", label: "Order follow-up", symbol: "orders", title: "Orders to dispatch, acknowledge, receive or resolve" },
+    { key: "auto", queue: "attention", label: "Needs Attention", symbol: "attention" },
+    { key: "source", queue: "requisitions", label: "To Source", symbol: "source", info: "Includes approved requisitions, open RFQ lines and low-stock items." },
+    { key: "quote", queue: "drafts", label: "Quotes to Check", symbol: "quotes" },
+    { key: "follow", queue: "orders", label: "Orders to Follow Up", symbol: "orders" },
   ];
   const workFilters = [["all", "All"], ["attention", "Attention"], ["drafts", "Quotes"], ["orders", "Orders"]];
   const buyerGrid = [...buyerTiles.map(({ key }) => [key, 3]), ["work", 12], ["reasons", 6], ["risk", 6], ["requisitions", 12]];
@@ -241,9 +240,9 @@
     const dueSoon = remaining != null && remaining <= 2;
     const waited = row.ageDays ?? (row.since ? Math.max(0, -daysFrom(ctx.today, dayKey(row.since))) : null);
     const time = due ? (overdue ? "Overdue" : remaining === 0 ? "Due today" :
-      (row.cutoff ? "Cutoff " : "Due ") + formatDate(due)) :
+      (row.cutoff ? "Cutoff " : "Due ") + DashKit.date(due)) :
       overdue ? "Overdue" : waited == null ? "" : waited === 0 ? "Today" : plural(waited, row.ageDays == null ? "day" : "working day");
-    return { ...row, time, timeTitle: due ? (row.cutoff ? "Cutoff " : "Due ") + formatDate(due) +
+    return { ...row, time, timeTitle: due ? (row.cutoff ? "Cutoff " : "Due ") + DashKit.date(due) +
       (waited > 0 ? " · Waiting " + plural(waited, row.ageDays == null ? "day" : "working day") : "") : time,
       timeTone: overdue ? "danger" : dueSoon ? "warning" : "neutral", waited: waited ?? -1,
       urgency: overdue ? 0 : dueSoon ? 1 : row.tone === "danger" || row.tone === "warning" ? 2 : 3 };
@@ -287,10 +286,10 @@
     const select = (label, name, choices, value) => `<label>${label}<select name="${name}">${choices.map(([key, text]) =>
       `<option value="${esc(key)}"${String(key) === String(value) ? " selected" : ""}>${esc(text)}</option>`).join("")}</select></label>`;
     const plant = ctx.locations.length > 1 ? select("Plant", "plant",
-      [["", "All assigned plants"], ...ctx.locations.map((location) => [location, location])], ctx.plant) : "";
+      [["", "All assigned plants"], ...ctx.locations.map((location) => [location, location])], ctx.plant) :
+      ctx.plant ? `<span class="dash-context">${esc(ctx.plant)}</span>` : "";
     const job = jobs.length > 1 ? select("Work view", "workView", jobs.map((key) => [key, WorkViews.label(key)]), ctx.role) : "";
-    const scope = ctx.plant || (ctx.locations.length ? ctx.locations.join(" · ") : "Assigned procurement scope");
-    return `<header class="dash-header"><div><h1>${roles.buyer.title}</h1><p>Buyer · ${esc(scope)}<span data-buy-freshness></span></p></div>
+    return `<header class="dash-header"><h1>${roles.buyer.title}</h1>
       <form class="dash-header-form" data-buyer-filters>${plant}${job}${select("Period", "period", Object.entries(periods), ctx.period)}
       <button type="submit" class="dash-button">Apply</button></form></header>`;
   }
@@ -305,7 +304,7 @@
     const cards = Object.fromEntries(buyerTiles.map(({ key, queue, ...tile }, index) => {
       const { rows, error } = lists[queue];
       return [key, DashKit.tile({ ...tile, ...history[key], tint: index + 1, href: drill(ctx, queue),
-        value: rows.length || (error ? null : 0), note: error ? (rows.length ? "Some records could not load" : "Unable to load") : "" })];
+        value: rows.length || (error ? null : 0), status: error ? (rows.length ? "Partial results" : "Unable to load") : "" })];
     }));
     cards.work = DashKit.section({ title: "Needs you now", emphasis: true,
       controls: DashKit.filters({ label: "Filter work", items: workFilters.map(([key, label]) => ({
@@ -315,18 +314,14 @@
     const reasonLabels = new Map(lists.attention.rows.map((row) => [row.key, row.badge]));
     const reasons = groups(ctx, lists.attention.rows, "attention", (row) => [row.key])
       .map((point) => ({ ...point, fullLabel: point.label, label: reasonLabels.get(point.label) }));
-    const leadReason = reasons[0];
-    cards.reasons = DashKit.chart({ title: "Open buying stops by reason",
-      description: leadReason ? `${leadReason.label} accounts for ${plural(leadReason.size, "open case")}.` : "",
+    cards.reasons = DashKit.chart({ title: "Open Buying Stops by Reason",
       points: reasons, axis: "Open cases", error: lists.attention.error, empty: "No open buying stops." });
     const dueTones = ["danger", "warning", "success", "neutral"];
     const dates = lists.orders.error && !deliveries.length ? [] : dateSeries(ctx, deliveries, "orders", (row) => row.due)
       .map((point, index) => ({ ...point, tone: dueTones[index] }));
-    const overdue = dates[0]?.size;
-    cards.risk = DashKit.chart({ title: "Open deliveries by due date",
-      description: overdue ? `${plural(overdue, "order")} past the earliest open delivery date.` : "Each order counts under its earliest open delivery date.",
+    cards.risk = DashKit.chart({ title: "Open Deliveries by Due Date", info: "Uses each order’s earliest outstanding delivery date.",
       orientation: "column", points: dates, axis: "Open orders", error: lists.orders.error });
-    cards.requisitions = DashKit.section({ title: labels.requisitions, description: "Approved lines, live quotation requests and low-stock items.",
+    cards.requisitions = DashKit.section({ title: labels.requisitions,
       body: DashKit.workList({ ...lists.requisitions, rows: lists.requisitions.rows.map((row) => buyerRow(ctx, row)),
         limit: 5, viewAllHref: drill(ctx, "requisitions"), empty: "No requisitions or stock need sourcing." }) });
     return cards;
@@ -337,12 +332,12 @@
     const list = queue === "work" ? work[active] : Object.hasOwn(lists, queue) ? lists[queue] : null;
     const rows = (list?.rows || []).filter((row) => !list.filter || !filter || list.filter(row, filter));
     const title = queue === "work" ? "Needs you now" : labels[queue] || "Work list";
-    const description = queue === "work" ? workFilters.find(([key]) => key === active)?.[1] : filter;
-    return DashKit.section({ title, description, controls: link(drill(ctx, "", { work: active }), "Back to dashboard", "dash-text-link"),
+    const context = queue === "work" ? workFilters.find(([key]) => key === active)?.[1] : filter;
+    return DashKit.section({ title, context, controls: link(drill(ctx, "", { work: active }), "Back to dashboard", "dash-text-link"),
       body: DashKit.workList({ rows: rows.map((row) => buyerRow(ctx, row)), error: list?.error }) });
   }
 
-  async function renderBuyer(host, ctx, loaded, place) {
+  async function renderBuyer(host, ctx, place) {
     const { params } = ctx;
     const slots = params.queue ? [["drill", 12]] : buyerGrid;
     host.classList.add("dash-kit");
@@ -366,8 +361,6 @@
       const work = buyerWork(ctx, model.lists);
       const cards = params.queue ? { drill: buyerDrill(ctx, model.lists, work, active) } : buyerCards(ctx, model, work, active);
       grid.querySelectorAll("[data-buy-cell]").forEach((cell) => { cell.innerHTML = cards[cell.dataset.buyCell]; });
-      const freshness = host.querySelector("[data-buy-freshness]");
-      freshness.textContent = loaded() ? " · Data last updated " + formatDate(ctx.today) : "";
       host.onclick = (event) => {
         const filter = event.target.closest("[data-dash-filter]");
         if (filter) {
@@ -475,13 +468,13 @@
   }
 
   function approvalRow(ctx, row, options = {}) {
-    const amount = row.amount == null ? "" : [money(row.amount), row.basis].filter(Boolean).join(" ");
+    const amount = row.amount != null || row.basis ? money(row.amount) : "";
     const shown = buyerRow(ctx, { ...row, record: row.record + version(row.version), ageDays: row.age, due: row.due || row.needBy,
       item: row.item || row.plant, badge: row.kind, tone: row.overdue ? "danger" : "info",
-      reason: [row.reason, amount].filter(Boolean).map(tidyMoney).join(" · "),
+      amount, amountTitle: row.basis, reason: row.reason,
       owner: row.owner || (row.request || row.order || row.award ? ctx.me?.display_name : ""), action: "Review decision", ...options });
     if (row.needBy && shown.due === row.needBy && shown.due !== row.due) {
-      shown.time = shown.time === "Overdue" ? "Past need-by" : "Need by " + formatDate(row.needBy);
+      shown.time = shown.time === "Overdue" ? "Past need-by" : "Need by " + DashKit.date(row.needBy);
       shown.timeTitle = shown.timeTitle.replace(/^Due /, "Need by ");
     }
     return shown;
@@ -508,36 +501,34 @@
         const add = (outcome, at, name, id) => rows.push({ id: doc.id + ":" + id, at, href: linkTo(route, { id: doc.id }),
           record: doc.id + version(doc.version), item: label, badge: decisionOutcomes[outcome],
           tone: outcome === "rejected" ? "danger" : outcome === "returned" ? "info" : "success",
-          reason: doc.ship_to || label, owner: name, time: topbarWhen(at), action: "View decision" });
+          reason: doc.ship_to || label, owner: name, time: DashKit.dateTime(at), action: "View decision" });
         for (const step of doc.approval.steps.filter((row) => recent(row.acted_at) && Object.hasOwn(decisionOutcomes, row.status))) {
           add(step.status, step.acted_at, step.stand_in || step.name, step.step);
         }
         for (const close of recentCloses(doc)) {
           const ownName = close.decided_by === String(ctx.me.user_id) ? ctx.me.display_name : "";
-          add(close.status, close.decided_at, names.get(close.approver) || ownName || close.approver, "close:" + close.id);
+          add(close.status, close.decided_at, names.get(close.approver) || ownName, "close:" + close.id);
         }
       }
     }
     rows.sort((a, b) => Date.parse(b.at) - Date.parse(a.at) || byId(a, b));
     return { rows,
-      error: requests.error || orders.error || reqs.error || pos.error, empty: "No completed purchasing approvals in this period",
-      note: ctx.role === "plant_head" ? "Latest requisition approval steps at your plants." :
-        "Latest requisition and PO approval steps in this scope, including short closes.",
+      error: requests.error || orders.error || reqs.error || pos.error, empty: "No recent decisions",
     };
   }
 
-  function figure(ctx, key, value, queue, title, error, filter) {
-    return { key, label: labels[key], value, title, href: drill(ctx, queue, { filter }),
-      note: error ? (value == null ? "Unable to load" : "Some records could not load") : "" };
+  function figure(ctx, key, value, queue, error, { filter, info } = {}) {
+    return { key, label: labels[key], value, info, href: drill(ctx, queue, { filter }),
+      status: error ? (value == null ? "Unable to load" : "Partial results") : "" };
   }
 
-  function countFigure(ctx, key, rows, queue, title, error, filter) {
-    return figure(ctx, key, rows.length || (error ? null : 0), queue, title, error, filter);
+  function countFigure(ctx, key, rows, queue, error, options) {
+    return figure(ctx, key, rows.length || (error ? null : 0), queue, error, options);
   }
 
   function decisionChart(ctx, rows, error) {
     const points = groups(ctx, rows, "inbox", (row) => [row.kind]);
-    return DashKit.chart({ title: "Decisions by type", description: "The largest groups in your decision queue.",
+    return DashKit.chart({ title: "Decisions by Type",
       axis: "Decisions", points, error, empty: "No decisions are waiting for you" });
   }
 
@@ -545,17 +536,17 @@
     const latest = shift(ctx.today, 7);
     const requests = queue.rows.filter((row) => row.request).sort((a, b) => dated(a.needBy, b.needBy) || byId(a, b));
     const urgent = (row) => row.needBy && row.needBy <= latest;
-    model.tiles.push(countFigure(ctx, "overdue", queue.rows.filter((row) => row.overdue), "inbox",
-      "Open approval reminders marked overdue", queue.reminderError || queue.decisionError, "overdue"),
-    countFigure(ctx, "urgent", requests.filter(urgent), "urgentList",
-      "Your pending requests due by " + formatDate(latest), queue.requestError, "urgent"));
+    model.tiles.push(countFigure(ctx, "overdue", queue.rows.filter((row) => row.overdue), "inbox", queue.reminderError || queue.decisionError,
+      { filter: "overdue" }),
+    countFigure(ctx, "urgent", requests.filter(urgent), "urgentList", queue.requestError,
+      { filter: "urgent", info: "Includes overdue requests and requests due within 7 days." }));
     model.lists.urgentList = { rows: requests.map((row) => approvalRow(ctx, row, {
-      due: row.needBy, badge: row.doc?.priority || "Request", reason: row.doc?.requested_by || row.reason, action: "Review request",
-    })), error: queue.requestError, note: "Pending requests assigned to you, earliest need-by first.",
+      due: row.needBy, badge: row.doc?.priority || "Request", reason: DashKit.person(row.doc?.requested_by) || row.reason, action: "Review request",
+    })), error: queue.requestError,
       filter: (row, params) => !params.filter || (params.filter === "urgent" ? urgent(row) : dateBucket(row.needBy, ctx.today) === params.filter),
       filterLabel: (params) => params.filter === "urgent" ? "Due within 7 days or overdue" : params.filter };
     const tones = ["danger", "info", "success", "neutral"];
-    model.charts.push(DashKit.chart({ title: labels.needBy, description: "Use need-by dates to identify requests that may affect plant work.",
+    model.charts.push(DashKit.chart({ title: labels.needBy,
       orientation: "column", axis: "Pending requisitions", error: queue.requestError,
       points: queue.requestError && !requests.length ? [] : dateSeries(ctx, requests, "urgentList", (row) => row.needBy)
         .map((point, index) => ({ ...point, tone: tones[index] })) }), decisionChart(ctx, queue.rows, queue.error));
@@ -579,7 +570,7 @@
       if (!reasons.length) reasons.push("PO approval");
       return approvalRow(ctx, row, { reasons, item: doc.supplier, badge: reasons[0],
         tone: doc.hold_reason ? "danger" : reasons[0] === "PO approval" ? "info" : "warning",
-        reason: [tidyMoney(doc.hold_reason || reasons.join(" · ")), money(doc.taxable) + " before GST"].join(" · "),
+        reason: doc.hold_reason || reasons.join(" · "), amount: money(doc.taxable), amountTitle: "Value before GST",
         owner: row.owner || doc.waiting_for, action: "Open review" });
     });
     const commercial = queue.rows.filter((row) => commercialKinds.has(row.key)).map((row) =>
@@ -596,9 +587,9 @@
     }
     const error = queue.orderError || controls.find((result) => result.error)?.error;
     const supplierError = vendors.error || queue.decisionError;
-    model.tiles.push(countFigure(ctx, "flagged", reviews, "flaggedList", "Pending PO approvals and commercial proposals in your inbox", error),
-      countFigure(ctx, "supplier", supplier, "suppliers", "Supplier proposals and suppliers still in onboarding", supplierError));
-    model.lists.flaggedList = { rows: reviews, error, note: "Order values are before GST. Proposal values use the amount on the decision record.",
+    model.tiles.push(countFigure(ctx, "flagged", reviews, "flaggedList", error),
+      countFigure(ctx, "supplier", supplier, "suppliers", supplierError));
+    model.lists.flaggedList = { rows: reviews, error,
       filter: (row, params) => !params.filter || row.reasons.includes(params.filter) };
     model.lists.suppliers = { rows: supplier, error: supplierError };
     const other = new Set([...reviews, ...supplier].map((row) => row.id));
@@ -607,7 +598,7 @@
     model.workError ||= error || supplierError;
     model.workGroups.push(["commercial", "Commercial", reviews], ["suppliers", "Suppliers", supplier], ["other", "Other decisions", remaining]);
     const orderFlags = flags.length ? flags : commercial;
-    model.charts.push(DashKit.chart({ title: labels.flags, description: "See which commercial checks are holding up approvals.",
+    model.charts.push(DashKit.chart({ title: labels.flags,
       axis: flags.length ? "Pending orders" : "Commercial proposals", points: groups(ctx, orderFlags, "flaggedList", (row) => row.reasons), error }),
     decisionChart(ctx, queue.rows, queue.error));
     model.support.push("suppliers");
@@ -616,30 +607,30 @@
   function directorModel(ctx, model, queue, coverage, tower) {
     const buying = queue.rows.filter((row) => row.order || row.award).map((row) =>
       approvalRow(ctx, row, { value: paise(row.amount), item: row.plant || "Unassigned" }));
-    const total = buying.reduce((sum, row) => sum + (row.value ?? 0n), 0n);
+    const total = buying.reduce((sum, row) => row.value == null ? sum : (sum ?? 0n) + row.value, buying.length ? null : 0n);
     const byPlant = new Map();
     for (const row of buying) {
       const plant = row.plant || "Unassigned";
-      byPlant.set(plant, (byPlant.get(plant) || 0n) + (row.value ?? 0n));
+      const value = byPlant.get(plant) ?? null;
+      byPlant.set(plant, row.value == null ? value : (value ?? 0n) + row.value);
     }
     const orderError = queue.orderError || queue.awardError;
     model.tiles.push(figure(ctx, "value", buying.length || !orderError ? AutomatedReportView.money(total) : null,
-      "plantValue", "Pending order and award approval values, including GST", orderError));
+      "plantValue", orderError, { info: "Includes GST." }));
     model.lists.plantValue = { rows: buying, filter: (row, params) => !params.filter || (row.plant || "Unassigned") === params.filter,
       error: orderError };
     const issues = coverage.rows.map((row) => buyerRow(ctx, { ...row, id: row.kind + ":" + row.ref, href: row.link,
       record: row.ref, item: row.plant, ageDays: row.age_days, badge: row.status, reason: tidyMoney(row.reason),
       tone: row.routing ? "danger" : row.delayed ? "warning" : "info", action: "Open approval" }));
-    const issueFigure = (key, field, note) => countFigure(ctx, key, issues.filter((row) => row[field]), "issues", note, coverage.error, field);
-    model.tiles.push(issueFigure("delayed", "delayed", "Open requisitions with an approval reminder"),
-      issueFigure("gaps", "routing", "PO drafts held because nobody may approve"));
-    model.lists.issues = { rows: issues, error: coverage.error, note: "Open requisition and PO stages, including reminders and routing holds.",
+    const issueFigure = (key, filter) => countFigure(ctx, key, issues.filter((row) => row[filter]), "issues", coverage.error, { filter });
+    model.tiles.push(issueFigure("delayed", "delayed"), issueFigure("gaps", "routing"));
+    model.lists.issues = { rows: issues, error: coverage.error,
       filter: (row, params) => !params.filter || row[params.filter] === true };
-    model.charts.push(DashKit.chart({ title: labels.plantValue, description: "Compare the value awaiting your decision across plants.",
+    model.charts.push(DashKit.chart({ title: labels.plantValue,
       axis: "Value including GST (₹)", error: orderError, points: [...byPlant].map(([plant, value]) => ({
-        label: plant, size: Number(value) / 100, text: AutomatedReportView.money(value), href: drill(ctx, "plantValue", { filter: plant }),
+        label: plant, size: value == null ? null : Number(value) / 100, text: AutomatedReportView.money(value), href: drill(ctx, "plantValue", { filter: plant }),
       })) }),
-    DashKit.chart({ title: labels.pipeline, description: "See where open purchasing records are concentrated.",
+    DashKit.chart({ title: labels.pipeline,
       axis: "Open records", error: tower.error, points: (tower.data?.stages || []).map((stage) => ({
         label: stage.title, size: stage.count, href: linkTo("procurement-overview", { stage: stage.stage, plant: ctx.plant }),
       })) }));
@@ -669,9 +660,8 @@
     ctx.today = queue.today;
     const work = queue.rows.map((row) => approvalRow(ctx, row));
     const model = {
-      tiles: [countFigure(ctx, "awaiting", queue.rows, "inbox", "Current decisions and assigned bills", queue.error)],
+      tiles: [countFigure(ctx, "awaiting", queue.rows, "inbox", queue.error)],
       lists: { inbox: { rows: work, error: queue.error, empty: "No decisions are waiting for you",
-        note: "Waiting is in working days. Dates come from approval reminders or the scheduled bank run.",
         filter: (row, params) => !params.filter || (params.filter === "overdue" ? row.overdue : row.kind === params.filter) }, recent },
       charts: [], support: [], work, workError: queue.error, workGroups: [],
     };
@@ -681,7 +671,7 @@
     if (ctx.role !== "director") {
       const history = !recent.error && ctx.period >= 7 ? Array.from({ length: 7 }, (_, index) =>
         recent.rows.filter((row) => dayKey(row.at) === shift(ctx.today, index - 6)).length) : undefined;
-      model.tiles.push({ ...countFigure(ctx, "recent", recent.rows, "recent", "Completed purchasing decisions in this period", recent.error),
+      model.tiles.push({ ...countFigure(ctx, "recent", recent.rows, "recent", recent.error),
         key: "recentCount", history });
     }
     model.support.push("recent");
@@ -693,13 +683,12 @@
     const select = (label, name, values, selected) => `<label>${label}<select name="${name}">${values.map(([key, text]) =>
       `<option value="${esc(key)}"${String(key) === String(selected) ? " selected" : ""}>${esc(text)}</option>`).join("")}</select></label>`;
     const plant = ctx.locations.length > 1 ? select("Plant", "plant",
-      [["", "All assigned plants"], ...ctx.locations.map((location) => [location, location])], ctx.plant) : "";
+      [["", "All assigned plants"], ...ctx.locations.map((location) => [location, location])], ctx.plant) :
+      ctx.plant ? `<span class="dash-context">${esc(ctx.plant)}</span>` : "";
     const jobsField = jobs.length > 1 ? select("Work view", "workView", jobs.map((key) => [key, WorkViews.label(key)]), ctx.role) : "";
-    const scope = ctx.plant || (ctx.locations.length ? ctx.locations.join(" · ") :
-      ctx.role === "plant_head" ? "Assigned decisions" : ctx.role === "director" ? "All authorised plants" : "Assigned procurement scope");
     const overview = ctx.role === "purchase_manager" ? "" :
       link(linkTo("procurement-overview", { plant: ctx.plant }), "Procurement Overview", "dash-text-link");
-    return `<header class="dash-header"><div><h1>${esc(role.title)}</h1><p>${esc(role.job + " · " + scope)}<span data-buy-freshness></span></p>
+    return `<header class="dash-header"><div><h1>${esc(role.title)}</h1>
       ${overview}</div><form class="dash-header-form" data-approver-filters>${plant}${jobsField}
       ${select("Period", "period", Object.entries(periods), ctx.period)}<button type="submit" class="dash-button">Apply</button></form></header>`;
   }
@@ -718,12 +707,14 @@
     if (!list) return DashKit.section({ title: "Work list", body: DashKit.workList({ rows: [] }),
       controls: link(drill(ctx, ""), "Back to dashboard", "dash-text-link") });
     const rows = full && list.filter ? list.rows.filter((row) => list.filter(row, ctx.params)) : list.rows;
-    return DashKit.section({ title: labels[key], description: [list.note, full && (list.filterLabel?.(ctx.params) || ctx.params.filter)].filter(Boolean).join(" · "),
+    const filter = { routing: "Routing gaps", delayed: "Reminders", overdue: "Overdue" };
+    const context = full ? list.filterLabel?.(ctx.params) || filter[ctx.params.filter] || ctx.params.filter : "";
+    return DashKit.section({ title: labels[key], context,
       controls: full ? link(drill(ctx, ""), "Back to dashboard", "dash-text-link") : "",
       body: DashKit.workList({ ...list, rows, limit: full ? rows.length : 5, viewAllHref: full ? "" : drill(ctx, key) }) });
   }
 
-  async function renderApprover(host, ctx, loaded, place) {
+  async function renderApprover(host, ctx, place) {
     const { params } = ctx;
     const slot = (key, span, body) => `<div class="dash-slot" data-dash-span="${span}" data-buy-cell="${key}" style="--dash-span:${span}">${body}</div>`;
     host.classList.add("dash-kit");
@@ -755,7 +746,6 @@
         model.tiles.map(({ key, ...tile }, index) => slot(key, 3, DashKit.tile({ ...tile, tint: index + 1, symbol: icons[index] }))).join("") +
         slot("work", 12, work()) + model.charts.map((chart, index) => slot("chart-" + index, 6, chart)).join("") +
         model.support.map((key) => slot(key, 12, approverList(ctx, key, model.lists[key], false))).join("");
-      host.querySelector("[data-buy-freshness]").textContent = loaded() ? " · Data last updated " + formatDate(ctx.today) : "";
       host.onclick = (event) => {
         const filter = event.target.closest("[data-dash-filter]");
         if (filter) {
@@ -780,13 +770,9 @@
   async function render(host, context) {
     const params = typeof Router !== "undefined" ? Router.context?.params || {} : {};
     const period = Object.hasOwn(periods, params.period) ? Number(params.period) : 7;
-    let loaded = false;
     const requests = new Map();
     const read = (url) => {
-      if (!requests.has(url)) requests.set(url, context.api.getJSON(url).then((data) => {
-        loaded = true;
-        return data;
-      }));
+      if (!requests.has(url)) requests.set(url, context.api.getJSON(url));
       return requests.get(url);
     };
     const ctx = { ...context, params, period, read, today: businessToday() };
@@ -797,8 +783,8 @@
       await new Promise((resolve) => document.addEventListener("DOMContentLoaded", resolve, { once: true }));
       if (!host.isConnected) return;
     }
-    if (ctx.role === "buyer") return renderBuyer(host, ctx, () => loaded, place + "|" + (params.work || ""));
-    return renderApprover(host, ctx, () => loaded, place);
+    if (ctx.role === "buyer") return renderBuyer(host, ctx, place + "|" + (params.work || ""));
+    return renderApprover(host, ctx, place);
   }
 
   for (const [role, spec] of Object.entries(roles)) RoleDashboards.register(role, { title: spec.title, render });

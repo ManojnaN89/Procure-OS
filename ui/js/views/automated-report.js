@@ -129,18 +129,11 @@ const AutomatedReportView = (() => {
   }
 
   function paise(value) {
-    const parts = /^(-?)(\d+)(?:\.(\d{1,2}))?$/.exec(String(value));
-    if (!parts) return null;
-    const [, sign, whole, fraction = ""] = parts;
-    return BigInt(`${sign}${whole}${fraction.padEnd(2, "0")}`);
+    return DashKit.paise(value);
   }
 
   function money(value) {
-    if (value == null) return "—";
-    const absolute = value < 0n ? -value : value;
-    const whole = (absolute / 100n).toLocaleString(AppConfig.currencyLocale);
-    const fraction = String(absolute % 100n).padStart(2, "0");
-    return `${value < 0n ? "−" : ""}${AppConfig.currencySymbol}${whole}.${fraction}`;
+    return DashKit.inr(value);
   }
 
   function check(row, code) {
@@ -213,8 +206,8 @@ const AutomatedReportView = (() => {
         cursor = page.next_after_id;
       } while (!item && cursor != null);
       panel.innerHTML = item?.why
-        ? `<p class="cell-muted">${esc(tidyMoney(item.why))}</p>`
-        : `<p class="cell-muted">No AI explanation was recorded for this event.</p>`;
+        ? `<p class="cell-muted">${esc(DashKit.text(item.why))}</p>`
+        : `<p class="cell-muted">No explanation recorded.</p>`;
       panel.dataset.loaded = "true";
     } catch (error) {
       panel.innerHTML = issue(error, "AI evidence");
@@ -222,7 +215,7 @@ const AutomatedReportView = (() => {
   }
 
   function why(row) {
-    return `<button type="button" class="btn btn-sm" data-case="${esc(row.case_key)}" data-action="${esc(row.action)}"
+    return `<button type="button" class="dash-button" data-case="${esc(row.case_key)}" data-action="${esc(row.action)}"
       data-at="${esc(row.occurred_at)}" data-ref="${esc(row.subject_ref)}" aria-expanded="false">Why?</button><div hidden></div>`;
   }
 
@@ -239,14 +232,14 @@ const AutomatedReportView = (() => {
     return target ? "#/" + target + "/" + encodeURIComponent(row.subject_ref) : "";
   }
 
-  function loggedRow(row, trial) {
+  function loggedRow(row, trial, me) {
     return { record: row.subject_ref + (row.subject_type === "po" && row.subject_version ? " · v" + row.subject_version : ""),
       href: subjectHref(row), item: [actions[row.action], row.location_code].filter(Boolean).join(" · "),
       badge: trial ? "Would stop" : "Logged stop", tone: "info", at: row.occurred_at, priority: 3,
-      reason: [tidyMoney(row.reason_text), row.next_action?.label, row.policy_revision == null ? "" : "Policy v" + row.policy_revision]
+      reason: [row.reason_text, row.next_action?.label, row.policy_revision == null ? "" : "Policy v" + row.policy_revision]
         .filter(Boolean).join(" · "), age: -1,
-      owner: row.assignee_id ? "Login " + row.assignee_id + " at stop" : "", time: topbarWhen(row.occurred_at),
-      timeTitle: "First stop " + topbarWhen(row.firstAt) + " · Last stop " + topbarWhen(row.occurred_at), action: "Open record" };
+      owner: row.assignee_id != null && String(row.assignee_id) === String(me?.user_id) ? me.display_name : "", time: DashKit.dateTime(row.occurred_at),
+      timeTitle: "First stop " + DashKit.dateTime(row.firstAt) + " · Last stop " + DashKit.dateTime(row.occurred_at), action: "Open record" };
   }
 
   function currentRow(row, today) {
@@ -258,23 +251,23 @@ const AutomatedReportView = (() => {
     return { record: row.ref, item: row.kind_title,
       href: row.link.startsWith("#/") ? row.link : "#/exceptions", badge: overdue ? "Overdue" : "Open handoff",
       tone: overdue ? "danger" : "info", priority: overdue ? 0 : soon ? 1 : 2, age: age ?? -1, at: row.since,
-      reason: [tidyMoney(row.reason), row.next_step].filter(Boolean).join(" · "), owner: row.case?.assignee_name || row.owner,
-      time: overdue ? "Overdue" : due ? formatDate(due) : age == null ? "" : plural(age, "working day"),
-      timeTone: overdue ? "danger" : soon ? "warning" : "neutral", timeTitle: due ? "Due " + formatDate(due) : "",
+      reason: [row.reason, row.next_step].filter(Boolean).join(" · "), owner: row.case?.assignee_name || row.owner,
+      time: overdue ? "Overdue" : due ? DashKit.date(due) : age == null ? "" : plural(age, "working day"),
+      timeTone: overdue ? "danger" : soon ? "warning" : "neutral", timeTitle: due ? "Due " + DashKit.date(due) : "",
       action: "Review handoff" };
   }
 
   function purchaseRow(row) {
-    const dispatch = row.event ? "Autopilot sent " + formatDate(dayKey(row.event.occurred_at)) :
-      row.doc.touchless && row.doc.sent_at ? "Touchless order sent " + formatDate(dayKey(row.doc.sent_at)) :
-        row.doc.sent_at ? "Sent " + formatDate(dayKey(row.doc.sent_at)) : row.doc.status.replaceAll("_", " ");
+    const dispatch = row.event ? "Autopilot sent " + DashKit.date(dayKey(row.event.occurred_at)) :
+      row.doc.touchless && row.doc.sent_at ? "Touchless order sent " + DashKit.date(dayKey(row.doc.sent_at)) :
+        row.doc.sent_at ? "Sent " + DashKit.date(dayKey(row.doc.sent_at)) : row.doc.status.replaceAll("_", " ");
     return { record: row.subject_ref + (row.subject_version ? " · v" + row.subject_version : ""), href: subjectHref(row),
       item: row.doc.supplier, badge: dispatch, tone: row.doc.sent_at ? "success" : "info",
       reason: [row.doc.request_no || row.doc.rfq_no, row.location_code, row.source.map((value) => value.replaceAll("_", " ")).join(", ")]
         .filter(Boolean).join(" · "), time: money(row.taxablePaise), timeTitle: "Value before GST", action: "View order" };
   }
 
-  function reportHeader(filters, locations, facts, modeEntries, lastEvent, policies, reportLink) {
+  function reportHeader(filters, locations, facts, modeEntries, reportLink) {
     const select = (name, label, values, words = (value) => value) => {
       const selected = filters[name];
       const options = [...new Set([...values, selected].filter(Boolean).map(String))].sort();
@@ -282,7 +275,6 @@ const AutomatedReportView = (() => {
         `<option value="${esc(value)}"${value === selected ? " selected" : ""}>${esc(words(value))}</option>`).join("")}</select></label>`;
     };
     const words = (value) => value.replaceAll("_", " ");
-    const scope = filters.unassigned ? "Unassigned plant" : filters.plant || (locations.length ? "Assigned plants" : "All plants");
     const modeLinks = modes.map((name) => {
       const mode = name.toLowerCase();
       return link(reportLink("purchases", { mode, mine: "", reason: "", view: "", work: "", days: "", action: "" }), name,
@@ -302,12 +294,8 @@ const AutomatedReportView = (() => {
         .map(stopReason).concat((facts?.current || []).map((row) => row.kind)), words)}
       </div></details></form>`;
     return `<header class="dash-header"><div><h1>Automated Purchasing Report</h1>
-      <p>${esc(scope)}${facts || lastEvent ? " · Data last updated " + esc(formatDate(businessToday())) : ""}</p>
-      <p>${esc(formatDate(filters.from))} – ${esc(formatDate(filters.to))}${lastEvent ? " · Latest logged event " + esc(topbarWhen(lastEvent)) : ""}
-      ${policies.length ? " · Policy versions " + esc(policies.join(", ")) : ""}</p>
       <nav class="dash-filters" aria-label="Report mode">${modeLinks}</nav>
-      ${filters.mine || filters.reason ? `<p>${filters.mine ? "Your stops only. " : ""}${filters.reason ? "Reason · " + esc(words(filters.reason)) : ""}
-        ${link(reportLink("stops", { mine: "", reason: "" }), "Clear stop filters")}</p>` : ""}</div>${form}</header>`;
+      ${filters.mine || filters.reason ? link(reportLink("stops", { mine: "", reason: "" }), "Clear stop filters") : ""}</div>${form}</header>`;
   }
 
   const durationBands = [
@@ -358,41 +346,38 @@ const AutomatedReportView = (() => {
     const current = (facts?.current || []).filter((row) => (!filters.mine || row.mine) && (!filters.reason || row.kind === filters.reason));
     const durations = purchases.filter((row) => row.days != null);
     const average = durations.length ? (durations.reduce((sum, row) => sum + row.days, 0) / durations.length).toFixed(1) : null;
-    const policies = [...new Set([...purchases.map((row) => row.event?.policy_revision), ...purchasingStops.map((row) => row.policy_revision)])]
-      .filter((value) => value != null);
     const plants = countByPlant(purchases);
     const missing = plants.reduce((sum, plant) => sum + plant.missing, 0);
     const value = plants.reduce((sum, plant) => sum + plant.value, 0n);
     const link = (tab, extras = {}) => href({ ...filters, tab, ...extras });
     const trialAllowed = trial ? entries.filter((row) => inScope(row) && row.decision === "trial" && row.evidence?.would_outcome === "allow") : [];
     const orderError = facts?.ordersError || (filters.policy ? logError : null);
-    const loadFailed = "Load failed";
-    const observed = average != null ? average + " days" : orderError || facts?.timeError ? loadFailed : "0 linked orders";
+    const valueKnown = !purchases.length ? !orderError : missing < purchases.length;
+    const observed = average != null ? "Average " + average + " days" : "";
     const liveTiles = [
-      { label: "Purchasing Workflow Orders", value: orderError && !purchases.length ? loadFailed : purchases.length,
-        title: "Orders linked to requisitions or quotations", href: link("purchases", { view: "purchases" }),
+      { label: "Purchase Orders", value: orderError && !purchases.length ? null : purchases.length,
+        status: orderError ? "Unable to load" : "", href: link("purchases", { view: "purchases" }),
         history: observedWeek(purchases, (row) => dayKey(row.createdAt), filters, orderError) },
-      { label: "Purchasing Workflow Value", value: orderError && !purchases.length ? loadFailed : money(value),
-        title: "Before GST · Current order versions", note: missing ? plural(missing, "order") + " without value" : "",
+      { label: "Order Value", value: valueKnown ? money(value) : null, info: "Current order versions, before GST.",
+        status: missing ? "Missing order values" : orderError ? "Unable to load" : "",
         href: link("time", { view: "plants" }) },
-      { label: "Logged purchasing stops", value: logError ? loadFailed : purchasingStops.length,
-        title: "Distinct logged case, action and version in the period", href: link("stops", { work: "logged", view: "work" }),
+      { label: "Logged Stops", value: logError ? null : purchasingStops.length,
+        status: logError ? "Unable to load" : "", href: link("stops", { work: "logged", view: "work" }),
         history: observedWeek(purchasingStops, (row) => row.business_date, filters, logError) },
-      { label: "Open buying handoffs", value: facts?.stopsError && !current.length ? loadFailed : current.length,
-        title: "Current buying exceptions and RFQ handoffs across all dates", href: link("stops", { work: "current", view: "work" }) },
+      { label: "Open Handoffs", value: facts?.stopsError && !current.length ? null : current.length,
+        info: "Current handoffs across all dates.", status: facts?.stopsError ? (current.length ? "Partial results" : "Unable to load") : "",
+        href: link("stops", { work: "current", view: "work" }) },
     ];
     const trialTiles = [
-      { label: "Trial checks that would proceed", value: logError ? loadFailed : trialAllowed.length,
+      { label: "Trial Checks Allowed", value: logError ? null : trialAllowed.length, status: logError ? "Unable to load" : "",
         href: link("purchases", { view: "purchases" }), history: observedWeek(trialAllowed, (row) => row.business_date, filters, logError) },
-      { label: "Trial stops", value: logError ? loadFailed : purchasingStops.length, href: link("stops", { work: "logged", view: "work" }),
+      { label: "Trial Stops", value: logError ? null : purchasingStops.length, status: logError ? "Unable to load" : "", href: link("stops", { work: "logged", view: "work" }),
         history: observedWeek(purchasingStops, (row) => row.business_date, filters, logError) },
     ];
     const modeEntries = entries.filter((row) => trial === (row.decision === "trial"));
-    const lastEvent = modeEntries.filter(inScope)
-      .reduce((last, row) => !last || Date.parse(row.occurred_at) > Date.parse(last) ? row.occurred_at : last, "");
-    const header = reportHeader(filters, locations, facts, modeEntries, lastEvent, policies, link);
+    const header = reportHeader(filters, locations, facts, modeEntries, link);
     const currentWork = current.map((row) => currentRow(row, businessToday()));
-    const loggedWork = purchasingStops.map((row) => loggedRow(row, trial));
+    const loggedWork = purchasingStops.map((row) => loggedRow(row, trial, me));
     const groups = [["all", "All", [...currentWork, ...loggedWork], facts?.stopsError || logError],
       ...(!trial ? [["current", "Open handoffs", currentWork, facts?.stopsError]] : []),
       ["logged", trial ? "Trial stops" : "Logged stops", loggedWork, logError]];
@@ -406,27 +391,29 @@ const AutomatedReportView = (() => {
     const workControls = fullWork ? overviewLink : DashKit.filters({ label: "Filter work", items: groups.map(([key, label, rows]) => ({
       key, label, count: rows.length, active: key === group[0],
     })) });
-    const work = DashKit.section({ title: "Needs you now", emphasis: true, controls: workControls,
-      description: trial ? "Checks that would have stopped under the selected policy." :
-        "Current handoffs come first, followed by stops logged during the selected period.",
+    const work = DashKit.section({ title: "Needs You Now", emphasis: true, controls: workControls,
+      context: fullWork && group[0] !== "all" ? group[1] : "",
       body: `<div data-report-work aria-live="polite">${reportWork(filters, group, fullWork)}</div>` });
 
-    const plantPoint = (plant) => ({ label: plant.code || "Unassigned plant", size: Number(plant.value) / 100, text: money(plant.value),
+    const plantValue = (plant) => plant.missing < plant.count ? plant.value : null;
+    const plantPoint = (plant) => ({ label: plant.code || "Unassigned plant", size: plantValue(plant) == null ? null : Number(plant.value) / 100,
+      text: money(plantValue(plant)),
       href: link("purchases", { plant: plant.code, unassigned: plant.code ? "" : "1", view: "purchases" }) });
     const timeError = orderError || facts?.timeError;
     const charts = trial ? [
-      DashKit.chart({ title: "Trial checks that would proceed", description: "See where the policy would let purchasing continue.",
+      DashKit.chart({ title: "Trial Checks Allowed",
         axis: "Checks", error: logError, empty: "No trial checks would have proceeded in this period.",
         points: pointsBy(trialAllowed, (row) => row.action, (key) => actions[key],
           (action) => link("purchases", { view: "purchases", action }), "info") }),
-      DashKit.chart({ title: "Trial stops by reason", description: "Open a reason to review the checks that would have stopped.",
+      DashKit.chart({ title: "Trial Stops by Reason",
         axis: "Stops", error: logError, empty: "No trial stops in this period.",
         points: pointsBy(purchasingStops, stopReason, (reason) => reason.replaceAll("_", " "),
           (reason) => link("stops", { view: "work", work: "logged", reason })) }),
     ] : [
-      DashKit.chart({ title: "Order value by plant", description: "Open a plant to review its order value before GST.",
+      DashKit.chart({ title: "Order Value by Plant",
         axis: "Value before GST (₹)", points: plants.map(plantPoint), error: orderError }),
-      DashKit.chart({ title: "Requisition-to-order time", description: average == null ? observed : "Average " + observed + " from requisition creation.",
+      DashKit.chart({ title: "Requisition-to-Order Time", context: observed,
+        info: "Calendar days between requisition and order creation.",
         axis: "Linked orders", orientation: "column", error: timeError, points: timeError && !durations.length ? [] :
           durationBands.map(([days, label, includes]) => ({ label, size: durations.filter((row) => includes(row.days)).length,
             tone: "info", href: link("time", { view: "time", days }) })) }),
@@ -435,33 +422,33 @@ const AutomatedReportView = (() => {
     const fullPurchases = filters.view === "purchases";
     const purchaseRows = trial ? trialAllowed.slice().reverse().filter((row) => !filters.action || row.action === filters.action).map((row) =>
       ({ record: row.subject_ref, href: subjectHref(row), item: actions[row.action], badge: "Would allow", tone: "info",
-        reason: row.location_code, time: topbarWhen(row.occurred_at), action: "Open record" })) : purchases.map(purchaseRow);
-    const purchaseSection = DashKit.section({ title: trial ? "Trial checks" : "Purchasing Workflow Orders",
-      description: filters.action && trial ? actions[filters.action] : "", controls: fullPurchases ? overviewLink : nav,
+        reason: row.location_code, time: DashKit.dateTime(row.occurred_at), action: "Open record" })) : purchases.map(purchaseRow);
+    const purchaseSection = DashKit.section({ title: trial ? "Trial Checks" : "Purchase Orders",
+      context: filters.action && trial ? actions[filters.action] : "", controls: fullPurchases ? overviewLink : nav,
       body: DashKit.workList({ rows: purchaseRows, limit: fullPurchases ? purchaseRows.length : 5,
         viewAllHref: fullPurchases ? "" : link("purchases", { view: "purchases" }), error: trial ? logError : orderError,
-        empty: trial ? "No trial checks would have proceeded in this period." : "No purchasing workflow orders match this period." }) });
+        empty: trial ? "No trial checks allowed." : "No purchase orders in this period." }) });
     const dispatches = purchases.slice(0, fullPurchases ? purchases.length : 5).filter((row) => row.event);
     const evidenceSection = dispatches.length ? DashKit.section({ title: "Dispatch evidence",
       body: `<ul class="dash-work-list">${dispatches.map(({ event }) => `<li class="dash-list-foot">
-        <details><summary>${esc(event.subject_ref)} · ${esc(topbarWhen(event.occurred_at))}</summary>${why(event)}</details></li>`).join("")}</ul>` }) : "";
+        <details><summary>${esc(event.subject_ref)} · ${esc(DashKit.dateTime(event.occurred_at))}</summary>${why(event)}</details></li>`).join("")}</ul>` }) : "";
     const band = durationBands.find(([key]) => key === filters.days);
     const timeRows = durations.filter((row) => !band || band[2](row.days)).map((row) => ({
-      record: row.subject_ref, item: row.doc.request_no, badge: plural(row.days, "calendar day"), tone: "info",
-      reason: "Order created " + formatDate(dayKey(row.createdAt)), href: subjectHref(row), action: "View order",
+      record: row.subject_ref, item: row.doc.request_no, time: plural(row.days, "calendar day"),
+      reason: "Order created " + DashKit.date(dayKey(row.createdAt)), href: subjectHref(row), action: "View order",
     }));
     const fullTime = filters.view === "time";
-    const timeSection = DashKit.section({ title: "Time from requisition to order", description: band?.[1] || "Calendar days between document creation dates.",
+    const timeSection = DashKit.section({ title: "Requisition-to-Order Time", context: band?.[1] || "",
       controls: fullTime ? overviewLink : nav, body: DashKit.workList({ rows: timeRows, limit: fullTime ? timeRows.length : 5,
         viewAllHref: fullTime ? "" : link("time", { view: "time" }), error: timeError,
         empty: "No orders have a linked requisition date in this period." }) });
     const plantsSection = DashKit.section({ title: "Order value by plant", controls: overviewLink,
       body: DashKit.workList({ error: orderError, rows: plants.map((plant) => ({ record: plant.code || "Unassigned plant",
-        item: plural(plant.count, "order"), badge: money(plant.value), href: plantPoint(plant).href, action: "View orders" })),
-        empty: "No purchasing workflow order value in this period." }) });
-    const touchless = kpi?.touchless?.pct != null ? DashKit.section({ title: "Company-wide touchless requisitions",
-      body: DashKit.workList({ rows: [{ record: kpi.touchless.pct + "%", item: "Requisitions that reached an order without staff action",
-        reason: plural(kpi.touchless.requests, "requisition") + " reached an order · All recorded dates",
+        item: plural(plant.count, "order"), time: money(plantValue(plant)), href: plantPoint(plant).href, action: "View orders" })),
+        empty: "No purchase order values in this period." }) });
+    const touchless = kpi?.touchless?.pct != null ? DashKit.section({ title: "Touchless Requisitions",
+      info: "Requisitions that reached an order without staff action, across all recorded dates.",
+      body: DashKit.workList({ rows: [{ record: "Company-wide", item: plural(kpi.touchless.requests, "requisition"), time: kpi.touchless.pct + "%",
         href: "#/requisitions", action: "View requisitions" }] }) }) : "";
     let content;
     if (fullWork) content = slot(12, work);
@@ -547,7 +534,7 @@ const AutomatedReportView = (() => {
       open(params, anchor.getAttribute("href"));
     });
     if (mode === "replay") {
-      body.innerHTML = reportHeader(filters, locations, null, [], "", [], (tab, extras) => href({ ...filters, tab, ...extras })) +
+      body.innerHTML = reportHeader(filters, locations, null, [], (tab, extras) => href({ ...filters, tab, ...extras })) +
         DashKit.section({ title: "Replay", body: DashKit.workList({ rows: [], empty: "Replay report not available yet" }) });
       return;
     }

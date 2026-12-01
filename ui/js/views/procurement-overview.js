@@ -57,7 +57,7 @@ const ProcurementOverviewView = (() => {
           const routing = kind === "order" && Boolean(doc?.hold_reason?.startsWith("Nobody may approve it:"));
           const status = routing ? "Routing gap" : delayed ? "Approval reminder" : doc?.status === "draft"
             ? "Draft order" : "Awaiting approval";
-          const reason = doc?.hold_reason || (delayed ? `Reminded on ${formatDate(step.reminded_at)}` : step?.why || status);
+          const reason = doc?.hold_reason || (delayed ? `Reminded on ${DashKit.date(step.reminded_at)}` : step?.why || status);
           return { ...stage, ref: stage.id, plant: stage.location, kind, delayed, routing, status,
             owner: step?.stand_in || step?.name || doc?.waiting_for || (routing ? "Approval rules administrator" : "—"), reason };
         });
@@ -74,9 +74,10 @@ const ProcurementOverviewView = (() => {
     if (views.length <= 1) return { data: views[0], error };
     const stages = new Map();
     for (const stage of views.flatMap((view) => view.stages)) {
-      const total = stages.get(stage.stage) || { ...stage, count: 0, valuePaise: 0n, buckets: {}, by_location: {}, oldest_days: 0 };
+      const total = stages.get(stage.stage) || { ...stage, count: 0, valuePaise: null, buckets: {}, by_location: {}, oldest_days: 0 };
       total.count += stage.count;
-      total.valuePaise += AutomatedReportView.paise(stage.value);
+      const value = AutomatedReportView.paise(stage.value);
+      if (value != null) total.valuePaise = (total.valuePaise ?? 0n) + value;
       total.oldest_days = Math.max(total.oldest_days, stage.oldest_days);
       for (const bucket of Object.keys(buckets)) total.buckets[bucket] = (total.buckets[bucket] || 0) + stage.buckets[bucket];
       Object.assign(total.by_location, stage.by_location);
@@ -96,13 +97,11 @@ const ProcurementOverviewView = (() => {
   function overviewHeader({ tower, location, locations, director }) {
     const allPlants = director && !locations.length;
     const choices = allPlants ? tower?.locations || [] : locations;
-    const scope = location || (allPlants ? "All plants" : "All assigned plants");
     const picker = (allPlants ? choices.length > 0 : choices.length > 1) ? `<form class="dash-header-form" data-overview-filter>
       <label>Plant<select name="plant"><option value="">${allPlants ? "All plants" : "All assigned plants"}</option>
       ${choices.map((place) => `<option${place === location ? " selected" : ""} value="${esc(place)}">${esc(place)}</option>`).join("")}</select></label>
-      <button class="dash-button" type="submit">Apply</button></form>` : "";
-    return `<header class="dash-header"><div><h1>Procurement Overview</h1><p>${esc(scope)}
-      ${tower?.as_of ? " · Data last updated " + esc(formatDate(tower.as_of)) : ""}</p>
+      <button class="dash-button" type="submit">Apply</button></form>` : location ? `<span class="dash-context">${esc(location)}</span>` : "";
+    return `<header class="dash-header"><div><h1>Procurement Overview</h1>
       ${director ? link("#/automated-report", "Automated Purchasing Report") : ""}</div>${picker}</header>`;
   }
 
@@ -132,19 +131,19 @@ const ProcurementOverviewView = (() => {
       DashKit.filters({ label: "Filter approval coverage", items: groups.map(([key, label, rows]) => ({
         key, label, count: rows.length, active: key === group[0],
       })) });
-    return DashKit.section({ title: "Needs you now", description: "Open requisition and PO approvals, with routing gaps and reminders first.",
+    return DashKit.section({ title: "Needs You Now", context: full && group[0] !== "all" ? group[1] : "",
       emphasis: true, controls, body: `<div data-overview-work aria-live="polite">${coverageList(coverage, location, group, full)}</div>` });
   }
 
   function renderStageTotals(stages, filters, error, full) {
     const rows = stages.map((stage) => ({
       record: stage.title, badge: plural(stage.count, "open case"),
-      item: Object.hasOwn(stage, "valuePaise") ? AutomatedReportView.money(stage.valuePaise) : formatMoney(stage.value),
+      amount: DashKit.inr(Object.hasOwn(stage, "valuePaise") ? stage.valuePaise : AutomatedReportView.paise(stage.value)),
       reason: Object.entries(buckets).map(([key, label]) => label + " · " + stage.buckets[key]).join(" / "),
       time: stage.count ? "Oldest " + plural(stage.oldest_days, "working day") : "",
       href: href({ plant: filters.plant, stage: stage.stage }), action: "View stage",
     }));
-    return DashKit.section({ title: "Stage totals", description: "Values and age bands for open records in the selected plants.",
+    return DashKit.section({ title: "Stage Totals",
       controls: full ? link(href({ plant: filters.plant }), "Back to overview") : "",
       body: DashKit.workList({ rows, error, limit: full ? rows.length : 5,
         viewAllHref: full ? "" : href({ plant: filters.plant, view: "stages" }) }) });
@@ -158,10 +157,10 @@ const ProcurementOverviewView = (() => {
     const plantLinks = plantBreakdown ? Object.entries(stage.by_location).map(([plant, value]) =>
       link(href({ stage: stage.stage, plant: plant === "-" ? "" : plant, unassigned: plant === "-" ? "1" : "" }),
         (plant === "-" ? "Unassigned" : plant) + " · " + value.count)).join("") : "";
-    const work = rows.map((row) => ({ record: row.label, item: row.location, badge: formatMoney(row.value), tone: "neutral",
-      reason: "Since " + formatDate(row.since), time: plural(row.age_days, "working day"), action: "Open record",
+    const work = rows.map((row) => ({ record: row.label, item: row.location, amount: DashKit.inr(AutomatedReportView.paise(row.value)),
+      reason: "Since " + DashKit.date(row.since), time: plural(row.age_days, "working day"), action: "Open record",
       href: data.stage === "awaiting_invoice" ? "#/purchase-orders/" + encodeURIComponent(row.id) : row.link }));
-    return DashKit.section({ title: data.title, description: [location, buckets[filters.bucket], plural(rows.length, "case")].filter(Boolean).join(" · "),
+    return DashKit.section({ title: data.title, context: [location, buckets[filters.bucket], plural(rows.length, "case")].filter(Boolean).join(" · "),
       controls: link(href({ plant: filters.plant }), "Close list"),
       body: `<nav class="dash-list-foot dash-filters" aria-label="Stage filters">${link(href({ plant: filters.plant, stage: stage.stage,
         unassigned: filters.unassigned }), "All ages")}${ageLinks}${plantLinks}</nav>` +
@@ -173,25 +172,26 @@ const ProcurementOverviewView = (() => {
     const stageTotal = stages.reduce((total, stage) => total + stage.count, 0);
     const oldest = stages.reduce((max, stage) => stage.count && stage.oldest_days > (max?.oldest_days ?? -1) ? stage : max, null);
     return [
-      { label: "Open stage records", value: tower.data ? stageTotal : null, href: href({ plant: location, view: "stages" }),
-        note: tower.error ? "Some pipeline records could not load" : "", title: "Sum of open records across purchasing stages" },
+      { label: "Open Stage Records", value: tower.data ? stageTotal : null, href: href({ plant: location, view: "stages" }),
+        status: tower.error ? (tower.data ? "Partial results" : "Unable to load") : "",
+        info: "Counts records at each stage. A purchase can appear at more than one stage." },
       { label: "Approval coverage", value: coverage.rows.length || (coverage.error ? null : 0), href: href({ plant: location, view: "coverage" }),
-        note: coverage.error ? "Some approval records could not load" : "", title: "Requisition and PO approval stages" },
-      { label: "Awaiting you", value: coverage.personal?.length, href: "#/decisions", note: coverage.personalError ? "Unable to load" : "",
-        title: "Request or order approvals awaiting you in this scope" },
+        status: coverage.error ? (coverage.rows.length ? "Partial results" : "Unable to load") : "" },
+      { label: "Awaiting You", value: coverage.personal?.length, href: "#/decisions", status: coverage.personalError ? "Unable to load" : "" },
       kpi?.pct != null || kpiError ? { label: "Spend under management", value: kpi?.pct == null ? null : kpi.pct + "%", href: "#/purchase-orders",
-        title: "Purchase order value on contracts or awarded quotations across all recorded dates", note: kpiError ? "Unable to load" : "" } :
+        info: "Share of purchase order value on contracts or awarded quotations, across all recorded dates.",
+        status: kpiError ? "Unable to load" : "" } :
         { label: "Oldest stage wait", value: oldest ? plural(oldest.oldest_days, "working day") : tower.data ? "0 working days" : null,
-          href: href({ plant: location, stage: oldest?.stage, view: oldest ? "" : "stages" }), title: "Longest wait on any open stage" },
+          href: href({ plant: location, stage: oldest?.stage, view: oldest ? "" : "stages" }) },
     ];
   }
 
   function overviewCharts(stages, location, error) {
     const stageLink = (stage) => href({ stage: stage.stage, plant: location });
     return [
-      DashKit.chart({ title: "Cross-Plant Pipeline", description: "See which stages hold the most open purchasing records.",
+      DashKit.chart({ title: "Cross-Plant Pipeline",
         axis: "Open records", error, points: stages.map((stage) => ({ label: stage.title, size: stage.count, href: stageLink(stage) })) }),
-      DashKit.chart({ title: "Oldest wait by stage", description: "Open a stage to see which records have waited the longest.",
+      DashKit.chart({ title: "Oldest Wait by Stage",
         axis: "Working days", error, points: stages.map((stage) => ({
           label: stage.title, size: stage.oldest_days, href: stageLink(stage), tone: "info",
         })) }),
@@ -227,7 +227,7 @@ const ProcurementOverviewView = (() => {
     try {
       if (!director && !locations.length) {
         body.innerHTML = overviewHeader({ location, locations, director }) +
-          DashKit.section({ title: "Approval Coverage", body: failure("plant-scoped records", { status: 403 }) });
+          DashKit.section({ title: "Approval Coverage", body: failure("plant records", { status: 403 }) });
         return;
       }
       const [tower, coverage, kpis] = await Promise.all([

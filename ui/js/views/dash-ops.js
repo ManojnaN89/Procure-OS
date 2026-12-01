@@ -16,12 +16,12 @@
   const byKey = (rows, key) => new Map(rows.map((row) => [key(row), row]));
   const poKey = (row) => `${row.po_no}/${row.line_no}`;
   const time = new Intl.DateTimeFormat("en-IN", {
-    timeZone: "Asia/Kolkata", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+    timeZone: "Asia/Kolkata", day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
   });
   const shortDate = new Intl.DateTimeFormat("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short" });
   const istDay = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" });
   const inIst = (value) => `${time.format(new Date(value))} IST`;
-  const onDate = (value) => value ? shortDate.format(new Date(value)) : "Undated";
+  const onDate = (value) => DashKit.date(value);
   const businessDay = (value) => value ? istDay.format(new Date(value)) : null;
   const calendarAge = (today, day) => day ? Math.max(0, (Date.parse(today) - Date.parse(day)) / 86400000) : null;
 
@@ -42,19 +42,20 @@
   const atLocation = (env, location) => (!env.location || env.location === location)
     && (!env.locations.length || env.locations.includes(location));
   const move = (target, params) => action(target.route, { ...target.params, ...params });
-  const figure = (key, label, value, target, note = "") => ({ key, label, value, target, note });
+  const figure = (key, label, value, target) => ({ key, label, value, target });
   const queue = (label, target, result, map) => ({ label, target, rows: (result.data || []).map(map), error: result.error });
-  const graph = (key, title, axis, points, description, options) => ({ key, title, axis, points, description, ...options });
+  const graph = (key, title, axis, points, options) => ({ key, title, axis, points, ...options });
   const point = (label, size, target, options) => ({ label, size, target, ...options });
 
   function dayBuckets(env, rows, targetFor) {
     const days = Array.from({ length: env.period }, (_, index) => fromDay(env.today, index));
     const last = days.at(-1);
     const group = (label, test, filters, options) => point(label, rows.filter(({ date }) => test(date)).length,
-      targetFor(filters, test, label), options);
+      targetFor(filters, test, options?.fullLabel || label), options);
     return [
       group("Overdue", (date) => date && date < env.today, { dueBefore: env.today }, { tone: "danger" }),
-      ...days.map((date) => group(onDate(date), (value) => value === date, { dueOn: date })),
+      ...days.map((date) => group(shortDate.format(new Date(date)), (value) => value === date,
+        { dueOn: date }, { fullLabel: onDate(date) })),
       group("Later", (date) => date > last, { dueAfter: last }),
       group("Undated", (date) => !date, { undated: true }),
     ];
@@ -116,7 +117,7 @@
     return options.map(([value, label]) => `<option value="${esc(value)}"${String(value) === String(selected) ? " selected" : ""}>${esc(label)}</option>`).join("");
   }
 
-  function header(env, title, view, href, updated) {
+  function header(env, title, view, href) {
     const jobs = typeof WorkViews !== "undefined" ? WorkViews.keys() : [];
     const select = (label, id, options, selected) => `<label>${esc(label)}<select id="${id}">${optionList(options, selected)}</select></label>`;
     const locations = view.locationLabel && env.locations.length > 1 ? select(view.locationLabel, "ops-location",
@@ -124,11 +125,10 @@
     const roles = jobs.length > 1 ? select("Work view", "ops-work", jobs.map((key) => [key, WorkViews.label(key)]), env.ctx.role) : "";
     const runs = view.runChoices?.length ? select("Run", "ops-run", view.runChoices, env.run) : "";
     const quality = env.ctx.role === "quality";
-    const dates = select(quality ? "Inspection age bands" : "Chart dates", "ops-period",
+    const dates = select(quality ? "Age bands" : "Date range", "ops-period",
       quality ? [[7, "7-day bands"], [14, "14-day bands"]] : [[3, "Next 3 days"], [7, "Next 7 days"]], env.period);
     const create = view.create ? `<a class="dash-button" href="${esc(href(action("requisitions", { id: "new" })))}">New purchase request</a>` : "";
-    return `<header class="dash-header"><div><h1>${esc(title)}</h1><p>${esc(view.scope)}</p>
-      <p data-ops-fresh aria-live="polite">${updated ? "Data last updated " + esc(inIst(updated)) : ""}</p></div>
+    return `<header class="dash-header"><h1>${esc(title)}</h1>
       <div class="dash-header-form">${locations}${roles}${runs}${dates}${create}</div></header>`;
   }
 
@@ -138,11 +138,28 @@
     return `<div class="dash-slot" data-dash-span="${span}" data-ops-block="${key}" style="--dash-span:${span}${colours}">${markup}</div>`;
   }
 
+  function chartCard(chart, href) {
+    const points = chart.points.map((entry) => ({ ...entry, href: href(entry.target) }));
+    if (points.some((entry) => entry.size > 0)) return DashKit.chart({ ...chart, points });
+    const groups = points.filter((entry) => entry.href);
+    const links = groups.map((entry) => {
+      const label = entry.fullLabel || entry.label;
+      return `<a class="dash-text-link" href="${esc(entry.href)}" aria-label="${esc(label)}, 0">${esc(label)}</a>`;
+    }).join("");
+    return DashKit.section({ title: chart.title, info: chart.info,
+      body: DashKit.workList({ rows: [], empty: chart.empty || "No records", error: chart.error })
+        + (links ? `<details class="ops-chart-groups"><summary>View groups</summary><div>${links}</div></details>` : "") });
+  }
+
   function mountRowStyles() {
     if (document.getElementById("ops-dashboard-rows")) return;
     const style = document.createElement("style");
     style.id = "ops-dashboard-rows";
     style.textContent = `
+      .ops-dashboard .dash-tile-value { margin-inline-start: auto; text-align: end; }
+      .ops-dashboard .dash-tile-reading .dash-sparkline { order: -1; margin-inline: 0 auto; }
+      .ops-dashboard .dash-row-time { white-space: normal; text-align: end; }
+      .ops-dashboard .dash-row-action { inline-size: 10rem; min-inline-size: 0; max-inline-size: 100%; justify-self: end; }
       .ops-dashboard .dash-row-heading { flex-wrap: wrap; row-gap: 4px; }
       .ops-dashboard .dash-row-heading :is(.dash-row-record, .dash-row-item, .dash-row-badge) {
         flex: 0 1 auto;
@@ -151,6 +168,20 @@
         text-overflow: clip;
         white-space: normal;
         overflow-wrap: anywhere;
+      }
+      .ops-dashboard .dash-section-label { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; }
+      .ops-dashboard .dash-info { display: inline-flex; color: var(--dash-muted); padding: 4px; }
+      .ops-dashboard .dash-info svg { width: 16px; height: 16px; }
+      .ops-dashboard .dash-mark[style*="--dash-proportion:0%;"] .dash-mark-value { visibility: hidden; }
+      .ops-dashboard .dash-zero-value { display: none; }
+      .ops-dashboard .dash-column-label { overflow-wrap: anywhere; }
+      .ops-dashboard .ops-chart-groups { margin: 0 20px 12px; color: var(--dash-muted); font-size: .8125rem; }
+      .ops-dashboard .ops-chart-groups summary { width: fit-content; cursor: pointer; }
+      .ops-dashboard .ops-chart-groups div { display: flex; flex-wrap: wrap; gap: 0 16px; }
+      @container (max-width: 560px) {
+        .ops-dashboard .dash-row-action { inline-size: 8rem; }
+        .ops-dashboard .dash-row-time { text-align: start; }
+        .ops-dashboard .ops-chart-groups { margin-inline: 12px; }
       }
     `;
     document.head.append(style);
@@ -171,13 +202,9 @@
       [params.opsLocation, restore?.location].find((place) => locations.includes(place) || place === "") ?? "";
     const period = Number(params.opsPeriod || restore?.period);
     const readCache = new Map();
-    let updated;
     let revision = 0;
     function get(path) {
-      if (!readCache.has(path)) readCache.set(path, Promise.resolve().then(() => ctx.api.getJSON(path)).then((data) => {
-        updated = new Date();
-        return data;
-      }));
+      if (!readCache.has(path)) readCache.set(path, Promise.resolve().then(() => ctx.api.getJSON(path)));
       return readCache.get(path);
     }
     const env = {
@@ -198,7 +225,7 @@
 
     function workPreview(work, href) {
       return DashKit.workList({ ...work, rows: work.rows.map((row) => ({ ...row, href: href(row.target) })), limit: 8,
-        viewAllHref: href(drill("work")), empty: "No work in this queue." });
+        viewAllHref: href(drill("work")), empty: "No work to show" });
     }
 
     async function paint(focusId) {
@@ -227,26 +254,26 @@
         content = slot("drill", 12, DashKit.section({ title: work?.label || "Needs you now",
           controls: `${controls} <a class="dash-text-link" href="${esc(href(drill("")))}">Back to dashboard</a>`,
           body: DashKit.workList({ rows: rows((work?.rows || []).map((row) => datedRow(env, row))), error: work?.error,
-            empty: "No work in this queue." }) }));
+            empty: "No records" }) }));
       } else {
         content = tiles.map((tile, index) => slot(tile.key, 3, DashKit.tile({ ...tile, ...history[tile.key], tint: index + 1,
-          href: href(tile.target), symbol: trendIcons[index], note: tile.value == null ? "Unable to load" : tile.note }))).join("");
+          href: href(tile.target), symbol: trendIcons[index], status: tile.value == null ? "Unable to load" : "" }))).join("");
         const filters = Object.entries(queues).map(([key, group]) => ({
           key, label: group.label, count: group.rows.length, active: filter === key,
         }));
         content += slot("work", 12, DashKit.section({ title: "Needs you now", emphasis: true,
           controls: DashKit.filters({ label: "Filter work", items: filters }),
           body: `<div data-ops-work aria-live="polite">${workPreview(queues[filter], href)}</div>` }));
-        content += view.charts.map((chart) => slot(chart.key, 6,
-          DashKit.chart({ ...chart, points: chart.points.map((entry) => ({ ...entry, href: href(entry.target) })) }), true)).join("");
+        const chartSpan = view.charts.every((chart) => chart.points.some((entry) => entry.size > 0)) ? 6 : 12;
+        content += view.charts.map((chart) => slot(chart.key, chartSpan, chartCard(chart, href), true)).join("");
         content += view.lists.map((list) => slot(list.key, 12, DashKit.section({
-          title: list.label, description: list.description,
+          title: list.label,
           controls: list.alternate ? `<a class="dash-text-link" href="${esc(href(list.alternate))}">Open MRP runs</a>` : "",
           body: DashKit.workList({ ...list, rows: rows(list.rows.map((row) => datedRow(env, row))),
             viewAllHref: href(list.target), limit: 5 }),
         }))).join("");
       }
-      root.innerHTML = header(env, title, view, href, updated) + `<div class="dash-grid">${content}</div>`;
+      root.innerHTML = header(env, title, view, href) + `<div class="dash-grid">${content}</div>`;
       root.onclick = (event) => {
         const chip = event.target.closest("[data-dash-filter]");
         if (chip && Object.hasOwn(queues, chip.dataset.dashFilter)) {
@@ -323,7 +350,7 @@
       record: row.id, item: row.title, status: row.status, badge: row.status === "pending" ? "Awaiting approval" : "Approved",
       tone: row.status === "pending" ? "info" : "success",
       reason: row.status === "pending" ? "Waiting for approval" : "Open lines still to order",
-      owner: row.waiting_for || (row.status === "pending" ? "Approver" : "Purchasing"), since: row.created_at,
+      owner: DashKit.person(row.waiting_for) || (row.status === "pending" ? "Approver" : "Purchasing"), since: row.created_at,
       target: action("requisitions", { id: row.id }), action: "Track purchase",
     }));
     const states = [
@@ -343,29 +370,23 @@
         return env.drill(key);
       }) : [];
     return {
-      scope: "Own requests and service lines · " + onDate(env.today), create: env.can("request.create"),
+      create: env.can("request.create"),
       tiles: [
-        canRead && figure("returned", "Returned requests", counts("returned"), requisitions({ status: "returned" }),
-          "Own returns in the latest 500 requisitions."),
-        canRead && figure("drafts", "Draft requests", counts("draft"), requisitions({ status: "draft" }), "Own drafts in the latest 500 requisitions."),
-        canRead && figure("progress", "Purchases in progress", mine.error ? null : submitted.length, inProgress,
-          "Own open approved requests and requests awaiting approval."),
-        figure("pending-service", "Pending service entry", countOf(serviceRows), services(), "Own PO lines with service quantity left to confirm."),
+        canRead && figure("returned", "Returned Requests", counts("returned"), requisitions({ status: "returned" })),
+        canRead && figure("drafts", "Draft Requests", counts("draft"), requisitions({ status: "draft" })),
+        canRead && figure("progress", "Purchases in Progress", mine.error ? null : submitted.length, inProgress),
+        figure("pending-service", "Services to Confirm", countOf(serviceRows), services()),
       ],
       queues: { finish: canRead && finish, services: confirmations },
       drills: { ...statusDrills, ...serviceDrills },
       charts: [
-        graph("request-states", "My requisitions by state", "Requests", canRead && !mine.error
+        graph("request-states", "My Requisitions by Status", "Requests", canRead && !mine.error
           ? states.map(([key, label]) => point(label, counts(key), env.drill(key))) : [],
-        submitted.length ? plural(submitted.length, "purchase request") + (submitted.length === 1 ? " still has" : " still have") + " an approval or ordering step."
-          : "Shows drafts, returns and the two open purchase stages.", { error: mine.error, empty: "No requisitions in scope." }),
-        graph("service-dates", "Service confirmations by need-by date", "Service PO lines", duePoints,
-          duePoints[0]?.size ? plural(duePoints[0].size, "service line") + " past its need-by date."
-            : "Open service lines are grouped by their PO line’s need-by date.",
-          { orientation: "column", error: serviceRows.error }),
+          { error: mine.error, empty: "No open requisitions" }),
+        graph("service-dates", "Service Due Dates", "Service PO lines", duePoints,
+          { orientation: "column", error: serviceRows.error, empty: "No services to confirm" }),
       ],
-      lists: canRead ? [{ ...progress, key: "tracking", description: "Newest first by request creation date.",
-        empty: "No open approved requests or requests awaiting approval in this register" }] : [],
+      lists: canRead ? [{ ...progress, key: "tracking", empty: "No purchases in progress" }] : [],
     };
   }
 
@@ -433,11 +454,6 @@
     const runTarget = planning("runs", { ...scope, id: run?.no });
     const requirements = run ? planning("requirements", { ...scope, id: run.no }) : planTarget;
     const canRelease = env.can("mrp.release");
-    const riskBasis = run
-      ? "Counts run lines with an exception or a net shortfall."
-      : "Counts imported plan lines waiting on a step or blocked.";
-    const readinessBasis = run ? "Buy lines with a positive release quantity on the current, unreleased run."
-      : "Counts imported plan lines awaiting MRP or a stock check.";
     const plans = imported.data || [];
     const risk = run ? await collect(env.get(mrpPath(run) + "/exceptions").then(({ items }) => runRisks(run, items)))
       : { ...imported, data: planPreview(plans.filter(planRisk), planTarget) };
@@ -468,7 +484,7 @@
     const risks = queue("At risk", requirements, risk, (row) => ({
       record: row.record || row.id, item: row.item, badge: run ? "Requirement at risk" : row.state, tone: "warning",
       reason: join(run && row.state, row.quantity, run && row.need && "Needed " + onDate(row.need)),
-      owner: row.owner, due: row.date, target: row.target, action: run ? "Review requirement" : "Review plan",
+      owner: row.owner, due: row.date, target: row.target, action: run ? "Review line" : "Review plan",
     }));
     const ready = queue("Stock check", requirements, release, (row) => ({
       record: row.record || row.id, item: row.item, badge: row.state, tone: "info",
@@ -478,41 +494,38 @@
     const inputRows = [];
     if (!selected.error && run) {
       const inputCounts = join(plural(run.lines.length, "requirement line"), plural(Object.keys(run.bom_versions).length, "BOM version"),
-        plural(Object.keys(run.policy_revisions).length, "item policy revision"));
+        plural(Object.keys(run.policy_revisions).length, "planning rule version"));
       inputRows.push({ record: run.no, item: run.parameters.location, badge: words(run.status), tone: "info",
         reason: inputCounts, owner: run.by, time: onDate(run.business_date), timeTitle: inIst(run.run_at),
         target: runTarget, action: "Open MRP run" });
     } else if (!selected.error && !imported.error) {
       const latest = plans.map((row) => planStage(row, "erp")?.at).filter(Boolean).sort().at(-1);
       inputRows.push({ record: "Imported production plan", item: plural(plans.length, "open production plan line"),
-        reason: latest ? "Latest input " + onDate(latest) : "Open production orders", target: planTarget, action: "Open production plan" });
+        reason: latest ? "Latest input " + onDate(latest) : "Open production orders", target: planTarget, action: "Open plan" });
     }
     const datePoints = risk.error ? [] : dayBuckets(env, risk.data, (filters) => move(requirements, filters));
     const queues = { risk: risks, ready: canRelease && ready, shortage: shortages };
     const counts = Object.entries(queues).flatMap(([key, work]) => work && !work.error
       ? [point(work.label, work.rows.length, env.drill("work", { opsFilter: key }))] : []);
     return {
-      locationLabel: "Plant", runChoices, run: run?.no || "", scope: join("Planning", env.location || "All locations", onDate(env.today)),
+      locationLabel: "Plant", runChoices, run: run?.no || "",
       tiles: [
-        figure("risk", run ? "Requirements at risk" : "Plan lines waiting", countOf(risk), requirements, riskBasis),
-        canRelease && figure("ready", run ? "Ready for stock check" : "Plan lines awaiting MRP or stock check", countOf(release), requirements, readinessBasis),
-        figure("shortage", usePlanShortages ? "Plan lines with shortages" : "Low-stock positions",
-          shortages.error ? null : shortages.rows.length, shortageTarget, usePlanShortages
-            ? "Counts plan lines with a confirmed shortage." : "Item-location balances at stockout, below safety stock or at reorder."),
-        figure("plan-input", run ? "Requirements in this run" : "Open production plan lines",
+        figure("risk", run ? "Requirements at Risk" : "Plan Lines Waiting", countOf(risk), requirements),
+        canRelease && figure("ready", run ? "Ready for Stock Check" : "Awaiting MRP or Stock Check", countOf(release), requirements),
+        figure("shortage", usePlanShortages ? "Plan Lines with Shortages" : "Low-Stock Positions",
+          shortages.error ? null : shortages.rows.length, shortageTarget),
+        figure("plan-input", run ? "Run Requirements" : "Open Production Plan Lines",
           run ? run.lines.length : countOf(imported), run ? runTarget : planTarget),
       ],
       queues,
       charts: [
-        graph("risk-chart", run ? "Requirements at risk by action date" : "Waiting plan lines by need-by date",
+        graph("risk-chart", run ? "At-Risk Requirements by Date" : "Waiting Plan Lines by Date",
           run ? "Requirements" : "Plan lines", datePoints,
-          datePoints[0]?.size ? plural(datePoints[0].size, "line") + " past the recorded " + (run ? "action date." : "need-by date.")
-            : run ? "Uses the exception date, then the order-by or need-by date." : "Production need-by dates show when waiting plans are needed.",
-          { orientation: "column", error: risk.error }),
-        graph("planning-queues", "Planning work by queue", "Queue entries", counts,
-          "A requirement can appear in more than one queue.", { error: Object.values(queues).find((work) => work?.error)?.error }),
+          { orientation: "column", error: risk.error, empty: run ? "No requirements at risk" : "No plan lines waiting" }),
+        graph("planning-queues", "Planning Work by Queue", "Queue entries", counts,
+          { error: Object.values(queues).find((work) => work?.error)?.error, empty: "No planning work" }),
       ],
-      lists: [{ key: "run", label: "Planning run and input status", rows: inputRows,
+      lists: [{ key: "run", label: "Planning Inputs", rows: inputRows,
         error: selected.error || (!run && imported.error), alternate: run ? null : runTarget }],
     };
   }
@@ -539,7 +552,6 @@
     const unorderedTarget = action("goods-receipt/unordered", { ...scope, openOnly: true });
     const shortageTarget = materials("shortages", scope);
     const requestsTarget = materials("material-requests", scope);
-    const dateBasis = "Uses the supplier’s promised date, or the PO line’s need-by date.";
     const waiting = canReceive && env.get("/api/receiving/waiting").then((orders) => openGoods(env, orders));
     const due = canReceive && env.get(read("/api/receiving/due-today", { on: env.today, include_overdue: true, ...scope }))
       .then(({ lines }) => lines.filter((line) => positive(line.remaining) && atLocation(env, line.location))
@@ -578,7 +590,7 @@
       target: dueRows.length ? inbound({ ...scope, dueThrough: env.today }) : inboundTarget };
     const confirm = queue("Stock checks", checksTarget, checkRows, (row) => ({
       record: row.no, item: row.lines.length > 1 ? plural(row.lines.length, "item line") : row.lines[0]?.item_name,
-      badge: "Check proposed", tone: "info", reason: join(row.location_name, "Confirm stock coverage"),
+      badge: "Check proposed", tone: "info", reason: row.location_name,
       owner: "Stores", since: row.created_at,
       target: materials("store-check", { id: row.no, ...scope }), action: "Open check",
     }));
@@ -590,7 +602,7 @@
     }));
     const shortageList = queue("Confirmed stock shortages", shortageTarget, stockShorts, (row) => ({
       record: row.order_no || row.mr_no, item: row.item_name, badge: "Shortage", tone: "warning", due: row.need_by,
-      reason: qty(row.short_qty, row.uom) + " confirmed short", owner: row.request_no,
+      reason: join(qty(row.short_qty, row.uom) + " confirmed short", row.request_no),
       target: materials("shortages", { ...scope, search: row.mr_no, item: row.item_code }), action: "Review shortage",
     }));
     const requestRows = (heads.data || []).filter((head) => head.status === "open")
@@ -600,7 +612,7 @@
     const materialList = queue("Open material requests", requestsTarget, { ...heads, data: requestRows }, (row) => ({
       record: row.order || row.need, item: row.item_name, badge: "Open", tone: "info", due: row.date,
       reason: join(qty(row.need_qty, row.uom) + " required", qty(row.reserved_qty, row.uom) + " reserved", qty(row.issued_qty, row.uom) + " issued"),
-      owner: "Stores", target: materials("material-requests", { ...scope, tab: "open", search: row.need }), action: "Open material request",
+      owner: "Stores", target: materials("material-requests", { ...scope, tab: "open", search: row.need }), action: "Open request",
     }));
     const dates = canReceive && !open.error ? dayBuckets(env, openRows, (filters) => move(inboundTarget, filters)) : [];
     const followUp = [
@@ -610,28 +622,28 @@
       canShortages && ["Confirmed shortages", shortageList, env.drill("shortages")],
     ].filter(Boolean);
     return {
-      locationLabel: "Plant / store", scope: join("Receiving and stock", env.location || "All locations", onDate(env.today)),
+      locationLabel: "Plant / store",
       tiles: [
-        canReceive && figure("overdue", "Overdue goods lines", countOf(dated, (rows) => rows.filter((row) => row.overdue).length),
-          inbound({ ...scope, dueBefore: env.today }), dateBasis),
-        canReceive && figure("due", "Goods lines due today", countOf(dated, (rows) => rows.filter((row) => row.due_on === env.today).length),
-          inbound({ ...scope, dueOn: env.today }), dateBasis),
-        canCheck && figure("checks-kpi", "Pending stock checks", countOf(checkRows), checksTarget, "Proposed checks at the selected stores."),
-        canReceive && figure("unordered", "Open unordered receipts", countOf(unorderedRows), unorderedTarget, "Open goods receipts raised without a PO."),
+        canReceive && figure("overdue", "Overdue Goods Lines", countOf(dated, (rows) => rows.filter((row) => row.overdue).length),
+          inbound({ ...scope, dueBefore: env.today })),
+        canReceive && figure("due", "Goods Lines Due Today", countOf(dated, (rows) => rows.filter((row) => row.due_on === env.today).length),
+          inbound({ ...scope, dueOn: env.today })),
+        canCheck && figure("checks-kpi", "Pending Stock Checks", countOf(checkRows), checksTarget),
+        canReceive && figure("unordered", "Receipts Without an Order", countOf(unorderedRows), unorderedTarget),
       ],
       queues: { receiving: canReceive && receiving, checks: canCheck && confirm, unordered: canReceive && unorderedWork },
       drills: { materials: materialList, shortages: shortageList },
       charts: [
-        graph("workload", "Expected receiving workload", "Open goods PO lines", dates,
-          dates[0]?.size ? plural(dates[0].size, "open line") + " overdue. " + dateBasis : dateBasis,
-          { orientation: "column", error: open.error }),
-        graph("store-work", "Stores work by queue", "Queue entries",
+        graph("workload", "Receiving by Due Date", "Open PO lines", dates,
+          { orientation: "column", error: open.error, empty: "No inbound deliveries",
+            info: "Due dates use the supplier's promise date or, if none is recorded, the PO need-by date." }),
+        graph("store-work", "Stores Work by Queue", "Queue entries",
           followUp.flatMap(([label, work, target]) => work.error ? [] : [point(label, work.rows.length, target)]),
-          "Proposed checks need confirmation before stock is set aside.", { error: followUp.find(([, work]) => work.error)?.[1].error }),
+          { error: followUp.find(([, work]) => work.error)?.[1].error, empty: "No stores work" }),
       ],
       lists: [
-        canShortages && { ...shortageList, key: "shortages", description: "Quantities from the latest confirmed check.", empty: "No confirmed stock shortages" },
-        canStock && { ...materialList, key: "materials", description: "Current request, reservation and issue balances.", empty: "No open material request lines" },
+        canShortages && { ...shortageList, key: "shortages", empty: "No confirmed stock shortages" },
+        canStock && { ...materialList, key: "materials", empty: "No open material requests" },
       ].filter(Boolean),
     };
   }
@@ -660,10 +672,10 @@
       const task = byReceipt.get(row.id);
       return {
         ...row, age: working ? task.age_days : calendarAge(env.today, businessDay(row.received_at)),
-        owner: task?.case?.assignee_name || task?.owner || "Quality",
+        owner: DashKit.person(task?.case?.assignee_name) || DashKit.person(task?.owner) || "Quality",
       };
     }).sort((a, b) => (b.age ?? -1) - (a.age ?? -1) || byDate(a.received_at, b.received_at) || byId(a.id, b.id));
-    return { rows, days, caption: days + " since receipt, from the latest 500 receipts." };
+    return { rows, days };
   }
 
   function holdReasons(rows, target) {
@@ -708,7 +720,7 @@
     const [pendingRows, ages, holdRows, stock] = await Promise.all([
       collect(pending), collect(aged), collect(held), canReview ? tryRead(env.get(read("/api/inventory", scope))) : null,
     ]);
-    const { rows = [], days = "Calendar days", caption = "" } = ages.data || {};
+    const { rows = [], days = "Calendar days" } = ages.data || {};
     const batches = canReview && rows.slice(0, 5).some((row) => row.lines.some((line) => line.lot_id))
       ? await tryRead(env.get(read("/api/inventory/batches", scope))) : null;
     const byLot = byKey(batches?.batches || [], (lot) => lot.lot_id);
@@ -730,7 +742,7 @@
       record: "HOLD-" + row.id, item: join(row.item_name, row.reference), badge: words(row.quality), quality: row.quality,
       tone: row.quality === "blocked" ? "danger" : "info",
       reason: join(qty(row.left_qty, units.get(stockKey(row))?.uom) + " held", row.reason?.trim() || "Unclassified"),
-      owner: row.held_by || words(row.source), since: row.held_at,
+      since: row.held_at,
       target: holds({ hold: row.id, ...scope }), action: "Open hold",
     }));
     const blocked = { ...holdList, label: "Blocked stock holds", rows: holdList.rows.filter((row) => row.quality === "blocked") };
@@ -745,24 +757,21 @@
     const holdPoints = reasons.map((entry) => point(entry.label, entry.count, entry.target));
     if (canReview && !holdRows.error && !holdPoints.length) holdPoints.push(point("Active holds", 0, holdTarget));
     return {
-      locationLabel: "Inspection location", scope: join("Inspection and quarantine", env.location || "All locations", onDate(env.today)),
+      locationLabel: "Inspection location",
       tiles: [
-        canInspect && figure("pending", "Pending inspections", countOf(pendingRows), inspectionTarget,
-          "Eligible posted receipts awaiting inspection in the latest 500 receipts."),
-        canInspect && figure("older", "Inspections waiting 8+ days", ages.error ? null : older, olderTarget, caption),
-        canReview && figure("active", "Active holds", countOf(holdRows), holdTarget, "Open holds with a positive remaining quantity."),
-        canReview && figure("blocked", "Blocked stock holds", holdRows.error ? null : blocked.rows.length, env.drill("blocked"),
-          "Active holds recorded as blocked."),
+        canInspect && figure("pending", "Pending Inspections", countOf(pendingRows), inspectionTarget),
+        canInspect && figure("older", "Inspections Waiting 8+ " + (ages.error ? "Days" : DashKit.titleCase(days)),
+          ages.error ? null : older, olderTarget),
+        canReview && figure("active", "Active Holds", countOf(holdRows), holdTarget),
+        canReview && figure("blocked", "Blocked Holds", holdRows.error ? null : blocked.rows.length, env.drill("blocked")),
       ],
       queues: { inspections: canInspect && inspectionRows, holds: canReview && holdList },
       drills: { blocked },
       charts: [
-        graph("inspection-age", "Time waiting for inspection", "Receipts", agePoints,
-          older ? join(plural(older, "receipt") + " waiting 8 days or more.", caption) : caption || "Counts receipts by time since arrival.",
-          { error: ages.error, empty: "No inspections in scope." }),
-        graph("hold-reasons", "Open holds by reason", "Active holds", holdPoints,
-          reasons.length ? `${reasons[0].label} accounts for ${plural(reasons[0].count, "hold")}.` : "Counts active holds by their recorded reason.",
-          { error: holdRows.error, empty: "No stock holds in scope." }),
+        graph("inspection-age", "Inspection Age", "Receipts", agePoints,
+          { error: ages.error, empty: "No pending inspections" }),
+        graph("hold-reasons", "Holds by Reason", "Active holds", holdPoints,
+          { error: holdRows.error, empty: "No stock holds" }),
       ],
       lists: [],
     };
