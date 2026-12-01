@@ -191,6 +191,7 @@ const InvoicesView = {
         <div><h1>${this.pluralLabel("invoice", "Invoices")}</h1></div>
         <div class="page-actions">${actions}</div>
       </div>
+      <div id="invUploadResult" role="status"></div>
       <label class="field">Search<input type="search" placeholder="Invoice or supplier" id="listSearch" data-invoice-search></label>
       <div class="tabs u-mt-3" id="invFilter" role="tablist" aria-label="Invoice views">
         ${Object.entries(this.VIEWS).map(([key, view], index) => `<button type="button" class="tab${index === 0 ? " active" : ""}" role="tab" aria-selected="${index === 0}" data-s="${key}">
@@ -330,25 +331,27 @@ const InvoicesView = {
     const box = document.getElementById("invDrafts");
     const file = document.getElementById("invFile");
     const upload = document.getElementById("uploadInvoice");
+    const status = document.getElementById("invUploadResult");
     if (!box) return;
     if (upload && file) {
       upload.addEventListener("click", () => file.click());
       file.addEventListener("change", async () => {
         if (!file.files.length) return;
+        const picked = file.files[0];
         const form = new FormData();
-        form.append("file", file.files[0]);
-        upload.disabled = true;
-        upload.textContent = "Reading…";
-        try {
-          const res = await Auth.fetch("/api/invoice-drafts/upload", { method: "POST", body: form });
-          if (res.ok) UI.toast("Invoice read. Check the draft before entering it.", "success");
-          else {
-            const data = await res.json().catch(() => ({}));
-            UI.toast(data.detail || "The invoice could not be read.", "warning");
-          }
-        } catch { UI.toast("The invoice could not be uploaded.", "warning"); }
-        finally { file.value = ""; upload.disabled = false; upload.innerHTML = `<i class="ti ti-upload" aria-hidden="true"></i>Upload an invoice`; }
+        form.append("file", picked);
+        const readProblem = (data) => data.path === "none" ? data.problems?.[0] || "Could not read the invoice." : "";
+        const result = await API.upload("/api/invoice-drafts/upload", form, {
+          inputs: [file], buttons: [upload], success: () => "uploaded: invoice draft ready", problem: readProblem,
+        });
+        file.value = "";
         this.paintDrafts(box);
+        if (status?.isConnected) {
+          const problem = result.ok ? readProblem(result.data)
+            : result.data.detail || "The invoice could not be uploaded.";
+          status.className = problem ? "field-error" : "cell-muted";
+          status.textContent = problem || `${picked.name} uploaded`;
+        }
       });
     }
     this.paintDrafts(box);
@@ -587,12 +590,12 @@ const InvoicesView = {
     });
   },
 
-  async uploadEvidence(file) {
+  async uploadEvidence(file, input, button) {
     const form = new FormData();
     form.append("file", file);
-    const res = await Auth.fetch("/api/files?doc_type=invoice_evidence", { method: "POST", body: form });
-    if (!res.ok) throw new Error("The document could not be uploaded.");
-    return (await res.json()).id;
+    const res = await API.upload("/api/files?doc_type=invoice_evidence", form, { inputs: [input], buttons: [button] });
+    if (!res.ok) throw new Error(res.data.detail || "The document could not be uploaded.");
+    return res.data.id;
   },
 
   async renderBillEntry(container) {
@@ -653,8 +656,10 @@ const InvoicesView = {
       const date = FinanceDisplay.readDate(document.getElementById("blDate"));
       if (!date) { document.getElementById("blDate").reportValidity(); return; }
       note.textContent = "";
-      const copy = document.getElementById("blCopy").files[0];
-      const support = document.getElementById("blSupport").files[0];
+      const copyInput = document.getElementById("blCopy");
+      const supportInput = document.getElementById("blSupport");
+      const copy = copyInput.files[0];
+      const support = supportInput.files[0];
       if (!copy) { note.textContent = "Attach the bill copy."; return; }
       const lines = [...document.querySelectorAll("#billInvoiceForm tbody tr")].map((tr) => ({
         description: tr.querySelector(".bl-desc").value,
@@ -666,8 +671,8 @@ const InvoicesView = {
       button.disabled = true;
       button.textContent = "Entering…";
       try {
-        const documents = [{ id: await this.uploadEvidence(copy), kind: "copy" }];
-        if (support) documents.push({ id: await this.uploadEvidence(support), kind: "supporting" });
+        const documents = [{ id: await this.uploadEvidence(copy, copyInput, button), kind: "copy" }];
+        if (support) documents.push({ id: await this.uploadEvidence(support, supportInput, button), kind: "supporting" });
         const res = await API.postJSON("/api/invoices", {
           supplier_code: document.getElementById("blSupplier").value,
           kind: "non_po",

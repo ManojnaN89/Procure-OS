@@ -198,6 +198,10 @@ def _fresh(value: Any, expected: set[str], required: bool) -> bool:
     )
 
 
+STALE_ERP_REASON = "ERP data not fresh"
+STALE_ERP_NEXT = "Load or sync the ERP data, then it goes on."
+
+
 def freshness_facts(db: Session, entities: list[str], *, now: datetime) -> list[dict[str, Any]]:
     """Adapter for callers reading the current ERP states, including required exports that never arrived."""
     return [
@@ -207,6 +211,7 @@ def freshness_facts(db: Session, entities: list[str], *, now: datetime) -> list[
             "stale": state.stale or state.last_synced_at is None,
             "last_synced_at": state.last_synced_at,
             "threshold_hours": state.threshold_hours,
+            "rule_version": state.revision,
         }
         for state in freshness.states(db, entities, now)
     ]
@@ -297,8 +302,10 @@ def _checks(action: str, policy: Policy, facts: Facts, cap: Check | None) -> lis
     needs_erp = (
         bool(entities)
         or facts.get("requires_erp") is True
-        or source in {"erp_pr", "erp_mrp"}
-        or (action in {"mrp.run", "stock_check.confirm"} and facts.get("requires_erp") is not False)
+        or (
+            facts.get("requires_erp") is not False
+            and (source in {"erp_pr", "erp_mrp"} or action in {"mrp.run", "stock_check.confirm"})
+        )
     )
     supplier = _check(
         "supplier_ineligible",
@@ -509,6 +516,10 @@ def _stop_task(
         }
     next_action = {key: next_action[key] for key in ("method", "path", "label")}
     key = "autopilot:" + _subject_key(action, subject)
+    demand_group = facts.get("demand_stop_group") if code == "stale_data" else None
+    if demand_group:
+        key = "autopilot:demand:" + json.dumps([action, demand_group, who], separators=(",", ":"))
+        assignment["grouped_demand_task"] = True
     payload = {
         "case_key": case_key,
         "subject": _field(subject, "type", "ref", "version", "location"),
@@ -517,7 +528,13 @@ def _stop_task(
         "reason": reason,
         **assignment,
     }
-    title = f"{'Company setup: ' if setup else ''}{action} for {subject['ref']}: {reason}"[:200]
+    if document := facts.get("demand_stop_document"):
+        item = facts.get("demand_stop_item")
+        label = f"{document} · {item}" if item else document
+        next_step = f" {STALE_ERP_NEXT}" if code == "stale_data" else ""
+        title = f"{label}: {reason.rstrip('.')}.{next_step}"[:200]
+    else:
+        title = f"{'Company setup: ' if setup else ''}{action} for {subject['ref']}: {reason}"[:200]
     existing = db.execute(
         text("select id from task where case_key = :k and status in ('open', 'overdue') for update"),
         {"k": key},
@@ -540,6 +557,8 @@ def _stop_task(
                 step=action,
                 email=False,
             )
+    elif demand_group:
+        task_id = int(existing)
     else:
         task_id = int(existing)
         db.execute(
@@ -647,6 +666,12 @@ def _write(
     tenant = tenants.slug_of(str(db.get_bind().engine.url.database or ""))
     if tenant:
         ai_jobs.project_after(db, tenant, "autopilot", log_id, now)
+        if (action, phase) in {("rfq.send", "queued"), ("po.send", "sent")}:
+            from p2p.agents import autopilot_feedback
+
+            ref = str(subject["ref"])
+            title = f"Autopilot queued {ref}" if phase == "queued" else f"Autopilot sent {ref}"
+            autopilot_feedback.record(db, tenant, str(subject["type"]), ref, title)
     return Decision(
         outcome == "allow",
         outcome,
@@ -789,6 +814,8 @@ def may_do(
     if outcome == "trial":
         evidence["would_outcome"] = "stop" if failure else "allow"
     if outcome == "stop" and action in STAGES:
+        if code == "stale_data" and facts.get("demand_stop_document"):
+            reason = STALE_ERP_REASON
         task_id, assignee, next_action, assignment = _stop_task(
             db,
             tenant,
@@ -801,11 +828,16 @@ def may_do(
             now,
         )
         evidence.update(assignment)
-    if outcome == "allow" and stop and stop["task_id"] is not None:
+    if (
+        outcome == "allow"
+        and stop
+        and stop["task_id"] is not None
+        and not stop["evidence"].get("grouped_demand_task")
+    ):
         with Session(db.connection(), join_transaction_mode="create_savepoint") as task_db:
             tasks.complete_task(task_db, stop["task_id"], None, now=now)
     actor = facts.get("actor", ACTOR)
-    return _write(
+    result = _write(
         db,
         action,
         case_key,
@@ -824,6 +856,18 @@ def may_do(
         evidence=evidence,
         actor=actor,
     )
+    if outcome == "stop" and subject["type"] in {"request", "po", "rfq"} and (
+        not stop or stop["reason_code"] != code or stop["assignee_id"] != assignee
+        or not _same_version(_subject(stop), subject)
+    ):
+        from p2p.agents import autopilot_feedback
+
+        ref = str(subject["ref"])
+        message = STALE_ERP_REASON if code == "stale_data" else reason
+        autopilot_feedback.record(
+            db, tenant, str(subject["type"]), ref, f"Autopilot paused {ref}: {message}", assignee=assignee, stopped=True
+        )
+    return result
 
 
 def _pending(db: Session, action: str, subject: Facts) -> dict[str, Any] | None:

@@ -12,6 +12,7 @@ from sqlalchemy.exc import DataError, IntegrityError
 from sqlalchemy.orm import Session
 
 from p2p.erp import external_ref, ownership, uom
+from p2p.erp.base import DEMAND_FILE_KINDS as DEMAND
 from p2p.erp.base import ENTITIES, filenames
 from p2p.formulas.money import round_money
 from p2p.masters import importer
@@ -34,14 +35,6 @@ MASTER_ENTITIES = {
     "budgets": "budget",
 }
 MASTERS = {entity: next(s for s in TABLES if s.name == table) for entity, table in MASTER_ENTITIES.items()}
-DEMAND = {
-    "production_plan": "production_order",
-    "production_order_line": "production_order_line",
-    "mrp_results": "mrp_result",
-    "erp_purchase_requests": "erp_pr",
-    "sales_orders": "sales_order",
-    "demand_plan": "demand_plan",
-}
 KEYS = {
     "item_master": ("code",),
     "bom": ("parent_item_code", "version", "line_no"),

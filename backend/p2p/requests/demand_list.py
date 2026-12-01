@@ -9,13 +9,14 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from p2p.agents import autopilot, autopilot_policy, recommendations
+from p2p.agents import autopilot, autopilot_feedback, autopilot_policy, recommendations
 from p2p.ai_steps import need_check_note
 from p2p.ai_steps.gateway import Gateway
 from p2p.approvals import chasing, deputies, workflow
 from p2p.erp import freshness
 from p2p.formulas.calendar import IST
 from p2p.formulas.money import round_money
+from p2p.formulas.words import count
 from p2p.platform import audit, notifications, permissions, tasks, workflows
 from p2p.platform.sod import Actor, user
 from p2p.requests import drafts, estimates, lifecycle, need_check
@@ -337,6 +338,15 @@ def _set(
         before={"status": row["status"]},
         after={"status": status, "disposition": disposition, "recommendation_id": rec_id, "task_id": task_id},
     )
+    old_task = row["task_id"]
+    if old_task and old_task != task_id and row["source_kind"] in ("erp_mrp", "erp_pr"):
+        still_held = db.execute(
+            text("select 1 from autopilot_demand_line where task_id = :task and status in ('held', 'advancing') limit 1"),
+            {"task": old_task},
+        ).first()
+        if still_held is None:
+            with Session(db.connection(), join_transaction_mode="create_savepoint") as task_db:
+                tasks.complete_task(task_db, old_task, None, now=now)
     return DemandDecision(row["id"], status, disposition, task_id)
 
 
@@ -438,7 +448,7 @@ def _hold(
     return decisions
 
 
-def _source_facts(row: dict[str, Any]) -> dict[str, Any]:
+def _source_facts(db: Session, row: dict[str, Any], now: datetime) -> dict[str, Any]:
     kind = row["source_kind"]
     facts: dict[str, Any] = {
         "source_kind": {
@@ -448,15 +458,23 @@ def _source_facts(row: dict[str, Any]) -> dict[str, Any]:
         "department": row["department_code"],
         "requester": row["requester"],
     }
+    entities = []
     if kind == "erp_pr":
-        facts["erp_entities"] = ["erp_purchase_requests"]
+        entities = ["erp_purchase_requests"]
     elif kind == "erp_mrp":
         if row["source_system"] == "platform":
             facts["source_kind"] = "local_mrp"
         else:
-            facts["erp_entities"] = [
-                "production_plan" if row["case_key"].startswith("production_order:") else "mrp_results"
-            ]
+            entities = (
+                ["production_plan", "production_order_line"]
+                if row["case_key"].startswith("production_order:")
+                else ["mrp_results"]
+            )
+    required = freshness.required_entities(db, entities) if entities else []
+    facts["requires_erp"] = bool(required)
+    if entities:
+        facts["erp_entities"] = required
+        facts["freshness"] = autopilot.freshness_facts(db, required, now=now)
     return facts
 
 
@@ -472,18 +490,15 @@ def _gate(
     rec_id: int,
     action: str = "request.create",
 ) -> Any:
-    source_facts = _source_facts(row)
-    if entities := source_facts.get("erp_entities"):
-        source_facts["freshness"] = [
-            {
-                "entity": item.entity,
-                "required": True,
-                "last_synced_at": item.last_synced_at,
-                "stale": item.stale or item.last_synced_at is None,
-                "threshold_hours": item.threshold_hours,
-            }
-            for item in freshness.states(db, entities, now)
-        ]
+    source_facts = _source_facts(db, row, now)
+    stop_facts = {}
+    if row["source_kind"] in ("erp_mrp", "erp_pr", "joiner_plan"):
+        item_name = db.execute(text("select name from item where code = :code"), {"code": row["item_code"]}).scalar()
+        stop_facts = {
+            "demand_stop_document": row["source_ref"],
+            "demand_stop_item": item_name or row["item_code"],
+            "demand_stop_group": [row[key] for key in ("source_kind", "source_system", "source_ref", "location_code")],
+        }
     candidates = [
         {
             "ref": match["request_no"],
@@ -509,7 +524,7 @@ def _gate(
         },
         facts={
             **source_facts,
-            "requires_erp": bool(source_facts.get("erp_entities")),
+            **stop_facts,
             "duplicates": candidates,
             "owners": {"duplicate": owner, "request.create": owner},
             "excluded_user_ids": [requester] if requester else [],
@@ -621,11 +636,11 @@ def _finish_group(
             no,
             now=now,
             attempt_key=attempt_key,
-            source_facts={**_source_facts(rows[0]), "duplicates": [], "recommendation_id": recs[rows[0]["id"]]},
+            source_facts={**_source_facts(db, rows[0], now), "duplicates": [], "recommendation_id": recs[rows[0]["id"]]},
         )
         if stopped is not None:
             return _hold(db, tenant, rows, bases, recs, now, task_id=stopped.task_id)
-    task_ids = {r["task_id"] for r in rows if r["task_id"]}
+    task_ids = {r["task_id"] for r in rows if r["task_id"] and r["source_kind"] not in ("erp_mrp", "erp_pr")}
     for task_id in task_ids:
         tasks.complete_task(db, task_id, None, now=now)
     buying = {ln["demand_id"] for ln in links_of(db, ids) if ln["document_type"] == "request" and ln["qty"] > 0}
@@ -670,6 +685,7 @@ def advance(
         bases = {r["id"]: _basis(check, r) for r in rows}
         recs = {r["id"]: _record_check(db, tenant, r, bases[r["id"]]) for r in rows}
         results.extend(_progress(db, tenant, rows, bases, recs, now, attempt_key, reviewed=False))
+        autopilot_feedback.demand(db, tenant, {r["id"]: (r["status"], r["disposition"], r["task_id"]) for r in rows})
     return results
 
 
@@ -921,20 +937,22 @@ def process_planning(
     location: str | None = None,
     import_id: int | None = None,
     source_system: str | None = None,
-) -> None:
+) -> list[str]:
     if not is_enabled(db, now.astimezone(IST).date()):
         if source_system is not None:
             project_requirements(db, audit.SYSTEM)
             db.commit()
-        return
+        return []
     from p2p.requests import material  # noqa: PLC0415 - the store check invokes this planner
 
     if import_id is None:  # file uploads already made the material requests
         material.make_requests(db, today=now.astimezone(IST).date())
+    db.execute(text("select pg_advisory_xact_lock(hashtext('store_check'))"))
     rows = db.execute(
         text("""
         select d.id, d.item_code, d.location_code from autopilot_demand_line d
         where d.source_kind in ('erp_mrp', 'erp_pr', 'joiner_plan')
+          and ((d.status in ('pending', 'advancing')
           and (cast(:system as text) is null or d.source_system = :system)
           and (cast(:import_id as bigint) is null or exists (
               select 1 from autopilot_demand_link l
@@ -950,8 +968,7 @@ def process_planning(
                         ))
                     )
                 ))
-          ))
-          and (d.status in ('pending', 'advancing') or (d.status = 'held' and (
+          ))) or (d.status = 'held' and (
              select l.reason_code from autopilot_log l where l.subject_type = 'autopilot_demand_line'
                and l.subject_ref = cast(d.id as text) and l.phase = 'decision' order by l.id desc limit 1
           ) = 'stale_data'))
@@ -967,13 +984,15 @@ def process_planning(
     ]
     if not ids:
         db.commit()
-        return
+        return []
     check = need_check.evaluate(db, tenant, ids, now=now)
+    before: dict[int, autopilot_feedback.DemandState] = {}
     admitted: list[tuple[dict[str, Any], dict[str, Any], int]] = []
     for demand_id in ids:
         row = _locked_group(db, demand_id)[0]
         if row["status"] not in ("pending", "advancing", "held"):
             continue
+        before[demand_id] = row["status"], row["disposition"], row["task_id"]
         basis = _basis(check, row)
         rec_id = _record_check(db, tenant, row, basis)
         if _admit_group(db, tenant, [row], {demand_id: basis}, {demand_id: rec_id}, now, "planning", reviewed=False):
@@ -989,7 +1008,80 @@ def process_planning(
         )
     for row, basis, rec_id in admitted:
         _finish_group(db, tenant, [row], {row["id"]: basis}, {row["id"]: rec_id}, now, "planning")
+    autopilot_feedback.demand(db, tenant, before)
     db.commit()
+    return material_nos
+
+
+def store_holds(db: Session, user_id: int, *, location: str | None = None) -> list[dict[str, Any]]:
+    """The open material request lines a storekeeper cannot check while Autopilot holds them."""
+    rows = db.execute(
+        text("""
+        select distinct m.no, m.order_no, ml.id, ml.location_code, coalesce(i.name, ml.item_code) as item,
+               coalesce(t.case_key, d.case_key) as case_key, d.department_code,
+               stop.reason_code, stop.reason, stop.evidence->>'owner_role' as role, u.display_name as owner
+        from material_request_line ml join material_request m on m.no = ml.mr_no
+        join autopilot_demand_link dl on dl.document_type = 'material_request' and dl.document_ref = m.no
+          and dl.document_line = cast(ml.line_no as text) and dl.role = 'origin'
+        join autopilot_demand_line d on d.id = dl.demand_id and d.status = 'held'
+        left join lateral (
+            select l.reason_code, coalesce(failed.entry->>'detail', l.reason_text) as reason, l.evidence
+            from autopilot_log l
+            left join lateral (
+                select entry from jsonb_array_elements(l.checks) with ordinality c(entry, ordinal)
+                where entry->>'status' = 'fail' and entry->>'code' = l.reason_code order by ordinal limit 1
+            ) failed on true
+            where l.phase in ('decision', 'held') and l.decision = 'stop'
+              and l.task_id is not distinct from d.task_id
+              and ((l.subject_type = 'autopilot_demand_line' and l.subject_ref = d.id::text)
+                   or (l.subject_type = 'request' and l.task_id is not null))
+            order by l.id desc limit 1
+        ) stop on true
+        left join task t on t.id = d.task_id left join user_profile u on u.user_id = t.assignee
+        left join item i on i.code = ml.item_code
+        where m.status = 'open' and ml.status = 'open' and ml.issued_qty < ml.need_qty
+          and (cast(:location as text) is null or ml.location_code = :location)
+          and (exists (
+              select 1 from autopilot_demand_link origin where origin.demand_id = d.id
+                and origin.document_type = 'requirement' and origin.role = 'origin'
+                and origin.document_ref = cast(ml.requirement_id as text)
+          ) or (d.source_kind in ('manual', 'plain_words') and d.first_seen_at >= m.created_at))
+        order by m.order_no, ml.id
+    """),
+        {"location": location},
+    ).mappings()
+    holds: dict[tuple[Any, ...], dict[str, Any]] = {}
+    for row in rows:
+        if not permissions.can(
+            db, user_id, "material.manage", location=row["location_code"], department=row["department_code"]
+        ):
+            continue
+        stale = row["reason_code"] == "stale_data"
+        reason = autopilot.STALE_ERP_REASON if stale else row["reason"] or "Needs review"
+        role = (row["role"] or "planner").capitalize() if stale else "Owner"
+        key = (row["no"], reason, role, row["owner"])
+        hold = holds.setdefault(
+            key,
+            {
+                "order_no": row["order_no"],
+                "reason": reason,
+                "owner": row["owner"],
+                "role": role,
+                "case_key": row["case_key"],
+                "next_step": autopilot.STALE_ERP_NEXT if stale else None,
+                "items": {},
+            },
+        )
+        hold["items"][row["id"]] = row["item"]
+    for hold in holds.values():
+        hold["items"] = list(hold["items"].values())
+        line_count = hold["line_count"] = len(hold["items"])
+        lines = count(line_count, "line")
+        verb = "is" if line_count == 1 else "are"
+        owner = hold["owner"] or "Unassigned"
+        reason = hold["reason"].rstrip(".")
+        hold["message"] = f"{lines} of {hold['order_no']} {verb} held by Autopilot: {reason}. {hold['role']}: {owner}."
+    return list(holds.values())
 
 
 def is_enabled(db: Session, on: date) -> bool:

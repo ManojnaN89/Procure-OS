@@ -27,6 +27,7 @@ const TrackView = {
     const result = await this.load(no, documentOnly);
     if (Router.turn !== turn) return;
     container.innerHTML = documentOnly ? this.document(result) : this.chain(result);
+    container.querySelectorAll("[data-track-lines]").forEach((table) => UI.bindTable(table));
     const list = container.querySelector("[data-track-table]");
     if (!list) return;
     const records = documentOnly ? [] : result.stages.flatMap((stage) => stage.items);
@@ -40,11 +41,10 @@ const TrackView = {
         body: this.quantities(item),
       }, { opener });
     } });
-
   },
 
   load(no, documentOnly = false) {
-    const query = new URLSearchParams({ no, document: String(documentOnly) });
+    const query = new URLSearchParams({ no, document: String(documentOnly), activity: String(!documentOnly) });
     return API.getJSON(`/api/track?${query}`);
   },
 
@@ -92,15 +92,43 @@ const TrackView = {
       ...(stage.restricted ? [{ key: "restricted-" + stage.title, cells: { step: UI.tableText(stage.title), document: "Restricted" } }] : []),
     ]);
     return UI.objectHeader({ title: "Document trail", number: data.document }) +
+      (data.releases || []).map((release) => UI.callout("info", "Scheduled dispatch",
+        `<span class="doc-no">${escapeHtml(release.no)}</span> · ${escapeHtml(release.supplier)} · ${UI.dateTime(release.available_at)} · <a href="${escapeHtml(release.href)}">Open PO</a>`)).join("") +
       UI.card({ title: "Linked records", cls: "u-mt-3", body: `<div data-track-table>${UI.dataTable({
         label: "Linked records", columns, rows, minWidth: 865, open: true, empty: "No linked records",
-      })}</div>` });
+      })}</div>` }) + this.lineGroups(data.line_groups || []) +
+      (data.activity?.length ? AutopilotUI.flowActivity(data.activity) : "");
   },
 
   quantityCell(item) {
     const quantities = item.quantities?.map(({ item, qty, uom }) =>
       [item, [formatQty(qty), UI.unit(uom)].filter(Boolean).join(" ")].filter(Boolean).join(" ")) || [];
     return UI.tableText(quantities.length ? quantities.join(" · ") : formatQty(item.qty), "num");
+  },
+
+  lineGroups(groups) {
+    if (!groups.length) return "";
+    const columns = [
+      { key: "item", label: "Item" },
+      { key: "qty", label: "Needed", numeric: true, width: 110 },
+      { key: "stock", label: "From stock", numeric: true, width: 110 },
+    ];
+    const tones = { Held: "held", "Covered by stock": "approved", "Being bought": "info", "Waiting for stock check": "waiting" };
+    const body = groups.map(({ order_no, state, reason, lines }) => {
+      const rows = lines.map((line, key) => ({
+        key, values: { qty: line.qty, stock: line.stock },
+        cells: {
+          item: UI.tableText(line.item), qty: UI.tableText([formatQty(line.qty), UI.unit(line.uom)].filter(Boolean).join(" ")),
+          stock: UI.tableText(formatQty(line.stock)),
+        },
+      }));
+      return `<details class="track-line-group"><summary><span class="track-line-summary">
+        <span class="doc-no">${escapeHtml(order_no)}</span>${UI.statusChip(state, tones[state])}
+        <span class="cell-muted">${escapeHtml(plural(lines.length, "line"))}</span>
+        ${reason ? UI.tableText(UI.displayText(reason), "cell-muted") : ""}
+        </span></summary><div data-track-lines>${UI.dataTable({ label: `${order_no} · ${state}`, columns, rows, minWidth: 420 })}</div></details>`;
+    }).join("");
+    return UI.card({ title: "Lines by status", cls: "u-mt-3", body });
   },
 
   document(data) {

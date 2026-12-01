@@ -4,11 +4,6 @@ from datetime import timedelta
 from decimal import Decimal
 
 import pytest
-from sqlalchemy import text
-from test_autopilot_policy import NOW, TODAY
-from test_orders import _logins, shop  # noqa: F401 - shared company fixture
-from test_sourcing import _price, _request, db, outbox  # noqa: F401 - shared company and mail fixtures
-
 from p2p.agents import autopilot
 from p2p.approvals import rules
 from p2p.approvals import workflow as approval
@@ -17,6 +12,13 @@ from p2p.orders import autopilot_release
 from p2p.platform import outbox as delivery
 from p2p.platform import sod
 from p2p.sourcing.autopilot_buying import advance_buying
+from sqlalchemy import text
+from test_autopilot_policy import NOW, TODAY
+from test_orders import _logins
+from test_orders import shop as shop
+from test_sourcing import _price, _request
+from test_sourcing import db as db
+from test_sourcing import outbox as outbox
 
 D = Decimal
 
@@ -132,6 +134,23 @@ def test_live_supplier_suspension_stops_at_the_release_boundary(shop, outbox):
     assert (
         shop.execute(text("select count(*) from autopilot_buying_intent where po_no = :n"), {"n": no}).scalar_one() == 0
     )
+
+
+def test_queued_po_notifies_the_buyer_once_with_the_dispatch_window(shop, outbox):
+    # Given a buyer and an automatic order that passes the draft check
+    buyer = _logins(shop)["buyer"]
+    no = _draft(shop)
+
+    # When the existing draft's release is looked up again
+    autopilot_release.prepare_release(shop, shop.info["slug"], no, 1, now=NOW)
+
+    # Then the buyer's bell contains one actionable dispatch notice.
+    (notice,) = shop.execute(
+        text("select title, link from notification where user_id = :buyer and kind = 'autopilot_progress' and link = :link"),
+        {"buyer": buyer, "link": f"#/track/{no}"},
+    ).all()
+    assert notice.title.startswith(f"{no} goes to ")
+    assert notice.title.endswith(" in 120 min (undo)")
 
 
 def test_a_due_version_sends_once_and_the_same_intent_cannot_be_claimed_again(shop, outbox):

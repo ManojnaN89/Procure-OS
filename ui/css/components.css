@@ -534,6 +534,23 @@ details > summary { cursor: pointer; }
 }
 .toast-success { background: var(--color-toast-success); }
 .toast-error { background: var(--color-toast-danger); }
+button.toast { border: 0; cursor: pointer; text-align: start; font-family: inherit; }
+button.toast:hover { text-decoration: underline; text-underline-offset: var(--space-1); }
+.upload-status { display: block; overflow-wrap: anywhere; color: var(--color-text-secondary); font-size: var(--text-sm); }
+
+.track-line-group + .track-line-group { border-top: 1px solid var(--color-border); }
+.track-line-group > summary {
+  min-height: var(--row-h);
+  padding-block: var(--space-1);
+  cursor: pointer;
+}
+.track-line-summary {
+  display: inline-flex; align-items: baseline; flex-wrap: wrap;
+  gap: var(--space-1) var(--space-2); max-inline-size: calc(100% - var(--space-4)); vertical-align: middle;
+}
+.track-line-summary .doc-no { white-space: nowrap; }
+.track-line-summary .suite-cell-text { max-width: 100%; }
+.track-line-group .suite-table-scroll { margin-block: var(--space-1) var(--space-2); }
 
 .dialog-backdrop { position: fixed; inset: 0; z-index: 250; background: var(--scrim-dialog); display: flex; align-items: center; justify-content: center; padding: var(--space-4); }
 .dialog {

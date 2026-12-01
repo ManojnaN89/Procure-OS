@@ -347,9 +347,13 @@ const ContractsView = {
       const file = wrap.querySelector("#benchmarkFile");
       if (!file.files.length) { out.textContent = "Choose a CSV or Excel sheet first."; return; }
       this.run(upload, out, async () => {
-        out.textContent = "Uploading…";
+        out.textContent = "";
         const form = new FormData(); form.append("file", file.files[0]);
-        const result = await API.postForm("/api/benchmarks/upload", form);
+        const result = await API.upload("/api/benchmarks/upload", form, {
+          inputs: [file], buttons: [upload],
+          problem: (data) => !data.loaded && !data.changed && !data.skipped ? data.rejected?.[0]?.reason : "",
+          success: (data) => `loaded: ${plural(data.loaded, "benchmark")}`,
+        });
         if (!result.ok) throw new Error(this.detailText(result.data, "The sheet was not loaded."));
         await this.market(wrap);
         const again = wrap.querySelector("#benchmarkUploadResult");

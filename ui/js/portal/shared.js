@@ -118,14 +118,23 @@ const PortalUI = {
       busy = true;
       const controls = [...form.elements].filter((control) => !control.disabled);
       const notice = form.querySelector("[data-message]");
+      const button = event.submitter;
+      const inputs = [...form.querySelectorAll('input[type="file"]')];
+      const files = !form.querySelector('button[value="upload"]') || button?.value === "upload"
+        ? inputs.flatMap((input) => [...input.files]) : [];
       this.message(notice, "");
       form.setAttribute("aria-busy", "true");
       controls.forEach((control) => { control.disabled = true; });
+      const done = UI.uploadProgress(files, { inputs, buttons: [button] });
+      const names = files.map((file) => file.name).join(", ");
       try {
-        await action(data, event.submitter, notice);
+        await action(data, button, notice);
+        if (names) UI.toast(`${names} uploaded`, "success");
       } catch (error) {
         if (form.isConnected) this.message(notice, this.error(error), true);
+        if (names) UI.toast(`${names}: ${this.error(error)}`, "error");
       } finally {
+        done();
         controls.forEach((control) => { control.disabled = false; });
         form.removeAttribute("aria-busy");
         busy = false;

@@ -128,7 +128,6 @@ const PortalAccount = {
 
     const saveBank = PortalAPI.writer();
     PortalUI.bind(bankForm, async (data, _, notice) => {
-      data.set("file", bankForm.elements.file.files[0]);
       data.set("account_no", data.get("account_no").trim());
       data.set("ifsc", data.get("ifsc").trim().toUpperCase());
       const submission = await saveBank("/details/bank", "POST", data);
@@ -140,7 +139,6 @@ const PortalAccount = {
 
     const saveDocument = PortalAPI.writer();
     PortalUI.bind(docForm, async (data, _, notice) => {
-      data.set("file", docForm.elements.file.files[0]);
       if (!data.get("expires_on")) data.delete("expires_on");
       const submission = await saveDocument("/details/documents", "POST", data);
       if (!host.isConnected) return;

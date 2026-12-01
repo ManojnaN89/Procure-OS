@@ -173,7 +173,7 @@ const PortalRFQs = {
 
       let saved;
       if (action === "upload") {
-        const file = form.elements.file.files[0];
+        const file = data.get("file");
         if (!file?.size) throw new Error("Choose a PDF or spreadsheet.");
         const upload = new FormData();
         upload.set("file", file);

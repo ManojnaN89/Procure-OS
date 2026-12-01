@@ -190,6 +190,7 @@ def _notification(r: dict[str, Any]) -> dict[str, Any]:
         "detail": r["body"],
         "related_type": r["related_type"],
         "related_id": r["related_id"],
+        "link": r["link"],
         "read": r["read_at"] is not None,
         "resolved": r["resolved"],
         "created_at": _iso(r["created_at"]),

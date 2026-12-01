@@ -17,7 +17,7 @@ a time per company, so two people pressing at once cannot set aside the same sto
 
 import logging
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 
@@ -25,7 +25,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from p2p.formulas import material as rules
-from p2p.formulas.calendar import business_today
+from p2p.formulas.calendar import business_now, business_today
 from p2p.formulas.money import format_qty, round_money
 from p2p.formulas.replenishment import purchase_quantity
 from p2p.formulas.words import count
@@ -215,6 +215,7 @@ class CheckResult:
     requests: list[Checked] = field(default_factory=list)
     cases: list[dict[str, Any]] = field(default_factory=list)  # late-supply cases opened by this check
     checks: list[dict[str, Any]] = field(default_factory=list)  # the stock check proposals this run made
+    pending_checks: list[dict[str, Any]] = field(default_factory=list)  # existing proposals kept for confirmation
 
     @property
     def purchase_requests(self) -> list[drafts.DraftRequest]:
@@ -499,7 +500,7 @@ def store_check(
 
     as_of = today or business_today()
     if tenant and automatic:
-        demand_list.process_planning(db, tenant, now=now or datetime.now(UTC), places=places, location=location)
+        demand_list.process_planning(db, tenant, now=now or business_now(), places=places, location=location)
     result = stock_check.propose(
         db,
         actor,

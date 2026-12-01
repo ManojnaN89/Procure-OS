@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 from p2p.agents import autopilot
 from p2p.config import get_settings
 from p2p.erp import entity_import, external_ref, freshness, master_sync, open_orders, uom
-from p2p.erp.base import ENTITIES, LEGACY_ENTITIES, ErpConnector, PullResult, checked_at, export_timestamp
+from p2p.erp.base import ENTITIES, LEGACY_ENTITIES, ErpConnector, PullResult, checked_at, export_timestamp, filenames
 from p2p.erp.entity_import import ImportContext, Outcome
 from p2p.erp.folder import FolderErp
 from p2p.erp.odoo import OdooErp, source_config
@@ -23,7 +23,7 @@ from p2p.erp.rest import RestErp
 from p2p.erp.sap import DRIVER as SAP_DRIVER
 from p2p.erp.sap import SYSTEM as SAP_SYSTEM
 from p2p.erp.sap import SapErp, source_identity
-from p2p.erp.simulated import SimulatedErp, enabled_entities
+from p2p.erp.simulated import SimulatedErp, enabled_entities, files_held
 from p2p.formulas.calendar import business_now, business_today
 from p2p.formulas.money import round_money, to_decimal
 from p2p.masters import bom_import
@@ -362,16 +362,30 @@ class _CountView(dict[str, Any]):
         return self._aliases[key]
 
 
+def configured_entities(connection: dict[str, Any]) -> list[str]:
+    """Feeds offered by the connection. The sync can also probe for feeds it has yet to discover."""
+    config = connection["config"]
+    if config.get("enabled_entities") is not None:
+        return list(config["enabled_entities"])
+    if connection["kind"] == "api":
+        return list(ENTITIES if config.get("driver") == SAP_DRIVER else config.get("entities") or ())
+    if connection["kind"] == "simulated":
+        if not config.get("dataset"):
+            return []
+        folder = _folder(connection)
+    else:
+        folder = Path(str(config["folder"])) if config.get("folder") else None
+    offered = set(files_held(folder)) if folder is not None else set()
+    return [entity for entity in ENTITIES if offered.intersection(filenames(entity))]
+
+
 def _wanted(connection: dict[str, Any], entities: list[str] | tuple[str, ...] | None) -> list[str]:
     if entities is None:
         config = connection["config"]
-        enabled = config.get("enabled_entities")
-        if enabled is not None:
-            entities = list(enabled)
-        elif connection["kind"] == "api" and config.get("driver") == SAP_DRIVER:
-            entities = ENTITIES
-        elif connection["kind"] == "api":
-            entities = list(config.get("entities") or LEGACY_ENTITIES)
+        if config.get("enabled_entities") is not None or connection["kind"] == "api":
+            entities = configured_entities(connection)
+            if config.get("enabled_entities") is None and not entities:
+                entities = LEGACY_ENTITIES
         elif connection["kind"] == "simulated":
             entities = enabled_entities(_folder(connection)) if config.get("dataset") else LEGACY_ENTITIES
         else:
@@ -557,8 +571,9 @@ def sync(
             db.commit()
             result = run_detail(db, run_id)
         if tenant and any(
-            result["entities"].get(entity, {}).get("accepted")
+            report.get("accepted") or report.get("status") == "complete"
             for entity in ("production_plan", "production_order_line", "mrp_results", "erp_purchase_requests")
+            if (report := result["entities"].get(entity))
         ):
             # Advance only once the sync's demand and freshness facts are both committed.
             demand_list.process_planning(db, tenant, now=clock or business_now(), source_system=system)

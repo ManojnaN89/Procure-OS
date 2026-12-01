@@ -100,6 +100,42 @@ const API = {
     try { data = await res.json(); } catch {}
     return { ok: res.ok, data };
   },
+  async upload(path, formData, options = {}) {
+    const files = [...formData.values()].filter((value) => value instanceof File && value.name);
+    return this.uploadFiles(files, () => this.postForm(path, formData), options);
+  },
+  async uploadFiles(files, send, { inputs, buttons, success, problem } = {}) {
+    const done = UI.uploadProgress(files, { inputs, buttons });
+    let result;
+    try { result = await send(); }
+    catch { result = { ok: false, data: { detail: "Could not reach the server. Try again." } }; }
+    finally { done(); }
+    if (!files.length) return result;
+    const names = files.map((file) => file.name).join(", ");
+    const detail = result.data?.detail;
+    const error = result.ok ? problem?.(result.data) :
+      (typeof detail === "string" ? detail : detail?.message || detail?.[0]?.msg) || "Upload failed.";
+    if (error) UI.toast(`${names}: ${error}`, "error");
+    else UI.toast(`${names} ${success?.(result.data) || "uploaded"}`, "success");
+    return result;
+  },
+  demandUpload(kind, form, options, dryRun = false) {
+    const nouns = { production_order: "production order", production_order_line: "component", mrp_result: "MRP line",
+      sales_order: "sales order line", demand_plan: "demand plan line", erp_pr: "purchase requisition line" };
+    return this.upload(`/api/demand/import/${encodeURIComponent(kind)}?dry_run=${dryRun}`, form, {
+      ...options,
+      problem: (data) => data.rejected?.length && !(data.loaded || data.changed || data.already_loaded)
+        ? data.rejected[0].reason : "",
+      success: (data) => {
+        const loaded = data.loaded ? plural(data.loaded, nouns[kind] || "row") : "";
+        const changed = data.changed ? `${plural(data.changed, "row")} updated` : "";
+        const left = data.rejected?.length ? `${plural(data.rejected.length, "row")} left out` : "";
+        const created = data.material_requests?.length ? `${data.material_requests.join(", ")} created` : "";
+        const facts = [loaded, changed, created, left].filter(Boolean).join(", ");
+        return `${dryRun ? "checked" : "loaded"}: ${facts || (data.already_loaded ? "already up to date" : "0 rows")}`;
+      },
+    });
+  },
   async runReplenishment(dryRun) {
     const res = await Auth.fetch(`${this.base}/api/replenishment/run`, {
       method: "POST",

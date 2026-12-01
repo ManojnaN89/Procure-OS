@@ -269,7 +269,8 @@ const DemandView = {
       label: "File kind", name: "kind", value: this.kind.kind, options: this.kinds.map((kind) => [kind.kind, kind.title]),
     }) : this.step === "check"
       ? '<label class="field">ERP file<input type="file" id="dmFile" accept=".csv,.xlsx"><span class="help">CSV or Excel</span></label>'
-      : UI.facts([["File kind", this.esc(this.kind.title)], ["File", this.esc(this.pendingFile?.name)]]);
+      : UI.facts([["File kind", this.esc(this.kind.title)],
+        ["File", this.esc(this.pendingFile?.name) + '<input type="hidden" id="dmUploadStatusAnchor">']]);
     const action = {
       kind: '<button type="button" class="btn btn-primary" id="dmContinue">Continue</button>',
       check: '<button type="button" class="btn btn-primary" id="dmCheck">Check file</button>',
@@ -653,7 +654,8 @@ const DemandView = {
   async upload(dryRun) {
     if (this.busy) return;
     const err = document.getElementById("dmErr");
-    const file = dryRun ? document.getElementById("dmFile")?.files?.[0] : this.pendingFile;
+    const input = document.getElementById("dmFile");
+    const file = dryRun ? input?.files?.[0] : this.pendingFile;
     const kind = this.kind?.kind;
     if (err) err.textContent = "";
     if (!file) {
@@ -661,39 +663,33 @@ const DemandView = {
       return;
     }
     if (!kind) return;
+    const host = document.getElementById("dmBody");
     this.busy = true;
     const buttons = ["dmCheck", "dmLoad"].map((id) => document.getElementById(id)).filter(Boolean);
-    buttons.forEach((btn) => {
-      btn.disabled = true;
-      btn.setAttribute("aria-busy", "true");
-    });
+    // The load step has a file summary in place of the picker. Anchor progress beside its filename.
+    const inputs = [input || document.getElementById("dmUploadStatusAnchor")];
     const form = new FormData();
     form.append("file", file);
-    let res = null;
-    let body = {};
+    let result;
     try {
-      res = await Auth.fetch(`${API.base}/api/demand/import/${encodeURIComponent(kind)}?dry_run=${dryRun ? "true" : "false"}`, {
-        method: "POST",
-        body: form,
-      });
-      body = await res.json().catch(() => ({}));
+      result = await API.demandUpload(kind, form, { inputs, buttons }, dryRun);
     } catch {
-      res = null;
+      const detail = "The upload could not start. Try again.";
+      UI.toast(file.name + ": " + detail, "error");
+      result = { ok: false, data: { detail } };
     } finally {
-      this.busy = false;
-      buttons.forEach((btn) => {
-        btn.disabled = false;
-        btn.removeAttribute("aria-busy");
-      });
+      if (host?.isConnected) this.busy = false;
     }
-    if (!res || !res.ok) {
-      if (err) err.textContent = (body && body.detail) || "The file was not read. The screen could not reach the server just now.";
+    if (!host?.isConnected || this.kind?.kind !== kind) return;
+    const { ok, data: body } = result;
+    if (!ok) {
+      const detail = body?.detail;
+      if (err) err.textContent = (typeof detail === "string" ? detail : detail?.message || detail?.[0]?.msg) || "The file could not be uploaded.";
       return;
     }
     this.result = body;
     this.step = dryRun ? "load" : "done";
     this.pendingFile = dryRun ? file : null; // a checked file can be loaded without choosing it again
-    UI.toast(dryRun ? "The file was checked; nothing was saved." : "The file was loaded.", "success");
     await this.loadAll(); // a load changes the imports and the changes, so both are read again
   },
 

@@ -481,7 +481,8 @@ const ReconciliationView = {
 
   async importStatement() {
     const supplier = document.getElementById("stmtSupplier").value.trim();
-    const file = document.getElementById("stmtFile").files[0];
+    const input = document.getElementById("stmtFile");
+    const file = input.files[0];
     if (!supplier || !file) {
       this.note("stmtNote", "Choose the supplier and the statement file.");
       return;
@@ -501,22 +502,17 @@ const ReconciliationView = {
     const form = new FormData();
     form.append("file", file, file.name);
     const button = document.getElementById("stmtGo");
-    button.disabled = true;
-    try {
-      const response = await Auth.fetch(`${API.base}/api/reconciliation/vendor-statements?${query}`, { method: "POST", body: form });
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok) {
-        this.note("stmtNote", data.detail || "The statement was not imported.");
-        return;
-      }
-      this.note("stmtNote", data.already_imported ? "This file was imported before; showing the stored result." : "Statement imported and matched.");
-      this.showStatement(data, button);
-      this.loadStatements();
-    } catch {
-      this.note("stmtNote", "The statement was not imported. Reload the page to try again.");
-    } finally {
-      button.disabled = false;
+    const { ok, data } = await API.upload(`/api/reconciliation/vendor-statements?${query}`, form, {
+      inputs: [input], buttons: [button], success: (result) => result.already_imported ? "already imported" : "imported",
+    });
+    if (!button.isConnected) return;
+    if (!ok) {
+      this.note("stmtNote", data.detail || "The statement was not imported.");
+      return;
     }
+    this.note("stmtNote", data.already_imported ? "This file was imported before; showing the stored result." : "Statement imported and matched.");
+    this.showStatement(data, button);
+    this.loadStatements();
   },
 
   async loadStatements() {

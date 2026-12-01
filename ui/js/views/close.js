@@ -720,30 +720,26 @@ const CloseView = {
   },
 
   async uploadGst() {
-    const file = document.getElementById("gstFile").files[0];
+    const input = document.getElementById("gstFile");
+    const file = input.files[0];
     if (!file) {
       this.note("gstNote", "Choose the GSTR-2B JSON or CSV file first.");
       return;
     }
     const button = document.getElementById("gstGo");
-    button.disabled = true;
     const form = new FormData();
     form.append("file", file, file.name);
-    try {
-      const response = await Auth.fetch(`${API.base}/api/gst/gstr2b`, { method: "POST", body: form });
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok) {
-        this.note("gstNote", data.detail || "The file was not read.");
-        return;
-      }
-      this.note("gstNote", data.already_imported ? "This file was imported before; showing the stored result." : "Comparison stored.");
-      this.showGst(data, button);
-      this.loadGst();
-    } catch {
-      this.note("gstNote", "The file was not read. Reload the page to try again.");
-    } finally {
-      button.disabled = false;
+    const { ok, data } = await API.upload("/api/gst/gstr2b", form, {
+      inputs: [input], buttons: [button], success: () => "checked: comparison ready",
+    });
+    if (!button.isConnected) return;
+    if (!ok) {
+      this.note("gstNote", data.detail || "The file was not read.");
+      return;
     }
+    this.note("gstNote", data.already_imported ? "This file was imported before; showing the stored result." : "Comparison stored.");
+    this.showGst(data, button);
+    this.loadGst();
   },
 
   async loadGst() {

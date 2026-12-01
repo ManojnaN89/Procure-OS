@@ -57,10 +57,11 @@ def notify(
     link: str | None = None,
     email: bool = True,
     email_extra: str = "",
+    commit: bool = True,
 ) -> int:
     """Add a notification for a user, and its email in the same transaction (platform/outbox.py): the worker sends it,
     so a mail outage never blocks the caller, and a rollback leaves neither. `email_extra` is kept in the encrypted
-    mail body. Commits."""
+    mail body. The caller can keep it in its own transaction."""
     nid = int(
         db.execute(
             text(
@@ -96,7 +97,8 @@ def notify(
                 button_label="Open in ProcureOS",
             ),
         )
-    db.commit()
+    if commit:
+        db.commit()
     return nid
 
 

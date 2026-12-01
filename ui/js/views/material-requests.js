@@ -30,7 +30,28 @@ const MaterialRequestsView = {
       <div id="mrNote"></div>
       <div id="mrList">${UI.loadingState(3, "Loading the material requests…")}</div>
     `;
+    const note = container.querySelector("#mrNote");
     await this.load();
+    if (params.case && note?.isConnected) await this.showHold(note, params.case);
+  },
+
+  async showHold(note, caseKey) {
+    try {
+      const held = await API.getJSON(`/api/material-requests/autopilot-hold?case_key=${encodeURIComponent(caseKey)}`);
+      if (!note.isConnected) return;
+      const items = (held.items || []).map((item) => `<li>${this.esc(item)}</li>`).join("");
+      note.innerHTML = UI.callout("warning", "Held by Autopilot", UI.facts([
+        ["Order", this.esc(held.order_no)],
+        ["Held", held.line_count == null ? "" : this.esc(plural(held.line_count, "line"))],
+        ["Reason", this.esc(UI.displayText(held.reason || held.message))],
+        [held.role || "Owner", this.esc(held.owner || "Unassigned")],
+        ["Next step", this.esc(UI.displayText(held.next_step))],
+      ]) + (items ? `<ul class="u-list">${items}</ul>` : ""));
+    } catch (error) {
+      if (note.isConnected) {
+        note.innerHTML = UI.errorState({ title: "Hold unavailable", text: error.detail || "The hold could not be loaded." });
+      }
+    }
   },
 
   async load() {
@@ -377,15 +398,19 @@ const MaterialRequestsView = {
       this.note(this.esc(res.data.detail || "The store check did not work."));
       return;
     }
-    const proposals = res.data.proposals || [];
+    const proposals = [...(res.data.proposals || []), ...(res.data.pending || [])];
+    const held = (res.data.held || []).map((h) =>
+      `<li>${this.esc(UI.displayText(h.message))} ${h.case_key
+        ? `<a href="#/material-requests?case=${encodeURIComponent(h.case_key)}">View case</a>`
+        : ""}</li>`).join("");
     const counts = proposals
       .map((p) => `${this.esc(p.order_no)}: <a href="#/store-check/${encodeURIComponent(p.no)}">${this.esc(p.no)}</a>${p.short ? `, ${plural(p.short, "line")} short` : ", all covered"}`)
       .join("<br>");
-    this.note(
-      proposals.length
-        ? `Store check worked out. Nothing is set aside and nothing is bought until the storekeeper confirms it:<br>${counts}`
-        : "Store check worked out. Nothing new to look at.",
-    );
+    const workedOut = proposals.length
+      ? `Store check worked out. Nothing is set aside and nothing is bought until the storekeeper confirms it:<br>${counts}`
+      : "";
+    const holds = held ? UI.callout("warning", "Held by Autopilot", `<ul class="u-list">${held}</ul>`) : "";
+    this.note(workedOut + holds || "Store check worked out. Nothing new to look at.");
     await this.load();
   },
 

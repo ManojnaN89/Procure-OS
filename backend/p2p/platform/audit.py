@@ -129,7 +129,9 @@ def _activity_actor(row: dict[str, Any]) -> str:
     return "Supplier" if kind == "supplier" else "System"
 
 
-def activity(db: Session, entity: str, ref: str, *, after_id: int, limit: int) -> dict[str, Any]:
+def activity(
+    db: Session, entity: str, ref: str, *, after_id: int, limit: int, include_reason: bool = False
+) -> dict[str, Any]:
     """Chronological, record-only audit projection. The route checks read access before calling."""
     events = rows(
         db,
@@ -146,10 +148,10 @@ def activity(db: Session, entity: str, ref: str, *, after_id: int, limit: int) -
             union all select 'autopilot_log', l.id::text from target t
                 join autopilot_log l on l.subject_type = t.entity and l.subject_ref = t.ref
         ), record_events as (
-            select a.id, a.at, a.action, a.actor_type, a.actor_id, a.before, a.after
+            select a.id, a.at, a.action, a.actor_type, a.actor_id, a.before, a.after, a.reason
             from audit_event a join related r using (entity, entity_id)
             union all
-            select a.id, a.at, a.action, a.actor_type, a.actor_id, a.before, a.after
+            select a.id, a.at, a.action, a.actor_type, a.actor_id, a.before, a.after, a.reason
             from target t join audit_event a on a.entity = t.entity and starts_with(a.entity_id, t.ref || '/')
             where t.entity in ('request', 'po', 'rfq')
         )
@@ -175,6 +177,7 @@ def activity(db: Session, entity: str, ref: str, *, after_id: int, limit: int) -
                 "action": row["action"],
                 "actor": _activity_actor(row),
                 "changes": _changes(row["before"], row["after"]),
+                **({"reason": row["reason"]} if include_reason else {}),
             }
             for row in events[:limit]
         ],
