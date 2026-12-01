@@ -529,6 +529,7 @@ def accept_quote(
     lines: Sequence[Mapping[str, Any]],
     evidence: Mapping[str, Any],
     now: datetime,
+    portal_remarks: str | None = None,
 ) -> QuoteResult:
     require_tenant(db, tenant)
     if not source_ref.strip():
@@ -584,6 +585,7 @@ def accept_quote(
             with Session(db.connection(), join_transaction_mode="create_savepoint") as writer:
                 if source == "portal":
                     data.channel = "portal"
+                    data.remarks = portal_remarks
                     data.contact_id = evidence.get("contact_id")
                     data.sender_address = evidence.get("email")
                     data.received_on = business_date(now)

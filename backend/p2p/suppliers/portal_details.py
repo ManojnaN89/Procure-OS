@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from p2p.formulas.calendar import IST, business_now
 from p2p.formulas.suppliers import LABELS
 from p2p.masters import documents_and_contracts, suppliers
+from p2p.orders.supplier_links import mask as mask_email
 from p2p.platform import audit, crypto, files, outbox, permissions, storage, tasks
 from p2p.platform.sod import Actor, user
 from p2p.platform.supplier_portal_auth import PolicyVersion, PortalContext, PortalError, policy_for
@@ -134,9 +135,20 @@ def details(ctx: PortalContext) -> dict[str, Any]:
             params,
         ).mappings()
     )
+    contacts = [
+        {**row, "email": mask_email(row["email"]) if row["email"] else None}
+        for row in db.execute(
+            text(
+                "select name, role, email, phone from supplier_contact "
+                "where supplier_code = :s order by is_primary desc nulls last, id"
+            ),
+            params,
+        ).mappings()
+    ]
     return {
         "supplier_code": ctx.supplier,
         "name": name,
+        "contacts": contacts,
         "documents": docs,
         "bank": {
             "live_masked_account": _mask(live, ctx.policy_version) if live else None,

@@ -1,0 +1,70 @@
+const PortalApp = {
+  init() {
+    this.host = document.getElementById("appContent");
+    this.nav = document.getElementById("portalNav");
+    this.logout = document.getElementById("portalLogout");
+    this.logout.addEventListener("click", () => this.signOut());
+    PortalAPI.onExpired = () => {
+      if (this.signingOut) return;
+      PortalSignIn.reset();
+      this.show("Your session has ended. Sign in again to continue.");
+    };
+    window.addEventListener("hashchange", () => {
+      if (this.signingOut || location.hash === "#appContent") return;
+      this.show();
+    });
+    PortalAPI.restore();
+    Theme.init();
+    this.show();
+  },
+
+  show(message = "") {
+    const signedIn = Boolean(PortalAPI.session);
+    this.nav.hidden = !signedIn;
+    this.logout.hidden = !signedIn;
+    const page = document.createElement("div");
+    page.className = "portal-stack";
+    this.host.replaceChildren(page);
+    if (!signedIn) {
+      document.title = "Sign in · Supplier Portal";
+      PortalSignIn.render(page, message);
+    } else {
+      let [route, id] = (location.hash.slice(2) || "rfqs").split("/");
+      if (!["rfqs", "orders", "payments", "details"].includes(route)) route = "rfqs";
+      try { id = id ? decodeURIComponent(id) : ""; } catch { id = ""; }
+      this.nav.querySelectorAll("a").forEach((link) => {
+        if (link.hash === `#/${route}`) {
+          link.setAttribute("aria-current", "page");
+          document.title = `${link.textContent} · Supplier Portal`;
+        } else link.removeAttribute("aria-current");
+      });
+      if (route === "rfqs") PortalRFQs.render(page, id);
+      if (route === "orders") PortalOrders.render(page, id);
+      if (route === "payments") PortalAccount.payments(page);
+      if (route === "details") PortalAccount.profile(page);
+    }
+    if (document.activeElement !== this.logout) this.host.focus({ preventScroll: true });
+    window.scrollTo(0, 0);
+  },
+
+  async signOut() {
+    this.signingOut = true;
+    this.logout.disabled = true;
+    this.nav.hidden = true;
+    this.host.innerHTML = UI.loadingState(2, "Signing out…");
+    let message = "You’re signed out.";
+    try {
+      await PortalAPI.writer()("/auth/logout", "POST");
+    } catch (error) {
+      if (error.status !== 401) message = "Signed out on this device. The server could not confirm sign-out.";
+    } finally {
+      PortalAPI.clear();
+      PortalSignIn.reset();
+      this.signingOut = false;
+      this.logout.disabled = false;
+      this.show(message);
+    }
+  },
+};
+
+PortalApp.init();

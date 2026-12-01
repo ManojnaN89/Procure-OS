@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="referrer" content="no-referrer">
+  <title>Supplier Portal · ProcureOS</title>
+  <link rel="stylesheet" href="/vendor/tabler/tabler-icons.min.css">
+  <link rel="stylesheet" href="/css/tokens.css">
+  <link rel="stylesheet" href="/css/base.css">
+  <link rel="stylesheet" href="/css/layout.css">
+  <link rel="stylesheet" href="/css/components.css">
+  <link rel="stylesheet" href="/css/kit.css">
+  <link rel="stylesheet" href="/css/portal.css">
+  <script defer src="/js/badges.js"></script>
+  <script defer src="/js/ui-kit.js"></script>
+  <script defer src="/js/portal/api.js"></script>
+  <script defer src="/js/portal/shared.js"></script>
+  <script defer src="/js/portal/auth.js"></script>
+  <script defer src="/js/portal/rfqs.js"></script>
+  <script defer src="/js/portal/orders.js"></script>
+  <script defer src="/js/portal/account.js"></script>
+  <script defer src="/js/portal/app.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#appContent">Skip to the content</a>
+  <header class="portal-header">
+    <div class="portal-bar">
+      <a class="brand" href="#/rfqs" aria-label="ProcureOS Supplier Portal">
+        <span class="brandmark" aria-hidden="true"><i></i><i></i><i></i></span>
+        <span class="wordmark">Procure<span>OS</span></span>
+        <span class="portal-brand-label">Supplier Portal</span>
+      </a>
+      <div class="portal-actions">
+        <button type="button" class="icon-btn" id="themeBtn" aria-label="Switch theme"><i class="ti ti-moon" aria-hidden="true"></i></button>
+        <button type="button" class="btn" id="portalLogout" hidden>Sign out</button>
+      </div>
+    </div>
+    <nav class="portal-nav" id="portalNav" aria-label="Supplier portal" hidden>
+      <a class="tab" href="#/rfqs">RFQs</a>
+      <a class="tab" href="#/orders">Purchase Orders</a>
+      <a class="tab" href="#/payments">Payment Status</a>
+      <a class="tab" href="#/details">Supplier Profile</a>
+    </nav>
+  </header>
+  <main id="appContent" class="page portal-page" tabindex="-1">
+    <noscript>Enable JavaScript to use the supplier portal.</noscript>
+  </main>
+</body>
+</html>

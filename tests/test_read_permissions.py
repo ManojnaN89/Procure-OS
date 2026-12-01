@@ -50,6 +50,7 @@ PUBLIC = {  # answered without signing in
     "/api/supplier-portal/quotes/{draft_id}": "the supplier portal session",
     "/api/supplier-portal/orders": "the supplier portal session",
     "/api/supplier-portal/orders/{no}": "the supplier portal session",
+    "/api/supplier-portal/orders/{no}/versions/{version}/pdf": "the supplier portal session",
     "/api/supplier-portal/payments": "the supplier portal session",
     "/api/supplier-portal/details": "the supplier portal session",
 }

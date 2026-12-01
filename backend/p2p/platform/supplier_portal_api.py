@@ -111,23 +111,24 @@ def rfqs(ctx: Ctx, after_id: After = 0, limit: int | None = None) -> dict[str, A
 
 @external.get("/rfqs/{no}")
 def rfq(no: str, ctx: Ctx) -> dict[str, Any]:
-    return portal.rfq(ctx, no, business_now())
+    detail = portal.rfq(ctx, no, business_now())
+    return {**detail, "quote": portal_quotes.for_rfq(ctx, no)}
 
 
 class Revision(BaseModel):
     revision: PositiveInt
 
 
-class QuoteEdit(Revision):
+class QuoteEdit(Revision, portal_quotes.QuoteTerms):
     lines: list[portal_quotes.Line]
 
 
-class NewQuote(BaseModel):
+class NewQuote(portal_quotes.QuoteTerms):
     rfq_revision: PositiveInt
     lines: list[portal_quotes.Line]
 
 
-class FileQuote(BaseModel):
+class FileQuote(portal_quotes.QuoteTerms):
     rfq_revision: PositiveInt
 
 
@@ -151,7 +152,15 @@ async def save_quote(no: str, request: Request, ctx: Ctx, key: Key) -> dict[str,
             body = FileQuote.model_validate(form)
             file = await _upload(form, ctx.policy.max_upload_bytes)
         return await run_in_threadpool(
-            portal_quotes.save_quote, ctx, no, rfq_revision=body.rfq_revision, lines=None, file=file, key=key, now=now
+            portal_quotes.save_quote,
+            ctx,
+            no,
+            rfq_revision=body.rfq_revision,
+            lines=None,
+            file=file,
+            key=key,
+            now=now,
+            terms=body,
         )
     body_json = NewQuote.model_validate_json(await request.body())
     return await run_in_threadpool(
@@ -163,6 +172,7 @@ async def save_quote(no: str, request: Request, ctx: Ctx, key: Key) -> dict[str,
         file=None,
         key=key,
         now=now,
+        terms=body_json,
     )
 
 
@@ -173,7 +183,7 @@ def draft(draft_id: int, ctx: Ctx) -> dict[str, Any]:
 
 @external.put("/quotes/{draft_id}")
 def edit_quote(draft_id: int, body: QuoteEdit, ctx: Ctx, key: Key) -> dict[str, Any]:
-    return portal_quotes.edit_quote(ctx, draft_id, body.revision, body.lines, key, business_now())
+    return portal_quotes.edit_quote(ctx, draft_id, body.revision, body.lines, key, business_now(), terms=body)
 
 
 @external.post("/quotes/{draft_id}/submit")
@@ -189,6 +199,18 @@ def orders(ctx: Ctx, after_id: After = 0, limit: int | None = None) -> dict[str,
 @external.get("/orders/{no}")
 def order(no: str, ctx: Ctx) -> dict[str, Any]:
     return portal.order(ctx, no)
+
+
+@external.get("/orders/{no}/versions/{version}/pdf")
+def order_pdf(no: str, version: PositiveInt, ctx: Ctx) -> Response:
+    return Response(
+        portal.order_pdf(ctx, no, version),
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'attachment; filename="purchase-order-v{version}.pdf"',
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 
 
 class LineChange(BaseModel):

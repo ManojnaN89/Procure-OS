@@ -6,6 +6,7 @@ from collections.abc import Callable
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any
+from urllib.parse import quote
 
 from pydantic import PositiveInt
 from sqlalchemy import text
@@ -15,8 +16,8 @@ from p2p.agents.capabilities import active_people
 from p2p.erp import ownership
 from p2p.formulas.calendar import IST
 from p2p.formulas.money import round_money
-from p2p.orders import confirmation, dispatch
-from p2p.platform import audit, company_state, emails, permissions, setting_changes
+from p2p.orders import confirmation, dispatch, versions
+from p2p.platform import audit, company_state, emails, permissions, setting_changes, storage
 from p2p.platform.sod import Actor, user
 from p2p.platform.supplier_portal_auth import (
     Policy,
@@ -27,7 +28,7 @@ from p2p.platform.supplier_portal_auth import (
     keyed_hash,
     policy_for,
 )
-from p2p.sourcing import autopilot_buying
+from p2p.sourcing import autopilot_buying, rfq_document
 
 
 def missing() -> PortalError:
@@ -213,6 +214,7 @@ def cutoff_at(due: date) -> datetime:
 
 _RFQ = (
     "select r.portal_id as id, r.no, r.status, r.due_date, r.autopilot_cutoff, r.autopilot_closed_at, i.declined, "
+    "r.delivery_location, r.request_no, r.delivery_terms, r.payment_terms_proposed, "
     "1 + (select count(*) from audit_event a where a.entity = 'rfq' and a.entity_id = r.no "
     "and a.action = 'rfq.extend') as revision "
     "from rfq r join rfq_supplier i on i.rfq_no = r.no where i.supplier_code = :s and i.invited_at is not null "
@@ -256,7 +258,7 @@ def require_open(row: Any, revision: int, now: datetime) -> None:
 def _rfq(ctx: PortalContext, row: Any, now: datetime) -> dict[str, Any]:
     cutoff = autopilot_buying.cutoff_of(row).astimezone(UTC)
     lines = ctx.db.execute(
-        text("select line_no, item_code, description, qty, uom from rfq_line where rfq_no = :no order by line_no"),
+        text("select line_no, item_code, description, qty, uom, need_by from rfq_line where rfq_no = :no order by line_no"),
         {"no": row["no"]},
     ).mappings()
     is_open = _rfq_open(row, now)
@@ -271,7 +273,17 @@ def _rfq(ctx: PortalContext, row: Any, now: datetime) -> dict[str, Any]:
 
 
 def rfq(ctx: PortalContext, no: str, now: datetime) -> dict[str, Any]:
-    return _rfq(ctx, rfq_row(ctx, no), now)
+    row = rfq_row(ctx, no)
+    name, address, _ = rfq_document.delivery_place(ctx.db, row)
+    return {
+        **_rfq(ctx, row, now),
+        "delivery_place": {"name": name, "address": address},
+        "terms": {
+            "payment": row["payment_terms_proposed"] or rfq_document.payment_terms(ctx.db, ctx.supplier),
+            "delivery": row["delivery_terms"] or "Delivered to the address above",
+            "quote_by": row["due_date"],
+        },
+    }
 
 
 def rfqs(ctx: PortalContext, after: int, limit: int | None, now: datetime) -> dict[str, Any]:
@@ -284,9 +296,11 @@ def rfqs(ctx: PortalContext, after: int, limit: int | None, now: datetime) -> di
 
 
 _ORDER = (
-    "select p.portal_id as id, p.no, p.status, v.version, v.snapshot, v.acknowledged_at "
-    "from po p join lateral (select version, snapshot, acknowledged_at from po_version "
-    "where po_no = p.no and sent_at is not null order by version desc limit 1) v on true "
+    "select p.portal_id as id, p.no, p.status, v.version, v.snapshot, v.acknowledged_at, v.document_id "
+    "from po p join lateral (select version, snapshot, acknowledged_at, document_id from po_version "
+    "where po_no = p.no and sent_at is not null "
+    "and coalesce(snapshot ->> 'supplier_code', p.supplier_code) = p.supplier_code "
+    "order by version desc limit 1) v on true "
     "where p.supplier_code = :s "
 )
 
@@ -328,6 +342,10 @@ def _order(ctx: PortalContext, row: Any) -> dict[str, Any]:
         "status": status,
         "answer_status": answer_status,
         "lines": lines,
+        "pdf_url": (
+            f"/api/supplier-portal/orders/{quote(row['no'], safe='')}/versions/{row['version']}/pdf"
+            if row["document_id"] is not None else None
+        ),
     }
 
 
@@ -336,6 +354,27 @@ def order(ctx: PortalContext, no: str) -> dict[str, Any]:
     if row is None:
         raise missing()
     return _order(ctx, row)
+
+
+def order_pdf(ctx: PortalContext, no: str, version: int) -> bytes:
+    issued = ctx.db.execute(
+        text(
+            "select 1 from po p join po_version v on v.po_no = p.no "
+            "where p.no = :n and p.supplier_code = :s and v.version = :v "
+            "and v.sent_at is not null and v.document_id is not null "
+            "and coalesce(v.snapshot ->> 'supplier_code', p.supplier_code) = p.supplier_code"
+        ),
+        {"n": no, "v": version, "s": ctx.supplier},
+    ).scalar()
+    if issued is None:
+        raise missing()
+    try:
+        pdf = versions.stored_pdf(ctx.db, ctx.tenant, no, version)
+    except storage.StorageError:
+        raise missing() from None
+    if pdf is None:
+        raise missing()
+    return pdf
 
 
 def orders(ctx: PortalContext, after: int, limit: int | None) -> dict[str, Any]:
@@ -464,13 +503,83 @@ def _erp_payment_status(db: Session, supplier: str, invoice_no: str) -> str | No
     }.get(status)
 
 
+def _money(amount: Decimal | None) -> str | None:
+    return format(round_money(amount), ".2f") if amount is not None else None
+
+
+def _local_transfers(ctx: PortalContext, invoice_no: str) -> list[dict[str, Any]]:
+    rows = ctx.db.execute(
+        text("""
+            select p.amount, p.tds_amount, coalesce(p.value_date, p.paid_on) as paid_date, p.utr,
+                case when totals.invoice_count = 1 then p.amount
+                     when totals.invoices_only and p.msme_interest = 0 and totals.cash = p.amount
+                         then greatest(a.amount - a.discount, 0)
+                end as net_paid
+            from invoice i
+            join payment_allocation a on a.invoice_no = i.no
+            join payment p on p.no = a.payment_no and p.supplier_code = i.supplier_code
+            cross join lateral (
+                select count(*) filter (where j.type = 'invoice') as invoice_count,
+                       bool_and(j.type = 'invoice') as invoices_only,
+                       sum(greatest(b.amount - b.discount, 0)) as cash
+                from payment_allocation b join invoice j on j.no = b.invoice_no
+                where b.payment_no = p.no and j.supplier_code = i.supplier_code
+            ) totals
+            where i.no = :invoice and i.supplier_code = :supplier and p.status = 'settled'
+            order by coalesce(p.value_date, p.paid_on) nulls last, p.no
+        """),
+        {"supplier": ctx.supplier, "invoice": invoice_no},
+    ).mappings()
+    # The bank confirms the whole transfer. Credits and interest can prevent exact attribution to one
+    # invoice in a combined transfer, so only report an invoice share when the recorded amounts agree.
+    return [
+        {
+            "transfer_amount": _money(row["amount"]),
+            "transfer_tds": _money(row["tds_amount"]),
+            "net_paid": _money(row["net_paid"]),
+            "paid_date": row["paid_date"].isoformat() if row["paid_date"] else None,
+            "bank_reference": row["utr"],
+            "currency": "INR",
+        }
+        for row in rows
+    ]
+
+
+def _erp_transfers(ctx: PortalContext, invoice_no: str) -> list[dict[str, Any]]:
+    rows = ctx.db.execute(
+        text("""
+            select payload ->> 'amount' as amount, payload ->> 'paid_on' as paid_date,
+                   payload ->> 'payment_ref' as reference, payload ->> 'currency' as currency
+            from erp_document_observation
+            where entity = 'payment_status'
+              and payload ->> 'supplier_code' = :supplier
+              and payload ->> 'invoice_no' = :invoice
+              and active and lower(payload ->> 'status') in ('paid', 'part_paid')
+            order by paid_date nulls last, reference
+        """),
+        {"supplier": ctx.supplier, "invoice": invoice_no},
+    ).mappings()
+    return [
+        {
+            "transfer_amount": None,
+            "transfer_tds": None,
+            "net_paid": _money(Decimal(row["amount"])) if row["amount"] is not None else None,
+            "paid_date": row["paid_date"],
+            "bank_reference": row["reference"],
+            "currency": row["currency"] or "INR",
+        }
+        for row in rows
+    ]
+
+
 def payments(ctx: PortalContext, after: int, limit: int | None) -> dict[str, Any]:
     size = page_limit(ctx, limit)
     erp = ownership.owner_of(ctx.db, "payment_status", "status") == "erp"
     # With ERP ownership, count the page only after omitting invoices with no visible status.
     rows = ctx.db.execute(
         text(
-            "select i.portal_id, i.supplier_invoice_no, i.status, "
+            "select i.portal_id, i.no, i.supplier_invoice_no, i.status, "
+            "i.invoice_date, i.total, i.tds_amount, i.due_date, i.paid_on, "
             "exists (select 1 from payment_allocation a join payment p on p.no = a.payment_no "
             "where a.invoice_no = i.no and p.supplier_code = i.supplier_code and p.status = 'settled' "
             "and a.amount > 0) as has_settlement, "
@@ -484,21 +593,43 @@ def payments(ctx: PortalContext, after: int, limit: int | None) -> dict[str, Any
             "order by i.portal_id limit :size"
         ),
         {"s": ctx.supplier, "after": after, "size": None if erp else size + 1},
-    )
+    ).mappings()
     results = []
-    for identity, number, status, has_settlement, issue in rows:
+    for row in rows:
+        number, status = row["supplier_invoice_no"], row["status"]
         if erp:
             visible = _erp_payment_status(ctx.db, ctx.supplier, number)
         elif status == "paid":
             visible = "paid"
-        elif issue:
+        elif row["issue"]:
             visible = "payment_issue"
         else:
-            visible = "part_paid" if status == "part_paid" or has_settlement else "awaiting_payment"
-        if visible is not None:
-            results.append({"id": identity, "invoice_no": number, "status": visible})
-            if len(results) > size:
-                break
+            visible = "part_paid" if status == "part_paid" or row["has_settlement"] else "awaiting_payment"
+        if visible is None:
+            continue
+        transfers = _erp_transfers(ctx, number) if erp else _local_transfers(ctx, row["no"])
+        net = None
+        if transfers and all(p["net_paid"] is not None and p["currency"] == "INR" for p in transfers):
+            net = sum((Decimal(p["net_paid"]) for p in transfers), Decimal(0))
+        elif not transfers and visible == "awaiting_payment":
+            net = Decimal(0)
+        paid_dates = [p["paid_date"] for p in transfers if p["paid_date"]]
+        paid_on = row["paid_on"] if not erp and visible in ("paid", "part_paid") else None
+        results.append({
+            "id": row["portal_id"],
+            "invoice_no": number,
+            "status": visible,
+            "invoice_date": row["invoice_date"],
+            "gross_amount": _money(row["total"]),
+            "tds_deducted": _money(row["tds_amount"]),
+            "currency": "INR",
+            "net_paid": _money(net),
+            "due_date": row["due_date"],
+            "paid_date": max(paid_dates, default=paid_on.isoformat() if paid_on else None),
+            "payments": transfers,
+        })
+        if len(results) > size:
+            break
     return page(results, size)
 
 

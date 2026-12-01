@@ -37,6 +37,11 @@ class Line(BaseModel):
     delivery_on: date | None = None
 
 
+class QuoteTerms(BaseModel):
+    valid_until: date | None = None
+    remarks: str | None = Field(default=None, max_length=2000)
+
+
 FIELDS = ("qty", "unit_price", "currency", "gst_rate", "price_includes_gst")
 HEADINGS = {
     "quantity": "qty",
@@ -354,6 +359,9 @@ def _draft(row: Any) -> dict[str, Any]:
         "rfq_revision": row["rfq_revision"],
         "revision": row["revision"],
         "status": row["state"],
+        "quote_id": row["quote_id"],
+        "valid_until": row["valid_until"].isoformat() if row["valid_until"] else None,
+        "remarks": row["remarks"],
         "lines": row["lines"],
         "issues": row["issues"],
         "evidence": row["evidence"],
@@ -364,11 +372,31 @@ def draft(ctx: PortalContext, draft_id: int) -> dict[str, Any]:
     return _draft(_row(ctx, draft_id))
 
 
+def for_rfq(ctx: PortalContext, rfq_no: str) -> dict[str, Any] | None:
+    row = ctx.db.execute(
+        text(
+            "select * from supplier_portal_quote_draft where supplier_code = :s and rfq_no = :r "
+            "order by rfq_revision desc, id desc, revision desc limit 1"
+        ),
+        {"s": ctx.supplier, "r": rfq_no},
+    ).mappings().first()
+    return _draft(row) if row is not None else None
+
+
+def _terms(terms: QuoteTerms | None) -> dict[str, Any]:
+    values = terms.model_dump(include={"valid_until", "remarks"}, exclude_unset=True) if terms is not None else {}
+    if values.get("remarks") is not None:
+        values["remarks"] = values["remarks"].strip() or None
+    return values
+
+
 def _insert(ctx: PortalContext, **values: Any) -> dict[str, Any]:
     params = {
         "id": None,
         "file": None,
         "quote": None,
+        "valid_until": None,
+        "remarks": None,
         "state": "needs_review",
         "policy": ctx.policy_version.revision,
         "supplier": ctx.supplier,
@@ -381,10 +409,10 @@ def _insert(ctx: PortalContext, **values: Any) -> dict[str, Any]:
             text(
                 "insert into supplier_portal_quote_draft "
                 "(id, supplier_code, rfq_no, rfq_revision, author, revision, state, file_id, lines, issues, evidence, "
-                "quote_id, policy_revision) overriding system value "
+                "quote_id, policy_revision, valid_until, remarks) overriding system value "
                 "values (coalesce(:id, nextval(pg_get_serial_sequence('supplier_portal_quote_draft', 'id'))), "
                 ":supplier, :rfq, :rfq_revision, :author, :revision, :state, :file, cast(:lines as jsonb), "
-                "cast(:issues as jsonb), cast(:evidence as jsonb), :quote, :policy) returning *"
+                "cast(:issues as jsonb), cast(:evidence as jsonb), :quote, :policy, :valid_until, :remarks) returning *"
             ),
             params,
         )
@@ -397,7 +425,10 @@ def _insert(ctx: PortalContext, **values: Any) -> dict[str, Any]:
         "supplier_portal.quote_draft",
         "supplier_portal_quote_draft",
         row["id"],
-        after={"rfq": row["rfq_no"], "revision": row["revision"], "state": row["state"]},
+        after={
+            "rfq": row["rfq_no"], "revision": row["revision"], "state": row["state"],
+            "valid_until": row["valid_until"], "has_remarks": bool(row["remarks"]),
+        },
         rule_version=str(ctx.policy_version.revision),
     )
     return _draft(row)
@@ -412,8 +443,10 @@ def save_quote(
     file: tuple[str, bytes] | None,
     key: str,
     now: datetime,
+    terms: QuoteTerms | None = None,
 ) -> dict[str, Any]:
     portal.rfq_row(ctx, rfq_no)
+    metadata = {field: value for field, value in _terms(terms).items() if value is not None}
 
     def write() -> dict[str, Any]:
         portal.require_open(portal.rfq_row(ctx, rfq_no, for_write=True), rfq_revision, now)
@@ -448,14 +481,18 @@ def save_quote(
             issues=_validate(offered, invited),
             evidence=evidence,
             file=file_id,
+            **metadata,
         )
 
+    payload = [rfq_revision, _values(lines or [])]
+    if metadata:
+        payload.append(metadata)  # Requests without terms keep their existing replay keys.
     return portal.replay(
         ctx.db,
         ctx.actor,
         f"quote/{rfq_no}",
         key,
-        [rfq_revision, _values(lines or [])],
+        payload,
         write,
         file=file[1] if file else None,
         policy_revision=ctx.policy_version.revision,
@@ -472,12 +509,22 @@ def _current(ctx: PortalContext, draft_id: int, revision: int, now: datetime) ->
 
 
 def edit_quote(
-    ctx: PortalContext, draft_id: int, revision: int, lines: list[Line], key: str, now: datetime
+    ctx: PortalContext,
+    draft_id: int,
+    revision: int,
+    lines: list[Line],
+    key: str,
+    now: datetime,
+    *,
+    terms: QuoteTerms | None = None,
 ) -> dict[str, Any]:
     _row(ctx, draft_id)
+    metadata = _terms(terms)
 
     def write() -> dict[str, Any]:
         row = _current(ctx, draft_id, revision, now)
+        terms_to_save = {"valid_until": row["valid_until"], "remarks": row["remarks"]}
+        terms_to_save.update(metadata)
         prior = {line["line_no"]: line for line in row["lines"]}
         next_lines = _values(lines)
         edited = {line["line_no"]: line for line in next_lines}
@@ -496,14 +543,18 @@ def edit_quote(
             issues=_validate(lines, _invited(ctx, row["rfq_no"])),
             evidence=evidence,
             file=row["file_id"],
+            **terms_to_save,
         )
 
+    payload = [revision, _values(lines)]
+    if metadata:
+        payload.append(metadata)
     return portal.replay(
         ctx.db,
         ctx.actor,
         f"edit-quote/{draft_id}",
         key,
-        [revision, _values(lines)],
+        payload,
         write,
         policy_revision=ctx.policy_version.revision,
     )
@@ -554,6 +605,7 @@ def submit_quote(ctx: PortalContext, draft_id: int, *, revision: int, key: str, 
                             "unit_price": str(ln.unit_price),
                             "gst_rate": str(ln.gst_rate),
                             "lead_days": ln.delivery_days,
+                            "valid_until": row["valid_until"],
                         }
                         for ln in offers
                     ],
@@ -565,13 +617,14 @@ def submit_quote(ctx: PortalContext, draft_id: int, *, revision: int, key: str, 
                         "fields": row["evidence"],
                     },
                     now=now,
+                    portal_remarks=row["remarks"],
                 )
             quote_no = result.quote_no
             if not quote_no:
                 raise portal.invalid("The reviewed quote was not accepted")
         except autopilot_release.ReleaseError as exc:
             raise PortalError(exc.status, "quote_refused", str(exc)) from None
-        _insert(
+        submitted = _insert(
             ctx,
             id=draft_id,
             rfq=row["rfq_no"],
@@ -583,6 +636,8 @@ def submit_quote(ctx: PortalContext, draft_id: int, *, revision: int, key: str, 
             file=row["file_id"],
             quote=quote_no,
             state="submitted",
+            valid_until=row["valid_until"],
+            remarks=row["remarks"],
         )
         events.record(
             ctx.db,
@@ -596,6 +651,8 @@ def submit_quote(ctx: PortalContext, draft_id: int, *, revision: int, key: str, 
             "quote_id": quote_no,
             "rfq_no": row["rfq_no"],
             "status": "submitted",
+            "valid_until": submitted["valid_until"],
+            "remarks": submitted["remarks"],
             "lines": [
                 {
                     "line_no": ln.rfq_line_no,

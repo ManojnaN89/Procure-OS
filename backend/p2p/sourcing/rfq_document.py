@@ -213,7 +213,7 @@ def supplier(db: Session, rfq_no: str, supplier_code: str) -> Supplier:
     )
 
 
-def _place(db: Session, rfq: dict[str, Any]) -> tuple[str, str, str | None]:
+def delivery_place(db: Session, rfq: dict[str, Any]) -> tuple[str, str, str | None]:
     """Where the goods go: the RFQ's delivery location, else its request's; name, address as one line, its GSTIN."""
     row = db.execute(
         text(
@@ -292,7 +292,7 @@ def rfq_document(db: Session, rfq_no: str, supplier_code: str) -> bytes:
     """The request as one supplier gets it."""
     rfq = _rfq(db, rfq_no)
     who = supplier(db, rfq_no, supplier_code)
-    place, place_address, place_gstin = _place(db, rfq)
+    place, place_address, place_gstin = delivery_place(db, rfq)
     made = rfq["created_at"].astimezone(IST)
     lines_ = lines(db, rfq_no, made.date())
     buyer_name, buyer_email, buyer_phone = _buyer(db, rfq.get("buyer"))
@@ -360,7 +360,7 @@ def rfq_document(db: Session, rfq_no: str, supplier_code: str) -> bytes:
 
     doc.add(
         doc.p(f"Delivery terms: {rfq['delivery_terms'] or 'delivered to the address above'}"),
-        doc.p(f"Payment terms: {rfq['payment_terms_proposed'] or _payment_terms(db, supplier_code)}"),
+        doc.p(f"Payment terms: {rfq['payment_terms_proposed'] or payment_terms(db, supplier_code)}"),
         doc.p(TERMS_INTRO, doc.small),
         doc.p(
             f"Warranty: {_setting(db, 'rfq_warranty_terms', 'as you offer it; state the months covered')}", doc.small
@@ -383,7 +383,7 @@ def rfq_document(db: Session, rfq_no: str, supplier_code: str) -> bytes:
     return doc.build(f"Request for quotation {rfq_no} {supplier_code}")
 
 
-def _payment_terms(db: Session, supplier_code: str) -> str:
+def payment_terms(db: Session, supplier_code: str) -> str:
     """The terms the supplier is on, else the company's standard terms, else 'as agreed'."""
     row = db.execute(
         text(

@@ -1,0 +1,284 @@
+"""Supplier-facing fields and ownership at the portal API boundary."""
+
+from datetime import timedelta
+
+import pytest
+from sqlalchemy import text
+from test_supplier_portal import PATH, START, _invite, _login, client
+from test_supplier_portal import portal_world as portal_world
+
+from p2p.orders import document, versions
+
+OFFER = {
+    "line_no": 1, "qty": "10", "unit_price": "118.00", "currency": "INR",
+    "gst_rate": "18", "price_includes_gst": True, "delivery_on": "2026-11-15",
+}
+
+
+def _get(path, headers):
+    response = client.get(PATH + path, headers=headers)
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def _quote(path, headers, key, body, *, method="POST", status=200):
+    response = client.request(method, PATH + path, headers={**headers, "Idempotency-Key": key}, json=body)
+    assert response.status_code == status, response.text
+    return response.json()
+
+
+def test_invited_supplier_sees_rfq_need_by_delivery_place_and_terms(portal_world):
+    # Given a sent invitation with a named location and commercial terms.
+    make, _, sent = portal_world
+    co = make()
+    _invite(co, "RFQ-TERMS", "A")
+    co.db.execute(text(
+        "insert into location (code, name, address, city, pincode) "
+        "values ('TEST-PLANT', 'Test plant', '1 Sample Road', 'Pune', '410501')"
+    ))
+    co.db.execute(text(
+        "update rfq set delivery_location = 'TEST-PLANT', payment_terms_proposed = '30 days after delivery', "
+        "delivery_terms = 'Deliver to Gate 2' where no = 'RFQ-TERMS'"
+    ))
+    co.db.execute(text("update rfq_line set need_by = '2026-11-15' where rfq_no = 'RFQ-TERMS'"))
+    co.db.commit()
+    a, b = _login(co, sent), _login(co, sent, "B")
+
+    # When both suppliers open that RFQ, only the invited one gets the details.
+    detail = _get("/rfqs/RFQ-TERMS", a)
+    assert detail["lines"][0]["need_by"] == "2026-11-15"
+    assert detail["delivery_place"] == {"name": "Test plant", "address": "1 Sample Road, Pune, 410501"}
+    assert detail["terms"] == {
+        "payment": "30 days after delivery", "delivery": "Deliver to Gate 2", "quote_by": "2026-11-06",
+    }
+    assert detail["quote"] is None
+    assert client.get(f"{PATH}/rfqs/RFQ-TERMS", headers=b).status_code == 404
+
+
+def test_quote_validity_and_remarks_survive_edit_submission_and_new_session(portal_world):
+    # Given a supplier drafts an offer, including the commercial terms.
+    make, clock, sent = portal_world
+    co = make()
+    _invite(co, "RFQ-QUOTE", "A")
+    a = _login(co, sent)
+    path = "/rfqs/RFQ-QUOTE"
+    initial = {"valid_until": "2026-12-10", "remarks": "  Includes packing.  "}
+    first = _quote(path + "/quotes", a, "draft", {"rfq_revision": 1, "lines": [OFFER], **initial}, status=201)
+    assert first["valid_until"] == "2026-12-10" and first["remarks"] == "Includes packing."
+    assert _get(path, a)["quote"] == first
+
+    # When the supplier edits the draft and signs in again without knowing its ID.
+    draft_path = f"/quotes/{first['id']}"
+    terms = {"valid_until": "2026-12-20", "remarks": "Packed in reusable crates."}
+    updated = _quote(draft_path, a, "edit", {"revision": 1, "lines": [OFFER], **terms}, method="PUT")
+    assert updated == _get(draft_path, a)
+    assert updated["revision"] == 2
+    clock[0] += timedelta(seconds=31)
+    another_session = _login(co, sent)
+    assert _get(path, another_session)["quote"] == updated
+    result = _quote(draft_path + "/submit", another_session, "submit", {"revision": 2})
+
+    # Then the latest draft revision links to the canonical submitted offer and its terms.
+    for key, value in terms.items():
+        assert result[key] == value
+    assert result["lines"][0]["unit_price_ex_gst"] == "100.00"
+    submitted = _get(path, a)["quote"]
+    assert submitted["status"] == "submitted" and submitted["quote_id"] == result["quote_id"]
+    assert {key: submitted[key] for key in terms} == terms
+    saved = co.db.execute(text("select valid_until, remarks from quote where no = :q"), {"q": result["quote_id"]}).one()
+    assert (saved.valid_until.isoformat(), saved.remarks) == tuple(terms.values())
+    assert co.db.execute(
+        text("select count(*) from audit_event where action = 'supplier_portal.quote_draft' and entity_id = :draft"),
+        {"draft": str(first["id"])},
+    ).scalar_one() == 3
+
+
+def test_shared_rfq_never_exposes_another_suppliers_quote(portal_world):
+    # Given both suppliers are invited to the same RFQ and only B has an offer.
+    make, _, sent = portal_world
+    co = make()
+    _invite(co, "RFQ-SHARED", "A")
+    co.db.execute(text(
+        "insert into rfq_supplier (rfq_no, supplier_code, invited_at) values ('RFQ-SHARED', 'B', :now)"
+    ), {"now": START})
+    co.db.commit()
+    a, b = _login(co, sent), _login(co, sent, "B")
+    rfq_path = "/rfqs/RFQ-SHARED"
+    draft = _quote(
+        rfq_path + "/quotes", b, "draft-b", {"rfq_revision": 1, "lines": [OFFER], "remarks": "B-only"}, status=201
+    )
+    _quote(f"/quotes/{draft['id']}/submit", b, "submit-b", {"revision": 1})
+
+    # Then A's lookup is empty and even the guessed draft ID returns 404.
+    assert _get(rfq_path, b)["quote"]["remarks"] == "B-only"
+    assert _get(rfq_path, a)["quote"] is None
+    assert client.get(f"{PATH}/quotes/{draft['id']}", headers=a).status_code == 404
+
+
+def test_supplier_pdf_returns_the_exact_issued_version_and_hides_foreign_and_draft_versions(portal_world, monkeypatch):
+    # Given distinct PDFs for two issued versions, a draft version and another supplier's order.
+    make, _, sent = portal_world
+    co = make()
+    co.db.execute(text("insert into location (code, name) values ('LOC', 'Test plant')"))
+    blobs = {}
+    for order, supplier, version, sent_version in (
+        ("PO-A", "A", 1, True), ("PO-A", "A", 2, True), ("PO-A", "A", 3, False), ("PO-B", "B", 1, True),
+    ):
+        co.db.execute(text(
+            "insert into po (no, supplier_code, ship_to_location, status, version) "
+            "values (:no, :s, 'LOC', 'sent', :v) on conflict (no) do update set version = excluded.version"
+        ), {"no": order, "s": supplier, "v": version})
+        pdf = f"%PDF-1.4\nSynthetic {order} version {version}\n%%EOF\n".encode()
+        blobs[order, version] = pdf
+        monkeypatch.setattr(document, "order_document", lambda *args, blob=pdf: blob)
+        assert versions.issue_document(co.db, co.slug, order) is not None
+        if sent_version:
+            versions.mark_sent(co.db, order, version, "orders@supplier.example")
+    co.db.commit()
+    monkeypatch.setattr(document, "order_document", lambda *args: pytest.fail("PDF must not be regenerated"))
+    a, b = _login(co, sent), _login(co, sent, "B")
+
+    # When A opens the order and follows the signed-in PDF link.
+    order = _get("/orders/PO-A", a)
+    assert order["version"] == 2 and order["pdf_url"] == f"{PATH}/orders/PO-A/versions/2/pdf"
+    current = client.get(order["pdf_url"], headers=a)
+    assert current.status_code == 200 and current.content == blobs["PO-A", 2]
+    assert current.headers["content-type"] == "application/pdf"
+    assert current.headers["cache-control"] == "no-store"
+    assert client.get(f"{PATH}/orders/PO-A/versions/1/pdf", headers=a).content == blobs["PO-A", 1]
+
+    # Then unsigned, unsent and foreign requests omit the file entirely.
+    foreign = _get("/orders/PO-B", b)["pdf_url"]
+    assert client.get(foreign, headers=b).content == blobs["PO-B", 1]
+    assert client.get(foreign, headers=a).status_code == 404
+    assert client.get(f"{PATH}/orders/PO-A/versions/3/pdf", headers=a).status_code == 404
+    assert client.get(order["pdf_url"]).status_code == 401
+
+
+def _invoice_pair(db):
+    db.execute(text("""
+        insert into invoice (no, supplier_code, supplier_invoice_no, dedupe_key, invoice_date, fy,
+                             received_on, taxable, total, tds_amount, due_date, status)
+        values ('INV-A', 'A', 'SHARED', 'a', '2026-10-31', '2026-27',
+                '2026-11-01', 100, 118, 10, '2026-11-30', 'part_paid'),
+               ('INV-B', 'B', 'SHARED', 'b', '2026-10-30', '2026-27',
+                '2026-11-01', 300, 354, 30, '2026-11-28', 'paid')
+    """))
+
+
+def test_local_invoice_and_payment_amounts_dates_and_references_stay_supplier_scoped(portal_world):
+    # Given equal supplier invoice numbers and separate payment allocations and bank references.
+    make, _, sent = portal_world
+    co = make()
+    _invoice_pair(co.db)
+    co.db.execute(text("insert into payment_run (no, run_date, proposed_by) values ('RUN-TEST', '2026-11-01', 'fixture')"))
+    co.db.execute(text("""
+        insert into payment (no, run_no, supplier_code, amount, tds_amount, utr, value_date, status)
+        values ('PAY-A1', 'RUN-TEST', 'A', 50.25, 10, 'UTR-A1', '2026-11-03', 'settled'),
+               ('PAY-A2', 'RUN-TEST', 'A', 30.25,  0, 'UTR-A2', '2026-11-05', 'settled'),
+               ('PAY-B1', 'RUN-TEST', 'B', 324,  30, 'UTR-B1', '2026-11-04', 'settled'),
+               ('PAY-A3', 'RUN-TEST', 'A',  20,   0, 'UTR-PENDING', '2026-11-06', 'recorded')
+    """))
+    co.db.execute(text("""
+        insert into payment_allocation (payment_no, invoice_no, amount)
+        values ('PAY-A1', 'INV-A', 50.25), ('PAY-A2', 'INV-A', 30.25), ('PAY-B1', 'INV-B', 324),
+               ('PAY-B1', 'INV-A', 1), ('PAY-A3', 'INV-A', 20)
+    """))
+    co.db.commit()
+    a, b = _login(co, sent), _login(co, sent, "B")
+
+    # Then A sees only its confirmed payments and amounts to the paisa, even with a foreign allocation.
+    invoice, = _get("/payments", a)["items"]
+    assert {key: invoice[key] for key in (
+        "invoice_no", "invoice_date", "gross_amount", "tds_deducted", "net_paid", "due_date", "paid_date",
+    )} == {
+        "invoice_no": "SHARED", "invoice_date": "2026-10-31", "gross_amount": "118.00", "tds_deducted": "10.00",
+        "net_paid": "80.50", "due_date": "2026-11-30", "paid_date": "2026-11-05",
+    }
+    assert [(p["net_paid"], p["paid_date"], p["bank_reference"]) for p in invoice["payments"]] == [
+        ("50.25", "2026-11-03", "UTR-A1"), ("30.25", "2026-11-05", "UTR-A2"),
+    ]
+    assert invoice["payments"][0]["transfer_tds"] == "10.00"
+    foreign, = _get("/payments", b)["items"]
+    assert foreign["gross_amount"] == "354.00"
+    assert [p["bank_reference"] for p in foreign["payments"]] == ["UTR-B1"]
+
+
+def test_erp_owned_payment_details_use_only_the_suppliers_active_observations(portal_world):
+    # Given ERP status ownership and active, reversed and foreign payment facts.
+    make, _, sent = portal_world
+    co = make()
+    _invoice_pair(co.db)
+    co.db.execute(text("insert into field_owner (entity, field, owner) values ('payment_status', 'status', 'erp')"))
+    co.db.execute(text("""
+        insert into erp_document_observation (external_system, entity, external_key, payload, version_hash, active)
+        select 'erp:test', 'payment_status', ref,
+            jsonb_build_object('invoice_no', 'SHARED', 'supplier_code', supplier, 'payment_ref', ref,
+                               'status', status, 'amount', amount, 'paid_on', day, 'as_of', day, 'currency', 'INR'),
+            ref, active
+        from (values ('ERP-A-VALID', 'A', 'part_paid', '49.50', '2026-11-05', true),
+                     ('ERP-A-REVERSED', 'A', 'reversed', '20.00', '2026-11-04', false),
+                     ('ERP-B-PRIVATE', 'B', 'paid', '324.00', '2026-11-06', true))
+        as observed(ref, supplier, status, amount, day, active)
+    """))
+    co.db.commit()
+
+    # Then the confirmed ERP transfer supplies the reported amount, date and reference.
+    invoice, = _get("/payments", _login(co, sent))["items"]
+    assert invoice["status"] == "part_paid" and invoice["net_paid"] == "49.50"
+    assert invoice["paid_date"] == "2026-11-05"
+    assert [p["bank_reference"] for p in invoice["payments"]] == ["ERP-A-VALID"]
+
+
+def test_combined_transfer_with_unallocated_interest_keeps_invoice_net_unknown(portal_world):
+    # Given two invoices settled together and the bank transfer includes interest not split by invoice.
+    make, _, sent = portal_world
+    co = make()
+    _invoice_pair(co.db)
+    co.db.execute(text("""
+        insert into invoice (no, supplier_code, supplier_invoice_no, dedupe_key, invoice_date, fy,
+                             received_on, taxable, total, status)
+        values ('INV-C', 'A', 'SECOND', 'c', '2026-10-31', '2026-27', '2026-11-01', 100, 100, 'paid')
+    """))
+    co.db.execute(text("insert into payment_run (no, run_date, proposed_by) values ('RUN-TEST', '2026-11-01', 'fixture')"))
+    co.db.execute(text("""
+        insert into payment (no, run_no, supplier_code, amount, tds_amount, msme_interest, utr, value_date, status)
+        values ('PAY-1', 'RUN-TEST', 'A', 210, 10, 2, 'SHARED-UTR', '2026-11-05', 'settled')
+    """))
+    co.db.execute(text("""
+        insert into payment_allocation (payment_no, invoice_no, amount)
+        values ('PAY-1', 'INV-A', 108), ('PAY-1', 'INV-C', 100)
+    """))
+    co.db.commit()
+
+    # Then each invoice shows the confirmed transfer without claiming the full amount was paid on that invoice.
+    invoices = _get("/payments", _login(co, sent))["items"]
+    assert [invoice["invoice_no"] for invoice in invoices] == ["SHARED", "SECOND"]
+    for invoice in invoices:
+        assert invoice["net_paid"] is None
+        transfer, = invoice["payments"]
+        assert (transfer["bank_reference"], transfer["transfer_amount"], transfer["net_paid"]) == (
+            "SHARED-UTR", "210.00", None,
+        )
+
+
+def test_supplier_profile_only_lists_own_contacts_with_masked_email(portal_world):
+    # Given distinct contact records for A and B and the portal memberships they use to sign in.
+    make, _, sent = portal_world
+    co = make()
+    co.db.execute(text("""
+        insert into supplier_contact (supplier_code, name, role, email, phone, is_primary)
+        values ('A', 'Account desk', 'Accounts', 'accounts@sample.example', '555-0101', false),
+               ('B', 'Foreign desk', 'Dispatch', 'foreign@sample.example', '555-0102', false)
+    """))
+    co.db.commit()
+    a, b = _login(co, sent), _login(co, sent, "B")
+
+    # Then only A's contacts are returned to A, with the canonical email mask.
+    profile = _get("/details", a)
+    assert profile["contacts"][-1] == {
+        "name": "Account desk", "role": "Accounts", "email": "a****@sample.example", "phone": "555-0101",
+    }
+    assert "accounts@sample.example" not in str(profile)
+    assert "Foreign desk" not in str(profile) and "555-0102" not in str(profile)
+    assert _get("/details", b)["contacts"][-1]["email"] == "f****@sample.example"

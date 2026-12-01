@@ -246,7 +246,7 @@ def test_supplier_membership_scopes_tenant_and_objects_and_revocation_is_immedia
 
     # Then payments are projected and revoking the membership invalidates only that company's session
     rows = client.get(f"{PATH}/payments", headers=a).json()["items"]
-    assert len(rows) == 1 and rows[0] == {"id": rows[0]["id"], "invoice_no": "SUP-01", "status": "part_paid"}
+    assert [(row["invoice_no"], row["status"]) for row in rows] == [("SUP-01", "part_paid")]
     assert apex.register("A", enabled=False, revision=1).status_code == 200
     assert client.get(f"{PATH}/details", headers=a).status_code == 401
     assert client.get(f"{PATH}/details", headers=b).status_code == 200

@@ -85,6 +85,7 @@ class QuoteInput:
     contact_id: int | None = None
     sender_auth: dict[str, Any] | None = None  # the mail's sender authentication; None for a typed quote
     received_on: date | None = None  # an emailed quote: the business date the mail was stored (OP-4)
+    remarks: str | None = None
 
 
 # ---- entering a quote -------------------------------------------------------------------------
@@ -197,9 +198,9 @@ def _enter_quote(db: Session, rfq_no: str, data: QuoteInput, actor: Actor, *, no
         text(
             "insert into quote (no, rfq_no, supplier_code, revision, received_at, valid_until, payment_terms_code, "
             "delivery_terms, packing_forwarding, freight, warranty_months, deviations, document_ref, entered_by, channel, "
-            "email_id, sender_address, contact_id, sender_auth, received_on) values "
+            "email_id, sender_address, contact_id, sender_auth, received_on, remarks) values "
             "(:no, :r, :s, :rev, :at, :vu, :pt, :dt, :pf, :fr, :w, :dev, :doc, :by, :ch, :mail, :addr, :contact, "
-            "cast(:auth as jsonb), :on)"
+            "cast(:auth as jsonb), :on, :remarks)"
         ),
         {
             "no": quote_no,
@@ -222,6 +223,7 @@ def _enter_quote(db: Session, rfq_no: str, data: QuoteInput, actor: Actor, *, no
             "contact": data.contact_id,
             "auth": json.dumps(auth, default=str),
             "on": received_on,
+            "remarks": data.remarks,
         },
     )
     for line in data.lines:
@@ -720,6 +722,7 @@ def comparison(db: Session, rfq_no: str, as_of: date, *, cutoff: datetime | None
             "quote_no": q["no"],
             "revision": q["revision"],
             "valid_until": q["valid_until"],
+            "remarks": q["remarks"],
             "freight": q["freight"],
             "packing_forwarding": q["packing_forwarding"],
             "payment_terms_code": q["payment_terms_code"],
