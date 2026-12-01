@@ -325,7 +325,13 @@
       read(ctx, "/api/decisions"), read(ctx, "/api/exceptions?kind=approval&mine=true"), read(ctx, "/api/workspace"),
       ctx.role === "director" ? read(ctx, "/api/payment-runs") : {},
     ]);
-    const items = queue.data?.items || [];
+    const itemsByRecord = new Map();
+    for (const item of queue.data?.items || []) {
+      // The period award proposal backs the named award decision, whose record and link identify the RFQ.
+      if (item.kind === "rfq.award_approve") continue;
+      itemsByRecord.set(item.kind + ":" + item.record, item);
+    }
+    const items = [...itemsByRecord.values()];
     const records = (kind) => items.filter((item) => item.kind === kind).map((item) => item.record);
     const sections = work.data?.sections || [];
     const billSections = sections.filter((row) => ["bills_to_authorise", "bills_to_approve"].includes(row.key));
@@ -396,6 +402,10 @@
     const rows = [];
     const from = shift(ctx.today, 1 - ctx.period);
     const recent = (value) => dayKey(value) >= from && dayKey(value) <= ctx.today;
+    const recentCloses = (doc) => (doc.closure?.short_closes || []).filter((row) => row.status === "closed" && recent(row.decided_at));
+    const people = pos.rows.some((doc) => recentCloses(doc).some((close) => close.approver))
+      ? await read(ctx, "/api/me/deputies") : {};
+    const names = new Map((people.data?.people || []).map((person) => [person.code, person.name]));
     for (const [route, docs, label] of [
       ["requisitions", reqs.rows, "Requisition"], ["purchase-orders", pos.rows, "Purchase order"],
     ]) {
@@ -406,8 +416,9 @@
         for (const step of doc.approval.steps.filter((row) => recent(row.acted_at) && Object.hasOwn(decisionOutcomes, row.status))) {
           add(step.status, step.acted_at, step.stand_in || step.name, step.step);
         }
-        for (const close of (doc.closure?.short_closes || []).filter((row) => row.status === "closed" && recent(row.decided_at))) {
-          add(close.status, close.decided_at, close.approver, "close:" + close.id);
+        for (const close of recentCloses(doc)) {
+          const ownName = close.decided_by === String(ctx.me.user_id) ? ctx.me.display_name : "";
+          add(close.status, close.decided_at, names.get(close.approver) || ownName || close.approver, "close:" + close.id);
         }
       }
     }
