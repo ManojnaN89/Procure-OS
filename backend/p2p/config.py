@@ -16,6 +16,10 @@ class Settings(BaseSettings):
     jwt_secret: str = ""
     smtp_host: str = "127.0.0.1"  # not "localhost": on some machines that name adds 0.2 s to every new connection
     smtp_port: int = 1025
+    smtp_starttls: bool = False
+    smtp_user: str = ""
+    smtp_password: str = ""
+    smtp_sender: str = ""  # defaults to the authenticated address, or the local development sender
     public_base_url: str = (
         ""  # where the links in emails point; empty means this server's own port (platform/public_url.py)
     )

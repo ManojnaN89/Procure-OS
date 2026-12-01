@@ -392,6 +392,7 @@ const RfqsView = {
       return;
     }
     this.wire(r);
+    this.wireSources(container, r);
     UI.bindWhy(container);
     container.querySelectorAll("[data-rfq-table]").forEach((table) => UI.bindTable(table));
     AutopilotUI.mountRecord(container, "rfq", r.id);
@@ -424,9 +425,10 @@ const RfqsView = {
     const toCheck = (r.drafts || []).filter((d) => d.status === "pending" || d.status === "needs_person").length;
     const tabs = [
       { key: "quotes", label: "Quotes", count: toCheck || c.quotes_received || "", hot: !!toCheck, html: `${this.noResponseCard(r)}${this.draftsPanel(r)}<div data-autopilot-award></div>${r.award_decision?.status === "waiting" ? this.awardPanel(r) : ""}${this.comparisonCard(r)}${r.award_decision?.status === "waiting" ? "" : this.awardPanel(r)}${this.briefsPanel(r)}${this.quoteForm(r)}` },
-      { key: "suppliers", label: "Suppliers", count: (r.suppliers || []).length, html: `${this.suppliersCard(r)}${this.whySuppliersCard(r)}${this.extendCard(r)}<div id="supplierMessagesBox"></div>` },
+      { key: "suppliers", label: "Suppliers", count: (r.suppliers || []).length, html: `${this.suppliersCard(r)}${this.whySuppliersCard(r)}${this.extendCard(r)}` },
       { key: "letter", label: "Letter", html: this.letterCard(r) },
       { key: "lines", label: "Lines asked for", count: (r.lines || []).length, html: this.linesCard(r) },
+      { key: "messages", label: "Messages", html: '<div id="supplierMessagesBox"></div>' },
       { key: "history", label: "History", html: `<div data-autopilot-activity></div>${this.quotesCame(r)}${this.sideCards(r)}${FlowStrip.forRfq(r)}<div id="rfqPlan"></div>${r.confirmed_at ? `<p class="cell-muted">Send confirmed ${UI.date(r.confirmed_at)}</p>` : ""}${r.note ? UI.card({ title: "Sourcing note", body: this.esc(r.note) }) : ""}` },
     ];
     const remembered = this.tabOf && this.tabOf.id === r.id ? this.tabOf.key : null;
@@ -689,7 +691,7 @@ const RfqsView = {
     return UI.card({
       title: "Quotes Received",
       sub,
-      actions,
+      actions: `${(c.suppliers || []).length > 1 ? '<button type="button" class="btn btn-sm" id="compareQuotes">Compare</button>' : ""}${actions}`,
       body: `${this.invitePanel(r)}${waiting}${c.rule ? `<div style="margin:0 0 10px;">${this.rankWhy(c)}</div>` : ""}${lines}`,
     }) + this.awardBar(r);
   },
@@ -718,6 +720,7 @@ const RfqsView = {
     const columns = [
       { key: "pick", label: "Select", sort: false, width: 62 },
       { key: "supplier", label: UI.label("supplier", "Supplier") },
+      { key: "source", label: "Source", sort: false, width: 75 },
       { key: "rank", label: "Rank", numeric: true, width: 95 },
       { key: "price", label: "Unit price", numeric: true, width: 107 },
       { key: "freight", label: "Freight & packing", numeric: true, width: 132 },
@@ -740,7 +743,7 @@ const RfqsView = {
       ${awarded}
       ${Why.supplier(l.explanation, { showOffers: false }) || Why.render({ reasons: [l.why] })}
       <div data-rfq-table>${UI.dataTable({
-        label: l.name, columns, rows: offers, minWidth: 1060, empty: "No offers",
+        label: l.name, columns, rows: offers, minWidth: 1140, empty: "No offers",
       })}</div>
     </div>`;
   },
@@ -775,6 +778,7 @@ const RfqsView = {
       cells: {
         pick: open ? `<input type="radio" name="pick-${l.rfq_line_no}" value="${this.esc(o.supplier_code)}"${o.supplier_code === l.recommended ? " checked" : ""}${o.counts === false ? " disabled" : ""} aria-label="Select ${this.esc(name)}">` : "—",
         supplier: UI.tableText(name),
+        source: this.sourceButton(o.quote_no || quote.quote_no, name),
         rank: this.esc(rank), price: UI.money(o.net_price), freight: Number(o.charges) > 0 ? UI.money(o.charges) : "—",
         tax: UI.money(o.tax), cost: UI.money(o.cost),
         delivery: UI.tableText(facts?.delivery || (o.delivery_days == null ? "—" : plural(o.delivery_days, "day"))),
@@ -863,26 +867,33 @@ const RfqsView = {
   quotesCame(r) {
     const quotes = r.quotes || [];
     if (!quotes.length) return "";
-    return UI.card({
-      title: "Where Each Quote Came from",
-      body: `<div class="table-wrap"><table class="table">
-        <thead><tr>${this.th("quote", "Quote")}${this.th("supplier", "Supplier")}${this.th("received", "Received")}${this.th("came", "How it came")}</tr></thead>
-        <tbody>${quotes.map((q) => `<tr>
-          <td>${this.docNo(q.quote_no)}${q.revision > 1 ? ` <span class="cell-muted">rev ${this.esc(q.revision)}</span>` : ""}</td>
-          <td class="cell-muted">${this.docNo(q.supplier_code)}</td>
-          <td class="cell-muted">${UI.date(q.received_on)}</td>
-          <td class="cell-muted" style="font-size:12px;">${this.cameBy(q)}</td>
-        </tr>`).join("")}</tbody>
-      </table></div>`,
-    });
+    const names = new Map((r.suppliers || []).map(({ code, name }) => [code, name]));
+    const columns = [
+      { key: "quote", label: "Quote", width: 170 }, { key: "supplier", label: UI.label("supplier", "Supplier"), width: 190 },
+      { key: "date", label: "Received", width: 108 }, { key: "channel", label: "How it came" },
+      { key: "source", label: "Source", width: 75, sort: false },
+    ];
+    const rows = quotes.map((quote) => ({
+      key: quote.quote_no,
+      values: { date: quote.received_on },
+      cells: {
+        quote: this.docNo(quote.quote_no) + (quote.revision > 1 ? ` <span class="cell-muted">rev ${this.esc(quote.revision)}</span>` : ""),
+        supplier: UI.tableText(names.get(quote.supplier_code) || quote.supplier_code),
+        date: UI.date(quote.received_on), channel: UI.tableText(this.cameBy(quote)),
+        source: this.sourceButton(quote.quote_no, quote.quote_no),
+      },
+    }));
+    return UI.card({ title: "Quote sources",
+      body: `<div data-rfq-table>${UI.dataTable({ label: "Quote sources", columns, rows, minWidth: 730 })}</div>` });
   },
 
   cameBy(q) {
+    if (q.channel === "portal") return "Submitted through the supplier portal";
     if (q.channel === "email") {
       const checked = q.sender_auth && q.sender_auth.verdict === "pass";
-      return `Email from ${this.esc(q.sender_address || "")}, sender ${checked ? "checked" : "not checked"}`;
+      return `Email from ${q.sender_address || ""}, sender ${checked ? "checked" : "not checked"}`;
     }
-    return `Entered by ${this.esc(q.entered_by_name || "a buyer")}`;
+    return `Entered by ${q.entered_by_name || "a buyer"}`;
   },
 
   /** A D-03 prospect of the category may be asked; its quote counts once its identity is checked. */
@@ -950,10 +961,11 @@ const RfqsView = {
         ${body}
         ${problems ? `<ul style="margin:6px 0;padding-left:18px;font-size:11.5px;color:var(--color-danger-text);">${problems}</ul>` : ""}
         ${notes ? `<ul style="margin:6px 0;padding-left:18px;font-size:11.5px;color:var(--color-warning-text);">${notes}</ul>` : ""}
-        ${can ? `<div class="btn-row" style="margin-top:8px;">
-          ${confirmable ? `<button type="button" class="btn btn-primary btn-sm draftConfirm" data-id="${d.id}">${d.intent === "decline" ? "Confirm the refusal" : "Confirm this quote"}</button>` : ""}
-          <button type="button" class="btn btn-sm draftDismiss" data-id="${d.id}">Dismiss</button>
-        </div>` : ""}
+        <div class="btn-row" style="margin-top:8px;">
+          <button type="button" class="btn btn-sm" data-preview-draft="${d.id}"><i class="ti ti-file-search" aria-hidden="true"></i> Preview source</button>
+          ${can && confirmable ? `<button type="button" class="btn btn-primary btn-sm draftConfirm" data-id="${d.id}">${d.intent === "decline" ? "Confirm the refusal" : "Confirm this quote"}</button>` : ""}
+          ${can ? `<button type="button" class="btn btn-sm draftDismiss" data-id="${d.id}">Dismiss</button>` : ""}
+        </div>
         <p class="note-line draftNote" data-id="${d.id}" role="status"></p>
       </div>`;
     }).join("");
@@ -1119,6 +1131,57 @@ const RfqsView = {
       })}
     </div>`;
   },
+  sourceButton(quote, label) {
+    if (!quote) return "";
+    return `<button type="button" class="btn btn-sm btn-ghost quote-source-trigger" data-preview-quote="${this.esc(quote)}"
+      aria-label="Preview quotation · ${this.esc(label)}" title="Preview quotation">
+      <i class="ti ti-file-search" aria-hidden="true"></i></button>`;
+  },
+
+  wireSources(host, r) {
+    const base = `/api/rfqs/${encodeURIComponent(r.id)}`;
+    const quoteEntry = (id, title = id) => ({ id, title, path: `${base}/quotes/${encodeURIComponent(id)}/source` });
+    const choices = (r.comparison?.suppliers || []).map((quote) => quoteEntry(quote.quote_no, quote.name || quote.code));
+    const request = async (path) => {
+      const response = await Auth.fetch(path);
+      if (!response.ok) throw await API.failure(path, response);
+      return response;
+    };
+    const open = (opener, entries, compare = []) => {
+      const panel = UI.openPreview(host, {
+        id: "rfqQuoteSource", title: compare.length ? "Compare quotations" : "Quote source",
+        number: entries[0]?.id,
+        body: '<div class="quote-source-panel" data-rfq-source-body></div>',
+      }, {
+        opener,
+        onClose: () => { source.quoteSourcesClose?.(false); },
+      });
+      if (compare.length) panel.classList.add("quote-compare-drawer");
+      const source = panel.querySelector("[data-rfq-source-body]");
+      QuoteSources.open(source, entries, request, opener, compare);
+      // The outer dialog handles Close and Escape for both views.
+      source.onkeydown = null;
+      panel.querySelector("h2").focus({ preventScroll: true });
+    };
+    host.querySelectorAll("#compareQuotes, [data-preview-quote], [data-preview-draft]").forEach((button) => {
+      button.addEventListener("click", () => {
+        if (button.id === "compareQuotes") {
+          open(button, [], choices);
+        } else if (button.dataset.previewQuote) {
+          const id = button.dataset.previewQuote;
+          open(button, [choices.find((choice) => choice.id === id) || quoteEntry(id)]);
+        } else {
+          const draft = (r.drafts || []).find((item) => String(item.id) === button.dataset.previewDraft);
+          if (draft) open(button, [{
+            title: draft.supplier_name || draft.from || "Supplier reply",
+            path: `${base}/quote-drafts/${encodeURIComponent(draft.id)}/source`,
+            draft: true,
+          }]);
+        }
+      });
+    });
+  },
+
   wire(r) {
     const on = (id, fn) => { const el = document.getElementById(id); if (el) el.addEventListener("click", fn); };
     const rerender = () => this.renderDetail(document.getElementById("appContent"), r.id);

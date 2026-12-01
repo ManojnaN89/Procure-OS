@@ -4,7 +4,7 @@
 committing: the mail is kept or dropped with the work it is about. After the caller commits, `send_now` tries it at once
 (so it leaves at the same moment as before) and the job is the safety net. `deliver` is the one sender: it locks the
 row, sends only a row still queued, and marks it sent, so a mail is never sent twice. The full body, with any signed
-link, is kept encrypted in `sealed` until it is sent; `body_text` and the job payload never hold the secret part.
+link, is kept encrypted in `sealed` until it is sent and in the recipient's inbox copy afterwards.
 
 One-time codes (platform/otp.py) do not come here: the person is waiting for the code, and a lost one is harmless.
 """
@@ -17,7 +17,7 @@ from typing import Any
 from sqlalchemy import Engine, text
 from sqlalchemy.orm import Session
 
-from p2p.platform import audit, crypto, files, mail, routing, storage, tenants, worker
+from p2p.platform import audit, crypto, email_layout, files, mail, routing, storage, tenants, worker
 
 log = logging.getLogger(__name__)
 JOB = "email"
@@ -51,13 +51,20 @@ def queue_email(
     reply_to: str | None = None,
     sender: str = mail.DEFAULT_SENDER,
     document_ids: list[int] | None = None,
+    user_id: int | None = None,
+    supplier_code: str | None = None,
 ) -> str:
     """Record a mail to send once the caller commits. The mail says `body` + `secret`; `body_text` keeps `record` when
     given (a mail that is all links), else `body`: never the secret part. The caller commits, then calls `send_now` to send it
     at once (else the `email` job sends it). `document_ids` are files already stored (an order version's document): they
     are attached as they are, never stored a second time. Returns the Message-ID. Does not commit."""
+    from p2p.platform import emails  # noqa: PLC0415 - the email service queues through the outbox
+
     tenant = tenant_of(db)
+    sender = mail.sender_address(sender)
     message_id = mail.new_message_id()
+    full_body = body + secret
+    sealed = emails.seal_body(full_body, html or email_layout.text_email(subject, full_body))
     attachment_ids = [
         files.save_file(
             db, tenant, data, filename=name, content_type=ctype, doc_type="email_attachment_out", uploaded_by=None,
@@ -65,20 +72,21 @@ def queue_email(
         ).id
         for name, ctype, data in attachments or []
     ] + [int(i) for i in document_ids or []]  # fmt: skip
-    db.execute(
+    email_id = db.execute(
         text(
             "insert into email_message (message_id, direction, from_addr, to_addr, subject, body_text, plus_tag, "
             "linked_type, linked_id, case_id, attachment_ids, status, queued_at, sealed, reply_to, sender, job_kind) "
             "values (:m, 'out', :f, :t, :s, :b, :tag, :lt, :li, :c, cast(:a as jsonb), 'queued', now(), :sealed, :rt, "
-            ":f, :jk)"
+            ":f, :jk) returning id"
         ),
         {
             "m": message_id, "f": sender, "t": to, "s": subject, "b": (body if record is None else record)[:100_000], "tag": linked_ref,
             "lt": linked_type.lower() if linked_type else None, "li": linked_ref, "c": case_id,
             "a": json.dumps(attachment_ids), "rt": reply_to, "jk": JOB,
-            "sealed": crypto.encrypt(json.dumps({"body": body + secret, "html": html})),
+            "sealed": sealed,
         },
-    )  # fmt: skip
+    ).scalar_one()  # fmt: skip
+    emails.keep_copy(db, email_id, tenant, to, sealed, user_id=user_id, supplier_code=supplier_code)
     audit.record(
         db, audit.SYSTEM, "email.queue", "email", message_id, after={"to": to, "subject": subject, "linked": linked_ref}
     )
@@ -102,6 +110,7 @@ def deliver(db: Session, message_id: str, tenant: str | None = None, *, now: dat
     it) or `absent` (not committed, or rolled back). An SMTP error is recorded on the row and raised."""
     from p2p.formulas.calendar import business_now
     from p2p.orders import autopilot_release
+    from p2p.platform import emails
 
     now = now or business_now()
     entry = autopilot_release.intent(db, "mail", message_id)
@@ -111,7 +120,8 @@ def deliver(db: Session, message_id: str, tenant: str | None = None, *, now: dat
     row = (
         db.execute(
             text(
-                "select id, status, to_addr, subject, sealed, reply_to, sender, attachment_ids, linked_type, linked_id "
+                "select id, status, to_addr, subject, sealed, reply_to, sender, attachment_ids, linked_type, linked_id, "
+                "inbox_body is not null as kept "
                 "from email_message where message_id = :m and direction = 'out' for update skip locked"
             ),
             {"m": message_id},
@@ -127,7 +137,12 @@ def deliver(db: Session, message_id: str, tenant: str | None = None, *, now: dat
         db.rollback()
         return str(row["status"])
     sealed = json.loads(crypto.decrypt(str(row["sealed"])))
+    subject = str(row["subject"] or "")
+    sender = mail.sender_address(str(row["sender"] or mail.DEFAULT_SENDER))
+    html = sealed.get("html") or email_layout.text_email(subject, sealed["body"])
     attachments = _attachments(db, tenant or tenant_of(db), row)
+    if not row["kept"]:  # a queued mail created before inbox copies were introduced
+        emails.keep_copy(db, row["id"], tenant or tenant_of(db), row["to_addr"], emails.seal_body(sealed["body"], html))
     guarded = entry is not None and (entry["po_no"] is not None or entry["log_id"] is not None)
     if guarded and entry is not None:
         if entry["claimed_at"] is not None:
@@ -140,9 +155,8 @@ def deliver(db: Session, message_id: str, tenant: str | None = None, *, now: dat
         db.commit()  # an ambiguous result is never retried as though the transport had not seen it
     try:
         mail.send_email(
-            str(row["to_addr"]), str(row["subject"] or ""), str(sealed["body"]), sender=str(row["sender"] or mail.DEFAULT_SENDER),
-            reply_to=row["reply_to"], message_id=message_id, attachments=attachments,
-            html=sealed.get("html"),
+            str(row["to_addr"]), subject, str(sealed["body"]), sender=sender,
+            reply_to=row["reply_to"], message_id=message_id, attachments=attachments, html=html,
         )  # fmt: skip
     except Exception as exc:
         if guarded and entry is not None:
@@ -157,6 +171,7 @@ def deliver(db: Session, message_id: str, tenant: str | None = None, *, now: dat
                 text("update rfq_supplier set send_error = :e where rfq_no = :n and message_id = :m"),
                 {"e": str(exc)[:300], "n": row["linked_id"], "m": message_id},
             )
+        audit.record(db, audit.SYSTEM, "email.send_attempt_failed", "email", message_id)
         db.commit()
         schedule_sweep(tenant or tenant_of(db))
         raise
@@ -165,9 +180,9 @@ def deliver(db: Session, message_id: str, tenant: str | None = None, *, now: dat
     db.execute(
         text(
             "update email_message set status = 'sent', sent_at = :at, sealed = null, attempts = attempts + 1, "
-            "last_error = null where id = :i"
+            "last_error = null, from_addr = :sender where id = :i"
         ),
-        {"i": row["id"], "at": now},
+        {"i": row["id"], "at": now, "sender": sender},
     )
     if row["linked_type"] == "rfq":
         db.execute(

@@ -128,6 +128,7 @@ def run(db: Session, *, as_of: date, now: datetime | None = None, dry_run: bool 
             _body(rfq, lines, row["contact"], str(company), nth),
             linked_type="rfq",
             linked_ref=row["rfq_no"],
+            supplier_code=row["supplier_code"],
         )
         autopilot_release.associate(db, "mail", message_id, cases)
         db.execute(

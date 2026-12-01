@@ -555,6 +555,7 @@ def _mail_supplier(db: Session, tenant: str, no: str, as_of: date) -> bool:
         record=body,
         linked_type="supplier_return",
         linked_ref=no,
+        supplier_code=header["supplier_code"],
     )
     audit.record(db, audit.SYSTEM, "return.mail", "supplier_return", no, after={"to": address})
     db.commit()

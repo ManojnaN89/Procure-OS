@@ -1,8 +1,8 @@
 """One-time codes emailed to a person before a sensitive decision (an approval above a limit).
 
-Only a keyed hash of a code is kept. A code expires after ten minutes, allows five wrong tries and works once; asking for a
-new one replaces the old. The code is sent straight to the person's email address, never through a stored job, so it is
-nowhere at rest in plain text. One instance per purpose: `OneTimeCodes("approval")` for request approvals; an order
+Verification uses a keyed hash. A code expires after ten minutes, allows five wrong tries and works once; asking for a
+new one replaces the old. The code is sent straight to the person's email address, with an encrypted inbox copy.
+One instance per purpose: `OneTimeCodes("approval")` for request approvals; an order
 approval or a payment run can use its own purpose with the same rules. A code can also go to an address with no login
 (issue_to, verify_address: a supplier contact accepting a contract, D53).
 """
@@ -18,7 +18,8 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from p2p.config import get_settings
-from p2p.platform import audit, mail, notifications, settings
+from p2p.formulas.calendar import business_now
+from p2p.platform import audit, emails, notifications, settings
 from p2p.platform.sod import Actor
 
 DEFAULT_LIMIT = "500000.00"
@@ -93,11 +94,12 @@ class OneTimeCodes:
         subject: str,
         now: datetime | None = None,
         rule_version: str | None = None,
+        supplier_code: str | None = None,
     ) -> str:
         """The same for an address with no login (the supplier's contact a letter went to). Returns the address."""
         if not address or "@" not in address:
             raise CodeError("there is no email address to send the code to")
-        return self._issue(db, ref, _Who(None, address), address, subject, now, rule_version)
+        return self._issue(db, ref, _Who(None, address), address, subject, now, rule_version, supplier_code)
 
     def _issue(
         self,
@@ -108,8 +110,9 @@ class OneTimeCodes:
         subject: str,
         now: datetime | None,
         rule_version: str | None = None,
+        supplier_code: str | None = None,
     ) -> str:
-        now = now or datetime.now(UTC)
+        now = now or business_now()
         recent = db.execute(
             text(
                 f"select 1 from one_time_code where purpose = :p and ref = :r and {who.where()} "  # noqa: S608 - fixed text
@@ -139,11 +142,18 @@ class OneTimeCodes:
         )  # fmt: skip
         minutes = int(self.ttl.total_seconds() // 60)
         try:
-            mail.send_email(
+            emails.send_immediately(
+                db,
                 address,
                 subject,
                 f"Your one-time code is {code}.\n\nIt works once and expires in {minutes} minutes. "
                 "Nobody from the company will ask you for it.",
+                now=now,
+                linked_type=self.purpose,
+                linked_ref=ref,
+                user_id=who.user_id,
+                supplier_code=supplier_code,
+                is_code=True,
             )
         except OSError:
             db.rollback()

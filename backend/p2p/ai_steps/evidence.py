@@ -7,6 +7,7 @@ is not found is a failure: the model may have made it up, so a person must look 
 
 import re
 import unicodedata
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
@@ -43,14 +44,23 @@ def normalise_text(value: str) -> str:
     return " ".join(re.sub(r"[^\w\s]", " ", value).split())
 
 
-def numbers_in(source: str) -> set[Decimal]:
-    found: set[Decimal] = set()
+def number_spans(source: str) -> Iterator[tuple[int, int, Decimal]]:
     for m in _NUMBER.finditer(source):
         digits = m.group(1).replace(",", "") + (f".{m.group(2)}" if m.group(2) else "")
         value = Decimal(digits)
         unit = (m.group(3) or "").lower().rstrip("s")
-        found.add(value * _UNITS[unit] if unit in _UNITS else value)
-    return found
+        yield m.start(), m.end(), value * _UNITS[unit] if unit in _UNITS else value
+
+
+def numbers_in(source: str) -> set[Decimal]:
+    return {value for _, _, value in number_spans(source)}
+
+
+def date_spans(source: str) -> Iterator[tuple[int, int, date]]:
+    for pattern in (_ISO, _DMY, _NAMED):
+        for match in pattern.finditer(source):
+            for value in dates_in(match.group()):
+                yield match.start(), match.end(), value
 
 
 def dates_in(source: str) -> set[date]:

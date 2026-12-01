@@ -120,6 +120,7 @@ def _award_letter(
     message_id = outbox.queue_email(
         db, to=email, subject=subject, body=head, secret=link + end, record=head + "(the link in the email)" + end,
         html=email_layout.text_email(subject, head + link + end), linked_type="award", linked_ref=str(rfq["no"]),
+        supplier_code=supplier,
         attachments=[(f"{code}.pdf", PDF, contract_pdf(db, code))],
     )  # fmt: skip
     _queue(db, decision, supplier, "award", message_id, code)
@@ -138,7 +139,7 @@ def _regret(db: Session, rfq: dict[str, Any], decision: dict[str, Any], supplier
     subject = f"Your quotation for {rfq['no']}"
     message_id = outbox.queue_email(
         db, to=email, subject=subject, body=body, html=email_layout.text_email(subject, body), linked_type="award",
-        linked_ref=str(rfq["no"]),
+        linked_ref=str(rfq["no"]), supplier_code=supplier,
     )  # fmt: skip
     _queue(db, decision, supplier, "regret", message_id, None)
     return message_id

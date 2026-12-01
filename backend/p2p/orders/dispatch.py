@@ -224,6 +224,7 @@ def send_po(
         company=str(company),
         linked_type="po",
         linked_ref=po_no,
+        supplier_code=po["supplier_code"],
         document_ids=[issued.document_id] if issued else None,
     )
     versions.mail_carries(db, message_id, int(po["version"]))

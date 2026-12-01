@@ -16,7 +16,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from p2p.config import get_settings
-from p2p.platform import mail, master_api, routing, supplier_portal_api, supplier_portal_auth, tenants, users
+from p2p.platform import mail, master_api, outbox, routing, supplier_portal_api, supplier_portal_auth, tenants, users
 from p2p.platform.tokens import create_access_token
 
 PATH = "/api/supplier-portal"
@@ -182,6 +182,74 @@ def _login(co, sent, supplier="A"):
     result = _verify(co, sent[-1], supplier)
     assert result.status_code == 200, result.text
     return {"Authorization": "Bearer " + result.json()["token"]}
+
+
+def test_supplier_messages_are_isolated_even_when_suppliers_share_an_address(portal_world):
+    # Given two suppliers sharing an address, another contact of supplier A, and the same supplier codes in Birch
+    make, _, sent = portal_world
+    apex, birch = make(), make("birch")
+    owner = _login(apex, sent)
+    owner_code = sent[-1]
+    other = _login(apex, sent, "B")
+    foreign = _login(birch, sent)
+    address = "dispatch@supplier.example"
+    apex.db.execute(
+        text("insert into supplier_contact (supplier_code, email) values ('A', :address)"), {"address": address}
+    )
+    apex.db.commit()
+    registered = client.put(
+        "/api/vendors/A/portal-users", headers=apex.headers("Buyer", "dispatch-contact"),
+        json={"email": address, "enabled": True, "expected_revision": None, "reason": "Synthetic contact"},
+    )
+    assert registered.status_code == 200
+    credentials = {**_credentials(apex), "email": address}
+    assert client.post(f"{PATH}/auth/code", json=credentials).status_code == 202
+    session = client.post(f"{PATH}/auth/verify", json={**credentials, "code": sent[-1]})
+    assert session.status_code == 200
+    colleague = {"Authorization": "Bearer " + session.json()["token"]}
+
+    # When the platform sends mail through the outbox to the different suppliers
+    def send(company, supplier, subject, recipient=CONTACT):
+        wire_id = outbox.queue_email(
+            company.db, to=recipient, subject=subject, body="https://app.example/supplier/signed-example",
+            linked_type="po", linked_ref="PO-1", supplier_code=supplier,
+            attachments=[("order.txt", "text/plain", b"Supplier order")],
+        )
+        company.db.commit()
+        assert outbox.deliver(company.db, wire_id, now=START + timedelta(minutes=1)) == "sent"
+        return company.db.execute(text("select id from email_message where message_id = :m"), {"m": wire_id}).scalar_one()
+
+    send(apex, "B", "Order for B")
+    order = send(apex, "A", "Order for A", address)
+    send(birch, "A", "Order in Birch")
+
+    # Then any authenticated contact of A sees A's order, and only the recipient sees each sign-in code
+    path = f"{PATH}/messages"
+    rows = client.get(path, headers=owner).json()["items"]
+    assert [row["subject"] for row in rows] == ["Order for A", "Supplier portal sign-in"]
+    assert [row["subject"] for row in client.get(path, headers=other).json()["items"]] == [
+        "Order for B", "Supplier portal sign-in",
+    ]
+    assert [row["subject"] for row in client.get(path, headers=foreign).json()["items"]] == [
+        "Order in Birch", "Supplier portal sign-in",
+    ]
+    signin = f"{path}/{rows[1]['id']}"
+    assert owner_code in client.get(signin, headers=owner).json()["body_text"]
+    assert client.get(signin, headers=colleague).status_code == 404
+    assert client.get(signin, headers=other).status_code == 404
+    assert client.get(f"{path}/{order}", headers=foreign).status_code == 404
+    assert client.get(f"{path}/{order}", headers=other).status_code == 404
+    detail = client.get(f"{path}/{order}", headers=owner).json()
+    assert detail["recipients"] == [address]
+    assert "https://app.example/supplier/signed-example" in detail["body_text"]
+    file_id = detail["attachments"][0]["id"]
+    attachment = f"{path}/{order}/attachments/{file_id}"
+    assert client.get(attachment, headers=colleague).content == b"Supplier order"
+    assert client.get(attachment, headers=other).status_code == 404
+    assert client.post(f"{path}/{order}/read", headers=owner).status_code == 204
+    assert client.get(path, headers=owner).json()["items"][0]["unread"] is False
+    assert client.get(path, headers=colleague).json()["items"][0]["unread"] is True
+    assert client.post(f"{path}/search", headers=owner, json={"q": "Order for B"}).json()["items"] == []
 
 
 def _invite(co, no, supplier):
@@ -682,13 +750,28 @@ def test_rejected_bank_submission_keeps_the_live_account_and_missing_proof_is_re
     )
     assert pending.status_code == 201, pending.text
     detail = pending.json()
+    bank = client.get(f"{PATH}/details", headers=headers).json()["bank"]
+    assert bank["live_masked_account"] == "****1111"
+    assert bank["pending"] == detail
+
     rejection = client.post(
         f"/api/vendors/A/bank-submissions/{detail['id']}/decide",
         headers=co.headers("Finance", "reject"),
         json={"revision": detail["revision"], "decision": "reject", "reason": "The synthetic proof did not match"},
     )
 
-    # Then it is recorded as rejected and the verified account remains payable
-    assert rejection.json()["status"] == "rejected"
+    # The portal retains the decision history, and the verified account remains payable.
+    assert rejection.status_code == 200, rejection.text
+    latest = {
+        "id": detail["id"],
+        "kind": "bank",
+        "revision": detail["revision"],
+        "status": "rejected",
+        "submitted_at": detail["submitted_at"],
+    }
+    assert rejection.json() == latest
     bank = client.get(f"{PATH}/details", headers=headers).json()["bank"]
-    assert bank == {"live_masked_account": "****1111", "pending": None}
+    assert bank == {"live_masked_account": "****1111", "pending": None, "latest": latest}
+    assert co.db.execute(
+        text("select account_no, verified from supplier_bank_account where supplier_code = 'A'")
+    ).one() == ("111122221111", True)

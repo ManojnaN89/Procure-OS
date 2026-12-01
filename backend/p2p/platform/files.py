@@ -21,7 +21,7 @@ DOCUMENT_SCREEN = {
     "invoice_document": "invoices", "invoice_evidence": "invoices", "payment_evidence": "payments",
     "supplier_document": "suppliers", "bank_verification": "suppliers", "coa": "stock_read",
     "po_version": "orders_read", "email_raw": "orders_read", "email_attachment": "orders_read",
-    "email_attachment_out": "orders_read",
+    "portal_quote": "quotations",
 }  # fmt: skip
 
 
@@ -116,13 +116,22 @@ def download(
     db: Annotated[Session, Depends(routing.tenant_session)],
 ) -> Response:
     row = db.execute(
-        text("select filename, content_type, storage_key, doc_type, uploaded_by from document where id = :i"),
+        text("""
+            select d.filename, d.content_type, d.storage_key, d.doc_type, d.uploaded_by,
+                exists (
+                    select 1 from email_message e where d.linked_type = 'email' and e.message_id = d.linked_id
+                    and e.direction = 'in' and e.linked_type = 'rfq'
+                ) as rfq_reply
+            from document d where d.id = :i
+        """),
         {"i": file_id},
     ).first()
-    if row is None:
+    if row is None or row.doc_type == "email_attachment_out":  # outgoing attachments are scoped by their email
         raise HTTPException(404, "File not found")
-    if row[4] != ctx.user_id:  # what a person uploaded is theirs; anyone else needs the screen the document belongs to
-        permissions.need_screen(db, ctx.user_id, DOCUMENT_SCREEN.get(row[3], "trace"))
+    if row.rfq_reply and row.doc_type in {"email_raw", "email_attachment"}:
+        permissions.need_screen(db, ctx.user_id, "quotations")
+    elif row.uploaded_by != ctx.user_id:  # other readers need the screen the document belongs to
+        permissions.need_screen(db, ctx.user_id, DOCUMENT_SCREEN.get(row.doc_type, "trace"))
     try:
         data = storage.get_storage().get(ctx.slug, row[2])
     except storage.StorageError:

@@ -83,7 +83,7 @@ const PortalRFQs = {
       const note = submitted
         ? `Quote ${draft.quote_id} was sent to the buyer.`
         : stale ? "This draft belongs to an earlier version of the RFQ." : "Quote entry is closed.";
-      host.innerHTML = UI.card({ title: "Your Quote", actions: status, body: `<p role="status">${escapeHtml(note)}</p>
+      host.innerHTML = `<div class="quote-source-layout"><div class="quote-source-main">${UI.card({ title: "Your Quote", actions: status, body: `<p role="status">${escapeHtml(note)}</p>
         ${draft ? `<dl class="portal-facts portal-fields">
           <div><dt>Valid until</dt><dd>${PortalUI.date(draft.valid_until)}</dd></div>
           <div><dt>Remarks</dt><dd>${PortalUI.text(draft.remarks)}</dd></div>
@@ -93,7 +93,16 @@ const PortalRFQs = {
           escapeHtml(PortalUI.money(line.unit_price_ex_gst ?? line.unit_price, line.currency || "INR")),
           PortalUI.date(draft?.lines.find((offered) => offered.line_no === line.line_no)?.delivery_on),
         ])) : ""}
-        ${stale && rfq.status === "open" ? '<button class="btn" type="button" data-new-draft>Start a draft for this version</button>' : ""}` });
+        ${submitted ? '<button class="btn" type="button" data-portal-quote-source>Preview submitted quote</button>' : ""}
+        ${stale && rfq.status === "open" ? '<button class="btn" type="button" data-new-draft>Start a draft for this version</button>' : ""}` })}
+        </div>${QuoteSources.panel}</div>`;
+      host.querySelector("[data-portal-quote-source]")?.addEventListener("click", (event) => {
+        QuoteSources.open(host.querySelector("[data-quote-source-panel]"), [{
+          title: draft.quote_id,
+          path: `/rfqs/${encodeURIComponent(rfq.no)}/quotes/${encodeURIComponent(draft.quote_id)}/source`,
+          submission: true,
+        }], (path) => PortalAPI.response(path), event.currentTarget);
+      });
       host.querySelector("[data-new-draft]")?.addEventListener("click", () => this.editor(host, rfq));
       return;
     }

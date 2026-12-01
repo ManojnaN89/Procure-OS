@@ -30,6 +30,8 @@
 <link rel="stylesheet" href="css/layout.css" />
 <link rel="stylesheet" href="css/components.css" />
 <link rel="stylesheet" href="css/kit.css" />
+<link rel="stylesheet" href="css/inbox.css" />
+<link rel="stylesheet" href="css/quote-sources.css" />
 <link rel="stylesheet" href="css/console.css" />
 <link rel="stylesheet" href="css/assistant.css" />
 <link rel="stylesheet" href="css/focus-mode.css" />
@@ -154,7 +156,7 @@
         <span data-route="report-cycle-times" data-needs="reports.view"></span>
       </template>
       <div class="nav-foot" id="navFoot">
-        <a class="nav-item" data-route="emails" id="devEmailsLink" href="#/emails" style="display:none;"><i class="ti ti-mail" aria-hidden="true"></i>Emails</a>
+        <a class="nav-item" data-route="emails" href="#/emails"><i class="ti ti-mail" aria-hidden="true"></i>Emails</a>
       </div>
     </div>
   </nav>
@@ -255,6 +257,7 @@
 <script src="js/views/control-tower.js"></script>
 <script src="js/views/exceptions.js"></script>
 <script src="js/views/supplier-messages.js"></script>
+<script src="js/quote-sources.js"></script>
 <script src="js/views/rfqs.js"></script>
 <script src="js/views/requisitions.js"></script>
 <script src="js/views/vendors.js"></script>
@@ -285,7 +288,8 @@
 <script src="js/views/settings-page.js"></script>
 <script src="js/views/setup.js"></script>
 <script src="js/views/notification-history.js"></script>
-<script src="js/views/emails.js"></script><!-- development only, with dev-switch.js -->
+<script src="js/inbox.js"></script>
+<script src="js/views/emails.js"></script>
 <script src="js/views/track.js"></script>
 <script src="js/views/observation.js"></script>
 <script src="js/views/reports.js"></script>

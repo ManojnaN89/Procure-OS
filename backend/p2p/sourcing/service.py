@@ -1562,6 +1562,7 @@ def send_rfq(
             html=email_layout.text_email(mail.subject, mail.body),
             linked_type="rfq",
             linked_ref=rfq_no,
+            supplier_code=str(code),
             attachments=[(form_name(rfq_no), quote_sheet.CONTENT_TYPE, mail.form)],
             document_ids=[pdf_id] if pdf_id else [],
             reply_to=emails.plus_address("rfq", rfq_no),

@@ -556,6 +556,7 @@ def send_query(db: Session, tenant: str, invoice_no: str, subject: str, body: st
         body=body.strip(),
         linked_type="invoice",
         linked_ref=invoice_no,
+        supplier_code=str(inv["supplier_code"]),
         reply_to=reply_to,
     )
     db.execute(

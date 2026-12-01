@@ -11,6 +11,8 @@ from fastapi.testclient import TestClient
 
 from p2p.platform import master_api, permissions, routing, supplier_portal_api
 from p2p.platform.supplier_portal_auth import PortalError
+from p2p.sourcing import quote_preview
+from p2p.sourcing.legacy_workbook import sheet_rows
 from p2p.suppliers import portal, portal_details, portal_quotes
 
 
@@ -174,7 +176,7 @@ def test_pdf_table_uses_page_evidence_and_leaves_missing_price_blank(monkeypatch
     assert not any(e["line_no"] == 2 and e["field"] == "unit_price" for e in evidence)
 
 
-def test_legacy_workbook_reads_shared_labels_and_numbers_with_cell_evidence() -> None:
+def test_legacy_workbook_reads_shared_labels_and_numbers_with_cell_evidence(monkeypatch) -> None:
     # Given a BIFF8 quote sheet using a shared label, an RK quantity and an IEEE price
     import struct
 
@@ -194,13 +196,16 @@ def test_legacy_workbook_reads_shared_labels_and_numbers_with_cell_evidence() ->
     )
 
     # When the cells are read and converted to evidence
-    rows = portal_quotes._biff_sheet(sheet, 0, ["Line", "Quantity", "Unit price"])
+    rows = sheet_rows(sheet, 0, ["Line", "Quantity", "Unit price"])
     tokens = portal_quotes._table_tokens(rows, sheet="Quote", page=None)
     lines, evidence = portal_quotes._make_lines({1}, tokens)
+    monkeypatch.setattr(quote_preview, "workbook_rows", lambda _: iter([("Quote", rows)]))
+    preview = quote_preview.file_preview(b"synthetic", "quote.xls", quote_preview.ReadingMarks())
 
     # Then the original cell coordinates and exact values survive transcribing the workbook
     assert lines[0].qty == Decimal("10")
     assert lines[0].unit_price == Decimal("118")
+    assert '<td class="num">118</td>' in preview["sheets"][0]["html"]
     assert {
         "line_no": 1,
         "field": "unit_price",

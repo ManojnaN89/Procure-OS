@@ -15,7 +15,8 @@ from starlette.datastructures import FormData, UploadFile
 
 from p2p.formulas.calendar import IST, business_now
 from p2p.masters import suppliers
-from p2p.platform import permissions, routing
+from p2p.platform import email_inbox, permissions, quote_api, routing
+from p2p.platform.email_inbox_api import Before, Search
 from p2p.platform.sod import user
 from p2p.platform.supplier_portal_auth import (
     Issued,
@@ -30,6 +31,7 @@ from p2p.platform.supplier_portal_auth import (
     policy_for,
     verify_code,
 )
+from p2p.sourcing import quote_sources
 from p2p.suppliers import portal, portal_dashboard, portal_details, portal_quotes
 
 NO_STORE = {"Cache-Control": "no-store"}
@@ -114,6 +116,36 @@ def dashboard_list(section: str, ctx: Ctx, after_id: After = 0, limit: int | Non
     return portal_dashboard.work_list(ctx, section, after_id, limit, business_now())
 
 
+def _message_reader(ctx: PortalContext) -> email_inbox.Reader:
+    return email_inbox.Reader("supplier", ctx.user_id, ctx.actor, ctx.supplier, ctx.contact_id, ctx.email)
+
+
+@external.get("/messages")
+def messages(ctx: Ctx, before_id: Before = None) -> dict[str, Any]:
+    return email_inbox.listing(ctx.db, _message_reader(ctx), "", before_id, ctx.policy.page_default)
+
+
+@external.post("/messages/search")
+def search_messages(body: Search, ctx: Ctx) -> dict[str, Any]:
+    return email_inbox.listing(ctx.db, _message_reader(ctx), body.q, body.before_id, ctx.policy.page_default)
+
+
+@external.get("/messages/{email_id}")
+def message(email_id: int, ctx: Ctx) -> dict[str, Any]:
+    return email_inbox.detail(ctx.db, _message_reader(ctx), email_id)
+
+
+@external.post("/messages/{email_id}/read", status_code=204)
+def read_message(email_id: int, ctx: Ctx) -> Response:
+    email_inbox.mark_read(ctx.db, _message_reader(ctx), email_id)
+    return Response(status_code=204)
+
+
+@external.get("/messages/{email_id}/attachments/{file_id}")
+def message_attachment(email_id: int, file_id: int, ctx: Ctx, preview: bool = False) -> Response:
+    return email_inbox.attachment(ctx.db, _message_reader(ctx), ctx.tenant, email_id, file_id, preview=preview)
+
+
 @external.get("/rfqs")
 def rfqs(ctx: Ctx, after_id: After = 0, limit: int | None = None) -> dict[str, Any]:
     return portal.rfqs(ctx, after_id, limit, business_now())
@@ -123,6 +155,18 @@ def rfqs(ctx: Ctx, after_id: After = 0, limit: int | None = None) -> dict[str, A
 def rfq(no: str, ctx: Ctx) -> dict[str, Any]:
     detail = portal.rfq(ctx, no, business_now())
     return {**detail, "quote": portal_quotes.for_rfq(ctx, no)}
+
+
+@external.get("/rfqs/{no}/quotes/{quote_no}/source")
+def quote_source(
+    no: str, quote_no: str, ctx: Ctx, document: str | None = None, mode: quote_api.SourceFormat = "preview"
+) -> Response:
+    portal.rfq_row(ctx, no)
+    try:
+        sources = quote_sources.for_supplier(ctx.db, no, quote_no, ctx.supplier)
+    except quote_sources.SourceMissing:
+        raise portal.missing() from None
+    return quote_api.source_response(sources, ctx.tenant, document, mode)
 
 
 class Revision(BaseModel):

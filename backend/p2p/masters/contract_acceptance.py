@@ -122,7 +122,10 @@ def send_code(db: Session, link: Link) -> str:
     """Email a one-time code to the address the letter went to (never another). Returns that address."""
     row = check(db, link)
     db.rollback()
-    return CODES.issue_to(db, link.contract, str(row["sent_to"]), subject=f"Your code for contract {link.contract}")
+    return CODES.issue_to(
+        db, link.contract, str(row["sent_to"]), subject=f"Your code for contract {link.contract}",
+        supplier_code=link.supplier,
+    )  # fmt: skip
 
 
 def _activator(db: Session, tenant: str, contract: str) -> int | None:

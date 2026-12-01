@@ -161,7 +161,7 @@ def ask_requesters(db: Session, tenant: str, *, dry_run: bool = False) -> list[t
         outbox.queue_email(
             db, to=address, subject=subject, body=body,
             record=f"{subject} (the links are only in the email).",
-            html=html,
+            html=html, user_id=uid, linked_type="service_confirmation", linked_ref=code,
         )  # fmt: skip
         audit.record(
             db, audit.SYSTEM, "service.confirm_email", "org_user", code,

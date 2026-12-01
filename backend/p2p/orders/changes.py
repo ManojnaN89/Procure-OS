@@ -124,6 +124,7 @@ def tell_supplier(
         f"Dear {contact[1] or 'Sir or Madam'},\n\n{body}\n\nRegards,\nProcurement, {company}\n",
         linked_type="po",
         linked_ref=po["no"],
+        supplier_code=po["supplier_code"],
         attachments=attachments,
         document_ids=document_ids,
     )

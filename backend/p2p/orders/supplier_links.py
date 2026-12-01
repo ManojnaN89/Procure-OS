@@ -180,7 +180,10 @@ def send_code(db: Session, link: Link) -> str:
     address = code_address(db, link, check(db, link))
     db.rollback()
     try:
-        return CODES.issue_to(db, code_ref(link), address, subject=f"Your code to answer purchase order {link.po_no}")
+        return CODES.issue_to(
+            db, code_ref(link), address, subject=f"Your code to answer purchase order {link.po_no}",
+            supplier_code=link.supplier_code,
+        )  # fmt: skip
     except otp.CodeError as exc:
         raise LinkError(str(exc)) from None
 

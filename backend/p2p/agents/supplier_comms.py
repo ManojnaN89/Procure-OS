@@ -1033,7 +1033,8 @@ def _send(
     if contact is None:
         return False
     message_id = emails.send_linked_email(
-        db, contact[0], subject, body, linked_type="po", linked_ref=po_no, document_ids=document_ids
+        db, contact[0], subject, body, linked_type="po", linked_ref=po_no, supplier_code=supplier,
+        document_ids=document_ids,
     )  # sent after the commit
     if po_version is not None:
         versions.mail_carries(db, message_id, po_version)
@@ -1284,6 +1285,7 @@ def _chase(
         body,
         linked_type="po",
         linked_ref=po_no,
+        supplier_code=supplier,
         document_ids=[stored.document_id] if stored else None,
     )
     versions.mail_carries(db, message_id, version)

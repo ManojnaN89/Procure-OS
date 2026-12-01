@@ -3,7 +3,7 @@
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
-from p2p.platform import email_layout, mail, outbox, public_url, tenants, users, worker
+from p2p.platform import email_layout, emails, outbox, public_url, routing, tenants, users, worker
 from p2p.platform.control_models import AppUser
 
 
@@ -59,8 +59,8 @@ def notify(
     email_extra: str = "",
 ) -> int:
     """Add a notification for a user, and its email in the same transaction (platform/outbox.py): the worker sends it,
-    so a mail outage never blocks the caller, and a rollback leaves neither. `email_extra` is added to the email only,
-    never kept in the app nor in the job (for a link that works as a key). Commits."""
+    so a mail outage never blocks the caller, and a rollback leaves neither. `email_extra` is kept in the encrypted
+    mail body. Commits."""
     nid = int(
         db.execute(
             text(
@@ -85,6 +85,9 @@ def notify(
             subject=subject,
             body=text_body,
             secret=secret,
+            user_id=user_id,
+            linked_type="notification",
+            linked_ref=str(nid),
             html=email_layout.text_email(
                 title,
                 page_text,
@@ -116,8 +119,9 @@ def mark_read(db: Session, user_id: int, notification_id: int) -> None:
 @worker.register("send_email")
 def _send_email_job(ctx: worker.JobContext) -> None:
     """Jobs queued before the outbox (11a.1) carried the whole mail; kept for one release to drain them (OP-5)."""
-    html = ctx.payload.get("html")
-    if html:
-        mail.send_email(ctx.payload["to"], ctx.payload["subject"], ctx.payload["body"], html=html)
-    else:
-        mail.send_email(ctx.payload["to"], ctx.payload["subject"], ctx.payload["body"])
+    with Session(routing.engine_for(ctx.tenant)) as db:
+        emails.send_immediately(
+            db, ctx.payload["to"], ctx.payload["subject"], ctx.payload["body"],
+            html=ctx.payload.get("html"), now=ctx.now, message_id=f"<legacy-email-{ctx.id}@procureos.example>",
+        )  # fmt: skip
+        db.commit()
