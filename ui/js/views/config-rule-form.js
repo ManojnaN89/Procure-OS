@@ -146,7 +146,8 @@ const ConfigRuleForm = (() => {
         dirty = false;
         close();
         const future = values.effective_from > businessToday();
-        UI.toast(result.data.status === "unchanged" ? "No change" : future ? "Version scheduled" : "Change saved", "success");
+        UI.toast(result.data.status === "unchanged" ? "No change" : future ? "Version scheduled" : "Change saved",
+          "success", window.location.hash);
         await refresh();
         if (origin.isConnected && !opener.isConnected) {
           const replacement = [...origin.querySelectorAll("[data-config-action]")].find((control) =>

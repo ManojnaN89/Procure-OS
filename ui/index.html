@@ -39,23 +39,34 @@
 <link rel="stylesheet" href="css/motion.css" />
 <link rel="stylesheet" href="css/responsive.css" />
 <link rel="stylesheet" href="css/dashboard.css" />
+<link rel="stylesheet" href="css/buying.css" />
 <link rel="stylesheet" href="css/autopilot.css" />
 </head>
 <body>
 
 <div class="login-overlay" id="loginOverlay">
-  <div class="login-card">
-    <div class="brand login-brand"><span class="brandmark" aria-hidden="true"><i></i><i></i><i></i></span><span class="wordmark">Procure<span>OS</span></span></div>
-    <h1>Sign in</h1>
-    <form id="loginForm">
-      <label for="loginEmail">Email</label>
-      <input id="loginEmail" name="email" type="email" autocomplete="username" required />
-      <label for="loginPassword">Password</label>
-      <input id="loginPassword" name="password" type="password" autocomplete="current-password" required />
-      <div class="login-error" id="loginError" role="alert"></div>
-      <button type="submit" id="loginButton">Sign in</button>
-    </form>
-    <a class="login-portal-link" href="/portal.html">Supplier portal</a>
+  <section class="login-intro" aria-label="ProcureOS">
+    <div class="brand shell-brand login-brand"><span class="brandmark" aria-hidden="true"><i></i><i></i><i></i></span><span class="wordmark">Procure<span>OS</span></span></div>
+    <div class="login-intro-copy">
+      <h2>From request to payment, with the routine done for you.</h2>
+      <p>Approvals, quotes, orders, receipts and invoices in one place, with Autopilot handling contract buys within your limits.</p>
+    </div>
+    <p class="login-privacy">Made in India · Data stays in your company’s own database</p>
+  </section>
+  <div class="login-workspace">
+    <div class="login-card">
+      <h1>Sign in</h1>
+      <p>to your company’s workspace</p>
+      <form id="loginForm">
+        <label for="loginEmail">Work email</label>
+        <input id="loginEmail" name="email" type="email" autocomplete="username" required />
+        <label for="loginPassword">Password</label>
+        <input id="loginPassword" name="password" type="password" autocomplete="current-password" required />
+        <div class="login-error" id="loginError" role="alert"></div>
+        <button type="submit" id="loginButton">Sign in</button>
+      </form>
+      <div class="login-foot">Supplier? <a class="login-portal-link" href="/portal.html">Sign in to the supplier portal</a></div>
+    </div>
   </div>
 </div>
 
@@ -152,6 +163,7 @@
         <span data-route="configuration-approvals" data-needs="admin.rules"></span>
         <span data-route="configuration-buying" data-needs="admin.rules"></span>
         <span data-route="configuration-ai-models" data-needs="admin.settings"></span>
+        <span data-route="configuration-email" data-needs="admin.settings"></span>
         <span data-route="configuration-policies" data-needs="admin.settings"></span>
         <span data-route="configuration-automation" data-needs="admin.settings audit.view"></span>
         <span data-route="configuration-go-live" data-needs="admin.users admin.rules admin.settings audit.view company.cutover"></span>
@@ -227,16 +239,18 @@
   <div class="floating-panel-header">
     <div class="floating-panel-title">
       <i class="ti ti-sparkles" aria-hidden="true"></i>
-      <span class="name" id="floatingTitle">Ask ProcureOS</span>
+      <div><span class="name" id="floatingTitle">Assistant</span>
+        <p>Answers from your records</p></div>
     </div>
     <span class="floating-context muted" id="floatingContext" hidden></span>
     <button type="button" class="drawer-close" id="floatingPanelClose" aria-label="Close the assistant"><i class="ti ti-x" aria-hidden="true"></i></button>
   </div>
   <div class="floating-panel-body" id="floatingPanelBody"></div>
   <div class="floating-panel-composer">
-    <input type="text" id="floatingInput" placeholder="Ask the assistant…" aria-label="Ask the assistant" autocomplete="off" />
-    <button type="button" class="send-btn" id="floatingSendBtn" aria-label="Send" title="Send"><i class="ti ti-arrow-right" aria-hidden="true"></i></button>
+    <input type="text" id="floatingInput" placeholder="Ask a question" aria-label="Ask the assistant" autocomplete="off" />
+    <button type="button" class="btn btn-primary" id="floatingSendBtn" aria-label="Send" title="Send">Ask</button>
   </div>
+  <p class="assistant-permissions">Answers use the records your role may see.</p>
 </div>
 
 <script src="js/auth.js"></script>

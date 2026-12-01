@@ -15,11 +15,12 @@ const BomsView = {
     container.innerHTML = `
       <div class="page-header page-header-row">
         <div style="min-width:0;">
-          ${wanted ? "" : "<h1>Bills of Material</h1>"}
+          ${wanted ? "" : "<h1>Bills of material</h1>"}
           <div class="filter-bar" style="margin:var(--space-2) 0 0;">
             <div id="bomSource"></div>
           </div>
         </div>
+        ${wanted ? "" : UI.pageActions('<a class="btn" href="#/items">Open items</a>')}
       </div>
       <div id="bomBody">${UI.loadingState(4, "Loading the bills of material.")}</div>
     `;
@@ -155,14 +156,10 @@ const BomsView = {
     const rows = Master.bomRows(payload).filter((line) => line.code !== code);
     if (!rows.length) return `<p class="cell-muted" style="margin:0;">This bill of materials has no lines.</p>`;
     const shape = Master.bomShape(rows);
-    const version = payload.version === null || payload.version === undefined ? "no version" : `version ${Master.esc(payload.version)}`;
-    return `
-      <div style="display:flex;gap:var(--space-4);align-items:baseline;flex-wrap:wrap;margin-bottom:var(--space-1);">
-        <span class="cell-muted">${version.charAt(0).toUpperCase() + version.slice(1)} &middot; in force from ${UI.date(payload.effective_from)}</span>
-        <span class="cell-muted">${plural(shape.lines, "line")} over ${plural(shape.levels, "level")}</span>
-        <a href="#/items/${encodeURIComponent(code)}" style="margin-left:auto;">Open the item</a>
-      </div>
-      ${Master.bomTable(rows)}`;
+    return UI.statStrip([
+      { label: "Version", value: payload.version }, { label: "In force from", value: UI.date(payload.effective_from) },
+      { label: "Components", value: shape.lines }, { label: "Levels", value: shape.levels },
+    ], "Bill of material summary") + Master.bomTable(rows);
   },
 
   async show(row, box) {

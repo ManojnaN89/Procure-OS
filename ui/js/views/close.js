@@ -17,37 +17,21 @@ const CloseView = {
   ],
 
 
-  tile({ label, value, sub = "", filter, tone = "", active = false }) {
-    const selected = active ? "background:var(--color-primary-soft);box-shadow:inset 0 0 0 1px var(--color-primary);" : "";
-    return `<button type="button" class="kpi${tone ? ` is-${tone}` : ""}" data-filter-tile="${this.esc(filter)}"
-      aria-pressed="${active ? "true" : "false"}" style="font:inherit;text-align:left;cursor:pointer;${selected}">
-      <span class="kpi-label">${this.esc(label)}</span>
-      <span class="kpi-value" style="display:block;">${this.esc(value)}</span>
-      ${sub ? `<span class="kpi-sub" style="display:block;">${this.esc(sub)}</span>` : ""}
-    </button>`;
-  },
-
-  tileState(button, active) {
-    button.setAttribute("aria-pressed", String(active));
-    button.style.background = active ? "var(--color-primary-soft)" : "";
-    button.style.boxShadow = active ? "inset 0 0 0 1px var(--color-primary)" : "";
-  },
-
   tiles(items, label = "Filter this list") {
-    return `<div class="card-grid" role="group" aria-label="${this.esc(label)}">${items.map((item) => this.tile(item)).join("")}</div>`;
+    return UI.filterChips({ label, items: items.map(({ filter, label, value, sub, active }) => ({
+      key: filter, label, count: value, active, description: sub,
+    })) });
   },
 
   filterStatus(shown, total) {
     if (!total) return "";
-    const text = shown === total ? plural(total, "row") : `${plural(shown, "row")} shown ? ${total} total`;
+    const text = shown === total ? plural(total, "row") : `${plural(shown, "row")} shown · ${total} total`;
     return `<p class="cell-muted" data-filter-status style="margin:var(--space-2) 0 0;">${this.esc(text)}.</p>`;
   },
 
   wireFilters(root, filter = "all") {
     if (!root) return;
-    root.querySelectorAll("[data-filter-tile]").forEach((button) => {
-      button.addEventListener("click", () => this.applyFilter(root, button.dataset.filterTile));
-    });
+    UI.bindFilterChips(root, (key) => this.applyFilter(root, key));
     this.applyFilter(root, filter);
   },
 
@@ -64,13 +48,13 @@ const CloseView = {
       if (hit) shown += 1;
     });
     const countedShown = counted.filter((row) => !row.hidden).length;
-    root.querySelectorAll("[data-filter-tile]").forEach((button) => {
-      this.tileState(button, button.dataset.filterTile === filter);
+    root.querySelectorAll("[data-filter-key]").forEach((button) => {
+      button.setAttribute("aria-pressed", String(button.dataset.filterKey === filter));
     });
     root.querySelectorAll("[data-filter-table]").forEach((table) => { table.hidden = shown === 0; });
     root.querySelectorAll("[data-filter-empty]").forEach((empty) => { empty.hidden = shown > 0; });
     const status = root.querySelector("[data-filter-status]");
-    if (status) status.textContent = counted.length ? `${countedShown === counted.length ? plural(counted.length, "row") : `${plural(countedShown, "row")} shown ? ${counted.length} total`}.` : "";
+    if (status) status.textContent = counted.length ? `${countedShown === counted.length ? plural(counted.length, "row") : `${plural(countedShown, "row")} shown · ${counted.length} total`}.` : "";
   },
 
   supplierOptions(selected = "") {
@@ -192,10 +176,7 @@ const CloseView = {
       if (count) count.textContent = `${shown.length} of ${closable.length} orders`;
     };
     draw("all");
-    body.querySelectorAll("[data-filter-tile]").forEach((button) => button.addEventListener("click", () => {
-      body.querySelectorAll("[data-filter-tile]").forEach((tile) => this.tileState(tile, tile === button));
-      draw(button.dataset.filterTile);
-    }));
+    UI.bindFilterChips(body, draw);
   },
 
   async openClosure(row, host, opener) {
@@ -364,7 +345,7 @@ const CloseView = {
       return;
     }
     body.innerHTML = `${mayRead ? `<form id="closeFilters" class="form-grid">
-      <label>Financial year<input id="closeFy" name="fy" value="${this.currentFy()}" autocomplete="off" pattern="[0-9]{4}-[0-9]{2}" required></label>
+      <label>Financial year<input id="closeFy" name="fy" value="${this.esc(Router.context?.params?.fy || this.currentFy())}" autocomplete="off" pattern="[0-9]{4}-[0-9]{2}" required></label>
       </form>` : this.withheld("Only Finance can view close periods.")}
       <div id="closePreview"></div><div id="closeBudget"></div><div id="closeMonths"></div>`;
     if (!mayRead) {
@@ -400,7 +381,10 @@ const CloseView = {
       this.closePeriods = payload;
       const periods = payload.periods || [];
       const count = (status) => periods.filter((period) => period.status === status).length;
-      const tiles = this.tiles([
+      const tiles = UI.statStrip([
+        { label: "Financial year", value: payload.fy }, { label: "Closed", value: count("closed") },
+        { label: "Open", value: count("open") }, { label: "Locked", value: count("locked") },
+      ], "Close position") + this.tiles([
         { label: "All months", value: periods.length, sub: `FY ${this.esc(payload.fy)}`, filter: "all", active: true },
         { label: "Open", value: count("open"), filter: "open", tone: count("open") ? "warning" : "" },
         { label: "Locked", value: count("locked"), filter: "locked" },
@@ -428,12 +412,16 @@ const CloseView = {
         UI.bindTable(host, { onOpen: (period, opener) => this.previewMonth(period, opener) });
       };
       draw("all");
-      box.querySelectorAll("[data-filter-tile]").forEach((button) => button.addEventListener("click", () => {
-        box.querySelectorAll("[data-filter-tile]").forEach((tile) => this.tileState(tile, tile === button));
-        draw(button.dataset.filterTile);
-      }));
+      UI.bindFilterChips(box, draw);
       this.renderBudgetPeriods(payload);
-      if (selectedPeriod) await this.previewMonth(selectedPeriod);
+      const linkedAdjustment = Router.context?.params?.adjust === "true" && document.getElementById("budgetAdjust");
+      if (linkedAdjustment) {
+        linkedAdjustment.hidden = false;
+        linkedAdjustment.querySelector("select")?.focus();
+      } else {
+        const next = selectedPeriod || payload.can_lock || [...periods].reverse().find((period) => period.status !== "future")?.period;
+        if (next) await this.previewMonth(next);
+      }
     } catch (error) {
       if (!box.isConnected || !isCurrent()) return;
       box.innerHTML = error && error.status === 403
@@ -558,8 +546,17 @@ const CloseView = {
     const request = this.monthPreviewRequest = {};
     const href = `#/budgets-period-close/period-close/${encodeURIComponent(period)}`;
     const base = { id: "close-period-preview", title: UI.month(period), href };
-    const panel = opener ? UI.openPreview(host, { ...base, body: UI.skeletonRows(4, "Loading close period") }, { opener })
-      : host.querySelector("dialog[open]");
+    const inline = host.querySelector("[data-month-inline]");
+    if (opener && inline) inline.hidden = true;
+    const panel = opener ? UI.openPreview(host, { ...base, body: UI.skeletonRows(4, "Loading close period") }, { opener, onClose: () => {
+      if (inline) {
+        inline.hidden = false;
+        const restore = host.dataset.inlinePeriod;
+        if (restore && !inline.firstElementChild) queueMicrotask(() => {
+          if (host.isConnected && host.querySelector("[data-month-inline]") === inline) void this.previewMonth(restore);
+        });
+      }
+    } }) : host.querySelector("dialog[open]");
     const box = panel || host;
     if (!panel) box.innerHTML = UI.loadingState(4, "Loading the month-end preview");
     let preview;
@@ -575,33 +572,58 @@ const CloseView = {
     this.monthPreview = preview;
     const blocking = preview.blocking || [];
     const options = { ...base, title: preview.label || base.title, status: statusBadge(preview.status), owner: "Finance",
-      nextStep: preview.status === "closed" ? "Final export available" : blocking.length ? "Resolve blockers" : "Review the close checklist",
-      facets: [["Received not invoiced", UI.money(preview.grni_total, true)]] };
+      nextStep: preview.status === "closed" ? "Final export available" : blocking.length ? "Review period status" : "Review the close checklist",
+      facets: [["Received not invoiced", preview.grni_total == null ? "" : UI.money(preview.grni_total, true)]] };
     const activity = preview.closed_at ? [{ title: "Month closed", date: preview.closed_at, detail: UI.person(preview.closed_by, preview.closed_by_name) }] : [];
     const checklist = this.monthChecklist(preview);
+    const counts = UI.statStrip([
+      { label: "Checks blocking close", value: preview.status === "closed" ? 0 : blocking.length },
+      { label: "Warnings", value: preview.warnings?.length || 0 },
+    ], "Close checks");
     const activityCard = UI.card({ title: "Activity", body: activity.length ? UI.timeline(activity) : UI.recordEmpty("No close activity recorded.") });
     const footer = this.monthDecisionBar(preview) + '<div id="monthNote" class="field-error" role="alert"></div>';
     const grni = '<div id="monthGrni"></div>';
-    if (panel) UI.refreshPanel(panel, { ...options, items: checklist, body: grni, activity, footer });
-    else box.innerHTML = UI.objectHeader(options) + `<div class="doc-layout"><div class="doc-main">
-      ${UI.card({ title: "Close checklist", body: checklist })}${grni}${footer}</div><div class="doc-side">${activityCard}</div></div>`;
+    if (panel) {
+      if (inline) inline.replaceChildren();
+      UI.refreshPanel(panel, { ...options, items: checklist, body: counts + grni, activity, footer });
+    }
+    else {
+      const exports = this.monthExportActions(preview);
+      host.dataset.inlinePeriod = period;
+      box.innerHTML = '<div data-month-inline>' + UI.objectHeader({ ...options, actions: exports }) + `<div class="doc-layout">
+        <div class="doc-main u-stack">${UI.card({ title: "Close checklist", body: checklist })}${grni}
+          ${this.monthDecisionBar(preview, { includeExports: false })}<div id="monthNote" class="field-error" role="alert"></div></div>
+        <div class="doc-side u-stack">${counts}${activityCard}</div></div></div>`;
+    }
     UI.bindTable(box.querySelector(".suite-table-scroll"));
-    box.querySelector("#monthCloseGo")?.addEventListener("click", () => this.closeMonth(period));
+    box.querySelector("#monthCloseGo")?.addEventListener("click", (event) => {
+      const fields = event.currentTarget.closest(".decision-bar");
+      if (!fields.querySelector("#monthReason").value.trim()) {
+        this.note("monthNote", "Enter a reason for closing.");
+        fields.querySelector("#monthReason").focus();
+        return;
+      }
+      UI.confirmInline(event.currentTarget, { question: `Close ${options.title}?`, yesLabel: "Close month",
+        onYes: () => this.closeMonth(period, box) });
+    });
     box.querySelector("#monthDraftExport")?.addEventListener("click", () => this.downloadExport(period, "draft"));
     box.querySelector("#monthFinalExport")?.addEventListener("click", () => this.downloadExport(period, "final"));
     if (preview.status === "closed") this.loadGrni(period);
   },
 
   monthChecklist(preview) {
-    const blocking = (preview.blocking || []).map((words) => ({ words, blocked: true }));
+    const blocking = preview.status === "closed" ? [] : (preview.blocking || []).map((words) => ({ words, blocked: true }));
     return UI.dataTable({
-      label: "Close checklist", empty: "No blockers or warnings",
-      columns: [{ key: "item", label: "Check" }, { key: "amount", label: "Amount", numeric: true }, { key: "state", label: "State" }, { key: "review", label: "", sort: false }],
+      label: "Close checklist", empty: preview.status === "closed" ? "This period is closed" : "No blockers or warnings reported",
+      minWidth: 430,
+      columns: [{ key: "item", label: "Check" }, { key: "amount", label: "Amount", numeric: true, width: 97 },
+        { key: "state", label: "Status", width: 87 }, { key: "review", label: "", sort: false, width: 80 }],
       rows: [...blocking, ...(preview.warnings || [])].map((row, index) => ({
         key: index, values: { amount: row.amount },
-        cells: { item: UI.tableText(UI.displayText(row.words)), amount: UI.money(row.amount, true),
+        cells: { item: UI.documentText(UI.displayText(row.words)), amount: UI.money(row.amount, true),
           state: UI.statusChip(row.blocked ? "Blocker" : "Warning", row.blocked ? "blocked" : "waiting"),
-          review: this.closeWarningLink(row.link) },
+          review: this.closeWarningLink(({ bank_open: "#/reconciliation/bank", msme: "#/reconciliation/msme",
+            gstr2b: "#/reconciliation/gstr2b", short_close: "#/budgets-period-close/order-closure" })[row.code] || row.link) },
       })),
     });
   },
@@ -616,48 +638,49 @@ const CloseView = {
       "purchase-orders": ["po.create", "po.approve", "po.send", "grn.create", "invoice.view"],
       exceptions: ["po.create", "grn.create", "invoice.match", "invoice.approve", "payment.approve", "request.approve", "audit.view"],
     }[route];
-    return permissions && Auth.can(...permissions) ? `<a class="btn btn-sm" href="${this.esc(href)}">Review</a>` : "";
+    const needs = href.endsWith("/gstr2b") ? ["gst.reconcile"] : href.endsWith("/bank") ? ["payment.view", "payment.propose"]
+      : route === "budgets-period-close" ? ["po.create", "po.approve", "payment.view"] : permissions;
+    return needs && Auth.can(...needs) ? `<a class="btn btn-sm" href="${this.esc(href)}">Review</a>` : "";
   },
 
-  monthDecisionBar(preview) {
+  monthExportActions(preview) {
+    if (!Auth.can("accounts.export")) return "";
+    const draft = '<button type="button" class="btn" id="monthDraftExport">Download draft export</button>';
+    const final = '<button type="button" class="btn btn-primary" id="monthFinalExport">Download final export</button>';
+    return preview.status === "closed" ? final + draft : draft;
+  },
+
+  monthDecisionBar(preview, { includeExports = true } = {}) {
     const mayClose = Auth.can("budget.manage") && preview.status === "open" && !(preview.blocking || []).length;
-    const mayExport = Auth.can("accounts.export");
-    const actions = [];
-    if (mayExport) actions.push(`<button type="button" class="btn" id="monthDraftExport">Download draft export</button>`);
-    if (mayExport && preview.status === "closed") actions.push(`<button type="button" class="btn" id="monthFinalExport">Download final export</button>`);
-    if (mayClose) actions.push(`<button type="button" class="btn" id="monthCloseGo">Close month</button>`);
-    if (!actions.length) return "";
+    const exports = includeExports ? this.monthExportActions(preview) : "";
+    if (!mayClose && !exports) return "";
     return UI.decisionBar({
-      note: preview.status === "closed" ? `Closed by ${this.esc(preview.closed_by || "a close role")} on ${UI.date(preview.closed_at)}.` : preview.status === "locked" ? "This month has a budget lock but no month-end close. It cannot be closed here." : "The close is final. Read the warnings before confirming.",
       fields: mayClose ? `<label class="field">Reason for closing<input id="monthReason" autocomplete="off"></label>` : "",
-      actions: actions.join(""),
+      actions: `${mayClose ? '<button type="button" class="btn btn-primary" id="monthCloseGo">Close month</button>' : ""}${exports}`,
       label: `Month-end actions for ${preview.period}`,
     });
   },
 
-  async closeMonth(period) {
-    const reason = document.getElementById("monthReason").value.trim();
+  async closeMonth(period, box) {
+    const reason = box.querySelector("#monthReason").value.trim();
     if (!reason) {
       this.note("monthNote", "Say why the month is closed.");
       return;
     }
-    const button = document.getElementById("monthCloseGo");
+    const button = box.querySelector("#monthCloseGo");
     button.disabled = true;
     try {
       const result = await API.postJSON(`/api/close/periods/${encodeURIComponent(period)}/close`, { reason });
       if (!result.ok) {
-        this.note("monthNote", result.data.detail || "The month was not closed.");
-        return;
+        throw new Error(result.data.detail || "The month was not closed.");
       }
       UI.actionToast({ outcome: `${UI.month(period)} closed`, next: { message: "Final export saved in Period Close" },
-        href: "#/budgets-period-close/period-close" });
+        href: `#/budgets-period-close/period-close/${encodeURIComponent(period)}` });
       if (document.getElementById("closeMonths")) {
         const panel = button.closest("dialog");
         if (panel) panel.querySelector("[data-close-panel]").click();
         await this.loadMonths();
       } else await this.previewMonth(period);
-    } catch {
-      this.note("monthNote", "The month was not closed. Reload the page to try again.");
     } finally {
       button.disabled = false;
     }
@@ -820,10 +843,7 @@ const CloseView = {
         UI.bindTable(host, { onOpen: (id, opener) => this.openGst(id, opener) });
       };
       draw("all");
-      box.querySelectorAll("[data-filter-tile]").forEach((button) => button.addEventListener("click", () => {
-        box.querySelectorAll("[data-filter-tile]").forEach((tile) => this.tileState(tile, tile === button));
-        draw(button.dataset.filterTile);
-      }));
+      UI.bindFilterChips(box, draw);
     } catch {
       box.innerHTML = UI.errorState({ title: "GSTR-2B comparisons could not load", text: "Reload the page to try again." });
     }
@@ -946,7 +966,9 @@ const CloseView = {
       const entries = Object.entries(payload);
       const choose = (key) => {
         this.measureKey = key;
-        summary.querySelectorAll("[data-filter-tile]").forEach((button) => this.tileState(button, button.dataset.filterTile === key));
+        summary.querySelectorAll("[data-filter-key]").forEach((button) => {
+          button.setAttribute("aria-pressed", String(button.dataset.filterKey === key));
+        });
         this.showMeasure(key);
       };
       summary.innerHTML = entries.length ? this.tiles(entries.map(([key, value], index) => ({
@@ -956,7 +978,7 @@ const CloseView = {
         filter: key,
         active: index === 0,
       })), "Choose a price measure") : UI.emptyState({ title: "No price measures match these filters", text: "Try a wider date range or remove the item and supplier.", icon: "ti-coin" });
-      summary.querySelectorAll("[data-filter-tile]").forEach((button) => button.addEventListener("click", () => choose(button.dataset.filterTile)));
+      UI.bindFilterChips(summary, choose);
       const active = entries.find(([key]) => key === this.measureKey)?.[0] || entries[0]?.[0];
       if (active) choose(active);
       else body.replaceChildren();

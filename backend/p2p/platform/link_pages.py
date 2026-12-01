@@ -129,25 +129,55 @@ class Refused(Exception):
         self.status, self.message = status, message
 
 
-def page(title: str, body: str, status: int = 200, company: str = "") -> HTMLResponse:
+def page(
+    title: str,
+    body: str,
+    status: int = 200,
+    company: str = "",
+    *,
+    approval: bool = False,
+    actions: str = "",
+    approver: str = "",
+) -> HTMLResponse:
     """A link page. The company the page is about is the first thing in it (else the product's name)."""
-    html = (
+    head = (
         "<!doctype html><html lang=en><head><meta charset=utf-8>"
         "<meta name=viewport content='width=device-width,initial-scale=1'>"
         "<meta name=color-scheme content='light dark'>"
-        f"<title>{escape(title)}</title><style>{STYLE}</style></head><body>"
-        f"<header><b aria-hidden=true>P</b>{escape(company or 'ProcureOS')}</header>"
-        f"<main><h1>{escape(title)}</h1>{body}</main></body></html>"
+        f"<title>{escape(title)}</title>"
     )
-    return HTMLResponse(html, status_code=status, headers=HEADERS)
+    if approval:
+        head += (
+            "<script>try{const saved=localStorage.getItem('procureos_theme');"
+            "document.documentElement.dataset.theme=saved==='dark'||(!saved&&matchMedia('(prefers-color-scheme:dark)').matches)"
+            "?'dark':'light'}catch{}</script>"
+            "<link rel=stylesheet href=/css/tokens.css><link rel=stylesheet href=/css/base.css>"
+            "<link rel=stylesheet href=/css/layout.css><link rel=stylesheet href=/css/approval-link.css>"
+        )
+        name = f"<span class=approval-person>{escape(approver)}</span>" if approver else ""
+        heading = "" if actions else f"<h1>{escape(title)}</h1>"
+        content = (
+            "</head><body class=approval-link><header class=approval-brand>"
+            "<span class=brandmark aria-hidden=true><i></i><i></i><i></i></span>"
+            "<span class=brand><span class=wordmark>Procure<span>OS</span></span></span>"
+            f"{f'<strong>{escape(company)}</strong>' if company else ''}{name}</header>"
+            f"<main><div class=approval-content>{heading}{body}</div>{actions}</main>"
+        )
+    else:
+        content = (
+            f"<style>{STYLE}</style></head><body><header><b aria-hidden=true>P</b>{escape(company or 'ProcureOS')}</header>"
+            f"<main><h1>{escape(title)}</h1>{body}</main>"
+        )
+    return HTMLResponse(head + content + "</body></html>", status_code=status, headers=HEADERS)
 
 
-def refuse(error: Refused) -> HTMLResponse:
+def refuse(error: Refused, *, approval: bool = False) -> HTMLResponse:
     return page(
         "This link cannot be used",
         f"<p>{escape(error.message)}</p>"
         "<p class=muted>Opening this link changed nothing. If you still need to act, reply to the email it came in.</p>",
         error.status,
+        approval=approval,
     )
 
 

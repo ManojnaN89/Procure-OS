@@ -148,8 +148,9 @@ const ConfigurationBuyingView = (() => {
   }
 
   function versionPanel(panel, host, spec, data, state, refresh) {
-    panel.innerHTML = UI.card({ title: spec.title, body: `${scopeFilters(spec, data, state)}<div data-buying-version></div>` }) +
-      (spec.key === "buying-route" ? `<div data-route-preview></div>` : "");
+    const card = UI.card({ title: spec.title, body: `${scopeFilters(spec, data, state)}<div data-buying-version></div>` });
+    panel.innerHTML = spec.key === "buying-route"
+      ? `<div class="control-columns"><div>${card}</div><aside data-route-preview></aside></div>` : card;
     const results = panel.querySelector("[data-buying-version]");
     const filter = panel.querySelector("[data-buying-filter]");
     const render = () => {
@@ -169,7 +170,7 @@ const ConfigurationBuyingView = (() => {
       const status = current ? `In force from ${UI.date(current.effective_from)} · Version ${current.version}` :
         spec.company === false ? "Bills without a PO blocked" : company(state) ? "No rule in force" : "Uses the wider rule";
       results.innerHTML = `<div class="suite-form-section"><div class="btn-row"><strong>${esc(status)}</strong>${
-        button("version", versions.length ? "Change" : "Set rule", "", true)}</div>${
+        button("version", versions.length ? "New version" : "Set rule", "", true)}</div>${
         descriptions.length ? currentSettings(descriptions) : ""}${wider ? `<details class="suite-form-section"${current ? "" : " open"}>
           <summary>Company-wide rule</summary>${currentSettings(spec.describe(wider, data), "Company-wide rule")}</details>` : ""}</div>${versionHistory(spec, data, versions)}`;
     };
@@ -254,7 +255,7 @@ const ConfigurationBuyingView = (() => {
 
   async function render(container) {
     if (!Auth.can("admin.rules")) { container.innerHTML = UI.noAccess({ what: "buying rules" }); return; }
-    container.innerHTML = `<div class="page-header"><h1>Buying Rules</h1></div><div data-config-buying>${UI.tabs("config-buying-tabs",
+    container.innerHTML = ConfigUI.header("Buying rules") + `<div data-config-buying>${UI.tabs("config-buying-tabs",
       rules.map(({ key, title }) => ({ key, label: title,
         html: `<div data-buying-panel="${key}">${UI.skeletonRows(4, `Loading ${title.toLowerCase()}`)}</div>` })), rules[0].key)}</div>`;
     const host = container.querySelector("[data-config-buying]");

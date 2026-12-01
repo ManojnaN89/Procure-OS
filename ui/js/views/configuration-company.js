@@ -1,8 +1,8 @@
 /** Company details, organisation responsibilities and the operating profile. */
 const CompanyConfiguration = {
   async render(root) {
-    root.innerHTML = `<div class="page-header"><h1>Company</h1></div>
-      <div class="u-stack" data-company-configuration>${UI.loadingState(7)}</div>`;
+    root.innerHTML = ConfigUI.header("Company") +
+      `<div class="control-columns" data-company-configuration>${UI.loadingState(7)}</div>`;
     const content = root.querySelector("[data-company-configuration]");
     await this.load(root, content);
   },
@@ -22,14 +22,16 @@ const CompanyConfiguration = {
     const changes = new Map();
     const subjects = new Map();
     const people = (approvers.value?.people || []).slice().sort((a, b) => a.name.localeCompare(b.name));
-    content.innerHTML = `<div class="u-grid-2">
-        ${this.entityCard(entity)}
-        ${this.profileCard(profile, changes)}
-      </div>
+    content.innerHTML = `<div class="u-stack">
+      ${this.entityCard(entity)}
+      ${this.labelsCard(changes)}
+      </div><aside class="u-stack">${this.moneyCard(entity.value)}
+      ${this.profileCard(profile, changes)}</aside>
+      <div class="control-full u-stack">
       ${organisation.status === "fulfilled"
         ? this.organisationCards(organisation.value, people, mayChangeHeads, approvers, changes, subjects)
         : UI.card({ title: "Organisation", body: this.readError("the organisation", organisation.reason) })}
-      ${this.historyCard(history, subjects)}`;
+      ${this.historyCard(history, subjects)}</div>`;
 
     content.querySelectorAll(".suite-table-scroll").forEach((table) => UI.bindTable(table));
     content.querySelectorAll("[data-config-change]").forEach((opener) => {
@@ -41,7 +43,10 @@ const CompanyConfiguration = {
         ...edit,
         opener,
         submit: (values) => API.putJSON(edit.route, values),
-        onSaved: () => this.load(root, content, key),
+        onSaved: (data) => {
+          edit.afterSave?.(data);
+          return this.load(root, content, key);
+        },
       }));
       if (key === focusKey) opener.focus({ preventScroll: true });
     });
@@ -49,24 +54,58 @@ const CompanyConfiguration = {
 
   entityCard(result) {
     const entity = result.value;
-    const yearStart = Number(entity?.fy_start_month);
-    const month = Number.isInteger(yearStart) && yearStart >= 1 && yearStart <= 12
-      ? new Intl.DateTimeFormat("en-IN", { month: "long", timeZone: "UTC" })
-        .format(Date.UTC(2000, yearStart - 1, 1))
-      : "";
     const facts = [
       ["Legal name", entity?.legal_name],
+      ["Company name", Auth.me?.tenant_name],
       ["Registered address", entity?.registered_address],
       ["PAN", entity?.pan],
       ["CIN", entity?.cin],
-      ["Currency", entity?.currency === "INR" ? "Indian rupee (₹)" : entity?.currency],
-      ["Financial year starts", month],
     ];
     return UI.card({
-      title: "Company profile",
+      title: "Profile",
       body: entity ? UI.facts(facts.map(([label, value]) => [label, escapeHtml(value || "—")]))
         : this.readError("the company profile", result.reason),
     });
+  },
+
+  moneyCard(entity) {
+    if (!entity) return "";
+    const first = Number(entity.fy_start_month);
+    const months = new Intl.DateTimeFormat("en-IN", { month: "long", timeZone: "UTC" });
+    const monthName = (month) => months.format(Date.UTC(2000, month, 1));
+    const validStart = Number.isInteger(first) && first >= 1 && first <= 12;
+    const [year, month] = businessToday().split("-").map(Number);
+    const startYear = year - Number(month < first);
+    const endYear = startYear + Number(first > 1);
+    return UI.card({
+      title: "Money and dates",
+      body: UI.facts([
+        ["Currency", escapeHtml(entity.currency === "INR" ? "Indian rupee (₹)" : entity.currency || "—")],
+        ["Financial year", validStart ? monthName(first - 1) + " to " + monthName((first + 10) % 12) : "—"],
+        ["Current year", validStart ? (first === 1 ? String(startYear) : `${startYear}–${String(endYear).slice(-2)}`) : "—"],
+        ["Number format", "Indian digit grouping"],
+        ["Time zone", "India (IST)"],
+      ]),
+    });
+  },
+
+  labelsCard(changes) {
+    const terms = [["location", "Location"], ["department", "Department"], ["org_unit", "Organisation unit"]];
+    return UI.card({ title: "Labels", body: `<div class="u-stack">${terms.map(([key, label]) => {
+      const singular = Labels.term(key);
+      const plural = Labels.term(key, 2);
+      if (Auth.can("admin.settings")) changes.set(key, {
+        title: `Change ${label.toLowerCase()} label`,
+        route: `/api/labels/${key}`,
+        fields: `<label class="field">Singular<input name="singular" value="${escapeHtml(singular)}" required></label>
+          <label class="field">Plural<input name="plural" value="${escapeHtml(plural)}" required></label>`,
+        afterSave: (data) => { Labels.words[key] = { singular: data.singular, plural: data.plural }; },
+        success: "Company label saved",
+      });
+      return `<div class="page-header-row"><div><strong>${label}</strong>
+        <div class="cell-muted">${escapeHtml(singular)} · ${escapeHtml(plural)}</div></div>
+        ${changes.has(key) ? ConfigUI.button("Change", key) : ""}</div>`;
+    }).join("")}</div>` });
   },
 
   profileCard(result, changes) {

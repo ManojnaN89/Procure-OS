@@ -1,0 +1,107 @@
+.buying-approvals .suite-approval-list.card {
+  min-inline-size: 0;
+  padding: 0;
+}
+
+.buying-approvals .suite-table [data-column="document"] .suite-record .suite-cell-text {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.buying-approval-context {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-2);
+  color: var(--color-text-muted);
+  font-size: var(--text-sm);
+  margin-block-start: var(--space-1);
+}
+
+.buying-approval-actions {
+  display: inline-flex;
+  gap: var(--space-2);
+}
+
+.buying-approvals [data-column="actions"] .btn {
+  min-block-size: 32px;
+}
+
+#decision-panel.suite-side-modal {
+  width: min(100%, 560px);
+}
+
+#rfqListPanel.suite-side-modal {
+  width: min(100%, 780px);
+}
+
+#decision-panel .decision-bar-actions {
+  justify-content: flex-start;
+}
+
+.buying-workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(260px, 30%);
+  align-items: start;
+  gap: var(--space-4);
+}
+
+.buying-workspace > * {
+  min-inline-size: 0;
+}
+
+.buying-workspace:has(> aside[hidden]) {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.buying-list-tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-3);
+  margin-block-end: var(--space-3);
+}
+
+.buying-list-tools .table-toolbar {
+  margin: 0 0 0 auto;
+}
+
+.buying-list-tools .suite-filters {
+  margin: 0;
+}
+
+.buying-form-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr));
+  gap: var(--space-3);
+}
+
+.buying-form-facts > .field,
+.buying-form-facts > label {
+  min-inline-size: 0;
+}
+
+.buying-onboarding-form {
+  display: flex;
+  flex-direction: column;
+  min-block-size: 100%;
+}
+
+.buying-onboarding-form > .suite-form-actions {
+  margin-block-start: auto;
+  padding-block: var(--space-3);
+  border-block-start: 1px solid var(--color-border);
+  background: var(--color-surface-panel);
+}
+
+@media (max-width: 1200px) {
+  .buying-workspace {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (pointer: coarse) {
+  .buying-approvals [data-column="actions"] .btn {
+    min-block-size: 44px;
+  }
+}

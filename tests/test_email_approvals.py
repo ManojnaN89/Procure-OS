@@ -231,7 +231,10 @@ def test_given_the_reject_or_return_button_when_the_page_opens_then_it_asks_for_
     page = client.get(f"/approve/{token}?do=return")
     assert page.status_code == 200 and "Send back for changes" in page.text and "required" in page.text
     assert ">Approve<" not in page.text  # only the one decision on this small page
-    client.post(f"/approve/{token}/code")
+    assert "Stores Prakash" in page.text and "class=approval-person" in page.text
+    code_page = client.post(f"/approve/{token}/code?do=return")
+    assert code_page.status_code == 200 and 'form=approvalDecision name=action value=return' in code_page.text
+    assert ">Approve<" not in code_page.text
     code = _code(outbox)  # every decision from a link needs the code (D-07)
     assert client.post(f"/approve/{token}", data={"action": "return", "code": code}).status_code == 409  # no reason
     done = client.post(f"/approve/{token}", data={"action": "return", "reason": "Wrong gasket size", "code": code})

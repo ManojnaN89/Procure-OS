@@ -55,6 +55,10 @@ const MrpView = {
     return (this.run?.parameters || {}).rule || "";
   },
 
+  nettingRule() {
+    return "Net need = max(0, gross + safety − usable on hand − eligible incoming supply). Net need is never below zero.";
+  },
+
   released() {
     const status = String(this.run?.status || "").toLowerCase();
     return status === "released" || !!this.run?.released_at;
@@ -268,10 +272,12 @@ const MrpView = {
 
   showLine(host, line) {
     if (!host || !line) return;
-    host.innerHTML = UI.formSection(line.item_name || "Material", UI.facts([
+    host.innerHTML = UI.formSection(line.item_name || "Material", UI.statStrip([
+      { label: "Net need", value: `${formatQty(line.net)} ${UI.unit(line.uom)}`.trim() },
+      { label: "Planned", value: `${formatQty(line.planned_qty ?? line.net)} ${UI.unit(line.uom)}`.trim() },
+    ], "Planned requirement") + UI.facts([
       ["Asked", Master.qty(line.gross, line.uom)], ["Usable on hand", Master.qty(line.on_hand, line.uom)],
       ["Incoming", Master.qty(line.incoming, line.uom)], ["Safety stock", Master.qty(line.safety, line.uom)],
-      ["Extra needed", Master.qty(line.net, line.uom)], ["Planned", Master.qty(line.planned_qty ?? line.net, line.uom)],
       ["Source order", line.pegged_order_no ? UI.documentNumber(line.pegged_order_no) : "—"],
       ["Need by", UI.date(line.need_date)], ["Order by", UI.date(line.order_by)],
     ]));
@@ -409,21 +415,14 @@ const MrpView = {
     const box = document.getElementById("mrpSummary");
     if (!box) return;
     const lines = this.lines();
-    const make = lines.filter((line) => this.makeBuy(line) === "make");
     const buy = lines.filter((line) => this.makeBuy(line) === "buy");
     const short = this.shortBuy();
     const plannedOrders = this.plannedMake().length;
-    box.innerHTML = `<div class="stat-grid">
-        ${UI.kpi({ label: "Items", value: String(lines.length), sub: "in the explosion" })}
-        ${UI.kpi({ label: "Make", value: String(make.length), sub: make.length ? "planned production orders" : "nothing to make" })}
-        ${UI.kpi({ label: "Buy", value: String(buy.length), sub: "to buy" })}
-        ${UI.kpi({
-          label: "Short",
-          value: String(short.length),
-          sub: plannedOrders ? `to buy · ${plural(plannedOrders, "planned production order")}` : "to buy",
-          tone: short.length ? "warning" : "success",
-        })}
-      </div>`;
+    box.innerHTML = UI.kpiRow([
+      { label: "Items", value: lines.length }, { label: "Make", value: plannedOrders, sub: "planned" },
+      { label: "Buy", value: buy.length, sub: "to buy" },
+      { label: "Short", value: short.length, tone: short.length ? "warning" : "success" },
+    ], "MRP results");
   },
 
   draw() {
@@ -433,9 +432,10 @@ const MrpView = {
     box.innerHTML = `
       <div id="mrpSummary"></div>
       ${UI.tabs("mrpTabs", [
-        { key: "short", label: "Shortages", count: short, hot: short > 0, html: this.shortTab() },
-        { key: "all", label: "All materials", count: this.lines().length, html: this.allTab() },
+        { key: "short", label: "To buy and make", count: short + this.plannedMake().length, hot: short > 0, html: this.shortTab() },
+        { key: "all", label: "All", count: this.lines().length, html: this.allTab() },
       ], this.tab)}
+      <p class="cell-muted">${this.nettingRule()}</p>
       <div data-mrp-line-detail></div>`;
     document.getElementById("mrpAside").innerHTML = this.netInsight(this.run) +
       UI.card({ title: "Activity", body: UI.timeline(this.runActivity(this.run)) }) +
@@ -484,7 +484,7 @@ const MrpView = {
 
   /** The netting columns, figures right-aligned, shared by the two tables. */
   heads() {
-    return ["Item", "Need by", "#Gross", "#Usable", "#Incoming", "#Safety", "#Net", "#Planned", "Order by"]
+    return ["Item", "Need by", "#Gross need", "#Usable", "#Incoming", "#Safety", "#Net need", "#Planned", "Order by"]
       .map((h) => (h.startsWith("#") ? `<th scope="col" class="num">${h.slice(1)}</th>` : `<th scope="col">${h}</th>`)).join("");
   },
 
@@ -545,6 +545,8 @@ const MrpView = {
       ["make", "Make", make],
       ["buy", "Buy", lines.length - make],
       ["short", "Short", short],
+      ["covered", "Covered", lines.filter((line) => this.num(line.net) === 0).length],
+      ["requested", "Requested", lines.filter((line) => line.request_no).length],
     ];
     return UI.card({
       title: "All Materials",
@@ -552,8 +554,9 @@ const MrpView = {
       body: `<div class="filter-bar" role="group" aria-label="Filter the netting">
           <label class="table-search"><i class="ti ti-search" aria-hidden="true"></i><span class="sr-only">Search the materials</span>
             <input id="mrpSearch" type="search" value="${this.esc(this.query)}" placeholder="Item code or name" autocomplete="off"></label>
-          ${filters.map(([key, label, n]) => `<button type="button" class="chip${this.filter === key ? " is-on" : ""}"
-            data-mrp-filter="${key}" aria-pressed="${this.filter === key}">${label} <span class="cell-muted">${n}</span></button>`).join("")}
+          ${UI.filterChips({ label: "Requirements", items: filters.map(([key, label, count]) => ({
+            key, label, count, active: key === this.filter,
+          })) })}
         </div>
         <div id="mrpTable">${this.tableHtml()}</div>`,
     });
@@ -572,6 +575,8 @@ const MrpView = {
       if (this.filter === "make" && kind !== "make") return false;
       if (this.filter === "buy" && kind !== "buy") return false;
       if (this.filter === "short" && !(this.num(line.net) > 0)) return false;
+      if (this.filter === "covered" && this.num(line.net) !== 0) return false;
+      if (this.filter === "requested" && !line.request_no) return false;
       if (!needle) return true;
       return [line.item_code, line.item_name, line.pegged_order_no, line.pegged_parent]
         .some((value) => String(value || "").toLowerCase().includes(needle));
@@ -602,15 +607,10 @@ const MrpView = {
     };
     const search = document.getElementById("mrpSearch");
     if (search) UI.bindSearch(search, (query) => { this.query = query; this.table(); });
-    document.querySelectorAll("#mrpMain [data-mrp-filter]").forEach((chip) => chip.addEventListener("click", () => {
-      this.filter = chip.dataset.mrpFilter;
-      document.querySelectorAll("#mrpMain [data-mrp-filter]").forEach((el) => {
-        const on = el.dataset.mrpFilter === this.filter;
-        el.classList.toggle("is-on", on);
-        el.setAttribute("aria-pressed", String(on));
-      });
+    UI.bindFilterChips(main, (key) => {
+      this.filter = key;
       this.table();
-    }));
+    });
   },
 
   // ---------------------------------------------------------------- 3. the working behind the figures
@@ -619,14 +619,15 @@ const MrpView = {
     const p = this.run?.parameters || {};
     const orders = Array.isArray(p.orders) ? p.orders : [];
     const orderRows = orders.length
-      ? orders.map((order) => `<li><span class="doc-no u-strong">${this.esc(order.order_no)}</span> · ${this.esc(order.product_code || "")}${order.qty ? ` × ${this.esc(formatQty(order.qty))} ${this.esc(UI.unit(order.uom))}` : ""}${order.need_by ? ` · due ${UI.date(order.need_by)}` : ""}</li>`).join("")
+      ? orders.map((order) => `<li>${UI.documentNumber(order.order_no)}${order.product_code ? ` · ${this.esc(order.product_code)}` : ""}${order.qty ? ` × ${this.esc(formatQty(order.qty))} ${this.esc(UI.unit(order.uom))}` : ""}${order.need_by ? ` · due ${UI.date(order.need_by)}` : ""}</li>`).join("")
       : `<li class="cell-muted">The run does not name the orders it used.</li>`;
     const boms = p.boms && Object.keys(p.boms).length
       ? Object.entries(p.boms).map(([item, version]) => `<li><span class="doc-no">${this.esc(item)}</span> · version ${this.esc(version)}</li>`).join("")
       : "";
     const offDays = Array.isArray(p.working_days_off) ? p.working_days_off.map(String) : [];
     const facts = [
-      ["Rule", this.rule() ? this.esc(UI.ruleWords(this.rule())) : "—"],
+      ["Run rule", this.rule() ? this.esc(UI.ruleWords(this.rule())) : "—"],
+      ["Incoming supply rule", "D-5"],
       [UI.label("location", "Place"), this.esc(p.location || "—")],
       ["Business day", UI.date(p.today)],
       ["Receiving buffer", p.receiving_buffer_days !== undefined && p.receiving_buffer_days !== null
@@ -637,7 +638,7 @@ const MrpView = {
     ];
     return UI.card({
       title: "How This Run Was Worked Out",
-      body: `<p class="cell-muted u-mt-0">Net = gross + safety − usable on hand − supply due by the need date less the receiving buffer.</p>
+      body: `<p class="cell-muted u-mt-0">${this.nettingRule()} Under D-5, acknowledged supply counts only if it is usable by the need date after allowing for the receiving buffer.</p>
         ${UI.facts(facts)}`,
     }) + UI.card({
       id: "mrpPlanUsed",

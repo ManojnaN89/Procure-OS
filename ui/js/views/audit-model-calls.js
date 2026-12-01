@@ -8,8 +8,8 @@ const ModelCallsView = {
   },
 
   model(row) {
-    const name = row.model?.split("/").at(-1);
-    if (!name) return "—";
+    if (!row.model) return "—";
+    const name = ConfigUI.modelName(row.model);
     return row.provider ? `${name} (${AuditList.words(row.provider)})` : name;
   },
 
@@ -92,22 +92,24 @@ const ModelCallsView = {
       ["Calls", figure(data.totals.calls)], ["Input tokens", figure(data.totals.tokens_in)],
       ["Output tokens", figure(data.totals.tokens_out)], ["Cost (USD)", AuditList.money(data.totals.cost_usd)],
     ];
-    const columns = [{ key: "at", label: "When", width: 162 }, { key: "step", label: "Step" },
-      { key: "model", label: "Model" }, { key: "input", label: "Tokens in", width: 94, numeric: true },
-      { key: "output", label: "Tokens out", width: 98, numeric: true },
+    const columns = [{ key: "at", label: "Time", width: 148 }, { key: "step", label: "Step and document" },
+      { key: "model", label: "Model" }, { key: "tokens", label: "Tokens", width: 90, numeric: true },
       { key: "cost", label: "Cost (USD)", width: 102, numeric: true },
-      { key: "ms", label: "Time", width: 86, numeric: true }, { key: "outcome", label: "Outcome", width: 144 }];
-    results.innerHTML = `<div class="u-stack">${UI.kpiStrip(totals.map(([label, value]) => ({ label, value })), "Model call totals")}
-      ${UI.dataTable({ label: this.title, columns, minWidth: 875, open: true, empty: "No model calls", rows: filtered.map((row) => ({
-        key: row.id, values: { at: row.at, input: row.tokens_in, output: row.tokens_out, cost: row.cost_usd, ms: row.ms },
-        cells: {
-          at: UI.dateTime(row.at), step: UI.recordButton(AuditList.words(row.step)), model: UI.tableText(this.model(row)),
-          input: figure(row.tokens_in), output: figure(row.tokens_out), cost: AuditList.money(row.cost_usd),
-          ms: row.ms == null ? "—" : figure(row.ms) + " ms",
-          outcome: UI.statusChip(this.outcome(row), row.outcome === "ok" ? "done" : "blocked")
-            + (row.attempts > 1 ? `<div class="cell-muted">${plural(figure(row.attempts), "attempt")}</div>` : ""),
-        },
-      })) })}</div>`;
+      { key: "ms", label: "Duration", width: 92, numeric: true }, { key: "outcome", label: "Outcome", width: 144 }];
+    results.innerHTML = `<div class="u-stack">${UI.kpiRow(totals.map(([label, value]) => ({ label, value })), "Model call totals")}
+      ${UI.card({ cls: "control-wrap-table", body: UI.dataTable({ label: this.title, columns, minWidth: 775, open: true, empty: "No model calls", rows: filtered.map((row) => {
+        const tokens = row.tokens_in == null || row.tokens_out == null ? null : Number(row.tokens_in) + Number(row.tokens_out);
+        return {
+          key: row.id, values: { at: row.at, tokens, cost: row.cost_usd, ms: row.ms },
+          cells: {
+            at: UI.dateTime(row.at), step: UI.recordButton(AuditList.words(row.step), row.entity_id), model: UI.tableText(this.model(row)),
+            tokens: figure(tokens), cost: AuditList.money(row.cost_usd),
+            ms: row.ms == null ? "—" : figure(row.ms) + " ms",
+            outcome: UI.statusChip(this.outcome(row), row.outcome === "ok" ? "done" : "blocked")
+              + (row.attempts > 1 ? `<div class="cell-muted">${plural(figure(row.attempts), "attempt")}</div>` : ""),
+          },
+        };
+      }) }) })}</div>`;
     UI.bindTable(results, { onOpen: (id, opener) => {
       const row = filtered.find((entry) => String(entry.id) === id);
       if (!row) return;

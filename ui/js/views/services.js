@@ -10,10 +10,10 @@ const ServicesView = {
     return escapeHtml(value);
   },
 
-  async render(container, params, tab = "todo") {
+  async render(container, params, tab = params?.tab === "done" ? "done" : "todo") {
     container.innerHTML = `
       <div class="page-header page-header-row">
-        <div><h1>Service Confirmations</h1></div>
+        <div><h1>Confirm services</h1><p class="cell-muted u-mb-0">Any invoice for an unconfirmed service stays on hold.</p></div>
       </div>
       <div id="serviceBody">${UI.loadingState(4, "Loading services…")}</div>`;
     let data;
@@ -44,7 +44,7 @@ const ServicesView = {
     if (!data.lines.length) {
       return UI.emptyState({ title: "Nothing is waiting for your confirmation", text: "A service you asked for appears here once its order has been sent to the supplier.", icon: "ti-clipboard-check" });
     }
-    return `<div class="u-stack">${data.lines.map((line) => this.card(line, data.lines.length === 1)).join("")}</div>
+    return `<div class="card c3-service-list">${data.lines.map((line) => this.card(line, data.lines.length === 1)).join("")}</div>
       ${data.lines.length === 500 ? `<div class="card-foot cell-muted">First 500 records</div>` : ""}`;
   },
 
@@ -52,20 +52,18 @@ const ServicesView = {
    * With several cards no button is primary, so the page never shows more than one. */
   card(line, only) {
     const key = `${line.po_no}-${line.line_no}`;
-    return `<section class="card" id="svc-${this.esc(key)}" data-po="${this.esc(line.po_no)}" data-line="${this.esc(line.line_no)}">
-      <div class="card-head"><div>
+    return `<section class="c3-service-row" id="svc-${this.esc(key)}" data-po="${this.esc(line.po_no)}" data-line="${this.esc(line.line_no)}">
+      <div class="c3-service-head"><div>
         <h2 class="card-title">${this.esc(line.name)}</h2>
-        <p class="card-sub">${this.esc(line.supplier)} · <a class="doc-no" href="#/purchase-orders/${encodeURIComponent(line.po_no)}">${this.esc(line.po_no)}</a> line ${this.esc(line.line_no)}${line.need_by ? ` · needed by ${UI.date(line.need_by)}` : ""}</p>
-      </div></div>
-      <div class="card-body">
-        ${UI.facts([
-          ["Ordered", `${this.esc(formatQty(line.ordered))} ${this.esc(line.uom || "")} · ${UI.money(line.amount)}`],
-          ["Confirmed so far", `${this.esc(formatQty(line.confirmed))} ${this.esc(line.uom || "")} · ${UI.money(line.confirmed_amount)}`],
-          ["Left to confirm", `${this.esc(formatQty(line.left))} ${this.esc(line.uom || "")}`],
-        ])}
+        <p class="card-sub">${UI.documentNumber(line.po_no, { href: ReceivingView.orderHref(line.po_no) })} · ${this.esc(line.supplier)}${line.need_by ? ` · needed by ${UI.date(line.need_by)}` : ""}</p>
+      </div><div class="c3-service-amount"><strong>${UI.money(line.amount, true)}</strong>${UI.statusChip("To confirm", "waiting")}</div></div>
+        ${UI.statStrip([
+          { label: "Ordered", value: `${formatQty(line.ordered)} ${UI.unit(line.uom)}`.trim() },
+          { label: "Confirmed so far", value: `${formatQty(line.confirmed)} ${UI.unit(line.uom)}`.trim() },
+          { label: "Left to confirm", value: `${formatQty(line.left)} ${UI.unit(line.uom)}`.trim() },
+        ], "Service quantities")}
         ${this.confirmFields()}
         ${this.confirmButton(only)}
-      </div>
     </section>`;
   },
 
@@ -82,9 +80,9 @@ const ServicesView = {
   },
 
   confirmButton(primary = true) {
-    return `<div class="form-actions u-row u-mt-3">
-      <button type="button" class="btn${primary ? " btn-primary" : ""} svc-send"><i class="ti ti-check" aria-hidden="true"></i>Confirm service</button>
-      <span class="field-error svc-note" role="alert"></span></div>`;
+    return `<span class="field-error svc-note" role="alert"></span>${UI.formActions({
+      primary: `<button type="button" class="btn${primary ? " btn-primary" : ""} svc-send"><i class="ti ti-check" aria-hidden="true"></i>Confirm service</button>`,
+    })}`;
   },
 
   async confirm(box, onDecision) {
@@ -123,7 +121,7 @@ const ServicesView = {
     else {
       const href = Auth.can("track.view") ? TrackView.href(result.data.entry) : "#/services?tab=done";
       UI.actionToast({ number: result.data.entry, outcome: "confirmed", detail: UI.money(result.data.amount),
-        next: { message: "Recorded against the purchase order", documents: [{ no: box.dataset.po }] }, href });
+        next: { message: result.data.rematched ? "Invoices checked again" : "Recorded against the purchase order", documents: [{ no: box.dataset.po }] }, href });
       this.render(document.getElementById("appContent"));
     }
   },

@@ -37,6 +37,7 @@ const LocationsView = {
 
   draw(body, places, org, wanted, orgKey) {
     const label = Labels.term("location", 2);
+    const unitLabel = Labels.term("org_unit");
     const units = new Map(org.units.map((unit) => [unit.code, unit]));
     const byPlace = new Map(places.map((place) => [place.code, place]));
     const entries = org.units.map((unit) => ({
@@ -64,7 +65,7 @@ const LocationsView = {
       const parent = placeEntry.get(store.location_code);
       entries.push({ key: "store:" + store.code, code: store.code, name: store.name,
         type: this.storeKind(store.kind), parent: parent?.name || store.place,
-        parentKey: parent?.key, location: store.location_code, isDefault: store.is_default });
+        parentKey: parent?.key, location: store.location_code, isDefault: store.is_default, isStore: true });
     }
     const children = new Map();
     const byKey = new Map(entries.map((entry) => [entry.key, entry]));
@@ -79,18 +80,20 @@ const LocationsView = {
     if (wanted || orgKey) {
       const entry = orgKey ? byKey.get(orgKey) : placeEntry.get(wanted);
       const back = Master.recordBack("#/locations", label);
-      if (!entry) { body.innerHTML = back + UI.recordEmpty("Location or organisation unit unavailable."); return; }
+      if (!entry) { body.innerHTML = back + UI.recordEmpty(`${orgKey ? unitLabel : Labels.term("location")} could not be found.`); return; }
       const place = entry.place || byPlace.get(entry.location);
       const record = this.locationRecord(entry, place, byKey);
       body.innerHTML = back + UI.objectHeader(record) +
         `<div class="doc-layout"><div class="doc-main">${record.items}</div>
-          <aside class="doc-side">${UI.card({ title: "Location details", body: record.body })}</aside></div>`;
+          <aside class="doc-side">${UI.card({ title: escapeHtml(entry.place ? Labels.term("location") : unitLabel) + " details", body: record.body })}</aside></div>`;
       this.recordStock(body, place);
       return;
     }
-    const summary = '<div class="suite-list-foot">' + [
-      plural(places.length, Labels.term("location").toLowerCase()), plural(org.units.length, "unit"), plural(org.stores.length, "store"),
-    ].map(escapeHtml).join(" · ") + '</div>';
+    const summary = UI.statStrip([
+      { label, value: places.length },
+      ...(!org.failed ? [{ label: Labels.term("org_unit", 2), value: org.units.length },
+        { label: Labels.term("store", 2), value: org.stores.length }] : []),
+    ], label);
     const closed = new Set();
     const drawTree = () => {
       const ordered = [];
@@ -102,10 +105,10 @@ const LocationsView = {
         if (!closed.has(entry.key)) (children.get(entry.key) || []).forEach((child) => walk(child, depth + 1));
       };
       (children.get("") || []).forEach((entry) => walk(entry, 0));
-      body.innerHTML = (entries.length ? summary : "") + (org.failed ? UI.callout("warning", "Organisation directory unavailable", "") : "") +
+      body.innerHTML = (entries.length ? summary : "") + (org.failed ? UI.callout("warning", `${Labels.term("org_unit", 2)} could not load`, "") : "") +
         '<div data-location-tree>' + UI.dataTable({
           label, open: true, empty: "No locations",
-          columns: [{ key: "name", label: "Organisation", sort: false }, { key: "type", label: "Type", width: 135, sort: false },
+          columns: [{ key: "name", label: unitLabel, sort: false }, { key: "type", label: "Type", width: 135, sort: false },
             { key: "items", label: "Items", width: 70, numeric: true, sort: false },
             { key: "stock", label: "Usable stock", width: 115, numeric: true, sort: false },
             { key: "actions", label: "", width: 98, sort: false }],
@@ -161,10 +164,22 @@ const LocationsView = {
       facets: [["Parent", escapeHtml(entry.parent || "—")], ["Location", escapeHtml(place?.name || "—")]],
       items: '<div data-location-stock-body></div>',
       body: UI.facts([["City", escapeHtml(place?.city || "—")],
-        ["State", escapeHtml(place?.state_code || place?.state || "—")],
+        ["State", escapeHtml(place?.state || place?.state_code || "—")],
         [Labels.term("department"), escapeHtml(organisations.find((unit) => unit.department && unit.department === entry.department)?.name || "—")],
-        [Labels.term("cost_centre"), escapeHtml(organisations.find((unit) => unit.costCentre && unit.costCentre === entry.costCentre)?.name || "—")]]),
+        [Labels.term("cost_centre"), escapeHtml(organisations.find((unit) => unit.costCentre && unit.costCentre === entry.costCentre)?.name || "—")]]) +
+        (entry.place ? this.stores(place, organisations) : ""),
     };
+  },
+
+  stores(place, entries) {
+    const label = Labels.term("store", 2);
+    return UI.formSection(label, UI.dataTable({ label, empty: `No ${label.toLowerCase()} recorded`,
+      columns: [{ key: "name", label: Labels.term("store"), sort: false }, { key: "type", label: "Type", sort: false }],
+      rows: entries.filter((entry) => entry.isStore && entry.location === place.code).map((store) => ({
+        key: store.key, cells: { name: `<a href="#/locations?unit=${encodeURIComponent(store.key)}">${escapeHtml(store.name)}</a>`,
+          type: escapeHtml(store.isDefault ? `Default ${store.type.toLowerCase()}` : store.type) },
+      })),
+    }));
   },
 
   recordStock(root, place) {
@@ -221,7 +236,8 @@ const LocationsView = {
     if (key === "plant" || key === "office") return Labels.kind(key);
     if (key === "department") return Labels.term("department");
     if (key === "cost_centre") return Labels.term("cost_centre");
-    if (key === "company") return "Company";
+    if (key === "company") return Labels.term("legal_entity");
+    if (key === "org_unit" || key === "unit") return Labels.term("org_unit");
     return key ? key.replace(/_/g, " ").replace(/^./, (letter) => letter.toUpperCase()) : "—";
   },
 

@@ -42,7 +42,7 @@
   const atLocation = (env, location) => (!env.location || env.location === location)
     && (!env.locations.length || env.locations.includes(location));
   const move = (target, params) => action(target.route, { ...target.params, ...params });
-  const figure = (key, label, value, target) => ({ key, label, value, target });
+  const figure = (key, label, value, target, tone, sub) => ({ key, label, value, target, tone, sub });
   const queue = (label, target, result, map) => ({ label, target, rows: (result.data || []).map(map), error: result.error });
   const graph = (key, title, axis, points, options) => ({ key, title, axis, points, ...options });
   const point = (label, size, target, options) => ({ label, size, target, ...options });
@@ -114,6 +114,13 @@
   }
 
   function header(env, title, view, href) {
+    const actions = (view.actions || []).map(([label, target], index) =>
+      `<a class="btn${index ? "" : " btn-primary"}" href="${esc(href(target))}">${esc(label)}</a>`);
+    return `<header class="dash-header page-header">${Dashboard.heading(env.ctx.me, env.today, title, null, env.location)}
+      ${UI.pageActions(actions[0], actions.slice(1))}</header>`;
+  }
+
+  function dashboardFilters(env, view) {
     const jobs = typeof WorkViews !== "undefined" ? WorkViews.keys() : [];
     const select = (label, name, options, value) => UI.filterSelect({ label, name, options, value, places: name === "ops-location" });
     const locations = view.locationLabel && env.locations.length > 1 ? select(view.locationLabel, "ops-location",
@@ -123,9 +130,7 @@
     const quality = env.ctx.role === "quality";
     const dates = select(quality ? "Age bands" : "Date range", "ops-period",
       quality ? [[7, "7-day bands"], [14, "14-day bands"]] : [[3, "Next 3 days"], [7, "Next 7 days"]], env.period);
-    const create = view.create ? `<a class="dash-button" href="${esc(href(action("requisitions", { id: "new" })))}">New request</a>` : "";
-    return `<header class="dash-header"><h1>${esc(title)}</h1>
-      <form class="dash-header-form">${locations}${roles}${runs}${dates}${create}</form></header>`;
+    return Dashboard.filters(locations + roles + runs + dates, "data-ops-filters");
   }
 
   function slot(key, span, markup, chart = false) {
@@ -136,7 +141,15 @@
 
   function chartCard(chart, href) {
     const points = chart.points.map((entry) => ({ ...entry, href: href(entry.target) }));
-    if (points.some((entry) => entry.size > 0)) return DashKit.chart({ ...chart, points });
+    if (points.some((entry) => entry.size > 0)) {
+      if (chart.key === "hold-reasons") {
+        const max = Math.max(...points.map((entry) => entry.size));
+        return DashKit.section({ title: chart.title, body: Dashboard.bars(points.map((entry) => ({
+          ...entry, value: entry.size, fill: entry.size * 100 / max, tone: "primary",
+        }))) });
+      }
+      return DashKit.chart({ ...chart, points });
+    }
     const groups = points.filter((entry) => entry.href);
     const links = groups.map((entry) => {
       const label = entry.fullLabel || entry.label;
@@ -161,6 +174,37 @@
       .ops-dashboard .ops-chart-groups { margin: 0 20px 12px; color: var(--dash-muted); font-size: .8125rem; }
       .ops-dashboard .ops-chart-groups summary { width: fit-content; cursor: pointer; }
       .ops-dashboard .ops-chart-groups div { display: flex; flex-wrap: wrap; gap: 0 16px; }
+      .ops-dashboard .ops-tracker { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-2);
+        margin-block-start: var(--space-2); color: var(--dash-muted); font-size: .75rem; font-weight: 500; }
+      .ops-dashboard .ops-tracker > span { display: inline-flex; gap: 4px; align-items: center; white-space: nowrap; }
+      .ops-dashboard .ops-tracker > span::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--color-border); }
+      .ops-dashboard .ops-tracker .is-done { color: var(--color-success-text); }
+      .ops-dashboard .ops-tracker .is-done::before { background: var(--color-success); }
+      .ops-dashboard .ops-tracker [aria-current] { color: var(--color-warning-text); }
+      .ops-dashboard .ops-tracker [aria-current]::before { background: transparent; border: 2px solid var(--color-warning); }
+      .ops-dashboard [data-ops-block="hold-reasons"] .dashboard-bar-label > :first-child {
+        min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+      }
+      .ops-dashboard [data-action="Open import"] {
+        grid-template-columns: minmax(0, 1fr) max-content;
+        grid-template-areas: "content time" "status action";
+      }
+      .ops-dashboard [data-action="Open import"] .dash-row-action {
+        min-block-size: var(--row-h); padding-block: 0; white-space: nowrap;
+      }
+      @container (min-width: 561px) {
+        .ops-dashboard .dash-row-content:has(> .ops-tracker) {
+          display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-1) var(--space-3);
+        }
+        .ops-dashboard .dash-row-content:has(> .ops-tracker) > .suite-record { flex: 1 1 10rem; }
+        .ops-dashboard .dash-row-content > .ops-tracker { margin-block-start: 0; }
+      }
+      @container (min-width: 561px) {
+        .ops-dashboard .dash-row-content:has(> .dashboard-coverage) {
+          display: grid; grid-template-columns: minmax(0, 1fr) minmax(7rem, 42%); align-items: center; gap: var(--space-3);
+        }
+        .ops-dashboard .dash-row-content > .dashboard-coverage { margin-block-start: 0; }
+      }
       @container (max-width: 560px) {
         .ops-dashboard .ops-chart-groups { margin-inline: 12px; }
       }
@@ -198,15 +242,18 @@
     root.className = "dash-kit ops-dashboard";
     root.innerHTML = UI.loadingState(4);
     host.replaceChildren(root);
-    let filter = params.opsFilter || restore?.filter || "all";
+    let filter = params.opsFilter || restore?.filter;
     const drill = (key, extra = {}) => action("dashboard", {
       opsQueue: key || undefined, opsFilter: filter, opsPeriod: env.period, opsLocation: env.location,
       opsRun: env.run || undefined, ...extra,
     });
 
     function workPreview(work, href) {
+      if (env.ctx.role === "quality" && !work.rows.length && !work.error) {
+        return UI.emptyState({ title: work.empty || "No inspections or stock holds", icon: "ti-clipboard-check" });
+      }
       return DashKit.workList({ ...work, rows: work.rows.map((row) => ({ ...row, href: href(row.target) })), limit: 8,
-        viewAllHref: href(drill("work")), empty: "No work to show" });
+        viewAllHref: href(drill("work")), empty: work.empty || "No work to show" });
     }
 
     async function paint(focusId) {
@@ -223,38 +270,53 @@
         return hash;
       }
       const queues = workQueues(env, view.queues);
+      if (view.allRequests) {
+        queues.all = { ...view.allRequests, label: "All", rows: view.allRequests.rows.map((row) => datedRow(env, row)) };
+      }
+      filter ||= view.initialFilter || "all";
       if (!Object.hasOwn(queues, filter)) filter = "all";
       const rows = (records) => records.map((row) => ({ ...row, href: href(row.target) }));
       const tiles = view.tiles.filter(Boolean);
       const history = observedTiles(env, tiles);
+      const filterMenu = dashboardFilters(env, view);
       let content;
       if (params.opsQueue) {
         const work = params.opsQueue === "work" ? queues[filter] : view.drills?.[params.opsQueue];
         const controls = work?.target ? `<a class="dash-button" href="${esc(href(work.target))}">Open register</a>` : "";
         content = slot("drill", 12, DashKit.section({ title: work?.label || "Needs you now",
-          controls: `${controls} <a class="dash-text-link" href="${esc(href(drill("")))}">Back to dashboard</a>`,
+          controls: `${controls} <a class="dash-text-link" href="${esc(href(drill("")))}">Back to dashboard</a>${filterMenu}`,
           body: DashKit.workList({ rows: rows((work?.rows || []).map((row) => datedRow(env, row))), error: work?.error,
             empty: "No records" }) }));
       } else {
-        content = tiles.map((tile) => slot(tile.key, 3, DashKit.tile({ ...tile, ...history[tile.key],
-          href: href(tile.target), status: tile.value == null ? "Unable to load" : "" }))).join("");
+        content = slot("figures", 12, UI.kpiRow(tiles.map((tile) => DashKit.tile({ ...tile, ...history[tile.key],
+          href: href(tile.target), status: tile.value == null ? "Unable to load" : tile.status }))));
         const filters = Object.entries(queues).map(([key, group]) => ({
           key, label: group.label, count: group.rows.length, active: filter === key,
         }));
-        content += slot("work", 12, DashKit.section({ title: "Needs you now", emphasis: true,
-          controls: DashKit.filters({ label: "Filter work", items: filters }),
-          body: `<div data-ops-work aria-live="polite">${workPreview(queues[filter], href)}</div>` }));
+        const work = DashKit.section({ title: view.workTitle || "Needs you now", emphasis: true,
+          controls: DashKit.filters({ label: "Filter work", items: filters }) + (view.featured?.some(Boolean) ? "" : filterMenu),
+          body: `<div data-ops-work aria-live="polite">${workPreview(queues[filter], href)}</div>` });
+        const listCard = (list, limit = 5, controls = "") => DashKit.section({
+          title: list.label,
+          controls: (list.alternate ? `<a class="dash-text-link" href="${esc(href(list.alternate))}">Open MRP runs</a>` : "") + controls,
+          body: DashKit.workList({ ...list, rows: rows(list.rows.map((row) => datedRow(env, row))),
+            viewAllHref: href(list.target), limit }),
+        });
+        const featured = (view.featured || []).filter(Boolean);
+        content += slot("work", 12, `<div class="suite-buyer-columns">
+          <div class="dashboard-stack">${featured.map((list, index) => listCard(list, 6, index ? "" : filterMenu)).join("")}${work}</div>
+          <div class="suite-buyer-side">${env.ctx.role === "storekeeper" ? "<div data-dashboard-restock></div>" : ""}
+            <div data-dashboard-recommendations></div>${(view.side || []).filter(Boolean).map((list) => listCard(list, 4)).join("")}
+            ${view.sideChart ? slot(view.sideChart.key, 12, chartCard(view.sideChart, href), true) : ""}</div></div>`);
         const chartSpan = view.charts.every((chart) => chart.points.some((entry) => entry.size > 0)) ? 6 : 12;
         const charts = view.charts.map((chart) => slot(chart.key, chartSpan, chartCard(chart, href), true)).join("");
-        const relatedLists = view.lists.map((list) => slot(list.key, 12, DashKit.section({
-          title: list.label,
-          controls: list.alternate ? `<a class="dash-text-link" href="${esc(href(list.alternate))}">Open MRP runs</a>` : "",
-          body: DashKit.workList({ ...list, rows: rows(list.rows.map((row) => datedRow(env, row))),
-            viewAllHref: href(list.target), limit: 5 }),
-        }))).join("");
+        const relatedLists = view.lists.map((list) => slot(list.key, 12, listCard(list))).join("");
         content += DashKit.related(charts + relatedLists, root.querySelector(".dash-related")?.open);
       }
+      const outlets = ["[data-dashboard-recommendations]", "[data-dashboard-restock]"];
+      const mounted = outlets.map((selector) => [selector, root.querySelector(selector)]);
       root.innerHTML = header(env, title, view, href) + `<div class="dash-grid">${content}</div>`;
+      for (const [selector, panel] of mounted) if (panel) root.querySelector(selector)?.replaceWith(panel);
       UI.bindFilterChips(root, (key) => {
         if (!Object.hasOwn(queues, key)) return;
         filter = key;
@@ -278,7 +340,7 @@
         } }, "");
         ctx.openRoute(target.route, target.params);
       };
-      const controls = root.querySelector(".dash-header-form");
+      const controls = root.querySelector("[data-ops-filters]");
       UI.bindFilters(controls, {
         panel: root.querySelector(".dash-grid"),
         onChange: (_, { field: control }) => {
@@ -297,7 +359,10 @@
           return paint(id);
         },
       });
-      if (focusId) root.querySelector(`[name="${focusId}"]`)?.focus();
+      if (focusId) {
+        controls.closest("details").open = true;
+        controls.elements.namedItem(focusId)?.focus();
+      }
     }
     await paint();
     if (restore?.scroll && root.isConnected && !params.opsQueue) window.scrollTo(0, restore.scroll);
@@ -305,6 +370,19 @@
 
   const requisitions = (params) => action("requisitions", { tab: "all", mine: "1", ...params });
   const services = (params) => action("services", { tab: "todo", ...params });
+
+  function requestProgress(row) {
+    const stage = RequisitionsView.stageOf(row);
+    const current = row.delivered ? 4 : { request: 0, approval: 1, sourcing: 2, quotation: 2, order: 2 }[stage];
+    const terminal = ["cancelled", "rejected", "returned", "closed"].includes(row.status);
+    const buying = stage === "order" ? "Ordered" : stage === "quotation" ? "Quotes" : "Buying";
+    return `<div class="ops-tracker" role="group" aria-label="Request progress">${["Sent", "Approval", buying, "Delivered"].map((label, index) => {
+      const done = index < current;
+      const active = index === current && !terminal;
+      return `<span class="${done ? "is-done" : ""}"${active ? ' aria-current="step"' : ""}>${label}
+        ${done ? '<span class="sr-only">complete</span>' : ""}</span>`;
+    }).join("")}</div>`;
+  }
 
   async function requesterDashboard(env) {
     const canRead = env.can("request.view_own", "request.view", "request.create", "request.submit", "request.approve");
@@ -318,30 +396,44 @@
     const counts = (status) => countOf(mine, (rows) => rows.filter((row) => row.status === status).length);
     const drafts = own.filter((row) => ["draft", "returned"].includes(row.status))
       .sort((a, b) => Number(b.status === "returned") - Number(a.status === "returned"));
-    const submitted = own.filter((row) => ["pending", "approved"].includes(row.status));
-    const details = await Promise.all(drafts.slice(0, 5).map((row) => tryRead(env.get("/api/requisitions/" + encodeURIComponent(row.id)))));
+    const request = (row) => tryRead(env.get("/api/requisitions/" + encodeURIComponent(row.id)));
+    const ordered = own.filter((row) => row.stage === "order" || row.status === "closed").slice(0, 8);
+    const [details, fulfilled] = await Promise.all([
+      Promise.all(drafts.slice(0, 5).map(request)),
+      Promise.all(ordered.map(async (row) => {
+        const doc = await request(row);
+        const orders = doc?.related_documents?.filter((entry) => entry.kind === "po" && entry.status !== "cancelled") || [];
+        const waiting = doc?.lines?.some((line) => ["open", "part_ordered"].includes(line.status));
+        return orders.length && !waiting && orders.every((order) => order.status === "received") ? row.id : "";
+      })),
+    ]);
+    const delivered = new Set(fulfilled.filter(Boolean));
     const finish = queue("Requests to finish", toFinish, { ...mine, data: drafts }, (row, index) => {
       const doc = details[index];
       const reason = row.status === "returned" && doc?.approval?.steps?.find((step) => step.status === "returned")?.comment;
       return {
         record: row.id, item: row.title, status: row.status, badge: words(row.status), tone: row.status === "returned" ? "danger" : "info",
+        amount: row.amount, progress: requestProgress(row),
         reason: reason || (row.status === "returned" ? "Revise and resubmit the request" : "Finish and submit the draft"),
         owner: row.owner_name || row.requested_by || "Requester", due: doc?.need_by, since: row.created_at,
         target: action("requisitions", { id: row.id }), action: row.needs_me || doc?.approval?.can_submit ? "Submit" : "Open request",
       };
     });
     const confirmations = queue("Service confirmations", services(), serviceRows, (row) => ({
-      record: poKey(row), item: row.name, badge: "Service entry", tone: "info",
+      record: poKey(row), item: row.name, badge: "Service to confirm", tone: "danger", amount: row.amount,
       reason: join(qty(row.left, row.uom) + " left to confirm", row.supplier), owner: "Requester", due: row.need_by,
       target: services({ po: row.po_no, line: row.line_no }), action: "Confirm service",
     }));
-    const progress = queue("Purchases in progress", inProgress, { ...mine, data: submitted }, (row) => ({
-      record: row.id, item: row.title, status: row.status, badge: row.status === "pending" ? "Awaiting approval" : "Approved",
-      tone: row.status === "pending" ? "info" : "success",
-      reason: row.status === "pending" ? "Waiting for approval" : "Open lines still to order",
+    const tracked = queue("My requests", requisitions(), { ...mine, data: own }, (row) => ({
+      record: row.id, item: row.title, status: row.status, amount: row.amount,
+      badge: !delivered.has(row.id) && ["cancelled", "rejected", "returned", "closed"].includes(row.status) ? words(row.status) : "",
+      tone: row.status === "pending" ? "warning" : row.status === "approved" ? "success" : "neutral",
+      reason: DashKit.person(row.waiting_for) ? "With " + DashKit.person(row.waiting_for) : "",
+      progress: requestProgress({ ...row, delivered: delivered.has(row.id) }),
       owner: DashKit.person(row.waiting_for) || (row.status === "pending" ? "Approver" : "Purchasing"), since: row.created_at,
       target: action("requisitions", { id: row.id }), action: "Track purchase",
     }));
+    const progress = { ...tracked, target: inProgress, rows: tracked.rows.filter((row) => ["pending", "approved"].includes(row.status)) };
     const states = [
       ["draft", "Drafts", finish], ["returned", "Returned", finish],
       ["pending", "Awaiting approval", progress], ["approved", "Open approved", progress],
@@ -359,14 +451,26 @@
         return env.drill(key);
       }) : [];
     return {
-      create: env.can("request.create"),
+      actions: [
+        env.can("request.create") && ["New request", action("requisitions", { id: "new" })],
+        canRead && ["Request history", requisitions()],
+      ].filter(Boolean),
+      workTitle: "My requests",
+      allRequests: canRead && { ...tracked, rows: [...finish.rows, ...tracked.rows.filter((row) =>
+        !["draft", "returned"].includes(row.status)), ...confirmations.rows] },
       tiles: [
-        canRead && figure("returned", "Returned Requests", counts("returned"), requisitions({ status: "returned" })),
-        canRead && figure("drafts", "Draft Requests", counts("draft"), requisitions({ status: "draft" })),
-        canRead && figure("progress", "Purchases in Progress", mine.error ? null : submitted.length, inProgress),
-        figure("pending-service", "Services to Confirm", countOf(serviceRows), services()),
+        canRead && figure("waiting", "Waiting for approval", counts("pending"), requisitions({ status: "pending" }), "amber"),
+        canRead && figure("progress", "Approved requests", counts("approved"), requisitions({ status: "approved" }), "blue"),
+        canRead && figure("drafts", "Draft requests", counts("draft"), requisitions({ status: "draft" }), "teal"),
+        figure("pending-service", "Services to confirm", countOf(serviceRows), services(), "red", "Confirm services you received"),
       ],
-      queues: { finish: canRead && finish, services: confirmations },
+      queues: {
+        open: canRead && { ...tracked, label: "Open", rows: [...finish.rows, ...progress.rows, ...confirmations.rows] },
+        pending: canRead && { ...statusDrills.pending, label: "Waiting for approval" },
+        approved: canRead && { ...statusDrills.approved, label: "Approved" },
+        services: confirmations,
+      },
+      initialFilter: "open",
       drills: { ...statusDrills, ...serviceDrills },
       charts: [
         graph("request-states", "My Requisitions by Status", "Requests", canRead && !mine.error
@@ -429,21 +533,54 @@
     })).sort(planSort);
   }
 
+  function planCoverage(components = [], state) {
+    if (state === "done") return Dashboard.coverage([{ count: 1, tone: "success" }], 1);
+    if (!components.length) return Dashboard.coverage([{
+      count: 1, tone: { blocked: "danger", waiting: "warning" }[state] || "info",
+    }], 1);
+    const coveredStages = new Set(["Issued", "Ready to issue", "Received", "Covered by stock or supply"]);
+    const covered = components.filter((row) => coveredStages.has(row.stage)).length;
+    const short = components.filter((row) => row.state === "blocked" || row.stage === "Shortage").length;
+    const underway = components.filter((row) => !coveredStages.has(row.stage) && row.state !== "blocked" &&
+      row.stage !== "Shortage" && row.state === "waiting").length;
+    const sourced = components.length - covered - short - underway;
+    return Dashboard.coverage([
+      { count: covered, tone: "success", text: covered ? `${covered} covered` : "" },
+      { count: sourced, tone: "info", text: sourced ? `${sourced} in buying` : "" },
+      { count: underway, tone: "warning", text: underway ? `${underway} in progress` : "" },
+      { count: short, tone: "danger", text: short ? `${short} short` : "" },
+    ], components.length);
+  }
+
+  function productName(row = {}, order = {}) {
+    const code = row.item_code || order.product_code || row.product_code;
+    const masterName = row.item_name || order.product_name || row.product_name;
+    return masterName && masterName !== code ? masterName :
+      row.product_description?.trim() || order.product_description?.trim() || code || "";
+  }
+
 
   async function planningDashboard(env) {
     const scope = scopeParams(env);
     const planTarget = planning("plan-tracker", scope);
-    const [selected, imported, inventory] = await Promise.all([
+    const canImport = env.can("demand.import");
+    const [selected, imported, inventory, imports] = await Promise.all([
       collect(selectRuns(env)),
       collect(env.get("/api/trace/plan").then(({ lines }) => lines.filter((row) => atLocation(env, row.location_code)))),
       collect(env.get(read("/api/inventory", scope)).then(({ lines }) => lines.filter((row) => atLocation(env, row.location_code) && lowStock(row)))),
+      canImport ? collect(env.get("/api/demand/imports")) : { data: [] },
     ]);
     const { candidates = [], run } = selected.data || {};
     const runChoices = candidates.map((row) => [row.no, join(row.no, onDate(row.run_at))]);
     const runTarget = planning("runs", { ...scope, id: run?.no });
     const requirements = run ? planning("requirements", { ...scope, id: run.no }) : planTarget;
     const canRelease = env.can("mrp.release");
-    const plans = imported.data || [];
+    const planRows = imported.data || [];
+    const preview = planRows.slice(0, 6);
+    const planDetails = await Promise.all(preview.map((row) => tryRead(env.get(read("/api/trace/plan", { plan_no: row.plan_no })))));
+    const importedOrders = byKey((imports.data || []).flatMap((entry) => entry.orders || []), (row) => row.order_no);
+    const plans = planRows.map((row) => ({ ...row, item_name: productName(row, importedOrders.get(row.plan_no)) }));
+    const coverageByPlan = byKey(planDetails.flatMap((detail) => detail?.lines || []), (row) => row.plan_no);
     const risk = run ? await collect(env.get(mrpPath(run) + "/exceptions").then(({ items }) => runRisks(run, items)))
       : { ...imported, data: planPreview(plans.filter(planRisk), planTarget) };
     const release = run ? { data:
@@ -498,13 +635,31 @@
       ? [point(work.label, work.rows.length, env.drill("work", { opsFilter: key }))] : []);
     return {
       locationLabel: "Plant", runChoices, run: run?.no || "",
+      actions: [
+        env.can("demand.import") && ["Upload demand", action("demand", { tab: "load" })],
+        env.can("mrp.run") && ["MRP runs", planning("runs", scope)],
+      ].filter(Boolean),
+      workTitle: "Shortages and stock checks",
+      featured: [queue("Production orders and materials", planTarget, { ...imported, data: plans }, (row) => ({
+        record: row.plan_no, item: join(row.item_name, qty(row.qty, row.uom)), badge: row.stage_name, due: row.need_by,
+        tone: { done: "success", blocked: "danger", waiting: "warning" }[row.state] || "info",
+        progress: planCoverage(coverageByPlan.get(row.plan_no)?.components, row.state),
+        target: move(planTarget, { search: row.plan_no }), action: "Open plan",
+      }))],
+      side: [canImport && queue("Recent imports", action("demand", { tab: "loaded" }), imports, (row) => ({
+          record: row.orders?.length === 1 ? row.orders[0].order_no : "",
+          item: Array.isArray(row.files) && row.files.length ? row.files.join(", ") : "Demand import",
+          badge: plural(row.loaded, "row loaded", "rows loaded"), tone: row.rejected ? "warning" : "success",
+          time: DashKit.dateTime(row.imported_at), target: action("demand", { tab: "loaded", import: row.id }),
+          linkOnly: true, action: "Open import",
+        }))],
       tiles: [
-        figure("risk", run ? "Requirements at Risk" : "Plan Lines Waiting", countOf(risk), requirements),
-        canRelease && figure("ready", run ? "Ready for Stock Check" : "Awaiting MRP or Stock Check", countOf(release), requirements),
-        figure("shortage", usePlanShortages ? "Plan Lines with Shortages" : "Low-Stock Positions",
-          shortages.error ? null : shortages.rows.length, shortageTarget),
-        figure("plan-input", run ? "Run Requirements" : "Open Production Plan Lines",
-          run ? run.lines.length : countOf(imported), run ? runTarget : planTarget),
+        figure("plan-input", run ? "Run requirements" : "Open production plan lines",
+          run ? run.lines.length : countOf(imported), run ? runTarget : planTarget, "teal"),
+        figure("shortage", usePlanShortages ? "Plan lines with shortages" : "Low-stock positions",
+          shortages.error ? null : shortages.rows.length, shortageTarget, "red"),
+        canRelease && figure("ready", run ? "Ready for stock check" : "Awaiting MRP or stock check", countOf(release), requirements, "blue"),
+        figure("risk", run ? "Requirements at risk" : "Plan lines waiting", countOf(risk), requirements, "amber"),
       ],
       queues,
       charts: [
@@ -529,6 +684,19 @@
     }))).sort((a, b) => byDate(a.date, b.date) || byId(a.po_no, b.po_no) || byId(a.line_no, b.line_no));
   }
 
+  function stockCheckCoverage(lines) {
+    const buy = lines.filter((line) => positive(line.uncovered)).length;
+    const incoming = lines.filter((line) => !positive(line.uncovered) && positive(line.from_incoming)).length;
+    const stock = lines.filter((line) => !positive(line.uncovered) && !positive(line.from_incoming) &&
+      positive(line.counted_qty ?? line.from_stock)).length;
+    const covered = lines.length - buy - incoming - stock;
+    return Dashboard.coverage([
+      { count: stock, tone: "success", text: stock ? `${stock} from stock` : "" },
+      { count: covered, tone: "success", text: covered ? `${covered} already covered` : "" },
+      { count: incoming, tone: "info", text: incoming ? `${incoming} from incoming stock` : "" },
+      { count: buy, tone: "warning", text: buy ? `${buy} to buy` : "" },
+    ], lines.length);
+  }
 
   async function storeDashboard(env) {
     const canReceive = env.can("grn.create");
@@ -555,8 +723,13 @@
       .then(([rows, scoped]) => inScope(rows, scoped).filter((row) => positive(row.short_qty)));
     const unordered = canReceive && env.get("/api/unordered-receipts?open_only=true")
       .then((rows) => rows.filter((row) => atLocation(env, row.location)));
-    const [open, dated, checkRows, heads, stockShorts, unorderedRows] = await Promise.all([
-      waiting, due, checks, requests, shortages, unordered,
+    const reorderPoints = env.can("stock.view", "replenishment.run") && env.get(read("/api/inventory", scope))
+      .then(({ lines }) => lines.filter((row) => row.status === "reorder" && atLocation(env, row.location_code)));
+    const qualityHolds = env.can("stock.view", "audit.view", "replenishment.run") && env.get(read("/api/inventory/holds", scope))
+      .then(({ holds }) => holds.filter((row) => atLocation(env, row.location_code) && positive(row.left_qty)));
+    const plan = canCheck && env.get("/api/trace/plan");
+    const [open, dated, checkRows, heads, stockShorts, unorderedRows, reorder, held, planRows] = await Promise.all([
+      waiting, due, checks, requests, shortages, unordered, reorderPoints, qualityHolds, plan,
     ].map(collect));
     const dueRows = dated.data || [];
     const openRows = open.data || [];
@@ -567,7 +740,7 @@
         record: poKey(row), item: names.get(poKey(row))?.item || row.item, badge: row.overdue ? "Overdue receipt" : "Due today",
         tone: row.overdue ? "danger" : "warning", overdue: row.overdue,
         reason: qty(row.remaining, row.uom) + " remaining", owner: names.get(poKey(row))?.supplier || row.supplier,
-        due: row.due_on, target: inbound({ ...scope, id: row.po_no, line: row.line_no }), action: "Open receiving",
+        due: row.due_on, target: inbound({ ...scope, id: row.po_no, line: row.line_no }), action: "Receive",
       })),
       ...openRows.filter((row) => !dueKeys.has(poKey(row))).map((row) => ({
         record: poKey(row), item: row.item, badge: "Inbound goods", tone: "info", due: row.date,
@@ -577,12 +750,20 @@
     ];
     const receiving = { label: "Inbound goods", rows: goods, error: dated.error || open.error,
       target: dueRows.length ? inbound({ ...scope, dueThrough: env.today }) : inboundTarget };
-    const confirm = queue("Stock checks", checksTarget, checkRows, (row) => ({
-      record: row.no, item: row.lines.length > 1 ? plural(row.lines.length, "item line") : row.lines[0]?.item_name,
-      badge: "Check proposed", tone: "info", reason: row.location_name,
-      owner: "Stores", since: row.created_at, decisionId: `store_check:${row.no}`,
-      target: materials("store-check", { id: row.no, ...scope }), action: "Review check",
-    }));
+    const planByOrder = byKey((planRows.data?.lines || []).filter((row) => atLocation(env, row.location_code)), (row) => row.plan_no);
+    const requestByNo = byKey(heads.data || [], (row) => row.no);
+    const confirm = queue("Stock checks", checksTarget, checkRows, (row) => {
+      const plan = planByOrder.get(row.order_no);
+      const product = productName(plan, requestByNo.get(row.mr_no)) || (row.lines.length === 1 ? row.lines[0].item_name : "");
+      const order = row.order_no && (plan || row.source_kind === "production_order") ? "Production order " + row.order_no : row.order_no;
+      return {
+        record: row.no, item: join(order, product),
+        badge: "Check proposed", tone: "info", reason: join(row.location_name, plural(row.lines.length, "item line")), due: row.lines[0]?.need_by,
+        progress: stockCheckCoverage(row.lines), primary: true,
+        owner: "Stores", since: row.created_at, decisionId: `store_check:${row.no}`,
+        target: materials("store-check", { id: row.no, ...scope }), action: "Confirm check",
+      };
+    });
     const unorderedWork = queue("Unordered receipts", unorderedTarget, unorderedRows, (row) => ({
       record: row.id, item: row.item, badge: words(row.status), tone: row.status === "rejected" ? "warning" : "info",
       reason: join("Received without a PO", row.qty != null && qty(row.qty, row.uom), row.supplier, row.location),
@@ -599,8 +780,8 @@
         .map((line) => ({ ...line, need: head.no, order: head.order_no, date: line.need_by || head.need_by })))
       .sort((a, b) => byDate(a.date, b.date) || byId(a.need, b.need) || byId(a.line_no, b.line_no));
     const materialList = queue("Open material requests", requestsTarget, { ...heads, data: requestRows }, (row) => ({
-      record: row.order || row.need, item: row.item_name, badge: "Open", tone: "info", due: row.date,
-      reason: join(qty(row.need_qty, row.uom) + " required", qty(row.reserved_qty, row.uom) + " reserved", qty(row.issued_qty, row.uom) + " issued"),
+      record: row.need, item: row.item_name, badge: positive(row.reserved_qty) ? "Stock set aside" : "Open", tone: "info", due: row.date,
+      reason: join(row.order, qty(row.need_qty, row.uom) + " required", qty(row.reserved_qty, row.uom) + " reserved", qty(row.issued_qty, row.uom) + " issued"),
       owner: "Stores", target: materials("material-requests", { ...scope, tab: "open", search: row.need }), action: "Open request",
     }));
     const dates = canReceive && !open.error ? dayBuckets(env, openRows, (filters) => move(inboundTarget, filters)) : [];
@@ -612,15 +793,26 @@
     ].filter(Boolean);
     return {
       locationLabel: "Plant / store",
+      actions: [
+        canReceive && ["Receive goods", inboundTarget],
+        env.can("stock.issue") && ["Issue stock", action("inventory", scope)],
+      ].filter(Boolean),
+      workTitle: "Other stores work",
+      featured: [
+        canCheck && { ...confirm, label: "Stock checks to confirm" },
+        canReceive && { ...receiving, label: "Deliveries expected today",
+          rows: receiving.rows.filter((row) => row.due === env.today), target: inbound({ ...scope, dueOn: env.today }) },
+      ],
+      side: [canStock && { ...materialList, label: "Material requests to issue", rows: materialList.rows.filter((row) => row.badge === "Stock set aside") }],
       tiles: [
-        canReceive && figure("due", "Due today", countOf(dated, (rows) => rows.filter((row) => row.due_on === env.today).length),
-          inbound({ ...scope, dueOn: env.today })),
-        canReceive && figure("overdue", "Overdue", countOf(dated, (rows) => rows.filter((row) => row.overdue).length),
-          inbound({ ...scope, dueBefore: env.today })),
-        canCheck && figure("checks-kpi", "Stock checks", countOf(checkRows), checksTarget),
-        canShortages && figure("shortages", "Shortages", countOf(stockShorts), env.drill("shortages")),
+        canCheck && figure("checks-kpi", "Stock checks to confirm", countOf(checkRows), checksTarget, "teal", "Proposed checks"),
+        canReceive && figure("due", "Deliveries today", countOf(dated, (rows) => rows.filter((row) => row.due_on === env.today).length),
+          inbound({ ...scope, dueOn: env.today }), "blue"),
+        reorderPoints && figure("reorder", "Items to reorder", countOf(reorder), action("inventory", { ...scope, tab: "reorder" }), "red"),
+        qualityHolds && figure("held", "Quality holds", countOf(held), action("inventory", { ...scope, tab: "held" }), "amber"),
       ],
       queues: { receiving: canReceive && receiving, checks: canCheck && confirm, unordered: canReceive && unorderedWork },
+      initialFilter: canReceive ? "unordered" : "all",
       drills: { materials: materialList, shortages: shortageList },
       charts: [
         graph("workload", "Receiving by Due Date", "Open PO lines", dates,
@@ -631,6 +823,8 @@
           { error: followUp.find(([, work]) => work.error)?.[1].error, empty: "No stores work" }),
       ],
       lists: [
+        canReceive && { ...receiving, key: "overdue", label: "Overdue deliveries", rows: receiving.rows.filter((row) => row.due && row.due < env.today),
+          target: inbound({ ...scope, dueBefore: env.today }), empty: "No overdue deliveries" },
         canShortages && { ...shortageList, key: "shortages", empty: "No confirmed stock shortages" },
         canStock && { ...materialList, key: "materials", empty: "No open material requests" },
       ].filter(Boolean),
@@ -667,23 +861,17 @@
     return { rows, days };
   }
 
-  function holdReasons(rows, target) {
-    const counts = new Map();
-    for (const row of rows) {
-      const reason = row.reason?.trim() || "Unclassified";
-      counts.set(reason, (counts.get(reason) || 0) + 1);
-    }
-    const sorted = [...counts].sort((a, b) => b[1] - a[1] || byId(a[0], b[0]));
-    const items = sorted.slice(0, 5).map(([label, count]) => ({
-      label, count,
-      target: action(target.route, { ...target.params, reason: label }),
-    }));
-    const other = sorted.slice(5);
-    if (other.length) items.push({
-      label: "Other reasons", count: other.reduce((count, [, n]) => count + n, 0),
-      target: action(target.route, { ...target.params, reasons: JSON.stringify(other.map(([label]) => label)) }),
-    });
-    return items;
+  function holdReasons(rows) {
+    const category = (reason = "") => {
+      if (/above the order|excess|over.?receipt/i.test(reason)) return "Excess receipt";
+      if (/moist|rust|damag|crush|corros|storage|scrap/i.test(reason)) return "Damage or storage";
+      if (/certificate|\bcoa\b/i.test(reason)) return "Certificate check";
+      if (/inspect|check|test|dimension|face/i.test(reason)) return "Inspection";
+      return "Other holds";
+    };
+    return [...Map.groupBy(rows, (row) => category(row.reason || ""))]
+      .sort(([a, first], [b, second]) => second.length - first.length || byId(a, b))
+      .map(([label, group]) => ({ label, ids: new Set(group.map((row) => "HOLD-" + row.id)) }));
   }
 
   function certificateState(line, byLot) {
@@ -706,8 +894,9 @@
     const aged = canInspect && inspectionAges(env, pending);
     const held = canReview && env.get(read("/api/inventory/holds", scope)).then((data) =>
       (data?.holds ?? []).filter((row) => atLocation(env, row.location_code) && positive(row.left_qty)));
-    const [pendingRows, ages, holdRows, stock] = await Promise.all([
-      collect(pending), collect(aged), collect(held), canReview ? tryRead(env.get(read("/api/inventory", scope))) : null,
+    const returnDrafts = canInspect && env.get("/api/returns?status=draft").then((rows) => rows.filter((row) => atLocation(env, row.location)));
+    const [pendingRows, ages, holdRows, stock, draftReturns] = await Promise.all([
+      collect(pending), collect(aged), collect(held), canReview ? tryRead(env.get(read("/api/inventory", scope))) : null, collect(returnDrafts),
     ]);
     const { rows = [], days = "Calendar days" } = ages.data || {};
     const batches = canReview && rows.slice(0, 5).some((row) => row.lines?.some((line) => line.lot_id))
@@ -722,7 +911,7 @@
         badge: "Inspection pending", tone: row.age >= 8 ? "warning" : "info",
         reason: certificates.join(", ") || "Receipt pending", owner: row.owner, age: row.age,
         ageUnit: days === "Working days" ? "working day" : "day",
-        target: inspections({ id: row.id, ...scope }), action: "Open inspection",
+        target: inspections({ id: row.id, ...scope }), action: "Inspect",
       };
     });
     const stockKey = (row) => JSON.stringify([row.location_code, row.item_code]);
@@ -742,25 +931,37 @@
         rows.filter((row) => row.age != null && row.age >= min && (max == null || row.age <= max)).length,
         move(inspectionTarget, { minAge: min, maxAge: max }))) : [];
     if (rows.some((row) => row.age == null)) agePoints.push(point("Undated", rows.filter((row) => row.age == null).length, inspectionTarget));
-    const reasons = holdRows.data ? holdReasons(holdRows.data, holdTarget) : [];
-    const holdPoints = reasons.map((entry) => point(entry.label, entry.count, entry.target));
+    const reasons = holdReasons(holdRows.data || []);
+    const reasonDrills = {};
+    const holdPoints = reasons.map(({ label, ids }) => {
+      const key = `hold-reason-${label.toLowerCase().replaceAll(" ", "-")}`;
+      reasonDrills[key] = { ...holdList, label, rows: holdList.rows.filter((row) => ids.has(row.record)) };
+      return point(label, ids.size, env.drill(key));
+    });
     if (canReview && !holdRows.error && !holdPoints.length) holdPoints.push(point("Active holds", 0, holdTarget));
     return {
       locationLabel: "Inspection location",
+      workTitle: "Inspections and stock holds",
+      actions: [
+        canInspect && ["Start next inspection", inspectionRows.rows[0]?.target || inspectionTarget],
+        canInspect && ["Supplier returns", action("returns", { tab: "returns" })],
+      ].filter(Boolean),
       tiles: [
-        canInspect && figure("pending", "Pending Inspections", countOf(pendingRows), inspectionTarget),
-        canInspect && figure("older", "Inspections Waiting 8+ " + (ages.error ? "Days" : days),
-          ages.error ? null : older, olderTarget),
-        canReview && figure("active", "Active Holds", countOf(holdRows), holdTarget),
-        canReview && figure("blocked", "Blocked Holds", holdRows.error ? null : blocked.rows.length, env.drill("blocked")),
+        canInspect && figure("pending", "Inspections due", countOf(pendingRows), inspectionTarget, "amber"),
+        canInspect && figure("older", "Inspections waiting 8+ " + (ages.error ? "days" : days.toLowerCase()),
+          ages.error ? null : older, olderTarget, "teal"),
+        canReview && figure("active", "Quality holds", countOf(holdRows), holdTarget, "red"),
+        canInspect && figure("returns", "Returns to dispatch", countOf(draftReturns), action("returns", { tab: "returns" }), "blue"),
       ],
-      queues: { inspections: canInspect && inspectionRows, holds: canReview && holdList },
-      drills: { blocked },
+      queues: { inspections: canInspect && { ...inspectionRows, empty: "No inspections due" },
+        holds: canReview && { ...holdList, empty: "No active stock holds" } },
+      initialFilter: "all",
+      drills: { blocked, ...reasonDrills },
+      sideChart: canReview && graph("hold-reasons", "Holds by reason", "Active holds", holdPoints,
+        { error: holdRows.error, empty: "No stock holds" }),
       charts: [
         graph("inspection-age", "Inspection Age", "Receipts", agePoints,
           { error: ages.error, empty: "No pending inspections" }),
-        graph("hold-reasons", "Holds by Reason", "Active holds", holdPoints,
-          { error: holdRows.error, empty: "No stock holds" }),
       ],
       lists: [],
     };

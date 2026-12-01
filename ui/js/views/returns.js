@@ -18,12 +18,10 @@ const ReturnsView = {
     return `<button type="button" class="suite-record doc-no" data-row-open title="${this.esc(label)}">${UI.documentNumber(code)}</button>`;
   },
 
-  SOURCES: { import: "Imported", manual: "Entered by hand", receipt: "Goods receipt", count: "Stock count" },
-
   async render(container, params) {
     if (params?.id) return this.renderDetail(container, params.id);
     const queue = Router.context?.tab?.key;
-    const title = queue === "holds" ? "Quality Holds" : queue === "returns" ? "Supplier Returns" : "Quality Holds and Supplier Returns";
+    const title = queue === "holds" ? "Quality holds" : queue === "returns" ? "Supplier returns" : "Quality holds and supplier returns";
     const seeHolds = Auth.can("stock.view");
     const seeClaims = Auth.can("invoice.view", "po.create");
     container.innerHTML = `
@@ -85,16 +83,13 @@ const ReturnsView = {
     body.innerHTML = UI.tabs("returnTabs", [
       { key: "holds", label: "Held stock", count: this.holdsRows.length, html: this.holdsPanel(holds) },
       { key: "excess", label: "Above the order", count: this.excessRows.length, hot: !!this.excessRows.length, html: this.excessPanel(excess) },
-      { key: "returns", label: "Returns", count: returns.rows ? returns.rows.length : 0, html: this.returnsPanel(returns) },
+      { key: "returns", label: "Returns", count: returns.rows ? returns.rows.length : 0,
+        html: '<div data-supplier-returns></div>', },
       { key: "claims", label: "Recovery claims", count: claims.rows ? claims.rows.length : 0, html: this.claimsPanel(claims) },
     ], first);
     this.wireHolds(this.holdsRows);
     this.wireExcess(this.excessRows);
-    const returnsList = body.querySelector("[data-supplier-returns]");
-    UI.bindTable(returnsList, { onOpen: (key, opener) => {
-      const row = returns.rows.find((entry) => entry.no === key);
-      this.previewReturn(returnsList, row, opener);
-    } });
+    this.wireReturns(body.querySelector("[data-supplier-returns]"), returns);
     const claimsList = body.querySelector("[data-recovery-claims]");
     UI.bindTable(claimsList, { onOpen: (key, opener) => {
       const claim = (claims.rows || []).find((entry) => entry.no === key);
@@ -137,26 +132,28 @@ const ReturnsView = {
 
   holdsPanel(result) {
     const rows = result.rows?.holds || [];
-    return '<div data-hold-list>' + UI.dataTable({
+    const summary = result.rows ? UI.statStrip([
+      { label: "On hold", value: rows.length },
+      { label: "Waiting for inspection", value: rows.filter((hold) => hold.source === "receipt").length },
+      { label: "Blocked lots", value: rows.filter((hold) => hold.quality === "blocked").length },
+    ], "Quality holds") : "";
+    return '<div data-hold-list>' + summary + UI.dataTable({
       label: "Quality holds", open: true, empty: result.reason || "No stock held",
       columns: [
-        { key: "item", label: "Item", width: 170 }, { key: "location", label: "Location", width: 150 },
-        { key: "quality", label: "Status", width: 98 }, { key: "qty", label: "Held", numeric: true, width: 62 },
-        { key: "left", label: "Left", numeric: true, width: 54 }, { key: "reason", label: "Reason" },
-        { key: "from", label: "From", width: 175 }, { key: "actions", label: "", width: 137, sort: false },
+        { key: "item", label: "Item and receipt" }, { key: "left", label: "Held", numeric: true },
+        { key: "held_at", label: "Held since" }, { key: "quality", label: "Status" },
+        { key: "reason", label: "Decision needed" }, { key: "actions", label: "", sort: false },
       ],
-      rows: rows.map((hold) => ({
-        key: hold.id, values: { ...hold, item: hold.item_name, location: this.place(hold.location_code, hold.location_name),
-          left: hold.left_qty, from: hold.gr_no || hold.source },
-        cells: {
-          item: UI.recordButton(Master.name(hold.item_name, hold.item_code, "Item"), hold.item_code),
-          location: UI.tableText(this.place(hold.location_code, hold.location_name)),
-          quality: ReceivingView.qualityPill(hold.quality), qty: this.esc(formatQty(hold.qty)), left: this.esc(formatQty(hold.left_qty)),
-          reason: UI.tableText(hold.reason), from: hold.gr_no ? UI.documentNumber(hold.gr_no) : UI.tableText(this.SOURCES[hold.source] || hold.source),
-          actions: this.holdReviewLink(hold) || this.holdChoices(hold).filter(([key]) => key === "usable" || key === "return")
-            .map(([key, label]) => `<button type="button" class="btn btn-sm" data-row-open data-hold-kind="${key}">${label}</button>`).join(""),
-        },
-      })),
+      rows: rows.map((hold) => {
+        const first = this.holdChoices(hold)[0];
+        return { key: hold.id, values: { ...hold, item: hold.item_name, left: hold.left_qty }, cells: {
+          item: UI.recordButton(Master.name(hold.item_name, hold.item_code, "Item"), hold.item_code) +
+            `<div class="cell-muted">${hold.gr_no ? UI.documentNumber(hold.gr_no) : this.esc(this.place(hold.location_code, hold.location_name))}</div>`,
+          quality: ReceivingView.qualityPill(hold.quality), left: Master.qty(hold.left_qty), held_at: UI.date(hold.held_at),
+          reason: UI.tableText(hold.reason),
+          actions: this.holdReviewLink(hold) || (first ? `<button type="button" class="btn btn-sm" data-row-open data-hold-kind="${first[0]}">${first[1]}</button>` : ""),
+        } };
+      }),
     }) + this.limitNote(rows) + "</div>";
   },
 
@@ -200,13 +197,15 @@ const ReturnsView = {
   },
 
   holdFacts(hold) {
-    return UI.facts([["Reason", this.esc(hold.reason)], ["Quantity left", this.esc(formatQty(hold.left_qty))],
-      ["Reference", UI.documentNumber(hold.reference || "—")], ["Receipt line", this.esc(hold.gr_line_no ?? "—")]]);
+    return UI.statStrip([{ label: "Held initially", value: formatQty(hold.qty) },
+      { label: "Still held", value: formatQty(hold.left_qty) }], "Held quantity") +
+      UI.facts([["Reason", this.esc(hold.reason)], ["Reference", UI.documentText(hold.reference || "—")],
+        ["Receipt line", hold.gr_line_no == null ? "" : this.esc(hold.gr_line_no)]]);
   },
 
   holdReviewLink(hold) {
     if (hold.source === "receipt" && hold.gr_no && Auth.can("grn.inspect")) {
-      return `<a class="btn btn-sm" href="#/receiving/${encodeURIComponent(hold.gr_no)}">Review inspection</a>`;
+      return `<a class="btn btn-sm" href="#/quality-inspection/pending/${encodeURIComponent(hold.gr_no)}">Review inspection</a>`;
     }
     if (hold.source === "excess" && Auth.can("po.create")) {
       return '<a class="btn btn-sm" href="#/returns?tab=excess">Review excess goods</a>';
@@ -407,23 +406,50 @@ const ReturnsView = {
     });
   },
 
-  returnsPanel(result) {
+  wireReturns(host, result) {
     const rows = result.rows || [];
-    return '<div data-supplier-returns>' + UI.dataTable({
-      label: "Supplier returns", open: true, empty: result.reason || "No supplier returns",
+    const byNo = new Map(rows.map((row) => [row.no, row]));
+    const filters = [
+      ["all", "All", () => true], ["draft", "To dispatch", (row) => row.status === "draft"],
+      ["dispatched", "Dispatched", (row) => row.status === "dispatched"], ["cancelled", "Cancelled", (row) => row.status === "cancelled"],
+    ];
+    host.innerHTML = (rows.length ? `<div class="c3-worklist-filters">${UI.filterChips({ label: "Return status", items: filters.map(([key, label, matches]) => ({
+      key, label, count: rows.filter(matches).length, active: key === "all",
+    })) })}</div>` : "") + this.returnsPanel(rows, result.reason) + this.limitNote(rows);
+    let active = "all";
+    const draw = () => {
+      const matches = filters.find(([key]) => key === active)[2];
+      host.querySelectorAll("[data-suite-table] tbody tr[data-row-key]").forEach((tr) => {
+        const row = byNo.get(tr.dataset.rowKey);
+        if (row) tr.hidden = !matches(row);
+      });
+      table.refresh();
+    };
+    const table = UI.bindTable(host, { onOpen: (no, opener) => {
+      const row = byNo.get(no);
+      this.previewReturn(host, row, opener, (detail) => {
+        Object.assign(row, { status: detail.status, dispatched_on: detail.dispatched_on });
+        for (const [key, , matches] of filters) host.querySelector(`[data-filter-key="${key}"] span`).textContent = rows.filter(matches).length;
+        draw();
+      });
+    } });
+    UI.bindFilterChips(host, (key) => { active = key; draw(); });
+  },
+
+  returnsPanel(rows, reason) {
+    return UI.dataTable({
+      label: "Supplier returns", open: true, empty: reason || "No supplier returns",
       columns: [
-        { key: "no", label: "Return", width: 170 }, { key: "supplier", label: "Supplier", width: 175 },
-        { key: "location", label: "Location", width: 155 }, { key: "qty", label: "Quantity", numeric: true, width: 82 },
-        { key: "reason", label: "Reason" }, { key: "status", label: "Status", width: 110 },
-        { key: "dispatched_on", label: "Dispatched", width: 100 },
+        { key: "no", label: "Return and supplier" }, { key: "qty", label: "Quantity", numeric: true },
+        { key: "status", label: "Status" }, { key: "dispatched_on", label: "Dispatched" },
       ],
       rows: rows.map((row) => ({
         key: row.no, values: row,
-        cells: { no: this.documentNo("Open return " + row.no, row.no), supplier: UI.tableText(row.supplier),
-          location: UI.tableText(this.place(row.location, row.location_name)), qty: this.esc(formatQty(row.qty)),
-          reason: UI.tableText(row.reason), status: statusBadge(row.status), dispatched_on: UI.date(row.dispatched_on) },
+        cells: { no: this.documentNo("Open return " + row.no, row.no) +
+            `<div>${this.esc(row.supplier)}</div>${UI.tableText(row.reason, "cell-muted")}`, qty: Master.qty(row.qty),
+          status: statusBadge(row.status), dispatched_on: UI.date(row.dispatched_on) },
       })),
-    }) + this.limitNote(rows) + "</div>";
+    });
   },
 
   claimsPanel(result) {
@@ -466,7 +492,7 @@ const ReturnsView = {
     };
   },
 
-  async previewReturn(host, row, opener) {
+  async previewReturn(host, row, opener, onUpdate) {
     const options = {
       id: "return-preview", title: row.supplier || "Supplier return", number: row.no,
       status: statusBadge(row.status), href: "#/returns/" + encodeURIComponent(row.no),
@@ -483,11 +509,12 @@ const ReturnsView = {
         });
         this.wireDetail(detail, panel, () => refresh(true));
         if (updated) {
+          onUpdate?.(detail);
           const tr = host.querySelector('[data-row-key="' + CSS.escape(row.no) + '"]');
           const status = tr?.querySelector('[data-column="status"]');
           const dispatched = tr?.querySelector('[data-column="dispatched_on"]');
-          if (status) status.innerHTML = statusBadge(detail.status);
-          if (dispatched) dispatched.innerHTML = UI.date(detail.dispatched_on);
+          if (status) { status.innerHTML = statusBadge(detail.status); status.dataset.value = detail.status; }
+          if (dispatched) { dispatched.innerHTML = UI.date(detail.dispatched_on); dispatched.dataset.value = detail.dispatched_on || ""; }
         }
       } catch (error) {
         if (panel.isConnected) panel.querySelector(".suite-side-body").innerHTML = error.status === 403
@@ -503,7 +530,8 @@ const ReturnsView = {
       title: detail.supplier || "Supplier return", number: detail.no, status: statusBadge(detail.status),
       owner: detail.status === "draft" ? "Store team" : awaitingReplacement ? "Buyer" : "",
       nextStep: detail.status === "draft" ? "Dispatch return" : awaitingReplacement ? "Decide replacement" : "Complete",
-      facets: [["Location", this.esc(this.place(detail.location, detail.location_name))], ["Reason", this.esc(detail.reason)]],
+      facets: [["Location", this.esc(this.place(detail.location, detail.location_name))], ["Reason", this.esc(detail.reason)],
+        ["Dispatch reference", this.esc(detail.challan || "")], ["Vehicle", this.esc(detail.vehicle || "")]],
     };
   },
 
@@ -590,7 +618,7 @@ const ReturnsView = {
     const lot = line.lot ? `${this.esc(line.lot.batch_no)}${line.lot.expiry_date ? ` · expires ${UI.date(line.lot.expiry_date)}` : ""}<div class="cell-muted">${this.esc(line.lot.status)} · ${this.esc(formatQty(line.lot.on_hand))} ${this.esc(UI.unit(line.lot.uom))} usable</div>` : "No batch recorded";
     return `<tr data-return-line="${this.esc(line.line_no)}"><td>${UI.recordButton(line.name, line.item_code)}</td>
       <td>${this.esc(formatQty(line.qty))} ${this.esc(UI.unit(line.uom))}${line.counted ? `<div class="cell-muted">counted return</div>` : ""}</td><td>${this.esc(line.quality)}</td>
-      <td>${line.gr_no ? `${UI.documentNumber(line.gr_no, { href: Auth.can("grn.create", "po.create", "grn.inspect") ? "#/receiving/" + encodeURIComponent(line.gr_no) : "" })}` : this.esc(line.unordered_no || "manual hold")}${line.po_no ? `<div>${UI.documentNumber(line.po_no, { href: ReceivingView.orderHref(line.po_no) })} line ${this.esc(line.po_line_no)}</div>` : ""}</td>
+      <td>${line.gr_no ? UI.documentNumber(line.gr_no, { href: Auth.can("grn.create", "po.create", "grn.inspect") ? "#/receiving/" + encodeURIComponent(line.gr_no) : "" }) : UI.documentText(line.unordered_no || "Manual hold")}${line.po_no ? `<div>${UI.documentNumber(line.po_no, { href: ReceivingView.orderHref(line.po_no) })} line ${this.esc(line.po_line_no)}</div>` : ""}</td>
       <td>${lot}${line.serials.length ? `<div class="cell-muted">${line.serials.map(this.esc).join(", ")}</div>` : ""}</td><td>${outcome}</td><td>${line.claim_no ? `${UI.documentNumber(line.claim_no)}` : "—"}</td></tr>`;
   },
 

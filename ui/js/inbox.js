@@ -26,9 +26,15 @@ const Inbox = {
       (extra.length ? `<ul class="inbox-links">${extra.map((link) => `<li>${link}</li>`).join("")}</ul>` : "");
   },
 
-  mount(host, { title, path, request, firstId, instantSearch = false, full = false, recordHref,
+  mount(host, { title, path, request, firstId, instantSearch = false, full = false, recordHref, split = false, linkedDocument,
     backHref = "#/emails", backLabel = "Back to emails" }) {
+    const staff = split === "staff";
+    const noun = split === true ? "message" : "email";
+    const emptyReader = () => UI.card({ cls: staff ? "staff-inbox-empty" : "portal-message-empty",
+      body: UI.emptyState({ title: staff ? "Select an email" : "Select a message", compact: true }) });
     host.innerHTML = `<div class="page-header"><h1>${escapeHtml(title)}</h1></div>
+      ${split ? `<div class="${staff ? "staff-inbox-workspace" : "portal-message-workspace"}${full ? " has-record" : ""}">
+        <div class="${staff ? "staff-inbox-list" : "portal-message-list"}">` : ""}
       <form class="inbox-search" role="search">
         <div class="field"><label for="inboxQuery">Search ${title.toLowerCase()}</label>
           <input id="inboxQuery" type="search" maxlength="200"></div>
@@ -37,10 +43,10 @@ const Inbox = {
       <div data-inbox-list aria-live="polite"></div>
       <div class="inbox-more" data-inbox-more hidden>
         <button type="button" class="btn">Load more</button><span role="status"></span>
-      </div><div data-inbox-record>${recordHref ? "" : `<dialog class="inbox-reader" aria-labelledby="inboxSubject">
+      </div>${split ? "</div>" : ""}<div data-inbox-record>${recordHref ? "" : `<dialog class="inbox-reader" aria-labelledby="inboxSubject">
         <div class="inbox-reader-header"><h2 id="inboxSubject">Email</h2>
           <form method="dialog"><button class="btn btn-sm" type="submit">Close</button></form></div>
-        <div class="inbox-reader-content"></div></dialog>`}</div>`;
+        <div class="inbox-reader-content"></div></dialog>`}${split && !full ? emptyReader() : ""}</div>${split ? "</div>" : ""}`;
     const search = host.querySelector(".inbox-search");
     const list = host.querySelector("[data-inbox-list]");
     const more = host.querySelector("[data-inbox-more]");
@@ -58,6 +64,7 @@ const Inbox = {
     let previewUrl;
     let previewRequest = 0;
     let disposed = false;
+    let selected = full ? firstId : "";
 
     const revokePreview = () => {
       previewRequest += 1;
@@ -72,12 +79,13 @@ const Inbox = {
 
     const paint = () => {
       if (!items.length) {
-        list.innerHTML = UI.emptyState({ title: query ? "No matching emails" : "No emails yet" });
+        list.innerHTML = UI.emptyState({ title: query ? `No matching ${noun}s` : `No ${noun}s yet` });
         return;
       }
       list.innerHTML = `<ul class="inbox-list">${items.map((msg) => {
         const unread = msg.unread && !readIds.has(msg.id);
-        return `<li><button type="button" class="inbox-row" data-email="${msg.id}"${unread ? " data-unread" : ""}>
+        const current = split && String(msg.id) === selected ? ' aria-current="true"' : "";
+        return `<li><button type="button" class="inbox-row" data-email="${msg.id}"${unread ? " data-unread" : ""}${current}>
           <span class="inbox-subject">${unread ? '<span class="inbox-unread"><span class="sr-only">Unread </span></span>' : ""}
             ${UI.documentText(msg.subject || "(No subject)")}</span>
           <span class="inbox-sender">${escapeHtml(msg.from_addr || "")}</span>
@@ -95,7 +103,7 @@ const Inbox = {
         items = [];
         next = null;
         more.hidden = true;
-        list.innerHTML = UI.loadingState(3, "Loading emails…");
+        list.innerHTML = UI.loadingState(3, `Loading ${noun}s…`);
       }
       const before = append ? next : null;
       try {
@@ -111,9 +119,9 @@ const Inbox = {
         paint();
       } catch {
         if (disposed || turn !== listRequest) return;
-        if (append) moreStatus.textContent = "More emails could not load. Try again.";
+        if (append) moreStatus.textContent = `More ${noun}s could not load. Try again.`;
         else list.innerHTML = UI.errorState({
-          title: "Emails could not load",
+          title: `${title} could not load`,
           action: '<button type="button" class="btn" data-retry>Try again</button>',
         });
       } finally {
@@ -187,12 +195,23 @@ const Inbox = {
       const loading = UI.loadingState(2, "Opening email…");
       if (full) {
         host.querySelector(".page-header").hidden = true;
-        search.hidden = true;
-        list.hidden = true;
+        if (!split) search.hidden = list.hidden = true;
         record.innerHTML = loading;
       } else if (legacy) {
         legacy.querySelector(".inbox-reader-content").innerHTML = loading;
         if (!legacy.open) legacy.showModal();
+      } else if (staff && window.matchMedia("(min-width: 1080px)").matches) {
+        selected = id;
+        list.querySelector("[aria-current]")?.removeAttribute("aria-current");
+        opener?.setAttribute("aria-current", "true");
+        record.innerHTML = UI.sidePanel({ id: "inboxReader", title: "Email", body: loading });
+        panel = record.firstElementChild;
+        UI.bindPanel(panel, { opener, onClose: () => {
+          resetPanel();
+          selected = "";
+          list.querySelector("[aria-current]")?.removeAttribute("aria-current");
+          record.innerHTML = emptyReader();
+        } });
       } else {
         panel = UI.openPreview(record, { id: "inboxReader", title: "Email", body: loading }, { opener, onClose: resetPanel });
         panel.classList.add("inbox-reader");
@@ -203,6 +222,10 @@ const Inbox = {
         const msg = await (await request(`${path}/${id}`)).json();
         if (!current()) return;
         const subject = msg.subject || "(No subject)";
+        const linked = staff && msg.linked_id ? TrailPageView.recordLink(msg.linked_id) : "";
+        const linkedRecord = linked ? `<a class="btn btn-sm" href="${escapeHtml(linked)}">Open document</a>` : "";
+        const related = linkedDocument?.(msg);
+        const relatedLink = related ? UI.documentNumber(related.number, { href: related.href, stacked: true }) : "";
         const unread = !readIds.has(msg.id) && (msg.unread ?? items.find((item) => item.id === msg.id)?.unread ?? true);
         const status = UI.statusChip(unread ? "Unread" : "Read", unread ? "waiting" : "info");
         const facts = [["From", escapeHtml(msg.from_addr || "")], ["To", escapeHtml(msg.recipients.join(", "))],
@@ -218,17 +241,19 @@ const Inbox = {
         const activity = [{ title: "Email sent", date: msg.sent_at }];
         if (full) {
           surface.innerHTML = UI.objectHeader({ title: subject, status, facets: facts,
-            actions: `<a href="${escapeHtml(backHref)}" class="btn">${escapeHtml(backLabel)}</a>` }) +
+            actions: `<a href="${escapeHtml(backHref)}" class="btn">${escapeHtml(backLabel)}</a>${linkedRecord}` }) +
             `<div class="doc-layout u-mt-3"><div class="doc-main">${UI.card({ body: message + preview })}</div>
-              <aside class="doc-side">${UI.card({ title: "Attachments", body: files || UI.recordEmpty("No attachments.") })}
+              <aside class="doc-side">${relatedLink ? UI.card({ title: "Linked document", body: relatedLink }) : ""}
+              ${UI.card({ title: "Attachments", body: files || UI.recordEmpty("No attachments.") })}
               ${UI.card({ title: "Activity", body: UI.timeline(activity) })}</aside></div>`;
         } else if (legacy) {
           surface.querySelector(".inbox-reader-content").innerHTML = UI.facets(facts) + message + preview + files;
         } else {
           UI.refreshPanel(panel, { id: "inboxReader", title: subject, status, facets: facts,
             href: recordHref?.(msg.id),
-            body: message + preview + UI.formSection("Activity", UI.timeline(activity)),
-            footer: files });
+            body: message + preview + (relatedLink ? UI.formSection("Linked document", relatedLink) : "")
+              + UI.formSection("Activity", UI.timeline(activity)),
+            footer: linkedRecord + files });
         }
         const heading = surface.querySelector(full ? "h1" : "h2");
         heading.innerHTML = UI.documentText(subject);
@@ -265,7 +290,7 @@ const Inbox = {
       } catch {
         if (current()) (full ? surface : surface.querySelector(".inbox-reader-content, .suite-side-body")).innerHTML = UI.errorState({
           title: "Email could not open", text: "Return to the email list and try again.",
-          action: full ? '<a href="#/emails" class="btn">Back to emails</a>' : "",
+          action: full ? `<a href="${escapeHtml(backHref)}" class="btn">${escapeHtml(backLabel)}</a>` : "",
         });
       }
     };
@@ -286,9 +311,12 @@ const Inbox = {
     list.addEventListener("click", (event) => {
       if (event.target.closest("[data-retry]")) return load();
       const button = event.target.closest("[data-email]");
-      if (button) open(button.dataset.email, button);
+      if (!button) return;
+      if ((split && full) || (split === true && window.matchMedia("(min-width: 801px)").matches)) {
+        location.hash = recordHref(button.dataset.email);
+      } else open(button.dataset.email, button);
     });
-    if (!full) load();
+    if (!full || split) load();
     if (firstId) open(firstId);
     return () => {
       searchFilter?.cancel();

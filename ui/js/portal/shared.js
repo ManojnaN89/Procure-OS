@@ -10,6 +10,14 @@ const PortalUI = {
     superseded: ["Replaced", "muted"],
   },
 
+  profileDetails() {
+    const session = PortalAPI.session;
+    if (this.profileRead?.session === session) return this.profileRead.result;
+    const read = { session, result: PortalAPI.json("/details") };
+    this.profileRead = read;
+    return read.result.finally(() => { if (this.profileRead === read) this.profileRead = null; });
+  },
+
   status(key) {
     const [label, tone] = Object.hasOwn(this.labels, key) ? this.labels[key] : ["Status unavailable", "muted"];
     return UI.pill(label, tone);
@@ -30,9 +38,13 @@ const PortalUI = {
   },
 
   item(line) {
-    const name = line.description || line.item_name || line.name || "Item";
+    const name = this.itemName(line) || "Item";
     return UI.tableText(name) + (line.item_code
       ? ` <span class="doc-no cell-muted">${this.text(line.item_code)}</span>` : "");
+  },
+
+  itemName(line) {
+    return line?.description || line?.item_name || line?.item || line?.name || line?.item_code || "";
   },
 
   dateField(label, name, value) {
@@ -60,10 +72,25 @@ const PortalUI = {
     return `<div class="page-header"><h1 tabindex="-1">${escapeHtml(title)}</h1></div>`;
   },
 
-  table(headings, rows, { label = headings[0], keys, values, open = false } = {}) {
+  filtered(host, label, filters, selected, items, paint, remember, { more = false, hook = "" } = {}) {
+    const chips = UI.filterChips({ label, items: filters.map(([key, label, match]) => ({
+      key, label, active: key === selected, count: !more && match ? items.filter(match).length : undefined,
+    })) });
+    host.innerHTML = `${chips}<div data-portal-filter-results></div>`;
+    const results = host.querySelector("[data-portal-filter-results]");
+    if (hook) host.querySelectorAll("[data-filter-key]").forEach((button) => button.setAttribute(hook, button.dataset.filterKey));
+    const show = (key) => {
+      const match = filters.find(([value]) => value === key)?.[2];
+      paint(results, match ? items.filter(match) : items, key);
+    };
+    UI.bindFilterChips(host, (key) => { remember(key); show(key); });
+    show(selected);
+  },
+
+  table(headings, rows, { label = headings[0], keys, values, open = false, minWidth = 108 * headings.length + 62 } = {}) {
     const figures = /^(Line|Version|Quantity|Unit price|Price before GST|Quoted unit price|Paid on this invoice|Transfer amount|TDS on transfer|Invoice value|TDS deducted|Net paid)$/;
     return UI.dataTable({
-      label, open, minWidth: 108 * headings.length + 62,
+      label, open, minWidth,
       columns: headings.map((heading, index) => ({
         key: String(index), label: heading, numeric: figures.test(heading),
         ...(/^(RFQ|Purchase order|Invoice|Bank reference)$/.test(heading) ? { width: 180 } : {}),

@@ -73,7 +73,7 @@ const RequisitionsView = {
       emptyTitle: "Nothing is waiting for your decision",
     },
     {
-      key: "material", label: "My material needs", test: (r) => r.material,
+      key: "material", label: "Material needs", test: (r) => r.material,
       emptyTitle: "No material needs",
     },
     { key: "approved", label: "Approved", test: (r) => (r.purchase_status || r.status) === "approved" },
@@ -98,9 +98,12 @@ const RequisitionsView = {
     this.sourcing = sourcing;
     const material = !sourcing && Auth.can("request.view_own");
     const ownOnly = material && !Auth.can("request.view", "audit.view");
+    const title = sourcing ? "Requests to buy" : ownOnly ? "My requests" : "Purchase requests";
+    const context = Router.context;
+    if (context?.tab?.key === "requisitions") context.tab = { ...context.tab, label: title };
     const preferred = params.tab || this.savedView();
-    this.tab = sourcing ? params.tab || "approved"
-      : ({ mine_open: "open", mine: "all" })[preferred] || preferred || (ownOnly ? "all" : "open");
+    this.tab = sourcing ? params.tab || "open"
+      : ({ mine_open: "open", mine: "all" })[preferred] || preferred || "open";
     this.mine = ownOnly || (!sourcing && (params.mine === "1" || ["mine", "mine_open"].includes(params.tab)));
     this.includeMaterial = material;
     this.listTable = null;
@@ -110,15 +113,17 @@ const RequisitionsView = {
     const create = '<a class="btn btn-primary" id="newRequestBtn" href="#/requisitions/new">New request</a>';
     container.innerHTML = `
       <div class="page-header page-header-row">
-        <h1>${sourcing ? "Requisitions to Source" : "Purchase Requisitions"}</h1>
-        ${UI.pageActions(`${canRaise ? create : ""}${canRun ? restock : ""}`)}
+        <h1>${title}</h1>
+        ${UI.pageActions(canRaise ? create : canRun ? restock : "", canRaise && canRun ? restock : "")}
       </div>
       <div id="replenishPanel"></div>
-      <div class="table-toolbar">
-        <label class="table-search"><span class="sr-only">Search requests</span><input id="listSearch" type="search" placeholder="Search requests" value="${this.esc(params.search)}"></label>
-        ${!sourcing && !ownOnly && Auth.can("request.view", "audit.view") ? `<label class="u-row"><input type="checkbox" id="mineRequests"${this.mine ? " checked" : ""}> Mine</label>` : ""}
+      ${sourcing ? '<div id="requestRecommendations"></div>' : ""}
+      <div class="buying-list-tools">
+        <div id="reqTabs"></div><div class="table-toolbar">
+          ${!sourcing && !ownOnly && Auth.can("request.view", "audit.view") ? `<label class="u-row"><input type="checkbox" id="mineRequests"${this.mine ? " checked" : ""}> Mine</label>` : ""}
+          <label class="table-search"><span class="sr-only">Search requests</span><input id="listSearch" type="search" placeholder="Search requests" value="${this.esc(params.search)}"></label>
+        </div>
       </div>
-      <div id="reqTabs"></div>
       <div id="reqBulkNote" class="note-line" role="status"></div>
       <div id="tableWrap">${UI.skeletonRows(4, "Loading requests")}</div>
       <div id="reqPreview"></div>`;
@@ -132,6 +137,7 @@ const RequisitionsView = {
       Router.rememberFilters({ search: query || null });
       this.listTable?.search(query);
     });
+    if (sourcing) WorkRecommendations.attach(container.querySelector("#requestRecommendations"), "request", undefined, { dashboard: true });
     await this.loadList();
   },
 
@@ -182,7 +188,7 @@ const RequisitionsView = {
     const views = this.VIEWS.filter(({ key }) =>
       (key !== "material" || this.includeMaterial) && (key !== "needs_me" || Auth.can("request.approve")));
     const counts = Object.fromEntries(views.map((view) => [view.key, this.rows.filter(view.test).length]));
-    const view = views.find((item) => item.key === this.tab) || views.at(-1);
+    const view = views.find((item) => item.key === this.tab) || views[0];
     const pick = this.sourcing && Auth.can("rfq.create") ? "source"
       : view.key === "needs_me" && Auth.can("request.approve") ? "approve" : "";
     const rows = this.rows.filter(view.test);
@@ -199,21 +205,24 @@ const RequisitionsView = {
     });
     const bulk = pick ? UI.bulkBar({ actions: `<button type="button" class="btn btn-sm" data-req-bulk>${pick === "source" ? "Source selected" : "Approve selected"}</button>` }) : "";
     const table = UI.dataTable({
-      label: "Purchase requisitions", open: true, select: Boolean(pick), minWidth: 835,
+      label: "Purchase requisitions", open: true, select: Boolean(pick), minWidth: 740,
       columns: [
-        { key: "request", label: "Request", width: 185 }, { key: "items", label: "Items" },
+        { key: "request", label: "Request and items" },
         { key: "amount", label: "Estimate", numeric: true, width: 110 },
-        { key: "status", label: "Status", width: 104 }, { key: "stage", label: "Where it is now", width: 118 },
-        { key: "next", label: "Next step", width: 155 }, { key: "actions", label: "", sort: false, width: 72 },
+        { key: "status", label: "Status", width: 145 },
+        ...(this.sourcing ? [{ key: "due", label: "Need by", width: 120 }, { key: "requester", label: "Asked by", width: 135 }]
+          : [{ key: "stage", label: "Where it is now", width: 132 }]),
+        { key: "next", label: "Next step", width: 160 }, { key: "actions", label: "", sort: false, width: 74 },
       ],
       rows: rows.map((r) => ({
         key: r.id,
         selectable: pick !== "source" || r.status === "approved",
-        values: { amount: r.amount },
+        values: { request: r.title || r.id, amount: r.amount, due: r.need_by },
         cells: {
-          request: UI.recordButton(r.id), items: UI.tableText(r.title),
-          amount: UI.money(r.amount, true),
+          request: UI.recordButton(r.title || r.id, r.title && r.title !== r.id ? r.id : ""),
+          amount: UI.wholeMoney(r.amount),
           status: statusBadge(r.purchase_status || r.status),
+          due: UI.date(r.need_by), requester: UI.tableText(r.requested_by || "—"),
           stage: UI.tableText(this.STAGES[this.stageOf(r)]),
           next: UI.tableText(r.priority === "urgent" ? `Urgent · ${this.nextStep(r)}` : this.nextStep(r)),
           actions: Auth.can("track.view") ? TrackView.link(r.id) : "",
@@ -221,7 +230,7 @@ const RequisitionsView = {
       })),
       empty: view.emptyTitle || "No requests yet",
     });
-    wrap.innerHTML = `<div>${bulk}${table}</div>${rows.length === 500 ? '<div class="card-foot cell-muted">First 500 records</div>' : ""}`;
+    wrap.innerHTML = `<div class="card">${bulk}${table}</div>${rows.length === 500 ? '<div class="card-foot cell-muted">First 500 records</div>' : ""}`;
     const button = wrap.querySelector("[data-req-bulk]");
     this.listTable = UI.bindTable(wrap.firstElementChild, {
       onOpen: (key, opener) => this.previewRequest(key, opener),
@@ -445,7 +454,7 @@ const RequisitionsView = {
       return {
         label: itemName(item),
         detail: [UI.unit(item.uom), stock ? `${this.quantity(stock.on_hand, stock.uom)} on hand`
-          : item.direct_purchase ? "" : "Stock unavailable"].filter(Boolean).join(" · "),
+          : item.direct_purchase ? "" : "No stock figures for this location"].filter(Boolean).join(" · "),
       };
     });
     const canAllocate = Auth.can("request.allocate");
@@ -474,18 +483,17 @@ const RequisitionsView = {
     container.innerHTML = `${head}
       <form id="requestEntry" class="card" novalidate>
         <div class="card-body">
-          ${UI.formSection("", `<div class="req-entry-fields req-entry-labels" aria-hidden="true"><strong>What</strong><strong>How many</strong></div>
+          ${UI.formSection("Request details", `<div class="buying-form-facts">
+            ${UI.filterDateField({ label: "Needed by", name: "need_by", value: form.need_by })}
+            <label>Deliver to<select id="reqLoc">${form.locations.length > 1 && !form.location ? '<option value="">Choose…</option>' : ""}${form.locations.map((l) => `<option value="${this.esc(l.code)}"${l.code === form.location ? " selected" : ""}>${this.esc(l.name)}</option>`).join("")}</select></label>
+            <label>Cost centre<select id="reqCostCentre">${this.costCentreOptions(form.location)}</select></label>
+          </div><label class="u-mt-3">Purpose (optional)<textarea id="reqWhy" rows="2"></textarea></label>`)}
+          ${UI.formSection("Items", `<div class="req-entry-fields req-entry-labels" aria-hidden="true"><strong>Item</strong><strong>Quantity</strong></div>
             <div id="reqLines">${row()}</div><div class="req-row-controls">
               <button type="button" class="btn btn-sm" id="addLine">Add item</button>
               <div id="reqUndoRow" class="u-row" hidden><span id="reqUndoMessage" class="cell-muted" role="status"></span>
                 <button type="button" class="btn btn-ghost btn-sm" id="reqUndo">Undo</button></div>
             </div>`)}
-          ${UI.formSection("When", UI.filterDateField({ label: "Needed by", name: "need_by", value: form.need_by }))}
-          ${UI.formSection("Where", `<div class="form-grid">
-            <label>Deliver to<select id="reqLoc">${form.locations.length > 1 && !form.location ? '<option value="">Choose…</option>' : ""}${form.locations.map((l) => `<option value="${this.esc(l.code)}"${l.code === form.location ? " selected" : ""}>${this.esc(l.name)}</option>`).join("")}</select></label>
-            <label>Cost centre<select id="reqCostCentre">${this.costCentreOptions(form.location)}</select></label>
-          </div>`)}
-          ${UI.formSection("Notes", '<label>Reason (optional)<textarea id="reqWhy" rows="3"></textarea></label>')}
         </div>
         <footer class="req-form-footer">
           <div class="note-line" id="reqNote" role="status"></div>
@@ -1079,9 +1087,10 @@ const RequisitionsView = {
     }
     if (params.id) return this.renderForwardRecord(container, params.id);
     container.innerHTML = `<div class="page-header page-header-row"><h1>Forward buys</h1></div>
-      <div class="table-toolbar"><label class="table-search"><span class="sr-only">Search forward buys</span>
-        <input id="listSearch" type="search" value="${this.esc(params.search)}" placeholder="Search forward buys"></label></div>
-      <div id="forwardFilters"></div><div id="tableWrap">${UI.skeletonRows(4, "Loading forward buys")}</div>
+      <div class="buying-list-tools"><div id="forwardFilters"></div>
+        <div class="table-toolbar"><label class="table-search"><span class="sr-only">Search forward buys</span>
+          <input id="listSearch" type="search" value="${this.esc(params.search)}" placeholder="Search forward buys"></label></div>
+      </div><div id="tableWrap">${UI.skeletonRows(4, "Loading forward buys")}</div>
       <div id="forwardBuyPreview"></div>`;
     const wrap = container.querySelector("#tableWrap");
     const filter = container.querySelector("#forwardFilters");
@@ -1092,7 +1101,7 @@ const RequisitionsView = {
       ["approved", "Approved", (row) => row.status === "approved"],
       ["all", "All", () => true],
     ];
-    let current = params.tab || "all";
+    let current = params.tab || "open";
     let rows = [];
     let table;
     const draw = () => {
@@ -1106,12 +1115,17 @@ const RequisitionsView = {
         filter.querySelector(`[data-filter-key="${key}"]`)?.focus();
       });
       wrap.innerHTML = UI.dataTable({ label: "Forward buys", open: true, minWidth: 625, empty: "No forward buys in this view",
-        columns: [{ key: "item", label: "Item" }, { key: "location", label: "Location" },
-          { key: "quantity", label: "Quantity", numeric: true }, { key: "value", label: "Value", numeric: true },
-          { key: "status", label: "Status" }],
-        rows: rows.filter(selected[2]).map((f) => ({ key: f.id, values: { quantity: f.qty, value: f.value },
-          cells: { item: UI.recordButton(f.item_name || "Item"), location: this.esc(f.location_name || "—"),
-            quantity: this.esc(this.quantity(f.qty, f.uom)), value: UI.money(f.value, true), status: this.forwardStatus(f) } })),
+        columns: [{ key: "item", label: "Proposal" }, { key: "location", label: "Location" },
+          { key: "quantity", label: "Quantity", numeric: true }, { key: "saving", label: "Net saving", numeric: true },
+          { key: "status", label: "Status" }, { key: "actions", label: "", sort: false }],
+        rows: rows.filter(selected[2]).map((f) => {
+          const qty = f.accepted_qty ?? f.qty;
+          const saving = f.accepted_net_saving ?? f.net_saving;
+          return { key: f.id, values: { quantity: qty, saving },
+            cells: { item: UI.recordButton(f.item_name || "Item", `FB-${f.id}`), location: this.esc(f.location_name || "—"),
+              quantity: this.esc(this.quantity(qty, f.uom)), saving: UI.wholeMoney(saving), status: this.forwardStatus(f),
+              actions: '<button type="button" class="btn btn-sm" data-row-open>Open</button>' } };
+        }),
       });
       table = UI.bindTable(wrap, { onOpen: (key, opener) => {
         const row = rows.find((f) => String(f.id) === key);
@@ -1375,6 +1389,7 @@ const RequisitionsView = {
       ["Needed by", UI.date(r.need_by)],
       ["Deliver to", this.esc(place || "—")],
       ["Requested by", owner !== requestedBy ? this.esc(requestedBy) : ""],
+      ["Purpose", UI.documentText(this.splitReason(r.description || r.reason).spoken)],
     ];
   },
 

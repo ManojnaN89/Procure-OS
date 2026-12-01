@@ -12,7 +12,7 @@ const SetupView = {
   },
 
   async render(container, params = {}) {
-    container.innerHTML = '<div class="page-header"><h1>Go-live</h1></div><div class="u-stack" data-go-live></div>';
+    container.innerHTML = ConfigUI.header("Go-live") + '<div class="u-stack" data-go-live></div>';
     const host = container.querySelector("[data-go-live]");
     const canRead = Auth.can("admin.users", "admin.rules", "admin.settings", "audit.view");
     const canLoad = Auth.can("company.cutover");
@@ -35,17 +35,19 @@ const SetupView = {
       if (!host.isConnected) return;
       const current = state.value;
       const ready = checklist.value;
-      host.innerHTML = this.companyCard(state, ready)
-        + this.checklistCard(checklist, params.checks)
-        + (current?.state === "cutover" || imports.value?.length || report
-          ? this.cutoverCard(imports, report, current?.state === "cutover" && canLoad) : "");
+      const area = ready?.areas.find((entry) => entry.code === params.area) || null;
+      host.innerHTML = (ready?.areas.length ? this.steps(ready, area) : "") +
+        `<div class="control-columns"><div class="u-stack">${this.checklistCard(checklist, params.checks, area)}${
+          current?.state === "cutover" || imports.value?.length || report
+          ? this.cutoverCard(imports, report, current?.state === "cutover" && canLoad) : ""
+        }</div><aside>${this.companyCard(state, ready)}</aside></div>`;
       host.querySelectorAll(".suite-table-scroll").forEach((table) => UI.bindTable(table));
       const filters = host.querySelector("[data-readiness-filter]");
       if (filters) UI.bindFilters(filters, { onChange: ({ checks }) => {
         params.checks = checks;
         Router.rememberFilters({ checks: checks || null });
         const list = host.querySelector("[data-readiness-table]");
-        list.innerHTML = this.checklistTable(ready, checks);
+        list.innerHTML = this.checklistTable(ready, checks, area);
         UI.bindTable(list);
       } });
       const refreshButton = host.querySelector("[data-readiness-refresh]");
@@ -85,6 +87,17 @@ const SetupView = {
       : UI.errorState({ title: title + " unavailable", text: result.reason?.detail, compact: true });
   },
 
+  steps(data, selected) {
+    const active = data.areas.findIndex((area) => selected ? area === selected : !area.ok);
+    return UI.stageStrip({ label: "Company setup", stages: data.areas.map((area, index) => ({
+      name: area.title,
+      state: index === active ? (area.blocked ? "blocked" : "current") : area.ok ? "done" : "todo",
+      current: index === active,
+      meta: area.ok ? "Complete" : area.blocked ? "Needs attention" : "Review",
+      href: `#/configuration/go-live?area=${encodeURIComponent(area.code)}`,
+    })) });
+  },
+
   companyCard(result, readiness) {
     const data = result.value;
     if (!data) return UI.card({ title: "Company state", body: this.readError(result, "Company state") });
@@ -106,16 +119,17 @@ const SetupView = {
     });
   },
 
-  checklistCard(result, selected = "") {
+  checklistCard(result, selected = "", area = null) {
     const data = result.value;
     if (!data) return UI.card({ title: "Readiness checklist", body: result.reason ? this.readError(result, "Readiness checklist")
       : '<span class="cell-muted">For administrators and auditors.</span>' });
     const { done, areas, blockers, warnings } = data.counts;
     return UI.card({
-      title: "Readiness checklist",
+      title: area ? escapeHtml(area.title) : "Readiness checklist",
       sub: escapeHtml(data.profile.name),
-      actions: '<button type="button" class="btn btn-sm" data-readiness-refresh>Check again</button>',
-      body: `<div class="u-stack">${UI.kpiStrip([
+      actions: (area ? '<a class="btn btn-sm" href="#/configuration/go-live">All steps</a> ' : "") +
+        '<button type="button" class="btn btn-sm" data-readiness-refresh>Check again</button>',
+      body: `<div class="u-stack">${UI.kpiRow([
         { label: "Completed", value: `${done} / ${areas}` }, { label: "Blockers", value: blockers },
         { label: "Warnings", value: warnings }, { label: "Status", value: data.ready ? "Ready" : "Not ready" },
       ], "Readiness")}
@@ -123,12 +137,12 @@ const SetupView = {
           label: "Show", name: "checks", value: selected,
           options: [["", "All checks"], ["blockers", "Blockers"], ["warnings", "Warnings"], ["done", "Completed"]],
         })}</form>
-        <div data-readiness-table>${this.checklistTable(data, selected)}</div></div>`,
+        <div data-readiness-table>${this.checklistTable(data, selected, area)}</div></div>`,
     });
   },
 
-  checklistTable(data, selected) {
-    const checks = data.areas.flatMap((area) => area.checks.map((check) => ({ ...check, area: area.title })));
+  checklistTable(data, selected, area) {
+    const checks = (area ? [area] : data.areas).flatMap((area) => area.checks.map((check) => ({ ...check, area: area.title })));
     const state = (check) => check.ok ? "done" : check.severity === "blocker" ? "blockers" : "warnings";
     return UI.dataTable({
       label: "Readiness checks", empty: "No checks match", minWidth: 590,
@@ -142,7 +156,8 @@ const SetupView = {
             check: UI.tableText(check.title), area: UI.tableText(check.area),
             status: check.ok ? UI.pill("Done", "done")
               : check.severity === "blocker" ? UI.pill("Blocker", "blocked") : UI.pill("Warning", "waiting"),
-            detail: UI.whyDrawer(check.problems.length ? `<ul>${check.problems.map((problem) => `<li>${escapeHtml(UI.displayText(problem))}</li>`).join("")}</ul>` : ""),
+            detail: check.problems.length ? `<details><summary>${plural(check.problems.length, "finding")}</summary>
+              <ul>${check.problems.map((problem) => `<li>${escapeHtml(UI.displayText(problem))}</li>`).join("")}</ul></details>` : "—",
             actions: link && !check.ok ? `<a class="btn btn-sm" aria-label="Fix ${escapeHtml(check.title)}" href="${escapeHtml(link)}">Fix</a>` : "",
           },
         };

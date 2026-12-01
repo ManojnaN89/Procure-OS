@@ -4,7 +4,6 @@ into approval; issue at production start takes the reservation with it; cancelli
 repeat check know about all of it. Worked on the main demo company, Apex Pumps."""
 
 import csv
-import shutil
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -16,7 +15,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import text
 from sqlalchemy.orm import Session
-from stock_check_support import confirm_all
+from stock_check_support import confirm_all, copy_demo_with_login_domain
 
 from p2p.approvals import workflow
 from p2p.formulas.calendar import business_today
@@ -62,13 +61,8 @@ def apex_company(folder: Path, *, separate_logins: bool = False) -> Iterator[Ape
     dataset = APEX
     domain = "apexpumps.example"
     if separate_logins:
-        # The control database identifies staff by email across tenants.
         dataset = folder / "apex-dataset"
-        shutil.copytree(demo.ensure_dataset(APEX, profile), dataset)
-        people = dataset / "master" / "user.csv"
-        copied = people.read_text(encoding="utf-8-sig")
-        domain = f"{slug}.apexpumps.example"
-        people.write_text(copied.replace("@apexpumps.example", f"@{domain}"), encoding="utf-8")
+        domain = copy_demo_with_login_domain(profile, APEX, dataset, slug)
     try:
         demo.reset_company(profile, dataset, credentials=None, slug=slug)
         with Session(routing.engine_for(slug)) as session:

@@ -138,19 +138,21 @@ const ConfigurationApprovalsView = (() => {
       ], current.map((row) => ({
         band: esc(band(row)), scope: esc(scopeName(data, row)), chain: esc(chainText(row)), from: esc(UI.date(row.effective_from)),
         actions: button("rule", "Change", row.id, false, `Change rule for ${band(row)}`),
-      })), "No rules in force") + F.history(table("Versions and changes", [
+      })), "No rules in force");
+      panel.querySelector("[data-approval-history]").innerHTML = F.history(table("Versions and changes", [
         ["version", "Version"], ["band", "Value band", true], ["scope", "Applies to"], ["chain", "Approvers"],
         ["dates", "From"], ["actor", "Changed by"], ["when", "Changed on"], ["reason", "Reason"], ["actions", ""],
       ], history, "No versions"));
     };
-    panel.innerHTML = UI.card({ title: "Approval rules", actions: button("add", "Add rule", "", true),
+    panel.innerHTML = `<div class="control-columns"><div>${UI.card({ title: "Rules in force", actions: button("add", "Add rule", "", true),
       body: `<form data-approval-filter class="btn-row">${UI.filterSelect({ label: "Document", name: "document",
-        options: docOptions(data), value: state.document })}</form><div data-approval-rows></div>` }) +
-      UI.card({ title: "Rule precedence", actions: button("precedence", "Change"),
+        options: docOptions(data), value: state.document })}</form><div data-approval-rows></div>` })}</div>
+      <aside class="u-stack">${UI.card({ title: "Rule precedence", actions: button("precedence", "Change"),
         body: `<p>${esc(data.precedence.map((key) => dimensions[key]).join(" → ") || "Precedence needs attention")}</p>${
           data.precedenceHistory === null ? F.historyUnavailable() : F.changes(data.precedenceHistory,
-            (row) => row.new_value?.value?.split(">").map((key) => dimensions[key]).filter(Boolean).join(" → "))}` }) +
-      (data.problems.length ? UI.callout("warning", "Rules need attention", `<ul>${data.problems.map((problem) => `<li>${esc(UI.displayText(problem))}</li>`).join("")}</ul>`) : "");
+            (row) => row.new_value?.value?.split(">").map((key) => dimensions[key]).filter(Boolean).join(" → "))}` })}
+        ${UI.card({ title: "History", body: '<div data-approval-history></div>' })}
+      </aside></div>` + (data.problems.length ? UI.callout("warning", "Rules need attention", `<ul>${data.problems.map((problem) => `<li>${esc(UI.displayText(problem))}</li>`).join("")}</ul>`) : "");
     const filter = panel.querySelector("[data-approval-filter]");
     UI.bindFilters(filter, { onChange: ({ document }) => { state.document = document; renderRows(); } });
     renderRows();
@@ -356,7 +358,7 @@ const ConfigurationApprovalsView = (() => {
 
   async function render(container) {
     if (!Auth.can("admin.rules")) { container.innerHTML = UI.noAccess({ what: "approval configuration" }); return; }
-    container.innerHTML = `<div class="page-header"><h1>Approvals</h1></div><div data-config-approvals>${UI.tabs("config-approval-tabs", [
+    container.innerHTML = ConfigUI.header("Approval rules") + `<div data-config-approvals>${UI.tabs("config-approval-tabs", [
       ["rules", "Approval rules"], ["approvers", "Approvers"], ["tester", "Test approvals"], ["tables", "Decision tables"],
     ].map(([key, label]) => ({ key, label, html: `<div data-approval-panel="${key}">${UI.skeletonRows(3, `Loading ${label.toLowerCase()}`)}</div>` })), "rules")}</div>`;
     const host = container.querySelector("[data-config-approvals]");

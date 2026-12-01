@@ -8,17 +8,17 @@
 
 /* Design tokens: the one place for colour, type, spacing, radius and shadow. See docs/ui-guide.md.
    A quiet working look: Geist, a light side menu, white cards with hairline borders on a cool slate workspace, 14 px
-   text (nothing under 12), one teal for commitments, four status tones, teal for the shell assistant. Light and dark. */
+   text (nothing under 12), one teal for commitments, four status tones, violet for AI content. Light and dark. */
 :root {
   color-scheme: light;
 
   /* ---------- Neutrals (cool slate) ---------- */
   --c-white: #FFFFFF;
   --c-gray-25: #F7F9FB;
-  --c-gray-50: #F1F4F7;
+  --c-gray-50: #F4F6F8;
   --c-gray-100: #EDF2F5;
-  --c-gray-200: #D5DFE6;
-  --c-gray-300: #BDCBD5;
+  --c-gray-200: #E3E8EE;
+  --c-gray-300: #CBD5DE;
   --c-gray-400: #8293A0;
   --c-gray-500: #516374;
   --c-gray-600: #405363;
@@ -58,10 +58,13 @@
   --color-on-primary: #FFFFFF;
   --color-focus: #0F6F6B;
   --color-on-status: #FFFFFF;
-  --color-toast: #263A49;
+  --color-toast: #182733;
   --color-toast-success: #0F5A31;
   --color-toast-danger: #9B1C14;
   --color-on-toast: #FFFFFF;
+  --color-toast-check: #79C69D;
+  --color-toast-alert: #F08A80;
+  --color-toast-link: #8FE0D6;
   --color-chart-1: #0F6F6B;
   --color-chart-2: #2F64A8;
   --color-chart-3: #427244;
@@ -84,11 +87,21 @@
   --status-paid-bg: #1A6B3A;     --status-paid-fg: #FFFFFF;     --status-paid-dot: #FFFFFF;
   --status-rejected-bg: #FAE5E2; --status-rejected-fg: #A1261E; --status-rejected-dot: #B8322A;
 
-  /* A calculated figure's "Why?" panel, and the one AI suggestion on a screen */
-  --color-ai: #6A4FC0;
-  --color-ai-soft: #F1EDFA;
-  --color-ai-border: #CFC4EE;
-  --color-ai-text: #563BA3;
+  /* AI insights and recommendations */
+  --color-ai: #5B4BB7;
+  --color-ai-soft: #F6F4FE;
+  --color-ai-border: #DCD6F8;
+  --color-ai-text: #3F3296;
+  --color-ai-group: var(--color-ai-soft);
+  --color-ai-group-border: var(--color-ai-border);
+  --color-ai-card: var(--color-surface);
+  --color-on-ai: #FFFFFF;
+
+  --kpi-teal-bg: #E8F4F2; --kpi-teal-fg: #2E5B58;
+  --kpi-amber-bg: #FBF1DC; --kpi-amber-fg: #6E4B00;
+  --kpi-blue-bg: #E7EEF9; --kpi-blue-fg: #24497A;
+  --kpi-red-bg: #FAE5E2; --kpi-red-fg: #8A2620;
+  --kpi-violet-bg: #EEEAFB; --kpi-violet-fg: var(--color-ai-text);
 
   /* ---------- Type: Inter if the machine has it, else the system sans ---------- */
   --font-sans: "Geist", "Segoe UI", system-ui, -apple-system, Roboto, Arial, sans-serif;
@@ -104,8 +117,8 @@
   --weight-medium: 500;
   --weight-semibold: 600;
   /* The named steps of the scale (DESIGN.md headline-xl down to label-sm) */
-  --type-h1: 30px;   --type-h1-line: 36px;
-  --type-h2: 17px;   --type-h2-line: 23px;
+  --type-h1: 28px;   --type-h1-line: 36px;
+  --type-h2: 18px;   --type-h2-line: 23px;
   --type-h3: 14px; --type-h3-line: 20px;
   --type-body: 14px; --type-body-line: 21px;
   --type-small: 12.5px; --type-small-line: 18px;
@@ -125,7 +138,7 @@
 
   /* ---------- Radius, shadow (crisp borders, not theatre) ---------- */
   --radius-sm: 4px;
-  --radius-md: 7px;
+  --radius-md: 8px;
   --radius-lg: 8px;
   --radius-xl: 10px;
   --radius-pill: 999px;
@@ -147,7 +160,7 @@
   --sidebar-bg: #F8FAFC;
   --sidebar-bg-hover: #EFF4F7;
   --sidebar-bg-active: #E5F3F1;
-  --sidebar-border: #D5DFE6;
+  --sidebar-border: var(--color-border);
   --sidebar-fg: #405363;
   --sidebar-fg-muted: #516374;
   --sidebar-fg-strong: #182733;
@@ -194,39 +207,39 @@
 :root[data-theme="dark"] {
   color-scheme: dark;
 
-  --c-white: #1C252F;
-  --c-gray-25: #232E3A;
-  --c-gray-50: #141B23;
-  --c-gray-100: #18212B;
-  --c-gray-200: #303E4B;
+  --c-white: #1B2833;
+  --c-gray-25: #233442;
+  --c-gray-50: #121B23;
+  --c-gray-100: #17222C;
+  --c-gray-200: #2A3A48;
   --c-gray-300: #536273;
   --c-gray-400: #78899B;
-  --c-gray-500: #A9B7C5;
+  --c-gray-500: #9FB4C0;
   --c-gray-600: #C1CCD6;
   --c-gray-700: #D7DFE6;
-  --c-gray-900: #E6EBEF;
+  --c-gray-900: #E4EDF2;
 
-  --c-brand: #68CFC1;
-  --c-brand-hover: #85DDD0;
-  --c-brand-press: #59BFAF;
+  --c-brand: #3FB6AC;
+  --c-brand-hover: #58C8BE;
+  --c-brand-press: #45BEB4;
   --c-brand-soft: #1B3B3D;
-  --c-brand-text: #91DED3;
+  --c-brand-text: #77D8CD;
 
   --color-surface-muted: var(--c-gray-25);
-  --color-surface-raised: #283543;
-  --color-surface-panel: #222E3A;
-  --color-hover: #293746;
+  --color-surface-raised: var(--c-gray-25);
+  --color-surface-panel: var(--color-surface);
+  --color-hover: var(--color-surface-raised);
   --color-selected: #213F45;
   --color-selected-hover: #26494F;
   --color-input-border: #8294A5;
   --color-on-primary: #102726;
-  --color-focus: #8ADFD4;
+  --color-focus: #3FB6AC;
   --color-on-status: #15242C;
   --color-toast: #334455;
   --color-toast-success: #224635;
   --color-toast-danger: #512F36;
   --color-on-toast: #E6EBEF;
-  --color-chart-1: #68CFC1;
+  --color-chart-1: var(--color-primary);
   --color-chart-2: #8BB8EE;
   --color-chart-3: #94CA9D;
   --color-chart-4: #E4B36A;
@@ -234,7 +247,7 @@
   --color-chart-grid: #405060;
 
   --color-success: #79C69D; --color-success-soft: #20392E; --color-success-text: #A1DAB7;
-  --color-warning: #E4B36A; --color-warning-soft: #3C3123; --color-warning-text: #F0C887;
+  --color-warning: #E7B24E; --color-warning-soft: #3A2E14; --color-warning-text: #F0C887;
   --color-danger: #EA9698;  --color-danger-soft: #422A31;  --color-danger-text: #F4ADB0;
   --color-info: #8BB8EE;    --color-info-soft: #253950;    --color-info-text: #AECDF0;
 
@@ -247,10 +260,20 @@
   --status-paid-bg: #2A4A3C; --status-paid-fg: #B5E4C6; --status-paid-dot: #94CA9D;
   --status-rejected-bg: var(--color-danger-soft); --status-rejected-fg: var(--color-danger-text); --status-rejected-dot: var(--color-danger);
 
-  --color-ai: #A48BF0;
-  --color-ai-soft: #272040;
-  --color-ai-border: #473A78;
-  --color-ai-text: #BBA6F6;
+  --color-ai: #ABA0F2;
+  --color-ai-soft: #2A2647;
+  --color-ai-border: #4B426C;
+  --color-ai-text: #C9C1F7;
+  --color-ai-group: #201E36;
+  --color-ai-group-border: #3B3566;
+  --color-ai-card: #233442;
+  --color-on-ai: #1A1633;
+
+  --kpi-teal-bg: #1B3533; --kpi-teal-fg: #8FD9CF;
+  --kpi-amber-bg: #3A2E14; --kpi-amber-fg: #E7B24E;
+  --kpi-blue-bg: #1C2B42; --kpi-blue-fg: #8DB4EA;
+  --kpi-red-bg: #3E2020; --kpi-red-fg: #F08A80;
+  --kpi-violet-bg: #2A2647; --kpi-violet-fg: var(--color-ai);
 
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
   --shadow-md: 0 1px 3px rgba(0, 0, 0, 0.45), 0 1px 2px -1px rgba(0, 0, 0, 0.4);
@@ -260,6 +283,6 @@
   --suite-scrim: rgba(10, 15, 21, 0.64);
   --scrim-soft: rgba(10, 15, 21, 0.52);
   --scrim-dialog: rgba(10, 15, 21, 0.68);
-  --sidebar-bg: #19222C; --sidebar-bg-hover: var(--color-hover); --sidebar-bg-active: var(--color-selected); --sidebar-border: var(--color-border);
+  --sidebar-bg: var(--color-surface-sunken); --sidebar-bg-hover: var(--color-hover); --sidebar-bg-active: var(--color-selected); --sidebar-border: var(--color-border);
   --sidebar-fg: var(--color-text-secondary); --sidebar-fg-muted: var(--color-text-muted); --sidebar-fg-strong: var(--color-text); --sidebar-accent: var(--color-primary-text);
 }

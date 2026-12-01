@@ -35,7 +35,7 @@ const FloatingAssistant = {
   updateContext() {
     const record = Assistant.currentRecord();
     this.context.hidden = !record;
-    this.context.textContent = record || "";
+    this.context.innerHTML = UI.documentText(record);
   },
 
   open() {

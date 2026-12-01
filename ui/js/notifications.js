@@ -6,13 +6,13 @@ const SEVERITY_COLORS = {
 };
 
 const TYPE_LABELS = {
-  exception_flagged: "EXCEPTION",
-  vendor_risk: "HIGH RISK",
-  stale_requisition: "STUCK",
-  budget_overrun: "BUDGET",
-  contract_expiring: "CONTRACT",
-  autopilot_progress: "AUTOPILOT",
-  autopilot_stop: "AUTOPILOT HOLD",
+  exception_flagged: "Exception",
+  vendor_risk: "Supplier risk",
+  stale_requisition: "Request delayed",
+  budget_overrun: "Budget overrun",
+  contract_expiring: "Contract expiring",
+  autopilot_progress: "Autopilot",
+  autopilot_stop: "Autopilot hold",
 };
 
 const Notifications = {
@@ -28,16 +28,20 @@ const Notifications = {
     this.badge = document.getElementById("notificationDot");
     this.dropdown.innerHTML = `
       <div class="notif-dropdown-header">
-        <div class="btn-row" role="group" aria-label="Show notifications">
-          <button type="button" class="chip" data-notif-filter="unread">Unread</button>
-          <button type="button" class="chip" data-notif-filter="all">All</button>
-        </div>
+        <div class="notification-heading"><h2>Notifications</h2>
+          <button type="button" class="btn btn-ghost btn-sm" data-notif-mark-all>Mark all read</button></div>
+        ${UI.filterChips({ label: "Show notifications", items: [
+          { key: "all", label: "All", active: true }, { key: "unread", label: "Unread" },
+        ] })}
       </div>
-      <div id="notifRows"></div>
-      <a class="notif-dropdown-footer" href="#/notification-history" id="notifViewAllFooter">Notification history</a>`;
+      <div id="notifRows" aria-live="polite"></div>
+      <a class="notif-dropdown-footer" href="#/notification-history" id="notifViewAllFooter">All notifications</a>`;
+    this.dropdown.querySelectorAll("[data-filter-key]").forEach((button) => { button.dataset.notifFilter = button.dataset.filterKey; });
     this.bellBtn.addEventListener("click", () => this.toggleDropdown());
-    this.dropdown.querySelectorAll("[data-notif-filter]").forEach((button) => {
-      button.addEventListener("click", () => this.renderDropdown(button.dataset.notifFilter));
+    UI.bindFilterChips(this.dropdown, (key) => this.renderDropdown(key));
+    this.dropdown.querySelector("[data-notif-mark-all]").addEventListener("click", async (event) => {
+      await this.markAllRead(event.currentTarget);
+      if (this.dropdown.classList.contains("open")) this.renderDropdown(this.activeFilter);
     });
     document.addEventListener("click", (event) => {
       if (!this.dropdown.parentElement.contains(event.target)) this.closeDropdown();
@@ -81,12 +85,62 @@ const Notifications = {
           UI.toast(evt.message, evt.type === "autopilot_stop" ? "error" : "success", () => this.handleClick(evt));
         }
         this.notify(evt);
+        if (this.dropdown.classList.contains("open") && !this.markingAll) this.renderDropdown(this.activeFilter, { quiet: true });
       } catch { /* ignore malformed frames */ }
     });
   },
 
   colorFor(severity) { return Object.hasOwn(SEVERITY_COLORS, severity) ? SEVERITY_COLORS[severity] : "var(--color-text-muted)"; },
-  labelFor(type) { return Object.hasOwn(TYPE_LABELS, type) ? TYPE_LABELS[type] : String(type || "Notification").replace(/_/g, " ").toUpperCase(); },
+  labelFor(type) {
+    if (Object.hasOwn(TYPE_LABELS, type)) return TYPE_LABELS[type];
+    return String(type || "Notification").replace(/_/g, " ").replace(/^./, (letter) => letter.toUpperCase());
+  },
+
+  iconFor(n) {
+    const type = n.type || "";
+    if (type.startsWith("autopilot")) return "bolt";
+    if (type.includes("approv") || type.includes("decision")) return "clipboard-check";
+    const record = n.related_id || n.message?.match(UI.documentPattern())?.[0];
+    return UI.documentInfo(record)?.icon || "bell";
+  },
+
+  rowCopy(n) {
+    const detail = n.detail?.trim();
+    return `<span class="notification-message">${UI.documentText(n.message)}</span>
+      ${detail && detail !== n.message ? `<span class="notification-detail">${UI.documentText(detail)}</span>` : ""}`;
+  },
+
+  async markAllRead(button) {
+    if (this.markingAll) return;
+    this.markingAll = true;
+    button.disabled = true;
+    const label = button.textContent;
+    button.textContent = "Marking read…";
+    let updated = 0;
+    let failed = false;
+    try {
+      while (true) {
+        const rows = await API.listNotifications({ unread_only: true, unresolved_only: false, limit: 50 });
+        for (let at = 0; at < rows.length; at += 8) {
+          const results = await Promise.allSettled(rows.slice(at, at + 8).map((row) => API.markNotificationRead(row.id)));
+          const read = results.filter((result) => result.status === "fulfilled" && result.value?.read).length;
+          updated += read;
+          if (read !== results.length) throw new Error("Notification unread");
+        }
+        if (rows.length < 50) break;
+      }
+    } catch {
+      failed = true;
+    } finally {
+      this.markingAll = false;
+      button.disabled = false;
+      button.textContent = label;
+      void this.refreshUnreadCount();
+    }
+    UI.toast(failed ? "Some notifications could not be marked read. Try again." :
+      updated ? `${plural(updated, "notification")} marked read` : "All notifications are read",
+    failed ? "error" : "success");
+  },
 
   async refreshUnreadCount() {
     const seq = this.badgeRequest = (this.badgeRequest || 0) + 1;
@@ -109,7 +163,7 @@ const Notifications = {
     FloatingAssistant.close();
     this.dropdown.classList.add("open");
     this.bellBtn.setAttribute("aria-expanded", "true");
-    this.renderDropdown("unread");
+    this.renderDropdown("all");
   },
 
   closeDropdown() {
@@ -118,7 +172,8 @@ const Notifications = {
     this.bellBtn.setAttribute("aria-expanded", "false");
   },
 
-  async renderDropdown(filter) {
+  async renderDropdown(filter = "all", { quiet = false } = {}) {
+    this.activeFilter = filter;
     const request = this.dropdownRequest = (this.dropdownRequest || 0) + 1;
     const unread = filter === "unread";
     const list = this.dropdown.querySelector("#notifRows");
@@ -127,35 +182,25 @@ const Notifications = {
       button.classList.toggle("is-on", selected);
       button.setAttribute("aria-pressed", String(selected));
     });
-    list.innerHTML = UI.loadingState(2, "Loading notifications?");
+    if (!quiet) list.innerHTML = UI.loadingState(2, "Loading notifications");
     let rows;
     try {
-      rows = await API.listNotifications({ unread_only: unread, unresolved_only: unread, limit: 20 });
+      rows = await API.listNotifications({ unread_only: unread, unresolved_only: unread, limit: 12 });
     } catch {
       if (request === this.dropdownRequest) list.innerHTML = UI.errorState({ title: "Notifications could not load" });
       return;
     }
     if (request !== this.dropdownRequest) return;
     list.innerHTML = rows.length ? rows.map((n) => `
-      <button type="button" class="notif-row" data-id="${escapeHtml(n.id)}" style="border-left-color:${this.colorFor(n.severity)}">
-        <span class="notif-row-top">
-          <span class="notif-row-type" style="color:${this.colorFor(n.severity)}">${escapeHtml(this.labelFor(n.type))}</span>
-          <span class="notif-row-time">${escapeHtml(topbarWhen(n.created_at))}</span>
-        </span>
-        <span class="notif-row-msg">${escapeHtml(n.message)}</span>
-        ${n.related_id ? `<span class="cell-muted">${escapeHtml(n.related_id)}</span>` : ""}
+      <button type="button" class="notif-row${!n.read && !n.resolved ? " is-unread" : ""}" data-id="${escapeHtml(n.id)}">
+        <i class="ti ti-${this.iconFor(n)} notification-icon" aria-hidden="true"></i>
+        <span class="notification-copy">${this.rowCopy(n)}</span>
+        <span class="notif-row-time">${escapeHtml(topbarWhen(n.created_at))}${!n.read && !n.resolved ? '<span class="sr-only">, unread</span>' : ""}</span>
       </button>`).join("") : UI.emptyState({ title: unread ? "No unread notifications" : "No notifications yet", compact: true });
 
     list.querySelectorAll(".notif-row").forEach((row, index) => {
       row.addEventListener("click", () => this.handleClick(rows[index]));
     });
-
-    // Reading a page of notifications leaves any unread notifications outside that page in the count.
-    const unseen = rows.filter((n) => !n.read && !n.resolved);
-    if (unseen.length) {
-      await Promise.allSettled(unseen.map((n) => API.markNotificationRead(n.id)));
-      this.refreshUnreadCount();
-    }
   },
 
   /**
@@ -174,8 +219,8 @@ const Notifications = {
     if (typeof FloatingAssistant !== "undefined") FloatingAssistant.close();
     if (typeof TrailDrawer !== "undefined") TrailDrawer.close();
 
+    if (!n.read && n.id != null) void API.markNotificationRead(n.id).then(() => this.refreshUnreadCount()).catch(() => {});
     if (n.link?.startsWith("#/track/")) {
-      if (!n.read) void API.markNotificationRead(n.id).then(() => this.refreshUnreadCount()).catch(() => {});
       InteractiveElements.navigateTo(n.link);
       return;
     }
@@ -183,6 +228,11 @@ const Notifications = {
     if (typeof FocusMode !== "undefined" && FocusMode.active) {
       const { text, agent } = this._focusModePrompt(n);
       Conversation.send(text, { agent });
+      return;
+    }
+
+    if (n.link?.startsWith("#/") && !Router.resolve(n.link).restricted) {
+      InteractiveElements.navigateTo(n.link);
       return;
     }
 

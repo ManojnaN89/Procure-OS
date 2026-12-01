@@ -64,9 +64,10 @@ const Nav = {
     ] },
     { key: "approvals", label: "Approvals", icon: "checks", roles: ["approver", "plant_head", "purchase_manager", "director"], tabs: [
       ["decisions", "Approval Inbox"],
-      ["exceptions", "Exceptions"],
+      ["exceptions", "Exceptions", "exceptions", { inSidebar: false }],
       ["automated-report", "Automated Purchasing Report", "automated-report", { roles: ["purchase_manager"], needs: "po.approve" }],
     ] },
+    { key: "exceptions", label: "Exceptions", icon: "alert-circle", tabs: [["exceptions", "Exceptions"]] },
     { key: "procurement-overview", label: "Procurement Overview", icon: "radar-2", roles: ["plant_head", "director"], tabs: [
       ["procurement-overview", "Procurement Overview"],
       ["stock", "Plant Stock", "plant-stock", { roles: ["plant_head"], needs: "plant_operations.view" }],
@@ -107,24 +108,25 @@ const Nav = {
     ] },
     { key: "configuration", label: "Configuration", icon: "settings", tabs: [
       ["company", "Company", "configuration-company"],
-      ["people-roles", "People & Roles", "configuration-people"],
-      ["approvals", "Approvals", "configuration-approvals"],
-      ["buying-rules", "Buying Rules", "configuration-buying"],
+      ["people-roles", "Users and roles", "configuration-people"],
+      ["approvals", "Approval rules", "configuration-approvals"],
+      ["buying-rules", "Buying rules", "configuration-buying"],
       ["policies", "Policies", "configuration-policies"],
       ["automation", "Automation", "configuration-automation"],
-      ["ai-models", "AI Models", "configuration-ai-models"],
+      ["ai-models", "AI models", "configuration-ai-models"],
+      ["email", "Email", "configuration-email", { needs: "admin.settings" }],
       ["go-live", "Go-live", "configuration-go-live"],
       ["help", "Help Centre"],
     ] },
     { key: "integrations", label: "Integrations", icon: "plug", roles: ["admin"], tabs: [
       ["erp", "ERP", "erp", { section: "onboarding", sections: [
-        ["onboarding", "Onboarding"], ["integrations", "Connection and sync"], ["master-data", "ERP master data"],
+        ["onboarding", "Onboarding"], ["integrations", "Integrations"], ["master-data", "ERP master data"],
       ] }], ...MASTER_TABS,
     ] },
     { key: "audit-jobs", label: "Audit & Jobs", icon: "history", tabs: [
-      ["audit", "Audit", "audit", { needs: "audit.view" }],
-      ["failed-jobs", "Failed Jobs", "exceptions", { needs: "audit.view", kinds: ["job_failed"] }],
-      ["trail", "AI Activity", "trail", { needs: "audit.view" }],
+      ["audit", "Audit log", "audit", { needs: "audit.view" }],
+      ["failed-jobs", "Background jobs", "exceptions", { needs: "audit.view", kinds: ["job_failed"] }],
+      ["trail", "AI activity", "trail", { needs: "audit.view" }],
       ["rule-decisions", "Rule decisions", "audit-rule-decisions"],
       ["model-calls", "Model calls", "audit-model-calls"],
       ["agent-runs", "Agent runs", "audit-agent-runs"],
@@ -239,16 +241,18 @@ const Nav = {
       const link = document.createElement("a");
       link.className = "nav-item";
       link.dataset.route = menu.key;
-      link.href = this.href(menu.key, menu.tabs[0]);
+      const approvalExceptions = menu.key === "exceptions" && this.visible.some((area) => area.key === "approvals");
+      link.href = approvalExceptions ? "#/approvals/exceptions" : this.href(menu.key, menu.tabs[0]);
       link.innerHTML = `<i class="ti ti-${menu.icon}" aria-hidden="true"></i><span>${escapeHtml(menu.label)}</span>`;
-      if (menu.tabs.length < 2) return link;
+      const sidebarTabs = menu.tabs.filter((tab) => tab.inSidebar !== false);
+      if (sidebarTabs.length < 2 && menu.tabs[0] === sidebarTabs[0]) return link;
       const group = document.createElement("div");
       group.className = "suite-nav-area";
       const sub = document.createElement("div");
       sub.className = "suite-nav-sub";
       sub.id = `nav-${menu.key}`;
       sub.hidden = !this.expanded.has(menu.key);
-      sub.innerHTML = menu.tabs.filter((tab) => tab.inSidebar !== false).map((tab) =>
+      sub.innerHTML = sidebarTabs.map((tab) =>
         `<a class="nav-item" href="${this.href(menu.key, tab)}" data-nav-tab="${tab.key}"><span${tab.term ? ` data-label="${tab.term}"` : ""}>${escapeHtml(tab.label)}</span><span class="nav-count" hidden></span></a>`).join("");
       const toggle = document.createElement("button");
       toggle.type = "button";
@@ -289,6 +293,7 @@ const Nav = {
   },
 
   reveal(key) {
+    if (key === "approvals" && Router.context?.tab?.key === "exceptions") key = "exceptions";
     if (key && this.activeArea !== key) this.openArea(key, true);
     this.activeArea = key;
     document.querySelectorAll("#navList .nav-item[data-route]").forEach((item) => {
@@ -317,9 +322,12 @@ const Nav = {
     if (host.hidden) return;
     const matchesTitle = (label) => label.trim().toLowerCase() === pageTitle.trim().toLowerCase();
     const samePage = menu.key === active.key || menu.label === active.label || matchesTitle(menu.label);
-    const base = samePage
-      ? '<span>Workspace</span>'
-      : `<a href="${this.href(menu.key, menu.tabs[0])}">${escapeHtml(menu.label)}</a>`;
+    if (samePage || menu.key === "approvals" && active.key === "exceptions") {
+      host.hidden = true;
+      host.replaceChildren();
+      return;
+    }
+    const base = `<a href="${this.href(menu.key, menu.tabs[0])}">${escapeHtml(menu.label)}</a>`;
     const parent = Router.context?.id && !samePage && !matchesTitle(active.label)
       ? `<i class="ti ti-chevron-right" aria-hidden="true"></i><a href="${this.href(menu.key, active)}"${active.term ? ` data-label="${active.term}"` : ""}>${escapeHtml(active.label)}</a>` : "";
     host.innerHTML = base + parent;

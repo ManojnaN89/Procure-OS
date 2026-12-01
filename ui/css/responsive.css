@@ -36,8 +36,11 @@
   .page-header h1 { font-size: var(--text-xl); }
   .page-header p { font-size: var(--text-base); }
   .page-header-row { gap: var(--space-3); }
-  .page-header:not(.page-header-row):has(> .page-actions) { grid-template-columns: minmax(0, 1fr); }
-  .page-header:not(.page-header-row):has(> .page-actions) > .page-actions { grid-column: 1; grid-row: auto; margin-top: var(--space-3); }
+  .page-header:not(.page-header-row, .dash-header):has(> .page-actions) { grid-template-columns: minmax(0, 1fr); }
+  .page-header:not(.page-header-row, .dash-header):has(> .page-actions) > .page-actions,
+  .page-header:not(.page-header-row, .dash-header):has(> :is(.page-context, .back-link) + h1) > .page-actions {
+    grid-column: 1; grid-row: auto; margin-top: var(--space-3);
+  }
   .stat-grid, .two-col, .card-grid { grid-template-columns: 1fr !important; }
   .stage-row { grid-template-columns: repeat(2, 1fr); }
   #operationalStrip { flex-wrap: wrap; gap: 8px 14px !important; }

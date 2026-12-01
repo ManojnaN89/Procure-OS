@@ -18,11 +18,18 @@ const TrackView = {
 
   async render(container, { id, view } = {}) {
     if (!id) {
-      container.innerHTML = `<div class="page-header page-header-row"><h1>Track</h1></div>
-        <form class="card" data-track-search>
-          <div class="card-body form-grid"><label>Document number<input name="number" required></label></div>
-          ${UI.formActions({ primary: '<button class="btn btn-primary" type="submit">Find document</button>' })}
-        </form>`;
+      const recent = this.recent();
+      const search = `<form class="table-toolbar" data-track-search>
+        <label class="table-search"><span class="sr-only">Document number</span>
+          <input type="search" name="number" placeholder="Document number" required></label>
+        <button class="btn btn-primary" type="submit">Find document</button></form>`;
+      container.innerHTML = UI.pageHeader({ title: "Track", actions: search }) + UI.card({
+        title: "Recent documents",
+        body: recent.length ? `<ul class="u-plain-list">${recent.map((number) =>
+          `<li>${UI.documentNumber(number, { href: this.href(number) })}</li>`).join("")}</ul>`
+          : UI.emptyState({ title: "No recent documents", text: "Enter a document number to see its status and what happens next.",
+            icon: "ti-route", compact: true }),
+      });
       const form = container.querySelector("[data-track-search]");
       form.addEventListener("submit", (event) => {
         event.preventDefault();
@@ -48,6 +55,7 @@ const TrackView = {
       return;
     }
     if (Router.turn !== turn) return;
+    this.recent(result.no || result.document || no);
     container.innerHTML = documentOnly ? this.document(result, trail) : this.chain(result);
     this.bindItems(container);
     const list = container.querySelector("[data-track-table]");
@@ -68,8 +76,21 @@ const TrackView = {
         amount: item.amount_restricted ? "Restricted" : item.amount == null ? "" : UI.money(item.amount, true),
         items: this.itemTable((item.quantities || []).map((line) => ({ ...line, description: line.item }))),
         insight: this.insight(result, item.no), activity: this.activity(result, item.no),
-        facets: [["Date", UI.date(item.date)]] }, opener);
+        facets: [["Date", UI.date(item.date)], ["Quantity", !item.quantities?.length && item.qty != null
+          ? escapeHtml(formatQty(item.qty)) : ""]] }, opener);
     } });
+  },
+
+  recent(number) {
+    const { tenant, user_id: user } = Auth.me || {};
+    if (!tenant || user == null) return [];
+    const key = `procureos_track_recent:${tenant}:${user}`;
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(key) || "[]");
+      const numbers = Array.isArray(saved) ? saved.filter((entry) => typeof entry === "string") : [];
+      if (number) sessionStorage.setItem(key, JSON.stringify([number, ...numbers.filter((entry) => entry !== number)].slice(0, 5)));
+      return numbers.slice(0, 5);
+    } catch { return []; }
   },
 
   load(no, documentOnly = false) {
@@ -103,19 +124,15 @@ const TrackView = {
 
   chain(data) {
     const columns = [
-      { key: "step", label: "Step", width: 132 }, { key: "document", label: "Document", width: 188 },
-      { key: "date", label: "Date", width: 104 }, { key: "status", label: "Status", width: 120 },
-      { key: "qty", label: "Quantity", numeric: true }, { key: "amount", label: "Amount", width: 115, numeric: true },
-      { key: "owner", label: "Owner", width: 125 },
+      { key: "step", label: "Step" }, { key: "document", label: "Document" },
+      { key: "date", label: "Date" }, { key: "status", label: "Status" },
     ];
     let key = 0;
     const rows = data.stages.flatMap((stage) => [
       ...stage.items.map((item) => ({
         key: key++, values: { date: item.date, status: item.status, qty: item.qty, amount: item.amount_restricted ? "" : item.amount },
         cells: { step: UI.tableText(stage.title), document: UI.recordButton(item.no),
-          date: UI.tableText(UI.date(item.date)), status: this.status(item.status),
-          qty: this.quantityCell(item), amount: UI.tableText(item.amount_restricted ? "Restricted" : UI.wholeMoney(item.amount), "num"),
-          owner: UI.tableText(item.who || "—") },
+          date: UI.tableText(UI.date(item.date)), status: this.status(item.status) },
       })),
       ...(stage.restricted ? [{ key: "restricted-" + stage.title, cells: { step: UI.tableText(stage.title), document: "Restricted" } }] : []),
     ]);
@@ -127,16 +144,43 @@ const TrackView = {
     const releases = (data.releases || []).map((release) => UI.callout("info", "Scheduled dispatch",
         `${UI.documentNumber(release.no, { href: this.href(release.no, true) })} · ${escapeHtml(release.supplier)} · ${UI.dateTime(release.available_at)}`)).join("");
     const records = UI.card({ title: "Linked records", body: `<div data-track-table>${UI.dataTable({
-        label: "Linked records", columns, rows, minWidth: 865, open: true, empty: "No linked records",
+        label: "Linked records", columns, rows, open: true, empty: "No linked records",
       })}</div>` });
-    return header + this.layout(records + this.lineGroups(data.line_groups || []),
+    return header + this.progress(data) + this.layout(records + this.lineGroups(data.line_groups || []),
       releases + this.insight(data, data.document) + this.activityCard(data));
   },
 
-  quantityCell(item) {
-    const quantities = item.quantities?.map(({ item, qty, uom }) =>
-      [item, [formatQty(qty), UI.unit(uom)].filter(Boolean).join(" ")].filter(Boolean).join(" ")) || [];
-    return UI.tableText(quantities.length ? quantities.join(" · ") : formatQty(item.qty), "num");
+  progress(data) {
+    const stages = data.stages;
+    if (!stages.length) return "";
+    const blocked = new Set(["held", "rejected", "blocked", "failed", "change_asked", "change_requested"]);
+    const waiting = new Set(["pending", "waiting", "draft", "awaiting_approval", "pending_approval", "awaiting_acknowledgement"]);
+    const attention = stages.findIndex(({ items }) => items.some(({ status }) => blocked.has(status) || waiting.has(status)));
+    const latest = stages.findLastIndex(({ items }) => items.length);
+    const active = attention >= 0 ? attention : latest;
+    const steps = stages.map(({ title, items, restricted }, index) => {
+      const item = items.find(({ status }) => blocked.has(status) || waiting.has(status)) || items.at(-1);
+      const when = item?.date ? UI.date(item.date) : "";
+      return {
+        name: this.stageName(title),
+        meta: !item && restricted ? "Restricted" : when,
+        state: !item ? "todo" : index === active && blocked.has(item.status) ? "blocked" : index === active ? "current" :
+          index < active ? "done" : "waiting",
+        current: index === active,
+        href: item?.href || "",
+      };
+    });
+    const current = active >= 0 ? stages[active] : null;
+    const currentItem = current?.items.find(({ status }) => blocked.has(status) || waiting.has(status)) || current?.items.at(-1);
+    const note = currentItem ? `${escapeHtml(current.title)} · ${UI.documentNumber(currentItem.no)} ${this.status(currentItem.status)}` : "";
+    return `<div style="overflow-x:auto">${UI.stageStrip({ stages: steps, label: "Document stages", note })}</div>`;
+  },
+
+  stageName(title) {
+    return { "Production orders": "ERP upload", "Material requests": "Stock check", "Purchase requests": "Request",
+      "Requisition Approval": "Approval", "Quotation requests": "Quotes", "Purchase orders": "Order",
+      "Acknowledgement": "Supplier confirms", "Goods receipts": "Receipt", "Invoices": "Invoice",
+      "Payments": "Payment" }[title] || title;
   },
 
   lineGroups(groups) {
@@ -176,15 +220,35 @@ const TrackView = {
   },
 
   activity(chain, no) {
-    return (chain.activity || []).filter((row) => row.no === no).map((row) => ({
-      title: this.actionWords(row.decision?.action || row.action),
+    return (chain.activity || []).filter((row) => !no || row.no === no).map((row) => ({
+      title: this.actionWords(row.decision?.action || row.action, row.decision?.decision),
       date: row.at, detail: row.actor_name || (row.actor?.includes(":") ? "System" : row.actor) || UI.actor(row),
     }));
   },
 
-  actionWords(value) {
-    const words = String(value || "Recorded").replace(/[._]/g, " ");
-    return words[0].toUpperCase() + words.slice(1);
+  actionWords(value, decision) {
+    const actions = {
+      "request.create": "Request created", "request.submit": "Request submitted", "request.version": "Request revised",
+      "request.approve": "Request approval checked", "request.approved": "Request approved",
+      "po.create": "Order created", "po.draft": "Order drafted", "po.issue": "Order issue checked",
+      "po.send": "Sent to supplier", "po.acknowledge": "Supplier confirmed", "po.revise": "Order revised",
+      "po.version_issued": "Order version issued",
+      "po.cancel": "Order cancelled", "autopilot.po_prepare": "Order prepared for dispatch",
+      "autopilot.decision": "Policy checked", "rfq.create": "Quotation request created",
+      "rfq.send": "Suppliers invited to quote", "rfq.award": "Supplier selected",
+      "grn.post": "Goods receipt posted", "invoice.match": "Invoice matched", "payment.record": "Payment recorded",
+    };
+    const label = actions[value] || Terms.plain(String(value || "recorded").replaceAll(".", "_"));
+    return decision === "stop" ? `${label} · Held` : label;
+  },
+
+  activityLines(events) {
+    return `<ol class="suite-timeline">${events.map(({ title, detail, date }) => {
+      const when = date && (/^\d{4}-\d{2}-\d{2}$/.test(date) ? UI.date(date) : UI.dateTime(date));
+      return `<li><div><strong>${UI.documentText(title)}</strong>
+        ${detail ? `<span class="cell-muted"> · ${escapeHtml(detail)}</span>` : ""}
+        ${when ? `<time class="cell-muted"> · ${escapeHtml(when)}</time>` : ""}</div></li>`;
+    }).join("")}</ol>`;
   },
 
   async previewData(no) {
@@ -251,22 +315,42 @@ const TrackView = {
     if (pending) return { owner: pending.who || record.who, nextStep: "Waiting for approval" };
     const latest = chain?.activity?.findLast((row) => row.no === record.no && row.decision)?.decision;
     if (latest?.decision === "stop") return { owner: latest.owner || record.who, nextStep: "Review the purchasing stop" };
-    return { owner: record.who, nextStep: "View document trail" };
+    const stage = chain?.stages?.find((entry) => entry.items.some((item) => item.no === record.no));
+    const kind = stage?.stage || record.kind || chain?.kind;
+    const next = record.status === "sent" ? (kind === "rfq" ? "Wait for supplier quotes" : "Wait for the supplier to confirm")
+      : this.nextFor(record.status) || this.nextFor(kind);
+    return { owner: record.who, nextStep: next || "Review linked records" };
+  },
+
+  nextFor(key) {
+    return {
+      acknowledged: "Receive goods against the order", awaiting_acknowledgement: "Wait for the supplier to confirm",
+      part_received: "Receive the outstanding items", blocked: "Review the reason for the hold",
+      awaiting_authorisation: "Authorise the invoice", awaiting_approval: "Review the approval",
+      waiting: "Check with the assigned owner", draft: "Review and submit the draft",
+      production_order: "Check material availability", material_request: "Review stock coverage",
+      request: "Follow up on sourcing", rfq: "Review supplier quotes", po: "Check order fulfilment",
+      goods_receipt: "Match the supplier invoice", invoice: "Review the payment status",
+      payment: "Review settlement", paid: "Payment complete", closed: "Document closed",
+    }[key];
   },
 
   insight(chain, no) {
     const latest = chain?.activity?.findLast((row) => row.no === no && row.decision?.reason);
-    return latest ? Why.render({
-      reasons: [latest.decision.reason, latest.actor_name || "Autopilot", UI.dateTime(latest.at)],
-      rule: latest.decision.policy_revision ? `Policy version ${latest.decision.policy_revision}` : "",
+    return latest ? UI.insight({
+      summary: latest.decision.reason,
+      details: UI.facts([
+        ["Triggered by", escapeHtml(latest.actor_name || "Autopilot")],
+        ["When", UI.dateTime(latest.at)],
+        ["Policy version", escapeHtml(latest.decision.policy_revision ?? "")],
+      ]),
     }) : "";
   },
 
   activityCard(chain, no) {
-    const activity = no ? this.activity(chain ?? {}, no) : chain?.activity;
-    if (!no && activity?.length) return AutopilotUI.flowActivity(activity);
+    const activity = this.activity(chain ?? {}, no);
     const body = chain == null ? UI.recordEmpty("Activity could not load.") : !activity?.length
-      ? UI.recordEmpty("No activity recorded.") : UI.timeline(activity);
+      ? UI.recordEmpty("No activity recorded.") : this.activityLines(activity);
     return UI.card({ title: "Activity", body });
   },
 

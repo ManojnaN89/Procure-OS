@@ -58,7 +58,9 @@ const AutopilotUI = (() => {
   }
 
   function done(row) {
-    return `<li><div class="ap-line">${recordLink(row.subject)}<strong>${esc(UI.wholeMoney(row.value))}</strong></div>
+    const at = row.at ? DashKit.dateTime(row.at).split(", ").at(-1) : "";
+    return `<li><div class="ap-line">${recordLink(row.subject)}${row.value != null ? `<strong>${esc(UI.wholeMoney(row.value))}</strong>` : ""}
+      ${at ? `<time class="ap-muted" datetime="${esc(row.at)}">${esc(at)}</time>` : ""}</div>
       <span class="ap-muted">${esc(actions[row.action] || words(row.action))}${row.action === "rfq.send" && row.value != null ? " · Estimate" : ""}</span></li>`;
   }
 
@@ -123,8 +125,9 @@ const AutopilotUI = (() => {
         if (!remaining(row)) return;
         button.disabled = true;
         status.textContent = "";
+        let result;
         try {
-          const result = await api.postJSON(`/api/purchase-orders/${encodeURIComponent(row.subject.ref)}/undo`,
+          result = await api.postJSON(`/api/purchase-orders/${encodeURIComponent(row.subject.ref)}/undo`,
             { version: row.subject.version, reason });
           if (!result.ok) throw new Error(typeof result.data?.detail === "string" ? result.data.detail : "Undo unavailable");
         } catch (error) {
@@ -132,6 +135,8 @@ const AutopilotUI = (() => {
           button.disabled = !remaining(row);
           return;
         }
+        const href = `#/purchase-orders/${encodeURIComponent(row.subject.ref)}`;
+        UI.actionToast({ number: row.subject.ref, outcome: "withdrawn", next: result.data?.next, href });
         if (panel.isConnected) await reload(`${row.subject.ref} withdrawn`);
       };
     });
@@ -139,20 +144,22 @@ const AutopilotUI = (() => {
   }
 
   /** Attach to a role dashboard. Pass its role, active plant and optional API client. */
-  function mountDashboard(host, { role, plant, api = API } = {}) {
+  function mountDashboard(host, { role, plant, api = API, onSummary } = {}) {
     if (!host.isConnected || !dashboardRoles.has(role) || host.querySelector(".ap-dashboard")) return;
     if (host.querySelector("[data-money-work-controls]") && Router.context?.params?.money_work) return;
     const after = host.querySelector('[data-buy-cell="work"], [data-money-card="work"]');
     if (!after) return;
     const panel = document.createElement("div");
     panel.className = "dash-slot ap-dashboard";
-    const slot = host.querySelector("[data-buyer-autopilot]");
+    const slot = host.querySelector("[data-buyer-autopilot], [data-approver-side]");
     if (slot) slot.appendChild(panel);
     else after.after(panel);
     const path = "/api/autopilot/dashboard" + (plant ? "?" + new URLSearchParams({ plant }) : "");
     const report = "#/automated-report" + (plant ? "?" + new URLSearchParams({ plant }) : "");
-    const link = `<div class="dash-list-foot"><a class="dash-text-link" href="${esc(report)}" aria-label="View all Autopilot activity">View all</a></div>`;
-    const paint = (body, context) => { panel.innerHTML = DashKit.section({ title: "Autopilot", body: body + link, context }); };
+    const link = `<div class="dash-list-foot"><a class="dash-text-link" href="${esc(report)}" aria-label="View all Autopilot activity">Open report</a></div>`;
+    const paint = (body, context) => { panel.innerHTML = DashKit.section({
+      title: role === "director" ? "Autopilot health" : "Autopilot today", body: body + link, context,
+    }); };
     async function load(message = "") {
       paint('<p class="dash-empty" role="status">Loading…</p>');
       try {
@@ -161,7 +168,12 @@ const AutopilotUI = (() => {
         const count = data.trial_po_count;
         const mode = data.mode === "off" ? "Autopilot is off"
           : data.mode === "trial" ? (count == null ? "Autopilot is in trial" : `Trial: would have issued ${plural(count, "PO")} today`) : "";
-        paint(`${message ? `<p class="dash-empty" role="status">${esc(message)}</p>` : ""}
+        onSummary?.(data, report);
+        const summary = role === "director" ? UI.statStrip([
+          { label: "Done today", value: data.done.count }, { label: "Going out soon", value: data.outgoing.count },
+          { label: "Held for a person", value: data.stopped.count },
+        ], "Autopilot status") : "";
+        paint(`${message ? `<p class="dash-empty" role="status">${UI.documentText(message)}</p>` : ""}${summary}
           <div class="ap-dashboard-lists">
             ${dashboardList("Done today", data.done, done)}
             ${dashboardList("Going out soon", data.outgoing, outgoing)}
@@ -172,7 +184,7 @@ const AutopilotUI = (() => {
         if (!panel.isConnected) return;
         if (error?.status === 403) panel.remove();
         else {
-          paint(`<p class="dash-empty" role="status">${message ? esc(message) + " · " : ""}Autopilot unavailable
+          paint(`<p class="dash-empty" role="status">${message ? UI.documentText(message) + " · " : ""}Autopilot could not load
             <button type="button" class="btn btn-sm" data-ap-retry>Retry</button></p>`);
           panel.querySelector("[data-ap-retry]").onclick = () => load(message);
         }

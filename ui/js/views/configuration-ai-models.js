@@ -1,6 +1,6 @@
 const AIModelsView = {
   base: "/api/setup/ai-models",
-  heading: '<header class="page-header"><h1>AI Models</h1></header>',
+  get heading() { return ConfigUI.header("AI models"); },
 
   async render(root) {
     root.innerHTML = this.heading + UI.loadingState(5, "Loading model settings…");
@@ -16,20 +16,21 @@ const AIModelsView = {
 
   draw(root, data) {
     const label = (provider) => data.providers.find((row) => row.id === provider)?.label || provider;
-    const modelName = (entry) => `${label(entry.provider)} · ${entry.model}`;
-    const providerRows = data.providers.map((provider) => ({
-      key: provider.id,
-      cells: {
-        provider: escapeHtml(provider.label),
-        key: escapeHtml(provider.key_set ? `Key set · ends in …${provider.key_suffix}`
-          : provider.development_key ? "Development key" : "Key absent"),
-        actions: `<button class="btn btn-sm" type="button" data-provider-edit="${provider.id}">
+    const modelName = (entry) => entry ? `${ConfigUI.modelName(entry.model)} · ${label(entry.provider)}` : "No model set";
+    const providers = data.providers.map((provider) => {
+      const configured = provider.key_set || provider.development_key;
+      const key = escapeHtml(provider.id);
+      const hint = provider.key_set ? `Key set · ends in …${provider.key_suffix}`
+        : provider.development_key ? "Development key" : "";
+      return `<section class="control-provider"><div class="page-header-row">
+        <h3>${escapeHtml(provider.label)}</h3><span data-provider-status="${key}">${UI.statusChip(configured ? "Configured" : "No key", configured ? "info" : "draft")}</span>
+        </div>${hint ? `<p class="cell-muted">${escapeHtml(hint)}</p>` : ""}
+        <div class="btn-row"><button class="btn btn-sm" type="button" data-provider-edit="${key}">
           ${provider.key_set ? "Manage key" : "Set key"}</button>
-          <button class="btn btn-sm" type="button" data-provider-test="${provider.id}"
-            ${provider.key_set || provider.development_key ? "" : "disabled"}>Test connection</button>
-          <span role="status" data-provider-result="${provider.id}"></span>`,
-      },
-    }));
+          <button class="btn btn-sm" type="button" data-provider-test="${key}"
+            ${configured ? "" : "disabled"}>Test connection</button></div>
+          <span role="status" data-provider-result="${key}"></span></section>`;
+    }).join("");
     const taskRows = data.tasks.map((task) => ({
       key: task.id,
       cells: {
@@ -38,25 +39,25 @@ const AIModelsView = {
             ${step.route.map((entry) => escapeHtml(modelName(entry))).join("<br>")}</p>`).join("")}</details>` : ""),
         primary: escapeHtml(modelName(task.route[0])),
         fallbacks: task.route.slice(1).map((entry) => escapeHtml(modelName(entry))).join("<br>") || "—",
-        actions: `<button class="btn btn-sm" type="button" data-task-edit="${task.id}">Change route</button>
+        actions: `<button class="btn btn-sm" type="button" popovertarget="model-actions-${escapeHtml(task.id)}"
+          aria-label="Actions for ${escapeHtml(task.label)}">Actions</button>
+          <div id="model-actions-${escapeHtml(task.id)}" popover class="suite-row-menu">
+          <button class="btn btn-sm" type="button" data-task-edit="${task.id}">Change route</button>
           <button class="btn btn-sm" type="button" data-task-reset="${task.id}" ${task.custom ? "" : "disabled"}>
-            Reset to default</button>`,
+            Reset to default</button></div>`,
       },
     }));
     root.innerHTML = `${this.heading}<div class="u-stack">
-      ${UI.card({ title: "Providers", body: UI.dataTable({
-        label: "AI providers", minWidth: 570, columns: [
-          { key: "provider", label: "Provider" }, { key: "key", label: "API key" }, { key: "actions", label: "Actions", width: 260 },
-        ], rows: providerRows,
-      }) })}
-      ${UI.card({ title: "Models per task", body: UI.dataTable({
-        label: "Model routes", minWidth: 830, columns: [
+      ${UI.card({ title: "Providers", body: `<div class="control-provider-grid">${providers}</div>` })}
+      ${UI.card({ title: "Model for each task", cls: "control-wrap-table", body: UI.dataTable({
+        label: "Model routes", minWidth: 655, columns: [
           { key: "task", label: "Task" }, { key: "primary", label: "First model" },
-          { key: "fallbacks", label: "Fallback models" }, { key: "actions", label: "Actions", width: 245 },
+          { key: "fallbacks", label: "Fallback models" }, { key: "actions", label: "Actions", width: 86, sort: false },
         ], rows: taskRows,
       }) })}
       <div data-ai-usage></div>
     </div>`;
+    root.querySelectorAll(".suite-table-scroll").forEach((table) => UI.bindTable(table));
     this.drawUsage(root, data.usage, label);
     for (const provider of data.providers) {
       const edit = root.querySelector(`[data-provider-edit="${provider.id}"]`);
@@ -66,7 +67,11 @@ const AIModelsView = {
     }
     for (const task of data.tasks) {
       const edit = root.querySelector(`[data-task-edit="${task.id}"]`);
-      edit.onclick = () => this.editRoute(root, edit, task, data.providers);
+      edit.onclick = () => {
+        const menu = edit.closest("[popover]");
+        menu.hidePopover();
+        this.editRoute(root, root.querySelector(`[popovertarget="${menu.id}"]`), task, data.providers);
+      };
       const reset = root.querySelector(`[data-task-reset="${task.id}"]`);
       reset.onclick = () => this.resetRoute(root, reset, task);
     }
@@ -80,14 +85,14 @@ const AIModelsView = {
       : usage.warning ? `AI has used at least ${usage.warning_at}% of this month's budget.` : "";
     root.querySelector("[data-ai-usage]").innerHTML = UI.card({ title: `Usage and budget · ${month}`,
       body: `<div class="u-stack">
-        ${UI.facts([["Spent", dollars(usage.spent_usd)],
-          ["Monthly budget", usage.budget_usd === null ? "No limit" : dollars(usage.budget_usd)]])}
+        ${UI.statStrip([{ label: "Spent", value: dollars(usage.spent_usd) },
+          { label: "Monthly budget", value: usage.budget_usd === null ? "No limit" : dollars(usage.budget_usd) }])}
         ${warning ? `<p role="status">${escapeHtml(warning)}</p>` : ""}
         <div><button class="btn btn-sm" type="button" data-budget-edit>Edit budget</button></div>
         ${UI.dataTable({ label: "Usage by provider and task", empty: "No model calls this month", minWidth: 490,
           columns: [
             { key: "provider", label: "Provider" }, { key: "task", label: "Task" },
-            { key: "calls", label: "Calls", align: "right" }, { key: "spend", label: "Cost", align: "right" },
+            { key: "calls", label: "Calls", numeric: true }, { key: "spend", label: "Cost (USD)", numeric: true },
           ],
           rows: usage.items.map((row, i) => ({
             key: i, cells: { provider: escapeHtml(label(row.provider)), task: escapeHtml(row.task),
@@ -96,6 +101,7 @@ const AIModelsView = {
         })}
       </div>`,
     });
+    UI.bindTable(root.querySelector("[data-ai-usage]"));
     const edit = root.querySelector("[data-budget-edit]");
     edit.onclick = () => ConfigUI.open(root, {
       title: "Monthly AI budget", opener: edit, requireReason: false, success: "Monthly AI budget saved",
@@ -127,7 +133,7 @@ const AIModelsView = {
       try {
         const response = await Auth.fetch(path, { method: "DELETE" });
         if (!response.ok) throw await API.failure(path, response);
-        UI.toast(`${provider.label} API key removed`, "success");
+        UI.toast(`${provider.label} API key removed`, "success", "#/configuration/ai-models");
         if (panel.isConnected) await this.render(root);
       } catch (error) {
         panel.querySelector("[data-config-error]").textContent = error.detail || "The key could not be removed. Try again.";
@@ -179,7 +185,7 @@ const AIModelsView = {
       const response = await Auth.fetch(path, { method: "DELETE" });
       if (!response.ok) throw await API.failure(path, response);
       const data = await response.json();
-      UI.toast("Default model route restored", "success");
+      UI.toast("Default model route restored", "success", "#/configuration/ai-models");
       if (button.isConnected) this.draw(root, data);
     } catch (error) {
       UI.toast(error.detail || "The route could not be reset. Try again.", "error");
@@ -190,11 +196,15 @@ const AIModelsView = {
 
   async testKey(root, button, provider, label) {
     const result = root.querySelector(`[data-provider-result="${provider.id}"]`);
+    const status = root.querySelector(`[data-provider-status="${provider.id}"]`);
     button.disabled = true;
     result.textContent = "Connecting…";
     try {
       const answer = await API.postJSON(`${this.base}/providers/${provider.id}/test`);
       result.textContent = answer.data.message || answer.data.detail || "The connection could not be tested.";
+      if (answer.ok && typeof answer.data.ok === "boolean") {
+        status.innerHTML = answer.data.ok ? UI.statusChip("Connected", "done") : UI.statusChip("Connection failed", "blocked");
+      }
       if (answer.data.ok && result.isConnected) {
         const data = await API.getJSON(this.base);
         if (result.isConnected) this.drawUsage(root, data.usage, label);

@@ -14,7 +14,7 @@ from p2p.formulas.calendar import IST, business_now
 from p2p.formulas.suppliers import LABELS
 from p2p.masters import documents_and_contracts, suppliers
 from p2p.orders.supplier_links import mask as mask_email
-from p2p.platform import audit, crypto, files, outbox, permissions, storage, tasks
+from p2p.platform import audit, crypto, files, notifications, outbox, permissions, storage, tasks
 from p2p.platform.sod import Actor, user
 from p2p.platform.supplier_portal_auth import PolicyVersion, PortalContext, PortalError, policy_for
 from p2p.suppliers import portal
@@ -137,20 +137,31 @@ def details(ctx: PortalContext) -> dict[str, Any]:
             params,
         ).mappings()
     )
-    contacts = [
-        {**row, "email": mask_email(row["email"]) if row["email"] else None}
-        for row in db.execute(
+    contacts = (
+        db.execute(
             text(
-                "select name, role, email, phone from supplier_contact "
+                "select id, name, role, email, phone from supplier_contact "
                 "where supplier_code = :s order by is_primary desc nulls last, id"
             ),
             params,
-        ).mappings()
-    ]
+        )
+        .mappings()
+        .all()
+    )
     return {
         "supplier_code": ctx.supplier,
         "name": name,
-        "contacts": contacts,
+        "company_name": notifications.company_name(db),
+        "contact_name": next((row["name"] for row in contacts if row["id"] == ctx.contact_id), None),
+        "contacts": [
+            {
+                "name": row["name"],
+                "role": row["role"],
+                "phone": row["phone"],
+                "email": mask_email(row["email"]) if row["email"] else None,
+            }
+            for row in contacts
+        ],
         "documents": docs,
         "bank": {
             "live_masked_account": _mask(live, ctx.policy_version) if live else None,

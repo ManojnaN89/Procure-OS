@@ -266,6 +266,13 @@ def test_supplier_profile_only_lists_own_contacts_with_masked_email(portal_world
     # Given distinct contact records for A and B and the portal memberships they use to sign in.
     make, _, sent = portal_world
     co = make()
+    co.db.execute(text("update company set short_name = 'Sample buying company'"))
+    co.db.execute(text(
+        "insert into company (code, legal_name, short_name) "
+        "select 'TEST', 'Sample buying company Ltd', 'Sample buying company' "
+        "where not exists (select 1 from company)"
+    ))
+    co.db.execute(text("update supplier_contact set name = 'Signed-in contact' where supplier_code = 'A'"))
     co.db.execute(text("""
         insert into supplier_contact (supplier_code, name, role, email, phone, is_primary)
         values ('A', 'Account desk', 'Accounts', 'accounts@sample.example', '555-0101', false),
@@ -276,9 +283,13 @@ def test_supplier_profile_only_lists_own_contacts_with_masked_email(portal_world
 
     # Then only A's contacts are returned to A, with the canonical email mask.
     profile = _get("/details", a)
+    assert profile["company_name"] == "Sample buying company"
+    assert profile["contact_name"] == "Signed-in contact"
     assert profile["contacts"][-1] == {
         "name": "Account desk", "role": "Accounts", "email": "a****@sample.example", "phone": "555-0101",
     }
     assert "accounts@sample.example" not in str(profile)
     assert "Foreign desk" not in str(profile) and "555-0102" not in str(profile)
-    assert _get("/details", b)["contacts"][-1]["email"] == "f****@sample.example"
+    other = _get("/details", b)
+    assert other["contact_name"] is None
+    assert other["contacts"][-1]["email"] == "f****@sample.example"

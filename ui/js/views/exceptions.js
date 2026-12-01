@@ -26,19 +26,18 @@ const ExceptionsView = {
     this.all = [];
     this.rows = [];
     this.tableBinding = null;
-    container.innerHTML = `
-      <div class="page-header page-header-row"><h1>${this.failedJobs ? "Failed jobs" : "Exceptions"}</h1>
-        ${this.approvalsPage ? UI.pageActions('<a class="btn" href="#/decisions">Approval Inbox</a>') : ""}</div>
+    container.innerHTML = ConfigUI.header(this.failedJobs ? "Background jobs" : "Exceptions",
+      this.approvalsPage ? '<a class="btn" href="#/decisions">Approval Inbox</a>' : "", this.failedJobs ? "Audit & jobs" : "") + `
+      <div data-exception-summary></div>
       ${this.approvalsPage ? `<div class="dash-kit" data-approval-exceptions>${UI.skeletonRows(2, "Loading decisions")}</div>` : ""}
-      <section class="card u-mt-3" id="excCard">
-        <div class="card-head"><div><h2 class="card-title">Open cases</h2><p class="card-sub" id="excSummary"></p></div>
-          <label class="field"><span class="sr-only">Search cases</span><input type="search" id="excSearch" placeholder="Search cases"></label>
+      <section class="u-mt-3" id="excCard" aria-label="${this.failedJobs ? "Jobs needing review" : "Open cases"}">
+        <div class="buying-list-tools" id="excFilters">
+          <div id="excKinds"></div>
+          <div class="table-toolbar"><label class="u-row"><input type="checkbox" id="excMine"${this.mine ? " checked" : ""}> Mine</label>
+            <label class="table-search"><span class="sr-only">Search cases</span><input type="search" id="excSearch" placeholder="Search cases"></label></div>
         </div>
-        <div class="card-body" id="excFilters">
-          <label class="u-row"><input type="checkbox" id="excMine"${this.mine ? " checked" : ""}> Mine</label>
-          <div id="excKinds" class="u-mt-2"></div>
-        </div>
-        <div id="excList">${UI.skeletonRows(6, "Loading exceptions")}</div>
+        <p class="sr-only" id="excSummary" role="status"></p>
+        <div id="excList" class="card u-mt-3 control-wrap-table">${UI.skeletonRows(6, "Loading exceptions")}</div>
       </section>`;
     const card = container.querySelector("#excCard");
     const search = card.querySelector("#excSearch");
@@ -58,6 +57,8 @@ const ExceptionsView = {
       this.kind = key;
       Router.rememberFilters({ kind: key || null });
       this.apply();
+      [...card.querySelectorAll("#excKinds [data-filter-key]")]
+        .find((button) => button.dataset.filterKey === key)?.focus();
     });
     if (this.approvalsPage) container.querySelector("[data-approval-exceptions]").onclick = (event) =>
       DashKit.preview(event, container, { onDecision: () => void this.load() });
@@ -112,11 +113,25 @@ const ExceptionsView = {
   apply() {
     const box = document.getElementById("excList");
     if (!box) return;
-    this.rows = this.all.filter((row) => (!this.kind || row.kind === this.kind) && (!this.mine || row.mine))
+    const scoped = this.mine ? this.all.filter((row) => row.mine) : this.all;
+    this.kindChips(scoped);
+    this.rows = scoped.filter((row) => !this.kind || row.kind === this.kind)
       .sort((a, b) => this.order(a, b));
     document.getElementById("excSummary").textContent = plural(this.rows.length, "case");
     box.innerHTML = this.table();
-    this.tableBinding = UI.bindTable(box, { onOpen: (key, opener) => this.preview(box.closest(".card"), this.rows[Number(key)], opener) });
+    const sections = [...box.querySelectorAll("[data-exception-group]")];
+    const bind = (root) => UI.bindTable(root, { onOpen: (key, opener) =>
+      this.preview(document.getElementById("excCard"), this.rows[Number(key)], opener) });
+    if (sections.length) {
+      const bindings = sections.map(bind);
+      this.tableBinding = { search: (query) => {
+        sections.forEach((section, index) => {
+          bindings[index].search(query);
+          section.hidden = !section.querySelector("tbody tr:not([hidden])");
+        });
+        box.querySelector("[data-exception-empty]").hidden = sections.some((section) => !section.hidden);
+      } };
+    } else this.tableBinding = bind(box);
     this.tableBinding.search(this.search || "");
   },
 
@@ -156,8 +171,30 @@ const ExceptionsView = {
   },
 
   tiles() {
+    const summary = document.querySelector("[data-exception-summary]");
+    if (this.failedJobs) {
+      const failed = this.all.filter((row) => !row.case?.job || row.case.job.status === "failed").length;
+      const queued = this.all.filter((row) => row.case?.job?.status === "queued").length;
+      summary.innerHTML = UI.kpiRow([
+        { label: "Failed", value: failed },
+        { label: "Queued for retry", value: queued },
+      ], "Job counts");
+    } else {
+      summary.innerHTML = UI.kpiRow([
+        { label: "Blocking work", value: this.all.filter((row) => this.severity(row) === "blocking").length, tone: "red",
+          sub: "Blocked or overdue" },
+        { label: "Waiting on a decision", value: this.all.filter((row) => this.severity(row) === "decision").length, tone: "amber",
+          sub: "Needs someone to act" },
+        { label: "Watch", value: this.all.filter((row) => this.severity(row) === "watch").length, tone: "blue",
+          sub: "Open cases to monitor" },
+        { label: "Assigned to you", value: this.all.filter((row) => row.mine).length, tone: "teal" },
+      ], "Exception counts");
+    }
+  },
+
+  kindChips(rows) {
     const counts = new Map();
-    for (const row of this.all) {
+    for (const row of rows) {
       const entry = counts.get(row.kind) || { label: row.kind_title, count: 0 };
       entry.count += 1;
       counts.set(row.kind, entry);
@@ -167,12 +204,23 @@ const ExceptionsView = {
       if (selected) counts.set(selected.key, { label: selected.title, count: 0 });
     }
     document.getElementById("excKinds").innerHTML = UI.filterChips({ label: "Case type", items: [
-      { key: "", label: "All types", count: this.all.length, active: !this.kind },
+      { key: "", label: "All", count: rows.length, active: !this.kind },
       ...[...counts].map(([key, entry]) => ({ key, ...entry, active: this.kind === key })),
     ] });
   },
 
+  severity(row) {
+    if (this.isOverdue(row) || ["invoice", "job_failed", "payment_failed", "held_stock", "need_at_risk", "late_supply"].includes(row.kind)) return "blocking";
+    if (this.isToday(row) || ["approval", "proposal", "invoice_authorise", "invoice_approve", "receipt_excess", "inspection",
+      "order", "stock_check_unconfirmed", "unordered", "tds_to_confirm", "return_outcome"].includes(row.kind)) return "decision";
+    return "watch";
+  },
+
   status(row) {
+    if (row.kind === "job_failed") {
+      const status = row.case?.job?.status || "failed";
+      return UI.statusChip(Terms.plain(status), status === "failed" ? "blocked" : "waiting");
+    }
     return this.isOverdue(row) ? UI.statusChip("Overdue", "blocked") :
       this.isToday(row) ? UI.statusChip("Due today", "waiting") : UI.statusChip("Open", "info");
   },
@@ -192,24 +240,34 @@ const ExceptionsView = {
 
   table() {
     const columns = [
-      { key: "case", label: "Case", width: 200 },
-      { key: "status", label: "Status", width: 94 },
+      { key: "case", label: this.failedJobs ? "Job" : "What is stuck" },
+      { key: "next", label: "Next step" },
       { key: "owner", label: "Owner" },
-      { key: "due", label: "Due", width: 102 },
+      { key: "age", label: "Age", width: 86, numeric: true },
       { key: "actions", label: "", sort: false, width: 118 },
     ];
     const rows = this.rows.map((row, index) => ({
       key: index,
-      values: { case: row.kind_title, due: this.dueDate(row) },
+      values: { case: row.reason || row.kind_title, age: row.age_days },
       cells: {
-        case: UI.recordButton(row.kind_title, row.ref),
-        status: this.status(row),
+        case: UI.recordButton(row.case?.job?.title || row.reason || row.kind_title, row.ref)
+          + `<div class="case-row-status">${this.status(row)}</div>`,
+        next: UI.tableText(UI.displayText(row.next_step) || "—"),
         owner: UI.tableText(this.owner(row)),
-        due: this.dueCell(row),
-        actions: '<button type="button" class="btn btn-sm btn-ghost" data-row-open>Review case</button>',
+        age: row.age_days == null ? "&mdash;" : UI.tableText(`${row.age_days} d`, "num"),
+        actions: `<button type="button" class="btn btn-sm" data-row-open>${this.failedJobs ? "Review job" : "Review case"}</button>`,
       },
     }));
-    return UI.dataTable({ label: "Open cases", columns, rows, minWidth: 610, open: true, empty: "No matching cases" });
+    const render = (label, entries) => UI.dataTable({ label, columns, rows: entries,
+      minWidth: 630, open: true, empty: this.failedJobs ? "No jobs need review" : "No matching cases" });
+    if (this.failedJobs || !rows.length) return render(this.failedJobs ? "Jobs needing review" : "Open cases", rows);
+    const groups = [["blocking", "Blocking work", "blocked"], ["decision", "Waiting on a decision", "waiting"], ["watch", "Watch", "info"]];
+    return groups.map(([key, label, tone]) => {
+      const entries = rows.filter((row) => this.severity(this.rows[row.key]) === key);
+      return entries.length ? `<section data-exception-group aria-label="${label}">
+        <div class="card-body">${UI.statusChip(`${label} · ${entries.length}`, tone)}</div>
+        ${render(label, entries)}</section>` : "";
+    }).join("") + `<div data-exception-empty hidden>${UI.emptyState({ title: "No matching cases", compact: true })}</div>`;
   },
 
   previewOptions(row, result) {
@@ -237,14 +295,15 @@ const ExceptionsView = {
       facets: [["Due", result?.due ? UI.date(result.due) : this.dueCell(row)],
         ["Open for", row.age_days == null ? "" : this.esc(plural(row.age_days, "working day"))]],
       ...(!isJob ? {
-        items: "", insight: UI.insight({ summary: DashKit.text(row.reason) }),
+        items: "", insight: row.kind === "ai_handover" ? UI.insight({ summary: DashKit.text(row.reason) }) : "",
         activity: [{ title: "Case opened", date: row.since, detail: row.kind_title },
           ...(result ? [{ title: result.status, detail: result.message }] : [])],
-      } : {}),
+      } : { activity: [{ title: "Job stopped", date: row.since, detail: row.reason }] }),
       body: (isJob ? UI.formSection("Job details", UI.facts([
         ["Status", this.esc(result?.status === "Queued" ? result.status : Terms.plain(job?.status || "failed"))],
         ["Attempts", this.esc(job?.attempts ?? "")],
-      ]) + UI.recordEmpty(result?.status === "Queued" ? result.message : row.reason)) : "") + '<div data-exc-form></div>',
+      ]) + UI.recordEmpty(result?.status === "Queued" ? result.message : row.reason))
+        : UI.formSection("Case details", UI.documentText(row.reason))) + '<div data-exc-form></div>',
       footer: actions ? UI.decisionBar({ actions, note: '<span class="u-danger exc-row-error" role="status"></span>' }) : "",
     };
   },

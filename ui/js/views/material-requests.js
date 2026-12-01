@@ -25,7 +25,7 @@ const MaterialRequestsView = {
     this.filter = "open";
     this.page = 1;
     container.innerHTML = `
-      ${this.record ? "" : '<div class="page-header page-header-row"><h1>Material Requests</h1><div class="page-actions" id="mrPageActions"></div></div>'}
+      ${this.record ? "" : '<div class="page-header page-header-row"><h1>Material requests</h1><div class="page-actions" id="mrPageActions"></div></div>'}
       <div id="mrAction"><div data-mr-form></div></div>
       <div id="mrNote"></div>
       <div id="mrList">${UI.loadingState(3, "Loading the material requests…")}</div>
@@ -89,19 +89,26 @@ const MaterialRequestsView = {
     }
     const open = this.requests.filter((row) => row.status === "open");
     const views = [
-      { key: "open", label: "Open", count: open.length, test: (row) => row.status === "open" },
-      { key: "short", label: "Short", count: open.filter((row) => this.shortLines(row)).length,
-        test: (row) => row.status === "open" && this.shortLines(row) > 0 },
-      { key: "ready", label: "Ready to issue", count: open.filter((row) => this.setAside(row)).length,
+      { key: "ready", label: "To issue", count: open.filter((row) => this.setAside(row)).length,
         test: (row) => row.status === "open" && this.setAside(row) },
-      { key: "closed", label: "Issued and cancelled", count: this.requests.length - open.length,
-        test: (row) => row.status !== "open" },
+      { key: "short", label: "Waiting for stock", count: open.filter((row) => !this.setAside(row) || this.shortLines(row)).length,
+        test: (row) => row.status === "open" && (!this.setAside(row) || this.shortLines(row) > 0) },
+      { key: "closed", label: "Issued", count: this.requests.filter((row) => row.status === "issued").length,
+        test: (row) => row.status === "issued" },
+      { key: "open", label: "Open", count: open.length, test: (row) => row.status === "open" },
       { key: "all", label: "All", count: this.requests.length, test: () => true },
     ];
-    list.innerHTML = '<div class="filter-bar">' + UI.filterChips({ label: "Request status",
+    list.innerHTML = '<div class="filter-bar c3-worklist-filters"><label class="table-search"><span class="sr-only">Search material requests</span>' +
+      '<input id="mrSearch" type="search" placeholder="Search requests or orders" autocomplete="off"></label>' + UI.filterChips({ label: "Request status",
       items: views.map((view) => ({ ...view, active: view.key === this.filter })),
     }) + '</div><div data-mr-results></div><div data-mr-preview></div>';
-    const draw = () => this.drawList(list, this.requests.filter(views.find((view) => view.key === this.filter).test));
+    let search = "";
+    const draw = () => {
+      const matches = views.find((view) => view.key === this.filter).test;
+      this.drawList(list, this.requests.filter((row) => matches(row) &&
+        (!search || [row.no, this.orderRef(row), this.orderLabel(row), row.department_name].some((value) => String(value || "").toLowerCase().includes(search)))));
+    };
+    UI.bindSearch(list.querySelector("#mrSearch"), (value) => { search = value.trim().toLowerCase(); this.page = 1; draw(); });
     UI.bindFilterChips(list, (key) => { this.filter = key; this.page = 1; draw(); });
     draw();
   },
@@ -116,6 +123,14 @@ const MaterialRequestsView = {
 
   canIssue(row) {
     return this.canManage && row.status === "open" && this.setAside(row);
+  },
+
+  workStatus(row) {
+    if (row.status === "issued") return UI.statusChip("Issued", "done");
+    if (row.status !== "open") return UI.statusChip(this.STATUS[row.status] || "Closed");
+    if (!this.setAside(row)) return UI.statusChip("Waiting for stock", "waiting");
+    if (this.shortLines(row) || row.at_risk) return UI.statusChip("Partly ready", "waiting");
+    return UI.statusChip("Ready to issue", "done");
   },
 
   orderRef(row) {
@@ -146,7 +161,7 @@ const MaterialRequestsView = {
     box.innerHTML = '<div data-mr-table>' + bulk + UI.dataTable({
       label: "Material requests", open: true, select: true, empty: "No material requests",
       columns: [
-        { key: "request", label: "Material request", width: 175 }, { key: "order", label: "Order" }, { key: "date", label: "Need by", width: 94 },
+        { key: "order", label: "Order and material request" }, { key: "date", label: "Need by" },
         { key: "short", label: "Short", width: 68, numeric: true }, { key: "covered", label: "Covered", width: 78, numeric: true },
         { key: "status", label: "Status", width: 120 }, { key: "actions", label: "", width: 68, sort: false },
       ],
@@ -159,12 +174,11 @@ const MaterialRequestsView = {
           key: row.no,
           values: { request: row.no, order: this.orderRef(row) || this.orderLabel(row), date: row.need_by, short, covered, status: row.status },
           cells: {
-            request: UI.recordButton(row.no),
-            order: UI.tableText(this.orderLabel(row)) + (this.orderRef(row) ? `${UI.documentNumber(this.orderRef(row))}` : ""),
+            order: UI.recordButton(this.orderLabel(row) === "—" ? "Material request" : this.orderLabel(row)) +
+              `<div class="cell-muted">${UI.documentNumber(row.no)}${this.orderRef(row) ? ` · ${UI.documentNumber(this.orderRef(row))}` : ""}</div>`,
             date: UI.date(row.need_by),
             short: this.esc(short), covered: this.esc(covered),
-            status: UI.statusChip(this.STATUS[row.status] || row.status, row.status === "issued" ? "done" : row.status === "open" ? "waiting" : "draft") +
-              (row.at_risk ? UI.statusChip("At risk", "waiting") : ""),
+            status: this.workStatus(row),
             actions: this.canIssue(row) ? '<button type="button" class="btn btn-sm" data-row-open data-mr-issue>Issue</button>' :
               `<span title="${this.esc(this.issueReason(row))}"><button type="button" class="btn btn-sm" disabled>Issue</button></span>`,
           },
@@ -200,8 +214,9 @@ const MaterialRequestsView = {
         const panel = UI.openPreview(host, {
           id: "mr-preview", title: this.orderLabel(row) === "—" ? "Material request" : this.orderLabel(row), number: row.no,
           href: "#/material-requests/" + encodeURIComponent(row.no),
-          facets: [["Need by", UI.date(row.need_by)], ["Order", UI.documentNumber(this.orderRef(row))]],
-          status: UI.statusChip(this.STATUS[row.status] || row.status, row.status === "issued" ? "done" : "waiting"),
+          facets: [["Need by", UI.date(row.need_by)], ["Order", UI.documentNumber(this.orderRef(row))],
+            [Labels.term("department"), this.esc(row.department_name || row.department || "")]],
+          status: this.workStatus(row),
           owner: "Store team", nextStep: this.statusLine(row, this.setAside(row)),
           items: this.recordItems(row, index, this.canManage),
           insight: RequisitionsView.insight(row, true), activity: this.recordActivity(row),
@@ -283,11 +298,11 @@ const MaterialRequestsView = {
   },
 
   card(r, i, canManage) {
-    const status = UI.pill(this.STATUS[r.status] || r.status, r.status === "issued" ? "done" : r.status === "open" ? "waiting" : "muted");
     const header = UI.objectHeader({
-      title: this.orderLabel(r) === "—" ? "Material request" : this.orderLabel(r), number: r.no, status,
+      title: this.orderLabel(r) === "—" ? "Material request" : this.orderLabel(r), number: r.no, status: this.workStatus(r),
       facets: [["Owner", "Store team"], ["Need by", UI.date(r.need_by)], ["Next step", this.statusLine(r, this.setAside(r))],
-        ["Order", this.orderRef(r) ? UI.documentNumber(this.orderRef(r)) : ""]],
+        ["Order", this.orderRef(r) ? UI.documentNumber(this.orderRef(r)) : ""],
+        [Labels.term("department"), this.esc(r.department_name || r.department || "")]],
       actions: this.recordActions(r, i, canManage),
     });
     return `${header}<div class="doc-layout req-object-layout">

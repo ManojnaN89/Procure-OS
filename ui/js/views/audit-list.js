@@ -25,8 +25,8 @@ const AuditList = {
       container.innerHTML = UI.noAccess({ what: title.toLowerCase() });
       return null;
     }
-    container.innerHTML = `<div class="page-header page-header-row"><h1>${escapeHtml(title)}</h1></div>
-      <div class="u-stack"><form class="form-grid" aria-label="Filters">${filters}</form>
+    container.innerHTML = ConfigUI.header(title, "", "AI activity") +
+      `<div class="u-stack"><form class="suite-filters suite-filter-fields" aria-label="Filters">${filters}</form>
         <div data-audit-results>${UI.skeletonRows(8, "Loading " + title.toLowerCase())}</div>
       </div>`;
     return { form: container.querySelector("form"), results: container.querySelector("[data-audit-results]") };

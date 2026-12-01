@@ -149,7 +149,13 @@ const ConfigurationPeople = (() => {
     if (!first) return;
     const panel = ConfigUI.open(root, {
       title: person.name, opener, onSaved: refresh,
-      fields: select("change", "Change", Object.entries(actions).map(([key, value]) => [key, value.label]), first)
+      status: UI.statusChip(person.active ? "Active" : "Inactive", person.active ? "done" : "draft"),
+      fields: UI.facts([
+        ["Work email", esc(person.email || "—")],
+        ["Roles", esc(person.roles.map((row) => roleLabel(row, data)).join(" · ") || "None assigned")],
+        ["Approval limits", esc(person.limits.map((row) => limitLabel(row, data)).join(" · ") || "None assigned")],
+        ["Deputy", esc(person.deputies?.map(deputyLabel).join(" · ") || "None assigned")],
+      ]) + select("change", "Change", Object.entries(actions).map(([key, value]) => [key, value.label]), first)
         + `<div class="u-stack" data-person-fields>${actions[first].fields}</div>`,
       submit: (values) => actions[values.change].submit(values),
     });
@@ -178,7 +184,7 @@ const ConfigurationPeople = (() => {
       return {
         key: person.user_id, values: { name: person.name, status, manager },
         cells: {
-          name: `<strong>${esc(person.name)}</strong>${contact ? `<br>${contact}` : ""}`,
+          name: (mayChange ? UI.recordButton(person.name) : `<strong>${esc(person.name)}</strong>`) + (contact ? `<br>${contact}` : ""),
           roles: UI.tableText(roles || "—"), limits: UI.tableText(limits || "—"),
           manager: UI.tableText(manager), deputies: UI.tableText(deputies || "—"),
           status: UI.statusChip(status, person.active ? "done" : "draft"),
@@ -262,14 +268,18 @@ const ConfigurationPeople = (() => {
             ${field("search", "Search people", `type="search" value="${esc(query)}"`)}
             ${select("login", "Login", [["", "All logins"], ["Active", "Active"], ["Inactive", "Inactive"]], login)}
           </form>
-          ${UI.dataTable({ label: "People", columns, rows, minWidth: 960, empty: "No people found" })}
+          ${UI.dataTable({ label: "Users and roles", columns, rows, open: true, minWidth: 830, empty: "No people found" })}
         </div>
       </section>
       ${historyBox(select("person_history", "Person", people.map((p) => [p.user_id, p.name]), historyFor))}
     </div>`;
     const searchForm = host.querySelector("[data-people-filter]");
     const tableHost = host.querySelector(".suite-table-scroll");
-    const table = UI.bindTable(tableHost);
+    const openPerson = (key, opener) => {
+      const person = people.find((row) => String(row.user_id) === key);
+      if (person) showPerson(host, opener, person, data, refresh);
+    };
+    const table = UI.bindTable(tableHost, { onOpen: openPerson });
     const filter = ({ search, login }) => {
       const query = search.trim().toLowerCase();
       for (const row of tableHost.querySelectorAll("tbody tr")) {
@@ -282,7 +292,7 @@ const ConfigurationPeople = (() => {
     filter({ search: query, login });
     host.querySelector("[data-add-person]").onclick = (event) => showAdd(host, event.currentTarget, data, refresh);
     for (const button of host.querySelectorAll("[data-config-change]")) {
-      button.onclick = () => showPerson(host, button, people.find((p) => String(p.user_id) === button.dataset.configChange), data, refresh);
+      button.onclick = () => openPerson(button.dataset.configChange, button);
     }
     const selector = host.querySelector('[name="person_history"]');
     const show = () => {
@@ -333,10 +343,10 @@ const ConfigurationPeople = (() => {
       root.innerHTML = UI.noAccess({ what: "People & Roles" });
       return;
     }
-    root.innerHTML = `<div class="page-header"><h1>People &amp; Roles</h1></div>${UI.tabs("configurationPeople", [
+    root.innerHTML = ConfigUI.header("Users and roles") + UI.tabs("configurationPeople", [
       { key: "people", label: "People", html: `<div data-configuration-people>${UI.loadingState(5, "Loading people…")}</div>` },
       { key: "roles", label: "Role permissions", html: `<div data-configuration-roles>${UI.loadingState(5, "Loading roles…")}</div>` },
-    ], "people")}`;
+    ], "people");
     const loadHistory = () => Auth.can("audit.view")
       ? API.getJSON(`${base}/changes?limit=500`).catch(() => null)
       : null;

@@ -310,7 +310,7 @@ const ItemsView = {
             <div id="itemSource"></div>
             </div>
         </div>
-        <div class="page-actions"><button class="btn" type="button" id="itemExport" disabled>Export page</button></div>
+        ${UI.pageActions('<a class="btn btn-primary" href="#/boms">Open bills of material</a>', '<button class="btn" type="button" id="itemExport" disabled>Export page</button>')}
       </div>
       <form class="filter-bar" style="align-items:end" aria-label="Item filters">
         <label class="field u-m-0">Search
@@ -422,7 +422,7 @@ const ItemsView = {
       id: "item-preview", title: Master.name(item.name, item.code, "Item"), number: item.code, status: Master.badge(item.make_or_buy),
       href: "#/items/" + encodeURIComponent(item.code),
       facets: [["Category", Master.esc(this.category(item))], ["On hand", this.measured(item.on_hand, item.base_uom)]],
-      items: this.itemFacts(item), body: this.planningCard(item),
+      items: this.stockSummary(item, this.plant) + this.itemFacts(item), body: this.planningCard(item),
       footer: this.hasBom(item) ? `<a class="btn" href="#/boms/${encodeURIComponent(item.code)}">Open bill of materials</a>` : "",
     }, { opener });
   },
@@ -509,6 +509,8 @@ const ItemsView = {
 
   page(item, plant) {
     const code = String(item.code || "");
+    const stockHref = plant && Auth.can("stock.view")
+      ? InventoryView.stockHref({ item_code: code, location_code: plant.code }, "stock") : "";
     return `<div class="page-header">
       ${Master.recordBack("#/items", "Items")}
       <div id="itemSource">${Master.sourceLine(item)}</div>
@@ -516,17 +518,29 @@ const ItemsView = {
       ${UI.objectHeader({
         title: Master.name(item.name, item.code, "Item"), number: code, status: Master.badge(item.make_or_buy),
         facets: [["Category", Master.esc(this.category(item))], ["Base unit", Master.dash(UI.unit(item.base_uom))],
-          ["Standard price", Master.money(item.standard_price, true)]],
+          ["HSN/SAC", Master.esc(item.hsn_sac || "")], ["GST rate", item.gst_rate == null ? "" : Master.pct(item.gst_rate)]],
+        actions: stockHref ? `<a class="btn btn-primary" href="${stockHref}">Open stock</a>` : "",
       })}
+      ${this.stockSummary(item, plant)}
       <div class="doc-layout">
         <div class="doc-main u-stack">
-          ${this.itemCard(item)}
-          ${String(item.make_or_buy || "").toLowerCase() === "make" ? this.bomCard(item) : ""}
+          ${String(item.make_or_buy || "").toLowerCase() === "make" || this.hasBom(item) ? this.bomCard(item) : ""}
+          <details class="card"><summary class="card-head">Item details</summary><div class="card-body">${this.itemFacts(item)}</div></details>
         </div>
         <div class="doc-side u-stack">
           ${this.stockCard(item, plant)}${this.ownedCard(item)}
         </div>
       </div>`;
+  },
+
+  stockSummary(item, plant) {
+    const unit = UI.unit(item.base_uom);
+    return UI.statStrip([
+      { label: "On hand", value: item.on_hand == null ? "—" : `${formatQty(item.on_hand)} ${unit}`.trim() },
+      { label: "Safety stock", value: item.safety_stock == null ? "—" : `${formatQty(item.safety_stock)} ${unit}`.trim() },
+      { label: "Lead time", value: item.lead_days == null ? "—" : plural(item.lead_days, "day") },
+      { label: "Standard price", value: Master.money(item.standard_price, true) },
+    ], plant?.name ? `Stock at ${plant.name}` : "Stock and planning");
   },
 
   /** The bill of materials in force today, level by level; a part that is made shows what it is made of. */
@@ -584,10 +598,6 @@ const ItemsView = {
     });
   },
 
-  itemCard(item) {
-    return UI.card({ title: "Item details", body: this.itemFacts(item) });
-  },
-
   itemFacts(item) {
     return UI.facts([
         ["Item code", `<span class="doc-no">${Master.esc(item.code || "")}</span>`],
@@ -602,16 +612,14 @@ const ItemsView = {
 
   /** Stock at the plant the rest of the screen reads: usable only, and said so. */
   stockCard(item, plant) {
-    const unit = item.base_uom || "";
     return UI.card({
       title: "Stock and planning",
       body: UI.facts([
-        ["Plant", Master.esc(plant?.name || plant?.code || "—")],
-        ["On hand (usable)", this.measured(item.on_hand, unit)],
-        ["Safety stock", this.measured(item.safety_stock, unit)],
+        [Labels.term("plant"), Master.esc(plant?.name || plant?.code || "—")],
         ...this.planningFacts(item),
       ]),
-      actions: Auth.can("stock.view", "replenishment.run") ? '<a class="btn btn-sm" href="#/inventory">Open stock</a>' : "",
+      actions: (!plant || !Auth.can("stock.view")) && Auth.can("stock.view", "replenishment.run") ?
+        '<a class="btn btn-sm" href="#/inventory">Open stock</a>' : "",
     });
   },
 };

@@ -164,7 +164,11 @@ def facts(db: Session, no: str, round_no: int, step_no: int, me: str | None) -> 
 def summary(db: Session, link: Link) -> dict[str, Any]:
     """What the page shows. Changes nothing."""
     _waiting(db, link)
-    return facts(db, link.request_no, link.round_no, link.step, workflow.org_code_of(db, link.user_id))
+    person = workflow.org_code_of(db, link.user_id)
+    return {
+        **facts(db, link.request_no, link.round_no, link.step, person),
+        "approver": workflow.name_of(db, person) if person else "",
+    }
 
 
 def send_code(db: Session, link: Link) -> str:

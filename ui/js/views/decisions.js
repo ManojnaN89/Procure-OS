@@ -6,8 +6,7 @@
    * facts its API sends and opens the record when the proposal carries a record number. Every row comes from
  * the shared personal approvals list.
  *
- * A13a kit: .page-header/.page-actions, .card, .pill, .doc-no, UI.pill/UI.why/UI.decisionBar/UI.emptyState/
- * UI.loadingState/UI.errorState. Tokens only: no one-off colours.
+ * The inbox and role dashboards open the same decision panel.
  */
 const DecisionsView = {
   esc(value) {
@@ -17,16 +16,12 @@ const DecisionsView = {
   items: [],
 
   selected: null,
-  detailSeq: 0, // only the last selection is allowed to paint the detail panel
-  record: null, // the record the panel is showing, when it has one
-  proposal: null, // the matching row of /api/admin/proposals, when there is one
 
   async render(container) {
     const turn = Router.turn;
     container.innerHTML = '<div class="page-header"><h1>Approval Inbox</h1></div><div id="decWrap">' +
       UI.skeletonRows(8, "Loading approval inbox") + "</div>";
     const wrap = container.querySelector("#decWrap");
-    this.detailSeq += 1;
     let data;
     try {
       data = await DashKit.approvals(API);
@@ -44,8 +39,8 @@ const DecisionsView = {
     const chips = this.filters();
     const views = this.readViews();
     const current = views.saved[views.last] ? views.last : "Mine";
-    const heading = `<span data-dec-heading>Assigned to me</span> <span class="nav-count" data-dec-total>${this.items.length}</span>`;
-    wrap.className = "suite-split";
+    const heading = `<span data-dec-heading>To approve</span> <span class="nav-count" data-dec-total>${this.items.length}</span>`;
+    wrap.className = "buying-approvals";
     wrap.innerHTML = `<section class="card suite-list suite-approval-list">
       <div class="card-head"><h2 class="card-title">${heading}</h2></div>
       <div class="suite-list-tools">${UI.filterChips({ label: "Filter approvals", items: chips })}
@@ -93,7 +88,7 @@ const DecisionsView = {
       const historical = state.filter === "decided";
       list.hidden = search.hidden = view.parentElement.hidden = save.closest("details").hidden = historical;
       history.hidden = !historical;
-      wrap.querySelector("[data-dec-heading]").textContent = historical ? "Decided by me" : "Assigned to me";
+      wrap.querySelector("[data-dec-heading]").textContent = historical ? "Decided by me" : "To approve";
       const total = wrap.querySelector("[data-dec-total]");
       total.hidden = historical;
       total.textContent = this.items.length;
@@ -147,18 +142,13 @@ const DecisionsView = {
       const action = event.target.closest("[data-inbox-action]");
       if (!action) return;
       this.select(action.closest("[data-row-key]").dataset.rowKey, action);
-      const panel = document.getElementById("decision-panel");
+      const panel = wrap.querySelector("#decision-panel");
       const type = this.selected?.kind;
       const stem = type === "award" ? "decAward" : type === "request_approval" ? "decReq" : "decPo";
-      const code = action.dataset.inboxAction === "Approve" && panel?.querySelector("#decPoCode");
-      if (code) code.focus();
-      else panel?.querySelector(`#${stem}${action.dataset.inboxAction}`)?.click();
-    });
-    wrap.addEventListener("keydown", (event) => {
-      if (event.key === "Escape" && !event.defaultPrevented && this.selected) {
-        const close = wrap.querySelector("#decision-panel [data-close-panel]");
-        if (close) { event.preventDefault(); close.click(); }
-      }
+      const intent = action.dataset.inboxAction;
+      const field = panel?.querySelector(intent === "Approve" ? "#decPoCode" : "#decPoReason");
+      if (field) field.focus();
+      else panel?.querySelector(`#${stem}${intent}`)?.click();
     });
     UI.bindFilterChips(wrap, (key) => {
       state = { filter: key, query: search.value.trim() };
@@ -192,11 +182,6 @@ const DecisionsView = {
       view.focus();
     };
     paint();
-    if (state.filter !== "decided" && matchMedia("(min-width: 1191px)").matches) {
-      const visible = [...list.querySelectorAll("tbody tr:not([hidden])")];
-      const first = visible.find((row) => this.items.some((item) => item.identity === row.dataset.rowKey && item.kind === "award")) || visible[0];
-      if (first) this.select(first.dataset.rowKey);
-    }
   },
 
   viewKey() {
@@ -344,14 +329,13 @@ const DecisionsView = {
 
   listHtml(rows, select) {
     const columns = [
-      { key: "type", label: "Type", width: 126 }, { key: "document", label: "Document" },
-      { key: "requester", label: "Requester", width: 145 }, { key: "amount", label: "Amount", numeric: true, width: 110 },
-      { key: "waiting", label: "Waiting", numeric: true, width: 63 }, { key: "due", label: "Due", width: 98 },
-      { key: "actions", label: "", sort: false, width: 76 },
+      { key: "document", label: "Decision" }, { key: "amount", label: "Amount", numeric: true, width: 125 },
+      { key: "waiting", label: "Waiting", numeric: true, width: 95 }, { key: "due", label: "Due", width: 120 },
+      { key: "actions", label: "", sort: false, width: 170 },
     ];
     const esc = this.esc;
     return UI.dataTable({
-      label: "Approval Inbox", columns, minWidth: 765, select, open: true,
+      label: "Approval Inbox", columns, minWidth: 640, select, open: true,
       empty: this.items.length ? "No matching decisions" : "No decisions waiting",
       emptyActions: this.items.length ? '<button type="button" class="btn btn-sm" data-clear-approvals>Clear filters</button>'
         : '<a class="btn btn-sm" href="#/my-work">My work</a>',
@@ -367,15 +351,18 @@ const DecisionsView = {
           key: item.identity, selectable: this.canBulk(item),
           values: { document: item.record, amount: item.value, waiting: item.age_days, due: due || "" },
           cells: {
-            type: `${UI.tableText(type)}<span class="suite-inbox-status">${UI.statusChip(status.label === "Waiting for you" ? "Waiting" : status.label, status.tone)}</span>`,
-            document: UI.recordButton(title, title !== item.record ? item.record : ""),
-            requester: UI.tableText(requester || "—"),
+            document: `${UI.recordButton(title, title !== item.record ? item.record : "")}
+              <div class="buying-approval-context">
+                ${UI.documentInfo(item.record) ? "" : esc(type)}
+                ${requester ? UI.documentText(requester) : ""}
+                ${UI.statusChip(status.label, status.tone)}
+              </div>`,
             amount: item.value == null ? "—" : `<span class="suite-money" title="${UI.money(item.value, true)}">${UI.wholeMoney(item.value)}</span>`,
             waiting: `<span title="${esc(this.ageWords(waiting))}">${esc(plural(waiting, "day"))}</span>`, due: UI.date(due),
-            actions: actionable ? `<span class="suite-inbox-actions">
-              <button type="button" class="icon-btn" data-inbox-action="Approve" aria-label="Approve ${esc(item.record)}" title="Approve"><i class="ti ti-check" aria-hidden="true"></i></button>
-              <button type="button" class="icon-btn" data-inbox-action="Reject" aria-label="Reject ${esc(item.record)}" title="Reject"><i class="ti ti-x" aria-hidden="true"></i></button>
-            </span>` : "",
+            actions: actionable ? `<span class="buying-approval-actions">
+              <button type="button" class="btn btn-sm btn-primary" data-inbox-action="Approve" aria-label="Approve ${esc(item.record)}">Approve</button>
+              <button type="button" class="btn btn-sm btn-danger" data-inbox-action="Reject" aria-label="Reject ${esc(item.record)}">Reject</button>
+            </span>` : '<button type="button" class="btn btn-sm" data-row-open>Open</button>',
           },
         };
       }),
@@ -433,12 +420,10 @@ const DecisionsView = {
   },
 
   clearDetail() {
-    this.detailSeq += 1;
     this.selected = null;
-    this.opener = null;
     this.table?.select(null);
     const box = document.getElementById("decDetail");
-    if (box) { box.hidden = true; box.replaceChildren(); }
+    box?.querySelector("#decision-panel [data-close-panel]")?.click();
   },
 
   open(host, item, opener, onDecision, onClose) {
@@ -447,14 +432,14 @@ const DecisionsView = {
     session.opener = opener;
     session.onDecision = onDecision;
     session.onPanelClose = onClose;
-    session.modal = true;
+    session.detailSeq = 0;
     session.drawDetail(host);
   },
 
   select(key, opener) {
+    this.clearDetail();
     this.selected = this.items.find((item) => item.identity === key) || null;
     if (!this.selected) return;
-    this.opener = opener;
     this.table?.select(key);
     if (this.selected.kind === "store_check") {
       if (!opener) { this.clearDetail(); return; }
@@ -463,9 +448,13 @@ const DecisionsView = {
       void StoreCheckView.openPreview(opener.closest("#decWrap"), item.record, opener, () => this.onDecision?.(item));
       return;
     }
-    this.drawDetail();
-    if (opener && matchMedia("(max-width: 1190px)").matches)
-      document.getElementById("decision-panel")?.scrollIntoView({ block: "start" });
+    this.open(document.getElementById("decDetail"), this.selected, opener, this.onDecision, () => {
+      this.selected = null;
+      this.table?.select(null);
+      if (!opener?.isConnected) queueMicrotask(() => {
+        document.querySelector("#decWrap [data-dec-table]:not([hidden]) [data-row-open]")?.focus();
+      });
+    });
   },
 
   /**
@@ -486,7 +475,7 @@ const DecisionsView = {
     return !!item?.proposal_id && item.kind !== "award";
   },
 
-  drawDetail(box = document.getElementById("decDetail")) {
+  drawDetail(box) {
     const item = this.selected;
     if (!box || !item) return;
     const seq = ++this.detailSeq;
@@ -523,7 +512,7 @@ const DecisionsView = {
     } catch {
       error = "Details unavailable";
     }
-    if (seq !== this.detailSeq || !box.isConnected || this.modal && !this.panel?.isConnected) return;
+    if (seq !== this.detailSeq || !box.isConnected || !this.panel?.isConnected) return;
     this.record = record;
     this.proposal = proposal;
     this.detailError = error;
@@ -559,7 +548,9 @@ const DecisionsView = {
     const link = this.decisionLink(item);
     const requester = this.requester(item, doc);
     const value = award?.value_total ?? (request ? doc?.amount : doc?.total) ?? item.value;
-    const step = doc?.approval?.steps?.find((row) => row.status === "pending");
+    const steps = doc?.approval?.steps || [];
+    const stepIndex = steps.findIndex((row) => row.status === "pending");
+    const step = steps[stepIndex];
     const owner = item.next?.next_owner || (!item.outcome && (step?.stand_in || step?.name || award?.delegate_name ||
       award?.approver_name || doc?.waiting_for || (invoice && InvoicesView.deciderOf(invoice)) ||
       run?.steps?.find((row) => !row.approved_at)?.name || item.owner || Auth.me?.display_name)) || "";
@@ -567,12 +558,12 @@ const DecisionsView = {
     let items = "";
     let insight = "";
     let footer = "";
-    let activity = (doc?.approval?.steps || []).filter((row) => row.acted_at)
+    let activity = steps.filter((row) => row.acted_at)
       .map((row) => ({ date: row.acted_at, title: this.statusWords(row.status), detail: row.stand_in || row.name }));
     if (approval) {
       items = request ? `<div data-req-items>${RequisitionsView.itemTable(doc, false, true)}</div>` : this.orderBody(doc);
       body += request ? this.requestBudget(doc) + RequisitionsView.relatedDocuments(doc) : "";
-      insight = request ? RequisitionsView.insight(doc) : this.orderWhy(doc);
+      insight = request ? RequisitionsView.insight(doc) : this.orderInsight(doc);
       if (request) activity = RequisitionsView.activityEvents(doc);
       if (!item.outcome) footer = request ? this.requestBar(doc) : this.orderBar(doc);
     } else if (award) {
@@ -618,7 +609,10 @@ const DecisionsView = {
         footer = ServicesView.confirmButton();
       } else body = "";
     }
-    if (!insight) insight = `<div data-decision-ai>${UI.insight({ summary: this.detailWords(item) || "No insight recorded." })}</div>`;
+    if (!insight) {
+      const summary = this.isProposal(item) ? this.proposal?.summary || item.what : this.detailWords(item);
+      insight = `<div data-decision-ai>${UI.insight({ summary: UI.displayText(summary || "No insight recorded.") })}</div>`;
+    }
     if (!activity.length && item.since) activity.push({ title: "Ready for decision", date: item.since, detail: requester });
     if (item.outcome) {
       activity.push({ title: item.outcome, detail: Auth.me?.display_name });
@@ -632,26 +626,22 @@ const DecisionsView = {
         ? PaymentsView.runNext(run?.status || "proposed", run ? PaymentsView.pendingApprover(run) : item.owner)
         : item.outcome ? "Track the outcome" : footer ? "Review decision" : "Open record"),
       facets: [
-        ["Requester", this.esc(requester)], ["Due", item.due || doc?.need_by ? UI.date(item.due || doc.need_by) : ""],
+        ["Requested by", UI.documentText(requester)],
+        ["Deliver to", doc?.ship_to || doc?.ship_to_name ? UI.placeText(doc.ship_to, doc.ship_to_name) : ""],
+        [request ? "Need by" : "Due", item.due || doc?.need_by ? UI.date(item.due || doc.need_by) : ""],
+        ["Approval step", !item.outcome && stepIndex >= 0 ? `${stepIndex + 1} of ${steps.length}` : ""],
       ],
       href: link, body: pending ? UI.skeletonRows(4, "Loading decision details") : body, footer,
       ...(pending ? {} : { items, insight, activity }),
     };
     const binding = { opener: this.opener, focus, onClose: () => {
-      if (this.modal) {
-        this.detailSeq += 1;
-        this.onPanelClose?.();
-      }
-      else this.clearDetail();
+      this.detailSeq += 1;
+      this.onPanelClose?.();
     } };
-    if (this.modal && !this.panel?.isConnected) {
+    if (!this.panel?.isConnected) {
       this.panel = UI.openPreview(box, options, binding);
-    } else if (this.modal) {
-      UI.refreshPanel(this.panel, options);
-      UI.bindPanel(this.panel, binding);
     } else {
-      box.innerHTML = UI.sidePanel(options);
-      this.panel = box.firstElementChild;
+      UI.refreshPanel(this.panel, options);
       UI.bindPanel(this.panel, binding);
     }
     const onDone = (outcome, result, fallback, { number = item.record, remove = true } = {}) => {
@@ -696,19 +686,6 @@ const DecisionsView = {
   awardActivity(item, rfq) {
     return RfqsView.activity(rfq).map((entry) => entry.title === "Award proposed"
       ? { ...entry, date: entry.date || item.since, detail: this.requester(item, rfq) } : entry);
-  },
-
-
-  awardActivity(item, rfq) {
-    const names = new Map((rfq.suppliers || []).map(({ code, name }) => [code, name]));
-    const entries = [
-      rfq.sent_at && { title: "RFQ sent", date: rfq.sent_at },
-      ...(rfq.quotes || []).filter((quote) => quote.received_on || quote.received_at).map((quote) => ({
-        title: `Quote from ${names.get(quote.supplier_code) || quote.supplier_code}`, date: quote.received_on || quote.received_at,
-      })).sort((a, b) => a.date.localeCompare(b.date)),
-      { title: "Award proposed", detail: this.requester(item, rfq), date: item.since },
-    ].filter(Boolean);
-    return entries;
   },
 
   awardBar() {
@@ -774,7 +751,6 @@ const DecisionsView = {
     return `${this.detailError ? UI.callout("warning", this.detailError, "") : ""}
       <dl class="cx-dl">${this.detailRow(item)}<dt>Waiting</dt><dd>${this.esc(this.ageWords(item.age_days))}</dd>
         ${item.due ? `<dt>Due</dt><dd>${UI.date(item.due)}</dd>` : ""}</dl>
-      ${this.isProposal(item) && item.what ? UI.whyDrawer(this.esc(UI.displayText(item.what))) : ""}
       ${this.proposalFacts(item)}${this.readOnlyLink(item)}`;
   },
 
@@ -856,7 +832,6 @@ const DecisionsView = {
     const r = this.record;
     const isRequest = item.kind === "request_approval";
     return UI.facts([
-      ["Needed by", isRequest && r.need_by ? UI.date(r.need_by) : ""],
       ["Supplier", isRequest ? "" : this.esc(r.supplier)],
       ["Request", !isRequest && r.request_no ? `<a class="doc-no" href="#/requisitions/${encodeURIComponent(r.request_no)}">${this.esc(r.request_no)}</a>` : ""],
       ["Quotation", !isRequest && r.rfq_no ? `<a class="doc-no" href="#/rfqs/${encodeURIComponent(r.rfq_no)}">${this.esc(r.rfq_no)}</a>` : ""],
@@ -896,7 +871,7 @@ const DecisionsView = {
       ])}`;
   },
 
-  orderWhy(po) {
+  orderInsight(po) {
     const a = po.approval || {};
     return Why.approval(a, {
       who: po.waiting_for || po.approver,
@@ -912,7 +887,7 @@ const DecisionsView = {
     const a = r.approval || {};
     if (!a.can_act) {
       return UI.decisionBar({
-        label: "Why you cannot act on this request",
+        label: "Request approval",
         note: `<strong>You cannot approve this request now.</strong> ${this.esc(a.decision || "It is not waiting for your approval.")}`,
       });
     }
@@ -920,22 +895,23 @@ const DecisionsView = {
       label: "Approve or send this request back",
       fields: `
         <div id="decReqReasonBox" hidden>
-          <label class="field">Reason (required to reject or return)
-            <textarea id="decReqReason" rows="2" placeholder="Why you reject it or what should change"></textarea></label>
+          <label class="field">Reason (required to send back or reject)
+            <textarea id="decReqReason" rows="2"></textarea></label>
           <button type="button" class="btn btn-sm" id="decReqConfirm">Confirm with reason</button>
         </div>
         <div id="decReqLessBox" hidden>
           <div class="cell-muted">Approve a smaller quantity. A quantity can go down, not up; a reason is needed.</div>
           ${(r.lines || []).filter((l) => l.status !== "cancelled").map((l) => `<label class="field">${this.esc(l.name)}
             <input type="number" class="dec-req-qty" data-line="${this.esc(l.line_no)}" min="0.0001" max="${this.esc(l.qty)}" step="any" value="${this.esc(l.qty)}"></label>`).join("")}
-          <label class="field">Reason for the smaller quantity<textarea id="decReqLessReason" rows="2" placeholder="Why the lower quantity"></textarea></label>
+          <label class="field">Reason for the smaller quantity<textarea id="decReqLessReason" rows="2"></textarea></label>
         </div>
         <div id="decReqNote" class="u-danger u-text-sm" role="alert"></div>`,
       actions: `
-        <button type="button" class="btn btn-danger" id="decReqReject"><i class="ti ti-x" aria-hidden="true"></i>Reject</button>
+        <button type="button" class="btn btn-primary" id="decReqApprove"><i class="ti ti-check" aria-hidden="true"></i>Approve request</button>
         <button type="button" class="btn" id="decReqReturn"><i class="ti ti-arrow-back-up" aria-hidden="true"></i>Send back</button>
+        <button type="button" class="btn btn-danger" id="decReqReject"><i class="ti ti-x" aria-hidden="true"></i>Reject</button>
         <button type="button" class="btn" id="decReqLess"><i class="ti ti-adjustments" aria-hidden="true"></i>Approve a lower quantity</button>
-        <button type="button" class="btn btn-primary" id="decReqApprove"><i class="ti ti-check" aria-hidden="true"></i>Approve request</button>`,
+        `,
     });
   },
 
@@ -943,14 +919,14 @@ const DecisionsView = {
     const a = po.approval || {};
     if (!a.can_act) {
       return UI.decisionBar({
-        label: "Why you cannot act on this order",
+        label: "Order approval",
         note: `<strong>You cannot approve this order now.</strong> ${this.esc(a.decision || (po.waiting_for ? `It waits on ${po.waiting_for}.` : "It is not waiting for your approval."))}`,
       });
     }
     return UI.decisionBar({
       label: "Approve or reject this order",
       fields: `
-        <label class="field">Reason (needed to reject)<textarea id="decPoReason" rows="2" placeholder="Why you reject it"></textarea></label>
+        <label class="field">Decision note (required to reject)<textarea id="decPoReason" rows="2"></textarea></label>
         ${a.needs_code ? `<div class="field"><span class="cell-muted">This order is above ${this.esc(UI.money(a.code_above))}: approving needs a one-time code.</span>
           <div class="btn-row u-mt-2">
             <button type="button" class="btn btn-sm" id="decPoCodeAsk"><i class="ti ti-mail" aria-hidden="true"></i>Email me a code</button>

@@ -184,66 +184,114 @@ const ContractsView = {
         <h1>Contracts</h1>
         <div class="page-actions">
           ${Router.context?.menu?.key !== "supplier-management" && this.may("price.view") ? '<a class="btn btn-sm" href="#/contracts?tab=market">Market prices</a>' : ""}
-          ${this.may("contract.manage") ? '<button type="button" class="btn btn-primary" id="newContractBtn">Store contract</button>' : ""}
+          ${this.may("contract.manage") ? '<button type="button" class="btn btn-primary" id="newContractBtn">New contract</button>' : ""}
         </div>
       </div>
       <div id="contractForm"></div>
-      <div class="table-toolbar"><label class="table-search"><span class="sr-only">Search contracts</span>
-        <input id="listSearch" type="search" placeholder="Search contracts" value="${this.esc(search)}"></label></div>
-      <div class="cell-muted u-mb-3" id="contractSummary" role="status"></div>
+      <div id="contractSummary" class="u-mb-3" role="status"></div>
+      <div id="contractRecommendations" class="u-mb-3" hidden></div>
+      <div class="buying-list-tools"><div id="contractFilters"></div>
+        <div class="table-toolbar"><label class="table-search"><span class="sr-only">Search contracts</span>
+          <input id="listSearch" type="search" placeholder="Search contracts" value="${this.esc(search)}"></label></div>
+      </div>
       <div id="tableWrap">${UI.skeletonRows(4, "Loading contracts")}</div>
       <div id="contractPreview"></div>`;
     const wrap = container.querySelector("#tableWrap");
     const searchInput = container.querySelector("#listSearch");
     container.querySelector("#newContractBtn")?.addEventListener("click", () => this.onboarding(container.querySelector("#contractForm")));
+    void this.mountMarketReview(container.querySelector("#contractRecommendations"));
     try {
       const rows = await API.listContracts();
       if (!wrap.isConnected) return;
-      container.querySelector("#contractSummary").textContent =
-        `${plural(rows.length, "contract")} · ${plural(rows.filter((row) => row.status === "active").length, "active contract")}`;
-      wrap.innerHTML = UI.dataTable({
-        label: "Contracts", open: true, minWidth: 790,
-        columns: [
-          { key: "contract", label: "Contract" },
-          { key: "supplier", label: "Supplier", width: 202 },
-          { key: "status", label: "Status", width: 103 },
-          { key: "ceiling", label: "Ceiling ex. GST", numeric: true, width: 145 },
-          { key: "used", label: "Used", numeric: true, width: 120 },
-          { key: "remaining", label: "Available", numeric: true, width: 120 },
-          { key: "end", label: "Ends", width: 111 },
-        ],
-        rows: rows.map((contract) => ({
-          key: contract.id,
-          values: { ceiling: contract.value, used: contract.used, remaining: contract.remaining, end: contract.end_date },
-          cells: {
-            contract: UI.recordButton(UI.documentInfo(contract.id) ? contract.id : contract.title),
-            supplier: UI.tableText(contract.vendor?.name || "—"), status: this.statusPill(contract.status),
-            ceiling: UI.wholeMoney(contract.value), used: UI.wholeMoney(contract.used), remaining: UI.wholeMoney(contract.remaining),
-            end: UI.date(contract.end_date),
-          },
-        })),
-        empty: "No contracts",
-      });
-      const table = UI.bindTable(wrap, {
-        onOpen: (key, opener) => this.previewContract(rows.find((row) => row.id === key), opener, table),
+      const today = businessToday();
+      const expiry = businessDate(90);
+      const views = [
+        ["active", "Active", (row) => row.status === "active"],
+        ["expiring", "Expiring soon", (row) => row.status === "active" && row.end_date >= today && row.end_date <= expiry],
+        ["draft", "Drafts", (row) => row.status === "draft"],
+        ["all", "All", () => true],
+      ];
+      let current = Router.context?.params.tab || "all";
+      if (!views.some(([key]) => key === current)) current = "all";
+      const chips = container.querySelector("#contractFilters");
+      let table;
+      const draw = () => {
+        const groups = views.map(([key, label, matches]) => ({ key, label, count: rows.filter(matches).length, active: key === current }));
+        chips.innerHTML = UI.filterChips({ label: "Contract status", items: groups });
+        container.querySelector("#contractSummary").innerHTML = UI.statStrip(groups.slice(0, 3).map(({ key, label, count }) =>
+          ({ label: key === "expiring" ? "Expire within 90 days" : label, value: count })), "Contract summary");
+        const shown = rows.filter(views.find(([key]) => key === current)[2]);
+        wrap.innerHTML = UI.dataTable({
+          label: "Contracts", open: true, minWidth: 665,
+          columns: [
+            { key: "contract", label: "Contract and supplier" },
+            { key: "status", label: "Status", width: 120 },
+            { key: "used", label: "Used of ceiling", numeric: true, width: 175 },
+            { key: "remaining", label: "Available", numeric: true, width: 120 },
+            { key: "end", label: "Ends", width: 111 },
+          ],
+          rows: shown.map((contract) => ({
+            key: contract.id,
+            values: { used: contract.used, remaining: contract.remaining, end: contract.end_date },
+            cells: {
+              contract: UI.recordButton(contract.vendor?.name || contract.title || contract.id, contract.id),
+              status: this.statusPill(contract.status),
+              used: contract.used == null || contract.value == null ? UI.wholeMoney(contract.used)
+                : `${UI.wholeMoney(contract.used)} <span class="cell-muted">of ${UI.wholeMoney(contract.value)}</span>`,
+              remaining: UI.wholeMoney(contract.remaining),
+              end: UI.date(contract.end_date),
+            },
+          })),
+          empty: "No contracts in this view",
+        });
+        table = UI.bindTable(wrap, {
+          onOpen: (key, opener) => this.previewContract(rows.find((row) => row.id === key), opener, table, draw),
+        });
+        table.search(searchInput.value);
+      };
+      UI.bindFilterChips(chips, (key) => {
+        current = key;
+        Router.rememberFilters({ tab: key });
+        draw();
+        chips.querySelector('[aria-pressed="true"]')?.focus();
       });
       UI.bindSearch(searchInput, (query) => { Router.rememberFilters({ search: query || null }); table.search(query); });
-      table.search(searchInput.value);
+      draw();
     } catch (error) {
       if (wrap.isConnected) wrap.innerHTML = error.status === 403
         ? UI.noAccess({ what: "rate contracts", error }) : UI.errorState({ title: "Contracts could not load" });
     }
   },
 
-  async previewContract(contract, opener, table) {
+  async mountMarketReview(host) {
+    if (!host || !Auth.can("rfq.create", "contract.activate")) return;
+    const reviews = await API.getJSON("/api/reviews").catch(() => []);
+    if (!host.isConnected || !reviews.length) return;
+    const review = reviews.find((row) => row.contract && (row.note?.summary || row.title));
+    if (!review) return;
+    host.hidden = false;
+    host.innerHTML = UI.insight({
+      recommendation: true,
+      summary: review.note?.summary || review.title,
+      details: `<a class="btn btn-sm" href="${this.href(review.contract)}">Review contract</a>`,
+    });
+  },
+
+  async previewContract(contract, opener, table, redraw) {
     const host = document.getElementById("contractPreview");
     if (!contract || !host || host.firstElementChild) return;
     const href = this.href(contract.id);
     table.select(contract.id);
     const base = { id: "contractListPanel", title: UI.documentInfo(contract.id) ? contract.vendor?.name || "Contract" : contract.title, number: UI.documentInfo(contract.id) ? contract.id : "",
       status: this.statusPill(contract.status), href };
+    let changed = false;
     const panel = UI.openPreview(host, { ...base, body: UI.skeletonRows(3, "Loading contract") },
-      { opener, onClose: () => table.select(null) });
+      { opener, onClose: () => {
+        if (changed) {
+          redraw?.();
+          queueMicrotask(() => document.getElementById("tableWrap")?.querySelector("[data-row-open]")?.focus());
+        } else table.select(null);
+      } });
     const draw = async () => {
       try {
         const key = encodeURIComponent(contract.id);
@@ -253,7 +301,7 @@ const ContractsView = {
         UI.refreshPanel(panel, {
           ...base, status: this.statusPill(now.status), amount: UI.money(now.value, true),
           owner: this.owner(now), nextStep: this.nextStep(now), facets: this.contractFacets(now),
-          items: this.priceItems(now), insight: this.contractInsight(now, market), activity: this.activity(now),
+          items: this.priceItems(now), itemsLabel: "Prices", insight: this.contractInsight(now, market), activity: this.activity(now),
           body: '<div id="contractPreviewAction" hidden></div>',
           footer: `<div id="contractDecision"></div>${now.can_manage
             ? '<button type="button" class="btn btn-sm" id="openContractPrice">Add price</button>' : ""}
@@ -266,6 +314,7 @@ const ContractsView = {
           const row = opener?.closest("tr");
           if (!latest || !row?.isConnected) return;
           Object.assign(contract, latest);
+          changed = true;
           row.querySelector('[data-column="status"]').innerHTML = this.statusPill(latest.status);
         };
         this.decision(panel.querySelector("#contractDecision"), now.id, now, refresh);
@@ -450,12 +499,30 @@ const ContractsView = {
       ${UI.card({ title: "Upload a Sheet", body: data.can_enter ? `<div class="btn-row"><button type="button" class="btn" id="benchmarkTemplate">Download template</button><label class="btn">Choose sheet<input type="file" id="benchmarkFile" accept=".csv,.xlsx" hidden></label><button type="button" class="btn" id="benchmarkUpload">Upload</button></div><div id="benchmarkUploadResult" class="u-mt-2" role="status"></div>` : `<p class="cell-muted">Read only.</p>` })}
     </details>` : "";
     const query = wrap.querySelector("#marketSearch")?.value || Router.context?.params.search || "";
-    wrap.innerHTML = `${entry}
+    const latest = new Map();
+    for (const benchmark of data.benchmarks.filter((row) => row.counts).sort((a, b) => b.effective_date.localeCompare(a.effective_date))) {
+      const key = JSON.stringify([benchmark.item_code, benchmark.region, benchmark.uom]);
+      if (!latest.has(key)) latest.set(key, benchmark);
+    }
+    const periods = [["all", "All dates"], ["1", "1 month"], ["6", "6 months"], ["12", "12 months"]];
+    let period = wrap.dataset.benchmarkPeriod || Router.context?.params.benchmarkPeriod || "all";
+    if (!periods.some(([key]) => key === period)) period = "all";
+    const cards = [...latest.values()].slice(0, 3).map((row) => ({
+      label: row.item_name || "Benchmark", value: UI.wholeMoney(row.price),
+      sub: [UI.unit(row.uom) && `per ${UI.unit(row.uom)}`, row.region_name, row.source_name, UI.date(row.effective_date)].filter(Boolean).join(" · "),
+      href: this.marketHref(row.id),
+    }));
+    wrap.innerHTML = `${cards.length ? `<div class="u-mb-3">${UI.kpiRow(cards, "Latest verified benchmarks")}</div>` : ""}${entry}
       ${report ? UI.card({ title: "Upload result", body: this.uploadReportHtml(report), actions: '<button type="button" class="btn btn-sm" id="dismissBenchmarkReport">Dismiss</button>' }) : ""}
-      <div class="table-toolbar"><label class="table-search"><span class="sr-only">Search market prices</span>
-        <input id="marketSearch" type="search" placeholder="Search market prices" value="${e(query)}"></label></div>
-      <div id="benchmarkTable">${UI.dataTable({ label: "Market prices", columns, rows, open: true, empty: "No market prices" })}</div>
+      <div class="buying-list-tools"><div id="marketPeriods">${UI.filterChips({ label: "Effective date", items:
+        periods.map(([key, label]) => ({ key, label, active: period === key })) })}</div>
+        <div class="table-toolbar"><label class="table-search"><span class="sr-only">Search market prices</span>
+          <input id="marketSearch" type="search" placeholder="Search market prices" value="${e(query)}"></label></div>
+      </div>
+      <div class="buying-workspace"><div id="benchmarkTable"></div>
+        <aside id="marketReview" hidden></aside></div>
       <div id="benchmarkPreview"></div>`;
+    void this.mountMarketReview(wrap.querySelector("#marketReview"));
     wrap.querySelector("#dismissBenchmarkReport")?.addEventListener("click", (event) => event.currentTarget.closest("section, .card")?.remove());
     const revealEntry = (target) => {
       const entry = wrap.querySelector("#benchmarkEntry");
@@ -466,15 +533,37 @@ const ContractsView = {
     const uploadAction = actions.querySelector("#openBenchmarkUpload");
     if (addAction) addAction.onclick = () => revealEntry("#benchmarkAddForm input");
     if (uploadAction) uploadAction.onclick = () => revealEntry("#benchmarkTemplate");
-    const table = UI.bindTable(wrap.querySelector("#benchmarkTable"), { onOpen: (key, opener) => {
-      const benchmark = data.benchmarks.find((row) => String(row.id) === key);
-      this.previewBenchmark(wrap, benchmark, data.can_verify, opener, table);
-    } });
-    UI.bindSearch(wrap.querySelector("#marketSearch"), (words) => {
+    const search = wrap.querySelector("#marketSearch");
+    const list = wrap.querySelector("#benchmarkTable");
+    let table;
+    const draw = () => {
+      let shown = rows;
+      if (period !== "all") {
+        const asOf = data.on || businessToday();
+        const [year, month, day] = asOf.split("-").map(Number);
+        const startMonth = new Date(Date.UTC(year, month - 1 - Number(period), 1));
+        const lastDay = new Date(Date.UTC(startMonth.getUTCFullYear(), startMonth.getUTCMonth() + 1, 0)).getUTCDate();
+        startMonth.setUTCDate(Math.min(day, lastDay));
+        const start = startMonth.toISOString().slice(0, 10);
+        shown = rows.filter((row) => row.values.date >= start && row.values.date <= asOf);
+      }
+      list.innerHTML = UI.dataTable({ label: "Market prices", columns, rows: shown, open: true, empty: "No market prices in this period" });
+      table = UI.bindTable(list, { onOpen: (key, opener) => {
+        const benchmark = data.benchmarks.find((row) => String(row.id) === key);
+        this.previewBenchmark(wrap, benchmark, data.can_verify, opener, table);
+      } });
+      table.search(search.value);
+    };
+    UI.bindFilterChips(wrap.querySelector("#marketPeriods"), (key) => {
+      period = wrap.dataset.benchmarkPeriod = key;
+      Router.rememberFilters({ benchmarkPeriod: key === "all" ? null : key });
+      draw();
+    });
+    UI.bindSearch(search, (words) => {
       Router.rememberFilters({ search: words || null });
       table.search(words);
     });
-    table.search(query);
+    draw();
     const add = wrap.querySelector("#benchmarkAddForm");
     this.prepareDateFields(add);
     if (add) { this.wireItemPicker(add); this.benchmarkRegions(add); }
@@ -597,15 +686,20 @@ const ContractsView = {
     const host = wrap.querySelector("#benchmarkPreview");
     if (!benchmark || host.firstElementChild) return;
     const key = String(benchmark.id);
-    const options = (record) => ({ ...this.benchmarkOptions(record, canVerify), id: "benchmarkPanel", href: this.marketHref(key) });
+    const options = (record) => {
+      const detail = this.benchmarkOptions(record, canVerify);
+      return { ...detail, id: "benchmarkPanel", href: this.marketHref(key),
+        body: detail.body + '<details class="more"><summary>Compare price sources</summary><div id="benchmarkPriceView"></div></details>' };
+    };
     table.select(key);
     const panel = UI.openPreview(host, options(benchmark), { opener, onClose: () => table.select(null) });
-    this.wireBenchmark(panel, benchmark, async () => {
+    const update = async () => {
       const { benchmarks } = await API.getJSON("/api/benchmarks");
       const fresh = benchmarks.find((row) => String(row.id) === key);
       if (!panel.isConnected || !fresh) return;
       Object.assign(benchmark, fresh);
       UI.refreshPanel(panel, options(fresh));
+      this.wireBenchmark(panel, benchmark, update);
       const row = opener?.closest("tr");
       if (!row) return;
       const fields = {
@@ -616,7 +710,8 @@ const ContractsView = {
       for (const [key, value] of Object.entries(fields)) row.querySelector(`[data-column="${key}"]`).innerHTML = value;
       row.querySelector('[data-column="price"]').dataset.value = fresh.price;
       row.querySelector('[data-column="date"]').dataset.value = fresh.effective_date;
-    });
+    };
+    this.wireBenchmark(panel, benchmark, update);
   },
 
   marketRecord(wrap, benchmark, canVerify) {
@@ -628,13 +723,13 @@ const ContractsView = {
         <aside class="doc-side">${insight}${UI.card({ title: "Activity", body: UI.timeline(activity) })}</aside>
       </div>`;
     this.wireBenchmark(wrap, benchmark, () => this.market(wrap, { benchmark: benchmark.id }));
-    const prices = wrap.querySelector("#benchmarkPriceView");
-    prices.closest("details").addEventListener("toggle", (event) => {
-      if (event.currentTarget.open && !prices.hasChildNodes()) PriceView.open(prices, benchmark.item_code);
-    });
   },
 
   wireBenchmark(root, benchmark, refresh) {
+    const prices = root.querySelector("#benchmarkPriceView");
+    prices?.closest("details").addEventListener("toggle", (event) => {
+      if (event.currentTarget.open && !prices.hasChildNodes()) PriceView.open(prices, benchmark.item_code);
+    });
     const verify = root.querySelector("#verifyBenchmark");
     const reject = root.querySelector("#benchmarkReject");
     const edit = root.querySelector("#editBenchmark");

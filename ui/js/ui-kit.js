@@ -6,6 +6,7 @@
  *   UI.documentNumber(number, {href, location}) shows the document type, number and series tooltip
  *   UI.documentText(text)      formats document numbers in a plain-text sentence as HTML
  *   UI.pageActions(primary, secondary) groups a page action and its overflow
+ *   UI.pageHeader({title, context, actions, filters}) shows actions beside the heading and filters below it
  *   UI.backLink(href, label)    "← Purchase orders" above a document's title
  *   UI.callout(kind, title, html)  a hold, an error or a tip explained in words (kind: info, warning, danger, success)
  *   UI.pill(text, tone)         a status pill (draft, waiting, done, blocked, info, ai)
@@ -28,6 +29,8 @@
  *   ListSearch.attach(route)    a search box over a list page's table (called by the router)
  * Enterprise suite components
  *   UI.kpiStrip(items, label)   an array of UI.kpi options, rendered as one count strip
+ *   UI.kpiRow(items, label)     linked dashboard tiles with spacing between them
+ *   UI.statStrip(items, label)  a compact strip of related figures
  *   UI.wholeMoney(value)      rounded rupees for a list or KPI; UI.money(value, true) for document amounts
  *   UI.displayText(value)     formats dates and INR already embedded in server text
  *   UI.dataTable({label, columns, rows, minWidth, select, open, empty, emptyActions})
@@ -46,8 +49,9 @@
  *     read defaults to FormData. Return null when invalid. onChange(values, {isCurrent}) ignores stale responses.
  *   UI.readFilterRange(form, {start, end, display}) validates dates and returns ISO values.
  *   UI.filterChips({label, items}) and UI.bindFilterChips(root, onChange) apply a new chip immediately.
+ *   UI.listToolbar({chips, search, filters, extra}) puts additional filters in a disclosure.
  *   UI.bindSearch(input, onChange) waits 300 ms and returns {apply, sync, cancel}.
- *   UI.sidePanel({id, title, number, status, owner, amount, nextStep, facets, href, body, items, insight, activity, footer, modal})
+ *   UI.sidePanel({id, title, number, status, owner, amount, nextStep, facets, href, body, items, itemsLabel, insight, activity, footer, modal})
  *     UI.bindPanel(panel, {opener, onClose, focus}) mounts it and returns a close function. modal uses a native dialog.
  *     UI.openPreview(host, options, binding) opens a modal side panel and returns its element.
  *   UI.objectHeader({title, number, status, facets, actions})  document title and key facts.
@@ -67,8 +71,7 @@ const UI = {
     timeZone: "Asia/Kolkata", day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit",
   }),
   monthFormatter: new Intl.DateTimeFormat("en-IN", { timeZone: "Asia/Kolkata", month: "short", year: "numeric" }),
-  wholeRupees: new Intl.NumberFormat("en-IN", { maximumFractionDigits: 0 }),
-  rupeesAndPaise: new Intl.NumberFormat("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
+  wholeRupees: rupeeDigits,
 
   date(value) {
     if (value === null || value === undefined || value === "") return "—";
@@ -104,41 +107,28 @@ const UI = {
   },
 
   money(value, paise = false) {
-    if ((typeof value !== "number" && typeof value !== "string") || !String(value).trim()) return "—";
-    const decimal = /^([+-]?)(\d+)(?:\.(\d{1,2}))?$/.exec(String(value).trim());
-    if (decimal) {
-      const [, sign, whole, part = ""] = decimal;
-      const integer = BigInt(whole);
-      const hasPaise = /[1-9]/.test(part);
-      if (integer === 0n && !hasPaise) return paise ? "₹0.00" : "₹0";
-      const fraction = paise || hasPaise ? "." + part.padEnd(2, "0") : "";
-      return `${sign === "-" ? "−" : ""}₹${this.wholeRupees.format(integer)}${fraction}`;
-    }
-    const amount = Number(value);
-    if (!Number.isFinite(amount)) return "—";
-    if (amount === 0) return paise ? "₹0.00" : "₹0";
-    const formatter = paise || !Number.isInteger(amount) ? this.rupeesAndPaise : this.wholeRupees;
-    return `${amount < 0 ? "−" : ""}₹${formatter.format(Math.abs(amount))}`;
+    return formatRupees(value, paise);
   },
 
   wholeMoney(value) {
-    const parts = /^([+-]?)(\d+)(?:\.(\d+))?$/.exec(String(value ?? "").trim());
-    if (!parts) return "—";
-    const [, sign, whole, fraction = ""] = parts;
-    const rounded = BigInt(whole) + (fraction[0] >= "5" ? 1n : 0n);
-    return `${sign === "-" && rounded ? "−" : ""}₹${this.wholeRupees.format(rounded)}`;
+    return this.money(value);
   },
 
-  displayText(value, { wholeMoney = false } = {}) {
-    return String(value ?? "")
+  displayText(value) {
+    return tidyMoney(value)
       .replace(/(?<![\w-])\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})?)?(?![\w-])/g, (date) => this.date(date))
       .replace(/\b0([1-9]) (?=(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sept?|Oct|Nov|Dec) \d{4}\b)/g, "$1 ")
-      .replace(/\bSept(?= \d{4}\b)/g, "Sep")
-      .replace(/([−-]?)(?:₹|\bRs\.?(?=[\s\d]))\s*([−-]?)(\d[\d,]*(?:\.\d{1,2})?)(?!\d|\.\d)/gi,
-        (_, before, after, raw) => {
-          const amount = (before || after ? "-" : "") + raw.replaceAll(",", "");
-          return wholeMoney ? this.wholeMoney(amount) : this.money(amount, raw.includes("."));
-        });
+      .replace(/\bSept(?= \d{4}\b)/g, "Sep");
+  },
+
+  sentenceCase(value) {
+    const text = String(value ?? "");
+    const words = text.match(/[A-Za-z]+/g) || [];
+    const titleCase = words.slice(1).filter((word) => /^[A-Z][a-z]/.test(word) && word !== "Autopilot").length;
+    if (/^[a-z]/.test(text)) return text[0].toUpperCase() + text.slice(1);
+    if (!titleCase || words.some((word) => /^[a-z]/.test(word) && !/^(?:a|an|and|as|at|by|for|from|in|of|on|or|the|to|with)$/.test(word))) return text;
+    return text.replace(/[A-Za-z]+/g, (word, index) =>
+      index && /^[A-Z][a-z]+$/.test(word) && word !== "Autopilot" ? word.toLowerCase() : word);
   },
 
   unit(value) { return String(value ?? "").trim().toUpperCase(); },
@@ -172,24 +162,27 @@ const UI = {
     });
     const loc = fyAt > 0 ? parts[fyAt - 1] : "";
     const known = loc && [...(this.placeNames || [])].find(([code]) => code.split("-").at(-1) === loc)?.[1];
-    const place = location || known || ({ CKN: "Plant, Chakan", SND: "Plant, Sanand", SNA: "Plant, Sanand" })[loc];
+    const place = location || known;
     const fy = fyAt >= 0 ? parts[fyAt] : "";
     const type = prefix === "PR" && !fy ? "ERP purchase requisition" : defaultType;
     const title = [loc && `${loc} = ${place || "Location code"}`, fy && `${fy} = FY 20${fy.slice(0, 2)}-${fy.slice(2)}`].filter(Boolean).join(" · ");
     return { no, type, icon, title };
   },
 
-  documentNumber(number, { href = "", location, showType = true } = {}) {
+  documentNumber(number, { href = "", location, showType = true, stacked = false } = {}) {
     const doc = this.documentInfo(number, location);
     const linked = typeof href === "string" && href.startsWith("#/");
     if (!doc) return linked ? `<a href="${escapeHtml(href)}">${escapeHtml(number)}</a>` : escapeHtml(number);
     const tag = linked ? "a" : "span";
-    return `<${tag} class="document-number"${linked ? ` href="${escapeHtml(href)}"` : ""} title="${escapeHtml(doc.title || doc.type)}">` +
-      `<i class="ti ti-${doc.icon}" aria-hidden="true"></i>${showType ? `<span class="document-type">${doc.type}</span> ` : ""}<span class="doc-no">${escapeHtml(doc.no)}</span></${tag}>`;
+    const icon = `<i class="ti ti-${doc.icon}" aria-hidden="true"></i>`;
+    const type = showType ? `<span class="document-type">${doc.type}</span> ` : "";
+    const series = `<span class="doc-no">${escapeHtml(doc.no)}</span>`;
+    return `<${tag} class="document-number${stacked ? " document-label" : ""}"${linked ? ` href="${escapeHtml(href)}"` : ""} title="${escapeHtml(doc.title || doc.type)}">` +
+      icon + (stacked ? `<span>${type}${series}</span>` : type + series) + `</${tag}>`;
   },
 
   documentText(value) {
-    const text = String(value ?? "");
+    const text = tidyMoney(value);
     let html = "";
     let end = 0;
     for (const match of text.matchAll(this.documentPattern())) {
@@ -207,7 +200,7 @@ const UI = {
     if (!root) return;
     const pattern = this.documentPattern();
     root.querySelectorAll(".doc-no, .suite-cell-text, td, dd, h1, h2, a[href^='#/']").forEach((element) => {
-      if (element.childElementCount || element.closest(".document-number") || element.dataset.rawDocument) return;
+      if (element.childElementCount || element.closest(".document-number, .suite-record-name, .suite-record-context") || element.dataset.rawDocument) return;
       const number = element.textContent.trim();
       if (!number.match(pattern)) return;
       element.dataset.rawDocument = number;
@@ -266,7 +259,9 @@ const UI = {
     const callback = typeof open === "function" ? open : null;
     const el = document.createElement(href ? "a" : callback ? "button" : "div");
     el.className = `toast toast-${kind}`;
-    el.innerHTML = this.documentText(message);
+    const icon = { success: "circle-check", error: "alert-circle", danger: "alert-circle" }[kind] || "info-circle";
+    el.innerHTML = `<i class="ti ti-${icon} toast-icon" aria-hidden="true"></i><span>${this.documentText(message)}</span>` +
+      (href || callback ? '<span class="toast-open">Open <i class="ti ti-arrow-right" aria-hidden="true"></i></span>' : "");
     if (href) el.href = href;
     if (callback) el.type = "button";
     if (href || callback) el.addEventListener("click", () => { el.remove(); callback?.(); });
@@ -291,10 +286,42 @@ const UI = {
   },
 
   pageActions(primary, secondary = "") {
-    if (!primary && !secondary) return "";
-    return `<div class="page-actions">${primary}${secondary ? `<details class="suite-overflow">
-      <summary class="btn">More <i class="ti ti-chevron-down" aria-hidden="true"></i></summary>
-      <div class="suite-overflow-body">${secondary}</div></details>` : ""}</div>`;
+    const actions = Array.isArray(secondary) ? secondary.filter(Boolean) : secondary ? [secondary] : [];
+    if (!primary && !actions.length) return "";
+    return `<div class="page-actions">${actions.length > 2 ? this.overflowActions(actions.join("")) : actions.join("")}${primary || ""}</div>`;
+  },
+
+  pageHeader({ title, context = "", actions = "", filters = "" }) {
+    return `<header class="page-header page-header-row suite-page-header">
+      <div>${context ? `<div class="page-context">${escapeHtml(this.displayText(context))}</div>` : ""}
+      <h1>${escapeHtml(this.sentenceCase(title))}</h1></div>${actions}</header>
+      ${filters ? `<div class="page-filter-slot">${filters}</div>` : ""}`;
+  },
+
+  enhancePageActions(root) {
+    root?.querySelectorAll(".page-header .page-actions").forEach((bar) => {
+      for (const link of bar.querySelectorAll("a[href]:not(.btn)")) {
+        link.classList.remove("dash-text-link");
+        link.classList.add("btn", "btn-sm");
+      }
+      const actions = [...bar.children];
+      const order = (action) => action.matches(".btn-primary") ? 2 : Number(action.matches("[data-export]"));
+      const sorted = [...actions].sort((a, b) => order(a) - order(b));
+      if (sorted.some((action, index) => action !== actions[index])) bar.append(...sorted);
+    });
+  },
+
+  enhanceListToolbars(root) {
+    root?.querySelectorAll(".card > .card-head + .suite-list-tools").forEach((tools) => {
+      const heading = tools.previousElementSibling;
+      if (heading.querySelector(".card-title")) heading.append(tools);
+    });
+  },
+
+  overflowActions(actions, label = "More") {
+    return `<details class="suite-overflow"><summary class="btn btn-sm">${escapeHtml(label)}
+      <i class="ti ti-chevron-down" aria-hidden="true"></i></summary>
+      <div class="suite-overflow-body">${actions}</div></details>`;
   },
 
   uploadProgress(files, { inputs = [], buttons = [] } = {}) {
@@ -349,18 +376,36 @@ const UI = {
   },
 
   /** One key figure: what it counts, the number, and a quiet line under it. */
-  kpi({ label, value, sub = "", href = "", tone = "" }) {
-    const tag = href ? "a" : "div";
-    const attrs = href ? ` href="${escapeHtml(href)}"` : "";
-    return `<${tag} class="kpi${tone ? ` is-${tone}` : ""}"${attrs}>
-      <div class="kpi-label">${escapeHtml(label)}</div>
-      <div class="kpi-value">${escapeHtml(value)}</div>
-      ${sub ? `<div class="kpi-sub">${escapeHtml(sub)}</div>` : ""}
+  kpi({ label, value, sub = "", href = "", tone = "", delta = "", deltaHref = "" }) {
+    const esc = escapeHtml;
+    const separateLink = delta && deltaHref;
+    const tag = href && !separateLink ? "a" : "div";
+    const attrs = tag === "a" ? ` href="${esc(href)}"` : "";
+    const classes = /^(?:teal|amber|blue|red|violet|primary|success|warning|info|danger|ai)$/.test(tone) ? ` is-${tone}` : "";
+    const main = `<div class="kpi-label">${esc(this.sentenceCase(label))}</div>
+      <div class="kpi-value">${esc(this.displayText(value))}</div>`;
+    const formattedDelta = esc(this.displayText(delta));
+    const link = separateLink ? `<a class="kpi-delta" href="${esc(deltaHref)}">${formattedDelta}</a>` : formattedDelta;
+    const supporting = [esc(this.displayText(sub)), link].filter(Boolean).join(" · ");
+    return `<${tag} class="kpi${classes}"${attrs}>
+      ${href && separateLink ? `<a class="kpi-main" href="${esc(href)}">${main}</a>` : main}
+      <div class="kpi-sub">${supporting}</div>
     </${tag}>`;
   },
 
   kpiStrip(items, label = "Key figures") {
     return `<section class="suite-kpi-strip" aria-label="${escapeHtml(label)}">${items.map((item) => this.kpi(item)).join("")}</section>`;
+  },
+
+  kpiRow(items, label = "Work queues") {
+    return `<section class="suite-kpi-row" aria-label="${escapeHtml(label)}">${items.map((item) =>
+      typeof item === "string" ? item : this.kpi(item)).join("")}</section>`;
+  },
+
+  statStrip(items, label = "Key figures") {
+    const amount = (value) => escapeHtml(label === "Invoice amounts" ? value : tidyMoney(value));
+    return `<dl class="suite-stat-strip" aria-label="${escapeHtml(label)}">${items.map((item) =>
+      `<div><dt>${escapeHtml(item.label)}</dt><dd>${amount(item.value ?? "—")}</dd></div>`).join("")}</dl>`;
   },
 
   statusChip(text, tone = "draft") {
@@ -371,9 +416,21 @@ const UI = {
 
   filterChips({ label, items }) {
     const esc = escapeHtml;
-    return `<div class="suite-filters" role="group" aria-label="${esc(label)}">${items.map(({ key, label, count, active, description }) =>
+    const chip = ({ key, label, count, active, description }) =>
       `<button type="button" data-filter-key="${esc(key)}" aria-pressed="${Boolean(active)}"${description ? ` title="${esc(description)}"` : ""}>${esc(label)}
-        ${count == null ? "" : `<span>${esc(count)}</span>`}</button>`).join("")}</div>`;
+        ${count == null ? "" : `<span>${esc(count)}</span>`}</button>`;
+    const more = items.slice(5);
+    return `<div class="suite-filters" role="group" aria-label="${esc(label)}">${items.slice(0, 5).map(chip).join("")}
+      ${more.length ? `<details class="suite-overflow suite-chip-overflow">
+        <summary class="btn btn-sm">More <i class="ti ti-chevron-down" aria-hidden="true"></i></summary>
+        <div class="suite-overflow-body">${more.map(chip).join("")}</div></details>` : ""}</div>`;
+  },
+
+  listToolbar({ chips = "", search = "", filters = "", extra = "" } = {}) {
+    return `<div class="suite-list-tools suite-list-toolbar">${chips}<div class="suite-list-tools-end">
+      ${extra}${filters ? `<details class="suite-overflow suite-filter-popover">
+        <summary class="btn btn-sm">Filters <i class="ti ti-adjustments" aria-hidden="true"></i></summary>
+        <div class="suite-overflow-body">${filters}</div></details>` : ""}${search}</div></div>`;
   },
 
   filterSelect({ label, name, options, value, places = false }) {
@@ -460,7 +517,13 @@ const UI = {
     const selector = "[data-filter-key], [data-dash-filter]";
     root.addEventListener("click", (event) => {
       const button = event.target.closest(selector);
-      if (!button || !root.contains(button) || button.getAttribute("aria-pressed") === "true") return;
+      if (!button || !root.contains(button)) return;
+      const more = button.closest(".suite-chip-overflow");
+      if (more) {
+        more.open = false;
+        more.querySelector("summary").focus();
+      }
+      if (button.getAttribute("aria-pressed") === "true") return;
       const group = button.closest('[role="group"]') || root;
       group.querySelectorAll(selector).forEach((item) => item.setAttribute("aria-pressed", String(item === button)));
       onChange(button.dataset.filterKey ?? button.dataset.dashFilter);
@@ -501,10 +564,17 @@ const UI = {
     return { ...values, [start]: parsed[0], [end]: parsed[1] };
   },
 
-  recordButton(label, secondary = "") {
-    const number = secondary && this.documentInfo(secondary) ? secondary : !secondary && this.documentInfo(label) ? label : "";
-    return `<button class="suite-record" type="button" data-row-open>${number ? this.documentNumber(number) : ""}
-      ${label === number ? "" : this.tableText(label)}${secondary && secondary !== number ? this.tableText(secondary, "doc-no") : ""}</button>`;
+  recordLabel(label, secondary = "", context = "") {
+    const reference = String(secondary || label || "");
+    const doc = this.documentInfo(reference.split(" · ")[0]);
+    const documentLabel = doc ? `${doc.type} ${reference}` : reference;
+    const name = secondary ? label : documentLabel;
+    const supporting = [secondary && secondary !== label ? documentLabel : "", context].filter(Boolean).join(" · ");
+    return this.tableText(name, "suite-record-name") + (supporting ? this.tableText(supporting, "suite-record-context") : "");
+  },
+
+  recordButton(label, secondary = "", context = "") {
+    return `<button class="suite-record" type="button" data-row-open>${this.recordLabel(label, secondary, context)}</button>`;
   },
 
   tableText(text, className = "") {
@@ -512,19 +582,45 @@ const UI = {
     return `<span class="suite-cell-text${className ? " " + escapeHtml(className) : ""}" title="${value}">${value}</span>`;
   },
 
+  compactTableActions(table) {
+    for (const cell of table.querySelectorAll('td[data-column="actions"]')) {
+      const group = cell.querySelector(":scope > .btn-row:only-child") || cell;
+      const rowOpens = table.hasAttribute("data-open-rows");
+      if (rowOpens) {
+        const menu = [...group.children].find((element) => element.matches("button[popovertarget]") && element.textContent.trim() === "Actions");
+        if (menu) menu.textContent = "More";
+      }
+      const actions = [...group.children].filter((element) => element.matches("a.btn, button.btn:not([popovertarget])"));
+      if (actions.length < 2 || cell.querySelector("[popover], details, form")) continue;
+      const id = `suite-row-actions-${this.rowActionSequence = (this.rowActionSequence || 0) + 1}`;
+      actions[0].insertAdjacentHTML("beforebegin", `<button class="btn btn-sm" type="button" popovertarget="${id}">${rowOpens ? "More" : "Actions"}
+        <i class="ti ti-chevron-down" aria-hidden="true"></i></button><div id="${id}" class="suite-row-menu" popover></div>`);
+      actions[0].previousElementSibling.append(...actions);
+    }
+  },
+
   bulkBar({ actions = "" } = {}) {
-    return `<div class="suite-bulk"><span data-selection-count role="status">0 selected</span><div class="btn-row">${actions}</div></div>`;
+    return `<div class="suite-bulk" hidden><span data-selection-count role="status">0 selected</span><div class="btn-row">${actions}</div></div>`;
   },
 
   dataTable({ label, columns, rows, minWidth, select = false, open = false, empty = "No records", emptyActions = "" }) {
     const esc = escapeHtml;
     const check = (attrs) => `<label class="suite-check"><input type="checkbox" ${attrs}></label>`;
+    const trackOnly = (markup = "") => /^<a class="btn btn-sm" href="#\/track\/[^"]+">\s*Track\s*<\/a>$/.test(markup.trim());
+    const redundantTrack = (row) => open && trackOnly(row.cells.actions) &&
+      Object.values(row.cells).some((cell) => typeof cell === "string" && cell.includes("data-row-open"));
+    const includeActions = rows.some((row) => row.cells.actions && !redundantTrack(row));
+    const actionOrder = ({ key, label, numeric }) => {
+      if (key === "actions") return 2;
+      return open && numeric && this.MONEY_COLUMN.test(label) ? 1 : 0;
+    };
+    columns = columns.filter(({ key }) => key !== "actions" || includeActions).sort((a, b) => actionOrder(a) - actionOrder(b));
     const hasWidths = columns.some(({ width, key }) => Number.isFinite(width) || key === "actions");
     const colgroup = hasWidths ? `<colgroup>${select ? '<col class="suite-select-col">' : ""}${columns.map(({ key, width }) => {
       const style = Number.isFinite(width) && width > 0 ? ` style="width:${width}px"` : "";
       return `<col${key === "actions" ? ' class="suite-actions-col"' : ""}${style}>`;
     }).join("")}</colgroup>` : "";
-    const sortable = columns.filter((column) => column.sort !== false);
+    const sortable = columns.filter((column) => column.key !== "actions" && column.sort !== false);
     const phone = sortable.length || select ? `<div class="suite-table-mobile">
       ${select ? `<label class="suite-mobile-select"><input type="checkbox" data-check-all> Select visible</label>` : ""}
       ${sortable.length ? `<label>Sort by <select data-mobile-sort><option value="">Default</option>
@@ -536,12 +632,12 @@ const UI = {
       ${colgroup}
       <thead role="rowgroup"><tr role="row">${select ? `<th scope="col" role="columnheader" class="suite-select">${check('data-check-all aria-label="Select visible records"')}</th>` : ""}
         ${columns.map(({ key, label, numeric, sort }) => `<th scope="col" role="columnheader" data-column="${esc(key)}" aria-label="${esc(label || "Actions")}"${numeric ? ' class="num"' : ""}>
-          ${sort === false ? esc(label) : `<button type="button" class="suite-sort" data-sort="${esc(key)}"${numeric ? " data-number" : ""}>${esc(label)}<i class="ti ti-selector" aria-hidden="true"></i></button>`}
+          ${key === "actions" || sort === false ? esc(label) : `<button type="button" class="suite-sort" data-sort="${esc(key)}"${numeric ? " data-number" : ""}>${esc(label)}<i class="ti ti-selector" aria-hidden="true"></i></button>`}
         </th>`).join("")}</tr></thead>
       <tbody role="rowgroup">${rows.map((row) => `<tr role="row" data-row-key="${esc(row.key)}"${row.selected ? ' aria-current="true"' : ""}>
-        ${select ? `<td role="cell" class="suite-select">${row.selectable === false ? "" : check(`data-check-row aria-label="Select ${esc(row.key)}"`)}</td>` : ""}
+        ${select ? `<td role="cell" class="suite-select">${check(`data-check-row aria-label="Select ${esc(row.key)}"${row.selectable === false ? " disabled" : ""}`)}</td>` : ""}
         ${columns.map(({ key, label, numeric }) => `<td role="cell" data-column="${esc(key)}" data-label="${esc(label)}"${numeric ? ' class="num"' : ""}
-          ${row.values?.[key] != null ? `data-value="${esc(row.values[key])}"` : ""}>${row.cells[key] ?? ""}</td>`).join("")}
+          ${row.values?.[key] != null ? `data-value="${esc(row.values[key])}"` : ""}>${key === "actions" && redundantTrack(row) ? "" : row.cells[key] ?? ""}</td>`).join("")}
       </tr>`).join("")}</tbody>
     </table><div data-table-empty${rows.length ? " hidden" : ""}>${this.emptyState({ title: empty, compact: true, actions: emptyActions })}</div></div>`;
   },
@@ -570,7 +666,7 @@ const UI = {
     const masters = [...root.querySelectorAll("[data-check-all]")];
     const mobileSort = root.querySelector("[data-mobile-sort]");
     const visible = () => rows.filter((row) => !row.hidden);
-    const boxes = () => visible().map((row) => row.querySelector("[data-check-row]")).filter(Boolean);
+    const boxes = () => visible().map((row) => row.querySelector("[data-check-row]:enabled")).filter(Boolean);
     const selected = () => boxes().filter((box) => box.checked).map((box) => box.closest("tr").dataset.rowKey);
     const refresh = () => {
       const keys = selected();
@@ -581,7 +677,10 @@ const UI = {
         master.indeterminate = keys.length > 0 && keys.length < count;
       });
       const counter = root.querySelector("[data-selection-count]");
-      if (counter) counter.textContent = `${keys.length} selected`;
+      if (counter) {
+        counter.textContent = `${keys.length} selected`;
+        counter.closest(".suite-bulk").hidden = !keys.length;
+      }
       root.querySelector("[data-table-empty]").hidden = Boolean(visible().length);
       if (onSelection) onSelection(keys);
     };
@@ -638,7 +737,11 @@ const UI = {
   facets(pairs = []) {
     const visible = pairs.filter(([, value]) => value != null && value !== "");
     return visible.length ? `<dl class="suite-facets">${visible.map(([label, value]) =>
-      `<div><dt>${escapeHtml(label)}</dt><dd>${value}</dd></div>`).join("")}</dl>` : "";
+      `<div><dt>${escapeHtml(label)}</dt><dd>${this.moneyLabel(value)}</dd></div>`).join("")}</dl>` : "";
+  },
+
+  moneyLabel(value) {
+    return /^[-−]?₹\s*[-−]?\d[\d,]*(?:\.\d+)?$/.test(value) ? tidyMoney(value) : value;
   },
 
   objectHeader({ title, number = "", status = "", owner = "", amount = "", nextStep = "", facets = [], actions = "", insight = "" }) {
@@ -651,26 +754,93 @@ const UI = {
   },
 
   sidePanel({ id, title, number = "", status = "", owner = "", amount = "", nextStep = "", facets = [],
-    href = "", openLabel = "Open full page", tabs = [], active, body = "", items, insight, activity, footer = "", modal = false }) {
+    href = "", openLabel = "Open full page", tabs = [], active, body = "", items, itemsLabel = "Items", insight, activity, footer = "", modal = false }) {
     const esc = escapeHtml;
     const tag = modal ? "dialog" : "aside";
-    const record = items !== undefined || insight !== undefined || activity !== undefined;
-    const content = tabs.length ? this.tabs(id + "-tabs", tabs, active || tabs[0].key) : body;
-    const fullPage = href?.startsWith("#/") ? `<a href="${esc(href)}" class="btn btn-sm">${esc(openLabel)} <i class="ti ti-external-link" aria-hidden="true"></i></a>` : "";
+    const { controls, panels } = tabs.length ? this.tabParts(id + "-tabs", tabs, active) : { controls: "", panels: body };
+    const fullPage = href?.startsWith("#/") ? `<div class="suite-side-open" data-panel-full-page><a href="${esc(href)}">${esc(openLabel)}</a></div>` : "";
+    const doc = this.documentInfo(number);
+    const titleText = String(title ?? "").trim();
+    const prefix = doc ? `${doc.type} ${doc.no}` : number;
+    const reference = doc ? this.documentNumber(doc.no) : esc(number);
+    let headline = titleText;
+    if (prefix && headline.startsWith(prefix)) headline = headline.slice(prefix.length);
+    if (number && headline.startsWith(number)) headline = headline.slice(number.length);
+    headline = headline.replace(/^\s*·\s*/, "").trim();
+    if (headline.toLowerCase() === doc?.type.toLowerCase()) headline = "";
+    const stepText = esc(this.displayText(nextStep));
+    const step = stepText || facets.find(([key]) => key === "Next step")?.[1];
+    const facts = owner ? [["Owner", esc(owner)], ...facets.filter(([key]) => key !== "Owner")] : facets;
+    const shownFacts = facts.filter(([key, value]) =>
+      key !== "Next step" && (!amount || key !== "Amount") && value != null && value !== "");
+    const extraFacts = shownFacts.slice(4);
+    const more = extraFacts.length ? `<details class="suite-side-more">
+      <summary>More details</summary>${this.facets(extraFacts)}</details>` : "";
+    const total = amount === "" || amount == null || amount === "—" ? "" :
+      /^[-+]?\d+(?:\.\d+)?$/.test(String(amount)) ? this.money(amount) : this.displayText(amount);
+    const itemSection = items ? itemsLabel ? this.formSection(itemsLabel, items) : items : "";
+    const activityBody = Array.isArray(activity) ? activity.length ? this.timeline(activity.slice(-3)) : "" : activity;
+    const activitySection = activityBody ? this.formSection("Activity", activityBody) : "";
+    const actions = document.createElement("template");
+    actions.innerHTML = footer.trim();
+    const hasActions = this.panelHasActions(actions.content);
+    const slot = hasActions || actions.content.querySelector("[id], [role]") || actions.content.textContent.trim()
+      ? `<div class="suite-side-actions">${footer}</div>` : "";
     return `<${tag} class="suite-side${modal ? " suite-side-modal" : ""}" id="${esc(id)}" aria-labelledby="${esc(id)}-title">
       <header class="suite-side-head">
         <button class="icon-btn suite-side-close" data-close-panel type="button" aria-label="Close panel"><i class="ti ti-x" aria-hidden="true"></i></button>
-        ${number ? `<div class="cell-muted">${this.documentNumber(number)}</div>` : ""}
-        <div class="suite-heading"><h2 id="${esc(id)}-title" tabindex="-1">${esc(title)}</h2>${status}</div>
-        ${this.facets([["Amount", esc(amount)], ["Owner", esc(owner)], ["Next step", esc(nextStep)], ...facets])}</header>
-      <div class="suite-side-body">${record ? `<div class="suite-record-layout">
-          <div>${this.formSection("Items", items || this.recordEmpty("No items recorded."))}${content}</div>
-          <div>${insight || this.insight({ summary: "No insight recorded." })}${this.formSection("Activity",
-            Array.isArray(activity) && activity.length ? this.timeline(activity.slice(-3)) :
-              typeof activity === "string" && activity ? activity : this.recordEmpty("No activity recorded."))}</div></div>`
-        : content || this.recordEmpty("Details are unavailable.")}</div>
-      ${footer || fullPage ? `<footer class="suite-side-foot">${footer}${fullPage ? `<div class="suite-side-open">${fullPage}</div>` : ""}</footer>` : ""}
+        <div class="suite-side-heading">
+          <div class="suite-side-reference">
+            ${headline && reference ? `<div class="suite-side-number">${reference}</div>` : ""}
+            <h2 id="${esc(id)}-title" tabindex="-1">${headline ? esc(headline) : reference}</h2>
+            ${hasActions ? "" : fullPage}
+          </div>
+          ${status || step || total ? `<div class="suite-side-state">${status}${step ? `<span class="suite-side-next"${stepText ? ` title="${stepText}"` : ""}>${step}</span>` : ""}
+            ${total ? `<strong class="suite-side-amount">${esc(total)}</strong>` : ""}</div>` : ""}
+        </div>
+        ${this.facets(shownFacts.slice(0, 4))}${controls}</header>
+      <div class="suite-side-body">${more}${itemSection || insight || activitySection ? `<div class="suite-record-layout">
+        ${itemSection}${panels}${insight || ""}${activitySection}</div>` : panels || this.recordEmpty("Details are unavailable.")}</div>
+      ${hasActions ? `<footer class="suite-side-foot">${slot}${fullPage}</footer>` : slot}
     </${tag}>`;
+  },
+
+  panelHasActions(root) {
+    return [...root.querySelectorAll("button, a[href], input:not([type=hidden]), select, textarea, summary")].some((control) => {
+      const hidden = control.closest("[hidden]");
+      return !(hidden && root.contains(hidden)) && !control.closest("[data-panel-full-page]");
+    });
+  },
+
+  syncPanelFooter(panel) {
+    const footer = panel.querySelector(":scope > .suite-side-foot");
+    const slot = (footer || panel).querySelector(":scope > .suite-side-actions");
+    if (!slot || Boolean(footer) === this.panelHasActions(footer || slot)) return;
+    const fullPage = panel.querySelector("[data-panel-full-page]");
+    if (footer) {
+      if (fullPage) panel.querySelector(".suite-side-reference").append(fullPage);
+      footer.replaceWith(slot);
+    } else {
+      const bar = document.createElement("footer");
+      bar.className = "suite-side-foot";
+      slot.replaceWith(bar);
+      bar.append(slot);
+      if (fullPage) bar.append(fullPage);
+      this.compactPanelActions(slot);
+    }
+  },
+
+  compactPanelActions(footer) {
+    if (!footer) return;
+    for (const group of [footer, ...footer.querySelectorAll(".btn-row, .decision-bar-actions, .suite-form-actions")]) {
+      const buttons = [...group.children].filter((child) => child.matches("a.btn, button.btn"));
+      const primary = buttons.filter((button) => button.classList.contains("btn-primary"));
+      const main = primary.length === 1 ? primary[0] : null;
+      const extra = buttons.filter((button) => button !== main).slice(2);
+      if (!extra.length) continue;
+      extra[0].insertAdjacentHTML("beforebegin", this.overflowActions(""));
+      extra[0].previousElementSibling.querySelector(".suite-overflow-body").append(...extra);
+    }
   },
 
   recordEmpty(text) {
@@ -691,16 +861,27 @@ const UI = {
 
   bindPanel(panel, { opener, onClose, focus = true } = {}) {
     panel.panelBinding = { opener, onClose };
+    panel.panelFooterObserver?.disconnect();
+    this.syncPanelFooter(panel);
+    const slot = panel.querySelector(":scope > .suite-side-actions, :scope > .suite-side-foot");
+    if (slot) {
+      const observer = panel.panelFooterObserver = new MutationObserver((records) => {
+        if (records.some(({ target }) => target.closest?.(".suite-side-foot, .suite-side-actions"))) this.syncPanelFooter(panel);
+      });
+      observer.observe(panel, { subtree: true, childList: true, attributes: true, attributeFilter: ["hidden"] });
+    }
     const modal = panel.tagName === "DIALOG";
     const close = () => {
       if (onClose?.() === false) return;
+      panel.panelFooterObserver?.disconnect();
       this.moveToasts(panel);
       if (modal && panel.open) panel.close();
       panel.remove();
       if (opener?.isConnected) opener.focus({ preventScroll: true });
     };
     panel.querySelector("[data-close-panel]").onclick = close;
-    const full = panel.querySelector(".suite-side-open a");
+    this.compactPanelActions(panel.querySelector(".suite-side-actions"));
+    const full = panel.querySelector("[data-panel-full-page] a");
     if (full) full.onclick = () => {
       if (full.hash === window.location.hash) close();
       else this.moveToasts(panel);
@@ -720,6 +901,7 @@ const UI = {
   openPreview(host, options, binding) {
     const previous = host.querySelector(".suite-side-modal[data-record-preview]");
     if (previous) {
+      previous.panelFooterObserver?.disconnect();
       this.moveToasts(previous);
       previous.remove();
     }
@@ -736,9 +918,9 @@ const UI = {
     const heading = `<span class="suite-insight-label"><i class="ti ti-sparkles" aria-hidden="true"></i>
       ${recommendation ? "Recommendation" : "AI insight"}</span>`;
     const brief = summary ? `<span class="suite-insight-summary">${this.documentText(summary)}</span>` : "";
-    return details || summary.length > 70 ? `<details class="suite-insight"><summary>${heading}${brief}<span class="suite-insight-more">
-      <span>More</span><span>Less</span> <i class="ti ti-chevron-down" aria-hidden="true"></i></span></summary>
-      ${details ? `<div class="suite-insight-details">${details}</div>` : ""}</details>`
+    return details ? `<div class="suite-insight">${heading}${brief}<details class="suite-insight-evidence">
+      <summary class="suite-insight-more"><span>More</span><span>Less</span> <i class="ti ti-chevron-down" aria-hidden="true"></i></summary>
+      <div class="suite-insight-details">${details}</div></details></div>`
       : `<span class="suite-insight suite-insight-static">${heading}${brief}</span>`;
   },
 
@@ -884,10 +1066,21 @@ const UI = {
 
   /** A bordered surface with a header, a body and an optional footer. All parts are markup the caller escaped. */
   card({ title = "", sub = "", body = "", actions = "", foot = "", cls = "", id = "", info = "" } = {}) {
+    if (cls === "dashboard-recommendations") {
+      return this.recommendationBlock({ title, count: /^\d[\d,]*/.exec(sub)?.[0], body, foot });
+    }
     return `<section class="card ${cls}"${id ? ` id="${escapeHtml(id)}"` : ""}>
       ${title ? `<div class="card-head"><div><h2 class="card-title">${title}${info ? " " + this.info(info) : ""}</h2>${sub ? `<p class="card-sub">${sub}</p>` : ""}</div>${actions ? `<div class="card-actions">${actions}</div>` : ""}</div>` : ""}
       <div class="card-body">${body}</div>
       ${foot ? `<div class="card-foot">${foot}</div>` : ""}
+    </section>`;
+  },
+
+  recommendationBlock({ title = "Recommendations", count, body, foot = "" }) {
+    return `<section class="card dashboard-recommendations">
+      <div class="card-head"><h2 class="card-title"><i class="ti ti-sparkles" aria-hidden="true"></i> ${title}</h2>
+        ${count == null ? "" : `<span class="card-sub">${escapeHtml(count)} new</span>`}</div>
+      <div class="card-body">${body}</div>${foot ? `<div class="card-foot">${foot}</div>` : ""}
     </section>`;
   },
 
@@ -897,7 +1090,7 @@ const UI = {
    * Where a case is, one segment per stage: done, current, waiting, blocked or not started. Each stage may link to its
    * record. `note` is the sentence under the strip ("Now: …").
    */
-  stageStrip({ stages = [], label = "Where this case is", note = "", bare = false } = {}) {
+  stageStrip({ stages = [], label = "Where this case is", note = "", bare = false, compact = false } = {}) {
     const items = stages.map((s, i) => {
       const state = ["done", "current", "waiting", "todo", "blocked"].includes(s.state) ? s.state : "todo";
       const mark = state === "done" ? "✓" : state === "blocked" ? "✕" : String(i + 1);
@@ -907,7 +1100,7 @@ const UI = {
         ? `<a class="stage stage-${state}${s.current ? " stage-current" : ""}" href="${escapeHtml(s.href)}"${state === "current" ? ' aria-current="step"' : ""}>${body}</a>`
         : `<span class="stage stage-${state}${s.current ? " stage-current" : ""}"${state === "current" ? ' aria-current="step"' : ""}>${body}</span>`;
     }).join("");
-    return `<div class="stage-strip${bare ? " is-bare" : ""}"><div role="list" aria-label="${escapeHtml(label)}" style="display:flex;flex:1;min-width:0;">${items}</div></div>
+    return `<div class="stage-strip${bare ? " is-bare" : ""}${compact ? " is-compact" : ""}"><div role="group" aria-label="${escapeHtml(label)}" style="display:flex;flex:1;min-width:0;">${items}</div></div>
       ${note ? `<div class="stage-note"><strong>Now:</strong> ${note}</div>` : ""}`;
   },
 
@@ -925,15 +1118,15 @@ const UI = {
    */
   aiCard({ title = "Suggested by AI", label = "Suggestion", text = "", evidence = "", acceptId = "", dismissId = "", acceptLabel = "Accept", dismissLabel = "Dismiss" } = {}) {
     return `<div class="ai-card" role="note">
-      <i class="ti ti-sparkles" aria-hidden="true"></i>
       <div class="ai-card-body">
-        <div class="ai-card-head"><strong>${escapeHtml(title)}</strong>${this.pill(label, "ai", { dot: false })}</div>
+        <div class="ai-card-label"><i class="ti ti-sparkles" aria-hidden="true"></i> ${escapeHtml(label || "AI insight")}</div>
+        <div class="ai-card-head"><strong>${this.documentText(title)}</strong></div>
         <div class="ai-card-text">${text}</div>
         ${evidence ? `<div class="ai-card-evidence">${evidence}</div>` : ""}
-        <div class="ai-card-actions">
+        ${acceptId || dismissId ? `<div class="ai-card-actions">
           ${acceptId ? `<button type="button" class="btn btn-sm btn-primary" id="${escapeHtml(acceptId)}">${escapeHtml(acceptLabel)}</button>` : ""}
-          ${dismissId ? `<button type="button" class="btn btn-sm" id="${escapeHtml(dismissId)}">${escapeHtml(dismissLabel)}</button>` : ""}
-        </div>
+          ${dismissId ? `<button type="button" class="btn btn-sm btn-ghost" id="${escapeHtml(dismissId)}">${escapeHtml(dismissLabel)}</button>` : ""}
+        </div>` : ""}
       </div>
     </div>`;
   },
@@ -1127,7 +1320,7 @@ const UI = {
   /** Label and value pairs for the side of a document page. Values are markup the caller has escaped; empty ones are left out. */
   facts(pairs) {
     const rows = pairs.filter(([, v]) => v !== "" && v !== null && v !== undefined);
-    return `<dl class="facts facts-stack">${rows.map(([k, v]) => `<div><dt>${escapeHtml(k)}</dt><dd>${v}</dd></div>`).join("")}</dl>`;
+    return `<dl class="facts facts-stack">${rows.map(([k, v]) => `<div><dt>${escapeHtml(k)}</dt><dd>${this.moneyLabel(v)}</dd></div>`).join("")}</dl>`;
   },
 
   /** The totals under a document's lines: [label, amount] pairs; the last one is the grand total. Zero tax lines are left out. */
@@ -1135,13 +1328,14 @@ const UI = {
     const rows = pairs.filter(([label, v], i) => i === pairs.length - 1 || !/GST|cess/i.test(label) || Number(v) !== 0);
     return `<dl class="totals">${rows.map(([label, v], i) => {
       const grand = i === rows.length - 1 ? " grand" : "";
-      return `<dt class="${grand}">${escapeHtml(label)}</dt><dd class="${grand}">${this.money(v)}</dd>`;
+      return `<dt class="${grand}">${escapeHtml(label)}</dt><dd class="${grand}">${this.money(v, true)}</dd>`;
     }).join("")}</dl>`;
   },
 
   // An amount, a quantity with its unit, or a percentage: "₹1,890", "10 NOS", "18%", "1,274.40"
   FIGURE: /^[-−]?(?:[₹$€£]\s?)?\d[\d,]*(?:\.\d+)?(?:\s?%|\s[A-Za-z]{1,6})?$/,
   FIGURE_COLUMN: /^(?:amount|quantity|qty|unit price|price|value|total|gross amount|net paid|taxable amount|tds|gst|rate|on hand|on order|short)$/i,
+  MONEY_COLUMN: /^(?:amount|estimate|gross amount|net paid|to pay|total(?: incl\. GST)?|value)$/i,
   DATE_COLUMN: /^(?:date|due|when|time|need(?:ed)? by|due on)$|\b(?:date|on|at)\s*$/i,
 
   /** Right-aligns the columns of figures, and labels each cell with its column (a list stacks into cards on a phone). */
@@ -1151,6 +1345,7 @@ const UI = {
       const rows = [...table.querySelectorAll("tbody tr")].filter((tr) => tr.children.length === heads.length);
       if (!heads.length || !rows.length) return;
       table.dataset.aligned = "1";
+      if (table.hasAttribute("data-suite-table")) this.compactTableActions(table);
       heads.forEach((th, i) => {
         const label = th.textContent.trim();
         rows.forEach((tr) => { if (label && !tr.children[i].dataset.label) tr.children[i].dataset.label = label; });
@@ -1162,8 +1357,29 @@ const UI = {
         th.classList.add("num");
         rows.forEach((tr) => tr.children[i].classList.add("num"));
       });
+      for (const row of rows) {
+        for (const cell of row.cells) this.enhanceAmount(cell);
+      }
     });
     this.fitTables(root);
+  },
+
+  enhanceAmount(element) {
+    const text = element.textContent.trim();
+    if (element.closest(".totals, [data-money-paise]")) return;
+    const sortable = element.matches(".num[data-column]");
+    const bareMoney = sortable && this.MONEY_COLUMN.test(element.dataset.label) && /^[-+]?\d[\d,]*(?:\.\d+)?$/.test(text);
+    if (!bareMoney && !/₹|\bRs\.?\s*\d/i.test(text)) return;
+    if (sortable && element.dataset.value == null) element.dataset.value = text;
+    const nodes = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    while (nodes.nextNode()) {
+      const node = nodes.currentNode;
+      if (node.parentElement.closest("select, textarea, [contenteditable], [data-money-paise]")) continue;
+      const raw = node.data.trim();
+      const formatted = bareMoney && raw === text ? node.data.replace(raw, this.money(raw.replaceAll(",", ""))) : tidyMoney(node.data);
+      if (formatted !== node.data) node.data = formatted;
+    }
+    for (const tip of element.querySelectorAll("[title]")) tip.title = tidyMoney(tip.title);
   },
 
   /** Legacy tables scroll within their card. Suite tables have their own scroll container. */
@@ -1266,12 +1482,21 @@ const Theme = {
   const run = () => {
     queued = false;
     const root = document.getElementById("appContent");
+    if (!root) return;
+    UI.enhancePageActions(root);
+    UI.enhanceListToolbars(root);
+    root.querySelectorAll(".page-header .num, .suite-form-section dd.num").forEach((element) => UI.enhanceAmount(element));
     UI.enhanceTables(root);
     UI.enhanceDocuments(root);
   };
-  const start = () => new MutationObserver(() => {
-    if (!queued) { queued = true; requestAnimationFrame(run); }
-  }).observe(document.getElementById("appContent") || document.body, { childList: true, subtree: true });
+  const start = () => {
+    const root = document.getElementById("appContent");
+    if (!root) return;
+    run();
+    new MutationObserver(() => {
+      if (!queued) { queued = true; requestAnimationFrame(run); }
+    }).observe(root, { childList: true, subtree: true });
+  };
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start);
   else start();
 })();
@@ -1281,9 +1506,12 @@ const Theme = {
  * Every panel stays in the page (hidden), so a screen's ids and wiring do not change.
  */
 UI.tabs = function (id, tabs, active) {
+  const { controls, panels } = this.tabParts(id, tabs, active);
+  return controls + panels;
+};
+UI.tabParts = function (id, tabs, active) {
   const live = tabs.filter((t) => t && t.html && String(t.html).trim());
-  if (!live.length) return "";
-  if (live.length === 1) return live[0].html;
+  if (live.length < 2) return { controls: "", panels: live[0]?.html || "" };
   const on = live.some((t) => t.key === active) ? active : live[0].key;
   const esc = (v) => String(v).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
   const buttons = live.map((t) => `<button type="button" role="tab" id="${id}-tab-${t.key}" data-tabs="${id}" data-tab="${t.key}"
@@ -1291,7 +1519,7 @@ UI.tabs = function (id, tabs, active) {
       t.count ? ` <span class="cx-tab-count${t.hot ? " is-hot" : ""}">${esc(t.count)}</span>` : ""}</button>`).join("");
   const panels = live.map((t) => `<div role="tabpanel" id="${id}-panel-${t.key}" data-tabs-panel="${id}" data-tab="${t.key}"
       aria-labelledby="${id}-tab-${t.key}"${t.key === on ? "" : " hidden"}>${t.html}</div>`).join("");
-  return `<div class="cx-tabs" role="tablist" id="${id}">${buttons}</div>${panels}`;
+  return { controls: `<div class="cx-tabs" role="tablist" id="${id}">${buttons}</div>`, panels };
 };
 UI.showTab = function (id, key) {
   document.querySelectorAll(`[data-tabs="${id}"]`).forEach((b) => {

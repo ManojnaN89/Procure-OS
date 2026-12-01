@@ -9,45 +9,66 @@
  */
 const NotificationHistoryView = {
   rows: [],
+  categories: [["all", "All"], ["unread", "Unread"], ["unresolved", "Unresolved"],
+    ["autopilot", "Autopilot"], ["suppliers", "Suppliers"], ["approvals", "Approvals"]],
+  day: new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }),
+
+  matches(n, category) {
+    const type = n.type || "";
+    if (category === "unread") return !n.read && !n.resolved;
+    if (category === "unresolved") return !n.resolved;
+    if (category === "autopilot") return type.startsWith("autopilot");
+    if (category === "suppliers") return /supplier|vendor|contract_expiring/.test(type);
+    if (category === "approvals") return /approv|decision|reject|send_back/.test(type);
+    return true;
+  },
 
   esc(value) {
     return escapeHtml(value);
   },
 
   async render(container) {
+    this.category = "all";
     container.innerHTML = `
       <div class="page-header page-header-row">
-        <div>
-          <h1>Notifications</h1>
-        </div>
+        <h1>Notifications</h1>
+        ${UI.pageActions('<button type="button" class="btn" data-notification-mark-all>Mark all as read</button>')}
       </div>
-      <div class="card">
-        <div class="card-head">
-          <div>
-            <h2 class="card-title">All Notifications</h2>
-            <p class="card-sub" id="nhSummary">Loading…</p>
-          </div>
-        </div>
-        <div class="card-body">
-          <div class="filter-bar" role="group" aria-label="Filter the notifications">
+      <div class="notification-history">
+          <div class="notification-tools">
+            <div data-notification-categories></div>
+            <div class="filter-bar" role="group" aria-label="Filter the notifications">
             <label class="field u-m-0"><span class="sr-only">Type</span>
               <select id="typeFilter"><option value="">All types</option></select>
             </label>
             <label class="field u-m-0"><span class="sr-only">Status</span>
               <select id="statusFilter">
                 <option value="all">All</option>
-                <option value="unresolved" selected>Unresolved</option>
+                <option value="unresolved">Unresolved</option>
                 <option value="resolved">Resolved</option>
                 <option value="unread">Unread</option>
               </select>
             </label>
-          </div>
+            </div></div>
+          <p class="cell-muted" id="nhSummary" aria-live="polite">Loading…</p>
           <div id="historyList">${UI.loadingState(5, "Loading the notifications…")}</div>
-        </div>
       </div>`;
 
     document.getElementById("typeFilter").addEventListener("change", () => this.draw());
     document.getElementById("statusFilter").addEventListener("change", () => this.draw());
+    const categories = container.querySelector("[data-notification-categories]");
+    UI.bindFilterChips(categories, (key) => {
+      this.category = key;
+      document.getElementById("statusFilter").value = "all";
+      document.getElementById("typeFilter").value = "";
+      this.draw();
+      [...categories.querySelectorAll("button")].find((btn) => btn.dataset.filterKey === key)?.focus({ preventScroll: true });
+    });
+    container.querySelector("[data-notification-mark-all]").addEventListener("click", async (event) => {
+      const button = event.currentTarget;
+      await Notifications.markAllRead(button);
+      if (button.isConnected) await this.load();
+    });
     await this.load();
   },
 
@@ -67,7 +88,7 @@ const NotificationHistoryView = {
       if (summary) summary.textContent = "The notifications could not load.";
       return;
     }
-    if (!document.getElementById("historyList")) return;
+    if (!list.isConnected) return;
     this.rows = Array.isArray(rows) ? rows : [];
     const select = document.getElementById("typeFilter");
     const kinds = [...new Set(this.rows.map((n) => n.type))].sort();
@@ -93,7 +114,7 @@ const NotificationHistoryView = {
       if (status === "unresolved" && n.resolved) return false;
       if (status === "resolved" && !n.resolved) return false;
       if (status === "unread" && n.read) return false;
-      return true;
+      return this.matches(n, this.category);
     });
   },
 
@@ -101,6 +122,10 @@ const NotificationHistoryView = {
     const list = document.getElementById("historyList");
     if (!list) return;
     const rows = this.shown();
+    const categories = document.querySelector("[data-notification-categories]");
+    categories.innerHTML = UI.filterChips({ label: "Notification categories", items: this.categories.map(([key, label]) => ({
+      key, label, active: this.category === key, count: key === "unread" ? this.rows.filter((n) => this.matches(n, key)).length : null,
+    })) });
     const summary = document.getElementById("nhSummary");
     if (summary) {
       summary.textContent = rows.length
@@ -115,21 +140,19 @@ const NotificationHistoryView = {
       });
       return;
     }
-    list.innerHTML = `<div class="u-stack-sm" role="list">
-      ${rows.map((n) => this.row(n)).join("")}
-    </div>`;
+    const today = businessToday();
+    const yesterday = businessDate(-1);
+    const dateKey = (row) => row.created_at && Number.isFinite(Date.parse(row.created_at)) ? this.day.format(new Date(row.created_at)) : "";
+    const days = Map.groupBy(rows, dateKey);
+    list.innerHTML = [...days].map(([day, notices]) => {
+      const label = day === today ? "Today" : day === yesterday ? "Yesterday" : day ? UI.date(day) : "Date not recorded";
+      return `<section class="notification-day"><h2>${this.esc(label)}</h2><div class="notification-day-list" role="list">
+        ${notices.map((notice) => this.row(notice, day === today)).join("")}</div></section>`;
+    }).join("");
     list.querySelectorAll(".nh-open").forEach((el) => {
       el.addEventListener("click", () => {
         const n = this.rows.find((r) => String(r.id) === el.dataset.id);
         if (n) Notifications.handleClick(n);
-      });
-    });
-    list.querySelectorAll('.nh-open[role="button"]').forEach((el) => {
-      el.addEventListener("keydown", (e) => {
-        if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault();
-          el.click();
-        }
       });
     });
     list.querySelectorAll("[data-read]").forEach((b) => {
@@ -140,20 +163,24 @@ const NotificationHistoryView = {
     });
   },
 
-  row(n) {
-    const tone = n.severity === "high" ? "blocked" : n.severity === "medium" ? "waiting" : "info";
-    const state = n.resolved ? UI.pill("Resolved", "done", { dot: false }) : n.read ? UI.pill("Read", "draft", { dot: false }) : UI.pill("Unread", "waiting", { dot: false });
-    return `<article class="attention-row" role="listitem">
-      <div class="attention-row-icon" aria-hidden="true"><i class="ti ti-bell"></i></div>
-      <div class="attention-row-body nh-open" data-id="${this.esc(n.id)}" role="button" tabindex="0" aria-label="Open: ${this.esc(n.message)}">
-        <div class="u-row">${UI.pill(this.label(n.type), tone, { dot: false })}${state}</div>
-        <div class="attention-row-msg u-mt-2">${this.esc(n.message)}</div>
-        <div class="cell-muted u-text-sm">${UI.date(n.created_at)}${n.resolved_at ? ` · resolved ${UI.date(n.resolved_at)}` : ""}</div>
-      </div>
-      <div class="btn-row">
-        ${n.read || n.resolved ? "" : `<button type="button" class="btn btn-sm" data-read="${this.esc(n.id)}">Mark read</button>`}
-        ${n.resolved ? "" : `<button type="button" class="btn btn-sm" data-resolve="${this.esc(n.id)}">Resolve</button>`}
-        <button type="button" class="btn btn-sm nh-open" data-id="${this.esc(n.id)}">Open</button>
+  row(n, today) {
+    const id = this.esc(n.id);
+    const state = n.resolved ? "Resolved" : n.read ? "" : "Unread";
+    const at = DashKit.dateTime(n.created_at);
+    const time = today ? at.split(", ").at(-1) : at;
+    return `<article class="notification-history-row${state === "Unread" ? " is-unread" : ""}" role="listitem">
+      <i class="ti ti-${Notifications.iconFor(n)} notification-icon" aria-hidden="true"></i>
+      <button type="button" class="nh-open notification-copy" data-id="${id}">
+        ${Notifications.rowCopy(n)}</button>
+      <div class="notification-time"><span>${this.esc(time)}</span>
+        ${state ? `<span class="cell-muted">${state}</span>` : ""}</div>
+      <div class="notification-actions">
+        <button type="button" class="btn btn-sm nh-open" data-id="${id}">Open</button>
+        ${n.resolved ? "" : `<details class="suite-overflow"><summary class="btn btn-sm" aria-label="Notification actions">
+          <i class="ti ti-dots" aria-hidden="true"></i></summary><div class="suite-overflow-body">
+            ${n.read ? "" : `<button type="button" class="btn btn-sm" data-read="${id}">Mark read</button>`}
+            <button type="button" class="btn btn-sm" data-resolve="${id}">Resolve</button>
+          </div></details>`}
       </div>
     </article>`;
   },
@@ -169,8 +196,13 @@ const NotificationHistoryView = {
       UI.toast(what === "read" ? "The notification was not marked read. Try again." : "The notification was not resolved. Try again.", "danger");
       return;
     }
-    if (typeof Notifications !== "undefined") Notifications.refreshUnreadCount();
-    await this.load();
+    void Notifications.refreshUnreadCount();
+    const row = this.rows.find((notice) => String(notice.id) === id);
+    if (row) {
+      row[what === "read" ? "read" : "resolved"] = true;
+      this.draw();
+    }
+    UI.toast(what === "read" ? "Notification marked read" : "Notification resolved", "success");
   },
 };
 

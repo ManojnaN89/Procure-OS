@@ -289,9 +289,9 @@ def test_the_buying_submenu_opens_existing_screens_and_old_links_highlight_the_r
             "Automated Purchasing Report",
         ]
     )
-    expect(page.locator("#appContent h1")).to_have_text("Requisitions to Source")
+    expect(page.locator("#appContent h1")).to_have_text("Requests to buy")
     submenu.locator('[data-nav-tab="rfqs"]').click()
-    expect(page.locator("#appContent h1")).to_have_text("RFQs & Quotations")
+    expect(page.locator("#appContent h1")).to_have_text("RFQs & quotes")
 
     page.goto(f"{URL}/#/purchase-orders")
     expect(submenu.locator("[aria-current=page]")).to_have_text("Purchase Orders")

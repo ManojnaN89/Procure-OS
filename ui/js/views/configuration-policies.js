@@ -111,7 +111,7 @@ const ConfigurationPolicies = {
             cells: {
               setting: `${escapeHtml(row.label)}${row.scope ? ` <span class="cell-muted">· ${escapeHtml(row.scope)}</span>` : ""}`,
               value: UI.tableText(this.valueText(row, row.value)),
-              actions: this.historyButton(row.id) + (row.formerCategory ? "" : " " + ConfigUI.button("Change", row.id)),
+              actions: `<div class="control-row-actions">${this.historyButton(row.id)}${row.formerCategory ? "" : ConfigUI.button("Change", row.id)}</div>`,
             },
           })),
         }),
@@ -275,27 +275,30 @@ const ConfigurationPolicies = {
   },
 };
 
-async function renderConfigurationPolicies(root) {
+async function renderConfigurationPolicies(root, { email = false } = {}) {
   if (!Auth.can("admin.settings")) {
-    root.innerHTML = UI.noAccess({ what: "policies" });
+    root.innerHTML = UI.noAccess({ what: email ? "email settings" : "policies" });
     return;
   }
   const view = ConfigurationPolicies;
-  root.innerHTML = `<div class="page-header page-header-row"><h1>Policies</h1>
-    <div class="page-actions" data-tolerance-versions></div></div>
+  root.innerHTML = ConfigUI.header(email ? "Email" : "Policies", email ? "" : '<div class="control-row-actions" data-tolerance-versions></div>') +
+    (email ? '<div class="u-stack" data-policy-groups>' + UI.skeletonRows(5, "Loading email settings…") + "</div>" : `
     <div class="u-stack">
       <form class="suite-filters" data-policy-filters>
         <label class="field">Search policies<input name="query" type="search"></label>
         ${UI.filterSelect({ label: "Area", name: "area", options: [["", "All areas"], ...Object.keys(view.areas).map((area) => [area, area])], value: "" })}
       </form>
       <div class="u-stack" data-policy-groups>${UI.skeletonRows(8, "Loading policies…")}</div>
-    </div>`;
+    </div>`);
   const groups = root.querySelector("[data-policy-groups]");
   const versions = root.querySelector("[data-tolerance-versions]");
   const filters = root.querySelector("[data-policy-filters]");
   let data;
   let entries;
-  const draw = () => { groups.innerHTML = view.groups(entries, filters.elements.area.value, filters.elements.query.value); };
+  const draw = () => {
+    groups.innerHTML = email ? drawConfigurationEmail(entries) :
+      view.groups(entries, filters.elements.area.value, filters.elements.query.value);
+  };
   const refresh = async (opener) => {
     groups.setAttribute("aria-busy", "true");
     try {
@@ -304,7 +307,7 @@ async function renderConfigurationPolicies(root) {
       data = response;
       entries = view.entries(data);
       const current = data.versions.find((version) => version.version === data.in_force);
-      versions.innerHTML = current ? `<span class="cell-muted">Tolerances from ${UI.date(current.effective_from)}</span>
+      if (versions) versions.innerHTML = current ? `<span class="cell-muted">Tolerances from ${UI.date(current.effective_from)}</span>
         ${view.historyButton("versions", "Tolerance history")}` : view.historyButton("versions", "Tolerance history");
       const restoreFocus = opener && document.activeElement === opener;
       draw();
@@ -314,13 +317,14 @@ async function renderConfigurationPolicies(root) {
       }
     } catch (error) {
       if (!groups.isConnected) return;
-      groups.innerHTML = error.status === 403 ? UI.noAccess({ what: "policies", error })
-        : UI.errorState({ title: "Policies could not load", text: "Reload to try again." });
+      const what = email ? "email settings" : "policies";
+      groups.innerHTML = error.status === 403 ? UI.noAccess({ what, error })
+        : UI.errorState({ title: email ? "Email settings could not load" : "Policies could not load", text: "Reload to try again." });
     } finally {
       groups.removeAttribute("aria-busy");
     }
   };
-  UI.bindFilters(filters, { onChange: () => { if (entries) draw(); } });
+  if (filters) UI.bindFilters(filters, { onChange: () => { if (entries) draw(); } });
   groups.addEventListener("click", (event) => {
     const button = event.target.closest("[data-config-change], [data-policy-history]");
     if (!button) return;
@@ -335,9 +339,33 @@ async function renderConfigurationPolicies(root) {
       view.changePolicy(root, button, row, refresh);
     }
   });
-  versions.addEventListener("click", (event) => {
+  versions?.addEventListener("click", (event) => {
     const button = event.target.closest("[data-policy-history]");
     if (button && data) view.toleranceHistory(root, button, data);
   });
   await refresh();
+}
+
+function drawConfigurationEmail(entries) {
+  const view = ConfigurationPolicies;
+  const sections = [
+    ["Mailbox reading", ["request_mailbox", "invoice_receipt_mailbox", "mail_authserv_id"]],
+    ["Supplier reminders", ["rfq_reminder_after_days", "rfq_max_reminders", "delivery_reminder_before_days",
+      "delivery_overdue_after_days", "delivery_overdue_every_days", "delivery_overdue_max"]],
+  ];
+  const cards = sections.map(([title, keys]) => UI.card({
+    title,
+    body: `<div class="u-stack">${entries.filter((entry) => keys.includes(entry.spec.key)).map((entry) =>
+      `<div class="page-header-row"><div><strong>${escapeHtml(entry.label)}</strong>
+        <div class="cell-muted">${escapeHtml(view.valueText(entry, entry.value))}</div></div>
+        <div class="control-row-actions">${view.historyButton(entry.id)}${ConfigUI.button("Change", entry.id)}</div></div>`).join("")}</div>`,
+  }));
+  const template = entries.find(({ spec }) => spec.key === "rfq_email_template");
+  return `<div class="control-columns"><div class="u-stack">${cards.join("")}</div><aside>${template ? UI.card({
+    title: "Request for quotation",
+    sub: "Email template",
+    actions: '<div class="control-row-actions">' + view.historyButton(template.id) + ConfigUI.button("Edit wording", template.id) + "</div>",
+    body: template.value ? `<div class="control-template">${escapeHtml(view.valueText(template, template.value))}</div>`
+      : UI.recordEmpty("Uses the standard quotation email."),
+  }) : ""}</aside></div>`;
 }

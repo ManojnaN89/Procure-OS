@@ -9,6 +9,62 @@ const GuideMeView = {
   foundScreens: [],
   sections: [],
 
+  startTour(root, opener) {
+    if (document.getElementById("dashboardTour")) return;
+    const work = root.querySelector('[data-buy-cell="work"], [data-ops-block="work"], [data-money-card="work"]');
+    const steps = [
+      [root.querySelector(".suite-kpi-row"), "Jump to a work list", "Select a tile to see the records behind its figure."],
+      [work, "Your work starts here", "Use the row action for the next step, or select the record to open its side panel."],
+      [root.querySelector("[data-dashboard-recommendations]:has(.ai-card), [data-dashboard-restock]:has(.ai-card)"),
+        "Review recommendations", "When a recommendation is ready, its card shows the figures and gives you an action."],
+      [document.getElementById("notificationBellBtn"), "Check notifications", "Open a notification to see the record or follow its progress."],
+      [document.getElementById("askBtn"), "Ask the assistant", "Ask about a document, a deadline or what is waiting for you."],
+    ];
+    const tour = document.createElement("dialog");
+    tour.id = "dashboardTour";
+    tour.className = "dashboard-tour";
+    tour.setAttribute("aria-labelledby", "dashboardTourTitle");
+    tour.innerHTML = `<p class="cell-muted" data-tour-position></p><h2 id="dashboardTourTitle" tabindex="-1"></h2>
+      <p data-tour-copy></p><div class="dashboard-tour-actions">
+        <button type="button" class="btn btn-sm btn-ghost" data-tour-skip>Skip tour</button>
+        <button type="button" class="btn btn-sm" data-tour-back>Back</button>
+        <button type="button" class="btn btn-sm btn-primary" data-tour-next>Next</button></div>`;
+    document.body.append(tour);
+    const heading = tour.querySelector("h2");
+    const back = tour.querySelector("[data-tour-back]");
+    const next = tour.querySelector("[data-tour-next]");
+    let current = 0;
+    let selected;
+    const show = () => {
+      selected?.classList.remove("dashboard-tour-target");
+      const [target, title, copy] = steps[current];
+      selected = target;
+      selected?.classList.add("dashboard-tour-target");
+      selected?.scrollIntoView({ block: "nearest" });
+      tour.querySelector("[data-tour-position]").textContent = `Step ${current + 1} of ${steps.length}`;
+      heading.textContent = title;
+      tour.querySelector("[data-tour-copy]").textContent = copy;
+      back.disabled = current === 0;
+      next.textContent = current === steps.length - 1 ? "Finish" : current === 1 ? "Next: Recommendations" : "Next";
+      heading.focus({ preventScroll: true });
+    };
+    const close = () => {
+      selected?.classList.remove("dashboard-tour-target");
+      window.removeEventListener("hashchange", close);
+      tour.close();
+      tour.remove();
+      if (opener.isConnected) opener.focus({ preventScroll: true });
+    };
+    tour.querySelector("[data-tour-skip]").onclick = close;
+    back.onclick = () => { current--; show(); };
+    next.onclick = () => { if (current === steps.length - 1) close(); else { current++; show(); } };
+    tour.oncancel = (event) => { event.preventDefault(); close(); };
+    tour.onkeydown = (event) => { if (event.key === "Escape") close(); };
+    window.addEventListener("hashchange", close);
+    tour.show();
+    show();
+  },
+
   esc(value) {
     return escapeHtml(value);
   },

@@ -138,28 +138,31 @@ const AppConfig = {
   },
 };
 
-function formatCurrency(n) {
-  if (n === null || n === undefined) return "\u2014";
-  const v = Number(n);
-  // whole rupees stay plain; anything with paise always shows both decimals (525.8 would read as 525.08)
-  const digits = Number.isInteger(v) ? 0 : 2;
-  return AppConfig.currencySymbol + v.toLocaleString(AppConfig.currencyLocale, { minimumFractionDigits: digits, maximumFractionDigits: 2 });
+const rupeeDigits = new Intl.NumberFormat("en-IN", { maximumFractionDigits: 0 });
+
+/** Format decimal money for display without converting the server's value to a float. */
+function formatRupees(value, withPaise = false) {
+  const parts = /^([+-]?)(\d+)(?:\.(\d+))?$/.exec(String(value ?? "").trim());
+  if (!parts) return "—";
+  const [, sign, whole, fraction = ""] = parts;
+  const digits = withPaise ? 2 : 0;
+  const units = BigInt(whole + fraction.slice(0, digits).padEnd(digits, "0")) + (fraction[digits] >= "5" ? 1n : 0n);
+  const rupees = rupeeDigits.format(withPaise ? units / 100n : units);
+  const paise = withPaise ? "." + String(units % 100n).padStart(2, "0") : "";
+  return `${sign === "-" && units ? "−" : ""}₹${rupees}${paise}`;
 }
 
-/** Money on a document (an order's lines and totals, an invoice, a payment run): always rupees and paise. */
-function formatMoney(n) {
-  if (n === null || n === undefined || n === "") return "—";
-  const v = Number(n);
-  if (!Number.isFinite(v)) return "—";
-  return AppConfig.currencySymbol + v.toLocaleString(AppConfig.currencyLocale, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-}
+function formatCurrency(n) { return formatRupees(n); }
+function formatMoney(n) { return formatRupees(n); }
 
-/**
- * Money in a sentence the server wrote ("Accept the variance of ₹ 960.00 on ..."): the symbol sits against the figure,
- * as formatMoney and formatCurrency write it. Display only; the amount and its paise are the server's, never changed.
- */
+/** Display INR already embedded in server text. */
 function tidyMoney(text) {
-  return String(text ?? "").replace(/([₹$€£])[  ]+(?=\d)/g, "$1");
+  return String(text ?? "").replace(/([−-]?)(?:₹|\bRs\.?(?=[\s\d]))\s*([−-]?)(\d+(?:,\d+)*(?:\.\d+)?)/gi,
+    (currency, before, after, raw, index, sentence) => {
+      const sign = before || after ? "−" : "";
+      if (/^\s*(?:K|L|Cr|lakhs?|crores?)\b/i.test(sentence.slice(index + currency.length))) return sign + "₹" + raw;
+      return formatRupees((sign ? "-" : "") + raw.replaceAll(",", ""));
+    });
 }
 
 /**

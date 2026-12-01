@@ -727,7 +727,12 @@ def test_ap_uploads_reads_and_confirms_over_the_api_and_others_cannot(ledger: Se
     ) or body["total"] == "1180"
     assert body["lines"][0]["po_no"] == po_no
     assert [d["id"] for d in client.get("/api/invoice-drafts", headers=h_ap).json()] == [body["id"]]
-    assert client.get(f"/api/invoice-drafts/{body['id']}", headers=h_ap).json()["filename"] == "inv.pdf"
+    draft = client.get(f"/api/invoice-drafts/{body['id']}", headers=h_ap).json()
+    assert draft["filename"] == "inv.pdf"
+    assert draft["document_id"] == body["document_id"]
+    assert "document_id" not in client.get("/api/invoice-drafts", headers=h_ap).json()[0]
+    source = client.get(f"/api/files/{draft['document_id']}", headers=h_ap)
+    assert source.status_code == 200 and source.content == pdf
     assert client.post(f"/api/invoice-drafts/{body['id']}/confirm", json={}, headers=h_buyer).status_code == 403
 
     done = client.post(f"/api/invoice-drafts/{body['id']}/confirm", json={}, headers=h_ap)

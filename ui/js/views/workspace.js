@@ -138,21 +138,27 @@ const WorkspaceView = {
 
   async restockCards(host) {
     try {
-      const { items } = await API.getJSON("/api/ai/cards/reorder");
+      const response = await API.getJSON("/api/ai/cards/reorder");
+      const items = WorkRecommendations.unique(response.items, (card) =>
+        JSON.stringify([card.item, card.location, WorkRecommendations.factKey(card.facts)]))
+        .slice(0, WorkRecommendations.dashboardLimit);
       if (!host.isConnected || !items.length) return;
-      host.innerHTML = UI.card({ title: "Restock recommendations", body: `<div class="u-stack">${items.map((card) => {
-        const evidence = card.facts.map((fact) => [fact.label, fact.value === null ? "Unavailable" :
+      host.innerHTML = UI.recommendationBlock({ title: "Reorder recommendations", count: items.length, body: items.map((card) => {
+        const evidence = card.facts.map((fact) => [fact.label, fact.value == null ?
+          (/reorder point/i.test(fact.label) ? "No reorder point is set for this item at this location" : "No figure recorded") :
           this.esc(`${fact.value}${fact.unit ? ` ${fact.unit}` : ""}`)]);
         const track = card.href ? `<p>${UI.documentNumber(card.order_no || card.request_no, { href: card.href })}</p>` : "";
         return `<div data-restock-card="${this.esc(card.id)}">${UI.aiCard({
           title: `${card.item} · ${card.location}`,
-          text: this.esc(card.order_no ? "Autopilot ordered this" : card.request_no ? "Restock request ready" : card.advice) + track,
-          evidence: UI.facts(evidence),
+          label: "",
+          text: UI.documentText(UI.displayText(card.order_no ? "Autopilot ordered this" : card.request_no ? "Restock request ready" : card.advice,
+            { wholeMoney: true })),
+          evidence: track + (evidence.length ? `<details><summary>Stock and demand</summary>${UI.facts(evidence)}</details>` : ""),
           acceptId: card.can_accept ? `restock-create-${card.id}` : "",
           acceptLabel: "Create request",
           dismissId: card.can_accept ? `restock-dismiss-${card.id}` : "",
         })}</div>`;
-      }).join("")}</div>` });
+      }).join("") });
       items.filter((card) => card.can_accept).forEach((card) => {
         const wrap = host.querySelector(`[data-restock-card="${card.id}"]`);
         const accept = wrap.querySelector(`#restock-create-${card.id}`);
@@ -184,7 +190,9 @@ const WorkspaceView = {
       UI.actionToast({ outcome: result.result_ref ? "created as a draft" : "Restock recommendation dismissed",
         number: result.result_ref, href: result.href });
       wrap.remove();
-      if (!host.querySelector("[data-restock-card]")) host.remove();
+      const remaining = host.querySelectorAll("[data-restock-card]").length;
+      if (!remaining) host.remove();
+      else host.querySelector(".card-sub").textContent = `${remaining} new`;
     } catch (error) {
       UI.toast(error.detail || "The recommendation could not be updated. Try again.", "error");
     } finally {
@@ -369,8 +377,6 @@ const WorkspaceView = {
 /** The home page: the person's own work (the dashboard's figures are at #/dashboard). */
 const WorkspacePage = {
   render(container, { dashboard = false } = {}) {
-    const me = (typeof Auth !== "undefined" && Auth.me) || {};
-    const roles = typeof Nav !== "undefined" ? Nav.roles() : me.role ? [me.role] : [];
     container.innerHTML = `
       <div class="page-header">
         <h1>${dashboard ? "Dashboard" : "My Work"}</h1>

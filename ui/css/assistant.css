@@ -9,9 +9,16 @@
   background: var(--color-primary); color: var(--color-on-primary); font-size: 12px; font-weight: 700;
   display: flex; align-items: center; justify-content: center;
 }
-.chat-bubble { font-size: var(--text-sm); line-height: 1.55; padding: 10px 14px; border-radius: var(--radius-xl); max-width: 78%; }
+.chat-bubble { min-width: 0; font-size: var(--text-base); line-height: 1.5; padding: var(--space-3); border-radius: var(--radius-xl); max-width: 80%; overflow-wrap: anywhere; }
 .chat-msg.user .chat-bubble { background: var(--color-primary); color: var(--color-on-primary); border-bottom-right-radius: var(--radius-sm); }
 .chat-msg.assistant .chat-bubble { background: var(--color-surface); border: 1px solid var(--color-border); color: var(--color-text); border-bottom-left-radius: var(--radius-sm); box-shadow: var(--shadow-sm); }
+.chat-msg.assistant .chat-avatar { background: var(--color-ai-soft); color: var(--color-ai-text); }
+.chat-msg.assistant .chat-bubble { max-width: calc(100% - 38px); }
+.assistant-table-wrap { overflow-x: auto; margin-block: var(--space-2); }
+.assistant-table { border-collapse: collapse; width: 100%; font-size: var(--text-sm); text-align: start; }
+.assistant-table :is(th, td) { padding: var(--space-2); border-block-end: 1px solid var(--color-border); text-align: start; }
+.assistant-table th { background: var(--color-surface-muted); color: var(--color-text-secondary); }
+.assistant-table .num { text-align: end; }
 .chat-bubble-text p { margin: 0 0 8px; }
 .chat-bubble-text p:last-child { margin-bottom: 0; }
 .chat-bubble-text ul, .chat-bubble-text ol { margin: 4px 0 8px; padding-left: 18px; }
@@ -94,7 +101,7 @@
 
 /* ---------- Top-bar assistant panel ---------- */
 .floating-panel {
-  position: fixed; inset: var(--topbar-h) 0 0 auto; width: min(420px, 100vw);
+  position: fixed; inset: var(--topbar-h) 0 0 auto; width: min(520px, 100vw);
   background: var(--color-surface); border-left: 1px solid var(--color-border);
   box-shadow: var(--shadow-lg); overflow: hidden; z-index: 60;
   display: none;
@@ -102,9 +109,13 @@
 .floating-panel.open { display: flex; flex-direction: column; animation: panelIn 0.2s ease-out; }
 .floating-panel-header { padding: var(--space-3) var(--space-4); border-bottom: 1px solid var(--color-border); display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); }
 .floating-panel-title { display: flex; align-items: center; gap: 8px; }
-.floating-panel-title i { color: var(--color-ai); }
+.floating-panel-title > i {
+  display: grid; place-items: center; width: 32px; height: 32px; flex: none;
+  border-radius: var(--radius-md); background: var(--color-ai-soft); color: var(--color-ai-text); font-size: var(--text-lg);
+}
+.floating-panel-title p { margin: 0; color: var(--color-text-muted); font-size: var(--text-sm); }
 .floating-context { font-size: var(--text-xs); overflow-wrap: anywhere; }
-.floating-panel-title span.name { font-size: var(--text-sm); font-weight: var(--weight-semibold); color: var(--color-text); }
+.floating-panel-title span.name { font-size: var(--text-lg); font-weight: var(--weight-semibold); color: var(--color-text); }
 .floating-panel-body { padding: var(--space-3) var(--space-4); flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; background: var(--color-surface-muted); }
 .floating-panel-composer { padding: 10px var(--space-4); border-top: 1px solid var(--color-border); display: flex; gap: 8px; align-items: center; }
 .floating-panel-composer input {
@@ -112,7 +123,15 @@
   border-radius: var(--radius-md); padding: 7px 10px; color: var(--color-text); font: inherit; font-size: var(--text-sm); outline: none;
 }
 .floating-panel-composer input:focus { border-color: var(--color-primary); box-shadow: var(--ring); }
-.floating-panel-composer .send-btn { width: 30px; height: 30px; font-size: 14px; }
+.assistant-permissions { margin: 0; padding: 0 var(--space-4) var(--space-3); color: var(--color-text-muted); font-size: var(--text-xs); }
+.assistant-page { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: var(--space-4); align-items: start; }
+.assistant-conversation > .card-body { display: flex; flex-direction: column; gap: var(--space-2); }
+.assistant-conversation .chat-thread { min-height: 280px; max-height: 58dvh; overflow-y: auto; }
+.assistant-conversation .assistant-permissions { padding: 0; }
+@media (max-width: 760px) {
+  .assistant-page { grid-template-columns: minmax(0, 1fr); }
+  .floating-panel-composer :is(input, button), .floating-panel-header button { min-height: 44px; }
+}
 
 /* ---------- Agent trail (drawer, full page) ---------- */
 .trail-entry {

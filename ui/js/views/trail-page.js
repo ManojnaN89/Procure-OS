@@ -167,27 +167,36 @@ const TrailPageView = {
     return head + (rows.length ? `<dl class="facts facts-stack">${rows.join("")}</dl>` : head ? "" : "No details");
   },
 
-  async audit(container, { document: entity = "", event = "", since = "", actor = "" } = {}) {
+  async audit(container, { document: entity = "", event = "", since = "", actor = "", action = "", autopilot = "" } = {}) {
     if (!Auth.can("audit.view")) {
       container.innerHTML = UI.noAccess({ what: "audit" });
       return;
     }
-    container.innerHTML = `<div class="page-header page-header-row"><h1>Audit</h1></div>
-      <form class="form-grid" data-audit-filters>
+    container.innerHTML = ConfigUI.header("Audit log", "", "Audit & jobs") + `
+      <form class="suite-filters suite-filter-fields u-mb-3" data-audit-filters>
         ${FinanceDisplay.dateField({ label: "From", name: "since", optional: true, value: since })}
-        ${UI.filterSelect({ label: "Person", name: "actor", options: [["", "All people"]], value: "" })}
+        ${UI.filterSelect({ label: "Who", name: "actor", options: [["", "Anyone"]], value: "" })}
+        ${UI.filterSelect({ label: "Action", name: "action", options: action ? [["", "Any action"], [action, this.auditAction(action)]] : [["", "Any action"]], value: action })}
         <label>Document number<input type="search" name="document" value="${this.esc(entity)}" autocomplete="off"></label>
-      </form><div data-audit-results>${UI.loadingState(4)}</div>`;
+        <label class="u-row"><input type="checkbox" name="autopilot" value="true"${autopilot === "true" ? " checked" : ""}> Autopilot only</label>
+      </form><div data-audit-period class="u-mb-3"></div><div data-audit-results>${UI.loadingState(4)}</div>`;
     const form = container.querySelector("[data-audit-filters]");
     const host = container.querySelector("[data-audit-results]");
     if (event) form.insertAdjacentHTML("beforebegin", '<div class="u-mb-3"><a class="btn btn-sm" href="#/audit-jobs/audit">Show all audit events</a></div>');
+    const period = container.querySelector("[data-audit-period]");
+    const dates = [["", "Any time"], [businessToday(), "Today"], [businessDate(-6), "7 days"], [businessDate(-29), "30 days"]];
+    const paintPeriod = (selected) => {
+      period.innerHTML = UI.filterChips({ label: "Period", items: dates.map(([key, label]) => ({ key, label, active: key === selected })) });
+    };
     let request;
-    const load = async ({ since, actor, document }, isCurrent = () => true) => {
+    let limit = event ? 500 : 100;
+    const load = async ({ since, actor, action, document, autopilot }, isCurrent = () => true) => {
       const turn = request = {};
       const current = () => host.isConnected && isCurrent() && turn === request;
-      const query = new URLSearchParams();
+      const query = new URLSearchParams({ limit });
       if (since) query.set("since", `${since}T00:00:00+05:30`);
       if (actor) query.set("actor_id", actor);
+      if (action) query.set("action", action);
       if (document.trim()) query.set("entity_id", document.trim());
       try {
         const entries = await API.getJSON(`/api/admin/audit${query.size ? "?" + query : ""}`);
@@ -195,49 +204,64 @@ const TrailPageView = {
         for (const row of entries.filter((entry) => entry.actor_id != null)) {
           const select = form.elements.actor;
           if ([...select.options].some((option) => option.value === String(row.actor_id))) continue;
-          const label = UI.actor(row);
+          const label = this.auditActor(row);
           select.add(new Option(label, row.actor_id));
         }
-        if (actor) form.elements.actor.value = actor;
-        const rows = event ? entries.filter((entry) => String(entry.id) === event) : entries;
-        const details = (row) => [
-          ["Previous values", row.before], ["New values", row.after],
-        ].filter(([, value]) => value).map(([label, value]) => `<details><summary>${label}</summary>${this.evidenceList(value)}</details>`).join("");
+        if (actor && ![...form.elements.actor.options].some((option) => option.value === actor)) {
+          form.elements.actor.add(new Option("Selected person", actor));
+        }
+        form.elements.actor.value = actor;
+        const actions = form.elements.action;
+        for (const code of new Set(entries.map((entry) => entry.action).filter(Boolean))) {
+          if (![...actions.options].some((option) => option.value === code)) actions.add(new Option(this.auditAction(code), code));
+        }
+        const rows = entries.filter((entry) => (!event || String(entry.id) === event) &&
+          (autopilot !== "true" || this.isAutopilot(entry)));
+        const details = (row) => this.auditChanges(row.before, row.after);
         if (event && rows.length) {
           const [row] = rows;
           host.innerHTML = UI.card({ title: this.auditAction(row.action), body: UI.facts([
-            ["Time", UI.dateTime(row.at)], ["Person", this.esc(UI.actor(row))],
+            ["Time", UI.dateTime(row.at)], ["Person", this.esc(this.auditActor(row))],
             ["Record", UI.documentNumber(row.entity_id, { href: this.recordLink(row.entity_id) })],
             ["Reason", this.esc(row.reason || "")],
           ]) + (details(row) || UI.recordEmpty("No values recorded.")) });
           return;
         }
-        host.innerHTML = UI.dataTable({
-          label: "Audit events", minWidth: 730, open: true, empty: "No audit events match",
-          columns: [{ key: "date", label: "Time" }, { key: "actor", label: "Person" },
-            { key: "action", label: "Action" }, { key: "document", label: "Document" }, { key: "reason", label: "Reason" }],
+        host.innerHTML = UI.card({ cls: "control-wrap-table", body: UI.dataTable({
+          label: "Audit events", minWidth: 560, open: true, empty: "No audit events match",
+          columns: [{ key: "date", label: "Time" }, { key: "actor", label: "Who" },
+            { key: "action", label: "What" }, { key: "document", label: "Document" }],
           rows: rows.map((row) => ({
             key: row.id, values: { date: row.at },
             cells: {
-              date: UI.dateTime(row.at), actor: UI.tableText(UI.actor(row)),
+              date: UI.dateTime(row.at), actor: UI.tableText(this.auditActor(row)),
               action: UI.recordButton(this.auditAction(row.action)),
-              document: UI.documentNumber(row.entity_id || "—"), reason: UI.tableText(row.reason || "—"),
+              document: UI.documentNumber(row.entity_id || "—", { stacked: true }),
             },
           })),
+        }), foot: `<div class="page-header-row"><span class="cell-muted">${plural(rows.length, "event")}</span>
+          ${!event && entries.length === limit && limit < 500 ? '<button type="button" class="btn" data-audit-more>Show more</button>' : ""}</div>` });
+        host.querySelector("[data-audit-more]")?.addEventListener("click", async (click) => {
+          const button = click.currentTarget;
+          button.disabled = true;
+          limit = Math.min(limit + 100, 500);
+          await load({ since, actor, action, document, autopilot });
         });
         UI.bindTable(host, { onOpen: (key, opener) => {
           const row = rows.find((entry) => String(entry.id) === key);
+          if (!row) return;
           const doc = this.recordLink(row.entity_id);
-          const auditQuery = new URLSearchParams({ event: row.id, since, actor, document });
+          const auditQuery = new URLSearchParams({ event: row.id, since, actor, action, document, autopilot: autopilot || "" });
           UI.openPreview(host, {
             id: "audit-preview", title: this.auditAction(row.action), number: row.entity_id || "",
             href: doc || (!event ? "#/audit-jobs/audit?" + auditQuery : ""),
             openLabel: doc ? "Open document" : "Open full page",
-            status: UI.pill("Recorded", "done"), owner: UI.actor(row),
+            status: UI.pill("Recorded", "done"), owner: this.auditActor(row),
             facets: [["Time", UI.dateTime(row.at)], ["Record type", this.esc(this.auditAction(row.entity))]],
             items: details(row),
-            insight: row.reason ? UI.insight({ summary: row.reason, details: UI.facts([["Rule version", this.esc(UI.ruleWords(row.rule_version))]]) }) : "",
-            activity: [{ title: this.auditAction(row.action), date: row.at, detail: UI.actor(row) }],
+            body: UI.facts([["Reason", this.esc(row.reason || "—")],
+              ["Rule version", this.esc(UI.ruleWords(row.rule_version))]]),
+            activity: [{ title: this.auditAction(row.action), date: row.at, detail: this.auditActor(row) }],
           }, { opener });
         } });
       } catch (error) {
@@ -247,10 +271,43 @@ const TrailPageView = {
     };
     const read = () => {
       const since = FinanceDisplay.readDate(form.elements.since);
-      return since !== null && form.checkValidity() ? { ...Object.fromEntries(new FormData(form)), since } : null;
+      return since !== null && form.checkValidity()
+        ? { ...Object.fromEntries(new FormData(form)), since, autopilot: form.elements.autopilot.checked ? "true" : "" } : null;
     };
-    UI.bindFilters(form, { panel: host, read, onChange: (values, { isCurrent }) => load(values, isCurrent) });
+    paintPeriod(since);
+    UI.bindFilterChips(period, (key) => {
+      form.elements.since.value = key ? UI.filterDateText(key) : "";
+      form.elements.since.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    UI.bindFilters(form, { panel: host, read, onChange: (values, { isCurrent }) => {
+      limit = event ? 500 : 100;
+      paintPeriod(values.since);
+      Router.rememberFilters(AuditList.params(values));
+      return load(values, isCurrent);
+    } });
     await load({ ...read(), actor });
+  },
+
+  auditChanges(before, after) {
+    const record = (value) => value && typeof value === "object" && !Array.isArray(value);
+    if ((before != null && !record(before)) || (after != null && !record(after))) {
+      return UI.facts([["Before", this.evidenceList(before)], ["After", this.evidenceList(after)]]);
+    }
+    const fields = [...new Set([...Object.keys(before || {}), ...Object.keys(after || {})])];
+    if (!fields.length) return "";
+    return `<div class="suite-table-scroll"><table class="data-table control-diff">
+      <thead><tr><th scope="col">Field</th><th scope="col">Before</th><th scope="col">After</th></tr></thead>
+      <tbody>${fields.map((key) => `<tr><th scope="row">${this.esc(this.labelKey(key))}</th>
+        <td>${this.evidenceValue(key, before?.[key])}</td><td>${this.evidenceValue(key, after?.[key])}</td></tr>`).join("")}</tbody>
+    </table></div>`;
+  },
+
+  isAutopilot(row) {
+    return ["service", "rule"].includes(row.actor_type) && /^autopilot(?:\.|$)/.test(row.actor_id || "");
+  },
+
+  auditActor(row) {
+    return this.isAutopilot(row) ? "Autopilot" : UI.actor(row);
   },
 
   auditAction(code) {
@@ -283,9 +340,11 @@ const TrailPageView = {
     container.innerHTML = `
       <div class="page-header page-header-row">
         <div>
-          <h1>AI Activity</h1>
+          <h1>AI activity</h1>
         </div>
-        <div class="page-actions"><a class="btn btn-primary btn-sm" id="openAssistantBtn" href="#/assistant"><i class="ti ti-sparkles" aria-hidden="true"></i>Ask Assistant</a></div>
+        ${UI.pageActions('<a class="btn btn-primary btn-sm" id="openAssistantBtn" href="#/assistant"><i class="ti ti-sparkles" aria-hidden="true"></i>Ask Assistant</a>',
+          canSeeAll ? ['<a class="btn btn-sm" href="#/audit-jobs/model-calls">Model calls</a>',
+            '<a class="btn btn-sm" href="#/audit-jobs/rule-decisions">Rule decisions</a>'] : [])}
       </div>
       <div id="trailBody">${UI.loadingState(4, "Loading the trail…")}</div>`;
     // The tabs stay for everyone; only what is inside them is withheld.

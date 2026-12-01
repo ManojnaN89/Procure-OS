@@ -24,6 +24,7 @@ const ShortagesView = {
       <div class="page-header page-header-row">
         <div>
           <h1>Material Shortages</h1>
+          <p class="cell-muted u-mb-0">Earliest need first</p>
         </div>
         ${this.mayManage() ? `<div class="page-actions">
           <a class="btn btn-sm" href="#/store-check"><i class="ti ti-clipboard-check" aria-hidden="true"></i>Store checks</a>
@@ -74,7 +75,7 @@ const ShortagesView = {
     const items = new Set(this.rows.map((r) => r.item_code)).size;
     const raised = this.rows.filter((r) => r.request_no).length;
     const first = this.rows.map((r) => r.need_by).filter(Boolean).sort()[0];
-    box.innerHTML = UI.kpiStrip([
+    box.innerHTML = UI.kpiRow([
       { label: "Short lines", value: this.rows.length },
       { label: "Items", value: items },
       { label: "Requests raised", value: raised, href: Auth.can("request.view") ? "#/requisitions" : "" },
@@ -93,7 +94,7 @@ const ShortagesView = {
       return;
     }
     box.innerHTML = UI.card({
-      title: "Short Lines",
+      title: "Items to cover",
       sub: `<span id="shSummary"></span>`,
       body: `
         <div class="filter-bar" role="group" aria-label="Filter the shortages">
@@ -101,8 +102,8 @@ const ShortagesView = {
             <input id="shSearch" type="search" placeholder="Order, item or request number" autocomplete="off"></label>
           ${UI.filterChips({ label: "Shortage status", items: [
             { key: "all", label: "All", count: this.rows.length, active: true },
-            { key: "raised", label: "Request raised", count: this.rows.filter((row) => row.request_no).length },
-            { key: "waiting", label: "Open", count: this.rows.filter((row) => !row.request_no).length },
+            { key: "raised", label: "Requested", count: this.rows.filter((row) => row.request_no).length },
+            { key: "waiting", label: "Without request", count: this.rows.filter((row) => !row.request_no).length },
           ] })}
         </div>
         <div id="shTable"></div>`,
@@ -124,19 +125,20 @@ const ShortagesView = {
   },
 
   record(row) {
-    const href = this.requestHref(row);
+    const href = this.requestHref(row) || (row.request_no && Auth.can("track.view") ? TrackView.href(row.request_no) : "");
     const materialHref = row.mr_no && this.mayManage() ? "#/material-requests/" + encodeURIComponent(row.mr_no) : "";
     return {
       title: row.item_name || "Material shortage", number: row.mr_no,
       status: row.request_status ? statusBadge(row.request_status) : UI.statusChip(row.request_no ? "Request raised" : "Open", "waiting"),
       owner: row.request_no ? "" : "Store team", nextStep: row.request_no ? "Follow purchase request" : "Review shortage",
-      facets: [["Source order", UI.documentNumber(row.order_no)], ["Need by", UI.date(row.need_by)]],
+      facets: [["Source order", UI.documentNumber(row.order_no)], ["Need by", UI.date(row.need_by)],
+        [Labels.term("cost_centre"), this.esc(row.cost_centre_name || this.centres?.get(row.cost_centre_code) || "")]],
       items: UI.facts([["Asked", Master.qty(row.need_qty, row.uom)], ["From stock", Master.qty(row.from_stock, row.uom)],
         ["Extra needed", Master.qty(row.short_qty, row.uom)], ["Requested quantity", Master.qty(row.request_qty, row.uom)]]),
       insight: UI.stockInsight({ lines: [row], triggerLabel: "Confirmed stock check" }),
       activity: row.request_no ? [{ title: "Request raised", detail: row.request_no }] : [],
-      footer: href ? `<a class="btn" href="${href}">Open request</a>` :
-        materialHref ? `<a class="btn" href="${materialHref}">Open material request</a>` : "",
+      footer: href ? `<a class="btn btn-primary" href="${href}">Follow request</a>` :
+        materialHref ? `<a class="btn btn-primary" href="${materialHref}">Review material request</a>` : "",
     };
   },
 
@@ -164,15 +166,15 @@ const ShortagesView = {
     box.innerHTML = UI.dataTable({
       label: "Material shortages", open: true, empty: "No matching shortages",
       columns: [
-        { key: "item", label: "Item" }, { key: "order", label: "Source order" },
+        { key: "item", label: "Item and source" },
         { key: "needed", label: "Needed", numeric: true }, { key: "short", label: "Short", numeric: true },
         { key: "date", label: "Need by" }, { key: "centre", label: "Cost centre" }, { key: "request", label: "Request" },
       ],
       rows: rows.map((row, index) => ({
-        key: index, values: { item: row.item_name, order: row.order_no, needed: row.need_qty,
+        key: index, values: { item: row.item_name, needed: row.need_qty,
           short: row.short_qty, date: row.need_by, centre: row.cost_centre_name || this.centres?.get(row.cost_centre_code), request: row.request_no },
         cells: {
-          item: UI.recordButton(row.item_name, row.item_code), order: UI.documentNumber(row.order_no),
+          item: UI.recordButton(row.item_name, row.item_code) + `<div class="cell-muted">${UI.documentNumber(row.order_no)}</div>`,
           needed: Master.qty(row.need_qty, row.uom), short: Master.qty(row.short_qty),
           date: UI.date(row.need_by), centre: UI.tableText(row.cost_centre_name || this.centres?.get(row.cost_centre_code) || "—"),
           request: row.request_no ? UI.documentNumber(row.request_no, { href: this.requestHref(row) }) +

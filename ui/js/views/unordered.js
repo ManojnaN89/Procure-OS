@@ -25,7 +25,7 @@ const UnorderedView = {
     this.suppliers = new Map();
     container.innerHTML = `
       <div class="page-header page-header-row">
-        <h1>Unordered Receipts</h1>
+        <h1>Receipts without order</h1>
         <div class="page-actions">${Auth.can("grn.create") && !this.recordId ? '<button type="button" class="btn btn-primary" id="unorderedNew">Record goods</button>' : ""}</div>
       </div>
       <div id="unorderedBody">${UI.tabs("unorderedTabs", [
@@ -71,15 +71,19 @@ const UnorderedView = {
   draw(body, rows) {
     if (this.recordId) {
       const row = rows.find((entry) => entry.id === this.recordId);
+      const related = rows.filter((entry) => entry.id !== this.recordId).slice(0, 3);
       body.innerHTML = Master.recordBack("#/receive-without-order", "Unordered receipts") + (row ?
         UI.objectHeader({ ...this.recordHeader(row), actions: this.actionLabel(row) ?
           `<button type="button" class="btn btn-primary" data-unordered-review>${this.actionLabel(row)}</button>` : "" }) +
+        this.progress(row) +
         `<div class="doc-layout"><div class="doc-main">${UI.card({ title: "Items", body: this.recordItems(row) })}
           <div id="unorderedAction"></div></div><aside class="doc-side">
           ${UI.card({ title: "Activity", body: UI.timeline(this.activity(row)) })}
           <details class="card"><summary class="card-head">Receipt details</summary><div class="card-body">${this.recordFacts(row)}</div></details>
+          ${related.length ? UI.card({ title: "Other receipts without order", body: `<ul class="u-list">${related.map((entry) =>
+            `<li>${UI.documentNumber(entry.id, { href: `#/receive-without-order/${encodeURIComponent(entry.id)}` })} · ${this.esc(entry.supplier)}</li>`).join("")}</ul>` }) : ""}
         </aside></div>` :
-        UI.emptyState({ title: "Exception unavailable", compact: true }));
+        UI.emptyState({ title: "Receipt could not be found", compact: true }));
       if (row) this.action(row);
       body.querySelector("[data-unordered-review]")?.addEventListener("click", () => {
         const action = body.querySelector("#unorderedAction");
@@ -98,16 +102,17 @@ const UnorderedView = {
     body.innerHTML = (rows.length ? '<div class="filter-bar">' + UI.filterChips({ label: "Receipt status",
       items: filters.map((entry) => ({ ...entry, active: entry.key === this.filter, count: rows.filter(entry.matches).length })) }) + "</div>" : "") +
       UI.dataTable({
-      label: "Unordered receipts", open: true, empty: "No unordered receipts",
+      label: "Receipts without order", open: true, empty: "No receipts without order",
       columns: [
-        { key: "receipt", label: "Exception" }, { key: "supplier", label: "Supplier" }, { key: "item", label: "Item" },
+        { key: "receipt", label: "Receipt and supplier" }, { key: "item", label: "Item" },
         { key: "qty", label: "Quantity", numeric: true }, { key: "received", label: "Arrived" },
         { key: "status", label: "Status" }, { key: "actions", label: "", sort: false },
       ],
       rows: matching.map((row) => ({
         key: row.id, values: { receipt: row.id, supplier: row.supplier, item: row.item, qty: row.qty, received: row.received_on },
         cells: {
-          receipt: UI.recordButton(row.id), supplier: UI.tableText(row.supplier), item: UI.tableText(row.item),
+          receipt: `<button type="button" class="suite-record" data-row-open>${UI.documentNumber(row.id)}</button>` +
+            UI.tableText(row.supplier, "cell-muted"), item: UI.tableText(row.item),
           qty: Master.qty(row.qty, row.uom), received: UI.date(row.received_on),
           status: UI.statusChip(this.STATUS[row.status] || row.status, this.tone(row.status)),
           actions: this.actionLabel(row) ? `<button type="button" class="btn btn-sm" data-row-open>${this.actionLabel(row)}</button>` : "",
@@ -125,7 +130,7 @@ const UnorderedView = {
       const panel = UI.openPreview(host, {
         id: "unordered-preview", ...this.recordHeader(row),
         href: "#/receive-without-order/" + encodeURIComponent(row.id),
-        items: this.recordItems(row), activity: this.activity(row), body: this.recordFacts(row),
+        items: this.recordItems(row), activity: this.activity(row), body: this.progress(row) + this.recordFacts(row),
         footer: this.actionLabel(row) ? '<div id="unorderedAction"></div>' : "",
       }, { opener, onClose: () => { this.closePreview = null; } });
       this.closePreview = () => panel.querySelector("[data-close-panel]").click();
@@ -135,15 +140,27 @@ const UnorderedView = {
 
   actionLabel(row) {
     if (row.can_decide) return "Review decision";
-    if (row.can_order) return "Raise order";
+    if (row.can_order) return "Make order";
     if (row.can_receive) return "Post receipt";
     if (row.can_return) return "Record return";
     return "";
   },
 
   recordItems(row) {
-    return UI.facts([["Item", this.esc(row.item)], ["Quantity", Master.qty(row.qty, row.uom)],
-      ["Serial numbers", this.esc(row.serials?.join(", ") || "—")]]);
+    return UI.dataTable({ label: "Goods received", empty: "No goods recorded",
+      columns: [{ key: "item", label: "Item", sort: false }, { key: "qty", label: "Quantity", numeric: true, sort: false }],
+      rows: [{ key: row.id, cells: { item: this.esc(row.item), qty: Master.qty(row.qty, row.uom) } }],
+    });
+  },
+
+  progress(row) {
+    const returned = row.status === "rejected" || row.status === "returned";
+    const names = returned ? ["Goods arrived", "Decision recorded", "Return goods"] :
+      ["Goods arrived", "Approve receipt", "Make order", "Post receipt"];
+    const current = { pending: 1, approved: 2, rejected: 2, ordered: 3 }[row.status] ?? names.length;
+    return UI.stageStrip({ label: "Receipt progress", bare: true, stages: names.map((name, index) => ({
+      name, state: index < current ? "done" : index === current ? "current" : "todo",
+    })) });
   },
 
   activity(row) {
@@ -159,9 +176,9 @@ const UnorderedView = {
       title: row.item || "Unordered receipt", number: row.id,
       status: UI.statusChip(this.STATUS[row.status] || row.status, this.tone(row.status)),
       owner: { pending: "Purchase manager", approved: "Buyer", ordered: "Store team", rejected: "Store team" }[row.status],
-      nextStep: { pending: "Decide exception", approved: "Raise order", ordered: "Receive against order", rejected: "Return to supplier" }[row.status] || "Complete",
+      nextStep: { pending: "Review receipt", approved: "Make the after-the-fact order", ordered: "Receive against order", rejected: "Return to supplier" }[row.status] || "Complete",
       facets: [["Supplier", this.esc(row.supplier)], ["Arrived", UI.date(row.received_on)],
-        ["Location", this.esc(UI.placeNames?.get(row.location) || "—")]],
+        ["Delivery challan", this.esc(row.challan || "")], [Labels.term("location"), this.esc(UI.placeNames?.get(row.location) || "—")]],
     };
   },
 

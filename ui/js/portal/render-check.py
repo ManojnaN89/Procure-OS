@@ -4,6 +4,7 @@ Run from the worktree with python ui/js/portal/render-check.py.
 Requires Playwright and its Chromium browser. No server or database is used.
 """
 
+import re
 from mimetypes import guess_type
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -44,6 +45,8 @@ PAYMENT = {
 PROFILE = {
     "supplier_code": "SUP-TEST",
     "name": "Synthetic Valve Works",
+    "company_name": "Sample Buying Company",
+    "contact_name": "Sample Contact",
     "contacts": [{"name": "Sample Contact", "role": "Accounts", "email": "p****@supplier.example", "phone": "555-0100"}],
     "bank": {"live_masked_account": "••••1234", "pending": None},
     "documents": [{"id": 1, "document_type": "pan", "expires_on": None, "verified": True}],
@@ -117,7 +120,7 @@ class SyntheticPortal:
             return json_reply(route, {"token": TOKEN, "expires_at": "2026-12-09T09:00:00+00:00"})
 
         assert headers.get("authorization") == f"Bearer {TOKEN}", (method, path)
-        if method != "GET":
+        if method != "GET" and not path.endswith(("/viewed", "/read", "/search")):
             assert key, (method, path)
         if self.expired:
             return json_reply(route, {"detail": "Invalid or expired supplier session", "code": "invalid_session"}, 401)
@@ -144,6 +147,8 @@ class SyntheticPortal:
             if parse_qs(url.query).get("after_id") == ["1"]:
                 return json_reply(route, page_of(PAST_RFQ, FILE_RFQ))
             return json_reply(route, page_of(OPEN_RFQ, next_after_id=1))
+        elif path.endswith("/viewed"):
+            route.fulfill(status=204)
         elif path in {"/rfqs/RFQ-101", "/rfqs/RFQ-90", "/rfqs/RFQ-102"}:
             rfq = {"/rfqs/RFQ-101": OPEN_RFQ, "/rfqs/RFQ-90": PAST_RFQ, "/rfqs/RFQ-102": FILE_RFQ}[path]
             quote = next((draft for draft in self.drafts.values() if draft["rfq_no"] == rfq["no"]), None)
@@ -215,6 +220,7 @@ class SyntheticPortal:
             json_reply(route, {
                 "id": 1, "subject": "Order PO-101", "from_addr": "buyer@company.example",
                 "sent_at": "2026-12-01T09:00:00+05:30", "unread": False, "recipients": [EMAIL],
+                "linked_type": "po", "linked_id": "PO-101",
                 "body_text": "Delivery instructions are on your order.", "attachments": [],
             })
         elif path == "/details":
@@ -289,7 +295,8 @@ def sign_in(page: Page) -> None:
     page.get_by_label("Email code").fill("123456")
     page.get_by_role("button", name="Sign in", exact=True).click()
     expect(page.get_by_role("navigation", name="Supplier portal")).to_be_visible()
-    expect(page.get_by_role("heading", name="Dashboard")).to_be_visible()
+    expect(page.get_by_role("heading", name="Welcome, Sample")).to_be_visible()
+    expect(page.locator("#portalCompany")).to_have_text(PROFILE["company_name"])
 
 
 def exercise_dashboard(page: Page) -> None:
@@ -300,7 +307,7 @@ def exercise_dashboard(page: Page) -> None:
     for section, reference in zip(DASHBOARD_LISTS, (
         "RFQ-101", "PO-101", "PO-102", "PO-101", "INV-033", "INV-034", "ISO certificate", "Bank details",
     ), strict=True):
-        page.locator(f'.portal-dashboard-figures a[href="#/dashboard/{section}"]').click()
+        page.locator(f'[data-dashboard] a[href="#/dashboard/{section}"]').click()
         expect(page.get_by_text(reference, exact=section != "deliveries")).to_be_visible()
         if section == "due":
             expect(page.get_by_text("1 Dec 2026", exact=True)).to_be_visible()
@@ -312,13 +319,14 @@ def exercise_dashboard(page: Page) -> None:
 def exercise_rfqs(page: Page, upload: dict) -> None:
     expect(page.get_by_text("Could not load RFQs")).to_be_visible()
     page.get_by_role("button", name="Try again").click()
-    expect(page.get_by_role("button", name="RFQ-101")).to_be_visible()
+    rfq = page.get_by_role("button", name=re.compile(r"RFQ-101$"))
+    expect(rfq).to_be_visible()
     page.get_by_role("button", name="Load more").click()
-    expect(page.get_by_role("button", name="RFQ-102")).to_be_visible()
-    page.get_by_role("button", name="Past", exact=True).click()
-    expect(page.get_by_role("button", name="RFQ-90")).to_be_visible()
-    page.get_by_role("button", name="Open", exact=True).click()
-    page.get_by_role("button", name="RFQ-101").click()
+    expect(page.get_by_role("button", name=re.compile(r"RFQ-102$"))).to_be_visible()
+    page.locator('[data-rfq-filter="closed"]').click()
+    expect(page.get_by_role("button", name=re.compile(r"RFQ-90$"))).to_be_visible()
+    page.locator('[data-rfq-filter="open"]').click()
+    rfq.click()
     panel = page.get_by_role("dialog")
     expect(panel.get_by_text("Valve body", exact=False).first).to_be_visible()
     expect(panel.get_by_role("button", name="Prepare quote")).to_be_visible()
@@ -367,7 +375,7 @@ def exercise_orders(page: Page) -> None:
     page.get_by_role("navigation").get_by_role("link", name="Purchase Orders").click()
     expect(page.get_by_role("heading", name="Purchase Orders")).to_be_visible()
     for number, answer, status in ((101, "change", "Change under review"), (102, "accept", "Accepted"), (103, "decline", "Declined")):
-        page.get_by_role("button", name=f"PO-{number}").click()
+        page.get_by_role("button", name=re.compile(f"PO-{number}$")).click()
         page.get_by_role("link", name="Open full page").click()
         expect(page.get_by_role("heading", name="Delivery Schedule")).to_be_visible()
         if number == 101:
@@ -394,7 +402,7 @@ def exercise_account(page: Page, upload: dict) -> None:
     expect(page.get_by_text("INV-033")).to_be_visible()
     expect(page.get_by_text("Part paid")).to_be_visible()
     expect(page.get_by_text("₹1,200", exact=True)).to_be_visible()
-    page.get_by_role("button", name="INV-033").click()
+    page.locator('[data-payment-list] [data-row-open]').filter(has_text="INV-033").click()
     expect(page.get_by_role("dialog").get_by_text("₹1,200.00", exact=True)).to_be_visible()
     expect(page.get_by_role("dialog").get_by_text("SYNTHETIC-UTR", exact=True)).to_be_visible()
     page.get_by_role("link", name="Open full page").click()
@@ -426,11 +434,16 @@ def exercise_account(page: Page, upload: dict) -> None:
 
 def exercise_messages(page: Page) -> None:
     page.get_by_role("navigation").get_by_role("link", name="Messages").click()
-    page.get_by_role("button", name="Order PO-101").click()
-    panel = page.get_by_role("dialog")
-    expect(panel.get_by_text("Delivery instructions are on your order.")).to_be_visible()
-    panel.get_by_role("link", name="Open full page").click()
+    page.get_by_role("button", name=re.compile(r"PO-101")).click()
+    if page.viewport_size["width"] <= 800:
+        panel = page.get_by_role("dialog")
+        expect(panel.get_by_text("Delivery instructions are on your order.")).to_be_visible()
+        panel.get_by_role("link", name="Open full page").click()
+    else:
+        expect(page.locator("[data-inbox-record]").get_by_text("Delivery instructions are on your order.")).to_be_visible()
+        expect(page.locator('[data-email="1"][aria-current="true"]')).to_be_visible()
     expect(page).to_have_url(ORIGIN + "/portal.html#/messages/1")
+    expect(page.locator('[data-inbox-record] a[href="#/orders/PO-101"]')).to_be_visible()
     expect(page.get_by_role("link", name="Back to messages")).to_be_visible()
     page.get_by_role("link", name="Back to messages").click()
     expect(page.get_by_role("heading", name="Messages")).to_be_visible()

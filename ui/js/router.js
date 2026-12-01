@@ -38,6 +38,7 @@ const Router = {
     "configuration-people": { render: (...args) => renderConfigurationPeople(...args) },
     "configuration-ai-models": AIModelsView,
     "configuration-policies": { render: (...args) => renderConfigurationPolicies(...args) },
+    "configuration-email": { render: (root) => renderConfigurationPolicies(root, { email: true }) },
     "configuration-go-live": { render: (...args) => SetupView.render(...args) },
     "notification-history": NotificationHistoryView,
     emails: EmailsView,

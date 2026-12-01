@@ -20,8 +20,8 @@ const BUBBLE_SIGNAL_ACTION_LABELS = {
 /**
  * Minimal, safe markdown renderer: escapes ALL raw text first (so nothing
  * the model writes — including literal HTML tags — can ever inject markup),
- * then interprets only **bold**, *italic*, "- "/"* " bullets, and "1. "
- * numbered lists. This is not a full markdown parser on purpose — just
+ * then interprets bold, italic, lists and simple pipe tables.
+ * This is not a full markdown parser on purpose — just
  * enough to make typical LLM-formatted replies readable instead of showing
  * raw asterisks.
  */
@@ -36,7 +36,24 @@ function renderMarkdownSafe(text) {
   let listType = null; // 'ul' | 'ol' | null
   const closeList = () => { if (listType) { html += listType === "ul" ? "</ul>" : "</ol>"; listType = null; } };
 
-  lines.forEach((line) => {
+  const cells = (line) => line.trim().replace(/^\||\|$/g, "").split("|").map((value) => value.trim());
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index];
+    const header = cells(line);
+    const divider = cells(lines[index + 1] || "");
+    if (header.length > 1 && header.length === divider.length && divider.every((cell) => /^:?-{3,}:?$/.test(cell))) {
+      closeList();
+      const numeric = divider.map((cell) => !cell.startsWith(":") && cell.endsWith(":"));
+      const row = (values, tag) => "<tr>" + values.map((value, column) =>
+        `<${tag}${tag === "th" ? ' scope="col"' : ""}${numeric[column] ? ' class="num"' : ""}>${inlineFormat(value)}</${tag}>`).join("") + "</tr>";
+      html += '<div class="assistant-table-wrap"><table class="assistant-table"><thead>' + row(header, "th") + "</thead><tbody>";
+      index++;
+      while (index + 1 < lines.length && lines[index + 1].includes("|") && cells(lines[index + 1]).length === header.length) {
+        html += row(cells(lines[++index]), "td");
+      }
+      html += "</tbody></table></div>";
+      continue;
+    }
     const bulletMatch = line.match(/^\s*[-*]\s+(.*)/);
     const numMatch = line.match(/^\s*\d+\.\s+(.*)/);
     if (bulletMatch) {
@@ -49,7 +66,7 @@ function renderMarkdownSafe(text) {
       closeList();
       html += line.trim() === "" ? "<br>" : `<p>${inlineFormat(line)}</p>`;
     }
-  });
+  }
   closeList();
   return html;
 }
@@ -92,7 +109,7 @@ const Assistant = {
       if (m.role === "assistant") {
         const avatar = document.createElement("div");
         avatar.className = "chat-avatar";
-        avatar.textContent = "P";
+        avatar.innerHTML = '<i class="ti ti-sparkles" aria-hidden="true"></i>';
         row.appendChild(avatar);
       }
 
@@ -100,7 +117,7 @@ const Assistant = {
       bubble.className = "chat-bubble";
 
       if (m.pending && m.content === "" && (!m.charts || m.charts.length === 0)) {
-        bubble.innerHTML = `<div class="typing-dots"><span></span><span></span><span></span></div>`;
+        bubble.innerHTML = '<p class="cell-muted" role="status">Looking up records…</p>';
       } else {
         if (m.charts && m.charts.length) {
           const chartHost = m.charts.length > 1 ? document.createElement("div") : bubble;

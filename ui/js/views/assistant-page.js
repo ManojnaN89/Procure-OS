@@ -27,48 +27,26 @@ const AssistantPageView = {
           <span class="pill pill-info" id="statusPill" role="status"><span class="dot" aria-hidden="true"></span>Assistant ready</span>
         </div>
       </div>
-      <div class="two-col" style="align-items:start;">
-        <div class="card">
-          <div class="card-head">
-            <div>
-              <h2 class="card-title">Conversation</h2>
-            </div>
-          </div>
-          <div class="card-body" style="display:flex;flex-direction:column;min-height:420px;">
-            <div class="chat-thread" id="assistantThread" style="flex:1;overflow-y:auto;max-height:440px;"></div>
-            <div class="chat-composer">
-              <input type="text" id="assistantInput" placeholder="Ask a question, or say what you need…" autocomplete="off" aria-label="Ask the assistant">
-              <button type="button" class="send-btn" id="assistantSendBtn" aria-label="Send"><i class="ti ti-arrow-right" aria-hidden="true"></i></button>
-            </div>
-            <div id="assistantPrompts" class="filter-bar u-mt-3" role="group" aria-label="Example questions"></div>
-          </div>
-        </div>
-        <div class="u-stack">
-        <div class="card">
-          <div class="card-head">
-            <div>
-              <h2 class="card-title">What It Can Answer</h2>
-            </div>
-          </div>
+      <div class="assistant-page">
+        <div class="card assistant-conversation">
           <div class="card-body">
-            ${UI.callout("info", "Answers come from the records", "<p>Each answer is checked against what the company's own records returned. It cannot change a price, a ranking or a quantity, and every change it drafts waits for a person.</p>")}
-            <ul class="u-list u-mt-3 u-text-sm u-muted">
-              <li>Where a request, order, invoice or payment stands</li>
-              <li>What is waiting for you or your role</li>
-              <li>Why an invoice is blocked, with the rule that blocked it</li>
-              <li>What is short, at risk or below its reorder level</li>
-            </ul>
+            <div class="chat-thread" id="assistantThread" aria-label="Conversation"></div>
+            <div id="assistantPrompts" class="filter-bar" role="group" aria-label="Example questions"></div>
+            <div class="chat-composer">
+              <input type="text" id="assistantInput" placeholder="Ask a question" autocomplete="off" aria-label="Ask the assistant">
+              <button type="button" class="btn btn-primary" id="assistantSendBtn" aria-label="Send">Ask</button>
+            </div>
+            <p class="assistant-permissions">Answers use the records your role may see.</p>
           </div>
         </div>
         <div class="card">
           <div class="card-head">
             <div>
-              <h2 class="card-title">Agent Trail</h2>
+              <h2 class="card-title">Agent trail</h2>
             </div>
             <div class="card-actions"><a class="btn btn-sm" id="openTrailBtn" href="#/trail"><i class="ti ti-history" aria-hidden="true"></i>Open agent trail</a></div>
           </div>
           <div class="card-body"><div class="trail-list" id="miniTrailList"></div></div>
-        </div>
         </div>
       </div>`;
 
@@ -83,14 +61,14 @@ const AssistantPageView = {
 
     const submit = () => {
       const text = input.value.trim();
-      if (!text) return;
+      if (!text || sendBtn.disabled) return;
       input.value = "";
       sendBtn.disabled = true;
       Conversation.send(text);
       document.getElementById("assistantPrompts").innerHTML = "";
     };
     sendBtn.addEventListener("click", submit);
-    input.addEventListener("keydown", (e) => { if (e.key === "Enter") submit(); });
+    input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing) submit(); });
     input.focus();
 
     this.prompts(sendBtn);
@@ -99,7 +77,7 @@ const AssistantPageView = {
     this.unsubscribe = Conversation.subscribe((messages, category) => {
       Assistant.renderThread(thread, messages);
       statusPill.innerHTML = `<span class="dot" aria-hidden="true"></span>${Assistant.statusLabel(category)}`;
-      sendBtn.disabled = false;
+      sendBtn.disabled = Boolean(messages.at(-1)?.pending);
       if (messages.length) {
         const box = document.getElementById("assistantPrompts");
         if (box) box.innerHTML = "";

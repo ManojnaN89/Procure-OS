@@ -7,6 +7,7 @@ const EmailsView = {
       full: Boolean(params.id && params.view === "message"),
       recordHref: (id) => `#/emails/${encodeURIComponent(id)}?view=message`,
       instantSearch: true,
+      split: "staff",
       request: async (path, { method = "GET", body } = {}) => {
         const response = await Auth.fetch(path, {
           method,

@@ -48,6 +48,7 @@ def _row(d: dict[str, Any], detail: bool = False) -> dict[str, Any]:
     }
     if detail:
         out |= {
+            "document_id": d["document_id"],
             "lines": proposal.get("lines", []),
             "charges": proposal.get("charges", []),
             "supplier_gstin": proposal.get("supplier_gstin"),

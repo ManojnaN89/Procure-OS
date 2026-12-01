@@ -8,36 +8,28 @@ const PortalRFQs = {
     if (no) return this.detail(host, no);
     host.innerHTML = PortalUI.heading("RFQs") + '<div class="portal-stack" data-rfq-list></div>';
     const list = host.querySelector("[data-rfq-list]");
+    const filters = [["open", "Open", (rfq) => rfq.status === "open"],
+      ["closed", "Past", (rfq) => rfq.status === "closed"], ["all", "All"]];
     let selected = "open";
-    return PortalUI.paged(list, "/rfqs", "Loading RFQs…", (items, more) => {
-      list.innerHTML = `<div class="btn-row" role="group" aria-label="Show RFQs">
-        <button type="button" class="btn" data-rfq-filter="open">Open</button>
-        <button type="button" class="btn" data-rfq-filter="closed">Past</button>
-        <button type="button" class="btn" data-rfq-filter="all">All</button>
-      </div><div data-rfq-results></div>`;
-      const results = list.querySelector("[data-rfq-results]");
-      const buttons = [...list.querySelectorAll("[data-rfq-filter]")];
-      const paint = () => {
-        buttons.forEach((button) => button.setAttribute("aria-pressed", String(button.dataset.rfqFilter === selected)));
-        const rows = items.filter((rfq) => selected === "all" || rfq.status === selected);
-        const empty = selected === "all" ? "No RFQs" : selected === "open" ? "No open RFQs" : "No past RFQs";
-        results.innerHTML = rows.length ? PortalUI.table(["RFQ", "Status", "Quote cutoff"], rows.map((rfq) => [
-          UI.recordButton(rfq.no), PortalUI.status(rfq.status), PortalUI.date(rfq.quote_cutoff_at, true),
-        ]), { keys: rows.map((rfq) => rfq.no), values: rows.map((rfq) => ({ 2: rfq.quote_cutoff_at })), open: true })
-          : UI.emptyState({ title: more ? empty + " on these pages" : empty });
-        if (!rows.length) return;
-        const table = results.querySelector(".suite-table-scroll");
-        table.dataset.portalBound = "";
-        UI.bindTable(table, { onOpen: (no, opener) => {
-          this.open(host, no, opener);
-        } });
-      };
-      paint();
-      buttons.forEach((button) => button.addEventListener("click", () => {
-        selected = button.dataset.rfqFilter;
-        paint();
-      }));
-    });
+    return PortalUI.paged(list, "/rfqs", "Loading RFQs…", (items, more) =>
+      PortalUI.filtered(list, "Show RFQs", filters, selected, items,
+        (results, rows, filter) => this.paintList(host, results, rows, filter, more),
+        (key) => { selected = key; }, { more, hook: "data-rfq-filter" }));
+  },
+
+  paintList(host, results, rows, filter, more) {
+    results.dataset.rfqResults = "";
+    const empty = { all: "No RFQs", open: "No open RFQs", closed: "No past RFQs" }[filter];
+    results.innerHTML = rows.length ? UI.card({ cls: "portal-list-card", body:
+      PortalUI.table(["Item and RFQ", "Items", "Status", "Quote cutoff"], rows.map((rfq) => [
+        UI.recordButton(PortalUI.itemName(rfq.lines[0]) || rfq.no, rfq.no), escapeHtml(plural(rfq.lines.length, "item")),
+        PortalUI.status(rfq.status), PortalUI.date(rfq.quote_cutoff_at, true),
+      ]), { keys: rows.map((rfq) => rfq.no), values: rows.map((rfq) => ({ 3: rfq.quote_cutoff_at })), open: true }) })
+      : UI.emptyState({ title: more ? empty + " on these pages" : empty });
+    const table = results.querySelector(".suite-table-scroll");
+    if (!table) return;
+    table.dataset.portalBound = "";
+    UI.bindTable(table, { onOpen: (no, opener) => this.open(host, no, opener) });
   },
 
   options(rfq) {
@@ -57,7 +49,7 @@ const PortalRFQs = {
         ["Requested line", PortalUI.text(line.line_no)], ["Deliver to", PortalUI.text(rfq.delivery_place?.address || rfq.delivery_place?.name)],
       ])}</details>`,
       escapeHtml(PortalUI.quantity(line.qty, line.uom)), PortalUI.date(line.need_by),
-    ])) : UI.recordEmpty("No items on this RFQ.");
+    ]), { minWidth: 255 }) : UI.recordEmpty("No items on this RFQ.");
   },
 
   activity(rfq) {
@@ -113,12 +105,14 @@ const PortalRFQs = {
 
   paintDetail(host, rfq, refresh) {
     const activity = this.activity(rfq);
-    host.innerHTML = UI.objectHeader({ ...this.options(rfq), actions: this.controls(rfq) }) + `
-      <div data-view-status role="status"></div><div class="doc-layout"><div class="doc-main">
-        ${UI.card({ title: "Requested items", body: this.items(rfq) })}
-        <div data-counter-offers></div><div data-quote-host></div>
-      </div><div class="doc-side">${UI.card({ title: "Activity",
-        body: activity.length ? UI.timeline(activity) : UI.recordEmpty("No quote activity recorded.") })}</div></div>`;
+    const options = this.options(rfq);
+    host.innerHTML = UI.objectHeader({ ...options, title: rfq.lines.length === 1 && rfq.lines[0].description
+      ? rfq.lines[0].description : options.title, actions: this.controls(rfq) }) + `
+      <div data-view-status role="status"></div><div class="portal-columns portal-rfq-columns"><div class="portal-stack">
+        <div class="portal-stack" data-counter-offers></div><div data-quote-host></div>
+      </div><aside class="portal-stack">${UI.card({ title: "Requested items", body: this.items(rfq) })}
+        ${UI.card({ title: "Activity",
+        body: activity.length ? UI.timeline(activity) : UI.recordEmpty("No quote activity recorded.") })}</aside></div>`;
     this.wireRecord(host, rfq, refresh);
   },
 
@@ -185,7 +179,7 @@ const PortalRFQs = {
       const note = submitted
         ? `Quote ${draft.quote_id} was sent to the buyer.`
         : stale ? "This draft belongs to an earlier version of the RFQ." : "Quote entry is closed.";
-      host.innerHTML = `<div class="quote-source-layout"><div class="quote-source-main">${UI.card({ title: "Your Quote", actions: status, body: `<p role="status">${escapeHtml(note)}</p>
+      host.innerHTML = `<div class="quote-source-layout"><div class="quote-source-main">${UI.card({ title: "Your quote", actions: status, body: `<p role="status">${escapeHtml(note)}</p>
         ${draft ? `<dl class="portal-facts portal-fields">
           <div><dt>Valid until</dt><dd>${PortalUI.date(draft.valid_until)}</dd></div>
           <div><dt>Remarks</dt><dd>${PortalUI.text(draft.remarks)}</dd></div>
@@ -210,23 +204,29 @@ const PortalRFQs = {
     }
 
     const offers = new Map(draft?.lines.map((line) => [line.line_no, line]) || []);
-    host.innerHTML = UI.card({ title: "Your Quote", actions: status, body: `
-      ${message ? `<p role="status">${escapeHtml(message)}</p>` : ""}
-      ${this.review(draft)}
-      <form class="portal-form" data-quote-form>
-        ${rfq.lines.map((line) => this.line(line, offers.get(line.line_no), !draft)).join("")}
-        ${PortalUI.dateField("Valid until", "valid_until", draft?.valid_until)}
-        <label>Remarks<textarea name="remarks" rows="3" maxlength="2000">${escapeHtml(draft?.remarks)}</textarea></label>
-        ${draft ? "" : `<details><summary>Read a quote file</summary>
-          <label>Quote file (PDF, XLSX or XLS)<input type="file" name="file" accept=".pdf,.xlsx,.xls"></label>
-          ${UI.formActions({ primary: '<button class="btn" type="submit" value="upload" formnovalidate>Read file into a draft</button>' })}</details>`}
+    host.innerHTML = `<form class="portal-form portal-quote-form" data-quote-form>
+        ${UI.card({ title: "Your prices", actions: status, body: `<div class="portal-stack">
+          ${message ? `<p class="portal-status" role="status">${escapeHtml(message)}</p>` : ""}
+          ${this.review(draft)}
+          <div class="portal-quote-items">${rfq.lines.map((line) => this.line(line, offers.get(line.line_no), !draft)).join("")}</div>
+          ${PortalUI.dateField("Valid until", "valid_until", draft?.valid_until)}
+          <label>Remarks (optional)<textarea name="remarks" rows="2" maxlength="2000">${escapeHtml(draft?.remarks)}</textarea></label>
+        </div>` })}
+        ${draft ? "" : UI.card({ cls: "portal-quote-upload", body: `<details><summary><i class="ti ti-file-spreadsheet" aria-hidden="true"></i> Read a quote file</summary>
+          <div class="portal-upload-controls"><label>Quote file (PDF, XLSX or XLS)<input type="file" name="file" accept=".pdf,.xlsx,.xls"></label>
+          <button class="btn" type="submit" value="upload" formnovalidate>Read file into a draft</button></div></details>` })}
+        <div class="portal-quote-footer">${PortalUI.notice()}
         ${UI.formActions({ primary: draft ? '<button class="btn btn-primary" type="submit" value="submit">Submit quote</button>'
           : '<button class="btn btn-primary" type="submit" value="save">Save draft</button>',
-          secondary: draft ? '<button class="btn" type="submit" value="save">Save draft</button>' : "" })}
-        ${PortalUI.notice()}
-      </form>` });
+          secondary: draft ? '<button class="btn" type="submit" value="save">Save draft</button>' : "" })}</div>
+      </form>`;
 
     const form = host.querySelector("[data-quote-form]");
+    if (!draft) form.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter" || event.isComposing || !event.target.matches('input:not([type="file"], [type="checkbox"])')) return;
+      event.preventDefault();
+      form.requestSubmit(form.querySelector('button[value="save"]'));
+    });
     const fields = [...form.querySelectorAll("[data-quote-line]")];
     for (const line of fields) {
       const include = line.querySelector('input[type="checkbox"]');
@@ -309,7 +309,7 @@ const PortalRFQs = {
     const label = line.description || line.item_name || "Item";
     const gstIncluded = offer?.price_includes_gst;
     return `<fieldset class="portal-line" data-quote-line="${no}">
-      <legend>Line ${no} · ${PortalUI.text(label)}${line.item_code ? ` <span class="doc-no cell-muted">${PortalUI.text(line.item_code)}</span>` : ""}</legend>
+      <legend>${PortalUI.text(label)}${line.item_code ? ` <span class="doc-no cell-muted">${PortalUI.text(line.item_code)}</span>` : ""}</legend>
       <label class="portal-check"><input type="checkbox" name="include-${no}"${offer || fresh ? " checked" : ""}> Offer this line · ${escapeHtml(PortalUI.quantity(line.qty, line.uom))} requested</label>
       <div class="portal-fields">
         <label>Quantity<input name="qty-${no}" inputmode="decimal" pattern="[0-9]+([.][0-9]{1,4})?" value="${escapeHtml(offer?.qty != null ? formatQty(offer.qty) : fresh && line.qty != null ? formatQty(line.qty) : "")}"></label>

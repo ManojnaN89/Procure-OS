@@ -1,5 +1,25 @@
 /** Configuration forms and audited history use the same panel across work areas. */
 const ConfigUI = {
+  header(title, actions = "", context = "Configuration") {
+    const breadcrumb = Router.context?.workArea && Router.context.menu?.label === context;
+    return `<header class="page-header page-header-row control-header"><div>
+      ${context && !breadcrumb ? `<p class="control-context">${escapeHtml(context)}</p>` : ""}
+      <h1>${escapeHtml(title)}</h1></div>${UI.pageActions(actions)}</header>`;
+  },
+
+  modelName(id) {
+    const name = String(id || "").split("/").at(-1);
+    return ({
+      "claude-haiku-5-5": "Claude Haiku 5.5",
+      "claude-sonnet-5-5": "Claude Sonnet 5.5",
+      "gpt-oss-20b": "GPT-OSS 20B",
+      "gpt-oss-120b": "GPT-OSS 120B",
+      "gemini-2.5-flash": "Gemini 2.5 Flash",
+      "laguna-xs-2.1": "Laguna XS 2.1",
+      "nemotron-3-ultra-550b-a55b": "Nemotron 3 Ultra",
+    })[name] || (name ? name.replaceAll("-", " ").replace(/^./, (initial) => initial.toUpperCase()) : "—");
+  },
+
   button(label, key) {
     return `<button type="button" class="btn btn-sm" data-config-change="${escapeHtml(key)}">${escapeHtml(label)}</button>`;
   },
@@ -22,10 +42,10 @@ const ConfigUI = {
     });
   },
 
-  open(root, { title, opener, fields, submit, onSaved, success = "Change saved", action = "Save change", requireReason = true }) {
+  open(root, { title, status, opener, fields, submit, onSaved, success = "Change saved", action = "Save change", requireReason = true }) {
     if (root.querySelector("#configuration-editor")) return;
     root.insertAdjacentHTML("beforeend", UI.sidePanel({
-      id: "configuration-editor", title, modal: true,
+      id: "configuration-editor", title, status, modal: true,
       body: `<form class="u-stack" data-config-editor>
         ${fields}
         ${requireReason ? '<label class="field">Reason<textarea name="reason" rows="2" required></textarea></label>' : ""}
@@ -82,7 +102,7 @@ const ConfigUI = {
       close();
       const message = result.data?.status === "unchanged" ? "No change" :
         typeof success === "function" ? success(result.data) : success;
-      if (message) UI.toast(message, "success");
+      if (message) UI.toast(message, "success", window.location.hash);
       try {
         await onSaved?.(result.data);
       } catch {

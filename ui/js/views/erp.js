@@ -119,7 +119,7 @@ const ErpView = {
         <div>
           ${detail ? UI.backLink("#/erp", "ERP") : ""}
           <div style="display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap;">
-            <h1>${detail ? `Sync Run ${this.esc(this.runId)}` : "ERP"}</h1>
+            <h1>${detail ? `Sync run ${this.esc(this.runId)}` : "ERP integrations"}</h1>
             <span id="erpHeaderStatus">${UI.pill(detail ? "Loading" : "Checking", "draft")}</span>
           </div>
         </div>
@@ -412,9 +412,32 @@ const ErpView = {
   // ---------- Integrations: the connection in use, the connectors, and where one is changed ----------
 
   integrationsPanel() {
+    const runs = this.runs.slice(0, 4);
+    const latest = runs.length ? `<ul class="u-plain-list u-stack-sm">${runs.map((run) => `<li>
+      <a href="#/erp/${encodeURIComponent(run.id)}">${this.esc(UI.dateTime(run.started_at))}</a>
+      ${this.runPill(run.status)}${["done", "partial", "failed"].includes(run.status)
+        ? `<div class="cell-muted">${this.esc(this.runSentence(run))}</div>` : ""}
+    </li>`).join("")}</ul>` : UI.recordEmpty(this.runsFailed ? "Sync history could not load." : "No sync runs recorded.");
+    const freshness = this.freshness.length ? UI.facts(this.freshness.map((row) =>
+      [this.entityLabel(row.entity), this.esc(plural(row.threshold_hours, "hour"))])) :
+      UI.recordEmpty(this.freshnessFailed ? "Freshness settings could not load." : "No freshness limits configured.");
+    const masterHref = "#/integrations/erp?tab=master-data";
+    const demandHref = "#/demand?tab=loaded";
+    const uploads = Auth.can("demand.import") && !Router.resolve(demandHref).restricted ? UI.card({
+      title: "File uploads",
+      actions: `<a class="btn btn-sm" href="${demandHref}">Demand imports</a>`,
+      body: "Load CSV or Excel files and review the saved column mappings.",
+    }) : "";
     return `<div class="u-stack">
       ${this.connectorCatalogueCard()}
-      <div id="erpConnectorDetail">${this.connectorDetailHtml()}</div>
+      <div class="control-columns">
+        <div id="erpConnectorDetail">${this.connectorDetailHtml()}</div>
+        <aside class="u-stack">
+          ${UI.card({ title: "Data freshness", body: freshness, actions: `<a class="btn btn-sm" href="${masterHref}">ERP master data</a>` })}
+          ${UI.card({ title: "Recent syncs", body: latest })}
+          ${uploads}
+        </aside>
+      </div>
       ${this.mayManage() ? this.planChangeCard() : ""}
     </div>`;
   },
@@ -466,7 +489,7 @@ const ErpView = {
     return UI.card({
       id: "erpConnectorCatalogue",
       title: "Connector catalogue",
-      body: `<div class="card-grid" id="erpConnectorGrid" role="group" aria-label="Connectors">
+      body: `<div class="control-provider-grid" id="erpConnectorGrid" role="group" aria-label="Connectors">
         ${this.connectorCatalogue().map((entry) => this.connectorTile(entry)).join("")}
       </div>`,
     });

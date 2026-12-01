@@ -69,7 +69,7 @@ const PortalSignIn = {
       if (!form.isConnected) return;
       PortalAPI.remember(this.identity, response);
       this.reset();
-      history.replaceState(history.state, "", "#/dashboard");
+      if (!location.hash.startsWith("#/")) history.replaceState(history.state, "", "#/dashboard");
       PortalApp.show();
     });
   },

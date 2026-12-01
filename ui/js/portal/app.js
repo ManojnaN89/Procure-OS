@@ -3,6 +3,9 @@ const PortalApp = {
     this.host = document.getElementById("appContent");
     this.nav = document.getElementById("portalNav");
     this.logout = document.getElementById("portalLogout");
+    this.company = document.getElementById("portalCompany");
+    this.identity = document.getElementById("portalIdentity");
+    this.staff = document.getElementById("portalStaffSignIn");
     this.logout.addEventListener("click", () => this.signOut());
     PortalAPI.onExpired = () => {
       if (this.signingOut) return;
@@ -24,6 +27,8 @@ const PortalApp = {
     const signedIn = Boolean(PortalAPI.session);
     this.nav.hidden = !signedIn;
     this.logout.hidden = !signedIn;
+    this.staff.hidden = signedIn;
+    this.updateIdentity();
     const page = document.createElement("div");
     page.className = "portal-stack";
     this.host.replaceChildren(page);
@@ -51,14 +56,41 @@ const PortalApp = {
     window.scrollTo(0, 0);
   },
 
+  updateIdentity() {
+    const session = PortalAPI.session;
+    if (this.identitySession === session) return;
+    this.identitySession = session;
+    this.identity.hidden = this.company.hidden = true;
+    this.company.textContent = "";
+    this.contact = "";
+    if (!session) return;
+    PortalUI.profileDetails().then((details) => {
+      if (!details || PortalAPI.session !== session) return;
+      this.contact = details.contact_name || "";
+      this.company.textContent = details.company_name || "";
+      this.company.hidden = !details.company_name;
+      this.identity.children[0].textContent = details.name || "";
+      this.identity.children[1].textContent = this.contact;
+      this.identity.hidden = !details.name;
+      PortalDashboard.greet(this.host);
+    }).catch(() => {
+      if (PortalAPI.session === session) this.identitySession = null;
+    });
+  },
+
   messages(page, id) {
     return Inbox.mount(page, {
       title: "Messages",
       path: "/messages",
       firstId: id,
       full: Boolean(id),
+      split: true,
       instantSearch: true,
       recordHref: (messageId) => `#/messages/${encodeURIComponent(messageId)}`,
+      linkedDocument: ({ linked_type, linked_id }) => {
+        const route = linked_type === "po" ? "orders" : linked_type === "rfq" ? "rfqs" : "";
+        if (route && linked_id) return { number: linked_id, href: `#/${route}/${encodeURIComponent(linked_id)}` };
+      },
       backHref: "#/messages",
       backLabel: "Back to messages",
       request: (path, options) => PortalAPI.response(path, options),

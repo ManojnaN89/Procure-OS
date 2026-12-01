@@ -50,6 +50,7 @@ const PlanTrackerView = {
       ${this.record ? "" : `<div class="page-header page-header-row">
         <div>
           <h1>Plan to RFQ</h1>
+          <div class="cell-muted" data-plan-date></div>
         </div>
         ${links ? `<div class="page-actions">${links}</div>` : ""}
       </div>`}
@@ -88,6 +89,8 @@ const PlanTrackerView = {
       return;
     }
     this.asOf = plan.value.as_of || "";
+    const asOf = container.querySelector("[data-plan-date]");
+    if (asOf && this.asOf) asOf.textContent = `Four-week view · As of ${UI.date(this.asOf)}`;
     const shortageRows = shortages.status === "fulfilled" && Array.isArray(shortages.value) ? shortages.value : null;
     this.shortages = shortageRows ? shortageRows.length : 0;
     this.rfqs = rfqs.status === "fulfilled" ? rfqs.value || [] : [];
@@ -113,7 +116,7 @@ const PlanTrackerView = {
       rfqsKnown ? { label: "Quotations out", value: sent.length, sub: due ? UI.date(due) : "",
         href: this.stageLink({ href: "#/rfqs" }) } : null,
     ].filter(Boolean);
-    box.innerHTML = UI.kpiStrip(cards, "Plan summary");
+    box.innerHTML = UI.kpiRow(cards, "Plan summary");
   },
 
   draw() {
@@ -173,18 +176,30 @@ const PlanTrackerView = {
     });
   },
 
+  weeks() {
+    const start = new Date(this.asOf || businessToday());
+    start.setUTCDate(start.getUTCDate() - ((start.getUTCDay() + 6) % 7));
+    const date = (offset) => new Date(start.getTime() + offset * 86400000).toISOString().slice(0, 10);
+    return Array.from({ length: 4 }, (_, index) => {
+      const from = date(index * 7);
+      const through = date(index * 7 + 6);
+      return { key: `week${index + 1}`, from, through, label: `${UI.date(from).replace(/ \d{4}$/, "")} – ${UI.date(through).replace(/ \d{4}$/, "")}` };
+    });
+  },
+
   table() {
     const box = document.getElementById("ptTable");
     if (!box) return;
     const lines = this.matching();
+    const weeks = this.weeks();
     const summary = document.getElementById("ptSummary");
     if (summary) summary.textContent = lines.length === this.lines.length ? this.summary() : `${plural(lines.length, "plan line")} shown · ${this.lines.length} total`;
     box.innerHTML = UI.dataTable({
       label: "Plan lines", open: true, empty: "No matching plan lines",
       columns: [
-        { key: "item", label: "Plan line" }, { key: "quantity", label: "Quantity", numeric: true },
-        { key: "due", label: "Due" }, { key: "stage", label: "Current stage" },
-        { key: "owner", label: "Owner" }, { key: "blocker", label: "Blocker" },
+        { key: "item", label: "Plan line" },
+        ...weeks.map(({ key, label }) => ({ key, label, sort: false })),
+        { key: "stage", label: "Current stage" },
         { key: "actions", label: "", sort: false },
       ],
       rows: lines.map((line, index) => {
@@ -195,10 +210,13 @@ const PlanTrackerView = {
         return {
           key: index, values: { item: line.item_name, quantity: line.qty, due: line.need_by, stage: line.stage_name, owner: line.waiting_on, blocker },
           cells: {
-            item: UI.recordButton(this.product(line)) + UI.documentNumber(line.plan_no),
-            quantity: Master.qty(line.qty, line.uom), due: UI.date(line.need_by),
-            stage: UI.statusChip(line.stage_name || "—", tone),
-            owner: UI.tableText(line.waiting_on || stage.who || "—"), blocker: UI.tableText(blocker),
+            item: UI.recordButton(this.product(line)) + `<div>${UI.documentNumber(line.plan_no)} · ${Master.qty(line.qty, line.uom)}</div>` +
+              (line.need_by ? `<div class="cell-muted">Need by ${UI.date(line.need_by)}</div>` : ""),
+            ...Object.fromEntries(weeks.map(({ key, from, through }) => [key,
+              line.need_by && line.need_by >= from && line.need_by <= through ? UI.statusChip("Needed", tone) : "",
+            ])),
+            stage: UI.statusChip(line.stage_name || "—", tone) + (line.waiting_on || stage.who ? UI.tableText(line.waiting_on || stage.who, "cell-muted") : "") +
+              (line.state === "blocked" ? UI.tableText(blocker, "cell-muted") : ""),
             actions: actionHref ? `<a href="${this.esc(actionHref)}">${this.esc(stage.action)}</a>` : "",
           },
         };

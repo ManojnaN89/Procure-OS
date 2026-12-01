@@ -3,13 +3,13 @@ const ConfigurationAutomationView = {
   modes: [["local", "ProcureOS"], ["erp", "ERP"], ["off", "Off"]],
   switches: [["true", "On"], ["false", "Off"]],
   stages: [
-    ["mrp_mode", "MRP"], ["request_mode", "Requests"], ["po_mode", "Purchase orders"],
-    ["receipt_mode", "Receipts"], ["invoice_mode", "Invoices"],
+    ["mrp_mode", "Material planning (MRP)"], ["request_mode", "Purchase requisitions"], ["po_mode", "Purchase orders"],
+    ["receipt_mode", "Goods receipt"], ["invoice_mode", "Invoices"],
   ],
   limits: [
-    ["autopilot_limit", "Order limit before GST (₹)", { step: ".01" }, (v) => UI.money(v, true)],
-    ["daily_cap_count", "Daily action cap", { step: "1", max: "2147483647" }, (v) => UI.wholeRupees.format(v)],
-    ["daily_cap_value", "Daily value cap (₹)", { step: ".01" }, (v) => UI.money(v, true)],
+    ["autopilot_limit", "Largest order before GST (₹)", { step: ".01" }, (v) => UI.money(v, true)],
+    ["daily_cap_count", "Actions per day", { step: "1", max: "2147483647" }, (v) => UI.wholeRupees.format(v)],
+    ["daily_cap_value", "Value per day (₹)", { step: ".01" }, (v) => UI.money(v, true)],
     ["undo_minutes", "Undo window (minutes)", { step: "1", max: "2147483647" }, (v) => plural(UI.wholeRupees.format(v), "minute")],
     ["price_check_pct", "Price check tolerance (%)", { max: "100" }, (v) => ConfigurationAutomationView.percent.format(v) + "%"],
     ["duplicate_window_days", "Duplicate window (days)", { step: "1", max: "2147483647" }, (v) => plural(UI.wholeRupees.format(v), "day")],
@@ -22,11 +22,11 @@ const ConfigurationAutomationView = {
   ],
 
   async render(container) {
-    container.innerHTML = '<div class="page-header page-header-row"><h1>Automation</h1></div><div data-config-automation></div>';
-    await this.mount(container.querySelector("[data-config-automation]"));
+    container.innerHTML = ConfigUI.header("Automation") + '<div data-config-automation></div>';
+    await this.mount(container.querySelector("[data-config-automation]"), container.querySelector(".page-header"));
   },
 
-  async mount(host) {
+  async mount(host, heading) {
     const canEdit = Auth.can("admin.settings");
     const canAudit = Auth.can("audit.view");
     if (!canEdit && !canAudit) {
@@ -51,24 +51,38 @@ const ConfigurationAutomationView = {
           history ? `<button type="button" class="btn btn-sm" data-automation-history="${esc(key)}" aria-label="History · ${esc(name || key)}">History</button>` : ""].filter(Boolean).join(" ");
       };
       const capabilityRows = capabilities.value?.capabilities || [];
+      const current = policy.value?.policy;
+      const latest = policy.value?.versions?.[0]?.revision ?? policy.value?.revision;
+      const toggle = current && canEdit ? `<button class="btn btn-sm" type="button" role="switch"
+        aria-checked="${current.enabled}" aria-label="Autopilot" data-automation-change="policy-enabled">
+        Autopilot <i class="ti ti-toggle-${current.enabled ? "right" : "left"}" aria-hidden="true"></i>
+        ${current.enabled ? "On" : "Off"}</button>` : "";
+      if (toggle) editors.set("policy-enabled", { edit: this.policyEditor(current, latest, !current.enabled) });
+      if (heading) {
+        heading.querySelector("[data-automation-toggle]")?.remove();
+        heading.insertAdjacentHTML("beforeend", `<div class="page-actions" data-automation-toggle>${toggle}</div>`);
+      }
       content.innerHTML = (canEdit
-        ? this.stopCard(automation, addAction, canAudit)
-          + this.policyCard(policy, automation.value?.kill_switch, addAction, canAudit)
+        ? `<div class="control-columns"><div class="u-stack">
+          ${heading ? "" : toggle}${this.policyCard(policy, automation.value?.kill_switch, addAction, canAudit)}</div>
+          <aside class="u-stack">${this.stopCard(automation, addAction, canAudit)}
+          ${this.policySummary(policy.value, automation.value, addAction, canAudit)}</aside></div>`
           + this.decisionsCard(automation, addAction, canAudit)
         : UI.callout("info", "Read only", "An administrator manages Autopilot and decision levels."))
         + this.capabilitiesCard(capabilities, addAction, canAudit, canEdit)
         + SettingsView.costCard(cost, capabilityRows)
         + (handover.value || handover.reason && handover.reason.status !== 403 ? SettingsView.handoverCard(handover) : "");
       content.querySelectorAll("[data-automation-table]").forEach((table) => UI.bindTable(table));
-      content.querySelectorAll("[data-automation-change], [data-automation-history]").forEach((button) => {
+      const controls = [...content.querySelectorAll("[data-automation-change], [data-automation-history]"),
+        ...(heading?.querySelectorAll("[data-automation-change]") || [])];
+      controls.forEach((button) => {
         button.addEventListener("click", () => {
           const { edit, history } = editors.get(button.dataset.automationChange || button.dataset.automationHistory);
           if (button.dataset.automationChange) this.openEditor(host, button, edit, refresh);
           else this.openHistory(host, button, history);
         });
       });
-      if (focusKey) [...content.querySelectorAll("[data-automation-change]")]
-        .find((button) => button.dataset.automationChange === focusKey)?.focus({ preventScroll: true });
+      if (focusKey) controls.find((button) => button.dataset.automationChange === focusKey)?.focus({ preventScroll: true });
     };
     content.innerHTML = UI.skeletonRows(8, "Loading automation");
     await refresh();
@@ -86,10 +100,8 @@ const ConfigurationAutomationView = {
         body: UI.callout(stopped ? "info" : "warning", stopped ? "Automation resumes immediately" : "Automatic actions stop at once"),
         payload: () => ({ on: !stopped }), success: stopped ? "Automation resumed" : "Automation stopped",
       }, history, label, stopped ? "" : "btn-danger", "Emergency stop"),
-      body: UI.facts([
-        ["Status", UI.statusChip(stopped ? "Stopped" : "Stop inactive", stopped ? "blocked" : "done")],
-        ["Last change", last ? escapeHtml(UI.dateTime(last.at) + " · " + last.reason) : "—"],
-      ]),
+      body: `<div class="u-row">${UI.statusChip(stopped ? "Stopped" : "Ready", stopped ? "blocked" : "done")}
+        ${last ? UI.tableText(UI.dateTime(last.at) + " · " + (last.reason || ""), "cell-muted") : ""}</div>`,
     });
   },
 
@@ -107,27 +119,56 @@ const ConfigurationAutomationView = {
       }));
     };
     const history = canAudit ? { area: "autopilot", key: "policy", merge: versionRows } : { fallback: versionRows() };
+    const latest = versions[0]?.revision ?? revision;
+    const editor = this.policyEditor(policy, latest);
+    const control = (key, label, value) => [label, action(`policy-${key}`,
+      { ...editor, title: `Change ${label.toLowerCase()}`, focusField: key }, null, value)];
+    const limits = this.limits.map(([key, label, , format]) =>
+      control(key, label.replace(/ \((?:₹|%|minutes|days)\)$/, ""), format(policy[key])));
+    const stages = this.stages.map(([key, label]) =>
+      control(key, label, this.modes.find(([mode]) => mode === policy[key])?.[1] || "—"));
     return UI.card({
       title: "Autopilot policy",
-      actions: action("policy", this.policyEditor(policy, versions[0]?.revision ?? revision), history, "Change", "btn-primary", "Autopilot policy"),
-      body: `<div class="form-grid">
-        ${UI.facts([["State", UI.statusChip(...status)], ["Policy", policy.enabled ? "On" : "Off"],
-          ["Mode", policy.trial_mode ? "Trial" : "Live"], ["Effective from", UI.date(policy.effective_from)],
-          ["Version", escapeHtml(revision)]])}
-        ${UI.facts(this.limits.map(([key, label, , format]) => [label.replace(/ \((?:₹|%|minutes|days)\)$/, ""), escapeHtml(format(policy[key]))]))}
-        ${UI.facts(this.stages.map(([key, label]) => [label, escapeHtml(this.modes.find(([mode]) => mode === policy[key])?.[1] || "—")]))}
-      </div>`,
+      actions: action("policy", editor, history, "Change", "btn-primary", "Autopilot policy"),
+      sub: `Version ${escapeHtml(revision)} · In force from ${UI.date(policy.effective_from)}`,
+      body: `<div class="u-stack">
+        <div>${UI.statusChip(...status)}</div>
+        ${UI.formSection("Limits", this.policyRows(limits))}
+        ${UI.formSection("Who runs each step", this.policyRows(stages))}
+        </div>`,
     });
   },
 
-  policyEditor(policy, latest) {
+  policyRows(rows) {
+    return `<dl class="u-stack-sm">${rows.map(([label, value]) => `<div
+      style="display:grid;grid-template-columns:minmax(0,1fr) minmax(8rem,28%);align-items:center;gap:var(--space-2);padding-block:var(--space-2);border-bottom:1px solid var(--color-border)">
+      <dt>${escapeHtml(label)}</dt><dd class="num" style="margin:0;text-align:end">${value}</dd></div>`).join("")}</dl>`;
+  },
+
+  policySummary(result, automation, action, canAudit) {
+    if (!result) return "";
+    const { policy, versions = [] } = result;
+    const summary = automation?.kill_switch ? "The emergency stop is holding automatic actions."
+      : !policy.enabled ? "Autopilot is off."
+        : policy.trial_mode ? "Autopilot is in trial mode. It checks orders without issuing them."
+          : `Autopilot can issue qualifying orders up to ${UI.wholeMoney(policy.autopilot_limit)} before GST.`;
+    const changes = versions.slice(0, 4).map((row) => ({
+      title: `Policy version ${row.revision}`, date: row.created_at, detail: row.reason || `From ${UI.date(row.effective_from)}`,
+    }));
+    return UI.insight({ summary }) + UI.card({ title: "Changes",
+      actions: canAudit ? action("recent-policy", null, { area: "autopilot", key: "policy" }, "", "", "Autopilot policy") : "",
+      body: changes.length ? UI.timeline(changes) : UI.recordEmpty("No policy changes recorded."),
+    });
+  },
+
+  policyEditor(policy, latest, enabled = policy.enabled) {
     const choose = (label, name, options) => UI.filterSelect({ label, name, options, value: policy[name] });
     return {
       title: "Change Autopilot policy", path: "/autopilot", submit: "Publish version", policyRevision: Number(latest),
       body: `<div class="form-grid">
-        ${choose("Autopilot", "enabled", this.switches)}
+        ${UI.filterSelect({ label: "Autopilot", name: "enabled", options: this.switches, value: enabled })}
         ${choose("Mode", "trial_mode", [["true", "Trial"], ["false", "Live"]])}</div>
-        ${UI.formSection("Limits", `<div class="form-grid">${this.limits.map(([key, label, options]) =>
+        ${UI.formSection("Limits", `<div class="u-stack-sm">${this.limits.map(([key, label, options]) =>
           this.numberField(label, key, policy[key], options)).join("")}</div>`)}
         ${UI.formSection("Stages", `<div class="form-grid">${this.stages.map(([key, label]) =>
           choose(label, key, this.modes)).join("")}</div>`)}
@@ -152,7 +193,8 @@ const ConfigurationAutomationView = {
 
   numberField(label, name, value, { max, step = "any", optional = false } = {}) {
     const esc = escapeHtml;
-    return `<label>${esc(label)}<input type="number" name="${esc(name)}" value="${esc(value)}" min="0"
+    return `<label style="display:grid;grid-template-columns:minmax(0,1fr) minmax(7rem,38%);align-items:center;gap:var(--space-2)">
+      ${esc(label)}<input type="number" name="${esc(name)}" value="${esc(value)}" min="0" style="text-align:end"
       ${max ? `max="${esc(max)}"` : ""} step="${esc(step)}"${optional ? "" : " required"}></label>`;
   },
 
@@ -301,6 +343,7 @@ const ConfigurationAutomationView = {
       opener, onClose: () => !busy && (!dirty || window.confirm("Discard this change?")),
     });
     const form = panel.querySelector("form");
+    if (edit.focusField) form.elements[edit.focusField]?.focus();
     const note = form.querySelector("[data-write-error]");
     const submit = form.querySelector('[type="submit"]');
     const fields = [...form.elements].filter((field) => field.name && field.willValidate);
@@ -340,7 +383,7 @@ const ConfigurationAutomationView = {
         }
         const versionDate = data.effective_from && data.effective_from > businessToday() ? UI.date(data.effective_from) : "";
         UI.toast(data.status === "unchanged" ? "No change needed"
-          : versionDate ? `Autopilot policy published for ${versionDate}` : edit.success, "success");
+          : versionDate ? `Autopilot policy published for ${versionDate}` : edit.success, "success", window.location.hash);
         dirty = false;
         busy = false;
         if (panel.isConnected) {

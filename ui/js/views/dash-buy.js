@@ -10,11 +10,11 @@
   const periods = { 1: "Today", 7: "Last 7 days", 30: "Last 30 days" };
   const labels = {
     attention: "Purchases Needing Attention", drafts: "Quotes to Check", orders: "Orders to Follow Up",
-    requisitions: "Requisitions and Stock to Source", awaiting: "Decisions Awaiting You", overdue: "Overdue Decisions",
+    requisitions: "Requisitions and Stock to Source", awaiting: "Waiting for you", overdue: "Overdue decisions",
     urgent: "Urgent plant requests", inbox: "Approval Inbox", urgentList: "Plant requests by urgency", needBy: "Plant requests by need-by date",
     recent: "Decided by me", flagged: "Commercial reviews", supplier: "Supplier reviews",
     flags: "Orders by review reason", flaggedList: "Commercial reviews", suppliers: "Supplier reviews",
-    value: "Order and Award Value", delayed: "Delayed Approvals", gaps: "Approval Routing Gaps",
+    value: "Order and award value", delayed: "Delayed approvals", gaps: "Approval routing gaps",
     issues: "Approval coverage", plantValue: "Order and award value by plant", pipeline: "Cross-plant pipeline",
   };
   const scrollPositions = new Map();
@@ -61,7 +61,7 @@
   }
 
   function paise(value) { return AutomatedReportView.paise(value); }
-  function money(value) { return AutomatedReportView.money(paise(value)); }
+  function money(value) { return DashKit.inr(paise(value)); }
   function version(value) { return value == null ? "" : " · v" + value; }
   function dayKey(value) { return AutomatedReportView.dayKey(value); }
   function details(...args) { return AutomatedReportView.details(...args); }
@@ -98,6 +98,11 @@
     }
     const suppliers = new Map(doc.suppliers.map((supplier) => [supplier.code, supplier.name]));
     const quoteItem = (supplier) => [doc.items.join(", "), supplier].filter(Boolean).join(" · ");
+    const quoteValue = (quote) => {
+      const amounts = (doc.comparison?.lines || []).flatMap((line) =>
+        line.offers.filter((offer) => offer.quote_no === quote.quote_no).map((offer) => paise(offer.landed)));
+      return amounts.length && amounts.every((amount) => amount != null) ? DashKit.inr(amounts.reduce((sum, amount) => sum + amount, 0n)) : "";
+    };
     return [
       ...doc.drafts.filter((draft) => ["pending", "needs_person"].includes(draft.status)).map((draft) => ({
         id: "draft:" + draft.id, record: doc.id, item: quoteItem(draft.supplier_name || draft.supplier_code),
@@ -108,6 +113,7 @@
         id: "quote:" + quote.quote_no, record: doc.id, item: quoteItem(suppliers.get(quote.supplier_code) || quote.supplier_code),
         due: rfq.due_date, cutoff: true, since: quote.received_on, href, badge: "Check quote", tone: "info",
         reason: work + " · Quote" + version(quote.revision) + " · " + quote.channel, owner: "Buyer", action: "Check quote",
+        amount: quoteValue(quote),
       })),
     ];
   }
@@ -124,7 +130,7 @@
     const reply = doc.acknowledged_version === doc.version ? "Acknowledged" : doc.status.replaceAll("_", " ");
     const badge = doc.hold_reason ? "On hold" : excess ? "Excess goods" : doc.status === "approved" ? "Ready to send" :
       doc.status === "sent" ? "Awaiting reply" : "Delivery follow-up";
-    return { id: doc.id, record: doc.id, href: linkTo("purchase-orders", { id: doc.id }), due, supply,
+    return { id: doc.id, record: doc.id, href: linkTo("purchase-orders", { id: doc.id }), due, supply, amount: money(doc.total),
       actionDue: doc.status === "sent" ? doc.ack_due_on || due : due,
       mergeKey: excess && !doc.hold_reason ? "excess:" + doc.id : "",
       item: first?.name || doc.lines[0]?.name || doc.supplier, owner: "Buyer", action: "Review order",
@@ -135,9 +141,9 @@
 
   function sourceLine(doc, line, route, plant, next) {
     const ref = line.request_no || doc.id;
-    return { id: doc.id + ":" + line.line_no, record: ref, item: line.name, due: line.need_by,
+    return { id: doc.id + ":" + line.line_no, record: route === "rfqs" ? doc.id : ref, item: line.name, due: line.need_by, amount: money(line.value),
       href: linkTo(route, { id: doc.id }), badge: next, tone: next === "Ready to send" ? "warning" : "info", action: "Open sourcing",
-      reason: ["Line " + (line.request_line_no || line.line_no), [formatQty(line.qty), UI.unit(line.uom)].filter(Boolean).join(" "),
+      reason: [[formatQty(line.qty), UI.unit(line.uom)].filter(Boolean).join(" "), route === "rfqs" && ref !== doc.id ? ref : "",
         UI.placeName(plant, doc.ship_to_name || doc.delivery_location_name)].filter(Boolean).join(" · ") };
   }
 
@@ -177,6 +183,7 @@
         item: doc?.lines?.[0]?.name || doc?.title, badge, tone, reason: tidyMoney(row.reason),
         owner: row.case?.assignee_name || row.owner, action: "Review case",
         due: dayKey(row.case?.due_at), overdue: row.case?.overdue, ageDays: row.age_days, since: row.since,
+        amount: money(doc?.total ?? doc?.amount ?? row.amount),
         mergeKey: row.kind === "receipt_excess" ? "excess:" + ref : "" };
     });
     const sourcing = requests.rows.filter((doc) => inPlant(doc.ship_to) && doc.status === "approved").flatMap((doc) =>
@@ -223,12 +230,12 @@
   }
 
   const buyerTiles = [
-    { queue: "attention", label: "Needs attention", tone: "danger" },
-    { queue: "requisitions", label: "To source" },
-    { queue: "drafts", label: "Quotes to check" },
-    { queue: "orders", label: "Orders to follow up" },
+    { queue: "requisitions", label: "Requests to buy", tone: "teal", sub: "Request lines and stock positions" },
+    { queue: "drafts", label: "Quotes to review", tone: "amber", sub: "Supplier quotes and drafts" },
+    { queue: "orders", label: "Orders to follow up", tone: "blue", sub: "Open order work" },
+    { queue: "attention", label: "Buying stops", tone: "violet", sub: "Open cases" },
   ];
-  const workFilters = [["all", "All"], ["attention", "Attention"], ["drafts", "Quotes"], ["orders", "Orders"]];
+  const workFilters = [["all", "All"], ["requisitions", "Requests"], ["drafts", "Quotes"], ["orders", "Orders"], ["attention", "Stops"]];
 
   function daysFrom(today, date) {
     return date ? (Date.parse(date) - Date.parse(today)) / 86400000 : null;
@@ -253,42 +260,56 @@
     const sorted = (rows) => rows.map((row) => buyerRow(ctx, row)).sort((a, b) =>
       a.urgency - b.urgency || b.waited - a.waited || dated(a.actionDue || a.due, b.actionDue || b.due) || byId(a, b));
     const attentionKeys = new Set(lists.attention.rows.flatMap((row) => row.mergeKey ? [row.mergeKey] : []));
+    const requests = lists.requisitions.rows.filter((row) => row.badge === "Source approved line");
     const work = {
-      all: { rows: sorted([...lists.attention.rows, ...lists.drafts.rows, ...lists.orders.rows.filter((row) => !attentionKeys.has(row.mergeKey))]),
-        error: lists.attention.error || lists.drafts.error || lists.orders.error },
+      all: { rows: sorted([...lists.attention.rows, ...requests, ...lists.drafts.rows, ...lists.orders.rows.filter((row) => !attentionKeys.has(row.mergeKey))]),
+        error: lists.attention.error || lists.requisitions.error || lists.drafts.error || lists.orders.error },
     };
     for (const [key] of workFilters.slice(1)) work[key] = { ...lists[key], rows: sorted(lists[key].rows) };
     return work;
   }
 
   function buyerHeader(ctx) {
+    const request = Auth.can("request.create") ? '<a class="btn btn-primary" href="#/requisitions/new">New request</a>' : "";
+    const rfqs = Auth.can("rfq.create") ? '<a class="btn" href="#/rfqs">Open RFQs</a>' : "";
+    return `<header class="dash-header page-header">${Dashboard.heading(ctx.me, ctx.today, roles.buyer.title, null, ctx.plant)}
+      ${UI.pageActions(request, rfqs)}</header>`;
+  }
+
+  function dashboardFilters(ctx) {
     const jobs = typeof WorkViews !== "undefined" ? WorkViews.keys() : [];
     const select = (label, name, options, value) => UI.filterSelect({ label, name, options, value, places: name === "plant" });
     const plant = ctx.locations.length > 1 ? select("Plant", "plant",
-      [["", "All assigned plants"], ...ctx.locations.map((location) => [location, location])], ctx.plant) :
-      ctx.plant ? `<span class="dash-context">${UI.placeText(ctx.plant)}</span>` : "";
+      [["", "All assigned plants"], ...ctx.locations.map((location) => [location, location])], ctx.plant) : "";
     const job = jobs.length > 1 ? select("Work view", "workView", jobs.map((key) => [key, WorkViews.label(key)]), ctx.role) : "";
-    return `<header class="dash-header page-header"><div><h1>${roles.buyer.title}</h1><time class="cell-muted">${DashKit.date(ctx.today)}</time></div>
-      <form class="dash-header-form" data-dashboard-filters>${plant}${job}${UI.periodSelect(Object.entries(periods), ctx.period)}</form></header>`;
+    return Dashboard.filters(plant + job + UI.periodSelect(Object.entries(periods), ctx.period), "data-dashboard-filters");
   }
 
   function buyerWorkMarkup(ctx, work, active) {
     const { rows, error } = work[active];
-    return DashKit.workList({ rows, error, limit: 15, empty: "No work in this queue",
+    return DashKit.workList({ rows: rows.map((row) => ({
+      ...row, primary: row.urgency < 2 || ["Open sourcing", "Review send"].includes(row.action),
+    })), error, limit: 8, empty: "No work in this queue",
       viewAllHref: drill(ctx, "work", { work: active }) });
   }
 
-  function buyerCards(ctx, { lists, deliveries }, work, active) {
+  function autopilotTile(data, report) {
+    return UI.kpi({ label: "Autopilot today", value: data.done.count, sub: plural(data.stopped.count, "hold"),
+      href: report, tone: "violet" });
+  }
+
+  function buyerCards(ctx, { lists, deliveries }, work, active, automation) {
     const cards = {};
-    cards.kpi = UI.kpiStrip(buyerTiles.map(({ queue, ...tile }) => {
+    cards.kpi = UI.kpiRow(buyerTiles.map(({ queue, ...tile }) => {
       const { rows, error } = lists[queue];
-      return { ...tile, href: drill(ctx, queue), value: rows.length || (error ? "—" : 0),
-        sub: error ? (rows.length ? "Partial results" : "Unavailable") : "" };
+      const value = { ...tile, href: drill(ctx, queue), value: rows.length || (error ? "—" : 0),
+        sub: error ? (rows.length ? "Partial results" : "Could not load") : tile.sub };
+      return queue === "attention" ? `<div data-buyer-ap-kpi>${automation ? autopilotTile(...automation) : UI.kpi(value)}</div>` : value;
     }), "Purchasing queues");
     cards.work = UI.card({ title: "Needs you now", cls: "suite-buyer-work",
       actions: UI.filterChips({ label: "Filter work", items: workFilters.map(([key, label]) => ({
         key, label, count: work[key].rows.length, active: active === key,
-      })) }),
+      })) }) + dashboardFilters(ctx),
       body: `<div data-buyer-work aria-live="polite">${buyerWorkMarkup(ctx, work, active)}</div>` });
     const reasonLabels = new Map(lists.attention.rows.map((row) => [row.key, row.badge]));
     const reasons = groups(ctx, lists.attention.rows, "attention", (row) => [row.key])
@@ -305,18 +326,66 @@
     return cards;
   }
 
+  async function purchaseFigures(ctx, director = false) {
+    if (!Auth.can("reports.view")) return {};
+    const date = ctx.today;
+    const [month, quarter, year] = ReportsView.savingsPeriods(date);
+    const spendRange = director ? quarter : month;
+    const range = (start) => new URLSearchParams({ start, end: date });
+    const spend = range(spendRange.start);
+    const savings = range(year.start);
+    const quarterDates = range(quarter.start);
+    const [placed, saved, cycle, metrics] = await Promise.all([
+      read(ctx, "/api/reports/spend?" + spend),
+      read(ctx, "/api/reports/savings?" + savings),
+      director ? read(ctx, "/api/reports/cycle-times?" + quarterDates) : {},
+      director && !ctx.plant && !ctx.locations.length ? read(ctx, "/api/kpis") : {},
+    ]);
+    const totalFor = (basis) => {
+      const rows = saved.data?.rows.filter((row) => row.basis === basis);
+      return rows?.length ? DashKit.inr(ReportsView.spendTotal(rows), false) : null;
+    };
+    const titles = ["Realised Savings", "Negotiated vs. First Quote"];
+    const measures = titles.map((title) => ({ label: title, value: totalFor(title) })).filter(({ value }) => value != null);
+    const spendTotal = placed.data?.rows ? DashKit.inr(ReportsView.spendTotal(placed.data.rows), false) : null;
+    const spendHref = linkTo("report-spend", { start: spendRange.start, end: date });
+    const savingsHref = linkTo("report-savings", { start: year.start, end: date });
+    const orderCycle = cycle.data?.rows.find((row) => row.stage === "Need to PO");
+    const orderTime = orderCycle?.completed > 0 ? orderCycle.median_days : null;
+    return {
+      tiles: [
+        spendTotal != null && { label: "Spend this quarter", value: spendTotal, sub: "Before GST", href: spendHref, tone: "blue" },
+        measures[0] && measures[0].label === "Realised Savings" && { ...measures[0], label: "Realised savings this year",
+          sub: "Financial year to date", href: savingsHref, tone: "teal" },
+        metrics.data?.touchless?.requests > 0 && metrics.data.touchless.pct != null && { label: "Touchless requests", value: `${metrics.data.touchless.pct}%`,
+          sub: "Requests that reached an order", href: "#/procurement-overview", tone: "violet" },
+        orderTime != null && { label: "Need to purchase order", value: orderTime, sub: "Median working days",
+          href: linkTo("report-cycle-times", { start: quarter.start, end: date }), tone: "amber" },
+      ].filter(Boolean),
+      sections: [
+        spendTotal != null && DashKit.section({ title: "Spend this month",
+          controls: link(spendHref, "Spend report", "dash-text-link"),
+          body: UI.statStrip([{ label: "Before GST", value: spendTotal }]) }),
+        measures.length && DashKit.section({ title: "Savings this financial year",
+          controls: link(savingsHref, "Savings report", "dash-text-link"), body: UI.statStrip(measures) }),
+      ].filter(Boolean).join(""),
+    };
+  }
+
   function buyerDrill(ctx, lists, work, active) {
     const { queue, filter } = ctx.params;
     const list = queue === "work" ? work[active] : Object.hasOwn(lists, queue) ? lists[queue] : null;
     const rows = (list?.rows || []).filter((row) => !list.filter || !filter || list.filter(row, filter));
     const title = queue === "work" ? "Needs you now" : labels[queue] || "Work list";
     const context = queue === "work" ? workFilters.find(([key]) => key === active)?.[1] : filter;
-    return DashKit.section({ title, context, controls: link(drill(ctx, "", { work: active }), "Back to dashboard", "dash-text-link"),
+    return DashKit.section({ title, context, controls: link(drill(ctx, "", { work: active }), "Back to dashboard", "dash-text-link") + dashboardFilters(ctx),
       body: DashKit.workList({ rows: rows.map((row) => buyerRow(ctx, row)), error: list?.error }) });
   }
 
   function bindDashboardFilters(host, ctx, grid, update, place) {
-    UI.bindFilters(host.querySelector("[data-dashboard-filters]"), {
+    const form = host.querySelector("[data-dashboard-filters]");
+    if (!form) return;
+    UI.bindFilters(form, {
       panel: grid,
       onChange: (fields, refresh) => {
         if (fields.workView && fields.workView !== ctx.role) {
@@ -337,19 +406,22 @@
     const slot = (key) => `<div data-buy-cell="${key}">${UI.skeletonRows(2)}</div>`;
     host.classList.add("dash-kit", "suite-buyer");
     if (!refresh) host.innerHTML = buyerHeader(ctx) + `<div class="suite-buyer-grid" data-buy-grid>${params.queue ? slot("drill") :
-      `${slot("kpi")}<div class="suite-buyer-columns">${slot("work")}<div class="suite-buyer-side"><div data-buyer-autopilot></div>${slot("risk")}</div></div>
-        <div class="suite-buyer-related">${slot("requisitions")}${slot("reasons")}</div>`}</div>`;
+      `${slot("kpi")}<div class="suite-buyer-columns">${slot("work")}<div class="suite-buyer-side"><div data-dashboard-recommendations></div><div data-buyer-autopilot></div></div></div>
+        <div class="suite-buyer-financials" data-buyer-figures></div>
+        ${DashKit.related(`<div class="suite-buyer-related">${slot("requisitions")}${slot("reasons")}${slot("risk")}</div>`)}`}</div>`;
     const grid = host.querySelector("[data-buy-grid]");
     const token = grid.dashboardRun = {};
     const current = () => grid.isConnected && grid.dashboardRun === token && refresh?.isCurrent() !== false;
     let active = workFilters.some(([key]) => key === params.work) ? params.work : "all";
-    if (!refresh) {
-      bindDashboardFilters(host, ctx, grid, renderBuyer, place);
-    }
     if (!params.queue && grid.autopilotPlant !== ctx.plant) {
       grid.autopilotPlant = ctx.plant;
+      grid.autopilotSummary = null;
       grid.querySelector("[data-buyer-autopilot]")?.replaceChildren();
-      AutopilotUI.mountDashboard(host, { role: ctx.role, plant: ctx.plant, api: ctx.api });
+      AutopilotUI.mountDashboard(host, { role: ctx.role, plant: ctx.plant, api: ctx.api, onSummary: (data, report) => {
+        grid.autopilotSummary = [data, report];
+        const tile = grid.querySelector("[data-buyer-ap-kpi]");
+        if (tile) tile.innerHTML = autopilotTile(data, report);
+      } });
     }
     try {
       const model = await buyerModel(ctx);
@@ -357,9 +429,15 @@
       const latestWork = Router.context.params.work;
       if (workFilters.some(([key]) => key === latestWork)) active = latestWork;
       const work = buyerWork(ctx, model.lists);
-      const cards = params.queue ? { drill: buyerDrill(ctx, model.lists, work, active) } : buyerCards(ctx, model, work, active);
+      const cards = params.queue ? { drill: buyerDrill(ctx, model.lists, work, active) } :
+        buyerCards(ctx, model, work, active, grid.autopilotSummary);
       grid.querySelectorAll("[data-buy-cell]").forEach((cell) => { cell.innerHTML = cards[cell.dataset.buyCell]; });
+      bindDashboardFilters(host, ctx, grid, renderBuyer, place);
       if (!params.queue) {
+        if (!refresh) void purchaseFigures(ctx).then((figures) => {
+          const outlet = grid.querySelector("[data-buyer-figures]");
+          if (outlet?.isConnected) outlet.innerHTML = figures.sections || "";
+        });
         const { requisitions, drafts } = model.lists;
         Nav.setCounts("purchasing-workbench", {
           requisitions: requisitions.error ? null : requisitions.rows.length,
@@ -399,6 +477,9 @@
     return { id: item.identity, decisionId: item.identity, record: item.record, kind: item.kind_label, key: item.kind,
       href: item.link?.startsWith("#/") ? item.link : linkTo("decisions"),
       request, order, award: item.kind === "award", doc, version: doc?.version ?? doc?.award_decision?.round,
+      selectable: DecisionsView.canBulk(item),
+      canApprove: doc?.approval?.can_act === true || doc?.award_decision?.can_decide === true ||
+        ["invoice_approve", "payment_run.approve"].includes(item.kind) && doc?.can_approve === true,
       plant: doc?.ship_to || doc?.delivery_location, amount: item.value, age: item.age_days,
       due: dayKey(reminder?.case?.due_at || item.due), overdue: Boolean(reminder?.case?.overdue), needBy: line?.need_by || doc?.need_by,
       item: line?.name || doc?.title || doc?.supplier,
@@ -424,10 +505,12 @@
 
   function approvalRow(ctx, row, options = {}) {
     const amount = row.amount != null || row.basis ? money(row.amount) : "";
+    const context = ctx.role === "director" && /\brule\b/i.test(row.reason || "")
+      ? DashKit.person(row.owner) ? "With " + DashKit.person(row.owner) : row.kind : row.reason;
     const shown = buyerRow(ctx, { ...row, record: row.record + version(row.version), ageDays: row.age, due: row.due || row.needBy,
-      item: row.item || row.kind, badge: row.overdue ? "Overdue" : "Waiting for you", tone: row.overdue ? "danger" : "waiting",
-      amount, amountTitle: row.basis, reason: row.reason, evidenceOnly: true,
-      owner: row.owner || ctx.me?.display_name, action: "Review decision", ...options });
+      item: row.item || row.kind, badge: row.overdue ? "Overdue" : "Waiting for you", tone: row.overdue ? "danger" : "warning",
+      amount, amountTitle: row.basis, reason: row.reason, context, evidenceOnly: true,
+      owner: row.owner || ctx.me?.display_name, action: row.canApprove ? "Approve" : "Review decision", ...options });
     if (row.needBy && shown.due === row.needBy && shown.due !== row.due) {
       shown.time = shown.time === "Overdue" ? "Past need-by" : "Need by " + DashKit.date(row.needBy);
       shown.timeTitle = shown.timeTitle.replace(/^Due /, "Need by ");
@@ -435,8 +518,27 @@
     return shown;
   }
 
+  function pendingRow(ctx, row) {
+    if (ctx.role === "director") {
+      const icon = UI.documentInfo(row.record?.split(" · ")[0])?.icon || "clipboard-check";
+      const tone = row.award ? " is-ai" : row.order ? " is-info" : "";
+      return { ...row, primary: row.canApprove, progress: `<span class="dashboard-work-icon${tone}" aria-hidden="true">
+        <i class="ti ti-${icon}"></i></span>` };
+    }
+    const checkbox = `<input type="checkbox" data-dashboard-approval value="${esc(row.id)}"
+      aria-label="Select ${esc(row.record)}"${row.selectable ? "" : ' disabled title="Review this decision individually"'}>`;
+    const budgetReview = row.doc?.approval?.budget?.some((check) => ["over", "warn"].includes(check.status)) ||
+      row.doc?.approval?.budget_outside?.length;
+    const advice = budgetReview ? "Review budget before approving" : row.doc?.hold_reason ? "Review the hold" :
+      row.needBy && row.needBy >= ctx.today ? "Review by " + DashKit.date(row.needBy) : "";
+    return { ...row, checkbox, primary: row.canApprove, progress: advice ? `<div class="dashboard-recommendation-line">
+      <i class="ti ti-sparkles" aria-hidden="true"></i> Recommended: ${esc(advice)}</div>` : "" };
+  }
+
   function figure(ctx, key, value, queue, error, { filter, info } = {}) {
-    return { key, label: labels[key], value, info, href: drill(ctx, queue, { filter }),
+    const tone = { awaiting: "amber", overdue: "red", urgent: "blue", flagged: "red", supplier: "blue",
+      value: "teal", delayed: "amber", gaps: "red" }[key];
+    return { key, label: labels[key], value, info, tone: key === "overdue" && value === 0 ? "neutral" : tone, href: drill(ctx, queue, { filter }),
       status: error ? (value == null ? "Unable to load" : "Partial results") : "" };
   }
 
@@ -535,7 +637,7 @@
       byPlant.set(plant, row.value == null ? value : (value ?? 0n) + row.value);
     }
     const orderError = queue.orderError || queue.awardError;
-    model.tiles.push(figure(ctx, "value", buying.length || !orderError ? AutomatedReportView.money(total) : null,
+    model.tiles.push(figure(ctx, "value", buying.length || !orderError ? DashKit.inr(total, false) : null,
       "plantValue", orderError, { info: "Includes GST." }));
     model.lists.plantValue = { rows: buying, filter: (row, params) => !params.filter || (row.plant || "Unassigned") === params.filter,
       error: orderError };
@@ -591,18 +693,64 @@
     return model;
   }
 
+  function approvalBudget(rows) {
+    const bars = rows.flatMap((row) => (row.doc?.approval?.budget || [])
+      .filter((check) => check.used_pct != null && Number.isFinite(Number(check.used_pct)))
+      .map((check) => ({
+        label: [check.gl_name || check.gl_code, check.level === "cost_centre" ? "" : check.location_name].filter(Boolean).join(" · "),
+        value: new Intl.NumberFormat("en-IN", { maximumFractionDigits: 1 }).format(check.used_pct) + "%",
+        fill: Math.max(0, Math.min(Number(check.used_pct), 100)), href: row.href,
+        tone: check.status === "over" ? "danger" : check.status === "warn" ? "warning" : "success",
+        title: `${row.record} · ${check.period || "Budget period"}`,
+      })));
+    return bars.length ? DashKit.section({ title: "Budget after pending requests",
+      body: Dashboard.bars(bars.slice(0, 4)) }) : "";
+  }
+
+  async function budgetCard(ctx, pending) {
+    if (!Auth.can("budget.view")) return approvalBudget(pending);
+    const result = await read(ctx, "/api/budgets/variance");
+    if (!result.data) return approvalBudget(pending);
+    const scoped = Boolean(ctx.plant || ctx.locations.length);
+    const rows = scoped ? result.data.locations.filter((row) => inScope(ctx, row.location)) : result.data.rows;
+    const summary = new Map();
+    for (const row of rows) {
+      const name = scoped ? UI.placeName(row.location, row.location_name) : row.cost_centre_name || "Cost centre";
+      const amounts = summary.get(name) || { budget: 0n, spent: 0n };
+      amounts.budget += paise(row.budget) ?? 0n;
+      amounts.spent += paise(row.spent) ?? 0n;
+      summary.set(name, amounts);
+    }
+    const href = "#/budgets-period-close/budgets";
+    const amount = ({ budget, spent }) => `${DashKit.inr(spent, false)} of ${DashKit.inr(budget, false)}`;
+    const percent = ({ budget, spent }) => budget > 0n ? Number(spent * 100n / budget) : null;
+    const bars = [...summary].map(([label, row]) => {
+      const used = percent(row);
+      const fill = Math.max(0, Math.min(used ?? 0, 100));
+      return { label, href, fill, title: amount(row), value: used == null ? amount(row) : used + "%",
+        tone: (used ?? 0) > 100 ? "danger" : fill >= 80 ? "warning" : "success" };
+    });
+    return DashKit.section({ title: "Budget spent this financial year",
+      body: bars.length ? Dashboard.bars(bars) : '<p class="dash-empty">No budgets in this view.</p>' });
+  }
+
+  async function recentDecisions(ctx) {
+    const result = await read(ctx, "/api/decisions/mine?limit=50&offset=0");
+    const start = shift(ctx.today, 1 - ctx.period);
+    const items = result.data?.items || [];
+    return { count: result.data ? items.filter((item) => dayKey(item.decided_at) >= start).length : "—",
+      partial: result.data?.next_offset != null && dayKey(items.at(-1)?.decided_at) >= start };
+  }
+
   function approverHeader(ctx, role) {
-    const jobs = WorkViews.keys();
-    const select = (label, name, options, value) => UI.filterSelect({ label, name, options, value, places: name === "plant" });
-    const plant = ctx.locations.length > 1 ? select("Plant", "plant",
-      [["", "All assigned plants"], ...ctx.locations.map((location) => [location, location])], ctx.plant) :
-      ctx.plant ? `<span class="dash-context">${UI.placeText(ctx.plant)}</span>` : "";
-    const jobsField = jobs.length > 1 ? select("Work view", "workView", jobs.map((key) => [key, WorkViews.label(key)]), ctx.role) : "";
     const overview = ctx.role === "purchase_manager" ? "" :
-      link(linkTo("procurement-overview", { plant: ctx.plant }), "Procurement Overview", "dash-text-link");
-    return `<header class="dash-header"><div><h1>${esc(role.title)}</h1>
-      ${overview}</div><form class="dash-header-form" data-dashboard-filters>${plant}${jobsField}
-      ${UI.periodSelect(Object.entries(periods), ctx.period)}</form></header>`;
+      link(linkTo("procurement-overview", { plant: ctx.plant }), "Procurement overview", "btn");
+    const deputy = ctx.role !== "director" ? '<a class="btn" href="#/settings?tab=deputy">Set a deputy</a>' : "";
+    const report = ctx.role === "director" && Auth.can("reports.view") ? '<a class="btn btn-primary" href="#/report-spend">Spend report</a>' : "";
+    const bulk = ctx.role === "director" ? "" :
+      '<button type="button" class="btn" data-dashboard-bulk hidden disabled>Approve selected</button>';
+    return `<header class="dash-header page-header"><div data-approver-heading>${Dashboard.heading(ctx.me, ctx.today, role.title, null, ctx.plant)}</div>
+      ${UI.pageActions(report || bulk, [overview, deputy])}</header>`;
   }
 
   function sortedWork(rows) {
@@ -611,7 +759,7 @@
   }
 
   function approverWork(ctx, model, group, full) {
-    return DashKit.workList({ rows: sortedWork(group[2]), error: group[3] || model.workError, limit: full ? group[2].length : 8,
+    return DashKit.workList({ rows: sortedWork(group[2]).map((row) => pendingRow(ctx, row)), error: group[3] || model.workError, limit: full ? group[2].length : 8,
       viewAllHref: full ? "" : drill(ctx, "work", { work: group[0] }), empty: "No work in this queue." });
   }
 
@@ -622,8 +770,32 @@
     const filter = { routing: "Routing gaps", delayed: "Reminders", overdue: "Overdue" };
     const context = full ? list.filterLabel?.(ctx.params) || filter[ctx.params.filter] || ctx.params.filter : "";
     return DashKit.section({ title: labels[key], context,
-      controls: full ? link(drill(ctx, ""), "Back to dashboard", "dash-text-link") : "",
-      body: DashKit.workList({ ...list, rows, limit: full ? rows.length : 5, viewAllHref: full ? "" : drill(ctx, key) }) });
+      controls: full ? link(drill(ctx, ""), "Back to dashboard", "dash-text-link") + dashboardFilters(ctx) : "",
+      body: DashKit.workList({ ...list, rows: full && key === "inbox" ? rows.map((row) => pendingRow(ctx, row)) : rows,
+        limit: full ? rows.length : 5, viewAllHref: full ? "" : drill(ctx, key) }) });
+  }
+
+  async function directorRisks(ctx, issues) {
+    const scoped = ctx.plant || ctx.locations.length;
+    const { data, error } = scoped ? {} : await read(ctx, "/api/exceptions");
+    const priority = new Set(["invoice", "late_supply", "order", "payment_failed", "po_late", "need_at_risk"]);
+    const rows = scoped ? issues.rows.filter((row) => row.routing || row.delayed) :
+      (data?.rows || []).filter((row) => row.case?.overdue || priority.has(row.kind))
+        .map((row) => ({ record: row.ref, item: row.kind_title, reason: row.reason, owner: row.owner,
+          time: plural(row.age_days, "working day"), href: row.link, action: "Open case", linkOnly: true }));
+    return DashKit.section({ title: "Risks", controls: link("#/approvals/exceptions?mine=false", "Open exceptions", "dash-text-link"),
+      body: DashKit.workList({ rows, error: error || (scoped && issues.error), limit: 3, empty: "No high-priority or overdue exceptions." }) });
+  }
+
+  function compactAutopilot(host) {
+    const panel = host.querySelector("[data-buyer-autopilot]");
+    const lists = panel?.querySelector(".ap-dashboard-lists");
+    if (!lists) return;
+    const details = document.createElement("details");
+    details.className = "director-autopilot-activity";
+    details.innerHTML = "<summary>Autopilot activity</summary>";
+    lists.before(details);
+    details.append(lists);
   }
 
   async function renderApprover(host, ctx, place, refresh) {
@@ -638,13 +810,29 @@
     const token = grid.dashboardRun = {};
     const current = () => grid.isConnected && grid.dashboardRun === token && refresh?.isCurrent() !== false;
     let decisions = [];
+    const bulk = host.querySelector("[data-dashboard-bulk]");
+    const selected = () => [...grid.querySelectorAll("[data-dashboard-approval]:checked")].map((input) => input.value);
+    const syncSelection = () => {
+      if (!bulk) return;
+      bulk.hidden = !grid.querySelector("[data-dashboard-approval]");
+      const count = selected().length;
+      bulk.disabled = !count;
+      bulk.classList.toggle("btn-primary", Boolean(count));
+    };
+    const reload = () => renderApprover(host, { ...ctx, params: Router.context.params, read: readOnce(ctx.api) },
+      place, { isCurrent: () => host.isConnected });
+    grid.onchange = (event) => { if (event.target.matches("[data-dashboard-approval]")) syncSelection(); };
+    if (bulk) bulk.onclick = () => DecisionsView.confirmBulk.call({
+      items: decisions, canBulk: DecisionsView.canBulk, canReadHistory: DecisionsView.canReadHistory,
+      historyHref: DecisionsView.historyHref, render: reload,
+    }, bulk, selected(), grid, Router.turn);
     host.onclick = (event) => {
       if (DashKit.preview(event, host, { decisions, onDecision: (item) => {
         grid.querySelectorAll("[data-decision-id]").forEach((row) => {
-          if (row.dataset.decisionId === item.identity) row.remove();
+          if (item && row.dataset.decisionId === item.identity) row.remove();
         });
-        const fresh = { ...ctx, params: Router.context.params, read: readOnce(ctx.api) };
-        void renderApprover(host, fresh, place, { isCurrent: () => host.isConnected }).catch(() => {
+        syncSelection();
+        void reload().catch(() => {
           if (host.isConnected) UI.toast("Decision saved. Reload to refresh the dashboard.", "info");
         });
       } })) return;
@@ -655,23 +843,26 @@
       open(ctx, anchor.getAttribute("href"));
     };
     if (!refresh) {
-      bindDashboardFilters(host, ctx, grid, renderApprover, place);
       grid.autopilotPlant = ctx.plant;
     }
     try {
-      const history = slot("recent", 12, DashKit.section({ title: labels.recent, body: "<div data-decided-dashboard></div>" }));
+      const history = DashKit.section({ title: labels.recent, body: "<div data-decided-dashboard></div>" });
       if (params.queue === "recent") {
-        grid.innerHTML = history;
+        grid.innerHTML = slot("recent", 12, history);
         void DecisionsView.mountHistory(grid.querySelector("[data-decided-dashboard]"));
         return;
       }
       const model = await approverModel(ctx, (queue) => {
         decisions = queue.items;
-        if (!current() || params.queue || refresh) return;
+        if (!current() || params.queue) return;
+        const heading = host.querySelector("[data-approver-heading]");
+        if (heading) heading.innerHTML = Dashboard.heading(ctx.me, queue.today, roles[ctx.role].title,
+          queue.error && !queue.rows.length ? null : queue.rows.length, ctx.plant);
+        if (refresh) return;
         const tile = countFigure(ctx, "awaiting", queue.rows, "inbox", queue.error);
         grid.innerHTML = slot("awaiting", 3, DashKit.tile(tile)) +
           slot("work", 12, DashKit.section({ title: "Needs you now", emphasis: true,
-            body: DashKit.workList({ rows: queue.rows.map((row) => approvalRow(ctx, row)), limit: 8, error: queue.error,
+            body: DashKit.workList({ rows: queue.rows.map((row) => pendingRow(ctx, approvalRow(ctx, row))), limit: 8, error: queue.error,
               viewAllHref: drill(ctx, "inbox"), empty: "No decisions are waiting for you" }) }));
       });
       if (!current()) return;
@@ -680,26 +871,63 @@
       const full = params.queue === "work";
       const controls = DashKit.filters({ label: "Filter work", items: groups.map(([key, label, rows]) =>
         ({ key, label, count: rows.length, active: key === active[0] })) });
-      const work = () => DashKit.section({ title: "Needs you now", emphasis: true,
-        controls: full ? link(drill(ctx, "", { work: active[0] }), "Back to dashboard", "dash-text-link") : controls,
+      const work = () => DashKit.section({ title: ctx.role === "director" ? "Proposals and decisions" : "To approve", emphasis: true,
+        controls: (full ? link(drill(ctx, "", { work: active[0] }), "Back to dashboard", "dash-text-link") : controls) + dashboardFilters(ctx),
         body: `<div data-approver-work aria-live="polite">${approverWork(ctx, model, active, full)}</div>` });
       const autopilot = grid.querySelector(".ap-dashboard");
+      const recommendations = grid.querySelector("[data-dashboard-recommendations]");
+      const figures = (tiles) => UI.kpiRow(tiles.slice(0, 4).map((tile) =>
+        `<div data-buy-cell="${tile.key || "summary"}">${DashKit.tile(tile)}</div>`), "Approval queues");
+      const periodLabel = periods[ctx.period] + (ctx.plant ? " · All places" : "");
+      const recentTile = { key: "decided", label: "Decided by me", value: "—",
+        sub: periodLabel, tone: "teal", href: DecisionsView.historyHref };
+      const canHistory = DecisionsView.canReadHistory();
+      const baseTiles = ctx.role !== "director" && canHistory ? [
+        model.tiles[0], recentTile, ...model.tiles.slice(1),
+      ] : model.tiles;
       grid.innerHTML = params.queue ? slot("drill", 12, full ? work() : approverList(ctx, params.queue, model.lists[params.queue], true)) :
-        model.tiles.map(({ key, ...tile }) => slot(key, 3, DashKit.tile(tile))).join("") +
-        slot("work", 12, work()) + (DecisionsView.canReadHistory() ? history : "") +
+        slot("figures", 12, `<div data-director-figures>${figures(baseTiles)}</div>`) +
+        slot("work", 12, `<div class="suite-buyer-columns"><div>${work()}</div><div class="suite-buyer-side" data-approver-side>
+          ${ctx.role === "director" ? "<div data-buyer-autopilot></div><div data-director-risks></div>" : ""}
+          <div data-approver-budget></div><div data-dashboard-recommendations></div>${canHistory ? history : ""}</div></div>`) +
         DashKit.related(model.charts.map((chart, index) => slot("chart-" + index, 6, chart)).join("") +
         model.support.map((key) => slot(key, 12, approverList(ctx, key, model.lists[key], false))).join(""), grid.querySelector(".dash-related")?.open);
+      bindDashboardFilters(host, ctx, grid, renderApprover, place);
+      syncSelection();
       const historyHost = grid.querySelector("[data-decided-dashboard]");
+      if (recommendations) grid.querySelector("[data-dashboard-recommendations]")?.replaceWith(recommendations);
       if (historyHost) void DecisionsView.mountHistory(historyHost, { compact: true });
-      if (refresh && !params.queue) {
-        if (autopilot && grid.autopilotPlant === ctx.plant) grid.querySelector('[data-buy-cell="work"]')?.after(autopilot);
-        else AutopilotUI.mountDashboard(host, { role: ctx.role, plant: ctx.plant });
+      if (!params.queue) {
+        void budgetCard(ctx, model.lists.inbox.rows).then((card) => {
+          const outlet = grid.querySelector("[data-approver-budget]");
+          if (current() && outlet) outlet.innerHTML = card;
+        });
+        if (ctx.role === "director") {
+          void purchaseFigures(ctx, true).then(({ tiles }) => {
+            const outlet = grid.querySelector("[data-director-figures]");
+            if (current() && outlet && tiles?.length) outlet.innerHTML = figures([...tiles, ...baseTiles]);
+          });
+          void directorRisks(ctx, model.lists.issues).then((card) => {
+            const outlet = grid.querySelector("[data-director-risks]");
+            if (current() && outlet) outlet.innerHTML = card;
+          });
+        } else if (canHistory) void recentDecisions(ctx).then(({ count, partial }) => {
+          const outlet = grid.querySelector('[data-buy-cell="decided"]');
+          if (current() && outlet) outlet.innerHTML = DashKit.tile({ ...recentTile, value: count,
+            status: partial ? "At least this many in the period" : "" });
+        });
+      }
+      if ((refresh || ctx.role === "director") && !params.queue) {
+        if (autopilot && grid.autopilotPlant === ctx.plant) grid.querySelector("[data-buyer-autopilot], [data-approver-side]")?.append(autopilot);
+        else AutopilotUI.mountDashboard(host, { role: ctx.role, plant: ctx.plant,
+          onSummary: ctx.role === "director" ? () => queueMicrotask(() => compactAutopilot(host)) : undefined });
         grid.autopilotPlant = ctx.plant;
       }
       UI.bindFilterChips(grid, (key) => {
         active = groups.find(([name]) => name === key) || groups[0];
         Router.rememberFilters({ work: key });
         grid.querySelector("[data-approver-work]").innerHTML = approverWork(ctx, model, active, false);
+        syncSelection();
       });
       if (!refresh && scrollPositions.has(place)) window.scrollTo(0, scrollPositions.get(place));
     } catch (error) {

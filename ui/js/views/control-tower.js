@@ -28,7 +28,11 @@ const ControlTowerView = {
 
   async render(container, { workSection } = {}) {
     if (workSection === "budgets") {
-      container.innerHTML = `<div class="page-header"><h1>Budgets</h1></div>
+      const mayReadClose = Auth.can("payment.view");
+      const mayAdjust = mayReadClose && Auth.can("budget.manage");
+      container.innerHTML = `<div class="page-header page-header-row"><h1>Budgets</h1>
+        ${UI.pageActions(mayAdjust ? '<a class="btn btn-primary" href="#/budgets-period-close/period-close?adjust=true">Propose adjustment</a>' : "",
+          mayReadClose ? '<a class="btn" href="#/budgets-period-close/period-close">Open period close</a>' : "")}</div>
         <div id="ctBudgets">${Auth.can("budget.view") ? UI.loadingState(3) : UI.noAccess({ what: "budgets" })}</div>`;
       if (Auth.can("budget.view")) await this.loadBudgets();
       return;
@@ -277,19 +281,19 @@ const ControlTowerView = {
   // ---------------------------------------------------------------- budgets (a finance person only, read only)
 
   budgetTable(label, rows, holder) {
-    const figures = [["budget", "Budget"], ["held_by_requests", "Held by requests"],
-      ["held_by_orders", "Held by orders"], ["spent", "Spent"], ["left", "Available"]];
+    const figures = [["budget", "Budget"], ["spent", "Spent"], ["committed", "Committed"], ["left", "Available"]];
     return UI.dataTable({
-      label, minWidth: 740, open: true,
+      label, minWidth: 670, open: true, empty: "No budgets in this view",
       columns: [{ key: "holder", label }, { key: "account", label: "Account" },
-        ...figures.map(([key, caption]) => ({ key, label: caption, numeric: true }))],
+        ...figures.map(([key, caption]) => ({ key, label: caption, numeric: true, width: 112 })),
+        { key: "status", label: "Status", width: 104 }],
       rows: rows.map((row, index) => ({
         key: index, values: Object.fromEntries(figures.map(([key]) => [key, row[key]])),
         cells: {
-          holder: UI.recordButton(holder(row)), account: UI.tableText(row.gl_name || "GL account") +
-            (row.gl_code ? ` <span class="doc-no cell-muted">${this.esc(row.gl_code)}</span>` : ""),
-          ...Object.fromEntries(figures.map(([key]) => [key, key === "left" && row.over
-            ? UI.statusChip(UI.wholeMoney(row.left), "blocked") : UI.wholeMoney(row[key])])),
+          holder: UI.recordButton(holder(row)), account: row.gl_name
+            ? UI.tableText(row.gl_name) : this.esc(row.gl_code || "GL account"),
+          status: UI.statusChip(row.over ? "Over budget" : "Within budget", row.over ? "blocked" : "done"),
+          ...Object.fromEntries(figures.map(([key]) => [key, UI.wholeMoney(row[key])])),
         },
       })),
     });
@@ -321,35 +325,60 @@ const ControlTowerView = {
     }
     const places = new Map(locations.map((row) => [row.code, row.name]));
     const place = (row) => row.location_name || places.get(row.location) || "Location";
-    box.innerHTML = `
-      <div class="card">
-        <div class="card-head">
-          <h2 class="card-title">Budget position</h2>
-          ${Auth.can("payment.view") ? '<a class="btn btn-sm" href="#/budgets-period-close/period-close">Open period close</a>' : ""}
-        </div>
-        <div class="card-body u-stack">
-          ${this.budgetTable("Cost centre", b.rows, (row) => row.cost_centre_name || "Cost centre")}
-          ${(b.locations || []).length ? this.budgetTable("Place", b.locations, place) : ""}
-          ${b.unassigned.length ? `<p class="cell-muted u-mt-3">Also held against a place with no cost centre: ${b.unassigned.map((u) => `${this.esc(place(u))} <span class="doc-no cell-muted">${this.esc(u.gl_code)}</span> ${UI.money(u.committed, true)}`).join("; ")}</p>` : ""}
-          ${p ? `<div class="filter-bar u-mt-3"><strong class="cell-muted">Periods, FY ${this.esc(p.fy)}${p.year_closed ? " (closed)" : ""}:</strong>
-            ${p.periods.map((m) => `<span class="badge badge-${m.status === "locked" ? "draft" : m.status === "open" ? "approved" : "draft"}" title="${this.esc(m.status === "locked" ? `Locked${m.reason ? `: ${m.reason}` : ""}` : m.status === "open" ? "Open" : "Not ended")}">${m.status === "locked" ? '<i class="ti ti-lock" aria-hidden="true"></i> ' : ""}${this.esc(m.label)}</span>`).join("")}</div>` : ""}
-        </div>
-      </div>`;
-    const groups = [b.rows, b.locations || []];
-    const preview = document.createElement("div");
-    box.append(preview);
-    box.querySelectorAll(".suite-table-scroll").forEach((table, group) => UI.bindTable(table, { onOpen: (key, opener) => {
-      const budget = groups[group][Number(key)];
-      const title = group === 0 ? budget.cost_centre_name || "Cost centre" : place(budget);
-      UI.openPreview(preview, {
-        id: "budget-preview", title, status: UI.pill(budget.over ? "Over budget" : "Within budget", budget.over ? "blocked" : "done"),
-        owner: "Finance", amount: UI.money(budget.budget, true), nextStep: budget.over ? "Review commitments and spending" : "",
-        facets: [["Account", this.esc(budget.gl_name || "General ledger account")], ["Available", UI.money(budget.left, true)]],
-        items: UI.facts([["Held by requests", UI.money(budget.held_by_requests, true)],
-          ["Held by orders", UI.money(budget.held_by_orders, true)], ["Spent", UI.money(budget.spent, true)]]),
-        href: Auth.can("payment.view") ? "#/budgets-period-close/period-close" : "",
-        activity: [],
-      }, { opener });
-    } }));
+    const groups = [
+      { label: "Cost centres", column: "Cost centre", rows: b.rows, holder: (row) => row.cost_centre_name || "Cost centre" },
+      { label: "Places", column: UI.label("location", "Place"), rows: b.locations || [], holder: place },
+    ].filter(({ rows }) => rows.length);
+    const rows = groups.flatMap((group) => group.rows);
+    const over = rows.filter((row) => row.over).length;
+    box.innerHTML = `<div class="u-stack">
+      ${UI.kpiStrip([
+        { label: "Budget period", value: p ? `FY ${p.fy}` : UI.month(b.to), sub: [UI.month(b.from), UI.month(b.to)].join(" to ") },
+        { label: "Budget lines", value: rows.length },
+        { label: "Over budget", value: over, tone: over ? "warning" : "" },
+      ], "Budget position")}
+      ${UI.filterChips({ label: "Filter budgets", items: [
+        { key: "all", label: "All", active: true, count: rows.length },
+        { key: "over", label: "Over budget", count: over },
+      ] })}
+      <div data-budget-tables class="u-stack"></div>
+      ${(b.unassigned || []).length ? UI.card({ title: "Commitments without a cost centre", body: UI.facets(
+        b.unassigned.map((entry) => [`${place(entry)} · ${entry.gl_code}`, UI.money(entry.committed, true)])) }) : ""}
+      ${p ? `<details class="card card-body"><summary>Financial year periods</summary><div class="filter-bar u-mt-2">
+        ${p.periods.map((period) => UI.pill(`${period.label} · ${({ locked: "Locked", open: "Open", future: "Upcoming", closed: "Closed" })[period.status] || "Open"}`,
+          period.status === "locked" || period.status === "closed" ? "done" : "draft")).join(" ")}</div></details>` : ""}
+      <div data-budget-preview></div>
+    </div>`;
+    const tables = box.querySelector("[data-budget-tables]");
+    const preview = box.querySelector("[data-budget-preview]");
+    const draw = (filter) => {
+      const shown = groups.map((group) => ({ ...group, rows: group.rows.filter((row) => filter !== "over" || row.over) }));
+      tables.innerHTML = shown.map(({ label, column, rows, holder }) => UI.card({
+        title: label,
+        body: this.budgetTable(column, rows, holder),
+      })).join("");
+      tables.querySelectorAll(".suite-table-scroll").forEach((table, index) => UI.bindTable(table, { onOpen: (key, opener) => {
+        const group = shown[index];
+        const budget = group.rows[Number(key)];
+        UI.openPreview(preview, {
+          id: "budget-preview", title: group.holder(budget),
+          status: UI.pill(budget.over ? "Over budget" : "Within budget", budget.over ? "blocked" : "done"),
+          owner: "Finance", amount: UI.money(budget.budget, true), nextStep: budget.over ? "Review commitments and spending" : "",
+          facets: [["Account", this.esc(budget.gl_name || budget.gl_code || "GL account")], ["Available", UI.money(budget.left, true)]],
+          items: UI.facts([["Held by requests", UI.money(budget.held_by_requests, true)],
+            ["Held by orders", UI.money(budget.held_by_orders, true)], ["Spent", UI.money(budget.spent, true)]]),
+          href: Auth.can("payment.view") ? "#/budgets-period-close/period-close" : "",
+          footer: Auth.can("budget.manage") && Auth.can("payment.view")
+            ? '<a class="btn btn-primary" href="#/budgets-period-close/period-close?adjust=true">Propose adjustment</a>' : "",
+          activity: [],
+        }, { opener });
+      } }));
+    };
+    if (groups.length) {
+      draw("all");
+      UI.bindFilterChips(box, draw);
+    } else {
+      tables.innerHTML = UI.emptyState({ title: "No budget lines", compact: true });
+    }
   },
 };

@@ -1,32 +1,45 @@
 const PortalOrders = {
   render(host, no) {
     if (no) return this.detail(host, no);
-    host.innerHTML = PortalUI.heading("Purchase Orders") + '<div class="portal-stack" data-order-list></div>';
+    host.innerHTML = PortalUI.heading("Purchase orders") + '<div class="portal-stack" data-order-list></div>';
     const list = host.querySelector("[data-order-list]");
-    return PortalUI.paged(list, "/orders", "Loading purchase orders…", (items) => {
-      list.innerHTML = items.length ? PortalUI.table(["Purchase order", "Version", "Status", "Your answer"], items.map((order) => [
-        UI.recordButton(order.no),
-        PortalUI.text(order.version), PortalUI.status(order.status), PortalUI.status(order.answer_status),
-      ]), { keys: items.map((order) => order.no), open: true }) : UI.emptyState({ title: "No purchase orders yet" });
-      if (!items.length) return;
-      const table = list.querySelector(".suite-table-scroll");
-      table.dataset.portalBound = "";
-      UI.bindTable(table, { onOpen: (no, opener) => {
-        this.open(host, no, opener, (updated) => {
-          const order = items.find((item) => item.no === no);
-          Object.assign(order, updated);
-          const row = opener.closest("tr");
-          if (row?.cells.length >= 4) {
-            row.cells[2].innerHTML = PortalUI.status(order.status);
-            row.cells[3].innerHTML = PortalUI.status(order.answer_status);
-          }
-        });
-      } });
-    });
+    const filters = [
+      ["confirm", "To confirm", (order) => order.status === "sent" && order.answer_status === "unanswered"],
+      ["open", "Open", (order) => order.status === "sent"],
+      ["closed", "Closed", (order) => order.status === "closed"], ["all", "All"],
+    ];
+    let selected = "all";
+    return PortalUI.paged(list, "/orders", "Loading purchase orders…", (items, more) =>
+      PortalUI.filtered(list, "Show orders", filters, selected, items,
+        (results, rows, filter) => this.paintList(host, results, rows, filter), (key) => { selected = key; }, { more }));
+  },
+
+  paintList(host, results, orders, filter) {
+    results.innerHTML = orders.length ? UI.card({ cls: "portal-list-card", body: PortalUI.table(
+      ["Item and purchase order", "Items", "Delivery date", "Status", "Your answer"], orders.map((order) => [
+        UI.recordButton(PortalUI.itemName(order.lines[0]) || order.no, order.no), escapeHtml(plural(order.lines.length, "item")),
+        PortalUI.date(this.deliveryDate(order)), PortalUI.status(order.status), PortalUI.status(order.answer_status),
+      ]), { keys: orders.map((order) => order.no), open: true, values: orders.map((order) => ({ 2: this.deliveryDate(order) })) })
+    }) : UI.emptyState({ title: filter === "all" ? "No purchase orders yet" : "No orders in this view" });
+    const table = results.querySelector(".suite-table-scroll");
+    if (!table) return;
+    table.dataset.portalBound = "";
+    UI.bindTable(table, { onOpen: (no, opener) => this.open(host, no, opener, (updated) => {
+      Object.assign(orders.find((order) => order.no === no), updated);
+      const row = opener.closest("tr");
+      if (row) {
+        row.cells[3].innerHTML = PortalUI.status(updated.status);
+        row.cells[4].innerHTML = PortalUI.status(updated.answer_status);
+      }
+    }) });
+  },
+
+  deliveryDate(order) {
+    return order.lines.map((line) => line.delivery_on).filter(Boolean).sort()[0];
   },
 
   detail(host, no) {
-    host.innerHTML = UI.backLink("#/orders", "Purchase Orders") + '<div class="portal-stack" data-order-detail></div>';
+    host.innerHTML = UI.backLink("#/orders", "Purchase orders") + '<div class="portal-stack" data-order-detail></div>';
     const detail = host.querySelector("[data-order-detail]");
     return PortalUI.load(detail, "Loading the purchase order…",
       () => PortalAPI.json(`/orders/${encodeURIComponent(no)}`), (order) => this.paintDetail(detail, order));
@@ -38,7 +51,8 @@ const PortalOrders = {
       owner: order.answer_status === "unanswered" && order.status === "sent" ? "Supplier" : "",
       nextStep: order.status === "sent" && order.answer_status === "unanswered" ? "Send your answer"
         : order.answer_status === "change_pending" ? "Buyer reviews your changes" : "",
-      facets: [["Version", PortalUI.text(order.version)], ["Your answer", PortalUI.status(order.answer_status)]],
+      facets: [["Version", PortalUI.text(order.version)], ["Next delivery", PortalUI.date(this.deliveryDate(order))],
+        ["Your answer", PortalUI.status(order.answer_status)]],
     };
   },
 
@@ -71,8 +85,11 @@ const PortalOrders = {
   },
 
   answerButton(order) {
-    return this.canAnswer(order) ? `<button type="button" class="btn btn-primary" data-open-answer>
-      ${order.answer_status === "unanswered" ? "Answer order" : "Request a change"}</button>` : "";
+    if (!this.canAnswer(order)) return "";
+    if (order.answer_status === "accepted") return '<button type="button" class="btn btn-primary" data-open-answer="change">Ask for a change</button>';
+    return `<button type="button" class="btn btn-primary" data-open-answer="accept">Confirm order</button>
+      <button type="button" class="btn" data-open-answer="change">Ask for a change</button>
+      <button type="button" class="btn portal-danger" data-open-answer="decline">Decline</button>`;
   },
 
   open(host, no, opener, onUpdate) {
@@ -133,7 +150,14 @@ const PortalOrders = {
     if (this.canAnswer(order)) {
       const answer = host.querySelector("[data-order-answer]");
       this.answer(answer, order, refresh);
-      host.querySelector("[data-open-answer]").onclick = () => answer.querySelector("select")?.focus();
+      host.querySelectorAll("[data-open-answer]").forEach((button) => button.onclick = () => {
+        const select = answer.querySelector("select");
+        select.value = button.dataset.openAnswer;
+        select.dispatchEvent(new Event("change"));
+        const form = select.form;
+        (select.value === "change" ? answer.querySelector("[data-change-line] input") || form.elements.reason
+          : select.value === "decline" ? form.elements.reason : form.querySelector('[type="submit"]')).focus();
+      });
     }
   },
 

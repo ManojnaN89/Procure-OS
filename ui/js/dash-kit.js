@@ -22,8 +22,8 @@ const DashKit = (() => {
     return day + ", " + timeFormat.format(new Date(value)) + " IST";
   }
 
-  function text(value, options) {
-    return UI.displayText(value, options);
+  function text(value) {
+    return UI.displayText(value);
   }
 
   function person(value) {
@@ -32,22 +32,17 @@ const DashKit = (() => {
   }
 
   function paise(value) {
-    const parts = /^(-?)(\d+)(?:\.(\d{1,2}))?$/.exec(String(value));
+    const parts = /^([+-]?)(\d+)(?:\.(\d{1,2}))?$/.exec(String(value).trim());
     if (!parts) return null;
     const [, sign, whole, fraction = ""] = parts;
     return BigInt(sign + whole + fraction.padEnd(2, "0"));
   }
 
-  function inr(paise, withPaise = true) {
-    if (paise == null) return "—";
-    if (paise === 0n) return "₹0";
-    const absolute = paise < 0n ? -paise : paise;
-    if (!withPaise) {
-      const rounded = (absolute + 50n) / 100n;
-      return `${paise < 0n && rounded ? "−" : ""}₹${numberFormat.format(rounded)}`;
-    }
+  function inr(value) {
+    if (value == null) return "—";
+    const absolute = value < 0n ? -value : value;
     const fraction = String(absolute % 100n).padStart(2, "0");
-    return `${paise < 0n ? "−" : ""}₹${numberFormat.format(absolute / 100n)}.${fraction}`;
+    return UI.money(`${value < 0n ? "-" : ""}${absolute / 100n}.${fraction}`);
   }
 
   function icon(key) {
@@ -59,20 +54,21 @@ const DashKit = (() => {
     return info ? `<span class="dash-info" role="img" tabindex="0" title="${esc(text(info))}" aria-label="${esc(text(info))}">${icon("info")}</span>` : "";
   }
 
-  function tile({ label, value, href, history, change, note = "", status = "", info, title = label }) {
-    const sub = status || (value == null ? note : "");
-    const card = UI.kpi({ label: label || title, value: value == null ? "—" : text(value, { wholeMoney: true }), sub, href: hash(href) ? href : "" });
+  function tile({ label, value, href, history, change, note = "", sub = note, status = "", info, title = label, tone = "",
+    delta = "", deltaHref = "" }) {
+    const card = UI.kpi({ label: label || title, value: value ?? "—", sub: status || sub, href: hash(href) ? href : "", tone,
+      delta, deltaHref: hash(deltaHref) ? deltaHref : "" });
     const trend = history?.filter(Number.isFinite).length > 1 ? "7-day trend: " + history.map((n) => n ?? "—").join(", ") : "";
-    const delta = Number.isFinite(change?.delta) ? "Weekly change: " + change.delta : "";
-    const detail = [info, trend, delta].filter(Boolean).join(" · ");
+    const weekly = Number.isFinite(change?.delta) ? "Weekly change: " + change.delta : "";
+    const detail = [info, trend, weekly].filter(Boolean).join(" · ");
     return `<div class="dash-figure">${card}${infoIcon(detail)}</div>`;
   }
 
-  function section({ title, context = "", info, body, controls = "", emphasis = false }) {
+  function section({ title, context = "", info, body, controls = "", filters = "", emphasis = false }) {
     return `<section class="dash-section${emphasis ? " dash-section-lead" : ""}">
       <header class="dash-section-head"><div class="dash-section-label"><h2>${esc(title)}</h2>${infoIcon(info)}
         ${context ? `<span class="dash-context">${esc(text(context))}</span>` : ""}</div>
-      ${controls}</header>${body}</section>`;
+      ${controls}</header>${filters ? `<div class="dash-block-filters">${filters}</div>` : ""}${body}</section>`;
   }
 
   function related(body, open = false) {
@@ -83,29 +79,51 @@ const DashKit = (() => {
     return UI.filterChips({ label, items });
   }
 
+  function heading(me, today, fallback, count, { place = "" } = {}) {
+    const first = String(me?.display_name || "").trim().split(/\s+/)[0];
+    const title = count == null ? first ? `Good morning, ${first}` : fallback
+      : `${plural(count, "decision")} waiting${first ? ", " + first : ""}`;
+    const recommendations = typeof WorkRecommendations !== "undefined" && Auth.can(...WorkRecommendations.permissions);
+    return `<div class="dash-identity"><div class="dash-heading-context">
+      <span class="dash-context"><time datetime="${esc(today)}">${esc(date(today))}</time>${place ? " · " + esc(place) : ""}</span>
+      <button type="button" class="btn btn-sm btn-ghost" data-guide-dashboard>Guide me</button>
+      ${recommendations ? `<a class="btn btn-sm btn-ghost" href="${WorkRecommendations.links}">Recommendations</a>` : ""}</div>
+      <h1>${esc(first ? title : UI.sentenceCase(title))}</h1></div>`;
+  }
+
   function workRow(row) {
     const item = text(row.item);
-    const badge = text(row.badge);
+    const state = text(row.badge);
+    const actionLabel = row.action || "Open";
+    const sameLabel = state.trim().toLowerCase() === actionLabel.trim().toLowerCase();
+    const receivedQuote = sameLabel && actionLabel === "Check quote";
+    const badge = receivedQuote ? "Quote received" : sameLabel ? "" : state;
+    const action = receivedQuote ? "Compare" : actionLabel;
     const reason = text(row.reason);
     const owner = person(row.owner);
     const due = row.due || row.actionDue;
     const time = text(row.time) || (due ? date(due) : "");
-    const exactAmount = text(row.amount);
+    const amount = row.amount == null || row.amount === "" ? "" : /^[-+]?\d+(?:\.\d+)?$/.test(String(row.amount))
+      ? UI.money(row.amount) : text(row.amount);
     const timeLabel = time ? `<span class="dash-row-time" data-tone="${tone(row.timeTone)}" title="${esc(text(row.timeTitle || time))}">${esc(time)}</span>` : "";
     const status = badge ? UI.statusChip(badge, { danger: "blocked", warning: "waiting", info: "info", success: "done" }[tone(row.tone)]) : "";
     const title = item || row.record;
     const number = row.record || "";
     const linked = hash(row.href);
+    const primary = row.primary || row.urgent || row.timeTone === "danger" || row.tone === "danger";
+    const context = text(row.context ?? reason);
+    const supporting = number !== title ? number : "";
+    const label = row.linkOnly ? UI.recordLabel(title, supporting, context) : UI.recordButton(title, supporting, context);
     return `<li class="dash-row" data-dash-row
       data-title="${esc(title)}" data-number="${esc(number)}" data-reason="${esc(reason)}" data-owner="${esc(owner)}"
-      data-amount="${esc(exactAmount)}" data-due="${esc(due)}" data-age="${esc(row.time)}" data-decision-id="${esc(row.decisionId || "")}"
-      data-href="${esc(row.href)}" data-action="${esc(row.action || "Open document")}" data-next-step="${esc(text(row.nextStep))}">
-      <div class="dash-row-content">${!row.linkOnly ? UI.recordButton(title, title === number ? "" : number) :
-        UI.documentText(number) + (title === number ? "" : UI.tableText(title))}</div>
+      data-amount="${esc(amount)}" data-due="${esc(due)}" data-age="${esc(row.time)}" data-decision-id="${esc(row.decisionId || "")}"
+      data-href="${esc(row.href)}" data-action="${esc(row.action ? action : "Open document")}" data-next-step="${esc(text(row.nextStep))}">
+      <div class="dash-row-content">${row.checkbox || ""}${label}${row.progress || ""}</div>
       <div class="dash-row-status">${status}</div>
-      <div class="dash-row-meta">${timeLabel}</div>
-      ${row.actionHtml || (linked ? `<a class="dash-text-link dash-row-action" href="${esc(row.href)}"
-        aria-label="${esc((row.action || "Open") + " " + row.record)}">${esc(row.action || "Open")}</a>` : "")}
+      <div class="dash-row-meta">${amount && amount !== "—" ?
+        `<strong class="dash-row-amount">${esc(amount)}</strong>` : ""}${timeLabel}</div>
+      ${row.actionHtml || (linked ? `<a class="btn btn-sm${primary ? " btn-primary" : ""} dash-row-action" href="${esc(row.href)}"
+        aria-label="${esc(action + " " + (number || title))}">${esc(action)}</a>` : "")}
     </li>`;
   }
 
@@ -187,7 +205,7 @@ const DashKit = (() => {
         return;
       }
     }
-    const insight = options.insight || UI.insight({ summary: options.reason || "No insight recorded." });
+    const insight = options.insight || UI.insight({ summary: options.reason });
     const base = { id: "dashRecord", items: "", activity: [], ...options, number: no || options.number, insight };
     const panel = UI.openPreview(root, base, { opener });
     TrackView.bindItems(panel);
@@ -438,5 +456,5 @@ const DashKit = (() => {
     return { items, as_of: queue.data?.as_of || workspace.data?.as_of, error: readError || detailErrors.values().next().value, detailErrors };
   }
 
-  return { tile, section, related, filters, workList, preview, openRow, chart, date, dateTime, inr, paise, person, text, approvals };
+  return { tile, section, related, filters, heading, workRow, workList, preview, openRow, chart, date, dateTime, inr, paise, person, text, approvals };
 })();

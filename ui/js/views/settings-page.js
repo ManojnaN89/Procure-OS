@@ -186,14 +186,15 @@ const SettingsView = {
     const money = (value) => value != null && value !== "" && Number.isFinite(Number(value)) ? usd.format(Number(value)) : "—";
     const names = new Map(capabilities.map((row) => [row.code, row.label]));
     const rows = data.by_capability.map((row) => `<tr><td>${this.esc(names.get(row.capability) || this.words(row.capability))}</td><td>${this.esc(row.calls)}</td><td>${money(row.cost_usd)}</td></tr>`).join("");
-    const models = data.by_model.map((row) => `<tr><td>${this.esc(row.provider)}</td><td>${this.esc(row.model)}</td><td>${this.esc(row.calls)}</td><td>${money(row.cost_usd)}</td></tr>`).join("");
+    const modelName = (id) => ConfigUI.modelName(id);
+    const models = data.by_model.map((row) => `<tr><td>${this.esc(this.words(row.provider))}</td><td>${this.esc(modelName(row.model))}</td><td>${this.esc(row.calls)}</td><td>${money(row.cost_usd)}</td></tr>`).join("");
     return UI.card({
       title: "AI Cost",
       sub: `${UI.month(data.month)}`,
       body: `<div class="stat-grid">
         ${UI.kpi({ label: "Spent this month", value: money(data.spent_usd) })}
         ${UI.kpi({ label: "Monthly budget", value: data.cap_usd ? money(data.cap_usd) : "Not set", sub: data.cap_usd ? `Warning at ${this.esc(data.warn_pct)}%` : "No budget cap is set" })}
-      </div>${data.unpriced_models.length ? UI.callout("warning", "Some models have no known price", this.esc(data.unpriced_models.join(", "))) : ""}
+      </div>${data.unpriced_models.length ? UI.callout("warning", "Some models have no known price", this.esc(data.unpriced_models.map(modelName).join(", "))) : ""}
         <div class="section-title">Spend by capability</div>${rows ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Capability</th><th>Calls</th><th>Cost (USD)</th></tr></thead><tbody>${rows}</tbody></table></div>` : UI.emptyState({ title: "No priced model calls this month", text: "Spend appears after a model call has a known price.", compact: true, icon: "ti-coin" })}
         <div class="section-title">Spend by model</div>${models ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Provider</th><th>Model</th><th>Calls</th><th>Cost (USD)</th></tr></thead><tbody>${models}</tbody></table></div>` : UI.emptyState({ title: "No model calls this month", text: "The server records each priced and unpriced model call here.", compact: true, icon: "ti-coin" })}`,
     });

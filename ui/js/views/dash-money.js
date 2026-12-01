@@ -17,8 +17,8 @@
   const shift = (day, days) => new Date(Date.parse(day) + days * DAY).toISOString().slice(0, 10);
   const isDate = (value) => /^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(Date.parse(value));
   const periods = [[0, "Today only"], [7, "7 days ago"], [30, "30 days ago"]];
-  const inr = (amount) => DashKit.inr(amount);
-  const money = (amount) => inr(amount == null || String(amount).trim() === "" ? null : paise(amount));
+  const inr = (amount) => DashKit.inr(amount, false);
+  const money = (amount) => DashKit.inr(amount == null || String(amount).trim() === "" ? null : paise(amount));
   const remembered = new Map();
 
   // The API sends net amounts as decimal strings. Aggregate and sort using integer paise.
@@ -46,10 +46,10 @@
   }
 
   const select = (label, name, choices, value) => UI.filterSelect({ label, name, options: choices, value, places: name === "plant" });
-  const actionLink = (label, href, title = "") => `<a class="dash-text-link" href="${esc(href)}"${title
-    ? ` title="${esc(title)}" aria-label="${esc(describe(label, title))}"` : ""}>${esc(label)}</a>`;
+  const actionLink = (label, href) => `<a class="dash-text-link" href="${esc(href)}">${esc(label)}</a>`;
   const source = (title, grants, load) => ({ title, grants, load });
-  const metric = (label, value, route, params, { info, comparison } = {}) => ({ label, value, route, params, info, comparison });
+  const metric = (label, value, route, params, { info, comparison, compact } = {}) =>
+    ({ label, value, route, params, info, comparison, compact });
 
   const dayInIndia = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" });
   const dayOf = (value) => value?.length > 10 ? dayInIndia.format(new Date(value)) : value;
@@ -95,15 +95,13 @@
       viewAllLabel: `View all (${INR.format(rows.length)})` });
   }
 
-  function figureCard(data, href) {
+  function figureCard(data, href, tone) {
     const value = typeof data.value === "number" ? INR.format(data.value) : data.value;
-    const tile = DashKit.tile({ label: data.label || data.title, value: data.error ? null : value,
-      href: data.route && href(data.route, data.params), info: data.info,
-      status: data.error ? (data.error.status === 403 ? "Access restricted" : "Could not load") : "" });
     const comparison = data.comparison;
-    const compare = comparison ? actionLink(comparison.label, href(data.route, comparison.params),
-      `Current ${INR.format(comparison.latest)} · Previous ${INR.format(comparison.previous)}`) : "";
-    return compare ? `<div class="money-figure">${tile}<div class="money-figure-links">${compare}</div></div>` : tile;
+    return DashKit.tile({ label: data.label || data.title, value: data.error ? null : value, tone,
+      href: data.route && href(data.route, data.params), info: data.info, sub: data.compact ? "" : data.info,
+      delta: comparison?.label, deltaHref: comparison ? href(data.route, comparison.params) : "",
+      status: data.error ? (data.error.status === 403 ? "Access restricted" : "Could not load") : "" });
   }
 
   function chartExtraLink(chart, choice, href) {
@@ -116,8 +114,10 @@
     const axis = series?.axis || chart.axis;
     const currency = series?.currency ?? chart.currency;
     const points = (chart.points?.(choice) || []).map(({ params, ...point }) => ({
-      ...point, href: href(chart.route, { ...chart.params, ...params }), text: point.text ?? INR.format(point.size),
+      ...point, href: point.href === false ? "" : href(chart.route, { ...chart.params, ...params }), text: point.text ?? INR.format(point.size),
     }));
+    if (chart.weekly && points.every(({ size }) => size === 0)) return '<p class="dash-empty">No payments due in the next four weeks.</p>';
+    if (points.length && (chart.weekly || chart.labelledBars)) return labelPlot(points, chart.weekly);
     const markup = DashKit.chart({ ...chart, axis, points, empty: chart.none || "No records to chart" });
     // The chart helper wraps its plot in a section. Use that plot in the section with header controls.
     const headerEnd = "</header>";
@@ -127,19 +127,40 @@
       .replace(/<strong class="dash-mark-value">((?:₹)?0)<\/strong>/g, '<strong class="dash-mark-value money-zero">$1</strong>');
   }
 
-  function chartCard(key, chart, href, selections) {
+  function labelPlot(points, weekly) {
+    const max = Math.max(1, ...points.map((point) => point.size));
+    if (weekly) return `<div class="money-weekly-bars">${points.map((point, index) => `<div class="dash-mark"
+      title="${esc(describe(point.fullLabel || point.label, point.text))}">
+      <span class="money-weekly-track"><span class="money-weekly-fill${index ? "" : " is-current"}"
+        style="--money-week-height:${point.size * 100 / max}%"><strong>${esc(point.text)}</strong></span></span>
+      <span class="money-weekly-label">${esc(point.label)}</span></div>`).join("")}</div>`;
+    return Dashboard.bars(points.map((point) => ({ label: point.label, value: point.text, fill: point.size * 100 / max,
+      tone: point.tone || "primary", href: point.href, title: point.fullLabel })));
+  }
+
+  function chartCard(key, chart, href, selections, showPicker) {
     const series = chart.series || [];
     const choice = series.some((item) => item.key === selections[key]) ? selections[key] : series[0]?.key;
-    const choices = series.length > 1 ? `<form data-money-chart="${key}">${UI.filterSelect({ label: "Group by", name: "breakdown",
+    const choices = showPicker && series.length > 1 ? `<form data-money-chart="${key}">${UI.filterSelect({ label: "Group by", name: "breakdown",
       options: series.map((item) => [item.key, item.label]), value: choice })}</form>` : "";
     const controls = choices || chart.route ? `<div class="dash-header-form money-chart-controls">${choices}
         <span data-money-chart-link="${key}">${chartExtraLink(chart, choice, href)}</span>
         ${chart.route ? actionLink("Open list", href(chart.route, chart.params)) : ""}</div>` : "";
-    return DashKit.section({ title: chart.title, info: chart.info, controls,
+    return DashKit.section({ title: UI.sentenceCase(chart.title), info: chart.info, controls,
       body: `<div class="money-plot" data-money-plot="${key}">${chartPlot(chart, choice, href)}</div>` });
   }
 
-  function header(role, today, locations, state, allowed, workViews) {
+  function header(role, today, locations, state, allowed, workViews, me) {
+    const actions = role === "ap" && allowed("invoice.book") ? UI.pageActions(
+      '<a class="btn btn-primary" href="#/invoices?tab=drafts">Upload invoices</a>',
+      '<a class="btn" href="#/invoices/new">Enter manually</a>') :
+      role === "finance" ? UI.pageActions(allowed("payment.propose") ? '<a class="btn btn-primary" href="#/payments/due">Prepare payment run</a>' : "",
+        allowed("payment.view", "payment.propose") ? '<a class="btn" href="#/payments/runs" data-dash-bank-import>Payment runs</a>' : "") : "";
+    return `<header class="dash-header page-header">${role === "admin" ? `<h1>${UI.sentenceCase(TITLES[role])}</h1>` :
+      Dashboard.heading(me, today, TITLES[role], null, state.plant || (locations.length === 1 ? locations[0] : ""))}${actions}</header>`;
+  }
+
+  function dashboardFilters(role, today, locations, state, allowed, workViews) {
     const [year, month] = today.split("-").map(Number);
     const months = Array.from({ length: (month + 8) % 12 + 1 }, (_, index) => {
       const value = new Date(Date.UTC(year, month - 1 - index, 1)).toISOString().slice(0, 7);
@@ -153,11 +174,12 @@
       ${allowed("payment.view") ? select("Close through month", "month", months, state.month) : ""}
       ${allowed("budget.view") && !locations.length ? select("Budget dimension", "dimension",
         [["cost_centre", "Cost centres"], ["location", "Sites"]], state.dimension) : ""}` : "";
-    return `<header class="dash-header"><h1>${TITLES[role]}</h1>
-      <form class="dash-header-form" data-money-filters>${workView}${plant}${dates}
-        ${role === "ap" && allowed("invoice.view") ? select("Compare receipts", "period", periods, state.period) : ""}
-        ${role === "admin" && allowed("admin.erp") ? '<div hidden data-money-connections><label>Connection<select name="connection"></select></label></div>' : ""}
-      </form></header>`;
+    const receipts = role === "ap" && allowed("invoice.view") ? select("Compare receipts", "period", periods, state.period) : "";
+    const connections = role === "admin" && allowed("admin.erp")
+      ? '<div hidden data-money-connections><label>Connection<select name="connection"></select></label></div>' : "";
+    const fields = workView + plant + dates + receipts + connections;
+    return fields || role === "finance" ? Dashboard.filters(fields + (role === "finance" ? '<div data-money-breakdowns></div>' : ""),
+      "data-money-filters") : "";
   }
 
   function installStyles() {
@@ -166,11 +188,23 @@
     style.id = "money-dashboard-styles";
     style.textContent = `
       .money-dashboard .dash-header-form input { color:var(--dash-text); background:var(--dash-surface); border-color:var(--dash-control); }
-      .money-dashboard .money-figure { display: grid; gap: var(--space-1); }
-      .money-dashboard .money-figure-links { padding-inline:var(--dash-inset); font-variant-numeric:tabular-nums; }
+      .money-dashboard .money-work-controls { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
+      .money-dashboard .money-weekly-bars { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: var(--space-3); padding: var(--space-4) var(--dash-inset) var(--dash-inset); }
+      .money-dashboard .money-weekly-bars > div { color: var(--color-text); text-align: center; }
+      .money-dashboard .money-weekly-track { position: relative; display: block; height: 88px; border-bottom: 1px solid var(--color-border); }
+      .money-dashboard .money-weekly-fill { position: absolute; inset: auto 0 0; height: var(--money-week-height);
+        border-radius: 4px 4px 0 0; background: color-mix(in srgb, var(--color-primary) 25%, var(--color-surface)); }
+      .money-dashboard .money-weekly-fill.is-current { background: var(--color-primary); }
+      .money-dashboard .money-weekly-fill strong { position: absolute; inset: auto 0 100%; font-size: var(--text-sm);
+        white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .money-dashboard .money-weekly-label { display: block; margin-block-start: var(--space-1); color: var(--color-text-muted); font-size: var(--text-sm); }
       .money-dashboard .dash-section-head:has(> .money-chart-controls) > div:first-child { flex:1 1 9rem; }
       .money-dashboard .money-chart-controls select { max-inline-size:min(100%, 13rem); }
       .money-dashboard .money-chart-controls > span:empty { display:none; }
+      .money-dashboard [data-money-breakdowns]:not(:empty) { display: grid; gap: var(--space-3); }
+      .money-dashboard [data-money-breakdowns]:empty { display: none; }
+      .money-dashboard [data-money-card="kpi-grni"] :is(.kpi-main, .kpi-delta) { text-decoration: none; }
       .money-dashboard .money-work-links { padding-inline:var(--dash-inset); }
       .money-dashboard .money-plot { --dash-chart-2:var(--dash-chart-4); --dash-chart-3:var(--dash-chart-5); }
       .money-dashboard .dash-section:has(.dash-empty):not(:has(.dash-row, .dash-mark)) { height:auto; }
@@ -208,22 +242,34 @@
     const allowed = (...permissions) => permissions.some((permission) => ctx.me?.permissions?.includes(permission));
     const workViews = typeof WorkViews === "undefined" ? [] : WorkViews.keys();
     const fullQueue = typeof Router !== "undefined" ? Router.context?.params?.money_work : "";
-    let active = params.money_filter || fullQueue || previous?.active || "all";
+    let active = params.money_filter || fullQueue || previous?.active || (role === "ap" ? "blocked" : "all");
+    let activeBlock = params.money_block || "";
     const selections = { ...previous?.selections };
     for (const [key, value] of Object.entries(params)) {
       if (key.startsWith("money_chart_")) selections[key.slice("money_chart_".length)] = value;
     }
     const remember = () => remembered.set(identity, { day: today, filters: { ...state }, active, selections: { ...selections }, scroll: window.scrollY });
-    const grid = fullQueue ? [["work", 12]] : [...layout.tiles.map((id) => [id, 3]), ["work", 12]];
-    const related = fullQueue ? [] : [...layout.charts.map((id) => [id, 6]),
-      ...layout.support.map((id) => [id, layout.support.length === 1 ? 12 : 6])];
+    const featured = role === "ap" ? ["drafts"] : role === "finance" ? ["cash"] : [];
+    const aside = role === "ap" ? ["reasons"] : role === "finance" ? ["budget"] : [];
+    const moved = [...featured, ...aside];
+    const related = fullQueue ? [] : [...layout.charts.filter((key) => !moved.includes(key)).map((id) => [id, 6]),
+      ...layout.support.filter((key) => !moved.includes(key)).map((id) => [id, layout.support.length === 1 ? 12 : 6])];
     const slot = ([id, span]) => `<div class="dash-slot" data-dash-span="${span}" data-money-card="${id}"
       style="--dash-span:${span}">${UI.skeletonRows(2)}</div>`;
     host.classList.add("dash-kit", "money-dashboard");
-    host.innerHTML = header(role, today, locations, state, allowed, workViews) +
-      `<div class="dash-grid">${grid.map(slot).join("")}${DashKit.related(related.map(slot).join(""))}</div>`;
+    const work = slot(["work", 12]);
+    const columns = role === "admin" ? work : `<div class="dash-slot suite-buyer-columns"><div class="dashboard-stack">
+      ${work}${featured.map((key) => slot([key, 12])).join("")}</div>
+      <div class="suite-buyer-side"><div data-dashboard-recommendations></div>${aside.map((key) => slot([key, 12])).join("")}</div></div>`;
+    const supporting = related.map(slot).join("");
+    host.innerHTML = header(role, today, locations, state, allowed, workViews, ctx.me) +
+      `<div class="dash-grid">${fullQueue ? work : `<div class="dash-slot" data-money-figures>${UI.skeletonRows(2)}</div>
+        ${columns}${role === "finance" ? supporting : DashKit.related(supporting)}`}</div>`;
     const slots = new Map([...host.querySelectorAll("[data-money-card]")].map((slot) => [slot.dataset.moneyCard, slot]));
-    const connections = host.querySelector("[data-money-connections]");
+    const filterMarkup = document.createElement("template");
+    filterMarkup.innerHTML = dashboardFilters(role, today, locations, state, allowed, workViews);
+    const filterMenu = filterMarkup.content.firstElementChild;
+    const connections = filterMenu?.querySelector("[data-money-connections]");
     let generation = 0;
     let targets = new Map();
     let model;
@@ -240,22 +286,44 @@
       if (!groups.some(({ key }) => key === active)) active = "all";
       const filters = DashKit.filters({ label: "Filter work", items: groups.map(({ key, label, rows }) =>
         ({ key, label, count: rows.length, active: key === active })) });
-      const controls = filters + (fullQueue ? actionLink("Back to dashboard", href("dashboard")) : "");
+      const controls = `<div class="money-work-controls">${filters}
+        ${role === "ap" ? `<details class="suite-overflow" data-money-reason-menu hidden><summary class="btn btn-sm">Block reasons</summary>
+          <div class="suite-overflow-body" data-money-block-reasons></div></details>` : ""}
+        <span data-money-filter-slot></span>${fullQueue ? actionLink("Back to dashboard", href("dashboard")) : ""}</div>`;
       slots.get("work").innerHTML = DashKit.section({ title: "Needs you now", emphasis: true, controls,
-        body: `<div data-money-work aria-live="polite"></div><div class="money-work-links">
+        body: `<div data-money-work aria-live="polite"></div><div class="money-work-links"${fullQueue ? "" : " hidden"}>
           <span data-money-work-register></span>${fullQueue ? "<div data-money-work-controls></div>" : ""}</div>` });
+      if (filterMenu) slots.get("work").querySelector("[data-money-filter-slot]").replaceWith(filterMenu);
       paintWorkRows();
     }
 
     function paintWorkRows() {
       const group = groups.find(({ key }) => key === active);
-      host.querySelector("[data-money-work]").innerHTML = queueList(group, href, fullQueue ? {} : {
-        limit: 8, viewAllHref: href("dashboard", { money_work: active }),
+      const work = slots.get("work");
+      const heading = work.querySelector("h2");
+      if (heading && role === "ap") heading.textContent = active === "blocked" ? "Blocked invoices" : "Needs you now";
+      let shown = group;
+      const reasonFilters = work.querySelector("[data-money-block-reasons]");
+      if (reasonFilters) {
+        const menu = reasonFilters.closest("[data-money-reason-menu]");
+        menu.hidden = active !== "blocked" || !group.rows.length;
+        if (!menu.hidden) {
+          const reasons = Map.groupBy(group.rows, (row) => row.badge);
+          if (!reasons.has(activeBlock)) activeBlock = "";
+          reasonFilters.innerHTML = UI.filterChips({ label: "Block reasons", items: [
+            { key: "block/", label: "All reasons", count: group.rows.length, active: !activeBlock },
+            ...[...reasons].map(([label, rows]) => ({ key: "block/" + label, label, count: rows.length, active: activeBlock === label })),
+          ] });
+          if (activeBlock) shown = { ...group, rows: reasons.get(activeBlock) };
+        }
+      }
+      work.querySelector("[data-money-work]").innerHTML = queueList(shown, href, fullQueue ? {} : {
+        limit: 8, viewAllHref: href("dashboard", { money_work: active, money_block: activeBlock || undefined }),
       });
-      host.querySelector("[data-money-work-register]").innerHTML = group.route
-        ? actionLink("Open list", href(group.route, group.params)) : "";
       if (fullQueue) {
-        const controls = host.querySelector("[data-money-work-controls]");
+        work.querySelector("[data-money-work-register]").innerHTML = group.route
+          ? actionLink("Open list", href(group.route, group.params)) : "";
+        const controls = work.querySelector("[data-money-work-controls]");
         controls.innerHTML = group.controls || "";
         bindSupportFilters(controls);
       }
@@ -285,7 +353,7 @@
         },
       };
 
-      for (const slot of slots.values()) slot.innerHTML = UI.loadingState(2);
+      for (const [key, slot] of slots) if (key !== "work" || !model) slot.innerHTML = UI.loadingState(2);
       const permitted = Object.entries(build(tools)).filter(([, entry]) => allowed(...entry.grants));
       const entries = await Promise.all(permitted.map(async ([key, entry]) => {
         try { return [key, await entry.load()]; }
@@ -298,17 +366,22 @@
       paintWork();
       if (fullQueue) return;
 
-      layout.tiles.forEach((key) => {
-        const tile = slots.get(key);
-        tile.hidden = !model[key];
-        if (model[key]) tile.innerHTML = figureCard(model[key], href);
-      });
+      host.querySelector("[data-money-figures]").innerHTML = UI.kpiRow(layout.tiles.filter((key) => model[key]).map((key) =>
+        `<div data-money-card="${key}">${figureCard(model[key], href, layout.tones?.[key])}</div>`));
+      const heading = host.querySelector(".dash-identity");
+      if (heading) heading.outerHTML = Dashboard.heading(ctx.me, today, TITLES[role], null, selected.plant || (locations.length === 1 ? locations[0] : ""));
+      const importAction = host.querySelector("[data-dash-bank-import]");
+      if (importAction) {
+        const importRun = allowed("payment.propose") && model.runs?.statementRun;
+        importAction.href = importRun ? href("payments/runs", { id: importRun }) : "#/payments/runs";
+        importAction.textContent = importRun ? "Import bank statement" : "Payment runs";
+      }
       for (const key of layout.charts) {
         const slot = slots.get(key);
         const chart = model[key];
         slot.hidden = !chart;
         if (!chart) continue;
-        slot.innerHTML = chartCard(key, chart, href, selections);
+        slot.innerHTML = chartCard(key, chart, href, selections, role !== "finance");
         const group = slot.querySelector("[data-money-chart]");
         const plot = slot.querySelector("[data-money-plot]");
         if (group) UI.bindFilters(group, {
@@ -322,13 +395,20 @@
           },
         });
       }
-      for (const key of layout.support) {
+      const breakdowns = filterMenu?.querySelector("[data-money-breakdowns]");
+      if (breakdowns) breakdowns.innerHTML = layout.charts.map((key) => {
+        const chart = model[key];
+        if (!chart?.series || chart.series.length < 2) return "";
+        return select(key === "budget" ? "Budget measure" : "Payment type", "chart_" + key,
+          chart.series.map(({ key, label }) => [key, label]), selections[key] || chart.series[0].key);
+      }).join("");
+      for (const key of [...layout.support, ...featured.filter((key) => !layout.charts.includes(key))]) {
         const queue = model[key];
         if (queue) {
           const viewAllHref = queue.route && href(queue.route, queue.params);
-          const controls = (queue.controls || "") + (viewAllHref && !queue.rows.length ? actionLink("Open list", viewAllHref) : "");
+          const controls = (queue.controls || "") + (viewAllHref && !queue.rows?.length ? actionLink("Open list", viewAllHref) : "");
           const slot = slots.get(key);
-          slot.innerHTML = DashKit.section({ title: queue.title, controls,
+          slot.innerHTML = DashKit.section({ title: key === "drafts" ? "Invoice drafts to check" : UI.sentenceCase(queue.title), controls,
             body: queueList({ ...queue, none: queue.emptyPreview || queue.none, rows: (queue.rows || []).map((row) => rowTiming(row, today)) },
               href, { limit: 5, viewAllHref }) });
           bindSupportFilters(slot);
@@ -337,6 +417,13 @@
     }
 
     UI.bindFilterChips(host, (key) => {
+      if (key.startsWith("block/")) {
+        activeBlock = key.slice(6);
+        Router.rememberFilters({ money_block: activeBlock || null });
+        paintWorkRows();
+        [...host.querySelectorAll("[data-money-block-reasons] button")].find((button) => button.dataset.filterKey === key)?.focus({ preventScroll: true });
+        return;
+      }
       active = key;
       remember();
       Router.rememberFilters({ money_filter: active });
@@ -360,6 +447,16 @@
         ctx.openRoute("dashboard", {});
         return;
       }
+      if (role === "finance" && key.startsWith("chart_")) {
+        const chartKey = key.slice(6);
+        const chart = model?.[chartKey];
+        if (!chart?.series?.some((entry) => entry.key === value)) return;
+        selections[chartKey] = value;
+        Router.rememberFilters({ ["money_" + key]: value });
+        remember();
+        slots.get(chartKey).innerHTML = chartCard(chartKey, chart, href, selections, false);
+        return;
+      }
       if (!Object.hasOwn(state, key) || state[key] === value) return;
       if (key === "runDate" && !isDate(value)) return;
       if (key === "month" && !/^\d{4}-\d{2}$/.test(value)) return;
@@ -374,7 +471,7 @@
       if (form) UI.bindFilters(form, { panel: root, onChange: updateFilter });
     }
 
-    UI.bindFilters(host.querySelector("[data-money-filters]"), {
+    if (filterMenu) UI.bindFilters(filterMenu.querySelector("[data-money-filters]"), {
       panel: host.querySelector(".dash-grid"), onChange: updateFilter,
     });
 
@@ -385,7 +482,8 @@
   const INVOICE_READ = ["invoice.view", "invoice.book", "invoice.match", "invoice.approve"];
   const DRAFT_READ = ["invoice.view", "invoice.book"];
   const AP_LAYOUT = {
-    tiles: ["kpi-blocked", "kpi-drafts", "kpi-match", "kpi-grni"],
+    tiles: ["kpi-match", "kpi-blocked", "kpi-drafts", "kpi-grni"],
+    tones: { "kpi-match": "teal", "kpi-blocked": "red", "kpi-drafts": "violet", "kpi-grni": "amber" },
     work: [["blocked", "Blocked"], ["drafts", "Drafts"], ["match", "To check"], ["receipts", "Receipts"], ["gst", "GST"]],
     charts: ["reasons", "age"],
     support: ["gst"],
@@ -432,7 +530,7 @@
     const reasons = shown.map(({ reason }) => reason).join(",");
     const labelFor = (reason) => INVOICE_REASONS[reason] || words(reason);
     return {
-      title: "Invoice Blocks by Reason", route: "invoices", params, axis: "Invoices",
+      title: "Blocks by reason", route: "invoices", params, axis: "Invoices", labelledBars: true,
       info: "An invoice can appear under more than one reason.",
       none: "No current invoice blocks",
       series: [{ key: "all", label: "All due dates" },
@@ -442,7 +540,7 @@
       points: (key) => shown.map(({ reason, counts, total }) => {
         const index = BLOCK_FILTERS.indexOf(key);
         return {
-          label: labelFor(reason), size: index < 0 ? total : counts[index],
+          label: labelFor(reason), size: index < 0 ? total : counts[index], tone: "danger",
           params: { reason, due_state: index < 0 ? undefined : key },
         };
       }),
@@ -518,24 +616,22 @@
       return grniReads.get(day);
     }
     return {
-      "kpi-blocked": source("Blocked Invoices Due or Undated", INVOICE_READ, async () => {
-        const due = (await blocked()).filter((row) => !row.due_date || row.due_date <= today);
-        return metric("Blocked invoices", due.length, "invoices", { ...held, due_state: "due_or_undated" },
-          { info: "Due, overdue or undated" });
-      }),
+      "kpi-blocked": source("Blocked invoices", INVOICE_READ, async () =>
+        metric("Blocked invoices", (await blocked()).length, "invoices", held)),
       "kpi-drafts": source("Invoice Drafts to Check", DRAFT_READ, async () =>
         metric("Drafts to check", (await pendingDrafts()).length, "invoices", drafts)),
       "kpi-match": source("Invoices to Check", ["invoice.match"], async () =>
         metric("Invoices to Check", (await toCheck()).length, "invoices", match)),
-      "kpi-grni": source("Uninvoiced Order Lines", ["invoice.view"], async () => {
+      "kpi-grni": source("Uninvoiced lines", ["invoice.view"], async () => {
         const days = Number(tools.period);
         const earlier = shift(today, -days);
         const [rows, previous] = await Promise.all([openLines(), days ? openLines(earlier).catch(() => null) : null]);
         const delta = rows.length - (previous?.length ?? 0);
         return metric("Uninvoiced lines", rows.length, GRNI_ROUTE, grni, {
-          info: "Order lines with goods or services received and a remaining uninvoiced amount.",
+          compact: true, info: "Order lines with goods or services received and a remaining uninvoiced amount.",
           comparison: previous ? { label: `${delta > 0 ? "+" : ""}${INR.format(delta)} vs ${dateText(earlier)}`,
-            latest: rows.length, previous: previous.length, params: { ...grni, as_of: earlier } } : null });
+            params: { ...grni, as_of: earlier } } : null,
+        });
       }),
       blocked: source("Blocked Invoices", INVOICE_READ, async () => {
         const [rows, exceptions] = await Promise.all([blocked(), get("/api/exceptions?kind=invoice").catch(() => null)]);
@@ -607,15 +703,17 @@
 
   const PAYMENT_READ = ["payment.view", "payment.approve"];
   const FINANCE_LAYOUT = {
-    tiles: ["kpi-overdue", "kpi-through", "kpi-runs", "kpi-bank"],
-    work: [["runs", "Runs"], ["bank", "Bank details"], ["over", "Budget overages"], ["close", "Close"]],
-    charts: ["cash", "budget"],
+    tiles: ["kpi-through", "kpi-runs", "kpi-msme", "kpi-bank-lines"],
+    tones: { "kpi-through": "blue", "kpi-runs": "amber", "kpi-msme": "red", "kpi-bank-lines": "teal" },
+    work: [["runs", "Runs"], ["bank", "Bank details"], ["bank-lines", "Bank lines"], ["over", "Budget overages"], ["close", "Close"]],
+    charts: ["cash", "daily-cash", "budget"],
     support: ["over", "close"],
   };
   const CASH_LABELS = ["Micro and small supplier invoices", "Other invoices", "Advances"];
   const CASH_SERIES = ["msme", "other", "advance"];
   const CASH_WINDOW = 120;
   const BANK_READ = ["supplier.verify_bank"];
+  const BANK_LINES_READ = ["payment.view", "payment.propose"];
   const BUDGET_READ = ["budget.view"];
   const CLOSE_READ = ["payment.view"];
 
@@ -651,6 +749,28 @@
           params: { pay_bucket: row.key, pay_by: isDate(row.key) ? row.key : undefined, segment: index < 0 ? undefined : key },
         };
       }),
+    };
+  }
+
+  function weeklyCash(rows, route, params) {
+    const weeks = Array.from({ length: 4 }, (_, index) => ({
+      start: shift(params.on, 7 * index), end: shift(params.on, 7 * index + 6), net: 0n,
+    }));
+    for (const row of rows) {
+      if (!row.pay_by) continue;
+      const week = weeks.find(({ start, end }) => row.pay_by >= start && row.pay_by <= end);
+      if (week) week.net += paise(row.net);
+    }
+    const weekDate = new Intl.DateTimeFormat("en-IN", { day: "numeric", month: "short", timeZone: "Asia/Kolkata" });
+    const shortDay = (day) => weekDate.format(new Date(day));
+    return {
+      title: "Payments due, next 4 weeks", route, params: { ...params, window: 27 }, weekly: true,
+      points: () => weeks.map(({ start, end, net }, index) => ({
+        label: index ? `${shortDay(start)} – ${shortDay(end)}` : "This week",
+        fullLabel: `${dateText(start)} – ${dateText(end)}`, size: Number(net < 0n ? -net : net) / 100,
+        text: inr(net), href: false,
+      })),
+      info: "Net payable by pay-by date. Overdue payments are shown in Cash due by payment date.",
     };
   }
 
@@ -691,7 +811,7 @@
     const series = [["used", "Actual and commitments"], ["actual", "Actual"], ["commitment", "Open commitment"], ["budget", "Budget"]];
     const position = (row) => row.over > 0n ? `${inr(row.over)} over budget` : `${inr(-row.over)} left`;
     return {
-      title: "Budget Utilisation", route: "budgets-period-close/budgets", params, axis: "Amount", currency: true,
+      title: "Budget utilisation", route: "budgets-period-close/budgets", params, axis: "Amount", labelledBars: true,
       info: "Financial year to date.", none: "No budgets",
       series: series.map(([key, label]) => ({ key, label })),
       extraLink: { label: "Open selected view", params: (key) => key === "used" ? null : {
@@ -719,8 +839,9 @@
     let dueRead;
     let runRead;
     let bankRead;
-    const paymentBuckets = () => dueRead ||= get(query("/api/payment-runs/due", { on: runDate, window: CASH_WINDOW }))
-      .then(({ due: rows }) => dueBuckets(rows, runDate));
+    const paymentRows = () => dueRead ||= get(query("/api/payment-runs/due", { on: runDate, window: CASH_WINDOW })).then(({ due: rows }) => rows);
+    const paymentBuckets = async () => dueBuckets(await paymentRows(), runDate);
+    const bankLines = () => get("/api/reconciliation/bank-lines");
 
     const actionable = () => runRead ||= get("/api/payment-runs").then(async (rows) => {
       const candidates = rows.filter((row) => ["proposed", "approved", "file_generated"].includes(row.status));
@@ -743,10 +864,6 @@
     };
 
     return {
-      "kpi-overdue": source("Overdue Net Payable", PAYMENT_READ, async () => {
-        const amounts = await paymentBuckets();
-        return metric("Overdue Net Payable", inr(amounts[0].total), dueRoute, { ...due, pay_bucket: "overdue" });
-      }),
       "kpi-through": source("Due this week", PAYMENT_READ, async () => {
         const amounts = await paymentBuckets();
         const total = amounts.filter((row) => row.inWeek).reduce((sum, row) => sum + row.total, 0n);
@@ -755,17 +872,24 @@
       }),
       "kpi-runs": source("Payment Runs Needing Action", PAYMENT_READ, async () =>
         metric("Payment runs to review", (await actionable()).length, runRoute, runParams)),
-      "kpi-bank": source("Bank Details to Verify", BANK_READ, async () =>
-        metric("Bank verifications", (await pendingBank()).length, bankRoute, bankParams)),
-      runs: source("Payment Runs Needing Action", PAYMENT_READ, async () => ({
-        route: runRoute, params: runParams, none: "No runs waiting for approval, bank file or settlement",
-        rows: (await actionable()).map(({ run, step }) => ({
+      "kpi-msme": source("Small suppliers at risk", ["payment.view"], async () => {
+        const { invoices } = await get(query("/api/reconciliation/msme", { as_of: today, within: 7 }));
+        const count = new Set(invoices.map((row) => row.supplier_code || row.supplier)).size;
+        return metric("Small suppliers at risk", count, "reconciliation/msme", {}, { info: "Late or due within seven days" });
+      }),
+      "kpi-bank-lines": source("Bank lines to confirm", BANK_LINES_READ, async () =>
+        metric("Bank lines to confirm", (await bankLines()).filter((row) => row.suggestions.length).length, "reconciliation/bank", {})),
+      runs: source("Payment Runs Needing Action", PAYMENT_READ, async () => {
+        const runs = await actionable();
+        return { route: runRoute, params: runParams, none: "No runs waiting for approval, bank file or settlement",
+          statementRun: runs.find(({ run }) => run.can_import_statement)?.run.id,
+          rows: runs.map(({ run, step }) => ({
           record: run.id, amount: money(run.total), badge: step.state, tone: "info",
           decisionId: run.can_approve ? `payment_run.approve:${run.id}` : "",
           reason: step.next, owner: step.owner, due: run.run_date, dueLabel: "Run",
           params: { id: run.id, step: step.next }, action: "Open run",
-        })),
-      })),
+          })) };
+      }),
       bank: source("Bank Details to Verify", BANK_READ, async () => ({
         route: bankRoute, params: bankParams, none: "No pending supplier bank submissions",
         rows: (await pendingBank()).map((row) => ({
@@ -774,7 +898,15 @@
           params: { id: row.id, candidate_id: row.candidate_id }, action: "Verify details",
         })),
       })),
-      cash: source("Cash Due by Payment Date", PAYMENT_READ, async () => cashChart(await paymentBuckets(), dueRoute, due)),
+      "bank-lines": source("Bank lines to confirm", BANK_LINES_READ, async () => {
+        const rows = (await bankLines()).filter((row) => row.suggestions.length);
+        const amount = rows.reduce((sum, row) => sum + paise(row.amount), 0n);
+        return { route: "reconciliation/bank", params: {}, none: "No suggested bank matches",
+          rows: rows.length ? [{ item: plural(rows.length, "bank line with a suggested match", "bank lines with suggested matches"),
+            badge: "Review needed", tone: "info", amount: inr(amount), action: "Review matches", linkOnly: true }] : [] };
+      }),
+      cash: source("Payments due in the next four weeks", PAYMENT_READ, async () => weeklyCash(await paymentRows(), dueRoute, due)),
+      "daily-cash": source("Cash Due by Payment Date", PAYMENT_READ, async () => cashChart(await paymentBuckets(), dueRoute, due)),
       budget: source("Budget Utilisation", BUDGET_READ, async () => {
         const { rows, params } = await budgets();
         return budgetChart(rows, dimension, params);

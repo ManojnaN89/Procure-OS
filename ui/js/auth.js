@@ -103,7 +103,7 @@ const Auth = {
 
   showLogin() {
     const overlay = document.getElementById("loginOverlay");
-    if (overlay) overlay.classList.add("open");
+    if (overlay && !overlay.classList.contains("open")) void this.askToSignIn();
   },
 
   askToSignIn() {
@@ -113,10 +113,13 @@ const Auth = {
       const error = document.getElementById("loginError");
       const button = document.getElementById("loginButton");
       overlay.classList.add("open");
+      document.getElementById("app")?.setAttribute("inert", "");
+      form.elements.email.focus({ preventScroll: true });
       form.onsubmit = async (e) => {
         e.preventDefault();
         error.textContent = "";
         button.disabled = true;
+        form.setAttribute("aria-busy", "true");
         try {
           const res = await fetch("/api/auth/login", {
             method: "POST",
@@ -134,8 +137,11 @@ const Auth = {
           // a new sign-in starts the app afresh, so nothing from a previous person is left on screen
           window.location.reload();
           resolve(null);
+        } catch {
+          error.textContent = "Sign-in could not reach the server. Try again.";
         } finally {
           button.disabled = false;
+          form.removeAttribute("aria-busy");
         }
       };
     });

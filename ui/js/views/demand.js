@@ -75,7 +75,7 @@ const DemandView = {
     this.needError = null;
     container.innerHTML = `
       ${this.importId || this.caseId || this.needId || this.changeId ? "" : `<div class="page-header page-header-row">
-        <h1>Demand Imports</h1>
+        <h1>Demand imports</h1>
         ${this.mayImport() ? UI.pageActions('<button type="button" class="btn btn-primary" data-load-erp>Load from the ERP</button>') : ""}
       </div>`}
       <div id="dmStatus" class="cell-muted u-mb-3" role="status"></div>
@@ -334,13 +334,18 @@ const DemandView = {
       ["load", "Load"],
     ];
     const current = steps.findIndex(([key]) => key === this.step);
-    return `<div class="u-stack">
+    const earlier = this.imports.slice(0, 4);
+    const history = this.importsFailed ? UI.recordEmpty("Earlier imports could not load.") : earlier.length ?
+      `<ul class="u-list">${earlier.map((entry) => `<li><a href="#/demand?tab=loaded&import=${encodeURIComponent(entry.id)}">${this.esc(this.importSource(entry))}</a>
+        <div class="cell-muted">${UI.dateTime(entry.imported_at)} · ${plural(entry.loaded ?? 0, "row")} loaded</div></li>`).join("")}</ul>` :
+      UI.recordEmpty("No earlier imports.");
+    return `<div class="doc-layout"><div class="doc-main u-stack">
       ${UI.stageStrip({ label: "Import steps", stages: steps.map(([key, name], index) => ({
         name, state: key === this.step ? "current" : (index < current || this.step === "done") ? "done" : "todo",
       })) })}
       ${this.importCard()}
       ${this.resultCard()}
-    </div>`;
+    </div><aside class="doc-side">${UI.card({ title: "Earlier imports", body: history })}</aside></div>`;
   },
 
   /** No kind of file is set up: say so, instead of waiting on a list that will never come. */
@@ -384,7 +389,7 @@ const DemandView = {
     const field = this.step === "kind" ? UI.filterSelect({
       label: "File kind", name: "kind", value: this.kind.kind, options: this.kinds.map((kind) => [kind.kind, kind.title]),
     }) : this.step === "check"
-      ? '<label class="field">ERP file<input type="file" id="dmFile" accept=".csv,.xlsx"><span class="help">CSV or Excel</span></label>'
+      ? '<label class="field c3-upload-drop" data-demand-drop><i class="ti ti-upload" aria-hidden="true"></i><strong>Drop a CSV or Excel file, or choose one</strong><input type="file" id="dmFile" accept=".csv,.xlsx"></label>'
       : UI.facts([["File kind", this.esc(this.kind.title)],
         ["File", this.esc(this.pendingFile?.name) + '<input type="hidden" id="dmUploadStatusAnchor">']]);
     const action = {
@@ -395,7 +400,7 @@ const DemandView = {
     const template = this.step !== "load" ?
       '<button type="button" class="btn" id="dmTemplate">Download template</button>' : "";
     return UI.formSection({
-      kind: "Choose kind", check: "Upload and check", load: "Load file",
+      kind: "What are you uploading?", check: "Upload and check", load: "Load file",
     }[this.step], '<div class="form-grid u-mb-4">' + field + '</div>' + UI.formActions({
       primary: action[this.step], secondary: (this.step === "kind" ? "" : back) + template,
     }) + '<div id="dmErr" class="field-error" role="alert"></div>');
@@ -472,12 +477,10 @@ const DemandView = {
     const refused = Array.isArray(r.rejected) ? r.rejected : [];
     const warnings = Array.isArray(r.warnings) ? r.warnings : [];
     const changes = Array.isArray(r.changes) ? r.changes : [];
-    const facts = [
-      ["Rows loaded", `${this.esc(this.text(r.loaded))}${r.changed ? ` (${this.esc(this.text(r.changed))} changed)` : ""}`],
-      ["Rows skipped", `${this.esc(this.text(r.already_loaded))}${r.already_loaded ? " · Already loaded and unchanged" : ""}`],
-      ["Rows refused", this.esc(refused.length)],
-      ["Mapping version", this.esc(r.mapping_version ? `Version ${r.mapping_version}` : "Our column names")],
-    ];
+    const stats = UI.statStrip([
+      { label: "Loaded", value: r.loaded }, { label: "Already loaded", value: r.already_loaded },
+      { label: "Changed", value: r.changed }, { label: "Left out", value: refused.length },
+    ], "Import results");
     const warningList = warnings.length
       ? `<div class="u-mt-3">${UI.callout("info", "Warnings", `<ul class="u-list">${warnings.map((w) => `<li>${UI.documentText(w)}</li>`).join("")}</ul>`)}</div>`
       : "";
@@ -490,7 +493,8 @@ const DemandView = {
     return UI.card({
       title: `${r.dry_run ? "File checked" : this.loadOutcome(r)} · ${this.esc(r.file_name || "ERP file")}`,
       actions: r.dry_run ? "" : '<button type="button" class="btn btn-sm" data-dismiss-import>Dismiss</button>',
-      body: UI.facets(facts) + this.rowReasons("Refused rows", refused) +
+      sub: this.esc(r.mapping_version ? `Column mapping version ${r.mapping_version}` : "Default column mapping"),
+      body: stats + this.rowReasons("Refused rows", refused) +
         this.rowReasons("Skipped rows", r.skipped_rows || []) + warningList + changeList +
         (r.dry_run ? "" : this.documentResult(r.documents, { refused: refused.length, changed: r.changed, loaded: r.loaded })),
     });
@@ -1096,6 +1100,27 @@ const DemandView = {
     }
     const template = document.getElementById("dmTemplate");
     if (template) template.addEventListener("click", () => this.downloadTemplate());
+    const drop = document.querySelector("[data-demand-drop]");
+    if (drop) {
+      drop.ondragover = (event) => {
+        event.preventDefault();
+        if (!this.busy) drop.classList.add("is-dragging");
+      };
+      drop.ondragleave = () => drop.classList.remove("is-dragging");
+      drop.ondrop = (event) => {
+        event.preventDefault();
+        drop.classList.remove("is-dragging");
+        if (this.busy) return;
+        const files = event.dataTransfer.files;
+        const error = document.getElementById("dmErr");
+        if (files.length !== 1 || !/\.(csv|xlsx)$/i.test(files[0].name)) {
+          error.textContent = "Choose one CSV or Excel file.";
+          return;
+        }
+        error.textContent = "";
+        drop.querySelector("input").files = files;
+      };
+    }
     const check = document.getElementById("dmCheck");
     if (check) check.addEventListener("click", () => this.upload(true));
     const load = document.getElementById("dmLoad");
