@@ -5,23 +5,20 @@ const Search = {
   init() {
     this.input = document.getElementById("searchInput");
     this.results = document.getElementById("searchResults");
-    let debounce;
-
-    this.input.addEventListener("input", () => {
-      clearTimeout(debounce);
-      const q = this.input.value.trim();
-      if (!q) { this.close(); return; }
-      debounce = setTimeout(() => this.run(q), 200);
+    this.filter = UI.bindSearch(this.input, (query) => {
+      if (query) return this.run(query);
+      this.request = null;
+      this.close();
     });
 
     this.input.addEventListener("keydown", async (event) => {
       if (event.key === "Escape") {
-        clearTimeout(debounce);
+        this.filter.cancel();
         this.close();
       }
       if (event.key === "Enter" && this.input.value.trim()) {
         event.preventDefault();
-        clearTimeout(debounce);
+        this.filter.cancel();
         if (await this.run(this.input.value.trim())) this.results.querySelector("a")?.click();
       }
     });
@@ -33,13 +30,19 @@ const Search = {
 
   async run(q) {
     const turn = this.turn = (this.turn || 0) + 1;
+    const actor = Auth.me;
+    if (this.request?.query !== q || this.request.actor !== actor) {
+      this.request = { query: q, actor, result: API.search(q) };
+    }
+    const request = this.request;
     try {
-      const rows = await API.search(q);
-      if (this.turn === turn && this.input.value.trim() === q) {
+      const rows = await request.result;
+      if (this.turn === turn && this.input.value.trim() === q && Auth.me === actor) {
         this.render(rows);
         return true;
       }
     } catch {
+      if (this.request === request) this.request = null;
       if (this.turn === turn) this.close();
     }
     return false;
@@ -70,6 +73,8 @@ const Search = {
       item.addEventListener("click", () => {
         this.close();
         this.input.value = "";
+        this.request = null;
+        this.filter.sync();
       });
       this.results.appendChild(item);
     });

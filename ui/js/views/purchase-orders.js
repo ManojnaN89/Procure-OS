@@ -244,6 +244,7 @@ const PurchaseOrdersView = {
     this.poControls = controls;
     container.innerHTML = this.document(po, controls);
     this.wire(po, controls);
+    UI.bindWhy(container);
     AutopilotUI.mountRecord(container, "po", po.id);
     this.mountAdvance(po);
     this.mountVersions(po);
@@ -296,12 +297,14 @@ const PurchaseOrdersView = {
       { key: "trace", label: "Trace", html: '<div id="poTraceBox"></div>' },
     ];
     const remembered = this.tabOf && this.tabOf.id === po.id ? this.tabOf.key : null;
+    const actions = this.decisionParts(po, c);
+    const evidence = [po.cancel_reason && UI.callout("danger", "Cancelled", this.esc(po.cancel_reason)),
+      po.hold_reason && UI.callout("warning", "On hold", this.esc(po.hold_reason)),
+      this.approvalCard(po), this.touchlessCard(po)].filter(Boolean).join("");
     return `
-      ${this.pageHeader(po)}
-      ${po.cancel_reason ? UI.callout("danger", "", `<p><strong>Cancelled:</strong> ${this.esc(po.cancel_reason)}</p>`) : ""}
-      ${po.hold_reason ? UI.callout("warning", "On hold until a person accepts the price", `<p>${this.esc(po.hold_reason)}</p>`) : ""}
-      <div id="poFlow">${FlowStrip.forOrder(po, this.nowNote(po))}</div>
-      ${this.decisionBar(po, c)}
+      ${this.pageHeader(po, `${UI.whyDrawer(evidence)}<button type="button" class="btn btn-sm" id="poPdf"><i class="ti ti-file-text" aria-hidden="true"></i>Order document</button>${actions.more}${actions.primary}`)}
+      <div id="poFlow" class="suite-po-trail">${FlowStrip.forOrder(po, this.nowNote(po))}</div>
+      ${actions.fields}
       <div id="poNoteHome"><div id="poChangeNote" class="cell-muted u-warning" role="status" hidden></div></div>
       ${UI.tabs("poTabs", tabs, remembered || this.firstTab())}`;
   },
@@ -320,11 +323,9 @@ const PurchaseOrdersView = {
     return `<div class="doc-layout">
       <div class="doc-main">
         ${this.linesCard(po)}
-        ${this.touchlessCard(po)}
       </div>
       <div class="doc-side">
         ${this.detailsCard(po)}
-        ${this.approvalCard(po)}
       </div>
     </div>`;
   },
@@ -369,31 +370,32 @@ const PurchaseOrdersView = {
     badge.classList.toggle("is-hot", !!hot);
   },
 
-  pageHeader(po) {
-    const links = [];
-    if (po.request_no) links.push(`for <a class="doc-no" href="#/requisitions/${encodeURIComponent(po.request_no)}">${this.esc(po.request_no)}</a>`);
-    if (po.rfq_no) links.push(`<a class="doc-no" href="#/rfqs/${encodeURIComponent(po.rfq_no)}">${this.esc(po.rfq_no)}</a>`);
-    if (po.contract_code) links.push(`contract <a class="doc-no" href="#/contracts/${encodeURIComponent(po.contract_code)}">${this.esc(po.contract_code)}</a>`);
-    // the Touchless pill also carries `badge`, the class every status mark in a header has (the walk-throughs find it by it)
-    const touchless = po.touchless ? UI.pill("Touchless", "done").replace('class="pill ', 'class="badge pill ') : "";
-    return `<div class="page-header page-header-row">
-      <div>
-        ${UI.backLink("#/purchase-orders", "Purchase orders")}
-        <h1><span class="doc-no">${this.esc(po.id)}</span>
-          <span class="cell-muted">· ${this.esc(po.supplier)}</span></h1>
-        <p class="u-row">
-          ${statusBadge(po.status)}
-          ${touchless}
-          <span>${UI.money(po.total, true)} with GST</span>
-          <span class="cell-muted">version ${this.esc(po.version)}</span>
-          ${this.waitsFor(po) ? `<span><strong>${this.waitsFor(po).charAt(0).toUpperCase()}${this.waitsFor(po).slice(1)}</strong></span>` : ""}
-          <span class="cell-muted">${links.join(" · ")}</span>
-        </p>
-      </div>
-      <div class="page-actions">
-        <button type="button" class="btn btn-sm" id="poPdf"><i class="ti ti-file-text" aria-hidden="true"></i>Order document</button>
-      </div>
-    </div>`;
+  pageHeader(po, actions) {
+    const status = String(po.status || "").toLowerCase();
+    const owner = po.waiting_for || po.buyer_name || (status === "sent" ? po.supplier
+      : ["acknowledged", "part_received"].includes(status) ? "Stores"
+      : ["draft", "approved"].includes(status) ? "Buyer" : po.approver);
+    const next = po.hold_reason ? "Review hold" : ({
+      draft: "Prepare order", pending: "Approve order", submitted: "Approve order", approved: "Send to supplier",
+      sent: "Confirm delivery", acknowledged: "Receive goods", part_received: "Receive remaining goods",
+    })[status] || "—";
+    const links = [
+      po.request_no && `<a class="doc-no" href="#/requisitions/${encodeURIComponent(po.request_no)}">${this.esc(po.request_no)}</a>`,
+      po.rfq_no && `<a class="doc-no" href="#/rfqs/${encodeURIComponent(po.rfq_no)}">${this.esc(po.rfq_no)}</a>`,
+      po.contract_code && `<a class="doc-no" href="#/contracts/${encodeURIComponent(po.contract_code)}">${this.esc(po.contract_code)}</a>`,
+    ].filter(Boolean);
+    return UI.objectHeader({
+      title: po.supplier || "Purchase order", number: po.id,
+      status: po.held ? UI.statusChip("On hold", "held") : statusBadge(po.status),
+      facets: [
+        ["Total incl. GST", `<span class="suite-money">${UI.money(po.total, true)}</span>`],
+        ["Owner", this.esc(owner || "—")],
+        ["Next step", `<span id="poNextStep">${this.esc(next)}</span>`],
+        ["Issued by", po.touchless ? "Autopilot" : ""],
+        ["Version", this.esc(po.version)],
+        ["Related records", links.join("<br>")],
+      ], actions,
+    });
   },
 
   /** One sentence: who acts next, or what happened last. Plain text; the flow strip escapes it. */
@@ -437,78 +439,36 @@ const PurchaseOrdersView = {
     };
   },
 
-  decisionBar(po, c) {
+  decisionParts(po, c) {
     const may = this.actions(po, c);
-    const any = may.approve || may.send || may.resend || may.revise || may.cancel || may.close || may.acknowledge || may.receive;
-    if (!any) {
-      // what a person may not do is said in words, from the server's own flags and the person it waits for
-      return UI.decisionBar({ note: this.noActionNote(po), label: "What you can do with this order" });
-    }
-    const btn = (id, label, cls, icon) => `<button type="button" class="${cls}" id="${id}">${icon ? `<i class="ti ${icon}" aria-hidden="true"></i>` : ""}${label}</button>`;
-    const buttons = [];
-    if (may.approve) {
-      buttons.push(btn("poReject", "Reject", "btn btn-danger", "ti-x"));
-      buttons.push(btn("poApprove", "Approve", "btn btn-primary", "ti-check"));
-    }
-    if (may.send) buttons.push(btn("poSend", "Send to supplier", "btn btn-primary", "ti-send"));
-    // the confirmation form lives on the Delivery tab (its button is the primary one); this takes the person there
-    if (may.acknowledge && this.openLines(po).length) {
-      buttons.push(btn("poAckOpen", "Record the supplier's confirmation", "btn", "ti-clipboard-check"));
-    }
-    // the goods are recorded on Goods receipt, where an order is opened from the list of what is still to come
-    if (may.receive) {
-      buttons.push(`<a class="btn btn-primary" id="poReceive" href="#/receiving/${encodeURIComponent(po.id)}" aria-label="Receive goods on ${this.esc(po.id)}"><i class="ti ti-package-import" aria-hidden="true"></i>Receive goods</a>`);
-    }
-    if (may.resend) buttons.push(btn("poResend", "Send it again", "btn", "ti-mail-forward"));
-    if (may.revise) buttons.push(btn("poReviseOpen", "Change the order", "btn", "ti-edit"));
-    if (may.cancel) buttons.push(btn("poCancelOpen", "Cancel the order", "btn btn-danger", "ti-x"));
-    if (may.close) buttons.push(btn("poCloseOpen", "Close what is still to come", "btn", "ti-lock"));
-    const fields = [];
-    if (may.approve) {
-      fields.push(`<label class="field">Reason (needed to reject)
-        <textarea id="poReason" rows="2" placeholder="Why you reject it"></textarea></label>`);
-      if (may.needsCode) {
-        fields.push(`<div class="field"><span class="cell-muted">This order is above ${UI.money(po.approval.code_above, true)}: approving needs a one-time code.</span>
-          <div class="btn-row u-mt-2">
-            <button type="button" class="btn btn-sm" id="poCodeAsk"><i class="ti ti-mail" aria-hidden="true"></i>Email me a code</button>
-            <label class="sr-only" for="poCode">Six-digit code</label>
-            <input id="poCode" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="Six-digit code" class="u-w-input-md">
-            <span id="poCodeSent" class="cell-muted" role="status"></span>
-          </div></div>`);
-      }
-    }
-    if (!fields.length && !buttons.length) return "";
-    return UI.decisionBar({
-      note: this.actionNote(po, may),
-      fields: fields.join(""),
-      actions: buttons.join(""),
-      label: "What you can do with this order",
-    });
-  },
-
-  actionNote(po, may) {
-    if (may.approve) return `Version ${this.esc(po.version)} is on your desk. Approving it is recorded against this version; a revision since you opened it is refused.`;
-    if (may.send) return "Approved. Sending it gives the supplier its own link to confirm the delivery dates.";
-    if (may.acknowledge) return "The supplier has not confirmed this order yet. When it confirms by phone or letter, record the date it gave for each line.";
-    if (may.close && may.revise) return "The supplier still owes part of this order. Change a line, or close what will not come.";
-    if (may.close) return "The supplier still owes part of this order; close what will not come.";
-    if (may.revise) return "A change makes a new version; a higher price or quantity goes for approval again.";
-    // the store's job: Goods receipt, where this order is opened from what is still to come
-    if (may.receive) return `What arrives on ${this.esc(po.id)} is recorded on Goods receipt: open it and receive this order.`;
-    return "";
-  },
-
-  /** For a person the order has no action for: who it waits on, from the server, in words. */
-  noActionNote(po) {
-    const s = String(po.status || "").toLowerCase();
-    if (s === "cancelled") return "This order was cancelled. Nothing more is done with it; you can read what happened on its tabs.";
-    if (s === "rejected") return "This order was rejected; no supplier was sent it.";
-    if (s === "pending" || s === "submitted") {
-      return po.waiting_for
-        ? `Waiting for ${this.esc(po.waiting_for)} to approve version ${this.esc(po.version)}. You can read the order, its supplier's answer and its delivery.`
-        : `Waiting for an approver for version ${this.esc(po.version)}. You can read the order, its supplier's answer and its delivery.`;
-    }
-    return "Nothing on this order is yours to do. You can read it, its supplier's answer and its delivery.";
+    const btn = (id, label, icon) => `<button type="button" class="btn" id="${id}"><i class="ti ${icon}" aria-hidden="true"></i>${label}</button>`;
+    const choices = [
+      may.approve && btn("poApprove", "Approve", "ti-check"),
+      may.send && btn("poSend", "Send to supplier", "ti-send"),
+      may.receive && `<a class="btn" id="poReceive" href="#/receiving/${encodeURIComponent(po.id)}" aria-label="Receive goods on ${this.esc(po.id)}"><i class="ti ti-package-import" aria-hidden="true"></i>Receive goods</a>`,
+      may.acknowledge && this.openLines(po).length && btn("poAckOpen", "Record confirmation", "ti-clipboard-check"),
+    ].filter(Boolean);
+    const primary = choices.shift()?.replace('class="btn"', 'class="btn btn-primary"') || "";
+    const extra = [
+      ...choices, may.resend && btn("poResend", "Send again", "ti-mail-forward"),
+      may.revise && btn("poReviseOpen", "Change order", "ti-edit"),
+      may.close && btn("poCloseOpen", "Close balance", "ti-lock"),
+      may.approve && btn("poReject", "Reject", "ti-x"),
+      may.cancel && btn("poCancelOpen", "Cancel order", "ti-x"),
+    ].filter(Boolean);
+    const more = extra.length ? `<details class="suite-overflow" id="poMoreActions"><summary class="btn btn-sm">More actions <i class="ti ti-chevron-down" aria-hidden="true"></i></summary>
+      <div class="suite-overflow-body">${extra.join("")}</div></details>` : "";
+    const fields = may.approve ? `<div class="suite-po-fields card">
+      <details id="poReasonBox"><summary>Decision note</summary><label class="field">Reason
+        <textarea id="poReason" rows="2" placeholder="Required to reject"></textarea></label></details>
+      ${may.needsCode ? `<div class="field"><label for="poCode">One-time code <span class="cell-muted">Above ${UI.money(po.approval.code_above, true)}</span></label>
+        <div class="btn-row">
+          <input id="poCode" inputmode="numeric" autocomplete="one-time-code" maxlength="6" size="6" placeholder="Six-digit code">
+          <button type="button" class="btn btn-sm" id="poCodeAsk">Email me a code</button>
+          <span id="poCodeSent" class="cell-muted" role="status"></span>
+        </div></div>` : ""}
+    </div>` : "";
+    return { primary, more, fields };
   },
 
   // ------------------------------------------------------------------ the panels
@@ -516,48 +476,46 @@ const PurchaseOrdersView = {
   linesCard(po) {
     const source = (l) => {
       const what = l.source === "contract"
-        ? `Contract ${this.esc(l.source_ref)}${l.contract ? ` · version ${this.esc(l.contract.version)}` : ""}`
+        ? `Contract ${l.source_ref ?? ""}${l.contract ? ` · version ${l.contract.version ?? ""}` : ""}`
         : l.source === "direct"
-          ? `Direct buy · ${this.esc(String(l.source_ref || "").replace(/_/g, " "))}`
-          : `Quotation ${this.esc(l.source_ref)}`;
+          ? `Direct buy · ${String(l.source_ref || "").replace(/_/g, " ")}`
+          : `Quotation ${l.source_ref ?? ""}`;
       return what;
     };
-    const lineRows = (po.lines || []).map((l) => {
-      const status = String(l.status || "open").toLowerCase();
-      const received = status === "cancelled"
-        ? "Line cancelled"
-        : status === "part_received"
-          ? `${this.esc(formatQty(l.received_qty))} of ${this.esc(formatQty(l.qty))} received`
-          : `${this.esc(formatQty(l.received_qty))} received`;
-      const origin = l.item_code ? `${this.esc(l.item_code)}${l.source ? " · " : ""}` : "";
-      return `<tr>
-        <td>${this.esc(l.name)}<div class="cell-muted">${origin}${l.source ? source(l) : ""}</div></td>
-        <td>${this.esc(formatQty(l.qty))} <span class="cell-muted">${this.esc(l.uom)}</span>
-          <div class="cell-muted">${received}</div>
-          ${l.due ? `<div class="cell-muted">Due ${UI.date(l.due)} (${l.due_source === "promised" ? "promised" : "needed"})</div>` : ""}</td>
-        <td>${UI.money(l.unit_price, true)}${l.est_price && l.est_price !== l.unit_price ? `<div class="cell-muted">Estimate ${UI.money(l.est_price, true)}</div>` : ""}</td>
-        <td class="cell-muted">${this.esc(formatQty(l.gst_rate))}%</td>
-        <td>${UI.money(l.taxable, true)}</td>
-      </tr>`;
-    }).join("");
-    const chargeRows = (po.charges || []).map((c) => `<tr>
-      <td>${c.type === "freight" ? "Freight" : "Packing and forwarding"}</td>
-      <td></td><td></td>
-      <td class="cell-muted">${this.esc(formatQty(c.gst_rate))}%</td>
-      <td>${UI.money(c.amount, true)}</td>
-    </tr>`).join("");
+    const columns = [
+      { key: "item", label: "Item" }, { key: "quantity", label: "Quantity", numeric: true, width: 176 },
+      { key: "rate", label: "Rate", numeric: true, width: 112 }, { key: "gst", label: "GST", numeric: true, width: 64 },
+      { key: "amount", label: "Amount", numeric: true, width: 112 },
+    ].map((column) => ({ ...column, sort: false }));
+    const rows = (po.lines || []).map((line, i) => {
+      const status = String(line.status || "open").toLowerCase();
+      const receipt = status === "cancelled" ? "Line cancelled" :
+        status === "part_received" ? `${formatQty(line.received_qty)} of ${formatQty(line.qty)} received` :
+        `${formatQty(line.received_qty)} received`;
+      const due = line.due ? UI.tableText(`Due ${UI.date(line.due)} (${line.due_source === "promised" ? "promised" : "needed"})`, "cell-muted") : "";
+      return {
+        key: line.line_no || i, cells: {
+          item: `${UI.tableText(line.name)}${line.item_code ? UI.tableText(line.item_code, "cell-muted doc-no") : ""}${line.source ? UI.tableText(source(line), "cell-muted") : ""}`,
+          quantity: `${this.esc(formatQty(line.qty))} <span class="cell-muted">${this.esc(line.uom)}</span><div class="cell-muted">${this.esc(receipt)}</div>${due}`,
+          rate: `${UI.money(line.unit_price, true)}${line.est_price && line.est_price !== line.unit_price ? `<div class="cell-muted">Estimate ${UI.money(line.est_price, true)}</div>` : ""}`,
+          gst: `${this.esc(formatQty(line.gst_rate))}%`, amount: UI.money(line.taxable, true),
+        },
+      };
+    });
+    (po.charges || []).forEach((charge, i) => rows.push({
+      key: `charge-${i}`, cells: {
+        item: charge.type === "freight" ? "Freight" : "Packing and forwarding",
+        gst: `${this.esc(formatQty(charge.gst_rate))}%`, amount: UI.money(charge.amount, true),
+      },
+    }));
     return `<section class="card">
       <div class="card-head">
-        <div><h2 class="card-title">Lines and Tax</h2>
+        <div><h2 class="card-title">Order lines</h2>
           <p class="card-sub">${plural((po.lines || []).length, "line")} for ${this.esc(po.ship_to_name || po.ship_to)}</p></div>
         <div class="card-actions"><span class="cell-muted">${this.esc(this.taxNote(po))}</span></div>
       </div>
-      <table class="data-table">
-        <thead><tr><th>Item</th><th>Quantity</th><th>Rate</th><th>GST</th><th>Amount</th></tr></thead>
-        <tbody>${lineRows}${chargeRows}</tbody>
-      </table>
+      ${UI.dataTable({ label: "Order lines", columns, rows, minWidth: 600, empty: "No order lines" })}
       <div class="card-foot">
-        <span>All amounts as charged on the order</span>
         ${this.totals([["Taxable", po.taxable], ["IGST", po.igst], ["CGST", po.cgst], ["SGST", po.sgst], ["Total", po.total]])}
       </div>
     </section>`;
@@ -1003,11 +961,13 @@ const PurchaseOrdersView = {
       });
     });
     on("poReject", (button) => {
+      const more = document.getElementById("poMoreActions");
+      if (more) more.open = false;
       const reason = document.getElementById("poReason");
       const why = reason ? reason.value.trim() : "";
       if (!why) {
         this.note("A reason is needed to reject this order. Write it in the box, then reject.");
-        if (reason) reason.focus();
+        if (reason) { reason.closest("details").open = true; reason.focus(); }
         return;
       }
       if (!window.confirm(`Reject ${po.id}, version ${po.version}, for ${UI.money(po.total, true)}? No supplier is sent it.`)) return;
@@ -1057,6 +1017,9 @@ const PurchaseOrdersView = {
     on("poReviseOpen", () => this.reviseForm(po, controls));
     on("poCancelOpen", () => this.cancelForm(po));
     on("poCloseOpen", () => this.closeForm(po));
+    document.querySelectorAll("#poMoreActions .suite-overflow-body .btn").forEach((button) => {
+      button.addEventListener("click", () => { button.closest("details").open = false; });
+    });
     on("poShortWithdraw", (button) => this.run(button, "poShortNote", async () => {
       const waiting = ((po.closure || {}).short_closes || []).find((s) => s.status === "waiting");
       if (!waiting) return;
@@ -1509,5 +1472,7 @@ const PurchaseOrdersView = {
     const note = document.querySelector("#poFlow .fs-note");
     if (!note || !text) return;
     note.outerHTML = FlowStrip.noteHtml(text);
+    const next = document.getElementById("poNextStep");
+    if (next) { next.textContent = "Review supplier change"; next.title = text; }
   },
 };

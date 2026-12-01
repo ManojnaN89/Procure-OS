@@ -61,21 +61,6 @@ const DashKit = (() => {
     return `${paise < 0n ? "−" : ""}₹${numberFormat.format(absolute / 100n)}.${fraction}`;
   }
 
-  function choosePalette() {
-    const key = "procureos_dashboard_palette";
-    const choices = new Set(["a", "b", "c"]);
-    const requested = new URLSearchParams(window.location.search).get("palette");
-    let selected = choices.has(requested) ? requested : "a";
-    try {
-      if (choices.has(requested)) localStorage.setItem(key, requested);
-      else {
-        const saved = localStorage.getItem(key);
-        if (choices.has(saved)) selected = saved;
-      }
-    } catch { /* The URL choice works even when storage is blocked. */ }
-    document.documentElement.dataset.palette = selected;
-  }
-
   function icon(key) {
     return Object.hasOwn(icons, key) ? `<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor"
       stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icons[key]}</svg>` : "";
@@ -179,12 +164,20 @@ const DashKit = (() => {
         ${esc(viewAllLabel || "View all (" + rows.length + ")")}${icon("arrow")}</a></div>` : ""}`;
   }
 
-  function scaleFor(points) {
+  function scaleFor(points, currency = false) {
     const high = Math.max(1, ...points.map((point) => point.size));
     const unit = 10 ** Math.floor(Math.log10(Math.max(1, high / 4)));
-    const step = Math.ceil(high / (4 * unit)) * unit;
+    const intervals = high / (4 * unit);
+    const step = (currency ? [1, 2, 2.5, 5, 10].find((n) => n >= intervals) || 10 : Math.ceil(intervals)) * unit;
     const max = Math.ceil(high / step) * step;
-    return { max, ticks: Array.from({ length: max / step + 1 }, (_, index) => index * step) };
+    return { max, ticks: Array.from({ length: Math.round(max / step) + 1 }, (_, index) => index * step) };
+  }
+
+  function rupeeTick(value) {
+    for (const [divisor, suffix] of [[1e7, "Cr"], [1e5, "L"], [1e3, "K"]]) {
+      if (value >= divisor) return `₹${numberFormat.format(value / divisor)}${suffix}`;
+    }
+    return `₹${numberFormat.format(value)}`;
   }
 
   function chartMark(point, index, max, body) {
@@ -202,12 +195,14 @@ const DashKit = (() => {
     return point.text == null ? (point.size == null ? "—" : numberFormat.format(point.size)) : text(point.text);
   }
 
-  function barChart(points, axis, max, ticks) {
-    return `<div class="dash-bars">${points.map((point, index) => chartMark(point, index, max,
+  function barChart(points, axis, max, ticks, stacked) {
+    const currency = axis === "₹";
+    const tickText = currency ? rupeeTick : (value) => numberFormat.format(value);
+    return `<div class="dash-bars${stacked ? " dash-bars-stacked" : ""}">${points.map((point, index) => chartMark(point, index, max,
       `<span class="dash-bar-label">${esc(point.label)}</span><span class="dash-bar-track" aria-hidden="true"><span></span></span>
       <strong class="dash-mark-value">${esc(pointValue(point))}</strong>`)).join("")}
-      <div class="dash-bar-axis" aria-hidden="true"><div class="dash-bar-ticks">${ticks.map((tick) => `<span>${numberFormat.format(tick)}</span>`).join("")}</div>
-        <span>${esc(axis)}</span></div></div>`;
+      <div class="dash-bar-axis" aria-hidden="true"><div class="dash-bar-ticks">${ticks.map((tick) => `<span>${esc(tickText(tick))}</span>`).join("")}</div>
+        ${currency ? "" : `<span>${esc(axis)}</span>`}</div></div>`;
   }
 
   function columnChart(points, axis, max, ticks) {
@@ -222,10 +217,10 @@ const DashKit = (() => {
   }
 
   // Points use {label, fullLabel?, size, text?, href?, tone?}; size is a nonnegative number.
-  function chart({ title, context, info, points, orientation = "bar", axis, error, empty }) {
-    const { max, ticks } = scaleFor(points);
+  function chart({ title, context, info, points, orientation = "bar", axis, error, empty, stacked = false }) {
+    const { max, ticks } = scaleFor(points, axis === "₹" && orientation === "bar");
     const hasMarks = points.some((point) => point.size > 0);
-    const plot = hasMarks ? (orientation === "column" ? columnChart(points, axis, max, ticks) : barChart(points, axis, max, ticks)) :
+    const plot = hasMarks ? (orientation === "column" ? columnChart(points, axis, max, ticks) : barChart(points, axis, max, ticks, stacked)) :
       `<div class="dash-chart-summary">${points.map((point, index) => chartMark(point, index, max,
         `<span>${esc(point.label)}</span><strong class="dash-mark-value">${esc(pointValue(point))}</strong>`)).join("")}
         ${points.length ? "" : notice(error, empty || "No matching records")}</div>`;
@@ -342,6 +337,5 @@ const DashKit = (() => {
     return { items, as_of: queue.data?.as_of || workspace.data?.as_of, error: readError || detailErrors.values().next().value, detailErrors };
   }
 
-  choosePalette();
   return { tile, section, filters, workList, chart, date, dateTime, inr, paise, person, text, approvals };
 })();

@@ -291,7 +291,6 @@ const AutomatedReportView = (() => {
     const form = filters.mode === "replay" ? "" : `<form class="dash-header-form" data-report-filters>
       <label class="field">From<input type="date" name="from" value="${esc(filters.from)}" required></label>
       <label class="field">To<input type="date" name="to" value="${esc(filters.to)}" max="${esc(businessToday())}" required></label>
-      <button type="submit" class="dash-button">Apply</button>
       <details${filters.supplier || filters.buyingRoute || filters.policy || filters.reason ? " open" : ""}>
       <summary class="dash-text-link">More filters</summary><div class="dash-header-form">
       ${select("plant", "Plant", locations.length ? locations : [...modeEntries.map((row) => row.location_code), ...(facts?.locations || [])])}
@@ -502,7 +501,7 @@ const AutomatedReportView = (() => {
     else Router.go(search ? `${path}/${search}` : path);
   }
 
-  async function render(container, params = {}) {
+  async function render(container, params = {}, refresh) {
     if (typeof DashKit === "undefined" && document.readyState === "loading") {
       await new Promise((resolve) => document.addEventListener("DOMContentLoaded", resolve, { once: true }));
       if (!container.isConnected) return;
@@ -527,22 +526,22 @@ const AutomatedReportView = (() => {
       buyingRoute: query.buyingRoute || "", policy: query.policy || "",
       work: query.work || "", view: query.view || "", days: query.days || "", action: Object.hasOwn(actions, query.action) ? query.action : "" };
     const baseHeader = reportHeader(filters, locations, null, [], (tab, extras) => href({ ...filters, tab, ...extras }));
-    container.innerHTML = `<div class="dash-kit" data-automated-report-body><div data-report-head>${baseHeader}</div>
+    if (!refresh) container.innerHTML = `<div class="dash-kit" data-automated-report-body><div data-report-head>${baseHeader}</div>
       <div data-report-content>${UI.loadingState(4, "Loading purchasing evidence…")}</div></div>`;
     const body = container.querySelector("[data-automated-report-body]");
     const head = body.querySelector("[data-report-head]");
     const output = body.querySelector("[data-report-content]");
+    const token = body.reportRun = {};
+    const current = () => body.isConnected && body.reportRun === token && refresh?.isCurrent() !== false;
     let groups = [];
-    body.addEventListener("click", (event) => {
-      const filter = event.target.closest("[data-dash-filter]");
-      if (filter) {
-        const group = groups.find(([key]) => key === filter.dataset.dashFilter) || groups[0];
-        if (!group) return;
-        filters.work = group[0];
-        body.querySelectorAll("[data-dash-filter]").forEach((button) => button.setAttribute("aria-pressed", String(button === filter)));
-        body.querySelector("[data-report-work]").innerHTML = reportWork(filters, group, false);
-        return;
-      }
+    UI.bindFilterChips(output, (key) => {
+      filters.work = key;
+      Router.rememberFilters({ work: key });
+      const group = groups.find(([name]) => name === key) || groups[0];
+      if (!group) return;
+      output.querySelector("[data-report-work]").innerHTML = reportWork(filters, group, false);
+    });
+    body.onclick = (event) => {
       const explanation = event.target.closest("button[data-case]");
       if (explanation) {
         evidence(explanation, api);
@@ -553,17 +552,19 @@ const AutomatedReportView = (() => {
       if (!anchor || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
       event.preventDefault();
       open(params, anchor.getAttribute("href"));
-    });
-    body.addEventListener("submit", (event) => {
-      if (!event.target.matches("[data-report-filters]")) return;
-      event.preventDefault();
-      const next = Object.fromEntries(new FormData(event.target));
-      if (next.from > next.to) {
-        UI.toast("Choose a start date on or before the end date.", "warning");
-        return;
-      }
-      open(params, href({ ...filters, ...next, unassigned: "" }));
-    });
+    };
+    const bindHead = () => {
+      const form = head.querySelector("[data-report-filters]");
+      if (!form) return;
+      UI.bindFilters(form, {
+        panel: output, read: () => UI.readFilterRange(form, { start: "from", end: "to" }),
+        onChange: (next, state) => {
+          Router.rememberFilters({ ...next, unassigned: null });
+          return render(container, { ...params, ...Router.context.params, ...next, unassigned: "" }, state);
+        },
+      });
+    };
+    if (!refresh) bindHead();
     if (mode === "replay") {
       output.innerHTML = DashKit.section({ title: "Replay", body: DashKit.workList({ rows: [], empty: "Replay report not available yet" }) });
       return;
@@ -587,7 +588,7 @@ const AutomatedReportView = (() => {
       let logError;
       let kpi = {};
       function paint() {
-        if (!body.isConnected) return;
+        if (!current()) return;
         const modeEntries = journalOnly ? entries.filter((row) => (row.decision === "trial") === (mode === "trial")) : [];
         const decisions = journalOnly ? modeEntries.filter((row) => row.phase === "decision" &&
           row.business_date >= filters.from && row.business_date <= filters.to && (!filters.plant || row.location_code === filters.plant) &&
@@ -602,7 +603,10 @@ const AutomatedReportView = (() => {
             (decisions.length || !logLoading && !logError ? AutopilotUI.logReport(decisions) : ""),
         } : report(entries, filters, me, kpi.data, locations, facts, logError, logLoading);
         groups = rendered.groups;
-        if (!head.contains(document.activeElement) && head.innerHTML !== rendered.header) head.innerHTML = rendered.header;
+        if (!head.contains(document.activeElement) && head.innerHTML !== rendered.header) {
+          head.innerHTML = rendered.header;
+          bindHead();
+        }
         output.innerHTML = rendered.html + (kpi.error ? issue(kpi.error, "the touchless purchasing measure") : "");
       }
       function publish(next) {
@@ -615,7 +619,7 @@ const AutomatedReportView = (() => {
           (!filters.unassigned || !row.location_code));
         logLoading = more;
         paint();
-      }, () => body.isConnected).catch((error) => {
+      }, current).catch((error) => {
         logLoading = false;
         logError = error;
         paint();
@@ -631,14 +635,14 @@ const AutomatedReportView = (() => {
       const requestIndex = read(get, "/api/requisitions");
       const rfqDetails = (ids) => details(get, "rfqs", ids, 12);
       const quotations = rfqs.then(({ data }) => {
-        if (body.isConnected) return rfqDetails((data || [])
+        if (current()) return rfqDetails((data || [])
           .filter((row) => row.waiting_to_send || row.status === "award_proposed").map((row) => row.id));
       });
       const purchaseDetails = orders.then(async (list) => {
         const records = orderWindow(list, filters, locations);
         publish({ orders: records.filter((row) => row.request_no).map((row) => ({ ...row, lines: [] })),
           locations: (list.data || []).map((row) => row.ship_to), ordersError: list.error });
-        if (!body.isConnected) return;
+        if (!current()) return;
         const docs = await details(get, "purchase-orders", records.map((row) => row.id), 16);
         const provided = new Set(docs.rows.map((row) => row.id));
         const known = [...docs.rows.filter((row) => row.request_no || row.rfq_no),
@@ -649,17 +653,17 @@ const AutomatedReportView = (() => {
         const byRequest = new Map((requests.data || []).map((row) => [row.id, row]));
         const missing = orderWindow(list, filters, locations).map((row) => row.request_no)
           .filter((ref) => ref && !byRequest.get(ref)?.created_at);
-        if (!body.isConnected) return;
+        if (!current()) return;
         const docs = await details(get, "requisitions", [...new Set(missing)], 12);
         for (const row of docs.rows) byRequest.set(row.id, row);
         publish({ byRequest, timeLoading: false, timeError: docs.error });
       });
-      const current = Promise.all([orders, exceptions, rfqs]).then(async ([list, stops, quotes]) => {
-        if (body.isConnected) publish(await handoffs(get, filters, locations, list, stops, quotes, rfqDetails, publish));
+      const work = Promise.all([orders, exceptions, rfqs]).then(async ([list, stops, quotes]) => {
+        if (current()) publish(await handoffs(get, filters, locations, list, stops, quotes, rfqDetails, publish));
       });
-      await Promise.all([log, measures, purchaseDetails, requestDates, current, quotations]);
+      await Promise.all([log, measures, purchaseDetails, requestDates, work, quotations]);
     } catch (error) {
-      if (body.isConnected) output.innerHTML = issue(error, "purchasing evidence");
+      if (current()) output.innerHTML = issue(error, "purchasing evidence");
     }
   }
 

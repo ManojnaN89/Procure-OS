@@ -16,6 +16,8 @@
     }
     const main = document.querySelector("#app > .main");
     if (main) main.inert = open;
+    const topbar = document.querySelector("#app > .topbar");
+    if (topbar) topbar.inert = open;
     const side = sidebar();
     if (open && side) {
       const first = side.querySelector("a.nav-item.active, a.nav-item");

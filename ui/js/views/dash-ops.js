@@ -274,14 +274,13 @@
         }))).join("");
       }
       root.innerHTML = header(env, title, view, href) + `<div class="dash-grid">${content}</div>`;
+      UI.bindFilterChips(root, (key) => {
+        if (!Object.hasOwn(queues, key)) return;
+        filter = key;
+        Router.rememberFilters({ opsFilter: filter });
+        root.querySelector("[data-ops-work]").innerHTML = workPreview(queues[filter], href);
+      });
       root.onclick = (event) => {
-        const chip = event.target.closest("[data-dash-filter]");
-        if (chip && Object.hasOwn(queues, chip.dataset.dashFilter)) {
-          filter = chip.dataset.dashFilter;
-          root.querySelectorAll("[data-dash-filter]").forEach((button) => button.setAttribute("aria-pressed", String(button === chip)));
-          root.querySelector("[data-ops-work]").innerHTML = workPreview(queues[filter], href);
-          return;
-        }
         const anchor = event.target.closest('a[href^="#/"]') ||
           (!window.getSelection()?.toString() && event.target.closest("[data-dash-row]")?.querySelector("a"));
         if (!anchor || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
@@ -294,22 +293,28 @@
         } }, "");
         ctx.openRoute(target.route, target.params);
       };
+      const controls = root.querySelector(".dash-header");
+      UI.bindFilters(controls, {
+        panel: root.querySelector(".dash-grid"),
+        read: () => Object.fromEntries([...controls.querySelectorAll("select")].map((select) => [select.id, select.value])),
+        onChange: (_, { field: control }) => {
+          const { id, value } = control;
+          if (id === "ops-work") {
+            WorkViews.select(value);
+            if (typeof TopBar !== "undefined") TopBar.workViews();
+            ctx.openRoute("dashboard");
+            return;
+          }
+          if (id === "ops-location") { env.location = value; env.run = ""; }
+          else if (id === "ops-run") env.run = value;
+          else if (id === "ops-period") env.period = Number(value);
+          else return;
+          Router.rememberFilters({ opsLocation: env.location, opsRun: env.run || null, opsPeriod: env.period });
+          return paint(id);
+        },
+      });
       if (focusId) root.querySelector("#" + focusId)?.focus();
     }
-    root.addEventListener("change", (event) => {
-      const { id, value } = event.target;
-      if (id === "ops-work") {
-        WorkViews.select(value);
-        if (typeof TopBar !== "undefined") TopBar.workViews();
-        ctx.openRoute("dashboard");
-        return;
-      }
-      if (id === "ops-location") { env.location = value; env.run = ""; }
-      else if (id === "ops-run") env.run = value;
-      else if (id === "ops-period") env.period = Number(value);
-      else return;
-      paint(id);
-    });
     await paint();
     if (restore?.scroll && root.isConnected && !params.opsQueue) window.scrollTo(0, restore.scroll);
   }

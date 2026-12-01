@@ -66,18 +66,20 @@ const ReceivingView = {
 
   /** `#/receiving/<order>`: the order's receipt form already open, as the order page's Receive goods asks. */
   async renderForOrder(container, poNo) {
+    const turn = Router.turn;
     await this.renderList(container);
+    if (Router.turn !== turn) return;
     const card = document.querySelector(`.recv-card[data-po="${CSS.escape(poNo)}"]`);
     const wrap = document.getElementById("waitingWrap");
     if (card) {
       await this.openOrder(poNo);
-      card.scrollIntoView({ block: "start" });
     } else if (wrap && wrap.querySelector(".filter-bar, .state")) {
       wrap.insertAdjacentHTML("afterbegin", UI.callout("info", `Nothing is left to receive on ${poNo}`, "<p>It has not been sent to the supplier yet, or it was received in full or closed. The orders that still have goods to come are below.</p>"));
     }
   },
 
   async renderList(container) {
+    const turn = Router.turn;
     container.innerHTML = `
       <div class="page-header page-header-row">
         <div>
@@ -98,6 +100,7 @@ const ReceivingView = {
         API.getJSON("/api/receipts"),
       ]);
     } catch (error) {
+      if (Router.turn !== turn) return;
       const wrap = document.getElementById("waitingWrap");
       if (wrap) {
         wrap.innerHTML = error && error.status === 403
@@ -108,6 +111,7 @@ const ReceivingView = {
       if (booked) booked.closest(".card").remove();
       return;
     }
+    if (Router.turn !== turn) return;
     const wrap = document.getElementById("waitingWrap");
     if (!wrap) return;
     if (!waiting.length) {
@@ -172,7 +176,7 @@ const ReceivingView = {
             ${late ? UI.pill(`${plural(late, "line", "lines")} late`, "waiting", { dot: false }) : UI.pill(`${plural(order.lines.length, "line", "lines")} to come`, "info", { dot: false })}</h2>
           <p class="card-sub">${this.esc(order.supplier)} · deliver to ${this.place(order.ship_to)}${firstDue ? ` · ${this.esc(firstDue)}` : ""}</p>
         </div>
-        ${Auth.can("grn.create") ? `<div class="card-actions"><button type="button" class="btn recv-open" data-po="${this.esc(order.id)}" aria-expanded="false"><i class="ti ti-package-import" aria-hidden="true"></i>Receive goods</button></div>` : ""}
+        ${Auth.can("grn.create") ? `<div class="card-actions"><button type="button" class="btn recv-open" data-po="${this.esc(order.id)}" aria-expanded="false" aria-haspopup="dialog"><i class="ti ti-package-import" aria-hidden="true"></i>Receive goods</button></div>` : ""}
       </div>
       ${dispatch ? `<div class="card-body">${dispatch}</div>` : ""}
       <div class="recv-editor"></div>
@@ -181,75 +185,174 @@ const ReceivingView = {
 
   async openOrder(poNo) {
     const editor = document.querySelector(`.recv-card[data-po="${CSS.escape(poNo)}"] .recv-editor`);
-    if (!editor) return;
-    if (editor.childElementCount) { // the same card was opened again: put it away
-      this.closeEditor(editor);
-      return;
-    }
-    // one order at a time, so the page keeps one decision bar
-    document.querySelectorAll("#waitingWrap .recv-editor").forEach((other) => { if (other !== editor && other.childElementCount) this.closeEditor(other); });
+    if (!editor || !Auth.can("grn.create")) return;
+    const opener = editor.closest(".recv-card").querySelector(".recv-open");
+    const turn = this.receivingTurn = (this.receivingTurn || 0) + 1;
+    const stillHere = () => editor.isConnected && turn === this.receivingTurn;
+    const open = (body, footer = "", order = null) => {
+      editor.innerHTML = UI.sidePanel({
+        id: `recv-${poNo}`, title: "Receive goods", number: poNo, modal: true, body, footer,
+        status: order ? UI.statusChip("Awaiting receipt", "info") : "",
+        facets: order ? [["Supplier", this.esc(order.supplier)], ["Ship to", this.place(order.ship_to)],
+          ["Lines", this.esc(order.lines.length)]] : [],
+        href: `#/purchase-orders/${encodeURIComponent(poNo)}`,
+      });
+      const panel = editor.firstElementChild;
+      panel.classList.add("suite-receive");
+      opener?.setAttribute("aria-expanded", "true");
+      UI.bindPanel(panel, { opener, onClose: () => {
+        if (panel.querySelector("#recvPost")?.disabled) return false;
+        opener?.setAttribute("aria-expanded", "false");
+        return true;
+      } });
+      return panel;
+    };
     let order;
     try {
       order = (await API.getJSON("/api/receiving/waiting")).find((row) => row.id === poNo);
     } catch (error) {
-      editor.innerHTML = UI.errorState({ title: "This order could not load", text: (error && error.detail) || "Reload the page to try again." });
+      if (stillHere()) open(UI.errorState({ title: "Order unavailable", text: error?.detail ? this.esc(error.detail) : "Reload to try again." }));
       return;
     }
+    if (!stillHere()) return;
     if (!order) {
-      editor.innerHTML = UI.callout("info", "Nothing is left to receive on this order", "<p>It was received in full or closed since this page loaded. Reload the page to see what is still to come.</p>");
+      open(UI.emptyState({ title: "Nothing to receive", compact: true }));
       return;
     }
-    const opener = editor.closest(".recv-card").querySelector(".recv-open");
-    if (opener) opener.setAttribute("aria-expanded", "true");
-    editor.innerHTML = `<section class="card" id="recv-${this.esc(poNo)}">
-      <div class="card-head">
-        <div><h2 class="card-title">Receive ${this.esc(poNo)}</h2>
-          </div>
-        <div class="card-actions"><button type="button" class="btn btn-sm" id="recvClose" data-recv-close>Close</button></div>
-      </div>
-      <div class="card-body">
-        <div class="table-wrap"><table class="data-table">
-          <thead><tr><th>Item</th><th class="num">Ordered</th><th class="num">Received so far</th><th>Arrived now</th><th class="num">Rejected</th><th>Reason for rejection</th></tr></thead>
-          <tbody>${order.lines.map((line) => this.receiveLine(line)).join("")}</tbody>
-        </table></div>
-        <div class="form-grid u-mt-4">
-          <label>Delivery challan number<input class="recv-challan" autocomplete="off"></label>
-          <label>Supplier invoice number<input class="recv-invoice" autocomplete="off"></label>
-          <label>E-way bill number<input class="recv-eway" autocomplete="off"></label>
-          <label>Vehicle number<input class="recv-vehicle" autocomplete="off"></label>
-          <label>Remarks<input class="recv-remarks" autocomplete="off"></label>
-        </div>
-      </div>
-      ${UI.decisionBar({
-        note: "Now: you record what arrived. Posting keeps a check of the figures before anything is written.",
-        actions: `<button type="button" class="btn btn-primary recv-send" data-po="${this.esc(poNo)}"><i class="ti ti-check" aria-hidden="true"></i>Post receipt</button>`,
-        label: `Post the receipt for ${poNo}`,
-      })}
-      <div id="recvConfirm" hidden></div>
-      <div class="card-body recv-note field-error" role="alert"></div>
-    </section>`;
-    editor.querySelector("[data-recv-close]").addEventListener("click", () => this.closeEditor(editor));
-    editor.querySelectorAll(".recv-serials").forEach((input) => {
-      input.addEventListener("input", () => {
-        const row = input.closest("tr");
-        const serials = input.value.split(/[,\n]/).map((value) => value.trim()).filter(Boolean);
-        row.querySelector(".recv-serialbox").innerHTML = serials.length
-          ? `<span class="field-label">Serials rejected</span>${serials.map((serial) => `<label class="field-label"><input type="checkbox" value="${this.esc(serial)}"> ${this.esc(serial)}</label>`).join("")}`
-          : "";
-      });
+
+    const form = "receipt-entry";
+    const lines = `<div class="table-wrap suite-receive-lines"><table class="data-table">
+      <thead><tr><th>Item</th><th class="num">Ordered</th><th class="num">Received</th><th>Arrived now</th><th class="num">Rejected</th><th>Reject reason</th></tr></thead>
+      <tbody>${order.lines.map((line) => this.receiveLine(line)).join("")}</tbody>
+    </table></div>`;
+    const references = `<div class="form-grid">
+      <label>Delivery challan<input class="recv-challan" autocomplete="off"></label>
+      <label>Supplier invoice<input class="recv-invoice" autocomplete="off"></label>
+      <label>E-way bill<input class="recv-eway" autocomplete="off"></label>
+      <label>Vehicle number<input class="recv-vehicle" autocomplete="off"></label>
+      <label>Remarks<input class="recv-remarks" autocomplete="off"></label>
+    </div>`;
+    const body = `<form id="${form}" novalidate data-receive-entry>${UI.formSection("Items", lines)}
+      ${UI.formSection("Delivery references", references)}</form>
+      <section id="recvConfirm" hidden></section><div class="recv-note field-error" role="alert"></div>`;
+    const footer = `<div id="recvEntryActions">${UI.formActions({
+      primary: `<button class="btn btn-primary recv-send" type="submit" form="${form}">Review receipt</button>`,
+      secondary: '<button class="btn" type="button" data-save-receipt>Save draft</button>',
+    })}</div><div id="recvReviewActions" hidden>${UI.formActions({
+      primary: '<button type="button" class="btn btn-primary recv-post" id="recvPost">Post receipt</button>',
+      secondary: '<button type="button" class="btn" id="recvReviewBack">Back</button>',
+    })}</div>`;
+    const panel = open(body, footer, order);
+    const entry = panel.querySelector("form");
+    const rows = [...entry.querySelectorAll("tr[data-line]")];
+    const setSerials = (input) => {
+      const row = input.closest("tr");
+      const chosen = new Set([...row.querySelectorAll(".recv-serialbox input:checked")].map((control) => control.value));
+      const serials = input.value.split(/[,\n]/).map((value) => value.trim()).filter(Boolean);
+      row.querySelector(".recv-serialbox").innerHTML = serials.length
+        ? `<span class="field-label">Serials rejected</span>${serials.map((serial) => `<label class="field-label"><input type="checkbox" value="${this.esc(serial)}"${chosen.has(serial) ? " checked" : ""}> ${this.esc(serial)}</label>`).join("")}`
+        : "";
+    };
+    this.restoreDraft(panel, order, setSerials);
+    rows.forEach((row) => this.liveLine(row));
+    entry.addEventListener("input", (event) => {
+      const input = event.target;
+      if (input.matches(".recv-serials")) setSerials(input);
+      const row = input.closest("tr[data-line]");
+      if (row) this.liveLine(row);
+      if (input.hasAttribute("aria-invalid") && row) this.validateLine(row);
+      this.saveDraft(panel, order);
     });
-    editor.querySelectorAll("tr[data-line]").forEach((row) => {
-      row.querySelectorAll("input").forEach((input) => input.addEventListener("input", () => this.liveLine(row)));
-      this.liveLine(row);
+    entry.addEventListener("change", () => this.saveDraft(panel, order));
+    entry.addEventListener("focusout", (event) => {
+      const row = event.target.closest("tr[data-line]");
+      if (row) this.validateLine(row, event.target);
     });
-    editor.querySelector(".recv-send").addEventListener("click", () => this.review(poNo));
-    editor.scrollIntoView({ behavior: "smooth", block: "start" });
+    entry.addEventListener("submit", (event) => {
+      event.preventDefault();
+      const invalid = rows.map((row) => this.validateLine(row)).find(Boolean);
+      if (invalid) { invalid.focus(); return; }
+      this.review(poNo);
+    });
+    panel.querySelector("[data-save-receipt]").onclick = () => {
+      if (this.saveDraft(panel, order)) UI.toast("Receipt draft saved", "success");
+      else panel.querySelector(".recv-note").textContent = "Draft storage is unavailable.";
+    };
+    panel.querySelector("#recvReviewBack").onclick = () => {
+      this.setReview(panel, false);
+      panel.querySelector(".recv-send").focus();
+    };
+    panel.querySelector("#recvPost").onclick = () => this.send(poNo);
   },
 
-  closeEditor(editor) {
-    editor.innerHTML = "";
-    const opener = editor.closest(".recv-card")?.querySelector(".recv-open");
-    if (opener) opener.setAttribute("aria-expanded", "false");
+  validateLine(row, only) {
+    const arrived = row.querySelector(".recv-qty");
+    const rejected = row.querySelector(".recv-rej");
+    const reason = row.querySelector(".recv-why");
+    const batch = row.querySelector(".recv-batch");
+    const expiry = row.querySelector(".recv-expiry");
+    const receiving = Number(arrived.value) > 0;
+    const needsBatch = receiving && row.dataset.batchControlled === "true";
+    const fields = [
+      [arrived, arrived.validity.badInput || arrived.validity.rangeUnderflow ? "Enter a quantity of zero or more." : ""],
+      [rejected, rejected.validity.badInput || rejected.validity.rangeUnderflow ? "Enter a quantity of zero or more." :
+        receiving && Number(rejected.value) > Number(arrived.value) ? "Rejected cannot exceed arrived." : ""],
+      [reason, receiving && Number(rejected.value) > 0 && !reason.value.trim() ? "Enter a rejection reason." : ""],
+      [batch, needsBatch && !batch?.value.trim() ? "Enter a batch number." : ""],
+      [expiry, needsBatch && !expiry?.value ? "Enter an expiry date." : ""],
+    ].filter(([input]) => input && (!only || input === only));
+    fields.forEach(([input, message]) => UI.fieldError(input, message));
+    return fields.find(([, message]) => message)?.[0];
+  },
+
+  draftKey(no) {
+    const { tenant, user_id: userId } = Auth.me || {};
+    return tenant && userId != null ? `procureos:receipt:${JSON.stringify([tenant, userId, no])}` : "";
+  },
+
+  draftBasis(order) {
+    return JSON.stringify([order.version, order.lines.map((line) => [
+      line.line_no, line.item_code, line.ordered, line.received, line.to_receive, line.serialised, this.isBatchControlled(line),
+    ])]);
+  },
+
+  draftInputs(panel) {
+    return [...panel.querySelectorAll("[data-receive-entry] input:not([type=checkbox])")];
+  },
+
+  saveDraft(panel, order) {
+    try {
+      const key = this.draftKey(order.id);
+      if (!key) return false;
+      const inputs = this.draftInputs(panel);
+      const rejected = [...panel.querySelectorAll("tr[data-line]")].map((row) =>
+        [...row.querySelectorAll(".recv-serialbox input:checked")].map((input) => input.value));
+      sessionStorage.setItem(key, JSON.stringify({ basis: this.draftBasis(order), values: inputs.map((input) => input.value), rejected }));
+      return true;
+    } catch { return false; }
+  },
+
+  restoreDraft(panel, order, setSerials) {
+    let draft;
+    try { draft = JSON.parse(sessionStorage.getItem(this.draftKey(order.id))); } catch { return; }
+    if (!draft || draft.basis !== this.draftBasis(order)) return;
+    const inputs = this.draftInputs(panel);
+    if (!Array.isArray(draft.values) || draft.values.length !== inputs.length) return;
+    inputs.forEach((input, i) => {
+      input.value = draft.values[i];
+      if (input.matches(".recv-serials")) setSerials(input);
+    });
+    panel.querySelectorAll("tr[data-line]").forEach((row, i) => {
+      const selected = new Set(draft.rejected?.[i] || []);
+      row.querySelectorAll(".recv-serialbox input").forEach((input) => { input.checked = selected.has(input.value); });
+    });
+  },
+
+  setReview(panel, review) {
+    panel.querySelector("[data-receive-entry]").hidden = review;
+    panel.querySelector("#recvConfirm").hidden = !review;
+    panel.querySelector("#recvEntryActions").hidden = review;
+    panel.querySelector("#recvReviewActions").hidden = !review;
   },
 
   receiveLine(line) {
@@ -270,7 +373,7 @@ const ReceivingView = {
     return `<tr data-line="${this.esc(line.line_no)}" data-name="${this.esc(line.name)}"${batchControlled ? ' data-batch-controlled="true"' : ""}
         data-uom="${this.esc(line.uom || "")}" data-ordered="${this.esc(line.ordered)}"
         data-received="${this.esc(line.received)}">
-      <td>${this.esc(line.name)}<div class="cell-muted doc-no">${this.esc(line.item_code || "")}</div>
+      <td>${UI.tableText(line.name)}${line.item_code ? UI.tableText(line.item_code, "cell-muted doc-no") : ""}
         ${line.due ? `<div class="cell-muted">Due ${UI.date(line.due)} (${line.due_source === "promised" ? "promised" : "needed"})${line.late ? " · late" : ""}</div>` : ""}
         ${line.serialised ? `<label class="field u-mt-2">Serial numbers<input class="recv-serials" autocomplete="off" placeholder="One per unit, separated by commas"></label><div class="recv-serialbox"></div>` : ""}${batchControlled || !line.serialised ? batch : ""}
       </td>
@@ -290,14 +393,9 @@ const ReceivingView = {
   liveLine(row) {
     const note = row.querySelector(".recv-live");
     if (!note) return;
-    const uom = row.dataset.uom || "";
     const arrived = Number(row.querySelector(".recv-qty").value) || 0;
     const rejected = row.querySelector(".recv-rej").value;
-    let text;
-    if (arrived <= 0) text = "Nothing entered for this line; it is left out of the receipt.";
-    else text = `Ordered ${formatQty(row.dataset.ordered)} ${uom}, received so far ${formatQty(row.dataset.received)}. Anything above the order is held for the buyer.`;
-    if (Number(rejected) > 0) text += ` ${formatQty(rejected)} ${uom} marked rejected.`;
-    note.textContent = text;
+    note.textContent = arrived <= 0 ? "Omit line" : Number(rejected) > 0 ? `${formatQty(rejected)} ${row.dataset.uom} rejected` : "";
   },
 
   /** What the person is about to post, in plain words, before the write. */
@@ -337,19 +435,12 @@ const ReceivingView = {
         Number(rejected) > 0 ? `, ${this.esc(formatQty(rejected))} rejected` : ""}</div>`;
     }).join("");
     const confirm = document.getElementById("recvConfirm");
-    const first = box.querySelector(".recv-send").closest(".decision-bar");
-    first.hidden = true; // the check below takes its place, so the page shows one decision bar
-    confirm.hidden = false;
-    confirm.innerHTML = UI.callout("warning", `Check the receipt for ${poNo}`, `<p>${plural(rows.length, "line", "lines")} will be recorded. Nothing is posted until you confirm.</p>${lines}`)
-      + UI.decisionBar({
-        note: `Challan ${this.esc(box.querySelector(".recv-challan").value || "not given")} · ${this.esc(box.querySelector(".recv-vehicle").value || "no vehicle")}. Posting records these figures and holds any above-order goods.`,
-        actions: `<button type="button" class="btn" id="recvReviewBack">Back to the lines</button>
-          <button type="button" class="btn btn-primary recv-post" id="recvPost"><i class="ti ti-check" aria-hidden="true"></i>Post receipt</button>`,
-        label: `Confirm the receipt for ${poNo}`,
-      });
-    document.getElementById("recvReviewBack").addEventListener("click", () => { confirm.hidden = true; confirm.innerHTML = ""; first.hidden = false; });
-    document.getElementById("recvPost").addEventListener("click", () => this.send(poNo));
-    confirm.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    this.setReview(box, true);
+    confirm.innerHTML = UI.formSection("Review receipt", lines + UI.facts([
+      ["Challan", this.esc(box.querySelector(".recv-challan").value)],
+      ["Vehicle", this.esc(box.querySelector(".recv-vehicle").value)],
+    ]));
+    box.querySelector("#recvPost").focus();
   },
 
   async send(poNo) {
@@ -404,7 +495,8 @@ const ReceivingView = {
       note.textContent = result.data.detail || "The receipt was not posted.";
       return;
     }
-    window.location.hash = `#/receiving/${encodeURIComponent(result.data.receipt)}`;
+    try { sessionStorage.removeItem(this.draftKey(poNo)); } catch { /* Receipt was already posted. */ }
+    if (box.isConnected) window.location.hash = `#/receiving/${encodeURIComponent(result.data.receipt)}`;
   },
 
   async renderDetail(container, id) {

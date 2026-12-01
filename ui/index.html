@@ -65,9 +65,60 @@
   <a class="skip-link" href="#appContent">Skip to the content</a>
   <div class="nav-backdrop" id="navBackdrop" aria-hidden="true"></div>
 
+    <header class="topbar">
+      <button type="button" class="icon-btn menu-btn" id="menuBtn" title="Menu" aria-label="Open the menu" aria-expanded="false" aria-controls="sidebar"><i class="ti ti-menu-2" aria-hidden="true"></i></button>
+
+  <a class="brand shell-brand" href="#/dashboard" aria-label="ProcureOS dashboard"><span class="brandmark" aria-hidden="true"><i></i><i></i><i></i></span><span class="wordmark">Procure<span>OS</span></span></a>
+      <!-- Company, place and data freshness, in one line. Everything here comes from the API; a role that may not read
+           the master data sees the company only, never a made-up figure. -->
+      <div class="topbar-context" id="topbarContext">
+        <span class="topbar-company" id="companyName" title="Company"></span>
+        <a class="topbar-place" id="topbarPlace" href="#/locations" hidden></a>
+        <span class="topbar-sync" id="topbarSync" hidden></span>
+      </div>
+
+      <div class="search-box" id="searchBox" role="search">
+        <i class="ti ti-search" aria-hidden="true"></i>
+        <input type="search" id="searchInput" placeholder="Search documents, suppliers…" aria-label="Search by document number or supplier" aria-controls="searchResults" autocomplete="off" />
+        <div class="search-results" id="searchResults"></div>
+      </div>
+
+      <div class="topbar-actions">
+        <button type="button" class="btn btn-sm cx-ask" id="askBtn" aria-label="Ask ProcureOS" title="Ask ProcureOS (Ctrl+K)" aria-expanded="false" aria-controls="floatingPanel" aria-keyshortcuts="Control+K Meta+K"><i class="ti ti-sparkles" aria-hidden="true"></i><span class="cx-ask-label">Ask ProcureOS</span><span class="suite-ask-short" aria-hidden="true">Ask</span></button>
+        <button type="button" class="icon-btn topbar-quiet" id="focusModeToggle" title="Focus mode" aria-label="Focus mode"><i class="ti ti-focus-2" aria-hidden="true"></i></button>
+        <button type="button" class="icon-btn topbar-quiet" id="trailBellBtn" title="Agent trail" aria-label="Agent trail">
+          <i class="ti ti-history" aria-hidden="true"></i>
+          <span class="dot" id="trailDot" style="display:none;"></span>
+        </button>
+        <div class="notif-anchor">
+          <button type="button" class="icon-btn" id="notificationBellBtn" title="Notifications" aria-label="Notifications" aria-expanded="false" aria-controls="notifDropdown">
+            <i class="ti ti-bell" aria-hidden="true"></i>
+            <span class="notification-count" id="notificationDot" aria-hidden="true" hidden></span>
+          </button>
+          <div class="notif-dropdown" id="notifDropdown"></div>
+        </div>
+        <div class="user-badge">
+          <button type="button" class="user-menu-btn" id="userMenuBtn" aria-expanded="false" aria-controls="userMenuPop" title="Your account">
+            <span class="avatar-circle" aria-hidden="true">…</span>
+            <span class="meta"><span class="who">&nbsp;</span><span class="role">&nbsp;</span></span>
+            <i class="ti ti-chevron-down chev" aria-hidden="true"></i>
+          </button>
+          <div class="user-menu-pop" id="userMenuPop" role="menu" aria-label="Your account">
+            <div class="user-menu-head"><span class="menu-name" id="userMenuName">&nbsp;</span><span class="sub" id="userMenuRole">&nbsp;</span></div>
+            <div class="work-view-options" id="workViewOptions" role="group" aria-label="Work view" hidden></div>
+            <a class="user-menu-item" role="menuitem" href="#/settings" id="settingsBtn"><i class="ti ti-settings" aria-hidden="true"></i>My settings</a>
+            <a class="user-menu-item" role="menuitem" href="#/help"><i class="ti ti-help" aria-hidden="true"></i>Help</a>
+            <button type="button" class="user-menu-item" role="menuitem" id="themeBtn"></button>
+            <a class="user-menu-item" role="menuitem" id="adminLink" href="/admin/" style="display:none;"><i class="ti ti-shield-lock" aria-hidden="true"></i>Admin</a>
+            <div class="user-menu-sep"></div>
+            <button type="button" class="user-menu-item" role="menuitem" id="signOutBtn"><i class="ti ti-logout" aria-hidden="true"></i>Sign out</button>
+          </div>
+        </div>
+      </div>
+    </header>
+
   <nav class="sidebar" id="sidebar" aria-label="Main menu">
-    <a class="brand sidebar-brand" href="#/dashboard" aria-label="ProcureOS dashboard"><span class="brandmark" aria-hidden="true"><i></i><i></i><i></i></span><span class="wordmark">Procure<span>OS</span></span></a>
-    <div class="nav-list" id="navList">
+      <div class="nav-list" id="navList">
       <div class="nav-group" id="navGroups"></div>
       <!-- Permission grants for the existing screens used by the work-area tabs. -->
       <template id="navCatalog">
@@ -112,59 +163,9 @@
   </nav>
 
   <div class="main">
-    <header class="topbar">
-      <button type="button" class="icon-btn menu-btn" id="menuBtn" title="Menu" aria-label="Open the menu" aria-expanded="false" aria-controls="sidebar"><i class="ti ti-menu-2" aria-hidden="true"></i></button>
-
-      <!-- Company, place and data freshness, in one line. Everything here comes from the API; a role that may not read
-           the master data sees the company only, never a made-up figure. -->
-      <div class="topbar-context" id="topbarContext">
-        <span class="topbar-company" id="companyName" title="Company"></span>
-        <a class="topbar-place" id="topbarPlace" href="#/locations" hidden></a>
-        <span class="topbar-sync" id="topbarSync" hidden></span>
-      </div>
-
-      <div class="search-box" id="searchBox" role="search">
-        <i class="ti ti-search" aria-hidden="true"></i>
-        <input type="search" id="searchInput" placeholder="Search by document number or supplier" aria-label="Search by document number or supplier" aria-controls="searchResults" autocomplete="off" />
-        <div class="search-results" id="searchResults"></div>
-      </div>
-
-      <div class="topbar-actions">
-        <button type="button" class="btn btn-sm cx-ask" id="askBtn" aria-label="Ask ProcureOS" title="Ask ProcureOS (Ctrl+K)" aria-expanded="false" aria-controls="floatingPanel" aria-keyshortcuts="Control+K Meta+K"><i class="ti ti-sparkles" aria-hidden="true"></i><span class="cx-ask-label">Ask ProcureOS</span><kbd>Ctrl+K</kbd></button>
-        <button type="button" class="icon-btn topbar-quiet" id="focusModeToggle" title="Focus mode" aria-label="Focus mode"><i class="ti ti-focus-2" aria-hidden="true"></i></button>
-        <button type="button" class="icon-btn topbar-quiet" id="trailBellBtn" title="Agent trail" aria-label="Agent trail">
-          <i class="ti ti-history" aria-hidden="true"></i>
-          <span class="dot" id="trailDot" style="display:none;"></span>
-        </button>
-        <div class="notif-anchor">
-          <button type="button" class="icon-btn" id="notificationBellBtn" title="Notifications" aria-label="Notifications" aria-expanded="false" aria-controls="notifDropdown">
-            <i class="ti ti-bell" aria-hidden="true"></i>
-            <span class="notification-count" id="notificationDot" aria-hidden="true" hidden></span>
-          </button>
-          <div class="notif-dropdown" id="notifDropdown"></div>
-        </div>
-        <div class="user-badge">
-          <button type="button" class="user-menu-btn" id="userMenuBtn" aria-expanded="false" aria-controls="userMenuPop" title="Your account">
-            <span class="avatar-circle" aria-hidden="true">…</span>
-            <span class="meta"><span class="who">&nbsp;</span><span class="role">&nbsp;</span></span>
-            <i class="ti ti-chevron-down chev" aria-hidden="true"></i>
-          </button>
-          <div class="user-menu-pop" id="userMenuPop" role="menu" aria-label="Your account">
-            <div class="user-menu-head"><span class="menu-name" id="userMenuName">&nbsp;</span><span class="sub" id="userMenuRole">&nbsp;</span></div>
-            <div class="work-view-options" id="workViewOptions" role="group" aria-label="Work view" hidden></div>
-            <a class="user-menu-item" role="menuitem" href="#/settings" id="settingsBtn"><i class="ti ti-settings" aria-hidden="true"></i>My settings</a>
-            <a class="user-menu-item" role="menuitem" href="#/help"><i class="ti ti-help" aria-hidden="true"></i>Help</a>
-            <button type="button" class="user-menu-item" role="menuitem" id="themeBtn"></button>
-            <a class="user-menu-item" role="menuitem" id="adminLink" href="/admin/" style="display:none;"><i class="ti ti-shield-lock" aria-hidden="true"></i>Admin</a>
-            <div class="user-menu-sep"></div>
-            <button type="button" class="user-menu-item" role="menuitem" id="signOutBtn"><i class="ti ti-logout" aria-hidden="true"></i>Sign out</button>
-          </div>
-        </div>
-      </div>
-    </header>
 
     <div class="page">
-      <nav id="workTabs" class="tabs work-tabs" hidden></nav>
+      <nav id="workTabs" class="suite-crumbs" aria-label="Breadcrumb" hidden></nav>
       <main id="appContent" tabindex="-1"></main>
     </div>
   </div>

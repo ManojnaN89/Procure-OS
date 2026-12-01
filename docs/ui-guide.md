@@ -1,7 +1,7 @@
 # UI guide
 
-One look for the main app (`ui/`), the admin app (`frontend/`), the emails and the no-login pages: light, calm, one
-teal for commitments, violet only for the assistant, Geist served from `ui/vendor/geist`, 14 px text and nothing under 12. Build a new screen from the pieces below; do not add colours, fonts or one-off styles.
+The main app (`ui/`) uses the Enterprise suite direction: a shell bar, collapsible work areas, framed panels and
+compact tables. Use the tokens and components below. Geist is served from `ui/vendor/geist`.
 
 ## Stylesheets (`ui/css/`, loaded in this order)
 
@@ -19,10 +19,10 @@ teal for commitments, violet only for the assistant, Geist served from `ui/vendo
 ## Tokens
 
 - Colour roles: `--color-bg`, `--color-surface`, `--color-border`, `--color-text`, `--color-text-secondary`,
-  `--color-text-muted`, `--color-primary` (#0B5F6A), `--color-success | warning | danger` with `-soft` and `-text`.
+  `--color-text-muted`, `--color-primary` (#0F6F6B), `--color-success | warning | danger` with `-soft` and `-text`.
 - Document status, one tone each: `--status-{draft, waiting, approved, sent, received, held, paid, rejected}-{bg, fg, dot}`.
 - Type: `--font-sans` (system), `--text-xs` 11.5 to `--text-2xl` 24 px. Space: `--space-1` (4 px) to `--space-10`.
-  Radius `--radius-sm|md|lg|xl`, shadow `--shadow-sm|md|lg`, focus `--ring`.
+  Radius `--radius-sm|md|lg|xl`, shadow `--shadow-sm|md|lg`, focus `--ring`. Compact rows use `--row-h` (32 px).
 - The older names (`--surface`, `--accent`, `--accent-tint`, `--text-muted`, `--warning-text`, …) still work and map to
   these, so screens written with them get the new look.
 
@@ -50,6 +50,8 @@ says the figure is unavailable.
 
 ## Components
 
+The reusable Enterprise suite API is documented at the top of [ui-kit.js](../ui/js/ui-kit.js).
+
 | Need | Use |
 |---|---|
 | Page title, one-line description, actions on the right | `<div class="page-header page-header-row"><div><h1>…</h1><p>…</p></div><div class="page-actions">…</div></div>` |
@@ -67,6 +69,12 @@ says the figure is unavailable.
 | Home screen work | `.start-here`, `.todo-group` > `.todo-head` + `a.todo-row` (`.sub`, `.go`) |
 | A status in the new vocabulary | `UI.pill(text, "draft" \| "waiting" \| "done" \| "blocked" \| "info" \| "ai")` |
 | A key figure, a card | `UI.kpi({label, value, sub, href})`, `UI.card({title, sub, body, actions, foot})` |
+| A row of linked figures | `UI.kpiStrip(items, label)` with one item per work queue |
+| Instant filters | `UI.filterSelect({label, name, options, value})` or `UI.periodSelect(options, value)` inside a form, then `UI.bindFilters(form, {panel, onChange})` |
+| A worklist or report | `UI.dataTable(options)` followed by `UI.bindTable(root, callbacks)`. Pass raw values for sorting and use server permission flags for selectable rows and actions. |
+| A record preview and an object page | `UI.sidePanel(options)` with `UI.bindPanel(panel, options)`, and `UI.objectHeader(options)` |
+| Evidence and activity | `UI.whyDrawer(html)` with `UI.bindWhy(root)`, and `UI.timeline(items)` |
+| Form sections and validation | `UI.formSection(title, body)`, `UI.formActions(options)`, and `UI.fieldError(input, message)` |
 | Where a case is | `UI.stageStrip({stages: [{name, meta, state, href}], note})` |
 | The rule behind a calculated figure | `UI.why({title, rule, rows, note})` — the rule and its version, never a confidence percentage |
 | One AI suggestion (never applied by itself) | `UI.aiCard({title, text, evidence, acceptId, dismissId})`, then wire the two buttons |
@@ -74,6 +82,29 @@ says the figure is unavailable.
 | The side panel of a record | `UI.tracePanel({title, rows})` |
 | A page with several jobs | `UI.tabs(id, [{key, label, count, hot, html}], active)`: the first tab is the job the person came for; an empty tab is left out; every panel stays in the page, so ids and wiring do not change. `UI.showTabOf(el)` opens the tab an element sits in |
 | Nothing / loading / broken | `UI.emptyState({title, text, actions})`, `UI.loadingState()`, `UI.errorState({title, text})` |
+
+### Instant filters
+
+Place controls outside the results panel and bind them once. Selects and chips apply on change. Dates apply on change or
+blur once the range is valid. Search applies after 300 ms. Filter bars have no Apply button.
+
+```js
+UI.bindFilters(form, {
+  panel: results,
+  read: () => UI.readFilterRange(form, { display: true }),
+  onChange: async (values, { isCurrent }) => {
+    Router.rememberFilters(values);
+    const data = await load(values);
+    if (isCurrent()) results.innerHTML = render(data);
+  },
+});
+```
+
+Omit `read` for ordinary named controls. For text dates, use `data-filter-date` and `UI.filterDateText(iso)`.
+`UI.bindFilters` skips unchanged values and dims the results while a request is pending.
+`Router.rememberFilters` updates the hash without navigating. Pass `null` to remove a parameter.
+Use `UI.bindFilterChips(root, onChange)` for `UI.filterChips` and `UI.bindSearch(input, onChange)` for standalone search.
+For a saved view that sets controls in code, call the binding's `sync()` after setting the values.
 | A section a role cannot use | keep the heading and add one `cell-muted` line naming who it is for (never drop the section) |
 
 ## A new screen, step by step

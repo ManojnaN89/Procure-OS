@@ -143,7 +143,9 @@ const AutopilotUI = (() => {
     if (!after) return;
     const panel = document.createElement("div");
     panel.className = "dash-slot ap-dashboard";
-    after.after(panel);
+    const slot = host.querySelector("[data-buyer-autopilot]");
+    if (slot) slot.appendChild(panel);
+    else after.after(panel);
     const path = "/api/autopilot/dashboard" + (plant ? "?" + new URLSearchParams({ plant }) : "");
     const report = "#/automated-report" + (plant ? "?" + new URLSearchParams({ plant }) : "");
     const link = `<a class="dash-text-link" href="${esc(report)}">Automated Purchasing Report</a>`;

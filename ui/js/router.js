@@ -62,6 +62,22 @@ const Router = {
     else window.location.hash = hash;
   },
 
+  rememberFilters(values) {
+    const [path, search] = window.location.hash.split("?");
+    const query = new URLSearchParams(search);
+    for (const [key, value] of Object.entries(values)) {
+      if (value == null) {
+        query.delete(key);
+        if (this.context?.params) delete this.context.params[key];
+      } else {
+        query.set(key, value);
+        if (this.context?.params) this.context.params[key] = String(value);
+      }
+    }
+    const hash = `${path || "#/dashboard"}${query.size ? `?${query}` : ""}`;
+    if (hash !== window.location.hash) window.history.replaceState(window.history.state, "", hash);
+  },
+
   resolve(hash) {
     const [path, query] = (hash.replace(/^#\//, "") || "dashboard").split("?");
     const [key, part, record] = path.split("/");

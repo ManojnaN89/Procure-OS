@@ -222,13 +222,12 @@
   }
 
   const buyerTiles = [
-    { key: "auto", queue: "attention", label: "Needs Attention", symbol: "attention" },
-    { key: "source", queue: "requisitions", label: "To Source", symbol: "source", info: "Includes approved requisitions, open RFQ lines and low-stock items." },
-    { key: "quote", queue: "drafts", label: "Quotes to Check", symbol: "quotes" },
-    { key: "follow", queue: "orders", label: "Orders to Follow Up", symbol: "orders" },
+    { queue: "attention", label: "Needs attention", tone: "danger" },
+    { queue: "requisitions", label: "To source" },
+    { queue: "drafts", label: "Quotes to check" },
+    { queue: "orders", label: "Orders to follow up" },
   ];
   const workFilters = [["all", "All"], ["attention", "Attention"], ["drafts", "Quotes"], ["orders", "Orders"]];
-  const buyerGrid = [...buyerTiles.map(({ key }) => [key, 3]), ["work", 12], ["reasons", 6], ["risk", 6], ["requisitions", 12]];
 
   function daysFrom(today, date) {
     return date ? (Date.parse(date) - Date.parse(today)) / 86400000 : null;
@@ -261,54 +260,51 @@
     return work;
   }
 
-  function buyerHistory(ctx, lists) {
-    if (!ctx.me?.tenant || ctx.me.user_id == null) return {};
-    const key = "procureos_buy_counts:" + JSON.stringify([ctx.me.tenant, ctx.me.user_id, ctx.plant, [...ctx.locations].sort()]);
-    const weekAgo = shift(ctx.today, -7);
-    const counts = Object.fromEntries(buyerTiles.filter(({ queue }) => !lists[queue].error)
-      .map(({ key, queue }) => [key, lists[queue].rows.length]));
-    let days = {};
-    try {
-      const saved = JSON.parse(localStorage.getItem(key) || "{}") || {};
-      days = Object.fromEntries(Object.entries(saved).filter(([date]) => date >= weekAgo && date <= ctx.today));
-      days[ctx.today] = { ...days[ctx.today], ...counts };
-      localStorage.setItem(key, JSON.stringify(days));
-    } catch { /* These comparisons are optional when browser storage is blocked. */ }
-    return Object.fromEntries(Object.entries(counts).map(([key, count]) => {
-      const history = Array.from({ length: 7 }, (_, index) => days[shift(ctx.today, index - 6)]?.[key] ?? null);
-      const prior = days[weekAgo]?.[key];
-      const delta = Number.isFinite(prior) ? count - prior : null;
-      return [key, { history, change: { delta, tone: delta > 0 ? "danger" : delta < 0 ? "success" : "neutral" } }];
-    }));
-  }
-
   function buyerHeader(ctx) {
     const jobs = typeof WorkViews !== "undefined" ? WorkViews.keys() : [];
-    const select = (label, name, choices, value) => `<label>${label}<select name="${name}">${choices.map(([key, text]) =>
-      `<option value="${esc(key)}"${String(key) === String(value) ? " selected" : ""}>${esc(text)}</option>`).join("")}</select></label>`;
+    const select = (label, name, options, value) => UI.filterSelect({ label, name, options, value });
     const plant = ctx.locations.length > 1 ? select("Plant", "plant",
       [["", "All assigned plants"], ...ctx.locations.map((location) => [location, location])], ctx.plant) :
       ctx.plant ? `<span class="dash-context">${esc(ctx.plant)}</span>` : "";
     const job = jobs.length > 1 ? select("Work view", "workView", jobs.map((key) => [key, WorkViews.label(key)]), ctx.role) : "";
-    return `<header class="dash-header"><h1>${roles.buyer.title}</h1>
-      <form class="dash-header-form" data-buyer-filters>${plant}${job}${select("Period", "period", Object.entries(periods), ctx.period)}
-      <button type="submit" class="dash-button">Apply</button></form></header>`;
+    return `<header class="dash-header page-header"><div><h1>${roles.buyer.title}</h1><time class="cell-muted">${DashKit.date(ctx.today)}</time></div>
+      <form class="dash-header-form" data-dashboard-filters>${plant}${job}${UI.periodSelect(Object.entries(periods), ctx.period)}</form></header>`;
   }
 
   function buyerWorkMarkup(ctx, work, active) {
-    return DashKit.workList({ ...work[active], limit: 8, viewAllHref: drill(ctx, "work", { work: active }),
-      empty: "No work in this queue." });
+    const { rows, error } = work[active];
+    if (error && !rows.length) return DashKit.workList({ rows, error });
+    return (error ? '<div class="suite-list-foot" role="status">Partial results</div>' : "") +
+      UI.dataTable({
+        label: "Needs you now", empty: "No work in this queue", minWidth: 610,
+        columns: [
+          { key: "document", label: "Document" }, { key: "status", label: "Status" },
+          { key: "due", label: "Due / cutoff", width: 140 }, { key: "actions", label: "", sort: false, width: 128 },
+        ],
+        rows: rows.slice(0, 15).map((row) => {
+          const tone = { danger: "blocked", warning: "waiting", success: "done", info: "info" }[row.tone];
+          return {
+            key: row.id, values: { due: row.actionDue || row.due || "" },
+            cells: {
+              document: `${UI.tableText(row.item || row.record, row.item ? "suite-item-title" : "suite-item-title doc-no")}${row.item ? UI.tableText(row.record, "cell-muted doc-no") : ""}`,
+              status: `${row.badge ? UI.statusChip(row.badge, tone) : ""}${row.reason ? UI.tableText(row.reason, "cell-muted") : ""}`,
+              due: `<span class="nowrap${row.timeTone === "danger" ? " u-danger" : ""}" title="${esc(row.timeTitle)}">${esc(row.time)}</span>`,
+              actions: row.href ? link(row.href, row.action || "Review", "dash-text-link") : "",
+            },
+          };
+        }),
+      }) + (rows.length ? `<div class="suite-list-foot">${link(drill(ctx, "work", { work: active }), `View all (${rows.length})`, "dash-text-link")}</div>` : "");
   }
 
   function buyerCards(ctx, { lists, deliveries }, work, active) {
-    const history = buyerHistory(ctx, lists);
-    const cards = Object.fromEntries(buyerTiles.map(({ key, queue, ...tile }, index) => {
+    const cards = {};
+    cards.kpi = UI.kpiStrip(buyerTiles.map(({ queue, ...tile }) => {
       const { rows, error } = lists[queue];
-      return [key, DashKit.tile({ ...tile, ...history[key], tint: index + 1, href: drill(ctx, queue),
-        value: rows.length || (error ? null : 0), status: error ? (rows.length ? "Partial results" : "Unable to load") : "" })];
-    }));
-    cards.work = DashKit.section({ title: "Needs you now", emphasis: true,
-      controls: DashKit.filters({ label: "Filter work", items: workFilters.map(([key, label]) => ({
+      return { ...tile, href: drill(ctx, queue), value: rows.length || (error ? "—" : 0),
+        sub: error ? (rows.length ? "Partial results" : "Unavailable") : "" };
+    }), "Purchasing queues");
+    cards.work = UI.card({ title: "Needs you now", cls: "suite-buyer-work",
+      actions: UI.filterChips({ label: "Filter work", items: workFilters.map(([key, label]) => ({
         key, label, count: work[key].rows.length, active: active === key,
       })) }),
       body: `<div data-buyer-work aria-live="polite">${buyerWorkMarkup(ctx, work, active)}</div>` });
@@ -320,8 +316,7 @@
     const dueTones = ["danger", "warning", "success", "neutral"];
     const dates = lists.orders.error && !deliveries.length ? [] : dateSeries(ctx, deliveries, "orders", (row) => row.due)
       .map((point, index) => ({ ...point, tone: dueTones[index] }));
-    cards.risk = DashKit.chart({ title: "Open Deliveries by Due Date", info: "Uses each order’s earliest outstanding delivery date.",
-      orientation: "column", points: dates, axis: "Open orders", error: lists.orders.error });
+    cards.risk = DashKit.chart({ title: "Open deliveries by due date", points: dates, axis: "Open orders", error: lists.orders.error });
     cards.requisitions = DashKit.section({ title: labels.requisitions,
       body: DashKit.workList({ ...lists.requisitions, rows: lists.requisitions.rows.map((row) => buyerRow(ctx, row)),
         limit: 5, viewAllHref: drill(ctx, "requisitions"), empty: "No requisitions or stock need sourcing." }) });
@@ -338,48 +333,79 @@
       body: DashKit.workList({ rows: rows.map((row) => buyerRow(ctx, row)), error: list?.error }) });
   }
 
-  async function renderBuyer(host, ctx, place) {
+  function bindDashboardFilters(host, ctx, grid, update, place) {
+    UI.bindFilters(host.querySelector("[data-dashboard-filters]"), {
+      panel: grid,
+      onChange: (fields, refresh) => {
+        if (fields.workView && fields.workView !== ctx.role) {
+          WorkViews.select(fields.workView);
+          ctx.openRoute("dashboard", { period: fields.period });
+          return;
+        }
+        const next = { period: fields.period, plant: fields.plant ?? ctx.plant };
+        Router.rememberFilters(next);
+        return update(host, { ...ctx, ...next, period: Number(next.period), params: { ...Router.context.params, ...next },
+          read: readOnce(ctx.api) }, place, refresh);
+      },
+    });
+  }
+
+  async function renderBuyer(host, ctx, place, refresh) {
     const { params } = ctx;
-    const slots = params.queue ? [["drill", 12]] : buyerGrid;
-    host.classList.add("dash-kit");
-    host.innerHTML = buyerHeader(ctx) + '<div class="dash-grid" data-buy-grid>' + slots.map(([key, span]) =>
-      `<div class="dash-slot" data-dash-span="${span}" data-buy-cell="${key}" style="--dash-span:${span}">${UI.loadingState(2)}</div>`).join("") + "</div>";
+    const slot = (key) => `<div data-buy-cell="${key}">${UI.skeletonRows(2)}</div>`;
+    host.classList.add("dash-kit", "suite-buyer");
+    if (!refresh) host.innerHTML = buyerHeader(ctx) + `<div class="suite-buyer-grid" data-buy-grid>${params.queue ? slot("drill") :
+      `${slot("kpi")}<div class="suite-buyer-columns">${slot("work")}<div class="suite-buyer-side"><div data-buyer-autopilot></div>${slot("risk")}</div></div>
+        <div class="suite-buyer-related">${slot("requisitions")}${slot("reasons")}</div>`}</div>`;
     const grid = host.querySelector("[data-buy-grid]");
+    const token = grid.dashboardRun = {};
+    const current = () => grid.isConnected && grid.dashboardRun === token && refresh?.isCurrent() !== false;
     let active = workFilters.some(([key]) => key === params.work) ? params.work : "all";
-    const form = host.querySelector("[data-buyer-filters]");
-    form.onsubmit = (event) => {
-      event.preventDefault();
-      const fields = Object.fromEntries(new FormData(form));
-      if (fields.workView && fields.workView !== ctx.role) {
-        WorkViews.select(fields.workView);
-        ctx.openRoute("dashboard", { period: fields.period });
-      } else ctx.openRoute("dashboard", { queue: params.queue, filter: params.filter, work: active,
-        period: fields.period, plant: fields.plant ?? ctx.plant });
-    };
+    if (!refresh) {
+      bindDashboardFilters(host, ctx, grid, renderBuyer, place);
+    }
     try {
       const model = await buyerModel(ctx);
-      if (!grid.isConnected) return;
+      if (!current()) return;
+      const latestWork = Router.context.params.work;
+      if (workFilters.some(([key]) => key === latestWork)) active = latestWork;
       const work = buyerWork(ctx, model.lists);
       const cards = params.queue ? { drill: buyerDrill(ctx, model.lists, work, active) } : buyerCards(ctx, model, work, active);
       grid.querySelectorAll("[data-buy-cell]").forEach((cell) => { cell.innerHTML = cards[cell.dataset.buyCell]; });
+      if (!params.queue) {
+        const { requisitions, drafts } = model.lists;
+        Nav.setCounts("purchasing-workbench", {
+          requisitions: requisitions.error ? null : requisitions.rows.length,
+          rfqs: drafts.error ? null : drafts.rows.length,
+        });
+      }
+      const bindWork = () => {
+        const list = grid.querySelector("[data-buyer-work]");
+        if (list?.querySelector("[data-suite-table]")) UI.bindTable(list);
+      };
+      bindWork();
+      UI.bindFilterChips(grid, (key) => {
+        active = key;
+        Router.rememberFilters({ work: key });
+        grid.querySelector("[data-buyer-work]").innerHTML = buyerWorkMarkup(ctx, work, active);
+        bindWork();
+      });
+      if (!params.queue && grid.autopilotPlant !== ctx.plant) {
+        grid.autopilotPlant = ctx.plant;
+        grid.querySelector("[data-buyer-autopilot]")?.replaceChildren();
+        AutopilotUI.mountDashboard(host, { role: ctx.role, plant: ctx.plant });
+      }
       host.onclick = (event) => {
-        const filter = event.target.closest("[data-dash-filter]");
-        if (filter) {
-          active = filter.dataset.dashFilter;
-          grid.querySelectorAll("[data-dash-filter]").forEach((button) =>
-            button.setAttribute("aria-pressed", String(button === filter)));
-          grid.querySelector("[data-buyer-work]").innerHTML = buyerWorkMarkup(ctx, work, active);
-          return;
-        }
         const anchor = event.target.closest('a[href^="#/"]') || event.target.closest("[data-dash-row]")?.querySelector("a");
         if (!anchor || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
         event.preventDefault();
         scrollPositions.set(place, window.scrollY);
         open(ctx, anchor.getAttribute("href"));
       };
-      if (scrollPositions.has(place)) window.scrollTo(0, scrollPositions.get(place));
+      if (!refresh && scrollPositions.has(place)) window.scrollTo(0, scrollPositions.get(place));
     } catch (error) {
-      if (grid.isConnected) grid.innerHTML = '<div class="dash-slot">' + (error?.status === 403
+      if (refresh && current()) throw error;
+      if (current()) grid.innerHTML = '<div class="dash-slot">' + (error?.status === 403
         ? UI.noAccess({ what: "this dashboard", error }) : loadError()) + "</div>";
     }
   }
@@ -637,8 +663,7 @@
 
   function approverHeader(ctx, role) {
     const jobs = WorkViews.keys();
-    const select = (label, name, values, selected) => `<label>${label}<select name="${name}">${values.map(([key, text]) =>
-      `<option value="${esc(key)}"${String(key) === String(selected) ? " selected" : ""}>${esc(text)}</option>`).join("")}</select></label>`;
+    const select = (label, name, options, value) => UI.filterSelect({ label, name, options, value });
     const plant = ctx.locations.length > 1 ? select("Plant", "plant",
       [["", "All assigned plants"], ...ctx.locations.map((location) => [location, location])], ctx.plant) :
       ctx.plant ? `<span class="dash-context">${esc(ctx.plant)}</span>` : "";
@@ -646,8 +671,8 @@
     const overview = ctx.role === "purchase_manager" ? "" :
       link(linkTo("procurement-overview", { plant: ctx.plant }), "Procurement Overview", "dash-text-link");
     return `<header class="dash-header"><div><h1>${esc(role.title)}</h1>
-      ${overview}</div><form class="dash-header-form" data-approver-filters>${plant}${jobsField}
-      ${select("Period", "period", Object.entries(periods), ctx.period)}<button type="submit" class="dash-button">Apply</button></form></header>`;
+      ${overview}</div><form class="dash-header-form" data-dashboard-filters>${plant}${jobsField}
+      ${UI.periodSelect(Object.entries(periods), ctx.period)}</form></header>`;
   }
 
   function sortedWork(rows) {
@@ -671,41 +696,38 @@
       body: DashKit.workList({ ...list, rows, limit: full ? rows.length : 5, viewAllHref: full ? "" : drill(ctx, key) }) });
   }
 
-  async function renderApprover(host, ctx, place) {
+  async function renderApprover(host, ctx, place, refresh) {
     const { params } = ctx;
     const slot = (key, span, body) => `<div class="dash-slot" data-dash-span="${span}" data-buy-cell="${key}" style="--dash-span:${span}">${body}</div>`;
     host.classList.add("dash-kit");
     const skeleton = () => slot("loading", 3, UI.loadingState(1, "Loading decision count")) +
       slot("work", 12, DashKit.section({ title: "Needs You Now", body: UI.loadingState(5, "Loading decision rows") }));
-    host.innerHTML = approverHeader(ctx, roles[ctx.role]) + '<div class="dash-grid" data-buy-grid>' +
+    if (!refresh) host.innerHTML = approverHeader(ctx, roles[ctx.role]) + '<div class="dash-grid" data-buy-grid>' +
       (params.queue ? slot("loading", 12, UI.loadingState(5, "Loading decision rows")) : skeleton()) + "</div>";
     const grid = host.querySelector("[data-buy-grid]");
-    host.querySelector("[data-approver-filters]").onsubmit = (event) => {
-      event.preventDefault();
-      const fields = Object.fromEntries(new FormData(event.currentTarget));
-      if (fields.workView && fields.workView !== ctx.role) {
-        WorkViews.select(fields.workView);
-        ctx.openRoute("dashboard", { period: fields.period });
-      } else ctx.openRoute("dashboard", { queue: params.queue, filter: params.filter, plants: params.plants, work: params.work,
-        period: fields.period, plant: fields.plant ?? ctx.plant });
-    };
+    const token = grid.dashboardRun = {};
+    const current = () => grid.isConnected && grid.dashboardRun === token && refresh?.isCurrent() !== false;
+    if (!refresh) {
+      bindDashboardFilters(host, ctx, grid, renderApprover, place);
+      grid.autopilotPlant = ctx.plant;
+    }
     try {
       if (ctx.role === "director" && params.queue === "recent") {
         const recent = await recentDecisions(ctx);
-        if (grid.isConnected) grid.innerHTML = slot("recent", 12, approverList(ctx, "recent", recent, true));
+        if (current()) grid.innerHTML = slot("recent", 12, approverList(ctx, "recent", recent, true));
         return;
       }
       const model = await approverModel(ctx, (queue) => {
-        if (!grid.isConnected || params.queue) return;
+        if (!current() || params.queue || refresh) return;
         const tile = countFigure(ctx, "awaiting", queue.rows, "inbox", queue.error);
         grid.innerHTML = slot("awaiting", 3, DashKit.tile({ ...tile, symbol: "attention" })) +
           slot("work", 12, DashKit.section({ title: "Needs You Now", emphasis: true,
             body: DashKit.workList({ rows: queue.rows.map((row) => approvalRow(ctx, row)), limit: 8, error: queue.error,
               viewAllHref: drill(ctx, "inbox"), empty: "No decisions are waiting for you" }) }));
       });
-      if (!grid.isConnected) return;
+      if (!current()) return;
       const groups = [["all", "All", model.work], ...model.workGroups];
-      let active = groups.find(([key]) => key === params.work) || groups[0];
+      let active = groups.find(([key]) => key === (Router.context.params.work || params.work)) || groups[0];
       const full = params.queue === "work";
       const controls = DashKit.filters({ label: "Filter work", items: groups.map(([key, label, rows]) =>
         ({ key, label, count: rows.length, active: key === active[0] })) });
@@ -713,42 +735,50 @@
         controls: full ? link(drill(ctx, "", { work: active[0] }), "Back to dashboard", "dash-text-link") : controls,
         body: `<div data-approver-work aria-live="polite">${approverWork(ctx, model, active, full)}</div>` });
       const icons = ["attention", "quotes", "source", "orders"];
+      const autopilot = grid.querySelector(".ap-dashboard");
       grid.innerHTML = params.queue ? slot("drill", 12, full ? work() : approverList(ctx, params.queue, model.lists[params.queue], true)) :
         model.tiles.map(({ key, ...tile }, index) => slot(key, 3, DashKit.tile({ ...tile, tint: index + 1, symbol: icons[index] }))).join("") +
         slot("work", 12, work()) + model.charts.map((chart, index) => slot("chart-" + index, 6, chart)).join("") +
         model.support.map((key) => slot(key, 12, approverList(ctx, key, model.lists[key], false))).join("") +
         (ctx.role === "director" ? slot("recent", 12, DashKit.section({ title: labels.recent, body: "",
           controls: link(drill(ctx, "recent"), "View recent decisions", "dash-text-link") })) : "");
+      if (refresh && !params.queue) {
+        if (autopilot && grid.autopilotPlant === ctx.plant) grid.querySelector('[data-buy-cell="work"]')?.after(autopilot);
+        else AutopilotUI.mountDashboard(host, { role: ctx.role, plant: ctx.plant });
+        grid.autopilotPlant = ctx.plant;
+      }
+      UI.bindFilterChips(grid, (key) => {
+        active = groups.find(([name]) => name === key) || groups[0];
+        Router.rememberFilters({ work: key });
+        grid.querySelector("[data-approver-work]").innerHTML = approverWork(ctx, model, active, false);
+      });
       host.onclick = (event) => {
-        const filter = event.target.closest("[data-dash-filter]");
-        if (filter) {
-          active = groups.find(([key]) => key === filter.dataset.dashFilter) || groups[0];
-          grid.querySelectorAll("[data-dash-filter]").forEach((button) => button.setAttribute("aria-pressed", String(button === filter)));
-          grid.querySelector("[data-approver-work]").innerHTML = approverWork(ctx, model, active, false);
-          return;
-        }
         const anchor = event.target.closest('a[href^="#/"]') || event.target.closest("[data-dash-row]")?.querySelector("a");
         if (!anchor || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
         event.preventDefault();
         scrollPositions.set(place, window.scrollY);
         open(ctx, anchor.getAttribute("href"));
       };
-      if (scrollPositions.has(place)) window.scrollTo(0, scrollPositions.get(place));
+      if (!refresh && scrollPositions.has(place)) window.scrollTo(0, scrollPositions.get(place));
     } catch (error) {
-      if (grid.isConnected) grid.innerHTML = slot("error", 12, error?.status === 403
+      if (refresh && current()) throw error;
+      if (current()) grid.innerHTML = slot("error", 12, error?.status === 403
         ? UI.noAccess({ what: "this dashboard", error }) : loadError());
     }
+  }
+
+  function readOnce(api) {
+    const requests = new Map();
+    return (url) => {
+      if (!requests.has(url)) requests.set(url, api.getJSON(url));
+      return requests.get(url);
+    };
   }
 
   async function render(host, context) {
     const params = typeof Router !== "undefined" ? Router.context?.params || {} : {};
     const period = Object.hasOwn(periods, params.period) ? Number(params.period) : 7;
-    const requests = new Map();
-    const read = (url) => {
-      if (!requests.has(url)) requests.set(url, context.api.getJSON(url));
-      return requests.get(url);
-    };
-    const ctx = { ...context, params, period, read, today: businessToday() };
+    const ctx = { ...context, params, period, read: readOnce(context.api), today: businessToday() };
     Object.assign(ctx, activeLocations(ctx));
     const role = roles[ctx.role];
     const place = [ctx.me?.tenant, ctx.me?.user_id, ctx.role, ctx.plant, ctx.period, params.queue || "", params.filter || "", params.plants || ""].join("|");

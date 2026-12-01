@@ -13,7 +13,7 @@ const Dashboard = {
       api: API, me: Auth.me, role,
       openRoute: (route, params) => Router.go(route, params),
     });
-    if (host.isConnected) AutopilotUI.mountDashboard(host, { role, plant: Router.context?.params?.plant });
+    if (host.isConnected && role !== "buyer") AutopilotUI.mountDashboard(host, { role, plant: Router.context?.params?.plant });
   },
 
   // The control tower's headline figures. Kept for ControlTowerView, which draws them as its own KPI row.

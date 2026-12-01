@@ -22,6 +22,33 @@
  *   UI.enhanceTables(root)      right-aligns columns of amounts and quantities, and labels cells for the phone layout
  *   Theme.init()                light and dark, remembered per browser
  *   ListSearch.attach(route)    a search box over a list page's table (called by the router)
+ * Enterprise suite components
+ *   UI.kpiStrip(items, label)   an array of UI.kpi options, rendered as one count strip
+ *   UI.dataTable({label, columns, rows, minWidth, select, open, empty, emptyActions})
+ *     Columns: {key, label, numeric?, sort?, width?}. Widths are pixels. One column can take the remaining space.
+ *     Rows: {key, cells, values?, selectable?, selected?}.
+ *     cells are escaped HTML by column key. values are raw sort keys, especially for money and dates.
+ *     UI.tableText(text, className) keeps long text on one line with the original text in a tooltip.
+ *     select adds checkboxes. open supports row clicks. UI.recordButton(label, secondary) provides keyboard access.
+ *   UI.bindTable(root, {onOpen, onSelection}) → {selected(), select(key), search(query), refresh()}
+ *     root contains one dataTable. Callbacks get a row key and opener, or an array of checked keys.
+ *   UI.bulkBar({actions})       selection count and caller-owned action buttons in one bar
+ *   UI.statusChip(text, tone)   a text status from the shared status palette
+ *   UI.filterSelect({label, name, options, value}), UI.periodSelect(options, value)
+ *   UI.bindFilters(form, {panel, read, onChange}) applies immediately and dims panel until async work settles.
+ *     read defaults to FormData. Return null when invalid. onChange(values, {isCurrent}) ignores stale responses.
+ *   UI.readFilterRange(form, {start, end, display}) validates dates and returns ISO values.
+ *   UI.filterChips({label, items}) and UI.bindFilterChips(root, onChange) apply a new chip immediately.
+ *   UI.bindSearch(input, onChange) waits 300 ms and returns {apply, sync, cancel}.
+ *   UI.sidePanel({id, title, number, status, facets, href, tabs, active, body, footer, modal})
+ *     UI.bindPanel(panel, {opener, onClose, focus}) mounts it and returns a close function. modal uses a native dialog.
+ *   UI.objectHeader({title, number, status, facets, actions})  document title and key facts.
+ *     facets are [label, escaped HTML] pairs. status, actions, body and footer are escaped HTML.
+ *   UI.timeline(items)         items: [{title, date?, detail?}], in the caller's order
+ *   UI.whyDrawer(evidence) and UI.bindWhy(root)  a Why button and a modal evidence drawer
+ *   UI.formSection(title, body) and UI.formActions({primary, secondary})
+ *   UI.fieldError(input, message)  set or clear inline validation for an input, including aria-invalid
+ *   UI.emptyState, UI.skeletonRows(rows, label), UI.toast, UI.tooltip(text)
  * Every table drawn into the page is enhanced, so new screens get it without doing anything.
  */
 const UI = {
@@ -135,6 +162,379 @@ const UI = {
       <div class="kpi-value">${escapeHtml(value)}</div>
       ${sub ? `<div class="kpi-sub">${escapeHtml(sub)}</div>` : ""}
     </${tag}>`;
+  },
+
+  kpiStrip(items, label = "Key figures") {
+    return `<section class="suite-kpi-strip" aria-label="${escapeHtml(label)}">${items.map((item) => this.kpi(item)).join("")}</section>`;
+  },
+
+  statusChip(text, tone = "draft") {
+    const tones = ["draft", "waiting", "approved", "sent", "received", "held", "paid", "rejected"];
+    const status = { done: "approved", blocked: "rejected", info: "sent" }[tone] || tone;
+    return this.pill(text, tones.includes(status) ? status : "draft", { dot: false });
+  },
+
+  filterChips({ label, items }) {
+    const esc = escapeHtml;
+    return `<div class="suite-filters" role="group" aria-label="${esc(label)}">${items.map(({ key, label, count, active }) =>
+      `<button type="button" data-filter-key="${esc(key)}" aria-pressed="${Boolean(active)}">${esc(label)}
+        ${count == null ? "" : `<span>${esc(count)}</span>`}</button>`).join("")}</div>`;
+  },
+
+  filterSelect({ label, name, options, value }) {
+    const esc = escapeHtml;
+    return `<label>${esc(label)}<select name="${esc(name)}">${options.map(([key, text]) =>
+      `<option value="${esc(key)}"${String(key) === String(value) ? " selected" : ""}>${esc(text)}</option>`).join("")}</select></label>`;
+  },
+
+  periodSelect(options, value) {
+    return this.filterSelect({ label: "Period", name: "period", options, value });
+  },
+
+  bindFilters(root, { panel, read = () => root.checkValidity() ? Object.fromEntries(new FormData(root)) : null, onChange }) {
+    const signature = (values) => values == null ? null : JSON.stringify(Object.entries(values).sort(([a], [b]) => a.localeCompare(b)));
+    let last = signature(read());
+    let timer;
+    const area = panel || root;
+    const runs = this.filterRuns ||= new WeakMap();
+    const cancel = () => clearTimeout(timer);
+    const apply = async (event) => {
+      cancel();
+      if (!root.isConnected) return;
+      const values = read();
+      const key = signature(values);
+      if (key == null || key === last) return;
+      last = key;
+      const token = {};
+      runs.set(area, token);
+      const isCurrent = () => area.isConnected && runs.get(area) === token;
+      if (panel) {
+        panel.setAttribute("aria-busy", "true");
+        panel.setAttribute("data-filter-refresh", "");
+      }
+      try {
+        return await onChange(values, { isCurrent, field: event?.target });
+      } catch (error) {
+        if (isCurrent()) this.toast(error?.detail || "Filters could not refresh.", "error");
+      } finally {
+        if (panel && runs.get(area) === token) {
+          panel.removeAttribute("aria-busy");
+          panel.removeAttribute("data-filter-refresh");
+        }
+      }
+    };
+    root.addEventListener("change", (event) => {
+      if (!event.target.matches('input[type="search"]')) void apply(event);
+    });
+    root.addEventListener("focusout", (event) => {
+      if (event.target.matches('input[type="date"], [data-filter-date]')) void apply(event);
+    });
+    root.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter" || !event.target.matches("[data-filter-date]")) return;
+      event.preventDefault();
+      void apply(event);
+    });
+    root.addEventListener("input", (event) => {
+      if (!event.target.matches('input[type="search"]') || event.isComposing) return;
+      cancel();
+      timer = setTimeout(() => void apply(event), 300);
+    });
+    root.addEventListener("submit", (event) => { event.preventDefault(); void apply(event); });
+    return { apply, cancel, sync: () => { cancel(); last = signature(read()); } };
+  },
+
+  bindSearch(input, onChange) {
+    return this.bindFilters(input, {
+      read: () => ({ query: input.value.trim() }),
+      onChange: ({ query }, context) => onChange(query, context),
+    });
+  },
+
+  bindFilterChips(root, onChange) {
+    const bindings = this.filterChipBindings ||= new WeakMap();
+    bindings.get(root)?.abort();
+    const binding = new AbortController();
+    bindings.set(root, binding);
+    const selector = "[data-filter-key], [data-dash-filter]";
+    root.addEventListener("click", (event) => {
+      const button = event.target.closest(selector);
+      if (!button || !root.contains(button) || button.getAttribute("aria-pressed") === "true") return;
+      const group = button.closest('[role="group"]') || root;
+      group.querySelectorAll(selector).forEach((item) => item.setAttribute("aria-pressed", String(item === button)));
+      onChange(button.dataset.filterKey ?? button.dataset.dashFilter);
+    }, { signal: binding.signal });
+  },
+
+  filterDate(value) {
+    let iso = value.trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) {
+      const match = /^(\d{1,2})\s+([a-z]{3}|sept)\s+(\d{4})$/i.exec(iso);
+      if (!match) return "";
+      const [, day, name, year] = match;
+      const month = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"].indexOf(name.slice(0, 3).toLowerCase()) + 1;
+      if (!month) return "";
+      iso = `${year}-${String(month).padStart(2, "0")}-${day.padStart(2, "0")}`;
+    }
+    const date = new Date(iso + "T00:00:00Z");
+    return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === iso ? iso : "";
+  },
+
+  filterDateText(iso) {
+    return this.date(iso).replace(/\bSept\b/, "Sep");
+  },
+
+  readFilterRange(form, { start = "start", end = "end", display = false } = {}) {
+    const values = Object.fromEntries(new FormData(form));
+    const fields = [start, end].map((key) => form.elements.namedItem(key));
+    const parsed = fields.map((field) => this.filterDate(field.value));
+    fields.forEach((field, index) => {
+      const message = !parsed[index] ? "Use a date like 1 Dec 2026."
+        : field.validity.rangeOverflow ? "Choose a date on or before the latest available date."
+        : index === 1 && parsed[0] > parsed[1] ? "Choose an end date on or after the start date." : "";
+      this.fieldError(field, message);
+      if (display && parsed[index]) field.value = this.filterDateText(parsed[index]);
+    });
+    if (!parsed[0] || !parsed[1] || parsed[0] > parsed[1] || !form.checkValidity()) return null;
+    return { ...values, [start]: parsed[0], [end]: parsed[1] };
+  },
+
+  recordButton(label, secondary = "") {
+    return `<button class="suite-record" type="button" data-row-open>${this.tableText(label)}${secondary ? this.tableText(secondary, "doc-no") : ""}</button>`;
+  },
+
+  tableText(text, className = "") {
+    const value = escapeHtml(text);
+    return `<span class="suite-cell-text${className ? " " + escapeHtml(className) : ""}" title="${value}">${value}</span>`;
+  },
+
+  bulkBar({ actions = "" } = {}) {
+    return `<div class="suite-bulk"><span data-selection-count role="status">0 selected</span><div class="btn-row">${actions}</div></div>`;
+  },
+
+  dataTable({ label, columns, rows, minWidth, select = false, open = false, empty = "No records", emptyActions = "" }) {
+    const esc = escapeHtml;
+    const check = (attrs) => `<label class="suite-check"><input type="checkbox" ${attrs}></label>`;
+    const hasWidths = columns.some(({ width, key }) => Number.isFinite(width) || key === "actions");
+    const colgroup = hasWidths ? `<colgroup>${select ? '<col class="suite-select-col">' : ""}${columns.map(({ key, width }) => {
+      const style = Number.isFinite(width) && width > 0 ? ` style="width:${width}px"` : "";
+      return `<col${key === "actions" ? ' class="suite-actions-col"' : ""}${style}>`;
+    }).join("")}</colgroup>` : "";
+    const sortable = columns.filter((column) => column.sort !== false);
+    const phone = sortable.length || select ? `<div class="suite-table-mobile">
+      ${select ? `<label class="suite-mobile-select"><input type="checkbox" data-check-all> Select visible</label>` : ""}
+      ${sortable.length ? `<label>Sort by <select data-mobile-sort><option value="">Default</option>
+        ${sortable.map((column) => `<option value="${esc(column.key)}">${esc(column.label)}</option>
+          <option value="-${esc(column.key)}">${esc(column.label)} (descending)</option>`).join("")}</select></label>` : ""}
+    </div>` : "";
+    return `<div class="suite-table-scroll">${phone}<table class="data-table suite-table${hasWidths ? " suite-table-fixed" : ""}" data-suite-table${open ? " data-open-rows" : ""}
+        role="table" aria-label="${esc(label)}"${Number.isFinite(minWidth) ? ` style="--suite-table-min:${minWidth}px"` : ""}>
+      ${colgroup}
+      <thead role="rowgroup"><tr role="row">${select ? `<th scope="col" role="columnheader" class="suite-select">${check('data-check-all aria-label="Select visible records"')}</th>` : ""}
+        ${columns.map(({ key, label, numeric, sort }) => `<th scope="col" role="columnheader" data-column="${esc(key)}" aria-label="${esc(label || "Actions")}"${numeric ? ' class="num"' : ""}>
+          ${sort === false ? esc(label) : `<button type="button" class="suite-sort" data-sort="${esc(key)}"${numeric ? " data-number" : ""}>${esc(label)}<i class="ti ti-selector" aria-hidden="true"></i></button>`}
+        </th>`).join("")}</tr></thead>
+      <tbody role="rowgroup">${rows.map((row) => `<tr role="row" data-row-key="${esc(row.key)}"${row.selected ? ' aria-current="true"' : ""}>
+        ${select ? `<td role="cell" class="suite-select">${row.selectable === false ? "" : check(`data-check-row aria-label="Select ${esc(row.key)}"`)}</td>` : ""}
+        ${columns.map(({ key, label, numeric }) => `<td role="cell" data-column="${esc(key)}" data-label="${esc(label)}"${numeric ? ' class="num"' : ""}
+          ${row.values?.[key] != null ? `data-value="${esc(row.values[key])}"` : ""}>${row.cells[key] ?? ""}</td>`).join("")}
+      </tr>`).join("")}</tbody>
+    </table><div data-table-empty${rows.length ? " hidden" : ""}>${this.emptyState({ title: empty, compact: true, actions: emptyActions })}</div></div>`;
+  },
+
+  compareValues(a, b, numeric) {
+    if (numeric) {
+      const parts = (v) => /^([−+-]?\s*₹?)(\d[\d,]*)(?:\.(\d+))?$/.exec(v);
+      const x = parts(a);
+      const y = parts(b);
+      if (x && y) {
+        const places = Math.max(x[3]?.length || 0, y[3]?.length || 0);
+        const exact = ([, sign, whole, fraction = ""]) =>
+          BigInt(whole.replaceAll(",", "") + fraction.padEnd(places, "0")) * (/^[-−]/.test(sign) ? -1n : 1n);
+        const first = exact(x);
+        const second = exact(y);
+        return first < second ? -1 : first > second ? 1 : 0;
+      }
+    }
+    return a.localeCompare(b, "en-IN", { sensitivity: "base", numeric: true });
+  },
+
+  bindTable(root, { onOpen, onSelection } = {}) {
+    const table = root.querySelector("[data-suite-table]");
+    const body = table.tBodies[0];
+    const rows = [...body.rows];
+    const masters = [...root.querySelectorAll("[data-check-all]")];
+    const mobileSort = root.querySelector("[data-mobile-sort]");
+    const visible = () => rows.filter((row) => !row.hidden);
+    const boxes = () => visible().map((row) => row.querySelector("[data-check-row]")).filter(Boolean);
+    const selected = () => boxes().filter((box) => box.checked).map((box) => box.closest("tr").dataset.rowKey);
+    const refresh = () => {
+      const keys = selected();
+      masters.forEach((master) => {
+        const count = boxes().length;
+        master.disabled = !count;
+        master.checked = count > 0 && keys.length === count;
+        master.indeterminate = keys.length > 0 && keys.length < count;
+      });
+      const counter = root.querySelector("[data-selection-count]");
+      if (counter) counter.textContent = `${keys.length} selected`;
+      root.querySelector("[data-table-empty]").hidden = Boolean(visible().length);
+      if (onSelection) onSelection(keys);
+    };
+    const select = (key) => rows.forEach((row) => {
+      if (row.dataset.rowKey === key) row.setAttribute("aria-current", "true");
+      else row.removeAttribute("aria-current");
+      row.querySelector("[data-row-open]")?.setAttribute("aria-expanded", String(row.dataset.rowKey === key));
+    });
+    const search = (query) => {
+      const text = query.trim().toLowerCase();
+      rows.forEach((row) => { row.hidden = !row.textContent.toLowerCase().includes(text); });
+      refresh();
+    };
+    root.addEventListener("change", (event) => {
+      if (masters.includes(event.target)) boxes().forEach((box) => { box.checked = event.target.checked; });
+      if (event.target.matches("[data-check-all], [data-check-row]")) refresh();
+    });
+    const sortRows = (control, ascending) => {
+      table.querySelector("[aria-sort]")?.removeAttribute("aria-sort");
+      if (!control) { body.append(...rows); return; }
+      const head = control.closest("th");
+      head.setAttribute("aria-sort", ascending ? "ascending" : "descending");
+      const value = (row) => {
+        const cell = row.cells[head.cellIndex];
+        return cell.dataset.value ?? cell.textContent.trim();
+      };
+      body.append(...[...rows].sort((a, b) => this.compareValues(value(a), value(b), control.hasAttribute("data-number")) * (ascending ? 1 : -1)));
+    };
+    if (mobileSort) mobileSort.onchange = () => {
+      const ascending = !mobileSort.value.startsWith("-");
+      const key = ascending ? mobileSort.value : mobileSort.value.slice(1);
+      sortRows([...table.querySelectorAll("[data-sort]")].find((control) => control.dataset.sort === key), ascending);
+    };
+    table.addEventListener("click", (event) => {
+      const sort = event.target.closest("[data-sort]");
+      if (sort) {
+        const head = sort.closest("th");
+        const ascending = head.getAttribute("aria-sort") !== "ascending";
+        sortRows(sort, ascending);
+        if (mobileSort) mobileSort.value = `${ascending ? "" : "-"}${sort.dataset.sort}`;
+        return;
+      }
+      const row = event.target.closest("[data-row-key]");
+      const trigger = event.target.closest("[data-row-open]");
+      if (row && onOpen && (trigger || table.hasAttribute("data-open-rows")
+        && !event.target.closest("a, button, input, select, textarea, label, summary"))) {
+        onOpen(row.dataset.rowKey, trigger || row.querySelector("[data-row-open]"));
+      }
+    });
+    refresh();
+    return { selected, select, search, refresh };
+  },
+
+  facets(pairs = []) {
+    const visible = pairs.filter(([, value]) => value != null && value !== "");
+    return visible.length ? `<dl class="suite-facets">${visible.map(([label, value]) =>
+      `<div><dt>${escapeHtml(label)}</dt><dd>${value}</dd></div>`).join("")}</dl>` : "";
+  },
+
+  objectHeader({ title, number = "", status = "", facets = [], actions = "" }) {
+    const esc = escapeHtml;
+    return `<section class="suite-object card"><div class="page-header page-header-row">
+      <div><div class="suite-heading"><h1>${esc(title)}</h1>${status}</div>
+        ${number ? `<div class="doc-no cell-muted">${esc(number)}</div>` : ""}</div>
+      ${actions ? `<div class="page-actions">${actions}</div>` : ""}</div>${this.facets(facets)}</section>`;
+  },
+
+  sidePanel({ id, title, number = "", status = "", facets = [], href = "", tabs = [], active, body = "", footer = "", modal = false }) {
+    const esc = escapeHtml;
+    const tag = modal ? "dialog" : "aside";
+    return `<${tag} class="suite-side${modal ? " suite-side-modal" : ""}" id="${esc(id)}" aria-labelledby="${esc(id)}-title">
+      <header class="suite-side-head"><div class="suite-side-tools">
+        ${href ? `<a href="${esc(href)}" class="btn btn-sm">Open in full page <i class="ti ti-external-link" aria-hidden="true"></i></a>` : ""}
+        <button class="icon-btn suite-side-close" data-close-panel type="button" aria-label="Close panel"><i class="ti ti-x" aria-hidden="true"></i></button></div>
+        <div class="suite-heading"><h2 id="${esc(id)}-title" tabindex="-1">${esc(title)}</h2>${status}</div>
+        ${number ? `<div class="doc-no cell-muted">${esc(number)}</div>` : ""}${this.facets(facets)}</header>
+      <div class="suite-side-body">${tabs.length ? this.tabs(id + "-tabs", tabs, active || tabs[0].key) : body}</div>
+      ${footer ? `<footer class="suite-side-foot">${footer}</footer>` : ""}
+    </${tag}>`;
+  },
+
+  bindPanel(panel, { opener, onClose, focus = true } = {}) {
+    const modal = panel.tagName === "DIALOG";
+    const close = () => {
+      if (onClose?.() === false) return;
+      if (modal && panel.open) panel.close();
+      panel.remove();
+      if (opener?.isConnected) opener.focus({ preventScroll: true });
+    };
+    panel.querySelector("[data-close-panel]").onclick = close;
+    panel.addEventListener(modal ? "cancel" : "keydown", (event) => {
+      if (modal || event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        close();
+      }
+    });
+    if (modal) panel.showModal();
+    if (focus && (modal || opener)) panel.querySelector("h2").focus({ preventScroll: true });
+    return close;
+  },
+
+  whyDrawer(evidence) {
+    return evidence ? `<span class="suite-why-trigger"><button type="button" class="btn btn-sm" data-open-why>Why</button><template>${evidence}</template></span>` : "";
+  },
+
+  bindWhy(root) {
+    root.querySelectorAll("[data-open-why]").forEach((opener) => {
+      opener.onclick = () => {
+        const host = root.closest("#appContent") || root;
+        if (host.querySelector("#suiteWhy")) return;
+        host.insertAdjacentHTML("beforeend", this.sidePanel({
+          id: "suiteWhy", title: "Why", body: opener.nextElementSibling.innerHTML, modal: true,
+        }));
+        this.bindPanel(host.querySelector("#suiteWhy"), { opener });
+      };
+    });
+  },
+
+  timeline(items) {
+    return `<ol class="suite-timeline">${items.map(({ title, date, detail }) =>
+      `<li><div><strong>${escapeHtml(title)}</strong>${detail ? `<div class="cell-muted">${escapeHtml(detail)}</div>` : ""}</div>
+        ${date ? `<time>${escapeHtml(this.date(date))}</time>` : ""}</li>`).join("")}</ol>`;
+  },
+
+  formSection(title, body) {
+    return `<section class="suite-form-section"><h3>${escapeHtml(title)}</h3>${body}</section>`;
+  },
+
+  formActions({ primary, secondary = "" }) {
+    return `<div class="suite-form-actions">${secondary}${primary}</div>`;
+  },
+
+  fieldError(input, message = "") {
+    const id = input.dataset.fieldError;
+    let error = id && document.getElementById(id);
+    if (!error && message) {
+      error = document.createElement("span");
+      error.id = `fieldError-${this.nextErrorId = (this.nextErrorId || 0) + 1}`;
+      error.className = "field-error suite-field-error";
+      error.setAttribute("aria-live", "polite");
+      input.after(error);
+      input.dataset.fieldError = error.id;
+      input.setAttribute("aria-describedby", [input.getAttribute("aria-describedby"), error.id].filter(Boolean).join(" "));
+    }
+    if (error) error.textContent = message;
+    if (message) input.setAttribute("aria-invalid", "true");
+    else input.removeAttribute("aria-invalid");
+  },
+
+  skeletonRows(rows, label) {
+    return `<div class="suite-skeleton">${this.loadingState(rows, label)}</div>`;
+  },
+
+  tooltip(text) {
+    const id = `suite-tooltip-${this.nextTooltipId = (this.nextTooltipId || 0) + 1}`;
+    return `<span class="suite-tooltip" tabindex="0" aria-label="More information" aria-describedby="${id}">
+      <i class="ti ti-info-circle" aria-hidden="true"></i><span id="${id}" role="tooltip">${escapeHtml(text)}</span></span>`;
   },
 
   /** A bordered surface with a header, a body and an optional footer. All parts are markup the caller escaped. */
@@ -450,8 +850,10 @@ const ListSearch = {
     const tabs = wrap.previousElementSibling && wrap.previousElementSibling.classList.contains("tabs") ? wrap.previousElementSibling : null;
     (tabs || wrap).before(bar);
     const input = bar.querySelector("input");
+    let query = Router.context?.params.search || "";
+    input.value = query;
     const apply = () => {
-      const words = input.value.trim().toLowerCase();
+      const words = query.toLowerCase();
       let shown = 0;
       const rows = wrap.querySelectorAll("tbody tr");
       rows.forEach((tr) => {
@@ -466,11 +868,16 @@ const ListSearch = {
           none.className = "table-search-empty";
           wrap.appendChild(none);
         }
-        none.textContent = `Nothing in this list matches "${input.value.trim()}".`;
+        none.textContent = `Nothing in this list matches "${query}".`;
       } else if (none) none.remove();
     };
-    input.addEventListener("input", apply);
-    new MutationObserver(() => { if (input.value) apply(); }).observe(wrap, { childList: true });
+    UI.bindSearch(input, (value) => {
+      query = value;
+      Router.rememberFilters({ search: query || null });
+      apply();
+    });
+    if (query) apply();
+    new MutationObserver(() => { if (query) apply(); }).observe(wrap, { childList: true });
   },
 };
 

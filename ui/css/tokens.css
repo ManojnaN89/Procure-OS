@@ -7,40 +7,40 @@
 @font-face { font-family: "Geist Mono"; font-style: normal; font-weight: 500; font-display: swap; src: url("../vendor/geist/geist-mono-latin-500-normal.woff2") format("woff2"); }
 
 /* Design tokens: the one place for colour, type, spacing, radius and shadow. See docs/ui-guide.md.
-   A quiet working look: Geist, a light side menu, white cards with hairline borders on a warm paper canvas, 14 px
-   text (nothing under 12), one teal for commitments, four status tones, violet only for the assistant. Light and dark. */
+   A quiet working look: Geist, a light side menu, white cards with hairline borders on a cool slate workspace, 14 px
+   text (nothing under 12), one teal for commitments, four status tones, teal for the shell assistant. Light and dark. */
 :root {
   color-scheme: light;
 
   /* ---------- Neutrals (cool slate) ---------- */
   --c-white: #FFFFFF;
-  --c-gray-25: #FBFBF9;
-  --c-gray-50: #F6F6F3;
-  --c-gray-100: #EFEFEB;
-  --c-gray-200: #E2E2DC;
-  --c-gray-300: #CFCFC7;
-  --c-gray-400: #8C9198;
-  --c-gray-500: #62686F;
-  --c-gray-600: #474C52;
-  --c-gray-700: #2F3338;
-  --c-gray-900: #1B1D1F;
+  --c-gray-25: #F7F9FB;
+  --c-gray-50: #F1F4F7;
+  --c-gray-100: #EDF2F5;
+  --c-gray-200: #D5DFE6;
+  --c-gray-300: #BDCBD5;
+  --c-gray-400: #8293A0;
+  --c-gray-500: #516374;
+  --c-gray-600: #405363;
+  --c-gray-700: #263A49;
+  --c-gray-900: #182733;
 
   /* ---------- Brand ---------- */
-  --c-brand: #0B5F6A;
-  --c-brand-hover: #094F58;
-  --c-brand-press: #073F47;
-  --c-brand-soft: #E2EFF0;
-  --c-brand-text: #0B5F6A;
+  --c-brand: #0F6F6B;
+  --c-brand-hover: #095B57;
+  --c-brand-press: #074946;
+  --c-brand-soft: #E5F3F1;
+  --c-brand-text: #0B625E;
 
   /* ---------- Roles of colour ---------- */
   --color-bg: var(--c-gray-50);           /* the canvas behind cards */
   --color-surface: var(--c-white);        /* cards, tables, the shell */
-  --color-surface-muted: #FBFBF9;         /* table headers, quiet blocks */
+  --color-surface-muted: #F7F9FB;         /* table headers, quiet blocks */
   --color-surface-sunken: var(--c-gray-100);
-  --color-hover: #F4F4F0;
+  --color-hover: #ECF3F6;
   --color-border: var(--c-gray-200);
   --color-border-strong: var(--c-gray-300);
-  --color-input-border: #7A8087;           /* the edge of a field: 3:1 on white (WCAG 1.4.11) */
+  --color-input-border: #798B99;           /* the edge of a field: 3:1 on white (WCAG 1.4.11) */
   --color-placeholder: var(--c-gray-500);  /* 4.5:1 on white */
   --color-text: var(--c-gray-900);
   --color-text-secondary: var(--c-gray-600);
@@ -52,7 +52,7 @@
   --color-primary-text: var(--c-brand-text);  /* brand-coloured text on a light or soft ground */
   --color-primary-soft: var(--c-brand-soft);
   --color-on-primary: #FFFFFF;
-  --color-focus: #0B5F6A;
+  --color-focus: #0F6F6B;
 
   --color-success: #1F7A44;  --color-success-soft: #E3F1E7;  --color-success-text: #1A6B3A;
   --color-warning: #B26B00;  --color-warning-soft: #FAEED3;  --color-warning-text: #855000;
@@ -60,11 +60,11 @@
   --color-info: #2F64A8;     --color-info-soft: #E4EDF8;     --color-info-text: #25508A;
 
   /* ---------- Document status (one tone per state, used by every badge and pill) ---------- */
-  --status-draft-bg: #ECECE7;    --status-draft-fg: #474C52;    --status-draft-dot: #7A8088;
+  --status-draft-bg: #ECECE7;    --status-draft-fg: #405363;    --status-draft-dot: #7A8088;
   --status-waiting-bg: #FAEED3;  --status-waiting-fg: #855000;  --status-waiting-dot: #B26B00;
   --status-approved-bg: #E3F1E7; --status-approved-fg: #1A6B3A; --status-approved-dot: #1F7A44;
   --status-sent-bg: #E4EDF8;     --status-sent-fg: #25508A;     --status-sent-dot: #2F64A8;
-  --status-received-bg: #E2EFF0; --status-received-fg: #0B5F6A; --status-received-dot: #0B5F6A;
+  --status-received-bg: #E5F3F1; --status-received-fg: #0F6F6B; --status-received-dot: #0F6F6B;
   --status-held-bg: #FBE9DC;     --status-held-fg: #93400F;     --status-held-dot: #C2571A;
   --status-paid-bg: #1A6B3A;     --status-paid-fg: #FFFFFF;     --status-paid-dot: #FFFFFF;
   --status-rejected-bg: #FAE5E2; --status-rejected-fg: #A1261E; --status-rejected-dot: #B8322A;
@@ -89,9 +89,9 @@
   --weight-medium: 500;
   --weight-semibold: 600;
   /* The named steps of the scale (DESIGN.md headline-xl down to label-sm) */
-  --type-h1: 22px;   --type-h1-line: 28px;
-  --type-h2: 16px;   --type-h2-line: 22px;
-  --type-h3: 14.5px; --type-h3-line: 20px;
+  --type-h1: 30px;   --type-h1-line: 36px;
+  --type-h2: 17px;   --type-h2-line: 23px;
+  --type-h3: 14px; --type-h3-line: 20px;
   --type-body: 14px; --type-body-line: 21px;
   --type-small: 12.5px; --type-small-line: 18px;
   --type-label: 12px; --type-label-line: 16px;
@@ -114,14 +114,14 @@
   --radius-lg: 8px;
   --radius-xl: 10px;
   --radius-pill: 999px;
-  --shadow-sm: none;
-  --shadow-md: none;
+  --shadow-sm: 0 1px 2px rgba(24, 39, 51, 0.07);
+  --shadow-md: 0 3px 10px rgba(24, 39, 51, 0.10);
   --shadow-lg: 0 12px 24px -4px rgba(15, 23, 42, 0.12), 0 4px 6px -2px rgba(15, 23, 42, 0.04);
-  --ring: 0 0 0 3px rgba(11, 95, 106, 0.28);
+  --ring: 0 0 0 3px rgba(15, 111, 107, 0.28);
 
   /* ---------- Density ---------- */
-  --row-h: 40px;          /* a dense working table */
-  --row-h-comfy: 44px;    /* a table read rather than worked */
+  --row-h: 32px;          /* a dense working table */
+  --row-h-comfy: 40px;    /* a table read rather than worked */
   --th-h: 34px;
   --panel-pad: 16px;
   --decision-bar-h: 56px;
@@ -129,17 +129,20 @@
   /* ---------- Shell ---------- */
   --sidebar-w: 232px;
   /* the side menu: light on light, dark on dark */
-  --sidebar-bg: #FFFFFF;
-  --sidebar-bg-hover: #F1F1ED;
-  --sidebar-bg-active: #E2EFF0;
-  --sidebar-border: #E2E2DC;
-  --sidebar-fg: #474C52;
-  --sidebar-fg-muted: #62686F;
-  --sidebar-fg-strong: #1B1D1F;
-  --sidebar-accent: #0B5F6A;
-  --topbar-h: 56px;
+  --sidebar-bg: #F8FAFC;
+  --sidebar-bg-hover: #EFF4F7;
+  --sidebar-bg-active: #E5F3F1;
+  --sidebar-border: #D5DFE6;
+  --sidebar-fg: #405363;
+  --sidebar-fg-muted: #516374;
+  --sidebar-fg-strong: #182733;
+  --sidebar-accent: #0F6F6B;
+  --topbar-h: 64px;
   --content-max: 1320px;
   --trace-w: 380px;
+  --suite-panel-w: 540px;
+  --suite-receive-w: 760px;
+  --suite-scrim: rgba(24, 39, 51, 0.38);
 
   /* ---------- Older names, kept so every screen (and screens still being written) picks up the new look ---------- */
   --canvas: var(--color-bg);
@@ -176,55 +179,55 @@
 :root[data-theme="dark"] {
   color-scheme: dark;
 
-  --c-white: #1C1F22;
-  --c-gray-25: #202327;
-  --c-gray-50: #141618;
-  --c-gray-100: #24282C;
-  --c-gray-200: #2E3238;
-  --c-gray-300: #40464D;
+  --c-white: #1E2932;
+  --c-gray-25: #23313A;
+  --c-gray-50: #141C23;
+  --c-gray-100: #263540;
+  --c-gray-200: #34444F;
+  --c-gray-300: #556673;
   --c-gray-400: #7C838B;
   --c-gray-500: #9BA1A8;
   --c-gray-600: #BABFC5;
   --c-gray-700: #D5D9DD;
   --c-gray-900: #ECEDEE;
 
-  --c-brand: #3FA9B5;
-  --c-brand-hover: #62C3CD;
-  --c-brand-press: #2F8F9A;
-  --c-brand-soft: #143338;
-  --c-brand-text: #7FD3DC;
+  --c-brand: #50B6AC;
+  --c-brand-hover: #69C9BE;
+  --c-brand-press: #4CADA3;
+  --c-brand-soft: #183D3D;
+  --c-brand-text: #89D8CF;
 
-  --color-bg: #141618;
-  --color-surface: #1C1F22;
-  --color-surface-muted: #202327;
-  --color-surface-sunken: #24282C;
-  --color-hover: #23272B;
-  --color-border: #2E3238;
-  --color-border-strong: #40464D;
+  --color-bg: #141C23;
+  --color-surface: #1E2932;
+  --color-surface-muted: #23313A;
+  --color-surface-sunken: #263540;
+  --color-hover: #2B3A45;
+  --color-border: #34444F;
+  --color-border-strong: #556673;
   --color-input-border: #7A8189;
   --color-placeholder: #9BA1A8;
   --color-text: #ECEDEE;
   --color-text-secondary: #BABFC5;
-  --color-text-muted: #9BA1A8;
-  --color-link: #7FD3DC;
-  --color-primary: #3FA9B5;
-  --color-primary-hover: #62C3CD;
-  --color-primary-press: #2F8F9A;
-  --color-primary-text: #7FD3DC;
-  --color-primary-soft: #143338;
-  --color-on-primary: #06262A;
-  --color-focus: #7FD3DC;
+  --color-text-muted: #A1A9B2;
+  --color-link: #89D8CF;
+  --color-primary: #50B6AC;
+  --color-primary-hover: #69C9BE;
+  --color-primary-press: #4CADA3;
+  --color-primary-text: #89D8CF;
+  --color-primary-soft: #183D3D;
+  --color-on-primary: #102928;
+  --color-focus: #89D8CF;
 
   --color-success: #4FB87C; --color-success-soft: #163322; --color-success-text: #72D09A;
   --color-warning: #E0A53F; --color-warning-soft: #382B10; --color-warning-text: #EDB65A;
   --color-danger: #E5746B;  --color-danger-soft: #3C1B18;  --color-danger-text: #F18D85;
   --color-info: #6FA3E8;    --color-info-soft: #17293F;    --color-info-text: #8DB6F0;
 
-  --status-draft-bg: #2A2E33;    --status-draft-fg: #BABFC5;    --status-draft-dot: #8C9198;
+  --status-draft-bg: #2A2E33;    --status-draft-fg: #BABFC5;    --status-draft-dot: #8293A0;
   --status-waiting-bg: #382B10;  --status-waiting-fg: #EDB65A;  --status-waiting-dot: #E0A53F;
   --status-approved-bg: #163322; --status-approved-fg: #72D09A; --status-approved-dot: #4FB87C;
   --status-sent-bg: #17293F;     --status-sent-fg: #8DB6F0;     --status-sent-dot: #6FA3E8;
-  --status-received-bg: #143338; --status-received-fg: #7FD3DC; --status-received-dot: #3FA9B5;
+  --status-received-bg: #183D3D; --status-received-fg: #89D8CF; --status-received-dot: #50B6AC;
   --status-held-bg: #3A2414;     --status-held-fg: #F0A878;     --status-held-dot: #E08A4F;
   --status-paid-bg: #25784A;     --status-paid-fg: #FFFFFF;     --status-paid-dot: #FFFFFF;
   --status-rejected-bg: #3C1B18; --status-rejected-fg: #F18D85; --status-rejected-dot: #E5746B;
@@ -239,6 +242,6 @@
   --shadow-lg: 0 16px 32px -6px rgba(0, 0, 0, 0.55), 0 4px 8px -2px rgba(0, 0, 0, 0.4);
   --ring: 0 0 0 3px rgba(127, 211, 220, 0.4);
 
-  --sidebar-bg: #181A1D; --sidebar-bg-hover: #23272B; --sidebar-bg-active: #143338; --sidebar-border: #2E3238;
-  --sidebar-fg: #BABFC5; --sidebar-fg-muted: #9BA1A8; --sidebar-fg-strong: #ECEDEE; --sidebar-accent: #7FD3DC;
+  --sidebar-bg: #192328; --sidebar-bg-hover: #2B3A45; --sidebar-bg-active: #183D3D; --sidebar-border: #34444F;
+  --sidebar-fg: #BABFC5; --sidebar-fg-muted: #9BA1A8; --sidebar-fg-strong: #ECEDEE; --sidebar-accent: #89D8CF;
 }

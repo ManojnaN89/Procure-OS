@@ -10,6 +10,9 @@
  * version in "Why?", never a confidence figure.
  */
 const RfqsView = {
+  postAwardDecision(id, verb, body) {
+    return API.postJSON(`/api/rfqs/${encodeURIComponent(id)}/award/${verb}`, body);
+  },
   esc(value) {
     return String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
   },
@@ -1309,7 +1312,7 @@ const RfqsView = {
 
     const decide = async (path, body) => {
       try {
-        const res = await API.postJSON(`/api/rfqs/${encodeURIComponent(r.id)}/award/${path}`, body);
+        const res = await this.postAwardDecision(r.id, path, body);
         if (res.ok) return rerender();
         say("awardDecisionMsg", this.failWords(res, "That did not work."));
       } catch {

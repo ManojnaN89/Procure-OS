@@ -40,28 +40,7 @@ body.focus-mode-active {
 .focus-mode-overlay.visible { pointer-events: auto; }
 .focus-mode-overlay.in { opacity: 1; transform: scale(1); }
 
-/* ---------- Ambient background ---------- */
-.fm-ambient {
-  position: absolute;
-  inset: -20%;
-  background:
-    radial-gradient(circle at 30% 20%, rgba(36, 83, 199, 0.08), transparent 45%),
-    radial-gradient(circle at 75% 75%, rgba(14, 138, 142, 0.05), transparent 50%);
-  animation: fmDrift 26s ease-in-out infinite alternate;
-  transition: background 1.2s ease;
-}
-.focus-mode-overlay.fm-alert .fm-ambient {
-  background:
-    radial-gradient(circle at 30% 20%, rgba(194, 120, 3, 0.10), transparent 45%),
-    radial-gradient(circle at 75% 75%, rgba(200, 50, 43, 0.06), transparent 50%);
-}
-@keyframes fmDrift {
-  0%   { transform: translate(0, 0) scale(1); }
-  100% { transform: translate(-3%, 2%) scale(1.05); }
-}
-@media (prefers-reduced-motion: reduce) {
-  .fm-ambient { animation: none; }
-}
+.fm-ambient { display: none; }
 
 /* ---------- The Living Report / story ---------- */
 .fm-story {

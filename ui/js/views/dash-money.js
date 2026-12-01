@@ -203,13 +203,18 @@
       period: "7", plant: "", gstPeriod: "", runDate: today, month: today.slice(0, 7),
       dimension: locations.length ? "location" : "cost_centre", connection: "", ...previous?.filters,
     };
+    const params = Router.context?.params || {};
+    for (const key of Object.keys(state)) if (params[`money_${key}`] != null) state[key] = params[`money_${key}`];
     if (!locations.includes(state.plant)) state.plant = "";
     if (locations.length) state.dimension = "location";
     const allowed = (...permissions) => permissions.some((permission) => ctx.me?.permissions?.includes(permission));
     const workViews = typeof WorkViews === "undefined" ? [] : WorkViews.keys();
     const fullQueue = typeof Router !== "undefined" ? Router.context?.params?.money_work : "";
-    let active = fullQueue || previous?.active || "all";
+    let active = params.money_filter || fullQueue || previous?.active || "all";
     const selections = { ...previous?.selections };
+    for (const [key, value] of Object.entries(params)) {
+      if (key.startsWith("money_chart_")) selections[key.slice("money_chart_".length)] = value;
+    }
     const remember = () => remembered.set(identity, { day: today, filters: { ...state }, active, selections: { ...selections }, scroll: window.scrollY });
     const grid = fullQueue ? [["work", 12]] : [
       ...layout.tiles.map(([id]) => [id, 3]), ["work", 12],
@@ -311,15 +316,13 @@
       }
     }
 
+    UI.bindFilterChips(host, (key) => {
+      active = key;
+      remember();
+      Router.rememberFilters({ money_filter: active });
+      paintWorkRows();
+    });
     host.addEventListener("click", (event) => {
-      const filter = event.target.closest("[data-dash-filter]");
-      if (filter) {
-        active = filter.dataset.dashFilter;
-        remember();
-        host.querySelectorAll("[data-dash-filter]").forEach((button) => button.setAttribute("aria-pressed", String(button === filter)));
-        paintWorkRows();
-        return;
-      }
       const anchor = event.target.closest('a[href^="#/"]') || event.target.closest("[data-dash-row]")?.querySelector("a");
       const target = targets.get(anchor?.getAttribute("href"));
       if (!target || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
@@ -332,7 +335,9 @@
       const key = event.target.dataset.moneyFilter;
       const value = event.target.value;
       if (chart && model?.[chart]) {
+        if (selections[chart] === value) return;
         selections[chart] = value;
+        Router.rememberFilters({ [`money_chart_${chart}`]: value });
         const spec = model[chart];
         host.querySelector(`[data-money-plot="${chart}"]`).innerHTML = chartPlot(spec, value, href);
         host.querySelector(`[data-money-chart-link="${chart}"]`).innerHTML = chartExtraLink(spec, value, href);
@@ -348,7 +353,9 @@
       if (!Object.hasOwn(state, key)) return;
       if (key === "runDate" && !isDate(value)) return;
       if (key === "month" && !/^\d{4}-\d{2}$/.test(value)) return;
+      if (state[key] === value) return;
       state[key] = value;
+      Router.rememberFilters({ [`money_${key}`]: value });
       remember();
       return refresh();
     });

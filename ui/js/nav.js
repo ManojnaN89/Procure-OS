@@ -45,7 +45,7 @@ const Nav = {
       ["requisitions", "Requisitions to Source", "requisitions", { control: '#reqTabs [data-tab="approved"]' }],
       ["rfqs", "RFQs & Quotations"],
       ["purchase-orders", "Purchase Orders"],
-      ["exceptions", "Automated Purchasing Exceptions", "exceptions", { needs: "rfq.create po.create po.send", kinds: [
+      ["exceptions", "Automated Purchasing Exceptions", "exceptions", { inSidebar: false, needs: "rfq.create po.create po.send", kinds: [
         "supplier", "order", "consolidated_source", "late_supply", "demand", "rfq_no_response",
         "quote_sender_check", "quote_expired", "path_case", "po_ack_overdue", "supplier_ack_confirm",
         "supplier_sender_check", "receipt_excess", "po_late",
@@ -213,18 +213,67 @@ const Nav = {
     const host = document.getElementById("navGroups");
     if (!host || !Auth.me) return;
     this.visible = this.visibleMenus();
+    if (this.countOwner !== Auth.me) {
+      this.countOwner = Auth.me;
+      this.counts = new Map();
+      this.expanded = new Set(WorkViews.active() === "buyer" ? ["purchasing-workbench"] : []);
+    }
     host.replaceChildren(...this.visible.map((menu) => {
       const link = document.createElement("a");
       link.className = "nav-item";
       link.dataset.route = menu.key;
       link.href = this.href(menu.key, menu.tabs[0]);
-      link.innerHTML = `<i class="ti ti-${menu.icon}" aria-hidden="true"></i>${escapeHtml(menu.label)}`;
-      return link;
+      link.innerHTML = `<i class="ti ti-${menu.icon}" aria-hidden="true"></i><span>${escapeHtml(menu.label)}</span>`;
+      if (menu.tabs.length < 2) return link;
+      const group = document.createElement("div");
+      group.className = "suite-nav-area";
+      const sub = document.createElement("div");
+      sub.className = "suite-nav-sub";
+      sub.id = `nav-${menu.key}`;
+      sub.hidden = !this.expanded.has(menu.key);
+      sub.innerHTML = menu.tabs.filter((tab) => tab.inSidebar !== false).map((tab) =>
+        `<a class="nav-item" href="${this.href(menu.key, tab)}" data-nav-tab="${tab.key}"><span${tab.term ? ` data-label="${tab.term}"` : ""}>${escapeHtml(tab.label)}</span><span class="nav-count" hidden></span></a>`).join("");
+      const toggle = document.createElement("button");
+      toggle.type = "button";
+      toggle.className = "icon-btn suite-nav-toggle";
+      toggle.setAttribute("aria-controls", sub.id);
+      toggle.setAttribute("aria-expanded", String(!sub.hidden));
+      toggle.setAttribute("aria-label", `${menu.label} pages`);
+      toggle.innerHTML = '<i class="ti ti-chevron-down" aria-hidden="true"></i>';
+      toggle.onclick = () => this.openArea(menu.key, sub.hidden);
+      const row = document.createElement("div");
+      row.className = "suite-nav-row";
+      row.append(link, toggle);
+      group.append(row, sub);
+      return group;
     }));
     this.reveal(Router.context?.menu?.key || (window.location.hash ? "" : "dashboard"));
+    this.markTab(Router.context?.menu, Router.context?.tab);
+    for (const [area, counts] of this.counts) this.setCounts(area, counts);
+  },
+
+  openArea(key, open) {
+    const sub = document.getElementById(`nav-${key}`);
+    if (!sub) return;
+    sub.hidden = !open;
+    sub.previousElementSibling.querySelector("button").setAttribute("aria-expanded", String(open));
+    if (open) this.expanded.add(key);
+    else this.expanded.delete(key);
+  },
+
+  setCounts(area, counts) {
+    this.counts?.set(area, counts);
+    document.getElementById(`nav-${area}`)?.querySelectorAll("[data-nav-tab]").forEach((link) => {
+      const badge = link.querySelector(".nav-count");
+      const count = counts[link.dataset.navTab];
+      badge.hidden = count == null;
+      badge.textContent = count ?? "";
+    });
   },
 
   reveal(key) {
+    if (key && this.activeArea !== key) this.openArea(key, true);
+    this.activeArea = key;
     document.querySelectorAll("#navList .nav-item[data-route]").forEach((item) => {
       const active = item.dataset.route === key;
       item.classList.toggle("active", active);
@@ -235,24 +284,27 @@ const Nav = {
     });
   },
 
+  markTab(menu, active) {
+    document.querySelectorAll("#navGroups [data-nav-tab]").forEach((link) => {
+      const current = link.closest(".suite-nav-sub").id === `nav-${menu?.key}` && link.dataset.navTab === active?.key;
+      link.classList.toggle("active", current);
+      if (current) link.setAttribute("aria-current", "page");
+      else link.removeAttribute("aria-current");
+    });
+  },
+
   renderTabs(menu, active) {
     const host = document.getElementById("workTabs");
-    host.hidden = !menu || menu.tabs.length < 2;
-    host.replaceChildren();
+    this.markTab(menu, active);
+    host.hidden = !menu || !active;
     if (host.hidden) return;
-    host.setAttribute("aria-label", menu.label);
-    menu.tabs.forEach((tab) => {
-      const link = document.createElement("a");
-      link.className = "tab";
-      if (tab.key === active?.key) {
-        link.classList.add("active");
-        link.setAttribute("aria-current", "page");
-      }
-      if (tab.term) link.dataset.label = tab.term;
-      link.href = this.href(menu.key, tab);
-      link.textContent = tab.label;
-      host.append(link);
-    });
+    const base = menu.key === active.key && menu.tabs.length === 1
+      ? '<span>Workspace</span>'
+      : `<a href="${this.href(menu.key, menu.tabs[0])}">${escapeHtml(menu.label)}</a>`;
+    const current = Router.context?.id ? `<a href="${this.href(menu.key, active)}">${escapeHtml(active.label)}</a>
+      <i class="ti ti-chevron-right" aria-hidden="true"></i><span class="doc-no" aria-current="page">${escapeHtml(Router.context.id)}</span>`
+      : `<span aria-current="page"${active.term ? ` data-label="${active.term}"` : ""}>${escapeHtml(active.label)}</span>`;
+    host.innerHTML = `${base}<i class="ti ti-chevron-right" aria-hidden="true"></i>${current}`;
     this.applyLabels();
   },
 

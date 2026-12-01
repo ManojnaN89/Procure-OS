@@ -90,7 +90,7 @@ const ProcurementOverviewView = (() => {
     const picker = (allPlants ? choices.length > 0 : choices.length > 1) ? `<form class="dash-header-form" data-overview-filter>
       <label>Plant<select name="plant"><option value="">${allPlants ? "All plants" : "All assigned plants"}</option>
       ${choices.map((place) => `<option${place === location ? " selected" : ""} value="${esc(place)}">${esc(place)}</option>`).join("")}</select></label>
-      <button class="dash-button" type="submit">Apply</button></form>` : location ? `<span class="dash-context">${esc(location)}</span>` : "";
+      </form>` : location ? `<span class="dash-context">${esc(location)}</span>` : "";
     return `<header class="dash-header"><div><h1>Procurement Overview</h1>
       ${director ? link("#/automated-report", "Automated Purchasing Report") : ""}</div>${picker}</header>`;
   }
@@ -204,7 +204,7 @@ const ProcurementOverviewView = (() => {
     else Router.go(search ? `${path}/${search}` : path);
   }
 
-  async function render(container, params = {}) {
+  async function render(container, params = {}, refresh) {
     if (typeof DashKit === "undefined" && document.readyState === "loading") {
       await new Promise((resolve) => document.addEventListener("DOMContentLoaded", resolve, { once: true }));
       if (!container.isConnected) return;
@@ -217,15 +217,33 @@ const ProcurementOverviewView = (() => {
     const requested = String(query.plant || "");
     const location = locations.length ? (locations.includes(requested) ? requested : locations.length === 1 ? locations[0] : "") : director ? requested : "";
     const scopes = location ? [location] : !locations.length && director ? [""] : locations;
-    container.innerHTML = `<div class="dash-kit" data-procurement-overview>${overviewHeader({ location, locations, director })}
-      ${UI.loadingState(4, "Loading the procurement pipeline…")}</div>`;
+    if (!refresh) container.innerHTML = `<div class="dash-kit" data-procurement-overview>
+      <div data-overview-head>${overviewHeader({ location, locations, director })}</div>
+      <div data-overview-results>${UI.loadingState(4, "Loading the procurement pipeline…")}</div></div>`;
     const body = container.querySelector("[data-procurement-overview]");
+    const head = body.querySelector("[data-overview-head]");
+    const panel = body.querySelector("[data-overview-results]");
+    const token = body.overviewRun = {};
+    const current = () => body.isConnected && body.overviewRun === token && refresh?.isCurrent() !== false;
+    const bindHead = () => {
+      const form = head.querySelector("[data-overview-filter]");
+      if (!form) return;
+      UI.bindFilters(form, {
+        panel,
+        onChange: ({ plant }, state) => {
+          const next = { plant: plant || null, stage: null, bucket: null, view: null, work: null, unassigned: null };
+          Router.rememberFilters(next);
+          return render(container, { ...params, ...next }, state);
+        },
+      });
+    };
+    if (!refresh) bindHead();
     try {
       const [tower, coverage, kpis] = await Promise.all([
         towerFor(api, scopes), coverageFor(api, scopes),
         director && !location && !locations.length ? read(api, "/api/kpis") : {},
       ]);
-      if (!body.isConnected) return;
+      if (!current()) return;
       const stages = [...(tower.data?.stages || [])].sort((a, b) => b.oldest_days - a.oldest_days || b.count - a.count);
       const stage = stages.find((row) => row.stage === query.stage);
       const filters = { plant: location, scopeLabel: locations.length ? "All assigned plants" : "All plants",
@@ -244,41 +262,39 @@ const ProcurementOverviewView = (() => {
           slot(12, renderCoverage(coverage, location, groups, active, false)) +
           overviewCharts(stages, location, tower.error).map((chart) => slot(6, chart)).join("") +
           slot(12, renderStageTotals(stages, filters, tower.error, false));
-      body.innerHTML = overviewHeader({ tower: tower.data, location, locations, director }) +
-        `<div class="dash-grid">${content}</div>`;
-      body.addEventListener("click", (event) => {
-        const filter = event.target.closest("[data-dash-filter]");
-        if (filter) {
-          active = groups.find(([key]) => key === filter.dataset.dashFilter) || groups[0];
-          body.querySelectorAll("[data-dash-filter]").forEach((button) => button.setAttribute("aria-pressed", String(button === filter)));
-          const work = body.querySelector("[data-overview-work]");
-          work.innerHTML = coverageList(coverage, location, active, false);
-          const heading = work.closest(".dash-section")?.querySelector("h2");
-          if (heading) heading.textContent = active[0] === "personal" ? "Needs You Now" : "Approval Coverage";
-          return;
-        }
+      const header = overviewHeader({ tower: tower.data, location, locations, director });
+      if (!head.contains(document.activeElement) && head.innerHTML !== header) {
+        head.innerHTML = header;
+        bindHead();
+      }
+      panel.innerHTML = `<div class="dash-grid">${content}</div>`;
+      UI.bindFilterChips(panel, (key) => {
+        active = groups.find(([name]) => name === key) || groups[0];
+        Router.rememberFilters({ work: key });
+        const work = panel.querySelector("[data-overview-work]");
+        work.innerHTML = coverageList(coverage, location, active, false);
+        const heading = work.closest(".dash-section")?.querySelector("h2");
+        if (heading) heading.textContent = active[0] === "personal" ? "Needs You Now" : "Approval Coverage";
+      });
+      body.onclick = (event) => {
         if (event.target.closest("button, input, select")) return;
         const anchor = event.target.closest('a[href^="#/"]') || event.target.closest("[data-dash-row]")?.querySelector("a");
         if (!anchor || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
         event.preventDefault();
         open(params, anchor.getAttribute("href"));
-      });
-      body.querySelector("[data-overview-filter]")?.addEventListener("submit", (event) => {
-        event.preventDefault();
-        open(params, href({ plant: new FormData(event.currentTarget).get("plant") }));
-      });
+      };
       if (!stage || coverageFull || stagesFull) return;
       const drill = body.querySelector("[data-overview-drill]");
       try {
         const data = await stageFor(api, stage.stage, scopes, filters.bucket);
-        if (!drill.isConnected) return;
+        if (!current() || !drill.isConnected) return;
         drill.innerHTML = data.title ? renderDrill(data, filters, stage, !location && (director || locations.length > 1))
           : failure("stage records", data.error);
       } catch (error) {
-        if (drill.isConnected) drill.innerHTML = failure("stage records", error);
+        if (current() && drill.isConnected) drill.innerHTML = failure("stage records", error);
       }
     } catch (error) {
-      if (body.isConnected) body.innerHTML = failure("your plant assignment", error);
+      if (current()) panel.innerHTML = failure("your plant assignment", error);
     }
   }
 

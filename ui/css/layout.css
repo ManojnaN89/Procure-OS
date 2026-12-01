@@ -1,7 +1,12 @@
 /* The app shell: the side menu, the top bar (company, place and sync in one line, search, actions), the page
    and its header. Phone rules are in responsive.css. */
-#app { display: flex; min-height: 100vh; }
-.main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+#app {
+  display: grid;
+  grid-template-columns: var(--sidebar-w) minmax(0, 1fr);
+  grid-template-rows: auto 1fr;
+  min-height: 100vh;
+}
+.main { grid-column: 2; grid-row: 2; min-width: 0; }
 
 /* ---------- Side menu (navy in both themes) ---------- */
 .sidebar {
@@ -87,12 +92,15 @@
 
 /* ---------- Top bar ---------- */
 .topbar {
+  grid-column: 1 / -1;
+  grid-row: 1;
   min-height: var(--topbar-h);
   display: flex; align-items: center; gap: var(--space-3);
   padding: 0 var(--space-5);
   position: sticky; top: 0; z-index: 25;
   background: var(--color-surface);
   border-bottom: 1px solid var(--color-border);
+  box-shadow: var(--shadow-sm);
 }
 /* company, place and data freshness, in one line and never wrapped */
 .topbar-context { display: flex; align-items: center; gap: var(--space-2); min-width: 0; flex: 0 1 auto; }
@@ -343,3 +351,63 @@ a.topbar-place:hover { background: var(--color-hover); color: var(--color-text);
 /* A list that scrolls inside itself, so its header lines up and the page keeps one scroll */
 .scroll-x { overflow-x: auto; max-width: 100%; }
 .login-portal-link { display: inline-block; margin-top: var(--space-4); }
+
+/* Enterprise shell */
+.shell-brand { flex: none; color: var(--color-text); padding-right: var(--space-4); border-right: 1px solid var(--color-border); }
+.shell-brand .wordmark > span { color: var(--color-primary-text); }
+.shell-brand .brandmark { width: 27px; height: 30px; }
+.shell-brand .brandmark i { width: 23px; height: 6px; }
+.shell-brand .brandmark i:nth-child(2) { width: 19px; top: 12px; }
+.shell-brand .brandmark i:nth-child(3) { width: 14px; top: 20px; }
+.suite-nav-area { min-width: 0; }
+.suite-nav-row { display: flex; align-items: stretch; }
+.suite-nav-row > a { flex: 1; min-width: 0; padding-right: var(--space-1); }
+.nav-list .nav-item { margin-inline: var(--space-2); padding-inline: var(--space-2); border-radius: var(--radius-sm); }
+.suite-nav-row > .nav-item { margin-right: 0; gap: var(--space-2); font-size: var(--text-sm); }
+.suite-nav-toggle { flex: 0 0 32px; min-height: 32px; margin-right: var(--space-2); }
+.suite-nav-toggle[aria-expanded="false"] i { transform: rotate(-90deg); }
+.suite-nav-sub { margin: var(--space-1) var(--space-2) var(--space-2) var(--space-6); border-left: 1px solid var(--sidebar-border); }
+.suite-nav-sub .nav-item { margin-inline: var(--space-1) 0; font-size: var(--text-sm); min-height: 32px; gap: var(--space-1); }
+.nav-item.active { color: var(--sidebar-accent); }
+.suite-crumbs { display: flex; align-items: center; gap: var(--space-2); margin-bottom: var(--space-3); color: var(--color-text-muted); font-size: var(--text-sm); }
+.suite-crumbs a { color: inherit; }
+.suite-crumbs [aria-current] { font-weight: var(--weight-semibold); color: var(--color-text-secondary); }
+.topbar #askBtn { background: var(--color-primary-soft); color: var(--color-primary-text); border-color: var(--color-primary); }
+.topbar #askBtn:hover { background: var(--color-hover); }
+.suite-ask-short { display: none; }
+
+@media (min-width: 901px) {
+  #app > .sidebar { grid-column: 1; grid-row: 2; top: var(--topbar-h); height: calc(100dvh - var(--topbar-h)); }
+}
+@media (max-width: 1100px) {
+  #app > .topbar .topbar-sync { display: none; }
+}
+@media (max-width: 900px) {
+  #app { grid-template-columns: minmax(0, 1fr); }
+  #app > .main { grid-column: 1; }
+  .suite-nav-toggle { min-height: 44px; flex-basis: 44px; }
+  .suite-nav-sub .nav-item { min-height: 44px; }
+}
+@media (max-width: 650px) {
+  #app > .topbar {
+    position: relative;
+    display: grid;
+    grid-template-columns: auto auto minmax(0, 1fr);
+    grid-template-rows: auto auto auto;
+    gap: 0 var(--space-1);
+    padding: var(--space-1) var(--space-3) var(--space-3);
+  }
+  .shell-brand { font-size: var(--text-xl); border: 0; padding: 0; gap: var(--space-1); }
+  #app > .topbar .cx-ask-label { display: none; }
+  #app > .topbar .suite-ask-short { display: inline; }
+  #app > .topbar .topbar-actions { grid-row: 1; grid-column: 3; justify-content: flex-end; }
+  #app > .topbar .topbar-context { grid-row: 2; grid-column: 1 / -1; padding: var(--space-1) 0 var(--space-2); }
+  #app > .topbar .topbar-company { display: inline-flex; }
+  #app > .topbar .search-box { grid-row: 3; grid-column: 1 / -1; width: 100%; max-width: none; min-height: 44px; }
+  #app > .topbar .search-box input { font-size: 16px; }
+  #app > .topbar .search-results { position: absolute; top: calc(100% + var(--space-1)); left: 0; right: 0; }
+  #app > .topbar .menu-btn, #app > .topbar .topbar-actions button { min-height: 44px; min-width: 44px; }
+}
+@media (max-width: 360px) {
+  #app > .topbar .suite-ask-short { display: none; }
+}
