@@ -2,10 +2,7 @@
 (() => {
   const esc = escapeHtml;
   const roles = {
-    buyer: { title: "Purchasing Dashboard", job: "Buyer",
-      grid: [["auto", 3], ["source", 3], ["quote", 3], ["follow", 3], ["attention", 8], ["reasons", 4],
-        ["drafts", 6], ["orders", 6], ["requisitions", 7], ["risk", 5]],
-      phone: ["attention", "drafts", "orders", "requisitions", "auto", "source", "quote", "follow", "reasons", "risk"] },
+    buyer: { title: "Purchasing Dashboard", job: "Buyer" },
     plant_head: { title: "Approvals Dashboard", job: "Plant head",
       grid: [["awaiting", 4], ["overdue", 4], ["urgent", 4], ["inbox", 7], ["urgentList", 5], ["needBy", 7], ["recent", 5]],
       phone: ["inbox", "urgentList", "awaiting", "overdue", "urgent", "recent", "needBy"] },
@@ -187,37 +184,57 @@
       }
     }
     const suppliers = new Map(doc.suppliers.map((supplier) => [supplier.code, supplier.name]));
+    const quoteItem = (supplier) => [doc.items.join(", "), supplier].filter(Boolean).join(" · ");
     return [
       ...doc.drafts.filter((draft) => ["pending", "needs_person"].includes(draft.status)).map((draft) => ({
-        id: "draft:" + draft.id, due: rfq.due_date, href,
-        cells: [esc(doc.id), esc(draft.supplier_name || draft.supplier_code),
-          esc(tidyMoney(draft.problems?.join(" · ") || "Supplier reply needs review")), day(rfq.due_date)],
+        id: "draft:" + draft.id, record: doc.id, item: quoteItem(draft.supplier_name || draft.supplier_code),
+        due: rfq.due_date, cutoff: true, href, badge: "Quote draft", tone: "info", owner: "Buyer", action: "Check quote",
+        reason: tidyMoney(draft.problems?.join(" · ") || "Supplier reply needs review"),
       })),
-      ...[...latest.values()].map((quote) => ({ id: "quote:" + quote.quote_no, due: rfq.due_date, href,
-        cells: [esc(doc.id + " · Quote" + version(quote.revision)), esc(suppliers.get(quote.supplier_code) || quote.supplier_code),
-          esc(work + " · " + quote.channel), day(rfq.due_date)] })),
+      ...[...latest.values()].map((quote) => ({
+        id: "quote:" + quote.quote_no, record: doc.id, item: quoteItem(suppliers.get(quote.supplier_code) || quote.supplier_code),
+        due: rfq.due_date, cutoff: true, since: quote.received_on, href, badge: "Check quote", tone: "info",
+        reason: work + " · Quote" + version(quote.revision) + " · " + quote.channel, owner: "Buyer", action: "Check quote",
+      })),
     ];
   }
 
   function orderFollowUp(doc) {
     const open = doc.lines.filter((line) => ["open", "part_received"].includes(line.status));
     const supply = ["sent", "acknowledged", "part_received"].includes(doc.status) && open.length > 0;
-    const due = open.sort((a, b) => dated(a.due, b.due))[0]?.due;
+    const first = open.sort((a, b) => dated(a.due, b.due))[0];
+    const due = first?.due;
     const excess = doc.excess.some((item) => item.status === "waiting");
     const next = doc.hold_reason || (excess ? "Review excess receipt" : doc.status === "approved" ? "Send approved order" :
       doc.status === "sent" ? "Follow up supplier acknowledgement" : supply ? "Track remaining delivery" : "");
     if (!next || doc.status === "cancelled") return null;
     const reply = doc.acknowledged_version === doc.version ? "Acknowledged" : doc.status.replaceAll("_", " ");
-    return { id: doc.id, href: linkTo("purchase-orders", { id: doc.id }), due, supply,
-      cells: [esc(doc.id + version(doc.version)), esc(doc.supplier), day(due), esc(reply), esc(tidyMoney(next))] };
+    const badge = doc.hold_reason ? "On hold" : excess ? "Excess goods" : doc.status === "approved" ? "Ready to send" :
+      doc.status === "sent" ? "Awaiting reply" : "Delivery follow-up";
+    return { id: doc.id, record: doc.id, href: linkTo("purchase-orders", { id: doc.id }), due, supply,
+      actionDue: doc.status === "sent" ? doc.ack_due_on || due : due,
+      mergeKey: excess && !doc.hold_reason ? "excess:" + doc.id : "",
+      item: first?.name || doc.lines[0]?.name || doc.supplier, owner: "Buyer", action: "Review order",
+      badge, tone: excess || doc.hold_reason ? "danger" : doc.status === "approved" ? "warning" : "info",
+      since: doc.status === "sent" ? doc.sent_at : "",
+      reason: [tidyMoney(next), doc.supplier, reply, doc.version == null ? "" : "v" + doc.version].filter(Boolean).join(" · ") };
   }
 
   function sourceLine(doc, line, route, plant, next) {
     const ref = line.request_no || doc.id;
-    return { id: doc.id + ":" + line.line_no, due: line.need_by, href: linkTo(route, { id: doc.id }),
-      cells: [esc(ref + " / " + (line.request_line_no || line.line_no)), esc(line.name), esc(plant || "—"),
-        esc([line.qty, line.uom].filter(Boolean).join(" ")), day(line.need_by), esc(next)] };
+    return { id: doc.id + ":" + line.line_no, record: ref, item: line.name, due: line.need_by,
+      href: linkTo(route, { id: doc.id }), badge: next, tone: next === "Ready to send" ? "warning" : "info", action: "Open sourcing",
+      reason: ["Line " + (line.request_line_no || line.line_no), [line.qty, line.uom].filter(Boolean).join(" "), plant].filter(Boolean).join(" · ") };
   }
+
+  const buyerReasons = {
+    receipt_excess: ["Excess goods", "danger"], rfq_no_response: ["Closed short", "warning"],
+    order: ["Approval blocked", "danger"], quote_sender_check: ["Quote sender check", "warning"],
+    quote_expired: ["Quote expired", "danger"], path_case: ["Buying route", "info"],
+    po_ack_overdue: ["Late reply", "danger"], supplier_ack_confirm: ["Confirm reply", "info"],
+    supplier_sender_check: ["Order sender check", "warning"], consolidated_source: ["Consolidated order", "info"],
+    late_supply: ["Late supply", "danger"],
+  };
 
   async function buyerModel(ctx) {
     const [reqs, rfqs, pos, exceptions, inventory] = await Promise.all([
@@ -239,10 +256,14 @@
       ...quotations.rows.map((row) => [row.id, row.delivery_location]), ...(pos.data || []).map((row) => [row.id, row.ship_to])]);
     const documents = new Map([...requests.rows, ...quotations.rows, ...orders.rows].map((row) => [row.id, row]));
     const current = AutomatedReportView.openStops(exceptions.data?.rows || [], inPlant, plants).map((row) => {
-      const doc = documents.get(row.ref.split("/")[0]);
-      return { id: row.kind + ":" + row.ref, key: row.kind_title, href: row.link,
-        cells: [esc(row.ref), esc(doc?.lines?.[0]?.name || doc?.title || row.kind_title), esc(row.kind_title),
-          esc(tidyMoney(row.reason)), age(row.age_days), esc([row.case?.assignee_name || row.owner, row.next_step].filter(Boolean).join(" · "))] };
+      const ref = row.ref.split("/")[0];
+      const doc = documents.get(ref);
+      const [badge, tone] = buyerReasons[row.kind] || [row.kind_title, "warning"];
+      return { id: row.kind + ":" + row.ref, key: row.kind_title, record: row.ref, href: row.link,
+        item: doc?.lines?.[0]?.name || doc?.title, badge, tone, reason: tidyMoney(row.reason),
+        owner: row.case?.assignee_name || row.owner, action: "Review case",
+        due: dayKey(row.case?.due_at), overdue: row.case?.overdue, ageDays: row.age_days, since: row.since,
+        mergeKey: row.kind === "receipt_excess" ? "excess:" + ref : "" };
     });
     const sourcing = requests.rows.filter((doc) => inPlant(doc.ship_to) && doc.status === "approved").flatMap((doc) =>
       doc.lines.filter((line) => line.status === "open" && !line.source).map((line) =>
@@ -257,15 +278,19 @@
       }
       replies.push(...quoteRows(rfq, doc, work));
       if (["Ready to send", "Award awaiting approval"].includes(work)) {
-        current.push({ id: doc.id, key: work, href: linkTo("rfqs", { id: doc.id }),
-          cells: [esc(doc.id), esc(doc.items.join(", ")), "Quotation request", esc(work),
-            esc("Cutoff " + formatDate(rfq.due_date)), esc(doc.award_decision?.approver_name || "Buyer")] });
+        const send = work === "Ready to send";
+        current.push({ id: doc.id, key: work, record: doc.id, href: linkTo("rfqs", { id: doc.id }), item: doc.items.join(", "),
+          badge: send ? work : "Award approval", tone: send ? "warning" : "info",
+          reason: send ? "Confirm and send the quotation request" : doc.award_decision.reason || "Supplier selection awaits approval",
+          cutoff: true, due: rfq.due_date, since: rfq.created_at, owner: doc.award_decision?.approver_name || "Buyer",
+          action: send ? "Review send" : "View award" });
       }
     }
     for (const item of (inventory.data?.lines || []).filter((row) => inPlant(row.location_code) &&
       ["stockout", "below_safety", "reorder"].includes(row.status))) {
-      sourcing.push({ id: item.location_code + ":" + item.item_code, href: linkTo("inventory", { location: item.location_code, search: item.item_code }),
-        cells: [esc(item.item_code), esc(item.item_name), esc(item.location_code), esc(item.available + " " + item.uom + " available"), "—", "Review replenishment"] });
+      sourcing.push({ id: item.location_code + ":" + item.item_code, record: item.item_code, item: item.item_name,
+        href: linkTo("inventory", { location: item.location_code, search: item.item_code }),
+        badge: "Low stock", tone: "warning", reason: `${item.available} ${item.uom} available · ${item.location_code}`, action: "Review stock" });
     }
     const follow = orders.rows.map(orderFollowUp).filter(Boolean);
     for (const rows of [sourcing, replies, follow]) rows.sort((a, b) => dated(a.due, b.due) || byId(a, b));
@@ -274,29 +299,181 @@
     const orderError = pos.error || orders.error;
     const stopsError = exceptions.error || quoteError || ((ctx.plant || ctx.locations.length) && (pos.error || requests.error));
     const sourceError = reqs.error || requests.error || quoteError || inventory.error;
-    return {
-      metrics: {
-        auto: countMetric(ctx, "auto", current, "attention", "Open buying cases and RFQs awaiting send or award approval", stopsError),
-        source: countMetric(ctx, "source", sourcing, "requisitions", "Approved lines, live RFQ lines and low-stock item locations", sourceError),
-        quote: countMetric(ctx, "quote", replies, "drafts", "Reply drafts and latest entered quotes on RFQs that need review", quoteError),
-        follow: countMetric(ctx, "follow", follow, "orders", "Orders to dispatch, acknowledge, receive or resolve", orderError),
-      },
-      lists: {
-        attention: preview(["Record", "Item / case type", "Step", "Reason", "Wait / cutoff", "Owner / next step"], current, "Review case",
-          { error: stopsError, filter: (row, params) => !params.filter || row.key === params.filter }),
-        drafts: preview(["RFQ / quote revision", "Supplier", "Review reason", "Cutoff"], replies, "Open quotation request", { error: quoteError }),
-        orders: preview(["PO / version", "Supplier", "Earliest open due", "Current state", "Next action"], follow, "Review order",
-          { error: orderError, filter: (row, params) => !params.filter || row.supply && dateBucket(row.due, ctx.today) === params.filter }),
-        requisitions: preview(["Request line / item", "Item", "Plant", "Quantity", "Need by", "Next step"], sourcing, "Open record",
-          { error: sourceError, note: "Quantity is the requisition or RFQ quantity, or available stock for replenishment rows." }),
-      },
-      cards: {
-        reasons: chart("reasons", groups(ctx, current, "attention", (row) => [row.key]),
-          { horizontal: true, label: "Reason", unit: "Open cases", error: stopsError }),
-        risk: chart("risk", orderError && !deliveries.length ? [] : dateSeries(ctx, deliveries, "orders", (row) => row.due),
-          { label: "Earliest due", unit: "Orders with supply still due", error: orderError }),
-      },
+    return { deliveries, lists: {
+      attention: { rows: current, error: stopsError, filter: (row, value) => row.key === value },
+      drafts: { rows: replies, error: quoteError },
+      orders: { rows: follow, error: orderError, filter: (row, value) => row.supply && dateBucket(row.due, ctx.today) === value },
+      requisitions: { rows: sourcing, error: sourceError },
+    } };
+  }
+
+  const buyerTiles = [
+    { key: "auto", queue: "attention", label: "Needs attention", symbol: "attention", title: "Open buying cases and RFQs awaiting send or award approval" },
+    { key: "source", queue: "requisitions", label: "To source", symbol: "source", title: "Approved lines, live RFQ lines and low-stock item locations" },
+    { key: "quote", queue: "drafts", label: "Quotes to check", symbol: "quotes", title: "Reply drafts and latest entered quotes on RFQs that need review" },
+    { key: "follow", queue: "orders", label: "Order follow-up", symbol: "orders", title: "Orders to dispatch, acknowledge, receive or resolve" },
+  ];
+  const workFilters = [["all", "All"], ["attention", "Attention"], ["drafts", "Quotes"], ["orders", "Orders"]];
+  const buyerGrid = [...buyerTiles.map(({ key }) => [key, 3]), ["work", 12], ["reasons", 6], ["risk", 6], ["requisitions", 12]];
+
+  function daysFrom(today, date) {
+    return date ? (Date.parse(date) - Date.parse(today)) / 86400000 : null;
+  }
+
+  function buyerRow(ctx, row) {
+    const due = row.actionDue || row.due;
+    const remaining = daysFrom(ctx.today, due);
+    const overdue = row.overdue || (remaining != null && remaining < 0);
+    const dueSoon = remaining != null && remaining <= 2;
+    const waited = row.ageDays ?? (row.since ? Math.max(0, -daysFrom(ctx.today, dayKey(row.since))) : null);
+    const time = due ? (overdue ? "Overdue" : remaining === 0 ? "Due today" :
+      (row.cutoff ? "Cutoff " : "Due ") + formatDate(due)) :
+      overdue ? "Overdue" : waited == null ? "" : waited === 0 ? "Today" : plural(waited, row.ageDays == null ? "day" : "working day");
+    return { ...row, time, timeTitle: due ? (row.cutoff ? "Cutoff " : "Due ") + formatDate(due) +
+      (waited > 0 ? " · Waiting " + plural(waited, row.ageDays == null ? "day" : "working day") : "") : time,
+      timeTone: overdue ? "danger" : dueSoon ? "warning" : "neutral", waited: waited ?? -1,
+      urgency: overdue ? 0 : dueSoon ? 1 : row.tone === "danger" || row.tone === "warning" ? 2 : 3 };
+  }
+
+  function buyerWork(ctx, lists) {
+    const sorted = (rows) => rows.map((row) => buyerRow(ctx, row)).sort((a, b) =>
+      a.urgency - b.urgency || b.waited - a.waited || dated(a.actionDue || a.due, b.actionDue || b.due) || byId(a, b));
+    const attentionKeys = new Set(lists.attention.rows.flatMap((row) => row.mergeKey ? [row.mergeKey] : []));
+    const work = {
+      all: { rows: sorted([...lists.attention.rows, ...lists.drafts.rows, ...lists.orders.rows.filter((row) => !attentionKeys.has(row.mergeKey))]),
+        error: lists.attention.error || lists.drafts.error || lists.orders.error },
     };
+    for (const [key] of workFilters.slice(1)) work[key] = { ...lists[key], rows: sorted(lists[key].rows) };
+    return work;
+  }
+
+  function buyerHistory(ctx, lists) {
+    if (!ctx.me?.tenant || ctx.me.user_id == null) return {};
+    const key = "procureos_buy_counts:" + JSON.stringify([ctx.me.tenant, ctx.me.user_id, ctx.plant, [...ctx.locations].sort()]);
+    const weekAgo = shift(ctx.today, -7);
+    const counts = Object.fromEntries(buyerTiles.filter(({ queue }) => !lists[queue].error)
+      .map(({ key, queue }) => [key, lists[queue].rows.length]));
+    let days = {};
+    try {
+      const saved = JSON.parse(localStorage.getItem(key) || "{}") || {};
+      days = Object.fromEntries(Object.entries(saved).filter(([date]) => date >= weekAgo && date <= ctx.today));
+      days[ctx.today] = { ...days[ctx.today], ...counts };
+      localStorage.setItem(key, JSON.stringify(days));
+    } catch { /* These comparisons are optional when browser storage is blocked. */ }
+    return Object.fromEntries(Object.entries(counts).map(([key, count]) => {
+      const history = Array.from({ length: 7 }, (_, index) => days[shift(ctx.today, index - 6)]?.[key] ?? null);
+      const prior = days[weekAgo]?.[key];
+      const delta = Number.isFinite(prior) ? count - prior : null;
+      return [key, { history, change: { delta, tone: delta > 0 ? "danger" : delta < 0 ? "success" : "neutral" } }];
+    }));
+  }
+
+  function buyerHeader(ctx) {
+    const jobs = typeof WorkViews !== "undefined" ? WorkViews.keys() : [];
+    const select = (label, name, choices, value) => `<label>${label}<select name="${name}">${choices.map(([key, text]) =>
+      `<option value="${esc(key)}"${String(key) === String(value) ? " selected" : ""}>${esc(text)}</option>`).join("")}</select></label>`;
+    const plant = ctx.locations.length > 1 ? select("Plant", "plant",
+      [["", "All assigned plants"], ...ctx.locations.map((location) => [location, location])], ctx.plant) : "";
+    const job = jobs.length > 1 ? select("Work view", "workView", jobs.map((key) => [key, WorkViews.label(key)]), ctx.role) : "";
+    const scope = ctx.plant || (ctx.locations.length ? ctx.locations.join(" · ") : "Assigned procurement scope");
+    return `<header class="dash-header"><div><h1>${roles.buyer.title}</h1><p>Buyer · ${esc(scope)}<span data-buy-freshness></span></p></div>
+      <form class="dash-header-form" data-buyer-filters>${plant}${job}${select("Period", "period", Object.entries(periods), ctx.period)}
+      <button type="submit" class="dash-button">Apply</button></form></header>`;
+  }
+
+  function buyerWorkMarkup(ctx, work, active) {
+    return DashKit.workList({ ...work[active], limit: 8, viewAllHref: drill(ctx, "work", { work: active }),
+      empty: "No work in this queue." });
+  }
+
+  function buyerCards(ctx, { lists, deliveries }, work, active) {
+    const history = buyerHistory(ctx, lists);
+    const cards = Object.fromEntries(buyerTiles.map(({ key, queue, ...tile }, index) => {
+      const { rows, error } = lists[queue];
+      return [key, DashKit.tile({ ...tile, ...history[key], tint: index + 1, href: drill(ctx, queue),
+        value: rows.length || (error ? null : 0), note: error ? (rows.length ? "Some records could not load" : "Unable to load") : "" })];
+    }));
+    cards.work = DashKit.section({ title: "Needs you now", emphasis: true,
+      controls: DashKit.filters({ label: "Filter work", items: workFilters.map(([key, label]) => ({
+        key, label, count: work[key].rows.length, active: active === key,
+      })) }),
+      body: `<div data-buyer-work aria-live="polite">${buyerWorkMarkup(ctx, work, active)}</div>` });
+    const reasonLabels = new Map(lists.attention.rows.map((row) => [row.key, row.badge]));
+    const reasons = groups(ctx, lists.attention.rows, "attention", (row) => [row.key])
+      .map((point) => ({ ...point, fullLabel: point.label, label: reasonLabels.get(point.label) }));
+    const leadReason = reasons[0];
+    cards.reasons = DashKit.chart({ title: "Open buying stops by reason",
+      description: leadReason ? `${leadReason.label} accounts for ${plural(leadReason.size, "open case")}.` : "",
+      points: reasons, axis: "Open cases", error: lists.attention.error, empty: "No open buying stops." });
+    const dueTones = ["danger", "warning", "success", "neutral"];
+    const dates = lists.orders.error && !deliveries.length ? [] : dateSeries(ctx, deliveries, "orders", (row) => row.due)
+      .map((point, index) => ({ ...point, tone: dueTones[index] }));
+    const overdue = dates[0]?.size;
+    cards.risk = DashKit.chart({ title: "Open deliveries by due date",
+      description: overdue ? `${plural(overdue, "order")} past the earliest open delivery date.` : "Each order counts under its earliest open delivery date.",
+      orientation: "column", points: dates, axis: "Open orders", error: lists.orders.error });
+    cards.requisitions = DashKit.section({ title: labels.requisitions, description: "Approved lines, live quotation requests and low-stock items.",
+      body: DashKit.workList({ ...lists.requisitions, rows: lists.requisitions.rows.map((row) => buyerRow(ctx, row)),
+        limit: 5, viewAllHref: drill(ctx, "requisitions"), empty: "No requisitions or stock need sourcing." }) });
+    return cards;
+  }
+
+  function buyerDrill(ctx, lists, work, active) {
+    const { queue, filter } = ctx.params;
+    const list = queue === "work" ? work[active] : Object.hasOwn(lists, queue) ? lists[queue] : null;
+    const rows = (list?.rows || []).filter((row) => !list.filter || !filter || list.filter(row, filter));
+    const title = queue === "work" ? "Needs you now" : labels[queue] || "Work list";
+    const description = queue === "work" ? workFilters.find(([key]) => key === active)?.[1] : filter;
+    return DashKit.section({ title, description, controls: link(drill(ctx, "", { work: active }), "Back to dashboard", "dash-text-link"),
+      body: DashKit.workList({ rows: rows.map((row) => buyerRow(ctx, row)), error: list?.error }) });
+  }
+
+  async function renderBuyer(host, ctx, loaded, place) {
+    const { params } = ctx;
+    const slots = params.queue ? [["drill", 12]] : buyerGrid;
+    host.classList.add("dash-kit");
+    host.innerHTML = buyerHeader(ctx) + '<div class="dash-grid" data-buy-grid>' + slots.map(([key, span]) =>
+      `<div class="dash-slot" data-dash-span="${span}" data-buy-cell="${key}" style="--dash-span:${span}">${UI.loadingState(2)}</div>`).join("") + "</div>";
+    const grid = host.querySelector("[data-buy-grid]");
+    let active = workFilters.some(([key]) => key === params.work) ? params.work : "all";
+    const form = host.querySelector("[data-buyer-filters]");
+    form.onsubmit = (event) => {
+      event.preventDefault();
+      const fields = Object.fromEntries(new FormData(form));
+      if (fields.workView && fields.workView !== ctx.role) {
+        WorkViews.select(fields.workView);
+        ctx.openRoute("dashboard", { period: fields.period });
+      } else ctx.openRoute("dashboard", { queue: params.queue, filter: params.filter, work: active,
+        period: fields.period, plant: fields.plant ?? ctx.plant });
+    };
+    try {
+      const model = await buyerModel(ctx);
+      if (!grid.isConnected) return;
+      const work = buyerWork(ctx, model.lists);
+      const cards = params.queue ? { drill: buyerDrill(ctx, model.lists, work, active) } : buyerCards(ctx, model, work, active);
+      grid.querySelectorAll("[data-buy-cell]").forEach((cell) => { cell.innerHTML = cards[cell.dataset.buyCell]; });
+      const freshness = host.querySelector("[data-buy-freshness]");
+      freshness.textContent = loaded() ? " · Data last updated " + formatDate(ctx.today) : "";
+      host.onclick = (event) => {
+        const filter = event.target.closest("[data-dash-filter]");
+        if (filter) {
+          active = filter.dataset.dashFilter;
+          grid.querySelectorAll("[data-dash-filter]").forEach((button) =>
+            button.setAttribute("aria-pressed", String(button === filter)));
+          grid.querySelector("[data-buyer-work]").innerHTML = buyerWorkMarkup(ctx, work, active);
+          return;
+        }
+        const anchor = event.target.closest('a[href^="#/"]') || event.target.closest("[data-dash-row]")?.querySelector("a");
+        if (!anchor || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        scrollPositions.set(place, window.scrollY);
+        open(ctx, anchor.getAttribute("href"));
+      };
+      if (scrollPositions.has(place)) window.scrollTo(0, scrollPositions.get(place));
+    } catch (error) {
+      if (grid.isConnected) grid.innerHTML = '<div class="dash-slot">' + (error?.status === 403
+        ? UI.noAccess({ what: "this dashboard", error }) : loadError()) + "</div>";
+    }
   }
 
   const approvalRoutes = { request_approval: "requisitions", order_approval: "purchase-orders", award: "rfqs" };
@@ -609,7 +786,6 @@
   }
 
   async function render(host, context) {
-    mountStyles();
     const params = typeof Router !== "undefined" ? Router.context?.params || {} : {};
     const period = Object.hasOwn(periods, params.period) ? Number(params.period) : 7;
     let loaded = false;
@@ -625,6 +801,14 @@
     Object.assign(ctx, activeLocations(ctx));
     const role = roles[ctx.role];
     const place = [ctx.me?.tenant, ctx.me?.user_id, ctx.role, ctx.plant, ctx.period, params.queue || "", params.filter || "", params.plants || ""].join("|");
+    if (ctx.role === "buyer") {
+      if (typeof DashKit === "undefined" && document.readyState === "loading") {
+        await new Promise((resolve) => document.addEventListener("DOMContentLoaded", resolve, { once: true }));
+        if (!host.isConnected) return;
+      }
+      return renderBuyer(host, ctx, () => loaded, place + "|" + (params.work || ""));
+    }
+    mountStyles();
     host.classList.add("buy-dashboard");
     host.innerHTML = header(ctx, role) + '<div class="buy-dashboard-grid u-mt-4" data-buy-grid>' +
       (params.queue ? '<div data-buy-cell="drill" style="--buy-span:12">' + UI.loadingState(4) + '</div>' : role.grid.map(([key, span]) =>
@@ -658,7 +842,7 @@
       };
     });
     try {
-      const model = ctx.role === "buyer" ? await buyerModel(ctx) : await approverModel(ctx);
+      const model = await approverModel(ctx);
       if (!grid.isConnected) return;
       if (params.queue) {
         const list = model.lists[params.queue];
